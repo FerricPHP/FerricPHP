@@ -1666,7 +1666,17 @@ enum RwThrow<'a> {
 impl Vm {
     /// Drops the handles that compiled variables keep on slot `idx` of
     /// Emits deferred diagnostics.
+    #[inline(always)]
     pub(crate) fn flush_diags(&mut self, diags: Diags) -> VmResult<()> {
+        if php_runtime::hint::unexpected(!diags.is_empty()) {
+            self.flush_diags_slow(diags)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_diags_slow(&mut self, diags: Diags) -> VmResult<()> {
         for (level, msg) in diags {
             self.error(level, &msg)?;
         }

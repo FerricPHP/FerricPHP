@@ -1457,54 +1457,55 @@ impl Vm {
         // A function with an answer for these arguments that reports
         // nothing, throws nothing and runs no PHP code (`fast_eval`, a
         // direct function): evaluated without a frame, as C calls a
-        // frameless function's handler; the arguments released here. (Not
-        // when the arguments are large for the memory left: the handler
-        // reserves its result up front and raises the memory-limit fatal.)
-        let fits = !sent
-            .iter()
-            .any(|v| v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY))
-            || {
-                let budget: usize = sent
-                    .iter()
-                    .map(|v| match v.kind() {
-                        Kind::Str(s) => s.len(),
-                        Kind::Array(a) => a.len().saturating_mul(64),
-                        _ => 0,
-                    })
-                    .sum::<usize>()
-                    .saturating_mul(4)
-                    .saturating_add(1 << 16);
-                php_memlimit::would_fit(budget)
-            };
-        if !fits {
-            std::hint::cold_path();
-        } else if n == 1 {
-            let id = b.fast_eval_id();
-            if id != fe::NONE && !sent[0].is_reference() {
-                if let Some(res) = fast_eval(id, &sent[0]) {
-                    // SAFETY: the caller's; the slot left undefined.
-                    unsafe { drop(std::ptr::replace(slots, Value::UNDEF)) };
-                    return Some(self.check_interrupt().map(|()| res));
-                }
-            }
-        }
+        // frameless function's handler; the arguments released here. Only
+        // compute the memory-limit budget when the builtin actually has a
+        // `fast_eval` or `direct` leaf entry.
+        let fe_id = if n == 1 { b.fast_eval_id() } else { fe::NONE };
         let leaf = b.leaf_id();
-        if leaf >= crate::direct::BASE
-            && n <= DIRECT_ARGS
-            && !b.sends_ref_within(n)
-            && !sent.iter().any(Value::is_reference)
-            && fits
-        {
-            let mut args: [&Value; DIRECT_ARGS] = [Value::null_ref(); DIRECT_ARGS];
-            for (slot, a) in args.iter_mut().zip(sent.iter()) {
-                *slot = a;
-            }
-            if let Some(res) = crate::direct::eval(self, leaf, &args[..n]) {
-                for i in 0..n {
-                    // SAFETY: the caller's; each slot left undefined.
-                    unsafe { drop(std::ptr::replace(slots.add(i), Value::UNDEF)) };
+        let may_leaf = fe_id != fe::NONE
+            || (leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n));
+        if may_leaf {
+            let fits = !sent
+                .iter()
+                .any(|v| v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY))
+                || {
+                    let budget: usize = sent
+                        .iter()
+                        .map(|v| match v.kind() {
+                            Kind::Str(s) => s.len(),
+                            Kind::Array(a) => a.len().saturating_mul(64),
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+                        .saturating_mul(4)
+                        .saturating_add(1 << 16);
+                    php_memlimit::would_fit(budget)
+                };
+            if fits {
+                if fe_id != fe::NONE && !sent[0].is_reference() {
+                    if let Some(res) = fast_eval(fe_id, &sent[0]) {
+                        // SAFETY: the caller's; the slot left undefined.
+                        unsafe { drop(std::ptr::replace(slots, Value::UNDEF)) };
+                        return Some(self.check_interrupt().map(|()| res));
+                    }
                 }
-                return Some(self.check_interrupt().map(|()| res));
+                if leaf >= crate::direct::BASE
+                    && n <= DIRECT_ARGS
+                    && !b.sends_ref_within(n)
+                    && !sent.iter().any(Value::is_reference)
+                {
+                    let mut args: [&Value; DIRECT_ARGS] = [Value::null_ref(); DIRECT_ARGS];
+                    for (slot, a) in args.iter_mut().zip(sent.iter()) {
+                        *slot = a;
+                    }
+                    if let Some(res) = crate::direct::eval(self, leaf, &args[..n]) {
+                        for i in 0..n {
+                            // SAFETY: the caller's; each slot left undefined.
+                            unsafe { drop(std::ptr::replace(slots.add(i), Value::UNDEF)) };
+                        }
+                        return Some(self.check_interrupt().map(|()| res));
+                    }
+                }
             }
         }
         let (kind, upto) = b.plain_call_known();
@@ -1520,8 +1521,7 @@ impl Vm {
         let table = b.accepts();
         let last = table.last().copied().unwrap_or(u32::MAX);
         let taken = sent.iter().enumerate().all(|(i, v)| {
-            !v.is_undef()
-                && !v.ty_in(php_runtime::tymask::REFERENCE)
+            !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
                 && crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
         });
         if !taken {
@@ -1592,9 +1592,10 @@ impl Vm {
             crate::func::push_sent_args(&mut args, frame.args());
             ready_plain_builtin_frame(frame);
         }
-        self.icall_mirror = (slots, n, Rc::as_ptr(b));
+        // `sent` already satisfied `accepted_param` without coercion, so
+        // `slots[0..n]` already match `args.values[0..n]`: no `icall_mirror`
+        // rewrite is needed.
         let r = self.run_pooled_builtin(b, args, live, None);
-        self.icall_mirror = (std::ptr::null_mut(), 0, std::ptr::null());
         Some(r)
     }
 

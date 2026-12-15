@@ -301,8 +301,9 @@ impl PhpRef {
     }
 
     /// `GC_INFO`: the root-buffer slot + 1, or 0.
+    /// The GC root-buffer mark word (0 when not buffered).
     #[inline(always)]
-    pub(crate) fn gc_mark(&self) -> u32 {
+    pub fn gc_mark(&self) -> u32 {
         self.inner().gc.get()
     }
 
@@ -345,8 +346,9 @@ impl PhpRef {
 
     /// Whether what the reference holds can close a cycle (an array or an
     /// object: `Z_COLLECTABLE`). Reads the tag only.
+    /// Whether the referenced value is a collectable container (array or object).
     #[inline(always)]
-    pub(crate) fn holds_collectable(&self) -> bool {
+    pub fn holds_collectable(&self) -> bool {
         // SAFETY: the tag byte of a live value is read and nothing else;
         // whoever borrows the value cannot change its type meanwhile, as
         // nothing runs between this load and its use.

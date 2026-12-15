@@ -315,7 +315,11 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
                 // decrement. Arrays and objects are buffered by the
                 // engine's release sites (`php_vm::gc`), not by the release.
                 if *p.add(TYPE_OFFSET) == ty::REFERENCE {
-                    ref_released(p);
+                    // SAFETY: the value word is a live `PhpRef`.
+                    let r = &*p.cast::<PhpRef>();
+                    if crate::hint::unexpected(r.gc_mark() == 0 && r.holds_collectable()) {
+                        ref_released(p);
+                    }
                 }
             }
         }

@@ -1647,6 +1647,145 @@ impl HashTable {
         None
     }
 
+    /// `zend_hash_index_lookup` / `zend_hash_index_add_empty_element`:
+    /// returns a raw pointer to the slot for integer key `k`, inserting
+    /// `Value::Null` when absent.
+    #[inline]
+    pub fn entry_int_or_null(&mut self, k: i64) -> *mut Value {
+        if self.flags & PACKED != 0 {
+            let used = self.used;
+            if (k as u64) < u64::from(used) {
+                // SAFETY: slot `k` is below `used`.
+                let slot = unsafe { self.slots().add(k as usize) };
+                if unsafe { (*slot).is_def() } {
+                    return slot;
+                }
+            } else if k as u64 == u64::from(used) && used < self.cap {
+                // SAFETY: slot `used` is inside the block and holds nothing.
+                let slot = unsafe { self.slots().add(used as usize) };
+                unsafe { slot.write(Value::Null) };
+                self.used = used + 1;
+                self.count += 1;
+                self.next_free = k + 1;
+                return slot;
+            }
+        } else {
+            let b = self.find_int(k);
+            if !b.is_null() {
+                // SAFETY: live bucket.
+                return unsafe { ptr::from_mut(chained_val(b)) };
+            }
+        }
+        self.insert_int_slow(k, Value::Null);
+        // SAFETY: key `k` was just inserted.
+        unsafe {
+            if self.is_packed() {
+                self.slots().add(k as usize)
+            } else {
+                ptr::from_mut(chained_val(self.bucket(self.used - 1)))
+            }
+        }
+    }
+
+    /// `zend_hash_lookup` / `zend_hash_add_empty_element`: returns a raw
+    /// pointer to the slot for string key `s` (applying PHP's numeric-key
+    /// conversion when `numeric_check` is true), inserting `Value::Null`
+    /// when absent.
+    #[inline]
+    pub fn entry_str_or_null(&mut self, s: &ZStr, numeric_check: bool) -> *mut Value {
+        if numeric_check {
+            if let Some(k) = numeric_key(s.as_bytes()) {
+                return self.entry_int_or_null(k);
+            }
+        }
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(s);
+        let b = self.find_str(s, h);
+        // SAFETY: `b` is a live bucket when non-null; `used - 1` is the
+        // bucket `append_str` just pushed.
+        unsafe {
+            if !b.is_null() {
+                return ptr::from_mut(chained_val(b));
+            }
+            self.append_str(s.clone(), h, Value::Null);
+            ptr::from_mut(chained_val(self.bucket(self.used - 1)))
+        }
+    }
+
+    /// Single-probe integer insert for `ZEND_ASSIGN_DIM`: if key `k` already
+    /// holds a `Value::Reference`, returns `Err(value)` without modifying the
+    /// table; otherwise inserts/replaces in place and returns `Ok(old)`.
+    #[inline]
+    pub fn insert_int_if_not_ref(&mut self, k: i64, value: Value) -> Result<Option<Value>, Value> {
+        if self.flags & PACKED != 0 {
+            let used = self.used;
+            if (k as u64) < u64::from(used) {
+                // SAFETY: slot `k` is below `used`.
+                let slot = unsafe { &mut *self.slots().add(k as usize) };
+                if slot.is_def() {
+                    if slot.is_reference() {
+                        return Err(value);
+                    }
+                    return Ok(slot.replace(value));
+                }
+            } else if k as u64 == u64::from(used) && used < self.cap {
+                // SAFETY: slot `used` is inside the block and holds nothing.
+                unsafe { self.slots().add(used as usize).write(value) };
+                self.used = used + 1;
+                self.count += 1;
+                self.next_free = k + 1;
+                return Ok(None);
+            }
+        } else {
+            let b = self.find_int(k);
+            if !b.is_null() {
+                // SAFETY: live bucket; `replace` keeps `u2` intact.
+                let slot = unsafe { &mut (*b).val };
+                if slot.is_reference() {
+                    return Err(value);
+                }
+                return Ok(slot.replace(value));
+            }
+        }
+        Ok(self.insert_int_slow(k, value))
+    }
+
+    /// Single-probe string/symtab insert for `ZEND_ASSIGN_DIM`: if key `s`
+    /// already holds a `Value::Reference`, returns `Err(value)` without
+    /// modifying the table; otherwise inserts/replaces in place and returns
+    /// `Ok(old)`.
+    #[inline]
+    pub fn insert_sym_if_not_ref(
+        &mut self,
+        s: &ZStr,
+        numeric_check: bool,
+        value: Value,
+    ) -> Result<Option<Value>, Value> {
+        if numeric_check {
+            if let Some(k) = numeric_key(s.as_bytes()) {
+                return self.insert_int_if_not_ref(k, value);
+            }
+        }
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(s);
+        let b = self.find_str(s, h);
+        if !b.is_null() {
+            // SAFETY: live bucket; `replace` keeps `u2` intact.
+            let slot = unsafe { &mut (*b).val };
+            if slot.is_reference() {
+                return Err(value);
+            }
+            return Ok(slot.replace(value));
+        }
+        // SAFETY: key is absent.
+        unsafe { self.append_str(s.clone(), h, value) };
+        Ok(None)
+    }
+
     /// `_zend_hash_add_or_update_i`'s add: `s`, whose hash is `h`, is not
     /// in the table.
     #[inline(never)]
@@ -2285,21 +2424,18 @@ impl HashTable {
 
     // -- removal ------------------------------------------------------------
 
-    /// `zend_hash_del` / `zend_hash_index_del`.
-    pub fn remove(&mut self, key: &ArrayKey) -> Option<Value> {
-        // SAFETY: indices are checked; a removed bucket is unlinked from its
-        // chain before it becomes a hole.
+    /// Removes integer key `k`, returning its old value if present.
+    #[inline]
+    pub fn remove_int(&mut self, k: i64) -> Option<Value> {
+        // SAFETY: indices are checked; unlinking maintains chain integrity.
         unsafe {
             if self.is_packed() {
-                let KeyRef::Int(k) = key.kind() else {
-                    return None;
-                };
-                if (*k as u64) >= u64::from(self.used) {
+                if (k as u64) >= u64::from(self.used) {
                     return None;
                 }
-                let old = (*self.slots().add(*k as usize)).take()?;
+                let old = (*self.slots().add(k as usize)).take()?;
                 self.count -= 1;
-                if *k as u64 == u64::from(self.used) - 1 {
+                if k as u64 == u64::from(self.used) - 1 {
                     while self.used > 0 && (*self.slots().add(self.used as usize - 1)).is_undef() {
                         self.used -= 1;
                     }
@@ -2308,13 +2444,42 @@ impl HashTable {
                 }
                 return Some(old);
             }
-            let (b, h) = match key.kind() {
-                KeyRef::Int(k) => (self.find_int(*k), *k as u64),
-                KeyRef::Str(s) => (self.find_str(s, key.h()), key.h()),
-            };
+            let b = self.find_int(k);
             if b.is_null() {
                 return None;
             }
+            Some(self.unlink_and_take(b, k as u64))
+        }
+    }
+
+    /// Removes string key `s` (applying PHP's numeric-key conversion when
+    /// `numeric_check` is true), returning its old value if present.
+    #[inline]
+    pub fn remove_sym(&mut self, s: &ZStr, numeric_check: bool) -> Option<Value> {
+        if numeric_check {
+            if let Some(k) = numeric_key(s.as_bytes()) {
+                return self.remove_int(k);
+            }
+        }
+        if self.is_packed() {
+            return None;
+        }
+        let h = str_h(s);
+        let b = self.find_str(s, h);
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: `b` is a live bucket in chain `h`.
+        Some(unsafe { self.unlink_and_take(b, h) })
+    }
+
+    /// Unlinks live bucket `b` (hash `h`) from its chain and returns its value.
+    ///
+    /// # Safety
+    /// `b` is a live bucket in this hash-mode table at hash `h`.
+    #[inline]
+    unsafe fn unlink_and_take(&mut self, b: *mut Bucket, h: u64) -> Value {
+        unsafe {
             let i = b.offset_from(self.bucket(0)) as u32;
             let head = self.head(h as u32);
             if *head == i {
@@ -2339,7 +2504,26 @@ impl HashTable {
                 self.pos = self.pos.min(self.used);
                 self.iterators_clamp_max();
             }
-            Some(old)
+            old
+        }
+    }
+
+    /// `zend_hash_del` / `zend_hash_index_del`.
+    pub fn remove(&mut self, key: &ArrayKey) -> Option<Value> {
+        match key.kind() {
+            KeyRef::Int(k) => self.remove_int(*k),
+            KeyRef::Str(s) => {
+                if self.is_packed() {
+                    return None;
+                }
+                let h = key.h();
+                let b = self.find_str(s, h);
+                if b.is_null() {
+                    return None;
+                }
+                // SAFETY: `b` is a live bucket in chain `h`.
+                Some(unsafe { self.unlink_and_take(b, h) })
+            }
         }
     }
 
@@ -3520,6 +3704,65 @@ impl HashTable {
         }
     }
 
+    /// `ZEND_FE_FETCH_R` direct iteration step: advances `*pos` over holes,
+    /// returning a pointer to the element's `Value` and (only when `want_key`)
+    /// the key as a `Value` without constructing an intermediate `ArrayKey`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn fe_fetch_r(
+        &self,
+        pos: &mut u32,
+        want_key: bool,
+    ) -> Option<(*const Value, Option<Value>)> {
+        let used = self.used;
+        let mut p = *pos;
+        if self.flags & PACKED != 0 {
+            let slots = self.slots();
+            while p < used {
+                // SAFETY: `p < used <= cap`.
+                let v = unsafe { slots.add(p as usize) };
+                if unsafe { !(*v).is_undef() } {
+                    *pos = p + 1;
+                    let key = if want_key {
+                        Some(Value::Int(i64::from(p)))
+                    } else {
+                        None
+                    };
+                    return Some((v.cast_const(), key));
+                }
+                p += 1;
+            }
+            return None;
+        }
+        let buckets = self.bucket(0);
+        while p < used {
+            // SAFETY: `p < used <= cap`.
+            let b = unsafe { buckets.add(p as usize) };
+            if unsafe { !(*b).val.is_undef() } {
+                *pos = p + 1;
+                let key = if want_key {
+                    // SAFETY: live bucket; `key == 0` means integer key in `h`,
+                    // non-zero is a `ZStr` handle.
+                    let k = unsafe {
+                        let kw = *b_key(b);
+                        if kw == 0 {
+                            Value::Int(*b_h(b) as i64)
+                        } else {
+                            Value::Str((*b_key(b).cast::<ZStr>()).clone())
+                        }
+                    };
+                    Some(k)
+                } else {
+                    None
+                };
+                // SAFETY: live bucket's value slot.
+                return Some((unsafe { ptr::from_ref(&(*b).val) }, key));
+            }
+            p += 1;
+        }
+        None
+    }
+
     /// The value at position `pos` and, for a table that is no list, its
     /// key (a list's key is the position). In line everywhere: a bounds
     /// test and one load per branch, which as a call cost each `foreach`
@@ -4634,8 +4877,17 @@ impl HashTable {
             let source: *const HashTable = self;
             if self.is_packed() {
                 // `zend_array_dup_packed_elements`: holes are copied too.
-                t.packed_resize(self.cap);
-                dup_run(src, t.data.as_ptr(), self.used as usize, 16, source, false);
+                let layout = packed_layout(self.cap);
+                let p = alloc::alloc(layout);
+                if p.is_null() {
+                    alloc::handle_alloc_error(layout);
+                }
+                p.cast::<[u32; 2]>().write(EMPTY_HEADS);
+                let dst = p.add(8);
+                t.data = NonNull::new_unchecked(dst);
+                t.cap = self.cap;
+                t.mask = MIN_MASK;
+                dup_run(src, dst, self.used as usize, 16, source, false);
             } else if self.used == self.count {
                 // No holes: heads, links and buckets as they are.
                 let layout = hash_layout(self.cap);
@@ -5067,8 +5319,11 @@ impl ZArray {
             // container made an array on a write): a new table
             // (`zend_array_dup` of an empty source), with nothing to copy
             // and no iterator to carry over (the shared empty table has
-            // none). The empty handle owns nothing.
-            *self = ZArray::boxed(HashTable::new());
+            // none). The empty handle owns nothing, so overwrite directly
+            // without running `Drop`.
+            let new = ZArray::boxed(HashTable::new());
+            self.0 = new.0;
+            std::mem::forget(new);
             // SAFETY: just allocated, count 1.
             return unsafe { &mut (*self.0.as_ptr()).table };
         }
@@ -5085,14 +5340,20 @@ impl ZArray {
             src.dup_into(&raw mut (*p).table);
             ZArray(NonNull::from(Box::leak(b.assume_init())))
         };
-        if src.has_iterators() {
+        if unexpected(src.has_iterators()) {
             let squeezed = !src.is_packed() && !src.is_without_holes();
             // SAFETY: just allocated, count 1.
             src.dup_iterators(unsafe { &mut (*new.0.as_ptr()).table }, squeezed);
         }
-        *self = new;
-        // SAFETY: just allocated, count 1.
-        unsafe { &mut (*self.0.as_ptr()).table }
+        // SAFETY: `separate` is called only when `count >= 2`, so decrementing
+        // the old handle can never reach 0.
+        unsafe {
+            let c = &(*self.0.as_ptr()).count;
+            c.set(c.get() - 1);
+            self.0 = new.0;
+            std::mem::forget(new);
+            &mut (*self.0.as_ptr()).table
+        }
     }
 
     /// `GC_REFCOUNT`; 2 for the empty array, which is never written in

@@ -790,6 +790,59 @@ pub(crate) fn possible_root_held_obj(o: &Obj) {
     }
 }
 
+/// Single-pass `zend_array_destroy` hook for `ZArray::release_last_with`:
+/// buffers shared child arrays/objects and releases unshared nested arrays
+/// in the same walk that frees the table (replacing the two-pass
+/// `released_array` + `free_array_with::<PlainRelease>` path).
+struct EngineRelease;
+
+impl php_runtime::array::ElementRelease for EngineRelease {
+    #[inline(always)]
+    fn release_array(a: php_runtime::ZArray) {
+        if a.refcount() > 1 {
+            if a.gc_root_mark() == 0 {
+                php_runtime::ref_roots::array_released(&a);
+            }
+            drop(a);
+        } else {
+            a.release_last_with::<EngineRelease>();
+        }
+    }
+
+    #[inline(always)]
+    fn release_object(o: Obj) {
+        possible_root_obj(&o);
+        drop(o);
+    }
+
+    #[inline(always)]
+    fn release_reference(r: php_runtime::PhpRef) {
+        if r.refcount() == 1 {
+            released_ref(&r);
+        }
+        drop(r);
+    }
+}
+
+/// Releases an array value (`zval_ptr_dtor`) in a single pass: buffers as a
+/// possible GC root when shared, or destroys with [`EngineRelease`] when this
+/// is the last handle.
+#[inline]
+pub(crate) fn release_array(a: php_runtime::ZArray) {
+    if a.refcount() == 1 {
+        if is_protected() {
+            drop(a);
+        } else {
+            a.release_last_with::<EngineRelease>();
+        }
+    } else {
+        if a.gc_root_mark() == 0 && !a.is_empty() {
+            php_runtime::ref_roots::array_released(&a);
+        }
+        drop(a);
+    }
+}
+
 /// [`possible_root`] of an array handle.
 pub(crate) fn possible_root_array(a: &php_runtime::ZArray) {
     if a.refcount() == 1 {
