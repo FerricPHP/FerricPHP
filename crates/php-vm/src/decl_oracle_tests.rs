@@ -30,9 +30,17 @@ use super::*;
 use crate::compiler::{self, CompileOptions, CompiledUnit};
 use std::rc::Rc;
 
-/// Compiles `src` through both compilers and returns the old unit and the
-/// C-ops pass's record.
-fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
+/// Compiles `src` through both compilers and returns the parsed AST, the old
+/// unit, the C-ops pass's record, and the C-ops compiled method/hook op arrays
+/// `(class_name, method_or_hook_label, op_array)` for `localize_decls` tests.
+fn oracle_full(
+    src: &str,
+) -> (
+    php_parser::ast::Program,
+    CompiledUnit,
+    DeclRecorder,
+    Vec<(Vec<u8>, Vec<u8>, Box<crate::zend_execute::OpArray>)>,
+) {
     let program =
         php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parses");
     let opts = CompileOptions {
@@ -179,22 +187,12 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
     env.anon_class = Some(anon_class);
     env.early_bound = Some(early_bound);
 
-    // The merge hub's method pass (`crate::include`'s `zend_compile_file`):
-    // each file class's methods compile in their own env, and every
-    // declaration nested in a body merges into the file's record before
-    // the top-level statements compile into it. (Property hooks are left
-    // out — the fixtures declare none — and so is the op-array building
-    // and attachment: only the record matters here.)
+    // The merge hub's method + hook pass (`crate::include`'s `zend_compile_file`).
+    let mut method_oas = Vec::new();
     let mut fenv = env.method_env();
     fenv.declared = std::rc::Rc::new(file_functions(&program.statements));
     let anon = file_anon_classes(&program.statements);
-    // Each class of the file and its namespace: the file's class
-    // statements, the named ones nested in a closure's or method's body
-    // (found by a walk of the whole file), then the anonymous ones (each
-    // found by its start byte, as `ZEND_DECLARE_ANON_CLASS` finds it).
     let mut classes: Vec<(php_parser::ast::ClassDecl, NsCtx, Option<u32>)> = Vec::new();
-    // The file's class statements' nodes (their addresses: which classes
-    // `file_inner_classes` must not return again).
     let known: Vec<usize> = file_classes(&program.statements)
         .iter()
         .filter_map(|(st, ..)| match &st.kind {
@@ -217,11 +215,8 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
         classes.push((d, ns, Some(start)));
     }
     for (d, ns, anon_start) in classes {
-        // A trait's methods are compiled with the scope not known
-        // (`self` is the using class).
         let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
         let found = if let Some(start) = anon_start {
-            // An anonymous class: its generated name, as the hub finds it.
             unit.decls
                 .anon_class_starts
                 .borrow()
@@ -236,21 +231,20 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
         let lc = full.to_ascii_lowercase();
         let mut menv = fenv.method_env();
         menv.ns = ns;
-        menv.class_name = Some(ZStr::from(full));
+        menv.class_name = Some(ZStr::from(full.clone()));
         menv.in_trait = is_trait;
-        // `FC(declarables).ticks` where the class is declared.
         menv.ticks = file_ticks_at(&program.statements, d.span.start);
-        // The class's methods and constants as each is declared, as the
-        // hub fills them (a call or a constant fetch inside a body binds
-        // them).
         let class_methods = ClassMethods::default();
         menv.class_methods = class_methods.clone();
         let class_consts = ClassConsts::default();
         menv.class_consts = class_consts.clone();
+        let mut hooked: Vec<(
+            &[u8],
+            Option<&php_parser::ast::Type>,
+            &[php_parser::ast::PropertyHook],
+        )> = Vec::new();
         for m in &d.members {
             match &m.kind {
-                // (A trait's constants are not substituted: its `self` is
-                // not known.)
                 php_parser::ast::ClassMemberKind::Const(_) if is_trait => continue,
                 php_parser::ast::ClassMemberKind::Const(g) => {
                     let deprecated = menv.has_deprecated_attribute(&g.attributes);
@@ -264,7 +258,6 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
                     }
                     continue;
                 }
-                // (An enum case's value is an object: never substituted.)
                 php_parser::ast::ClassMemberKind::EnumCase(ec) => {
                     class_consts.borrow_mut().push(ClassConstCt {
                         name: ec.name.name.to_vec(),
@@ -273,11 +266,24 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
                     });
                     continue;
                 }
+                php_parser::ast::ClassMemberKind::Property(pg) => {
+                    for p in &pg.props {
+                        if let Some(h) = &p.hooks {
+                            hooked.push((&p.name.name[..], pg.ty.as_ref(), h));
+                        }
+                    }
+                    continue;
+                }
                 _ => {}
             }
             let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else {
                 continue;
             };
+            for p in &md.params {
+                if let Some(h) = &p.hooks {
+                    hooked.push((&p.name.name[..], p.ty.as_ref(), h));
+                }
+            }
             let call_notice = menv.has_call_attribute(&md.attributes);
             class_methods.borrow_mut().push(ClassMethod {
                 lc: md.name.name.to_ascii_lowercase(),
@@ -291,18 +297,49 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
                 on_zend: !call_notice,
             });
             reset_unsupported();
-            // A method that does not compile stays on the old ops, and its
-            // body records nothing (as the old compiler's does too: the
-            // `?` drops the partial child).
             if let Ok(mut mc) = menv.compile_method(&lc, md) {
                 fenv.merge_record(mc.take_record());
+                menv.anon_next = mc.anon_next;
+                let mut nested = Vec::new();
+                if let Some(oa) =
+                    crate::zend_execute::build_op_array(mc, &ZStr::from("t.php"), &mut nested)
+                {
+                    method_oas.push((full.clone(), md.name.name.to_vec(), oa));
+                }
             }
         }
+        for (pname, ty, hooks) in hooked {
+            for h in hooks {
+                let Some(md) = hook_as_method(pname, ty, h) else {
+                    continue;
+                };
+                reset_unsupported();
+                if let Ok(mut mc) = menv.compile_method(&lc, &md) {
+                    fenv.merge_record(mc.take_record());
+                    menv.anon_next = mc.anon_next;
+                    let mut nested = Vec::new();
+                    if let Some(oa) =
+                        crate::zend_execute::build_op_array(mc, &ZStr::from("t.php"), &mut nested)
+                    {
+                        method_oas.push((full.clone(), md.name.name.to_vec(), oa));
+                    }
+                }
+            }
+        }
+        fenv.anon_next = menv.anon_next;
     }
     env.merge_record(fenv.take_record());
+    env.anon_next = fenv.anon_next;
 
     let mut c = ZendCompile::compile_script_env(&program.statements, env).expect("C-ops compiles");
-    (unit, c.take_record())
+    (program, unit, c.take_record(), method_oas)
+}
+
+/// Compiles `src` through both compilers and returns the old unit and the
+/// C-ops pass's record.
+fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
+    let (_, unit, rec, _) = oracle_full(src);
+    (unit, rec)
 }
 
 /// Asserts the two compilers recorded the same declarations for `src`.
@@ -637,4 +674,658 @@ class K {
 function tail() {}
 "#,
     );
+}
+
+// -- Stage 3b: `decl_builder::build_decls` + `build_unit_from_decls` oracle --
+
+/// Runs `decl_builder` on `src`'s C-ops record and asserts order-sensitive
+/// parity against the old compiler's `CompiledUnit` (no sorting of tables,
+/// own-table `Rc::ptr_eq` identity, hoisted lists, `const_attributes`
+/// content, `ClassDecl` method/hook own tables, `localize_decls` round-trip,
+/// and cycle-free `Rc` drop).
+fn assert_builder_oracle(src: &str, check_table_order_against_old: bool) {
+    let (program, old_unit, rec, mut method_oas) = oracle_full(src);
+    let opts = CompileOptions {
+        filename: "t.php".into(),
+        ..CompileOptions::default()
+    };
+    let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
+        .expect("decl_builder::build_decls succeeds");
+    let main = crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"));
+    let new_unit = crate::decl_builder::build_unit_from_decls(built, main, old_unit.anon_end);
+
+    assert!(
+        Rc::ptr_eq(&new_unit.main.code.decls, &new_unit.decls),
+        "main host's code.decls must be the unit table"
+    );
+
+    // 1. Unit table follows record order exactly (no sort).
+    {
+        let nf = new_unit.decls.functions.borrow();
+        let nc = new_unit.decls.classes.borrow();
+        assert_eq!(nf.len(), rec.functions.len());
+        assert_eq!(nc.len(), rec.classes.len());
+        for (i, (f, r)) in nf.iter().zip(&rec.functions).enumerate() {
+            assert_eq!(
+                f.name.as_bytes(),
+                crate::decl_builder::host_name(r),
+                "fn[{i}] name must match record order"
+            );
+            assert_eq!(f.line_start, r.line, "fn[{i}] line_start");
+        }
+        for (i, (c, r)) in nc.iter().zip(&rec.classes).enumerate() {
+            assert_eq!(
+                c.name.as_bytes(),
+                r.name.as_slice(),
+                "class[{i}] name must match record order"
+            );
+            assert_eq!(c.line_start, r.line, "class[{i}] line_start");
+        }
+        assert_eq!(
+            *new_unit.decls.closure_starts.borrow(),
+            rec.closure_starts
+                .iter()
+                .map(|&(s, i)| (s, u32::try_from(i).expect("closure index fits u32")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            *new_unit.decls.anon_class_starts.borrow(),
+            rec.anon_class_starts
+                .iter()
+                .map(|&(s, i)| (s, u32::try_from(i).expect("anon class index fits u32")))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // 2. Compare each function host's metadata against the old unit's host
+    //    (in exact order when `check_table_order_against_old`, or matched by
+    //    (name, line_start) when method-body records precede class records).
+    let old_fns = old_unit.decls.functions.borrow();
+    let new_fns = new_unit.decls.functions.borrow();
+    assert_eq!(new_fns.len(), old_fns.len(), "function count");
+    for (i, nf) in new_fns.iter().enumerate() {
+        let of = if check_table_order_against_old {
+            &old_fns[i]
+        } else {
+            old_fns
+                .iter()
+                .find(|o| o.name == nf.name && o.line_start == nf.line_start)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no old fn matching {} at line {}",
+                        String::from_utf8_lossy(nf.name.as_bytes()),
+                        nf.line_start
+                    )
+                })
+        };
+        assert_eq!(nf.name, of.name, "fn name");
+        assert_eq!(
+            nf.flags,
+            of.flags,
+            "fn flags for {}",
+            nf.name.to_string_lossy()
+        );
+        assert_eq!(nf.required, of.required, "fn required");
+        assert_eq!(nf.line_start, of.line_start, "fn line_start");
+        assert_eq!(nf.line_end, of.line_end, "fn line_end");
+        assert_eq!(nf.doc_comment, of.doc_comment, "fn doc_comment");
+        assert_eq!(nf.class_name, of.class_name, "fn class_name");
+        assert_eq!(nf.return_type, of.return_type, "fn return_type");
+        assert_eq!(nf.params.len(), of.params.len(), "fn param count");
+        for (np, op) in nf.params.iter().zip(&of.params) {
+            assert_eq!(np.name, op.name);
+            assert_eq!(np.by_ref, op.by_ref);
+            assert_eq!(np.variadic, op.variadic);
+            assert_eq!(np.ty, op.ty);
+            assert_eq!(np.has_default, op.has_default);
+            assert_eq!(np.default_text, op.default_text);
+            assert_eq!(np.sensitive, op.sensitive);
+            assert_eq!(np.attributes.len(), op.attributes.len());
+        }
+        // Closure `uses`: compare name, by_ref, cv, implicit (exclude parent_cv).
+        let n_uses: Vec<_> = nf
+            .uses
+            .iter()
+            .map(|u| (u.name.as_bytes(), u.by_ref, u.cv, u.implicit))
+            .collect();
+        let o_uses: Vec<_> = of
+            .uses
+            .iter()
+            .map(|u| (u.name.as_bytes(), u.by_ref, u.cv, u.implicit))
+            .collect();
+        assert_eq!(
+            n_uses,
+            o_uses,
+            "closure uses for {}",
+            nf.name.to_string_lossy()
+        );
+
+        // Own-table Rc::ptr_eq identity + grouping (same direct children as old).
+        let own_f = nf.code.decls.functions.borrow();
+        let own_c = nf.code.decls.classes.borrow();
+        for child_f in own_f.iter() {
+            assert!(
+                new_fns.iter().any(|u| Rc::ptr_eq(u, child_f)),
+                "own fn {} must share Rc with unit table",
+                child_f.name.to_string_lossy()
+            );
+        }
+        for child_c in own_c.iter() {
+            assert!(
+                new_unit
+                    .decls
+                    .classes
+                    .borrow()
+                    .iter()
+                    .any(|u| Rc::ptr_eq(u, child_c)),
+                "own class {} must share Rc with unit table",
+                child_c.name.to_string_lossy()
+            );
+        }
+        let old_own_f: Vec<_> = of
+            .code
+            .decls
+            .functions
+            .borrow()
+            .iter()
+            .map(|f| (f.name.clone(), f.line_start))
+            .collect();
+        let new_own_f: Vec<_> = own_f
+            .iter()
+            .map(|f| (f.name.clone(), f.line_start))
+            .collect();
+        assert_eq!(
+            new_own_f,
+            old_own_f,
+            "own-table direct fn children differ for {}",
+            nf.name.to_string_lossy()
+        );
+        let old_own_c: Vec<_> = of
+            .code
+            .decls
+            .classes
+            .borrow()
+            .iter()
+            .map(|c| (c.name.clone(), c.line_start))
+            .collect();
+        let new_own_c: Vec<_> = own_c
+            .iter()
+            .map(|c| (c.name.clone(), c.line_start))
+            .collect();
+        assert_eq!(
+            new_own_c,
+            old_own_c,
+            "own-table direct class children differ for {}",
+            nf.name.to_string_lossy()
+        );
+    }
+
+    // 3. Compare ClassDecls (metadata + method/hook own-table ptr identity &
+    //    direct children).
+    let old_cls = old_unit.decls.classes.borrow();
+    let new_cls = new_unit.decls.classes.borrow();
+    assert_eq!(new_cls.len(), old_cls.len(), "class count");
+    for (i, nc) in new_cls.iter().enumerate() {
+        let oc = if check_table_order_against_old {
+            &old_cls[i]
+        } else {
+            old_cls
+                .iter()
+                .find(|o| o.name == nc.name && o.line_start == nc.line_start)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no old class matching {} at line {}",
+                        String::from_utf8_lossy(nc.name.as_bytes()),
+                        nc.line_start
+                    )
+                })
+        };
+        assert_eq!(nc.name, oc.name);
+        assert_eq!(nc.kind, oc.kind);
+        assert_eq!(
+            nc.flags,
+            oc.flags,
+            "class flags for {}",
+            nc.name.to_string_lossy()
+        );
+        assert_eq!(nc.parent, oc.parent);
+        assert_eq!(nc.interfaces, oc.interfaces);
+        assert_eq!(nc.traits, oc.traits);
+        assert_eq!(nc.line_start, oc.line_start);
+        assert_eq!(nc.line_end, oc.line_end);
+        assert_eq!(nc.methods.len(), oc.methods.len());
+        for (nm, om) in nc.methods.iter().zip(&oc.methods) {
+            assert_eq!(nm.name, om.name);
+            assert_eq!(nm.flags, om.flags);
+            let nf_own = nm.func.code.decls.functions.borrow();
+            let nc_own = nm.func.code.decls.classes.borrow();
+            for cf in nf_own.iter() {
+                assert!(
+                    new_fns.iter().any(|u| Rc::ptr_eq(u, cf)),
+                    "method {}::{} own fn must share Rc with unit table",
+                    nc.name.to_string_lossy(),
+                    nm.name.to_string_lossy()
+                );
+            }
+            for cc in nc_own.iter() {
+                assert!(
+                    new_cls.iter().any(|u| Rc::ptr_eq(u, cc)),
+                    "method {}::{} own class must share Rc with unit table",
+                    nc.name.to_string_lossy(),
+                    nm.name.to_string_lossy()
+                );
+            }
+            let old_mf: Vec<_> = om
+                .func
+                .code
+                .decls
+                .functions
+                .borrow()
+                .iter()
+                .map(|f| (f.name.clone(), f.line_start))
+                .collect();
+            let new_mf: Vec<_> = nf_own
+                .iter()
+                .map(|f| (f.name.clone(), f.line_start))
+                .collect();
+            assert_eq!(
+                new_mf,
+                old_mf,
+                "method {}::{} own fns differ",
+                nc.name.to_string_lossy(),
+                nm.name.to_string_lossy()
+            );
+            let old_mc: Vec<_> = om
+                .func
+                .code
+                .decls
+                .classes
+                .borrow()
+                .iter()
+                .map(|c| (c.name.clone(), c.line_start))
+                .collect();
+            let new_mc: Vec<_> = nc_own
+                .iter()
+                .map(|c| (c.name.clone(), c.line_start))
+                .collect();
+            assert_eq!(
+                new_mc,
+                old_mc,
+                "method {}::{} own classes differ",
+                nc.name.to_string_lossy(),
+                nm.name.to_string_lossy()
+            );
+        }
+        assert_eq!(nc.props.len(), oc.props.len());
+        for (np, op) in nc.props.iter().zip(&oc.props) {
+            assert_eq!(np.name, op.name);
+            assert_eq!(np.hooks.is_some(), op.hooks.is_some());
+            if let (Some(nh), Some(oh)) = (&np.hooks, &op.hooks) {
+                for (label, n_opt, o_opt) in [("get", &nh.get, &oh.get), ("set", &nh.set, &oh.set)]
+                {
+                    assert_eq!(n_opt.is_some(), o_opt.is_some());
+                    if let (Some(nf), Some(of)) = (n_opt, o_opt) {
+                        let nf_own = nf.code.decls.functions.borrow();
+                        let nc_own = nf.code.decls.classes.borrow();
+                        for cf in nf_own.iter() {
+                            assert!(
+                                new_fns.iter().any(|u| Rc::ptr_eq(u, cf)),
+                                "hook {}::${}::{} own fn must share Rc with unit table",
+                                nc.name.to_string_lossy(),
+                                np.name.to_string_lossy(),
+                                label
+                            );
+                        }
+                        for cc in nc_own.iter() {
+                            assert!(
+                                new_cls.iter().any(|u| Rc::ptr_eq(u, cc)),
+                                "hook {}::${}::{} own class must share Rc with unit table",
+                                nc.name.to_string_lossy(),
+                                np.name.to_string_lossy(),
+                                label
+                            );
+                        }
+                        let old_hf: Vec<_> = of
+                            .code
+                            .decls
+                            .functions
+                            .borrow()
+                            .iter()
+                            .map(|f| (f.name.clone(), f.line_start))
+                            .collect();
+                        let new_hf: Vec<_> = nf_own
+                            .iter()
+                            .map(|f| (f.name.clone(), f.line_start))
+                            .collect();
+                        assert_eq!(new_hf, old_hf, "hook own fns differ");
+                        let old_hc: Vec<_> = of
+                            .code
+                            .decls
+                            .classes
+                            .borrow()
+                            .iter()
+                            .map(|c| (c.name.clone(), c.line_start))
+                            .collect();
+                        let new_hc: Vec<_> = nc_own
+                            .iter()
+                            .map(|c| (c.name.clone(), c.line_start))
+                            .collect();
+                        assert_eq!(new_hc, old_hc, "hook own classes differ");
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Hoisted lists (by name when table order differs, exact index match
+    //    when order matches).
+    let old_hf_names: Vec<_> = old_unit
+        .hoisted_functions
+        .iter()
+        .map(|&i| old_fns[i as usize].name.clone())
+        .collect();
+    let new_hf_names: Vec<_> = new_unit
+        .hoisted_functions
+        .iter()
+        .map(|&i| new_fns[i as usize].name.clone())
+        .collect();
+    assert_eq!(new_hf_names, old_hf_names, "hoisted_functions differ");
+    let old_hc_names: Vec<_> = old_unit
+        .hoisted_classes
+        .iter()
+        .map(|&i| old_cls[i as usize].name.clone())
+        .collect();
+    let new_hc_names: Vec<_> = new_unit
+        .hoisted_classes
+        .iter()
+        .map(|&i| new_cls[i as usize].name.clone())
+        .collect();
+    assert_eq!(new_hc_names, old_hc_names, "hoisted_classes differ");
+    if check_table_order_against_old {
+        assert_eq!(new_unit.hoisted_functions, old_unit.hoisted_functions);
+        assert_eq!(new_unit.hoisted_classes, old_unit.hoisted_classes);
+    }
+
+    // 5. `const_attributes`: exact count AND resolved attribute content.
+    let old_ca = old_unit.decls.const_attributes.borrow();
+    let new_ca = new_unit.decls.const_attributes.borrow();
+    assert_eq!(new_ca.len(), old_ca.len(), "const_attributes count");
+    for (n_list, o_list) in new_ca.iter().zip(old_ca.iter()) {
+        assert_eq!(n_list.len(), o_list.len());
+        for (na, oa) in n_list.iter().zip(o_list.iter()) {
+            assert_eq!(na.name, oa.name, "const attribute resolved name");
+            assert_eq!(na.args.len(), oa.args.len(), "const attribute arg count");
+            let n_keys: Vec<_> = na.args.iter().map(|(k, _)| k.clone()).collect();
+            let o_keys: Vec<_> = oa.args.iter().map(|(k, _)| k.clone()).collect();
+            assert_eq!(n_keys, o_keys, "const attribute arg names");
+            assert_eq!(na.line, oa.line, "const attribute line");
+            assert_eq!(na.strict, oa.strict, "const attribute strict");
+        }
+    }
+
+    // 6. `localize_decls` round-trip on every compiled method/hook op array
+    //    against the new unit's DeclTable and each host's own table.
+    //    (Note: `method_oas` emitted ops indexing `old_unit.decls`; when table
+    //    order matches, `localize_decls` against `new_unit.decls` works
+    //    directly for all ops including DECLARE_FUNCTION/LAMBDA/CLASS/ANON.)
+    if check_table_order_against_old {
+        for (cls_name, m_name, oa) in &mut method_oas {
+            let Some(cls) = new_cls
+                .iter()
+                .find(|c| c.name.as_bytes() == cls_name.as_slice())
+            else {
+                continue;
+            };
+            let own = if let Some(m) = cls
+                .methods
+                .iter()
+                .find(|m| m.name.as_bytes().eq_ignore_ascii_case(m_name))
+            {
+                m.func.code.decls.clone()
+            } else if let Some(rest) = m_name.strip_prefix(b"$") {
+                let mut parts = rest.splitn(2, |&b| b == b':');
+                let pname = parts.next().unwrap_or_default();
+                let kind = parts
+                    .next()
+                    .and_then(|s| s.strip_prefix(b":"))
+                    .unwrap_or_default();
+                let Some(p) = cls.props.iter().find(|p| p.name.as_bytes() == pname) else {
+                    continue;
+                };
+                let Some(ph) = p.hooks.as_ref() else { continue };
+                let Some(h) = (if kind.eq_ignore_ascii_case(b"set") {
+                    &ph.set
+                } else {
+                    &ph.get
+                })
+                .as_ref() else {
+                    continue;
+                };
+                h.code.decls.clone()
+            } else {
+                continue;
+            };
+            assert!(
+                crate::zend_execute::localize_decls(oa, &new_unit.decls, &own).is_some(),
+                "localize_decls failed for {}::{}",
+                String::from_utf8_lossy(cls_name),
+                String::from_utf8_lossy(m_name)
+            );
+        }
+    }
+
+    // 7. Ownership / cycle-free drop: downgrade unit table, every host, and
+    //    every class; drop the unit; verify zero leaked Rcs.
+    let weak_table = Rc::downgrade(&new_unit.decls);
+    let weak_fns: Vec<_> = new_fns.iter().map(Rc::downgrade).collect();
+    let weak_cls: Vec<_> = new_cls.iter().map(Rc::downgrade).collect();
+    drop(old_fns);
+    drop(new_fns);
+    drop(old_cls);
+    drop(new_cls);
+    drop(old_ca);
+    drop(new_ca);
+    drop(method_oas);
+    drop(new_unit);
+    assert!(
+        weak_table.upgrade().is_none(),
+        "unit DeclTable leaked after drop (Rc cycle)"
+    );
+    for (i, w) in weak_fns.iter().enumerate() {
+        assert!(w.upgrade().is_none(), "fn[{i}] leaked after drop");
+    }
+    for (i, w) in weak_cls.iter().enumerate() {
+        assert!(w.upgrade().is_none(), "class[{i}] leaked after drop");
+    }
+}
+
+#[test]
+fn builder_oracle_functions_closures_and_nesting() {
+    assert_builder_oracle(
+        r#"<?php
+/** doc */
+function Alpha(int $x, string $y = 'hi'): int { return $x; }
+if (Alpha(1)) { $y = 1; }
+function Beta() { return 1; }
+{
+    function InBlock() { return 2; }
+}
+function Outer() {
+    function Inner() {
+        function GrandChild() { return 9; }
+        return GrandChild();
+    }
+    $c = static function ($a) use (&$x) { return fn($b) => $a + $b; };
+    return Inner();
+}
+$g = 1;
+$f = function ($x) use ($g) { return $x + $g; };
+$h = fn($z) => $z * 2;
+"#,
+        true,
+    );
+}
+
+#[test]
+fn builder_oracle_classes_namespaces_and_const_attributes() {
+    assert_builder_oracle(
+        r#"<?php
+namespace App\Sub {
+    use Foo\Bar as MyAttr;
+    use Baz\{Qux, Quux as AliasParent};
+
+    #[MyAttr(1, 'two')]
+    const C1 = 42;
+
+    #[Qux]
+    const C2 = 'ok';
+
+    class Base {
+        public const K = 1;
+        public function m(): int { return self::K; }
+    }
+    class Child extends Base {
+        public function m(): int { return parent::m(); }
+    }
+    interface Iface {
+        public function im();
+    }
+    trait Tr {
+        public function tm() { return 5; }
+    }
+    class UsesT {
+        use Tr;
+    }
+    enum Color: string {
+        case Red = 'r';
+    }
+    if (true) {
+        class Cond {
+            public static function s() { return 6; }
+        }
+    }
+    $a = new class extends Base {
+        public function y() { return 2; }
+    };
+    $b = new class {
+        public function z() { return 3; }
+    };
+}
+"#,
+        true,
+    );
+}
+
+#[test]
+fn builder_oracle_method_nested_fn_closure_and_anon_class() {
+    assert_builder_oracle(
+        r#"<?php
+class K {
+    public function r() {
+        function q() {
+            return fn($v) => $v + 1;
+        }
+        $x = 1;
+        $c = function () use ($x) { return $x; };
+        return new class {
+            public function inner() { return 42; }
+        };
+    }
+}
+function tail() {
+    class InsideFn {
+        public function m() { return fn() => 1; }
+    }
+    return new InsideFn();
+}
+"#,
+        false,
+    );
+}
+
+#[test]
+fn builder_oracle_property_hooks_and_promoted_hooks() {
+    assert_builder_oracle(
+        r#"<?php
+class Hooked {
+    private string $backing = 'a';
+    public string $name {
+        get {
+            $f = fn() => $this->backing;
+            return $f();
+        }
+        set(string $v) {
+            $g = function () use ($v) { return $v; };
+            $this->backing = $g();
+        }
+    }
+    public function __construct(
+        public int $count {
+            get => (fn() => $this->count)();
+            set(int $v) {
+                $obj = new class($v) {
+                    public function __construct(public int $n) {}
+                };
+                $this->count = $obj->n;
+            }
+        }
+    ) {}
+}
+"#,
+        true,
+    );
+}
+
+#[test]
+fn builder_oracle_multiple_namespaces_and_nested_anon_classes() {
+    assert_builder_oracle(
+        r#"<?php
+namespace First {
+    use Ext\Attr as A1;
+    #[A1]
+    const X = 1;
+    function f1() {
+        return new class {
+            public function make() {
+                return new class {
+                    public function leaf() { return fn($z) => $z; }
+                };
+            }
+        };
+    }
+}
+namespace Second {
+    use Other\Attr as A2;
+    #[A2('k')]
+    const Y = 2;
+    class C2 {}
+}
+"#,
+        false,
+    );
+}
+
+#[test]
+fn builder_rejects_attributes_on_multiple_constants() {
+    let src = "<?php\n#[Attr]\nconst A = 1, B = 2;\n";
+    let program =
+        php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parses");
+    let rec = DeclRecorder {
+        const_attributes: vec![Vec::new()],
+        ..DeclRecorder::default()
+    };
+    let opts = CompileOptions {
+        filename: "t.php".into(),
+        ..CompileOptions::default()
+    };
+    let err = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
+        .err()
+        .expect("multi-const attribute must fail");
+    assert!(
+        err.message
+            .contains("Cannot apply attributes to multiple constants at once"),
+        "{}",
+        err.message
+    );
+    assert_eq!(err.line, 3);
 }
