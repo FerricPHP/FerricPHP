@@ -121,13 +121,7 @@ fn upload_settings(vm: &Vm) -> UploadSettings {
 
 /// `zend_test_publish_track_vars()`: points the superglobal at `arr`.
 fn publish(vm: &mut Vm, name: &[u8], arr: ZArray) {
-    let old = {
-        let mut g = vm.globals.borrow_mut();
-        let i = g.find_or_add(name) as usize;
-        g.slots[i].replace(Value::Array(arr))
-    };
-    // Release the previous value outside the borrow (destructors).
-    drop(old);
+    vm.set_global(name, Value::Array(arr));
 }
 
 /// `sapi_read_post_data()` + `sapi_handle_post()` over `read`, filling

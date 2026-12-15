@@ -44,12 +44,6 @@ pub fn index(name: &[u8]) -> Option<usize> {
     AUTO_GLOBAL_NAMES.iter().position(|n| *n == name)
 }
 
-/// Returns true if `name` is an auto-global name.
-#[inline]
-pub fn is_auto_global_name(name: &[u8]) -> bool {
-    index(name).is_some()
-}
-
 thread_local! {
     /// Auto-globals named by code compiled since the VM last activated
     /// them, in first-seen order (indices into [`AUTO_GLOBAL_NAMES`]).
@@ -163,77 +157,48 @@ impl Vm {
             return false;
         };
         self.create_armed_auto_global(i);
-        if self.ext.auto_globals.cached_slots[i].is_none() {
-            let mut g = self.globals.borrow_mut();
-            if let Some(slot) = g.find(name) {
-                self.ext.auto_globals.cached_slots[i] = Some(slot);
-            } else if i == 0 {
-                let slot = g.find_or_add(name);
-                let arr = self
-                    .ext
-                    .auto_globals
-                    .get_array
-                    .clone()
-                    .unwrap_or_else(|| Value::Array(ZArray::new()));
-                g.slots[slot as usize] = arr;
-                self.ext.auto_globals.cached_slots[0] = Some(slot);
-            }
+        if i == 0 && self.globals.symtab_get(name).is_none() {
+            let arr = self
+                .ext
+                .auto_globals
+                .get_array
+                .clone()
+                .unwrap_or_else(|| Value::Array(ZArray::new()));
+            let _ = self.globals.symtab_set(php_runtime::ZStr::from(name), arr);
         }
         true
     }
 
-    /// Direct read of `$_GET`: hits a direct cached pointer/slot
-    /// or pre-initialized array rather than doing string lookups or full jit-initialization on every read.
+    /// Direct read of `$_GET`.
     #[inline]
     pub fn get_auto_global_get(&mut self) -> Value {
         self.get_auto_global(0)
     }
 
-    /// Direct read of an auto-global by registration index: hits a direct cached
-    /// pointer/slot or pre-initialized array.
+    /// Direct read of an auto-global by registration index.
     #[inline]
     pub fn get_auto_global(&mut self, idx: usize) -> Value {
-        if let Some(slot) = self.ext.auto_globals.cached_slots[idx] {
-            let g = self.globals.borrow();
-            if let Some(slot_val) = g.slots.get(slot as usize) {
-                return match slot_val.as_opt() {
-                    Some(val) => val.deref(),
-                    None => Value::Null,
-                };
+        if self.ext.auto_globals.armed[idx].is_none() {
+            if let Some(val) = self.globals.symtab_get(AUTO_GLOBAL_NAMES[idx]) {
+                return val.deref();
             }
         }
         self.init_and_get_auto_global(idx)
     }
 
-    /// Initializes and fetches an auto-global by index, caching its slot index
-    /// and pre-initializing an array if not yet set in globals.
+    /// Initializes and fetches an auto-global by index, pre-initializing an
+    /// array if not yet set in globals.
     #[cold]
     pub fn init_and_get_auto_global(&mut self, idx: usize) -> Value {
-        if let Some(slot) = self.ext.auto_globals.cached_slots[idx] {
-            let g = self.globals.borrow();
-            if let Some(slot_val) = g.slots.get(slot as usize) {
-                return match slot_val.as_opt() {
-                    Some(val) => val.deref(),
-                    None => Value::Null,
-                };
-            }
-        }
         let name = AUTO_GLOBAL_NAMES[idx];
         self.create_armed_auto_global(idx);
-        let mut g = self.globals.borrow_mut();
-        if let Some(slot) = g.find(name) {
-            self.ext.auto_globals.cached_slots[idx] = Some(slot);
-            return match g.slots[slot as usize].as_opt() {
-                Some(v) => v.deref(),
-                None => Value::Null,
-            };
+        if let Some(v) = self.globals.symtab_get(name) {
+            return v.deref();
         }
-        let slot = g.find_or_add(name);
         if idx == SESSION {
             // ext/session registers `$_SESSION` without creating it
             // (`zend_register_auto_global(..., 0, NULL)`): it exists only
             // once a session starts, and reads before that are undefined.
-            self.ext.auto_globals.cached_slots[idx] = Some(slot);
             return Value::Null;
         }
         let arr = if idx == 0 {
@@ -245,8 +210,9 @@ impl Vm {
         } else {
             Value::Array(ZArray::new())
         };
-        g.slots[slot as usize] = arr.clone();
-        self.ext.auto_globals.cached_slots[idx] = Some(slot);
+        let _ = self
+            .globals
+            .symtab_set(php_runtime::ZStr::from(name), arr.clone());
         if idx == 0 && self.ext.auto_globals.get_array.is_none() {
             self.ext.auto_globals.get_array = Some(arr.clone());
         }

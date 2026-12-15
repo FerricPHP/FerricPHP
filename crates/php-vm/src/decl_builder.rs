@@ -37,12 +37,13 @@ use crate::class::{AttributeInfo, ClassDecl, ClassKind, PropDecl};
 use crate::compiler::attrs::target;
 use crate::compiler::decl::is_superglobal_or_globals;
 use crate::compiler::{
-    CResult, ClassCtx, CompileError, CompileOptions, CompiledUnit, Compiler, FxMap, UnitMeta,
+    CResult, ClassCtx, CompileError, CompileOptions, CompiledUnit, Compiler, FnCtx, FnKind, FxMap,
+    UnitMeta,
 };
 use crate::func::{self, flags, ClosureUse, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo, StaticVarDecl};
 use crate::types::mask;
-use crate::zend_compile::{concat_names, DeclRecorder, FnRecord, NsCtx};
+use crate::zend_compile::{concat_names, DeclRecorder, FnRecord};
 use php_runtime::{Value, ZStr};
 
 /// One function-shaped record's built artifacts: the host the unit table
@@ -544,11 +545,23 @@ fn build_fn_host_inner(
         let default_expr = match &p.default {
             Some(d) => {
                 compiler.check_const_expr(d, true)?;
+                // `CG(active_op_array)` is this function while compiling its
+                // parameter defaults, so `__FUNCTION__` / `__METHOD__` inside
+                // non-folded defaults (`new C(__FUNCTION__)`) resolve to it.
+                let kind = if matches!(node, FnAst::Func(_)) {
+                    FnKind::Function
+                } else {
+                    FnKind::Closure
+                };
+                let mut fn_ctx = Box::new(FnCtx::empty(kind));
+                fn_ctx.func_name = ZStr::from(host_name(record));
+                compiler.fns.push(fn_ctx);
                 let saved_subst = std::mem::replace(&mut compiler.no_const_subst, true);
                 let saved_pd = std::mem::replace(&mut compiler.in_param_default, true);
                 let r = compiler.const_expr(d);
                 compiler.in_param_default = saved_pd;
                 compiler.no_const_subst = saved_subst;
+                compiler.fns.pop();
                 Some(r?)
             }
             None => None,
@@ -761,11 +774,6 @@ struct DeclWalker<'a, 'c, 'src> {
     built_classes: Vec<Option<Rc<ClassDecl>>>,
     /// Attributes of attributed `const` statements, in statement order.
     const_attributes: Vec<Rc<Vec<AttributeInfo>>>,
-    /// Current namespace and `use` imports (mirrored from `zend_compile.rs`).
-    ns: NsCtx,
-    /// Set whenever `ns` changes so `sync_ns` avoids rebuilding the replay
-    /// compiler's `FxMap`s before every declaration in the same namespace.
-    ns_dirty: bool,
     /// Enclosing declaration bodies' own tables; empty at file/namespace top
     /// level (where the unit table itself is the scope).
     scopes: Vec<Rc<DeclTable>>,
@@ -807,8 +815,6 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
             built_fns: (0..recorder.functions.len()).map(|_| None).collect(),
             built_classes: (0..recorder.classes.len()).map(|_| None).collect(),
             const_attributes: Vec::with_capacity(recorder.const_attributes.len()),
-            ns: NsCtx::default(),
-            ns_dirty: false,
             scopes: Vec::new(),
             at_top_level: true,
             decl_starts,
@@ -828,28 +834,6 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
         let idx = self.class_by_start.get_mut(&start)?.pop_front()?;
         self.remaining_decls -= 1;
         Some(idx)
-    }
-
-    /// Mirrors `self.ns` into the replay compiler's namespace and import maps
-    /// only when `self.ns` changed since the last sync.
-    fn sync_ns(&mut self) {
-        if !self.ns_dirty {
-            return;
-        }
-        self.ns_dirty = false;
-        self.compiler.namespace = self.ns.current.clone().unwrap_or_default();
-        self.compiler.class_uses.clear();
-        for (k, v) in self.ns.imports.iter() {
-            self.compiler.class_uses.insert(k.clone(), v.clone());
-        }
-        self.compiler.fn_uses.clear();
-        for (k, v) in self.ns.imports_function.iter() {
-            self.compiler.fn_uses.insert(k.clone(), v.clone());
-        }
-        self.compiler.const_uses.clear();
-        for (k, v) in self.ns.imports_const.iter() {
-            self.compiler.const_uses.insert(k.clone(), v.clone());
-        }
     }
 
     fn has_decl_in_span(&self, lo: u32, hi: u32) -> bool {
@@ -943,7 +927,6 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
         let top_level = !is_anon && self.at_top_level;
         let anon_override = is_anon.then(|| self.recorder.classes[rec_idx].name.as_slice());
 
-        self.sync_ns();
         let mut decl = match self
             .compiler
             .build_class_decl(cd, is_anon, top_level, anon_override)
@@ -1057,92 +1040,6 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
         self.built_classes[rec_idx] = Some(decl_rc);
     }
 
-    /// Mirrors `compiler/stmt.rs::add_use`'s reserved-name check and
-    /// deprecation/non-compound-use warnings for standalone single-compile.
-    fn record_use_diagnostics(
-        &mut self,
-        kind: ast::UseKind,
-        full: &[u8],
-        alias: Option<&[u8]>,
-        line: u32,
-    ) {
-        let full = full.strip_prefix(b"\\").unwrap_or(full);
-        let short = match alias {
-            Some(a) => a.to_vec(),
-            None => {
-                if let Some(p) = full.iter().rposition(|&c| c == b'\\') {
-                    full[p + 1..].to_vec()
-                } else {
-                    if self.ns.current.is_none() {
-                        self.compiler.warnings.push((
-                            2,
-                            format!(
-                                "The use statement with non-compound name '{}' has no effect",
-                                String::from_utf8_lossy(full)
-                            ),
-                            line,
-                        ));
-                    }
-                    full.to_vec()
-                }
-            }
-        };
-        let lc = short.to_ascii_lowercase();
-        match kind {
-            ast::UseKind::Class => {
-                if crate::compiler::decl::is_reserved_class_name(&lc) {
-                    self.error = self
-                        .compiler
-                        .err::<()>(
-                            format!(
-                                "Cannot use {} as {} because '{}' is a special class name",
-                                String::from_utf8_lossy(full),
-                                String::from_utf8_lossy(&short),
-                                String::from_utf8_lossy(&short)
-                            ),
-                            line,
-                        )
-                        .err();
-                    return;
-                }
-                if matches!(lc.as_slice(), b"_" | b"let" | b"is") {
-                    self.compiler.warnings.push((
-                        8192,
-                        format!(
-                            "Using \"{}\" as a class name is deprecated",
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    ));
-                }
-            }
-            ast::UseKind::Function => {
-                if matches!(lc.as_slice(), b"let" | b"is") {
-                    self.compiler.warnings.push((
-                        8192,
-                        format!(
-                            "Using \"{}\" as a function name is deprecated since 8.6",
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    ));
-                }
-            }
-            ast::UseKind::Const => {
-                if short.len() <= 3 && matches!(lc.as_slice(), b"_" | b"let" | b"is") {
-                    self.compiler.warnings.push((
-                        8192,
-                        format!(
-                            "Using \"{}\" as a constant name is deprecated since 8.6",
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    ));
-                }
-            }
-        }
-    }
-
     fn finish_fn_host(
         &mut self,
         rec_idx: usize,
@@ -1150,7 +1047,6 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
         own: Rc<DeclTable>,
         class_name: Option<&ZStr>,
     ) {
-        self.sync_ns();
         let record = &self.recorder.functions[rec_idx];
         match build_fn_host(record, node, own.clone(), class_name, self.compiler) {
             Ok(host) => {
@@ -1172,11 +1068,11 @@ impl Visitor for DeclWalker<'_, '_, '_> {
         }
         match &s.kind {
             ast::StmtKind::Namespace { name, body } => {
-                self.ns = NsCtx {
-                    current: name.as_ref().map(|n| n.name.clone()),
-                    ..NsCtx::default()
-                };
-                self.ns_dirty = true;
+                self.compiler.namespace = name.as_ref().map(|n| n.name.clone()).unwrap_or_default();
+                self.compiler.class_uses.clear();
+                self.compiler.fn_uses.clear();
+                self.compiler.const_uses.clear();
+                self.compiler.seen_symbols.clear();
                 if let Some(b) = body {
                     for st in b {
                         self.visit_stmt(st);
@@ -1184,38 +1080,65 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                             return;
                         }
                     }
-                    self.ns = NsCtx::default();
-                    self.ns_dirty = true;
+                    self.compiler.namespace.clear();
+                    self.compiler.class_uses.clear();
+                    self.compiler.fn_uses.clear();
+                    self.compiler.const_uses.clear();
+                    self.compiler.seen_symbols.clear();
                 }
             }
             ast::StmtKind::Use { kind, uses } => {
                 for u in uses {
                     let alias = u.alias.as_ref().map(|a| &a.name[..]);
-                    self.record_use_diagnostics(*kind, &u.name.name, alias, u.span.line);
-                    if self.error.is_some() {
+                    if let Err(e) = self
+                        .compiler
+                        .add_use(*kind, &u.name.name, alias, u.span.line)
+                    {
+                        self.error = Some(e);
                         return;
                     }
-                    self.ns.add_use(*kind, u.name.name.clone(), alias);
                 }
-                self.ns_dirty = true;
             }
             ast::StmtKind::GroupUse { kind, prefix, uses } => {
                 for u in uses {
                     let k = kind.unwrap_or(u.kind);
                     let full = concat_names(&prefix.name, &u.name.name);
                     let alias = u.alias.as_ref().map(|a| &a.name[..]);
-                    self.record_use_diagnostics(k, &full, alias, u.span.line);
-                    if self.error.is_some() {
+                    if let Err(e) = self.compiler.add_use(k, &full, alias, u.span.line) {
+                        self.error = Some(e);
                         return;
                     }
-                    self.ns.add_use(k, full, alias);
                 }
-                self.ns_dirty = true;
             }
             ast::StmtKind::Function(fd) => {
                 let Some(rec_idx) = self.take_fn_record(fd.span.start) else {
                     return;
                 };
+                // `zend_compile_func_decl`: the unqualified name must not name
+                // a different function imported by `use function`.
+                let full_name = self.compiler.ns_prefixed_pub(&fd.name.name);
+                let lc = full_name.to_ascii_lowercase();
+                if self
+                    .compiler
+                    .fn_uses
+                    .get(&fd.name.name.to_ascii_lowercase())
+                    .is_some_and(|import| !import.eq_ignore_ascii_case(&lc))
+                {
+                    self.error = self
+                        .compiler
+                        .err::<()>(
+                            format!(
+                                "Cannot redeclare function {}() (previously declared as local import)",
+                                String::from_utf8_lossy(&full_name)
+                            ),
+                            fd.span.line,
+                        )
+                        .err();
+                    return;
+                }
+                self.compiler
+                    .register_seen_symbol(lc, crate::compiler::stmt::SYMBOL_FUNCTION);
+
                 let saved_top = std::mem::replace(&mut self.at_top_level, false);
                 let saved_classes = std::mem::take(&mut self.compiler.classes);
 
@@ -1251,8 +1174,15 @@ impl Visitor for DeclWalker<'_, '_, '_> {
             }
             ast::StmtKind::Const { consts, attributes } => {
                 self.walk_attrs(attributes);
-                self.sync_ns();
                 for c in consts {
+                    let full = self.compiler.ns_prefixed_pub(&c.name.name);
+                    if let Err(e) =
+                        self.compiler
+                            .check_const_decl_name(&c.name.name, &full, c.span.line)
+                    {
+                        self.error = Some(e);
+                        return;
+                    }
                     if let Err(e) = self.compiler.check_const_expr(&c.value, true) {
                         self.error = Some(e);
                         return;
@@ -1274,7 +1204,6 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                             .err();
                         return;
                     }
-                    self.sync_ns();
                     match self.compiler.attributes(attributes) {
                         Ok(list) => {
                             if let Err(e) = self.compiler.validate_attributes(
@@ -1446,7 +1375,8 @@ pub(crate) fn build_decls(
     let table = place_table(recorder, &fn_hosts, &classes, &walker.const_attributes);
     let hoisted_functions = hoisted_function_indices(recorder);
     let hoisted_classes = hoisted_class_indices(recorder, &classes);
-    let warnings = std::mem::take(&mut compiler.warnings);
+    let mut warnings = std::mem::take(&mut compiler.warnings);
+    warnings.extend_from_slice(&recorder.warnings);
 
     Ok(BuiltDecls {
         table,
@@ -1577,6 +1507,7 @@ mod tests {
             const_attributes: Vec::new(),
             closure_starts: vec![(10, 0), (20, 1)],
             anon_class_starts: vec![(30, 0)],
+            warnings: Vec::new(),
         };
         let hosts: Vec<Rc<UserFunction>> = (0..3).map(|i| dummy_host(&format!("h{i}"))).collect();
         let table = place_table(&recorder, &hosts, &[], &[]);
@@ -1603,6 +1534,7 @@ mod tests {
             const_attributes: Vec::new(),
             closure_starts: Vec::new(),
             anon_class_starts: Vec::new(),
+            warnings: Vec::new(),
         };
         let hosts: Vec<Rc<UserFunction>> = (0..2).map(|i| dummy_host(&format!("h{i}"))).collect();
         let _ = place_table(&recorder, &hosts, &[], &[]);
@@ -1620,6 +1552,7 @@ mod tests {
             const_attributes: Vec::new(),
             closure_starts: Vec::new(),
             anon_class_starts: Vec::new(),
+            warnings: Vec::new(),
         };
         assert_eq!(hoisted_function_indices(&recorder), vec![1, 2]);
     }

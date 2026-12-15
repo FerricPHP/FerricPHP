@@ -11,8 +11,8 @@ use crate::class::{Class, NameMap};
 use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
 use crate::opcode::Code;
+use php_runtime::Owned;
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
-use php_runtime::{Kind, Owned};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
 use std::cell::RefCell;
@@ -42,296 +42,13 @@ pub type VmResult<T> = Result<T, Throw>;
 /// ([`Vm::internal_class_names`]).
 pub(crate) type InternalClassNames = Rc<rustc_hash::FxHashSet<Vec<u8>>>;
 
-/// The names of a variable table's slots (`op_array->vars`).
-///
-/// Every frame of a function shares the compiled-variable names of its op
-/// array; a table copies them only when a variable is created at run time
-/// (`$$name`, `extract()`, the variables of an included file), as php-src
-/// builds a symbol table (`zend_rebuild_symbol_table`) only then. The
-/// names read as one slice either way (`Deref<Target = [ZStr]>`).
-#[derive(Default)]
-pub struct VarNames {
-    /// The op array whose compiled-variable names are the slots' names,
-    /// while none was added at run time.
-    shared: Option<Rc<Code>>,
-    /// The table's own names, once a variable was added at run time
-    /// (empty while `shared` is set).
-    owned: Vec<ZStr>,
-}
-
-impl VarNames {
-    /// The compiled-variable names of `code`, shared with it.
-    #[must_use]
-    pub fn shared(code: &Rc<Code>) -> Self {
-        VarNames {
-            shared: Some(code.clone()),
-            owned: Vec::new(),
-        }
-    }
-
-    /// Makes the names those of `code`'s compiled variables again, keeping
-    /// a small owned buffer for the next run-time copy.
-    fn share(&mut self, code: &Rc<Code>) {
-        // A recycled frame of the same function still shares them
-        // (`Frame::clear_for_reuse`): no reference count to move.
-        if !self.shared.as_ref().is_some_and(|c| Rc::ptr_eq(c, code)) {
-            self.shared = Some(code.clone());
-        }
-        self.owned.clear();
-    }
-
-    /// Drops all names; a small owned buffer keeps its capacity for reuse.
-    /// Inline, and a no-op on names already dropped: every recycled frame
-    /// calls it on its return.
-    #[inline]
-    fn clear(&mut self) {
-        clear_opt(&mut self.shared);
-        clear_frame_buffer(&mut self.owned);
-    }
-
-    /// The names as a list this table owns, copying shared ones first
-    /// (once per table, like php-src's symbol-table rebuild).
-    pub fn to_mut(&mut self) -> &mut Vec<ZStr> {
-        if let Some(code) = self.shared.take() {
-            self.owned.clear();
-            self.owned.extend_from_slice(&code.cv_names);
-        }
-        &mut self.owned
-    }
-
-    /// The capacity of the owned list (0 while the names are shared and
-    /// no buffer is kept).
-    #[must_use]
-    pub fn capacity(&self) -> usize {
-        self.owned.capacity()
-    }
-}
-
-impl std::ops::Deref for VarNames {
-    type Target = [ZStr];
-
-    #[inline]
-    fn deref(&self) -> &[ZStr] {
-        match &self.shared {
-            Some(code) => &code.cv_names,
-            None => &self.owned,
-        }
-    }
-}
-
-impl std::fmt::Debug for VarNames {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
-/// Records slot `slot` of compiled variable `cv` (of `ncv`) in a frame's
-/// [`Frame::symtab_slots`]. The list stays empty (nothing allocated) while
-/// every variable is at its own index, as in a function's own table; the
-/// first one elsewhere fills in the ones before it.
-#[inline]
-fn record_slot(slots: &mut Vec<u32>, cv: usize, slot: u32, ncv: usize) {
-    if slots.is_empty() {
-        if slot as usize == cv {
-            return;
-        }
-        slots.reserve(ncv);
-        slots.extend((0..cv).map(|i| u32::try_from(i).unwrap_or(u32::MAX)));
-    }
-    slots.push(slot);
-}
-
-/// The attached table's slot of compiled variable `cv` named `name`: from
-/// `slots` (the frame's [`Frame::symtab_slots`]) when they are this
-/// table's, else by name.
-#[inline]
-fn mapped_slot(
-    slots: &[u32],
-    valid: bool,
-    st: &mut VarStore,
-    cv: usize,
-    name: &ZStr,
-) -> Option<u32> {
-    match slots.get(cv) {
-        Some(&s) if valid && (s as usize) < st.slots.len() => Some(s),
-        _ => st.find_cv_z(cv, name),
-    }
-}
-
-/// The attached table's slot of each compiled variable
-/// ([`FrameCold::symtab_slots`]) of a frame with the rare state `cold`,
-/// and the table they are of (null: none). On the field, so that the
-/// frame's slots stay free to change.
-#[inline]
-#[allow(clippy::borrowed_box, clippy::ref_option)] // the frame's field as it is
-fn symtab_map(cold: &Option<Box<FrameCold>>) -> (&[u32], *const RefCell<VarStore>) {
-    match cold {
-        Some(c) => (&c.symtab_slots, c.symtab_slots_of),
-        None => (&[], std::ptr::null()),
-    }
-}
-
-/// Whether `a` and `b` are the same handle (or equal scalars): a frame's
-/// compiled variable that already holds its symbol-table slot's value.
-#[inline]
-fn same_handle(a: &Value, b: &Value) -> bool {
-    use php_runtime::ty;
-    // Undefined and null are one; the booleans are their type; any other
-    // type is the same value or handle when the value words are equal
-    // (a float by its bits).
-    let (ta, tb) = (a.ty(), b.ty());
-    if ta <= ty::NULL && tb <= ty::NULL {
-        return true;
-    }
-    ta == tb && (ta <= ty::TRUE || a.word() == b.word())
-}
-
-/// A variable table (symbol table): compiled variables plus dynamically
-/// created ones.
-#[derive(Debug, Default)]
-pub struct VarStore {
-    /// Values (`None` = undefined).
-    pub slots: Vec<Value>,
-    /// Names, parallel to `slots`.
-    pub names: VarNames,
-    index: Option<NameMap<u32>>,
-}
-
-impl VarStore {
-    /// A store for variables with the given names (its own copy).
-    pub fn with_names(names: &[ZStr]) -> Self {
-        VarStore {
-            slots: vec![Value::UNDEF; names.len()],
-            names: VarNames {
-                shared: None,
-                owned: names.to_vec(),
-            },
-            index: None,
-        }
-    }
-
-    /// A store for the compiled variables of `code`, sharing their names
-    /// with the op array (a php-src frame reads `op_array->vars`).
-    #[must_use]
-    pub fn for_code(code: &Rc<Code>) -> Self {
-        VarStore {
-            slots: vec![Value::UNDEF; code.cv_names.len()],
-            names: VarNames::shared(code),
-            index: None,
-        }
-    }
-
-    fn build_index(&mut self) {
-        if self.index.is_none() {
-            let mut m = NameMap::default();
-            m.reserve(self.names.len());
-            for (i, n) in self.names.iter().enumerate() {
-                m.insert(n.clone(), u32::try_from(i).unwrap_or(0));
-            }
-            self.index = Some(m);
-        }
-    }
-
-    /// Finds a variable slot by name.
-    pub fn find(&mut self, name: &[u8]) -> Option<u32> {
-        let p = if self.names.len() < 8 {
-            self.names
-                .iter()
-                .position(|n| n.as_bytes() == name)
-                .map(|p| u32::try_from(p).unwrap_or(0))
-        } else {
-            self.build_index();
-            self.index.as_ref().and_then(|m| m.get(name).copied())
-        };
-        if let Some(idx) = p {
-            if self.slots.len() <= idx as usize {
-                self.slots
-                    .resize(self.names.len().max(idx as usize + 1), Value::UNDEF);
-            }
-        }
-        p
-    }
-
-    /// The slot of compiled variable `cv`, named `name`: `cv` itself when
-    /// the table's names line up with the op array's there (every
-    /// function's own table), else [`VarStore::find`] by name.
-    #[inline]
-    pub fn find_cv(&mut self, cv: usize, name: &[u8]) -> Option<u32> {
-        if self.names.get(cv).is_some_and(|n| n.as_bytes() == name) {
-            if self.slots.len() <= cv {
-                self.slots
-                    .resize(self.names.len().max(cv + 1), Value::UNDEF);
-            }
-            if let Ok(i) = u32::try_from(cv) {
-                return Some(i);
-            }
-        }
-        self.find(name)
-    }
-
-    /// [`VarStore::find_cv`] for a name that is usually the very string
-    /// the table holds (the op array's own `cv_names`): compared by
-    /// pointer before by bytes.
-    #[inline]
-    pub fn find_cv_z(&mut self, cv: usize, name: &ZStr) -> Option<u32> {
-        if self
-            .names
-            .get(cv)
-            .is_some_and(|n| ZStr::ptr_eq(n, name) || n.as_bytes() == name.as_bytes())
-        {
-            if self.slots.len() <= cv {
-                self.slots
-                    .resize(self.names.len().max(cv + 1), Value::UNDEF);
-            }
-            if let Ok(i) = u32::try_from(cv) {
-                return Some(i);
-            }
-        }
-        self.find(name.as_bytes())
-    }
-
-    /// [`VarStore::find_cv`], creating the slot when the name is missing.
-    #[inline]
-    pub fn find_or_add_cv(&mut self, cv: usize, name: &[u8]) -> u32 {
-        match self.find_cv(cv, name) {
-            Some(i) => i,
-            None => self.find_or_add(name),
-        }
-    }
-
-    /// Finds or creates a variable slot by name.
-    pub fn find_or_add(&mut self, name: &[u8]) -> u32 {
-        if let Some(i) = self.find(name) {
-            return i;
-        }
-        let i = u32::try_from(self.slots.len()).unwrap_or(0);
-        self.slots.push(Value::UNDEF);
-        let z = ZStr::from(name);
-        self.names.to_mut().push(z.clone());
-        if let Some(m) = &mut self.index {
-            m.insert(z, i);
-        }
-        i
-    }
-
-    /// The variables as the array a `$GLOBALS` read yields
-    /// (`ZEND_FETCH_GLOBALS` -> `zend_proptable_to_symtable(.., 1)`):
-    /// undefined slots (php-src's UNDEF `INDIRECT` entries) are skipped, a
-    /// reference only the table holds (refcount 1) is copied as its value
-    /// (`zend_array_dup_value`), and canonical numeric names such as
-    /// `${'1'}` become integer keys (`ZEND_HANDLE_NUMERIC`).
-    pub fn to_array(&self) -> HashTable {
-        let mut t = HashTable::new();
-        for (n, v) in self.names.iter().zip(&self.slots) {
-            let Some(v) = v.as_opt() else { continue };
-            let v = match v.kind() {
-                Kind::Reference(r) if r.refcount() == 1 => r.get(),
-                _ => v.clone(),
-            };
-            t.insert(php_runtime::ArrayKey::from_zstr(n), v);
-        }
-        t
-    }
+/// Monotonic per-request identifier (used by per-request caches such as
+/// `include/reuse.rs` to identify a VM / request without depending on pointer
+/// identity).
+pub(crate) fn next_request_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// State of a finally block in a frame.
@@ -1362,33 +1079,6 @@ pub struct FrameStack {
     #[allow(clippy::vec_box)] // the boxes are the point: frames that never move
     vec: Vec<Box<Frame>>,
     live: usize,
-    /// One more than the index of the newest frame of the global scope
-    /// (`Vm::global_scope_top`) as the last walk down the stack found it;
-    /// `0`, none known. php-src has the attached global frame at hand
-    /// (`EG(symbol_table)`'s `IS_INDIRECT` slots point at its CVs); this
-    /// is the stack's memory of it, so that a `global` statement run
-    /// several calls above it does not walk the frames below each time
-    /// ([`FrameStack::hinted_global_top`] proves it in O(1)).
-    ///
-    /// It is cleared by every method that can place a frame of the global
-    /// scope on the stack (a `Main` frame, or one sharing the global
-    /// table: `push`, `push_box`, `insert`, `extend`, `splice`) or move
-    /// live frames below others (`drain`, `split_off`), and by `clear`.
-    /// The methods that only take frames off (the returns' `pop_returned`,
-    /// `leave_released`, `pop_cleared_top`, ...) and the call protocol's
-    /// pushes (`enter_pooled`, `push_in_place`, `push_builtin*`, and
-    /// `push_boxed` of a generator's frame) leave it: those pushes place
-    /// only function, builtin or generator frames, whose variable store
-    /// is their own or `empty_vars` (`Frame::reinit_for_call`,
-    /// `Frame::ready_builtin`, `Frame::clear_for_reuse` never keep a
-    /// shared store), never the global table, and never of kind `Main`.
-    /// So while it is set, the frames below the remembered one are those
-    /// the walk saw, all of the global scope: had one of them gone, the
-    /// remembered index would have been popped too, and only those
-    /// non-global pushes could have put a frame there again. Hence
-    /// `hinted_global_top` only checks the remembered frame and the one
-    /// above it. A `Cell`: the walk refreshes it through `&self`.
-    global_top: std::cell::Cell<usize>,
 }
 
 impl Drop for FrameStack {
@@ -1404,7 +1094,6 @@ impl FrameStack {
         Self {
             vec: Vec::with_capacity(128),
             live: 0,
-            global_top: std::cell::Cell::new(0),
         }
     }
 
@@ -1412,57 +1101,7 @@ impl FrameStack {
         Self {
             vec: Vec::with_capacity(cap),
             live: 0,
-            global_top: std::cell::Cell::new(0),
         }
-    }
-
-    /// The newest frame of the global scope and its index, from
-    /// [`FrameStack::global_top`]'s memory, when it is proven still to be
-    /// that frame: it shares the global table `globals`, and the frame
-    /// above it, if any, is not of the global scope (neither `Main` nor
-    /// sharing `globals`). `None` when nothing is remembered or the proof
-    /// fails: the caller walks ([`Vm::global_scope_top`]).
-    ///
-    /// The frames below it need no look (see `global_top`): the walk that
-    /// set the memory found them all of the global scope, and they are
-    /// still there. The remembered frame's own test is the strict one
-    /// (its store is `globals`, not only a `Main` kind): a table replaced
-    /// since (the request reset) fails it.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per warm `global` bind
-    pub(crate) fn hinted_global_top(
-        &self,
-        globals: *const RefCell<VarStore>,
-    ) -> Option<(usize, &Frame)> {
-        let h = self.global_top.get();
-        let live = self.as_slice();
-        let t = h.checked_sub(1)?;
-        let f = live.get(t)?;
-        if !std::ptr::eq(Rc::as_ptr(&f.vars_store), globals) {
-            return None;
-        }
-        let above_global = live.get(h).is_some_and(|n| {
-            n.kind == FrameKind::Main || std::ptr::eq(Rc::as_ptr(&n.vars_store), globals)
-        });
-        if above_global {
-            return None;
-        }
-        Some((t, &**f))
-    }
-
-    /// Remembers `top` as the newest frame of the global scope (the walk's
-    /// result, [`Vm::global_scope_top`]), or that there is none.
-    #[inline]
-    pub(crate) fn remember_global_top(&self, top: Option<usize>) {
-        self.global_top.set(top.map_or(0, |t| t + 1));
-    }
-
-    /// Forgets the newest frame of the global scope (a frame that may be
-    /// of the global scope was placed, or live frames moved).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a store
-    fn forget_global_top(&self) {
-        self.global_top.set(0);
     }
 
     #[inline(always)]
@@ -1554,7 +1193,6 @@ impl FrameStack {
         if crate::callstats::enabled() {
             crate::callstats::note_frame(frame.code(), frame.kind());
         }
-        self.forget_global_top();
         if self.live < self.vec.len() {
             *self.vec[self.live] = frame;
         } else {
@@ -1601,7 +1239,6 @@ impl FrameStack {
     /// released frames kept for the next calls stay, one place up.
     #[inline]
     pub(crate) fn push_box(&mut self, frame: Box<Frame>) {
-        self.forget_global_top();
         self.vec.insert(self.live, frame);
         self.vec[self.live].slots.activate();
         self.live += 1;
@@ -1630,7 +1267,6 @@ impl FrameStack {
 
     #[inline]
     pub fn clear(&mut self) {
-        self.forget_global_top();
         for i in (0..self.live).rev() {
             self.vec[i].slots.deactivate();
         }
@@ -1704,17 +1340,12 @@ impl FrameStack {
     /// in its released state (that of [`Frame::clear_for_reuse`]); the
     /// function and its name are not set.
     #[inline]
-    pub(crate) fn push_builtin(
-        &mut self,
-        empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
-    ) -> &mut Frame {
+    pub(crate) fn push_builtin(&mut self, empty_code: &Rc<Code>) -> &mut Frame {
         let idx = self.live;
         if idx < self.vec.len() {
-            self.vec[idx].ready_builtin_bare(empty_code, empty_vars);
+            self.vec[idx].ready_builtin_bare(empty_code);
         } else {
-            self.vec
-                .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
+            self.vec.push(Box::new(Frame::empty_builtin(empty_code)));
         }
         self.vec[idx].slots.activate();
         self.live = idx + 1;
@@ -1730,17 +1361,15 @@ impl FrameStack {
     pub(crate) fn push_builtin_for(
         &mut self,
         empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
         b: &Rc<crate::func::Builtin>,
         named: bool,
     ) -> &mut Frame {
         let idx = self.live;
         if idx >= self.vec.len() {
             std::hint::cold_path();
-            self.vec
-                .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
+            self.vec.push(Box::new(Frame::empty_builtin(empty_code)));
         }
-        self.vec[idx].ready_builtin(empty_code, empty_vars, b, named);
+        self.vec[idx].ready_builtin(empty_code, b, named);
         self.vec[idx].slots.activate();
         self.live = idx + 1;
         &mut self.vec[idx]
@@ -1749,15 +1378,11 @@ impl FrameStack {
     /// Releases the builtin frame on top of the stack in place
     /// ([`Frame::clear_builtin_for_reuse`]), keeping it in the pool.
     #[inline]
-    pub(crate) fn release_builtin_top(
-        &mut self,
-        empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
-    ) {
+    pub(crate) fn release_builtin_top(&mut self, empty_code: &Rc<Code>) {
         if self.live > 0 {
             self.live -= 1;
             self.vec[self.live].slots.release_block_all();
-            self.vec[self.live].clear_builtin_for_reuse(empty_code, empty_vars);
+            self.vec[self.live].clear_builtin_for_reuse(empty_code);
         }
     }
 
@@ -1811,11 +1436,11 @@ impl FrameStack {
     /// the buffers of an earlier user call ([`FrameStack::push_builtin`]),
     /// give those back too and share `empty_vars` again: they own what a
     /// builtin frame built afresh owns, and nothing more.
-    pub fn drop_pool(&mut self, empty_vars: &Rc<RefCell<VarStore>>) {
+    pub fn drop_pool(&mut self) {
         self.vec.truncate(self.live);
         for f in &mut self.vec {
             if f.kind == FrameKind::Builtin {
-                f.shrink_builtin(empty_vars);
+                f.shrink_builtin();
             }
         }
     }
@@ -1837,7 +1462,6 @@ impl FrameStack {
             std::ops::Bound::Unbounded => self.live,
         };
         let count = end.saturating_sub(start);
-        self.forget_global_top();
         self.live = self.live.saturating_sub(count);
         self.vec.drain(start..end)
     }
@@ -1846,7 +1470,6 @@ impl FrameStack {
     /// [`FrameStack::split_off`]), each in the place of the released frame
     /// kept at its depth, as [`FrameStack::push`] puts a frame there.
     pub fn extend<I: IntoIterator<Item = Box<Frame>>>(&mut self, iter: I) {
-        self.forget_global_top();
         for f in iter {
             if self.live < self.vec.len() {
                 self.vec[self.live] = f;
@@ -1867,7 +1490,6 @@ impl FrameStack {
             return Vec::new();
         }
         let count = self.live - at;
-        self.forget_global_top();
         // Top-down: each frame's block is its stack's top as it goes.
         for i in (at..self.live).rev() {
             self.vec[i].slots.deactivate();
@@ -1888,7 +1510,6 @@ impl FrameStack {
             return Vec::new();
         }
         let count = self.live - at;
-        self.forget_global_top();
         self.live = at;
         let mut taken: Vec<Box<Frame>> = self.vec.drain(at..(at + count)).collect();
         for f in &mut taken {
@@ -1904,7 +1525,6 @@ impl FrameStack {
         R: std::ops::RangeBounds<usize>,
         I: IntoIterator<Item = Box<Frame>>,
     {
-        self.forget_global_top();
         self.vec.truncate(self.live);
         let removed: Vec<Box<Frame>> = self.vec.splice(range, replace_with).collect();
         self.live = self.vec.len();
@@ -1912,7 +1532,6 @@ impl FrameStack {
     }
 
     pub fn insert(&mut self, index: usize, element: Frame) {
-        self.forget_global_top();
         self.vec.truncate(self.live);
         self.vec.insert(index, Box::new(element));
         self.live += 1;
@@ -2057,11 +1676,7 @@ impl std::ops::IndexMut<usize> for FrameStack {
 impl From<Vec<Box<Frame>>> for FrameStack {
     fn from(v: Vec<Box<Frame>>) -> Self {
         let live = v.len();
-        Self {
-            vec: v,
-            live,
-            global_top: std::cell::Cell::new(0),
-        }
+        Self { vec: v, live }
     }
 }
 
@@ -2091,13 +1706,6 @@ pub struct FrameCold {
     /// this frame (`ZEND_BEGIN_SILENCE`), restored when an exception
     /// leaves them.
     pub silence_saved: Vec<i64>,
-    /// The attached table's slot of each compiled variable, as
-    /// [`Frame::attach_symbol_table`] found them, for the table at
-    /// `symtab_slots_of` (a table's slots never move while it lives): an
-    /// included file's variables are not where the global table has its
-    /// names, and each synchronisation would look them up by name.
-    pub(crate) symtab_slots: Vec<u32>,
-    pub(crate) symtab_slots_of: *const RefCell<VarStore>,
 }
 
 impl Default for FrameCold {
@@ -2107,8 +1715,6 @@ impl Default for FrameCold {
             generator: None,
             pending_exc: None,
             silence_saved: Vec::new(),
-            symtab_slots: Vec::new(),
-            symtab_slots_of: std::ptr::null(),
         }
     }
 }
@@ -2121,8 +1727,6 @@ impl FrameCold {
             && self.generator.is_none()
             && self.pending_exc.is_none()
             && self.silence_saved.is_empty()
-            && self.symtab_slots.is_empty()
-            && self.symtab_slots_of.is_null()
     }
 }
 
@@ -2639,10 +2243,6 @@ pub struct Frame {
     /// A `Cell`: [`Frame::vars`] marks the store as looked at
     /// (`VARS_USED`) through a shared borrow.
     call_info: std::cell::Cell<u32>,
-    /// Variables / attached symbol table. Reached through [`Frame::vars`],
-    /// which marks the store as looked at (`call_info::VARS_USED`); only
-    /// the frame's own readying and release read the field itself.
-    vars_store: Rc<RefCell<VarStore>>,
     /// Arguments as passed (positional; `None` = skipped, or already moved
     /// into its compiled variable when the frame was pushed).
     args: Vec<Value>,
@@ -2867,22 +2467,6 @@ pub fn user_fn(func: Option<&Func>) -> Option<&Rc<UserFunction>> {
     }
 }
 
-/// What the shared compiled-variable names of a frame's variable store
-/// (`VarNames::shared`) are, as [`Frame::clear_for_reuse`] found them, so
-/// that the rest of the release goes back to the store only to change
-/// them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SharedNames {
-    /// Not looked at.
-    Unknown,
-    /// None.
-    None,
-    /// Those of the frame's code.
-    Code,
-    /// Those of another code.
-    Other,
-}
-
 /// Keep small call buffers allocation-free without retaining exceptional frame sizes.
 ///
 /// An empty buffer is left alone: `Vec::clear` of an empty vector still
@@ -3062,23 +2646,6 @@ fn is_counted(v: &Value) -> bool {
     )
 }
 
-/// Empties `v` and fills it with `n` values made by `make` (the
-/// temporaries, iterators, finally slots and compiled variables of one
-/// function, in a pooled frame buffer that usually has the capacity
-/// already).
-#[inline]
-pub(crate) fn refill_with<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
-    // A recycled buffer is usually empty already (see `clear_frame_buffer`).
-    if !v.is_empty() {
-        v.clear();
-    }
-    if n != 0 {
-        // `resize_with` stores the length once, after the loop; a `push`
-        // per element stored it every time (~9 instructions an element).
-        v.resize_with(n, make);
-    }
-}
-
 /// Cuts or grows `v`, whose elements are all in their released state, to
 /// `n` elements, making the new ones with `make`: the ones kept are not
 /// written ([`Frame::reinit_for_call`]). When the frame has room for `n`
@@ -3244,14 +2811,6 @@ impl std::fmt::Debug for CodeHandle {
 // these, so that a later stage can move them into a block header on the
 // VM stack.
 impl Frame {
-    /// The frame's variable store (see `perf/REDESIGN-FRAMES.md`, header
-    /// view).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field access
-    pub(crate) fn vars_store(&self) -> &Rc<RefCell<VarStore>> {
-        &self.vars_store
-    }
-
     /// The slots and the argument buffer at once (arguments are moved
     /// from the buffer into the compiled variables).
     #[inline(always)]
@@ -3894,22 +3453,6 @@ impl Frame {
         self.cold.get_or_insert_with(Box::default)
     }
 
-    /// The variable store (the attached symbol table, or the frame's
-    /// own). Marks it as looked at: what the caller does with the handle
-    /// is not followed.
-    #[inline]
-    pub fn vars(&self) -> &Rc<RefCell<VarStore>> {
-        self.set_info(call_info::VARS_USED, true);
-        &self.vars_store
-    }
-
-    /// Replaces the variable store, returning the old one.
-    #[inline]
-    pub fn set_vars(&mut self, vars: Rc<RefCell<VarStore>>) -> Rc<RefCell<VarStore>> {
-        self.set_info(call_info::VARS_USED, true);
-        std::mem::replace(&mut self.vars_store, vars)
-    }
-
     /// Whether the frame carries the rare state ([`FrameCold`]).
     #[inline]
     #[must_use]
@@ -3985,8 +3528,6 @@ impl Frame {
             c.generator = None;
             c.pending_exc = None;
             clear_frame_buffer(&mut c.silence_saved);
-            clear_frame_buffer(&mut c.symtab_slots);
-            c.symtab_slots_of = std::ptr::null();
         }
         self.set_info(call_info::COLD, false);
     }
@@ -4007,12 +3548,7 @@ impl Frame {
             iters: Vec::with_capacity(4),
             fins: Vec::with_capacity(2),
             calls: Vec::with_capacity(4),
-            call_info: std::cell::Cell::new(call_info::VARS_USED),
-            vars_store: Rc::new(RefCell::new(VarStore {
-                slots: Vec::with_capacity(8),
-                names: VarNames::default(),
-                index: None,
-            })),
+            call_info: std::cell::Cell::new(0),
             args: Vec::with_capacity(8),
             this: None,
             closure: None,
@@ -4062,14 +3598,6 @@ impl Frame {
         clear_frame_buffer(&mut self.calls);
         self.slots.clear_cvs_buffer();
         self.set_info(call_info::HAS_SYMBOL_TABLE, false);
-        if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            clear_frame_buffer(&mut vs.slots);
-            vs.names.clear();
-            vs.index = None;
-        } else {
-            drop(self.set_vars(Rc::new(RefCell::new(VarStore::default()))));
-        }
         self.clear_cold_named();
         clear_frame_buffer(&mut self.args);
         self.clear_this();
@@ -4124,48 +3652,14 @@ impl Frame {
     #[inline]
     pub fn clear_for_reuse(&mut self, empty_code: &Rc<Code>) {
         self.clear_slots_for_reuse();
-        let shared = if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            clear_frame_buffer(&mut vs.slots);
-            // The shared names are dropped in `clear_rest_for_reuse`, with
-            // the function handles (`keeps_function`): they are the code's.
-            clear_frame_buffer(&mut vs.names.owned);
-            clear_opt(&mut vs.index);
-            match &vs.names.shared {
-                None => SharedNames::None,
-                Some(c) if Rc::ptr_eq(c, &self.code) => SharedNames::Code,
-                Some(_) => SharedNames::Other,
-            }
-        } else {
-            drop(self.set_vars(Rc::new(RefCell::new(VarStore::default()))));
-            SharedNames::None
-        };
-        self.clear_rest_for_reuse(empty_code, shared);
+        self.clear_rest_for_reuse(empty_code);
     }
 
-    /// [`Frame::clear_for_reuse`] of a builtin frame (the one
-    /// [`FrameStack::push_builtin`] readied), whose variable store is
-    /// either its own (kept from a pooled user frame, and emptied here) or
-    /// the shared `empty_vars`, which is kept as it is: a frame left
-    /// sharing it gets its own store from the next user call made in it
-    /// ([`Frame::reinit_same_call`], [`Frame::reinit_for_call`]).
     #[inline]
-    pub(crate) fn clear_builtin_for_reuse(
-        &mut self,
-        empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
-    ) {
+    pub(crate) fn clear_builtin_for_reuse(&mut self, empty_code: &Rc<Code>) {
         // Empty unless the handler used them: nothing to loop over.
         self.clear_slots_for_reuse();
-        if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            clear_frame_buffer(&mut vs.slots);
-            vs.names.clear();
-            clear_opt(&mut vs.index);
-        } else if !Rc::ptr_eq(&self.vars_store, empty_vars) {
-            drop(self.set_vars(empty_vars.clone()));
-        }
-        self.clear_rest_for_reuse(empty_code, SharedNames::Unknown);
+        self.clear_rest_for_reuse(empty_code);
     }
 
     /// Readies a pooled frame (released by [`Frame::clear_for_reuse`] or
@@ -4227,20 +3721,18 @@ impl Frame {
     pub(crate) fn ready_builtin(
         &mut self,
         empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
         b: &Rc<crate::func::Builtin>,
         named: bool,
     ) {
         let info = self.call_info.get();
         if php_runtime::hint::unexpected(info & call_info::BUILTIN_KEPT == 0) {
-            self.ready_builtin_cold(empty_code, empty_vars, b, named);
+            self.ready_builtin_cold(empty_code, b, named);
             return;
         }
         debug_assert_eq!(self.kind, FrameKind::Builtin);
         debug_assert!(Rc::ptr_eq(&self.code, empty_code) && !self.code_borrowed);
         debug_assert!(self.ufn.is_none() && !self.released_direct && !self.observer_hidden);
         debug_assert!(self.slots.tmps().is_empty() && self.slots.cvs().is_empty());
-        debug_assert_eq!(info & call_info::VARS_USED, 0);
         // `call->func = func`: the kept handle when it is `b`'s.
         let same = matches!(&self.func, Some(Func::Builtin(kept)) if Rc::ptr_eq(kept, b));
         if !same {
@@ -4295,11 +3787,10 @@ impl Frame {
     fn ready_builtin_cold(
         &mut self,
         empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
         b: &Rc<crate::func::Builtin>,
         named: bool,
     ) {
-        self.ready_builtin_bare(empty_code, empty_vars);
+        self.ready_builtin_bare(empty_code);
         if let Some(old) = self.set_func(Some(Func::Builtin(Rc::clone(b)))) {
             drop(old);
         }
@@ -4309,31 +3800,13 @@ impl Frame {
         }
     }
 
-    /// The readying of [`FrameStack::push_builtin`]: the builtin shape,
-    /// without a function or name (the generic call stores them, with
-    /// `$this`, the scopes and the rest it has). A kept builtin frame
-    /// gives its function and name up ([`Frame::forget_kept_builtin`]);
-    /// any other is cut to the shape ([`Frame::reinit_for_builtin`]). The
-    /// variable store's state is settled as [`Frame::ready_builtin`]'s.
     #[inline]
-    pub(crate) fn ready_builtin_bare(
-        &mut self,
-        empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
-    ) {
+    pub(crate) fn ready_builtin_bare(&mut self, empty_code: &Rc<Code>) {
         if self.has_info(call_info::BUILTIN_KEPT) {
             self.forget_kept_builtin();
             return;
         }
         self.reinit_for_builtin(empty_code);
-        if self.has_info(call_info::VARS_USED) {
-            self.ready_builtin_store(empty_vars);
-        }
-        // A user call's `HELD` (its `$this`, scopes, pending calls), which
-        // the user returns leave set to keep their one flags store: cleared
-        // when the fields are empty, so that the builtin's release tests
-        // the word alone. A method's `$this` and scopes readied for this
-        // call already (`prepare_method`) keep it set.
         if self.has_info(call_info::HELD)
             && self.this.is_none()
             && self.closure.is_none()
@@ -4354,12 +3827,6 @@ impl Frame {
         }
     }
 
-    /// Lets go of the function and name a kept builtin frame holds
-    /// (`call_info::BUILTIN_KEPT`) and clears the mark: before the frame
-    /// is readied for anything but a call of a builtin by
-    /// [`Frame::ready_builtin`] (a user call: [`Frame::reinit_same_call`];
-    /// the generic builtin call, which stores its own), and when the pool
-    /// is cut back ([`Frame::shrink_builtin`]).
     #[cold]
     #[inline(never)]
     fn forget_kept_builtin(&mut self) {
@@ -4368,45 +3835,6 @@ impl Frame {
             self.release_func();
         }
         release_name_field(&mut self.builtin_name);
-    }
-
-    /// The variable store of a frame being readied for a builtin whose
-    /// `call_info::VARS_USED` is set: cleared when the store is one a
-    /// builtin's release leaves as it is, so that the release need not
-    /// look at it ([`Frame::release_builtin`]'s one test). That is the
-    /// VM's shared empty store (never written through a builtin's frame;
-    /// a user call readied in the frame later gets a store of its own:
-    /// [`Frame::reinit_same_call`] finds it shared), or the frame's own
-    /// once it holds no value, own names or index, its slots (all
-    /// undefined) cut and the shared names forgotten, as
-    /// [`Frame::direct_releasable`] leaves a store whose bit it clears.
-    /// Any other store keeps the bit: the release then tests it as before
-    /// ([`Frame::holds_empty_store`]) and, holding something, takes the
-    /// full release.
-    #[cold]
-    #[inline(never)]
-    fn ready_builtin_store(&mut self, empty_vars: &Rc<RefCell<VarStore>>) {
-        let clean = if Rc::ptr_eq(&self.vars_store, empty_vars) {
-            true
-        } else if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            if vs.names.owned.is_empty()
-                && vs.index.is_none()
-                && vs.slots.iter().all(Value::is_undef)
-            {
-                // Every slot is undefined: cut without dropping.
-                forget_released(&mut vs.slots, 0);
-                clear_opt(&mut vs.names.shared);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if clean {
-            self.set_info(call_info::VARS_USED, false);
-        }
     }
 
     /// Empties `$this`, the closure, the scopes and the `__call` name of a
@@ -4437,17 +3865,13 @@ impl Frame {
         }
     }
 
-    /// The frame [`FrameStack::push_builtin`] appends when no pooled frame
-    /// is left: the frame `Frame::with_vars` makes for the empty op array,
-    /// built without allocating.
-    fn empty_builtin(empty_code: &Rc<Code>, empty_vars: &Rc<RefCell<VarStore>>) -> Self {
+    fn empty_builtin(empty_code: &Rc<Code>) -> Self {
         Frame {
             slots: FrameSlots::default(),
             iters: Vec::new(),
             fins: Vec::new(),
             calls: Vec::new(),
-            call_info: std::cell::Cell::new(call_info::VARS_USED),
-            vars_store: empty_vars.clone(),
+            call_info: std::cell::Cell::new(0),
             args: Vec::new(),
             this: None,
             closure: None,
@@ -4478,10 +3902,7 @@ impl Frame {
         }
     }
 
-    /// Gives back the buffers a live builtin frame kept from the pooled
-    /// frame it was readied in, and makes it share `empty_vars` again
-    /// ([`FrameStack::drop_pool`]).
-    fn shrink_builtin(&mut self, empty_vars: &Rc<RefCell<VarStore>>) {
+    fn shrink_builtin(&mut self) {
         fn shrink<T>(v: &mut Vec<T>) {
             if v.is_empty() && v.capacity() > 0 {
                 *v = Vec::new();
@@ -4506,13 +3927,6 @@ impl Frame {
         // The passed-argument buffer an earlier user call left behind.
         if self.args.iter().all(Value::is_undef) {
             self.args = Vec::new();
-        }
-        // Only a store of its own that holds nothing (one kept from a
-        // pooled frame, its slots cleared) is given back.
-        let own_and_empty = Rc::get_mut(&mut self.vars_store)
-            .is_some_and(|rc_mut| rc_mut.get_mut().slots.iter().all(Value::is_undef));
-        if own_and_empty {
-            drop(self.set_vars(empty_vars.clone()));
         }
     }
 
@@ -4545,7 +3959,7 @@ impl Frame {
     /// looked ([`SharedNames`]).
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every return
-    fn clear_rest_for_reuse(&mut self, empty_code: &Rc<Code>, shared: SharedNames) {
+    fn clear_rest_for_reuse(&mut self, empty_code: &Rc<Code>) {
         if self.has_info(call_info::COLD) {
             self.clear_cold_named();
         }
@@ -4557,30 +3971,7 @@ impl Frame {
         if self.has_info(call_info::COLD) || self.statics.is_some() {
             self.clear_rare_handles();
         }
-        if self.keeps_function() {
-            // The variable store's names stay shared with the kept code,
-            // which the next call of the same function shares again
-            // (`VarNames::share`); a different code replaces them
-            // (`reinit_same_call`, `reinit_for_call`). Known to be none or
-            // the code's already (the common case): the store is left alone.
-            if !matches!(shared, SharedNames::None | SharedNames::Code) {
-                if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-                    let names = &mut rc_mut.get_mut().names;
-                    if names
-                        .shared
-                        .as_ref()
-                        .is_some_and(|c| !Rc::ptr_eq(c, &self.code))
-                    {
-                        names.shared = None;
-                    }
-                }
-            }
-        } else {
-            if shared != SharedNames::None {
-                if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-                    clear_opt(&mut rc_mut.get_mut().names.shared);
-                }
-            }
+        if !self.keeps_function() {
             if self.func.is_some() {
                 self.release_func();
             }
@@ -4604,10 +3995,6 @@ impl Frame {
         self.observed = false;
         self.observer_hidden = false;
         self.direct = false;
-        // Both callers emptied the pending calls first
-        // (`clear_slots_for_reuse`), and everything else `HELD` stands for
-        // is released above; a kept builtin's handles too (`take_func`,
-        // `clear_rare_names`).
         self.set_info(
             call_info::PLAIN | call_info::CALLER_TAPED | call_info::HELD | call_info::BUILTIN_KEPT,
             false,
@@ -4616,71 +4003,18 @@ impl Frame {
         self.released_direct = false;
     }
 
-    /// Whether the frame's variable store is its own and holds nothing:
-    /// the store the last user call made in this pooled frame left (a
-    /// released frame keeps its store for the next one,
-    /// [`Frame::clear_for_reuse`]). A builtin's frame does not use it, and
-    /// there is nothing in it to release.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of `release_builtin`
-    fn holds_empty_store(&mut self) -> bool {
-        Rc::get_mut(&mut self.vars_store).is_some_and(|rc| {
-            let vs = rc.get_mut();
-            vs.slots.is_empty()
-                && vs.names.shared.is_none()
-                && vs.names.owned.is_empty()
-                && vs.index.is_none()
-        })
-    }
-
-    /// `zend_vm_stack_free_args` + `zend_vm_stack_free_call_frame` of the
-    /// builtin frame a pooled builtin call made current
-    /// ([`Frame::ready_builtin`]: the tape's `native_call_tail`,
-    /// `Vm::run_pooled_builtin`): the passed arguments are released and the
-    /// header's fields put back in their released state. The function and
-    /// its name stay, marked `call_info::BUILTIN_KEPT`, for the next
-    /// builtin call at this depth (C's frame keeps `func` too: the next
-    /// push overwrites it).
-    ///
-    /// One test of the flags word decides (`ZEND_DO_ICALL`'s
-    /// `call_info & (ZEND_CALL_HAS_EXTRA_NAMED_PARAMS | ...)`): with
-    /// nothing in [`call_info::BUILTIN_RELEASE_MASK`] set, the frame holds
-    /// no `$this`, scope, closure, statics, `__call` name or pending call
-    /// (`HELD`), its store is as the readying left it (`VARS_USED`), and it
-    /// has no rare state or symbol table. Otherwise the fields are tested
-    /// one by one ([`Frame::builtin_releasable`], what the release tested
-    /// on every call before: ~40 instructions), and `false`, having
-    /// released nothing, when the handler left more behind (a pending
-    /// call, a symbol table, an `@`, named arguments, a variable store that
-    /// holds something): the full release then runs.
-    ///
-    /// Always inline (its two callers, the tape's call and
-    /// `Vm::run_pooled_builtin`, run it once a call): out of line its
-    /// call, register saves and restores cost ~17 instructions a call.
-    ///
-    /// ref: `Zend/zend_vm_def.h` (`ZEND_DO_ICALL`), `Zend/zend_execute.h`
-    /// (`zend_vm_stack_free_args`, `zend_vm_stack_free_call_frame_ex`)
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    pub(crate) fn release_builtin(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
+    pub(crate) fn release_builtin(&mut self) -> bool {
         if php_runtime::hint::unexpected(
             self.call_info.get() & call_info::BUILTIN_RELEASE_MASK != 0,
-        ) && !self.builtin_releasable(empty_vars)
+        ) && !self.builtin_releasable()
         {
             return false;
         }
-        // The fields the flags word stands for, in debug builds (a field
-        // set without `HELD` would leak into the next call at this depth).
-        debug_assert!(self.builtin_releasable(empty_vars));
-        debug_assert!(
-            !self.has_info(call_info::VARS_USED)
-                || Rc::ptr_eq(&self.vars_store, empty_vars)
-                || self.holds_empty_store()
-        );
+        debug_assert!(self.builtin_releasable());
         // `zend_vm_stack_free_args`.
         clear_native_args(&mut self.args);
-        // The released state of the header's fields: stores, adjacent
-        // flags merged by the compiler. `func` and `builtin_name` are kept.
         self.ip = 0;
         self.ret = RetTarget::Discard;
         self.return_value = None;
@@ -4692,10 +4026,6 @@ impl Frame {
         self.direct = false;
         self.direct_argc = 0;
         self.released_direct = false;
-        // One read-modify-write: what the full test found empty (`HELD`),
-        // the store's mark (a store it took is one the next readying need
-        // not look at: the shared empty one or an empty own one), the
-        // return's bits, and the kept mark set.
         self.call_info.set(
             (self.call_info.get()
                 & !(call_info::HELD
@@ -4708,17 +4038,8 @@ impl Frame {
         true
     }
 
-    /// The field-by-field test of [`Frame::release_builtin`]: whether the
-    /// builtin's frame holds nothing but its function, name and passed
-    /// arguments, and a variable store the release leaves as it is.
-    ///
-    /// The store is the shared empty one in a frame only builtins used,
-    /// and the frame's own in one a user function was called in before
-    /// ([`Frame::holds_empty_store`]): in an application nearly every
-    /// frame is of the second kind, and refusing those sent every builtin
-    /// call of a request through the full release (62,700 of 64,400).
     #[inline(never)]
-    fn builtin_releasable(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
+    fn builtin_releasable(&mut self) -> bool {
         self.kind == FrameKind::Builtin
             && !self.has_info(call_info::HAS_SYMBOL_TABLE)
             && self.calls.is_empty()
@@ -4731,28 +4052,10 @@ impl Frame {
             && self.statics.is_none()
             && self.slots.tmps().is_empty()
             && self.slots.cvs().is_empty()
-            // The VM's shared empty store, or the frame's own that
-            // nothing reached (`vars_used`) or that is found empty: the
-            // one a user function's call left at this depth, which the
-            // next one takes again (releasing it here, through the full
-            // release, cost this call ~260 instructions and the next
-            // user call a new store).
-            && (Rc::ptr_eq(&self.vars_store, empty_vars)
-                || !self.has_info(call_info::VARS_USED)
-                || self.holds_empty_store())
     }
 
-    /// [`Frame::release_builtin`] of a builtin frame made by the generic
-    /// call (`Vm::call_builtin_impl`): an internal method called from
-    /// native code (`FilterIterator::valid()` for a `foreach`, ...) also
-    /// holds `$this`, its scope and called class, released here as
-    /// [`Frame::clear_builtin_for_reuse`] releases them (`$this` first).
-    /// The caller has taken the passed arguments out (`Vm::pop_frames_to`
-    /// releases them after the frame). `false`, having released nothing,
-    /// for a frame the handler left more in: the full release then runs.
-    /// (The full release cost each such call ~180 instructions.)
     #[inline]
-    pub(crate) fn release_native_call(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
+    pub(crate) fn release_native_call(&mut self) -> bool {
         if self.kind != FrameKind::Builtin
             || self.has_info(call_info::HAS_SYMBOL_TABLE)
             || !self.calls.is_empty()
@@ -4763,9 +4066,6 @@ impl Frame {
             || !self.slots.tmps().is_empty()
             || !self.slots.cvs().is_empty()
             || !self.args.is_empty()
-            || !(Rc::ptr_eq(&self.vars_store, empty_vars)
-                || !self.has_info(call_info::VARS_USED)
-                || self.holds_empty_store())
         {
             return false;
         }
@@ -4968,30 +4268,6 @@ impl Frame {
         if !same_code {
             self.set_code(code.clone());
         }
-        if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            if same_code {
-                for slot in &mut vs.slots {
-                    *slot = Value::UNDEF;
-                }
-            } else {
-                // Names kept shared with the previous code
-                // (`clear_for_reuse`) are not this code's:
-                // `attach_symbol_table` shares the new ones, and sizes the
-                // slots for them (a store's slots run parallel to its
-                // names: the previous code may have had more variables).
-                if !vs.slots.is_empty() {
-                    vs.slots.clear();
-                }
-                clear_opt(&mut vs.names.shared);
-            }
-        } else {
-            // A pooled frame last used by a builtin may still share the
-            // VM's `empty_vars` (`Frame::clear_builtin_for_reuse`): a
-            // function without compiled variables passes the size checks
-            // and must not write into that store.
-            drop(self.set_vars(Rc::new(RefCell::new(VarStore::default()))));
-        }
     }
 
     /// Re-initializes a pooled frame for a new user function call, leaving
@@ -5039,78 +4315,11 @@ impl Frame {
     /// every compiled variable undefined.
     pub fn reinit_for_user(&mut self, code: Rc<Code>, kind: FrameKind) {
         self.reinit_for_call(&code, kind);
-        let ncv = self.code.cv_names.len();
-        if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            vs.slots.clear();
-            vs.names.share(&code);
-            refill_with(&mut vs.slots, ncv, || Value::UNDEF);
-            // (The store has slots and names now: `ready_released_for`
-            // must look at it.)
-            self.set_info(call_info::VARS_USED, true);
-        } else {
-            let mut vs = VarStore::for_code(&code);
-            refill_with(&mut vs.slots, ncv, || Value::UNDEF);
-            drop(self.set_vars(Rc::new(RefCell::new(vs))));
-        }
     }
 
-    /// Creates a frame for `code` with its own variable store, whose
-    /// compiled-variable names are shared with the op array.
+    /// Creates a frame for `code`.
     pub fn new(code: Rc<Code>, kind: FrameKind) -> Self {
-        let vars = Rc::new(RefCell::new(VarStore::for_code(&code)));
-        Frame::with_vars(code, kind, vars, None)
-    }
-
-    /// Creates a frame sharing an existing variable store.
-    pub fn with_vars(
-        code: Rc<Code>,
-        kind: FrameKind,
-        vars: Rc<RefCell<VarStore>>,
-        _cv_map: Option<Rc<[u32]>>,
-    ) -> Self {
         let ncv = code.cv_names.len();
-        let symtab_attached = matches!(kind, FrameKind::Include | FrameKind::Eval);
-        // The main script's compiled variables get their symbol-table
-        // entries now, as `zend_attach_symbol_table` adds them to
-        // `EG(symbol_table)` when the script starts (php-src's
-        // `i_init_code_execute_data`): adding them on the first generic
-        // access instead would grow the global table mid-script, which
-        // `memory_get_usage()` sees (ext/openssl/tests/bug79881.phpt) and
-        // which would order them after variables created before that.
-        let add_names = symtab_attached || matches!(kind, FrameKind::Main);
-        let mut cvs = Vec::with_capacity(ncv);
-        // An attached frame's slots, as `attach_symbol_table` records them.
-        let mut symtab_slots = Vec::new();
-        let symtab_slots_of = if symtab_attached {
-            Rc::as_ptr(&vars)
-        } else {
-            std::ptr::null()
-        };
-        {
-            let mut st = vars.borrow_mut();
-            for name in &code.cv_names {
-                let val = if add_names {
-                    let slot = st.find_or_add(name.as_bytes());
-                    // The main script's slots too, though its table is
-                    // attached later (`attach_symbol_table` reuses the
-                    // list's room): recording them on the first generic
-                    // access (an `unset()` at the top level) would
-                    // allocate mid-script (bug79881).
-                    record_slot(&mut symtab_slots, cvs.len(), slot, ncv);
-                    let slot = slot as usize;
-                    st.slots.get(slot).cloned().and_then(Value::into_opt)
-                } else {
-                    st.find(name.as_bytes()).and_then(|slot| {
-                        st.slots
-                            .get(slot as usize)
-                            .cloned()
-                            .and_then(Value::into_opt)
-                    })
-                };
-                cvs.push(CvSlot::new(val));
-            }
-        }
         let ntmps = code.num_tmps as usize;
         let niters = code.num_iters as usize;
         let nfin = code.num_finally as usize;
@@ -5121,7 +4330,11 @@ impl Frame {
                 } else {
                     vec![Value::Null; ntmps]
                 },
-                cvs,
+                if ncv == 0 {
+                    Vec::new()
+                } else {
+                    (0..ncv).map(|_| CvSlot::new(None)).collect()
+                },
             ),
             iters: if niters == 0 {
                 Vec::new()
@@ -5134,20 +4347,7 @@ impl Frame {
                 vec![FinState::None; nfin]
             },
             calls: Vec::with_capacity(4),
-            call_info: std::cell::Cell::new(
-                call_info::VARS_USED
-                    | if symtab_attached { call_info::HAS_SYMBOL_TABLE } else { 0 }
-                    // A script's frame has the rare state from the start,
-                    // like its symbol-table entries above: the first
-                    // generic access of a variable must not allocate
-                    // (bug79881, `memory_get_usage()`).
-                    | if add_names || !symtab_slots.is_empty() || !symtab_slots_of.is_null() {
-                        call_info::COLD
-                    } else {
-                        0
-                    },
-            ),
-            vars_store: vars,
+            call_info: std::cell::Cell::new(0),
             args: Vec::with_capacity(8),
             this: None,
             closure: None,
@@ -5164,15 +4364,7 @@ impl Frame {
             ret: RetTarget::Discard,
             kind,
             is_ctor: false,
-            cold: if !add_names && symtab_slots.is_empty() && symtab_slots_of.is_null() {
-                None
-            } else {
-                Some(Box::new(FrameCold {
-                    symtab_slots,
-                    symtab_slots_of,
-                    ..FrameCold::default()
-                }))
-            },
+            cold: None,
             builtin_name: None,
             magic_name: None,
             caller_strict: false,
@@ -5183,253 +4375,6 @@ impl Frame {
             direct_argc: 0,
             released_direct: false,
             return_value: None,
-        }
-    }
-
-    /// Attaches the symbol table to this frame on demand (`zend_attach_symbol_table`),
-    /// populating it from the current CV slots.
-    pub fn attach_symbol_table(&mut self) {
-        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            return;
-        }
-        self.set_info(call_info::HAS_SYMBOL_TABLE, true);
-        self.set_info(call_info::VARS_USED, true);
-        let mut st = self.vars_store.borrow_mut();
-        if st.names.is_empty() {
-            st.names.share(&self.code);
-            if st.slots.len() < self.code.cv_names.len() {
-                st.slots.resize(self.code.cv_names.len(), Value::UNDEF);
-            }
-        }
-        let mut symtab_slots = self
-            .cold
-            .as_mut()
-            .map(|c| std::mem::take(&mut c.symtab_slots))
-            .unwrap_or_default();
-        symtab_slots.clear();
-        for (i, name) in self.code.cv_names.iter().enumerate() {
-            let slot = st.find_or_add_cv(i, name.as_bytes());
-            record_slot(&mut symtab_slots, i, slot, self.code.cv_names.len());
-            let slot = slot as usize;
-            if slot < st.slots.len() {
-                if let Some(val) = self.slots.cvs().get(i).and_then(CvSlot::get) {
-                    st.slots[slot] = val.clone();
-                }
-            }
-        }
-        drop(st);
-        let table = Rc::as_ptr(&self.vars_store);
-        let cold = self.cold_mut();
-        cold.symtab_slots = symtab_slots;
-        cold.symtab_slots_of = table;
-    }
-
-    /// Undoes an [`Frame::attach_symbol_table`] that only a generic
-    /// variable access needed (the place walk of `place.rs` works on the
-    /// table's slots): the table's value of each compiled variable
-    /// moves back into the CV slot (the table is authoritative while
-    /// attached, as in [`Frame::sync_from_symbol_table`]) and the table
-    /// keeps no duplicate handle, so later in-place writes see refcount 1
-    /// and no write has to be mirrored. Variables the table holds that are
-    /// not compiled variables stay in it. The next attach copies the CVs
-    /// back in.
-    pub fn detach_symbol_table(&mut self) {
-        if !self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            return;
-        }
-        self.set_info(call_info::HAS_SYMBOL_TABLE, false);
-        let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-        self.set_info(call_info::VARS_USED, true);
-        let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
-        let mut st = self.vars_store.borrow_mut();
-        for (i, name) in self.code.cv_names.iter().enumerate() {
-            let Some(idx) = mapped_slot(symtab_slots, valid, &mut st, i, name) else {
-                continue;
-            };
-            let Some(sv) = st.slots.get_mut(idx as usize) else {
-                continue;
-            };
-            let val = sv.take();
-            if let Some(cv) = self.slots.cvs_mut().get_mut(i) {
-                if let Some(old) = cv.set(val) {
-                    crate::gc::release_duplicate(old);
-                }
-            }
-        }
-    }
-
-    /// Synchronizes CV slots from the attached symbol table (`zend_detach_symbol_table`).
-    /// A CV already holding the slot's value (the same handle) is left as
-    /// it is: most are, when the table is synchronised after each write.
-    pub fn sync_from_symbol_table(&mut self) {
-        if !self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            return;
-        }
-        let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-        self.set_info(call_info::VARS_USED, true);
-        let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
-        let mut st = self.vars_store.borrow_mut();
-        for (i, name) in self.code.cv_names.iter().enumerate() {
-            if let Some(slot) = mapped_slot(symtab_slots, valid, &mut st, i, name) {
-                let Some(cv) = self.slots.cvs_mut().get_mut(i) else {
-                    continue;
-                };
-                let table = st.slots.get(slot as usize).and_then(Value::as_opt);
-                match (cv.get(), table) {
-                    (None, None) => continue,
-                    (Some(a), Some(b)) if same_handle(a, b) => continue,
-                    _ => {}
-                }
-                if let Some(old) = cv.set(table.cloned()) {
-                    crate::gc::release_duplicate(old);
-                }
-            }
-        }
-    }
-
-    /// Synchronizes all CV slots into the attached symbol table.
-    pub fn sync_cvs_to_symtab(&self) {
-        if !self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            return;
-        }
-        let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-        self.set_info(call_info::VARS_USED, true);
-        let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
-        let mut st = self.vars_store.borrow_mut();
-        for (i, name) in self.code.cv_names.iter().enumerate() {
-            if let Some(slot) = mapped_slot(symtab_slots, valid, &mut st, i, name) {
-                let slot = slot as usize;
-                if slot < st.slots.len() {
-                    // A CV that is `None` was never assigned in this frame
-                    // (e.g. cleared by `clear_cv_for_symtab_slot` ahead of an
-                    // in-place mutation of the shared slot); it must not wipe
-                    // a live global slot that another frame still owns.
-                    let Some(cv) = self.slots.cvs().get(i).and_then(CvSlot::get) else {
-                        continue;
-                    };
-                    if st.slots[slot].as_opt().is_some_and(|t| same_handle(t, cv)) {
-                        continue;
-                    }
-                    if let Some(old) =
-                        (std::mem::replace(&mut st.slots[slot], cv.clone())).into_opt()
-                    {
-                        crate::gc::release_duplicate(old);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Drops the duplicate handle held by the attached symbol table for `cv`
-    /// before an in-place mutation of `self.slots.cvs_mut()[cv]`, so a value owned only by
-    /// this variable sees refcount 1 (`is_unique_mutable` / `make_mut`).
-    /// Call [`Frame::sync_cv_to_symtab`] once the mutation is complete.
-    #[inline(always)]
-    pub fn unsync_cv_from_symtab(&self, cv: u32) {
-        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            self.unsync_cv_from_symtab_slow(cv);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn unsync_cv_from_symtab_slow(&self, cv: u32) {
-        if let Some(name) = self.code.cv_names.get(cv as usize) {
-            let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-            self.set_info(call_info::VARS_USED, true);
-            let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
-            let mut st = self.vars_store.borrow_mut();
-            let idx = mapped_slot(symtab_slots, valid, &mut st, cv as usize, name);
-            if let Some(idx) = idx {
-                let idx = idx as usize;
-                if idx < st.slots.len() {
-                    if let Some(old) =
-                        std::mem::replace(&mut st.slots[idx], Value::UNDEF).into_opt()
-                    {
-                        crate::gc::release_duplicate(old);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Clears the CV slot mirroring `sym_idx` of `store` before an in-place
-    /// mutation of `store.slots[sym_idx]` that will be followed by
-    /// [`Frame::sync_from_symbol_table`].
-    #[inline]
-    pub fn clear_cv_for_symtab_slot(&mut self, store: &Rc<RefCell<VarStore>>, sym_idx: usize) {
-        self.set_info(call_info::VARS_USED, true);
-        if self.has_info(call_info::HAS_SYMBOL_TABLE) && Rc::ptr_eq(store, &self.vars_store) {
-            let st = self.vars_store.borrow();
-            if let Some(name) = st.names.get(sym_idx) {
-                if self
-                    .code
-                    .cv_names
-                    .get(sym_idx)
-                    .is_some_and(|cv_name| cv_name.as_bytes() == name.as_bytes())
-                {
-                    if let Some(slot) = self.slots.cvs_mut().get_mut(sym_idx) {
-                        if let Some(old) = slot.set(None) {
-                            crate::gc::release_duplicate(old);
-                        }
-                    }
-                } else if let Some(cv_idx) = self
-                    .code
-                    .cv_names
-                    .iter()
-                    .position(|cv_name| cv_name.as_bytes() == name.as_bytes())
-                {
-                    if let Some(slot) = self.slots.cvs_mut().get_mut(cv_idx) {
-                        if let Some(old) = slot.set(None) {
-                            crate::gc::release_duplicate(old);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Synchronizes a single modified CV slot into the attached symbol table.
-    #[inline(always)]
-    pub fn sync_cv_to_symtab(&self, cv: u32, v: &Value) {
-        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            self.sync_cv_to_symtab_slow(cv, v);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn sync_cv_to_symtab_slow(&self, cv: u32, v: &Value) {
-        if let Some(name) = self.code.cv_names.get(cv as usize) {
-            let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-            self.set_info(call_info::VARS_USED, true);
-            let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
-            let mut st = self.vars_store.borrow_mut();
-            let idx = match mapped_slot(symtab_slots, valid, &mut st, cv as usize, name) {
-                Some(i) => i,
-                None => st.find_or_add(name.as_bytes()),
-            };
-            let idx = idx as usize;
-            if let Some(slot) = st.slots.get_mut(idx) {
-                // Every write of a compiled variable of an attached frame
-                // (the top level of an included file, a function that used
-                // `extract()`) comes here: a scalar is copied and the old
-                // scalar forgotten inline, without the out-of-line
-                // `Value::clone` and drop glue.
-                if let Some(old) = slot.replace(crate::call::clone_value(v)) {
-                    if old.ty_in(
-                        php_runtime::tymask::UNDEF
-                            | php_runtime::tymask::NULL
-                            | php_runtime::tymask::BOOL
-                            | php_runtime::tymask::LONG
-                            | php_runtime::tymask::DOUBLE,
-                    ) {
-                        std::mem::forget(old);
-                    } else {
-                        crate::gc::release_duplicate(old);
-                    }
-                }
-            }
         }
     }
 
@@ -5543,13 +4488,10 @@ pub struct Vm {
     /// `EG(fake_scope)`: the scope an internal function acts in while the
     /// innermost user code is on C's ops (reflection's property access).
     pub(crate) fake_scope: Option<Option<std::rc::Rc<crate::class::Class>>>,
-    /// The main script's frame while it runs on C's ops (null otherwise):
-    /// its compiled variables are handed to the global table while code
-    /// on the old ops runs ([`crate::zend_execute::main_detach`]).
+    /// The currently attached file-scope frame on C's ops (null when no
+    /// script is running): `EG(symbol_table)` holds `IS_INDIRECT` entries
+    /// pointing at its CV slots.
     pub(crate) zend_main: *mut crate::vm_stack::ExecuteData,
-    /// How many calls into the old ops have the main script's variables
-    /// handed to the global table ([`Vm::zend_set_main_detached`]).
-    pub(crate) zend_main_detached: u32,
     /// The object and offset of the last `ZEND_FETCH_DIM_W` on C's ops that
     /// ended at an object's dimension (its result a handler's value, not a
     /// slot): where `ZEND_ASSIGN_REF` then binds through `write_dimension`.
@@ -5637,8 +4579,12 @@ pub struct Vm {
     pub constants: NameMap<Value>,
     /// User-defined constant names in definition order.
     pub user_constants: Vec<ZStr>,
-    /// The global variable table.
-    pub globals: Rc<RefCell<VarStore>>,
+    /// The global symbol table (`EG(symbol_table)`): a `HashTable` whose
+    /// entries for the attached global frame's compiled variables are
+    /// `IS_INDIRECT` zvals pointing at the frame's CV slots.
+    pub globals: HashTable,
+    /// Monotonic identifier for this VM / request (for per-request caches).
+    pub(crate) request_id: u64,
     /// INI settings.
     pub ini: IniRegistry,
     /// Complete startup configuration supplied by the SAPI, if available.
@@ -6008,8 +4954,6 @@ pub struct Vm {
     pub compile_no_builtins: bool,
     /// Shared empty code for builtin frames.
     pub empty_code: Rc<Code>,
-    /// Shared empty variable store for builtin frames.
-    pub empty_vars: Rc<RefCell<VarStore>>,
     /// Active `__get`/`__set`/`__isset`/`__unset` guards and the
     /// readonly reinitialization markers of a clone in progress
     /// ([`PropGuards`]).
@@ -6036,132 +4980,26 @@ impl std::fmt::Debug for Vm {
 }
 
 impl Vm {
-    /// `zend_rebuild_symbol_table()` for native code that reads or writes
-    /// the variables of frame `idx` by name (`extract()`, `compact()`,
-    /// `$http_response_header`, `zend_set_local_var()`): attaches the
-    /// frame's symbol table and copies its compiled variables into it.
-    /// After writing, call [`Vm::sync_symbol_table_writes`].
-    pub fn rebuild_symbol_table(&mut self, idx: usize) -> Option<Rc<RefCell<VarStore>>> {
-        let f = self.frames.get_mut(idx)?;
-        f.attach_symbol_table();
-        f.sync_cvs_to_symtab();
-        Some(f.vars().clone())
-    }
-
-    /// Refreshes the compiled variables of every frame attached to the global
-    /// symbol table (the main script and top-level `include`/`eval` frames,
-    /// which share it) after a write to it, as php-src's `IS_INDIRECT` slots
-    /// would show the new value. Those frames form the bottom of the stack,
-    /// so the walk stops at the first frame that is not one of them.
-    ///
-    /// The running frame is skipped: its compiled variables are live (a
-    /// `foreach` value or a fast-path assignment writes them without
-    /// mirroring the table), and callers that wrote the table refresh it
-    /// themselves. Refreshing it here let `global $x` in an included file
-    /// replace the loop variable with the table's stale copy.
-    pub(crate) fn sync_global_frames(&mut self) {
-        let globals = self.globals.clone();
-        let running = self.frames.len().saturating_sub(1);
-        for f in self
-            .frames
-            .iter_mut()
-            .take(running)
-            .take_while(|f| f.kind == FrameKind::Main || Rc::ptr_eq(&f.vars_store, &globals))
-        {
-            if f.has_info(call_info::HAS_SYMBOL_TABLE) {
-                f.sync_from_symbol_table();
-            }
-        }
-    }
-
-    /// [`Vm::rebuild_symbol_table`] for the global symbol table (`&EG(symbol_table)`).
-    pub fn rebuild_global_symbol_table(&mut self) -> Rc<RefCell<VarStore>> {
-        self.attach_globals_symbol_table();
-        self.globals.clone()
-    }
-
-    /// Makes writes that native code made to the symbol table `vars`
-    /// visible to the compiled variables of every frame attached to it
-    /// (php-src's attached tables hold `IS_INDIRECT` slots into the CVs).
-    pub fn sync_symbol_table_writes(&mut self, vars: &Rc<RefCell<VarStore>>) {
-        for f in &mut self.frames {
-            if f.has_info(call_info::HAS_SYMBOL_TABLE) && Rc::ptr_eq(&f.vars_store, vars) {
-                f.sync_from_symbol_table();
-            }
-        }
-    }
-
-    /// The index of the newest frame of the global scope: the main
-    /// script's, or a top-level `include`/`eval` above it sharing the
-    /// global table. Those frames form the bottom of the stack (see
-    /// [`Vm::sync_global_frames`]). `None` when there is none.
-    ///
-    /// php-src has it at hand (the frame `EG(symbol_table)` is attached
-    /// to); here the stack remembers the last walk's answer
-    /// ([`FrameStack::hinted_global_top`], proven in O(1)) and walks only
-    /// when that fails.
+    /// Sets global variable `name` in `EG(symbol_table)` (writing through an
+    /// `IS_INDIRECT` entry when attached) and releases any overwritten value.
     #[inline]
-    pub(crate) fn global_scope_top(&self) -> Option<usize> {
-        if let Some((t, _)) = self.frames.hinted_global_top(Rc::as_ptr(&self.globals)) {
-            return Some(t);
-        }
-        self.global_scope_top_walk()
+    pub fn set_global(&mut self, name: &[u8], value: Value) {
+        let old = self.globals.symtab_set(ZStr::from(name), value);
+        drop(old);
     }
 
-    /// [`Vm::global_scope_top`] by walking up from the bottom of the stack,
-    /// its answer remembered for the next ([`FrameStack::remember_global_top`]).
-    #[inline(never)]
-    fn global_scope_top_walk(&self) -> Option<usize> {
-        let top = self.global_scope_top_by_walk();
-        self.frames.remember_global_top(top);
-        top
-    }
-
-    /// The walk of [`Vm::global_scope_top_walk`].
+    /// Reads global variable `name` from `EG(symbol_table)` (unwrapping
+    /// `IS_INDIRECT`, returning `None` if absent or `IS_UNDEF`).
     #[inline]
-    fn global_scope_top_by_walk(&self) -> Option<usize> {
-        let globals = Rc::as_ptr(&self.globals);
-        let global = |f: &Frame| {
-            f.kind == FrameKind::Main || std::ptr::eq(Rc::as_ptr(&f.vars_store), globals)
-        };
-        // The commonest stack: a function's frame right above the main
-        // script's (two tests, where the walk below set up an iterator).
-        if let (Some(main), Some(next)) = (self.frames.get(0), self.frames.get(1)) {
-            if global(main) && !global(next) {
-                return Some(0);
-            }
-        }
-        self.frames
-            .iter()
-            .take_while(|f| global(f))
-            .count()
-            .checked_sub(1)
+    #[must_use]
+    pub fn get_global(&self, name: &[u8]) -> Option<&Value> {
+        self.globals.symtab_get(name)
     }
 
-    /// Attaches the global symbol table to the newest frame of the global
-    /// scope ([`Vm::global_scope_top`]) if it is unattached, and syncs
-    /// that frame's CV slots into `self.globals`, before the table is read
-    /// or written by name.
-    ///
-    /// Only the newest one holds values the table may lack (a write of a
-    /// fast path that is not mirrored): each frame below it synchronised
-    /// its variables when it started the `include` or `eval` above it
-    /// (`Vm::op_include`) and has not run since, so its compiled variables
-    /// can only be older than the table. Copying the main frame's in here
-    /// while a top-level `eval()` ran above it put the main script's old
-    /// values back over the ones the `eval` had just written, which a
-    /// function called from it then read through `$GLOBALS`.
+    /// Removes global variable `name` from `EG(symbol_table)` (`zend_hash_del_ind`).
     #[inline]
-    pub(crate) fn attach_globals_symbol_table(&mut self) {
-        let Some(top) = self.global_scope_top() else {
-            return;
-        };
-        if let Some(f) = self.frames.get_mut(top) {
-            if !f.has_info(call_info::HAS_SYMBOL_TABLE) {
-                f.attach_symbol_table();
-            }
-            f.sync_cvs_to_symtab();
-        }
+    pub fn unset_global(&mut self, name: &[u8]) -> Option<Value> {
+        self.globals.symtab_del(&ZStr::from(name))
     }
 }
 
@@ -6172,7 +5010,6 @@ mod tests {
     #[allow(unused_imports)]
     use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_runtime::{Obj, PhpRef, Value, ZStr};
-    use std::cell::RefCell;
     use std::rc::Rc;
 
     fn frame_with(names: &[&str]) -> Frame {
@@ -6200,48 +5037,6 @@ mod tests {
     }
 
     #[test]
-    fn detach_symbol_table_moves_values_back_into_the_cvs() {
-        use php_runtime::ZArray;
-        let mut f = frame_with(&["a", "b", "c"]);
-        let arr = ZArray::from_values([Value::Int(1)]);
-        f.slots.cvs[0].set(Some(Value::Array(arr.clone())));
-        f.slots.cvs[1].set(Some(Value::Int(2)));
-        f.attach_symbol_table();
-        // Attached: the table holds a second handle of the array.
-        assert_eq!(arr.refcount(), 3);
-        // A write through the table (`write_place` on its slot) ...
-        f.vars().borrow_mut().slots[1] = Value::Int(5);
-        // ... and a variable only the table has.
-        let extra = f.vars().borrow_mut().find_or_add(b"extra");
-        f.vars().borrow_mut().slots[extra as usize] = Value::Int(9);
-        f.detach_symbol_table();
-        assert!(!f.has_info(super::call_info::HAS_SYMBOL_TABLE));
-        // The table's values moved into the CVs; it keeps no duplicate.
-        assert_eq!(arr.refcount(), 2);
-        assert_eq!(as_int(f.slots.cvs[1].get()), Some(5));
-        assert!(f.slots.cvs[2].is_none());
-        let st = f.vars().borrow();
-        assert!(st.slots[..3].iter().all(Value::is_undef));
-        assert_eq!(st.slots[extra as usize].as_int(), Some(9));
-        drop(st);
-        // Detaching again is a no-op; attaching copies the CVs back in.
-        f.detach_symbol_table();
-        f.attach_symbol_table();
-        assert_eq!(f.vars().borrow().slots[1].as_int(), Some(5));
-    }
-
-    #[test]
-    fn find_cv_uses_the_position_when_the_names_line_up() {
-        let f = frame_with(&["a", "b"]);
-        let mut st = f.vars().borrow_mut();
-        assert_eq!(st.find_cv(1, b"b"), Some(1));
-        // Not at that position: looked up by name.
-        assert_eq!(st.find_cv(0, b"b"), Some(1));
-        assert_eq!(st.find_cv(0, b"zz"), None);
-        assert_eq!(st.find_or_add_cv(5, b"zz"), 2);
-    }
-
-    #[test]
     fn peek_cv_clones_share_the_string() {
         let mut f = frame_with(&["s"]);
         f.slots.cvs[0].set(Some(Value::Str(ZStr::from("abc"))));
@@ -6251,51 +5046,6 @@ mod tests {
         );
         // The slot still holds its value.
         assert!(f.peek_cv(0, |s| matches!(s.map(Value::kind), Some(Kind::Str(_)))));
-    }
-
-    #[test]
-    fn the_remembered_global_top_is_proven_and_forgotten_on_pushes() {
-        let empty = Code::new(OpArray::default());
-        let globals = Rc::new(RefCell::new(super::VarStore::default()));
-        let g = Rc::as_ptr(&globals);
-        let global_frame = |kind| Frame::with_vars(empty.clone(), kind, globals.clone(), None);
-        let top = |s: &super::FrameStack| s.hinted_global_top(g).map(|(t, _)| t);
-
-        let mut stack = super::FrameStack::new();
-        stack.push(global_frame(FrameKind::Main));
-        stack.push(global_frame(FrameKind::Include));
-        stack.push(frame_with(&["a"]));
-        // Nothing remembered yet.
-        assert_eq!(top(&stack), None);
-        stack.remember_global_top(Some(1));
-        assert_eq!(top(&stack), Some(1));
-        // A frame above the remembered one that is of the global scope
-        // disproves it: index 0 is not the newest.
-        stack.remember_global_top(Some(0));
-        assert_eq!(top(&stack), None);
-        stack.remember_global_top(Some(1));
-        // A function's frame released and taken off: still proven, the
-        // remembered frame now the top one.
-        stack.release_top(&empty);
-        assert_eq!(top(&stack), Some(1));
-        // A push forgets it (it may place a frame of the global scope).
-        stack.push(global_frame(FrameKind::Include));
-        assert_eq!(top(&stack), None);
-        stack.remember_global_top(Some(2));
-        assert_eq!(top(&stack), Some(2));
-        // The global table replaced (the request reset): disproven.
-        let other = Rc::new(RefCell::new(super::VarStore::default()));
-        assert!(stack.hinted_global_top(Rc::as_ptr(&other)).is_none());
-        // Moving live frames forgets it too.
-        drop(stack.split_off(2));
-        assert_eq!(top(&stack), None);
-        stack.remember_global_top(Some(1));
-        stack.clear();
-        assert_eq!(top(&stack), None);
-        // `None` remembered: nothing proven.
-        stack.push(global_frame(FrameKind::Main));
-        stack.remember_global_top(None);
-        assert_eq!(top(&stack), None);
     }
 
     #[test]
@@ -6309,13 +5059,12 @@ mod tests {
         stack.release_top(&empty);
         assert_eq!(stack.len(), 1);
         assert_eq!(stack.vec.len(), 3);
-        let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
-        stack.drop_pool(&empty_vars);
+        stack.drop_pool();
         assert_eq!(stack.len(), 1);
         assert_eq!(stack.vec.len(), 1);
         assert_eq!(stack.last().map(|f| f.code.cv_names.len()), Some(1));
         // Nothing pooled: nothing to free.
-        stack.drop_pool(&empty_vars);
+        stack.drop_pool();
         assert_eq!(stack.vec.len(), 1);
     }
 
@@ -6421,43 +5170,6 @@ mod tests {
         assert!(f.func.is_none() && f.ufunc().is_none());
         assert!(Rc::ptr_eq(&f.code, &empty));
         assert_eq!(Rc::strong_count(&code), 1);
-    }
-
-    #[test]
-    fn a_kept_function_keeps_its_shared_names_and_another_code_replaces_them() {
-        let empty = Code::new(OpArray::default());
-        let named = |n: &str| {
-            crate::opcode::Code::new(OpArray {
-                cv_names: vec![ZStr::from(n)],
-                ..OpArray::default()
-            })
-        };
-        let code = named("a");
-        let uf = user_function(code.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
-        // `code`, `uf.code` and `f.code`: the names are shared only by a
-        // symbol table's attach.
-        assert_eq!(Rc::strong_count(&code), 3);
-        f.attach_symbol_table();
-        assert_eq!(Rc::strong_count(&code), 4);
-        f.clear_for_reuse(&empty);
-        assert_eq!(Rc::strong_count(&code), 4);
-        // The same function again: nothing to share anew.
-        f.reinit_for_call(&code, FrameKind::Function);
-        assert_eq!(Rc::strong_count(&code), 4);
-        f.clear_for_reuse(&empty);
-        // Another function of the same shape: its own names.
-        let other = named("b");
-        f.reinit_same_call(&other, FrameKind::Function);
-        f.slots.cvs[0].set(Some(Value::Int(7)));
-        f.attach_symbol_table();
-        assert_eq!(
-            f.vars().borrow().names.first().map(ZStr::as_bytes),
-            Some(&b"b"[..])
-        );
-        assert_eq!(Rc::strong_count(&code), 2);
     }
 
     #[test]
@@ -6596,7 +5308,6 @@ mod tests {
     #[test]
     fn builtin_frames_reuse_pooled_frames_and_keep_the_pool_above() {
         let empty = Code::new(OpArray::default());
-        let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
         let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a"), ZStr::from("b")],
             num_tmps: 3,
@@ -6610,7 +5321,7 @@ mod tests {
         assert_eq!(stack.vec.len(), 2);
         let held = ZStr::from("this");
         {
-            let f = stack.push_builtin(&empty, &empty_vars);
+            let f = stack.push_builtin(&empty);
             assert_eq!(f.kind, FrameKind::Builtin);
             assert!(f.slots.cvs().is_empty() && f.slots.tmps().is_empty());
             assert!(Rc::ptr_eq(&f.code, &empty));
@@ -6618,7 +5329,7 @@ mod tests {
             f.args.push(Value::Str(held.clone()));
         }
         assert_eq!(stack.len(), 1);
-        stack.release_builtin_top(&empty, &empty_vars);
+        stack.release_builtin_top(&empty);
         assert_eq!(stack.len(), 0);
         assert_eq!(held.refcount(), 1);
         // The pooled frame above the builtin's is still there.
@@ -6632,31 +5343,10 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_released_by_a_builtin_gets_its_own_variable_store() {
-        let empty = Code::new(OpArray::default());
-        let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
-        let mut stack = super::FrameStack::new();
-        // A fresh builtin frame shares `empty_vars`.
-        assert!(Rc::ptr_eq(
-            stack.push_builtin(&empty, &empty_vars).vars(),
-            &empty_vars
-        ));
-        stack.release_builtin_top(&empty, &empty_vars);
-        assert!(Rc::ptr_eq(&stack.vec[0].vars_store, &empty_vars));
-        // A function without variables or temporaries passes the size
-        // checks of `push_in_place` and must not write into the shared store.
-        let code = Code::new(OpArray::default());
-        stack.push_in_place(&code, FrameKind::Function);
-        assert!(!Rc::ptr_eq(&stack.vec[0].vars_store, &empty_vars));
-        assert_eq!(Rc::strong_count(&stack.vec[0].vars_store), 1);
-    }
-
-    #[test]
     fn a_released_builtin_frame_keeps_its_function_for_the_next_call() {
         use super::call_info;
         use crate::func::{Builtin, Func, Signature};
         let empty = Code::new(OpArray::default());
-        let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
         let builtin = |name: &str| {
             Rc::new(Builtin::new(
                 ZStr::from(name),
@@ -6670,11 +5360,11 @@ mod tests {
         let name = |fr: &Frame| fr.builtin_name.as_ref().map(|n| n.as_bytes().to_vec());
         let mut stack = super::FrameStack::new();
         // A new frame readied for `f`, named; released in one test.
-        let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
+        let fr = stack.push_builtin_for(&empty, &f, true);
         assert!(holds(fr, &f));
         assert_eq!(name(fr), Some(b"f".to_vec()));
         fr.args.push(Value::Int(1));
-        assert!(fr.release_builtin(&empty_vars));
+        assert!(fr.release_builtin());
         stack.pop_cleared_top();
         assert_eq!(stack.len(), 0);
         // Released, it keeps the function and the name, and no argument.
@@ -6685,7 +5375,7 @@ mod tests {
         assert_eq!(name(kept), Some(b"f".to_vec()));
         // The next call of `f` takes them as they are.
         let count = Rc::strong_count(&f);
-        let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
+        let fr = stack.push_builtin_for(&empty, &f, true);
         assert!(!fr.has_info(call_info::BUILTIN_KEPT));
         assert_eq!(Rc::strong_count(&f), count);
         assert_eq!(name(fr), Some(b"f".to_vec()));
@@ -6694,25 +5384,24 @@ mod tests {
         // it, kept handles and all.
         *fr.magic_name_mut() = Some(ZStr::from("m"));
         assert!(fr.has_info(call_info::HELD));
-        assert!(!fr.release_builtin(&empty_vars));
-        stack.release_builtin_top(&empty, &empty_vars);
+        assert!(!fr.release_builtin());
+        stack.release_builtin_top(&empty);
         let released = &stack.vec[0];
         assert!(!released.has_info(call_info::BUILTIN_KEPT | call_info::HELD));
         assert!(released.func.is_none() && released.builtin_name.is_none());
         assert!(released.magic_name.is_none());
         assert_eq!(Rc::strong_count(&f), count - 1);
         // Another builtin, unnamed, then `f` again: exchanged each time.
-        let fr = stack.push_builtin_for(&empty, &empty_vars, &g, false);
+        let fr = stack.push_builtin_for(&empty, &g, false);
         assert!(holds(fr, &g) && name(fr).is_none());
-        assert!(fr.release_builtin(&empty_vars));
+        assert!(fr.release_builtin());
         stack.pop_cleared_top();
-        let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
+        let fr = stack.push_builtin_for(&empty, &f, true);
         assert!(holds(fr, &f));
         assert_eq!(name(fr), Some(b"f".to_vec()));
-        assert!(fr.release_builtin(&empty_vars));
+        assert!(fr.release_builtin());
         stack.pop_cleared_top();
-        // A user call readied in the kept frame lets go of both, and gets
-        // a variable store of its own.
+        // A user call readied in the kept frame lets go of both.
         let count = Rc::strong_count(&f);
         let code = Code::new(OpArray::default());
         stack.push_in_place(&code, FrameKind::Function);
@@ -6720,13 +5409,11 @@ mod tests {
         assert!(!user.has_info(call_info::BUILTIN_KEPT));
         assert!(user.func.is_none() && user.builtin_name.is_none());
         assert_eq!(Rc::strong_count(&f), count - 1);
-        assert!(!Rc::ptr_eq(&user.vars_store, &empty_vars));
     }
 
     #[test]
     fn drop_pool_gives_back_what_a_live_builtin_frame_kept() {
         let empty = Code::new(OpArray::default());
-        let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
         let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a")],
             num_tmps: 2,
@@ -6735,37 +5422,18 @@ mod tests {
         let mut stack = super::FrameStack::new();
         stack.push_in_place(&code, FrameKind::Function);
         stack.release_top(&empty);
-        stack.push_builtin(&empty, &empty_vars);
+        stack.push_builtin(&empty);
         assert!(stack.vec[0].slots.tmps.capacity() > 0);
-        stack.drop_pool(&empty_vars);
+        stack.drop_pool();
         let f = &stack.vec[0];
         assert_eq!(f.slots.tmps.capacity(), 0);
         assert_eq!(f.slots.cvs.capacity(), 0);
-        assert!(Rc::ptr_eq(&f.vars_store, &empty_vars));
-    }
-
-    #[test]
-    fn refill_with_reuses_the_buffer_and_fills_exactly_n() {
-        let mut v: Vec<Value> = Vec::with_capacity(8);
-        v.push(Value::Int(1));
-        let p = v.as_ptr();
-        super::refill_with(&mut v, 3, || Value::Null);
-        assert_eq!(v.len(), 3);
-        assert!(v.iter().all(Value::is_null));
-        assert_eq!(v.as_ptr(), p);
-        super::refill_with(&mut v, 0, || Value::Null);
-        assert!(v.is_empty());
-        assert_eq!(v.capacity(), 8);
-        super::refill_with(&mut v, 20, || Value::Int(2));
-        assert_eq!(v.len(), 20);
-        assert!(v.iter().all(|x| matches!(x.kind(), Kind::Int(2))));
     }
 
     /// Two functions of different shapes alternating in one pooled frame
     /// (the next call at a depth calling another function): each entry
     /// cuts or grows the slot vectors to the code's counts, keeps their
-    /// buffers, and finds every slot released; the variable names follow
-    /// the code that attaches a table.
+    /// buffers, and finds every slot released.
     #[test]
     fn reinit_for_call_fits_the_slots_of_alternating_functions() {
         let empty = Code::new(OpArray::default());
@@ -6798,16 +5466,6 @@ mod tests {
             let s = ZStr::from(format!("v{round}").as_str());
             f.slots.tmps[5] = Value::Str(s.clone());
             f.slots.cvs[3].set(Some(Value::Str(s.clone())));
-            f.attach_symbol_table();
-            assert_eq!(
-                f.vars()
-                    .borrow()
-                    .names
-                    .iter()
-                    .map(ZStr::as_bytes)
-                    .collect::<Vec<_>>(),
-                [&b"a"[..], b"b", b"c", b"d"]
-            );
             f.clear_for_reuse(&empty);
             assert_eq!(s.refcount(), 1);
             assert!(f.slots_released());
@@ -6824,18 +5482,7 @@ mod tests {
             assert_eq!(f.slots.tmps.as_ptr(), tmps_at);
             assert!(f.slots_released());
             assert!(Rc::ptr_eq(&f.code, &small));
-            {
-                let vars = f.vars().borrow();
-                assert!(vars.slots.is_empty() && vars.names.is_empty());
-            }
             f.slots.cvs[0].set(Some(Value::Int(round)));
-            f.attach_symbol_table();
-            {
-                let vars = f.vars().borrow();
-                assert_eq!(vars.names.len(), 1);
-                assert_eq!(vars.slots.len(), 1);
-                assert_eq!(vars.slots[0].as_int(), Some(round));
-            }
             f.clear_for_reuse(&empty);
         }
     }
@@ -6878,20 +5525,11 @@ mod tests {
         assert_eq!(f.fins.len(), 1);
         assert_eq!(f.kind, FrameKind::Function);
         assert!(Rc::ptr_eq(&f.code, &code));
-        {
-            // The names wait for a symbol table's attach.
-            let vars = f.vars().borrow();
-            assert!(vars.slots.is_empty());
-            assert!(vars.names.is_empty());
-        }
-        f.attach_symbol_table();
-        assert_eq!(f.vars().borrow().names.len(), 2);
-        // `reinit_for_user` fills them as undefined.
+        // `reinit_for_user` fills CVs as undefined.
         f.clear_for_pool(&empty);
         f.reinit_for_user(code.clone(), FrameKind::Function);
-        let vars = f.vars().borrow();
-        assert_eq!(vars.slots.len(), 2);
-        assert!(vars.slots.iter().all(Value::is_undef));
+        assert_eq!(f.slots.cvs().len(), 2);
+        assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
     }
 
     #[test]
@@ -6907,7 +5545,7 @@ mod tests {
         // Longer than 7 bytes: a counted block (a shorter string is kept in
         // its handle and has no count to watch).
         let s = ZStr::from("a counted value");
-        f.vars().borrow_mut().slots[0] = Value::Str(s.clone());
+        f.slots.cvs[0].set(Some(Value::Str(s.clone())));
         f.slots.tmps[0] = Value::Str(s.clone());
         f.args.push(Value::Str(s.clone()));
         f.cold_mut()
@@ -6925,7 +5563,7 @@ mod tests {
         assert_eq!(f.ret, super::RetTarget::Discard);
         assert!(!f.caller_strict);
         assert!(f.slots.tmps().is_empty() && f.args.is_empty() && f.named().is_empty());
-        assert!(f.vars().borrow().slots.is_empty());
+        assert!(f.slots.cvs().is_empty());
     }
 }
 

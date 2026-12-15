@@ -1420,12 +1420,8 @@ fn g_destruct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let own = vm.frames.pop_box();
     let hidden = vm.frames.is_empty();
     if hidden {
-        vm.frames.push(Frame::with_vars(
-            vm.empty_code.clone(),
-            FrameKind::Builtin,
-            vm.empty_vars.clone(),
-            None,
-        ));
+        vm.frames
+            .push(Frame::new(vm.empty_code.clone(), FrameKind::Builtin));
     }
     let r = vm.gen_destroy(&g);
     if hidden {

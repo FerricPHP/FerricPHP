@@ -31,7 +31,7 @@ use super::graph::Graph;
 use crate::closure::ClosureData;
 use crate::fiber::FiberData;
 use crate::generator::{Delegate, GenData};
-use crate::vm::{FinState, ForeachIter, Frame, PendingCall, VarStore};
+use crate::vm::{FinState, ForeachIter, Frame, PendingCall};
 use php_runtime::{HashTable, Obj, ObjWeak, PhpRef, Value, ZArray};
 use rustc_hash::FxHashMap;
 use std::any::{Any, TypeId};
@@ -327,16 +327,6 @@ fn statics(v: &mut GcVisitor<'_>, s: &Rc<RefCell<Vec<Option<PhpRef>>>>) {
     }
 }
 
-fn var_store(v: &mut GcVisitor<'_>, s: &Rc<RefCell<VarStore>>) {
-    if Rc::strong_count(s) != 1 {
-        return;
-    }
-    match s.try_borrow() {
-        Ok(s) => v.values(s.slots.iter().filter(|v| v.is_def())),
-        Err(_) => v.opaque(),
-    }
-}
-
 fn pending_call(v: &mut GcVisitor<'_>, c: &PendingCall) {
     if let Some(o) = &c.this {
         v.obj(o);
@@ -354,9 +344,6 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
         if let Some(val) = slot.get() {
             v.value(val);
         }
-    }
-    if f.symtab_attached() {
-        var_store(v, f.vars_store());
     }
     v.values(f.slots.tmps());
     for it in f.iters().iter().flatten() {

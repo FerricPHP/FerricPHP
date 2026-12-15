@@ -348,9 +348,7 @@ fn upload_progress_is_stored_before_request_startup() {
         cookie
             .make_mut()
             .insert("PHPSESSID", Value::string("upload1"));
-        let mut g = vm.globals.borrow_mut();
-        let i = g.find_or_add(b"_COOKIE") as usize;
-        g.slots[i] = Value::Array(cookie);
+        vm.set_global(b"_COOKIE", Value::Array(cookie));
     }
     let cb = vm
         .rfc1867_callback

@@ -54,31 +54,22 @@ impl VmEnv {
             if vm.ini_bool("auto_globals_jit") {
                 vm.is_auto_global(b"_SERVER");
             }
-            let mut g = vm.globals.borrow_mut();
-            g.find(b"_SERVER").and_then(|i| {
-                match g
-                    .slots
-                    .get(i as usize)
-                    .and_then(Value::as_opt)
-                    .map(Value::deref)
-                    .map(Value::into_owned)
-                {
-                    Some(Owned::Array(a)) => {
-                        a.get(&ArrayKey::from("HTTP_ACCEPT_ENCODING")).cloned()
-                    }
+            vm.globals
+                .symtab_get(b"_SERVER")
+                .map(Value::deref)
+                .map(Value::into_owned)
+                .and_then(|v| match v {
+                    Owned::Array(a) => a.get(&ArrayKey::from("HTTP_ACCEPT_ENCODING")).cloned(),
                     _ => None,
-                }
-            })
+                })
         } else {
             None
         };
         let encoding = value.map(|v| vm.value_to_string(&v)).transpose()?;
         if let Some(encoding) = &encoding {
-            let mut g = vm.globals.borrow_mut();
-            if let Some(i) = g.find(b"_SERVER") {
-                if let Some(KindMut::Array(mut a)) =
-                    g.slots.get_mut(i as usize).map(Value::kind_mut)
-                {
+            if let Some(p) = vm.globals.symtab_find_slot_bytes(b"_SERVER") {
+                // SAFETY: `p` points into `vm.globals` or a live CV slot.
+                if let KindMut::Array(mut a) = unsafe { &mut *p }.kind_mut() {
                     a.make_mut().insert(
                         ArrayKey::from("HTTP_ACCEPT_ENCODING"),
                         Value::Str(encoding.clone()),

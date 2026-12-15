@@ -142,24 +142,16 @@ fn refresh_env(vm: &mut Vm) {
         .ini_string("arg_separator.output")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| b"&".to_vec());
-    let host = {
-        let mut g = vm.globals.borrow_mut();
-        g.find(b"_SERVER").and_then(|i| {
-            match g
-                .slots
-                .get(i as usize)
-                .and_then(Value::as_opt)
-                .map(Value::deref)
-                .and_then(|v| v.try_into_array().ok())
-            {
-                Some(a) => a
-                    .get(&ArrayKey::from("HTTP_HOST"))
-                    .and_then(|v| v.deref().try_into_str().ok())
-                    .map(|s| s.as_bytes().to_vec()),
-                _ => None,
-            }
-        })
-    };
+    let host = vm
+        .globals
+        .symtab_get(b"_SERVER")
+        .map(Value::deref)
+        .and_then(|v| v.try_into_array().ok())
+        .and_then(|a| {
+            a.get(&ArrayKey::from("HTTP_HOST"))
+                .and_then(|v| v.deref().try_into_str().ok())
+                .map(|s| s.as_bytes().to_vec())
+        });
     urlscan::set_env(sep, host);
 }
 

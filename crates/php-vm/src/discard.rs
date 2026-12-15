@@ -54,7 +54,6 @@ impl Vm {
             configuration,
             parsed_sources,
             empty_code,
-            empty_vars,
             builtin_deprecations,
             builtin_attributes,
             builtin_doc_comments,
@@ -130,7 +129,7 @@ impl Vm {
         // with the arena): about 4 M instructions of `drop_in_place` for the
         // ~1 700 functions and ~320 classes behind `php -r 'echo 1;'`.
         std::mem::forget((functions, classes, constants, class_order, user_constants));
-        std::mem::forget((ini, configuration, parsed_sources, empty_code, empty_vars));
+        std::mem::forget((ini, configuration, parsed_sources, empty_code));
         std::mem::forget((
             builtin_deprecations,
             builtin_attributes,

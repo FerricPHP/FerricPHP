@@ -103,11 +103,10 @@ fn memory_tight() -> bool {
     php_memlimit::limit().is_some_and(|l| php_memlimit::usage() > l / 2)
 }
 
-/// The VM an entry belongs to: the address of its global symbol table,
-/// which no other live VM shares (each request makes a new one; a new VM
-/// empties the cache, so a freed table's address cannot match).
+/// The VM an entry belongs to: its monotonic request id, which no other
+/// live or previous request shares.
 fn owner(vm: &Vm) -> usize {
-    Rc::as_ptr(&vm.globals) as usize
+    usize::try_from(vm.request_id).unwrap_or(0)
 }
 
 /// Whether file `filename` is compiled again in this request (the second

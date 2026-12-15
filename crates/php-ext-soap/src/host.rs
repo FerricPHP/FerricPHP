@@ -964,9 +964,12 @@ impl SoapHost for VmHost<'_> {
     }
 
     fn session_set_object(&mut self, value: Value) {
-        let mut g = self.vm.globals.borrow_mut();
-        let i = g.find_or_add(b"_SESSION") as usize;
-        let slot = &mut g.slots[i];
+        let slot_ptr = self
+            .vm
+            .globals
+            .symtab_find_or_add_slot(ZStr::from(b"_SESSION"), Value::Array(ZArray::new()));
+        // SAFETY: `slot_ptr` points into `vm.globals` or a live CV slot.
+        let slot = unsafe { &mut *slot_ptr };
         if let Kind::Reference(r) = slot.kind() {
             let r = r.clone();
             let mut cur = r.get();
@@ -982,12 +985,9 @@ impl SoapHost for VmHost<'_> {
 
 /// A superglobal array (`$_SERVER`, `$_SESSION`).
 fn global_array(vm: &Vm, name: &[u8]) -> Option<ZArray> {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find(name)? as usize;
-    match g
-        .slots
-        .get(i)
-        .and_then(Value::as_opt)
+    match vm
+        .globals
+        .symtab_get(name)
         .map(Value::deref)
         .map(Value::into_owned)
     {

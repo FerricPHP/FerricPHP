@@ -58,19 +58,13 @@ thread_local! {
 
 /// A superglobal array, if set.
 fn superglobal(vm: &Vm, name: &[u8]) -> Option<ZArray> {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find(name)?;
-    let v = g.slots.get(i as usize)?.as_opt()?.deref();
+    let v = vm.globals.symtab_get(name)?.deref();
     v.try_into_array().ok()
 }
 
 /// Replaces a superglobal array.
-fn set_superglobal(vm: &Vm, name: &[u8], value: ZArray) {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find_or_add(name) as usize;
-    if let Some(slot) = g.slots.get_mut(i) {
-        *slot = Value::Array(value);
-    }
+fn set_superglobal(vm: &mut Vm, name: &[u8], value: ZArray) {
+    vm.set_global(name, Value::Array(value));
 }
 
 /// `php_sapi_filter` over an already registered superglobal: string

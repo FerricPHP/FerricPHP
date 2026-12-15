@@ -11,7 +11,7 @@ use crate::bridge::{by_ref, callback, check_callable, rest, rt, with_rng};
 use crate::memory;
 use crate::objptr;
 use crate::stack;
-use crate::symtab::CallerSymbols;
+use crate::symtab::{Snapshot, ZendSymbols};
 use php_runtime::{Kind, KindMut, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdarr as sa;
@@ -803,74 +803,30 @@ pub fn str_shuffle(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 // ---------------------------------------------------------------------
 
 /// `zend_forbid_dynamic_call()`.
-fn forbid_dynamic_call(vm: &mut Vm, a: &Args) -> VmResult<CallerSymbols> {
-    if let Some(s) = CallerSymbols::of_caller(vm) {
-        return Ok(s);
+fn forbid_dynamic_call(vm: &mut Vm, a: &Args) -> VmResult<()> {
+    if vm.caller_is_zend() && !vm.zend_builtin_call_is_dynamic() {
+        return Ok(());
     }
     let msg = format!("Cannot call {}() dynamically", a.func_name());
     Err(vm.throw("Error", &msg))
 }
 
 pub fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    // Called from C's ops: the caller's symbol table.
-    if vm.caller_is_zend() {
-        if vm.zend_builtin_call_is_dynamic() {
-            let msg = format!("Cannot call {}() dynamically", a.func_name());
-            return Err(vm.throw("Error", &msg));
-        }
-        let arr = a.values.first().cloned().unwrap_or_default();
-        let prefix = a.get(2).map(|_| a.str(2));
-        let flags = int_or(a, 1, sa::EXTR_OVERWRITE);
-        let r = sa::symbols::extract(
-            &mut crate::symtab::ZendSymbols { vm },
-            &arr,
-            flags,
-            prefix.as_ref(),
-        );
-        return Ok(Value::Int(rt(vm, r)?));
-    }
-    let sym = forbid_dynamic_call(vm, a)?;
-    let table = sym.handle();
+    forbid_dynamic_call(vm, a)?;
     let arr = a.values.first().cloned().unwrap_or_default();
     let prefix = a.get(2).map(|_| a.str(2));
-    let r = sa::symbols::extract(
-        &mut sym.checked(vm),
-        &arr,
-        int_or(a, 1, sa::EXTR_OVERWRITE),
-        prefix.as_ref(),
-    );
-    table.finish(vm);
+    let flags = int_or(a, 1, sa::EXTR_OVERWRITE);
+    let r = sa::symbols::extract(&mut ZendSymbols { vm }, &arr, flags, prefix.as_ref());
     Ok(Value::Int(rt(vm, r)?))
 }
 
 pub fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    // Called from C's ops: the caller's symbol table (and `$this`).
-    if vm.caller_is_zend() {
-        if vm.zend_builtin_call_is_dynamic() {
-            let msg = format!("Cannot call {}() dynamically", a.func_name());
-            return Err(vm.throw("Error", &msg));
-        }
-        let vals = rest(a, 0);
-        for v in vals.iter().filter(|v| stack::may_nest(v)) {
-            stack::check_depth(vm, |cap| stack::nesting_depth(v, cap))?;
-        }
-        let mut snap = crate::symtab::Snapshot::of_zend_caller(vm, &vals);
-        let r = sa::symbols::compact(vm, &mut snap, &vals);
-        return Ok(Value::Array(rt(vm, r)?));
-    }
-    let mut sym = forbid_dynamic_call(vm, a)?;
+    forbid_dynamic_call(vm, a)?;
     let vals = rest(a, 0);
-    // Only an array of names nests: a name (the usual argument) has depth
-    // 0, which every stack budget allows, so the two INI reads of the
-    // budget are skipped for it (~340 instructions a name).
     for v in vals.iter().filter(|v| stack::may_nest(v)) {
         stack::check_depth(vm, |cap| stack::nesting_depth(v, cap))?;
     }
-    // A function's variables are read from their slots, the table left
-    // alone (see `CallerSymbols`).
-    let r = match sym.snapshot(vm, &vals) {
-        Some(mut snap) => sa::symbols::compact(vm, &mut snap, &vals),
-        None => sa::symbols::compact(vm, &mut sym, &vals),
-    };
+    let mut snap = Snapshot::of_zend_caller(vm, &vals);
+    let r = sa::symbols::compact(vm, &mut snap, &vals);
     Ok(Value::Array(rt(vm, r)?))
 }

@@ -69,7 +69,6 @@ use crate::vm::{Vm, VmResult};
 use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// `GC_DEFAULT_BUF_SIZE`.
@@ -1069,13 +1068,6 @@ pub(crate) fn forget_root(addr: usize, handle: u32) {
 /// possible root. Call it just before dropping a returning frame.
 pub fn frame_released(f: &crate::vm::Frame, caller_this: Option<&Obj>) {
     cvs_released(f.slots.cvs());
-    if f.symtab_attached() && Rc::strong_count(f.vars_store()) == 1 {
-        if let Ok(vars) = f.vars_store().try_borrow() {
-            for v in vars.slots.iter().filter(|v| v.is_def()) {
-                possible_root(v);
-            }
-        }
-    }
     call_handle_released(f, caller_this);
 }
 

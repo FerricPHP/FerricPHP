@@ -182,10 +182,8 @@ fn variables_order_has(vm: &Vm, c: u8) -> bool {
 }
 
 /// Sets the global `name` to `v` (`zend_hash_update(&EG(symbol_table))`).
-fn set_global_bytes(vm: &Vm, name: &[u8], v: Value) {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find_or_add(name) as usize;
-    g.slots[i] = v;
+fn set_global_bytes(vm: &mut Vm, name: &[u8], v: Value) {
+    vm.set_global(name, v);
 }
 
 /// `php_auto_globals_create_env`: `$_ENV` holds the environment when
@@ -289,7 +287,5 @@ pub fn register_variables(vm: &mut Vm, req: &Request<'_>) {
 
 /// Sets a global variable (`$argn`, `$argi`).
 pub fn set_global(vm: &mut Vm, name: &str, v: Value) {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find_or_add(name.as_bytes()) as usize;
-    g.slots[i] = v;
+    vm.set_global(name.as_bytes(), v);
 }

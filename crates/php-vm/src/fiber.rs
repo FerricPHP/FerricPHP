@@ -137,7 +137,6 @@ struct ZendState {
     current_execute_data: *mut crate::vm_stack::ExecuteData,
     bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
     old_base: usize,
-    main_detached: u32,
 }
 
 /// Runs `run` with a suspended fiber's frames current, as
@@ -457,7 +456,7 @@ impl Vm {
         } else {
             FrameKind::ConstExpr
         };
-        let mut f = Frame::with_vars(self.empty_code.clone(), kind, self.empty_vars.clone(), None);
+        let mut f = Frame::new(self.empty_code.clone(), kind);
         f.set_code(Rc::clone(model.code()));
         f.set_ip(model.ip());
         f
@@ -475,12 +474,7 @@ impl Vm {
                 for _ in 0..n {
                     let f = match &model {
                         Some(m) => self.filler_frame(m),
-                        None => Frame::with_vars(
-                            self.empty_code.clone(),
-                            FrameKind::ConstExpr,
-                            self.empty_vars.clone(),
-                            None,
-                        ),
+                        None => Frame::new(self.empty_code.clone(), FrameKind::ConstExpr),
                     };
                     self.frames.insert(d.saturating_sub(1), f);
                 }
@@ -590,7 +584,6 @@ impl Vm {
         let resumer_bridges = self.zend_bridges.len();
         let resumer_aliases = self.gc_aliases.len();
         let resumer_old_base = self.zend_old_base;
-        let resumer_detached = self.zend_main_detached;
         // `fiber->stack_bottom->prev_execute_data = EG(current_execute_data)`:
         // the fiber's frames start from its bottom frame, linked to this
         // resumer's.
@@ -632,7 +625,6 @@ impl Vm {
             self.zend_bridges.extend(z.bridges);
             self.gc_aliases.extend(z.aliases);
             self.zend_old_base = z.old_base;
-            self.zend_set_main_detached(z.main_detached);
         } else if let Some(b) = bottom {
             // `zend_fiber_execute`: `EG(current_execute_data)` the bottom
             // frame.
@@ -653,9 +645,7 @@ impl Vm {
                 .gc_aliases
                 .split_off(resumer_aliases.min(self.gc_aliases.len())),
             old_base: std::mem::replace(&mut self.zend_old_base, resumer_old_base),
-            main_detached: self.zend_main_detached,
         };
-        self.zend_set_main_detached(resumer_detached);
         if !finished {
             with(fiber, |d| d.zend = Some(fiber_zend));
         }
@@ -706,12 +696,7 @@ impl Vm {
 
     /// A code-less internal frame named `name` (no backtrace entry).
     fn hidden_frame(&self, name: &str) -> Frame {
-        let mut f = Frame::with_vars(
-            self.empty_code.clone(),
-            FrameKind::Builtin,
-            self.empty_vars.clone(),
-            None,
-        );
+        let mut f = Frame::new(self.empty_code.clone(), FrameKind::Builtin);
         *f.builtin_name_mut() = Some(ZStr::from(name));
         f
     }
@@ -880,12 +865,8 @@ fn fiber_body(vm: &mut Vm, s: Suspender, call: PendingCall) {
     // `zend_test_fiber_execute` starts its VM stack with a zeroed frame
     // without `prev_execute_data`: backtraces end inside the fiber.
     let bottom = (kind == FiberKind::Test).then(|| {
-        vm.frames.push(Frame::with_vars(
-            vm.empty_code.clone(),
-            FrameKind::Main,
-            vm.empty_vars.clone(),
-            None,
-        ));
+        vm.frames
+            .push(Frame::new(vm.empty_code.clone(), FrameKind::Main));
         vm.frames.len()
     });
     // `zend_fiber_execute`'s `zend_call_function` of an internal function

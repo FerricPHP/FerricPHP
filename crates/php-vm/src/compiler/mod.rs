@@ -7,7 +7,7 @@ mod constexpr;
 pub(crate) mod decl;
 #[cfg(test)]
 mod decl_tree_tests;
-mod expr;
+pub(crate) mod expr;
 pub(crate) use expr::dirname;
 #[cfg(test)]
 mod fbc_tests;
@@ -17,10 +17,10 @@ mod fold_tests;
 mod loop_layout_tests;
 pub mod optimizer;
 mod specialise;
-mod stack;
+pub(crate) mod stack;
 #[cfg(test)]
 mod static_vars_tests;
-mod stmt;
+pub(crate) mod stmt;
 #[cfg(test)]
 mod tmp_free_tests;
 

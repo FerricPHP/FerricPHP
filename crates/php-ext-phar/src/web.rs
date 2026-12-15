@@ -40,11 +40,8 @@ fn sapi_name(vm: &Vm) -> String {
 
 /// `$_SERVER`, if the request has one.
 fn server_array(vm: &Vm) -> Option<ZArray> {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find(b"_SERVER")?;
-    g.slots
-        .get(i as usize)?
-        .as_opt()?
+    vm.globals
+        .symtab_get(b"_SERVER")?
         .deref()
         .try_into_array()
         .ok()
@@ -138,14 +135,14 @@ impl WebHost for CliHost<'_> {
         if !self.is_web() {
             return;
         }
-        let mut g = self.vm.globals.borrow_mut();
-        let Some(i) = g.find(b"_SERVER") else {
+        let Some(p) = self.vm.globals.symtab_find_slot_bytes(b"_SERVER") else {
             return;
         };
-        if let Some(KindMut::Array(mut arr)) = g.slots.get_mut(i as usize).map(Value::kind_mut) {
+        // SAFETY: `p` points into `vm.globals` or a live CV slot.
+        if let KindMut::Array(mut arr) = unsafe { &mut *p }.kind_mut() {
             arr.make_mut()
                 .insert(ZStr::from(key), Value::Str(ZStr::from(value)));
-        };
+        }
     }
     fn getenv(&self, key: &str) -> Option<Vec<u8>> {
         use std::os::unix::ffi::OsStringExt;

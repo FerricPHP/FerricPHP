@@ -72,15 +72,12 @@ fn getopt(vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     // Only answer when `$_SERVER` is already materialised (otherwise the
     // framed handler triggers `is_auto_global("_SERVER")`).
-    let mut globals = vm.globals.try_borrow_mut().ok()?;
-    let server_idx = globals.find(b"_SERVER")?;
-    let argv_idx = globals.find(b"argv");
-    let server = globals.slots.get(server_idx as usize)?.as_opt()?;
+    let server = vm.globals.symtab_get(b"_SERVER")?;
     let argv = match server.kind() {
         Kind::Array(s) => s.get_str(b"argv"),
         _ => None,
     }
-    .or_else(|| argv_idx.and_then(|i| globals.slots.get(i as usize)?.as_opt()))?;
+    .or_else(|| vm.globals.symtab_get(b"argv"))?;
     let Some(arg_list) = argv.as_array() else {
         return None;
     };

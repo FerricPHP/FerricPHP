@@ -798,31 +798,6 @@ impl Vm {
         let nparams = uf.params.len();
         let passed = f.num_args();
         let cv = |i: usize| f.slots.cvs().get(i).and_then(crate::vm::CvSlot::get_clone);
-        let st_ref = f.vars().try_borrow().ok();
-        let from_vars = |i: usize, name: &ZStr| -> Option<Value> {
-            let st = st_ref.as_ref()?;
-            let idx = st
-                .names
-                .get(i)
-                .filter(|n| n.as_bytes() == name.as_bytes())
-                .map(|_| i)
-                .or_else(|| {
-                    st.names
-                        .iter()
-                        .position(|n| n.as_bytes() == name.as_bytes())
-                })?;
-            if f.symtab_attached() {
-                Some(
-                    st.slots
-                        .get(idx)
-                        .cloned()
-                        .and_then(Value::into_opt)
-                        .unwrap_or(Value::Null),
-                )
-            } else {
-                st.slots.get(idx).cloned().and_then(Value::into_opt)
-            }
-        };
         for (i, p) in uf.params.iter().enumerate() {
             if p.variadic {
                 for a in f.args().iter().skip(i).filter(|v| v.is_def()) {
@@ -837,8 +812,7 @@ impl Vm {
                 break;
             }
             // Not yet received (RECV pending): the passed value.
-            let v = from_vars(i, &p.name)
-                .or_else(|| cv(i))
+            let v = cv(i)
                 .or_else(|| f.args().get(i).cloned().and_then(Value::into_opt))
                 .map(|v| v.deref())
                 .unwrap_or_default();

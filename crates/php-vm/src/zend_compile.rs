@@ -421,6 +421,8 @@ pub struct ZendCompile {
     /// Explicit closure name override for a top-level lambda (e.g.
     /// `compile_pfa_closure`'s `{closure:fn}`), cleared in child scopes.
     pub(crate) closure_name_override: Option<ZStr>,
+    /// `zend_check_stack_limit()` model (`opts.stack_limit`), when active.
+    pub(crate) stack_limit: Option<crate::compiler::CompileStackLimit>,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -768,6 +770,10 @@ pub(crate) struct DeclRecorder {
     /// `DeclTable.anon_class_starts`: each anonymous class's first source
     /// byte to its index in [`Self::classes`].
     pub anon_class_starts: Vec<(u32, usize)>,
+    /// Compile-time warnings emitted while compiling ops (e.g.
+    /// `Array to string conversion` when folding a constant array property
+    /// name), replayed into the compiled unit's `warnings`.
+    pub warnings: Vec<(i64, String, u32)>,
 }
 
 impl DeclRecorder {
@@ -786,6 +792,7 @@ impl DeclRecorder {
         self.functions.extend(child.functions);
         self.classes.extend(child.classes);
         self.const_attributes.extend(child.const_attributes);
+        self.warnings.extend(child.warnings);
         for (start, i) in child.closure_starts {
             self.closure_starts.push((start, fbase + i));
         }
@@ -1332,9 +1339,24 @@ impl ZendCompile {
     /// given their target (the op after it) and its result
     /// (`zend_short_circuiting_commit`).
     fn compile_expr(&mut self, e: &Expr) -> R<Znode> {
+        let frame = if let Some(ref mut lim) = self.stack_limit {
+            let f = crate::compiler::stack::expr_frame_bytes(&e.kind);
+            let next = lim.used.saturating_add(f);
+            if next > lim.size {
+                return Err(unsup());
+            }
+            lim.used = next;
+            f
+        } else {
+            0
+        };
         let inner = std::mem::take(&mut self.sc_inner);
         let checkpoint = self.sc_jumps.len();
-        let r = self.compile_expr_inner(e)?;
+        let r = self.compile_expr_inner(e);
+        if let Some(ref mut lim) = self.stack_limit {
+            lim.used = lim.used.saturating_sub(frame);
+        }
+        let r = r?;
         if !inner {
             self.short_circuiting_commit(checkpoint, &r, 0);
         }
@@ -2381,33 +2403,38 @@ impl ZendCompile {
                 };
                 let mut returns_function = false;
                 let v = match value {
-                    Some(v) if self.returns_ref => match &v.kind {
-                        ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                            Znode::Cv(self.lookup_cv(&n.name))
+                    Some(v) if self.returns_ref => {
+                        if crate::compiler::expr::contains_nullsafe(v) {
+                            return Err(unsup());
                         }
-                        // (A nullsafe chain is a compile error: the old
-                        // compiler's.)
-                        ExprKind::Dim { .. }
-                        | ExprKind::Var(_)
-                        | ExprKind::StaticProp { .. }
-                        | ExprKind::Prop {
-                            nullsafe: false, ..
-                        } => match self.compile_send_ref_var(v)? {
-                            Some(n) => n,
-                            None => self.compile_expr(v)?,
-                        },
-                        ExprKind::Call { .. }
-                        | ExprKind::MethodCall { .. }
-                        | ExprKind::StaticCall { .. } => {
-                            // The call's result a `VAR` (`BP_VAR_W`).
-                            self.func_arg = true;
-                            let r = self.compile_expr(v);
-                            self.func_arg = false;
-                            returns_function = true;
-                            r?
+                        match &v.kind {
+                            ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
+                                Znode::Cv(self.lookup_cv(&n.name))
+                            }
+                            // (A nullsafe chain is a compile error: the old
+                            // compiler's.)
+                            ExprKind::Dim { .. }
+                            | ExprKind::Var(_)
+                            | ExprKind::StaticProp { .. }
+                            | ExprKind::Prop {
+                                nullsafe: false, ..
+                            } => match self.compile_send_ref_var(v)? {
+                                Some(n) => n,
+                                None => self.compile_expr(v)?,
+                            },
+                            ExprKind::Call { .. }
+                            | ExprKind::MethodCall { .. }
+                            | ExprKind::StaticCall { .. } => {
+                                // The call's result a `VAR` (`BP_VAR_W`).
+                                self.func_arg = true;
+                                let r = self.compile_expr(v);
+                                self.func_arg = false;
+                                returns_function = true;
+                                r?
+                            }
+                            _ => self.compile_expr(v)?,
                         }
-                        _ => self.compile_expr(v)?,
-                    },
+                    }
                     Some(v) => self.compile_expr(v)?,
                     None => Znode::Unused,
                 };
@@ -2420,8 +2447,9 @@ impl ZendCompile {
                 Ok(r)
             }
             ExprKind::YieldFrom(inner) => {
-                // `zend_compile_yield_from`.
-                if !self.is_generator {
+                // `zend_compile_yield_from` (disallowed in a by-reference
+                // generator: let the old compiler report the compile error).
+                if !self.is_generator || self.returns_ref {
                     return Err(unsup());
                 }
                 let n = self.compile_expr(inner)?;
@@ -3324,6 +3352,44 @@ impl ZendCompile {
     ) -> R<Znode> {
         if let Some(v) = self.try_ct_eval_array(items) {
             return Ok(Znode::Const(v));
+        }
+        // `zend_try_ct_eval_array`: if every item is constant and an unpacked
+        // item is not an array, PHP reports a compile-time fatal error rather
+        // than a runtime `Error` — fall back to the old compiler for the error.
+        if items.iter().any(|it| it.as_ref().is_some_and(|i| i.unpack)) {
+            let mut all_const = true;
+            let mut bad_unpack = false;
+            for item in items {
+                let Some(it) = item else {
+                    all_const = false;
+                    break;
+                };
+                if it.unpack {
+                    match self.eval_const_expr(&it.value) {
+                        Some(v) => {
+                            if !v.ty_in(php_runtime::tymask::ARRAY) {
+                                bad_unpack = true;
+                            }
+                        }
+                        None => {
+                            all_const = false;
+                            break;
+                        }
+                    }
+                } else if it.by_ref
+                    || self.eval_const_expr(&it.value).is_none()
+                    || it
+                        .key
+                        .as_ref()
+                        .is_some_and(|k| self.eval_const_expr(k).is_none())
+                {
+                    all_const = false;
+                    break;
+                }
+            }
+            if all_const && bad_unpack {
+                return Err(unsup());
+            }
         }
         let mut packed = true;
         let mut result = 0u32;
@@ -5651,6 +5717,16 @@ impl ZendCompile {
             }
         }
         let first_is_prop = matches!(chain.last(), Some((Seg::Prop(_) | Seg::PropExpr(_), _, _)));
+        if let Some(lim) = self.stack_limit {
+            if lim.used.saturating_add(
+                chain
+                    .len()
+                    .saturating_mul(crate::compiler::stack::VAR_FRAME_BYTES),
+            ) > lim.size
+            {
+                return Err(unsup());
+            }
+        }
         // `$this?->p`: no `ZEND_JMP_NULL` (it throws when there is no
         // `$this`).
         let base_is_this =
@@ -5810,7 +5886,17 @@ impl ZendCompile {
                 Seg::PropExpr(name) => {
                     let key = match self.compile_expr(name)? {
                         Znode::Const(v) => {
-                            Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                            let s = if v.as_array().is_some() {
+                                self.record.warnings.push((
+                                    2,
+                                    "Array to string conversion".to_string(),
+                                    name.span.line,
+                                ));
+                                ZStr::from(&b"Array"[..])
+                            } else {
+                                const_to_zstr(&v).ok_or_else(|| unsup())?
+                            };
+                            Znode::Const(Value::Str(s))
                         }
                         n => n,
                     };
@@ -7345,7 +7431,7 @@ impl ZendCompile {
                 // loop it is in; `pass_two` makes it a jump and drops the
                 // frees of the loops the label is in.
                 let opnum_start = self.ops.len();
-                self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, None);
+                self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, None, false);
                 self.line = s.span.line;
                 let (at, _) = self.emit_op(
                     ZEND_GOTO,
@@ -7986,7 +8072,7 @@ impl ZendCompile {
                 }
                 self.emit_return_type_check(&mut n, e.is_some(), s.span.line)?;
                 let before_finally = self.ops.len();
-                self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, Some(&n));
+                self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, Some(&n), false);
                 // "Content of reference might have changed in finally,
                 // repeat type check" (when ops were emitted since the
                 // last one).
@@ -8013,7 +8099,7 @@ impl ZendCompile {
                     n = self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1;
                 }
                 self.emit_return_type_check(&mut n, e.is_some(), s.span.line)?;
-                self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, Some(&n));
+                self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, Some(&n), false);
                 self.line = s.span.line;
                 self.emit_op(op::RETURN, n, Znode::Unused, false);
                 Ok(())
@@ -10285,7 +10371,7 @@ impl ZendCompile {
     /// `depth` loops left freed (the innermost one's by its own free after
     /// the loop, which `break` reaches). Whether there were that many.
     fn handle_loops_and_finally(&mut self, depth: usize) -> bool {
-        self.handle_loops_and_finally_ex(depth, None)
+        self.handle_loops_and_finally_ex(depth, None, true)
     }
 
     /// [`ZendCompile::handle_loops_and_finally`] for a `return` of
@@ -10297,6 +10383,7 @@ impl ZendCompile {
         &mut self,
         mut depth: usize,
         return_value: Option<&Znode>,
+        forbid_finally: bool,
     ) -> bool {
         for i in (0..self.loop_vars.len()).rev() {
             let lv = self.loop_vars[i];
@@ -10316,6 +10403,11 @@ impl ZendCompile {
                 continue;
             }
             if lv.opcode == op::DISCARD_EXCEPTION {
+                if forbid_finally {
+                    // `break`/`continue` out of a `finally` block is a compile
+                    // error ("jump out of a finally block is disallowed").
+                    return false;
+                }
                 let at = self.get_next_op(op::DISCARD_EXCEPTION);
                 let o = &mut self.ops[at];
                 (o.op1_type, o.op1) = (IS_TMP_VAR, lv.var_num);
@@ -10532,6 +10624,19 @@ impl ZendCompile {
                 remove -= 1;
             }
             current = self.brk_cont[c].parent;
+        }
+        // `zend_check_finally_breakout`: jumping into or out of a `finally`
+        // block is disallowed (let the old compiler report the compile error).
+        // `tc.finally_end` is the `FAST_RET` op index, so an empty `finally`
+        // block (`finally_op == finally_end`) still spans `finally_op..=finally_end`.
+        for tc in &self.try_catch {
+            if tc.finally_op == 0 {
+                continue;
+            }
+            let in_fin = |op: u32| op >= tc.finally_op && op <= tc.finally_end;
+            if in_fin(at as u32) != in_fin(dest_op) {
+                return Err(unsup());
+            }
         }
         // A `try` with `finally` the `goto` is in and its label too: its
         // `ZEND_FAST_CALL` is not made.
@@ -13613,9 +13718,9 @@ fn const_to_zstr(v: &Value) -> Option<ZStr> {
         Kind::Int(n) => Some(ZStr::from(n.to_string().as_bytes())),
         Kind::Null | Kind::Bool(false) => Some(ZStr::empty()),
         Kind::Bool(true) => Some(ZStr::from(&b"1"[..])),
-        // `convert_to_string` of an array ("Array to string conversion",
-        // the old compiler's warning).
-        Kind::Array(_) => Some(ZStr::from(&b"Array"[..])),
+        // `convert_to_string` of an array emits a compile-time
+        // "Array to string conversion" warning: fall back to the old compiler.
+        Kind::Array(_) => None,
         _ => None,
     }
 }

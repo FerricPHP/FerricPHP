@@ -636,50 +636,12 @@ fn singleton_array(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 fn set_local_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = a.str(0);
     let value = a.at(1);
-    // A caller on C's ops: its compiled variable, the old value released
-    // (its destructor run) after the new one is in.
     if vm.caller_is_zend() {
         let set = vm.zend_set_local_var(name.as_bytes(), value);
         vm.run_released_destructors()?;
         return Ok(Value::Bool(set));
     }
-    let Some(idx) = vm
-        .frames
-        .iter()
-        .rposition(|f| f.kind() != FrameKind::Builtin && f.kind() != FrameKind::ConstExpr)
-    else {
-        return Ok(Value::Bool(false));
-    };
-    let has_table = vm.frames[idx].kind() != FrameKind::Function;
-    let Some(vars) = vm.rebuild_symbol_table(idx) else {
-        return Ok(Value::Bool(false));
-    };
-    let old = {
-        let mut st = vars.borrow_mut();
-        let slot = match st.find(name.as_bytes()) {
-            Some(i) => Some(i),
-            None if has_table => Some(st.find_or_add(name.as_bytes())),
-            None => None,
-        };
-        let Some(i) = slot else {
-            return Ok(Value::Bool(false));
-        };
-        let i = i as usize;
-        match st.slots.get_mut(i) {
-            Some(s) => {
-                if let Kind::Reference(r) = s.kind() {
-                    Some(r.replace(value))
-                } else {
-                    s.replace(value)
-                }
-            }
-            None => None,
-        }
-    };
-    vm.sync_symbol_table_writes(&vars);
-    drop(old);
-    vm.run_released_destructors()?;
-    Ok(Value::Bool(true))
+    Ok(Value::Bool(false))
 }
 
 /// `zend_test_internal_dnf_arguments(Iterator|(Traversable&Countable) $arg)`.

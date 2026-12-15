@@ -480,10 +480,12 @@ impl SessionHost for VmHost<'_> {
     }
 
     fn bind_session_global(&mut self, slot: Option<PhpRef>) {
-        let old = {
-            let mut g = self.vm.globals.borrow_mut();
-            let i = g.find_or_add(b"_SESSION") as usize;
-            std::mem::replace(&mut g.slots[i], Value::from_opt(slot.map(Value::Reference)))
+        let old = match slot {
+            Some(r) => self
+                .vm
+                .globals
+                .symtab_set(ZStr::from(b"_SESSION"), Value::Reference(r)),
+            None => self.vm.globals.symtab_del(&ZStr::from(b"_SESSION")),
         };
         // Release the previous value outside the borrow (destructors).
         drop(old);
@@ -523,12 +525,10 @@ impl SessionHost for VmHost<'_> {
     }
 
     fn request_global(&mut self, name: &str) -> Option<ZArray> {
-        let mut g = self.vm.globals.borrow_mut();
-        let i = g.find(name.as_bytes())? as usize;
-        match g
-            .slots
-            .get(i)
-            .and_then(Value::as_opt)
+        match self
+            .vm
+            .globals
+            .symtab_get(name.as_bytes())
             .map(Value::deref)
             .map(Value::into_owned)
         {

@@ -379,7 +379,8 @@ impl Vm {
         *self.const_deprecation_filter.borrow_mut() = (0, Vec::new());
 
         // 4. Superglobals: fresh symbol table.
-        self.globals = Rc::new(RefCell::new(crate::vm::VarStore::default()));
+        self.globals = php_runtime::HashTable::with_capacity_mixed(64);
+        self.request_id = crate::vm::next_request_id();
 
         // 5. Autoloaders.
         self.autoloaders.clear();
@@ -803,10 +804,7 @@ echo g(), "\n";
             "user constant must be dropped"
         );
         assert_eq!(vm.precision, 14, "INI must be restored");
-        assert!(
-            vm.globals.borrow().slots.is_empty(),
-            "globals must be empty"
-        );
+        assert!(vm.globals.is_empty(), "globals must be empty");
 
         // Run a second script on the same persistent VM: object handle starts at #1
         sink.0.borrow_mut().clear();

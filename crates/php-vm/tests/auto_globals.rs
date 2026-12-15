@@ -34,20 +34,14 @@ fn create(vm: &mut Vm, name: &[u8]) {
         php_runtime::ArrayKey::from("made"),
         Value::Str(ZStr::from(name)),
     );
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find_or_add(name) as usize;
-    g.slots[i] = Value::Array(arr);
+    vm.set_global(name, Value::Array(arr));
 }
 
 /// Runs `source` with `$_ENV` and `$_REQUEST` armed (and a plain `$_SERVER`).
 fn run(source: &str) -> String {
     let sink = Sink::default();
     let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
-    {
-        let mut g = vm.globals.borrow_mut();
-        let i = g.find_or_add(b"_SERVER") as usize;
-        g.slots[i] = Value::Array(ZArray::new());
-    }
+    vm.set_global(b"_SERVER", Value::Array(ZArray::new()));
     assert!(vm.arm_auto_global(b"_ENV", create));
     assert!(vm.arm_auto_global(b"_REQUEST", create));
     assert!(!vm.arm_auto_global(b"argv", create));
@@ -109,15 +103,10 @@ fn is_auto_global_creates_an_armed_global_once() {
     let mut vm = Vm::new(&VmOptions::default(), Box::new(sink));
     assert!(vm.arm_auto_global(b"_ENV", create));
     assert!(vm.is_auto_global(b"_ENV"));
-    {
-        let mut g = vm.globals.borrow_mut();
-        let i = g.find(b"_ENV").expect("created") as usize;
-        g.slots[i] = Value::Int(7);
-    }
+    assert!(vm.get_global(b"_ENV").is_some(), "created");
+    vm.set_global(b"_ENV", Value::Int(7));
     // Disarmed: asking again does not recreate it.
     assert!(vm.is_auto_global(b"_ENV"));
     assert!(!vm.is_auto_global(b"GLOBALS"));
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find(b"_ENV").expect("still there") as usize;
-    assert!(g.slots[i].as_int() == Some(7));
+    assert_eq!(vm.get_global(b"_ENV").and_then(Value::as_int), Some(7));
 }

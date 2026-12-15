@@ -537,7 +537,12 @@ impl Compiler<'_> {
     /// `zend_compile_const_decl` (`Zend/zend_compile.c)`: `true`/`false`/`null`
     /// cannot be declared, nor a name imported by `use const` for another
     /// constant. Registers the name as seen.
-    fn check_const_decl_name(&mut self, unqualified: &[u8], full: &[u8], line: u32) -> CResult<()> {
+    pub(crate) fn check_const_decl_name(
+        &mut self,
+        unqualified: &[u8],
+        full: &[u8],
+        line: u32,
+    ) -> CResult<()> {
         if unqualified.eq_ignore_ascii_case(b"null")
             || unqualified.eq_ignore_ascii_case(b"true")
             || unqualified.eq_ignore_ascii_case(b"false")

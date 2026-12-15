@@ -94,9 +94,7 @@ fn load_table(vm: &mut Vm, file: &[u8]) -> VmResult<Option<Rc<Browscap>>> {
 
 /// `$_SERVER['HTTP_USER_AGENT']`.
 fn server_user_agent(vm: &Vm) -> Option<Value> {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find(b"_SERVER")?;
-    match g.slots.get(i as usize)?.as_opt()?.deref().into_owned() {
+    match vm.globals.symtab_get(b"_SERVER")?.deref().into_owned() {
         Owned::Array(a) => a.get_str(b"HTTP_USER_AGENT").map(Value::deref),
         _ => None,
     }

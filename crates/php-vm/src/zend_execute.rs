@@ -1097,7 +1097,12 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
                 if (*opline).result_type != IS_UNUSED {
                     ptr::write(ex_var(ex, (*opline).result), r.clone());
                 }
-                ptr::write(var, r);
+                if T1 == IS_VAR {
+                    php_runtime::Slot::from_mut(&mut *var).set(r);
+                    free_var_ptr(slot);
+                } else {
+                    ptr::write(var, r);
+                }
                 return next(opline);
             }
         }
@@ -1224,15 +1229,15 @@ unsafe fn assign_op_apply(
             r.set(new.clone());
             return Ok(new);
         }
-        let cur = ptr::replace(var_ptr, Value::Null);
+        let cur = php_runtime::Slot::from_mut(&mut *var_ptr).replace(Value::Null);
         match zend_binary_op(vm, opcode, &cur, b) {
             Ok(new) => {
                 drop(cur);
-                ptr::write(var_ptr, new.clone());
+                php_runtime::Slot::from_mut(&mut *var_ptr).set(new.clone());
                 Ok(new)
             }
             Err(e) => {
-                ptr::write(var_ptr, cur);
+                php_runtime::Slot::from_mut(&mut *var_ptr).set(cur);
                 Err(e)
             }
         }
@@ -1447,7 +1452,7 @@ unsafe fn zend_add_array_element_ref_handler(
             ex_var(ex, (*opline).op1)
         };
         if (*slot).is_undef() {
-            ptr::write(slot, Value::Null);
+            php_runtime::Slot::from_mut(&mut *slot).set(Value::Null);
         }
         let r = php_runtime::Slot::from_mut(&mut *slot).make_ref();
         if (*opline).op1_type == IS_VAR {
@@ -9048,65 +9053,32 @@ unsafe fn zend_bind_global_handler(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // SAFETY: the op's operands; the main frame on C's ops while attached.
+    // SAFETY: the op's operands; `EG(symbol_table)`'s `IS_INDIRECT` entries
+    // point directly at the live attached global frame's CV slots.
     unsafe {
         (*ex).opline = opline.cast();
         // The name, borrowed from the literal (the op array's block
         // outlives the op): no per-execution clone.
-        let name = (*rt_constant(opline, (*opline).op2)).as_str();
-        // `CACHED_PTR(opline->extended_value)`: the compiled variable of
-        // the name in the main frame's op array, plus one.
+        let empty = ZStr::empty();
+        let name = (*rt_constant(opline, (*opline).op2))
+            .as_str()
+            .unwrap_or(&empty);
+        // `CACHED_PTR(opline->extended_value)`: bucket index + 1 in
+        // `EG(symbol_table)`.
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        let main = vm.zend_main;
-        let mut slot = None;
-        if !main.is_null() && vm.zend_main_detached == 0 {
-            let oa: &OpArray = &*(*main).func.cast::<OpArray>();
-            if *cache != 0 {
-                let i = *cache - 1;
-                if let (Some(n), Some(v)) = (name, oa.vars.get(i as usize)) {
-                    if v == n {
-                        slot = Some(ExecuteData::var_num(main, i as usize));
-                    }
-                }
-            }
-            if slot.is_none() {
-                if let Some(n) = name {
-                    if let Some(j) = oa.vars.iter().position(|v| v == n) {
-                        *cache = j + 1;
-                        slot = Some(ExecuteData::var_num(main, j));
-                    }
-                }
-            }
-        }
-        let r = match slot {
-            Some(s) => {
-                // `ZVAL_MAKE_REF_EX`.
-                if let php_runtime::Kind::Reference(r) = (*s).kind() {
-                    r.clone()
-                } else {
-                    let old = ptr::replace(s, Value::UNDEF);
-                    let r =
-                        php_runtime::PhpRef::new(if old.is_undef() { Value::Null } else { old });
-                    ptr::write(s, Value::Reference(r.clone()));
-                    r
-                }
-            }
-            None => {
-                let bytes: &[u8] = match name {
-                    Some(n) => n.as_bytes(),
-                    None => &[],
-                };
-                vm.global_ref(bytes)
-            }
-        };
+        let s = vm.globals.symtab_bind_cached(name, &mut *cache);
+        // `ZVAL_MAKE_REF_EX` (keeps `u2` when `s` is a symbol-table bucket).
+        let r = php_runtime::Slot::from_mut(&mut *s).make_ref();
         let var = ex_var(ex, (*opline).op1);
         let old = ptr::replace(var, Value::Reference(r));
-        zval_ptr_dtor(old);
-        poll_destructors(vm)?;
+        if old.is_refcounted() {
+            zval_ptr_dtor(old);
+            poll_destructors(vm)?;
+        }
         next(opline)
     }
 }
@@ -11047,9 +11019,20 @@ unsafe fn zend_assign_handler<const T1: u8, const T2: u8>(
             // `INDIRECT` (a variable fetched by name for writing).
             let variable_ptr = assign_target::<T1>(ex, opline);
             if !(*variable_ptr).is_refcounted() {
-                ptr::copy_nonoverlapping(src, variable_ptr, 1);
-                if (*opline).result_type != IS_UNUSED {
-                    ptr::write(ex_var(ex, (*opline).result), (*variable_ptr).clone());
+                if T1 == IS_VAR {
+                    // `ZVAL_COPY_VALUE` keeps `u2` when `variable_ptr` is a
+                    // bucket in `EG(symbol_table)` / `EX(symbol_table)`.
+                    let val = ptr::replace(src, Value::UNDEF);
+                    php_runtime::Slot::from_mut(&mut *variable_ptr).set(val);
+                    if (*opline).result_type != IS_UNUSED {
+                        ptr::write(ex_var(ex, (*opline).result), (*variable_ptr).clone());
+                    }
+                    free_var_ptr(ex_var(ex, (*opline).op1));
+                } else {
+                    ptr::copy_nonoverlapping(src, variable_ptr, 1);
+                    if (*opline).result_type != IS_UNUSED {
+                        ptr::write(ex_var(ex, (*opline).result), (*variable_ptr).clone());
+                    }
                 }
                 return next(opline);
             }
@@ -11057,8 +11040,16 @@ unsafe fn zend_assign_handler<const T1: u8, const T2: u8>(
             // stored, then the old value released (`zend_assign_to_variable`'s
             // `garbage`, its destructor run in this op).
             if (*variable_ptr).ty() != ty::REFERENCE && (*opline).result_type == IS_UNUSED {
-                let old = ptr::read(variable_ptr);
-                ptr::copy_nonoverlapping(src, variable_ptr, 1);
+                let old = if T1 == IS_VAR {
+                    let val = ptr::replace(src, Value::UNDEF);
+                    let old = php_runtime::Slot::from_mut(&mut *variable_ptr).replace(val);
+                    free_var_ptr(ex_var(ex, (*opline).op1));
+                    old
+                } else {
+                    let old = ptr::read(variable_ptr);
+                    ptr::copy_nonoverlapping(src, variable_ptr, 1);
+                    old
+                };
                 (*ex).opline = opline.cast();
                 zval_ptr_dtor(old);
                 poll_destructors(vm)?;
@@ -11090,8 +11081,15 @@ unsafe fn zend_assign_handler<const T1: u8, const T2: u8>(
                 Some(value.clone())
             };
             // The old value released after the store (its destructor may
-            // run and see the new one).
-            let old = ptr::replace(variable_ptr, value);
+            // run and see the new one); `u2` is kept when `variable_ptr`
+            // is a symbol-table bucket.
+            let old = if T1 == IS_VAR {
+                let old = php_runtime::Slot::from_mut(&mut *variable_ptr).replace(value);
+                free_var_ptr(ex_var(ex, (*opline).op1));
+                old
+            } else {
+                ptr::replace(variable_ptr, value)
+            };
             if old.is_refcounted() {
                 zval_ptr_dtor(old);
                 (*ex).opline = opline.cast();
@@ -12766,41 +12764,6 @@ unsafe fn zend_fetch_var_handler<const IS: bool>(
     }
 }
 
-/// The value of global variable `name` (`EG(symbol_table)`), whose
-/// main-script variables live in the main frame while it runs on C's ops;
-/// `None` when it is not set.
-///
-/// # Safety
-/// The main frame, when attached, is live.
-unsafe fn global_var_value(vm: &mut Vm, name: &ZStr) -> Option<Value> {
-    // SAFETY: the caller's.
-    unsafe {
-        let main = vm.zend_main;
-        // (An auto global is never a compiled variable of the main script.)
-        let auto = crate::auto_globals::is_auto_global_name(name.as_bytes());
-        if !auto && !main.is_null() && vm.zend_main_detached == 0 {
-            let moa: &OpArray = &*(*main).func.cast::<OpArray>();
-            if let Some(i) = moa
-                .vars
-                .iter()
-                .position(|v| v.as_bytes() == name.as_bytes())
-            {
-                let v = &*ExecuteData::var_num(main, i);
-                if !v.is_undef() {
-                    return Some(v.deref());
-                }
-            }
-        }
-        let globals = vm.globals.clone();
-        let mut g = globals.borrow_mut();
-        let at = g.find(name.as_bytes())?;
-        g.slots
-            .get(at as usize)
-            .filter(|v| !v.is_undef())
-            .map(Value::deref)
-    }
-}
-
 /// `BP_VAR_W`, `BP_VAR_RW` and `BP_VAR_UNSET`: how
 /// [`zend_fetch_var_w_handler`] fetches.
 const VAR_W: u8 = 0;
@@ -12853,7 +12816,10 @@ unsafe fn zend_fetch_var_w_handler<const TYPE: u8>(
             }
         };
         let ext = (*opline).extended_value;
-        let slot = var_slot(vm, ex, ext, &name, TYPE != VAR_UNSET);
+        // `zend_fetch_var_address_helper`: probe first without adding so
+        // `$this` errors, `BP_VAR_UNSET`, and throwing `BP_VAR_RW` warnings do
+        // not insert an entry into the table.
+        let slot = var_slot(vm, ex, ext, &name, false);
         // `zend_fetch_this_var`: `$$name` naming `this`, which is not
         // written.
         if name.as_bytes() == b"this"
@@ -12884,8 +12850,10 @@ unsafe fn zend_fetch_var_w_handler<const TYPE: u8>(
                     // (Found again: the handler may have added to the
                     // table, or set the variable.)
                     var_slot(vm, ex, ext, &name, true)
-                } else {
+                } else if s.is_some() {
                     s
+                } else {
+                    var_slot(vm, ex, ext, &name, true)
                 };
                 let Some(s) = s else {
                     ptr::write(result, Value::Null);
@@ -12920,78 +12888,32 @@ unsafe fn zend_fetch_var_func_arg_handler(
     }
 }
 
-/// A function's own symbol table on C's ops (`EX(symbol_table)`, which
-/// `zend_rebuild_symbol_table` makes on first need: `$$name`, `compact()`,
-/// `extract()`, `get_defined_vars()`, an include in the function): every
-/// variable by name, in C's order (the compiled variables first). A
-/// compiled variable of the frame attached to the table holds its own
-/// value, the table's slot of it staying undefined (C's `IS_INDIRECT`
-/// entry); any other variable's value is the table's. An include run in
-/// the function attaches its own frame while it runs
-/// (`zend_attach_symbol_table`, `zend_detach_symbol_table`).
-pub(crate) struct FunctionSymbolTable {
-    /// The variables by name.
-    pub(crate) vars: std::rc::Rc<std::cell::RefCell<crate::vm::VarStore>>,
-    /// The frame whose compiled variables hold their values.
-    attached: std::cell::Cell<*mut ExecuteData>,
-}
-
-impl FunctionSymbolTable {
-    /// The slot of variable `name`: the attached frame's compiled variable
-    /// of that name, else the table's own (added, undefined, when `add`).
-    ///
-    /// # Safety
-    /// The attached frame is live; the pointer is used before anything
-    /// adds to the table.
-    #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
-    pub(crate) unsafe fn slot(&self, name: &[u8], add: bool) -> Option<*mut Value> {
-        // SAFETY: the caller's.
-        unsafe {
-            let att = self.attached.get();
-            if !att.is_null() {
-                let oa: &OpArray = &*(*att).func.cast::<OpArray>();
-                if let Some(i) = oa.vars.iter().position(|v| v.as_bytes() == name) {
-                    return Some(ExecuteData::var_num(att, i));
-                }
-            }
-            let mut s = self.vars.borrow_mut();
-            let at = if add {
-                s.find_or_add(name)
-            } else {
-                s.find(name)?
-            };
-            s.slots.get_mut(at as usize).map(std::ptr::from_mut)
-        }
-    }
-}
-
-/// `zend_rebuild_symbol_table` of frame `ex`: the function's own table
-/// (made the first time, an entry for each compiled variable, attached to
-/// the frame); null for file-scope code (the main script, or an include
-/// run from it), whose table is the global one.
+/// `zend_rebuild_symbol_table` of frame `ex`: the function's own `HashTable`
+/// (`EX(symbol_table)`, made on first need with an `IS_INDIRECT` entry per
+/// compiled variable pointing directly at its CV slot); null for file-scope
+/// code (the main script, or an include run from it), whose table is
+/// `EG(symbol_table)` (`vm.globals`).
 ///
 /// # Safety
 /// `ex` is a live frame on C's ops.
-#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
-pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *const FunctionSymbolTable {
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a `HashTable`
+pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *mut php_runtime::HashTable {
     use crate::vm_stack::call_info;
     // SAFETY: the caller's.
     unsafe {
         let ci = (*ex).call_info();
         if ci & call_info::HAS_SYMBOL_TABLE != 0 {
-            return (*ex).symbol_table.cast_const().cast();
+            return (*ex).symbol_table.cast();
         }
         if ci & call_info::CODE != 0 {
-            return ptr::null();
+            return ptr::null_mut();
         }
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let t = Box::new(FunctionSymbolTable {
-            vars: std::rc::Rc::new(std::cell::RefCell::new(crate::vm::VarStore::with_names(
-                &oa.vars,
-            ))),
-            attached: std::cell::Cell::new(ex),
-        });
-        let p = Box::into_raw(t);
+        let mut ht = php_runtime::HashTable::with_capacity_mixed(oa.vars.len());
+        for (i, name) in oa.vars.iter().enumerate() {
+            ht.append_ind(name.clone(), ExecuteData::var_num(ex, i));
+        }
+        let p = Box::into_raw(Box::new(ht));
         (*ex).symbol_table = p.cast();
         (*ex).add_call_flag(call_info::HAS_SYMBOL_TABLE);
         p
@@ -13000,12 +12922,12 @@ pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *const Funct
 
 /// `zend_clean_and_cache_symbol_table` of a function frame `ex` that has
 /// its own table (`ZEND_CALL_HAS_SYMBOL_TABLE`, not an include's, which
-/// shares its function's): its variables released, after the compiled
-/// ones.
+/// shares its function's): its dynamic variables released, after the compiled
+/// ones (`IS_INDIRECT` buckets are non-refcounted no-ops on drop).
 ///
 /// # Safety
 /// `ex` is a frame being left; its compiled variables are released.
-#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
+#[allow(clippy::cast_ptr_alignment)] // `EX(symbol_table)` a `HashTable`
 pub(crate) unsafe fn release_symbol_table(ex: *mut ExecuteData) {
     use crate::vm_stack::call_info;
     // SAFETY: the caller's; the table was made by `function_symbol_table`.
@@ -13014,63 +12936,43 @@ pub(crate) unsafe fn release_symbol_table(ex: *mut ExecuteData) {
         if ci & (call_info::HAS_SYMBOL_TABLE | call_info::CODE) == call_info::HAS_SYMBOL_TABLE {
             (*ex).del_call_flag(call_info::HAS_SYMBOL_TABLE);
             drop(Box::from_raw(
-                (*ex).symbol_table.cast::<FunctionSymbolTable>(),
+                (*ex).symbol_table.cast::<php_runtime::HashTable>(),
             ));
         }
     }
 }
 
-/// `zend_detach_symbol_table` of the frame attached to function table `t`:
-/// each of its compiled variables' values moved into the table (the frame's
-/// slot left undefined), the table attached to no frame until
-/// [`table_attach`].
+/// `zend_attach_symbol_table`: attaches frame `ex`'s compiled variables to
+/// symbol table `ht` (`IS_INDIRECT` entries pointing at `ex`'s CV slots).
 ///
 /// # Safety
-/// The attached frame is live.
-#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
-pub(crate) unsafe fn table_detach(t: &FunctionSymbolTable) -> *mut ExecuteData {
-    // SAFETY: the caller's.
-    unsafe {
-        let att = t.attached.replace(ptr::null_mut());
-        if att.is_null() {
-            return att;
-        }
-        let oa: &OpArray = &*(*att).func.cast::<OpArray>();
-        for (i, name) in oa.vars.iter().enumerate() {
-            let v = ptr::replace(ExecuteData::var_num(att, i), Value::UNDEF);
-            let old = {
-                let mut s = t.vars.borrow_mut();
-                let at = s.find_or_add(name.as_bytes()) as usize;
-                s.slots.get_mut(at).map(|slot| std::mem::replace(slot, v))
-            };
-            drop(old);
-        }
-        att
-    }
-}
-
-/// `zend_attach_symbol_table` of frame `ex` to function table `t`: each of
-/// its compiled variables takes its value out of the table (an entry added,
-/// undefined, for one the table lacks).
-///
-/// # Safety
-/// `ex` is live; its compiled variables are undefined (detached).
-#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
-pub(crate) unsafe fn table_attach(t: &FunctionSymbolTable, ex: *mut ExecuteData) {
+/// `ex` is a live frame on C's ops whose CV slots are `IS_UNDEF`.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+pub(crate) unsafe fn attach_symbol_table(ht: &mut php_runtime::HashTable, ex: *mut ExecuteData) {
     // SAFETY: the caller's.
     unsafe {
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let mut s = t.vars.borrow_mut();
         for (i, name) in oa.vars.iter().enumerate() {
-            let at = s.find_or_add(name.as_bytes()) as usize;
-            let v = s
-                .slots
-                .get_mut(at)
-                .map_or(Value::UNDEF, |slot| std::mem::replace(slot, Value::UNDEF));
-            ptr::write(ExecuteData::var_num(ex, i), v);
+            ht.symtab_attach_cv(name.clone(), ExecuteData::var_num(ex, i));
         }
-        drop(s);
-        t.attached.set(ex);
+    }
+}
+
+/// `zend_detach_symbol_table`: detaches frame `ex`'s compiled variables from
+/// symbol table `ht` (moving defined CV values back into `ht` and removing
+/// `IS_UNDEF` buckets, leaving `ex`'s CV slots `IS_UNDEF`).
+///
+/// # Safety
+/// `ex` is a live frame attached to `ht`.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+pub(crate) unsafe fn detach_symbol_table(ht: &mut php_runtime::HashTable, ex: *mut ExecuteData) {
+    // SAFETY: the caller's.
+    unsafe {
+        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        for (i, name) in oa.vars.iter().enumerate() {
+            let old = ht.symtab_detach_cv(name, ExecuteData::var_num(ex, i));
+            drop(old);
+        }
     }
 }
 
@@ -13121,10 +13023,15 @@ impl Vm {
         // SAFETY: the caller's.
         unsafe {
             let t = function_symbol_table(ex);
-            if t.is_null() {
-                global_var_slot(self, &ZStr::from(name), add)
+            let ht = if t.is_null() {
+                &mut self.globals
             } else {
-                (*t).slot(name, add)
+                &mut *t
+            };
+            if add {
+                Some(ht.symtab_find_or_add_slot(ZStr::from(name), Value::Null))
+            } else {
+                ht.symtab_find_slot_bytes(name)
             }
         }
     }
@@ -13164,7 +13071,7 @@ impl Vm {
                     let r = r.clone();
                     r.replace(value)
                 }
-                _ => ptr::replace(p, value),
+                _ => php_runtime::Slot::from_mut(&mut *p).replace(value),
             };
             crate::gc::possible_root(&old);
             drop(old);
@@ -13180,21 +13087,9 @@ impl Vm {
         // SAFETY: the caller's live frame; each slot read at once.
         unsafe {
             let t = function_symbol_table(ex);
-            let names: Vec<ZStr> = if t.is_null() {
-                // The compiled variables of the frame holding the global
-                // table's are among its names (`zend_attach_symbol_table`).
-                self.globals.borrow().names.iter().cloned().collect()
-            } else {
-                (*t).vars.borrow().names.iter().cloned().collect()
-            };
-            let mut out = Vec::with_capacity(names.len());
-            for name in names {
-                if let Some(p) = self.zend_frame_var_slot(ex, name.as_bytes(), false) {
-                    if !(*p).is_undef() {
-                        out.push((name, (*p).clone()));
-                    }
-                }
-            }
+            let ht: &php_runtime::HashTable = if t.is_null() { &self.globals } else { &*t };
+            let mut out = Vec::new();
+            ht.symtab_for_each(|k, v| out.push((k.clone(), v.clone())));
             Some(out)
         }
     }
@@ -13207,9 +13102,9 @@ impl Vm {
 ///
 /// # Safety
 /// `ex` is a live frame on C's ops.
-unsafe fn target_symbol_table(ex: *mut ExecuteData, ext: u32) -> *const FunctionSymbolTable {
+unsafe fn target_symbol_table(ex: *mut ExecuteData, ext: u32) -> *mut php_runtime::HashTable {
     if ext & (ZEND_FETCH_GLOBAL | ZEND_FETCH_GLOBAL_LOCK) != 0 {
-        return ptr::null();
+        return ptr::null_mut();
     }
     // SAFETY: the caller's.
     unsafe { function_symbol_table(ex) }
@@ -13230,10 +13125,15 @@ unsafe fn var_slot(
     // SAFETY: the caller's.
     unsafe {
         let t = target_symbol_table(ex, ext);
-        if t.is_null() {
-            global_var_slot(vm, name, add)
+        let ht = if t.is_null() {
+            &mut vm.globals
         } else {
-            (*t).slot(name.as_bytes(), add)
+            &mut *t
+        };
+        if add {
+            Some(ht.symtab_find_or_add_slot(name.clone(), Value::Null))
+        } else {
+            ht.symtab_find_slot(name)
         }
     }
 }
@@ -13247,11 +13147,9 @@ unsafe fn var_value(vm: &mut Vm, ex: *mut ExecuteData, ext: u32, name: &ZStr) ->
     // SAFETY: the caller's.
     unsafe {
         let t = target_symbol_table(ex, ext);
-        if t.is_null() {
-            return global_var_value(vm, name);
-        }
-        let p = (*t).slot(name.as_bytes(), false)?;
-        (!(*p).is_undef()).then(|| (*p).deref())
+        let ht: &php_runtime::HashTable = if t.is_null() { &vm.globals } else { &*t };
+        let p = ht.find_ind(name)?;
+        Some((*p).deref())
     }
 }
 
@@ -13264,40 +13162,6 @@ fn undefined_var_message(ext: u32, name: &ZStr) -> String {
         ""
     };
     format!("Undefined {global}variable ${}", name.to_string_lossy())
-}
-
-/// The slot of global variable `name` (`EG(symbol_table)`'s, through its
-/// `IS_INDIRECT` to a compiled variable): the frame that holds the table's
-/// variables when it has one of the name, else the table's own, added
-/// (undefined) when `add`.
-///
-/// # Safety
-/// The main frame, when attached, is live; the pointer is used before
-/// anything adds to the table.
-unsafe fn global_var_slot(vm: &mut Vm, name: &ZStr, add: bool) -> Option<*mut Value> {
-    // SAFETY: the caller's.
-    unsafe {
-        let main = vm.zend_main;
-        let auto = crate::auto_globals::is_auto_global_name(name.as_bytes());
-        if !auto && !main.is_null() && vm.zend_main_detached == 0 {
-            let moa: &OpArray = &*(*main).func.cast::<OpArray>();
-            if let Some(i) = moa
-                .vars
-                .iter()
-                .position(|v| v.as_bytes() == name.as_bytes())
-            {
-                return Some(ExecuteData::var_num(main, i));
-            }
-        }
-        let globals = vm.globals.clone();
-        let mut g = globals.borrow_mut();
-        let at = if add {
-            g.find_or_add(name.as_bytes())
-        } else {
-            g.find(name.as_bytes())?
-        };
-        g.slots.get_mut(at as usize).map(std::ptr::from_mut)
-    }
 }
 
 /// `ZEND_SEPARATE`: a call's result about to be written through
@@ -13364,46 +13228,10 @@ unsafe fn zend_fetch_globals_handler(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // SAFETY: the op's result slot; the main frame is live while it is
-    // attached.
+    // SAFETY: the op's result slot; any `IS_INDIRECT` entry in `vm.globals`
+    // points to the live attached global frame's CV slot.
     unsafe {
-        let main = vm.zend_main;
-        let attached = !main.is_null() && vm.zend_main_detached == 0;
-        let cvs: std::collections::HashMap<&[u8], usize> = if attached {
-            let moa: &OpArray = &*(*main).func.cast::<OpArray>();
-            moa.vars
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (n.as_bytes(), i))
-                .collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-        let st = vm.globals.borrow();
-        let mut t = php_runtime::HashTable::with_capacity_mixed(st.names.len());
-        for (n, v) in st.names.iter().zip(&st.slots) {
-            let v: &Value = if v.is_undef() {
-                match cvs.get(n.as_bytes()) {
-                    Some(&i) => &*ExecuteData::var_num(main, i),
-                    None => continue,
-                }
-            } else {
-                v
-            };
-            if v.is_undef() {
-                continue;
-            }
-            let v = match v.kind() {
-                php_runtime::Kind::Reference(r) if r.refcount() == 1 => r.get(),
-                _ => v.clone(),
-            };
-            if php_runtime::ArrayKey::surely_str(n.as_bytes()) {
-                t.add_new_str(n.clone(), v);
-            } else {
-                t.insert(php_runtime::ArrayKey::from_zstr(n), v);
-            }
-        }
-        drop(st);
+        let t = vm.globals.symtab_to_array();
         ptr::write(
             ex_var(ex, (*opline).result),
             Value::Array(php_runtime::ZArray::from_table(t)),
@@ -13412,16 +13240,12 @@ unsafe fn zend_fetch_globals_handler(
     }
 }
 
-/// `ZEND_UNSET_VAR` of a global variable (`ZEND_FETCH_GLOBAL`): the name
-/// read as `ZEND_FETCH_R` reads it (an undefined variable warned about and
-/// the empty string, the warning's exception raised after the unset), the
-/// variable removed from `EG(symbol_table)` (`zend_hash_del_ind`): a
-/// compiled variable of the frame holding the table's variables made
-/// undefined, else the table's own entry; its old value released after.
+/// `ZEND_UNSET_VAR` of a global or local variable: the name read as
+/// `ZEND_FETCH_R` reads it, then `zend_hash_del_ind` on the target symbol
+/// table; its old value released after.
 #[inline(never)]
 unsafe fn zend_unset_var_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-    // SAFETY: the op's operand; the main frame is live while it is
-    // attached, and the slot is used before anything can add to the table.
+    // SAFETY: the op's operand; the target symbol table is live.
     unsafe {
         (*ex).opline = opline.cast();
         let ty1 = (*opline).op1_type;
@@ -13440,8 +13264,13 @@ unsafe fn zend_unset_var_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *con
             drop(ptr::replace(p, Value::UNDEF));
         }
         let name = name?;
-        if let Some(slot) = var_slot(vm, ex, (*opline).extended_value, &name, false) {
-            let old = ptr::replace(slot, Value::UNDEF);
+        let t = target_symbol_table(ex, (*opline).extended_value);
+        let ht = if t.is_null() {
+            &mut vm.globals
+        } else {
+            &mut *t
+        };
+        if let Some(old) = ht.symtab_del(&name) {
             if old.is_refcounted() {
                 zval_ptr_dtor(old);
                 poll_destructors(vm)?;
@@ -18113,7 +17942,7 @@ pub fn fetch_debug_backtrace_from(
                         &*(*call)
                             .symbol_table
                             .cast_const()
-                            .cast::<FunctionSymbolTable>()
+                            .cast::<php_runtime::HashTable>()
                     });
                     for (i, s) in sensitive.into_iter().enumerate() {
                         let slot = if i >= first_extra {
@@ -18126,9 +17955,9 @@ pub fn fetch_debug_backtrace_from(
                             // one, is `null`.
                             #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
                             let f: &OpArray = &*(*call).func.cast::<OpArray>();
-                            match f.vars.get(i).and_then(|n| t.slot(n.as_bytes(), false)) {
-                                Some(p) if !(*p).is_undef() => (*p).deref(),
-                                _ => Value::Null,
+                            match f.vars.get(i).and_then(|n| t.find_ind(n)) {
+                                Some(p) => (*p).deref(),
+                                None => Value::Null,
                             }
                         } else {
                             // An unset one `null` (`ZEND_HASH_FILL_SET_NULL`).
@@ -19183,66 +19012,26 @@ unsafe fn abort_call_frame(ex: *mut ExecuteData) {
     }
 }
 
-/// `zend_attach_symbol_table` of the main frame `ex`: each compiled
-/// variable takes its value out of the global table (moved: the table's
-/// slot is left undefined while the frame holds it).
+/// `zend_attach_symbol_table` of the main frame `ex` to `EG(symbol_table)`:
+/// each compiled variable takes any existing value from `vm.globals` and
+/// binds its `IS_INDIRECT` entry to the frame's CV slot.
 ///
 /// # Safety
 /// `ex` is the live main frame on C's ops, its variables undefined.
 pub(crate) unsafe fn main_attach(vm: &mut Vm, ex: *mut ExecuteData) {
     // SAFETY: the caller's.
-    unsafe {
-        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let globals = vm.globals.clone();
-        let mut g = globals.borrow_mut();
-        // Every variable has its entry from now on, a missing one added
-        // undefined (`zend_hash_add_new`): the table's order is C's.
-        for (i, name) in oa.vars.iter().enumerate() {
-            let at = g.find_or_add(name.as_bytes());
-            if let Some(v) = g.slots.get_mut(at as usize) {
-                ptr::write(
-                    ExecuteData::var_num(ex, i),
-                    std::mem::replace(v, Value::UNDEF),
-                );
-            }
-        }
-    }
+    unsafe { attach_symbol_table(&mut vm.globals, ex) }
 }
 
-/// `zend_detach_symbol_table` of the main frame `ex`: each compiled
-/// variable's value moved back into the global table (the frame's slot
-/// left undefined), where code on the old ops, shutdown functions and
-/// destructors see it.
+/// `zend_detach_symbol_table` of the main frame `ex` from `EG(symbol_table)`:
+/// each compiled variable's value moves back into `vm.globals` (undefined CVs
+/// removed), leaving the frame's CV slots `IS_UNDEF`.
 ///
 /// # Safety
-/// `ex` is the live main frame on C's ops.
+/// `ex` is the live main frame attached to `vm.globals`.
 pub(crate) unsafe fn main_detach(vm: &mut Vm, ex: *mut ExecuteData) {
     // SAFETY: the caller's.
-    unsafe {
-        // The old main frame does not run while the main script is on C's
-        // ops: its variables are the C-ops frame's, so none of its own (a
-        // copy an earlier return synced from the table) may be synced back
-        // over the global table.
-        for f in vm
-            .frames
-            .iter_mut()
-            .filter(|f| f.kind() == crate::vm::FrameKind::Main && f.symtab_attached())
-        {
-            let stale: Vec<Option<Value>> =
-                f.slots.cvs_mut().iter_mut().map(|c| c.set(None)).collect();
-            drop(stale);
-        }
-        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let globals = vm.globals.clone();
-        for (i, name) in oa.vars.iter().enumerate() {
-            let v = ptr::replace(ExecuteData::var_num(ex, i), Value::UNDEF);
-            let mut g = globals.borrow_mut();
-            let at = g.find_or_add(name.as_bytes()) as usize;
-            let old = g.slots.get_mut(at).map(|slot| std::mem::replace(slot, v));
-            drop(g);
-            drop(old);
-        }
-    }
+    unsafe { detach_symbol_table(&mut vm.globals, ex) }
 }
 
 /// A frame as `observer_show_init_backtrace` (ext/zend_test) names it: a
@@ -19387,11 +19176,7 @@ impl Vm {
                 return true;
             }
             if ex == self.zend_main {
-                let g = self.globals.clone();
-                let mut g = g.borrow_mut();
-                let at = g.find_or_add(name) as usize;
-                let old = g.slots.get_mut(at).map(|s| std::mem::replace(s, value));
-                drop(g);
+                let old = self.globals.symtab_set(ZStr::from(name), value);
                 drop(old);
                 return true;
             }
@@ -19649,22 +19434,25 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         for i in 0..n {
             ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
         }
-        // An include's: the including script's variables are in the table
-        // (handed back while the include runs); this frame holds them now.
-        let saved_detached = if include {
-            std::mem::replace(&mut vm.zend_main_detached, 0)
-        } else {
-            0
-        };
+        // If another file-scope frame is currently attached to
+        // `EG(symbol_table)` (nested top-level `include` / `eval`), detach it
+        // first (`zend_detach_symbol_table`), attach this frame, and re-attach
+        // the caller on exit — matching C's `ZEND_INCLUDE_OR_EVAL`.
+        let _ = include;
+        let saved_main = vm.zend_main;
+        if !saved_main.is_null() {
+            main_detach(vm, saved_main);
+        }
         // `zend_attach_symbol_table`: the compiled variables take the global
-        // table's values (`$argv`, `$argc`, what an earlier script set).
+        // table's values (`$argv`, `$argc`, what an earlier script set) and
+        // point `EG(symbol_table)`'s `IS_INDIRECT` entries at our CV slots.
         main_attach(vm, ex);
         (*ex).opline = oa.block.ops().as_ptr().cast();
         (*ex).return_value = &raw mut ret;
         fresh_run_time_cache(oa);
         (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
-        let saved_main = std::mem::replace(&mut vm.zend_main, ex);
+        vm.zend_main = ex;
         // `zend_execute`: `ZEND_OBSERVER_FCALL_BEGIN(execute_data)`.
         if vm.observer.enabled {
             let cur = std::mem::replace(&mut vm.current_execute_data, ex);
@@ -19675,12 +19463,10 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         vm.zend_main = saved_main;
         vm.zend_old_base = saved_base;
         // `zend_detach_symbol_table`: the compiled variables' values back in
-        // the global table (shutdown functions and destructors see them);
-        // a temporary is its consumer's to free, and a rope's slots hold
-        // string pointers, not values.
+        // the global table (shutdown functions and destructors see them).
         main_detach(vm, ex);
-        if include {
-            vm.zend_main_detached = saved_detached;
+        if !saved_main.is_null() {
+            main_attach(vm, saved_main);
         }
         (*stack).free_call_frame(ex);
         r
@@ -19688,11 +19474,9 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
     r.map(|()| ret)
 }
 
-/// What an include a function on C's ops makes runs with on the old ops
-/// (`Vm::zend_include_in_function`): the function's symbol table, `$this`,
-/// scope and called scope.
+/// What an include a function on C's ops makes runs with: `$this`, scope and
+/// called scope.
 pub(crate) struct ZendIncludeCtx {
-    pub(crate) vars: std::rc::Rc<std::cell::RefCell<crate::vm::VarStore>>,
     pub(crate) this: Option<php_runtime::Obj>,
     pub(crate) scope: Option<std::rc::Rc<crate::class::Class>>,
     pub(crate) called: Option<std::rc::Rc<crate::class::Class>>,
@@ -19710,7 +19494,7 @@ pub(crate) struct ZendIncludeCtx {
 pub(crate) unsafe fn run_code_in_table(
     vm: &mut Vm,
     oa: &OpArray,
-    t: *const FunctionSymbolTable,
+    t: *mut php_runtime::HashTable,
 ) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     let n = (oa.last_var + oa.t) as usize;
@@ -19728,7 +19512,7 @@ pub(crate) unsafe fn run_code_in_table(
         );
         (*ex).prev_execute_data = vm.current_execute_data;
         (*ex).call = ptr::null_mut();
-        (*ex).symbol_table = t.cast_mut().cast();
+        (*ex).symbol_table = t.cast();
         // Its includer's `$this` or called scope (`Z_PTR(EX(This))`, its
         // type), held by the includer.
         let caller = vm.current_execute_data;
@@ -19740,7 +19524,7 @@ pub(crate) unsafe fn run_code_in_table(
         for i in 0..n {
             ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
         }
-        table_attach(&*t, ex);
+        attach_symbol_table(&mut *t, ex);
         (*ex).opline = oa.block.ops().as_ptr().cast();
         (*ex).return_value = &raw mut ret;
         fresh_run_time_cache(oa);
@@ -19753,7 +19537,7 @@ pub(crate) unsafe fn run_code_in_table(
         }
         let r = execute_ex(vm, ex);
         vm.zend_old_base = saved_base;
-        table_detach(&*t);
+        detach_symbol_table(&mut *t, ex);
         (*stack).free_call_frame(ex);
         r
     };
@@ -20881,18 +20665,15 @@ pub(crate) unsafe fn zend_unfinished_execution_gc(
             for i in 0..oa.last_var as usize {
                 f(GcRef::Value(&*ExecuteData::var_num(ex, i)));
             }
-            // Its own symbol table's variables.
+            // Its own symbol table's direct (dynamic) variables; `IS_INDIRECT`
+            // entries alias the CVs already traced above.
             if ci & (call_info::HAS_SYMBOL_TABLE | call_info::CODE) == call_info::HAS_SYMBOL_TABLE {
                 #[allow(clippy::cast_ptr_alignment)] // a function's table
                 let t = &*(*ex)
                     .symbol_table
                     .cast_const()
-                    .cast::<FunctionSymbolTable>();
-                if let Ok(vars) = t.vars.try_borrow() {
-                    for v in &vars.slots {
-                        f(GcRef::Value(v));
-                    }
-                }
+                    .cast::<php_runtime::HashTable>();
+                t.symtab_for_each_direct(|v| f(GcRef::Value(v)));
             }
             if ci & call_info::FREE_EXTRA_ARGS != 0 {
                 let first = (oa.last_var + oa.t) as usize;
@@ -21371,18 +21152,10 @@ unsafe fn zend_send_named_handler(
                 if arg_sent_by_ref(vm, call, arg_num).0 {
                     // (A `VAR` through its `INDIRECT`, released after.)
                     let varptr = if var { var_ptr(op1) } else { op1 };
-                    let r = if let php_runtime::Kind::Reference(r) = (*varptr).kind() {
-                        r.clone()
-                    } else {
-                        let old = ptr::replace(varptr, Value::UNDEF);
-                        let r = php_runtime::PhpRef::new(if old.is_undef() {
-                            Value::Null
-                        } else {
-                            old
-                        });
-                        ptr::write(varptr, Value::Reference(r.clone()));
-                        r
-                    };
+                    if (*varptr).is_undef() {
+                        php_runtime::Slot::from_mut(&mut *varptr).set(Value::Null);
+                    }
+                    let r = php_runtime::Slot::from_mut(&mut *varptr).make_ref();
                     if var {
                         free_var_ptr(op1);
                     }

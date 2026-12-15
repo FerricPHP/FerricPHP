@@ -651,7 +651,7 @@ pub fn concat_assign(
         return Ok(());
     }
     let r = concat(target, b, ctx)?;
-    *target = r;
+    crate::Slot::from_mut(target).set(r);
     Ok(())
 }
 

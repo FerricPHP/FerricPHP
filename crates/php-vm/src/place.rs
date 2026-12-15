@@ -23,7 +23,7 @@
 use crate::exec::KeyCtx;
 use crate::object;
 use crate::opcode::FetchMode;
-use crate::vm::{Throw, VarStore, Vm, VmResult};
+use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::{ops, ArrayKey, BinaryOp, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use std::cell::RefCell;
@@ -32,8 +32,6 @@ use std::rc::Rc;
 /// A resolved place base.
 #[derive(Clone)]
 pub(crate) enum RBase {
-    /// A variable slot.
-    Var(Rc<RefCell<VarStore>>, usize),
     /// A static property slot.
     Cell(Rc<RefCell<Value>>),
     /// An undefined variable-variable (read contexts).
@@ -1667,39 +1665,6 @@ enum RwThrow<'a> {
 
 impl Vm {
     /// Drops the handles that compiled variables keep on slot `idx` of
-    /// `store` before a walk changes that slot in place: the running
-    /// frame's, and, when `store` is the global table, those of every frame
-    /// of the global scope attached to it (the main script and top-level
-    /// `include`/`eval` frames, [`Vm::sync_global_frames`]). Their copies
-    /// would otherwise hold a second handle on the slot's array, and every
-    /// write through `$GLOBALS['g'][...]` from a function separated it: the
-    /// whole array copied per write (php-src's table slots are
-    /// `IS_INDIRECT` into the CVs, `ZEND_FETCH_W` with `ZEND_FETCH_GLOBAL`
-    /// writes the one value in place). The sync after the write
-    /// ([`Frame::sync_from_symbol_table`], [`Vm::sync_global_frames`])
-    /// gives them the new value back.
-    ///
-    /// [`Frame::sync_from_symbol_table`]: crate::vm::Frame::sync_from_symbol_table
-    pub(crate) fn clear_cvs_for_slot(&mut self, store: &Rc<RefCell<VarStore>>, idx: usize) {
-        self.frame_mut().clear_cv_for_symtab_slot(store, idx);
-        if !Rc::ptr_eq(store, &self.globals) {
-            if let Some(main) = self.frames.get_mut(0) {
-                if main.symtab_attached() {
-                    main.clear_cv_for_symtab_slot(store, idx);
-                }
-            }
-            return;
-        }
-        let running = self.frames.len().saturating_sub(1);
-        for f in self.frames.iter_mut().take(running).take_while(|f| {
-            f.kind() == crate::vm::FrameKind::Main || Rc::ptr_eq(f.vars_store(), store)
-        }) {
-            if f.symtab_attached() {
-                f.clear_cv_for_symtab_slot(store, idx);
-            }
-        }
-    }
-
     /// Emits deferred diagnostics.
     pub(crate) fn flush_diags(&mut self, diags: Diags) -> VmResult<()> {
         for (level, msg) in diags {
@@ -1768,88 +1733,6 @@ impl Vm {
         let live = !quiet && self.live_walk(segs, &wop);
         let mut diags = Vec::new();
         let step = match base {
-            RBase::Var(store, idx) => {
-                if segs.is_empty() {
-                    return self.write_var_root(&store, idx, wop);
-                }
-                let rw = matches!(wop, WOp::FetchRw | WOp::AssignOp(..));
-                let mut st = store.borrow_mut();
-                let undef = st.slots[idx].is_undef();
-                if undef {
-                    if matches!(wop, WOp::Unset) {
-                        return Ok(Value::Null);
-                    }
-                    if rw {
-                        let name = st.names[idx].clone();
-                        drop(st);
-                        self.warning(&crate::exec::undefined_var_msg(&name))?;
-                        st = store.borrow_mut();
-                    }
-                    if matches!(segs[0], RSeg::Prop(_)) {
-                        // `ASSIGN_OBJ`/`FETCH_OBJ_W` on an undefined CV
-                        // throw without defining it (`zend_throw_non_object_error`).
-                        drop(st);
-                        let mut null = Value::Null;
-                        let s = descend(
-                            php_runtime::Slot::from_mut(&mut null),
-                            segs,
-                            0,
-                            &mut wop,
-                            &mut diags,
-                            true,
-                        );
-                        if !quiet {
-                            self.flush_diags(diags)?;
-                        }
-                        return self.finish_step(s, segs, wop);
-                    }
-                    st.slots[idx] = Value::Null;
-                }
-                if live {
-                    drop(st);
-                    // As below: the walk mutates the shared slot in place,
-                    // so the frame's copy must not be written back over it
-                    // when the error handler attaches or syncs the symbol
-                    // table (`global $x` / `$GLOBALS` writes; bug79793).
-                    self.clear_cvs_for_slot(&store, idx);
-                    let mut walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
-                        let mut st = store.borrow_mut();
-                        let step = match st
-                            .slots
-                            .get_mut(idx)
-                            .and_then(Value::as_opt_mut)
-                            .map(php_runtime::Slot::from_mut)
-                        {
-                            Some(slot) => descend(slot, sg, 0, w, d, false),
-                            _ => Step::Done(Value::Null),
-                        };
-                        drop(st);
-                        step
-                    };
-                    match self.run_live(segs, &mut wop, &mut walk) {
-                        Live::Walked(s, d) => {
-                            diags = d;
-                            s
-                        }
-                        Live::Over(r) => return r,
-                    }
-                } else {
-                    drop(st);
-                    self.clear_cvs_for_slot(&store, idx);
-                    let mut st = store.borrow_mut();
-                    let slot = st.slots[idx].as_opt_mut().expect("slot defined");
-                    let s = descend(
-                        php_runtime::Slot::from_mut(slot),
-                        segs,
-                        0,
-                        &mut wop,
-                        &mut diags,
-                        undef,
-                    );
-                    drop(st);
-                    s
-                }
-            }
             RBase::Cell(cell) => {
                 if let Some(v) = self.typed_static_write(&cell, segs, &mut wop)? {
                     return Ok(v);
@@ -1971,38 +1854,6 @@ impl Vm {
             let _ = self.write_place_inner(base, segs, WOp::Unset, true);
         }
         err
-    }
-
-    /// A compound assignment to the variable or static property `base`
-    /// whose operation threw `err`: a typed reference or a typed static
-    /// property takes the checked UNDEF result
-    /// (`zend_binary_assign_op_typed_ref()`,
-    /// `zend_binary_assign_op_typed_prop()`, `Zend/zend_execute.c`); any
-    /// other variable stays as it was (`zend_binary_op(var_ptr, var_ptr,
-    /// value)` leaves `op1`). Returns the exception to throw.
-    #[cold]
-    #[inline(never)]
-    fn failed_assign_op_root(&mut self, base: &RBase, err: Throw) -> Throw {
-        match base {
-            RBase::Cell(cell) => self.failed_assign_op_static(cell, err),
-            RBase::Var(store, idx) => {
-                let held = match store
-                    .borrow()
-                    .slots
-                    .get(*idx)
-                    .and_then(Value::as_opt)
-                    .map(Value::kind)
-                {
-                    Some(Kind::Reference(r)) => Some(r.clone()),
-                    _ => None,
-                };
-                match held {
-                    Some(r) => self.failed_assign_op_ref(&r, err),
-                    None => err,
-                }
-            }
-            _ => err,
-        }
     }
 
     /// The binary operation of a compound assignment.
@@ -2159,29 +2010,20 @@ impl Vm {
         }
     }
 
-    /// The duplicate handles of `arr` that the VM's two copies of a
-    /// variable make: a compiled variable of a frame with an attached
-    /// symbol table and that table's slot of the same name both holding
-    /// `arr` are one owner in php-src, whose table slot is `IS_INDIRECT`.
     #[cold]
-    fn symtab_mirrors(&self, arr: &ZArray) -> usize {
-        let holds = |v: Option<&Value>| matches!(v.map(Value::kind), Some(Kind::Array(a)) if ZArray::ptr_eq(a, arr));
-        let mut n = 0;
-        for f in self.frames.iter().filter(|f| f.symtab_attached()) {
-            let Ok(mut st) = f.vars().try_borrow_mut() else {
-                continue;
-            };
-            for (i, name) in f.code().cv_names.iter().enumerate() {
-                if !holds(f.slots.cvs().get(i).and_then(crate::vm::CvSlot::get)) {
-                    continue;
-                }
-                let slot = st.find(name.as_bytes()).map(|s| s as usize);
-                if slot.is_some_and(|s| holds(st.slots.get(s).and_then(Value::as_opt))) {
-                    n += 1;
-                }
-            }
+    fn symtab_mirrors(&self, _arr: &ZArray) -> usize {
+        0
+    }
+
+    /// The "Undefined variable" warning of a read-modify-write of the
+    /// undefined variable `name` (`$x op= v`, `$x++`).
+    #[cold]
+    fn rw_undefined_var(&mut self, name: &ZStr) -> VmResult<Option<Throw>> {
+        match self.warning(&crate::exec::undefined_var_msg(name)) {
+            Ok(()) => Ok(None),
+            Err(t @ Throw::Exception(_)) => Ok(Some(t)),
+            Err(t) => Err(t),
         }
-        n
     }
 
     /// The fetch of segment `seg` was given up after a diagnostic (the
@@ -2653,148 +2495,6 @@ impl Vm {
                 }
                 Pause::Str(_) => Ok(Value::Null),
             },
-        }
-    }
-
-    /// [`WOp::AssignOp`] on variable slot `idx` of `store`: the current
-    /// value (an undefined variable warns and is null, see
-    /// [`Vm::rw_undefined_var`]), the operation, and the result assigned.
-    fn write_var_root_assign_op(
-        &mut self,
-        store: &Rc<RefCell<VarStore>>,
-        idx: usize,
-        op: BinaryOp,
-        rhs: &Value,
-    ) -> VmResult<Value> {
-        let mut held = None;
-        let cur = store.borrow().slots[idx].as_opt().map(Value::deref);
-        let cur = if let Some(v) = cur {
-            v
-        } else {
-            let name = store.borrow().names[idx].clone();
-            held = self.rw_undefined_var(&name)?;
-            Value::Null
-        };
-        let nv = match self.assign_op_value(op, &cur, rhs) {
-            Ok(nv) => nv,
-            Err(e) => {
-                let in_place = concats_in_place(op, &cur);
-                drop(cur);
-                return Err(match held {
-                    Some(t) => t,
-                    None if in_place => e,
-                    None => self.failed_assign_op_root(&RBase::Var(store.clone(), idx), e),
-                });
-            }
-        };
-        let r = self.write_var_root(store, idx, WOp::Assign(nv))?;
-        match held {
-            Some(t) => Err(t),
-            None => Ok(r),
-        }
-    }
-
-    /// The "Undefined variable" warning of a read-modify-write of the
-    /// undefined variable `name` (`$x op= v`, `$x++`). php-src has set the
-    /// variable to null first (`_get_zval_cv_lookup_BP_VAR_RW`) and the
-    /// opcode goes on with an exception an error handler threw: the result
-    /// is stored, then the exception is thrown. Returns that exception; an
-    /// exit or a fatal error stops at once.
-    #[cold]
-    fn rw_undefined_var(&mut self, name: &ZStr) -> VmResult<Option<Throw>> {
-        match self.warning(&crate::exec::undefined_var_msg(name)) {
-            Ok(()) => Ok(None),
-            Err(t @ Throw::Exception(_)) => Ok(Some(t)),
-            Err(t) => Err(t),
-        }
-    }
-
-    fn write_var_root(
-        &mut self,
-        store: &Rc<RefCell<VarStore>>,
-        idx: usize,
-        wop: WOp,
-    ) -> VmResult<Value> {
-        if !matches!(wop, WOp::FetchRw | WOp::AssignOp(..)) {
-            self.clear_cvs_for_slot(store, idx);
-        }
-        match wop {
-            WOp::Assign(v) => {
-                let mut st = store.borrow_mut();
-                let typed = match st.slots[idx].kind() {
-                    Kind::Reference(r) if crate::typed_refs::has_type_sources(r) => Some(r.clone()),
-                    _ => None,
-                };
-                if let Some(r) = typed {
-                    drop(st);
-                    return self.assign_ref(&r, v);
-                }
-                let slot = &mut st.slots[idx];
-                let old = if let Some(r) = slot.as_php_ref() {
-                    Some(r.replace(v.clone()))
-                } else {
-                    slot.replace(v.clone())
-                };
-                drop(st);
-                if let Some(old) = &old {
-                    crate::gc::possible_root(old);
-                }
-                Value::release_opt(old);
-                Ok(v)
-            }
-            WOp::FetchRw => {
-                let cur = store.borrow().slots[idx].as_opt().map(Value::deref);
-                if let Some(v) = cur {
-                    return Ok(v);
-                }
-                let name = store.borrow().names[idx].clone();
-                if let Some(t) = self.rw_undefined_var(&name)? {
-                    RW_THROW.with(|c| c.set(Some(t)));
-                }
-                Ok(Value::Null)
-            }
-            // `$a += $b` of two arrays (`add_function_array` with result ==
-            // op1): the union is made in the variable's own array, which is
-            // separated first only if something else shares it, instead of
-            // in a copy. Nothing is released and no user code runs.
-            WOp::AssignOp(BinaryOp::Add, rhs) if rhs.is_array() => {
-                let rhs = match rhs.try_into_array() {
-                    Ok(a) => a,
-                    Err(v) => return self.write_var_root_assign_op(store, idx, BinaryOp::Add, &v),
-                };
-                let mut st = store.borrow_mut();
-                if let Some(KindMut::Array(mut a)) = st.slots.get_mut(idx).map(Value::kind_mut) {
-                    if !ZArray::ptr_eq(&a, &rhs) {
-                        a.make_mut().merge(&rhs, false);
-                    }
-                    return Ok(Value::Array((*a).clone()));
-                }
-                drop(st);
-                self.write_var_root_assign_op(store, idx, BinaryOp::Add, &Value::Array(rhs))
-            }
-            WOp::AssignOp(op, rhs) => self.write_var_root_assign_op(store, idx, op, &rhs),
-            WOp::MakeRef => {
-                let mut st = store.borrow_mut();
-                let slot = st.slots[idx].get_or_insert(Value::Null);
-                Ok(Value::Reference(slot.make_ref()))
-            }
-            WOp::AssignRef(r) => {
-                let old = store.borrow_mut().slots[idx].replace(r.clone());
-                if let Some(old) = &old {
-                    crate::gc::possible_root(old);
-                }
-                Value::release_opt(old);
-                Ok(r)
-            }
-            WOp::Unset => {
-                let old = store.borrow_mut().slots[idx].take();
-                if let Some(old) = &old {
-                    crate::gc::possible_root(old);
-                }
-                Value::release_opt(old);
-                Ok(Value::Null)
-            }
-            w @ WOp::AssignDeref(_) => self.write_var_root(store, idx, w.resolve_deferred()),
         }
     }
 
@@ -3833,34 +3533,6 @@ impl Vm {
             )?;
         }
         Ok(l)
-    }
-
-    /// A reference to a global variable (`global $x`).
-    pub(crate) fn global_ref(&mut self, name: &[u8]) -> PhpRef {
-        self.attach_globals_symbol_table();
-        let g = self.globals.clone();
-        let idx = g.borrow_mut().find_or_add(name) as usize;
-        self.global_slot_ref(&g, idx)
-    }
-
-    /// The reference global slot `idx` of `g` becomes (or already is). The
-    /// global-scope frames are brought up to date only when the slot
-    /// changed (a new variable, or a value that just became a reference).
-    fn global_slot_ref(&mut self, g: &Rc<RefCell<VarStore>>, idx: usize) -> PhpRef {
-        let mut st = g.borrow_mut();
-        let Some(slot) = st.slots.get_mut(idx) else {
-            unreachable!("find_or_add sized the table");
-        };
-        let was_ref = matches!(
-            slot.as_opt_mut().map(Value::kind_mut),
-            Some(KindMut::Reference(_))
-        );
-        let r = slot.get_or_insert(Value::Null).make_ref();
-        drop(st);
-        if !was_ref {
-            self.sync_global_frames();
-        }
-        r
     }
 }
 

@@ -17,7 +17,6 @@ use php_streams::stream::Stream;
 use php_streams::value::Value as SValue;
 use php_streams::wrapper::{REPORT_ERRORS, STREAM_USE_URL};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
-use php_vm::vm::FrameKind;
 use php_vm::Vm;
 
 use crate::bridge::{self, bytes};
@@ -48,31 +47,7 @@ fn header_list(headers: &[Vec<u8>]) -> Value {
 fn set_local_var(vm: &mut Vm, name: &[u8], value: Value) {
     if vm.caller_is_zend() {
         let _ = vm.zend_set_local_var(name, value);
-        return;
     }
-    let Some(idx) = vm
-        .frames
-        .iter()
-        .rposition(|f| !matches!(f.kind(), FrameKind::Builtin | FrameKind::ConstExpr))
-    else {
-        return;
-    };
-    let is_function = vm.frames[idx].kind() == FrameKind::Function;
-    let Some(table) = vm.rebuild_symbol_table(idx) else {
-        return;
-    };
-    let old = {
-        let mut vars = table.borrow_mut();
-        let slot = if is_function {
-            vars.find(name)
-        } else {
-            Some(vars.find_or_add(name))
-        };
-        slot.and_then(|i| vars.slots.get_mut(i as usize))
-            .and_then(|s| s.replace(value))
-    };
-    vm.sync_symbol_table_writes(&table);
-    drop(old);
 }
 
 /// The [`HttpEnv`] backed by the running VM.

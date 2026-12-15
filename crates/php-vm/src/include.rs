@@ -1214,8 +1214,7 @@ impl Vm {
             Ok(CompileOutcome::Fatal) => return Err(Throw::Fatal),
             Err(t) => return self.handle_top_throw(t),
         };
-        let globals = self.globals.clone();
-        let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Main, globals, None);
+        let f = Frame::new(unit.main_code_to_run(), FrameKind::Main);
         self.frames.push(f);
         let base = self.frames.len() - 1;
         if let Err(t) = self.declare_hoisted(&unit) {
@@ -1239,9 +1238,6 @@ impl Vm {
         }
         self.observer_begin_top();
         let r = self.execute(base);
-        if let Some(f) = self.frames.get_mut(base) {
-            f.attach_symbol_table();
-        }
         self.frames.truncate(base);
         match r {
             Ok(v) => {
@@ -1294,12 +1290,10 @@ impl Vm {
             .is_some_and(|f| f.kind() == FrameKind::Builtin)
             .then(|| self.frames.pop_box())
             .flatten();
-        self.zend_set_main_detached(self.zend_main_detached + 1);
         // SAFETY: `oa_ptr` points into either `unit.main.code.zend` or
         // `fresh_oa`, both live for the duration of `run_code`.
         let r = crate::zend_execute::run_code(self, unsafe { &*oa_ptr }, true);
         drop(fresh_oa);
-        self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
         if let Some(f) = own {
             self.frames.push_box(f);
         }
@@ -1359,11 +1353,9 @@ impl Vm {
                     != call_info::CODE;
             if in_function {
                 let t = crate::zend_execute::function_symbol_table(ex);
-                let att = crate::zend_execute::table_detach(&*t);
+                crate::zend_execute::detach_symbol_table(&mut *t, ex);
                 let r = crate::zend_execute::run_code_in_table(self, &oa, t);
-                if !att.is_null() {
-                    crate::zend_execute::table_attach(&*t, att);
-                }
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
                 r
             } else {
                 // The calling file's variables are the global table's
@@ -1376,9 +1368,7 @@ impl Vm {
                     .is_some_and(|f| f.kind() == FrameKind::Builtin)
                     .then(|| self.frames.pop_box())
                     .flatten();
-                self.zend_set_main_detached(self.zend_main_detached + 1);
                 let r = crate::zend_execute::run_code(self, &oa, true);
-                self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
                 if let Some(f) = own {
                     self.frames.push_box(f);
                 }
@@ -1543,6 +1533,10 @@ impl Vm {
             let main =
                 crate::decl_builder::build_main_host(built.table.clone(), filename.clone(), false);
             let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
+            // `zend_emit_recorded_errors()` after the compile.
+            for (level, msg, line) in &unit.warnings {
+                self.error_at(*level, msg, filename, *line)?;
+            }
             if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
                 return Ok(None);
             }
@@ -1774,6 +1768,7 @@ impl Vm {
         env.anon_base = self.anon_counter;
         env.anon_next = anon_counter;
         env.anon_class = anon_lookup;
+        env.stack_limit = opts.stack_limit;
         env.strict_types = strict_types;
         env.is_eval = false;
         env.halt_offset = program
@@ -3291,7 +3286,7 @@ impl Vm {
         // An include a function on C's ops makes: its symbol table, `$this`
         // and scopes; its value is the run's (`Vm::execute`).
         if let Some(ctx) = self.zend_include_ctx.take() {
-            let mut f = Frame::with_vars(unit.main_code_to_run(), kind, ctx.vars, None);
+            let mut f = Frame::new(unit.main_code_to_run(), kind);
             *f.this_mut() = ctx.this;
             *f.scope_mut() = ctx.scope;
             *f.called_mut() = ctx.called;
@@ -3300,10 +3295,7 @@ impl Vm {
             self.frames.push(f);
             return;
         }
-        self.frame_mut().attach_symbol_table();
-        self.frame_mut().sync_cvs_to_symtab();
-        let vars = self.frame().vars().clone();
-        let mut f = Frame::with_vars(unit.main_code_to_run(), kind, vars, None);
+        let mut f = Frame::new(unit.main_code_to_run(), kind);
         let cur = self.frame();
         *f.this_mut() = cur.this().cloned();
         *f.scope_mut() = cur.scope().cloned();
@@ -3368,9 +3360,6 @@ impl Vm {
             .map(|c| c.set(None))
             .collect();
         drop(stale);
-        // The main script's variables are the global table's while the
-        // include's frame binds and runs them.
-        self.zend_set_main_detached(self.zend_main_detached + 1);
         let r = (|| {
             let was = std::mem::replace(&mut self.zend_including, true);
             let opened = self.op_include(kind, v, 0);
@@ -3406,7 +3395,6 @@ impl Vm {
             self.current_execute_data = ex;
             r.map(Some)
         })();
-        self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
         let v = std::mem::replace(&mut self.frames[main].slots.tmps_mut()[0], saved);
         r.map(|ran| ran.unwrap_or(v))
     }
@@ -3436,9 +3424,8 @@ impl Vm {
             let this = crate::zend_execute::frame_this(ex).cloned();
             let scope = crate::zend_execute::frame_scope(self, ex);
             let called = crate::zend_execute::frame_called(self, ex);
-            let att = crate::zend_execute::table_detach(&*t);
+            crate::zend_execute::detach_symbol_table(&mut *t, ex);
             self.zend_include_ctx = Some(crate::zend_execute::ZendIncludeCtx {
-                vars: (*t).vars.clone(),
                 this,
                 scope,
                 called,
@@ -3463,22 +3450,15 @@ impl Vm {
                     drop(code);
                     return r;
                 }
-                // On the old ops: a call made from C's, the main script's
-                // variables the global table's while it runs (`$GLOBALS`,
-                // `global`).
                 let ex0 = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
                 let base = self.frames.len() - 1;
                 self.zend_bridges.push((base, ex0));
-                self.zend_set_main_detached(self.zend_main_detached + 1);
                 let r = self.execute(base);
-                self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
                 self.zend_bridges.pop();
                 self.current_execute_data = ex0;
                 r.map(Some)
             })();
-            if !att.is_null() {
-                crate::zend_execute::table_attach(&*t, att);
-            }
+            crate::zend_execute::attach_symbol_table(&mut *t, ex);
             r.map(|ran| {
                 ran.unwrap_or_else(|| self.zend_include_value.take().unwrap_or(Value::Bool(true)))
             })
@@ -3506,8 +3486,7 @@ impl Vm {
             CompileOutcome::Fatal => return Err(Throw::Fatal),
         };
         self.declare_hoisted(&unit)?;
-        let globals = self.globals.clone();
-        let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Main, globals, None);
+        let f = Frame::new(unit.main_code_to_run(), FrameKind::Main);
         self.frames.push(f);
         let base = self.frames.len() - 1;
         // On C's ops when the file compiles whole, as the main script.
@@ -3522,9 +3501,6 @@ impl Vm {
         }
         self.observer_begin_top();
         let r = self.execute(base);
-        if let Some(f) = self.frames.get_mut(base) {
-            f.attach_symbol_table();
-        }
         self.frames.truncate(base);
         match r {
             Ok(_) => Ok(()),

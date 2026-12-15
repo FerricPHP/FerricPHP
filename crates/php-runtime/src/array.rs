@@ -1823,6 +1823,436 @@ impl HashTable {
         }
     }
 
+    /// Unlinks string bucket `b` (hash `h`) from its chain, frees its key,
+    /// clamps `used`/`pos`, and returns its old value (with `u2` stripped).
+    ///
+    /// # Safety
+    /// `b` is a live string bucket in `self` (`!self.is_packed()`, `b` in
+    /// `0..self.used`, `*b_key(b) != 0`).
+    #[inline]
+    unsafe fn unlink_str_bucket(&mut self, b: *mut Bucket, h: u64) -> Value {
+        // SAFETY: the caller's.
+        unsafe {
+            let i = b.offset_from(self.bucket(0)) as u32;
+            let head = self.head(h as u32);
+            if *head == i {
+                *head = *b_next(b);
+            } else {
+                let mut p = self.bucket(*head);
+                while *b_next(p) != i {
+                    p = self.bucket(*b_next(p));
+                }
+                *b_next(p) = *b_next(b);
+            }
+            let old = (*b).val.take_keep_u2();
+            ptr::drop_in_place(&raw mut (*b).key);
+            *b_h(b) = 0;
+            *b_key(b) = 0;
+            self.count -= 1;
+            if i == self.used - 1 {
+                while self.used > 0 && (*self.bucket(self.used - 1)).val.is_undef() {
+                    self.used -= 1;
+                }
+                self.pos = self.pos.min(self.used);
+                self.iterators_clamp_max();
+            }
+            old
+        }
+    }
+
+    // -- symbol-table operations (`EG(symbol_table)` / `EX(symbol_table)`) --
+    //
+    // A PHP symbol table is a `zend_array` with `pDestructor = ZVAL_PTR_DTOR`
+    // whose entries for the attached frame's compiled variables are
+    // `IS_INDIRECT` zvals pointing at the frame's CV slots. Replaced or
+    // removed values are returned so the VM can release them and run
+    // destructors after releasing its borrow of the table.
+
+    /// `zend_attach_symbol_table` for one compiled variable (`name`, CV slot
+    /// `var`): moves any existing value from the table into `*var` and points
+    /// the bucket at `var` via `IS_INDIRECT` (appending a new `IS_INDIRECT`
+    /// bucket with `*var = IS_UNDEF` when absent).
+    ///
+    /// # Safety
+    /// `var` points to an uninitialised or `IS_UNDEF` CV slot that stays live
+    /// until [`symtab_detach_cv`](Self::symtab_detach_cv) (or the table's
+    /// destruction after the frame frees its CVs).
+    #[inline]
+    pub unsafe fn symtab_attach_cv(&mut self, name: ZStr, var: *mut Value) {
+        debug_assert!(!var.is_null());
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(&name);
+        let b = self.find_str(&name, h);
+        // SAFETY: `b` is a live bucket when non-null; `var` is live.
+        unsafe {
+            if !b.is_null() {
+                if let Some(target) = (*b).val.as_indirect() {
+                    ptr::write(var, ptr::replace(target, Value::UNDEF));
+                } else {
+                    let v = (*b).val.take_keep_u2();
+                    ptr::write(var, v);
+                }
+                let _ = (*b).val.replace(Value::indirect(var));
+                if (*var).is_undef() {
+                    self.flags |= HAS_EMPTY_IND;
+                }
+            } else {
+                ptr::write(var, Value::UNDEF);
+                self.append_str(name, h, Value::indirect(var));
+                self.flags |= HAS_EMPTY_IND;
+            }
+        }
+    }
+
+    /// `zend_detach_symbol_table` for one compiled variable (`name`, CV slot
+    /// `var`): deletes the bucket when `*var` is `IS_UNDEF`, else moves `*var`
+    /// back into the bucket (leaving `*var = IS_UNDEF`). Returns any direct
+    /// non-indirect value that was replaced or removed.
+    ///
+    /// # Safety
+    /// `var` is the live CV slot attached to `self`.
+    #[inline]
+    pub unsafe fn symtab_detach_cv(&mut self, name: &ZStr, var: *mut Value) -> Option<Value> {
+        let h = str_h(name);
+        // SAFETY: `var` is live; `b` is a live bucket when non-null.
+        unsafe {
+            if (*var).is_undef() {
+                if self.is_packed() {
+                    return None;
+                }
+                let b = self.find_str(name, h);
+                if b.is_null() {
+                    return None;
+                }
+                let old = self.unlink_str_bucket(b, h);
+                return (!old.is_undef() && old.as_indirect().is_none()).then_some(old);
+            }
+            let v = ptr::replace(var, Value::UNDEF);
+            if self.flags & PACKED != 0 {
+                self.packed_to_hash();
+            }
+            let b = self.find_str(name, h);
+            if !b.is_null() {
+                let old = (*b).val.replace(v);
+                return old.filter(|o| o.as_indirect().is_none());
+            }
+            self.append_str(name.clone(), h, v);
+            None
+        }
+    }
+
+    /// `ZEND_BIND_GLOBAL` lookup with one run-time cache slot (`*cache` stores
+    /// bucket index + 1): returns a pointer to the variable's unwrapped value
+    /// slot (initializing a missing entry or an `IS_UNDEF` indirect target to
+    /// `null`, matching C's `EG(uninitialized_zval)` / `ZVAL_NULL`).
+    ///
+    /// # Safety
+    /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
+    #[inline]
+    pub unsafe fn symtab_bind_cached(&mut self, name: &ZStr, cache: &mut usize) -> *mut Value {
+        let idx = (*cache).wrapping_sub(1);
+        if idx < self.used as usize && (self.flags & PACKED) == 0 {
+            // SAFETY: `idx < self.used` and table is in hash mode.
+            unsafe {
+                let b = self.bucket(idx as u32);
+                let (bits, same) = name.identity();
+                if *b_key(b) != 0 && !(*b).val.is_undef() {
+                    let matched = ((*b_key(b) ^ bits) & same == 0)
+                        || (*b_h(b) == str_h(name)
+                            && same == usize::MAX
+                            && *b_key(b).cast::<ZStr>() == *name);
+                    if matched {
+                        let v = &mut (*b).val;
+                        return match v.as_indirect() {
+                            Some(t) => {
+                                if (*t).is_undef() {
+                                    ptr::write(t, Value::Null);
+                                }
+                                t
+                            }
+                            None => ptr::from_mut(v),
+                        };
+                    }
+                }
+            }
+        }
+        // SAFETY: slow path.
+        unsafe { self.symtab_bind_cached_slow(name, cache) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    unsafe fn symtab_bind_cached_slow(&mut self, name: &ZStr, cache: &mut usize) -> *mut Value {
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(name);
+        let b = self.find_str(name, h);
+        // SAFETY: `b` is a live bucket when non-null.
+        unsafe {
+            if !b.is_null() {
+                let idx = b.offset_from(self.bucket(0)) as usize;
+                *cache = idx + 1;
+                let v = &mut (*b).val;
+                return match v.as_indirect() {
+                    Some(t) => {
+                        if (*t).is_undef() {
+                            ptr::write(t, Value::Null);
+                        }
+                        t
+                    }
+                    None => ptr::from_mut(v),
+                };
+            }
+            self.append_str(name.clone(), h, Value::Null);
+            let idx = (self.used - 1) as usize;
+            *cache = idx + 1;
+            ptr::from_mut(&mut (*self.bucket(idx as u32)).val)
+        }
+    }
+
+    /// Finds variable `name` in the symbol table, unwrapping `IS_INDIRECT`
+    /// even when its target is `IS_UNDEF`. Returns `None` only when the key
+    /// is absent from the table.
+    #[inline]
+    pub fn symtab_find_slot(&self, name: &ZStr) -> Option<*mut Value> {
+        let h = str_h(name);
+        let b = self.find_str(name, h);
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: `b` is a live bucket.
+        unsafe {
+            let v = &mut (*b).val;
+            Some(v.as_indirect().unwrap_or_else(|| ptr::from_mut(v)))
+        }
+    }
+
+    /// Byte-slice variant of [`symtab_find_slot`](Self::symtab_find_slot).
+    #[inline]
+    pub fn symtab_find_slot_bytes(&self, name: &[u8]) -> Option<*mut Value> {
+        let b = self.find_bytes(name);
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: `b` is a live bucket.
+        unsafe {
+            let v = &mut (*b).val;
+            Some(v.as_indirect().unwrap_or_else(|| ptr::from_mut(v)))
+        }
+    }
+
+    /// Finds variable `name` (unwrapping `IS_INDIRECT` even when `IS_UNDEF`),
+    /// or inserts `init` (must NOT be `Value::UNDEF`) if absent.
+    #[inline]
+    pub fn symtab_find_or_add_slot(&mut self, name: ZStr, init: Value) -> *mut Value {
+        debug_assert!(!init.is_undef());
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(&name);
+        let b = self.find_str(&name, h);
+        // SAFETY: `b` is a live bucket when non-null.
+        unsafe {
+            if !b.is_null() {
+                let v = &mut (*b).val;
+                return v.as_indirect().unwrap_or_else(|| ptr::from_mut(v));
+            }
+            self.append_str(name, h, init);
+            ptr::from_mut(&mut (*self.bucket(self.used - 1)).val)
+        }
+    }
+
+    /// Reads variable `name` from the symbol table, unwrapping `IS_INDIRECT`
+    /// and returning `None` when absent or `IS_UNDEF`.
+    #[inline]
+    pub fn symtab_get(&self, name: &[u8]) -> Option<&Value> {
+        let p = self.symtab_find_slot_bytes(name)?;
+        // SAFETY: any `IS_INDIRECT` target in a live symbol table is live.
+        unsafe {
+            let v = &*p;
+            (!v.is_undef()).then_some(v)
+        }
+    }
+
+    /// `zend_hash_update_ind` with `ZVAL_PTR_DTOR`: writes `value` (must NOT
+    /// be `Value::UNDEF`) into the variable's unwrapped slot (or inserts it if
+    /// absent) and returns any overwritten defined value for the caller to
+    /// release.
+    #[inline]
+    pub fn symtab_set(&mut self, name: ZStr, value: Value) -> Option<Value> {
+        debug_assert!(!value.is_undef());
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(&name);
+        let b = self.find_str(&name, h);
+        // SAFETY: `b` is a live bucket when non-null.
+        unsafe {
+            if !b.is_null() {
+                let v = &mut (*b).val;
+                return match v.as_indirect() {
+                    Some(t) => {
+                        let old = ptr::replace(t, value);
+                        (!old.is_undef()).then_some(old)
+                    }
+                    None => v.replace(value),
+                };
+            }
+            self.append_str(name, h, value);
+            None
+        }
+    }
+
+    /// `zend_hash_del_ind` with `ZVAL_PTR_DTOR`: unsets variable `name`
+    /// (setting an `IS_INDIRECT` target to `IS_UNDEF` and flagging
+    /// `HAS_EMPTY_IND`, or unlinking a direct bucket) and returns the removed
+    /// defined value for the caller to release.
+    #[inline]
+    pub fn symtab_del(&mut self, name: &ZStr) -> Option<Value> {
+        if self.is_packed() {
+            return None;
+        }
+        let h = str_h(name);
+        let b = self.find_str(name, h);
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: `b` is a live bucket.
+        unsafe {
+            if let Some(t) = (*b).val.as_indirect() {
+                if (*t).is_undef() {
+                    return None;
+                }
+                let old = ptr::replace(t, Value::UNDEF);
+                self.flags |= HAS_EMPTY_IND;
+                return Some(old);
+            }
+            let old = self.unlink_str_bucket(b, h);
+            (!old.is_undef()).then_some(old)
+        }
+    }
+
+    /// Visits every defined variable in the symbol table in insertion order,
+    /// unwrapping `IS_INDIRECT` entries and skipping `IS_UNDEF` targets.
+    ///
+    /// # Safety
+    /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
+    pub unsafe fn symtab_for_each(&self, mut f: impl FnMut(&ZStr, &Value)) {
+        if self.is_packed() {
+            return;
+        }
+        // SAFETY: buckets `0..self.used` are initialised.
+        unsafe {
+            for i in 0..self.used {
+                let b = self.bucket(i);
+                if (*b).val.is_undef() || *b_key(b) == 0 {
+                    continue;
+                }
+                let v = match (*b).val.as_indirect() {
+                    Some(t) => &*t,
+                    None => &(*b).val,
+                };
+                if v.is_undef() {
+                    continue;
+                }
+                let k = &*b_key(b).cast::<ZStr>();
+                f(k, v);
+            }
+        }
+    }
+
+    /// Visits every direct (non-`IS_INDIRECT`, non-`IS_UNDEF`) bucket value in
+    /// the symbol table — used by GC traversal, since `IS_INDIRECT` targets
+    /// are traced directly via their owning frame's CV slots.
+    pub fn symtab_for_each_direct(&self, mut f: impl FnMut(&Value)) {
+        if self.is_packed() {
+            return;
+        }
+        // SAFETY: buckets `0..self.used` are initialised.
+        unsafe {
+            for i in 0..self.used {
+                let b = self.bucket(i);
+                let v = &(*b).val;
+                if v.is_undef() || v.as_indirect().is_some() {
+                    continue;
+                }
+                f(v);
+            }
+        }
+    }
+
+    /// `zend_proptable_to_symtable(&EG(symbol_table), 1)` (`ZEND_FETCH_GLOBALS`
+    /// and `get_defined_vars`): copies every defined variable in insertion
+    /// order, unwrapping `IS_INDIRECT` entries, unwrapping refcount-1
+    /// `Reference`s (`zend_array_dup`), and converting canonical numeric names
+    /// to integer keys.
+    ///
+    /// # Safety
+    /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
+    #[must_use]
+    pub unsafe fn symtab_to_array(&self) -> HashTable {
+        let mut out = HashTable::with_capacity_mixed(self.used as usize);
+        // SAFETY: the caller's.
+        unsafe {
+            self.symtab_for_each(|k, v| {
+                let v = match v.kind() {
+                    Kind::Reference(r) if r.refcount() == 1 => r.get(),
+                    _ => v.clone(),
+                };
+                if ArrayKey::surely_str(k.as_bytes()) {
+                    out.add_new_str(k.clone(), v);
+                } else {
+                    out.insert(ArrayKey::from_zstr(k), v);
+                }
+            });
+        }
+        out
+    }
+
+    /// Scans backwards from `limit.min(self.used as usize)` down to `0` for
+    /// the first live entry holding a sole-owned object (`refcount == 1`),
+    /// removes it from the table (unlinking direct buckets, setting indirect
+    /// targets to `IS_UNDEF`), and returns `(bucket_index, value)` so request
+    /// shutdown can run `__destruct()` in reverse declaration order without
+    /// holding a borrow on the table.
+    ///
+    /// # Safety
+    /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
+    pub unsafe fn symtab_take_sole_object_rev(&mut self, limit: usize) -> Option<(usize, Value)> {
+        if self.is_packed() {
+            return None;
+        }
+        let end = limit.min(self.used as usize);
+        // SAFETY: `i < self.used` and table is in hash mode.
+        unsafe {
+            for i in (0..end).rev() {
+                let b = self.bucket(i as u32);
+                if (*b).val.is_undef() || *b_key(b) == 0 {
+                    continue;
+                }
+                if let Some(t) = (*b).val.as_indirect() {
+                    if let Kind::Object(o) = (*t).kind() {
+                        if o.refcount() == 1 {
+                            let old = ptr::replace(t, Value::UNDEF);
+                            self.flags |= HAS_EMPTY_IND;
+                            return Some((i, old));
+                        }
+                    }
+                } else if let Kind::Object(o) = (*b).val.kind() {
+                    if o.refcount() == 1 {
+                        let h = *b_h(b);
+                        let old = self.unlink_str_bucket(b, h);
+                        return Some((i, old));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Sets the element with key `key` (`zend_hash_update` /
     /// `zend_hash_index_update`); returns the value it replaced.
     #[inline]
@@ -6521,6 +6951,84 @@ mod tests {
         // SAFETY: the boxes are freed.
         for p in targets {
             drop(unsafe { Box::from_raw(p) });
+        }
+    }
+
+    #[test]
+    fn symtab_attach_detach_bind_cached_and_del() {
+        let mut t = HashTable::with_capacity_mixed(8);
+        assert!(t.symtab_set(ZStr::from("pre"), Value::Int(10)).is_none());
+
+        let cv_pre = slot(Value::UNDEF);
+        let cv_new = slot(Value::UNDEF);
+        let cv_unset = slot(Value::UNDEF);
+        // SAFETY: slots live through the test.
+        unsafe {
+            t.symtab_attach_cv(ZStr::from("pre"), cv_pre);
+            t.symtab_attach_cv(ZStr::from("new"), cv_new);
+            t.symtab_attach_cv(ZStr::from("unset"), cv_unset);
+
+            // Existing value moved into CV slot; absent ones are UNDEF.
+            assert_eq!((*cv_pre).as_int(), Some(10));
+            assert!((*cv_new).is_undef());
+            assert!((*cv_unset).is_undef());
+
+            // symtab_bind_cached hits, populates cache, and initializes UNDEF target to null.
+            let mut cache_pre = 0usize;
+            let p1 = t.symtab_bind_cached(&ZStr::from("pre"), &mut cache_pre);
+            assert_eq!(p1, cv_pre);
+            assert_ne!(cache_pre, 0);
+            assert_eq!(
+                t.symtab_bind_cached(&ZStr::from("pre"), &mut cache_pre),
+                cv_pre
+            );
+
+            let mut cache_new = 0usize;
+            let p2 = t.symtab_bind_cached(&ZStr::from("new"), &mut cache_new);
+            assert_eq!(p2, cv_new);
+            assert!((*cv_new).is_null());
+
+            // Missing dynamic global is added as null and cached.
+            let mut cache_dyn = 0usize;
+            let p3 = t.symtab_bind_cached(&ZStr::from("dyn"), &mut cache_dyn);
+            assert!((*p3).is_null());
+            *p3 = Value::Int(77);
+            assert_eq!(
+                (*t.symtab_bind_cached(&ZStr::from("dyn"), &mut cache_dyn)).as_int(),
+                Some(77)
+            );
+
+            // symtab_set writes through IS_INDIRECT and returns old value.
+            let old = t.symtab_set(ZStr::from("pre"), Value::Int(20));
+            assert_eq!(old.and_then(|v| v.as_int()), Some(10));
+            assert_eq!((*cv_pre).as_int(), Some(20));
+
+            // symtab_del unsets IS_INDIRECT target and returns old value.
+            let del = t.symtab_del(&ZStr::from("pre"));
+            assert_eq!(del.and_then(|v| v.as_int()), Some(20));
+            assert!((*cv_pre).is_undef());
+            assert!(t.symtab_get(b"pre").is_none());
+
+            // symtab_to_array skips UNDEF indirects and includes live ones in order.
+            *cv_new = Value::Int(42);
+            let snap = t.symtab_to_array();
+            assert_eq!(snap.len(), 2);
+            assert_eq!(snap.get_str(b"new").and_then(Value::as_int), Some(42));
+            assert_eq!(snap.get_str(b"dyn").and_then(Value::as_int), Some(77));
+
+            // Detach moves live CVs back to table and deletes UNDEF ones.
+            assert!(t.symtab_detach_cv(&ZStr::from("pre"), cv_pre).is_none());
+            assert!(t.symtab_detach_cv(&ZStr::from("new"), cv_new).is_none());
+            assert!(t.symtab_detach_cv(&ZStr::from("unset"), cv_unset).is_none());
+            assert!((*cv_new).is_undef());
+            assert!(t.symtab_get(b"pre").is_none());
+            assert!(t.symtab_get(b"unset").is_none());
+            assert_eq!(t.symtab_get(b"new").and_then(Value::as_int), Some(42));
+            assert_eq!(t.symtab_get(b"dyn").and_then(Value::as_int), Some(77));
+
+            drop(Box::from_raw(cv_pre));
+            drop(Box::from_raw(cv_new));
+            drop(Box::from_raw(cv_unset));
         }
     }
 }

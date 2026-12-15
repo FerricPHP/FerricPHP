@@ -83,13 +83,10 @@ pub use persistence::{
 };
 pub use vm::{ClassLoader, Throw, Vm, VmResult};
 
-use php_runtime::Kind;
 use php_runtime::{InternScope, Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, IniRegistry, ModifyHandler};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::rc::Rc;
 
 /// The PHP version implemented (php-src master).
 pub const PHP_VERSION: &str = "8.7.0-dev";
@@ -274,7 +271,6 @@ impl Vm {
             zend_old_base: 0,
             fake_scope: None,
             zend_main: std::ptr::null_mut(),
-            zend_main_detached: 0,
             zend_dim_obj: None,
             zend_gen_link: std::ptr::null_mut(),
             zend_lent: Vec::new(),
@@ -291,7 +287,8 @@ impl Vm {
             declared_lists: [None, None, None],
             constants: class::NameMap::default(),
             user_constants: Vec::new(),
-            globals: Rc::new(RefCell::new(vm::VarStore::default())),
+            globals: php_runtime::HashTable::with_capacity_mixed(64),
+            request_id: vm::next_request_id(),
             ini,
             configuration: None,
             output: php_support::output::OutputStack::new(),
@@ -415,7 +412,6 @@ impl Vm {
             tape_throw: None,
             builtin_deprecation_reported: false,
             empty_code,
-            empty_vars: Rc::new(RefCell::new(vm::VarStore::default())),
             prop_guards: vm::PropGuards::default(),
             observer: crate::observer::ObserverState::default(),
             user_opcode_handlers: Vec::new(),
@@ -459,14 +455,10 @@ impl Vm {
         argv.extend(args.iter().map(|a| Value::Str(ZStr::from(a.as_slice()))));
         let argc = i64::try_from(argv.len()).unwrap_or(0);
         let argv_arr = Value::Array(ZArray::from_values(argv));
-        let mut g = self.globals.borrow_mut();
-        let mut set = |name: &str, v: Value| {
-            let i = g.find_or_add(name.as_bytes()) as usize;
-            g.slots[i] = v;
-        };
-        set("argv", argv_arr);
-        set("argc", Value::Int(argc));
-        drop(g);
+        let _ = self.globals.symtab_set(ZStr::from(b"argv"), argv_arr);
+        let _ = self
+            .globals
+            .symtab_set(ZStr::from(b"argc"), Value::Int(argc));
         self.script_path = ZStr::from(script);
     }
 
@@ -684,23 +676,16 @@ impl Vm {
         }
         // Globals holding the only reference, in reverse order.
         loop {
-            let n = self.globals.borrow().slots.len();
+            let mut limit = usize::MAX;
             let mut removed = false;
-            for i in (0..n).rev() {
-                let take = {
-                    let g = self.globals.borrow();
-                    match &g.slots[i].as_opt().map(Value::kind) {
-                        Some(Kind::Object(o)) => o.refcount() == 1,
-                        _ => false,
-                    }
-                };
-                if take {
-                    let v = self.globals.borrow_mut().slots[i].take();
-                    drop(v);
-                    removed = true;
-                    if let Err(e) = self.run_pending_destructors() {
-                        return self.destructor_error(e);
-                    }
+            // SAFETY: all script frames have detached before shutdown; any
+            // remaining indirect entries are live.
+            while let Some((idx, v)) = unsafe { self.globals.symtab_take_sole_object_rev(limit) } {
+                limit = idx;
+                drop(v);
+                removed = true;
+                if let Err(e) = self.run_pending_destructors() {
+                    return self.destructor_error(e);
                 }
             }
             if !removed {

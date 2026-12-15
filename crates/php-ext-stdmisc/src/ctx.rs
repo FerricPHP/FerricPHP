@@ -73,13 +73,7 @@ pub(crate) fn calling_scope(vm: &Vm) -> Option<Rc<Class>> {
 
 /// A global variable (`$GLOBALS[name]`), dereferenced.
 pub(crate) fn global(vm: &Vm, name: &[u8]) -> Option<Value> {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find(name)?;
-    g.slots
-        .get(i as usize)
-        .cloned()
-        .and_then(Value::into_opt)
-        .map(|v| v.deref())
+    vm.globals.symtab_get(name).map(Value::deref)
 }
 
 /// The VM seen as a [`QueryContext`] (for `http_build_query()`).

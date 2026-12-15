@@ -238,9 +238,7 @@ fn mangled_private_and_protected_references_bind_exact_slots_through_bridge() {
         assert!(
             matches!(stored.get(&key(name)).map(Value::kind), Some(Kind::Reference(actual)) if PhpRef::ptr_eq(actual, r))
         );
-        let mut globals = vm.globals.borrow_mut();
-        let slot = globals.find_or_add(format!("r{i}").as_bytes()) as usize;
-        globals.slots[slot] = Value::Reference(r.clone());
+        vm.set_global(format!("r{i}").as_bytes(), Value::Reference(r.clone()));
     }
     vm.run_main(
         br#"<?php
@@ -317,11 +315,7 @@ fn later_binding_failure_rolls_back_storage_and_coercion() {
             }
         }
         assert!(matches!(r.get().into_owned(), Owned::Int(42)));
-        {
-            let mut globals = vm.globals.borrow_mut();
-            let slot = globals.find_or_add(b"r") as usize;
-            globals.slots[slot] = Value::Reference(r.clone());
-        }
+        vm.set_global(b"r", Value::Reference(r.clone()));
         vm.run_main(b"<?php $r = [];", &ZStr::from("test.php"))
             .expect("rolled-back reference has no live type sources");
         assert!(matches!(r.get().into_owned(), Owned::Array(a) if a.is_empty()));

@@ -1382,9 +1382,7 @@ impl Vm {
         let spare = {
             // Readied for `b`, named (tested above): nothing to store
             // when the last call at this depth was of `b`.
-            let frame = self
-                .frames
-                .push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
+            let frame = self.frames.push_builtin_for(&self.empty_code, b, true);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -1581,9 +1579,7 @@ impl Vm {
         }
         let live = self.frames.len();
         {
-            let frame = self
-                .frames
-                .push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
+            let frame = self.frames.push_builtin_for(&self.empty_code, b, true);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -1721,9 +1717,7 @@ impl Vm {
         let live = self.frames.len();
         {
             // Readied for `b`, named (tested above).
-            let frame = self
-                .frames
-                .push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
+            let frame = self.frames.push_builtin_for(&self.empty_code, b, true);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -1811,12 +1805,7 @@ impl Vm {
                 };
             }
         }
-        if self.frames.len() == live + 1
-            && self
-                .frames
-                .pooled_at_mut(live)
-                .release_builtin(&self.empty_vars)
-        {
+        if self.frames.len() == live + 1 && self.frames.pooled_at_mut(live).release_builtin() {
             self.frames.pop_cleared_top();
         } else {
             self.pop_frames_to(live + 1);
@@ -1904,7 +1893,7 @@ impl Vm {
         let mut hargs = self.call_bufs.take_args();
         let live = self.frames.len();
         {
-            let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
+            let frame = self.frames.push_builtin(&self.empty_code);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -2505,7 +2494,7 @@ impl Vm {
         // arguments, `$this` and scopes the call has are copied; every
         // other field is in its released state.
         let magic_name = self.magic_call_name.clone();
-        let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
+        let frame = self.frames.push_builtin(&self.empty_code);
         if !call.named().is_empty() {
             let named = &mut frame.cold_mut().named;
             named.clear();
@@ -3077,12 +3066,11 @@ impl Vm {
             let released = self
                 .frames
                 .pooled_mut(depth - 1)
-                .is_some_and(|f| f.release_native_call(&self.empty_vars));
+                .is_some_and(|f| f.release_native_call());
             if released {
                 self.frames.leave_released();
             } else {
-                self.frames
-                    .release_builtin_top(&self.empty_code, &self.empty_vars);
+                self.frames.release_builtin_top(&self.empty_code);
             }
             // The emptied argument buffer goes back to the pooled frame, which
             // keeps it: the next builtin call readied
@@ -3239,11 +3227,7 @@ impl Vm {
                     let ex =
                         std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
                     self.zend_bridges.push((at, ex));
-                    // The main script's variables are the global table's
-                    // while the old ops run (`$GLOBALS`, `global`).
-                    self.zend_set_main_detached(self.zend_main_detached + 1);
                     let r = self.call_pending_ex_old(call, from_internal);
-                    self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
                     self.zend_bridges.pop();
                     self.current_execute_data = ex;
                     return r;
@@ -3251,26 +3235,6 @@ impl Vm {
             }
         }
         self.call_pending_ex_old(call, from_internal)
-    }
-
-    /// Sets how many calls into the old ops are under way, handing the main
-    /// script's variables to the global table when it becomes non-zero and
-    /// taking them back when it returns to zero (a fiber switch sets the
-    /// other context's count).
-    pub(crate) fn zend_set_main_detached(&mut self, n: u32) {
-        let main = self.zend_main;
-        if !main.is_null() && (self.zend_main_detached > 0) != (n > 0) {
-            // SAFETY: the live main frame on C's ops; when attaching, its
-            // variables are undefined since the detach.
-            unsafe {
-                if n > 0 {
-                    crate::zend_execute::main_detach(self, main);
-                } else {
-                    crate::zend_execute::main_attach(self, main);
-                }
-            }
-        }
-        self.zend_main_detached = n;
     }
 
     /// The op array on C's ops a user call runs (a plain call of a

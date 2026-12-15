@@ -533,7 +533,7 @@ impl Vm {
                     // The class's methods go with it: no pooled frame may
                     // keep one borrowed (`vm::borrows_func`, whose tables
                     // otherwise let a function go only at request reset).
-                    self.frames.drop_pool(&self.empty_vars);
+                    self.frames.drop_pool();
                 }
                 Err(error)
             }

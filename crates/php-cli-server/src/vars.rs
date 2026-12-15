@@ -160,9 +160,7 @@ fn set_global(vm: &mut Vm, name: &str, arr: ZArray) {
 }
 
 fn set_global_bytes(vm: &mut Vm, name: &[u8], arr: ZArray) {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find_or_add(name) as usize;
-    g.slots[i] = Value::Array(arr);
+    vm.set_global(name, Value::Array(arr));
 }
 
 /// The JIT auto-globals (`$_SERVER`, `$_ENV`, `$_REQUEST`) of `JIT_NAMES`
@@ -207,14 +205,9 @@ fn create_armed(vm: &mut Vm, name: &[u8]) {
 /// The array in the global symbol table under `name` (`$_GET` and kin as
 /// `PG(http_globals)` holds them), or an empty one.
 fn global_array(vm: &Vm, name: &[u8]) -> ZArray {
-    let mut g = vm.globals.borrow_mut();
-    let Some(i) = g.find(name) else {
-        return ZArray::new();
-    };
-    match g
-        .slots
-        .get(i as usize)
-        .and_then(Value::as_opt)
+    match vm
+        .globals
+        .symtab_get(name)
         .map(Value::deref)
         .map(Value::into_owned)
     {

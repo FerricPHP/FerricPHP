@@ -56,9 +56,7 @@ fn startup_warning(vm: &mut Vm, message: &str, docref: bool) {
 }
 
 fn set_global(vm: &mut Vm, name: &str, arr: ZArray) {
-    let mut g = vm.globals.borrow_mut();
-    let i = g.find_or_add(name.as_bytes()) as usize;
-    g.slots[i] = Value::Array(arr);
+    vm.set_global(name.as_bytes(), Value::Array(arr));
 }
 
 /// `php_register_variable_safe()` into `track`.
