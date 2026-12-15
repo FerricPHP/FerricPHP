@@ -11440,7 +11440,12 @@ impl NsCtx {
     /// `zend_compile_use` / `zend_compile_group_use` of one item (its
     /// errors are the old compiler's): the alias given, else the name's
     /// last part, mapped to the name.
-    fn add_use(&mut self, kind: php_parser::ast::UseKind, name: Vec<u8>, alias: Option<&[u8]>) {
+    pub(crate) fn add_use(
+        &mut self,
+        kind: php_parser::ast::UseKind,
+        name: Vec<u8>,
+        alias: Option<&[u8]>,
+    ) {
         use php_parser::ast::UseKind;
         let short = alias.map_or_else(
             || {
@@ -11913,7 +11918,7 @@ fn pipe_partial_apply(callable: &Expr, pipe_arg: &Expr) -> Option<Expr> {
 }
 
 /// `zend_concat_names`: `a\b`.
-fn concat_names(a: &[u8], b: &[u8]) -> Vec<u8> {
+pub(crate) fn concat_names(a: &[u8], b: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(a.len() + 1 + b.len());
     v.extend_from_slice(a);
     v.push(b'\\');
