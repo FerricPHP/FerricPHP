@@ -42,7 +42,7 @@ of "Where each structure stands".
 
 | Area | Implemented | Not implemented |
 |---|---|---|
-| The executor (2a; 2b, B) | One interpreter: C's `zend_op`s, run by handlers ported from `zend_vm_def.h` that tail-call each other (`become`). Every script, function, method, included file, `eval()`'d code, constant expression and partial application runs on them; a construct the compiler refuses is a fatal error that names it. The old executor, the tape and the trace JIT are deleted. | No JIT. The declarations compiler still compiles every file first and its `Op`s still exist (2b, item 18). |
+| The executor (2a; 2b, B) | One interpreter: C's `zend_op`s, run by handlers ported from `zend_vm_def.h` that tail-call each other (`become`). Every script, function, method, included file, `eval()`'d code, constant expression and partial application runs on them; a construct the compiler refuses is a fatal error that names it. The old executor, the tape and the trace JIT are deleted. Cold-path file compilation and PFA closures compile directly to C's ops (`compile_source_standalone` + `decl_builder`, cutting `laravel-routes` from 947.6M to 767.7M Ir). | No JIT. The declarations compiler and its `Op`s still exist for `eval()`, `opcache.opt_debug_level` dumps, and reuse/fallback paths (2b, item 18). |
 | The compiler to C's ops (2a, items 4-14; 2b, A) | Every script of the full PHPT suite but one compiles whole: partial application, nullsafe chains, property hooks, `goto`, `declare(ticks)`, `$$name`, `compact()`/`extract()`, `include` and `eval()` in a function, `$this` where it is not guaranteed included. A compile warning whose handler throws no longer stops the conversion (`ext/opcache/tests/gh17422/002`, `compile_source_default` converts to C's ops before the exception propagates, as php-src builds the file's op arrays regardless). | `zend_test_forward_reference` (`ext/opcache/tests/func_info.phpt`, compiler site 2851) is refused; the compile-time "Cannot use temporary expression in write context" (`EN::A->dyn = 1;` throws at run time instead). |
 | Handlers (2a, item 16) | 202 of C's 212 opcodes; `HANDLE_EXCEPTION` is `zend_dispatch_try_catch_finally_helper`, reached directly. | `CHECK_VAR`, `DECLARE_CLASS_DELAYED`, `CALL_TRAMPOLINE` (a trampoline runs through `Vm::call_pending_ex`), `FRAMELESS_ICALL_0`, `USER_OPCODE`, `EXT_STMT`, `EXT_FCALL_BEGIN`, `EXT_FCALL_END`, `EXT_NOP`. |
 | `zval`, `Bucket` (step 1) | C's layout, `const`-asserted; the release is `i_zval_ptr_dtor`'s. | A string of up to 7 bytes has no reference count: `debug_zval_dump()` prints `refcount(2)` where C prints 3. |
@@ -67,10 +67,12 @@ accidental deterioration of ~10x somewhere; no item is decided by them.
 
 There is one interpreter: C's `zend_op`s and the handlers ported from
 `zend_vm_def.h` (`zend_compile.rs`, `zend_execute.rs`), without a JIT.
-The declarations compiler (`crates/php-vm/src/compiler`, the compiler that
-predates `zend_compile.rs`) still compiles every file first (declarations,
-compile-time errors, constant expressions); nothing runs the ops it makes,
-and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
+Cold-path file compilation (`compile_source_standalone` + `decl_builder`)
+and PFA closures compile directly to C's ops without running the old
+compiler's op emission (`laravel-routes` 947.6M -> 767.7M Ir, -19.0%);
+the declarations compiler (`crates/php-vm/src/compiler`) still serves
+declaration metadata replay, constant expressions, `eval()`, reuse, and
+`opcache.opt_debug_level` dumps.
 
 ### Faster: WordPress and MediaWiki
 
@@ -757,9 +759,11 @@ this list belongs to 2a.
   15. Delivered: there is no old executor. `Vm::execute` is the fatal
       error for what did not compile to C's ops: a script, method,
       included file, `eval()`'d code or constant expression, named with
-      the compiler's refusal. The declarations compiler still compiles every file
-      first (declarations, compile-time errors, constant expressions); its
-      optimizer runs only for `opcache.opt_debug_level`'s dumps.
+      the compiler's refusal. Cold-path file compilation and PFA closures
+      bypass the old compiler's body op emission (`compile_source_standalone`
+      + `decl_builder`, `laravel-routes` 947.6M -> 767.7M Ir); the old
+      compiler remains only for metadata replay, `eval()`, reuse, and
+      `opcache.opt_debug_level` dumps.
   16. Delivered: opcache keeps C's op arrays, in every form it hands a
       script back (TODO, Faster, item 2).
   17. Observers are called from code on C's ops as C calls them
