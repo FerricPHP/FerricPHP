@@ -797,17 +797,7 @@ pub(crate) fn possible_root_held_obj(o: &Obj) {
 struct EngineRelease;
 
 impl php_runtime::array::ElementRelease for EngineRelease {
-    #[inline(always)]
-    fn release_array(a: php_runtime::ZArray) {
-        if a.refcount() > 1 {
-            if a.gc_root_mark() == 0 {
-                php_runtime::ref_roots::array_released(&a);
-            }
-            drop(a);
-        } else {
-            a.release_last_with::<EngineRelease>();
-        }
-    }
+    const BUFFER_ARRAY_ROOTS: bool = true;
 
     #[inline(always)]
     fn release_object(o: Obj) {

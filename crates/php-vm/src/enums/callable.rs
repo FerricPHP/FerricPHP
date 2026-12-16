@@ -8,8 +8,8 @@ use crate::class::Class;
 use crate::func::Method;
 use crate::object;
 use crate::vm::{FrameKind, PendingCall, Vm, VmResult};
-use php_runtime::{ArrayKey, Obj, Value, ZStr};
 use php_runtime::{Kind, Owned};
+use php_runtime::{Obj, Value, ZStr};
 use std::rc::Rc;
 
 /// `zend_fcall_info_cache` while resolving.
@@ -130,16 +130,7 @@ impl Vm {
             }
             Kind::Str(s) => {
                 let name = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
-                // A name that is already lowercase ASCII needs no copy to
-                // look up (`NameMap` keys a borrowed slice); only one with
-                // an uppercase letter allocates its lowercase form.
-                let f = if name.iter().any(u8::is_ascii_uppercase) {
-                    self.functions
-                        .get(name.to_ascii_lowercase().as_slice())
-                        .cloned()
-                } else {
-                    self.functions.get(name).cloned()
-                };
+                let f = crate::classlink::with_lc(name, |lc| self.functions.get(lc).cloned());
                 if let Some(f) = f {
                     return Ok(Ok(PendingCall::new(f)));
                 }
@@ -150,13 +141,75 @@ impl Vm {
                 if a.len() != 2 {
                     return Ok(Err("array callback must have exactly two members".into()));
                 }
-                let (Some(target), Some(method)) =
-                    (a.get(&ArrayKey::Int(0)), a.get(&ArrayKey::Int(1)))
-                else {
+                let (Some(target_raw), Some(method_raw)) = (a.get_int(0), a.get_int(1)) else {
                     return Ok(Err("array callback has to contain indices 0 and 1".into()));
                 };
-                let target = target.deref();
-                let Owned::Str(method) = method.deref().into_owned() else {
+                // Fast path for the hot `[$obj, 'publicMethod']` form without `::`:
+                // avoids `callable_frame_ctx()`, `Fcc`, `FrameCtx`, and heap-allocating
+                // `to_ascii_lowercase()`.
+                if let (Kind::Object(o), Kind::Str(ms)) = (target_raw.kind(), method_raw.kind()) {
+                    let mb = ms.as_bytes();
+                    if !mb.contains(&b':') {
+                        let cls = object::class_of(o);
+                        if let Some(m) =
+                            crate::classlink::with_lc(mb, |lc| cls.methods.get(lc).cloned())
+                        {
+                            if m.visibility() == crate::func::flags::PUBLIC && !m.is_abstract() {
+                                let mscope = m.scope();
+                                // A private ancestor method can only shadow `m` if `mscope`
+                                // has a parent class that matches the current scope.
+                                let no_private_shadow = mscope.parent.is_none() || {
+                                    if self.caller_on_zend() && !self.current_execute_data.is_null()
+                                    {
+                                        // SAFETY: `current_execute_data` is live.
+                                        unsafe {
+                                            let ex = self.current_execute_data;
+                                            if *(*ex).func
+                                                == crate::zend_execute::ZEND_USER_FUNCTION
+                                            {
+                                                let oa = &*(*ex)
+                                                    .func
+                                                    .cast::<crate::zend_execute::OpArray>();
+                                                let sp = oa.scope_ptr.get();
+                                                let mut is_ancestor = false;
+                                                if sp != 0 && sp != Rc::as_ptr(&mscope) as usize {
+                                                    let mut cur = mscope.parent.as_ref();
+                                                    while let Some(p) = cur {
+                                                        if Rc::as_ptr(p) as usize == sp {
+                                                            is_ancestor = true;
+                                                            break;
+                                                        }
+                                                        cur = p.parent.as_ref();
+                                                    }
+                                                }
+                                                (sp == 0
+                                                    && oa.scope_lc.is_none()
+                                                    && (*ex).call_info()
+                                                        & crate::vm_stack::call_info::CODE
+                                                        == 0)
+                                                    || (sp != 0 && !is_ancestor)
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if no_private_shadow {
+                                    return Ok(Ok(PendingCall {
+                                        this: if m.is_static() { None } else { Some(o.clone()) },
+                                        scope: Some(mscope),
+                                        called: Some(cls.clone()),
+                                        ..PendingCall::new(m.func.clone())
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+                let target = target_raw.deref();
+                let Owned::Str(method) = method_raw.deref().into_owned() else {
                     if !target.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::OBJECT) {
                         return Ok(Err(
                             "first array member is not a valid class name or object".into(),

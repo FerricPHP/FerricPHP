@@ -732,6 +732,24 @@ const fn no_data() -> NonNull<u8> {
 ///
 /// `p` holds a bitwise copy of a live `Value` or `Option<Value>` of the
 /// table at `source`, whose count is not raised yet.
+#[cold]
+#[inline(never)]
+unsafe fn dup_value_ref(p: *mut u8, source: *const HashTable) -> bool {
+    // SAFETY: `p` holds a `Kind::Reference` copied from `source`.
+    unsafe {
+        if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
+            if r.refcount() == 1 {
+                let inner = &*r.as_ptr();
+                if !matches!(inner.kind(), Kind::Array(a) if std::ptr::eq(a.table(), source)) {
+                    b_set_val(p.cast::<Bucket>(), inner.clone());
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 #[inline(always)]
 unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
     // SAFETY: the caller's; a lone reference's copy is replaced without a
@@ -743,18 +761,13 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
         if *p.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED == 0 {
             return;
         }
-        if *p.add(crate::value::TYPE_OFFSET) == ty::REFERENCE {
-            if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
-                if r.refcount() == 1 {
-                    let inner = &*r.as_ptr();
-                    if !matches!(inner.kind(), Kind::Array(a) if std::ptr::eq(a.table(), source)) {
-                        b_set_val(p.cast::<Bucket>(), inner.clone());
-                        return;
-                    }
-                }
-            }
+        if unexpected(*p.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
+            && dup_value_ref(p, source)
+        {
+            return;
         }
-        addref_raw(p);
+        let rc = p.cast::<*mut u32>().read();
+        *rc = (*rc).wrapping_add(1);
     }
 }
 
@@ -763,51 +776,53 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
 /// by one `memcpy` before it.
 const DUP_IN_PASS: usize = 16;
 
-/// Copies `n` elements of `stride` bytes (16 for a list, 32 for buckets)
+/// Copies `n` elements of `STRIDE` bytes (16 for a list, 32 for buckets)
 /// from `src` to `dst` and raises what each holds ([`dup_value`]), and
-/// the counts of string keys when `str_keys`.
+/// the counts of string keys when `STR_KEYS`.
 ///
 /// # Safety
 ///
 /// `src` holds `n` initialised elements of the table at `source`; `dst`
 /// is writable for as many and overlaps nothing of `src`.
 #[inline(always)]
-unsafe fn dup_run(
+unsafe fn dup_run<const STRIDE: usize, const STR_KEYS: bool>(
     src: *const u8,
     dst: *mut u8,
     n: usize,
-    stride: usize,
     source: *const HashTable,
-    str_keys: bool,
 ) {
     // SAFETY: the caller's; every element is copied before its counts are
     // raised, and raising a count cannot fail.
     unsafe {
+        let end = dst.add(n * STRIDE);
         if n <= DUP_IN_PASS {
-            for i in 0..n {
-                let d = dst.add(i * stride);
-                ptr::copy_nonoverlapping(src.add(i * stride), d, stride);
-                dup_elem(d, source, str_keys);
+            let mut s = src;
+            let mut d = dst;
+            while d != end {
+                ptr::copy_nonoverlapping(s, d, STRIDE);
+                dup_value(d, source);
+                if STR_KEYS {
+                    let kw = *d.add(24).cast::<u64>();
+                    if kw != 0 {
+                        key_addref(kw);
+                    }
+                }
+                s = s.add(STRIDE);
+                d = d.add(STRIDE);
             }
         } else {
-            ptr::copy_nonoverlapping(src, dst, n * stride);
-            for i in 0..n {
-                dup_elem(dst.add(i * stride), source, str_keys);
+            ptr::copy_nonoverlapping(src, dst, n * STRIDE);
+            let mut d = dst;
+            while d != end {
+                dup_value(d, source);
+                if STR_KEYS {
+                    let kw = *d.add(24).cast::<u64>();
+                    if kw != 0 {
+                        key_addref(kw);
+                    }
+                }
+                d = d.add(STRIDE);
             }
-        }
-    }
-}
-
-/// [`dup_value`] of the element copied to `d`, and its string key's count
-/// when `str_keys` (a bucket).
-#[inline(always)]
-unsafe fn dup_elem(d: *mut u8, source: *const HashTable, str_keys: bool) {
-    // SAFETY: the caller's: `d` is a copied element (a bucket when
-    // `str_keys`), its counts not raised yet.
-    unsafe {
-        dup_value(d, source);
-        if str_keys && *d.add(24).cast::<usize>() != 0 {
-            key_addref(*d.add(24).cast::<u64>());
         }
     }
 }
@@ -3744,30 +3759,60 @@ impl HashTable {
         if used == 0 {
             return Some(false);
         }
-        let (bits, same) = needle.identity();
-        let n_bytes = needle.as_bytes();
-        let stride: usize = if self.flags & PACKED != 0 { 16 } else { 32 };
+        if self.flags & PACKED != 0 {
+            self.contains_str_strict_stride::<16>(needle, used)
+        } else {
+            self.contains_str_strict_stride::<32>(needle, used)
+        }
+    }
+
+    #[inline(always)]
+    fn contains_str_strict_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+    ) -> Option<bool> {
         let mut p = self.data.as_ptr();
         // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
         unsafe {
-            let end = p.add(used * stride);
-            while p != end {
-                let ty = *p.add(crate::value::TYPE_OFFSET);
-                if ty == ty::STRING {
-                    let word = p.cast::<usize>().read();
-                    if (word ^ bits) & same == 0 {
-                        return Some(true);
+            let end = p.add(used * STRIDE);
+            if needle.is_inline() {
+                let (bits, same) = needle.identity();
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if (word ^ bits) & same == 0 {
+                            return Some(true);
+                        }
+                    } else if unexpected(ty == ty::REFERENCE) {
+                        let r = &*p.cast::<crate::PhpRef>();
+                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
+                            return Some(true);
+                        }
                     }
-                    if same == usize::MAX && (*p.cast::<ZStr>()).as_bytes() == n_bytes {
-                        return Some(true);
-                    }
-                } else if unexpected(ty == ty::REFERENCE) {
-                    let r = &*p.cast::<crate::PhpRef>();
-                    if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
-                        return Some(true);
-                    }
+                    p = p.add(STRIDE);
                 }
-                p = p.add(stride);
+            } else {
+                let bits = needle.bits();
+                let n_bytes = needle.as_bytes();
+                let n_ptr = n_bytes.as_ptr();
+                let n_len = n_bytes.len();
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word(word, bits, n_ptr, n_len) {
+                            return Some(true);
+                        }
+                    } else if unexpected(ty == ty::REFERENCE) {
+                        let r = &*p.cast::<crate::PhpRef>();
+                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
+                            return Some(true);
+                        }
+                    }
+                    p = p.add(STRIDE);
+                }
             }
         }
         Some(false)
@@ -4956,7 +5001,7 @@ impl HashTable {
                 t.data = NonNull::new_unchecked(dst);
                 t.cap = self.cap;
                 t.mask = MIN_MASK;
-                dup_run(src, dst, self.used as usize, 16, source, false);
+                dup_run::<16, false>(src, dst, self.used as usize, source);
             } else if self.used == self.count {
                 // No holes: heads, links and buckets as they are.
                 let layout = hash_layout(self.cap);
@@ -4972,9 +5017,9 @@ impl HashTable {
                 t.mask = self.mask;
                 let n = self.used as usize;
                 if self.flags & STATIC_KEYS != 0 {
-                    dup_run(src, dst, n, 32, source, false);
+                    dup_run::<32, false>(src, dst, n, source);
                 } else {
-                    dup_run(src, dst, n, 32, source, true);
+                    dup_run::<32, true>(src, dst, n, source);
                 }
                 if self.flags & INDEX_RESET != 0 {
                     // The heads copied are all empty: the copy's are linked.
@@ -5753,8 +5798,14 @@ impl Drop for ZArray {
 /// out of line, so the recursion is a call per nested array, as
 /// `rc_dtor_func` → `zend_array_destroy` is).
 pub trait ElementRelease {
-    /// An array element (counted: not the shared empty array).
-    fn release_array(a: ZArray);
+    /// Whether releasing a shared (`refcount > 1`) nested array should buffer
+    /// it as a possible cyclic GC root (`gc_check_possible_root`).
+    const BUFFER_ARRAY_ROOTS: bool = false;
+    /// Optional hook called when visiting a counted array element (no-op in
+    /// production implementations; used by tests to observe traversal order).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn on_array_visit() {}
     /// An object element.
     fn release_object(o: crate::Obj);
     /// A reference element.
@@ -5767,11 +5818,6 @@ pub trait ElementRelease {
 pub struct PlainRelease;
 
 impl ElementRelease for PlainRelease {
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // the body of the destroy loop
-    fn release_array(a: ZArray) {
-        drop(a);
-    }
     #[inline(always)]
     #[allow(clippy::inline_always)] // the body of the destroy loop
     fn release_object(o: crate::Obj) {
@@ -5836,7 +5882,19 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
                         *rc -= 1;
                     }
                 }
-                ty::ARRAY => H::release_array(slot.cast::<ZArray>().read()),
+                ty::ARRAY => {
+                    H::on_array_visit();
+                    let ptr = slot.cast::<NonNull<ArrBox>>().read();
+                    let c = &(*ptr.as_ptr()).count;
+                    let n = c.get() - 1;
+                    c.set(n);
+                    if n == 0 {
+                        free_array_with::<H>(ptr);
+                    } else if H::BUFFER_ARRAY_ROOTS && (*ptr.as_ptr()).gc.get() & !WATCHED == 0 {
+                        let a = std::mem::ManuallyDrop::new(ZArray(ptr));
+                        crate::ref_roots::array_released(&a);
+                    }
+                }
                 ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
                 ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
                 // `IS_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at zero.
@@ -5898,10 +5956,12 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                     while bk != end {
                         release_slot::<H>(bk);
                         let kw = *b_key(bk.cast());
-                        if kw != 0 {
-                            let k = &*bk.add(24).cast::<ZStr>();
-                            if k.is_counted() {
+                        if kw != 0 && kw & 3 == 0 {
+                            let rc = kw as *mut u32;
+                            if unexpected(*rc == 1) {
                                 ptr::drop_in_place(bk.add(24).cast::<ZStr>());
+                            } else {
+                                *rc -= 1;
                             }
                         }
                         bk = bk.add(32);
@@ -6157,13 +6217,8 @@ mod tests {
     struct Recording;
 
     impl ElementRelease for Recording {
-        fn release_array(a: ZArray) {
+        fn on_array_visit() {
             SEEN.with(|s| s.borrow_mut().push(ty::ARRAY));
-            if a.refcount() == 1 {
-                a.release_last_with::<Recording>();
-            } else {
-                drop(a);
-            }
         }
         fn release_object(o: crate::Obj) {
             SEEN.with(|s| s.borrow_mut().push(ty::OBJECT));

@@ -282,6 +282,10 @@ pub(crate) mod leaf {
     /// compiled ([`crate::ext::preg_leaf`]); the three-argument calls of a
     /// plain `$matches` variable are `calls::preg_plain`'s.
     pub(crate) const PREG_MATCH: u16 = 20;
+    /// `next()`, `prev()`, `reset()`, `end()` on a referenced array:
+    /// advances the internal pointer in place and returns the current element
+    /// (or `false`). Non-arrays fall back to the framed handler.
+    pub(crate) const ARR_PTR: u16 = 21;
     /// `is_callable(object)`: a closure or an object with `__invoke()`
     /// (a string or an array names a function or method, which may
     /// autoload or deprecate).
@@ -318,10 +322,6 @@ pub(crate) mod leaf {
     /// `http_build_query()` of a flat array of scalars and nulls (an
     /// object value is the handler's deprecation).
     pub(crate) const HTTP_QUERY: u16 = 31;
-    /// `next()`, `prev()`, `reset()`, `end()` on a referenced array:
-    /// advances the internal pointer in place and returns the current element
-    /// (or `false`). Non-arrays fall back to the framed handler.
-    pub(crate) const ARR_PTR: u16 = 32;
 }
 
 /// The [`leaf`] class of the builtin function named `lc` (lower case).

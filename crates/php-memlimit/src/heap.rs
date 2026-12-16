@@ -682,8 +682,13 @@ pub(crate) struct Heap {
 
 /// How many pages (beyond those in use after the last collection) the
 /// request-end collection lets the free lists hold before it runs
-/// ([`Heap::gc_at_request_end`]): 256 KiB.
-const GC_SLACK_PAGES: usize = 64;
+/// ([`Heap::gc_at_request_end`]): 4 MiB (two 2 MiB chunks of steady-state
+/// request working set, matching `zend_mm_shutdown`'s chunk cache).
+const GC_SLACK_PAGES: usize = 1024;
+/// Extra 2 MiB chunks (beyond the baseline left by the last collection) that
+/// [`Heap::gc_at_request_end`] keeps cached for subsequent requests before
+/// walking free lists.
+const GC_SLACK_CHUNKS: usize = 2;
 
 impl Heap {
     pub(crate) const fn new() -> Self {
@@ -1073,7 +1078,9 @@ impl Heap {
         unsafe { self.gc_take_remote() };
         // SAFETY: forwarded contract.
         let used = unsafe { self.used_pages() };
-        if self.chunks() <= self.gc_chunks.load(Relaxed)
+        let gc_chunks = self.gc_chunks.load(Relaxed);
+        if gc_chunks > 0
+            && self.chunks() <= gc_chunks.saturating_add(GC_SLACK_CHUNKS)
             && used <= self.gc_pages.load(Relaxed).saturating_add(GC_SLACK_PAGES)
         {
             return 0;

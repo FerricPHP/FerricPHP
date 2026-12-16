@@ -1459,49 +1459,53 @@ impl Vm {
         // direct function): evaluated without a frame, as C calls a
         // frameless function's handler; the arguments released here. Only
         // compute the memory-limit budget when the builtin actually has a
-        // `fast_eval` or `direct` leaf entry.
+        // `fast_eval` or `direct` leaf entry, and combine reference check,
+        // budget accumulation, and `&Value` slice assembly into one pass.
         let fe_id = if n == 1 { b.fast_eval_id() } else { fe::NONE };
         let leaf = b.leaf_id();
-        let may_leaf = fe_id != fe::NONE
-            || (leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n));
-        if may_leaf {
-            let fits = !sent
-                .iter()
-                .any(|v| v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY))
-                || {
-                    let budget: usize = sent
-                        .iter()
-                        .map(|v| match v.kind() {
-                            Kind::Str(s) => s.len(),
-                            Kind::Array(a) => a.len().saturating_mul(64),
-                            _ => 0,
-                        })
-                        .sum::<usize>()
-                        .saturating_mul(4)
-                        .saturating_add(1 << 16);
-                    php_memlimit::would_fit(budget)
-                };
-            if fits {
-                if fe_id != fe::NONE && !sent[0].is_reference() {
+        let may_direct = leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n);
+        if fe_id != fe::NONE || may_direct {
+            let mut args: [std::mem::MaybeUninit<&Value>; DIRECT_ARGS] =
+                [const { std::mem::MaybeUninit::uninit() }; DIRECT_ARGS];
+            let mut has_ref = false;
+            let mut budget: usize = 0;
+            for (i, v) in sent.iter().enumerate() {
+                match v.kind() {
+                    Kind::Reference(_) => {
+                        has_ref = true;
+                        break;
+                    }
+                    Kind::Str(s) => {
+                        budget = budget.saturating_add(s.len());
+                    }
+                    Kind::Array(a) => {
+                        budget = budget.saturating_add(a.len().saturating_mul(64));
+                    }
+                    _ => {}
+                }
+                if i < DIRECT_ARGS {
+                    args[i].write(v);
+                }
+            }
+            if !has_ref
+                && (budget == 0
+                    || php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16)))
+            {
+                if fe_id != fe::NONE {
                     if let Some(res) = fast_eval(fe_id, &sent[0]) {
-                        // SAFETY: the caller's; the slot left undefined.
-                        unsafe { drop(std::ptr::replace(slots, Value::UNDEF)) };
+                        // SAFETY: the caller's; slots are not read after `Some`.
+                        unsafe { std::ptr::drop_in_place(slots) };
                         return Some(self.check_interrupt().map(|()| res));
                     }
                 }
-                if leaf >= crate::direct::BASE
-                    && n <= DIRECT_ARGS
-                    && !b.sends_ref_within(n)
-                    && !sent.iter().any(Value::is_reference)
-                {
-                    let mut args: [&Value; DIRECT_ARGS] = [Value::null_ref(); DIRECT_ARGS];
-                    for (slot, a) in args.iter_mut().zip(sent.iter()) {
-                        *slot = a;
-                    }
-                    if let Some(res) = crate::direct::eval(self, leaf, &args[..n]) {
+                if may_direct {
+                    // SAFETY: `n <= DIRECT_ARGS` and all `args[..n]` were written above.
+                    let args_slice =
+                        unsafe { std::slice::from_raw_parts(args.as_ptr().cast::<&Value>(), n) };
+                    if let Some(res) = crate::direct::eval(self, leaf, args_slice) {
                         for i in 0..n {
-                            // SAFETY: the caller's; each slot left undefined.
-                            unsafe { drop(std::ptr::replace(slots.add(i), Value::UNDEF)) };
+                            // SAFETY: the caller's; slots are not read after `Some`.
+                            unsafe { std::ptr::drop_in_place(slots.add(i)) };
                         }
                         return Some(self.check_interrupt().map(|()| res));
                     }
@@ -1572,8 +1576,8 @@ impl Vm {
             args.release_in_place();
             self.call_bufs.put_args(args);
             for i in 0..n {
-                // SAFETY: the caller's; each slot left undefined.
-                unsafe { drop(std::ptr::replace(slots.add(i), Value::UNDEF)) };
+                // SAFETY: the caller's; slots are not read after `Some`.
+                unsafe { std::ptr::drop_in_place(slots.add(i)) };
             }
             return Some(r);
         }

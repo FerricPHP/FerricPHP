@@ -281,6 +281,7 @@ impl Vm {
             zend_entry_strict: false,
             icall_mirror: (std::ptr::null_mut(), 0, std::ptr::null()),
             zend_bare_icall: (std::ptr::null(), 0, std::ptr::null(), 0),
+            cache_epoch: crate::zend_execute::request_epoch(),
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),
@@ -493,6 +494,7 @@ impl Vm {
         // `map_ptr` area). Every SAPI activates each request; not every one
         // goes through `request_startup` (php-server's warm VM does not).
         crate::zend_execute::next_request_epoch();
+        self.cache_epoch = crate::zend_execute::request_epoch();
         self.request_time = current_epoch_secs();
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();

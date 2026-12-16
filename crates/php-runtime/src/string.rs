@@ -990,12 +990,12 @@ impl ZStr {
     }
 
     #[inline(always)]
-    fn bits(&self) -> usize {
+    pub(crate) fn bits(&self) -> usize {
         self.0.as_ptr().addr()
     }
 
     #[inline(always)]
-    fn is_inline(&self) -> bool {
+    pub(crate) fn is_inline(&self) -> bool {
         INLINE_SHORT && self.bits() & TAG_INLINE != 0
     }
 
@@ -1176,6 +1176,36 @@ impl ZStr {
                 usize::MAX
             },
         )
+    }
+
+    /// Fast strict string equality against a known non-inline (heap) needle.
+    ///
+    /// # Safety
+    /// `word` is the payload word of a live `ZStr`; `needle_ptr..needle_ptr+needle_len`
+    /// is readable.
+    #[inline(always)]
+    pub(crate) unsafe fn eq_heap_word(
+        word: usize,
+        needle_bits: usize,
+        needle_ptr: *const u8,
+        needle_len: usize,
+    ) -> bool {
+        if word == needle_bits {
+            return true;
+        }
+        if INLINE_SHORT && word & TAG_INLINE != 0 {
+            return false;
+        }
+        let hdr = (word & !TAG_MASK) as *const u8;
+        // SAFETY: non-inline `ZStr` word points to a valid block header.
+        unsafe {
+            let len = rd64(hdr.add(OFF_LEN)) as usize;
+            if len != needle_len {
+                return false;
+            }
+            std::slice::from_raw_parts(hdr.add(HDR), len)
+                == std::slice::from_raw_parts(needle_ptr, needle_len)
+        }
     }
 
     /// `ZSTR_IS_VALID_UTF8`: known to be valid UTF-8.

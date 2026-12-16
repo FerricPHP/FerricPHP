@@ -331,11 +331,26 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
 ///
 /// # Safety
 ///
-/// As [`drop_raw`].
+/// `p` points at a valid refcounted `Value` (`is_refcounted() == true`)
+/// that is not used again.
 #[inline(never)]
 unsafe fn drop_counted(p: *mut u8) {
-    // SAFETY: the caller's.
-    unsafe { drop_raw(p) }
+    // SAFETY: the caller checked `is_refcounted()`; the payload word points
+    // to a live refcount header.
+    unsafe {
+        let rc = p.cast::<*mut u32>().read();
+        if *rc == 1 {
+            drop_last(p);
+        } else {
+            *rc -= 1;
+            if crate::hint::unexpected(*p.add(TYPE_OFFSET) == ty::REFERENCE) {
+                let r = &*p.cast::<PhpRef>();
+                if crate::hint::unexpected(r.gc_mark() == 0 && r.holds_collectable()) {
+                    ref_released(p);
+                }
+            }
+        }
+    }
 }
 
 /// `gc_check_possible_root` of a reference one holder let go of, others
