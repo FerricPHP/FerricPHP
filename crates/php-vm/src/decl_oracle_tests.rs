@@ -691,8 +691,12 @@ fn assert_builder_oracle(src: &str, check_table_order_against_old: bool) {
     };
     let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
         .expect("decl_builder::build_decls succeeds");
-    let main =
-        crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"), false);
+    let main = crate::decl_builder::build_main_host(
+        built.table.clone(),
+        ZStr::from("t.php"),
+        false,
+        built.main_num_statics,
+    );
     let new_unit = crate::decl_builder::build_unit_from_decls(built, main, old_unit.anon_end);
 
     assert!(
@@ -1524,8 +1528,12 @@ fn assert_standalone_c_ops_oracle(src: &str) {
     // Build CompiledUnit purely from C-ops record + AST!
     let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
         .expect("decl_builder::build_decls succeeds");
-    let main =
-        crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"), false);
+    let main = crate::decl_builder::build_main_host(
+        built.table.clone(),
+        ZStr::from("t.php"),
+        false,
+        built.main_num_statics,
+    );
     let new_unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
 
     // Attach main + top-level/nested/closure op arrays (runs `localize_decls` on all of them!).

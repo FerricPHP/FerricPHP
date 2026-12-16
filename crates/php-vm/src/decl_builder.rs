@@ -86,6 +86,9 @@ pub(crate) struct BuiltDecls {
     /// Compile-time warnings (parser diagnostics + declaration/use warnings)
     /// to surface via `CompiledUnit::warnings`.
     pub warnings: Vec<(i64, String, u32)>,
+    /// Number of top-level `static` variables in the main script (used by
+    /// `include::reuse` to avoid reusing scripts with top-level statics).
+    pub main_num_statics: u32,
 }
 
 /// The name a record's host carries: a named function's declared name
@@ -1376,7 +1379,15 @@ pub(crate) fn build_decls(
     let hoisted_functions = hoisted_function_indices(recorder);
     let hoisted_classes = hoisted_class_indices(recorder, &classes);
     let mut warnings = std::mem::take(&mut compiler.warnings);
-    warnings.extend_from_slice(&recorder.warnings);
+    // Keep parser warnings (already in `compiler.warnings`) ahead of compile
+    // warnings, and sort `recorder.warnings` stably by line so method warnings
+    // (compiled before top-level functions in the standalone pass) appear in
+    // source order.
+    let mut rec_warnings = recorder.warnings.clone();
+    rec_warnings.sort_by_key(|w| w.2);
+    warnings.extend(rec_warnings);
+    let main_statics = collect_static_vars(&program.statements, &compiler);
+    let main_num_statics = u32::try_from(main_statics.len()).unwrap_or(u32::MAX);
 
     Ok(BuiltDecls {
         table,
@@ -1385,6 +1396,7 @@ pub(crate) fn build_decls(
         functions,
         classes,
         warnings,
+        main_num_statics,
     })
 }
 
@@ -1397,6 +1409,7 @@ pub(crate) fn build_main_host(
     decls: Rc<DeclTable>,
     filename: ZStr,
     strict_types: bool,
+    num_statics: u32,
 ) -> Rc<UserFunction> {
     Rc::new(UserFunction {
         name: ZStr::empty(),
@@ -1411,6 +1424,7 @@ pub(crate) fn build_main_host(
             num_tmps: 1,
             filename,
             strict_types,
+            num_statics,
             decls,
             ..Default::default()
         }),

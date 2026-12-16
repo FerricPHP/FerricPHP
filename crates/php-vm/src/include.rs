@@ -602,15 +602,20 @@ impl Vm {
         // `Rc` clone, so it costs a refcount.
         let warn_src = src.clone();
         let multibyte = program.multibyte;
-        let standalone_try = if !is_eval && !reuse && !self.opcache_dumps() {
-            let for_cache = keep_for_cache || ignore_other_files;
+        let standalone_try = if !self.opcache_dumps() {
+            let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
             self.compile_source_standalone(&program, &src, filename, &opts, for_cache)
         } else {
             None
         };
         let (compiled, kept, lookups) = if let Some(unit) = standalone_try {
-            let keep = (multibyte || keep_for_cache || keep_for_zend).then_some(program);
-            (unit, keep, None)
+            let need_zend_parse = keep_for_zend
+                && !unit
+                    .as_ref()
+                    .is_ok_and(|u| u.main.code.zend.get().is_some());
+            let keep = (multibyte || keep_for_cache || need_zend_parse).then_some(program);
+            let lookups = reuse.then(Vec::new);
+            (unit, keep, lookups)
         } else {
             let this: &Vm = self;
             let table = compiler::TableWithPreloaded(
@@ -1530,8 +1535,12 @@ impl Vm {
                 }
             };
             self.anon_counter = anon_end;
-            let main =
-                crate::decl_builder::build_main_host(built.table.clone(), filename.clone(), false);
+            let main = crate::decl_builder::build_main_host(
+                built.table.clone(),
+                filename.clone(),
+                false,
+                built.main_num_statics,
+            );
             let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
             // `zend_emit_recorded_errors()` after the compile.
             for (level, msg, line) in &unit.warnings {
@@ -1660,15 +1669,6 @@ impl Vm {
         opts: &CompileOptions,
         for_cache: bool,
     ) -> Option<compiler::CResult<CompiledUnit>> {
-        // `$http_response_header` has per-op-array read-before-write
-        // deprecation tracking in the declarations compiler; fall back for
-        // the rare files that reference it.
-        if src
-            .windows(b"http_response_header".len())
-            .any(|w| w == b"http_response_header")
-        {
-            return None;
-        }
         let strict_types = match Self::file_strict_types(&program.statements) {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),
@@ -1779,7 +1779,7 @@ impl Vm {
         env.anon_class = anon_lookup;
         env.stack_limit = opts.stack_limit;
         env.strict_types = strict_types;
-        env.is_eval = false;
+        env.is_eval = opts.is_eval;
         env.halt_offset = program
             .halt_compiler_offset
             .and_then(|o| i64::try_from(o).ok());
@@ -1828,6 +1828,9 @@ impl Vm {
             }
 
             for (d, ns, line, join_start, top) in work {
+                if d.members.is_empty() && d.extends.is_none() {
+                    continue;
+                }
                 let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
                 let (full, parent_lc) = if d.name.is_none() {
                     let start = d.span.start;
@@ -2001,29 +2004,31 @@ impl Vm {
             env.anon_next = fenv.anon_next;
         }
 
-        env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(
-            move |c: &[u8], m: &[u8]| {
-                let mut c = c.to_vec();
-                for _ in 0..=parents.len() {
-                    if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
-                        let t = (t.0.clone(), t.1.clone(), t.2.clone());
-                        if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
-                            return None;
+        if !on_zend.is_empty() {
+            env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(
+                move |c: &[u8], m: &[u8]| {
+                    let mut c = c.to_vec();
+                    for _ in 0..=parents.len() {
+                        if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
+                            let t = (t.0.clone(), t.1.clone(), t.2.clone());
+                            if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
+                                return None;
+                            }
+                            return Some(t.2);
                         }
-                        return Some(t.2);
+                        match parents
+                            .iter()
+                            .find(|(cl, _)| *cl == c)
+                            .and_then(|(_, p)| p.clone())
+                        {
+                            Some(p) => c = p,
+                            None => return None,
+                        }
                     }
-                    match parents
-                        .iter()
-                        .find(|(cl, _)| *cl == c)
-                        .and_then(|(_, p)| p.clone())
-                    {
-                        Some(p) => c = p,
-                        None => return None,
-                    }
-                }
-                None
-            },
-        )));
+                    None
+                },
+            )));
+        }
 
         crate::zend_compile::reset_unsupported();
         let Ok(mut c) =
@@ -2041,8 +2046,12 @@ impl Vm {
             Ok(b) => b,
             Err(e) => return Some(Err(e)),
         };
-        let main =
-            crate::decl_builder::build_main_host(built.table.clone(), path.clone(), strict_types);
+        let main = crate::decl_builder::build_main_host(
+            built.table.clone(),
+            path.clone(),
+            strict_types,
+            built.main_num_statics,
+        );
         let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
 
         // Attach main + top-level/nested/closure op arrays.

@@ -19416,7 +19416,7 @@ impl Vm {
             .collect();
         let lookup = crate::zend_compile::InternalLookup(std::rc::Rc::new(move |lc: &[u8]| {
             let b = functions.get(lc)?;
-            let refused = lc == b"assert" || b.flags & flags::RETURN_REF != 0;
+            let refused = lc == b"assert";
             let params = &b.signature().params;
             Some(crate::zend_compile::Internal {
                 refused,

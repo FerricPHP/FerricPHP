@@ -305,6 +305,10 @@ pub struct ZendCompile {
     /// `CG(context).in_jmp_frameless_branch`: the arguments of a call with a
     /// `ZEND_JMP_FRAMELESS` branch are being compiled (no branch nests).
     in_jmp_frameless_branch: bool,
+    /// `CG(context).has_assigned_to_http_response_header`: once this op
+    /// array writes `$http_response_header` (or takes it as a parameter),
+    /// later reads of `$http_response_header` do not raise the deprecation.
+    http_response_header_assigned: bool,
     /// The compiled variables by name ([`ZendCompile::lookup_cv`]).
     var_index: rustc_hash::FxHashMap<Vec<u8>, u32>,
     /// `ZEND_ACC_GENERATOR`: its `RETURN`s become `ZEND_GENERATOR_RETURN`
@@ -960,6 +964,37 @@ struct PartialArgs {
 type R<T> = Result<T, Unsupported>;
 
 impl ZendCompile {
+    /// `zend_try_compile_cv` with `BP_VAR_R`: reading `$http_response_header`
+    /// before this op array has assigned it emits the compile-time deprecation.
+    #[inline]
+    fn lookup_cv_r(&mut self, name: &[u8], line: u32) -> u32 {
+        if php_runtime::hint::unexpected(
+            !self.http_response_header_assigned && name == b"http_response_header",
+        ) {
+            self.push_http_response_header_deprecation(line);
+        }
+        self.lookup_cv(name)
+    }
+
+    /// `zend_try_compile_cv` with `BP_VAR_W` and `zend_compile_params`:
+    /// writing `$http_response_header` silences later reads in this op array.
+    #[inline]
+    fn lookup_cv_w(&mut self, name: &[u8]) -> u32 {
+        if php_runtime::hint::unexpected(name == b"http_response_header") {
+            self.http_response_header_assigned = true;
+        }
+        self.lookup_cv(name)
+    }
+
+    #[cold]
+    fn push_http_response_header_deprecation(&mut self, line: u32) {
+        self.record.warnings.push((
+            8192,
+            "The predefined locally scoped $http_response_header variable is deprecated, call http_get_last_response_headers() instead".to_string(),
+            line,
+        ));
+    }
+
     /// `lookup_cv`: the byte offset of compiled variable `name`, added when
     /// new.
     #[allow(clippy::cast_possible_truncation)] // a few thousand variables at most
@@ -1492,7 +1527,7 @@ impl ZendCompile {
             ExprKind::Float(f) => Ok(Znode::Const(Value::Float(*f))),
             ExprKind::String(s) => Ok(Znode::Const(Value::Str(ZStr::from(&s[..])))),
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                Ok(Znode::Cv(self.lookup_cv(&n.name)))
+                Ok(Znode::Cv(self.lookup_cv_r(&n.name, e.span.line)))
             }
             // An auto global (`zend_compile_simple_var_no_cv`).
             ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => Ok(self
@@ -2533,6 +2568,15 @@ impl ZendCompile {
 
     /// [`Self::compile_global_fetch`] in the table fetch type `ext` names.
     fn compile_var_fetch(&mut self, name: Znode, ext: u32, is: bool, line: u32) -> Znode {
+        if !is && ext == ZEND_FETCH_LOCAL {
+            if let Znode::Const(ref v) = name {
+                if v.as_str()
+                    .is_some_and(|s| s.as_bytes() == b"http_response_header")
+                {
+                    self.push_http_response_header_deprecation(line);
+                }
+            }
+        }
         self.line = line;
         let (at, r) = self.emit_op(
             if is { op::FETCH_IS } else { op::FETCH_R },
@@ -3441,7 +3485,7 @@ impl ZendCompile {
                 // `zend_compile_var(BP_VAR_W, by_ref = 1)`.
                 match &item.value.kind {
                     ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                        Znode::Cv(self.lookup_cv(&n.name))
+                        Znode::Cv(self.lookup_cv_w(&n.name))
                     }
                     // `$this` (`zend_compile_simple_var` for `BP_VAR_W`:
                     // `ZEND_FETCH_THIS` into a `VAR`).
@@ -3701,7 +3745,7 @@ impl ZendCompile {
         if !is_simple_cv(&n.name) {
             return Err(unsup());
         }
-        let var = Znode::Cv(self.lookup_cv(&n.name));
+        let var = Znode::Cv(self.lookup_cv_w(&n.name));
         let dim = match index {
             Some(i) => numeric_dim(self.compile_expr(i)?),
             None => (Znode::Unused, None),
@@ -3714,7 +3758,7 @@ impl ZendCompile {
                 kind: ExprKind::Var(VarName::Name(m)),
                 ..
             }) if m.name == n.name => {
-                let cv = Znode::Cv(self.lookup_cv(&m.name));
+                let cv = Znode::Cv(self.lookup_cv_r(&m.name, line));
                 self.emit_op(op::QM_ASSIGN, cv, Znode::Unused, true).1
             }
             AssignSrc::Expr(value) => self.compile_expr(value)?,
@@ -4612,7 +4656,7 @@ impl ZendCompile {
     fn compile_expr_var_cv(&mut self, e: &Expr) -> R<Znode> {
         match &e.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                Ok(Znode::Cv(self.lookup_cv(&n.name)))
+                Ok(Znode::Cv(self.lookup_cv_w(&n.name)))
             }
             _ => Err(unsup()),
         }
@@ -5087,7 +5131,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 // `zend_compile_assign` of a simple variable: `ZEND_ASSIGN`
                 // on the variable's line.
-                let var = Znode::Cv(self.lookup_cv(&n.name));
+                let var = Znode::Cv(self.lookup_cv_w(&n.name));
                 let expr = match value {
                     AssignSrc::Node(n) => n,
                     AssignSrc::Expr(value) => self.compile_expr(value)?,
@@ -5155,7 +5199,7 @@ impl ZendCompile {
                 Znode::Var(r)
             }
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                let cv = Znode::Cv(self.lookup_cv(&n.name));
+                let cv = Znode::Cv(self.lookup_cv_w(&n.name));
                 // `zend_compile_list_assign`: no cursor move — the `QM_ASSIGN`
                 // keeps the line the target compiles left (the cursor is set
                 // to the list's recursively-first-element line before the
@@ -5646,7 +5690,11 @@ impl ZendCompile {
                 u32::MAX
             };
         for (i, (name, by_ref, implicit)) in uses.iter().enumerate() {
-            let cv = Znode::Cv(self.lookup_cv(name));
+            let cv = Znode::Cv(if *by_ref {
+                self.lookup_cv_w(name)
+            } else {
+                self.lookup_cv_r(name, self.line)
+            });
             let (bat, _) = self.emit_op(op::BIND_LEXICAL, closure.clone(), cv, false);
             #[allow(clippy::cast_possible_truncation)]
             {
@@ -5737,7 +5785,11 @@ impl ZendCompile {
         let mut static_base = None;
         let mut node = match &cur.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) && &*n.name != b"this" => {
-                Znode::Cv(self.lookup_cv(&n.name))
+                Znode::Cv(if is {
+                    self.lookup_cv(&n.name)
+                } else {
+                    self.lookup_cv_r(&n.name, cur.span.line)
+                })
             }
             // `$this->...` where `$this` exists (`this_guaranteed_exists`):
             // an unused `op1`.
@@ -7274,7 +7326,7 @@ impl ZendCompile {
                 return Err(unsup());
             }
             self.line = p.name.span.line;
-            let cv = self.lookup_cv(&p.name.name);
+            let cv = self.lookup_cv_w(&p.name.name);
             if p.variadic {
                 // `ZEND_RECV_VARIADIC` (the last parameter; not counted in
                 // `num_args`, `ZEND_ACC_VARIADIC`).
@@ -7615,7 +7667,7 @@ impl ZendCompile {
                         continue;
                     }
                     self.line = v.span.line;
-                    let cv = self.lookup_cv(&n.name);
+                    let cv = self.lookup_cv_w(&n.name);
                     let (at, _) = self.emit_op(
                         op::BIND_GLOBAL,
                         Znode::Cv(cv),
@@ -8159,7 +8211,7 @@ impl ZendCompile {
         let mut delayed = Vec::new();
         let t = match &target.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                Znode::Cv(self.lookup_cv(&n.name))
+                Znode::Cv(self.lookup_cv_w(&n.name))
             }
             // An auto global, `$GLOBALS[name]`: fetched for writing
             // by name.
@@ -9558,7 +9610,7 @@ impl ZendCompile {
     fn compile_send_ref_var(&mut self, e: &Expr) -> R<Option<Znode>> {
         match &e.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
-                Ok(Some(Znode::Cv(self.lookup_cv(&n.name))))
+                Ok(Some(Znode::Cv(self.lookup_cv_w(&n.name))))
             }
             ExprKind::Var(v) if var_by_name(v) => {
                 let mut d = Vec::new();
@@ -9938,7 +9990,7 @@ impl ZendCompile {
                 let slot = self.alloc_cache_slot();
                 let result = match &c.var {
                     Some(v) if &*v.name == b"this" => return Err(unsup()),
-                    Some(v) => Some(self.lookup_cv(&v.name)),
+                    Some(v) => Some(self.lookup_cv_w(&v.name)),
                     None => None,
                 };
                 let o = &mut self.ops[at];
@@ -10777,7 +10829,7 @@ impl ZendCompile {
         };
         match &value_name {
             Some(name) => {
-                let value_cv = Znode::Cv(self.lookup_cv(name));
+                let value_cv = Znode::Cv(self.lookup_cv_w(name));
                 self.emit_op(fetch, reset.clone(), value_cv, false);
             }
             None => {
@@ -11047,7 +11099,7 @@ impl ZendCompile {
             None => Some(Value::Null),
             Some(e) => self.eval_const_expr(e),
         };
-        let cv = self.lookup_cv(&sv.name.name);
+        let cv = self.lookup_cv_w(&sv.name.name);
         if let Some(v) = folded {
             self.static_variables.push(v);
             let (at, _) = self.emit_op(op::BIND_STATIC, Znode::Cv(cv), Znode::Unused, false);

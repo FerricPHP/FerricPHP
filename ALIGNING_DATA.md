@@ -226,11 +226,27 @@ declaration metadata replay, constant expressions, `eval()`, reuse, and
      `drop_glue::<Vec<RSeg>>`, `place::key_of`, `call_builtin_impl`) dropped out
      of the top 25; `zend_leave_full` 13.4M -> 5.23M, `drop_counted` 11.5M ->
      5.16M, `FeFetchR` 13.5M -> 8.66M (`5.43M` + `3.23M`).
-   - New top own-instruction symbols on `wordpress/home` cached:
-     `zend_icall_direct_ex` 13.9M, `ZArray::separate` 10.2M,
-     `free_array_with::<EngineRelease>` 9.1M + 4.5M, `DoFcall` 7.6M,
-     `DoIcall` 5.5M, `FeFetchR<false>` 5.4M, `IssetIsemptyDim<8,8>` 5.4M,
-     `Assign<8,2>` 5.3M, `zend_leave_full` 5.2M, `drop_counted` 5.2M.
+   - `7dba1f790` (Wave 3: `Heap::gc_at_request_end` working-set slack 4 MiB / +2
+     chunks, zero-spill leaf fast paths in `FetchClassConstant`,
+     `FetchClassConstantScope`, `Assign`, `SendVarEx`, single-pass
+     `zend_icall_direct_ex`, outlined `DoIcall` special leaves & slow path,
+     `zend_is_callable` `[$obj, 'method']` fast path, tighter `drop_counted` /
+     `dup_run` / `free_array_with::<EngineRelease>` / `contains_str_strict`,
+     `Vm::cache_epoch` mirror): uncached C 1,995.1M vs ours **1,998.8M
+     (1.00x)**, cached C 235.3M vs ours **402.7M (1.71x, -148.0M Ir / -26.9%
+     vs `ab25c395d`)**; `perf stat` **2.02x** cycles (345.4 vs 171.0 Mcycles),
+     **3.51x** L1i misses (20.2M vs 5.8M). `Heap::gc` 5.07M -> 0,
+     `FetchClassConstantScope` 4.20M -> out of top 25, `Assign<8,2>` 5.32M ->
+     out of top 25, `zend_is_callable` 2.44M -> out of top 25,
+     `zend_icall_direct_ex` 13.91M -> 10.93M, `free_array_with::<EngineRelease>`
+     13.53M -> 11.98M, `drop_counted` 5.16M -> 3.87M, `DoIcall` 5.48M -> 4.25M,
+     `in_array_identical` 4.65M -> 3.62M, `SendVarEx<8>` 4.88M -> 4.33M.
+   - New top own-instruction symbols on `wordpress/home` cached (`7dba1f790`):
+     `zend_icall_direct_ex` 10.9M, `ZArray::separate` 9.9M,
+     `free_array_with::<EngineRelease>` 7.6M + 4.4M, `DoFcall` 7.5M,
+     `__memcpy_avx_unaligned_erms` 6.6M, `zend_leave_full` 5.5M,
+     `FeFetchR<false>` 5.4M, `IssetIsemptyDim<8,8>` 5.4M, `SendVarEx<8>` 4.3M,
+     `Jmpz<2,true>` 4.3M, `DoIcall` 4.3M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
