@@ -215,20 +215,22 @@ declaration metadata replay, constant expressions, `eval()`, reuse, and
      2,145.1M (1.08x), cached C 235.3M vs ours 550.7M (2.34x; `perf stat`
      2.46x cycles, 4.48x L1i misses); `Frame::sync_cvs_to_symtab` 29.0M -> 0,
      `BindGlobal'2` 25.1M -> 2.45M (`symtab_bind_cached_slow` 21k / 0.00%).
-   - `274fb9906` (direct dim/isset/foreach/identical/leave/single-pass array
-     release + builtin/flush_diags): uncached C 1,995.1M vs ours **2,021.6M
-     (1.01x)**, cached C 235.3M vs ours **427.9M (1.82x, -122.8M Ir / -22.3%)**;
-     `perf stat` 2.07x cycles (356.8 vs 172.2 Mcycles), 3.77x L1i misses (21.6M
-     vs 5.7M). All 9 prior top-25 symbols (`place::descend`, `descend_slot`,
-     `gc::released_array`, `isset_dim`, `is_identical`, `ArrayKey::from_zstr`,
-     `flush_diags`, `drop_glue::<Vec<RSeg>>`, `place::key_of`) dropped out of
-     the top 25; `zend_leave_full` 13.4M -> 5.73M, `drop_counted` 11.5M -> 5.49M,
-     `FeFetchR` 13.5M -> 10.79M.
-   - New top own-instruction symbols on `wordpress/home` cached (`274fb9906`):
-     `zend_icall_direct_ex` 14.9M, `FeFetchR` 10.8M, `ZArray::separate` 10.2M,
-     `free_array_with::<EngineRelease>` 8.1M + 4.4M, `DoFcall` 7.6M,
-     `DoIcall` 6.0M, `zend_leave_full` 5.7M, `drop_counted` 5.5M,
-     `IssetIsemptyDim<8,8>` 5.4M, `call_builtin_impl` 5.3M.
+   - `274fb9906` + Wave 2 (direct dim/isset/foreach/identical/leave/single-pass
+     array release + cursor `fast_eval`/`byref_leaf` + `ZEND_RETURN` CV move +
+     specialized `FeFetchR<WANT_KEY>` + direct strict `in_array` scan):
+     uncached C 1,995.1M vs ours **2,012.4M (1.01x)**, cached C 235.3M vs ours
+     **419.0M (1.78x, -131.7M Ir / -23.9% vs `ab25c395d`)**; `perf stat` 2.07x
+     cycles (355.3 vs 171.6 Mcycles), 3.61x L1i misses (20.6M vs 5.7M). All 10
+     prior top-25 symbols (`place::descend`, `descend_slot`, `gc::released_array`,
+     `isset_dim`, `is_identical`, `ArrayKey::from_zstr`, `flush_diags`,
+     `drop_glue::<Vec<RSeg>>`, `place::key_of`, `call_builtin_impl`) dropped out
+     of the top 25; `zend_leave_full` 13.4M -> 5.23M, `drop_counted` 11.5M ->
+     5.16M, `FeFetchR` 13.5M -> 8.66M (`5.43M` + `3.23M`).
+   - New top own-instruction symbols on `wordpress/home` cached:
+     `zend_icall_direct_ex` 13.9M, `ZArray::separate` 10.2M,
+     `free_array_with::<EngineRelease>` 9.1M + 4.5M, `DoFcall` 7.6M,
+     `DoIcall` 5.5M, `FeFetchR<false>` 5.4M, `IssetIsemptyDim<8,8>` 5.4M,
+     `Assign<8,2>` 5.3M, `zend_leave_full` 5.2M, `drop_counted` 5.2M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):

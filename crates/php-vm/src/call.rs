@@ -2088,9 +2088,11 @@ pub(crate) mod fe {
     pub(crate) const INTVAL: u8 = 22;
     pub(crate) const FLOATVAL: u8 = 23;
     pub(crate) const BOOLVAL: u8 = 24;
+    pub(crate) const CURRENT: u8 = 25;
+    pub(crate) const KEY: u8 = 26;
     /// The last of the ids above (`special::QUICK_FAST` adds them to its
     /// own range).
-    pub(crate) const LAST: u8 = BOOLVAL;
+    pub(crate) const LAST: u8 = KEY;
     /// A math function of [`super::float_builtin_eval`]: this plus its
     /// [`super::ff`] id.
     pub(crate) const FLOAT_BASE: u8 = 64;
@@ -2123,6 +2125,8 @@ pub(crate) fn fast_eval_id(name: &[u8]) -> u8 {
         b"intval" => fe::INTVAL,
         b"floatval" | b"doubleval" => fe::FLOATVAL,
         b"boolval" => fe::BOOLVAL,
+        b"current" | b"pos" => fe::CURRENT,
+        b"key" => fe::KEY,
         _ => float_fn_id(name).map_or(fe::NONE, |f| fe::FLOAT_BASE + f),
     }
 }
@@ -2196,6 +2200,17 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
         },
         fe::COUNT => match val.kind() {
             Kind::Array(a) => Some(Value::Int(i64::try_from(a.len()).unwrap_or(i64::MAX))),
+            _ => None,
+        },
+        fe::CURRENT => match val.kind() {
+            Kind::Array(a) => Some(a.current().map_or(Value::Bool(false), Value::deref)),
+            _ => None,
+        },
+        fe::KEY => match val.kind() {
+            Kind::Array(a) => Some(
+                a.current_key()
+                    .map_or(Value::Null, php_runtime::ArrayKey::to_value),
+            ),
             _ => None,
         },
         fe::ABS => match val.kind() {

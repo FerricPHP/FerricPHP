@@ -3930,7 +3930,7 @@ unsafe fn zend_fe_fetch_rw_handler(
 /// if used, its value assigned (`zend_assign_to_variable`); at the end the
 /// jump past the loop.
 #[inline(always)]
-unsafe fn zend_fe_fetch_r_handler(
+unsafe fn zend_fe_fetch_r_handler<const WANT_KEY: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -3942,8 +3942,7 @@ unsafe fn zend_fe_fetch_r_handler(
         let Some(t) = (*array).as_array() else {
             return fe_fetch_object(vm, ex, opline, pos as usize, false);
         };
-        let want_key = (*opline).result_type != IS_UNUSED;
-        let Some((val_ptr, key)) = t.fe_fetch_r(&mut pos, want_key) else {
+        let Some((val_ptr, key)) = t.fe_fetch_r(&mut pos, WANT_KEY) else {
             // Past the end: the jump in `extended_value`.
             return Ok(Flow::Jump(
                 opline
@@ -3953,51 +3952,62 @@ unsafe fn zend_fe_fetch_r_handler(
             ));
         };
         (*array).set_u2(pos);
-        if let Some(k) = key {
-            ptr::write(ex_var(ex, (*opline).result), k);
+        if WANT_KEY {
+            if let Some(k) = key {
+                ptr::write(ex_var(ex, (*opline).result), k);
+            }
         }
         let vp = zval_deref(val_ptr.cast_mut());
         let variable_ptr = ex_var(ex, (*opline).op2);
-        if php_runtime::hint::unexpected((*opline).op2_type != IS_CV) {
-            // A `VAR` the value is assigned from (`ZVAL_COPY_DEREF`).
-            zval_copy(variable_ptr, vp);
+        if php_runtime::hint::expected((*opline).op2_type == IS_CV) {
+            if php_runtime::hint::expected(!(*variable_ptr).is_refcounted()) {
+                zval_copy(variable_ptr, vp);
+                return next(opline);
+            }
+            if (*variable_ptr).ty() == ty::STRING {
+                let rc = *variable_ptr.cast::<*mut u32>();
+                if php_runtime::hint::expected(*rc > 1) {
+                    *rc -= 1;
+                    zval_copy(variable_ptr, vp);
+                    return next(opline);
+                }
+            }
+            fe_fetch_replace_slow(vm, ex, opline, variable_ptr, vp)?;
             return next(opline);
         }
-        if php_runtime::hint::unexpected((*variable_ptr).ty() == ty::REFERENCE) {
-            let value = (*vp).clone();
-            fe_fetch_assign_ref(vm, ex, opline, variable_ptr, value)?;
-        } else if php_runtime::hint::expected(!(*variable_ptr).is_refcounted()) {
-            zval_copy(variable_ptr, vp);
-        } else {
-            let mut value = std::mem::MaybeUninit::<Value>::uninit();
-            zval_copy(value.as_mut_ptr(), vp);
-            let old = ptr::replace(variable_ptr, value.assume_init());
-            let may_dtor = matches!(old.ty(), ty::ARRAY | ty::OBJECT | ty::RESOURCE);
-            zval_ptr_dtor(old);
-            if may_dtor {
-                (*ex).opline = opline.cast();
-                poll_destructors(vm)?;
-            }
-        }
+        // A `VAR` the value is assigned from (`ZVAL_COPY_DEREF`).
+        zval_copy(variable_ptr, vp);
         next(opline)
     }
 }
 
-#[cold]
 #[inline(never)]
-unsafe fn fe_fetch_assign_ref(
+unsafe fn fe_fetch_replace_slow(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
     variable_ptr: *mut Value,
-    value: Value,
+    vp: *const Value,
 ) -> VmResult<()> {
-    // SAFETY: `variable_ptr` holds a `Value::Reference`.
+    // SAFETY: `variable_ptr` is a live refcounted CV; `vp` is the dereferenced element.
     unsafe {
-        if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
-            let r = r.clone();
+        if php_runtime::hint::unexpected((*variable_ptr).ty() == ty::REFERENCE) {
+            if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
+                let r = r.clone();
+                let value = (*vp).clone();
+                (*ex).opline = opline.cast();
+                vm.assign_ref(&r, value)?;
+            }
+            return Ok(());
+        }
+        let mut value = std::mem::MaybeUninit::<Value>::uninit();
+        zval_copy(value.as_mut_ptr(), vp);
+        let old = ptr::replace(variable_ptr, value.assume_init());
+        let may_dtor = matches!(old.ty(), ty::ARRAY | ty::OBJECT | ty::RESOURCE);
+        zval_ptr_dtor(old);
+        if may_dtor {
             (*ex).opline = opline.cast();
-            vm.assign_ref(&r, value)?;
+            poll_destructors(vm)?;
         }
         Ok(())
     }
@@ -11164,6 +11174,15 @@ unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
             } else {
                 ptr::write(return_value, ptr::replace(retval_ptr, Value::UNDEF));
             }
+        } else if T1 == IS_CV
+            && !(*retval_ptr).is_reference()
+            && (*ex).call_info()
+                & (crate::vm_stack::call_info::CODE | crate::vm_stack::call_info::HAS_SYMBOL_TABLE)
+                == 0
+        {
+            // C's `ZEND_RETURN` of a plain CV: move out of the CV slot directly
+            // into `return_value` without refcount bump/drop or GC root buffering.
+            ptr::write(return_value, ptr::replace(retval_ptr, Value::UNDEF));
         } else {
             // A compiled variable: copied, dereferenced.
             ptr::write(return_value, (*retval_ptr).deref());
@@ -12544,6 +12563,7 @@ unsafe fn byref_leaf(
     leaf: u16,
 ) -> VmResult<Option<Flow>> {
     let is_push = leaf == crate::special::leaf::ARR_PUSH;
+    let is_ptr = leaf == crate::special::leaf::ARR_PTR;
     if n != if is_push { 2 } else { 1 } {
         return Ok(None);
     }
@@ -12567,20 +12587,54 @@ unsafe fn byref_leaf(
     if !r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
         return Ok(None);
     }
-    // The operation, by name: the leaf map gives these four names for the
-    // two leaves, and nothing else answers them.
+    // The operation, by name: the leaf map gives these names for the leaves,
+    // and nothing else answers them.
     let name = b.name.as_bytes();
-    let v = if is_push {
+    let v = if is_ptr {
+        // `next()`, `prev()`, `reset()`, `end()` on a referenced array
+        // (`php_stdarr::pointer::move_pointer`).
+        let ref_elem = {
+            let mut slot = r0.borrow_mut();
+            if slot.as_array().is_some_and(|a| a.is_empty()) {
+                Err(Value::Bool(false))
+            } else {
+                let ht = slot.as_array_mut().expect("array");
+                match name {
+                    b"next" => ht.move_next(),
+                    b"prev" => ht.move_prev(),
+                    b"reset" => ht.reset(),
+                    b"end" => ht.end(),
+                    _ => return Ok(None),
+                }
+                match ht.current() {
+                    None => Err(Value::Bool(false)),
+                    Some(cur) => match cur.kind() {
+                        php_runtime::Kind::Reference(r) => Ok(r.clone()),
+                        _ => Err(cur.clone()),
+                    },
+                }
+            }
+        };
+        match ref_elem {
+            Ok(r) => r.get(),
+            Err(v) => v,
+        }
+    } else if is_push {
         let arg1 = unsafe { ExecuteData::var_num(call, 1) };
-        // The pushed value: no reference or array, which could alias the
-        // target — the value may be the target's own array
-        // (`array_unshift($a, $a)`), whose separation would differ from
-        // C's in-place self-reference.
+        // Reject a reference or an array aliasing the target itself
+        // (`array_unshift($a, $a)`), whose separation would differ from C's
+        // in-place self-reference; non-aliasing arrays are safe.
         let k1 = unsafe { (*arg1).kind() };
-        if matches!(
-            k1,
-            php_runtime::Kind::Reference(_) | php_runtime::Kind::Array(_)
-        ) {
+        if matches!(k1, php_runtime::Kind::Reference(_))
+            || matches!(
+                k1,
+                php_runtime::Kind::Array(a1)
+                    if r0
+                        .borrow()
+                        .as_array()
+                        .is_some_and(|a0| php_runtime::ZArray::ptr_eq(a0, a1))
+            )
+        {
             return Ok(None);
         }
         let r = if name == b"array_push" {
@@ -12665,11 +12719,17 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
             // A one-argument function with an answer without its handler
             // (a math function, a type test, `strlen`, `count`): answered
             // here, as C's frameless handler would.
-            if n == 1 && !vm.observer.enabled {
+            if n == 1
+                && !vm.observer.enabled
+                && fbc.builtin.flags
+                    & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
+                    == 0
+            {
                 let id = fbc.builtin.fast_eval_id();
-                let arg = ExecuteData::var_num(call, 0);
-                if id != crate::call::fe::NONE && !(*arg).is_reference() {
-                    if let Some(res) = crate::call::fast_eval(id, &*arg) {
+                if id != crate::call::fe::NONE {
+                    let arg = ExecuteData::var_num(call, 0);
+                    let arg_deref = zval_deref(arg);
+                    if let Some(res) = crate::call::fast_eval(id, &*arg_deref) {
                         vm.current_execute_data = ex;
                         ptr::drop_in_place(arg);
                         (*vm.vm_stack).free_call_frame(call);
@@ -12745,7 +12805,10 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
             // reference to an array: answered without a frame (the leaf
             // check first, so the other builtins pay two compares).
             let leaf = fbc.builtin.leaf_id();
-            if leaf == crate::special::leaf::ARR_POP || leaf == crate::special::leaf::ARR_PUSH {
+            if leaf == crate::special::leaf::ARR_POP
+                || leaf == crate::special::leaf::ARR_PUSH
+                || leaf == crate::special::leaf::ARR_PTR
+            {
                 if let Some(flow) = byref_leaf(vm, ex, call, opline, &fbc.builtin, n, leaf)? {
                     return Ok(flow);
                 }
@@ -14980,12 +15043,12 @@ impl<const T1: u8> OpBody for FeResetR<T1> {
         unsafe { zend_fe_reset_r_handler::<T1>(vm, ex, opline) }
     }
 }
-struct FeFetchR;
-impl OpBody for FeFetchR {
+struct FeFetchR<const WANT_KEY: bool>;
+impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_fe_fetch_r_handler(vm, ex, opline) }
+        unsafe { zend_fe_fetch_r_handler::<WANT_KEY>(vm, ex, opline) }
     }
 }
 struct FeResetRw<const T1: u8>;
@@ -16903,7 +16966,11 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::FE_FETCH_R if matches!(opline.op2_type, IS_CV | IS_VAR | IS_TMP_VAR) => {
-            Some(h!(FeFetchR))
+            if opline.result_type == IS_UNUSED {
+                Some(h!(FeFetchR<false>))
+            } else {
+                Some(h!(FeFetchR<true>))
+            }
         }
         op::FE_FREE => Some(h!(FeFree)),
         op::TYPE_ASSERT if opline.op1_type == IS_CONST => Some(h!(TypeAssert)),

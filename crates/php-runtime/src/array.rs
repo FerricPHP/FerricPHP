@@ -3704,6 +3704,75 @@ impl HashTable {
         }
     }
 
+    /// Direct strict (`===`) search for an integer needle over raw packed or
+    /// hash storage without iterator dispatch (`in_array($int, $arr, true)`).
+    #[inline]
+    pub fn contains_int_strict(&self, n: i64) -> Option<bool> {
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(false);
+        }
+        let stride: usize = if self.flags & PACKED != 0 { 16 } else { 32 };
+        let mut p = self.data.as_ptr();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`
+        // (16 bytes, or `Bucket.val` at offset 0 of a 32-byte `Bucket`).
+        unsafe {
+            let end = p.add(used * stride);
+            while p != end {
+                let ty = *p.add(crate::value::TYPE_OFFSET);
+                if ty == ty::LONG {
+                    if p.cast::<i64>().read() == n {
+                        return Some(true);
+                    }
+                } else if unexpected(ty == ty::REFERENCE) {
+                    let r = &*p.cast::<crate::PhpRef>();
+                    if r.try_borrow()?.as_int() == Some(n) {
+                        return Some(true);
+                    }
+                }
+                p = p.add(stride);
+            }
+        }
+        Some(false)
+    }
+
+    /// Direct strict (`===`) search for a string needle over raw packed or
+    /// hash storage without iterator dispatch (`in_array($str, $arr, true)`).
+    #[inline]
+    pub fn contains_str_strict(&self, needle: &ZStr) -> Option<bool> {
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(false);
+        }
+        let (bits, same) = needle.identity();
+        let n_bytes = needle.as_bytes();
+        let stride: usize = if self.flags & PACKED != 0 { 16 } else { 32 };
+        let mut p = self.data.as_ptr();
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+        unsafe {
+            let end = p.add(used * stride);
+            while p != end {
+                let ty = *p.add(crate::value::TYPE_OFFSET);
+                if ty == ty::STRING {
+                    let word = p.cast::<usize>().read();
+                    if (word ^ bits) & same == 0 {
+                        return Some(true);
+                    }
+                    if same == usize::MAX && (*p.cast::<ZStr>()).as_bytes() == n_bytes {
+                        return Some(true);
+                    }
+                } else if unexpected(ty == ty::REFERENCE) {
+                    let r = &*p.cast::<crate::PhpRef>();
+                    if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
+                        return Some(true);
+                    }
+                }
+                p = p.add(stride);
+            }
+        }
+        Some(false)
+    }
+
     /// `ZEND_FE_FETCH_R` direct iteration step: advances `*pos` over holes,
     /// returning a pointer to the element's `Value` and (only when `want_key`)
     /// the key as a `Value` without constructing an intermediate `ArrayKey`.
@@ -5759,11 +5828,18 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
     unsafe {
         if *slot.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED != 0 {
             match *slot.add(crate::value::TYPE_OFFSET) {
+                ty::STRING => {
+                    let rc = slot.cast::<*mut u32>().read();
+                    if unexpected(*rc == 1) {
+                        drop_raw(slot);
+                    } else {
+                        *rc -= 1;
+                    }
+                }
                 ty::ARRAY => H::release_array(slot.cast::<ZArray>().read()),
                 ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
                 ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
-                // `IS_STRING`, `IS_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at
-                // zero. Neither is a root.
+                // `IS_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at zero.
                 _ => drop_raw(slot),
             }
         }
@@ -5821,7 +5897,13 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                 } else {
                     while bk != end {
                         release_slot::<H>(bk);
-                        ptr::drop_in_place(bk.add(16).cast::<ArrayKey>());
+                        let kw = *b_key(bk.cast());
+                        if kw != 0 {
+                            let k = &*bk.add(24).cast::<ZStr>();
+                            if k.is_counted() {
+                                ptr::drop_in_place(bk.add(24).cast::<ZStr>());
+                            }
+                        }
                         bk = bk.add(32);
                     }
                 }

@@ -318,6 +318,10 @@ pub(crate) mod leaf {
     /// `http_build_query()` of a flat array of scalars and nulls (an
     /// object value is the handler's deprecation).
     pub(crate) const HTTP_QUERY: u16 = 31;
+    /// `next()`, `prev()`, `reset()`, `end()` on a referenced array:
+    /// advances the internal pointer in place and returns the current element
+    /// (or `false`). Non-arrays fall back to the framed handler.
+    pub(crate) const ARR_PTR: u16 = 32;
 }
 
 /// The [`leaf`] class of the builtin function named `lc` (lower case).
@@ -361,6 +365,7 @@ pub(crate) fn leaf_id(lc: &[u8]) -> u16 {
         b"array_slice" => leaf::ARRAY_SLICE,
         b"array_pop" | b"array_shift" => leaf::ARR_POP,
         b"array_push" | b"array_unshift" => leaf::ARR_PUSH,
+        b"next" | b"prev" | b"reset" | b"end" => leaf::ARR_PTR,
         b"array_splice" => leaf::ARR_SPLICE,
         b"sort" | b"rsort" | b"asort" | b"arsort" | b"ksort" | b"krsort" | b"natsort"
         | b"natcasesort" | b"shuffle" | b"array_multisort" => leaf::SORT_REF,
@@ -1151,17 +1156,8 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
         _ => false,
     };
     match needle.kind() {
-        Kind::Str(n) => return in_array_str(n, haystack),
-        // An int needle (the common case): its own loop, without the
-        // dispatch on the needle's type per element, one for each table
-        // kind (see [`in_array_str`]).
-        Kind::Int(n) => {
-            return if haystack.is_packed() {
-                in_values_int(*n, haystack.values())
-            } else {
-                in_values_int(*n, haystack.values())
-            };
-        }
+        Kind::Str(n) => return haystack.contains_str_strict(n),
+        Kind::Int(n) => return haystack.contains_int_strict(*n),
         Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Float(_) => {}
         _ => {
             std::hint::cold_path();
@@ -1241,68 +1237,6 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
         }
         _ => None,
     }
-}
-
-/// [`in_array_identical`] of the string `needle`: `zend_string_equals`
-/// of each string element (the same string first, then the length, then
-/// the bytes).
-///
-/// One loop for each table kind, the kind tested once: `values()` steps
-/// by the element size of the table's kind (a packed table's values, a
-/// hash's buckets), which, known in each branch, is a constant there, as
-/// C's loop over `zval`s or `Bucket`s has one, instead of a register
-/// added to the pointer and a separate count kept per element.
-fn in_array_str(needle: &ZStr, haystack: &ZArray) -> Option<bool> {
-    if haystack.is_packed() {
-        in_values_str(needle, haystack.values())
-    } else {
-        in_values_str(needle, haystack.values())
-    }
-}
-
-/// [`in_array_identical`] of the int `needle` over `values`.
-#[inline(always)]
-#[allow(clippy::inline_always)] // one copy per table kind (see `in_array_str`)
-fn in_values_int<'a>(n: i64, values: impl Iterator<Item = &'a Value>) -> Option<bool> {
-    for v in values {
-        // `Z_TYPE_P(entry) == IS_LONG && Z_LVAL_P(entry) == n`: one compare
-        // of the type byte, the reference case apart.
-        if v.as_int() == Some(n) {
-            return Some(true);
-        }
-        if php_runtime::hint::unexpected(v.is_reference()) {
-            if let Some(r) = v.as_php_ref() {
-                if r.try_borrow()?.as_int() == Some(n) {
-                    return Some(true);
-                }
-            }
-        }
-    }
-    Some(false)
-}
-
-/// [`in_array_str`] over `values`.
-#[inline(always)]
-#[allow(clippy::inline_always)] // one copy per table kind (see `in_array_str`)
-fn in_values_str<'a>(needle: &ZStr, values: impl Iterator<Item = &'a Value>) -> Option<bool> {
-    let n = needle.as_bytes();
-    let eq = |s: &ZStr| ZStr::ptr_eq(s, needle) || s.as_bytes() == n;
-    for v in values {
-        let hit = if let Some(s) = v.as_str() {
-            eq(s)
-        } else if php_runtime::hint::unexpected(v.is_reference()) {
-            match v.kind() {
-                Kind::Reference(r) => r.try_borrow()?.as_str().is_some_and(eq),
-                _ => false,
-            }
-        } else {
-            false
-        };
-        if hit {
-            return Some(true);
-        }
-    }
-    Some(false)
 }
 
 impl Vm {}
