@@ -187,45 +187,12 @@ pub struct UserFunction {
 /// `CallShape::default()`.
 ///
 /// With it, for a plain declaration, the instruction a plain call with `n`
-/// passed arguments starts at (`UserFunction::plain_first_op`): the
-/// `RECV`-skip walk of the body's first ops, done once per count instead
-/// of once per call.
+/// Plain-call shape of a [`UserFunction`], filled once on first call and
+/// read as one byte thereafter.
 #[derive(Debug, Default)]
 pub struct CallShape {
     kind: Cell<u8>,
-    /// The first op after the `RECV`s of `n` passed arguments, at index `n`
-    /// (`0..=6`, the pending call's inline buffer); filled with `kind`.
-    first_ops: [Cell<u32>; FIRST_OPS],
-    /// The body as a list of `$this->property = $parameter` steps when it
-    /// is nothing else ([`UserFunction::ctor_fold`]), worked out on first
-    /// use.
-    fold: std::cell::OnceCell<Option<Box<[FoldStep]>>>,
 }
-
-impl Drop for CallShape {
-    fn drop(&mut self) {
-        // Freed as it was allocated: outside the accounting.
-        if let Some(Some(steps)) = self.fold.take() {
-            php_memlimit::persistent(|| drop(steps));
-        }
-    }
-}
-
-/// One step of a constructor that only stores its parameters
-/// ([`UserFunction::ctor_fold`]): `$this-><property> = $<parameter>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FoldStep {
-    /// The property's place in the function's op array: its entry of the
-    /// property cache says which slot of which class it is.
-    pub(crate) place: u32,
-    /// The parameter stored (its index, which is its compiled variable).
-    pub(crate) param: u32,
-}
-
-/// Passed-argument counts with a precomputed first op ([`CallShape`]):
-/// `0..=6`, as many as the pending call's inline argument buffer holds
-/// (the plain call takes no more).
-const FIRST_OPS: usize = 7;
 
 impl CallShape {
     /// Not worked out yet.
@@ -290,22 +257,6 @@ impl UserFunction {
         }
         if u32::try_from(self.params.len()).is_err() {
             return CallShape::NOT_PLAIN;
-        }
-        // The `RECV`-skip walk for each count, in one walk: slot `n` holds
-        // where the walk stood after the first `n` receives.
-        let mut first_op: u32 = 0;
-        let mut walking = true;
-        for (n, slot) in self.call_shape.first_ops.iter().enumerate() {
-            slot.set(first_op);
-            if walking {
-                match self.code.ops.get(first_op as usize) {
-                    Some(crate::opcode::Op::Recv { n: k, .. }) if *k as usize == n => first_op += 1,
-                    Some(crate::opcode::Op::RecvInit { n: k, skip, .. }) if *k as usize == n => {
-                        first_op = *skip;
-                    }
-                    _ => walking = false,
-                }
-            }
         }
         if self
             .params

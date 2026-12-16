@@ -3,7 +3,7 @@
 //! Compile-time attribute validation (`zend_compile_attributes`): internal
 //! attribute targets, repetition and validators.
 
-use super::{CResult, Compiler};
+use super::{CResult, DeclMeta};
 use crate::class::{cflags, AttributeInfo};
 use php_runtime::ZStr;
 use std::collections::HashMap;
@@ -179,7 +179,7 @@ fn lc(name: &ZStr) -> Vec<u8> {
     n.strip_prefix(b"\\").unwrap_or(n).to_ascii_lowercase()
 }
 
-impl Compiler<'_> {
+impl DeclMeta {
     /// Validates the internal attributes in `attrs` applied to `tgt`
     /// (`promoted`: the extra targets of a promoted constructor parameter).
     pub(crate) fn validate_attributes(

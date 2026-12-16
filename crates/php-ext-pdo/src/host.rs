@@ -181,30 +181,7 @@ pub fn arg_value_error(vm: &mut Vm, a: &php_vm::ext::Args, n: usize, msg: &str) 
 /// `USED_RET()`: whether the caller uses the return value of the running
 /// native function (`false` for a call statement such as `$db->query(...);`).
 pub fn used_ret(vm: &Vm) -> bool {
-    if let Some(u) = vm.zend_used_ret() {
-        return u;
-    }
-    let Some(b) = vm
-        .frames
-        .iter()
-        .rposition(|f| f.kind() == FrameKind::Builtin)
-    else {
-        return true;
-    };
-    let Some(caller) = b.checked_sub(1).and_then(|i| vm.frames.get(i)) else {
-        return true;
-    };
-    if caller.kind() == FrameKind::Builtin {
-        return true;
-    }
-    match caller
-        .ip()
-        .checked_sub(1)
-        .and_then(|i| caller.code().ops.get(i))
-    {
-        Some(php_vm::opcode::Op::DoCall { dst }) => dst.is_some(),
-        _ => true,
-    }
+    vm.zend_used_ret().unwrap_or(true)
 }
 
 /// `object_init_ex()`: creates an instance without running its

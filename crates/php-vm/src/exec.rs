@@ -6,7 +6,7 @@
 //! destructors, conversions, diagnostics and the native stack's limits.
 
 use crate::object;
-use crate::opcode::{CastKind, Op, Operand};
+use crate::opcode::{CastKind, Operand};
 use crate::vm::{FinState, Frame, Throw, Vm, VmResult};
 use php_runtime::{ErrorLevel, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
@@ -390,23 +390,11 @@ impl Vm {
     #[cold]
     fn free_left_iterators(
         &mut self,
-        code: &crate::opcode::OpArray,
-        throw_ip: u32,
-        target: u32,
+        _code: &crate::opcode::OpArray,
+        _throw_ip: u32,
+        _target: u32,
         exc: php_runtime::Obj,
     ) -> Result<php_runtime::Obj, Throw> {
-        if self.frame().iters().iter().any(Option::is_some) {
-            for (at, op) in code.ops.iter().enumerate() {
-                if let Op::FeReset { iter, end, .. } = op {
-                    // Live from after FE_RESET up to (excluding) the FE_FREE.
-                    let start = u32::try_from(at).unwrap_or(u32::MAX);
-                    let live = |ip: u32| start < ip && ip < *end;
-                    if live(throw_ip) && !live(target) {
-                        self.op_fe_free(*iter);
-                    }
-                }
-            }
-        }
         self.destruct_while_unwinding(exc)
     }
 
@@ -870,6 +858,35 @@ impl Vm {
             }
             let op = (*prev).opline.cast::<crate::zend_op::ZendOp>();
             Some((*op).result_type != crate::zend_op::IS_UNUSED)
+        }
+    }
+
+    /// Whether the running native method was invoked by an explicit PHP call
+    /// opcode (`$o->m()`), as opposed to an engine hook (`$o[]`, `count()`,
+    /// `foreach`).
+    pub fn zend_is_direct_call(&self) -> bool {
+        let ex = self.current_execute_data;
+        if ex.is_null() {
+            return false;
+        }
+        // SAFETY: the chain of live frames on C's ops; a user frame's saved
+        // opline is the op that triggered the call.
+        unsafe {
+            if crate::zend_execute::is_user_code((*ex).func) {
+                return false;
+            }
+            let prev = (*ex).prev_execute_data;
+            if prev.is_null() || !crate::zend_execute::is_user_code((*prev).func) {
+                return false;
+            }
+            let op = (*prev).opline.cast::<crate::zend_op::ZendOp>();
+            matches!(
+                (*op).opcode,
+                crate::zend_op::op::DO_FCALL
+                    | crate::zend_op::op::DO_FCALL_BY_NAME
+                    | crate::zend_op::op::DO_ICALL
+                    | crate::zend_op::op::DO_UCALL
+            )
         }
     }
 

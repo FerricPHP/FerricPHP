@@ -10,8 +10,6 @@ use php_runtime::{Obj, Value, ZStr};
 use php_spl::classes::{ClassDef, ClassKind, MethodDef, MethodFlags};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, VmResult};
 use php_vm::func::Func;
-use php_vm::opcode::{Op, Operand};
-use php_vm::vm::FrameKind;
 use php_vm::{Throw, Vm};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -668,7 +666,7 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if t.class == "SplFixedArray"
         && t.def.name == "offsetGet"
         && a.at(0).is_null()
-        && !is_direct_call(vm, "offsetGet")
+        && !vm.zend_is_direct_call()
     {
         // `$b = &$fa[]` / `f($fa[])`: the VM calls the `read_dimension`
         // hook only for intermediate appends and falls back to
@@ -777,64 +775,6 @@ fn resolve_filter_callback(vm: &mut Vm, t: Target, args: &mut [Value]) -> VmResu
 #[must_use]
 pub fn function_signature(d: &MethodDef) -> String {
     signature(d)
-}
-
-/// The method name of the user-code call being executed, recovered from
-/// the calling frame's pending `InitMethodCall` (matched by call
-/// nesting); `None` for calls made by the engine.
-fn pending_method_name(vm: &Vm) -> Option<ZStr> {
-    let f = vm
-        .frames
-        .iter()
-        .rev()
-        .find(|f| f.kind() != FrameKind::Builtin)?;
-    let ops = &f.code().ops;
-    // The interpreter advances `ip` before executing an instruction.
-    let mut i = f.ip().checked_sub(1)?;
-    if !matches!(ops.get(i)?, Op::DoCall { .. }) {
-        return None;
-    }
-    let mut depth = 0usize;
-    loop {
-        match &ops[i] {
-            Op::DoCall { .. } | Op::ArrayKeyExists { .. } | Op::CallableConvert { .. } => {
-                depth += 1;
-            }
-            Op::InitMethodCall { name, .. } => {
-                depth -= 1;
-                if depth == 0 {
-                    return match name {
-                        Operand::Lit(n) => {
-                            match f.code().literals.get(*n as usize).map(Value::kind) {
-                                Some(Kind::Str(s)) => Some(s.clone()),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                }
-            }
-            Op::InitFCall { .. }
-            | Op::InitDynCall { .. }
-            | Op::InitStaticCall { .. }
-            | Op::InitParentHook { .. }
-            | Op::New { .. } => {
-                depth -= 1;
-                if depth == 0 {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-        i = i.checked_sub(1)?;
-    }
-}
-
-/// Whether `method` is being called directly by user code (`$o->m()`), as
-/// opposed to by the engine (`ArrayAccess` dispatch, `count()`,
-/// `foreach`) or through a constructor call.
-fn is_direct_call(vm: &Vm, method: &str) -> bool {
-    pending_method_name(vm).is_some_and(|n| n.eq_ignore_ascii_case(method.as_bytes()))
 }
 
 /// Forwards an unknown method call to the inner (current sub-) iterator.

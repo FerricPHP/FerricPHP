@@ -3,7 +3,7 @@
 //! Compile-time validation of constant expressions
 //! (`zend_compile_const_expr`, `zend_is_allowed_in_const_expr`).
 
-use super::{CResult, Compiler};
+use super::{CResult, DeclMeta};
 use crate::ast::{self, ArgKind, ArgList, Callee, ClassRef, Expr, ExprKind, MemberName, NewClass};
 
 const INVALID: &str = "Constant expression contains invalid operations";
@@ -12,7 +12,7 @@ fn is_static_name(n: &ast::Name) -> bool {
     n.kind != ast::NameKind::FullyQualified && n.name.eq_ignore_ascii_case(b"static")
 }
 
-impl Compiler<'_> {
+impl DeclMeta {
     /// The class operand `(expr)::NAME` of a class constant in a constant
     /// expression. `zend_eval_const_expr` folds it first: with a literal
     /// constant name, a folded non-string class is "Illegal class name"
@@ -95,6 +95,18 @@ impl Compiler<'_> {
                     "static::class cannot be used for compile-time class name resolution",
                     line,
                 ),
+                ClassRef::Name(n)
+                    if n.kind != ast::NameKind::FullyQualified
+                        && (n.name.eq_ignore_ascii_case(b"self")
+                            || n.name.eq_ignore_ascii_case(b"parent")) =>
+                {
+                    let what = if n.name.eq_ignore_ascii_case(b"self") {
+                        "self"
+                    } else {
+                        "parent"
+                    };
+                    self.ensure_valid_class_fetch(what, line)
+                }
                 ClassRef::Name(_) => Ok(()),
             },
             ExprKind::Dim { base, index } => {

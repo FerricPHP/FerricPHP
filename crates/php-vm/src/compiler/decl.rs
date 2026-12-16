@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Function, closure and class declarations; parameters and types.
 
-use super::{CResult, ClassCtx, Compiler, FnCtx, FnKind};
+use super::{ActiveFn, CResult, ClassCtx, Compiler, DeclMeta, FnCtx, FnKind};
 use crate::ast::{self, ClassMemberKind, Expr, Stmt, StmtKind, TypeKind};
 use crate::class::{
     cflags, AttributeInfo, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl, PropDecl,
@@ -25,12 +25,12 @@ pub(crate) fn export_expr_text(source: &[u8], e: &Expr) -> String {
 /// Collects the class and constant names of an expression that `use`
 /// imports resolve differently from the namespace prefix: `(start, end,
 /// resolved name)`.
-struct ImportedNames<'c, 'f> {
-    c: &'c Compiler<'f>,
+struct ImportedNames<'c> {
+    c: &'c DeclMeta,
     out: Vec<(usize, usize, Vec<u8>)>,
 }
 
-impl ImportedNames<'_, '_> {
+impl ImportedNames<'_> {
     fn class(&mut self, n: &ast::Name) {
         let special = n.kind == ast::NameKind::Unqualified
             && (n.name.eq_ignore_ascii_case(b"self")
@@ -69,7 +69,7 @@ impl ImportedNames<'_, '_> {
     }
 }
 
-impl php_parser::visit::Visitor for ImportedNames<'_, '_> {
+impl php_parser::visit::Visitor for ImportedNames<'_> {
     fn visit_expr(&mut self, e: &Expr) {
         match &e.kind {
             ast::ExprKind::Closure(_) | ast::ExprKind::ArrowFn(_) => return,
@@ -93,7 +93,7 @@ impl php_parser::visit::Visitor for ImportedNames<'_, '_> {
     }
 }
 
-fn modifiers_to_flags(m: ast::Modifiers) -> u32 {
+pub(crate) fn modifiers_to_flags(m: ast::Modifiers) -> u32 {
     let mut f = 0;
     if m.contains(ast::Modifiers::PUBLIC) || m.contains(ast::Modifiers::VAR) {
         f |= flags::PUBLIC;
@@ -131,22 +131,22 @@ fn modifiers_to_flags(m: ast::Modifiers) -> u32 {
     f
 }
 
-struct BodySpec<'a> {
-    kind: FnKind,
-    name: ZStr,
-    method_name: ZStr,
-    params: &'a [ast::Param],
-    return_type: Option<&'a ast::Type>,
-    by_ref: bool,
-    is_generator: bool,
-    is_static: bool,
-    line_start: u32,
-    line_end: u32,
-    doc_comment: Option<&'a Vec<u8>>,
-    attributes: &'a ast::Attributes,
-    is_ctor: bool,
-    uses: Vec<(ZStr, bool, u32, bool)>,
-    has_body: bool,
+pub(crate) struct BodySpec<'a> {
+    pub(crate) kind: FnKind,
+    pub(crate) name: ZStr,
+    pub(crate) method_name: ZStr,
+    pub(crate) params: &'a [ast::Param],
+    pub(crate) return_type: Option<&'a ast::Type>,
+    pub(crate) by_ref: bool,
+    pub(crate) is_generator: bool,
+    pub(crate) is_static: bool,
+    pub(crate) line_start: u32,
+    pub(crate) line_end: u32,
+    pub(crate) doc_comment: Option<&'a Vec<u8>>,
+    pub(crate) attributes: &'a ast::Attributes,
+    pub(crate) is_ctor: bool,
+    pub(crate) uses: Vec<(ZStr, bool, u32, bool)>,
+    pub(crate) has_body: bool,
 }
 
 impl Compiler<'_> {
@@ -411,12 +411,10 @@ impl Compiler<'_> {
         self.emit(Op::MakeClosure { idx, dst: t });
         Ok(Operand::Tmp(t))
     }
+}
 
-    /// The source text of a parameter default with the names that `use`
-    /// imports resolve spliced in fully qualified: the reflection export
-    /// re-resolves the text against the namespace only, while php-src
-    /// exports the compiled AST (GH-9447).
-    /// The text of a constant expression (a parameter default, an attribute
+impl DeclMeta {
+    /// The source text of a constant expression (parameter default or attribute
     /// argument) kept for the reflection export.
     pub(crate) fn const_expr_text(&self, e: &Expr) -> String {
         if self.multibyte {
@@ -455,7 +453,9 @@ impl Compiler<'_> {
         text.extend_from_slice(&self.source[at..end]);
         String::from_utf8_lossy(&text).into_owned()
     }
+}
 
+impl Compiler<'_> {
     #[allow(clippy::too_many_lines)]
     fn compile_body(&mut self, spec: &BodySpec<'_>, body: BodyKind<'_>) -> CResult<UserFunction> {
         let saved_hook = if spec.kind != FnKind::Method || !spec.name.as_bytes().starts_with(b"$") {
@@ -511,12 +511,7 @@ impl Compiler<'_> {
             }
         }
         let _ = delayed;
-        let meta_none = self.meta && matches!(body, BodyKind::None);
-        let mut f = Box::new(if meta_none {
-            FnCtx::empty(spec.kind)
-        } else {
-            FnCtx::new(spec.kind)
-        });
+        let mut f = Box::new(FnCtx::new(spec.kind));
         f.line = spec.line_start;
         f.func_name = spec.name.clone();
         f.method_name = spec.method_name.clone();
@@ -534,18 +529,16 @@ impl Compiler<'_> {
             f.literals.reserve_exact((bytes / 40).clamp(2, 4096));
         }
         self.fns.push(f);
+        self.active_fn.push(ActiveFn {
+            kind: spec.kind,
+            func_name: spec.name.clone(),
+            method_name: spec.method_name.clone(),
+        });
         let r = self.compile_body_inner(spec, body);
+        self.active_fn.pop();
         let f = self.fns.pop().expect("fn ctx");
         let (params, required, return_type, ctx_uses) = r?;
-        let code = if meta_none {
-            crate::opcode::Code::new(crate::opcode::OpArray {
-                cv_names: params.iter().map(|p| p.name.clone()).collect(),
-                filename: self.filename.clone(),
-                ..Default::default()
-            })
-        } else {
-            crate::opcode::Code::shared(self.finish_fn(f)?)
-        };
+        let code = crate::opcode::Code::shared(self.finish_fn(f)?);
         let mut fl = 0;
         if spec.kind == FnKind::Closure {
             fl |= flags::CLOSURE;
@@ -606,7 +599,6 @@ impl Compiler<'_> {
         spec: &BodySpec<'_>,
         body: BodyKind<'_>,
     ) -> CResult<(Vec<ParamInfo>, u32, Option<TypeDecl>, Vec<ClosureUse>)> {
-        let meta_none = self.meta && matches!(body, BodyKind::None);
         // Parameters occupy the first CVs.
         let mut params = Vec::with_capacity(spec.params.len());
         // Required count: up to the last required parameter.
@@ -638,19 +630,14 @@ impl Compiler<'_> {
                     p.span.line,
                 );
             }
-            let param_cv = if meta_none {
-                u32::try_from(i).unwrap_or(0)
-            } else {
-                let param_cv = self.cv(&p.name.name);
-                self.f().bound_cvs.push((param_cv, p.by_ref));
-                self.note_cv_write(&p.name.name);
-                param_cv
-            };
+            let param_cv = self.cv(&p.name.name);
+            self.f().bound_cvs.push((param_cv, p.by_ref));
+            self.note_cv_write(&p.name.name);
             let mut ty = match &p.ty {
                 Some(t) => Some(self.resolve_type(t)?),
                 None => None,
             };
-            if !meta_none && !p.by_ref && !p.variadic && ty.as_ref().is_some_and(is_scalar_only) {
+            if !p.by_ref && !p.variadic && ty.as_ref().is_some_and(is_scalar_only) {
                 self.f().scalar_params.push(param_cv);
             }
             // `zend_compile_params` compiles the default without constant
@@ -672,11 +659,11 @@ impl Compiler<'_> {
                     t.mask |= mask::NULL;
                     t.pure_intersection = false;
                     forced = true;
+                    let fn_name = self.fn_display_name();
                     self.warnings.push((
                         8192,
                         format!(
-                            "{}(): Implicitly marking parameter ${} as nullable is deprecated, the explicit nullable type must be used instead",
-                            self.fn_display_name(),
+                            "{fn_name}(): Implicitly marking parameter ${} as nullable is deprecated, the explicit nullable type must be used instead",
                             p.name.as_str_lossy()
                         ),
                         p.span.line,
@@ -757,11 +744,11 @@ impl Compiler<'_> {
                     .and_then(|r| spec.params.get(r))
                     .map(|q| q.name.as_str_lossy().into_owned())
                     .unwrap_or_default();
+                let fn_name = self.fn_display_name();
                 self.warnings.push((
                     8192,
                     format!(
-                        "{}(): Optional parameter ${} declared before required parameter ${} is implicitly treated as a required parameter",
-                        self.fn_display_name(),
+                        "{fn_name}(): Optional parameter ${} declared before required parameter ${} is implicitly treated as a required parameter",
                         p.name.as_str_lossy(),
                         later
                     ),
@@ -818,11 +805,11 @@ impl Compiler<'_> {
         };
         if let Some(rt) = &return_type {
             if spec.by_ref && rt.is_void() {
+                let fn_name = self.fn_display_name();
                 self.warnings.push((
                     8192,
                     format!(
-                        "{}(): Returning by reference from a void function is deprecated",
-                        self.fn_display_name()
+                        "{fn_name}(): Returning by reference from a void function is deprecated"
                     ),
                     spec.line_start,
                 ));
@@ -844,9 +831,6 @@ impl Compiler<'_> {
                     );
                 }
             }
-        }
-        if meta_none {
-            return Ok((params, required, return_type, uses));
         }
         {
             let f = self.f();
@@ -980,7 +964,9 @@ impl Compiler<'_> {
         }
         Ok((params, required, return_type, uses))
     }
+}
 
+impl DeclMeta {
     /// Resolves a type declaration.
     pub(crate) fn resolve_type(&mut self, t: &ast::Type) -> CResult<TypeDecl> {
         let mut out = TypeDecl::default();
@@ -1212,7 +1198,7 @@ impl Compiler<'_> {
                             !c.is_trait
                                 && !c.is_anon
                                 && self.closure_depth == 0
-                                && !self.opts.closure_name.as_ref().is_some_and(|name| {
+                                && !self.closure_name_opt.as_ref().is_some_and(|name| {
                                     name.as_bytes().starts_with(b"{closure:pfa:")
                                 })
                         });
@@ -1353,6 +1339,100 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// `zend_resolve_const_class_name_reference()`: a class reference
+    /// (`extends`, `implements`, `use`, trait rules) may not be one of the
+    /// `self`/`parent`/`static` fetch keywords.
+    fn resolve_class_reference(&self, name: &ast::Name, ty: &str) -> CResult<ZStr> {
+        if is_class_fetch_keyword(name) {
+            return self.err(
+                format!(
+                    "Cannot use \"{}\" as {ty}, as it is reserved",
+                    String::from_utf8_lossy(&name.name)
+                ),
+                name.span.line,
+            );
+        }
+        // `zend_resolve_class_name()`: `\static` is not a class name either.
+        if name.kind == ast::NameKind::FullyQualified && is_fetch_keyword(&name.name) {
+            return self.err(
+                format!(
+                    "'\\{}' is an invalid class name",
+                    String::from_utf8_lossy(&name.name)
+                ),
+                name.span.line,
+            );
+        }
+        Ok(ZStr::from(self.resolve_class_name(name)))
+    }
+
+    /// Builds a `ClassDecl` in metadata-only mode (for [`crate::decl_builder`]),
+    /// with zero legacy `Compiler`, `FnCtx`, or `Op` emission.
+    pub(crate) fn build_class_decl(
+        &mut self,
+        cd: &ast::ClassDecl,
+        is_anon: bool,
+        top_level: bool,
+        anon_name_override: Option<&[u8]>,
+    ) -> CResult<ClassDecl> {
+        ClassHost::Meta(self).build_class_decl(cd, is_anon, top_level, anon_name_override)
+    }
+}
+
+enum ClassHost<'a, 'f> {
+    Meta(&'a mut DeclMeta),
+    Full(&'a mut Compiler<'f>),
+}
+
+impl std::ops::Deref for ClassHost<'_, '_> {
+    type Target = DeclMeta;
+    #[inline]
+    fn deref(&self) -> &DeclMeta {
+        match self {
+            Self::Meta(m) => m,
+            Self::Full(c) => &c.meta_ctx,
+        }
+    }
+}
+
+impl std::ops::DerefMut for ClassHost<'_, '_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut DeclMeta {
+        match self {
+            Self::Meta(m) => m,
+            Self::Full(c) => &mut c.meta_ctx,
+        }
+    }
+}
+
+impl ClassHost<'_, '_> {
+    #[inline]
+    fn is_meta(&self) -> bool {
+        matches!(self, Self::Meta(_))
+    }
+
+    #[inline]
+    fn set_line(&mut self, line: u32) {
+        if let Self::Full(c) = self {
+            c.f().line = line;
+        }
+    }
+
+    fn compile_const_expr(&mut self, e: &Expr) -> CResult<ConstExpr> {
+        match self {
+            Self::Meta(m) => m.const_expr_zend(e),
+            Self::Full(c) => c.const_expr(e),
+        }
+    }
+
+    fn compile_body(&mut self, spec: &BodySpec<'_>, body: BodyKind<'_>) -> CResult<UserFunction> {
+        match self {
+            Self::Meta(m) => m.build_method_host_meta(spec),
+            Self::Full(c) => c.compile_body(spec, body),
+        }
+    }
+}
+
+impl Compiler<'_> {
     pub(crate) fn compile_class_stmt(
         &mut self,
         cd: &ast::ClassDecl,
@@ -1392,33 +1472,6 @@ impl Compiler<'_> {
                     .any(|m| m.name.eq_ignore_ascii_case(b"__tostring")))
     }
 
-    /// Compiles a class-like declaration; returns its index.
-    /// `zend_resolve_const_class_name_reference()`: a class reference
-    /// (`extends`, `implements`, `use`, trait rules) may not be one of the
-    /// `self`/`parent`/`static` fetch keywords.
-    fn resolve_class_reference(&self, name: &ast::Name, ty: &str) -> CResult<ZStr> {
-        if is_class_fetch_keyword(name) {
-            return self.err(
-                format!(
-                    "Cannot use \"{}\" as {ty}, as it is reserved",
-                    String::from_utf8_lossy(&name.name)
-                ),
-                name.span.line,
-            );
-        }
-        // `zend_resolve_class_name()`: `\static` is not a class name either.
-        if name.kind == ast::NameKind::FullyQualified && is_fetch_keyword(&name.name) {
-            return self.err(
-                format!(
-                    "'\\{}' is an invalid class name",
-                    String::from_utf8_lossy(&name.name)
-                ),
-                name.span.line,
-            );
-        }
-        Ok(ZStr::from(self.resolve_class_name(name)))
-    }
-
     pub(crate) fn compile_class_decl(
         &mut self,
         cd: &ast::ClassDecl,
@@ -1427,10 +1480,12 @@ impl Compiler<'_> {
         // Taken at once: a class compiled while this one's body is (an
         // anonymous class in a method) is not the statement's.
         let top_level = std::mem::take(&mut self.class_stmt_top_level) && !is_anon;
-        let decl = self.build_class_decl(cd, is_anon, top_level, None)?;
+        let decl = ClassHost::Full(self).build_class_decl(cd, is_anon, top_level, None)?;
         Ok(self.add_class(decl))
     }
+}
 
+impl ClassHost<'_, '_> {
     /// Builds the `ClassDecl` without registering it in the class table.
     /// The single-compile declaration builder ([`crate::decl_builder`])
     /// reuses it to derive the class declaration — and, through
@@ -1815,7 +1870,7 @@ impl Compiler<'_> {
                         false,
                     )?;
                     for (pi, p) in pg.props.iter().enumerate() {
-                        self.f().line = p.span.line;
+                        self.set_line(p.span.line);
                         if props
                             .iter()
                             .any(|q| q.name.as_bytes() == p.name.name.as_ref())
@@ -1849,7 +1904,7 @@ impl Compiler<'_> {
                             Some(d) => {
                                 self.check_const_expr(d, false)?;
                                 let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
-                                let v = self.const_expr(d);
+                                let v = self.compile_const_expr(d);
                                 self.hook_prop = saved_prop;
                                 Some(v?)
                             }
@@ -1998,7 +2053,7 @@ impl Compiler<'_> {
                                 c.span.line,
                             );
                         }
-                        self.f().line = c.span.line;
+                        self.set_line(c.span.line);
                         self.check_const_expr(&c.value, false)?;
                         if let Some(ty) = &ty {
                             if ty.mask & (mask::CALLABLE | mask::VOID | mask::NEVER) != 0 {
@@ -2012,7 +2067,7 @@ impl Compiler<'_> {
                                 );
                             }
                         }
-                        let value = self.const_expr(&c.value)?;
+                        let value = self.compile_const_expr(&c.value)?;
                         if let (Some(ty), ConstExpr::Value(value)) = (&ty, &value) {
                             if !ty.accepts_default(value) {
                                 return self.err(format!("Cannot use {} as value for class constant {cname}::{} of type {}", value.value_name(), c.name.as_str_lossy(), ty.to_php_string()), c.span.line);
@@ -2270,7 +2325,7 @@ impl Compiler<'_> {
                     // bodies compile metadata-only (the C-ops pass has the
                     // real bodies and attaches them to the host later). The
                     // real compiler emits them in full.
-                    let body = if self.meta {
+                    let body = if self.is_meta() {
                         BodyKind::None
                     } else {
                         match &md.body {
@@ -2371,7 +2426,7 @@ impl Compiler<'_> {
                     let v = match &ec.value {
                         Some(e) => {
                             self.check_const_expr(e, false)?;
-                            Some(self.const_expr(e)?)
+                            Some(self.compile_const_expr(e)?)
                         }
                         None => None,
                     };
@@ -2441,7 +2496,7 @@ impl Compiler<'_> {
     }
 }
 
-impl Compiler<'_> {
+impl ClassHost<'_, '_> {
     /// Compiles the hooks of a property; returns the hooks and whether the
     /// property is virtual.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2607,47 +2662,54 @@ impl Compiler<'_> {
                 }];
                 &implicit_param
             };
-            // Body.
+            // Body: in metadata-only mode (`decl_builder`), C's ops compile the
+            // hook body directly, so skip emitting legacy `Op`s here.
             let body_stmts: Vec<ast::Stmt>;
-            let body = match &h.body {
-                ast::HookBody::None => BodyKind::None,
-                ast::HookBody::Block(b) => BodyKind::Stmts(b),
-                ast::HookBody::Expr(e) => {
-                    let sp = e.span;
-                    let st = if is_get {
-                        ast::Stmt {
-                            kind: ast::StmtKind::Return(Some((**e).clone())),
-                            span: sp,
-                        }
-                    } else {
-                        is_virtual = false;
-                        let target = ast::Expr::new(
-                            ast::ExprKind::Prop {
-                                object: Box::new(ast::Expr::new(
-                                    ast::ExprKind::Var(ast::VarName::Name(ast::Ident::new(
-                                        b"this".to_vec(),
+            let body = if self.is_meta() {
+                BodyKind::None
+            } else {
+                match &h.body {
+                    ast::HookBody::None => BodyKind::None,
+                    ast::HookBody::Block(b) => BodyKind::Stmts(b),
+                    ast::HookBody::Expr(e) => {
+                        let sp = e.span;
+                        let st = if is_get {
+                            ast::Stmt {
+                                kind: ast::StmtKind::Return(Some((**e).clone())),
+                                span: sp,
+                            }
+                        } else {
+                            let target = ast::Expr::new(
+                                ast::ExprKind::Prop {
+                                    object: Box::new(ast::Expr::new(
+                                        ast::ExprKind::Var(ast::VarName::Name(ast::Ident::new(
+                                            b"this".to_vec(),
+                                            sp,
+                                        ))),
                                         sp,
-                                    ))),
-                                    sp,
-                                )),
-                                name: ast::MemberName::Ident(ast::Ident::new(prop.to_vec(), sp)),
-                                nullsafe: false,
-                            },
-                            sp,
-                        );
-                        ast::Stmt {
-                            kind: ast::StmtKind::Expr(ast::Expr::new(
-                                ast::ExprKind::Assign {
-                                    target: Box::new(target),
-                                    value: e.clone(),
+                                    )),
+                                    name: ast::MemberName::Ident(ast::Ident::new(
+                                        prop.to_vec(),
+                                        sp,
+                                    )),
+                                    nullsafe: false,
                                 },
                                 sp,
-                            )),
-                            span: sp,
-                        }
-                    };
-                    body_stmts = vec![st];
-                    BodyKind::Stmts(&body_stmts)
+                            );
+                            ast::Stmt {
+                                kind: ast::StmtKind::Expr(ast::Expr::new(
+                                    ast::ExprKind::Assign {
+                                        target: Box::new(target),
+                                        value: e.clone(),
+                                    },
+                                    sp,
+                                )),
+                                span: sp,
+                            }
+                        };
+                        body_stmts = vec![st];
+                        BodyKind::Stmts(&body_stmts)
+                    }
                 }
             };
             let void_ty;
@@ -2695,8 +2757,9 @@ impl Compiler<'_> {
             uf.flags |= vis
                 | if is_final { flags::FINAL } else { 0 }
                 | if is_abstract { flags::ABSTRACT } else { 0 };
-            // Backing store usage: `$this->prop` inside the hook body.
-            if has_body && uses_backing(&uf.code, prop) {
+            // Backing store usage: `$this->prop` inside the hook body (or a
+            // shorthand `set => expr` hook).
+            if has_body && hook_body_uses_backing(&h.body, is_get, prop) {
                 is_virtual = false;
             }
             let uf = Rc::new(uf);
@@ -2724,15 +2787,69 @@ impl Compiler<'_> {
     }
 }
 
-fn uses_backing(code: &crate::opcode::OpArray, prop: &[u8]) -> bool {
-    code.places.iter().any(|p| {
-        matches!(p.base, crate::opcode::PlaceBase::This)
-            && matches!(p.segs.first(), Some(crate::opcode::Seg::Prop(crate::opcode::Operand::Lit(i)))
-                if matches!(&code.literals[*i as usize].kind(), php_runtime::Kind::Str(s) if s.as_bytes() == prop))
-    })
+/// `zend_property_hook_uses_property` (`Zend/zend_compile.c`): whether a
+/// property hook body accesses `$this-><prop>` (or `$this?-><prop>`),
+/// without descending across function, closure, or class boundaries.
+fn hook_body_uses_backing(body: &ast::HookBody, is_get: bool, prop: &[u8]) -> bool {
+    struct Finder<'a> {
+        prop: &'a [u8],
+        found: bool,
+    }
+    impl php_parser::visit::Visitor for Finder<'_> {
+        fn visit_stmt(&mut self, s: &ast::Stmt) {
+            if self.found {
+                return;
+            }
+            if matches!(s.kind, ast::StmtKind::Function(_) | ast::StmtKind::Class(_)) {
+                return;
+            }
+            php_parser::visit::walk_stmt(self, s);
+        }
+        fn visit_class(&mut self, _c: &ast::ClassDecl) {}
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if self.found {
+                return;
+            }
+            match &e.kind {
+                ast::ExprKind::Closure(_) | ast::ExprKind::ArrowFn(_) => return,
+                ast::ExprKind::Prop { object, name, .. } => {
+                    let is_this = matches!(
+                        &object.kind,
+                        ast::ExprKind::Var(ast::VarName::Name(id)) if &id.name[..] == b"this"
+                    );
+                    let is_prop = match name {
+                        ast::MemberName::Ident(id) => &id.name[..] == self.prop,
+                        ast::MemberName::Expr(x) => {
+                            matches!(&x.kind, ast::ExprKind::String(s) if &s[..] == self.prop)
+                        }
+                    };
+                    if is_this && is_prop {
+                        self.found = true;
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            php_parser::visit::walk_expr(self, e);
+        }
+    }
+    match body {
+        ast::HookBody::None => false,
+        ast::HookBody::Expr(_) if !is_get => true,
+        ast::HookBody::Expr(e) => {
+            let mut f = Finder { prop, found: false };
+            php_parser::visit::Visitor::visit_expr(&mut f, e);
+            f.found
+        }
+        ast::HookBody::Block(stmts) => {
+            let mut f = Finder { prop, found: false };
+            php_parser::visit::walk_stmts(&mut f, stmts);
+            f.found
+        }
+    }
 }
 
-impl Compiler<'_> {
+impl DeclMeta {
     /// `zend_check_magic_method_implementation`.
     #[allow(clippy::too_many_lines)]
     fn check_magic_method(
@@ -2749,7 +2866,7 @@ impl Compiler<'_> {
         let nargs = uf.params.iter().filter(|p| !p.variadic).count();
         let is_static = uf.flags & flags::STATIC != 0;
         let has_ret = uf.return_type.is_some();
-        let args = |c: &Compiler, n: usize| -> CResult<()> {
+        let args = |c: &DeclMeta, n: usize| -> CResult<()> {
             if nargs != n {
                 let msg = match n {
                     0 => format!("Method {cname}::{name}() cannot take arguments"),
@@ -2766,19 +2883,19 @@ impl Compiler<'_> {
             }
             Ok(())
         };
-        let non_static = |c: &Compiler| -> CResult<()> {
+        let non_static = |c: &DeclMeta| -> CResult<()> {
             if is_static {
                 return c.err(format!("Method {cname}::{name}() cannot be static"), line);
             }
             Ok(())
         };
-        let must_static = |c: &Compiler| -> CResult<()> {
+        let must_static = |c: &DeclMeta| -> CResult<()> {
             if !is_static {
                 return c.err(format!("Method {cname}::{name}() must be static"), line);
             }
             Ok(())
         };
-        let arg_type = |c: &Compiler, i: usize, m: u32, tn: &str| -> CResult<()> {
+        let arg_type = |c: &DeclMeta, i: usize, m: u32, tn: &str| -> CResult<()> {
             if let Some(p) = uf.params.get(i) {
                 if let Some(t) = &p.ty {
                     if t.mask & m == 0 && !t.is_mixed() {
@@ -2791,7 +2908,7 @@ impl Compiler<'_> {
             }
             Ok(())
         };
-        let ret_type = |c: &Compiler, m: u32, tn: &str| -> CResult<()> {
+        let ret_type = |c: &DeclMeta, m: u32, tn: &str| -> CResult<()> {
             let Some(t) = &uf.return_type else {
                 return Ok(());
             };
@@ -2812,7 +2929,7 @@ impl Compiler<'_> {
             }
             Ok(())
         };
-        let public = |c: &mut Compiler| {
+        let public = |c: &mut DeclMeta| {
             if uf.flags & flags::PUBLIC == 0 {
                 c.warnings.push((
                     2,
@@ -2821,7 +2938,7 @@ impl Compiler<'_> {
                 ));
             }
         };
-        let no_ret = |c: &Compiler| -> CResult<()> {
+        let no_ret = |c: &DeclMeta| -> CResult<()> {
             if has_ret {
                 return c.err(
                     format!("Method {cname}::{name}() cannot declare a return type"),
@@ -2833,7 +2950,7 @@ impl Compiler<'_> {
         // `zend_check_magic_method_no_return_type` /
         // `zend_check_magic_method_return_type(MAY_BE_VOID)`: a magic method
         // that cannot return a value cannot be `#[\NoDiscard]`.
-        let no_discard = |c: &Compiler| -> CResult<()> {
+        let no_discard = |c: &DeclMeta| -> CResult<()> {
             if uf.flags & flags::NODISCARD != 0 {
                 return c.err(
                     format!("Method {cname}::{name} cannot be #[\\NoDiscard]"),
@@ -2956,7 +3073,7 @@ impl Compiler<'_> {
 
 /// `zend_declare_typed_property` set-visibility normalization.
 fn normalize_set_visibility(
-    c: &Compiler,
+    c: &DeclMeta,
     fl: u32,
     has_type: bool,
     cname: &str,
@@ -3003,7 +3120,7 @@ fn normalize_set_visibility(
     Ok(fl)
 }
 
-enum BodyKind<'a> {
+pub(crate) enum BodyKind<'a> {
     Stmts(&'a [Stmt]),
     Arrow(&'a Expr),
     None,

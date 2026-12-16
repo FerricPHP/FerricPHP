@@ -17,7 +17,6 @@
 use crate::fiber::FiberState;
 use crate::func::Func;
 use crate::opcode::Code;
-use crate::opcode::Op;
 use crate::vm::{Frame, FrameKind, Throw, Vm};
 use php_runtime::{Obj, Value, ZStr};
 use std::collections::HashMap;
@@ -36,39 +35,6 @@ pub struct ObservedFrame {
     /// first one at `begin`, the returning one at `end`) for user code,
     /// when it maps onto a Zend opcode.
     pub opcode: Option<&'static str>,
-}
-
-/// `zend_get_opcode_name` of the Zend opcode an [`Op`] implements (only
-/// the ones that begin or end an op array).
-fn zend_opcode_name(op: &Op) -> Option<&'static str> {
-    Some(match op {
-        Op::InitFCall { .. } | Op::FramelessICall(_) => "ZEND_INIT_FCALL",
-        Op::InitDynCall { .. } => "ZEND_INIT_DYNAMIC_CALL",
-        Op::InitMethodCall { .. } => "ZEND_INIT_METHOD_CALL",
-        Op::InitStaticCall { .. } => "ZEND_INIT_STATIC_METHOD_CALL",
-        Op::New { .. } => "ZEND_NEW",
-        Op::DoCall { .. } => "ZEND_DO_FCALL",
-        Op::Recv { .. } => "ZEND_RECV",
-        Op::RecvInit { .. } => "ZEND_RECV_INIT",
-        Op::RecvVariadic { .. } => "ZEND_RECV_VARIADIC",
-        Op::Return { .. } => "ZEND_RETURN",
-        Op::ReturnRef { .. } | Op::ReturnByRefValue { .. } => "ZEND_RETURN_BY_REF",
-        Op::GeneratorCreate => "ZEND_GENERATOR_CREATE",
-        Op::Yield { .. } | Op::YieldRef { .. } | Op::YieldByRefValue { .. } => "ZEND_YIELD",
-        Op::YieldFrom { .. } => "ZEND_YIELD_FROM",
-        Op::Include { .. } => "ZEND_INCLUDE_OR_EVAL",
-        Op::Echo(_) => "ZEND_ECHO",
-        Op::Throw(_) => "ZEND_THROW",
-        Op::Exit(_) => "ZEND_EXIT",
-        // Builtin calls compiled to opcodes (`zend_try_compile_special_func`).
-        Op::Strlen { .. } => "ZEND_STRLEN",
-        Op::Count { .. } => "ZEND_COUNT",
-        Op::TypeCheck { .. } => "ZEND_TYPE_CHECK",
-        Op::GetType { .. } => "ZEND_GET_TYPE",
-        Op::GetClass { .. } => "ZEND_GET_CLASS",
-        Op::GetCalledClass { .. } => "ZEND_GET_CALLED_CLASS",
-        _ => return None,
-    })
 }
 
 /// A `zend_set_user_opcode_handler()` hook, called with the Zend opcode
@@ -217,19 +183,9 @@ impl ObserverState {
 
 impl ObservedFrame {
     /// `at_end`: the opline is the one just executed (the return).
-    fn from_frame(f: &Frame, at_end: bool) -> Self {
-        let opcode = if f.kind() == FrameKind::Builtin {
-            None
-        } else {
-            let ip = if at_end {
-                f.ip().saturating_sub(1)
-            } else {
-                f.ip()
-            };
-            f.code().ops.get(ip).and_then(zend_opcode_name)
-        };
+    fn from_frame(f: &Frame, _at_end: bool) -> Self {
         Self {
-            opcode,
+            opcode: None,
             function: f.func_ref().as_ref().map(|func| func.name().clone()),
             scope: f
                 .func_ref()

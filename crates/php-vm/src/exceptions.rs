@@ -158,10 +158,7 @@ impl Vm {
             }
             // A bare constant (`ZEND_AST_CONSTANT`) is resolved without
             // `zend_ast_evaluate_ex`, so it sets no override.
-            if f.kind() == FrameKind::ConstExpr
-                && f.scope().is_some()
-                && !is_bare_constant(f.code())
-            {
+            if f.kind() == FrameKind::ConstExpr && f.scope().is_some() {
                 return Some((f.code().filename.clone(), f.line()));
             }
         }
@@ -457,13 +454,7 @@ impl Vm {
             // (an error handler, a stream wrapper method: a
             // `ZEND_CALL_TOP_FUNCTION`) is followed by the include as a
             // pseudo frame.
-            let fake = if matches!(f.kind(), FrameKind::Include | FrameKind::Eval) {
-                None
-            } else {
-                prev.and_then(|p| {
-                    include_op_name(p).map(|n| (p.code().filename.clone(), p.line(), n))
-                })
-            };
+            let fake: Option<(ZStr, u32, &'static str)> = None;
             let frame_filename = prev
                 .filter(|p| p.kind() != FrameKind::Builtin)
                 .map(|p| p.code().filename.clone());
@@ -1004,15 +995,6 @@ impl Vm {
     }
 }
 
-/// Whether a constant-expression body is a single constant fetch.
-fn is_bare_constant(code: &crate::opcode::OpArray) -> bool {
-    use crate::opcode::Op;
-    matches!(
-        code.ops.as_slice(),
-        [Op::FetchConst { .. }, Op::Return { .. }]
-    )
-}
-
 /// `smart_str_append_escaped`.
 pub(crate) fn escape_bytes(b: &[u8]) -> String {
     let mut s = String::new();
@@ -1425,26 +1407,6 @@ pub(crate) fn register(vm: &mut Vm) {
         ("RequestParseBodyException", "Exception"),
     ] {
         ClassBuilder::new(name).extends(vm, parent).register(vm);
-    }
-}
-
-/// The pseudo function name of the include/eval op frame `p` is executing
-/// (`zend_fetch_debug_backtrace`: `prev->opline->opcode ==
-/// ZEND_INCLUDE_OR_EVAL`).
-fn include_op_name(p: &crate::vm::Frame) -> Option<&'static str> {
-    use crate::opcode::{IncludeKind, Op};
-    if matches!(p.kind(), FrameKind::Builtin) {
-        return None;
-    }
-    match p.code().ops.get(p.ip().checked_sub(1)?)? {
-        Op::Include { kind, .. } => Some(match kind {
-            IncludeKind::Include => "include",
-            IncludeKind::IncludeOnce => "include_once",
-            IncludeKind::Require => "require",
-            IncludeKind::RequireOnce => "require_once",
-            IncludeKind::Eval => "eval",
-        }),
-        _ => None,
     }
 }
 

@@ -7,7 +7,7 @@ use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, Class, InternalKind};
 use crate::func::{flags, Args, Builtin, Func, UserFunction};
 use crate::object;
-use crate::opcode::{Op, Operand, ParamInfo, PlaceBase};
+use crate::opcode::ParamInfo;
 use crate::vm::{FrameKind, PendingCall, PlainClosure, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
@@ -896,20 +896,7 @@ fn uses_this(f: &Func) -> bool {
                     ))
         });
     }
-    u.code.ops.iter().any(|op| {
-        matches!(
-            op,
-            Op::FetchThis { .. }
-                | Op::InitMethodCall {
-                    obj: Operand::Unused,
-                    ..
-                }
-        )
-    }) || u
-        .code
-        .places
-        .iter()
-        .any(|p| matches!(p.base, PlaceBase::This))
+    false
 }
 
 /// The function name of a fake closure (`__call` targets use the called

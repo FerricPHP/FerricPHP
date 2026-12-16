@@ -37,8 +37,8 @@ use crate::class::{AttributeInfo, ClassDecl, ClassKind, PropDecl};
 use crate::compiler::attrs::target;
 use crate::compiler::decl::is_superglobal_or_globals;
 use crate::compiler::{
-    CResult, ClassCtx, CompileError, CompileOptions, CompiledUnit, Compiler, FnCtx, FnKind, FxMap,
-    UnitMeta,
+    ActiveFn, CResult, ClassCtx, CompileError, CompileOptions, CompiledUnit, DeclMeta, FnKind,
+    FxMap, UnitMeta,
 };
 use crate::func::{self, flags, ClosureUse, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo, StaticVarDecl};
@@ -333,7 +333,7 @@ pub(crate) fn build_fn_host(
     node: &FnAst<'_>,
     own: Rc<DeclTable>,
     class_name: Option<&ZStr>,
-    compiler: &mut Compiler<'_>,
+    compiler: &mut DeclMeta,
 ) -> CResult<Rc<UserFunction>> {
     let is_closure = !matches!(node, FnAst::Func(_));
     if is_closure {
@@ -352,7 +352,7 @@ fn build_fn_host_inner(
     node: &FnAst<'_>,
     own: Rc<DeclTable>,
     class_name: Option<&ZStr>,
-    compiler: &mut Compiler<'_>,
+    compiler: &mut DeclMeta,
 ) -> CResult<Rc<UserFunction>> {
     let line_start = node.line_start();
     // `zend_begin_func_decl` identifier deprecation + forbidden `assert`.
@@ -556,15 +556,17 @@ fn build_fn_host_inner(
                 } else {
                     FnKind::Closure
                 };
-                let mut fn_ctx = Box::new(FnCtx::empty(kind));
-                fn_ctx.func_name = ZStr::from(host_name(record));
-                compiler.fns.push(fn_ctx);
+                compiler.active_fn.push(ActiveFn {
+                    kind,
+                    func_name: ZStr::from(host_name(record)),
+                    method_name: ZStr::empty(),
+                });
                 let saved_subst = std::mem::replace(&mut compiler.no_const_subst, true);
                 let saved_pd = std::mem::replace(&mut compiler.in_param_default, true);
-                let r = compiler.const_expr(d);
+                let r = compiler.const_expr_zend(d);
                 compiler.in_param_default = saved_pd;
                 compiler.no_const_subst = saved_subst;
-                compiler.fns.pop();
+                compiler.active_fn.pop();
                 Some(r?)
             }
             None => None,
@@ -702,12 +704,12 @@ fn build_fn_host_inner(
 /// Collects `static $x = init;` declarations directly inside `stmts` (stopping
 /// at nested functions, closures, arrows, and class bodies), mirroring
 /// `compiler/stmt.rs::compile_static` for reflection and `Closure::bindTo`.
-fn collect_static_vars(stmts: &[ast::Stmt], compiler: &Compiler<'_>) -> Vec<StaticVarDecl> {
-    struct StaticCollector<'a, 'src> {
-        compiler: &'a Compiler<'src>,
+fn collect_static_vars(stmts: &[ast::Stmt], compiler: &DeclMeta) -> Vec<StaticVarDecl> {
+    struct StaticCollector<'a> {
+        compiler: &'a DeclMeta,
         out: Vec<StaticVarDecl>,
     }
-    impl Visitor for StaticCollector<'_, '_> {
+    impl Visitor for StaticCollector<'_> {
         fn visit_class(&mut self, _c: &ast::ClassDecl) {}
         fn visit_expr(&mut self, _e: &ast::Expr) {}
         fn visit_stmt(&mut self, s: &ast::Stmt) {
@@ -764,9 +766,9 @@ fn set_host_own_decls(
 /// through a throwaway replay [`Compiler`], groups direct child declarations
 /// into each body's own [`DeclTable`], and replays `const`-statement
 /// attributes.
-struct DeclWalker<'a, 'c, 'src> {
+struct DeclWalker<'a, 'c> {
     recorder: &'a DeclRecorder,
-    compiler: &'c mut Compiler<'src>,
+    compiler: &'c mut DeclMeta,
     /// Record indices in [`DeclRecorder::functions`] keyed by `record.start`.
     fn_by_start: FxMap<u32, VecDeque<usize>>,
     /// Record indices in [`DeclRecorder::classes`] keyed by `record.start`.
@@ -794,8 +796,8 @@ struct DeclWalker<'a, 'c, 'src> {
     error: Option<CompileError>,
 }
 
-impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
-    fn new(recorder: &'a DeclRecorder, compiler: &'c mut Compiler<'src>) -> Self {
+impl<'a, 'c> DeclWalker<'a, 'c> {
+    fn new(recorder: &'a DeclRecorder, compiler: &'c mut DeclMeta) -> Self {
         let mut fn_by_start: FxMap<u32, VecDeque<usize>> = FxMap::default();
         let mut decl_starts = Vec::with_capacity(recorder.functions.len() + recorder.classes.len());
         for (i, r) in recorder.functions.iter().enumerate() {
@@ -1063,7 +1065,7 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
     }
 }
 
-impl Visitor for DeclWalker<'_, '_, '_> {
+impl Visitor for DeclWalker<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn visit_stmt(&mut self, s: &ast::Stmt) {
         if self.error.is_some() {
@@ -1318,7 +1320,7 @@ pub(crate) fn build_decls(
     opts: CompileOptions,
     recorder: &DeclRecorder,
 ) -> CResult<BuiltDecls> {
-    let mut compiler = Compiler::start_decl_replay(program, source, opts);
+    let mut compiler = DeclMeta::new(program, source, &opts);
     for w in &program.warnings {
         let level = match w.level {
             ast::DiagnosticLevel::CompileWarning => 128,
@@ -1397,6 +1399,62 @@ pub(crate) fn build_decls(
         classes,
         warnings,
         main_num_statics,
+    })
+}
+
+/// Builds the declaration table for closures (and any nested declarations
+/// inside them) declared within a single constant expression `expr`.
+pub(crate) fn build_const_expr_decls(
+    expr: &ast::Expr,
+    meta: &mut DeclMeta,
+    recorder: &DeclRecorder,
+) -> CResult<BuiltDecls> {
+    let mut walker = DeclWalker::new(recorder, meta);
+    walker.at_top_level = false;
+    walker.visit_expr(expr);
+    if let Some(err) = walker.error.take() {
+        return Err(err);
+    }
+    let functions: Vec<BuiltFn> = walker
+        .built_fns
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            slot.unwrap_or_else(|| {
+                let r = &recorder.functions[i];
+                panic!(
+                    "const-expr function record {i} ({} at byte {}) was not joined to an AST node",
+                    String::from_utf8_lossy(host_name(r)),
+                    r.start
+                )
+            })
+        })
+        .collect();
+    let classes: Vec<Rc<ClassDecl>> = walker
+        .built_classes
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            slot.unwrap_or_else(|| {
+                let r = &recorder.classes[i];
+                panic!(
+                    "const-expr class record {i} ({} at byte {}) was not joined to an AST node",
+                    String::from_utf8_lossy(&r.name),
+                    r.start
+                )
+            })
+        })
+        .collect();
+    let fn_hosts: Vec<Rc<UserFunction>> = functions.iter().map(|b| b.host.clone()).collect();
+    let table = place_table(recorder, &fn_hosts, &classes, &walker.const_attributes);
+    Ok(BuiltDecls {
+        table,
+        hoisted_functions: Vec::new(),
+        hoisted_classes: Vec::new(),
+        functions,
+        classes,
+        warnings: Vec::new(),
+        main_num_statics: 0,
     })
 }
 
@@ -1575,18 +1633,15 @@ mod tests {
 
     /// Parses `src` and replays it into the throwaway compiler the builder
     /// uses for name resolution and constant folding.
-    fn replay(src: &str) -> (ast::Program, Compiler<'static>) {
+    fn replay(src: &str) -> (ast::Program, DeclMeta) {
         let program = php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default())
             .expect("parses");
-        let compiler = Compiler::start_decl_replay(
-            &program,
-            Rc::from(src.as_bytes()),
-            CompileOptions {
-                filename: "t.php".into(),
-                ..CompileOptions::default()
-            },
-        );
-        (program, compiler)
+        let opts = CompileOptions {
+            filename: "t.php".into(),
+            ..CompileOptions::default()
+        };
+        let meta = DeclMeta::new(&program, Rc::from(src.as_bytes()), &opts);
+        (program, meta)
     }
 
     /// The first top-level `function` statement's declaration.

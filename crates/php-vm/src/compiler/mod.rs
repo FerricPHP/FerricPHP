@@ -15,6 +15,8 @@ mod fbc_tests;
 mod fold_tests;
 #[cfg(test)]
 mod loop_layout_tests;
+pub(crate) mod meta;
+pub(crate) use meta::{ActiveFn, DeclMeta};
 pub mod optimizer;
 mod specialise;
 pub(crate) mod stack;
@@ -27,7 +29,7 @@ mod tmp_free_tests;
 pub use stack::CompileStackLimit;
 
 use crate::ast::{self, Name, NameKind};
-use crate::class::{AttributeInfo, ClassDecl, ConstExpr};
+use crate::class::{ClassDecl, ConstExpr};
 use crate::func::UserFunction;
 use crate::opcode::{
     ClassSpec, Code, DeclTable, Label, Op, OpArray, Operand, Place, PlaceBase, PlaceId, TryEntry,
@@ -146,7 +148,11 @@ pub struct CompileError {
 }
 
 impl CompileError {
-    fn new(message: impl Into<String>, line: u32, warnings: Vec<(i64, String, u32)>) -> Self {
+    pub(crate) fn new(
+        message: impl Into<String>,
+        line: u32,
+        warnings: Vec<(i64, String, u32)>,
+    ) -> Self {
         CompileError {
             message: message.into(),
             line,
@@ -646,97 +652,27 @@ impl FnCtx {
             implicit_binds: false,
         }
     }
-
-    /// Zero-allocation context used in meta-only method compilation
-    /// (`Compiler::meta` with `BodyKind::None`), where no ops or literals are
-    /// emitted.
-    pub(crate) fn empty(kind: FnKind) -> Self {
-        FnCtx {
-            kind,
-            ops: Vec::new(),
-            lines: Vec::new(),
-            literals: Vec::new(),
-            lit_strs: LitStrs {
-                small: Vec::new(),
-                map: None,
-            },
-            places: Vec::new(),
-            place_lines: None,
-            cv_names: Vec::new(),
-            cv_map: None,
-            num_tmps: 0,
-            num_iters: 0,
-            num_finally: 0,
-            num_statics: 0,
-            static_vars: Vec::new(),
-            try_table: Vec::new(),
-            loops: Vec::new(),
-            finally_stack: Vec::new(),
-            labels: FxMap::default(),
-            gotos: Vec::new(),
-            loop_ids: Vec::new(),
-            iter_starts: FxMap::default(),
-            next_loop_id: 0,
-            line: 1,
-            is_generator: false,
-            returns_ref: false,
-            has_return_type: false,
-            return_type: None,
-            func_name: ZStr::empty(),
-            method_name: ZStr::empty(),
-            is_static: false,
-            sc_jumps: Vec::new(),
-            sc_quiet: false,
-            live_tmps: Vec::new(),
-            in_finally: 0,
-            fast_calls: Vec::new(),
-            http_response_header_assigned: false,
-            in_frameless_branch: false,
-            decls: None,
-            bound_cvs: Vec::new(),
-            scalar_params: Vec::new(),
-            implicit_binds: false,
-        }
-    }
 }
 
 /// The compiler for one file.
 pub(crate) struct Compiler<'f> {
-    pub filename: ZStr,
-    pub namespace: Vec<u8>,
-    pub class_uses: FxMap<Vec<u8>, Vec<u8>>,
-    pub fn_uses: FxMap<Vec<u8>, Vec<u8>>,
-    pub const_uses: FxMap<Vec<u8>, Vec<u8>>,
-    /// `FC(seen_symbols)`: lower-case class/function names and constant
-    /// names declared so far in the file, with their `ZEND_SYMBOL_*` kinds.
-    pub seen_symbols: FxMap<Vec<u8>, u8>,
-    pub strict_types: bool,
+    /// Standalone metadata context (namespace/use tables, class/function
+    /// context, attribute validation, constant folding, C-ops const exprs),
+    /// exposed transparently via `Deref`/`DerefMut`.
+    pub(crate) meta_ctx: DeclMeta,
     /// `FC(declarables).ticks`: N of the active `declare(ticks=N)`.
     pub(crate) ticks: u32,
-    /// The unit's declaration table: the main op array's declarations,
-    /// which its ops and [`CompiledUnit::hoisted_functions`] /
-    /// [`CompiledUnit::hoisted_classes`] index, followed (in compile order)
-    /// by every declaration nested deeper in the unit, so that looking a
-    /// declaration up through the unit finds them all. Only the main op
-    /// array refers to it: a nested op array's ops index its own table
-    /// ([`FnCtx::decls`]), so no declaration's code holds a table that holds
-    /// the declaration (an `Rc` cycle that kept every user function and
-    /// class of a request alive after the VM was dropped).
-    pub decls: Rc<DeclTable>,
     /// The table of the op arrays that declare nothing.
     empty_decls: Rc<DeclTable>,
     /// Boxed: a context is a few hundred bytes, and pushing, popping and
     /// finishing one moved it whole each time (~1.5% of a compile).
     #[allow(clippy::vec_box)] // moved by pointer, see above
     pub fns: Vec<Box<FnCtx>>,
-    pub classes: Vec<ClassCtx>,
     pub hoisted_functions: Vec<u32>,
     pub hoisted_classes: Vec<u32>,
     /// Set by `compile_class_stmt` for the declaration it compiles next:
     /// whether the statement is in the file's top-level statement list.
     pub(crate) class_stmt_top_level: bool,
-    pub warnings: Vec<(i64, String, u32)>,
-    pub anon_counter: u32,
     pub opts: CompileOptions,
     /// Names of functions declared in this file (for redeclare errors).
     pub declared_functions: FxMap<Vec<u8>, u32>,
@@ -747,50 +683,25 @@ pub(crate) struct Compiler<'f> {
     /// The rest of `CG(function_table)`: the functions declared when the
     /// compilation started (`None`: only this file's are known).
     pub functions: Option<&'f dyn FunctionTable>,
-    pub source: Rc<[u8]>,
-    /// Original source offsets cannot recover multibyte semantic text.
-    pub multibyte: bool,
-    /// Property name while compiling a property hook (`__PROPERTY__`).
-    pub hook_prop: Option<Vec<u8>>,
-    pub closure_depth: u32,
-    /// Compiling a parameter default: a constant expression whose
-    /// `self`/`parent` (in `new` and `X::C`) are only checked when it is
-    /// evaluated, as `zend_compile_const_expr_*` do not call
-    /// `zend_ensure_valid_class_fetch_type()`.
-    pub in_const_default: bool,
-    /// Compiling the value of a top-level `const` statement, which PHP
-    /// evaluates as a constant-expression AST (`zend_compile_const_decl`).
-    pub in_const_decl: bool,
     /// `fns.len()` while a global `const` value or a parameter default is
     /// compiled inline (0 otherwise): these are constant expressions in
     /// php-src, evaluated by `zend_ast_evaluate_ex`.
     pub inline_const_depth: usize,
-    /// Compiling the value of a top-level `const` statement, which runs
-    /// inline rather than as a constant-expression op array.
-    pub in_global_const: bool,
-    /// While compiling a function's or method's attributes: its display
-    /// name (`foo()`, `C::m()`), which names the closures in the attribute
-    /// arguments as `CG(active_op_array)` is already the function.
-    pub attr_owner: Option<String>,
-    /// `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION |
-    /// ZEND_COMPILE_NO_PERSISTENT_CONSTANT_SUBSTITUTION`, set by
-    /// `zend_compile_params` around a parameter default so that
-    /// `ReflectionParameter::isDefaultValueConstant()` still sees the
-    /// constant.
-    pub no_const_subst: bool,
-    /// Single-compile declaration builder ([`crate::decl_builder`]) mode.
-    /// Method bodies compile metadata-only (`BodyKind::None`: signature,
-    /// flags, attributes and validation, but no op emission) because the
-    /// C-ops pass already has the real bodies and attaches them to the
-    /// hosts later. Set only on the throwaway [`Compiler::start_decl_replay`]
-    /// compiler; the real compiler emits full bodies. Property-hook bodies
-    /// keep full emission either way — `uses_backing` reads their ops.
-    pub meta: bool,
-    /// Compiling a parameter's default: its magic constants are the
-    /// function's (`CG(active_op_array)`).
-    pub in_param_default: bool,
-    /// Compile-time `zend_check_stack_limit()` state.
-    pub(crate) stack: stack::StackModel,
+}
+
+impl std::ops::Deref for Compiler<'_> {
+    type Target = DeclMeta;
+    #[inline]
+    fn deref(&self) -> &DeclMeta {
+        &self.meta_ctx
+    }
+}
+
+impl std::ops::DerefMut for Compiler<'_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut DeclMeta {
+        &mut self.meta_ctx
+    }
 }
 
 /// What `zend_compile_args` reads of a function it finds in
@@ -1006,65 +917,6 @@ fn compile_program_inner(
 }
 
 impl<'f> Compiler<'f> {
-    /// A throwaway compiler for the #61 declaration builder
-    /// ([`crate::decl_builder`]): it replays only the parts of compilation
-    /// that affect *declared* metadata — namespaces and uses (which decide
-    /// a class's qualified name), `declare(strict_types=)`, the
-    /// anonymous-class counter and the `static` variables of a body. Same
-    /// seeding as [`Compiler::start`] (anon counter from `opts.anon_base`,
-    /// `strict_types` from the options, the main context open on the file's
-    /// first line), so its generated anonymous-class names match the C-ops
-    /// pass's record names. The parser's diagnostics are not relayed: the
-    /// builder drops warnings (the C-ops pass surfaces them in production).
-    pub(crate) fn start_decl_replay(
-        program: &ast::Program,
-        source: Rc<[u8]>,
-        opts: CompileOptions,
-    ) -> Self {
-        let mut c = Compiler {
-            filename: opts.filename.clone(),
-            namespace: Vec::new(),
-            class_uses: FxMap::default(),
-            fn_uses: FxMap::default(),
-            const_uses: FxMap::default(),
-            seen_symbols: FxMap::default(),
-            strict_types: false,
-            ticks: 0,
-            decls: Rc::new(DeclTable::default()),
-            empty_decls: Rc::new(DeclTable::default()),
-            fns: Vec::new(),
-            in_param_default: false,
-            classes: Vec::new(),
-            hoisted_functions: Vec::new(),
-            hoisted_classes: Vec::new(),
-            class_stmt_top_level: false,
-            warnings: Vec::new(),
-            anon_counter: opts.anon_base,
-            stack: stack::StackModel::new(opts.stack_limit),
-            opts,
-            declared_functions: FxMap::default(),
-            known_functions: FxMap::default(),
-            functions: None,
-            source,
-            multibyte: program.multibyte,
-            hook_prop: None,
-            closure_depth: 0,
-            in_const_default: false,
-            in_const_decl: false,
-            inline_const_depth: 0,
-            in_global_const: false,
-            attr_owner: None,
-            no_const_subst: false,
-            meta: true,
-        };
-        c.strict_types = c.opts.strict_types;
-        let mut f = Box::new(FnCtx::new(FnKind::Main));
-        f.line = program.statements.first().map_or(1, |s| s.span.line);
-        f.decls = Some(c.decls.clone());
-        c.fns.push(f);
-        c
-    }
-
     /// The compiler state for a new file (`zend_compile_top_stmt` callers):
     /// the main op array is open and the parser's diagnostics are queued.
     fn start(
@@ -1073,41 +925,20 @@ impl<'f> Compiler<'f> {
         opts: CompileOptions,
         functions: Option<&'f dyn FunctionTable>,
     ) -> Self {
+        let meta_ctx = DeclMeta::new(program, source, &opts);
         let mut c = Compiler {
-            filename: opts.filename.clone(),
-            namespace: Vec::new(),
-            class_uses: FxMap::default(),
-            fn_uses: FxMap::default(),
-            const_uses: FxMap::default(),
-            seen_symbols: FxMap::default(),
-            strict_types: false,
+            meta_ctx,
             ticks: 0,
-            decls: Rc::new(DeclTable::default()),
             empty_decls: Rc::new(DeclTable::default()),
             fns: Vec::new(),
-            in_param_default: false,
-            classes: Vec::new(),
             hoisted_functions: Vec::new(),
             hoisted_classes: Vec::new(),
             class_stmt_top_level: false,
-            warnings: Vec::new(),
-            anon_counter: opts.anon_base,
-            stack: stack::StackModel::new(opts.stack_limit),
             opts,
             declared_functions: FxMap::default(),
             known_functions: FxMap::default(),
             functions,
-            source,
-            multibyte: program.multibyte,
-            hook_prop: None,
-            closure_depth: 0,
-            in_const_default: false,
-            in_const_decl: false,
             inline_const_depth: 0,
-            in_global_const: false,
-            attr_owner: None,
-            no_const_subst: false,
-            meta: false,
         };
         for w in &program.warnings {
             let level = match w.level {
@@ -1117,11 +948,11 @@ impl<'f> Compiler<'f> {
             };
             c.warnings.push((level, w.message.clone(), w.line));
         }
-        c.strict_types = c.opts.strict_types;
         if let Some(cls) = c.opts.eval_class.clone() {
+            let parent = c.opts.eval_parent.clone();
             c.classes.push(ClassCtx {
                 name: cls,
-                parent: c.opts.eval_parent.clone(),
+                parent,
                 is_trait: false,
                 is_interface: false,
                 is_anon: false,
@@ -1182,10 +1013,6 @@ impl Compiler<'_> {
 
     pub(crate) fn fref(&self) -> &FnCtx {
         self.fns.last().expect("function context")
-    }
-
-    pub(crate) fn err<T>(&self, msg: impl Into<String>, line: u32) -> CResult<T> {
-        Err(CompileError::new(msg, line, self.warnings.clone()))
     }
 
     /// The `Op::UserOpcode` before an instruction implementing `opcode`,
@@ -1606,79 +1433,6 @@ impl Compiler<'_> {
     // Name resolution
     // ------------------------------------------------------------------
 
-    fn ns_prefixed(&self, name: &[u8]) -> Vec<u8> {
-        ns_join(&self.namespace, name)
-    }
-
-    /// `zend_resolve_class_name`.
-    pub(crate) fn resolve_class_name(&self, name: &Name) -> Vec<u8> {
-        match name.kind {
-            NameKind::FullyQualified => name.name.clone(),
-            NameKind::Relative => self.ns_prefixed(&name.name),
-            NameKind::Unqualified | NameKind::Qualified => {
-                let (first, rest) = match name.name.iter().position(|&c| c == b'\\') {
-                    Some(p) => (&name.name[..p], Some(&name.name[p..])),
-                    None => (&name.name[..], None),
-                };
-                if let Some(imp) = with_lower(first, |k| self.class_uses.get(k)) {
-                    let rest = rest.unwrap_or_default();
-                    let mut v = Vec::with_capacity(imp.len() + rest.len());
-                    v.extend_from_slice(imp);
-                    v.extend_from_slice(rest);
-                    return v;
-                }
-                self.ns_prefixed(&name.name)
-            }
-        }
-    }
-
-    /// Resolves a function name: returns (name, fallback global name),
-    /// borrowed from `name` where it is the name as written (several checks
-    /// of one call site resolve its name: each allocated both before).
-    pub(crate) fn resolve_function_name<'n>(
-        &self,
-        name: &'n Name,
-    ) -> (std::borrow::Cow<'n, [u8]>, Option<&'n [u8]>) {
-        use std::borrow::Cow;
-        match name.kind {
-            NameKind::FullyQualified => (Cow::Borrowed(&name.name), None),
-            NameKind::Relative => (Cow::Owned(self.ns_prefixed(&name.name)), None),
-            NameKind::Qualified => (Cow::Owned(self.resolve_class_name(name)), None),
-            NameKind::Unqualified => {
-                if let Some(imp) = with_lower(&name.name, |k| self.fn_uses.get(k)) {
-                    return (Cow::Owned(imp.clone()), None);
-                }
-                if self.namespace.is_empty() {
-                    (Cow::Borrowed(&name.name), None)
-                } else {
-                    (
-                        Cow::Owned(self.ns_prefixed(&name.name)),
-                        Some(name.name.as_slice()),
-                    )
-                }
-            }
-        }
-    }
-
-    /// Resolves a constant name: returns (name, fallback).
-    pub(crate) fn resolve_const_name(&self, name: &Name) -> (Vec<u8>, Option<Vec<u8>>) {
-        match name.kind {
-            NameKind::FullyQualified => (name.name.clone(), None),
-            NameKind::Relative => (self.ns_prefixed(&name.name), None),
-            NameKind::Qualified => (self.resolve_class_name(name), None),
-            NameKind::Unqualified => {
-                if let Some(imp) = self.const_uses.get(&name.name) {
-                    return (imp.clone(), None);
-                }
-                if self.namespace.is_empty() {
-                    (name.name.clone(), None)
-                } else {
-                    (self.ns_prefixed(&name.name), Some(name.name.clone()))
-                }
-            }
-        }
-    }
-
     /// Builds a [`ClassSpec`] from a class name used in an expression.
     pub(crate) fn class_spec_name(&mut self, name: &Name) -> CResult<ClassSpec> {
         if name.kind == NameKind::Unqualified {
@@ -1716,55 +1470,10 @@ impl Compiler<'_> {
         self.ensure_valid_class_fetch(what, line)
     }
 
-    /// Whether a constant expression is being compiled.
-    pub(crate) fn in_const_expr(&self) -> bool {
-        self.in_const_default || self.fref().kind == FnKind::ConstExpr
-    }
-
     /// Whether the code being compiled is a constant expression evaluated
     /// by `zend_ast_evaluate_ex` (not a closure body inside one).
     pub(crate) fn in_evaluated_const_expr(&self) -> bool {
         self.fref().kind == FnKind::ConstExpr || self.inline_const_depth == self.fns.len()
-    }
-
-    /// `zend_ensure_valid_class_fetch_type()`: `self`/`parent`/`static`
-    /// are rejected at compile time only where the scope is known
-    /// (`zend_is_scope_known()`): not in closures, nor in file or eval
-    /// code (which inherits the including scope), nor in traits; elsewhere
-    /// the runtime fetch reports the error.
-    pub(crate) fn ensure_valid_class_fetch(&self, what: &str, line: u32) -> CResult<()> {
-        let in_closure = self
-            .fns
-            .iter()
-            .rev()
-            .take_while(|f| f.kind != FnKind::Main)
-            .any(|f| f.kind == FnKind::Closure);
-        if in_closure {
-            return Ok(());
-        }
-        let Some(c) = self.classes.last() else {
-            let kind = self
-                .fns
-                .iter()
-                .rev()
-                .map(|f| f.kind)
-                .find(|k| *k != FnKind::ConstExpr)
-                .unwrap_or(FnKind::Main);
-            if kind == FnKind::Main {
-                return Ok(());
-            }
-            return self.err(
-                format!("Cannot use \"{what}\" when no class scope is active"),
-                line,
-            );
-        };
-        if what == "parent" && c.parent.is_none() && !c.is_trait {
-            return self.err(
-                "Cannot use \"parent\" when current class scope has no parent",
-                line,
-            );
-        }
-        Ok(())
     }
 
     pub(crate) fn class_spec(&mut self, cref: &ast::ClassRef) -> CResult<ClassSpec> {
@@ -1785,98 +1494,6 @@ impl Compiler<'_> {
         }
     }
 
-    /// The current class name (for `__CLASS__`, `self` in types).
-    pub(crate) fn current_class(&self) -> Option<&ClassCtx> {
-        self.classes.last()
-    }
-
-    pub(crate) fn attributes(&mut self, groups: &ast::Attributes) -> CResult<Vec<AttributeInfo>> {
-        self.attributes_at(groups, None)
-    }
-
-    /// [`Compiler::attributes`] of a declaration starting on `decl_line`:
-    /// `zend_compile_attributes()` reports its own argument-list errors on
-    /// `CG(zend_lineno)`, the declaration's line rather than the attribute's.
-    pub(crate) fn attributes_at(
-        &mut self,
-        groups: &ast::Attributes,
-        decl_line: Option<u32>,
-    ) -> CResult<Vec<AttributeInfo>> {
-        let mut out = Vec::new();
-        for g in groups {
-            for a in &g.attributes {
-                let name = ZStr::from(self.resolve_class_name(&a.name));
-                let mut args: Vec<(Option<ZStr>, ConstExpr)> = Vec::new();
-                // What `ReflectionAttribute::__toString()` prints for them.
-                let mut texts: Vec<String> = Vec::new();
-                if let Some(al) = &a.args {
-                    // `ZEND_AST_CALLABLE_CONVERT`: any placeholder, `(...)`
-                    // or a partial application's (`zend_compile_attributes`).
-                    if al.is_partial() {
-                        return self.err(
-                            "Cannot create Closure as attribute argument",
-                            decl_line.unwrap_or(a.span.line),
-                        );
-                    }
-                    let mut uses_named = false;
-                    for arg in &al.args {
-                        match &arg.kind {
-                            ast::ArgKind::Positional(e) => {
-                                if uses_named {
-                                    return self.err(
-                                        "Cannot use positional argument after named argument",
-                                        decl_line.unwrap_or(arg.span.line),
-                                    );
-                                }
-                                self.check_const_expr(e, true)?;
-                                args.push((None, self.const_expr(e)?));
-                                texts.push(self.const_expr_text(e));
-                            }
-                            ast::ArgKind::Named { name, value } => {
-                                uses_named = true;
-                                let n = ZStr::from(name.name.as_ref());
-                                if args.iter().any(|(k, _)| k.as_ref() == Some(&n)) {
-                                    return self.err(
-                                        format!(
-                                            "Duplicate named parameter ${}",
-                                            n.to_string_lossy()
-                                        ),
-                                        decl_line.unwrap_or(arg.span.line),
-                                    );
-                                }
-                                self.check_const_expr(value, true)?;
-                                args.push((Some(n), self.const_expr(value)?));
-                                texts.push(self.const_expr_text(value));
-                            }
-                            ast::ArgKind::Unpack(_) => {
-                                return self.err(
-                                    "Cannot use unpacking in attribute argument list",
-                                    decl_line.unwrap_or(arg.span.line),
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                let source = (!texts.is_empty()).then(|| {
-                    Rc::new(crate::class::AttributeSource {
-                        namespace: ZStr::from(self.namespace.as_slice()),
-                        args: texts,
-                    })
-                });
-                out.push(AttributeInfo {
-                    name,
-                    args,
-                    line: a.span.line,
-                    strict: self.strict_types,
-                    source,
-                    class_cache: crate::class::AttrClassCache::default(),
-                });
-            }
-        }
-        Ok(out)
-    }
-
     /// Compiles a constant expression into a [`ConstExpr`].
     pub(crate) fn const_expr(&mut self, e: &ast::Expr) -> CResult<ConstExpr> {
         if let Some(v) = self.try_fold(e) {
@@ -1893,6 +1510,11 @@ impl Compiler<'_> {
         let mut f = Box::new(FnCtx::new(FnKind::ConstExpr));
         f.line = e.span.line;
         self.fns.push(f);
+        self.active_fn.push(ActiveFn {
+            kind: FnKind::ConstExpr,
+            func_name: ZStr::empty(),
+            method_name: ZStr::empty(),
+        });
         let r = self.compile_expr(e);
         let r = match r {
             Ok(op) => {
@@ -1901,6 +1523,7 @@ impl Compiler<'_> {
             }
             Err(err) => Err(err),
         };
+        self.active_fn.pop();
         let f = self.fns.pop().expect("const expr ctx");
         r?;
         let code = Code::shared(self.finish_fn(f)?);

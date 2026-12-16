@@ -993,7 +993,6 @@ fn forbid_dynamic_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// callbacks of internal functions), recognised by the opcode that started
 /// the call in the calling user code.
 fn is_dynamic_call(vm: &Vm) -> bool {
-    use php_vm::opcode::Op;
     // Called from code on C's ops: the call frame's flag.
     if let Some(d) = vm.zend_call_is_dynamic() {
         return d;
@@ -1002,35 +1001,7 @@ fn is_dynamic_call(vm: &Vm) -> bool {
     let Some(caller) = n.checked_sub(2).and_then(|i| vm.frames.get(i)) else {
         return false;
     };
-    if caller.kind() == FrameKind::Builtin {
-        return true;
-    }
-    // The caller is executing the `DoCall` at `ip - 1`: find its `Init*`,
-    // skipping the nested calls of its arguments.
-    let ops = &caller.code().ops;
-    let mut nested = 0_usize;
-    let mut i = caller.ip().saturating_sub(1).min(ops.len());
-    while i > 0 {
-        i -= 1;
-        match &ops[i] {
-            Op::DoCall { .. } => nested += 1,
-            // `ZEND_INIT_USER_CALL` (`call_user_func()` compiled in place)
-            // sets `ZEND_CALL_DYNAMIC` as `ZEND_INIT_DYNAMIC_CALL` does.
-            Op::InitDynCall { .. }
-            | Op::InitUserCall { .. }
-            | Op::InitFCall { .. }
-            | Op::InitMethodCall { .. }
-            | Op::InitStaticCall { .. }
-            | Op::New { .. } => {
-                if nested == 0 {
-                    return matches!(ops[i], Op::InitDynCall { .. } | Op::InitUserCall { .. });
-                }
-                nested -= 1;
-            }
-            _ => {}
-        }
-    }
-    false
+    caller.kind() == FrameKind::Builtin
 }
 
 // ---------------------------------------------------------------------

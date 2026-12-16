@@ -11,7 +11,6 @@ use crate::class::Class;
 use crate::exec::scope_display;
 use crate::func::{flags, Args, Builtin, Func, Method, UserFunction};
 use crate::object;
-use crate::opcode::Op;
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Frame, FrameKind, PendingCall, PlainClosure, RetTarget, Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
@@ -1073,17 +1072,7 @@ impl Vm {
             args.forget_moved();
             let spare = args.take_spare();
 
-            let mut first_op = 0;
-            for i in 0..passed_argc {
-                match uf.code.ops.get(first_op) {
-                    Some(Op::Recv { n, .. }) if *n as usize == i => first_op += 1,
-                    Some(Op::RecvInit { n, skip, .. }) if *n as usize == i => {
-                        first_op = *skip as usize;
-                    }
-                    _ => break,
-                }
-            }
-            f.set_ip(first_op);
+            f.set_ip(0);
             drop(f.set_func(Some(Func::User(uf.clone()))));
 
             // A closure (e.g. an arrow function passed to `array_map`)
@@ -1121,42 +1110,22 @@ impl Vm {
                 f.args_mut().resize(n, Value::UNDEF);
                 let (slots, code) = f.slots_code_mut();
                 let ncv = code.cv_names.len();
-                let ops = &code.ops;
-                let mut skipping = true;
-                let mut first_op = 0;
                 let mut bound_count = 0;
                 for (i, p) in uf.params.iter().enumerate().take(n) {
                     if p.variadic || i == ncv {
                         break;
                     }
                     if let Some(v) = args[i].take() {
-                        let ok = match &p.ty {
-                            None => true,
-                            Some(ty) => ty.is_mixed() || accepts_without_coercion(ty.mask, &v),
-                        };
                         if let Some(slot) = slots.cvs_mut().get_mut(i) {
                             slot.set(Some(v));
                         }
                         bound_count = i + 1;
-                        if skipping && ok {
-                            match ops.get(first_op) {
-                                Some(Op::Recv { n, .. }) if *n as usize == i => first_op += 1,
-                                Some(Op::RecvInit { n, skip, .. }) if *n as usize == i => {
-                                    first_op = *skip as usize;
-                                }
-                                _ => skipping = false,
-                            }
-                        } else {
-                            skipping = false;
-                        }
-                    } else {
-                        skipping = false;
                     }
                 }
                 for j in bound_count..n {
                     f.args_mut()[j] = Value::from_opt(args[j].take());
                 }
-                f.set_ip(first_op);
+                f.set_ip(0);
                 None
             } else {
                 let spare = match magic_name {
@@ -4481,41 +4450,18 @@ fn zend_call_trampoline(call: &mut PendingCall) {
 
 fn init_cvs(uf: &UserFunction, f: &mut Frame) -> usize {
     let ncv = uf.code.cv_names.len();
-    let ops = &uf.code.ops;
-    let mut skipping = true;
-    let mut first_op = 0;
     let (slots, args) = f.slots_args_mut();
     for (i, (arg, p)) in args.iter_mut().zip(&uf.params).enumerate() {
         if p.variadic || i == ncv {
             break;
         }
-        match arg.take() {
-            Some(v) => {
-                let ok = match &p.ty {
-                    None => true,
-                    Some(ty) => ty.is_mixed() || accepts_without_coercion(ty.mask, &v),
-                };
-                if let Some(slot) = slots.cvs_mut().get_mut(i) {
-                    slot.set(Some(v));
-                }
-                if skipping && ok {
-                    match ops.get(first_op) {
-                        Some(Op::Recv { n, .. }) if *n as usize == i => first_op += 1,
-                        Some(Op::RecvInit { n, skip, .. }) if *n as usize == i => {
-                            first_op = *skip as usize;
-                        }
-                        _ => skipping = false,
-                    }
-                } else {
-                    skipping = false;
-                }
-            }
-            None => {
-                skipping = false;
+        if let Some(v) = arg.take() {
+            if let Some(slot) = slots.cvs_mut().get_mut(i) {
+                slot.set(Some(v));
             }
         }
     }
-    first_op
+    0
 }
 
 /// Drops `v`, skipping the out-of-line `drop_in_place` call when it owns

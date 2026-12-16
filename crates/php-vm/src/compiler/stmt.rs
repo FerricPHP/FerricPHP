@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Statement compilation.
 
-use super::{CResult, Cleanup, Compiler, FnKind, GotoUnwind, LoopInfo, LoopKind, PendingGoto};
+use super::{CResult, Cleanup, Compiler, GotoUnwind, LoopInfo, LoopKind, PendingGoto};
 use crate::ast::{self, Expr, ExprKind, Stmt, StmtKind, VarName};
 use crate::opcode::{ArgSrc, BinKind, ForeachKind, Op, Operand, Place, PlaceBase, TryEntry};
 use php_runtime::Owned;
@@ -530,188 +530,6 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(crate) fn ns_prefixed_pub(&self, name: &[u8]) -> Vec<u8> {
-        super::ns_join(&self.namespace, name)
-    }
-
-    /// `zend_compile_const_decl` (`Zend/zend_compile.c)`: `true`/`false`/`null`
-    /// cannot be declared, nor a name imported by `use const` for another
-    /// constant. Registers the name as seen.
-    pub(crate) fn check_const_decl_name(
-        &mut self,
-        unqualified: &[u8],
-        full: &[u8],
-        line: u32,
-    ) -> CResult<()> {
-        if unqualified.eq_ignore_ascii_case(b"null")
-            || unqualified.eq_ignore_ascii_case(b"true")
-            || unqualified.eq_ignore_ascii_case(b"false")
-        {
-            return self.err(
-                format!(
-                    "Cannot redeclare constant '{}'",
-                    String::from_utf8_lossy(unqualified)
-                ),
-                line,
-            );
-        }
-        if self
-            .const_uses
-            .get(unqualified)
-            .is_some_and(|import| import.as_slice() != full)
-        {
-            return self.err(
-                format!(
-                    "Cannot declare const {} because the name is already in use",
-                    String::from_utf8_lossy(full)
-                ),
-                line,
-            );
-        }
-        self.register_seen_symbol(full.to_vec(), SYMBOL_CONST);
-        Ok(())
-    }
-
-    /// `zend_register_seen_symbol`.
-    pub(crate) fn register_seen_symbol(&mut self, name: Vec<u8>, kind: u8) {
-        *self.seen_symbols.entry(name).or_insert(0) |= kind;
-    }
-
-    /// `zend_compile_use` (`Zend/zend_compile.c`) for one imported name,
-    /// replayed into the compiler's import tables. The declaration builder
-    /// ([`crate::decl_builder`]) uses it to rebuild a file's namespace/`use`
-    /// state on its throwaway compiler, exactly the way the statement
-    /// compiler did.
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn add_use(
-        &mut self,
-        kind: ast::UseKind,
-        full: &[u8],
-        alias: Option<&[u8]>,
-        line: u32,
-    ) -> CResult<()> {
-        // The grammar drops the leading `\` of `use \A\B`.
-        let full = full.strip_prefix(b"\\").unwrap_or(full);
-        let short = match alias {
-            Some(a) => a.to_vec(),
-            None => {
-                if let Some(p) = full.iter().rposition(|&c| c == b'\\') {
-                    // "use A\B" is equivalent to "use A\B as B".
-                    full[p + 1..].to_vec()
-                } else {
-                    if self.namespace.is_empty() {
-                        self.warnings.push((
-                            2,
-                            format!(
-                                "The use statement with non-compound name '{}' has no effect",
-                                String::from_utf8_lossy(full)
-                            ),
-                            line,
-                        ));
-                    }
-                    full.to_vec()
-                }
-            }
-        };
-        // The lower-cased name (constants: the name), computed once: the
-        // checks below and the lookup key both use it.
-        let lookup = match kind {
-            ast::UseKind::Const => short.clone(),
-            _ => short.to_ascii_lowercase(),
-        };
-        match kind {
-            ast::UseKind::Class => {
-                let lc = &lookup;
-                if super::decl::is_reserved_class_name(lc) {
-                    return self.err(
-                        format!(
-                            "Cannot use {} as {} because '{}' is a special class name",
-                            String::from_utf8_lossy(full),
-                            String::from_utf8_lossy(&short),
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    );
-                }
-                if matches!(lc.as_slice(), b"_" | b"let" | b"is") {
-                    self.warnings.push((
-                        8192,
-                        format!(
-                            "Using \"{}\" as a class name is deprecated",
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    ));
-                }
-            }
-            ast::UseKind::Function => {
-                if matches!(lookup.as_slice(), b"let" | b"is") {
-                    self.warnings.push((
-                        8192,
-                        format!(
-                            "Using \"{}\" as a function name is deprecated since 8.6",
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    ));
-                }
-            }
-            ast::UseKind::Const => {
-                if short.len() <= 3
-                    && matches!(short.to_ascii_lowercase().as_slice(), b"_" | b"let" | b"is")
-                {
-                    self.warnings.push((
-                        8192,
-                        format!(
-                            "Using \"{}\" as a constant name is deprecated since 8.6",
-                            String::from_utf8_lossy(&short)
-                        ),
-                        line,
-                    ));
-                }
-            }
-        }
-        // Constant imports are case-sensitive.
-        let (symbol, type_str) = match kind {
-            ast::UseKind::Class => (SYMBOL_CLASS, ""),
-            ast::UseKind::Function => (SYMBOL_FUNCTION, " function"),
-            ast::UseKind::Const => (SYMBOL_CONST, " const"),
-        };
-        // `zend_check_already_in_use`: a symbol of that name declared
-        // earlier in the file (in the current namespace).
-        let check = if self.namespace.is_empty() {
-            lookup.clone()
-        } else {
-            let mut v = Vec::with_capacity(self.namespace.len() + 1 + lookup.len());
-            v.extend(self.namespace.iter().map(u8::to_ascii_lowercase));
-            v.push(b'\\');
-            v.extend_from_slice(&lookup);
-            v
-        };
-        let seen = self
-            .seen_symbols
-            .get(&check)
-            .is_some_and(|k| (k & symbol) != 0)
-            && !full.eq_ignore_ascii_case(&check);
-        let table = match kind {
-            ast::UseKind::Class => &mut self.class_uses,
-            ast::UseKind::Function => &mut self.fn_uses,
-            ast::UseKind::Const => &mut self.const_uses,
-        };
-        if seen || table.contains_key(&lookup) {
-            return self.err(
-                format!(
-                    "Cannot use{type_str} {} as {} because the name is already in use",
-                    String::from_utf8_lossy(full),
-                    String::from_utf8_lossy(&short)
-                ),
-                line,
-            );
-        }
-        table.insert(lookup, full.to_vec());
-        Ok(())
-    }
-
     // ------------------------------------------------------------------
     // Loops
     // ------------------------------------------------------------------
@@ -1040,16 +858,6 @@ impl Compiler<'_> {
                 }
             }
         }
-    }
-
-    pub(crate) fn fn_display_name(&self) -> String {
-        let f = self.fref();
-        if let Some(c) = self.classes.last() {
-            if f.kind == FnKind::Method {
-                return format!("{}::{}", c.name, f.method_name);
-            }
-        }
-        f.func_name.to_string_lossy()
     }
 
     fn compile_foreach(

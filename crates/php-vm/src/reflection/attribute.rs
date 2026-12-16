@@ -321,18 +321,30 @@ fn source_arg(vm: &Vm, r: &AttrRef, i: usize) -> Option<Vec<u8>> {
     // what `zend_ast_export` prints for a `ZEND_AST_OP_ARRAY`).
     let closures: Vec<ZStr> = match r.info.args.get(i) {
         Some((_, ConstExpr::Code(code))) => {
-            let fns = code.decls.functions.borrow();
-            let names: Vec<ZStr> = code
-                .ops
-                .iter()
-                .filter_map(|op| match op {
-                    crate::opcode::Op::MakeClosure { idx, .. } => {
-                        fns.get(*idx as usize).map(|f| f.name.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            names
+            if let Some(oa) = code.zend.get() {
+                let decls = oa.decls.as_ref().unwrap_or(&code.decls);
+                let fns = decls.functions.borrow();
+                oa.block
+                    .ops()
+                    .iter()
+                    .filter_map(|op| {
+                        (op.opcode == crate::zend_op::op::DECLARE_LAMBDA_FUNCTION)
+                            .then(|| fns.get(op.op2 as usize).map(|f| f.name.clone()))
+                            .flatten()
+                    })
+                    .collect()
+            } else {
+                let fns = code.decls.functions.borrow();
+                code.ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        crate::opcode::Op::MakeClosure { idx, .. } => {
+                            fns.get(*idx as usize).map(|f| f.name.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
         }
         _ => Vec::new(),
     };

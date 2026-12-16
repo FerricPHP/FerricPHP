@@ -87,7 +87,7 @@ pub fn unsupported_what() -> String {
 /// its `Debug` form) or a name.
 #[track_caller]
 #[cold]
-fn unsup_what(what: &str) -> Unsupported {
+fn unsup_what(what: &str) -> CompileFail {
     if UNSUPPORTED_SITE.with(std::cell::Cell::get) == 0 {
         let w: String = what
             .chars()
@@ -101,7 +101,7 @@ fn unsup_what(what: &str) -> Unsupported {
             s.set(line);
         }
     });
-    Unsupported
+    CompileFail::Unsupported
 }
 
 /// The line of this file whose refusal ended the last compilation (0:
@@ -111,17 +111,29 @@ pub fn unsupported_site() -> u32 {
     UNSUPPORTED_SITE.with(std::cell::Cell::get)
 }
 
-/// [`Unsupported`], its site noted (the first refusal is the innermost).
+/// [`CompileFail::Unsupported`], its site noted (the first refusal is the innermost).
 #[track_caller]
 #[cold]
-fn unsup() -> Unsupported {
+fn unsup() -> CompileFail {
     let line = std::panic::Location::caller().line();
     UNSUPPORTED_SITE.with(|s| {
         if s.get() == 0 {
             s.set(line);
         }
     });
-    Unsupported
+    CompileFail::Unsupported
+}
+
+/// A real PHP compile error reported directly by [`ZendCompile`] without
+/// falling back to the legacy compiler.
+#[cold]
+fn cerr(msg: impl Into<String>, line: u32) -> CompileFail {
+    CompileFail::Error(crate::compiler::CompileError {
+        message: msg.into(),
+        line,
+        is_parse: false,
+        warnings: Vec::new(),
+    })
 }
 
 /// Notes an op of a compiled op array that has no handler yet (it runs on
@@ -151,9 +163,15 @@ pub fn unsupported_line() -> u32 {
     UNSUPPORTED_LINE.with(std::cell::Cell::get)
 }
 
-/// A construct whose emission is not ported yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unsupported;
+/// Result of compiling on C's ops: either a real PHP compile error or a
+/// construct whose emission is not ported yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompileFail {
+    /// A construct whose emission is not ported yet.
+    Unsupported,
+    /// A real PHP compile error, surfaced directly without fallback.
+    Error(crate::compiler::CompileError),
+}
 
 /// `znode`: an operand as the compiler holds it before emission (a
 /// constant is its value; `SET_NODE` makes it a literal).
@@ -425,6 +443,9 @@ pub struct ZendCompile {
     /// Explicit closure name override for a top-level lambda (e.g.
     /// `compile_pfa_closure`'s `{closure:fn}`), cleared in child scopes.
     pub(crate) closure_name_override: Option<ZStr>,
+    /// Owner display name (`foo()`, `C::m()`) when compiling a function or
+    /// method's attribute arguments (`{closure:owner:line}`).
+    pub(crate) attr_owner: Option<String>,
     /// `zend_check_stack_limit()` model (`opts.stack_limit`), when active.
     pub(crate) stack_limit: Option<crate::compiler::CompileStackLimit>,
 }
@@ -961,7 +982,7 @@ struct PartialArgs {
     const_args: u32,
 }
 
-type R<T> = Result<T, Unsupported>;
+type R<T> = Result<T, CompileFail>;
 
 impl ZendCompile {
     /// `zend_try_compile_cv` with `BP_VAR_R`: reading `$http_response_header`
@@ -1295,18 +1316,28 @@ impl ZendCompile {
                 let checkpoint = self.sc_jumps.len();
                 let r = self.compile_method_call(object, name, &none, false)?;
                 if self.sc_jumps.len() != checkpoint {
-                    return Err(unsup());
+                    return Err(cerr(
+                        "Cannot combine nullsafe operator with Closure creation",
+                        e.span.line,
+                    ));
                 }
                 r
+            }
+            ExprKind::MethodCall { nullsafe: true, .. } => {
+                return Err(cerr(
+                    "Cannot combine nullsafe operator with Closure creation",
+                    e.span.line,
+                ));
             }
             ExprKind::StaticCall { class, name, .. } => match (&**class, name) {
                 (ClassRef::Name(n), MemberName::Ident(m)) => {
                     self.compile_static_call(n, &m.name, &none, m.span.line)?
                 }
-                // (`parent::$prop::get(...)`: "Cannot create Closure for
-                // parent property hook call", the old compiler's error.)
                 (_, MemberName::Ident(m)) if parent_hook_call_of(class, &m.name).is_some() => {
-                    return Err(unsup());
+                    return Err(cerr(
+                        "Cannot create Closure for parent property hook call",
+                        e.span.line,
+                    ));
                 }
                 (_, MemberName::Ident(m)) => {
                     self.compile_dynamic_class_static_call(class, &m.name, &none, m.span.line)?
@@ -1378,7 +1409,13 @@ impl ZendCompile {
             let f = crate::compiler::stack::expr_frame_bytes(&e.kind);
             let next = lim.used.saturating_add(f);
             if next > lim.size {
-                return Err(unsup());
+                return Err(cerr(
+                    format!(
+                        "Maximum call stack size of {} bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached during compilation. Try splitting expression",
+                        lim.size
+                    ),
+                    e.span.line,
+                ));
             }
             lim.used = next;
             f
@@ -1664,11 +1701,23 @@ impl ZendCompile {
                         ))))
                     }
                     php_parser::ast::ClassRef::Expr(x) => {
+                        if self.const_expr {
+                            return Err(cerr(
+                                "(expression)::class cannot be used in constant expressions",
+                                e.span.line,
+                            ));
+                        }
                         // `$obj::class`: the object's class's name at run
                         // time (a constant is a compile error).
+                        if matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
+                            return Err(cerr("Illegal class name", x.span.line));
+                        }
                         let n = self.compile_expr(x)?;
-                        if matches!(n, Znode::Const(_)) {
-                            return Err(unsup());
+                        if let Znode::Const(v) = &n {
+                            return Err(cerr(
+                                format!("Cannot use \"::class\" on {}", v.value_name()),
+                                x.span.line,
+                            ));
                         }
                         self.line = e.span.line;
                         Ok(self.emit_op(op::FETCH_CLASS_NAME, n, Znode::Unused, true).1)
@@ -1792,6 +1841,18 @@ impl ZendCompile {
                 // `op2`, which the handler requires to be a string. (A
                 // constant that is no string goes there in a temporary, for
                 // the same error.)
+                if self.const_expr {
+                    if let php_parser::ast::ClassRef::Expr(ce) = &**class {
+                        if let Some(v) = self.eval_const_expr(ce) {
+                            if v.as_str().is_none() {
+                                return Err(cerr(
+                                    "Class name must be a valid object or a string",
+                                    e.span.line,
+                                ));
+                            }
+                        }
+                    }
+                }
                 let class_node = self.compile_class_ref(class, e.span.line)?;
                 let name = match self.compile_expr(x)? {
                     n @ Znode::Const(_) => self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1,
@@ -2430,7 +2491,10 @@ impl ZendCompile {
                 // (`zend_compile_var(BP_VAR_W, by_ref)`), and a call's
                 // result is marked (`ZEND_RETURNS_FUNCTION`).
                 if !self.is_generator {
-                    return Err(unsup());
+                    return Err(cerr(
+                        "The \"yield\" expression can only be used inside a function",
+                        e.span.line,
+                    ));
                 }
                 let k = match key {
                     Some(k) => self.compile_expr(k)?,
@@ -2440,7 +2504,10 @@ impl ZendCompile {
                 let v = match value {
                     Some(v) if self.returns_ref => {
                         if crate::compiler::expr::contains_nullsafe(v) {
-                            return Err(unsup());
+                            return Err(cerr(
+                                "Cannot take reference of a nullsafe chain",
+                                v.span.line,
+                            ));
                         }
                         match &v.kind {
                             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
@@ -2482,10 +2549,17 @@ impl ZendCompile {
                 Ok(r)
             }
             ExprKind::YieldFrom(inner) => {
-                // `zend_compile_yield_from` (disallowed in a by-reference
-                // generator: let the old compiler report the compile error).
-                if !self.is_generator || self.returns_ref {
-                    return Err(unsup());
+                if !self.is_generator {
+                    return Err(cerr(
+                        "The \"yield from\" expression can only be used inside a function",
+                        e.span.line,
+                    ));
+                }
+                if self.returns_ref {
+                    return Err(cerr(
+                        "Cannot use \"yield from\" inside a by-reference generator",
+                        e.span.line,
+                    ));
                 }
                 let n = self.compile_expr(inner)?;
                 // (`zend_ast_create_1` gives the operand's line: keep the
@@ -3402,7 +3476,7 @@ impl ZendCompile {
         // than a runtime `Error` — fall back to the old compiler for the error.
         if items.iter().any(|it| it.as_ref().is_some_and(|i| i.unpack)) {
             let mut all_const = true;
-            let mut bad_unpack = false;
+            let mut bad_unpack: Option<(String, u32)> = None;
             for item in items {
                 let Some(it) = item else {
                     all_const = false;
@@ -3411,8 +3485,8 @@ impl ZendCompile {
                 if it.unpack {
                     match self.eval_const_expr(&it.value) {
                         Some(v) => {
-                            if !v.ty_in(php_runtime::tymask::ARRAY) {
-                                bad_unpack = true;
+                            if !v.ty_in(php_runtime::tymask::ARRAY) && bad_unpack.is_none() {
+                                bad_unpack = Some((v.value_name(), it.value.span.line));
                             }
                         }
                         None => {
@@ -3431,8 +3505,13 @@ impl ZendCompile {
                     break;
                 }
             }
-            if all_const && bad_unpack {
-                return Err(unsup());
+            if all_const {
+                if let Some((ty_name, uline)) = bad_unpack {
+                    return Err(cerr(
+                        format!("Only arrays and Traversables can be unpacked, {ty_name} given"),
+                        uline,
+                    ));
+                }
             }
         }
         let mut packed = true;
@@ -3440,7 +3519,7 @@ impl ZendCompile {
         let mut init = 0usize;
         for (i, item) in items.iter().enumerate() {
             let Some(item) = item else {
-                return Err(unsup());
+                return Err(cerr("Cannot use empty array elements in arrays", line));
             };
             if item.unpack {
                 // `ZEND_AST_UNPACK`: the value, an empty `ZEND_INIT_ARRAY`
@@ -3969,7 +4048,12 @@ impl ZendCompile {
                     n @ (Znode::Tmp(_) | Znode::Const(_)) if mode == FETCH_FUNC_ARG => {
                         return Ok(n)
                     }
-                    _ => return Err(unsup()),
+                    _ => {
+                        return Err(cerr(
+                            "Cannot use result of built-in function in write context",
+                            e.span.line,
+                        ))
+                    }
                 };
                 if mode != FETCH_FUNC_ARG {
                     self.line = e.span.line;
@@ -4020,7 +4104,16 @@ impl ZendCompile {
             // is a compile error: "Cannot use temporary expression in write
             // context".)
             _ if mode == FETCH_FUNC_ARG => self.compile_expr(e),
-            _ => Err(unsup()),
+            ExprKind::Prop { nullsafe: true, .. } | ExprKind::MethodCall { nullsafe: true, .. } => {
+                Err(cerr(
+                    "Cannot take reference of a nullsafe chain",
+                    e.span.line,
+                ))
+            }
+            _ => Err(cerr(
+                "Cannot use temporary expression in write context",
+                e.span.line,
+            )),
         }
     }
 
@@ -4508,6 +4601,9 @@ impl ZendCompile {
             {
                 false
             }
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
+                return Err(cerr("Cannot re-assign $this", target.span.line));
+            }
             _ => return Err(unsup()),
         };
         let orig_mode = std::mem::replace(&mut self.memoize_mode, MEMOIZE_COMPILE);
@@ -4796,7 +4892,7 @@ impl ZendCompile {
                 // compiler's error.)
                 if let Znode::Const(v) = &node {
                     let Some(name) = v.as_str() else {
-                        return Err(unsup());
+                        return Err(cerr("Illegal class name", e.span.line));
                     };
                     let bytes = name.as_bytes();
                     let lc = bytes.to_ascii_lowercase();
@@ -5188,7 +5284,12 @@ impl ZendCompile {
                         self.func_arg = false;
                         n?
                     }
-                    ExprKind::Prop { nullsafe: true, .. } => return Err(unsup()),
+                    ExprKind::Prop { nullsafe: true, .. } => {
+                        return Err(cerr(
+                            "Cannot take reference of a nullsafe chain",
+                            value.span.line,
+                        ));
+                    }
                     _ => self.compile_send_ref_var(value)?.ok_or_else(|| unsup())?,
                 };
                 // `zend_compile_list_assign`: no cursor move — `MAKE_REF`
@@ -5502,12 +5603,20 @@ impl ZendCompile {
         if let Some(n) = &self.closure_name_override {
             return n.clone();
         }
+        if let Some(owner) = &self.attr_owner {
+            return ZStr::from(format!("{{closure:{owner}:{line}}}"));
+        }
+        let fn_name = if self.const_expr {
+            self.function_const.as_ref().unwrap_or(&self.function_name)
+        } else {
+            &self.function_name
+        };
         let (scope, name, call): (&[u8], &[u8], bool) = if self.in_closure {
-            (b"", self.function_name.as_bytes(), false)
-        } else if !self.is_main && !self.function_name.is_empty() {
+            (b"", fn_name.as_bytes(), false)
+        } else if !self.is_main && !fn_name.is_empty() {
             match &self.class_name {
-                Some(c) => (c.as_bytes(), self.function_name.as_bytes(), true),
-                None => (b"", self.function_name.as_bytes(), true),
+                Some(c) => (c.as_bytes(), fn_name.as_bytes(), true),
+                None => (b"", fn_name.as_bytes(), true),
             }
         } else {
             (
@@ -5738,11 +5847,10 @@ impl ZendCompile {
         loop {
             match &cur.kind {
                 ExprKind::Dim { base, index } => {
-                    chain.push((
-                        Seg::Dim(index.as_deref().ok_or_else(|| unsup())?),
-                        cur.span.line,
-                        false,
-                    ));
+                    let Some(idx) = index.as_deref() else {
+                        return Err(cerr("Cannot use [] for reading", cur.span.line));
+                    };
+                    chain.push((Seg::Dim(idx), cur.span.line, false));
                     cur = base;
                 }
                 ExprKind::Prop {
@@ -6930,7 +7038,23 @@ impl ZendCompile {
             .iter()
             .any(|(n, _)| n.as_bytes() == lc.as_bytes())
         {
-            return Err(unsup());
+            let prev = self
+                .record
+                .functions
+                .iter()
+                .find(|r| !r.nested && r.lc == lc.as_bytes())
+                .map_or(0, |r| r.line);
+            let file = self
+                .filename
+                .as_ref()
+                .map_or_else(String::new, ZStr::to_string_lossy);
+            let dname = String::from_utf8_lossy(&name);
+            return Err(cerr(
+                format!(
+                    "Cannot redeclare function {dname}() (previously declared in {file}:{prev})"
+                ),
+                d.span.line,
+            ));
         }
         let mut f = ZendCompile {
             ns: self.ns.clone(),
@@ -7120,6 +7244,51 @@ impl ZendCompile {
     ///
     /// # Errors
     /// [`Unsupported`] for what is not ported yet.
+    /// Compiles a constant expression directly on C's ops without any
+    /// pre-built legacy closure lookup table (`decl_builder` / `DeclMeta`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_const_expr_standalone(
+        e: &Expr,
+        ns: NsCtx,
+        filename: ZStr,
+        class: Option<(ZStr, bool)>,
+        strict_types: bool,
+        in_closure: bool,
+        prop_name: Option<ZStr>,
+        function_name: ZStr,
+        method_const: ZStr,
+        attr_owner: Option<String>,
+    ) -> R<ZendCompile> {
+        let mut f = ZendCompile {
+            ns,
+            strict_types,
+            closure_decl: None,
+            in_closure,
+            prop_name,
+            function_const: Some(function_name),
+            method_const: Some(method_const),
+            attr_owner,
+            const_expr: true,
+            filename: Some(filename),
+            class_lc: class
+                .as_ref()
+                .map(|(n, _)| n.as_bytes().to_ascii_lowercase()),
+            in_trait: class.as_ref().is_some_and(|(_, t)| *t),
+            class_name: class.map(|(n, _)| n),
+            this_ok: false,
+            ..ZendCompile::default()
+        };
+        f.line = e.span.line;
+        let n = f.compile_expr(e)?;
+        f.line = e.span.line;
+        f.emit_op(op::RETURN, n, Znode::Unused, false);
+        f.emit_final_return(false);
+        f.resolve_brk_cont()?;
+        #[allow(clippy::cast_possible_truncation)]
+        f.const_expr_ranges.push((0, f.ops.len() as u32));
+        Ok(f)
+    }
+
     #[allow(clippy::too_many_arguments)] // the compile context of a constant expression
     pub fn compile_const_expr(
         e: &Expr,
@@ -7464,10 +7633,11 @@ impl ZendCompile {
         self.line = s.span.line;
         match &s.kind {
             StmtKind::Label(id) => {
-                // `zend_compile_label` ("Label '%s' already defined": the old
-                // compiler's error).
                 if self.labels.iter().any(|(n, _, _)| **n == *id.name) {
-                    return Err(unsup());
+                    return Err(cerr(
+                        format!("Label '{}' already defined", id.as_str_lossy()),
+                        s.span.line,
+                    ));
                 }
                 self.labels.push((
                     id.name.to_vec(),
@@ -7973,7 +8143,10 @@ impl ZendCompile {
                         .iter()
                         .any(|k| name.eq_ignore_ascii_case(k))
                     {
-                        return Err(unsup());
+                        return Err(cerr(
+                            format!("Cannot redeclare constant '{}'", c.name.as_str_lossy()),
+                            c.span.line,
+                        ));
                     }
                     let Some(v) = self.eval_const_expr(&c.value) else {
                         // A value that stays a constant expression (C: an
@@ -8065,12 +8238,14 @@ impl ZendCompile {
                 // reference), `ZEND_RETURN_BY_REF` marked for a call
                 // (`ZEND_RETURNS_FUNCTION`) or a value (`ZEND_RETURNS_VALUE`).
                 let has_finally = self.loop_vars.iter().any(|l| l.opcode == op::FAST_CALL);
-                // (A nullsafe chain is a compile error: "Cannot take
-                // reference of a nullsafe chain".)
-                if e.as_ref()
-                    .is_some_and(|e| matches!(e.kind, ExprKind::MethodCall { nullsafe: true, .. }))
+                if let Some(re) = e
+                    .as_ref()
+                    .filter(|e| matches!(e.kind, ExprKind::MethodCall { nullsafe: true, .. }))
                 {
-                    return Err(unsup());
+                    return Err(cerr(
+                        "Cannot take reference of a nullsafe chain",
+                        re.span.line,
+                    ));
                 }
                 let is_call = |e: &Expr| {
                     matches!(
@@ -8095,7 +8270,10 @@ impl ZendCompile {
                         | ExprKind::StaticProp { .. }
                         | ExprKind::Prop { .. } => {
                             if matches!(e.kind, ExprKind::Prop { nullsafe: true, .. }) {
-                                return Err(unsup());
+                                return Err(cerr(
+                                    "Cannot take reference of a nullsafe chain",
+                                    e.span.line,
+                                ));
                             }
                             match self.compile_send_ref_var(e)? {
                                 Some(v) => (v, 0),
@@ -8174,12 +8352,39 @@ impl ZendCompile {
         let Some(rt) = self.return_type else {
             return Ok(());
         };
+        let what = if self.class_lc.is_some() && !self.in_closure {
+            "method"
+        } else {
+            "function"
+        };
         if rt.void {
             if has_expr {
-                return Err(unsup());
+                let hint = if matches!(n, Znode::Const(v) if v.is_null()) {
+                    " (did you mean \"return;\" instead of \"return null;\"?)"
+                } else {
+                    ""
+                };
+                return Err(cerr(
+                    format!("A void {what} must not return a value{hint}"),
+                    line,
+                ));
             }
-        } else if rt.never || !has_expr {
-            return Err(unsup());
+        } else if rt.never {
+            return Err(cerr(
+                format!("A never-returning {what} must not return"),
+                line,
+            ));
+        } else if !has_expr {
+            let allows_null = rt.mixed || (rt.mask & (1 << php_runtime::ty::NULL)) != 0;
+            let hint = if allows_null {
+                " (did you mean \"return null;\" instead of \"return;\"?)"
+            } else {
+                ""
+            };
+            return Err(cerr(
+                format!("A {what} with return type must return a value{hint}"),
+                line,
+            ));
         } else if !rt.mixed {
             let elide = matches!(&*n, Znode::Const(v) if (rt.mask >> v.ty()) & 1 != 0);
             if !elide {
@@ -8294,9 +8499,12 @@ impl ZendCompile {
                 self.func_arg = false;
                 match r? {
                     Znode::Var(v) => Znode::Var(v),
-                    // ("Cannot use result of built-in function in
-                    // write context": the old compiler's error.)
-                    _ => return Err(unsup()),
+                    _ => {
+                        return Err(cerr(
+                            "Cannot use result of built-in function in write context",
+                            value.span.line,
+                        ));
+                    }
                 }
             }
             _ => return Err(unsup()),
@@ -8399,7 +8607,7 @@ impl ZendCompile {
         // expression" (`zend_compile_call_common`), the old compiler's
         // compile error.
         if args.is_partial() {
-            return Err(unsup());
+            return Err(cerr("Cannot create Closure for new expression", line));
         }
         // `zend_compile_class_ref`: a name (a literal), `self`/`parent`/
         // `static` (an unused `op1` holding the fetch type), or an
@@ -8597,7 +8805,12 @@ impl ZendCompile {
         self.line = name_line;
         // A constant name (`$o->{'m'}()`): a string, as a literal one.
         let const_name: Option<Vec<u8>> = match &method {
-            Some(Znode::Const(v)) => Some(v.as_str().ok_or_else(|| unsup())?.as_bytes().to_vec()),
+            Some(Znode::Const(v)) => Some(
+                v.as_str()
+                    .ok_or_else(|| cerr("Method name must be a string", name_line))?
+                    .as_bytes()
+                    .to_vec(),
+            ),
             _ => id.map(|id| id.name.to_vec()),
         };
         let method = if const_name.is_some() { None } else { method };
@@ -8698,11 +8911,46 @@ impl ZendCompile {
         args: &php_parser::ast::ArgList,
         line: u32,
     ) -> R<Znode> {
-        // `parent::$p::get(...)`, `parent::$p::get(?)`: "Cannot create
-        // Closure for parent property hook call", the old compiler's
-        // compile error.
+        let kname = if set { "set" } else { "get" };
+        match &self.prop_name {
+            None => {
+                return Err(cerr(
+                    format!(
+                        "Must not use parent::${}::{kname}() outside a property hook",
+                        prop.to_string_lossy()
+                    ),
+                    line,
+                ));
+            }
+            Some(hp) if hp.as_bytes() != prop.as_bytes() => {
+                return Err(cerr(
+                    format!(
+                        "Must not use parent::${}::{kname}() in a different property (${})",
+                        prop.to_string_lossy(),
+                        hp.to_string_lossy()
+                    ),
+                    line,
+                ));
+            }
+            Some(_) => {
+                let cur = self.function_name.to_string_lossy();
+                if !cur.ends_with(&format!("::{kname}")) {
+                    let other = if set { "get" } else { "set" };
+                    return Err(cerr(
+                        format!(
+                            "Must not use parent::${}::{kname}() in a different property hook ({other})",
+                            prop.to_string_lossy()
+                        ),
+                        line,
+                    ));
+                }
+            }
+        }
         if args.is_partial() {
-            return Err(unsup());
+            return Err(cerr(
+                "Cannot create Closure for parent property hook call",
+                line,
+            ));
         }
         let (at, _) = self.emit_op(
             op::INIT_PARENT_PROPERTY_HOOK_CALL,
@@ -9186,9 +9434,8 @@ impl ZendCompile {
                         arg_name = Some(name);
                     }
                 }
-                // ("Variadic placeholder must be last".)
                 if uses_variadic_placeholder {
-                    return Err(unsup());
+                    return Err(cerr("Variadic placeholder must be last", arg.span.line));
                 }
             } else {
                 let variadic = arg.kind == ArgKind::VariadicPlaceholder;
@@ -9891,7 +10138,13 @@ impl ZendCompile {
             .iter()
             .any(|k| name.eq_ignore_ascii_case(k))
         {
-            return Err(unsup());
+            return Err(cerr(
+                format!(
+                    "Cannot use \"{}\" as class name, as it is reserved",
+                    String::from_utf8_lossy(name)
+                ),
+                n.span.line,
+            ));
         }
         Ok(self.ns.resolve_class_name(n))
     }
@@ -9975,8 +10228,12 @@ impl ZendCompile {
             let mut opnum_catch = 0;
             for (j, class) in c.types.iter().enumerate() {
                 let is_last_class = j + 1 == c.types.len();
-                // `zend_resolve_class_name_ast` (`self`, `parent`, `static`
-                // are not ported yet).
+                if class.is_special("self")
+                    || class.is_special("parent")
+                    || class.is_special("static")
+                {
+                    return Err(cerr("Bad class name in the catch statement", c.span.line));
+                }
                 let resolved = self.plain_class_name(class)?;
                 let name: &[u8] = &resolved;
                 opnum_catch = self.ops.len();
@@ -10068,10 +10325,11 @@ impl ZendCompile {
     /// bodies.
     #[allow(clippy::cast_possible_truncation)]
     fn compile_switch(&mut self, subject: &Expr, cases: &[php_parser::ast::SwitchCase]) -> R<()> {
-        // (`case x;` is deprecated, the old compiler's notice; more than
-        // one `default` is its compile error.)
-        if cases.iter().filter(|c| c.cond.is_none()).count() > 1 {
-            return Err(unsup());
+        if let Some(second) = cases.iter().filter(|c| c.cond.is_none()).nth(1) {
+            return Err(cerr(
+                "Switch statements may only contain one default clause",
+                second.span.line,
+            ));
         }
         let expr = self.compile_expr(subject)?;
         self.begin_loop(op::FREE, Some(&expr));
@@ -10214,9 +10472,11 @@ impl ZendCompile {
             .filter_map(|a| a.conds.as_ref())
             .map(Vec::len)
             .sum();
-        if arms.iter().filter(|a| a.conds.is_none()).count() > 1 {
-            // "Match expressions may only contain one default arm".
-            return Err(unsup());
+        if let Some(second) = arms.iter().filter(|a| a.conds.is_none()).nth(1) {
+            return Err(cerr(
+                "Match expressions may only contain one default arm",
+                second.span.line,
+            ));
         }
         let has_default = arms.iter().any(|a| a.conds.is_none());
         let can_jumptable = arms
@@ -10497,7 +10757,7 @@ impl ZendCompile {
             return Err(unsup());
         };
         if !self.handle_loops_and_finally(depth) {
-            return Err(unsup());
+            return Err(cerr("jump out of a finally block is disallowed", self.line));
         }
         // (`continue` targeting a `switch` is `break`: the switch's
         // `cont` is its end. "\"continue\" targeting switch is equivalent
@@ -10661,7 +10921,10 @@ impl ZendCompile {
             .iter()
             .find(|(n, _, _)| n.as_slice() == label.as_bytes())
         else {
-            return Err(unsup());
+            return Err(cerr(
+                format!("'goto' to undefined label '{}'", label.to_string_lossy()),
+                o.lineno,
+            ));
         };
         // (`zval_ptr_dtor_str(label); ZVAL_NULL(label)`: the literal stays.)
         self.literals[o.op2 as usize] = Value::Null;
@@ -10669,8 +10932,10 @@ impl ZendCompile {
         let mut current = (o.extended_value != u32::MAX).then_some(o.extended_value as usize);
         while current != dest_brk {
             let Some(c) = current else {
-                // "'goto' into loop or switch statement is disallowed".
-                return Err(unsup());
+                return Err(cerr(
+                    "'goto' into loop or switch statement is disallowed",
+                    o.lineno,
+                ));
             };
             if self.brk_cont[c].start >= 0 {
                 remove -= 1;
@@ -10678,7 +10943,7 @@ impl ZendCompile {
             current = self.brk_cont[c].parent;
         }
         // `zend_check_finally_breakout`: jumping into or out of a `finally`
-        // block is disallowed (let the old compiler report the compile error).
+        // block is disallowed.
         // `tc.finally_end` is the `FAST_RET` op index, so an empty `finally`
         // block (`finally_op == finally_end`) still spans `finally_op..=finally_end`.
         for tc in &self.try_catch {
@@ -10686,8 +10951,15 @@ impl ZendCompile {
                 continue;
             }
             let in_fin = |op: u32| op >= tc.finally_op && op <= tc.finally_end;
-            if in_fin(at as u32) != in_fin(dest_op) {
-                return Err(unsup());
+            let src_in = in_fin(at as u32);
+            let dst_in = in_fin(dest_op);
+            if src_in != dst_in {
+                let msg = if src_in {
+                    "jump out of a finally block is disallowed"
+                } else {
+                    "jump into a finally block is disallowed"
+                };
+                return Err(cerr(msg, o.lineno));
             }
         }
         // A `try` with `finally` the `goto` is in and its label too: its
@@ -13248,7 +13520,7 @@ fn parent_hook_call_of(class: &php_parser::ast::ClassRef, method: &[u8]) -> Opti
     };
     let ExprKind::StaticProp {
         class,
-        name: VarName::Name(prop),
+        name: prop,
         parenthesized: false,
     } = &e.kind
     else {
@@ -13260,7 +13532,18 @@ fn parent_hook_call_of(class: &php_parser::ast::ClassRef, method: &[u8]) -> Opti
     {
         return None;
     }
-    Some((ZStr::from(&prop.name[..]), set))
+    let prop_name = match prop {
+        VarName::Name(prop) => ZStr::from(&prop.name[..]),
+        VarName::Expr(expr) => match &expr.kind {
+            ExprKind::Int(i) => ZStr::from(i.to_string()),
+            ExprKind::Float(f) => Value::Float(*f)
+                .to_zstr(&mut php_runtime::CollectingContext::new())
+                .ok()?,
+            ExprKind::String(s) => ZStr::from(&s[..]),
+            _ => return None,
+        },
+    };
+    Some((prop_name, set))
 }
 
 /// A property hook as the method it compiles to
@@ -13592,7 +13875,7 @@ mod tests {
     fn what_is_not_ported_is_unsupported() {
         // `new A(?)`: refused (the declarations compiler raises "Cannot
         // create Closure for new expression" before this compile).
-        assert_eq!(compile("<?php new A(?);").err(), Some(Unsupported));
+        assert!(compile("<?php new A(?);").is_err());
         // Ported since: a nullsafe read, a static property bound by
         // reference.
         assert!(compile("<?php $a?->b;").is_ok());
@@ -13754,9 +14037,9 @@ mod tests {
         // "Cannot create Closure for new expression", "Cannot combine
         // nullsafe operator with Closure creation": the old compiler's
         // errors. (Unpacking in one is the parser's.)
-        assert_eq!(compile("<?php $f = new A(?);").err(), Some(Unsupported));
-        assert_eq!(compile("<?php $f = $o?->m(?);").err(), Some(Unsupported));
-        assert_eq!(compile("<?php $f = $o?->p->m(?);").err(), Some(Unsupported));
+        assert!(compile("<?php $f = new A(?);").is_err());
+        assert!(compile("<?php $f = $o?->m(?);").is_err());
+        assert!(compile("<?php $f = $o?->p->m(?);").is_err());
     }
 }
 
