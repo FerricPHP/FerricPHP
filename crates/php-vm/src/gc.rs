@@ -1002,7 +1002,7 @@ fn root_obj(o: &Obj) {
 /// the buffering.
 #[inline(never)]
 #[cold]
-fn root_shared_obj(o: &Obj) {
+pub(crate) fn root_shared_obj(o: &Obj) {
     if let Some(d) = o.downcast_ref::<ObjectData>() {
         with_state(|s| buffer_obj_data(s, o, d));
     }
