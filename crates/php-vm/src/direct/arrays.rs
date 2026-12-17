@@ -229,14 +229,25 @@ fn array_fill_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let &[Kind::Array(keys), _] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
-    let mut out = HashTable::with_capacity(keys.len());
+    if keys.is_empty() {
+        return Some(Value::Array(ZArray::new()));
+    }
+    let val = args[1];
+    let mut out = if keys
+        .values()
+        .next()
+        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)))
+    {
+        HashTable::with_capacity(keys.len())
+    } else {
+        HashTable::with_capacity_mixed(keys.len())
+    };
     for k in keys.values() {
-        let key = match (&k, k.kind()) {
-            (_, Kind::Int(i)) => ArrayKey::Int(*i),
-            (_, Kind::Str(s)) => ArrayKey::from_zstr(s),
+        match k.kind() {
+            Kind::Int(i) => out.add_int_if_absent(*i, val),
+            Kind::Str(s) => out.add_sym_if_absent(s, val),
             _ => return None,
-        };
-        let _ = out.add(key, Value::clone(args[1]));
+        }
     }
     Some(Value::Array(ZArray::from_table(out)))
 }
@@ -410,6 +421,59 @@ fn plain(v: &Value, depth: usize) -> bool {
         Kind::Array(a) => depth > 0 && a.values().all(|e| plain(e, depth - 1)),
         _ => true,
     }
+}
+
+/// Whether `v` holds neither a reference nor an object within `depth` levels
+/// (objects cast via `Vm` properties in `array_merge_recursive`).
+fn plain_scalars(v: &Value, depth: usize) -> bool {
+    match v.kind() {
+        Kind::Reference(_) | Kind::Object(_) => false,
+        Kind::Array(a) => depth > 0 && a.values().all(|e| plain_scalars(e, depth - 1)),
+        _ => true,
+    }
+}
+
+pub(super) fn array_merge_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.is_empty() {
+        return Some(Value::Array(ZArray::new()));
+    }
+    if args.len() <= 4 {
+        let mut all_packed_clean = true;
+        let mut total = 0usize;
+        let mut tables_opt: [Option<&ZArray>; 4] = [None; 4];
+        for (slot, a) in tables_opt.iter_mut().zip(args) {
+            let Some(t) = a.as_array() else {
+                return None;
+            };
+            if !plain_scalars(a, REPLACE_DEPTH) {
+                return None;
+            }
+            if !t.is_packed() || !t.is_without_holes() {
+                all_packed_clean = false;
+            }
+            total = total.checked_add(t.len())?;
+            *slot = Some(t);
+        }
+        if all_packed_clean {
+            let first = tables_opt[0]?;
+            let mut tables: [&HashTable; 4] = [first.table(); 4];
+            for (dst, src) in tables.iter_mut().zip(&tables_opt[..args.len()]) {
+                *dst = (*src)?.table();
+            }
+            return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
+                total,
+                tables[..args.len()].iter().copied(),
+            ))));
+        }
+    }
+    let owned = owned_arrays(args)?;
+    let owned = &owned[..args.len()];
+    if !owned.iter().all(|v| plain_scalars(v, REPLACE_DEPTH)) {
+        return None;
+    }
+    let mut ctx = CollectingContext::new();
+    let r = sa::merge::array_merge_recursive(&mut ctx, owned).ok()?;
+    ctx.diagnostics.is_empty().then_some(Value::Array(r))
 }
 
 fn array_replace_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {

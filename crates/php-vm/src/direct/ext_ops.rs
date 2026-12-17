@@ -156,4 +156,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"addcslashes", super::strings::addcslashes),
     (b"convert_uuencode", super::strings::convert_uuencode),
     (b"unpack", super::text::unpack),
+    (b"array_merge_recursive", super::arrays::array_merge_recursive),
 ];

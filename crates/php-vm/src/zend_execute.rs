@@ -14186,6 +14186,58 @@ unsafe fn zend_icall_array_filter(
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
     unsafe {
+        if (n == 1 || (n == 2 && (*slots.add(1)).is_null()))
+            && (*slots).ty_in(php_runtime::tymask::ARRAY)
+        {
+            if let php_runtime::Kind::Array(input) = (*slots).kind() {
+                if input.is_empty() {
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::new())));
+                }
+                let input = input.clone();
+                let res: VmResult<Value> = (|| {
+                    let mut out = if input.is_packed() {
+                        php_runtime::HashTable::with_capacity(input.len().min(64))
+                    } else {
+                        php_runtime::HashTable::with_capacity_mixed(input.len().min(64))
+                    };
+                    if input.is_packed() {
+                        for pos in 0..input.used() {
+                            let Some((v, _)) = input.entry_at(pos) else {
+                                continue;
+                            };
+                            if icall_is_true(vm, v)? {
+                                let key = i64::from(pos);
+                                if out.next_index() == key {
+                                    let _ = out.push(icall_copy_elem(v));
+                                } else {
+                                    out.insert_int(key, icall_copy_elem(v));
+                                }
+                            }
+                        }
+                    } else {
+                        for (k, v) in &input {
+                            if icall_is_true(vm, v)? {
+                                match k.kind() {
+                                    php_runtime::KeyRef::Int(i) => {
+                                        out.insert_int(*i, icall_copy_elem(v));
+                                    }
+                                    php_runtime::KeyRef::Str(s) => {
+                                        out.insert_str_raw(s.clone(), icall_copy_elem(v));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(Value::Array(php_runtime::ZArray::from_table(out)))
+                })();
+                Vm::free_icall_slots(slots, n);
+                return Some(match res {
+                    Ok(v) => icall_finish(vm, v),
+                    Err(e) => Err(e),
+                });
+            }
+        }
         if n == 2 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
                 if let Some((oa, this_word, has_this)) =

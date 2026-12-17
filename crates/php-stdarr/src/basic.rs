@@ -785,6 +785,9 @@ pub fn array_reverse(array: &HashTable, preserve_keys: bool) -> ZArray {
     let packed = array.is_packed();
     // A list without its keys kept gives a list, filled to size.
     if packed && !preserve_keys {
+        if array.is_without_holes() {
+            return array.reverse_packed();
+        }
         return ZArray::from_list_sized(array.len(), array.values().rev().map(copy_elem));
     }
     let mut out = HashTable::with_capacity(array.len());
@@ -838,13 +841,7 @@ pub fn array_slice(
         // from `pos`), not reached by walking the elements before it.
         if array.is_without_holes() {
             let end = skip.saturating_add(take).min(array.len());
-            return ZArray::from_list_sized(
-                take,
-                (skip..end).filter_map(|p| {
-                    let (v, _) = array.entry_at(u32::try_from(p).ok()?)?;
-                    Some(copy_elem(v))
-                }),
-            );
+            return array.slice_packed(skip, end.saturating_sub(skip));
         }
         return ZArray::from_list_sized(take, array.values().skip(skip).take(take).map(copy_elem));
     }

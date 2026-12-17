@@ -2639,6 +2639,121 @@ impl HashTable {
     /// `zend_hash_add` / `zend_hash_index_add`: stores the element unless
     /// the key is taken. Returns whether it was stored.
     #[inline]
+    /// Slices `take` elements starting at `skip` from a hole-free packed table
+    /// (`array_slice`), using one allocation and a contiguous copy + refcount pass.
+    #[must_use]
+    pub fn slice_packed(&self, skip: usize, take: usize) -> ZArray {
+        debug_assert!(self.is_packed() && self.is_without_holes());
+        if take == 0 {
+            return ZArray::new();
+        }
+        debug_assert!(skip + take <= self.used as usize);
+        let mut t = HashTable::new();
+        let cap = size_for(take);
+        t.packed_resize(cap);
+        // SAFETY: `skip + take <= self.used`; `t` has `cap >= take` packed slots.
+        unsafe {
+            let src = self.data.as_ptr().add(skip * 16);
+            let dst = t.data.as_ptr();
+            if self.flags & IMMUTABLE_LEAF != 0 {
+                ptr::copy_nonoverlapping(src, dst, take * 16);
+                t.flags |= IMMUTABLE_LEAF;
+            } else {
+                dup_packed_elements(src, dst, take, self);
+            }
+            t.used = take as u32;
+            t.count = take as u32;
+            t.next_free = take as i64;
+        }
+        ZArray::from_table(t)
+    }
+
+    /// Reverses a hole-free packed table (`array_reverse($a, false)`), using
+    /// one allocation and a direct reverse copy + refcount bump.
+    #[must_use]
+    pub fn reverse_packed(&self) -> ZArray {
+        debug_assert!(self.is_packed() && self.is_without_holes());
+        let n = self.used as usize;
+        if n == 0 {
+            return ZArray::new();
+        }
+        let mut t = HashTable::new();
+        t.packed_resize(size_for(n));
+        // SAFETY: `self` has `n` initialised packed slots; `t` has `cap >= n`.
+        unsafe {
+            let src = self.data.as_ptr();
+            let dst = t.data.as_ptr();
+            if self.flags & IMMUTABLE_LEAF != 0 {
+                for i in 0..n {
+                    ptr::copy_nonoverlapping(src.add((n - 1 - i) * 16), dst.add(i * 16), 16);
+                }
+                t.flags |= IMMUTABLE_LEAF;
+            } else {
+                for i in 0..n {
+                    let s = src.add((n - 1 - i) * 16);
+                    let d = dst.add(i * 16);
+                    ptr::copy_nonoverlapping(s, d, 16);
+                    let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+                    if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                        if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, self) {
+                            // Unwrapped lone reference already copied its target.
+                        } else {
+                            let rc = s.cast::<*mut u32>().read();
+                            *rc = (*rc).wrapping_add(1);
+                        }
+                    }
+                }
+            }
+            t.used = n as u32;
+            t.count = n as u32;
+            t.next_free = n as i64;
+        }
+        ZArray::from_table(t)
+    }
+
+    /// Single-probe add for integer key `k`: clones and inserts `value` only
+    /// when `k` is not already present (`zend_hash_index_add`).
+    #[inline]
+    pub fn add_int_if_absent(&mut self, k: i64, value: &Value) {
+        if self.is_packed() {
+            if (k as u64) < u64::from(self.used)
+                && unsafe { !(*self.slots().add(k as usize)).is_undef() }
+            {
+                return;
+            }
+            self.insert_int(k, value.clone());
+            return;
+        }
+        if self.find_int(k).is_null() {
+            // SAFETY: key is absent in hash mode.
+            unsafe { self.append(k as u64, 0, value.clone()) };
+            if k >= self.next_free {
+                self.next_free = k.saturating_add(1);
+            }
+        }
+    }
+
+    /// Single-probe symtable add for string key `s`: normalizes numeric string
+    /// keys, clones and inserts `value` only when the key is absent.
+    #[inline]
+    pub fn add_sym_if_absent(&mut self, s: &ZStr, value: &Value) {
+        if let Some(k) = numeric_key(s.as_bytes()) {
+            self.add_int_if_absent(k, value);
+            return;
+        }
+        let h = str_h(s);
+        if self.is_packed() {
+            self.ensure_hash();
+            // SAFETY: packed table had no string keys.
+            unsafe { self.append_str_ref(s, h, value.clone()) };
+            return;
+        }
+        if self.find_str(s, h).is_null() {
+            // SAFETY: key is absent.
+            unsafe { self.append_str_ref(s, h, value.clone()) };
+        }
+    }
+
     pub fn add(&mut self, key: impl Into<ArrayKey>, value: Value) -> bool {
         let key = key.into();
         if self.contains_key(&key) {
