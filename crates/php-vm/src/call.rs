@@ -1456,25 +1456,27 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let (kind, first_ref) = b.plain_call_known();
-        if kind != crate::func::PlainCall::Named {
+        let meta = b.direct_meta();
+        if meta.state != 1 {
             std::hint::cold_path();
             return None;
         }
-        let sig = b.signature();
-        if n < sig.required as usize || (b.flags & flags::VARIADIC == 0 && n > sig.params.len()) {
+        if n < meta.required as usize || n > meta.max_args as usize {
             std::hint::cold_path();
             return None;
         }
-        let table = b.accepts();
-        let tlen = table.len();
-        let last = table.last().copied().unwrap_or(u32::MAX);
-        let taken = if php_runtime::hint::expected(n <= first_ref) {
+        let first_ref = meta.first_ref as usize;
+        let taken = if php_runtime::hint::expected(n <= first_ref && meta.accepts_len != u8::MAX) {
             let mut ok = true;
             let mut i = 0;
+            let alen = meta.accepts_len as usize;
             while i < n {
                 let v = &sent[i];
-                let mask = if i < tlen { table[i] } else { last };
+                let mask = if i < alen {
+                    meta.accepts_inline[i]
+                } else {
+                    meta.accepts_last
+                };
                 if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
                     || !crate::func::accepted_param(v, mask, b, i)
                 {
@@ -1485,37 +1487,57 @@ impl Vm {
             }
             ok
         } else {
-            // Calls with already-referenced by-ref arguments (`preg_match`,
-            // `preg_match_all`, `ksort`, `usort`, `str_replace(..., &$count)`):
-            // accept directly on `ExecuteData` when every by-ref slot holds an
-            // untyped `PhpRef` whose inner value satisfies the parameter mask.
-            let mut ok = true;
-            let mut i = 0;
-            while i < n {
-                let v = &sent[i];
-                let mask = if i < tlen { table[i] } else { last };
-                let (by_ref, prefer_ref) = b.param_ref_at(i);
-                let pass = if by_ref {
-                    if let Kind::Reference(r) = v.kind() {
-                        r.is_untyped()
-                            && r.with(|inner| crate::func::accepted_param(inner, mask, b, i))
-                    } else if prefer_ref {
+            let table = b.accepts();
+            let tlen = table.len();
+            let last = meta.accepts_last;
+            if n <= first_ref {
+                let mut ok = true;
+                let mut i = 0;
+                while i < n {
+                    let v = &sent[i];
+                    let mask = if i < tlen { table[i] } else { last };
+                    if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                        || !crate::func::accepted_param(v, mask, b, i)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    i += 1;
+                }
+                ok
+            } else {
+                // Calls with already-referenced by-ref arguments (`preg_match`,
+                // `preg_match_all`, `ksort`, `usort`, `str_replace(..., &$count)`):
+                // accept directly on `ExecuteData` when every by-ref slot holds an
+                // untyped `PhpRef` whose inner value satisfies the parameter mask.
+                let mut ok = true;
+                let mut i = 0;
+                while i < n {
+                    let v = &sent[i];
+                    let mask = if i < tlen { table[i] } else { last };
+                    let (by_ref, prefer_ref) = b.param_ref_at(i);
+                    let pass = if by_ref {
+                        if let Kind::Reference(r) = v.kind() {
+                            r.is_untyped()
+                                && r.with(|inner| crate::func::accepted_param(inner, mask, b, i))
+                        } else if prefer_ref {
+                            !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                                && crate::func::accepted_param(v, mask, b, i)
+                        } else {
+                            false
+                        }
+                    } else {
                         !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
                             && crate::func::accepted_param(v, mask, b, i)
-                    } else {
-                        false
+                    };
+                    if !pass {
+                        ok = false;
+                        break;
                     }
-                } else {
-                    !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                        && crate::func::accepted_param(v, mask, b, i)
-                };
-                if !pass {
-                    ok = false;
-                    break;
+                    i += 1;
                 }
-                i += 1;
+                ok
             }
-            ok
         };
         if !taken {
             std::hint::cold_path();
@@ -1527,13 +1549,9 @@ impl Vm {
         if self.magic_call_name.is_some() {
             self.magic_call_name = None;
         }
-        let upto = if b.flags & flags::VARIADIC != 0 {
-            sig.params.len().saturating_sub(1)
-        } else {
-            sig.params.len()
-        };
+        let upto = meta.upto as usize;
         crate::callstats::note_native(b.name.as_bytes());
-        let first_default = if n < upto && n >= sig.required as usize {
+        let first_default = if n < upto && n >= meta.required as usize {
             self.builtin_default(b, n)
         } else {
             None
@@ -1659,13 +1677,12 @@ impl Vm {
                 res
             }
         } else {
-            self.zend_icall_direct_pooled(b, slots, sent, n, upto, sig.required as usize, bare, first_default)
+            self.zend_icall_direct_pooled(b, slots, sent, n, upto, meta.required as usize, bare, first_default)
         };
-        if php_memlimit::is_pending() {
-            std::hint::cold_path();
+        if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
             r = self.oom_after_builtin(r);
         }
-        if r.is_ok() {
+        if r.is_ok() && php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             if let Err(e) = self.check_interrupt() {
                 r = Err(e);
             }
@@ -2999,7 +3016,7 @@ impl Vm {
     /// the builtin and its arguments (`#0 t.php(2): str_repeat('x', 100)`).
     #[cold]
     #[inline(never)]
-    fn oom_after_builtin(&mut self, r: VmResult<Value>) -> VmResult<Value> {
+    pub(crate) fn oom_after_builtin(&mut self, r: VmResult<Value>) -> VmResult<Value> {
         // Outside a script (request start-up parses the input through
         // natives, with no frame below theirs), the violation stays
         // pending for the VM to raise where the request fails.

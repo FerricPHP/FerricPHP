@@ -723,6 +723,43 @@ fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     let (sb, hay) = (sep.as_bytes(), s.as_bytes());
+    // Fast single-pass path for unbounded 2-arg `explode($sep, $s)`: avoids
+    // scanning `hay` twice (once for `occurrences` and once for `split_all`).
+    if limit == i64::MAX && hay.len() <= 4096 {
+        // Conservative upper bound: at most `hay.len() + 1` empty elements.
+        let max_pieces = hay.len() + 1;
+        if fits(max_pieces.saturating_mul(ELEM_EMPTY).saturating_add(hay.len())) {
+            let mut out = php_runtime::HashTable::with_capacity_packed(8);
+            if sb.len() == 1 {
+                let needle = sb[0];
+                let mut start = 0usize;
+                for i in 0..hay.len() {
+                    if hay[i] == needle {
+                        let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..i])));
+                        start = i + 1;
+                    }
+                }
+                if start == 0 {
+                    // No separator found: share the original string handle (`ZVAL_STR_COPY`).
+                    let _ = out.push(Value::Str(s.clone()));
+                } else {
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..])));
+                }
+            } else {
+                let mut start = 0usize;
+                while let Some(at) = search::memnstr(&hay[start..], sb) {
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..start + at])));
+                    start += at + sb.len();
+                }
+                if start == 0 {
+                    let _ = out.push(Value::Str(s.clone()));
+                } else {
+                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..])));
+                }
+            }
+            return Some(Value::Array(ZArray::from_table(out)));
+        }
+    }
     let pieces = occurrences(hay, sb) + 1;
     if !fits(pieces.saturating_mul(ELEM_EMPTY).saturating_add(hay.len())) {
         return None;

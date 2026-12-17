@@ -334,6 +334,42 @@ enum StubText {
 pub(crate) type ZendIcallFn =
     unsafe fn(&mut crate::vm::Vm, &Rc<Builtin>, *mut Value, usize) -> Option<VmResult<Value>>;
 
+/// Compact inline copy of a [`Builtin`]'s direct-call metadata, populated once
+/// on first [`Vm::zend_icall_direct_ex`] / [`zend_icall_resolve`] so every
+/// generic `ZEND_DO_ICALL` validates arity and up to 4 parameter masks without
+/// touching `OnceCell`s (`sig`, `accepts`, `plain_call_known`).
+#[derive(Clone, Copy)]
+pub(crate) struct DirectMeta {
+    /// 0 = uninitialized, 1 = plain Named fast path ok, 2 = ineligible.
+    pub(crate) state: u8,
+    pub(crate) required: u8,
+    /// `u8::MAX` when variadic or `> 254` params.
+    pub(crate) max_args: u8,
+    /// Non-variadic parameter count (`sig.params.len() - variadic`).
+    pub(crate) upto: u8,
+    /// First by-ref parameter index (`u8::MAX` if none).
+    pub(crate) first_ref: u8,
+    /// Valid entries in `accepts_inline` (0..=4; `u8::MAX` if >4 params).
+    pub(crate) accepts_len: u8,
+    /// Fallback mask for variadic args past `accepts_len`.
+    pub(crate) accepts_last: u32,
+    /// Inline parameter type masks for params `0..4`.
+    pub(crate) accepts_inline: [u32; 4],
+}
+
+impl DirectMeta {
+    pub(crate) const UNINIT: Self = Self {
+        state: 0,
+        required: 0,
+        max_args: 0,
+        upto: 0,
+        first_ref: u8::MAX,
+        accepts_len: 0,
+        accepts_last: u32::MAX,
+        accepts_inline: [u32::MAX; 4],
+    };
+}
+
 /// One builtin function or method (`zend_internal_function`).
 ///
 /// The parsed [`Signature`] is built on first use from the stub text
@@ -357,6 +393,8 @@ pub struct Builtin {
     /// Cached `DirectFn` pointer for `zend_icall_direct_fn`, filled once by
     /// `zend_icall_resolve` (eliminates `GROUPS[k/32][k%32]` table lookup).
     pub(crate) direct_fn: Cell<Option<crate::direct::DirectFn>>,
+    /// Packed inline metadata for `zend_icall_direct_ex` / `zend_icall_zero_arg`.
+    pub(crate) direct_meta: Cell<DirectMeta>,
     /// The parsed signature, once parsed.
     sig: OnceCell<Signature>,
     /// The stub text `sig` is parsed from.
@@ -553,6 +591,7 @@ impl Builtin {
             handler,
             zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
             direct_fn: Cell::new(None),
+            direct_meta: Cell::new(DirectMeta::UNINIT),
             sig: OnceCell::from(sig),
             text: StubText::None,
             plain: Cell::new(PLAIN_UNKNOWN),
@@ -573,6 +612,73 @@ impl Builtin {
         self.getter.set(Some(g));
     }
 
+    /// Packed direct-call metadata (`DirectMeta`), computed once on first use.
+    #[inline]
+    pub(crate) fn direct_meta(&self) -> DirectMeta {
+        let m = self.direct_meta.get();
+        if php_runtime::hint::expected(m.state != 0) {
+            return m;
+        }
+        self.compute_direct_meta()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compute_direct_meta(&self) -> DirectMeta {
+        let (kind, first_ref) = self.plain_call_known();
+        if kind != PlainCall::Named {
+            let m = DirectMeta {
+                state: 2,
+                ..DirectMeta::UNINIT
+            };
+            self.direct_meta.set(m);
+            return m;
+        }
+        let sig = self.signature();
+        let nparams = sig.params.len();
+        let variadic = self.flags & flags::VARIADIC != 0;
+        let max_args = if variadic || nparams >= usize::from(u8::MAX) {
+            u8::MAX
+        } else {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                nparams as u8
+            }
+        };
+        let upto = if variadic {
+            nparams.saturating_sub(1)
+        } else {
+            nparams
+        };
+        let table = self.accepts();
+        let accepts_last = table.last().copied().unwrap_or(u32::MAX);
+        let mut accepts_inline = [u32::MAX; 4];
+        let accepts_len = if table.len() <= 4 {
+            for (i, &mask) in table.iter().enumerate() {
+                accepts_inline[i] = mask;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                table.len() as u8
+            }
+        } else {
+            u8::MAX
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let m = DirectMeta {
+            state: 1,
+            required: sig.required.min(u32::from(u8::MAX)) as u8,
+            max_args,
+            upto: upto.min(usize::from(u8::MAX)) as u8,
+            first_ref: first_ref.min(usize::from(u8::MAX)) as u8,
+            accepts_len,
+            accepts_last,
+            accepts_inline,
+        };
+        self.direct_meta.set(m);
+        m
+    }
+
     /// A builtin whose signature is parsed from the static stub `text` on
     /// first use (`name` and `flags` come from the caller's scan of it).
     pub(crate) fn from_static_stub(
@@ -587,6 +693,7 @@ impl Builtin {
             handler,
             zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
             direct_fn: Cell::new(None),
+            direct_meta: Cell::new(DirectMeta::UNINIT),
             sig: OnceCell::new(),
             text: StubText::Static(text),
             plain: Cell::new(PLAIN_UNKNOWN),
@@ -609,6 +716,7 @@ impl Builtin {
             handler,
             zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
             direct_fn: Cell::new(None),
+            direct_meta: Cell::new(DirectMeta::UNINIT),
             sig: OnceCell::new(),
             text: StubText::Owned(text.into()),
             plain: Cell::new(PLAIN_UNKNOWN),
@@ -630,6 +738,7 @@ impl Builtin {
             // Depend on the name.
             zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
             direct_fn: Cell::new(None),
+            direct_meta: Cell::new(DirectMeta::UNINIT),
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
