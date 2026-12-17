@@ -56,6 +56,7 @@ fn clear_user_class(c: &crate::class::Class) {
         k.value.clear_with(|| None);
     }
     c.defaults.clear_with(|| None);
+    c.clear_defaults_raw();
     c.enum_cases.clear_with(Default::default);
 }
 
@@ -80,6 +81,7 @@ fn reset_internal_class(c: &crate::class::Class) {
         k.value.clear_with(|| None);
     }
     c.defaults.clear_with(|| None);
+    c.clear_defaults_raw();
     c.enum_cases.clear_with(Default::default);
 }
 

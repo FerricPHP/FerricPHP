@@ -626,6 +626,11 @@ pub struct Class {
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
     pub defaults: ResetCell<Option<Vec<Value>>>,
+    /// Borrow-free snapshot of `defaults` (`(ptr, len, all_plain)`): `ptr` is
+    /// null until `defaults` is populated (non-null dangling for 0 properties),
+    /// and `all_plain` is true when every default is non-refcounted so
+    /// `new_defaults_plain` can copy slots with a single `memcpy`.
+    pub defaults_raw: Cell<(*const Value, usize, bool)>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.
@@ -657,6 +662,31 @@ impl fmt::Debug for Class {
 }
 
 impl Class {
+    /// Refreshes [`Self::defaults_raw`] from [`Self::defaults`].
+    #[inline]
+    pub(crate) fn sync_defaults_raw(&self) {
+        let d = self.defaults.borrow();
+        if let Some(v) = d.as_deref() {
+            let ptr = if v.is_empty() {
+                std::ptr::NonNull::<Value>::dangling().as_ptr()
+            } else {
+                v.as_ptr()
+            };
+            let all_plain = v.iter().all(|x| !x.is_refcounted());
+            self.defaults_raw.set((ptr, v.len(), all_plain));
+        } else {
+            self.defaults_raw.set((std::ptr::null(), 0, false));
+        }
+    }
+
+    /// Clears [`Self::defaults_raw`] when [`Self::defaults`] is cleared.
+    #[inline]
+    pub(crate) fn clear_defaults_raw(&self) {
+        if !self.defaults_raw.get().0.is_null() {
+            self.defaults_raw.set((std::ptr::null(), 0, false));
+        }
+    }
+
     /// Whether this is an interface.
     pub fn is_interface(&self) -> bool {
         self.flags & cflags::INTERFACE != 0

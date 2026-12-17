@@ -3646,6 +3646,7 @@ fn build_class(
         implicit_abstract: std::cell::OnceCell::new(),
         magic,
         defaults: crate::class::ResetCell::new(None),
+        defaults_raw: Cell::new((std::ptr::null(), 0, false)),
         backing: decl.backing,
         enum_cases: crate::class::ResetCell::new(NameMap::default()),
         decl: Some(decl.clone()),
@@ -3829,6 +3830,7 @@ impl FreshState {
             }
         }
         cls.defaults.restore_with(|| self.defaults.clone());
+        cls.sync_defaults_raw();
         cls.enum_cases.restore_with(NameMap::default);
         // Its trait methods' copies (`zend_add_trait_method`) are its own
         // code: their caches and static variables start the request empty,

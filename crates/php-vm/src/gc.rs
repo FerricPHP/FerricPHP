@@ -360,22 +360,20 @@ impl RootBuffer {
     /// returns its slot (`gc_possible_root`: a slot from the unused list or
     /// the next one, and the index recorded for the object).
     #[inline]
-    fn insert_new(&mut self, o: &Obj, handle: u32) -> usize {
+    fn insert_new_with_data(&mut self, o: &Obj, d: &ObjectData) -> usize {
         let i = self.fetch();
-        let d = o.downcast_ref::<ObjectData>();
+        let handle = d.handle.get();
         if let Some(slot) = self.slots.get_mut(i) {
             *slot = Some(Root {
                 weak: o.downgrade(),
                 handle,
-                data: d.map_or(std::ptr::null(), std::ptr::from_ref),
+                data: std::ptr::from_ref(d),
             });
         }
         self.set_index(handle, i);
         self.num_roots += 1;
         if self.current {
-            if let Some(d) = d {
-                set_rooted(d, true);
-            }
+            set_rooted(d, true);
         }
         i
     }
@@ -785,8 +783,10 @@ pub(crate) fn possible_root_obj(o: &Obj) {
 #[allow(clippy::inline_always)] // a flag test in a `foreach` step
 pub(crate) fn possible_root_held_obj(o: &Obj) {
     debug_assert!(o.refcount() >= 2);
-    if !is_rooted(o) {
-        root_shared_obj(o);
+    if let Some(d) = o.downcast_ref::<ObjectData>() {
+        if d.flags.get() & oflags::GC_ROOTED == 0 {
+            with_state(|s| buffer_obj_data(s, o, d));
+        }
     }
 }
 
@@ -1052,7 +1052,7 @@ fn buffer_obj_data(s: &mut GcState, o: &Obj, d: &ObjectData) -> Option<usize> {
             note_new_slot(s);
         }
     }
-    let i = s.roots.insert_new(o, d.handle.get());
+    let i = s.roots.insert_new_with_data(o, d);
     d.flags.set(d.flags.get() | oflags::GC_BUFFERED);
     Some(i)
 }

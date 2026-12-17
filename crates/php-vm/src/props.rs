@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 /// Class flags that make `new` fail (`object_init_ex` checks them in one
 /// test before reporting which one applies).
-const NOT_INSTANTIABLE: u32 =
+pub(crate) const NOT_INSTANTIABLE: u32 =
     cflags::INTERFACE | cflags::TRAIT | cflags::ENUM | cflags::ABSTRACT | cflags::NO_NEW;
 
 /// Result of a property lookup.
@@ -2528,6 +2528,7 @@ impl Vm {
         // allocates (cloning the values only shares them).
         let saved = php_memlimit::persistent(|| out.clone());
         *cls.defaults.borrow_mut() = Some(saved);
+        cls.sync_defaults_raw();
         Ok(out)
     }
 
@@ -2604,13 +2605,11 @@ impl Vm {
         // evaluated (`ZEND_ACC_CONSTANTS_UPDATED`), they are copied straight
         // into the new object's inline slots. The `Ref` is released before
         // the slow path, which fills the cache.
-        let cached = cls
-            .defaults
-            .borrow()
-            .as_deref()
-            .map(|d| object::new_object_from_defaults(cls.clone(), d));
-        let o = if let Some(o) = cached {
-            o
+        let (dptr, dlen, all_plain) = cls.defaults_raw.get();
+        let o = if !dptr.is_null() {
+            // SAFETY: `defaults_raw` mirrors `cls.defaults` which stays live for the request.
+            let d = unsafe { std::slice::from_raw_parts(dptr, dlen) };
+            object::new_object_from_defaults_fast(cls.clone(), d, all_plain)
         } else {
             let slots = self.class_defaults(cls)?;
             object::new_object(cls.clone(), slots)

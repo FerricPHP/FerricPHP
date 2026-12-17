@@ -34,7 +34,6 @@
 //! same refcount — as php-src's one `zend_object *` per handle does.
 
 use crate::class::Class;
-use php_runtime::Kind;
 use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpObject, Value, ZStr};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -1038,10 +1037,7 @@ fn queue_destructor(d: &ObjectData, this: &Obj) {
 #[inline(always)]
 #[allow(clippy::inline_always)] // a tag test in the per-slot loops
 fn owns_nothing(v: &Value) -> bool {
-    matches!(
-        v.as_opt().map(Value::kind),
-        None | Some(Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_))
-    )
+    !v.is_refcounted()
 }
 
 /// The free: `zend_object_std_dtor` and the tail of
@@ -1067,6 +1063,17 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
         // `GC_REMOVE_FROM_BUFFER`: an object that was `$this` of a
         // constructor or of a method called on a temporary has an entry.
         crate::gc::forget_root(cell, handle);
+    }
+    if php_runtime::hint::expected(plain && flags & oflags::WEAKLY_REF == 0) {
+        // Nothing released here can queue a destructor, so skip both
+        // `PENDING_SEQ` TLS reads and only test `has_pending_destructors()`.
+        let anchor = if php_runtime::hint::expected(!has_pending_destructors()) {
+            None
+        } else {
+            last_pending_handle()
+        };
+        release_store_slot(handle, anchor);
+        return;
     }
     if !plain && d.unset_bits.get() & UNSET_OVERFLOW_BIT != 0 {
         forget_unset_overflow(handle);
@@ -1267,13 +1274,27 @@ pub fn new_unregistered_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
 /// (`object_properties_init` from `ce->default_properties_table`), with no
 /// vector in between: `new` of a class whose defaults are evaluated.
 pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Value]) -> Obj {
+    new_object_from_defaults_fast(class, defaults, false)
+}
+
+/// [`new_object_from_defaults`] with a precomputed `all_plain` flag (true when
+/// every default value is non-refcounted, skipping the per-slot clone loop).
+pub fn new_object_from_defaults_fast(
+    class: Rc<Class>,
+    defaults: &[Value],
+    all_plain: bool,
+) -> Obj {
     // The exact size classes of `create`, each with its own function.
     macro_rules! exact {
         ($($n:literal)*) => {
             match defaults.len() {
                 $($n => {
                     if let Ok(d) = <&[Value; $n]>::try_from(defaults) {
-                        return new_defaults::<$n>(class, d);
+                        return if all_plain {
+                            new_defaults_plain::<$n>(class, d)
+                        } else {
+                            new_defaults::<$n>(class, d)
+                        };
                     }
                 })*
                 _ => {}
@@ -1282,6 +1303,40 @@ pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Value]) -> Obj {
     }
     exact!(0 1 2 3 4 5 6 7 8);
     create(class, Fill::Defaults(defaults))
+}
+
+/// Fast path of [`new_defaults`] when every default property is non-refcounted
+/// (`null`, `int`, `float`, `bool`, `undef`, interned/inline string): a single
+/// bitwise copy of `N` slots with no per-slot loop.
+#[inline(never)]
+fn new_defaults_plain<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -> Obj {
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        let handle = s.take_handle();
+        // SAFETY: `ObjectBlock<N>` is `repr(C)` with `ObjectData` first; every
+        // element of `defaults` is non-refcounted so bitwise copy is complete.
+        let o = unsafe {
+            Obj::new_in_family_with::<ObjectBlock<N>, ObjectData>(|p| {
+                let block = p.as_ptr();
+                let inline = ptr::addr_of_mut!((*block).inline).cast::<Value>();
+                if N > 0 {
+                    ptr::copy_nonoverlapping(defaults.as_ptr(), inline, N);
+                }
+                ptr::addr_of_mut!((*block).data).write(ObjectData {
+                    handle: Cell::new(handle),
+                    class,
+                    slots: Slots::new(NonNull::new_unchecked(inline), N),
+                    dynamic: RefCell::new(None),
+                    internal: RefCell::new(None),
+                    flags: Cell::new(0),
+                    unset_bits: Cell::new(0),
+                    lazy: RefCell::new(None),
+                });
+            })
+        };
+        s.objects[handle as usize - 1] = Some(o.downgrade());
+        o
+    })
 }
 
 /// [`new_block`] for the commonest `new`: an object whose `N` slots are
