@@ -339,10 +339,15 @@ unsafe fn drop_counted(p: *mut u8) {
     // to a live refcount header.
     unsafe {
         let rc = p.cast::<*mut u32>().read();
-        if *rc == 1 {
-            drop_last(p);
+        let c = *rc;
+        if c == 1 {
+            if *p.add(TYPE_OFFSET) == ty::STRING {
+                crate::string::free_block(rc.cast());
+            } else {
+                drop_last(p);
+            }
         } else {
-            *rc -= 1;
+            *rc = c - 1;
             if crate::hint::unexpected(*p.add(TYPE_OFFSET) == ty::REFERENCE) {
                 let r = &*p.cast::<PhpRef>();
                 if crate::hint::unexpected(r.gc_mark() == 0 && r.holds_collectable()) {

@@ -755,15 +755,12 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
     // SAFETY: the caller's; a lone reference's copy is replaced without a
     // drop (it took no count), by a copy of its value, which takes one.
     unsafe {
-        // `Z_REFCOUNTED` first, as `zend_array_dup_element`: a scalar or a
-        // hole costs one test, and only a handle asks whether it is a
-        // reference.
-        if *p.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED == 0 {
+        // Single `u32` load of `type_info` (type byte at +0, type_flags at +1).
+        let ti = p.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
             return;
         }
-        if unexpected(*p.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
-            && dup_value_ref(p, source)
-        {
+        if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(p, source) {
             return;
         }
         let rc = p.cast::<*mut u32>().read();
@@ -778,12 +775,11 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
 unsafe fn dup_value_from(src: *const u8, dst: *mut u8, source: *const HashTable) {
     // SAFETY: `dst` holds a bitwise copy of `src` from `source`.
     unsafe {
-        if *src.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED == 0 {
+        let ti = src.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
             return;
         }
-        if unexpected(*src.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
-            && dup_value_ref(dst, source)
-        {
+        if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(dst, source) {
             return;
         }
         let rc = src.cast::<*mut u32>().read();
@@ -795,6 +791,34 @@ unsafe fn dup_value_from(src: *const u8, dst: *mut u8, source: *const HashTable)
 /// the pass that raises the counts (`zend_array_dup_elements`), larger ones
 /// by one `memcpy` before it.
 const DUP_IN_PASS: usize = 16;
+
+/// Copies `n` elements of `STRIDE` bytes (16 for a list, 32 for buckets)
+/// element-by-element from `src` to `dst` while raising refcounts.
+#[inline(always)]
+unsafe fn dup_run_small<const STRIDE: usize, const STR_KEYS: bool>(
+    src: *const u8,
+    dst: *mut u8,
+    n: usize,
+    source: *const HashTable,
+) {
+    unsafe {
+        let end = dst.add(n * STRIDE);
+        let mut s = src;
+        let mut d = dst;
+        while d != end {
+            ptr::copy_nonoverlapping(s, d, STRIDE);
+            dup_value_from(s, d, source);
+            if STR_KEYS {
+                let kw = *s.add(24).cast::<u64>();
+                if kw != 0 {
+                    key_addref(kw);
+                }
+            }
+            s = s.add(STRIDE);
+            d = d.add(STRIDE);
+        }
+    }
+}
 
 /// Copies `n` elements of `STRIDE` bytes (16 for a list, 32 for buckets)
 /// from `src` to `dst` and raises what each holds ([`dup_value`]), and
@@ -814,22 +838,8 @@ unsafe fn dup_run<const STRIDE: usize, const STR_KEYS: bool>(
     // SAFETY: the caller's; every element is copied before its counts are
     // raised, and raising a count cannot fail.
     unsafe {
-        let end = dst.add(n * STRIDE);
         if n <= DUP_IN_PASS {
-            let mut s = src;
-            let mut d = dst;
-            while d != end {
-                ptr::copy_nonoverlapping(s, d, STRIDE);
-                dup_value_from(s, d, source);
-                if STR_KEYS {
-                    let kw = *s.add(24).cast::<u64>();
-                    if kw != 0 {
-                        key_addref(kw);
-                    }
-                }
-                s = s.add(STRIDE);
-                d = d.add(STRIDE);
-            }
+            dup_run_small::<STRIDE, STR_KEYS>(src, dst, n, source);
         } else {
             ptr::copy_nonoverlapping(src, dst, n * STRIDE);
             dup_counts_only::<STRIDE, STR_KEYS>(dst, n, source);
@@ -1682,7 +1692,7 @@ impl HashTable {
     #[inline(always)]
     unsafe fn append_str(&mut self, s: ZStr, h: u64, value: Value) {
         let bits = s.identity().0;
-        if s.is_counted() {
+        if bits & 3 == 0 {
             self.flags &= !STATIC_KEYS;
         }
         // The bucket takes the handle over.
@@ -1691,15 +1701,32 @@ impl HashTable {
         unsafe { self.append(h, bits, value) };
     }
 
+    /// Appends a new string key by borrow (addrefs counted strings in place
+    /// without a temporary `ZStr::clone` + `forget`).
+    #[inline(always)]
+    unsafe fn append_str_ref(&mut self, s: &ZStr, h: u64, value: Value) {
+        let bits = s.identity().0;
+        if bits & 3 == 0 {
+            // SAFETY: counted string block starts with its 32-bit refcount.
+            unsafe {
+                let rc = bits as *mut u32;
+                *rc = (*rc).wrapping_add(1);
+            }
+            self.flags &= !STATIC_KEYS;
+        }
+        // SAFETY: the caller guarantees the key is new.
+        unsafe { self.append(h, bits, value) };
+    }
+
     /// `zend_hash_update`: the element with exactly this string key (no
     /// integer-like conversion); returns the value it replaced.
-    ///
-    /// `_zend_hash_add_or_update_i`'s order: one probe (a list, or a table
-    /// with no block, misses at its two empty heads), the value replaced in
-    /// place; a new key is appended out of line.
     #[inline]
     pub fn insert_str_raw(&mut self, s: ZStr, value: Value) -> Option<Value> {
         let h = str_h(&s);
+        if self.flags & PACKED != 0 {
+            self.str_add_new(s, h, value);
+            return None;
+        }
         let b = self.find_str(&s, h);
         if !b.is_null() {
             // SAFETY: a found bucket is live.
@@ -1767,18 +1794,18 @@ impl HashTable {
             self.packed_to_hash();
             // SAFETY: packed table contained no string keys.
             unsafe {
-                self.append_str(s.clone(), h, Value::Null);
+                self.append_str_ref(s, h, Value::Null);
                 return ptr::from_mut(chained_val(self.bucket(self.used - 1)));
             }
         }
         let b = self.find_str(s, h);
         // SAFETY: `b` is a live bucket when non-null; `used - 1` is the
-        // bucket `append_str` just pushed.
+        // bucket `append_str_ref` just pushed.
         unsafe {
             if !b.is_null() {
                 return ptr::from_mut(chained_val(b));
             }
-            self.append_str(s.clone(), h, Value::Null);
+            self.append_str_ref(s, h, Value::Null);
             ptr::from_mut(chained_val(self.bucket(self.used - 1)))
         }
     }
@@ -1842,7 +1869,7 @@ impl HashTable {
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
             // SAFETY: packed table contained no string keys.
-            unsafe { self.append_str(s.clone(), h, value) };
+            unsafe { self.append_str_ref(s, h, value) };
             return Ok(None);
         }
         let b = self.find_str(s, h);
@@ -1855,7 +1882,7 @@ impl HashTable {
             return Ok(slot.replace(value));
         }
         // SAFETY: key is absent.
-        unsafe { self.append_str(s.clone(), h, value) };
+        unsafe { self.append_str_ref(s, h, value) };
         Ok(None)
     }
 
@@ -5046,51 +5073,55 @@ impl HashTable {
                 });
                 return;
             }
-            t.write(HashTable {
-                data: no_data(),
-                mask: MIN_MASK,
-                cap: 0,
-                used: self.used,
-                count: self.count,
-                pos: self.pos,
-                flags: self.flags & !(ITER_MASK | INDEX_RESET),
-                next_free: self.next_free,
-            });
-            let t = &mut *t;
             let src = self.data.as_ptr();
             let source: *const HashTable = self;
+            let flags = self.flags & !(ITER_MASK | INDEX_RESET);
             if self.is_packed() {
                 // `zend_array_dup_packed_elements`: holes are copied too.
                 let layout = packed_layout(self.cap);
                 let p = alloc::alloc(layout);
-                if p.is_null() {
+                if unexpected(p.is_null()) {
                     alloc::handle_alloc_error(layout);
                 }
                 p.cast::<[u32; 2]>().write(EMPTY_HEADS);
                 let dst = p.add(8);
-                t.data = NonNull::new_unchecked(dst);
-                t.cap = self.cap;
-                t.mask = MIN_MASK;
+                t.write(HashTable {
+                    data: NonNull::new_unchecked(dst),
+                    mask: MIN_MASK,
+                    cap: self.cap,
+                    used: self.used,
+                    count: self.count,
+                    pos: self.pos,
+                    flags,
+                    next_free: self.next_free,
+                });
                 dup_run::<16, false>(src, dst, self.used as usize, source);
             } else if self.used == self.count {
                 // No holes: heads, links and buckets as they are.
                 let layout = hash_layout(self.cap);
                 let p = alloc::alloc(layout);
-                if p.is_null() {
+                if unexpected(p.is_null()) {
                     alloc::handle_alloc_error(layout);
                 }
                 let heads = self.cap as usize * 4;
                 let dst = p.add(heads);
-                t.data = NonNull::new_unchecked(dst);
-                t.cap = self.cap;
-                t.mask = self.mask;
+                t.write(HashTable {
+                    data: NonNull::new_unchecked(dst),
+                    mask: self.mask,
+                    cap: self.cap,
+                    used: self.used,
+                    count: self.count,
+                    pos: self.pos,
+                    flags,
+                    next_free: self.next_free,
+                });
                 let n = self.used as usize;
                 if n <= DUP_IN_PASS {
                     copy_heads(src.sub(heads), p, self.cap);
                     if self.flags & STATIC_KEYS != 0 {
-                        dup_run::<32, false>(src, dst, n, source);
+                        dup_run_small::<32, false>(src, dst, n, source);
                     } else {
-                        dup_run::<32, true>(src, dst, n, source);
+                        dup_run_small::<32, true>(src, dst, n, source);
                     }
                 } else {
                     // One contiguous `memcpy` of `heads + buckets[0..used]`
@@ -5102,17 +5133,23 @@ impl HashTable {
                         dup_counts_only::<32, true>(dst, n, source);
                     }
                 }
-                if self.flags & INDEX_RESET != 0 {
+                if unexpected(self.flags & INDEX_RESET != 0) {
                     // The heads copied are all empty: the copy's are linked.
-                    t.rechain();
+                    (*t).rechain();
                 }
             } else {
                 // Holes are left behind (`zend_array_dup` packs them out).
-                t.used = 0;
-                t.count = 0;
-                t.data = Self::hash_alloc(self.cap);
-                t.cap = self.cap;
-                t.mask = self.mask;
+                t.write(HashTable {
+                    data: Self::hash_alloc(self.cap),
+                    mask: self.mask,
+                    cap: self.cap,
+                    used: 0,
+                    count: 0,
+                    pos: self.pos,
+                    flags,
+                    next_free: self.next_free,
+                });
+                let t = &mut *t;
                 let mut to = 0u32;
                 for from in 0..self.used {
                     if self.pos == from {
@@ -5524,7 +5561,7 @@ impl ZArray {
 
     #[inline(never)]
     fn separate(&mut self) -> &mut HashTable {
-        if self.is_empty_handle() {
+        if unexpected(self.is_empty_handle()) {
             // The empty array's first write (`$a = []; $a[] = 1;`, a null
             // container made an array on a write): a new table
             // (`zend_array_dup` of an empty source), with nothing to copy
@@ -5984,23 +6021,26 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
     // SAFETY: the caller's. Every refcounted handle's heap block starts with
     // its 32-bit refcount at offset 0.
     unsafe {
-        let flags = *slot.add(crate::value::TYPE_FLAGS_OFFSET);
-        if flags & crate::value::IS_TYPE_REFCOUNTED != 0 {
+        let ti = slot.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
             let rc = slot.cast::<*mut u32>().read();
             let c = *rc;
-            // In `zend_array_destroy`, refcount == 1 elements (nested arrays,
-            // owned strings) are common (~50% of refcounted slots), so keep
-            // `release_slot_last` warm rather than `#[cold]`.
             if c == 1 {
-                release_slot_last::<H>(slot);
+                let t = ti as u8;
+                if t == ty::STRING {
+                    crate::string::free_block(rc.cast());
+                } else if t == ty::ARRAY {
+                    H::on_array_visit();
+                    let ptr = slot.cast::<NonNull<ArrBox>>().read();
+                    (*ptr.as_ptr()).count.set(0);
+                    free_array_with::<H>(ptr);
+                } else {
+                    release_slot_last_other::<H>(slot);
+                }
             } else {
                 *rc = c - 1;
-                if flags & crate::value::IS_TYPE_COLLECTABLE != 0 {
-                    // `gc_check_possible_root`: check the GC-buffered mark
-                    // inline (same cache line as `rc`) before calling out of
-                    // line, matching `Zend/zend_gc.h:gc_check_possible_root`.
-                    let t = *slot.add(crate::value::TYPE_OFFSET);
-                    if t == ty::ARRAY {
+                if ti & ((crate::value::IS_TYPE_COLLECTABLE as u32) << 8) != 0 {
+                    if (ti as u8) == ty::ARRAY {
                         H::on_array_visit();
                         if H::BUFFER_ARRAY_ROOTS {
                             let ptr = slot.cast::<NonNull<ArrBox>>().read();
@@ -6008,13 +6048,8 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
                                 release_slot_shared_array(ptr);
                             }
                         }
-                    } else if t == ty::OBJECT {
-                        H::release_shared_object(&*slot.cast::<crate::Obj>());
-                    } else if t == ty::REFERENCE {
-                        let r = &*slot.cast::<crate::PhpRef>();
-                        if unexpected(r.gc_mark() == 0) {
-                            release_slot_shared_reference::<H>(r);
-                        }
+                    } else {
+                        release_slot_shared_other::<H>(slot);
                     }
                 }
             }
@@ -6030,38 +6065,37 @@ unsafe fn release_slot_shared_array(ptr: NonNull<ArrBox>) {
     crate::ref_roots::array_released(&a);
 }
 
-/// Out-of-line `gc_possible_root` for an unbuffered shared reference element.
+/// Out-of-line `gc_possible_root` for a shared object or reference element.
 #[cold]
 #[inline(never)]
-fn release_slot_shared_reference<H: ElementRelease>(r: &crate::PhpRef) {
-    H::release_shared_reference(r);
+unsafe fn release_slot_shared_other<H: ElementRelease>(slot: *mut u8) {
+    // SAFETY: `slot` holds a shared collectable non-array value (object or ref).
+    unsafe {
+        let t = *slot.add(crate::value::TYPE_OFFSET);
+        if t == ty::OBJECT {
+            H::release_shared_object(&*slot.cast::<crate::Obj>());
+        } else if t == ty::REFERENCE {
+            let r = &*slot.cast::<crate::PhpRef>();
+            if unexpected(r.gc_mark() == 0) {
+                H::release_shared_reference(r);
+            }
+        }
+    }
 }
 
-/// Out-of-line `rc_dtor_func` for an array element whose last handle went.
+/// Out-of-line `rc_dtor_func` for a non-string, non-array element whose last
+/// handle went (object, reference, or resource).
+#[cold]
 #[inline(never)]
-unsafe fn release_slot_last<H: ElementRelease>(slot: *mut u8) {
+unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8) {
     // SAFETY: `slot` holds a refcounted value with refcount == 1.
     unsafe {
         match *slot.add(crate::value::TYPE_OFFSET) {
-            ty::ARRAY => {
-                H::on_array_visit();
-                let ptr = slot.cast::<NonNull<ArrBox>>().read();
-                (*ptr.as_ptr()).count.set(0);
-                free_array_with::<H>(ptr);
-            }
             ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
             ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
             _ => crate::value::drop_last(slot),
         }
     }
-}
-
-/// Out-of-line last-handle drop of a bucket's counted string key.
-#[cold]
-#[inline(never)]
-unsafe fn drop_key_last(key_slot: *mut u8) {
-    // SAFETY: `key_slot` holds a counted `ZStr` with refcount == 1.
-    unsafe { ptr::drop_in_place(key_slot.cast::<ZStr>()) }
 }
 
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
@@ -6096,36 +6130,40 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
             let used = t.used as usize;
             if t.flags & PACKED != 0 {
                 // `arPacked`: zvals only, then `efree(HT_GET_DATA_ADDR)`.
-                let mut zv = data;
-                let end = data.add(used * 16);
-                while zv != end {
-                    release_slot::<H>(zv);
-                    zv = zv.add(16);
+                if t.count != 0 {
+                    let mut zv = data;
+                    let end = data.add(used * 16);
+                    while zv != end {
+                        release_slot::<H>(zv);
+                        zv = zv.add(16);
+                    }
                 }
                 alloc::dealloc(data.sub(8), packed_layout(cap));
             } else {
-                let mut bk = data;
-                let end = data.add(used * 32);
-                if t.flags & STATIC_KEYS != 0 {
-                    // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
-                    while bk != end {
-                        release_slot::<H>(bk);
-                        bk = bk.add(32);
-                    }
-                } else {
-                    while bk != end {
-                        release_slot::<H>(bk);
-                        let kw = *b_key(bk.cast());
-                        if kw != 0 && kw & 3 == 0 {
-                            let rc = kw as *mut u32;
-                            let c = *rc;
-                            if unexpected(c == 1) {
-                                drop_key_last(bk.add(24));
-                            } else {
-                                *rc = c - 1;
-                            }
+                if t.count != 0 {
+                    let mut bk = data;
+                    let end = data.add(used * 32);
+                    if t.flags & STATIC_KEYS != 0 {
+                        // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
+                        while bk != end {
+                            release_slot::<H>(bk);
+                            bk = bk.add(32);
                         }
-                        bk = bk.add(32);
+                    } else {
+                        while bk != end {
+                            release_slot::<H>(bk);
+                            let kw = *b_key(bk.cast());
+                            if kw != 0 && kw & 3 == 0 {
+                                let rc = kw as *mut u32;
+                                let c = *rc;
+                                if unexpected(c == 1) {
+                                    crate::string::free_block(rc.cast());
+                                } else {
+                                    *rc = c - 1;
+                                }
+                            }
+                            bk = bk.add(32);
+                        }
                     }
                 }
                 alloc::dealloc(data.sub(cap as usize * 4), hash_layout(cap));
