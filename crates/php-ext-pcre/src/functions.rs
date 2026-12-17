@@ -274,6 +274,35 @@ pub(crate) fn match_in_place(
     Some(built.result)
 }
 
+/// [`php_vm::ext::PregMatch2InPlaceFn`]: `preg_match($pattern, $subject)`
+/// without `$matches` (`ZEND_FRAMELESS_ICALL_2`), for a cached compiled
+/// pattern under the C locale with current settings.
+pub(crate) fn match2_in_place(pattern: &ZStr, subject: &ZStr) -> Option<Value> {
+    if state::config_stale() || !state::ctype_is_c() {
+        return None;
+    }
+    let utf_known = state::known_valid_utf8(subject);
+    let built = state::try_with_ref(|p| {
+        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+        let cfg = p.config().with_known_valid_utf8(utf_known);
+        let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), false, |_| ())?;
+        let Ok(n) = found.result else {
+            return None;
+        };
+        Some((
+            Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
+            found.last_error,
+            found.subject_valid_utf8,
+        ))
+    })
+    .flatten()?;
+    if built.2 {
+        state::remember_valid_utf8(subject);
+    }
+    state::set_last_error(built.1);
+    Some(built.0)
+}
+
 /// Whether dropping `v` can run no PHP code: scalars, and arrays of them
 /// (the `$matches` of an earlier call, which nest up to three deep).
 fn drops_quietly(v: Option<&Value>, depth: u8) -> bool {

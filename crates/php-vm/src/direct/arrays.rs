@@ -298,7 +298,7 @@ fn range(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     ctx.diagnostics.is_empty().then_some(Value::Array(r))
 }
 
-fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() == 2 {
         let a = args[0].as_array()?;
         let b = args[1].as_array()?;

@@ -16,15 +16,15 @@
 use crate::vm::Vm;
 use php_runtime::{Value, ZStr};
 
-mod arrays;
+pub(crate) mod arrays;
 mod date;
 mod ext_ops;
-mod extra;
-mod math;
+pub(crate) mod extra;
+pub(crate) mod math;
 mod mbstring;
 mod misc;
 mod strings;
-mod text;
+pub(crate) mod text;
 
 /// One direct function: the VM (read only: the sent values borrow its frame), the sent values, the result or `None` (not a shape
 /// it answers).

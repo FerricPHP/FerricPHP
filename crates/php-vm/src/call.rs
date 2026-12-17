@@ -1433,27 +1433,14 @@ impl Vm {
     /// function, an argument at a by-reference position, a count outside
     /// the signature's, or an argument its parameter does not take as it is
     /// (coercion and its errors are the general call's).
-    #[inline(never)]
+    /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
+    /// fallback and `ZEND_FRAMELESS_ICALL_*` `bare` calls): borrows `slots[0..n]`
+    /// directly without pushing an old `Frame`, and releases them with C's
+    /// `zend_vm_stack_free_args` after the call.
     ///
     /// # Safety
     /// `slots` are the call frame's `n` argument slots.
-    pub(crate) unsafe fn zend_icall_direct(
-        &mut self,
-        b: &Rc<Builtin>,
-        slots: *mut Value,
-        n: usize,
-    ) -> Option<VmResult<Value>> {
-        // SAFETY: the caller's.
-        unsafe { self.zend_icall_direct_ex(b, slots, n, false) }
-    }
-
-    /// [`Vm::zend_icall_direct`]; `bare`: a frameless call
-    /// (`ZEND_FRAMELESS_ICALL_*`), whose handler runs with no frame of its
-    /// own, as C runs it (its name and arguments, for an error's origin,
-    /// from [`Vm::zend_bare_icall`]); the arguments released after it.
-    ///
-    /// # Safety
-    /// As [`Vm::zend_icall_direct`].
+    #[inline(never)]
     pub(crate) unsafe fn zend_icall_direct_ex(
         &mut self,
         b: &Rc<Builtin>,
@@ -1463,112 +1450,11 @@ impl Vm {
     ) -> Option<VmResult<Value>> {
         // SAFETY: the caller's.
         let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
-        if self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+        if bare
+            && (self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0)
+        {
             std::hint::cold_path();
             return None;
-        }
-        // A function with an answer for these arguments that reports
-        // nothing, throws nothing and runs no PHP code (`fast_eval`, a
-        // direct function): evaluated without a frame, as C calls a
-        // frameless function's handler; the arguments released here. Only
-        // compute the memory-limit budget when the builtin actually has a
-        // `fast_eval` or `direct` leaf entry, and combine reference check,
-        // budget accumulation, and `&Value` slice assembly into one pass.
-        // `DoIcall` already checked `n == 1 && fast_eval_id != NONE` for `!bare`.
-        let fe_id = if bare && n == 1 {
-            b.fast_eval_id()
-        } else {
-            fe::NONE
-        };
-        let leaf = b.leaf_id();
-        let may_direct = leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n);
-        if fe_id != fe::NONE || may_direct {
-            if fe_id == fe::NONE && n == 2 {
-                let v0 = &sent[0];
-                let v1 = &sent[1];
-                let t0 = v0.ty();
-                let t1 = v1.ty();
-                if t0 != php_runtime::ty::REFERENCE && t1 != php_runtime::ty::REFERENCE {
-                    let b0 = if t0 == php_runtime::ty::STRING {
-                        v0.as_str().map_or(0, |s| s.len())
-                    } else if t0 == php_runtime::ty::ARRAY {
-                        v0.as_array().map_or(0, |a| a.len().saturating_mul(64))
-                    } else {
-                        0
-                    };
-                    let b1 = if t1 == php_runtime::ty::STRING {
-                        v1.as_str().map_or(0, |s| s.len())
-                    } else if t1 == php_runtime::ty::ARRAY {
-                        v1.as_array().map_or(0, |a| a.len().saturating_mul(64))
-                    } else {
-                        0
-                    };
-                    let budget = b0.saturating_add(b1);
-                    if budget == 0
-                        || php_memlimit::would_fit(
-                            budget.saturating_mul(4).saturating_add(1 << 16),
-                        )
-                    {
-                        if let Some(res) = crate::direct::eval(self, leaf, &[v0, v1]) {
-                            // SAFETY: the caller's; slots are not read after `Some`.
-                            unsafe { Self::free_icall_slots(slots, 2) };
-                            return Some(self.check_interrupt().map(|()| res));
-                        }
-                    }
-                }
-            } else {
-                let mut args: [std::mem::MaybeUninit<&Value>; DIRECT_ARGS] =
-                    [const { std::mem::MaybeUninit::uninit() }; DIRECT_ARGS];
-                let mut has_ref = false;
-                let mut budget: usize = 0;
-                let mut i = 0;
-                while i < n {
-                    let v = &sent[i];
-                    let t = v.ty();
-                    if t == php_runtime::ty::REFERENCE {
-                        has_ref = true;
-                        break;
-                    }
-                    if t == php_runtime::ty::STRING {
-                        if let Some(s) = v.as_str() {
-                            budget = budget.saturating_add(s.len());
-                        }
-                    } else if t == php_runtime::ty::ARRAY {
-                        if let Some(a) = v.as_array() {
-                            budget = budget.saturating_add(a.len().saturating_mul(64));
-                        }
-                    }
-                    if i < DIRECT_ARGS {
-                        args[i].write(v);
-                    }
-                    i += 1;
-                }
-                if !has_ref
-                    && (budget == 0
-                        || php_memlimit::would_fit(
-                            budget.saturating_mul(4).saturating_add(1 << 16),
-                        ))
-                {
-                    if fe_id != fe::NONE {
-                        if let Some(res) = fast_eval(fe_id, &sent[0]) {
-                            // SAFETY: the caller's; slots are not read after `Some`.
-                            unsafe { Self::free_icall_slots(slots, 1) };
-                            return Some(self.check_interrupt().map(|()| res));
-                        }
-                    }
-                    if may_direct {
-                        // SAFETY: `n <= DIRECT_ARGS` and all `args[..n]` were written above.
-                        let args_slice = unsafe {
-                            std::slice::from_raw_parts(args.as_ptr().cast::<&Value>(), n)
-                        };
-                        if let Some(res) = crate::direct::eval(self, leaf, args_slice) {
-                            // SAFETY: the caller's; slots are not read after `Some`.
-                            unsafe { Self::free_icall_slots(slots, n) };
-                            return Some(self.check_interrupt().map(|()| res));
-                        }
-                    }
-                }
-            }
         }
         let (kind, first_ref) = b.plain_call_known();
         if kind != crate::func::PlainCall::Named {

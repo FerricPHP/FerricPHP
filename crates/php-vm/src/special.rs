@@ -559,7 +559,7 @@ impl<'a> AsKind<'a> for Kind<'a> {
 
 /// Whether `php_charmask()` reads a `..` range in the character list
 /// `chars` (and may warn that it is invalid).
-fn has_char_range(chars: &[u8]) -> bool {
+pub(crate) fn has_char_range(chars: &[u8]) -> bool {
     chars.windows(2).any(|w| w == b"..")
 }
 
@@ -661,7 +661,7 @@ impl Vm {
 /// (`_php_math_longtobase(num, 16)`: the number read as unsigned, in
 /// lower-case digits), without the handler's argument and result vectors.
 #[inline(never)] // inside `quick_eval`, every `sqrt()` and `abs()` saved its registers
-fn dechex_str(num: i64) -> ZStr {
+pub(crate) fn dechex_str(num: i64) -> ZStr {
     let mut value = u64::from_ne_bytes(num.to_ne_bytes());
     // A digit for every four bits up to the highest one set, one for 0
     // (`_php_math_longtobase_pwr2`'s length from `zend_ulong_nlz`).
@@ -698,7 +698,9 @@ pub(crate) const QUICK_UPPER: u8 = 0x48;
 /// [`crate::call::fast_eval`] as [`frameless_inline`] answers them.
 pub(crate) const QUICK_FAST: u8 = 0x60;
 const _: () = assert!(crate::call::ff::COUNT <= QUICK_ABS);
+#[cfg(test)]
 const _: () = assert!(QUICK_UPPER < QUICK_STRPOS);
+#[cfg(test)]
 const _: () = assert!(QUICK_HYPOT < QUICK_FAST);
 const _: () = assert!(QUICK_FAST + crate::call::fe::LAST < 0x7f);
 
@@ -744,6 +746,7 @@ pub(crate) fn quick_id(lc: &[u8]) -> Option<(u8, u32)> {
 /// calls; a global one compiles to its own op): [`QUICK_FAST`] plus the
 /// [`crate::call::fe`] id. Not [`quick_id`]'s, which the optimizer also
 /// evaluates constant calls with (php-src's sccp does not fold these).
+#[cfg(test)]
 fn quick_fast_id(lc: &[u8]) -> Option<(u8, u32)> {
     let class = frameless_flags(lc) >> flags::FRAMELESS_SHIFT;
     if !matches!(
@@ -808,7 +811,7 @@ pub(crate) fn quick_eval(id: u8, v: &Value) -> Option<Value> {
 /// return it (`zend_string_toupper` / `zend_string_tolower`: the string
 /// itself when no byte changes). Out of line, as [`trim_default`].
 #[inline(never)]
-fn case_quick(s: &ZStr, upper: bool) -> ZStr {
+pub(crate) fn case_quick(s: &ZStr, upper: bool) -> ZStr {
     if upper {
         s.to_ascii_uppercase()
     } else {
@@ -822,7 +825,7 @@ fn case_quick(s: &ZStr, upper: bool) -> ZStr {
 /// else a copy of what is left. Out of line: the other quick functions'
 /// paths keep their registers.
 #[inline(never)]
-fn trim_default(s: &ZStr, mode: TrimMode) -> ZStr {
+pub(crate) fn trim_default(s: &ZStr, mode: TrimMode) -> ZStr {
     // The default list reports nothing (no `..` range to check).
     let mut notices = php_stdstr::error::Notices::new();
     let r = php_stdstr::transform::trim(s.as_bytes(), None, mode, &mut notices);
@@ -839,7 +842,7 @@ fn trim_default(s: &ZStr, mode: TrimMode) -> ZStr {
 /// `chars`, which holds no `..` range (the handler then reports nothing),
 /// as the handler returns it: see [`trim_default`].
 #[inline(never)]
-fn trim_chars(s: &ZStr, chars: &ZStr, mode: TrimMode) -> ZStr {
+pub(crate) fn trim_chars(s: &ZStr, chars: &ZStr, mode: TrimMode) -> ZStr {
     let mut notices = php_stdstr::error::Notices::new();
     let r = php_stdstr::transform::trim(s.as_bytes(), Some(chars.as_bytes()), mode, &mut notices);
     if r.len() == s.len() {
@@ -852,35 +855,50 @@ fn trim_chars(s: &ZStr, chars: &ZStr, mode: TrimMode) -> ZStr {
 }
 
 /// [`quick_id_n`] of `strpos()` with two or three arguments.
+#[cfg(test)]
 pub(crate) const QUICK_STRPOS: u8 = 0x50;
 /// [`quick_id_n`] of `substr()` with two or three arguments.
+#[cfg(test)]
 pub(crate) const QUICK_SUBSTR: u8 = 0x51;
 /// [`quick_id_n`] of `max()` with two arguments.
+#[cfg(test)]
 pub(crate) const QUICK_MAX: u8 = 0x52;
 /// [`quick_id_n`] of `min()` with two arguments.
+#[cfg(test)]
 pub(crate) const QUICK_MIN: u8 = 0x53;
 /// [`quick_id_n`] of `in_array()` with three arguments.
+#[cfg(test)]
 pub(crate) const QUICK_IN_ARRAY: u8 = 0x54;
 /// [`quick_id_n`] of `str_contains()`.
+#[cfg(test)]
 pub(crate) const QUICK_STR_CONTAINS: u8 = 0x55;
 /// [`quick_id_n`] of `str_starts_with()`.
+#[cfg(test)]
 pub(crate) const QUICK_STR_STARTS: u8 = 0x56;
 /// [`quick_id_n`] of `str_ends_with()`.
+#[cfg(test)]
 pub(crate) const QUICK_STR_ENDS: u8 = 0x57;
 /// [`quick_id_n`] of `array_key_exists()`.
+#[cfg(test)]
 pub(crate) const QUICK_KEY_EXISTS: u8 = 0x58;
 /// `intdiv()` of two ints (not by zero, not `PHP_INT_MIN / -1`).
+#[cfg(test)]
 pub(crate) const QUICK_INTDIV: u8 = 0x59;
 /// `fdiv()`, `fmod()`, `fpow()`, `hypot()` of ints and floats.
+#[cfg(test)]
 pub(crate) const QUICK_FDIV: u8 = 0x5a;
+#[cfg(test)]
 pub(crate) const QUICK_FMOD: u8 = 0x5b;
+#[cfg(test)]
 pub(crate) const QUICK_FPOW: u8 = 0x5c;
+#[cfg(test)]
 pub(crate) const QUICK_HYPOT: u8 = 0x5d;
 
 /// The id of the builtin named `lc` (lower case) when its call with `argc`
 /// arguments can be answered without its handler ([`quick_eval_n`]), with
 /// its frameless class: what a tape instruction carries in place of the
 /// name (`exec/tape/strs.rs`). `None` for every other call.
+#[cfg(test)]
 pub(crate) fn quick_id_n(lc: &[u8], argc: usize) -> Option<(u8, u32)> {
     if argc == 1 {
         return quick_id(lc).or_else(|| quick_fast_id(lc));
@@ -933,7 +951,7 @@ pub(crate) fn defers_like_php_src(lc: &[u8], argc: usize) -> bool {
 
 /// What `strpos()` returns for a search result.
 #[inline]
-fn quick_pos(found: Option<i64>) -> Value {
+pub(crate) fn quick_pos(found: Option<i64>) -> Value {
     found.map_or(Value::Bool(false), Value::Int)
 }
 
@@ -944,7 +962,7 @@ fn quick_pos(found: Option<i64>) -> Value {
 /// five register saves and decoded the handle twice (`as_bytes`, `len`).
 #[inline(always)]
 #[allow(clippy::inline_always)] // see above
-fn quick_substr(s: &ZStr, offset: i64, length: Option<i64>) -> Value {
+pub(crate) fn quick_substr(s: &ZStr, offset: i64, length: Option<i64>) -> Value {
     let bytes = s.as_bytes();
     let part = php_stdstr::search::substr(bytes, offset, length);
     Value::Str(if part.len() == bytes.len() {
@@ -960,6 +978,7 @@ fn quick_substr(s: &ZStr, offset: i64, length: Option<i64>) -> Value {
 /// ([`frameless_args`] for the id's class, of which this takes the common
 /// part): `None` when the call needs its handler (another type, numbers of
 /// mixed types for `max()` and `min()`).
+#[cfg(test)]
 pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
     use php_stdstr::search;
     // By the function first, then each argument's type by its type byte
@@ -1051,6 +1070,7 @@ pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
 }
 
 /// The float of an int or float (`Z_PARAM_DOUBLE`, no coercion notice).
+#[cfg(test)]
 #[allow(clippy::cast_precision_loss)]
 fn quick_f64(v: &Value) -> f64 {
     match v.kind() {
@@ -1062,6 +1082,7 @@ fn quick_f64(v: &Value) -> f64 {
 
 /// [`quick_eval_2`] for three arguments: `None` as there, and for an offset
 /// outside the haystack (the handler's `ValueError`).
+#[cfg(test)]
 pub(crate) fn quick_eval_3(id: u8, first: &Value, second: &Value, third: &Value) -> Option<Value> {
     use php_stdstr::search;
     // By the function, then the arguments' types by their type bytes (as
@@ -1116,7 +1137,7 @@ pub(crate) fn quick_eval_n(id: u8, args: &[&Value]) -> Option<Value> {
 /// element's `memcmp` call (`in_array`('d', $five, true): 467 instructions
 /// before those paths were added, 506 after).
 #[inline(never)]
-fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
+pub(crate) fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
     let same = |v: &Value| match (needle.kind(), v.kind()) {
         (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
         (Kind::Bool(a), Kind::Bool(b)) => a == b,
@@ -1153,7 +1174,7 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
 /// ints, an int needle among ints and strings
 /// ([`php_runtime::ops::long_equals_str`]). `None` for any other needle or element
 /// (references included): the handler compares those.
-fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
+pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
     match needle.kind() {
         Kind::Str(n) => {
             let x = n.as_bytes();

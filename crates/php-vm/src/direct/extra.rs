@@ -127,7 +127,7 @@ fn htmlspecialchars_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `ext/standard/string.c` `php_implode()`); a reference, array or object
 /// piece, a NaN, a glue that is not a string and a result the memory limit
 /// may not allow are left to the handler.
-fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let r = implode_join(vm, args)?;
     if let Some(Kind::Array(p)) = args.last().map(|v| v.kind()) {
         crate::gc::implode_released(p);
@@ -368,7 +368,7 @@ fn version_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// at its position, or `""` past the end of an array). Anything else
 /// (another type, which converts, or `$search` a string with an array
 /// `$replace`, which throws) is the handler's.
-fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     replace_values(args, false)
 }
 
@@ -499,7 +499,7 @@ fn sscanf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `preg_replace(string $pattern, string $replacement, string $subject,
 /// int $limit = -1)` of a compiled pattern (ref: `ext/pcre/php_pcre.c`):
 /// the PCRE extension's in-place hook answers it, or declines.
-fn preg_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn preg_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let (p, r, s, limit) = match *php_runtime::Kinds::of(args).as_slice() {
         [Kind::Str(p), Kind::Str(r), Kind::Str(s)] => (p, r, s, -1),
         [Kind::Str(p), Kind::Str(r), Kind::Str(s), Kind::Int(l)] => (p, r, s, *l),

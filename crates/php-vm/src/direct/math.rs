@@ -409,7 +409,7 @@ of_two_floats!(fpow, math::fpow);
 of_two_floats!(hypot, math::hypot);
 
 /// `is_numeric()` (ref: `ext/standard/type.c` `PHP_FUNCTION(is_numeric)`).
-fn is_numeric(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn is_numeric(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };

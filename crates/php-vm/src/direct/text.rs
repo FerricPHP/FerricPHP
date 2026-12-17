@@ -213,7 +213,7 @@ fn split_at_found(h: &ZStr, found: Option<usize>, before: bool) -> Value {
     }
 }
 
-fn strstr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn strstr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let (h, n, before) = before_args(args)?;
     Some(split_at_found(
         h,

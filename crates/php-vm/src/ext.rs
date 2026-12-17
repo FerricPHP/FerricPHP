@@ -396,14 +396,50 @@ pub(crate) fn http_build_query_leaf(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// then runs as the framed one.
 pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, &mut Value) -> Option<Value>;
 
+/// `preg_match($pattern, $subject)` without `$matches` (`ZEND_FRAMELESS_ICALL_2`),
+/// run in place for a cached compiled pattern without `Args` or a call frame.
+pub type PregMatch2InPlaceFn = fn(&ZStr, &ZStr) -> Option<Value>;
+
 thread_local! {
     static PREG_MATCH_HOOK: std::cell::Cell<Option<PregMatchInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+    static PREG_MATCH2_HOOK: std::cell::Cell<Option<PregMatch2InPlaceFn>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Installs the PCRE extension's [`PregMatchInPlaceFn`].
 pub fn set_preg_match_hook(f: PregMatchInPlaceFn) {
     PREG_MATCH_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// Installs the PCRE extension's [`PregMatch2InPlaceFn`].
+pub fn set_preg_match2_hook(f: PregMatch2InPlaceFn) {
+    PREG_MATCH2_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`PregMatchInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_match_in_place(
+    pattern: &ZStr,
+    subject: &ZStr,
+    global: bool,
+    slot: &mut Value,
+) -> Option<Value> {
+    let f = PREG_MATCH_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    f(pattern, subject, global, slot)
+}
+
+/// The installed [`PregMatch2InPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_match2_in_place(pattern: &ZStr, subject: &ZStr) -> Option<Value> {
+    let f = PREG_MATCH2_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    f(pattern, subject)
 }
 
 /// `preg_replace($pattern, $replacement, $subject, $limit)` of three

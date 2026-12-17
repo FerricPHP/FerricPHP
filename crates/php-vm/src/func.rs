@@ -327,6 +327,19 @@ enum StubText {
 /// parsed from the stub text on first use: php-src has these tables
 /// compiled in, and parsing all ~10,000 stubs at start-up cost about 14 M
 /// instructions a process, while a script uses a handful. The signature's
+/// C-style `zend_internal_function.handler` entry point (`ZEND_DO_ICALL`):
+/// reads `ZEND_CALL_ARG(call, 1..=n)` straight from `ExecuteData` (`slots`)
+/// without constructing `Args` or cloning `Rc<Builtin>`. Returns `Some(res)`
+/// after releasing `slots[0..n]`, or `None` to fall back to `zend_do_icall_slow`.
+pub(crate) type ZendIcallFn =
+    unsafe fn(&mut crate::vm::Vm, &Rc<Builtin>, *mut Value, usize) -> Option<VmResult<Value>>;
+
+/// One builtin function or method (`zend_internal_function`).
+///
+/// The parsed [`Signature`] is built on first use from the stub text
+/// (`from_static_stub`), so start-up only records the function's name,
+/// flags, handler and stub slice (~5,000 signatures are never parsed in a
+/// run that does not call them). Callers continue to read the signature's
 /// fields read through `Deref` (`b.params`, `b.required`, ...) as when
 /// they were plain fields.
 #[derive(Clone)]
@@ -337,6 +350,13 @@ pub struct Builtin {
     pub flags: u32,
     /// The handler.
     pub handler: BuiltinFn,
+    /// C's `zend_internal_function.handler` (`ZEND_DO_ICALL` direct entry
+    /// point): initialised to `zend_icall_resolve`, which patches itself on
+    /// first call to the exact specialised handler (or `zend_icall_generic`).
+    pub(crate) zend_handler: Cell<ZendIcallFn>,
+    /// Cached `DirectFn` pointer for `zend_icall_direct_fn`, filled once by
+    /// `zend_icall_resolve` (eliminates `GROUPS[k/32][k%32]` table lookup).
+    pub(crate) direct_fn: Cell<Option<crate::direct::DirectFn>>,
     /// The parsed signature, once parsed.
     sig: OnceCell<Signature>,
     /// The stub text `sig` is parsed from.
@@ -528,6 +548,8 @@ impl Builtin {
             name,
             flags,
             handler,
+            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
+            direct_fn: Cell::new(None),
             sig: OnceCell::from(sig),
             text: StubText::None,
             plain: Cell::new(PLAIN_UNKNOWN),
@@ -559,6 +581,8 @@ impl Builtin {
             name,
             flags,
             handler,
+            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
+            direct_fn: Cell::new(None),
             sig: OnceCell::new(),
             text: StubText::Static(text),
             plain: Cell::new(PLAIN_UNKNOWN),
@@ -578,6 +602,8 @@ impl Builtin {
             name,
             flags,
             handler,
+            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
+            direct_fn: Cell::new(None),
             sig: OnceCell::new(),
             text: StubText::Owned(text.into()),
             plain: Cell::new(PLAIN_UNKNOWN),
@@ -596,6 +622,8 @@ impl Builtin {
         Builtin {
             name,
             // Depend on the name.
+            zend_handler: Cell::new(crate::zend_execute::zend_icall_resolve),
+            direct_fn: Cell::new(None),
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
