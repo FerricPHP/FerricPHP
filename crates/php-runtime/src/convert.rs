@@ -172,19 +172,30 @@ fn object_cast_warning(
 
 impl Value {
     /// `zend_is_true`: boolean conversion.
+    #[inline]
     pub fn to_bool(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<bool> {
+        match self.kind() {
+            Kind::Undef | Kind::Null => Ok(false),
+            Kind::Bool(b) => Ok(*b),
+            Kind::Int(i) => Ok(*i != 0),
+            Kind::Str(s) => Ok(!(s.is_empty() || s.as_bytes() == b"0")),
+            Kind::Array(a) => Ok(!a.is_empty()),
+            _ => self.to_bool_slow(ctx),
+        }
+    }
+
+    /// Cold path of [`Value::to_bool`] for floats (which may warn on NaN),
+    /// objects (`cast_object`), resources, and references.
+    #[cold]
+    #[inline(never)]
+    fn to_bool_slow(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<bool> {
         Ok(match self.kind() {
-            Kind::Undef | Kind::Null => false,
-            Kind::Bool(b) => *b,
-            Kind::Int(i) => *i != 0,
             Kind::Float(f) => {
                 if f.is_nan() {
                     nan_coerced_warning(ctx, "bool")?;
                 }
                 *f != 0.0
             }
-            Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
-            Kind::Array(a) => !a.is_empty(),
             Kind::Object(o) => match ctx.cast_object(o, CastTarget::Bool)? {
                 Some(v) => matches!(v.kind(), Kind::Bool(true)),
                 None => {
@@ -203,6 +214,7 @@ impl Value {
                 let v = r.get();
                 return v.to_bool(ctx);
             }
+            _ => unreachable!(),
         })
     }
 

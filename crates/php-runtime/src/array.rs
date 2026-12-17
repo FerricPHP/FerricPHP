@@ -1021,6 +1021,36 @@ impl HashTable {
         unsafe { *b_h(b) as u32 }
     }
 
+    /// Fills `cap` empty hash heads (`INVALID` = `0xffff_ffff`) at `p`,
+    /// avoiding a libc `memset` call for the commonest small capacities.
+    #[inline(always)]
+    unsafe fn fill_empty_heads(p: *mut u8, cap: u32) {
+        let heads = cap as usize * 4;
+        // SAFETY: caller owns `heads` bytes at `p` (8-byte aligned).
+        unsafe {
+            if heads == 32 {
+                p.cast::<[u64; 4]>().write([u64::MAX; 4]);
+            } else if heads == 64 {
+                p.cast::<[u64; 8]>().write([u64::MAX; 8]);
+            } else {
+                ptr::write_bytes(p, 0xff, heads);
+            }
+        }
+    }
+
+    /// Ensures the table is in hash mode; for an uninitialized empty table
+    /// (`cap == 0`), clears `PACKED` inline without jumping to `#[cold] packed_to_hash`.
+    #[inline(always)]
+    fn ensure_hash(&mut self) {
+        if self.flags & PACKED != 0 {
+            if self.cap == 0 {
+                self.flags &= !PACKED;
+            } else {
+                self.packed_to_hash();
+            }
+        }
+    }
+
     /// Allocates the block of an empty hash of `cap` elements.
     fn hash_alloc(cap: u32) -> NonNull<u8> {
         debug_assert!(cap.is_power_of_two() && cap >= MIN_SIZE);
@@ -1032,7 +1062,7 @@ impl HashTable {
             if p.is_null() {
                 alloc::handle_alloc_error(layout);
             }
-            ptr::write_bytes(p, 0xff, cap as usize * 4);
+            Self::fill_empty_heads(p, cap);
             NonNull::new_unchecked(p.add(cap as usize * 4))
         }
     }
@@ -1191,11 +1221,7 @@ impl HashTable {
         // SAFETY: live buckets slide down over holes, whose keys own
         // nothing; the chains are rebuilt from scratch.
         unsafe {
-            ptr::write_bytes(
-                self.data.as_ptr().sub(self.cap as usize * 4),
-                0xff,
-                self.cap as usize * 4,
-            );
+            Self::fill_empty_heads(self.data.as_ptr().sub(self.cap as usize * 4), self.cap);
             let mut to = 0u32;
             let mut iter_pos = if iters {
                 self.iterators_lower_pos(0)
@@ -1770,7 +1796,9 @@ impl HashTable {
     pub fn insert_str_raw(&mut self, s: ZStr, value: Value) -> Option<Value> {
         let h = str_h(&s);
         if self.flags & PACKED != 0 {
-            self.str_add_new(s, h, value);
+            self.ensure_hash();
+            // SAFETY: packed table contained no string keys.
+            unsafe { self.append_str(s, h, value) };
             return None;
         }
         let b = self.find_str(&s, h);
@@ -1778,7 +1806,8 @@ impl HashTable {
             // SAFETY: a found bucket is live.
             return unsafe { (*b).val.replace(value) };
         }
-        self.str_add_new(s, h, value);
+        // SAFETY: key is absent.
+        unsafe { self.append_str(s, h, value) };
         None
     }
 
@@ -1837,7 +1866,7 @@ impl HashTable {
         // A packed or uninitialized table holds no string keys: convert and
         // append directly without probing the empty/newly-built hash chains.
         if self.flags & PACKED != 0 {
-            self.packed_to_hash();
+            self.ensure_hash();
             // SAFETY: packed table contained no string keys.
             unsafe {
                 self.append_str_ref(s, h, Value::Null);
@@ -1913,7 +1942,7 @@ impl HashTable {
         let h = str_h(s);
         // A packed or uninitialized table holds no string keys: skip `find_str`.
         if self.flags & PACKED != 0 {
-            self.packed_to_hash();
+            self.ensure_hash();
             // SAFETY: packed table contained no string keys.
             unsafe { self.append_str_ref(s, h, value) };
             return Ok(None);
@@ -1936,9 +1965,7 @@ impl HashTable {
     /// in the table.
     #[inline(never)]
     fn str_add_new(&mut self, s: ZStr, h: u64, value: Value) {
-        if self.flags & PACKED != 0 {
-            self.packed_to_hash();
-        }
+        self.ensure_hash();
         // SAFETY: the caller's probe found no such key.
         unsafe { self.append_str(s, h, value) };
     }
@@ -1947,9 +1974,7 @@ impl HashTable {
     /// without looking for it.
     #[inline]
     pub fn add_new_str(&mut self, s: ZStr, value: Value) {
-        if self.flags & PACKED != 0 {
-            self.packed_to_hash();
-        }
+        self.ensure_hash();
         let h = str_h(&s);
         // SAFETY: the caller's promise.
         unsafe { self.append_str(s, h, value) };
