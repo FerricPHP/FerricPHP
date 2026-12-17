@@ -36,24 +36,24 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At ab25c395d (2026-12-15). "Implemented" means it is in the code and runs;
+At 9b9bd7442 (2026-12-17). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
 | Area | Implemented | Not implemented |
 |---|---|---|
-| The executor (2a; 2b, B) | One interpreter: C's `zend_op`s, run by handlers ported from `zend_vm_def.h` that tail-call each other (`become`). Every script, function, method, included file, `eval()`'d code, constant expression and partial application runs on them; a construct the compiler refuses is a fatal error that names it. The old executor, the tape and the trace JIT are deleted. Cold-path file compilation and PFA closures compile directly to C's ops (`compile_source_standalone` + `decl_builder`, cutting `laravel-routes` from 947.6M to 767.7M Ir). | No JIT. The declarations compiler and its `Op`s still exist for `eval()`, `opcache.opt_debug_level` dumps, and reuse/fallback paths (2b, item 18). |
-| The compiler to C's ops (2a, items 4-14; 2b, A) | Every script of the full PHPT suite but one compiles whole: partial application, nullsafe chains, property hooks, `goto`, `declare(ticks)`, `$$name`, `compact()`/`extract()`, `include` and `eval()` in a function, `$this` where it is not guaranteed included. A compile warning whose handler throws no longer stops the conversion (`ext/opcache/tests/gh17422/002`, `compile_source_default` converts to C's ops before the exception propagates, as php-src builds the file's op arrays regardless). | `zend_test_forward_reference` (`ext/opcache/tests/func_info.phpt`, compiler site 2851) is refused; the compile-time "Cannot use temporary expression in write context" (`EN::A->dyn = 1;` throws at run time instead). |
+| The executor (2a; 2b, B) | One interpreter: C's `zend_op`s, run by handlers ported from `zend_vm_def.h` that tail-call each other (`become`). Every script, function, method, included file, `eval()`'d code, constant expression, partial application, and `opcache.opt_debug_level` dump compiles directly to C's ops (`compile_source_standalone` + `decl_builder` + `DeclMeta`). The old executor, tape, trace JIT, legacy `Compiler`, legacy optimizer passes, `bytecode_cache/ops.rs`, and `enum Op` are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`). | No JIT. `Frame` / `FrameStack` / `FrameSlots` still remain for builtins' frames (2b, items 18-20). |
+| The compiler to C's ops (2a, items 4-14; 2b, A) | Every script compiles directly to C's ops via `ZendCompile` + `decl_builder` (including `eval()`, same-request file `reuse`, PFA closures, `$http_response_header` tracking, `RETURN_REF` builtins, and `opcache.opt_debug_level` dumps). | The compile-time "Cannot use temporary expression in write context" (`EN::A->dyn = 1;` throws at run time instead). |
 | Handlers (2a, item 16) | 202 of C's 212 opcodes; `HANDLE_EXCEPTION` is `zend_dispatch_try_catch_finally_helper`, reached directly. | `CHECK_VAR`, `DECLARE_CLASS_DELAYED`, `CALL_TRAMPOLINE` (a trampoline runs through `Vm::call_pending_ex`), `FRAMELESS_ICALL_0`, `USER_OPCODE`, `EXT_STMT`, `EXT_FCALL_BEGIN`, `EXT_FCALL_END`, `EXT_NOP`. |
 | `zval`, `Bucket` (step 1) | C's layout, `const`-asserted; the release is `i_zval_ptr_dtor`'s. | A string of up to 7 bytes has no reference count: `debug_zval_dump()` prints `refcount(2)` where C prints 3. |
 | `zend_execute_data`, `zend_vm_stack` (step 2) | C's header and stack; user calls and returns, extra and named arguments, generators, fibers and closures on them. | Builtins: our `Args` protocol, an old `Frame` per call, internal classes' methods through `PreparedCall` and `Vm::call_pending` (2b, items 19-21); observers see internal functions through the old frames (2b, item 17). |
 | `zend_op_array` (2a, item 29; 2b, item 25) | Ops, literals, names, `arg_info`, a run-time cache. | Not C's fields or offsets; `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data` and `closure_obj` are ours. |
-| The run-time cache (step 7) | One array of words per `OpArray`, cleared once a request. | C's entries: ours hold values and markers (2b, items 23-24). The declarations compiler's `Code` still carries its per-kind vectors: only `class_cache` is read at run time (`Vm::resolve_class_spec`, `FETCH_CLASS` & co.); `fcall_cache`, `method_cache`, `prop_cache` and `global_binds` are cleared and never read — the C-ops executor caches in the op's raw run-time cache slot instead. |
+| The run-time cache (step 7) | One array of words per `OpArray`, cleared once a request. Legacy `Code` per-kind cache vectors (`fcall_cache`, `class_cache`, `prop_cache`, `method_cache`, `global_binds`) and `rtcache.rs` are deleted (`9b9bd7442`). | C's entries: ours hold values and markers (2b, items 23-24). |
 | `EG(symbol_table)` (step 4) | `EG(symbol_table)` (`Vm::globals`) is one `HashTable` with `IS_INDIRECT` entries pointing directly at the attached frame's CV slots (`attach_symbol_table` / `detach_symbol_table`); `EX(symbol_table)` is `*mut HashTable`; `ZEND_BIND_GLOBAL` uses 1-slot `CACHED_PTR` (`symtab_bind_cached` + `ZEND_VM_REPEAT_OPCODE`) over interned `OpArray::vars`; `VarStore` and all CV↔symtab copying/moving are deleted (`80448976c`, `50554e10e`, `ab25c395d`). | `HashTable` itself is 40 bytes vs C's 56-byte `zend_array` (tracked in the `zend_array` row below). |
 | `zend_object`, `zend_class_entry` (step 5) | — | Not started. |
 | `zend_reference` (step 6) | — | Not started. |
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
-| Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. | C's optimizer: cached op arrays run unoptimized, but for the removal of a `static` nothing reads. `opcache.opt_debug_level` prints the declarations compiler's ops after its optimizer, not C's ops, and prints nothing for `0x10000` (before the optimizer). |
+| Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). | C's optimizer on executed cached op arrays (cached op arrays still run unoptimized, except for unused `static` DCE); `0x10000` (before optimizer) dump is not wired. |
 | Builtins (2b, C and E) | Frameless calls answered on their operands (`flf_quick`); the by-reference array builtins answered without a frame (`byref_leaf`). | C's `zend_internal_function` handler on the call frame; `fast_eval`, the quick evaluations and the direct functions are ours (2b, item 26). |
 | The gate (2b, F) | The full PHPT suite on the release build of 50554e10e (`15-DEC-2026.full-test-run.log`): 22,156 pass, 4 fail, 0 warn (Faster, item 1); the 25 pages timed against C. | The 4 `ext/opcache` failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh` has not been run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` remain failing. |
 
@@ -67,12 +67,11 @@ accidental deterioration of ~10x somewhere; no item is decided by them.
 
 There is one interpreter: C's `zend_op`s and the handlers ported from
 `zend_vm_def.h` (`zend_compile.rs`, `zend_execute.rs`), without a JIT.
-Cold-path file compilation (`compile_source_standalone` + `decl_builder`)
-and PFA closures compile directly to C's ops without running the old
-compiler's op emission (`laravel-routes` 947.6M -> 767.7M Ir, -19.0%);
-the declarations compiler (`crates/php-vm/src/compiler`) still serves
-declaration metadata replay, constant expressions, `eval()`, reuse, and
-`opcache.opt_debug_level` dumps.
+Every compilation path (files, `eval()`, reuse, PFA closures, and
+`opcache.opt_debug_level` dumps) compiles directly to C's ops in one pass
+(`compile_source_standalone` + `decl_builder` + `DeclMeta`); the legacy
+`Compiler`, legacy optimizer passes, `bytecode_cache/ops.rs`, and `enum Op`
+are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
 
 ### Faster: WordPress and MediaWiki
 
@@ -809,10 +808,14 @@ this list belongs to 2a.
       `prev_observed_frame` in C), one per fiber context. Not done:
       internal functions are observed through their old frames.
   18. Delivered in part: `Vm::run`, the tape, the trace JIT, the
-      frame-local fast paths and the old ops' run-time cache are deleted.
-      Still to go: the declarations compiler and `Op` (the front end; its ops are
-      compiled and never run, its `Code` keeps the old per-kind cache
-      vectors), `Frame`, `FrameStack`, the frame pool
+      frame-local fast paths, the old ops' run-time cache, the legacy
+      `Compiler` emitter (`expr.rs`, `stmt.rs`, `specialise.rs`), the
+      legacy optimizer passes (`pass1`/`pass3`/`block_pass`/`sccp`/`dce`/`compact`,
+      `dump/lower.rs`), `bytecode_cache/ops.rs`, `rtcache.rs`, `enum Op`,
+      and `Code`'s old per-kind cache vectors (`fcall_cache`, `class_cache`,
+      `prop_cache`, `method_cache`, `global_binds`) are all deleted
+      (`aaa5bc290`, `312821104`, `9b9bd7442`).
+      Still to go: `Frame`, `FrameStack`, the frame pool
       (`Frame::new_pooled`) and `FrameSlots` (builtins' frames, items
       19-20).
 - **C. Internal functions are not C's:**
@@ -926,9 +929,10 @@ this list belongs to 2a.
 - **C:** `Zend/zend_compile.c` (cache slot assignment),
   `Zend/zend_execute.h` (`CACHE_ADDR`, `CACHED_PTR`, `CACHE_PTR`).
 - **Layout, exactly:** one `void*` array per op array, each op holding
-  its slot offset, each entry what C stores there; the declarations compiler's
-  per-kind vectors (`fcall_cache`, `class_cache`, `rt_cache`,
-  `prop_cache`, `method_cache`, `global_binds`) are deleted.
+  its slot offset, each entry what C stores there (the legacy `Code`
+  per-kind vectors `fcall_cache`, `class_cache`, `prop_cache`,
+  `method_cache`, `global_binds` and `rtcache.rs` are already deleted as
+  of `9b9bd7442`).
 - **Done when:** one array per op array, indexed by the op's offset,
   with C's entries and no `RefCell`; the full gate passes.
 - **Status: not started.**
