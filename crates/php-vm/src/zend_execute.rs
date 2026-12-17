@@ -1490,21 +1490,16 @@ unsafe fn zend_init_array_handler<const T1: u8, const T2: u8>(
     unsafe {
         let ext = (*opline).extended_value;
         let size = (ext >> 2) as usize;
-        let t = if ext & 2 != 0 {
-            php_runtime::HashTable::with_capacity_mixed(size)
-        } else {
-            php_runtime::HashTable::with_capacity(size)
-        };
         ptr::write(
             ex_var(ex, (*opline).result),
-            Value::Array(php_runtime::ZArray::from_table(t)),
+            Value::Array(php_runtime::ZArray::new_mutable(size, ext & 2 != 0)),
         );
         zend_add_array_element_handler::<T1, T2>(vm, ex, opline)
     }
 }
 
 /// `ZEND_INIT_ARRAY` with no first element (the first one unpacked):
-/// the result an empty array.
+/// the result a fresh mutable array (`zend_new_array`).
 #[inline(always)]
 unsafe fn zend_init_array_empty_handler(
     _vm: &mut Vm,
@@ -1513,9 +1508,11 @@ unsafe fn zend_init_array_empty_handler(
 ) -> Body {
     // SAFETY: the op's result slot.
     unsafe {
+        let ext = (*opline).extended_value;
+        let size = (ext >> 2) as usize;
         ptr::write(
             ex_var(ex, (*opline).result),
-            Value::Array(php_runtime::ZArray::new()),
+            Value::Array(php_runtime::ZArray::new_mutable(size, ext & 2 != 0)),
         );
         next(opline)
     }
@@ -1537,14 +1534,9 @@ unsafe fn zend_add_array_element_ref_handler(
         if (*opline).opcode == op::INIT_ARRAY {
             let ext = (*opline).extended_value;
             let size = (ext >> 2) as usize;
-            let t = if ext & 2 != 0 {
-                php_runtime::HashTable::with_capacity_mixed(size)
-            } else {
-                php_runtime::HashTable::with_capacity(size)
-            };
             ptr::write(
                 ex_var(ex, (*opline).result),
-                Value::Array(php_runtime::ZArray::from_table(t)),
+                Value::Array(php_runtime::ZArray::new_mutable(size, ext & 2 != 0)),
             );
         }
         let slot = if (*opline).op1_type == IS_VAR {
@@ -20241,14 +20233,13 @@ impl Vm {
         // A builtin running directly on `ExecuteData` (`zend_icall_direct_ex`)
         // does not push an old `Frame`, so a callback it invokes via
         // `zend_call_function` (e.g. `ob_end_clean` -> `compact`) has only its
-        // own old `Frame` above `zend_old_base` while `current_execute_data` is
-        // the caller's `ZEND_INTERNAL_FUNCTION` frame.
+        // own old `Frame` above `zend_old_base` while `current_execute_data ==
+        // zend_direct_icall_ex` is the caller's `ZEND_INTERNAL_FUNCTION` frame.
         n >= 1
             && n - 1 >= self.zend_old_base
             && self.frames[n - 1].kind() == crate::vm::FrameKind::Builtin
             && !self.current_execute_data.is_null()
-            // SAFETY: `current_execute_data` is a live `ExecuteData` frame.
-            && unsafe { !is_user_code((*self.current_execute_data).func) }
+            && self.current_execute_data == self.zend_direct_icall_ex
     }
 
     /// `zend_set_local_var_str()` for a builtin whose caller is code on

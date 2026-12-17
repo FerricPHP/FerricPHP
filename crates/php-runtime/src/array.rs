@@ -1605,6 +1605,12 @@ impl HashTable {
                     }
                     // A hole: the element would come back out of order.
                     self.packed_to_hash();
+                    // Key `k` was a hole in the packed table, so it is absent.
+                    self.append(k as u64, 0, value);
+                    if k >= self.next_free {
+                        self.next_free = k.saturating_add(1);
+                    }
+                    return None;
                 } else if h < cap
                     || (self.cap == 0 && h < u64::from(self.first_size()))
                     || (self.cap != 0 && (h >> 1) < cap && (cap >> 1) < u64::from(self.count))
@@ -1626,6 +1632,13 @@ impl HashTable {
                     return None;
                 } else {
                     self.packed_to_hash();
+                    // `h >= used` (including negative keys), so `k` cannot
+                    // exist in the packed table: append directly without probing.
+                    self.append(k as u64, 0, value);
+                    if k >= self.next_free {
+                        self.next_free = k.saturating_add(1);
+                    }
+                    return None;
                 }
             }
         }
@@ -1747,10 +1760,17 @@ impl HashTable {
                 return self.entry_int_or_null(k);
             }
         }
+        let h = str_h(s);
+        // A packed or uninitialized table holds no string keys: convert and
+        // append directly without probing the empty/newly-built hash chains.
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
+            // SAFETY: packed table contained no string keys.
+            unsafe {
+                self.append_str(s.clone(), h, Value::Null);
+                return ptr::from_mut(chained_val(self.bucket(self.used - 1)));
+            }
         }
-        let h = str_h(s);
         let b = self.find_str(s, h);
         // SAFETY: `b` is a live bucket when non-null; `used - 1` is the
         // bucket `append_str` just pushed.
@@ -1817,10 +1837,14 @@ impl HashTable {
                 return self.insert_int_if_not_ref(k, value);
             }
         }
+        let h = str_h(s);
+        // A packed or uninitialized table holds no string keys: skip `find_str`.
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
+            // SAFETY: packed table contained no string keys.
+            unsafe { self.append_str(s.clone(), h, value) };
+            return Ok(None);
         }
-        let h = str_h(s);
         let b = self.find_str(s, h);
         if !b.is_null() {
             // SAFETY: live bucket; `replace` keeps `u2` intact.
@@ -5393,6 +5417,21 @@ impl ZArray {
         ZArray::boxed(table)
     }
 
+    /// `zend_new_array(size)`: allocates a fresh unshared (`refcount == 1`)
+    /// mutable array with the requested size hint (and mixed/packed layout),
+    /// for `ZEND_INIT_ARRAY` so adding the first element never triggers
+    /// `ZArray::separate` and preserves the compile-time size hint.
+    #[inline]
+    #[must_use]
+    pub fn new_mutable(size: usize, mixed: bool) -> ZArray {
+        let table = if mixed {
+            HashTable::with_capacity_mixed(size)
+        } else {
+            HashTable::with_capacity(size)
+        };
+        ZArray::boxed(table)
+    }
+
     /// An empty array that will hold about `n` elements.
     #[inline]
     #[must_use]
@@ -5949,7 +5988,10 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
         if flags & crate::value::IS_TYPE_REFCOUNTED != 0 {
             let rc = slot.cast::<*mut u32>().read();
             let c = *rc;
-            if unexpected(c == 1) {
+            // In `zend_array_destroy`, refcount == 1 elements (nested arrays,
+            // owned strings) are common (~50% of refcounted slots), so keep
+            // `release_slot_last` warm rather than `#[cold]`.
+            if c == 1 {
                 release_slot_last::<H>(slot);
             } else {
                 *rc = c - 1;
@@ -5996,7 +6038,6 @@ fn release_slot_shared_reference<H: ElementRelease>(r: &crate::PhpRef) {
 }
 
 /// Out-of-line `rc_dtor_func` for an array element whose last handle went.
-#[cold]
 #[inline(never)]
 unsafe fn release_slot_last<H: ElementRelease>(slot: *mut u8) {
     // SAFETY: `slot` holds a refcounted value with refcount == 1.
