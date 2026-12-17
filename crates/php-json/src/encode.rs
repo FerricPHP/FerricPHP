@@ -30,7 +30,8 @@ const CHARMAP: [u32; 8] = [
     0xffff_ffff,
 ];
 
-/// [`CHARMAP`] expanded to one entry per byte.
+/// [`CHARMAP`] expanded to one entry per byte (all special chars including
+/// `<`, `>`, `&`, `'`, `/`, controls, `"`, `\`, and `>= 0x80`).
 static NEEDS_ESCAPE: [bool; 256] = {
     let mut t = [false; 256];
     let mut i = 0;
@@ -40,6 +41,76 @@ static NEEDS_ESCAPE: [bool; 256] = {
     }
     t
 };
+
+/// Fast escape table when `HEX_TAG | HEX_AMP | HEX_APOS == 0` and
+/// `UNESCAPED_SLASHES == 0`: only controls (`< 0x20`), `"`, `\`, `/`, `>= 0x80`.
+static ESC_PLAIN: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = i < 0x20 || i >= 0x80 || i == b'"' as usize || i == b'\\' as usize || i == b'/' as usize;
+        i += 1;
+    }
+    t
+};
+
+/// Fast escape table when `HEX_TAG | HEX_AMP | HEX_APOS == 0` and
+/// `UNESCAPED_SLASHES != 0`: only controls (`< 0x20`), `"`, `\`, `>= 0x80`.
+static ESC_PLAIN_NO_SLASH: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = i < 0x20 || i >= 0x80 || i == b'"' as usize || i == b'\\' as usize;
+        i += 1;
+    }
+    t
+};
+
+/// Fast escape table for already-validated UTF-8 strings with
+/// `UNESCAPED_UNICODE` and `HEX_TAG | HEX_AMP | HEX_APOS == 0` and
+/// `UNESCAPED_SLASHES != 0`: only controls, `"`, `\`, and `0xE2` (which can
+/// start U+2028/U+2029 unless `UNESCAPED_LINE_TERMINATORS` is set).
+static ESC_UTF8_NO_SLASH: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = i < 0x20 || i == b'"' as usize || i == b'\\' as usize || i == 0xE2;
+        i += 1;
+    }
+    t
+};
+
+/// Fast escape table for already-validated UTF-8 strings with
+/// `UNESCAPED_UNICODE` and `HEX_TAG | HEX_AMP | HEX_APOS == 0` and
+/// `UNESCAPED_SLASHES == 0`: controls, `"`, `\`, `/`, and `0xE2`.
+static ESC_UTF8_SLASH: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = i < 0x20 || i == b'"' as usize || i == b'\\' as usize || i == b'/' as usize || i == 0xE2;
+        i += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn select_esc_table(options: i64, valid_utf8: bool) -> &'static [bool; 256] {
+    if options & (HEX_TAG | HEX_AMP | HEX_APOS) == 0 {
+        if options & UNESCAPED_SLASHES != 0 {
+            if valid_utf8 && options & UNESCAPED_UNICODE != 0 {
+                &ESC_UTF8_NO_SLASH
+            } else {
+                &ESC_PLAIN_NO_SLASH
+            }
+        } else if valid_utf8 && options & UNESCAPED_UNICODE != 0 {
+            &ESC_UTF8_SLASH
+        } else {
+            &ESC_PLAIN
+        }
+    } else {
+        &NEEDS_ESCAPE
+    }
+}
 
 #[inline(always)]
 pub(crate) fn needs_escape(b: u8) -> bool {
@@ -228,7 +299,9 @@ impl<'h> Encoder<'h> {
                     self.push_output(buf, b'0')?;
                 }
             }
-            Kind::Str(s) => return self.escape_string(buf, s.as_bytes(), options),
+            Kind::Str(s) => {
+                return self.escape_string_with(buf, s.as_bytes(), options, s.is_valid_utf8())
+            }
             Kind::Object(o) => {
                 if self.host.is_json_serializable(o) {
                     return self.encode_serializable_object(buf, o, options);
@@ -334,9 +407,10 @@ impl<'h> Encoder<'h> {
         // code while it is written, so its recursion guard is never seen.
         let guarded = match val.kind() {
             Kind::Array(a) => a.values().any(|v| {
-                matches!(
-                    v.kind(),
-                    Kind::Array(_) | Kind::Object(_) | Kind::Reference(_)
+                v.ty_in(
+                    php_runtime::tymask::ARRAY
+                        | php_runtime::tymask::OBJECT
+                        | php_runtime::tymask::REFERENCE,
                 )
             }),
             _ => true,
@@ -346,9 +420,9 @@ impl<'h> Encoder<'h> {
             self.append_output(buf, b"null")?;
             return Ok(false);
         }
-        let table: Option<ZArray> = match (val.kind(), native) {
+        let owned_table: Option<ZArray> = match (val.kind(), native) {
             (_, Some((table, _))) => Some(table),
-            (Kind::Array(a), _) => Some(a.clone()),
+            (Kind::Array(_), _) => None,
             (Kind::Object(o), _) => match self.host.json_properties(o) {
                 Ok(t) => t,
                 Err(e) => {
@@ -358,8 +432,13 @@ impl<'h> Encoder<'h> {
             },
             _ => None,
         };
+        let table_ref: Option<&ZArray> = match (&owned_table, val.kind()) {
+            (Some(t), _) => Some(t),
+            (None, Kind::Array(a)) => Some(a),
+            _ => None,
+        };
         self.nesting += 1;
-        let result = self.encode_table(buf, table.as_ref(), options, encode_as_object, is_object);
+        let result = self.encode_table(buf, table_ref, options, encode_as_object, is_object);
         self.nesting -= 1;
         if guarded {
             self.host.json_unprotect(guard);
@@ -376,8 +455,8 @@ impl<'h> Encoder<'h> {
             }
         }
         self.depth -= 1;
-        if !empty {
-            self.pretty_char(buf, options, b'\n')?;
+        if !empty && options & PRETTY_PRINT != 0 {
+            self.push_output(buf, b'\n')?;
             self.pretty_indent(buf, options)?;
         }
         self.push_output(buf, if encode_as_object { b'}' } else { b']' })?;
@@ -401,6 +480,62 @@ impl<'h> Encoder<'h> {
         let Some(table) = table.filter(|t| !t.is_empty()) else {
             return Ok(Some(true));
         };
+        if options & PRETTY_PRINT == 0 {
+            if !encode_as_object {
+                for data in table.values() {
+                    if !self.encode_zval(buf, data, options)? && !partial {
+                        return Ok(None);
+                    }
+                    self.push_output(buf, b',')?;
+                }
+                let empty = buf.as_bytes().last() != Some(&b',');
+                if !empty {
+                    buf.pop();
+                }
+                return Ok(Some(empty));
+            }
+            let key_opts = options & !NUMERIC_CHECK;
+            for (key, data) in table {
+                match key.kind() {
+                    KeyRef::Str(k) => {
+                        let kb = k.as_bytes();
+                        if is_object && kb.first() == Some(&0) {
+                            continue;
+                        }
+                        if !self.escape_string_with(buf, kb, key_opts, k.is_valid_utf8())? {
+                            if !partial {
+                                return Ok(None);
+                            }
+                            buf.truncate(buf.len() - 4);
+                            self.append_output(buf, b"\"\"")?;
+                        }
+                    }
+                    KeyRef::Int(i) => {
+                        let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
+                        let ds = php_runtime::string::format_long(*i, &mut digits);
+                        self.reserve_output(buf, ds.len() + 3)?;
+                        buf.push(b'"');
+                        buf.push_bytes(ds);
+                        buf.push_bytes(b"\":");
+                        if !self.encode_zval(buf, data, options)? && !partial {
+                            return Ok(None);
+                        }
+                        self.push_output(buf, b',')?;
+                        continue;
+                    }
+                }
+                self.push_output(buf, b':')?;
+                if !self.encode_zval(buf, data, options)? && !partial {
+                    return Ok(None);
+                }
+                self.push_output(buf, b',')?;
+            }
+            let empty = buf.as_bytes().last() != Some(&b',');
+            if !empty {
+                buf.pop();
+            }
+            return Ok(Some(empty));
+        }
         if !encode_as_object {
             for data in table.values() {
                 self.pretty_char(buf, options, b'\n')?;
@@ -417,40 +552,36 @@ impl<'h> Encoder<'h> {
             }
             return Ok(Some(empty));
         }
+        let key_opts = options & !NUMERIC_CHECK;
         for (key, data) in table {
-            if encode_as_object {
-                match key.kind() {
-                    KeyRef::Str(k) => {
-                        let k = k.as_bytes();
-                        if is_object && k.first() == Some(&0) {
-                            // Skip protected and private members.
-                            continue;
-                        }
-                        self.pretty_char(buf, options, b'\n')?;
-                        self.pretty_indent(buf, options)?;
-                        if !self.escape_string(buf, k, options & !NUMERIC_CHECK)? {
-                            if !partial {
-                                return Ok(None);
-                            }
-                            // Replace the `null` written on error with an empty string.
-                            buf.truncate(buf.len() - 4);
-                            self.append_output(buf, b"\"\"")?;
-                        }
+            match key.kind() {
+                KeyRef::Str(k) => {
+                    let kb = k.as_bytes();
+                    if is_object && kb.first() == Some(&0) {
+                        // Skip protected and private members.
+                        continue;
                     }
-                    KeyRef::Int(i) => {
-                        self.pretty_char(buf, options, b'\n')?;
-                        self.pretty_indent(buf, options)?;
-                        self.push_output(buf, b'"')?;
-                        self.append_long(buf, *i)?;
-                        self.push_output(buf, b'"')?;
+                    self.pretty_char(buf, options, b'\n')?;
+                    self.pretty_indent(buf, options)?;
+                    if !self.escape_string_with(buf, kb, key_opts, k.is_valid_utf8())? {
+                        if !partial {
+                            return Ok(None);
+                        }
+                        // Replace the `null` written on error with an empty string.
+                        buf.truncate(buf.len() - 4);
+                        self.append_output(buf, b"\"\"")?;
                     }
                 }
-                self.push_output(buf, b':')?;
-                self.pretty_char(buf, options, b' ')?;
-            } else {
-                self.pretty_char(buf, options, b'\n')?;
-                self.pretty_indent(buf, options)?;
+                KeyRef::Int(i) => {
+                    self.pretty_char(buf, options, b'\n')?;
+                    self.pretty_indent(buf, options)?;
+                    self.push_output(buf, b'"')?;
+                    self.append_long(buf, *i)?;
+                    self.push_output(buf, b'"')?;
+                }
             }
+            self.push_output(buf, b':')?;
+            self.pretty_char(buf, options, b' ')?;
             if !self.encode_zval(buf, data, options)? && !partial {
                 return Ok(None);
             }
@@ -486,6 +617,16 @@ impl<'h> Encoder<'h> {
         s: &[u8],
         options: i64,
     ) -> RtResult<bool> {
+        self.escape_string_with(buf, s, options, false)
+    }
+
+    pub(crate) fn escape_string_with(
+        &mut self,
+        buf: &mut ZStrBuilder,
+        s: &[u8],
+        options: i64,
+        valid_utf8: bool,
+    ) -> RtResult<bool> {
         if s.is_empty() {
             self.append_output(buf, b"\"\"")?;
             return Ok(true);
@@ -503,30 +644,34 @@ impl<'h> Encoder<'h> {
                 _ => {}
             }
         }
-        let checkpoint = buf.len();
-        self.reserve_output(buf, s.len().saturating_add(2))?;
-        if s.len() >= EXACT_RESERVE_MIN {
-            self.reserve_escaped(buf, s, options);
-        }
-        let first = s.iter().position(|&b| needs_escape(b));
+        let esc = select_esc_table(options, valid_utf8);
+        let first = s.iter().position(|&b| esc[usize::from(b)]);
         if first.is_none() {
             // Nothing to escape: one reservation, three appends.
+            self.reserve_output(buf, s.len().saturating_add(2))?;
             buf.push(b'"');
             buf.push_bytes(s);
             buf.push(b'"');
             return Ok(true);
         }
-        self.push_output(buf, b'"')?;
+        let checkpoint = buf.len();
+        self.reserve_output(buf, s.len().saturating_add(2))?;
+        if s.len() >= EXACT_RESERVE_MIN {
+            self.reserve_escaped(buf, s, options);
+        }
+        buf.push(b'"');
         let mut pos = first.unwrap_or(0);
-        self.append_output(buf, &s[..pos])?;
+        buf.push_bytes(&s[..pos]);
         while pos < s.len() {
             // Copy the run of bytes that need no escaping.
             let run = s[pos..]
                 .iter()
-                .position(|&b| needs_escape(b))
+                .position(|&b| esc[usize::from(b)])
                 .unwrap_or(s.len() - pos);
-            self.append_output(buf, &s[pos..pos + run])?;
-            pos += run;
+            if run > 0 {
+                self.append_output(buf, &s[pos..pos + run])?;
+                pos += run;
+            }
             let Some(&us) = s.get(pos) else { break };
             if us >= 0x80 {
                 let (cp, n) = next_utf8_char(&s[pos..]);
