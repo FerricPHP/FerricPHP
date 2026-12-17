@@ -702,9 +702,69 @@ pub(crate) trait OpBody {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body;
 }
 
-/// The handler of a slow path ([`Flow::Tail`]), kept out of line
-/// (`ZEND_COLD`): a tail call to it inlined into a hot handler would bring
-/// the slow path's frame with it.
+/// Shared body of [`tc`] and [`tc_cold`]: runs `B::body` and tail-calls the
+/// next handler (`ZEND_VM_DISPATCH`), or unwinds on exception. Expanding
+/// directly in `#[cold] tc_cold<B>` puts cold handlers straight into
+/// `.text.unlikely` with no separate `tc::<B>` copy or trampoline stub.
+macro_rules! tc_dispatch_body {
+    ($B:ty, $vm:expr, $ex:expr, $opline:expr) => {{
+        // SAFETY: the chain's contract: `vm` the VM, `ex` the running frame,
+        // `opline` its op with this handler.
+        let r = unsafe { <$B>::body(&mut *$vm, $ex, $opline) };
+        match r {
+            Ok(Flow::Next(next)) => {
+                // SAFETY: every op of an op array on C's ops has its handler.
+                let h = unsafe { std::mem::transmute::<usize, Handler>((*next).handler) };
+                become h($vm, $ex, next)
+            }
+            Ok(Flow::Enter(next)) => {
+                // SAFETY: as above; the frame a call or return made current.
+                let (ex, h) = unsafe {
+                    (
+                        (*$vm).current_execute_data,
+                        std::mem::transmute::<usize, Handler>((*next).handler),
+                    )
+                };
+                become h($vm, ex, next)
+            }
+            Ok(Flow::Jump(next)) => {
+                if crate::interrupt::safe_point_due() {
+                    std::hint::cold_path();
+                    become zend_interrupt_helper($vm, $ex, next)
+                }
+                // SAFETY: as above.
+                let h = unsafe { std::mem::transmute::<usize, Handler>((*next).handler) };
+                become h($vm, $ex, next)
+            }
+            Ok(Flow::EnterEx(next)) => {
+                // SAFETY: as above; the frame the call made current.
+                let ex = unsafe { (*$vm).current_execute_data };
+                if crate::interrupt::safe_point_due() {
+                    std::hint::cold_path();
+                    become zend_interrupt_helper($vm, ex, next)
+                }
+                // SAFETY: as above.
+                let h = unsafe { std::mem::transmute::<usize, Handler>((*next).handler) };
+                become h($vm, ex, next)
+            }
+            Ok(Flow::Return) => 0,
+            Ok(Flow::Tail(h)) => become h($vm, $ex, $opline),
+            Err(t) => {
+                std::hint::cold_path();
+                // SAFETY: as above.
+                unsafe {
+                    (*$vm).eg_exception = Some(t);
+                    (*$ex).opline = $opline.cast();
+                }
+                // `HANDLE_EXCEPTION()`: `ZEND_HANDLE_EXCEPTION` of the frame.
+                become zend_handle_exception($vm, $ex, $opline)
+            }
+        }
+    }};
+}
+
+/// The handler of a slow path ([`Flow::Tail`]) or cold opcode (`hc!`), kept
+/// out of line in `.text.unlikely` (`ZEND_COLD`) with no `tc::<B>` duplicate.
 #[cold]
 #[inline(never)]
 extern "rust-preserve-none" fn tc_cold<B: OpBody>(
@@ -712,7 +772,7 @@ extern "rust-preserve-none" fn tc_cold<B: OpBody>(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> usize {
-    become tc::<B>(vm, ex, opline)
+    tc_dispatch_body!(B, vm, ex, opline)
 }
 
 /// The handler of body `B`: the body, then the next op's handler tail-called
@@ -722,58 +782,7 @@ extern "rust-preserve-none" fn tc<B: OpBody>(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> usize {
-    // SAFETY: the chain's contract: `vm` the VM, `ex` the running frame,
-    // `opline` its op with this handler.
-    let r = unsafe { B::body(&mut *vm, ex, opline) };
-    match r {
-        Ok(Flow::Next(next)) => {
-            // SAFETY: every op of an op array on C's ops has its handler.
-            let h = unsafe { std::mem::transmute::<usize, Handler>((*next).handler) };
-            become h(vm, ex, next)
-        }
-        Ok(Flow::Enter(next)) => {
-            // SAFETY: as above; the frame a call or return made current.
-            let (ex, h) = unsafe {
-                (
-                    (*vm).current_execute_data,
-                    std::mem::transmute::<usize, Handler>((*next).handler),
-                )
-            };
-            become h(vm, ex, next)
-        }
-        Ok(Flow::Jump(next)) => {
-            if crate::interrupt::safe_point_due() {
-                std::hint::cold_path();
-                become zend_interrupt_helper(vm, ex, next)
-            }
-            // SAFETY: as above.
-            let h = unsafe { std::mem::transmute::<usize, Handler>((*next).handler) };
-            become h(vm, ex, next)
-        }
-        Ok(Flow::EnterEx(next)) => {
-            // SAFETY: as above; the frame the call made current.
-            let ex = unsafe { (*vm).current_execute_data };
-            if crate::interrupt::safe_point_due() {
-                std::hint::cold_path();
-                become zend_interrupt_helper(vm, ex, next)
-            }
-            // SAFETY: as above.
-            let h = unsafe { std::mem::transmute::<usize, Handler>((*next).handler) };
-            become h(vm, ex, next)
-        }
-        Ok(Flow::Return) => 0,
-        Ok(Flow::Tail(h)) => become h(vm, ex, opline),
-        Err(t) => {
-            std::hint::cold_path();
-            // SAFETY: as above.
-            unsafe {
-                (*vm).eg_exception = Some(t);
-                (*ex).opline = opline.cast();
-            }
-            // `HANDLE_EXCEPTION()`: `ZEND_HANDLE_EXCEPTION` of the frame.
-            become zend_handle_exception(vm, ex, opline)
-        }
-    }
+    tc_dispatch_body!(B, vm, ex, opline)
 }
 
 /// A handler's return when an exception is pending.
@@ -18890,37 +18899,37 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::CLONE => match opline.op1_type {
-            IS_CONST => Some(h!(CloneObj<IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(CloneObj<IS_TMP_VAR>)),
-            IS_CV => Some(h!(CloneObj<IS_CV>)),
+            IS_CONST => Some(hc!(CloneObj<IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(CloneObj<IS_TMP_VAR>)),
+            IS_CV => Some(hc!(CloneObj<IS_CV>)),
             _ => None,
         },
         op::FETCH_CLASS_NAME => match opline.op1_type {
-            IS_UNUSED => Some(h!(FetchClassName<IS_UNUSED>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(FetchClassName<IS_TMP_VAR>)),
-            IS_CV => Some(h!(FetchClassName<IS_CV>)),
+            IS_UNUSED => Some(hc!(FetchClassName<IS_UNUSED>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(FetchClassName<IS_TMP_VAR>)),
+            IS_CV => Some(hc!(FetchClassName<IS_CV>)),
             _ => None,
         },
         op::VERIFY_RETURN_TYPE => match opline.op1_type {
-            IS_UNUSED => Some(h!(VerifyReturnType<IS_UNUSED>)),
-            IS_CONST => Some(h!(VerifyReturnType<IS_CONST>)),
+            IS_UNUSED => Some(hc!(VerifyReturnType<IS_UNUSED>)),
+            IS_CONST => Some(hc!(VerifyReturnType<IS_CONST>)),
             IS_TMP_VAR => Some(h!(VerifyReturnType<IS_TMP_VAR>)),
             IS_VAR => Some(h!(VerifyReturnType<IS_VAR>)),
             IS_CV => Some(h!(VerifyReturnType<IS_CV>)),
             _ => None,
         },
-        op::VERIFY_NEVER_TYPE => Some(h!(VerifyNeverType)),
+        op::VERIFY_NEVER_TYPE => Some(hc!(VerifyNeverType)),
         op::SWITCH_LONG => by_t1!(Switch, false),
         op::SWITCH_STRING => by_t1!(Switch, true),
-        op::MATCH => by_t1!(Match),
-        op::MATCH_ERROR => by_t1!(MatchError),
+        op::MATCH => by_t1_cold!(Match),
+        op::MATCH_ERROR => by_t1_cold!(MatchError),
         op::CASE_STRICT if matches!(opline.op1_type, IS_TMP_VAR | IS_VAR) => {
             macro_rules! case_strict {
                 ($sb:tt) => {
                     match opline.op2_type {
-                        IS_CONST => Some(h!(CaseStrict<IS_CONST, $sb>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(CaseStrict<IS_TMP_VAR, $sb>)),
-                        IS_CV => Some(h!(CaseStrict<IS_CV, $sb>)),
+                        IS_CONST => Some(hc!(CaseStrict<IS_CONST, $sb>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(CaseStrict<IS_TMP_VAR, $sb>)),
+                        IS_CV => Some(hc!(CaseStrict<IS_CV, $sb>)),
                         _ => None,
                     }
                 };
@@ -19456,38 +19465,38 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::FETCH_DIM_IS => by_t1_t2_a!(FetchDim, DIM_IS),
         op::FETCH_LIST_R => by_t1_t2_a!(FetchDim, DIM_LIST),
         op::ASSIGN_OBJ_REF => match (opline.op1_type, opline.op2_type == IS_CONST) {
-            (IS_CV, true) => Some(h!(AssignObjRef<IS_CV, false>)),
-            (IS_VAR, true) => Some(h!(AssignObjRef<IS_VAR, false>)),
-            (IS_UNUSED, true) => Some(h!(AssignObjRef<IS_UNUSED, false>)),
-            (IS_CV, false) => Some(h!(AssignObjRef<IS_CV, true>)),
-            (IS_VAR, false) => Some(h!(AssignObjRef<IS_VAR, true>)),
-            (IS_UNUSED, false) => Some(h!(AssignObjRef<IS_UNUSED, true>)),
+            (IS_CV, true) => Some(hc!(AssignObjRef<IS_CV, false>)),
+            (IS_VAR, true) => Some(hc!(AssignObjRef<IS_VAR, false>)),
+            (IS_UNUSED, true) => Some(hc!(AssignObjRef<IS_UNUSED, false>)),
+            (IS_CV, false) => Some(hc!(AssignObjRef<IS_CV, true>)),
+            (IS_VAR, false) => Some(hc!(AssignObjRef<IS_VAR, true>)),
+            (IS_UNUSED, false) => Some(hc!(AssignObjRef<IS_UNUSED, true>)),
             _ => None,
         },
         op::INIT_ARRAY if opline.op1_type == IS_UNUSED => Some(h!(InitArrayEmpty)),
         op::INIT_ARRAY | op::ADD_ARRAY_ELEMENT if opline.extended_value & 1 != 0 => {
-            Some(h!(AddArrayElementRef))
+            Some(hc!(AddArrayElementRef))
         }
-        op::ADD_ARRAY_UNPACK => by_t1!(AddArrayUnpack),
+        op::ADD_ARRAY_UNPACK => by_t1_cold!(AddArrayUnpack),
         op::INIT_ARRAY | op::ADD_ARRAY_ELEMENT if opline.extended_value & 1 == 0 => {
             macro_rules! arr {
                 ($h:ident) => {
                     match (opline.op1_type, opline.op2_type) {
                         (IS_CONST, IS_UNUSED) => Some(h!($h<IS_CONST, IS_UNUSED>)),
                         (IS_CONST, IS_CONST) => Some(h!($h<IS_CONST, IS_CONST>)),
-                        (IS_CONST, IS_TMP_VAR) => Some(h!($h<IS_CONST, IS_TMP_VAR>)),
+                        (IS_CONST, IS_TMP_VAR) => Some(hc!($h<IS_CONST, IS_TMP_VAR>)),
                         (IS_CONST, IS_CV) => Some(h!($h<IS_CONST, IS_CV>)),
                         (IS_TMP_VAR, IS_UNUSED) => Some(h!($h<IS_TMP_VAR, IS_UNUSED>)),
                         (IS_TMP_VAR, IS_CONST) => Some(h!($h<IS_TMP_VAR, IS_CONST>)),
-                        (IS_TMP_VAR, IS_TMP_VAR) => Some(h!($h<IS_TMP_VAR, IS_TMP_VAR>)),
+                        (IS_TMP_VAR, IS_TMP_VAR) => Some(hc!($h<IS_TMP_VAR, IS_TMP_VAR>)),
                         (IS_TMP_VAR, IS_CV) => Some(h!($h<IS_TMP_VAR, IS_CV>)),
                         (IS_VAR, IS_UNUSED) => Some(h!($h<IS_VAR, IS_UNUSED>)),
                         (IS_VAR, IS_CONST) => Some(h!($h<IS_VAR, IS_CONST>)),
-                        (IS_VAR, IS_TMP_VAR) => Some(h!($h<IS_VAR, IS_TMP_VAR>)),
-                        (IS_VAR, IS_CV) => Some(h!($h<IS_VAR, IS_CV>)),
+                        (IS_VAR, IS_TMP_VAR) => Some(hc!($h<IS_VAR, IS_TMP_VAR>)),
+                        (IS_VAR, IS_CV) => Some(hc!($h<IS_VAR, IS_CV>)),
                         (IS_CV, IS_UNUSED) => Some(h!($h<IS_CV, IS_UNUSED>)),
                         (IS_CV, IS_CONST) => Some(h!($h<IS_CV, IS_CONST>)),
-                        (IS_CV, IS_TMP_VAR) => Some(h!($h<IS_CV, IS_TMP_VAR>)),
+                        (IS_CV, IS_TMP_VAR) => Some(hc!($h<IS_CV, IS_TMP_VAR>)),
                         (IS_CV, IS_CV) => Some(h!($h<IS_CV, IS_CV>)),
                         _ => None,
                     }
@@ -19714,12 +19723,12 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::PRE_INC | op::PRE_DEC | op::POST_INC | op::POST_DEC if opline.op1_type == IS_VAR => {
             let rv = opline.result_type != IS_UNUSED;
             Some(match (opline.opcode, rv) {
-                (op::PRE_INC, false) => h!(IncDecHelper<IS_VAR, true, false, false>),
-                (op::PRE_INC, true) => h!(IncDecHelper<IS_VAR, true, false, true>),
-                (op::PRE_DEC, false) => h!(IncDecHelper<IS_VAR, false, false, false>),
-                (op::PRE_DEC, true) => h!(IncDecHelper<IS_VAR, false, false, true>),
-                (op::POST_INC, _) => h!(IncDecHelper<IS_VAR, true, true, true>),
-                _ => h!(IncDecHelper<IS_VAR, false, true, true>),
+                (op::PRE_INC, false) => hc!(IncDecHelper<IS_VAR, true, false, false>),
+                (op::PRE_INC, true) => hc!(IncDecHelper<IS_VAR, true, false, true>),
+                (op::PRE_DEC, false) => hc!(IncDecHelper<IS_VAR, false, false, false>),
+                (op::PRE_DEC, true) => hc!(IncDecHelper<IS_VAR, false, false, true>),
+                (op::POST_INC, _) => hc!(IncDecHelper<IS_VAR, true, true, true>),
+                _ => hc!(IncDecHelper<IS_VAR, false, true, true>),
             })
         }
         op::POST_INC if opline.op1_type == IS_CV => Some(h!(PostIncDec<IS_CV, true>)),
