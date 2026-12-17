@@ -422,7 +422,33 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `new_obj` -> **1.15x**, `explode` -> **1.20x**, `array_reduce` -> **1.26x**,
      `array_filter` -> **1.27x**, `array_map` -> **1.30x**, `asort` -> **1.39x**,
      `uksort` -> **1.41x**, `uasort` -> **1.44x**.
-   - Current top own-instruction symbols on `wordpress/home` cached (`445f3726e`):
+   - `63e8ddd8e` (Wave 12: shrink `ObjectData` from 104B to **64B** via
+     `ObjectExtra` + 16B `Slots` + `data.not_lazy()` fast checks (`176975ba0`);
+     eliminate `json_decode` second-pass `mark_decoded_utf8` walk, mixed
+     `ObjectBuilder::Assoc`, `ArrayKey::from_zstr_owned`, and fast ASCII
+     `Scanner::string()` (`a153a6096`); `UnsafeCell` PCRE TLS pool, 32-pair
+     `MatchData` pre-sizing, and single-pass `preg_quote` (`1e83fdca9`);
+     unbounded `sort_ints_assoc`/`sort_int_keys`, `sort_str_keys` fast path,
+     and direct `zend_icall_sort` (`40b498385`); zero-alloc fast paths for
+     `fnmatch`, `strip_tags`, `mb_encode_mimeheader`, `levenshtein`, and
+     `base_convert` (`63e8ddd8e`); plus 5 baseline PHPT fixes to 0 new failures
+     (`e098719f1`)): **full `perf/bench/timing.py` crossed the `<= 1.10x C`
+     criterion (`MET`), dropping from `1.124x` (17-DEC) to `1.042x C` wall /
+     `1.043x` cpu** (18.508s C vs 19.286s ours; 143/312 scripts `<= 1.00x C`,
+     208/312 `<= 1.10x C`; dynamic virtual ops `>= 1.10x C` down from
+     301/408 to **283/408**). Individual slow ops: `ksort` 1.69x -> **0.93x**,
+     `strcmp` 1.19x -> **0.89x**, `key_exists` 1.79x -> **0.88x**, `atan2`
+     1.45x -> **0.92x**, `base_convert` 1.10x -> **1.01x**, `strip_tags`
+     1.39x -> **1.05x**, `preg_quote` 1.48x -> **1.05x**, and `krsort`,
+     `fnmatch`, `mb_encode_mimeheader` dropped completely out of the slow-ops
+     list (`< 1.10x C`). `apps/wordpress/home` (JIT off both): uncached
+     **1,972.4M (0.99x)**, cached **331.1M (1.40x)**, `perf stat` **289.8
+     Mcycles** (IPC 1.11), `builtins (other)` 20.0M -> **19.6M**, hot `tc::`
+     **260.5 KB** (583 funcs). Note: `asort`/`arsort` regressed to 1.75x/1.63x
+     due to zero-initializing `[_; 256]` stack arrays (4 KB `memset` per call)
+     and `Closure` objects now allocate `Box<ObjectExtra>` — both queued for
+     immediate cleanup (`MaybeUninit` + inline `NativeBlock<ClosureData>`).
+   - Current top own-instruction symbols on `wordpress/home` cached (`63e8ddd8e`):
      `free_array_with::<EngineRelease>` 8.63M + 4.30M, `ZArray::separate` 7.53M,
      `__memcpy_avx_unaligned_erms` 6.78M, `LeaveFast` 6.55M, `DoFcall<false>`
      5.63M, `zend_leave_full` 5.41M, `insert_sym_if_not_ref` 4.90M,
