@@ -1497,7 +1497,7 @@ impl Vm {
                 if fe_id != fe::NONE {
                     if let Some(res) = fast_eval(fe_id, &sent[0]) {
                         // SAFETY: the caller's; slots are not read after `Some`.
-                        unsafe { std::ptr::drop_in_place(slots) };
+                        unsafe { Self::free_icall_slots(slots, 1) };
                         return Some(self.check_interrupt().map(|()| res));
                     }
                 }
@@ -1506,17 +1506,15 @@ impl Vm {
                     let args_slice =
                         unsafe { std::slice::from_raw_parts(args.as_ptr().cast::<&Value>(), n) };
                     if let Some(res) = crate::direct::eval(self, leaf, args_slice) {
-                        for i in 0..n {
-                            // SAFETY: the caller's; slots are not read after `Some`.
-                            unsafe { std::ptr::drop_in_place(slots.add(i)) };
-                        }
+                        // SAFETY: the caller's; slots are not read after `Some`.
+                        unsafe { Self::free_icall_slots(slots, n) };
                         return Some(self.check_interrupt().map(|()| res));
                     }
                 }
             }
         }
-        let (kind, upto) = b.plain_call_known();
-        if kind != crate::func::PlainCall::Named || n > upto {
+        let (kind, first_ref) = b.plain_call_known();
+        if kind != crate::func::PlainCall::Named {
             std::hint::cold_path();
             return None;
         }
@@ -1527,10 +1525,35 @@ impl Vm {
         }
         let table = b.accepts();
         let last = table.last().copied().unwrap_or(u32::MAX);
-        let taken = sent.iter().enumerate().all(|(i, v)| {
-            !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                && crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
-        });
+        let taken = if php_runtime::hint::expected(n <= first_ref) {
+            sent.iter().enumerate().all(|(i, v)| {
+                !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                    && crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
+            })
+        } else {
+            // Calls with already-referenced by-ref arguments (`preg_match`,
+            // `preg_match_all`, `ksort`, `usort`, `str_replace(..., &$count)`):
+            // accept directly on `ExecuteData` when every by-ref slot holds an
+            // untyped `PhpRef` whose inner value satisfies the parameter mask.
+            sent.iter().enumerate().all(|(i, v)| {
+                let mask = table.get(i).copied().unwrap_or(last);
+                let (by_ref, prefer_ref) = b.param_ref_at(i);
+                if by_ref {
+                    if let Kind::Reference(r) = v.kind() {
+                        r.is_untyped()
+                            && r.with(|inner| crate::func::accepted_param(inner, mask, b, i))
+                    } else if prefer_ref {
+                        !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                            && crate::func::accepted_param(v, mask, b, i)
+                    } else {
+                        false
+                    }
+                } else {
+                    !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                        && crate::func::accepted_param(v, mask, b, i)
+                }
+            })
+        };
         if !taken {
             std::hint::cold_path();
             return None;
@@ -1538,25 +1561,43 @@ impl Vm {
         if self.checked_callable.is_some() {
             self.checked_callable = None;
         }
-        let mut args = self.call_bufs.take_args();
+        if self.magic_call_name.is_some() {
+            self.magic_call_name = None;
+        }
         let upto = if b.flags & flags::VARIADIC != 0 {
             sig.params.len().saturating_sub(1)
         } else {
             sig.params.len()
         };
-        // Fast zero-copy path (`ZEND_CALL_ARG` directly on `ExecuteData`):
-        // borrow `slots[0..n]` in place when no trailing defaults need to be
-        // materialized — zero `Frame` push, zero `Value` clones/addrefs, zero
-        // `Vec<bool>` pushes.
         let needs_defaults = n < upto
             && n >= sig.required as usize
             && self.builtin_default(b, n).is_some();
-        if php_runtime::hint::expected(!needs_defaults) {
+        crate::callstats::note_native(b.name.as_bytes());
+        let mut r = if php_runtime::hint::expected(!needs_defaults && n <= 16) {
+            // Zero-allocation stack `Args` borrowing `slots[0..n]` directly
+            // from `ExecuteData` (`ZEND_CALL_ARG`): no `call_bufs` pop/push,
+            // no `Frame` push/pop, no `Value` clones.
             // SAFETY: `slots[0..n]` live on the segmented VM stack for the
-            // entire duration of `(b.handler)(self, &mut args)`.
-            unsafe { args.values.set_borrowed(slots.cast_const(), n) };
-            args.passed.set_prefix_true(n);
+            // entire duration of `(b.handler)(self, &mut args)` and `n <= 16`.
+            let mut args =
+                unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, Rc::clone(b)) };
+            if bare {
+                let saved = std::mem::replace(
+                    &mut self.zend_bare_icall,
+                    (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+                );
+                let res = (b.handler)(self, &mut args);
+                self.zend_bare_icall = saved;
+                res
+            } else {
+                let saved_direct =
+                    std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+                let res = (b.handler)(self, &mut args);
+                self.zend_direct_icall_ex = saved_direct;
+                res
+            }
         } else {
+            let mut args = self.call_bufs.take_args();
             crate::func::push_sent_args(&mut args, sent);
             while args.values.len() < upto {
                 let i = args.values.len();
@@ -1568,27 +1609,26 @@ impl Vm {
                     _ => break,
                 }
             }
-        }
-        if self.magic_call_name.is_some() {
-            self.magic_call_name = None;
-        }
-        if let Some(old) = args.func.replace(Rc::clone(b)) {
-            drop(old);
-        }
-        crate::callstats::note_native(b.name.as_bytes());
-        let mut r = if bare {
-            let saved = std::mem::replace(
-                &mut self.zend_bare_icall,
-                (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
-            );
-            let res = (b.handler)(self, &mut args);
-            self.zend_bare_icall = saved;
-            res
-        } else {
-            let saved_direct =
-                std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
-            let res = (b.handler)(self, &mut args);
-            self.zend_direct_icall_ex = saved_direct;
+            if let Some(old) = args.func.replace(Rc::clone(b)) {
+                drop(old);
+            }
+            let res = if bare {
+                let saved = std::mem::replace(
+                    &mut self.zend_bare_icall,
+                    (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+                );
+                let res = (b.handler)(self, &mut args);
+                self.zend_bare_icall = saved;
+                res
+            } else {
+                let saved_direct =
+                    std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+                let res = (b.handler)(self, &mut args);
+                self.zend_direct_icall_ex = saved_direct;
+                res
+            };
+            args.release_in_place();
+            self.call_bufs.put_args(args);
             res
         };
         if php_memlimit::is_pending() {
@@ -1600,8 +1640,6 @@ impl Vm {
                 r = Err(e);
             }
         }
-        args.release_in_place();
-        self.call_bufs.put_args(args);
         // Destructors queued by the handler run while `call` is still current
         // (matching `run_pooled_builtin` and C's `ZEND_DO_ICALL`).
         if php_runtime::hint::unexpected(!bare && object::has_pending_destructors()) {

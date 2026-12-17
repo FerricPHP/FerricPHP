@@ -1078,19 +1078,6 @@ impl ArgValues {
         }
     }
 
-    /// Borrows `len` argument slots directly from `ExecuteData`.
-    ///
-    /// # Safety
-    /// `ptr..ptr.add(len)` must remain valid and unmutated until
-    /// [`Self::clear_borrowed`] or [`Self::release_in_place`] is called.
-    #[inline(always)]
-    #[allow(clippy::inline_always)]
-    pub(crate) unsafe fn set_borrowed(&mut self, ptr: *const Value, len: usize) {
-        debug_assert!(self.owned.is_empty());
-        self.borrowed_ptr = ptr;
-        self.borrowed_len = len;
-    }
-
     /// Whether this view currently borrows `ExecuteData`'s argument slots
     /// without an extra owned copy (`ZEND_CALL_ARG`).
     #[must_use]
@@ -1306,6 +1293,39 @@ pub struct Args {
     pub called: Option<Rc<Class>>,
     /// The function being called.
     pub func: Option<Rc<Builtin>>,
+}
+
+impl Args {
+    /// Constructs a zero-allocation stack `Args` borrowing `slots[0..n]`
+    /// directly from `ExecuteData` (`ZEND_CALL_ARG`).
+    ///
+    /// # Safety
+    /// `slots..slots.add(n)` must remain valid for the lifetime of this `Args`,
+    /// and `n <= ALL_PASSED_TRUE.len()`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) unsafe fn borrowed_on_stack(
+        slots: *const Value,
+        n: usize,
+        func: Rc<Builtin>,
+    ) -> Self {
+        debug_assert!(n <= ALL_PASSED_TRUE.len());
+        Args {
+            values: ArgValues {
+                borrowed_ptr: slots,
+                borrowed_len: n,
+                owned: Vec::new(),
+            },
+            passed: ArgPassed {
+                prefix_true: n,
+                bits: Vec::new(),
+            },
+            named: Vec::new(),
+            this: None,
+            called: None,
+            func: Some(func),
+        }
+    }
 }
 
 /// The handler's copy of a sent argument (a builtin call's [`Args`],

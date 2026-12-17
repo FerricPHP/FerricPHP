@@ -78,6 +78,17 @@ pub(crate) fn class_of(lc: &[u8]) -> Option<u16> {
     None
 }
 
+/// The direct function pointer for `lc`, if there is one (cached in
+/// `FLF_ENTRIES` for zero-copy `ZEND_FRAMELESS_ICALL_*` evaluation).
+pub(crate) fn fn_of_name(lc: &[u8]) -> Option<DirectFn> {
+    for entries in GROUPS {
+        if let Some((_, f)) = entries.iter().find(|(name, _)| *name == lc) {
+            return Some(*f);
+        }
+    }
+    None
+}
+
 /// The result of the direct function of leaf class `id` on `args`, `None`
 /// when the shape is not one it answers.
 #[inline]

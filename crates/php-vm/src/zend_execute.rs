@@ -19325,6 +19325,11 @@ struct FlfEntry {
     quick3: u8,
     /// `class_exists`: the name's, for the frameless fast path below.
     class_exists: bool,
+    /// Pure direct evaluator (`str_replace`, `trim`/`rtrim`/`ltrim`, `implode`,
+    /// `strtr`, `strstr`, `dirname`, `strtoupper`, `strtolower`, `dechex`,
+    /// `is_numeric`) so `flf_quick` evaluates them in place on operands
+    /// without copying into `flf_copy_path` / `zend_icall_direct_ex`.
+    direct_fn: Option<crate::direct::DirectFn>,
 }
 
 /// `zend_flf_functions[i]`'s [`FlfEntry`], filled once from the names alone
@@ -19348,6 +19353,7 @@ fn flf_entries_fill() -> &'static [FlfEntry] {
                 quick2: crate::special::quick_id_n(name.as_bytes(), 2).map_or(0, |(id, _)| id),
                 quick3: crate::special::quick_id_n(name.as_bytes(), 3).map_or(0, |(id, _)| id),
                 class_exists: name == "class_exists",
+                direct_fn: crate::direct::fn_of_name(name.as_bytes()),
             })
             .collect()
     })
@@ -19457,7 +19463,7 @@ unsafe fn flf_quick<const N: u8>(
         } else {
             e.quick3
         };
-        if qid == 0 {
+        if qid == 0 && e.direct_fn.is_none() {
             return None;
         }
         let mut ps: [*mut Value; 3] = [ptr::null_mut(); 3];
@@ -19473,14 +19479,41 @@ unsafe fn flf_quick<const N: u8>(
         if !plain {
             return None;
         }
-        // `quick_eval_n` reads the operands, never writes or calls back, so
-        // their pointers stay valid through it.
-        let res = if N == 1 {
-            crate::special::quick_eval(qid, &*ps[0])
-        } else if N == 2 {
-            crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
+        // `quick_eval_n` / `direct_fn` read the operands in place without
+        // copying or calling back, so their pointers stay valid through them.
+        let res = if qid != 0 {
+            if N == 1 {
+                crate::special::quick_eval(qid, &*ps[0])
+            } else if N == 2 {
+                crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
+            } else {
+                crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])
+            }
+        } else if let Some(df) = e.direct_fn {
+            let mut budget: usize = 0;
+            for i in 0..N as usize {
+                match (*ps[i]).kind() {
+                    php_runtime::Kind::Str(s) => budget = budget.saturating_add(s.len()),
+                    php_runtime::Kind::Array(a) => {
+                        budget = budget.saturating_add(a.len().saturating_mul(64));
+                    }
+                    _ => {}
+                }
+            }
+            if budget != 0
+                && !php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16))
+            {
+                return None;
+            }
+            if N == 1 {
+                df(vm, &[&*ps[0]])
+            } else if N == 2 {
+                df(vm, &[&*ps[0], &*ps[1]])
+            } else {
+                df(vm, &[&*ps[0], &*ps[1], &*ps[2]])
+            }
         } else {
-            crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])
+            None
         };
         let res = match res {
             Some(res) => res,
