@@ -433,10 +433,7 @@ pub fn array_keys<C: RuntimeContext + ?Sized>(
     // Every key: the list built to size (`array_init_size` +
     // `ZEND_HASH_FILL_PACKED`, as php-src's array_keys() fills it).
     let Some(filter) = filter else {
-        return Ok(ZArray::from_list_sized(
-            array.len(),
-            array.iter().map(|(k, _)| k.to_value()),
-        ));
+        return Ok(array.keys_to_packed());
     };
     let mut out = HashTable::new();
     for (k, v) in array {

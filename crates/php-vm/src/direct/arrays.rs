@@ -76,10 +76,7 @@ fn array_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
-    let mut ctx = CollectingContext::new();
-    sa::basic::array_keys(&mut ctx, a, None, false)
-        .ok()
-        .map(Value::Array)
+    Some(Value::Array(a.keys_to_packed()))
 }
 
 fn array_key_first(_vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -334,6 +331,24 @@ fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
             total, tables,
         ))));
+    }
+    if args.len() <= 8 {
+        let mut refs: [Option<&ZArray>; 8] = [None; 8];
+        for (slot, a) in refs.iter_mut().zip(args) {
+            let Some(t) = a.as_array() else {
+                return None;
+            };
+            *slot = Some(t);
+        }
+        // Build a compact `&[&ZArray]` without cloning any `ZArray` handles.
+        let first = refs[0]?;
+        let mut tables = [first; 8];
+        for (dst, src) in tables.iter_mut().zip(&refs[..args.len()]) {
+            *dst = (*src)?;
+        }
+        return sa::merge::array_merge_tables(&tables[..args.len()])
+            .ok()
+            .map(Value::Array);
     }
     let owned = owned_arrays(args)?;
     let mut ctx = CollectingContext::new();

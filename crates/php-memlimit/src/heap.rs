@@ -1146,13 +1146,26 @@ impl Heap {
     /// The calling thread owns the heap.
     unsafe fn gc_count_and_unlink(&self) {
         for (bin, free) in self.free.iter().enumerate() {
+            let head = free.load(Relaxed);
+            if head.is_null() {
+                continue;
+            }
             let elements = usize::from(BIN_ELEMENTS[bin]);
+            let single_page = BIN_PAGES[bin] == 1;
             let mut has_empty = false;
-            let mut p = free.load(Relaxed);
+            let mut p = head;
             while !p.is_null() {
                 // SAFETY: `p` is a free block of this heap on the owner's
-                // list; its chunk is live.
-                let (chunk, page) = unsafe { run_of(p) };
+                // list; its chunk is live. Single-page bins (`BIN_PAGES[bin] == 1`,
+                // covering bins 0..16, 18, 19) always live on their run's first
+                // page, avoiding the `IS_LRUN` branch in `run_of`.
+                let (chunk, page) = if single_page {
+                    let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
+                    let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
+                    (chunk, page)
+                } else {
+                    unsafe { run_of(p) }
+                };
                 // SAFETY: `page` is a page of the live chunk.
                 let info = unsafe { (*chunk).map[page] };
                 let count = info_count(info) + 1;
@@ -1176,26 +1189,33 @@ impl Heap {
             if !has_empty {
                 continue;
             }
-            let mut prev: *mut u8 = ptr::null_mut();
-            let mut p = free.load(Relaxed);
+            let mut new_head: *mut u8 = ptr::null_mut();
+            let mut tail_next: *mut *mut u8 = &mut new_head;
+            let mut p = head;
             while !p.is_null() {
                 // SAFETY: as in the counting pass.
                 let next = unsafe { read_next(p) };
-                // SAFETY: as in the counting pass.
-                let (chunk, page) = unsafe { run_of(p) };
-                // SAFETY: as in the counting pass.
-                if info_count(unsafe { (*chunk).map[page] }) == elements {
-                    if prev.is_null() {
-                        free.store(next, Relaxed);
-                    } else {
-                        // SAFETY: `prev` is a free block on this list.
-                        unsafe { write_next(prev, next) };
-                    }
+                let (chunk, page) = if single_page {
+                    let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
+                    let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
+                    (chunk, page)
                 } else {
-                    prev = p;
+                    unsafe { run_of(p) }
+                };
+                // SAFETY: as in the counting pass.
+                if info_count(unsafe { (*chunk).map[page] }) != elements {
+                    // SAFETY: `tail_next` points to either `new_head` or the
+                    // `next` word of the previous retained free block.
+                    unsafe {
+                        *tail_next = p;
+                        tail_next = p.cast::<*mut u8>();
+                    }
                 }
                 p = next;
             }
+            // SAFETY: terminate the retained chain and store the new head once.
+            unsafe { *tail_next = ptr::null_mut() };
+            free.store(new_head, Relaxed);
         }
     }
 

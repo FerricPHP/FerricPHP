@@ -873,9 +873,11 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
     if n < 2 || nvars == 0 {
         return false;
     }
-    // Skip functions with dynamic symbol-table operations (`$$x`, `eval`,
-    // `include`, `unset($$x)`, etc.) where CVs can be modified indirectly.
-    let mut escaped = vec![false; nvars];
+    // Single cheap pre-scan before allocating any vectors: skip functions
+    // that access the dynamic symbol table (`$$x`, `eval`, `include`, ...)
+    // or have neither an `ASSIGN` to a CV nor any pure consumer.
+    let mut has_assign = false;
+    let mut has_consumer = false;
     for o in &c.ops {
         match o.opcode {
             op::INCLUDE_OR_EVAL
@@ -886,6 +888,33 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
             | op::FETCH_FUNC_ARG
             | op::FETCH_UNSET
             | op::UNSET_VAR => return false,
+            op::ASSIGN if o.op1_type == IS_CV => has_assign = true,
+            op::TYPE_CHECK
+            | op::ISSET_ISEMPTY_CV
+            | op::JMPZ
+            | op::JMPNZ
+            | op::BOOL
+            | op::BOOL_NOT
+            | op::STRLEN
+                if o.op1_type == IS_CV =>
+            {
+                has_consumer = true;
+            }
+            op::IS_IDENTICAL | op::IS_NOT_IDENTICAL
+                if o.op1_type == IS_CV || o.op2_type == IS_CV =>
+            {
+                has_consumer = true;
+            }
+            _ => {}
+        }
+    }
+    if !has_assign || !has_consumer {
+        return false;
+    }
+
+    let mut escaped = vec![false; nvars];
+    for o in &c.ops {
+        match o.opcode {
             op::ASSIGN_REF
             | op::BIND_GLOBAL
             | op::BIND_STATIC
@@ -919,30 +948,50 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
     }
 
     let targets = compute_targets(c);
-    let mut in_const_expr = vec![false; n];
-    for &(start, end) in &c.const_expr_ranges {
-        for idx in (start as usize)..(end as usize).min(n) {
-            in_const_expr[idx] = true;
+    let in_const_expr = if c.const_expr_ranges.is_empty() {
+        Vec::new()
+    } else {
+        let mut mask = vec![false; n];
+        for &(start, end) in &c.const_expr_ranges {
+            for idx in (start as usize)..(end as usize).min(n) {
+                mask[idx] = true;
+            }
         }
-    }
+        mask
+    };
 
     let mut known_const: Vec<Option<u32>> = vec![None; nvars];
     let mut known_type: Vec<u32> = vec![0; nvars];
     let mut tmp_type: Vec<u32> = vec![0; c.t as usize];
+    // Track only slots that currently hold facts so `clear_all` is O(dirty)
+    // instead of O(nvars + c.t) on every non-pure op.
+    let mut dirty_cvs: Vec<u32> = Vec::new();
+    let mut dirty_tmps: Vec<u32> = Vec::new();
     let mut changed = false;
 
-    let clear_all = |kc: &mut [Option<u32>], kt: &mut [u32], tt: &mut [u32]| {
-        kc.fill(None);
-        kt.fill(0);
-        tt.fill(0);
-    };
+    macro_rules! clear_all {
+        () => {
+            if !dirty_cvs.is_empty() {
+                for cv in dirty_cvs.drain(..) {
+                    known_const[cv as usize] = None;
+                    known_type[cv as usize] = 0;
+                }
+            }
+            if !dirty_tmps.is_empty() {
+                for t in dirty_tmps.drain(..) {
+                    tmp_type[t as usize] = 0;
+                }
+            }
+        };
+    }
 
     let mut i = 0;
     while i < n {
-        if targets[i] || in_const_expr[i] {
-            clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+        let is_const_expr = !in_const_expr.is_empty() && in_const_expr[i];
+        if targets[i] || is_const_expr {
+            clear_all!();
         }
-        if in_const_expr[i] {
+        if is_const_expr {
             i += 1;
             continue;
         }
@@ -1062,11 +1111,17 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
         let cur_op = c.ops[i].opcode;
         let res_type = c.ops[i].result_type;
         let res_slot = c.ops[i].result as usize;
-        let set_tmp = |mask: u32, tt: &mut [u32]| {
-            if res_type == IS_TMP_VAR && res_slot < tt.len() {
-                tt[res_slot] = mask;
-            }
-        };
+        macro_rules! set_tmp {
+            ($mask:expr) => {
+                let m = $mask;
+                if res_type == IS_TMP_VAR && res_slot < tmp_type.len() {
+                    if m != 0 && tmp_type[res_slot] == 0 {
+                        dirty_tmps.push(res_slot as u32);
+                    }
+                    tmp_type[res_slot] = m;
+                }
+            };
+        }
 
         match cur_op {
             op::ASSIGN => {
@@ -1108,17 +1163,23 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
                             && known_type[cv] != 0
                             && (known_type[cv] & !SCALAR_TYPE_MASK) == 0;
                         if !safe_overwrite {
-                            clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                            clear_all!();
                         }
                         if !escaped[cv] {
+                            if (rhs_type != 0 || rhs_const.is_some())
+                                && known_type[cv] == 0
+                                && known_const[cv].is_none()
+                            {
+                                dirty_cvs.push(cv as u32);
+                            }
                             known_type[cv] = rhs_type;
                             known_const[cv] = rhs_const;
                         }
                     } else {
-                        clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                        clear_all!();
                     }
                 } else {
-                    clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                    clear_all!();
                 }
             }
             op::UNSET_CV => {
@@ -1129,17 +1190,17 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
                         && known_type[cv] != 0
                         && (known_type[cv] & !SCALAR_TYPE_MASK) == 0;
                     if !safe {
-                        clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                        clear_all!();
                     } else {
                         known_const[cv] = None;
                         known_type[cv] = 0;
                     }
                 } else {
-                    clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                    clear_all!();
                 }
             }
             op::INIT_ARRAY | op::ADD_ARRAY_ELEMENT => {
-                set_tmp(1 << ty::ARRAY, &mut tmp_type);
+                set_tmp!(1 << ty::ARRAY);
             }
             op::QM_ASSIGN => {
                 let mask = if c.ops[i].op1_type == IS_CONST {
@@ -1158,7 +1219,7 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
                 } else {
                     0
                 };
-                set_tmp(mask, &mut tmp_type);
+                set_tmp!(mask);
             }
             op::IS_IDENTICAL
             | op::IS_NOT_IDENTICAL
@@ -1167,7 +1228,7 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
             | op::BOOL_NOT
             | op::ISSET_ISEMPTY_CV
             | op::INSTANCEOF => {
-                set_tmp(BOOL_TYPE_MASK, &mut tmp_type);
+                set_tmp!(BOOL_TYPE_MASK);
             }
             op::STRLEN => {
                 let known_str = match c.ops[i].op1_type {
@@ -1185,9 +1246,9 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
                     _ => false,
                 };
                 if known_str {
-                    set_tmp(1 << ty::LONG, &mut tmp_type);
+                    set_tmp!(1 << ty::LONG);
                 } else {
-                    clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                    clear_all!();
                 }
             }
             op::RECV | op::RECV_INIT | op::RECV_VARIADIC => {
@@ -1212,12 +1273,12 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
             | op::GENERATOR_RETURN
             | op::FAST_CALL
             | op::FAST_RET => {
-                clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                clear_all!();
             }
             _ => {
                 // Conservatively clear on any op that may invoke user code,
                 // throw, or mutate state indirectly.
-                clear_all(&mut known_const, &mut known_type, &mut tmp_type);
+                clear_all!();
             }
         }
         i += step;

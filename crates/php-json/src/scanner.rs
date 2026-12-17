@@ -245,28 +245,32 @@ impl<'a> Scanner<'a> {
         1 + n as u64
     }
 
-    #[inline]
-    fn peek(&self, off: usize) -> Option<u8> {
-        self.input.get(self.cursor + off).copied()
-    }
-
     /// `php_json_scan`: returns the next token.
     pub(crate) fn scan(&mut self) -> Token {
+        let s = self.input;
+        let len = s.len();
+        let mut p = self.cursor;
         loop {
-            self.token = self.cursor;
-            let Some(c) = self.peek(0) else {
+            // Fast-skip ASCII whitespace in a local register before dispatching.
+            while p < len {
+                match s[p] {
+                    b' ' | b'\t' | b'\r' => p += 1,
+                    b'\n' => {
+                        p += 1;
+                        self.line += 1;
+                        self.line_start = p;
+                    }
+                    _ => break,
+                }
+            }
+            self.cursor = p;
+            self.token = p;
+            if p >= len {
                 // The terminating NUL of the zend_string, read past the limit.
                 return Token::Eoi;
-            };
+            }
+            let c = s[p];
             match c {
-                b' ' | b'\t' | b'\r' => {
-                    self.cursor += 1;
-                }
-                b'\n' => {
-                    self.cursor += 1;
-                    self.line += 1;
-                    self.line_start = self.cursor;
-                }
                 b'{' => return self.single(Token::LBrace),
                 b'}' => return self.single(Token::RBrace),
                 b'[' => return self.single(Token::LBracket),
@@ -455,18 +459,49 @@ impl<'a> Scanner<'a> {
     /// UTF-8: php-src's `str_esc || utf8_invalid`), or the error.
     fn string_body<O: StrOut>(&mut self, out: &mut O) -> Result<bool, ErrorCode> {
         let s = self.input;
+        let len = s.len();
         let ignore_or_subst = self.options & (INVALID_UTF8_IGNORE | INVALID_UTF8_SUBSTITUTE) != 0;
         let substitute = self.options & INVALID_UTF8_SUBSTITUTE != 0;
         let mut copy = false;
+        let mut p = self.cursor;
         // Start of the pending run of literal bytes.
-        let mut run = self.cursor;
+        let mut run = p;
         loop {
-            let p = self.cursor;
-            let Some(c) = s.get(p).copied() else {
+            // Fast-skip 8 safe ASCII bytes (`0x20..=0x7F`, excluding `"` and `\`)
+            // per iteration using SWAR.
+            while p + 8 <= len {
+                // SAFETY: `p + 8 <= len`, unaligned load from input slice.
+                let w = u64::from_ne_bytes(unsafe {
+                    s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned()
+                });
+                let hi = w & 0x8080_8080_8080_8080;
+                // When `hi == 0`, subtracting 0x20 per byte sets bit 7 on the
+                // lowest byte < 0x20 (with zero borrow from bytes >= 0x20).
+                let ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & 0x8080_8080_8080_8080;
+                let q = w ^ 0x2222_2222_2222_2222;
+                let has_q = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
+                let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
+                let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
+                if (hi | ctrl | has_q | has_bs) != 0 {
+                    break;
+                }
+                p += 8;
+            }
+            // Fast-skip remaining safe ASCII bytes in a local register.
+            while p < len {
+                let c = s[p];
+                if c >= 0x20 && c < 0x80 && c != b'"' && c != b'\\' {
+                    p += 1;
+                } else {
+                    break;
+                }
+            }
+            if p >= len {
                 // EOI inside a string: unterminated.
+                self.cursor = p;
                 return Err(ErrorCode::Syntax);
-            };
-            match c {
+            }
+            match s[p] {
                 b'"' => {
                     out.bytes(&s[run..p]);
                     self.cursor = p + 1;
@@ -481,7 +516,7 @@ impl<'a> Scanner<'a> {
                     copy = true;
                     match self.escape(p, out) {
                         Ok(next) => {
-                            self.cursor = next;
+                            p = next;
                             run = next;
                         }
                         Err((code, next)) => {
@@ -490,18 +525,17 @@ impl<'a> Scanner<'a> {
                         }
                     }
                 }
-                0x20..=0x7F => self.cursor = p + 1,
                 _ => {
                     if let Some(n) = utf8_sequence_len(&s[p..]) {
-                        self.cursor = p + n;
+                        p += n;
                     } else if ignore_or_subst {
                         out.bytes(&s[run..p]);
                         if substitute {
                             out.bytes("\u{FFFD}".as_bytes());
                         }
                         copy = true;
-                        self.cursor = p + 1;
-                        run = self.cursor;
+                        p += 1;
+                        run = p;
                     } else {
                         self.cursor = p + 1;
                         return Err(ErrorCode::Utf8);

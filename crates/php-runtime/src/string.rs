@@ -1178,17 +1178,25 @@ impl ZStr {
         )
     }
 
-    /// Fast strict string equality against a known non-inline (heap) needle.
+    /// Pre-loaded-word string equality for tight loops (`in_array` strict
+    /// search): rejects equal-length non-matches in one register compare on
+    /// the first 8 bytes (already in the same cache line as `OFF_LEN`) and
+    /// settles `<= 16`-byte blocks without calling `memcmp`.
     ///
     /// # Safety
-    /// `word` is the payload word of a live `ZStr`; `needle_ptr..needle_ptr+needle_len`
-    /// is readable.
+    /// `word` is the raw bits of a live `ZStr` (inline or block); `needle_ptr`
+    /// points to `needle_len` valid bytes of a heap `ZStr` with bits
+    /// `needle_bits`; when `INLINE_SHORT` is true, `needle_w0` and `needle_w1`
+    /// are the first two 8-byte words at `needle_ptr` (which is at least 16
+    /// bytes, zero-padded).
     #[inline(always)]
-    pub(crate) unsafe fn eq_heap_word(
+    pub(crate) unsafe fn eq_heap_word_fast(
         word: usize,
         needle_bits: usize,
         needle_ptr: *const u8,
         needle_len: usize,
+        needle_w0: u64,
+        needle_w1: u64,
     ) -> bool {
         if word == needle_bits {
             return true;
@@ -1197,14 +1205,48 @@ impl ZStr {
             return false;
         }
         let hdr = (word & !TAG_MASK) as *const u8;
-        // SAFETY: non-inline `ZStr` word points to a valid block header.
+        // SAFETY: non-inline `ZStr` word points to a valid block header; when
+        // `INLINE_SHORT` is true every block's payload area is zero-padded to
+        // at least 16 bytes (same invariant as `eq_quick`).
         unsafe {
             let len = rd64(hdr.add(OFF_LEN)) as usize;
             if len != needle_len {
                 return false;
             }
-            std::slice::from_raw_parts(hdr.add(HDR), len)
-                == std::slice::from_raw_parts(needle_ptr, needle_len)
+            if INLINE_SHORT {
+                if rd64(hdr.add(HDR)) != needle_w0 {
+                    return false;
+                }
+                if needle_len <= 8 {
+                    return true;
+                }
+                if rd64(hdr.add(HDR + 8)) != needle_w1 {
+                    return false;
+                }
+                if needle_len <= 16 {
+                    return true;
+                }
+                std::slice::from_raw_parts(hdr.add(HDR + 16), needle_len - 16)
+                    == std::slice::from_raw_parts(needle_ptr.add(16), needle_len - 16)
+            } else {
+                std::slice::from_raw_parts(hdr.add(HDR), len)
+                    == std::slice::from_raw_parts(needle_ptr, needle_len)
+            }
+        }
+    }
+
+    /// Reads the first two 8-byte words of a heap string's zero-padded
+    /// payload for [`eq_heap_word_fast`](Self::eq_heap_word_fast).
+    #[inline(always)]
+    pub(crate) fn heap_head_words(&self) -> (u64, u64) {
+        if INLINE_SHORT && !self.is_inline() {
+            // SAFETY: non-inline block has at least 16 zero-padded payload bytes.
+            unsafe {
+                let p = self.0.as_ptr().add(HDR);
+                (rd64(p), rd64(p.add(8)))
+            }
+        } else {
+            (0, 0)
         }
     }
 

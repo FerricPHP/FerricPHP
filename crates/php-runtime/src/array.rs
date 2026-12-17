@@ -768,6 +768,32 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
     }
 }
 
+/// Duplicates an element for `array_merge` (`zval_add_ref` / `copy_elem`):
+/// unwraps a refcount-1 `IS_REFERENCE`, keeps shared references, and copies
+/// every other value with a single `type_info` load.
+#[inline(always)]
+unsafe fn dup_merge_val(vp: *const Value) -> Value {
+    // SAFETY: `vp` points to a live, defined `Value` slot.
+    unsafe {
+        let ti = ptr::read(vp.cast::<u8>().add(crate::value::TYPE_OFFSET).cast::<u32>());
+        if ti & (u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8) != 0 {
+            if unexpected((ti as u8) == ty::REFERENCE) {
+                let r = &*vp.cast::<crate::PhpRef>();
+                if r.refcount() == 1 {
+                    return r.get();
+                }
+            }
+            let rc = ptr::read(vp.cast::<*mut u32>());
+            *rc = (*rc).wrapping_add(1);
+        }
+        let mut out = std::mem::MaybeUninit::<Value>::uninit();
+        let dst = out.as_mut_ptr().cast::<u8>();
+        ptr::copy_nonoverlapping(vp.cast::<u8>(), dst, 12);
+        ptr::write(dst.add(12).cast::<u32>(), 0);
+        out.assume_init()
+    }
+}
+
 /// Same as [`dup_value`], reading the type/flags and handle from `src` after
 /// copying into `dst` so x86-64 avoids a store-to-load forwarding stall on
 /// `dst`.
@@ -3979,11 +4005,12 @@ impl HashTable {
                 let n_bytes = needle.as_bytes();
                 let n_ptr = n_bytes.as_ptr();
                 let n_len = n_bytes.len();
+                let (n_w0, n_w1) = needle.heap_head_words();
                 while p != end {
                     let ty = *p.add(crate::value::TYPE_OFFSET);
                     if ty == ty::STRING {
                         let word = p.cast::<usize>().read();
-                        if ZStr::eq_heap_word(word, bits, n_ptr, n_len) {
+                        if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
                             return Some(true);
                         }
                     } else if unexpected(ty == ty::REFERENCE) {
@@ -3997,6 +4024,139 @@ impl HashTable {
             }
         }
         Some(false)
+    }
+
+    /// Direct `array_keys($array)` without a filter value: writes all live
+    /// keys straight into a pre-sized packed `ZArray` without constructing
+    /// an iterator or intermediate `ArrayKey` values.
+    #[must_use]
+    pub fn keys_to_packed(&self) -> ZArray {
+        let count = self.count as usize;
+        if count == 0 {
+            return ZArray::new();
+        }
+        let mut t = HashTable::new();
+        t.packed_resize(size_for(count));
+        // SAFETY: `t` has packed room for `count` elements; `self.used <= self.cap`.
+        unsafe {
+            let mut dst = t.slots();
+            if self.flags & PACKED != 0 {
+                if self.used == self.count {
+                    for i in 0..count {
+                        ptr::write(dst.add(i), Value::Int(i as i64));
+                    }
+                } else {
+                    let src = self.slots();
+                    for i in 0..self.used {
+                        if !(*src.add(i as usize)).is_undef() {
+                            ptr::write(dst, Value::Int(i64::from(i)));
+                            dst = dst.add(1);
+                        }
+                    }
+                }
+            } else {
+                for i in 0..self.used {
+                    let b = self.bucket(i);
+                    if (*b).val.is_undef() {
+                        continue;
+                    }
+                    let kword = *b_key(b);
+                    if kword == 0 {
+                        ptr::write(dst, Value::Int(*b_h(b) as i64));
+                    } else {
+                        ptr::write(dst, Value::Str((*b_key(b).cast::<ZStr>()).clone()));
+                    }
+                    dst = dst.add(1);
+                }
+            }
+        }
+        t.used = self.count;
+        t.count = self.count;
+        t.next_free = i64::from(self.count);
+        ZArray::from_table(t)
+    }
+
+    /// Direct `array_merge` first-table copy: copies every live element of
+    /// `src` into an empty `self`, renumbering integer keys and appending
+    /// string keys with their stored hashes (`_zend_hash_append`) without
+    /// iterator or `ArrayKey` overhead.
+    pub fn merge_first(&mut self, src: &HashTable) {
+        // SAFETY: `src.used <= src.cap`.
+        unsafe {
+            if src.flags & PACKED != 0 {
+                let slots = src.slots();
+                for i in 0..src.used {
+                    let vp = slots.add(i as usize);
+                    if !(*vp).is_undef() {
+                        let _ = self.push(dup_merge_val(vp));
+                    }
+                }
+            } else {
+                for i in 0..src.used {
+                    let b = src.bucket(i);
+                    let vp = ptr::from_ref(&(*b).val);
+                    if (*vp).is_undef() {
+                        continue;
+                    }
+                    let val = dup_merge_val(vp);
+                    if *b_key(b) != 0 {
+                        let s = &*b_key(b).cast::<ZStr>();
+                        let h = *b_h(b);
+                        if self.flags & PACKED != 0 {
+                            self.packed_to_hash();
+                        }
+                        self.append_str_ref(s, h, val);
+                    } else {
+                        let _ = self.push(val);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Direct `php_array_merge`: appends `src` into `self`, overwriting
+    /// existing string keys in place (without cloning/dropping the key string)
+    /// and renumbering integer keys.
+    pub fn merge_next(&mut self, src: &HashTable) -> Result<(), NextIndexOccupied> {
+        // SAFETY: `src.used <= src.cap`.
+        unsafe {
+            if src.flags & PACKED != 0 {
+                let slots = src.slots();
+                for i in 0..src.used {
+                    let vp = slots.add(i as usize);
+                    if !(*vp).is_undef() {
+                        self.push(dup_merge_val(vp))?;
+                    }
+                }
+            } else {
+                for i in 0..src.used {
+                    let b = src.bucket(i);
+                    let vp = ptr::from_ref(&(*b).val);
+                    if (*vp).is_undef() {
+                        continue;
+                    }
+                    let val = dup_merge_val(vp);
+                    if *b_key(b) != 0 {
+                        let s = &*b_key(b).cast::<ZStr>();
+                        let h = *b_h(b);
+                        if self.flags & PACKED != 0 {
+                            self.packed_to_hash();
+                            self.append_str_ref(s, h, val);
+                        } else {
+                            let found = self.find_str(s, h);
+                            if !found.is_null() {
+                                drop((*found).val.replace(val));
+                            } else {
+                                self.append_str_ref(s, h, val);
+                            }
+                        }
+                    } else {
+                        self.push(val)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `ZEND_FE_FETCH_R` direct iteration step: advances `*pos` over holes,

@@ -6,7 +6,7 @@
 use crate::util::{cannot_add_element, copy_elem, deref, not_array_error, Guard};
 use crate::HT_MAX_SIZE;
 use php_runtime::{
-    ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
+    ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
 };
 use php_runtime::{KeyRef, Kind, Owned};
 
@@ -40,34 +40,61 @@ fn too_many() -> RuntimeError {
 /// `php_array_merge`: appends `src` to `dest` (string keys overwrite,
 /// integer keys are renumbered).
 pub fn php_array_merge(dest: &mut HashTable, src: &HashTable) -> RtResult<()> {
-    for (k, v) in src {
-        match k.kind() {
-            KeyRef::Str(s) => update_str(dest, s, copy_elem(v)),
-            KeyRef::Int(_) => {
-                dest.push(copy_elem(v)).map_err(|_| cannot_add_element())?;
+    dest.merge_next(src).map_err(|_| cannot_add_element())
+}
+
+/// Direct `array_merge` over already-validated [`ZArray`] references without
+/// cloning argument handles or creating a `RuntimeContext`.
+pub fn array_merge_tables(tables: &[&ZArray]) -> RtResult<ZArray> {
+    if tables.is_empty() {
+        return Ok(ZArray::new());
+    }
+    let count: u64 = tables.iter().map(|a| a.len() as u64).sum();
+    if count >= u64::from(HT_MAX_SIZE) {
+        return Err(too_many());
+    }
+    if let [a, b] = tables {
+        let ret = if a.is_empty() {
+            Some(*b)
+        } else if b.is_empty() {
+            Some(*a)
+        } else {
+            None
+        };
+        if let Some(ret) = ret {
+            if ret.is_packed() {
+                if ret.is_without_holes() {
+                    return Ok(ret.clone());
+                }
+            } else if ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
+                return Ok(ret.clone());
             }
         }
     }
-    Ok(())
-}
-
-/// `zend_hash_update(dest, s, v)` for the string key `s` of another
-/// table (no integer in digits, its hash stored): found and appended by
-/// that hash, without a call when the table is a hash with room; the
-/// general insert otherwise. The replaced value is released as
-/// `zend_hash_update` releases it, before the call returns.
-#[inline]
-fn update_str(dest: &mut HashTable, s: &ZStr, v: Value) {
-    // The replaced value is dropped here, before the call returns.
-    drop(dest.insert_str_raw(s.clone(), v));
-}
-
-/// `_zend_hash_append(dest, s, v)`: the string key `s` of another table,
-/// which `dest` does not hold, appended by its stored hash without a
-/// probe for it; the general add when the table is no hash with room.
-#[inline]
-fn append_str(dest: &mut HashTable, s: &ZStr, v: Value) {
-    dest.add_new_str(s.clone(), v);
+    let size = usize::try_from(count).unwrap_or(0);
+    if tables.iter().all(|t| t.is_packed()) {
+        if tables.iter().all(|t| t.is_without_holes()) {
+            return Ok(ZArray::from_table(HashTable::concat_lists(
+                size,
+                tables.iter().map(|t| t.table()),
+            )));
+        }
+        return Ok(ZArray::from_list_sized(
+            size,
+            tables.iter().flat_map(|t| t.values()).map(copy_elem),
+        ));
+    }
+    let (&src, rest) = tables.split_first().unwrap();
+    let mut dest = if src.is_packed() {
+        HashTable::with_capacity(size)
+    } else {
+        HashTable::with_capacity_mixed(size)
+    };
+    dest.merge_first(src);
+    for &a in rest {
+        dest.merge_next(a).map_err(|_| cannot_add_element())?;
+    }
+    Ok(ZArray::from_table(dest))
 }
 
 /// `php_array_merge_recursive`.
@@ -200,14 +227,7 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
     } else {
         HashTable::with_capacity_mixed(size)
     };
-    for (k, v) in src {
-        match k.kind() {
-            KeyRef::Str(s) => append_str(&mut dest, s, copy_elem(v)),
-            KeyRef::Int(_) => {
-                let _ = dest.push(copy_elem(v));
-            }
-        }
-    }
+    dest.merge_first(src);
     for a in rest {
         if recursive {
             php_array_merge_recursive(ctx, &mut dest, a)?;
