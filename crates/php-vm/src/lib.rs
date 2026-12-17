@@ -269,6 +269,7 @@ impl Vm {
             zend_include_value: None,
             zend_fe_iters: Vec::new(),
             zend_old_base: 0,
+            zend_direct_icall_ex: std::ptr::null_mut(),
             fake_scope: None,
             zend_main: std::ptr::null_mut(),
             zend_dim_obj: None,

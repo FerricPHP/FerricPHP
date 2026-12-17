@@ -116,7 +116,12 @@ impl Vm {
     /// caller's own copy of it (`own`) and the builtin protocol's.
     #[must_use]
     pub fn sent_string_refcount(&self, s: &ZStr, own: usize) -> usize {
-        crate::builtins::dump::sent_string_refcount(self, s, own + 1)
+        let protocol_copy = usize::from(
+            self.zend_bare_icall.0.is_null()
+                && (self.current_execute_data.is_null()
+                    || self.zend_direct_icall_ex != self.current_execute_data),
+        );
+        crate::builtins::dump::sent_string_refcount(self, s, own + protocol_copy)
     }
 
     pub(crate) fn zend_init_dynamic_call(&mut self, callee: &Value) -> VmResult<PendingCall> {
@@ -1377,7 +1382,37 @@ impl Vm {
         Some(self.run_pooled_builtin(b, args, live, dst))
     }
 
-    /// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) on C's ops of builtin
+    /// `zend_vm_stack_free_args` for `zend_icall_direct_ex`: releases `n` owned
+    /// argument slots directly on `ExecuteData` (`zval_ptr_dtor_nogc` for
+    /// shared values, matching C's `zend_vm_stack_free_args`, and single-pass
+    /// `release_array` / drop for last handles).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    unsafe fn free_icall_slots(slots: *mut Value, n: usize) {
+        // SAFETY: `slots[0..n]` are initialized owned `Value`s not read afterwards.
+        unsafe {
+            let mut p = slots;
+            let end = slots.add(n);
+            while p != end {
+                let flags = *p.cast::<u8>().add(php_runtime::value::TYPE_FLAGS_OFFSET);
+                if flags & php_runtime::value::IS_TYPE_REFCOUNTED != 0 {
+                    let rc = *p.cast::<*mut u32>();
+                    let c = *rc;
+                    if php_runtime::hint::expected(c > 1) {
+                        *rc = c - 1;
+                    } else if (*p).ty() == php_runtime::value::ty::ARRAY {
+                        crate::gc::release_array(std::ptr::read(p.cast::<php_runtime::ZArray>()));
+                    } else {
+                        crate::gc::possible_root(&*p);
+                        std::ptr::drop_in_place(p);
+                    }
+                }
+                p = p.add(1);
+            }
+        }
+    }
+
+/// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) on C's ops of builtin
     /// `b` with the `sent` arguments its frame holds: the handler called on
     /// its copies of them, as C's handler reads them in the frame, without a
     /// pending call. The arguments move to the builtin frame, the slots
@@ -1504,16 +1539,25 @@ impl Vm {
             self.checked_callable = None;
         }
         let mut args = self.call_bufs.take_args();
-        if bare {
-            // The handler on its copies of the arguments (`ZEND_FLF_HANDLER`),
-            // no frame pushed; the declared defaults of omitted parameters.
+        let upto = if b.flags & flags::VARIADIC != 0 {
+            sig.params.len().saturating_sub(1)
+        } else {
+            sig.params.len()
+        };
+        // Fast zero-copy path (`ZEND_CALL_ARG` directly on `ExecuteData`):
+        // borrow `slots[0..n]` in place when no trailing defaults need to be
+        // materialized — zero `Frame` push, zero `Value` clones/addrefs, zero
+        // `Vec<bool>` pushes.
+        let needs_defaults = n < upto
+            && n >= sig.required as usize
+            && self.builtin_default(b, n).is_some();
+        if php_runtime::hint::expected(!needs_defaults) {
+            // SAFETY: `slots[0..n]` live on the segmented VM stack for the
+            // entire duration of `(b.handler)(self, &mut args)`.
+            unsafe { args.values.set_borrowed(slots.cast_const(), n) };
+            args.passed.set_prefix_true(n);
+        } else {
             crate::func::push_sent_args(&mut args, sent);
-            let sig = b.signature();
-            let upto = if b.flags & flags::VARIADIC != 0 {
-                sig.params.len().saturating_sub(1)
-            } else {
-                sig.params.len()
-            };
             while args.values.len() < upto {
                 let i = args.values.len();
                 match self.builtin_default(b, i) {
@@ -1524,50 +1568,58 @@ impl Vm {
                     _ => break,
                 }
             }
-            if self.magic_call_name.is_some() {
-                self.magic_call_name = None;
-            }
-            if let Some(old) = args.func.replace(Rc::clone(b)) {
-                drop(old);
-            }
+        }
+        if self.magic_call_name.is_some() {
+            self.magic_call_name = None;
+        }
+        if let Some(old) = args.func.replace(Rc::clone(b)) {
+            drop(old);
+        }
+        crate::callstats::note_native(b.name.as_bytes());
+        let mut r = if bare {
             let saved = std::mem::replace(
                 &mut self.zend_bare_icall,
                 (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
             );
-            let mut r = (b.handler)(self, &mut args);
+            let res = (b.handler)(self, &mut args);
             self.zend_bare_icall = saved;
-            if r.is_ok() {
-                if let Err(e) = self.check_interrupt() {
-                    r = Err(e);
-                }
-            }
-            args.release_in_place();
-            self.call_bufs.put_args(args);
-            for i in 0..n {
-                // SAFETY: the caller's; slots are not read after `Some`.
-                unsafe { std::ptr::drop_in_place(slots.add(i)) };
-            }
-            return Some(r);
+            res
+        } else {
+            let saved_direct =
+                std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+            let res = (b.handler)(self, &mut args);
+            self.zend_direct_icall_ex = saved_direct;
+            res
+        };
+        if php_memlimit::is_pending() {
+            std::hint::cold_path();
+            r = self.oom_after_builtin(r);
         }
-        let live = self.frames.len();
-        {
-            let frame = self.frames.push_builtin_for(&self.empty_code, b, true);
-            if !frame.args().is_empty() {
-                frame.args_mut().clear();
+        if r.is_ok() {
+            if let Err(e) = self.check_interrupt() {
+                r = Err(e);
             }
-            for i in 0..n {
-                // SAFETY: the caller's; the slot keeps the bits, unowned.
-                frame
-                    .args_mut()
-                    .push(unsafe { std::ptr::read(slots.add(i)) });
-            }
-            crate::func::push_sent_args(&mut args, frame.args());
-            ready_plain_builtin_frame(frame);
         }
-        // `sent` already satisfied `accepted_param` without coercion, so
-        // `slots[0..n]` already match `args.values[0..n]`: no `icall_mirror`
-        // rewrite is needed.
-        let r = self.run_pooled_builtin(b, args, live, None);
+        args.release_in_place();
+        self.call_bufs.put_args(args);
+        // Destructors queued by the handler run while `call` is still current
+        // (matching `run_pooled_builtin` and C's `ZEND_DO_ICALL`).
+        if php_runtime::hint::unexpected(!bare && object::has_pending_destructors()) {
+            if let Err(e) = self.run_pending_destructors() {
+                r = match (r, e) {
+                    (Ok(_), e) => Err(e),
+                    (Err(Throw::Exception(old)), Throw::Exception(new)) => {
+                        crate::exceptions::chain_previous(&new, &old);
+                        Err(Throw::Exception(new))
+                    }
+                    (Err(old), _) => Err(old),
+                };
+            }
+        }
+        // `zend_vm_stack_free_args`: release the `n` argument slots directly on
+        // `ExecuteData` without pushing or popping an old `Frame`.
+        // SAFETY: `slots[0..n]` are owned by this call and not read after `Some`.
+        unsafe { Self::free_icall_slots(slots, n) };
         Some(r)
     }
 
@@ -1888,7 +1940,7 @@ impl Vm {
             drop(args);
         }
         let given = hargs.values.len();
-        crate::special::push_passed(&mut hargs.passed, given);
+        hargs.passed.set_prefix_true(given);
         let upto = if variadic {
             nparams.saturating_sub(1)
         } else {
@@ -2700,8 +2752,8 @@ impl Vm {
             }
         }
         let mut args = Args {
-            values,
-            passed,
+            values: values.into(),
+            passed: passed.into(),
             named: call.take_named(),
             this: call.this,
             called: call.called,

@@ -32,8 +32,10 @@ fn debug_zval_dump(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     for i in 0..a.values.len() {
         let v = a.values[i].clone();
         let mut out = Out::stream();
-        // Our clone and the VM's argument copy are not counted by PHP.
-        let r = dump::debug_zval_dump(vm, &mut out, &v, 2);
+        // Our clone is not counted by PHP; add 1 more only when the protocol
+        // materialized an owned `ArgValues` copy alongside the call's slot.
+        let extra = 1 + usize::from(!a.values.is_borrowed());
+        let r = dump::debug_zval_dump(vm, &mut out, &v, extra);
         out.flush(vm);
         if r.is_err() {
             dump::clear_deferred_throw();

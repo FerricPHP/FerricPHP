@@ -16,7 +16,6 @@ use php_runtime::{Kind, KindMut, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdarr as sa;
 use php_vm::ext::{Args, VmResult};
-use php_vm::vm::FrameKind;
 use php_vm::Vm;
 
 /// Integer argument `n`, or `default` when it was not passed.
@@ -31,8 +30,7 @@ fn int_or(a: &Args, n: usize, default: i64) -> i64 {
 /// Whether the running native function was called directly from PHP code
 /// (not through `call_user_func()` or another native function).
 fn called_from_code(vm: &Vm) -> bool {
-    let n = vm.frames.len();
-    n >= 2 && vm.frames[n - 2].kind() != FrameKind::Builtin
+    vm.called_directly_from_user_code()
 }
 
 // ---------------------------------------------------------------------

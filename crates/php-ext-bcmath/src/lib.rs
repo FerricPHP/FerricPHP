@@ -338,8 +338,8 @@ mod tests {
     #[test]
     fn scale_arg_ignores_null() {
         let a = Args {
-            values: vec![Value::Null, Value::Int(3)],
-            passed: vec![true, true],
+            values: vec![Value::Null, Value::Int(3)].into(),
+            passed: vec![true, true].into(),
             named: Vec::new(),
             this: None,
             called: None,

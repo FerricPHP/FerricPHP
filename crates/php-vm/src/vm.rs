@@ -636,8 +636,8 @@ impl CallBufs {
     fn new_args() -> Box<crate::func::Args> {
         php_memlimit::persistent(|| {
             Box::new(crate::func::Args {
-                values: Vec::with_capacity(8),
-                passed: Vec::with_capacity(8),
+                values: crate::func::ArgValues::with_capacity(8),
+                passed: crate::func::ArgPassed::with_capacity(8),
                 ..crate::func::Args::default()
             })
         })
@@ -4466,6 +4466,10 @@ pub struct Vm {
     /// above it (a constant expression, an attribute being instantiated)
     /// is more recent than the frames on C's ops.
     pub(crate) zend_old_base: usize,
+    /// Active `ExecuteData` frame of an internal call running directly on
+    /// `ExecuteData` without pushing a shadow old `Frame` (`zend_icall_direct_ex`),
+    /// or null when none.
+    pub(crate) zend_direct_icall_ex: *mut crate::vm_stack::ExecuteData,
     /// `EG(fake_scope)`: the scope an internal function acts in while the
     /// innermost user code is on C's ops (reflection's property access).
     pub(crate) fake_scope: Option<Option<std::rc::Rc<crate::class::Class>>>,

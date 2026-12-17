@@ -1050,15 +1050,254 @@ impl Method {
     }
 }
 
+/// Shared slice for [`ArgPassed`] when all positional arguments (`<= 16`)
+/// were passed without named-argument holes.
+static ALL_PASSED_TRUE: [bool; 16] = [true; 16];
+
+/// Positional argument values for a builtin handler (`ZEND_CALL_ARG`).
+///
+/// When a builtin runs directly on `ExecuteData` with no synthesized trailing
+/// defaults, this borrows `ExecuteData`'s argument slots directly (zero clones,
+/// zero refcount bumps, zero `Vec` pushes). Falls back to an owned `Vec<Value>`
+/// for calls with defaults, coercions, named arguments, or in-place mutation.
+#[derive(Debug, Default)]
+pub struct ArgValues {
+    borrowed_ptr: *const Value,
+    borrowed_len: usize,
+    owned: Vec<Value>,
+}
+
+impl ArgValues {
+    /// Creates an owned buffer with capacity `cap`.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        ArgValues {
+            borrowed_ptr: std::ptr::null(),
+            borrowed_len: 0,
+            owned: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Borrows `len` argument slots directly from `ExecuteData`.
+    ///
+    /// # Safety
+    /// `ptr..ptr.add(len)` must remain valid and unmutated until
+    /// [`Self::clear_borrowed`] or [`Self::release_in_place`] is called.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) unsafe fn set_borrowed(&mut self, ptr: *const Value, len: usize) {
+        debug_assert!(self.owned.is_empty());
+        self.borrowed_ptr = ptr;
+        self.borrowed_len = len;
+    }
+
+    /// Whether this view currently borrows `ExecuteData`'s argument slots
+    /// without an extra owned copy (`ZEND_CALL_ARG`).
+    #[must_use]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn is_borrowed(&self) -> bool {
+        !self.borrowed_ptr.is_null()
+    }
+
+    /// Appends a value (owned mode).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn push(&mut self, v: Value) {
+        debug_assert!(self.borrowed_ptr.is_null());
+        self.owned.push(v);
+    }
+
+    /// Appends values from an iterator (owned mode).
+    #[inline]
+    pub(crate) fn extend<I: IntoIterator<Item = Value>>(&mut self, iter: I) {
+        debug_assert!(self.borrowed_ptr.is_null());
+        self.owned.extend(iter);
+    }
+
+    /// Consumes into an owned `Vec<Value>`, cloning only if currently borrowed.
+    #[inline]
+    pub(crate) fn into_vec(self) -> Vec<Value> {
+        if !self.borrowed_ptr.is_null() {
+            // SAFETY: borrowed slice is valid while this `Args` lives.
+            let slice = unsafe { std::slice::from_raw_parts(self.borrowed_ptr, self.borrowed_len) };
+            slice.to_vec()
+        } else {
+            self.owned
+        }
+    }
+
+    /// Mutable access to slot `i`, materializing a borrowed view into `owned`
+    /// on the rare handlers that mutate an argument slot in place.
+    #[inline]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut Value> {
+        if !self.borrowed_ptr.is_null() {
+            // SAFETY: borrowed slice is valid while this `Args` lives.
+            let slice = unsafe { std::slice::from_raw_parts(self.borrowed_ptr, self.borrowed_len) };
+            self.owned.clear();
+            self.owned.extend(slice.iter().cloned());
+            self.borrowed_ptr = std::ptr::null();
+            self.borrowed_len = 0;
+        }
+        self.owned.get_mut(i)
+    }
+
+    /// Releases all values (pointer clear when borrowed; fast copy drop when
+    /// owned).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn release_in_place(&mut self) {
+        if !self.borrowed_ptr.is_null() {
+            self.borrowed_ptr = std::ptr::null();
+            self.borrowed_len = 0;
+        } else if !self.owned.is_empty() {
+            release_arg_copies(&mut self.owned);
+        }
+    }
+
+    /// Moves the owned `Vec<Value>` out for pooling (`Args::release_into`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn take_owned(&mut self) -> Vec<Value> {
+        self.borrowed_ptr = std::ptr::null();
+        self.borrowed_len = 0;
+        std::mem::take(&mut self.owned)
+    }
+}
+
+impl From<Vec<Value>> for ArgValues {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn from(owned: Vec<Value>) -> Self {
+        ArgValues {
+            borrowed_ptr: std::ptr::null(),
+            borrowed_len: 0,
+            owned,
+        }
+    }
+}
+
+impl std::ops::Deref for ArgValues {
+    type Target = [Value];
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn deref(&self) -> &[Value] {
+        if !self.borrowed_ptr.is_null() {
+            // SAFETY: valid for the duration of the builtin call.
+            unsafe { std::slice::from_raw_parts(self.borrowed_ptr, self.borrowed_len) }
+        } else {
+            &self.owned
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a ArgValues {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Passed-argument flags for a builtin handler.
+///
+/// For positional calls with `<= 16` passed arguments and no trailing defaults
+/// or named-argument holes, stores only `prefix_true` and derefs to
+/// `&ALL_PASSED_TRUE[..prefix_true]` with zero heap writes.
+#[derive(Debug, Default)]
+pub struct ArgPassed {
+    prefix_true: usize,
+    bits: Vec<bool>,
+}
+
+impl ArgPassed {
+    /// Creates a buffer with capacity `cap`.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        ArgPassed {
+            prefix_true: 0,
+            bits: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Marks `0..n` as passed (zero heap writes when `n <= 16`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn set_prefix_true(&mut self, n: usize) {
+        debug_assert!(self.bits.is_empty());
+        if n <= ALL_PASSED_TRUE.len() {
+            self.prefix_true = n;
+        } else {
+            self.prefix_true = 0;
+            self.bits.resize(n, true);
+        }
+    }
+
+    /// Appends one passed flag.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn push(&mut self, b: bool) {
+        if self.prefix_true != 0 {
+            self.bits.resize(self.prefix_true, true);
+            self.prefix_true = 0;
+        }
+        self.bits.push(b);
+    }
+
+    /// Clears all flags without freeing capacity.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn clear(&mut self) {
+        self.prefix_true = 0;
+        if !self.bits.is_empty() {
+            self.bits.clear();
+        }
+    }
+
+    /// Moves the owned `Vec<bool>` out for pooling.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn take_owned(&mut self) -> Vec<bool> {
+        self.prefix_true = 0;
+        std::mem::take(&mut self.bits)
+    }
+}
+
+impl From<Vec<bool>> for ArgPassed {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn from(bits: Vec<bool>) -> Self {
+        ArgPassed {
+            prefix_true: 0,
+            bits,
+        }
+    }
+}
+
+impl std::ops::Deref for ArgPassed {
+    type Target = [bool];
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn deref(&self) -> &[bool] {
+        if self.bits.is_empty() {
+            &ALL_PASSED_TRUE[..self.prefix_true]
+        } else {
+            &self.bits
+        }
+    }
+}
+
 /// Arguments of a builtin call.
 #[derive(Debug, Default)]
 pub struct Args {
     /// Positional arguments (by-ref parameters receive `Value::Reference`).
     /// Missing optional arguments skipped by named arguments are filled with
     /// the stub default or `Value::Null` (see [`Args::passed`]).
-    pub values: Vec<Value>,
+    pub values: ArgValues,
     /// Which positions were actually passed.
-    pub passed: Vec<bool>,
+    pub passed: ArgPassed,
     /// Extra named arguments collected by a variadic parameter.
     pub named: Vec<(ZStr, Value)>,
     /// `$this` for methods.
@@ -1160,9 +1399,9 @@ impl Args {
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per builtin call
     pub(crate) fn release_into(&mut self, bufs: &mut crate::vm::CallBufs) {
-        release_arg_copies(&mut self.values);
-        bufs.put_values(std::mem::take(&mut self.values));
-        bufs.put_passed(std::mem::take(&mut self.passed));
+        self.values.release_in_place();
+        bufs.put_values(self.values.take_owned());
+        bufs.put_passed(self.passed.take_owned());
         // An empty vector that never allocated owns nothing.
         if self.named.capacity() != 0 {
             drop(std::mem::take(&mut self.named));
@@ -1187,7 +1426,7 @@ impl Args {
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per builtin call
     pub(crate) fn release_in_place(&mut self) {
-        release_arg_copies(&mut self.values);
+        self.values.release_in_place();
         self.passed.clear();
         if self.named.capacity() != 0 {
             drop(std::mem::take(&mut self.named));
@@ -1319,8 +1558,8 @@ mod name_str_tests {
         // The same buffer the second time.
         assert!(std::ptr::eq(b.name_str(), b.name_str()));
         let args = Args {
-            values: Vec::new(),
-            passed: Vec::new(),
+            values: ArgValues::default(),
+            passed: ArgPassed::default(),
             named: Vec::new(),
             this: None,
             called: None,

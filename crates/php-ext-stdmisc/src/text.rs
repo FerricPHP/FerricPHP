@@ -514,22 +514,25 @@ fn locale_arg(vm: &mut Vm, n: usize, v: Value, strict: bool) -> VmResult<Value> 
 /// order after all scalar arguments have been validated.
 fn setlocale(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cat = a.int(0);
-    let mut callers = vm.frames.iter().rev().skip(1);
-    let mut caller = callers.next();
-    if caller.is_some_and(|f| {
-        f.kind() == php_vm::vm::FrameKind::Builtin
-            && f.builtin_name().is_none()
-            && f.func_ref().as_ref().is_some_and(|func| {
-                matches!(
-                    func.name().as_bytes(),
-                    b"call_user_func" | b"call_user_func_array"
-                )
-            })
-    }) {
-        caller = callers.next();
-    }
-    let strict =
-        caller.is_some_and(|f| f.kind() != php_vm::vm::FrameKind::Builtin && f.code().strict_types);
+    let strict = if vm.zend_arg_uses_strict_types() {
+        true
+    } else {
+        let mut callers = vm.frames.iter().rev().skip(1);
+        let mut caller = callers.next();
+        if caller.is_some_and(|f| {
+            f.kind() == php_vm::vm::FrameKind::Builtin
+                && f.builtin_name().is_none()
+                && f.func_ref().as_ref().is_some_and(|func| {
+                    matches!(
+                        func.name().as_bytes(),
+                        b"call_user_func" | b"call_user_func_array"
+                    )
+                })
+        }) {
+            caller = callers.next();
+        }
+        caller.is_some_and(|f| f.kind() != php_vm::vm::FrameKind::Builtin && f.code().strict_types)
+    };
     let mut args = Vec::with_capacity(a.values.len().saturating_sub(1));
     for (i, v) in a.values.iter().skip(1).map(Value::deref).enumerate() {
         if i == 0 && matches!(v.kind(), Kind::Array(_)) {

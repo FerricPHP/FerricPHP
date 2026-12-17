@@ -279,6 +279,7 @@ impl Vm {
         // whatever this one's shutdown (`Vm::ini_deactivate`) left.
         self.in_shutdown = false;
         self.executor_active = true;
+        self.zend_direct_icall_ex = std::ptr::null_mut();
 
         // 1. User functions: their static variables are cleared and they
         // leave the table, internal functions stay; one pass over the

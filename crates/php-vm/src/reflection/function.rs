@@ -612,7 +612,7 @@ fn call_function(
 
 fn rf_invoke(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    let args = a.values.clone();
+    let args = a.values.to_vec();
     let named = std::mem::take(&mut a.named);
     call_function(vm, &f, args, named)
 }

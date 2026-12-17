@@ -451,21 +451,6 @@ pub(crate) fn frameless_values(class: u32, args: &[Value]) -> bool {
         .is_some_and(|sent| frameless_refs(class, sent))
 }
 
-/// Marks the `n` arguments of a frameless call (at most three) as passed,
-/// in an emptied record's flag vector: a push each, where
-/// `Vec::resize` was an out-of-line call (~37 instructions a call).
-#[inline(always)]
-#[allow(clippy::inline_always)]
-// twice, in the frameless calls
-// A push each, not `extend`/`resize`: those are the out-of-line call this
-// replaces.
-#[allow(clippy::same_item_push)]
-pub(crate) fn push_passed(passed: &mut Vec<bool>, n: usize) {
-    for _ in 0..n {
-        passed.push(true);
-    }
-}
-
 /// [`frameless_args`] of borrowed arguments (`None`: a position not
 /// sent, which no class takes).
 fn frameless_refs(class: u32, args: &[Option<&Value>]) -> bool {
@@ -647,8 +632,8 @@ impl Vm {
             }
         }
         let mut args = Args {
-            values,
-            passed,
+            values: values.into(),
+            passed: passed.into(),
             named: Vec::new(),
             this: None,
             called: None,
@@ -661,12 +646,9 @@ impl Vm {
                 r = Err(e);
             }
         }
-        let Args {
-            values,
-            passed,
-            named,
-            ..
-        } = args;
+        let values = args.values.take_owned();
+        let passed = args.passed.take_owned();
+        let named = std::mem::take(&mut args.named);
         forget_unallocated(named);
         self.put_val_vec(values);
         self.put_bool_vec(passed);
@@ -1468,8 +1450,8 @@ mod tests {
                 passed.push(false);
             }
             let mut a = Args {
-                values,
-                passed,
+                values: values.into(),
+                passed: passed.into(),
                 named: Vec::new(),
                 this: None,
                 called: None,

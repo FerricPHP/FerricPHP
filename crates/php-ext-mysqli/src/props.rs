@@ -362,12 +362,7 @@ pub fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<
         return Ok(false);
     }
     if k == Kind::Driver && n == "report_mode" {
-        let strict = vm
-            .frames
-            .iter()
-            .rev()
-            .find(|f| f.kind() != php_vm::vm::FrameKind::Builtin)
-            .is_some_and(|f| f.code().strict_types);
+        let strict = vm.current_code_strict_types();
         let dv = v.deref();
         let mode = match dv.kind() {
             php_runtime::Kind::Int(i) => *i,

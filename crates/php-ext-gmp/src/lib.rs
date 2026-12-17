@@ -81,15 +81,7 @@ pub(crate) fn new_gmp(vm: &mut Vm, m: Mpz) -> VmResult<Value> {
 /// operator handlers, the running code) uses `strict_types`
 /// (`ZEND_ARG_USES_STRICT_TYPES()`).
 pub(crate) fn caller_strict(vm: &Vm) -> bool {
-    let mut frames = vm.frames.iter().rev();
-    let top = frames.next();
-    match top {
-        Some(f) if matches!(f.kind(), php_vm::vm::FrameKind::Builtin) => {
-            frames.next().is_some_and(|f| f.code().strict_types)
-        }
-        Some(f) => f.code().strict_types,
-        None => false,
-    }
+    vm.current_code_strict_types()
 }
 
 /// `zend_parse_arg_long_weak` for a float: `None` for NaN/out-of-range,

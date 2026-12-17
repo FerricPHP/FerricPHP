@@ -993,7 +993,7 @@ fn fiber_start(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if state_of(&o) != FiberState::Init {
         return Err(vm.fiber_error("Cannot start a fiber that has already been started"));
     }
-    let args: Vec<Value> = a.values.clone();
+    let args: Vec<Value> = a.values.to_vec();
     let named = std::mem::take(&mut a.named);
     vm.fiber_create_context(&o, args, named)?;
     vm.fiber_switch_in(&o, Ok(Value::Null))
@@ -1310,7 +1310,7 @@ fn test_fiber_start(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if state_of(&o) != FiberState::Init {
         return Err(vm.fiber_error("Cannot start a fiber that has already been started"));
     }
-    let args: Vec<Value> = a.values.clone();
+    let args: Vec<Value> = a.values.to_vec();
     let named = std::mem::take(&mut a.named);
     vm.fiber_create_context(&o, args, named)?;
     let r = vm.fiber_switch_in(&o, Ok(Value::Null));

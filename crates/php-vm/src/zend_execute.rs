@@ -2011,6 +2011,11 @@ pub(crate) unsafe fn innermost_user_strict(mut ex: *const ExecuteData) -> bool {
 /// # Safety
 /// `call` is null or a live frame.
 #[inline]
+pub(crate) unsafe fn frame_strict_pub(call: *const ExecuteData) -> bool {
+    // SAFETY: caller's contract.
+    unsafe { frame_strict(call) }
+}
+
 unsafe fn frame_strict(call: *const ExecuteData) -> bool {
     // SAFETY: the caller's; a frame's `func` starts with its type.
     unsafe {
@@ -13045,9 +13050,24 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
             }
             if let Some(r) = vm.zend_icall_direct(&fbc.builtin, ExecuteData::var_num(call, 0), n) {
                 vm.current_execute_data = ex;
-                // The arguments were released (or moved into the pooled frame)
-                // by `zend_icall_direct`; `free_call_frame` does not read them.
+                // The arguments were released by `zend_icall_direct`;
+                // `free_call_frame` does not read them.
                 (*vm.vm_stack).free_call_frame(call);
+                // Any destructor queued while freeing the call's argument slots
+                // runs in the caller's frame (C's `zend_vm_stack_free_args`).
+                let r = if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+                    match (r, vm.run_pending_destructors()) {
+                        (r, Ok(())) => r,
+                        (Ok(_), Err(e)) => Err(e),
+                        (Err(crate::vm::Throw::Exception(old)), Err(crate::vm::Throw::Exception(new))) => {
+                            crate::exceptions::chain_previous(&new, &old);
+                            Err(crate::vm::Throw::Exception(new))
+                        }
+                        (Err(old), Err(_)) => Err(old),
+                    }
+                } else {
+                    r
+                };
                 let v = r?;
                 if (*opline).result_type != IS_UNUSED {
                     ptr::write(ex_var(ex, (*opline).result), v);
@@ -20212,9 +20232,23 @@ impl Vm {
             return true;
         }
         let n = self.frames.len();
-        n >= 2
+        if n >= 2
             && n - 2 >= self.zend_old_base
             && self.frames[n - 2].kind() == crate::vm::FrameKind::Builtin
+        {
+            return true;
+        }
+        // A builtin running directly on `ExecuteData` (`zend_icall_direct_ex`)
+        // does not push an old `Frame`, so a callback it invokes via
+        // `zend_call_function` (e.g. `ob_end_clean` -> `compact`) has only its
+        // own old `Frame` above `zend_old_base` while `current_execute_data` is
+        // the caller's `ZEND_INTERNAL_FUNCTION` frame.
+        n >= 1
+            && n - 1 >= self.zend_old_base
+            && self.frames[n - 1].kind() == crate::vm::FrameKind::Builtin
+            && !self.current_execute_data.is_null()
+            // SAFETY: `current_execute_data` is a live `ExecuteData` frame.
+            && unsafe { !is_user_code((*self.current_execute_data).func) }
     }
 
     /// `zend_set_local_var_str()` for a builtin whose caller is code on

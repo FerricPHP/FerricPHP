@@ -1043,7 +1043,7 @@ fn closure_invoke(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut args = Vec::with_capacity(a.values.len());
     let mut named = std::mem::take(&mut a.named);
-    for (i, v) in std::mem::take(&mut a.values).into_iter().enumerate() {
+    for (i, v) in std::mem::take(&mut a.values).into_vec().into_iter().enumerate() {
         if !a.passed.get(i).copied().unwrap_or(true) {
             continue;
         }

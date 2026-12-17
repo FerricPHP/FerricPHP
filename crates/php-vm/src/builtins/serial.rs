@@ -1719,8 +1719,8 @@ impl Unserializer<'_> {
             match native_unserializer(cls) {
                 Some(b) => {
                     let mut args = Args {
-                        values: vec![Value::Str(payload)],
-                        passed: vec![true],
+                        values: vec![Value::Str(payload)].into(),
+                        passed: vec![true].into(),
                         named: Vec::new(),
                         this: Some(o.clone()),
                         called: Some(cls.clone()),

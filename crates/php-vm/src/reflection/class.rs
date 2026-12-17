@@ -405,7 +405,7 @@ fn invoke_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(mut call) = vm.closure_call(&o) else {
         return Ok(Value::Null);
     };
-    let args = a.values.clone();
+    let args = a.values.to_vec();
     let named = std::mem::take(&mut a.named);
     bind_args(vm, &mut call, args, named)?;
     vm.call_pending(call)

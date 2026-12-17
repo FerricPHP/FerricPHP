@@ -280,7 +280,7 @@ fn object_init_with_constructor_array(vm: &mut Vm, a: &mut Args) -> VmResult<Val
             KeyRef::Str(s) => named.push((s.clone(), v.clone())),
         }
     }
-    a.values = positional;
+    a.values = positional.into();
     a.named = named;
     object_init_with_constructor(vm, a)
 }

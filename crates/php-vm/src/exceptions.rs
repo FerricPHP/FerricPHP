@@ -284,6 +284,12 @@ impl Vm {
     /// whose entry the C-ops walk makes itself), when there is one.
     pub(crate) fn zend_first_old_frame(&self) -> usize {
         let ced = self.current_execute_data;
+        // Direct ExecuteData builtin calls (`zend_icall_direct_ex`) push no
+        // shadow `Frame` on `self.frames`, so any frame at `zend_old_base`
+        // (e.g. a nested call from an interrupt handler) is genuinely above it.
+        if !ced.is_null() && ced == self.zend_direct_icall_ex {
+            return self.zend_old_base;
+        }
         // SAFETY: a live frame on C's ops, its op saved.
         let shown_by_zend = !ced.is_null()
             && unsafe {

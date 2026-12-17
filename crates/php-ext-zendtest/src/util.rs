@@ -5,7 +5,6 @@
 use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use php_vm::class::{AttributeInfo, ConstExpr};
-use php_vm::vm::FrameKind;
 use php_vm::Vm;
 
 /// `E_ERROR`.
@@ -17,12 +16,7 @@ pub(crate) const E_WARNING: i64 = 2;
 /// with `declare(strict_types=1)` (`ZEND_ARG_USES_STRICT_TYPES()`): calls
 /// from internal code are never strict.
 pub(crate) fn caller_strict(vm: &Vm) -> bool {
-    let n = vm.frames.len();
-    if n < 2 {
-        return false;
-    }
-    let caller = &vm.frames[n - 2];
-    caller.kind() != FrameKind::Builtin && caller.code().strict_types
+    vm.zend_arg_uses_strict_types()
 }
 
 /// `zend_zval_type_name`.

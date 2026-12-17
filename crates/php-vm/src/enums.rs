@@ -345,12 +345,7 @@ impl Vm {
     /// builtin (the frame below its own) is user code declared with
     /// `strict_types=1`; an internal caller passes its arguments weakly.
     fn builtin_caller_strict(&self) -> bool {
-        let n = self.frames.len();
-        n >= 2
-            && self
-                .frames
-                .get(n - 2)
-                .is_some_and(|f| f.kind() != crate::vm::FrameKind::Builtin && f.code().strict_types)
+        self.zend_arg_uses_strict_types()
     }
 
     /// Custom property table of internal objects (closures).

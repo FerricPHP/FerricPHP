@@ -87,6 +87,13 @@ pub fn wrap_object(vm: &mut Vm, class: &ZStr, sxe: SxeRef) -> Result<Value, Thro
 /// only knows native functions; object handlers run from user code need
 /// the user-function form.
 pub fn docref(vm: &mut Vm, level: i64, msg: &[u8]) -> VmResult<()> {
+    if let Some(name) = vm.top_zend_builtin_name() {
+        let mut full = Vec::with_capacity(name.len() + 4 + msg.len());
+        full.extend_from_slice(name.as_bytes());
+        full.extend_from_slice(b"(): ");
+        full.extend_from_slice(msg);
+        return vm.error_bytes(level, &full);
+    }
     let mut frames = vm.frames.iter().rev();
     let prefix = match frames.next() {
         Some(f) if f.kind() == FrameKind::Builtin => {

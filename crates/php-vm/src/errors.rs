@@ -181,6 +181,116 @@ impl Vm {
         self.docref_bytes(level, msg.as_bytes())
     }
 
+    /// Returns the active `ExecuteData` frame when a builtin is running
+    /// directly on `ExecuteData` (without a shadow old `Frame`) and no newer
+    /// old frame was pushed on top of it.
+    #[inline]
+    pub(crate) fn zend_internal_on_top(&self) -> Option<*mut crate::vm_stack::ExecuteData> {
+        let ex = self.current_execute_data;
+        if !ex.is_null()
+            && self.frames.len() == self.zend_old_base
+            // SAFETY: `ex` is a live `ExecuteData` frame.
+            && unsafe { *(*ex).func == crate::zend_execute::ZEND_INTERNAL_FUNCTION }
+        {
+            Some(ex)
+        } else {
+            None
+        }
+    }
+
+    /// `ZEND_ARG_USES_STRICT_TYPES()`: whether the immediate caller of the
+    /// running builtin is user code compiled with `declare(strict_types=1)`.
+    /// Calls from internal code are never strict.
+    #[must_use]
+    pub fn zend_arg_uses_strict_types(&self) -> bool {
+        let (b, depth, _, _) = self.zend_bare_icall;
+        if !b.is_null() && depth == self.frames.len() && !self.current_execute_data.is_null() {
+            // SAFETY: `current_execute_data` is the calling user frame.
+            return unsafe { crate::zend_execute::frame_strict_pub(self.current_execute_data) };
+        }
+        if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
+            let prev = unsafe { (*ex).prev_execute_data };
+            return !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
+        }
+        let n = self.frames.len();
+        n >= 2
+            && self
+                .frames
+                .get(n - 2)
+                .is_some_and(|f| f.kind() != FrameKind::Builtin && f.code().strict_types)
+    }
+
+    /// Whether the executing PHP code (or the immediate caller of a running
+    /// builtin, e.g. for operator/property handlers and ZPP) uses
+    /// `declare(strict_types=1)`.
+    #[must_use]
+    pub fn current_code_strict_types(&self) -> bool {
+        if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
+            let prev = unsafe { (*ex).prev_execute_data };
+            return !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
+        }
+        if self.zend_on_top() && !self.current_execute_data.is_null() {
+            // SAFETY: `current_execute_data` is a live `ExecuteData` frame.
+            return unsafe { crate::zend_execute::frame_strict_pub(self.current_execute_data) };
+        }
+        let mut frames = self.frames.iter().rev();
+        match frames.next() {
+            Some(f) if f.kind() == FrameKind::Builtin => {
+                frames.next().is_some_and(|f| f.code().strict_types)
+            }
+            Some(f) => f.code().strict_types,
+            None => false,
+        }
+    }
+
+    /// Whether the running builtin was called directly from PHP user code
+    /// (not through `call_user_func()` or another internal function).
+    #[must_use]
+    pub fn called_directly_from_user_code(&self) -> bool {
+        let (b, depth, _, _) = self.zend_bare_icall;
+        if !b.is_null() && depth == self.frames.len() {
+            return true;
+        }
+        if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
+            let prev = unsafe { (*ex).prev_execute_data };
+            return !prev.is_null() && unsafe { crate::zend_execute::is_user_code((*prev).func) };
+        }
+        let n = self.frames.len();
+        n >= 2 && self.frames[n - 2].kind() != FrameKind::Builtin
+    }
+
+    /// Name of the active standalone builtin running directly on `ExecuteData`
+    /// (without a legacy `Frame`), or `None` if the top frame is not one.
+    #[must_use]
+    pub fn top_zend_builtin_name(&self) -> Option<ZStr> {
+        let (b, depth, _, _) = self.zend_bare_icall;
+        if !b.is_null() && depth == self.frames.len() {
+            // SAFETY: the function outlives its call.
+            return Some(unsafe { (*b).name.clone() });
+        }
+        if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
+            let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
+            return Some(fbc.builtin.name.clone());
+        }
+        None
+    }
+
+    /// Name of the innermost active builtin function (checking `ExecuteData`
+    /// frames as well as legacy `Frame`s).
+    #[must_use]
+    pub fn active_builtin_name(&self) -> Option<ZStr> {
+        self.top_zend_builtin_name().or_else(|| {
+            self.frames
+                .iter()
+                .rev()
+                .find_map(|f| f.builtin_name().cloned())
+        })
+    }
+
     /// The function `php_error_docref()` names (`get_active_function_name()`):
     /// the innermost builtin frame, as `Class::method` for methods.
     pub(crate) fn docref_function_name(&self) -> Option<String> {
@@ -190,6 +300,11 @@ impl Vm {
         if !b.is_null() && depth == self.frames.len() {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.to_string_lossy() });
+        }
+        if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
+            let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
+            return Some(fbc.builtin.name.to_string_lossy());
         }
         self.frames
             .iter()
@@ -222,6 +337,34 @@ impl Vm {
                     .iter()
                     .cloned(),
             );
+            return self.trace_args_list(&args);
+        }
+        if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame with `num_args` slots.
+            let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
+            let params = &fbc.builtin.signature().params;
+            let n = unsafe { (*ex).num_args() as usize };
+            let raw: Vec<Value> = unsafe {
+                std::slice::from_raw_parts(
+                    crate::vm_stack::ExecuteData::var_num(ex, 0).cast_const(),
+                    n,
+                )
+            }
+            .to_vec();
+            let mut t = php_runtime::HashTable::new();
+            for (i, v) in raw.into_iter().enumerate() {
+                let sensitive = params
+                    .get(i)
+                    .or_else(|| params.last().filter(|p| p.variadic))
+                    .is_some_and(|p| p.sensitive);
+                let v = if sensitive {
+                    self.sensitive_parameter_value(v)
+                } else {
+                    v
+                };
+                let _ = t.push(v);
+            }
+            let args = php_runtime::ZArray::from_table(t);
             return self.trace_args_list(&args);
         }
         let Some(idx) = self
@@ -269,7 +412,7 @@ impl Vm {
             return Ok(());
         }
         if let Some((depth, kind, name)) = &self.including {
-            if *depth == self.frames.len() {
+            if *depth == self.frames.len() && self.zend_internal_on_top().is_none() {
                 let (kind, name) = (*kind, name.clone());
                 let origin = self.include_error_origin(kind, name.as_bytes());
                 if self.ini.get_bool("html_errors") {

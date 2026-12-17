@@ -1582,12 +1582,20 @@ impl Vm {
             return Ok(());
         };
         // `ZEND_ARG_USES_STRICT_TYPES()`: the frame below the builtin's own.
-        let depth = self.frames.len();
-        let strict = depth >= 2
-            && self.frames.get(depth - 2).is_some_and(|f| {
-                f.kind() != crate::vm::FrameKind::Builtin && f.code().strict_types
-            });
-        let scope = self.frames.last().and_then(|f| f.scope().cloned());
+        let (strict, scope) = if let Some(ex) = self.zend_internal_on_top() {
+            // SAFETY: `ex` is a live `ExecuteData` frame.
+            let prev = unsafe { (*ex).prev_execute_data };
+            let s = !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
+            (s, None)
+        } else {
+            let depth = self.frames.len();
+            let s = depth >= 2
+                && self.frames.get(depth - 2).is_some_and(|f| {
+                    f.kind() != crate::vm::FrameKind::Builtin && f.code().strict_types
+                });
+            let sc = self.frames.last().and_then(|f| f.scope().cloned());
+            (s, sc)
+        };
         let mut v = a.at(n);
         let ok = {
             let ctx = crate::typecheck::TypeCtx {

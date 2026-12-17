@@ -50,6 +50,9 @@ fn incomplete_msg(o: &Obj, what: &str) -> String {
 #[cold]
 fn handler_warning(vm: &mut Vm, msg: &str) -> VmResult<()> {
     use crate::vm::FrameKind;
+    if vm.zend_internal_on_top().is_some() {
+        return vm.docref(2, msg);
+    }
     let name = match vm.frames.last() {
         Some(f) if f.kind() == FrameKind::Builtin => return vm.docref(2, msg),
         Some(f) if f.kind() == FrameKind::Function => f

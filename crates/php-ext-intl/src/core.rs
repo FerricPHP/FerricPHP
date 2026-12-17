@@ -269,6 +269,9 @@ pub(crate) fn reset_both(o: &Obj) {
 /// `get_active_function_or_method_name()`: the running builtin, else the
 /// running user function, else `main`.
 pub(crate) fn active_function(vm: &Vm) -> Option<String> {
+    if let Some(name) = vm.top_zend_builtin_name() {
+        return Some(name.to_string_lossy());
+    }
     let top = vm.frames.last()?;
     if top.kind() != FrameKind::Builtin {
         if top.kind() != FrameKind::Function {
@@ -521,11 +524,7 @@ pub(crate) fn type_name(v: &Value) -> String {
 /// `ZEND_ARG_USES_STRICT_TYPES()`: whether the code calling the running
 /// builtin (the innermost non-builtin frame) declares `strict_types=1`.
 pub(crate) fn caller_strict(vm: &Vm) -> bool {
-    vm.frames
-        .iter()
-        .rev()
-        .find(|f| f.kind() != FrameKind::Builtin)
-        .is_some_and(|f| f.code().strict_types)
+    vm.zend_arg_uses_strict_types()
 }
 
 /// The declared name of parameter `n` (0-based) of the running builtin.

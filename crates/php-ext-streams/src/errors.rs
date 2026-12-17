@@ -183,14 +183,10 @@ const IMPLICIT_OPERATION_FUNCTIONS: &[&str] = &[
 
 /// Whether the running function has no explicit stream error operation.
 fn in_implicit_operation(vm: &Vm) -> bool {
-    vm.frames
-        .iter()
-        .rev()
-        .find_map(|f| f.builtin_name())
-        .is_some_and(|n| {
-            let n = n.to_string_lossy().to_ascii_lowercase();
-            IMPLICIT_OPERATION_FUNCTIONS.contains(&n.as_str())
-        })
+    vm.active_builtin_name().is_some_and(|n| {
+        let n = n.to_string_lossy().to_ascii_lowercase();
+        IMPLICIT_OPERATION_FUNCTIONS.contains(&n.as_str())
+    })
 }
 
 fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
