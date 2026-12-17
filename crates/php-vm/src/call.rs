@@ -1483,51 +1483,89 @@ impl Vm {
         let leaf = b.leaf_id();
         let may_direct = leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n);
         if fe_id != fe::NONE || may_direct {
-            let mut args: [std::mem::MaybeUninit<&Value>; DIRECT_ARGS] =
-                [const { std::mem::MaybeUninit::uninit() }; DIRECT_ARGS];
-            let mut has_ref = false;
-            let mut budget: usize = 0;
-            let mut i = 0;
-            while i < n {
-                let v = &sent[i];
-                let t = v.ty();
-                if t == php_runtime::ty::REFERENCE {
-                    has_ref = true;
-                    break;
-                }
-                if t == php_runtime::ty::STRING {
-                    if let Some(s) = v.as_str() {
-                        budget = budget.saturating_add(s.len());
-                    }
-                } else if t == php_runtime::ty::ARRAY {
-                    if let Some(a) = v.as_array() {
-                        budget = budget.saturating_add(a.len().saturating_mul(64));
-                    }
-                }
-                if i < DIRECT_ARGS {
-                    args[i].write(v);
-                }
-                i += 1;
-            }
-            if !has_ref
-                && (budget == 0
-                    || php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16)))
-            {
-                if fe_id != fe::NONE {
-                    if let Some(res) = fast_eval(fe_id, &sent[0]) {
-                        // SAFETY: the caller's; slots are not read after `Some`.
-                        unsafe { Self::free_icall_slots(slots, 1) };
-                        return Some(self.check_interrupt().map(|()| res));
+            if fe_id == fe::NONE && n == 2 {
+                let v0 = &sent[0];
+                let v1 = &sent[1];
+                let t0 = v0.ty();
+                let t1 = v1.ty();
+                if t0 != php_runtime::ty::REFERENCE && t1 != php_runtime::ty::REFERENCE {
+                    let b0 = if t0 == php_runtime::ty::STRING {
+                        v0.as_str().map_or(0, |s| s.len())
+                    } else if t0 == php_runtime::ty::ARRAY {
+                        v0.as_array().map_or(0, |a| a.len().saturating_mul(64))
+                    } else {
+                        0
+                    };
+                    let b1 = if t1 == php_runtime::ty::STRING {
+                        v1.as_str().map_or(0, |s| s.len())
+                    } else if t1 == php_runtime::ty::ARRAY {
+                        v1.as_array().map_or(0, |a| a.len().saturating_mul(64))
+                    } else {
+                        0
+                    };
+                    let budget = b0.saturating_add(b1);
+                    if budget == 0
+                        || php_memlimit::would_fit(
+                            budget.saturating_mul(4).saturating_add(1 << 16),
+                        )
+                    {
+                        if let Some(res) = crate::direct::eval(self, leaf, &[v0, v1]) {
+                            // SAFETY: the caller's; slots are not read after `Some`.
+                            unsafe { Self::free_icall_slots(slots, 2) };
+                            return Some(self.check_interrupt().map(|()| res));
+                        }
                     }
                 }
-                if may_direct {
-                    // SAFETY: `n <= DIRECT_ARGS` and all `args[..n]` were written above.
-                    let args_slice =
-                        unsafe { std::slice::from_raw_parts(args.as_ptr().cast::<&Value>(), n) };
-                    if let Some(res) = crate::direct::eval(self, leaf, args_slice) {
-                        // SAFETY: the caller's; slots are not read after `Some`.
-                        unsafe { Self::free_icall_slots(slots, n) };
-                        return Some(self.check_interrupt().map(|()| res));
+            } else {
+                let mut args: [std::mem::MaybeUninit<&Value>; DIRECT_ARGS] =
+                    [const { std::mem::MaybeUninit::uninit() }; DIRECT_ARGS];
+                let mut has_ref = false;
+                let mut budget: usize = 0;
+                let mut i = 0;
+                while i < n {
+                    let v = &sent[i];
+                    let t = v.ty();
+                    if t == php_runtime::ty::REFERENCE {
+                        has_ref = true;
+                        break;
+                    }
+                    if t == php_runtime::ty::STRING {
+                        if let Some(s) = v.as_str() {
+                            budget = budget.saturating_add(s.len());
+                        }
+                    } else if t == php_runtime::ty::ARRAY {
+                        if let Some(a) = v.as_array() {
+                            budget = budget.saturating_add(a.len().saturating_mul(64));
+                        }
+                    }
+                    if i < DIRECT_ARGS {
+                        args[i].write(v);
+                    }
+                    i += 1;
+                }
+                if !has_ref
+                    && (budget == 0
+                        || php_memlimit::would_fit(
+                            budget.saturating_mul(4).saturating_add(1 << 16),
+                        ))
+                {
+                    if fe_id != fe::NONE {
+                        if let Some(res) = fast_eval(fe_id, &sent[0]) {
+                            // SAFETY: the caller's; slots are not read after `Some`.
+                            unsafe { Self::free_icall_slots(slots, 1) };
+                            return Some(self.check_interrupt().map(|()| res));
+                        }
+                    }
+                    if may_direct {
+                        // SAFETY: `n <= DIRECT_ARGS` and all `args[..n]` were written above.
+                        let args_slice = unsafe {
+                            std::slice::from_raw_parts(args.as_ptr().cast::<&Value>(), n)
+                        };
+                        if let Some(res) = crate::direct::eval(self, leaf, args_slice) {
+                            // SAFETY: the caller's; slots are not read after `Some`.
+                            unsafe { Self::free_icall_slots(slots, n) };
+                            return Some(self.check_interrupt().map(|()| res));
+                        }
                     }
                 }
             }
@@ -2315,9 +2353,13 @@ pub(crate) mod fe {
     pub(crate) const BOOLVAL: u8 = 24;
     pub(crate) const CURRENT: u8 = 25;
     pub(crate) const KEY: u8 = 26;
+    pub(crate) const ARRAY_KEYS: u8 = 27;
+    pub(crate) const ARRAY_VALUES: u8 = 28;
+    pub(crate) const ARRAY_KEY_FIRST: u8 = 29;
+    pub(crate) const ARRAY_KEY_LAST: u8 = 30;
     /// The last of the ids above (`special::QUICK_FAST` adds them to its
     /// own range).
-    pub(crate) const LAST: u8 = KEY;
+    pub(crate) const LAST: u8 = ARRAY_KEY_LAST;
     /// A math function of [`super::float_builtin_eval`]: this plus its
     /// [`super::ff`] id.
     pub(crate) const FLOAT_BASE: u8 = 64;
@@ -2352,6 +2394,10 @@ pub(crate) fn fast_eval_id(name: &[u8]) -> u8 {
         b"boolval" => fe::BOOLVAL,
         b"current" | b"pos" => fe::CURRENT,
         b"key" => fe::KEY,
+        b"array_keys" => fe::ARRAY_KEYS,
+        b"array_values" => fe::ARRAY_VALUES,
+        b"array_key_first" => fe::ARRAY_KEY_FIRST,
+        b"array_key_last" => fe::ARRAY_KEY_LAST,
         _ => float_fn_id(name).map_or(fe::NONE, |f| fe::FLOAT_BASE + f),
     }
 }
@@ -2436,6 +2482,36 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
                 a.current_key()
                     .map_or(Value::Null, php_runtime::ArrayKey::to_value),
             ),
+            _ => None,
+        },
+        fe::ARRAY_KEYS => match val.kind() {
+            Kind::Array(a)
+                if a.is_empty()
+                    || php_memlimit::would_fit(
+                        a.len().saturating_mul(64).saturating_add(1 << 16),
+                    ) =>
+            {
+                Some(Value::Array(a.keys_to_packed()))
+            }
+            _ => None,
+        },
+        fe::ARRAY_VALUES => match val.kind() {
+            Kind::Array(a)
+                if a.is_empty()
+                    || php_memlimit::would_fit(
+                        a.len().saturating_mul(64).saturating_add(1 << 16),
+                    ) =>
+            {
+                Some(Value::Array(php_stdarr::basic::array_values(a)))
+            }
+            _ => None,
+        },
+        fe::ARRAY_KEY_FIRST => match val.kind() {
+            Kind::Array(a) => Some(php_stdarr::basic::array_key_first(a)),
+            _ => None,
+        },
+        fe::ARRAY_KEY_LAST => match val.kind() {
+            Kind::Array(a) => Some(php_stdarr::basic::array_key_last(a)),
             _ => None,
         },
         fe::ABS => match val.kind() {

@@ -146,22 +146,13 @@ pub(crate) fn ctype_locale() -> Option<Vec<u8>> {
     }
 }
 
-/// Whether `LC_CTYPE` is the C locale, i.e. [`ctype_locale`] is `None`,
-/// without measuring or copying the name in the common case (the plain
-/// `"C"` the process starts with).
+/// Whether `LC_CTYPE` is the C locale, i.e. [`ctype_locale`] is `None`.
+/// Cached in `php_support::fmt::locale` and refreshed on every PHP
+/// `setlocale()` call and request shutdown so `preg_*` avoids querying
+/// `libc::setlocale(LC_CTYPE, NULL)` on every call.
+#[inline]
 pub(crate) fn ctype_is_c() -> bool {
-    // SAFETY: as in `ctype_locale`: a NULL locale only queries the current
-    // setting, and the VM is single-threaded.
-    let ptr = unsafe { libc::setlocale(libc::LC_CTYPE, std::ptr::null()) };
-    if ptr.is_null() {
-        return true;
-    }
-    let ptr = ptr.cast::<u8>().cast_const();
-    // SAFETY: `setlocale` returns a NUL-terminated string, so its first byte
-    // is readable, and its second only when the first is not the NUL.
-    let plain_c = unsafe { *ptr == b'C' && *ptr.add(1) == 0 };
-    // SAFETY: as above, a NUL-terminated string that nothing changes here.
-    plain_c || is_c_locale(unsafe { std::ffi::CStr::from_ptr(ptr.cast()) }.to_bytes())
+    php_support::fmt::locale::ctype_is_c()
 }
 
 /// Whether `name` names the C locale.

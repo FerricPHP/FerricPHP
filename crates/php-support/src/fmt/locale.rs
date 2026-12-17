@@ -12,9 +12,10 @@
 //! shutdown, when PHP restores the "C" locale). Reading it is a single
 //! relaxed atomic load; in the C locale it is `b'.'`.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 static DECIMAL_POINT: AtomicU8 = AtomicU8::new(b'.');
+static CTYPE_IS_C: AtomicBool = AtomicBool::new(true);
 
 /// `LCONV_DECIMAL_POINT`: the first byte of the current locale's
 /// `localeconv()->decimal_point` (`b'.'` until [`set_decimal_point`] is
@@ -30,6 +31,21 @@ pub fn decimal_point() -> u8 {
 #[inline]
 pub fn set_decimal_point(dp: u8) {
     DECIMAL_POINT.store(dp, Ordering::Relaxed);
+}
+
+/// Whether `LC_CTYPE` is currently a C/POSIX locale (cached by `setlocale()`
+/// and request shutdown so `ext/pcre` avoids calling `libc::setlocale` on
+/// every `preg_*` call).
+#[inline]
+#[must_use]
+pub fn ctype_is_c() -> bool {
+    CTYPE_IS_C.load(Ordering::Relaxed)
+}
+
+/// Updates the cached [`ctype_is_c`] flag after `setlocale()` or request reset.
+#[inline]
+pub fn set_ctype_is_c(is_c: bool) {
+    CTYPE_IS_C.store(is_c, Ordering::Relaxed);
 }
 
 #[cfg(test)]

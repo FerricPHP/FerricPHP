@@ -565,6 +565,7 @@ fn setlocale(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// and `main/snprintf.c`) after the process locale may have changed.
 fn sync_decimal_point() {
     php_support::fmt::locale::set_decimal_point(locale::decimal_point());
+    php_support::fmt::locale::set_ctype_is_c(locale::ctype_is_c());
 }
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature
