@@ -14,7 +14,6 @@
 //! counterpart takes (measured on PHP 8.3 x86-64 builds, rounded down so
 //! the model never rejects code php-src accepts).
 
-use super::{CResult, Compiler};
 use crate::ast::ExprKind;
 use std::cell::Cell;
 
@@ -95,23 +94,9 @@ impl StackModel {
     }
 
     /// Whether a check has failed.
+    #[cfg(test)]
     pub(crate) fn overflowed(&self) -> bool {
         self.overflowed.get()
-    }
-}
-
-impl Compiler<'_> {
-    /// `zend_stack_limit_error()`.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn stack_limit_error<T>(&self, line: u32) -> CResult<T> {
-        self.err(
-            format!(
-                "Maximum call stack size of {} bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached during compilation. Try splitting expression",
-                self.stack.size
-            ),
-            line,
-        )
     }
 }
 

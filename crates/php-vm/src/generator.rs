@@ -130,17 +130,6 @@ impl GenData {
     }
 }
 
-/// Whether `e` is the marker of a generator being force-closed. php-src
-/// closes it with no exception at all (`zend_generator_dtor_storage` jumps
-/// into the finally block), so an exception pending in an enclosing
-/// finally block is rethrown in its place
-/// (`zend_dispatch_try_catch_finally_helper`: `ex = EG(exception) =
-/// Z_OBJ_P(fast_call)`), unlike a fiber's graceful exit, which discards it.
-#[cold]
-pub(crate) fn is_close_marker(e: &Obj) -> bool {
-    CLOSE_MARKERS.with(|m| m.borrow().iter().any(|o| Obj::ptr_eq(o, e)))
-}
-
 fn epoch() -> u64 {
     EPOCH.with(Cell::get)
 }
@@ -270,14 +259,7 @@ pub(crate) fn close_on_release(g: &Obj) -> bool {
             && !d.lent
             && d.parent.is_none()
             && d.children.is_empty()
-            && d.frame.as_ref().is_none_or(|f| {
-                let ip = u32::try_from(f.ip().saturating_sub(1)).unwrap_or(u32::MAX);
-                f.calls().is_empty()
-                    && !f.code().try_table.iter().any(|e| {
-                        e.finally
-                            .is_some_and(|(_, fs, _)| ip >= e.try_start && ip < fs)
-                    })
-            })
+            && d.frame.as_ref().is_none_or(|f| f.calls().is_empty())
     })
     .unwrap_or(false);
     if simple {
@@ -1282,16 +1264,7 @@ impl Vm {
                 crate::exec::ctor_failed_unfinished(f.calls());
             }
         });
-        let in_finally_scope = with(g, |d| {
-            d.frame.as_ref().is_some_and(|f| {
-                let ip = u32::try_from(f.ip().saturating_sub(1)).unwrap_or(u32::MAX);
-                f.code().try_table.iter().any(|e| {
-                    e.finally
-                        .is_some_and(|(_, fs, _)| ip >= e.try_start && ip < fs)
-                })
-            })
-        })
-        .unwrap_or(false);
+        let in_finally_scope = false;
         if state(g) != GenState::Suspended || !in_finally_scope {
             close(g);
             self.free_closed_gen_frames();

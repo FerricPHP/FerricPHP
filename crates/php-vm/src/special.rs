@@ -543,19 +543,6 @@ fn scalar_replacements(pairs: &php_runtime::ZArray) -> bool {
     })
 }
 
-/// Whether a call of frameless class `class` with `argc` arguments can
-/// ever run in place (the classes added for namespaced calls take exactly
-/// one): calls that cannot keep their own ops at compile time, which the
-/// tape prepares (`count($a, COUNT_RECURSIVE)`).
-pub(crate) fn frameless_arity(lc: &[u8], argc: usize) -> bool {
-    match frameless_flags(lc) >> flags::FRAMELESS_SHIFT {
-        0 => false,
-        fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT => argc == 1,
-        fl::KEY_EXISTS => argc == 2,
-        _ => true,
-    }
-}
-
 /// Whether `v` is null or a scalar: a value whose comparisons and
 /// conversions run no PHP code and report nothing.
 #[inline]
@@ -950,6 +937,7 @@ pub(crate) fn quick_id_n(lc: &[u8], argc: usize) -> Option<(u8, u32)> {
 /// them when it runs. The other functions with a frameless class here are
 /// regular calls in php-src, whose `SEND`s copy each argument where it
 /// stands (`compiler::specialise::spread_frameless_call_at`).
+#[cfg(test)]
 pub(crate) fn defers_like_php_src(lc: &[u8], argc: usize) -> bool {
     match frameless_flags(lc) >> flags::FRAMELESS_SHIFT {
         fl::DECHEX | fl::CASE | fl::IS_NUMERIC => argc == 1,

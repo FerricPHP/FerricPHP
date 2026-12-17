@@ -11153,7 +11153,7 @@ unsafe fn zend_cast_handler<const T1: u8>(
             _ => CastKind::Object,
         };
         (*ex).opline = opline.cast();
-        let r = vm.cast(kind, crate::opcode::Operand::Unused, raw)?;
+        let r = vm.cast(kind, raw)?;
         ptr::write(ex_var(ex, (*opline).result), r);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP1()`: a released object's destructor runs here.
@@ -20114,8 +20114,7 @@ pub(crate) fn build_unit_op_array(
             // function not declared by an old unit: the file's).
             match &decls {
                 Some(d) if localize_decls(&mut f, d, &u.code.decls).is_some() => {}
-                Some(_) if u.code.ops.is_empty() => f.decls.clone_from(&decls),
-                Some(_) => continue,
+                Some(_) => f.decls.clone_from(&decls),
                 None => {}
             }
             f.statics_of = std::rc::Rc::as_ptr(&u);

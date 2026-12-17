@@ -9,11 +9,10 @@
 //! [`crate::opcode::Op`].
 
 use super::decl::is_superglobal_or_globals;
-use super::expr::{dirname, map_binop};
-use super::stmt::{SYMBOL_CLASS, SYMBOL_CONST, SYMBOL_FUNCTION};
 use super::{
-    intern_array_strings, ns_join, stack, with_lower, CResult, ClassCtx, CompileError,
-    CompileOptions, CtConstants, FnKind, FxMap,
+    dirname, intern_array_strings, map_binop, ns_join, stack, with_lower, CResult, ClassCtx,
+    CompileError, CompileOptions, CtConstants, FnKind, FxMap, SYMBOL_CLASS, SYMBOL_CONST,
+    SYMBOL_FUNCTION,
 };
 use crate::ast::{self, Expr, ExprKind, InterpPart, MagicConst, Name, NameKind, UnaryOp};
 use crate::class::{AttributeInfo, ConstExpr};
@@ -46,7 +45,6 @@ pub(crate) struct DeclMeta {
     /// names declared so far in the file, with their `ZEND_SYMBOL_*` kinds.
     pub seen_symbols: FxMap<Vec<u8>, u8>,
     pub strict_types: bool,
-    pub decls: Rc<DeclTable>,
     pub classes: Vec<ClassCtx>,
     pub warnings: Vec<(i64, String, u32)>,
     pub anon_counter: u32,
@@ -66,9 +64,6 @@ pub(crate) struct DeclMeta {
     /// Compiling the value of a top-level `const` statement, which PHP
     /// evaluates as a constant-expression AST (`zend_compile_const_decl`).
     pub in_const_decl: bool,
-    /// Compiling the value of a top-level `const` statement, which runs
-    /// inline rather than as a constant-expression op array.
-    pub in_global_const: bool,
     /// While compiling a function's or method's attributes: its display
     /// name (`foo()`, `C::m()`), which names the closures in the attribute
     /// arguments as `CG(active_op_array)` is already the function.
@@ -102,7 +97,6 @@ impl DeclMeta {
             const_uses: FxMap::default(),
             seen_symbols: FxMap::default(),
             strict_types: opts.strict_types,
-            decls: Rc::new(DeclTable::default()),
             classes: Vec::new(),
             warnings: Vec::new(),
             anon_counter: opts.anon_base,
@@ -114,7 +108,6 @@ impl DeclMeta {
             closure_depth: 0,
             in_const_default: false,
             in_const_decl: false,
-            in_global_const: false,
             attr_owner: None,
             no_const_subst: false,
             in_param_default: false,
@@ -174,32 +167,6 @@ impl DeclMeta {
                     return v;
                 }
                 self.ns_prefixed(&name.name)
-            }
-        }
-    }
-
-    /// Resolves a function name: returns `(name, fallback global name)`.
-    pub(crate) fn resolve_function_name<'n>(
-        &self,
-        name: &'n Name,
-    ) -> (std::borrow::Cow<'n, [u8]>, Option<&'n [u8]>) {
-        use std::borrow::Cow;
-        match name.kind {
-            NameKind::FullyQualified => (Cow::Borrowed(&name.name), None),
-            NameKind::Relative => (Cow::Owned(self.ns_prefixed(&name.name)), None),
-            NameKind::Qualified => (Cow::Owned(self.resolve_class_name(name)), None),
-            NameKind::Unqualified => {
-                if let Some(imp) = with_lower(&name.name, |k| self.fn_uses.get(k)) {
-                    return (Cow::Owned(imp.clone()), None);
-                }
-                if self.namespace.is_empty() {
-                    (Cow::Borrowed(&name.name), None)
-                } else {
-                    (
-                        Cow::Owned(self.ns_prefixed(&name.name)),
-                        Some(name.name.as_slice()),
-                    )
-                }
             }
         }
     }

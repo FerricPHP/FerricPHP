@@ -38,7 +38,7 @@
 //! (its global symbol table, new with each request), and a new VM empties
 //! it, so no VM runs a unit whose run-time caches name another's classes.
 
-use crate::compiler::{CompiledUnit, FunctionInfo, FunctionTable};
+use crate::compiler::CompiledUnit;
 use crate::func::{flags, Func, UserFunction};
 use crate::vm::Vm;
 use php_runtime::ZStr;
@@ -150,54 +150,6 @@ pub(crate) fn visible<'v>(
         Func::User(u) if ignore_other_files => u.code.filename.as_bytes() == filename,
         _ => true,
     })
-}
-
-/// The function table the compiler sees, recording each lookup.
-pub(crate) struct Recording<'v> {
-    vm: &'v Vm,
-    filename: &'v [u8],
-    ignore_other_files: bool,
-    pub(crate) lookups: RefCell<Vec<Lookup>>,
-}
-
-impl<'v> Recording<'v> {
-    pub(crate) fn new(vm: &'v Vm, filename: &'v [u8], ignore_other_files: bool) -> Self {
-        Recording {
-            vm,
-            filename,
-            ignore_other_files,
-            lookups: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn note(&self, lc: &[u8], preloaded: bool, found: Option<&Func>) {
-        let id = identity(found);
-        let mut l = self.lookups.borrow_mut();
-        // A name is usually looked up at each of its calls in a row.
-        if l.last()
-            .is_some_and(|(n, p, i)| **n == *lc && *p == preloaded && *i == id)
-        {
-            return;
-        }
-        l.push((lc.into(), preloaded, id));
-    }
-}
-
-impl FunctionTable for Recording<'_> {
-    fn find(&self, lc: &[u8]) -> Option<FunctionInfo> {
-        let f = visible(self.vm, lc, self.filename, self.ignore_other_files);
-        self.note(lc, false, f);
-        f.map(FunctionInfo::of)
-    }
-
-    fn preloaded(&self, lc: &[u8]) -> Option<Rc<UserFunction>> {
-        let f = self.vm.functions.get(lc);
-        self.note(lc, true, f);
-        match f {
-            Some(Func::User(u)) if Vm::is_preloaded_name(lc) => Some(u.clone()),
-            _ => None,
-        }
-    }
 }
 
 /// Whether compiling `unit` did nothing a later include could not repeat

@@ -356,7 +356,7 @@ fn this_method_calls_use_the_this_operand_where_this_is_guaranteed() {
 /// guaranteed `$this`.
 #[test]
 fn guaranteed_this_is_an_unused_method_call_operand() {
-    use crate::opcode::{Op, Operand};
+    use crate::zend_op::{op, IS_UNUSED};
     let unit = compile_src(THIS_CALLS);
     let classes = unit.decls.classes.borrow();
     let ops_of = |name: &str| {
@@ -364,40 +364,27 @@ fn guaranteed_this_is_an_unused_method_call_operand() {
             .methods
             .iter()
             .find(|m| m.name.as_bytes() == name.as_bytes())
-            .map(|m| m.func.code.ops.clone())
+            .map(|m| m.func.code.zend.get().expect("zend").block.ops().to_vec())
             .expect("method")
     };
     for name in ["m", "n"] {
         let ops = ops_of(name);
         assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                Op::InitMethodCall {
-                    obj: Operand::Unused,
-                    ..
-                }
-            )),
+            ops.iter()
+                .any(|o| o.opcode == op::INIT_METHOD_CALL && o.op1_type == IS_UNUSED),
             "{name}: {ops:?}"
         );
         assert!(
             !ops.iter()
-                .any(|op| matches!(op, Op::FetchThis { .. } | Op::JmpNull { .. })),
+                .any(|o| matches!(o.opcode, op::FETCH_THIS | op::JMP_NULL)),
             "{name}: {ops:?}"
         );
     }
     let ops = ops_of("t");
+    assert!(ops.iter().any(|o| o.opcode == op::FETCH_THIS), "{ops:?}");
     assert!(
-        ops.iter().any(|op| matches!(op, Op::FetchThis { .. })),
-        "{ops:?}"
-    );
-    assert!(
-        !ops.iter().any(|op| matches!(
-            op,
-            Op::InitMethodCall {
-                obj: Operand::Unused,
-                ..
-            }
-        )),
+        !ops.iter()
+            .any(|o| o.opcode == op::INIT_METHOD_CALL && o.op1_type == IS_UNUSED),
         "{ops:?}"
     );
 }

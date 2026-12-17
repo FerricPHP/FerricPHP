@@ -1033,7 +1033,6 @@ impl Vm {
         // closure object sits in it.
         if !uf.is_generator()
             && uf.code.num_statics == 0
-            && uf.code.num_finally == 0
             && named.is_empty()
             && !self.has_observers()
             && magic_name.is_none()
@@ -3298,7 +3297,7 @@ impl Vm {
             }
         };
         let name = self.func_display(&call.func, call.scope.as_ref());
-        let line = uf.code.lines.first().copied().unwrap_or(0);
+        let line = uf.line_start;
         // (Made with no frame on C's ops current: at startup, at shutdown,
         // or from the old ops.)
         let cx = if self.current_execute_data.is_null() {

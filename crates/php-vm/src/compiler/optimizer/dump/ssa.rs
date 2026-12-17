@@ -21,7 +21,7 @@
     clippy::many_single_char_names
 )]
 
-use super::lower::{Lower, Lowered, Resolver};
+use super::lower_zend::{Lowered, Resolver};
 use super::model::{ZLine, Z};
 use super::passes;
 use super::{collect, stack_size, write_const, Entry};
@@ -357,11 +357,7 @@ fn resolver<'a>(
         classes,
         internal,
         level,
-        bound: if super::uses_zend_ops(&unit.main) {
-            super::lower_zend::early_bound_classes_zend(&unit.main)
-        } else {
-            super::lower::early_bound_classes(&unit.main)
-        },
+        bound: super::lower_zend::early_bound_classes_zend(&unit.main),
         ambiguous,
         funcs: entries.iter().map(|e| e.func.clone()).collect(),
     }
@@ -370,38 +366,29 @@ fn resolver<'a>(
 /// `zend_dfa_analyze_op_array` and the dumps of `zend_dfa_optimize_op_array`
 /// for one op array.
 fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main_line_end: u32) {
-    let zend = super::uses_zend_ops(&e.func);
-    let Lowered { mut lines, first_z } = if zend {
-        super::lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res)
-    } else {
-        Lower::new(&e.func, e.scope.clone(), &e.dyn_defs, res).run()
-    };
+    let Lowered { mut lines, first_z } =
+        super::lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res);
     passes::resolve_labels(&mut lines, &first_z);
     // No SSA for code with try/catch or indirect variable access.
-    let has_try = if zend {
-        e.func
-            .code
-            .zend
-            .get()
-            .is_some_and(|z| !z.try_catch.is_empty())
-    } else {
-        !e.func.code.try_table.is_empty()
-    };
+    let has_try = e
+        .func
+        .code
+        .zend
+        .get()
+        .is_some_and(|z| !z.try_catch.is_empty());
     if has_try || !passes::dfa_allowed(&lines) {
         return;
     }
-    if zend {
-        let zctx = super::zopt::ZOptCtx {
-            func: &e.func,
-            is_main: e.is_main,
-            scope: e.scope.as_deref(),
-            ncv: super::cv_names_of(&e.func).len(),
-            res,
-            try_targets: Vec::new(),
-            has_try: false,
-        };
-        super::zopt::optimize_zlines(&mut lines, &zctx);
-    }
+    let zctx = super::zopt::ZOptCtx {
+        func: &e.func,
+        is_main: e.is_main,
+        scope: e.scope.as_deref(),
+        ncv: super::cv_names_of(&e.func).len(),
+        res,
+        try_targets: Vec::new(),
+        has_try: false,
+    };
+    super::zopt::optimize_zlines(&mut lines, &zctx);
     let shape = shape_of(e);
     let types = passes::infer(&lines, &shape);
     let pre_raw = lines.clone();

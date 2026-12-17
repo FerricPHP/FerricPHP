@@ -6,16 +6,283 @@
 
 #![allow(clippy::too_many_lines)]
 
-use super::lower::{Lowered, Resolver};
 use super::model::{StackOf, ZLine, Z};
 use crate::class::ClassDecl;
+use crate::compiler::{FunctionInfo, FunctionTable};
 use crate::func::UserFunction;
+use crate::types::TypeDecl;
 use crate::zend_execute::{OpArray as ZendOpArray, FLF_FUNCTIONS};
 use crate::zend_op::{
     ex_var_to_num, op, rt_constant, zend_get_opcode_name, ZendOp, IS_CONST, IS_CV, IS_TMP_VAR,
     IS_UNUSED, IS_VAR,
 };
 use php_runtime::{Kind, Value, ZStr};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// A function a call resolves to at compile time
+/// (`zend_optimizer_get_called_func`).
+#[derive(Clone, Debug)]
+pub(crate) struct Known {
+    /// Send modes.
+    pub info: FunctionInfo,
+    /// The index of a user function among the dumped op arrays.
+    pub user: Option<usize>,
+    /// `ZEND_ACC_DEPRECATED` / `ZEND_ACC_NODISCARD` ([`crate::func::flags`]).
+    pub flags: u32,
+    /// The type bits of the result.
+    pub ret: u32,
+}
+
+/// What the lowering knows about the script being dumped.
+pub(crate) struct Resolver<'a> {
+    /// `CG(function_table)`: only internal functions count
+    /// (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
+    pub table: &'a dyn FunctionTable,
+    /// The script's function table (unconditional top-level functions), by
+    /// lower-case name, with their index among the dumped op arrays.
+    pub functions: HashMap<Vec<u8>, (usize, Rc<UserFunction>)>,
+    /// The script's top-level classes by lower-case name, with the dumped
+    /// index of each method by lower-case method name.
+    pub classes: HashMap<Vec<u8>, (Rc<ClassDecl>, HashMap<Vec<u8>, usize>)>,
+    /// The flags and return type of an internal function by lower-case
+    /// name.
+    pub internal: &'a dyn Fn(&[u8]) -> (u32, Option<TypeDecl>),
+    /// `opcache.optimization_level`.
+    pub level: u32,
+    /// Lower-case names of the classes early-bound at compile time
+    /// ([`early_bound_classes_zend`]): the linked classes of
+    /// `script->class_table`.
+    pub bound: Vec<Vec<u8>>,
+    /// Lower-case names declared by more than one class of the script
+    /// (conditional declarations): which one a name means is unknown.
+    pub ambiguous: Vec<Vec<u8>>,
+    /// The dumped op arrays' functions, by dumped index.
+    pub funcs: Vec<Rc<UserFunction>>,
+}
+
+/// Class specifier for compile-time class constant resolution.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ClassConstRef<'a> {
+    Named(&'a [u8]),
+    SelfClass,
+    Parent,
+    Static,
+}
+
+/// A class constant php-src's optimizer resolves at compile time
+/// (`zend_fetch_class_const_info`).
+#[derive(Clone, Debug)]
+pub(crate) struct ClassConst {
+    /// The value, unless it is a constant expression evaluated at run
+    /// time (`IS_CONSTANT_AST`).
+    pub value: Option<Value>,
+    /// The type bits of a typed constant (`zend_convert_type` of
+    /// `cc->type`).
+    pub ty: Option<u32>,
+    /// A `static::` reference that a child class may override
+    /// (`is_prototype`).
+    pub is_prototype: bool,
+}
+
+/// The result of lowering one [`ZendOpArray`].
+pub(crate) struct Lowered {
+    pub lines: Vec<ZLine>,
+    /// `first_z[i]` is the first `ZLine` emitted for `ZendOp` `i`.
+    pub first_z: Vec<u32>,
+}
+
+impl Resolver<'_> {
+    fn user_info(f: &UserFunction) -> FunctionInfo {
+        FunctionInfo::from_flags(
+            false,
+            f.required,
+            f.params.iter().map(|p| (p.by_ref, p.variadic)),
+        )
+        .with_names(f.params.iter().map(|p| p.name.clone()))
+    }
+
+    /// The result type of a call of user function `f`.
+    fn user_ret(f: &UserFunction) -> u32 {
+        let t = super::passes::decl_type(f.return_type.as_ref());
+        if f.flags & crate::func::flags::RETURN_REF != 0 || f.is_generator() {
+            super::passes::ty::ANY | super::passes::ty::REF
+        } else {
+            t
+        }
+    }
+
+    /// A function called by lower-case name on line `line`: the script's
+    /// functions are found by `zend_compile_call` once declared, and by
+    /// pass 4 (`optimize_func_calls`) anywhere.
+    pub(crate) fn function_pub(&self, lc: &[u8], line: u32) -> Option<Known> {
+        if let Some((idx, f)) = self.functions.get(lc) {
+            if self.level & crate::compiler::optimizer::PASS_4 != 0 || f.line_start < line {
+                return Some(Known {
+                    info: Self::user_info(f),
+                    user: Some(*idx),
+                    flags: f.flags,
+                    ret: Self::user_ret(f),
+                });
+            }
+            return None;
+        }
+        self.table.find(lc).map(|info| {
+            let (flags, ret) = (self.internal)(lc);
+            Known {
+                info,
+                user: None,
+                flags,
+                ret: super::passes::decl_type(ret.as_ref()),
+            }
+        })
+    }
+
+    /// The script class declared under lower-case name `lc`, when only one
+    /// class of the script has that name.
+    pub(crate) fn class_decl(&self, lc: &[u8]) -> Option<&Rc<ClassDecl>> {
+        if self.ambiguous.iter().any(|a| a == lc) {
+            return None;
+        }
+        self.classes.get(lc).map(|(d, _)| d)
+    }
+
+    /// Whether `lc` names a class early-bound at compile time.
+    fn is_bound(&self, lc: &[u8]) -> bool {
+        self.bound.iter().any(|b| b == lc)
+    }
+
+    /// `zend_hash_find_ptr(&ce->constants_table, name)` of class `d`: its
+    /// own constants and, when it is linked, the non-private ones it
+    /// inherits from its (linked) parents. Returns the declaring class and
+    /// the index of the constant in its `consts`.
+    fn find_const(&self, d: &Rc<ClassDecl>, name: &[u8]) -> Option<(Rc<ClassDecl>, usize)> {
+        let mut cur = d.clone();
+        let mut inherited = false;
+        for _ in 0..64 {
+            if cur.cases.iter().any(|(n, _, _)| n.as_bytes() == name) {
+                return None;
+            }
+            if let Some(k) = cur.consts.iter().position(|c| c.name.as_bytes() == name) {
+                if inherited && cur.consts[k].flags & crate::func::flags::PRIVATE != 0 {
+                    return None;
+                }
+                return Some((cur, k));
+            }
+            let lc = cur.name.as_bytes().to_ascii_lowercase();
+            let parent = cur.parent.as_ref()?.as_bytes().to_ascii_lowercase();
+            if !self.is_bound(&lc) || !self.is_bound(&parent) {
+                return None;
+            }
+            cur = self.class_decl(&parent)?.clone();
+            inherited = true;
+        }
+        None
+    }
+
+    /// `zend_fetch_class_const_info`: constant `name` of the class `class`
+    /// names, fetched in a method of class `scope` (lower-case).
+    pub(crate) fn class_const(
+        &self,
+        scope: Option<&[u8]>,
+        class: ClassConstRef<'_>,
+        name: &[u8],
+    ) -> Option<ClassConst> {
+        use crate::class::cflags;
+        use crate::func::flags;
+        let scope_decl = scope
+            .and_then(|s| self.class_decl(s))
+            .filter(|d| d.flags & cflags::TRAIT == 0);
+        let mut is_static = false;
+        let ce: Rc<ClassDecl> = match class {
+            ClassConstRef::Named(raw) => {
+                let lc = raw.to_ascii_lowercase();
+                if self.is_bound(&lc) || scope == Some(lc.as_slice()) {
+                    self.class_decl(&lc)?.clone()
+                } else {
+                    return None;
+                }
+            }
+            ClassConstRef::SelfClass => scope_decl?.clone(),
+            ClassConstRef::Static => {
+                is_static = true;
+                scope_decl?.clone()
+            }
+            ClassConstRef::Parent => {
+                let d = scope_decl?;
+                if !self.is_bound(scope?) {
+                    return None;
+                }
+                let p = d.parent.as_ref()?.as_bytes().to_ascii_lowercase();
+                self.class_decl(&p)?.clone()
+            }
+        };
+        if ce.flags & cflags::TRAIT != 0 {
+            return None;
+        }
+        let (decl, k) = self.find_const(&ce, name)?;
+        let c = &decl.consts[k];
+        let deprecated = c.flags & flags::DEPRECATED != 0
+            || c.attributes
+                .iter()
+                .any(|a| a.name.as_bytes().eq_ignore_ascii_case(b"Deprecated"));
+        let public = c.flags & (flags::PRIVATE | flags::PROTECTED) == 0;
+        let declared_in_scope = scope.is_some_and(|s| decl.name.as_bytes().eq_ignore_ascii_case(s));
+        if deprecated || (!public && !declared_in_scope) {
+            return None;
+        }
+        Some(ClassConst {
+            value: match &c.value {
+                crate::class::ConstExpr::Value(v) => Some(v.clone()),
+                crate::class::ConstExpr::Code(_) => None,
+            },
+            ty: c.ty.as_ref().map(|t| super::passes::decl_type(Some(t))),
+            is_prototype: is_static
+                && decl.flags & cflags::FINAL == 0
+                && c.flags & flags::FINAL == 0,
+        })
+    }
+
+    pub(crate) fn method_ret_pub(&self, class_lc: &[u8], method_lc: &[u8]) -> Option<u32> {
+        self.method(class_lc, method_lc).map(|(k, _, _)| k.ret)
+    }
+
+    pub(crate) fn method_inline_pub(
+        &self,
+        class_lc: &[u8],
+        method_lc: &[u8],
+    ) -> Option<(usize, u32, u32)> {
+        let (k, mf, cf) = self.method(class_lc, method_lc)?;
+        Some((k.user?, mf, cf))
+    }
+
+    pub(crate) fn method_known_pub(
+        &self,
+        class_lc: &[u8],
+        method_lc: &[u8],
+    ) -> Option<(Known, u32, u32)> {
+        self.method(class_lc, method_lc)
+    }
+
+    /// A method of a script class.
+    fn method(&self, class_lc: &[u8], method_lc: &[u8]) -> Option<(Known, u32, u32)> {
+        let (decl, idx) = self.classes.get(class_lc)?;
+        let m = decl
+            .methods
+            .iter()
+            .find(|m| m.name.as_bytes().eq_ignore_ascii_case(method_lc))?;
+        Some((
+            Known {
+                info: Self::user_info(&m.func),
+                user: idx.get(method_lc).copied(),
+                flags: m.func.flags,
+                ret: Self::user_ret(&m.func),
+            },
+            m.flags,
+            decl.flags,
+        ))
+    }
+}
 
 /// `ZEND_LAST_CATCH`.
 const ZEND_LAST_CATCH: u32 = 1;

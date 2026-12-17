@@ -6,8 +6,8 @@
 //! destructors, conversions, diagnostics and the native stack's limits.
 
 use crate::object;
-use crate::opcode::{CastKind, Operand};
-use crate::vm::{FinState, Frame, Throw, Vm, VmResult};
+use crate::opcode::CastKind;
+use crate::vm::{Frame, Throw, Vm, VmResult};
 use php_runtime::{ErrorLevel, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
 use std::rc::Rc;
@@ -34,85 +34,9 @@ impl Vm {
     pub(crate) fn frame_mut(&mut self) -> &mut Frame {
         self.frames.last_mut().expect("active frame")
     }
-
-    /// Reads a literal of the current frame.
-    #[inline]
-    pub(crate) fn lit(&self, i: u32) -> Value {
-        self.frame().code().literals[i as usize].clone()
-    }
-
-    /// Reads a literal as a string.
-    pub(crate) fn lit_str(&self, i: u32) -> ZStr {
-        match self.frame().code().literals[i as usize].kind() {
-            Kind::Str(s) => s.clone(),
-            other => ZStr::from(format!("{other:?}")),
-        }
-    }
 }
 
 impl Vm {
-    /// Reads an operand (dereferenced), warning on undefined variables.
-    pub(crate) fn read(&mut self, op: Operand) -> VmResult<Value> {
-        match op {
-            Operand::Tmp(t) => {
-                let v = std::mem::take(&mut self.frame_mut().slots.tmps_mut()[t as usize]);
-                Ok(match v.try_into_ref() {
-                    Ok(r) => r.get(),
-                    Err(v) => v,
-                })
-            }
-            Operand::TmpKeep(t) => Ok(self.frame().slots.tmps()[t as usize].deref()),
-            Operand::Lit(i) => Ok(self.lit(i)),
-            Operand::Cv(cv) => self.read_cv(cv),
-            Operand::Unused => Ok(Value::Null),
-        }
-    }
-
-    /// Reads a compiled variable (dereferenced), warning when undefined.
-    /// The defined case is a borrow-free peek and a clone ([`Frame::peek_cv`]);
-    /// the warning is out of line.
-    #[inline]
-    pub(crate) fn read_cv(&mut self, cv: u32) -> VmResult<Value> {
-        match self.read_cv_defined(cv) {
-            Some(v) => Ok(v),
-            None => self.read_undefined_cv(cv),
-        }
-    }
-
-    /// The undefined-variable path of [`Vm::read_cv`]: the warning, then null.
-    #[cold]
-    #[inline(never)]
-    fn read_undefined_cv(&mut self, cv: u32) -> VmResult<Value> {
-        let name = self.frame().code().cv_names[cv as usize].clone();
-        self.warning(&crate::exec::undefined_var_msg(&name))?;
-        Ok(Value::Null)
-    }
-
-    /// [`Vm::read_cv`] for a defined variable (dereferenced); `None` when
-    /// undefined, leaving the warning to the caller.
-    ///
-    /// Always inlined: as a call (what the inline hint got in `Vm::read`,
-    /// release build of 4e1c2df8) the call, the argument set-up and the
-    /// `Option<Value>` returned through memory are about a fifth of its ~45
-    /// instructions, paid for every compiled variable an instruction reads.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // see above: every CV operand read
-    pub(crate) fn read_cv_defined(&self, cv: u32) -> Option<Value> {
-        self.frame().peek_cv(cv, |s| {
-            s.map(|v| match v.kind() {
-                Kind::Reference(r) => r.get(),
-                _ => v.clone(),
-            })
-        })
-    }
-
-    /// Reads a compiled variable without warning (`None` if undefined).
-    #[inline]
-    pub(crate) fn cv_get(&self, cv: u32) -> Option<Value> {
-        self.frame()
-            .peek_cv(cv, |slot: Option<&Value>| slot.cloned())
-    }
-
     /// Stores a temporary.
     ///
     /// Always inlined: `Vm::run` called it out of line from 17 arms in the
@@ -240,75 +164,6 @@ impl Vm {
                     self.error_reporting = silence_restore(self.error_reporting, old);
                 }
             }
-            if !self.frame().code().live_tmps.is_empty() {
-                exc = match self.release_live_tmps(exc) {
-                    Ok(e) => e,
-                    Err(t) => return Err(self.abandon_unwinding(t, base)),
-                };
-            }
-            let f = self.frames.last_mut().expect("frame");
-            let throw_ip = u32::try_from(f.ip().saturating_sub(1)).unwrap_or(u32::MAX);
-            let code = f.code().clone();
-            for entry in &code.try_table {
-                let in_try = throw_ip >= entry.try_start && throw_ip < entry.try_end;
-                if in_try {
-                    if let Some(cs) = entry.catch_start {
-                        exc = match self.free_left_iterators(&code, throw_ip, cs, exc) {
-                            Ok(e) => e,
-                            Err(t) => return Err(self.abandon_unwinding(t, base)),
-                        };
-                        let f = self.frame_mut();
-                        f.set_ip(cs as usize);
-                        ctor_failed_unfinished(f.calls());
-                        f.calls_mut().clear();
-                        // `cleanup_live_vars`: the try body's temporaries
-                        // (e.g. the left operand of `new A + new B()`) are
-                        // released, and destructed, before the catch runs.
-                        let (ts, te) = entry.try_tmps;
-                        let dead: Vec<Value> = f
-                            .slots
-                            .tmps_mut()
-                            .get_mut(ts as usize..te as usize)
-                            .map(|t| t.iter_mut().map(std::mem::take).collect())
-                            .unwrap_or_default();
-                        drop(dead);
-                        let exc = match self.destruct_while_unwinding(exc) {
-                            Ok(e) => e,
-                            Err(t) => return Err(self.abandon_unwinding(t, base)),
-                        };
-                        self.frame_mut().cold_mut().pending_exc = Some(exc);
-                        return Ok(());
-                    }
-                }
-                if let Some((fin, fs, fe)) = entry.finally {
-                    if throw_ip >= entry.try_start && throw_ip < entry.catch_end {
-                        exc = match self.free_left_iterators(&code, throw_ip, fs, exc) {
-                            Ok(e) => e,
-                            Err(t) => return Err(self.abandon_unwinding(t, base)),
-                        };
-                        let f = self.frame_mut();
-                        f.fins_mut()[fin as usize] = FinState::Exception(exc);
-                        f.set_ip(fs as usize);
-                        ctor_failed_unfinished(f.calls());
-                        f.calls_mut().clear();
-                        return Ok(());
-                    }
-                    if throw_ip >= fs && throw_ip < fe {
-                        let f = self.frame_mut();
-                        let prev = std::mem::take(&mut f.fins_mut()[fin as usize]);
-                        if let FinState::Exception(p) = prev {
-                            if crate::fiber::is_graceful_exit(&exc)
-                                && crate::generator::is_close_marker(&exc)
-                            {
-                                // A force-closed generator rethrows it.
-                                exc = p;
-                            } else {
-                                crate::exceptions::chain_previous(&exc, &p);
-                            }
-                        }
-                    }
-                }
-            }
             // Unwind this frame (observers see its end first). Then
             // `cleanup_unfinished_calls` + `cleanup_live_vars`: its
             // unfinished calls and live temporaries (foreach iterators,
@@ -355,47 +210,6 @@ impl Vm {
                 return Err(Throw::Exception(exc));
             }
         }
-    }
-
-    /// `cleanup_live_vars` (`Zend/zend_execute.c)`: releases the temporaries
-    /// live at the throwing op, in order, before a handler of this frame
-    /// runs; their destructors see `exc` in flight.
-    #[cold]
-    fn release_live_tmps(&mut self, exc: php_runtime::Obj) -> Result<php_runtime::Obj, Throw> {
-        let f = self.frame_mut();
-        #[allow(clippy::cast_possible_truncation)]
-        let throw_ip = f.ip().saturating_sub(1) as u32;
-        let code = f.code().clone();
-        let mut dead = Vec::new();
-        for l in &code.live_tmps {
-            if (l.start..l.end).contains(&throw_ip) {
-                if let Some(v) = f.slots.tmps_mut().get_mut(l.tmp as usize) {
-                    dead.push(std::mem::take(v));
-                }
-            }
-        }
-        if dead.is_empty() {
-            return Ok(exc);
-        }
-        drop(dead);
-        self.destruct_while_unwinding(exc)
-    }
-
-    /// `cleanup_live_vars(op_num, catch_op_num)` for foreach iterators: an
-    /// exception handled in the frame it was thrown in first releases the
-    /// iterators of the loops it leaves (outermost first, the order of
-    /// the live-range table). Their destructors, and those of the operands
-    /// the throwing op freed, run with `exc` in flight before the handler
-    /// (`zend_objects_destroy_object`), so their exceptions chain to it.
-    #[cold]
-    fn free_left_iterators(
-        &mut self,
-        _code: &crate::opcode::OpArray,
-        _throw_ip: u32,
-        _target: u32,
-        exc: php_runtime::Obj,
-    ) -> Result<php_runtime::Obj, Throw> {
-        self.destruct_while_unwinding(exc)
     }
 
     /// Releases the temporaries, foreach iterators and unfinished calls of
@@ -560,7 +374,7 @@ impl Vm {
         }
     }
 
-    pub(crate) fn cast(&mut self, kind: CastKind, source: Operand, raw: Value) -> VmResult<Value> {
+    pub(crate) fn cast(&mut self, kind: CastKind, raw: Value) -> VmResult<Value> {
         let (x, reference) = match raw.try_into_ref() {
             Ok(r) => (r.get(), Some(r)),
             Err(other) => (other, None),
@@ -583,18 +397,12 @@ impl Vm {
                 _ => {
                     let other = x;
                     let other = if matches!(other.kind(), Kind::Float(f) if f.is_nan()) {
-                        let held = match source {
-                            Operand::Cv(cv) => self.cv_get(cv),
-                            _ => reference.map(Value::Reference),
-                        };
+                        let held = reference.map(Value::Reference);
                         self.warning("unexpected NAN value was coerced to array")?;
                         // Zend wraps the value after the callback, without re-dispatching.
                         match held.and_then(|h| h.try_into_ref().ok()) {
                             Some(r) => r.get(),
-                            _ => match source {
-                                Operand::Cv(cv) => self.cv_get(cv).unwrap_or(Value::Null).deref(),
-                                _ => other,
-                            },
+                            _ => other,
                         }
                     } else {
                         other
@@ -610,17 +418,11 @@ impl Vm {
                     let other = x;
                     let o = self.create_std_object_vm()?;
                     let other = if matches!(other.kind(), Kind::Float(f) if f.is_nan()) {
-                        let held = match source {
-                            Operand::Cv(cv) => self.cv_get(cv),
-                            _ => reference.map(Value::Reference),
-                        };
+                        let held = reference.map(Value::Reference);
                         self.warning("unexpected NAN value was coerced to object")?;
                         match held.and_then(|h| h.try_into_ref().ok()) {
                             Some(r) => r.get(),
-                            _ => match source {
-                                Operand::Cv(cv) => self.cv_get(cv).unwrap_or(Value::Null).deref(),
-                                _ => other,
-                            },
+                            _ => other,
                         }
                     } else {
                         other

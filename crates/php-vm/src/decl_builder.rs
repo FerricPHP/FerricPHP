@@ -1142,7 +1142,7 @@ impl Visitor for DeclWalker<'_, '_> {
                     return;
                 }
                 self.compiler
-                    .register_seen_symbol(lc, crate::compiler::stmt::SYMBOL_FUNCTION);
+                    .register_seen_symbol(lc, crate::compiler::SYMBOL_FUNCTION);
 
                 let saved_top = std::mem::replace(&mut self.at_top_level, false);
                 let saved_classes = std::mem::take(&mut self.compiler.classes);
@@ -1476,10 +1476,6 @@ pub(crate) fn build_main_host(
         return_type: None,
         flags: 0,
         code: Code::new(OpArray {
-            // `Vm::zend_include` reserves tmp slot 0 on the main frame to
-            // pass back the included file's return value (matching
-            // `Compiler::finish_fn`'s `num_tmps.max(1)` for main).
-            num_tmps: 1,
             filename,
             strict_types,
             num_statics,

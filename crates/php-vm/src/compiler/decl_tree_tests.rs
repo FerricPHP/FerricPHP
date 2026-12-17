@@ -8,7 +8,8 @@
 
 use super::{compile, CompileOptions, CompiledUnit};
 use crate::func::UserFunction;
-use crate::opcode::{Op, OpArray};
+use crate::opcode::Code;
+use crate::zend_op::op;
 use std::rc::{Rc, Weak};
 
 const SRC: &str = "<?php
@@ -46,16 +47,18 @@ fn functions(unit: &CompiledUnit) -> Vec<Rc<UserFunction>> {
 }
 
 /// The declaration ops of `code` index its own table.
-fn assert_ops_index_own_table(code: &OpArray, what: &str) {
-    let functions = code.decls.functions.borrow().len();
-    let classes = code.decls.classes.borrow().len();
-    for op in &code.ops {
-        match op {
-            Op::DeclareFunction(i) | Op::MakeClosure { idx: i, .. } => {
-                assert!((*i as usize) < functions, "{what}: {op:?}");
+fn assert_ops_index_own_table(code: &Code, what: &str) {
+    let oa = code.zend.get().expect("zend op array");
+    let decls = oa.decls.as_deref().unwrap_or(&code.decls);
+    let functions = decls.functions.borrow().len();
+    let classes = decls.classes.borrow().len();
+    for o in oa.block.ops() {
+        match o.opcode {
+            op::DECLARE_FUNCTION | op::DECLARE_LAMBDA_FUNCTION => {
+                assert!((o.op2 as usize) < functions, "{what}: {o:?}");
             }
-            Op::DeclareClass(i) | Op::DeclareAnonClass { idx: i, .. } => {
-                assert!((*i as usize) < classes, "{what}: {op:?}");
+            op::DECLARE_CLASS | op::DECLARE_ANON_CLASS => {
+                assert!((o.extended_value as usize) < classes, "{what}: {o:?}");
             }
             _ => {}
         }

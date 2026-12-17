@@ -610,55 +610,26 @@ impl Vm {
         let warn_src = src.clone();
         let multibyte = program.multibyte;
         let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
-        let standalone_try =
-            self.compile_source_standalone(&program, &src, filename, &opts, for_cache);
-        let (compiled, kept, lookups) = if let Some(unit) = standalone_try {
-            let need_zend_parse = keep_for_zend
-                && !unit
-                    .as_ref()
-                    .is_ok_and(|u| u.main.code.zend.get().is_some());
-            let keep = (multibyte || keep_for_cache || need_zend_parse).then_some(program);
-            let lookups = reuse.then(Vec::new);
-            (unit, keep, lookups)
-        } else {
-            if !self.opcache_dumps() {
-                zend_ops_log(&format!(
-                    "{}\tstandalone_fallback\tline {}\tsite {}\t{}",
-                    filename.to_string_lossy(),
-                    crate::zend_compile::unsupported_line(),
-                    crate::zend_compile::unsupported_site(),
-                    crate::zend_compile::unsupported_what(),
-                ));
-            }
-            let this: &Vm = self;
-            let table = compiler::TableWithPreloaded(
-                |lc: &[u8]| {
-                    reuse::visible(this, lc, filename.as_bytes(), ignore_other_files)
-                        .map(compiler::FunctionInfo::of)
-                },
-                |lc: &[u8]| match this.functions.get(lc) {
-                    Some(crate::func::Func::User(u)) if Vm::is_preloaded_name(lc) => {
-                        Some(u.clone())
-                    }
-                    _ => None,
-                },
-            );
-            let recording =
-                reuse.then(|| reuse::Recording::new(this, filename.as_bytes(), ignore_other_files));
-            let functions: &dyn compiler::FunctionTable = match &recording {
-                Some(r) => r,
-                None => &table,
-            };
-            let (unit, keep) = if multibyte || keep_for_cache || keep_for_zend {
-                let unit = compiler::compile_with_functions(&program, src, opts, functions);
-                (unit, Some(program))
-            } else {
-                let unit = compiler::compile_program_with_functions(program, src, opts, functions);
-                (unit, None)
-            };
-            let lookups = recording.map(|r| r.lookups.into_inner());
-            (unit, keep, lookups)
-        };
+        let compiled = self
+            .compile_source_standalone(&program, &src, filename, &opts, for_cache)
+            .unwrap_or_else(|| {
+                let line = crate::zend_compile::unsupported_line();
+                Err(compiler::CompileError::new(
+                    format!(
+                        "Unsupported syntax in compiler ({}): {}",
+                        crate::zend_compile::unsupported_site(),
+                        crate::zend_compile::unsupported_what()
+                    ),
+                    line,
+                    Vec::new(),
+                ))
+            });
+        let need_zend_parse = keep_for_zend
+            && !compiled
+                .as_ref()
+                .is_ok_and(|u| u.main.code.zend.get().is_some());
+        let kept = (multibyte || keep_for_cache || need_zend_parse).then_some(program);
+        let lookups = reuse.then(Vec::new);
         let auto_globals = self.activate_compiled_auto_globals();
         let unit = match compiled {
             Ok(mut u) => {
@@ -1535,70 +1506,37 @@ impl Vm {
             env.anon_next = self.anon_counter;
             env.assertions = Some(self.ini.get_long("zend.assertions"));
             env.closure_name_override = Some(name.clone());
-            crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env).ok()
+            crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env)
         };
-        if let Some(mut c) = standalone {
-            let rec = c.take_record();
-            let anon_end = c.anon_next;
-            let built = match crate::decl_builder::build_decls(&program, src.clone(), opts, &rec) {
-                Ok(b) => b,
-                Err(e) => {
-                    self.report_compile_error(&e.message, filename, e.line, e.is_parse);
-                    return Err(Throw::Fatal);
-                }
-            };
-            self.anon_counter = anon_end;
-            let main = crate::decl_builder::build_main_host(
-                built.table.clone(),
-                filename.clone(),
-                false,
-                built.main_num_statics,
-            );
-            let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
-            // `zend_emit_recorded_errors()` after the compile.
-            for (level, msg, line) in &unit.warnings {
-                self.error_at(*level, msg, filename, *line)?;
+        let mut c = match standalone {
+            Ok(c) => c,
+            Err(crate::zend_compile::CompileFail::Error(e)) => {
+                self.report_compile_error(&e.message, filename, e.line, e.is_parse);
+                return Err(Throw::Fatal);
             }
-            if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
-                return Ok(None);
-            }
-            let f = unit.decls.functions.borrow().first().cloned();
-            return Ok(f.filter(|f| f.code.zend.get().is_some()));
-        }
-        // Fallback when C-ops refuses the generated PFA snippet (e.g. an
-        // unsupported expression or a compile error the old compiler reports).
-        let compiled = {
-            let this: &Vm = self;
-            let table = compiler::TableWithPreloaded(
-                |lc: &[u8]| {
-                    reuse::visible(this, lc, filename.as_bytes(), false)
-                        .map(compiler::FunctionInfo::of)
-                },
-                |lc: &[u8]| match this.functions.get(lc) {
-                    Some(crate::func::Func::User(u)) if Vm::is_preloaded_name(lc) => {
-                        Some(u.clone())
-                    }
-                    _ => None,
-                },
-            );
-            compiler::compile_with_functions(&program, src.clone(), opts, &table)
+            Err(crate::zend_compile::CompileFail::Unsupported) => return Ok(None),
         };
-        let unit = match compiled {
-            Ok(u) => u,
+        let rec = c.take_record();
+        let anon_end = c.anon_next;
+        let built = match crate::decl_builder::build_decls(&program, src.clone(), opts, &rec) {
+            Ok(b) => b,
             Err(e) => {
                 self.report_compile_error(&e.message, filename, e.line, e.is_parse);
                 return Err(Throw::Fatal);
             }
         };
+        self.anon_counter = anon_end;
+        let main = crate::decl_builder::build_main_host(
+            built.table.clone(),
+            filename.clone(),
+            false,
+            built.main_num_statics,
+        );
+        let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
         // `zend_emit_recorded_errors()` after the compile.
         for (level, msg, line) in &unit.warnings {
             self.error_at(*level, msg, filename, *line)?;
         }
-        let Some(c) =
-            self.zend_compile_file(&src, filename, &unit, false, Some(Rc::new(program)), false)
-        else {
-            return Ok(None);
-        };
         if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
             return Ok(None);
         }
@@ -1682,37 +1620,6 @@ impl Vm {
         opts: &CompileOptions,
         for_cache: bool,
     ) -> Option<compiler::CResult<CompiledUnit>> {
-        let attach_parse_warnings = |mut e: compiler::CompileError| -> compiler::CompileError {
-            if !program.warnings.is_empty() {
-                let mut pw: Vec<(i64, String, u32)> = program
-                    .warnings
-                    .iter()
-                    .map(|w| {
-                        let level = match w.level {
-                            php_parser::ast::DiagnosticLevel::CompileWarning => 128,
-                            php_parser::ast::DiagnosticLevel::Deprecated => 8192,
-                            php_parser::ast::DiagnosticLevel::Warning => 2,
-                        };
-                        (level, w.message.clone(), w.line)
-                    })
-                    .collect();
-                pw.extend(e.warnings);
-                e.warnings = pw;
-            }
-            e
-        };
-        let strict_types = match Self::file_strict_types(&program.statements) {
-            Ok(v) => v,
-            Err(e) => return Some(Err(attach_parse_warnings(e))),
-        };
-        let level = self.optimization_level();
-        let _dce = crate::zend_compile::DceStatics::new(
-            for_cache && level & (1 << 5) != 0 && level & (1 << 13) != 0,
-        );
-        let _call_graph = crate::zend_compile::CallGraphPass::new(
-            for_cache && level & (1 << 5) != 0 && level & (1 << 6) != 0,
-        );
-
         // SAFETY: `compile_source_standalone` only reads `self.classes` and
         // drops `env` (holding these lookup closures) before returning.
         let classes_ptr: *const crate::class::NameMap<Rc<crate::class::Class>> =
@@ -1765,235 +1672,336 @@ impl Vm {
             }))
         });
 
-        // Single borrowing AST pre-scan: collects top-level functions, named
-        // classes, inner classes, and anonymous classes with zero AST clones.
-        let scanned = crate::zend_compile::scan_file_decls(&program.statements);
-
-        // Pre-mint anonymous class names in document order so both the method
-        // pass (`menv.class_name`, `__CLASS__`, `__METHOD__`, closure names)
-        // and the main/body passes (`DECLARE_ANON_CLASS`) share identical names.
-        let mut anon_counter = self.anon_counter;
-        let mut anon_table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> =
-            Vec::with_capacity(scanned.anon_classes.len());
-        for (cd, ns) in &scanned.anon_classes {
-            let (name, parent) = match crate::zend_compile::mint_anon_class_name(
-                cd,
-                ns,
-                path.as_bytes(),
-                anon_counter,
-            ) {
-                Ok(v) => v,
-                Err(crate::zend_compile::CompileFail::Error(e)) => {
-                    return Some(Err(attach_parse_warnings(e)))
-                }
-                Err(crate::zend_compile::CompileFail::Unsupported) => return None,
-            };
-            anon_counter = anon_counter.wrapping_add(1);
-            anon_table.push((cd.span.start, name, parent));
-        }
-        let anon_lookup = if anon_table.is_empty() {
-            None
-        } else {
-            let table = anon_table.clone();
-            Some(crate::zend_compile::AnonClassLookup(Rc::new(
-                move |start: u32| {
-                    table
-                        .iter()
-                        .find(|(s, _, _)| *s == start)
-                        .map(|(_, n, p)| (n.clone(), p.clone()))
-                },
-            )))
-        };
-
-        let mut env = crate::zend_compile::ZendCompile::env(
-            Some(self.zend_internal_lookup()),
-            Some(self.ct_constants()),
-            Some(path.clone()),
+        let internal = Some(self.zend_internal_lookup());
+        let ct_constants = Some(self.ct_constants());
+        compile_standalone_core(
+            program,
+            src,
+            path,
+            opts,
+            for_cache,
+            self.optimization_level(),
+            self.anon_counter,
+            self.ini.get_long("zend.assertions"),
+            internal,
+            ct_constants,
             Some(classes),
-            None,
             class_const,
-        );
-        env.anon_base = self.anon_counter;
-        env.anon_next = anon_counter;
-        env.anon_class = anon_lookup;
-        env.stack_limit = opts.stack_limit;
-        env.strict_types = strict_types;
-        env.is_eval = opts.is_eval;
-        env.halt_offset = program
-            .halt_compiler_offset
-            .and_then(|o| i64::try_from(o).ok());
-        env.assertions = Some(self.ini.get_long("zend.assertions"));
+        )
+    }
+}
 
-        // Compiled method & hook op arrays awaiting attachment once
-        // `decl_builder` constructs the unit's `ClassDecl`s.
-        // Keyed by `(class_join_start: Option<u32>, class_name_bytes, class_line, member_name, is_hook, oa, nested)`.
-        let mut pending_methods: Vec<(
-            Option<u32>,
-            Vec<u8>,
+/// Core standalone single-compile C-ops + `decl_builder` pipeline, shared by
+/// `Vm::compile_source_standalone` and `compiler::compile_with_functions`.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn compile_standalone_core(
+    program: &php_parser::Program,
+    src: &Rc<[u8]>,
+    path: &ZStr,
+    opts: &CompileOptions,
+    for_cache: bool,
+    opt_level: u32,
+    anon_base: u32,
+    assertions: i64,
+    internal: Option<crate::zend_compile::InternalLookup>,
+    ct_constants: Option<crate::compiler::CtConstants>,
+    classes: Option<crate::zend_compile::ClassLookup>,
+    class_const: Option<crate::zend_compile::ClassConstLookup>,
+) -> Option<compiler::CResult<CompiledUnit>> {
+    let attach_parse_warnings = |mut e: compiler::CompileError| -> compiler::CompileError {
+        if !program.warnings.is_empty() {
+            let mut pw: Vec<(i64, String, u32)> = program
+                .warnings
+                .iter()
+                .map(|w| {
+                    let level = match w.level {
+                        php_parser::ast::DiagnosticLevel::CompileWarning => 128,
+                        php_parser::ast::DiagnosticLevel::Deprecated => 8192,
+                        php_parser::ast::DiagnosticLevel::Warning => 2,
+                    };
+                    (level, w.message.clone(), w.line)
+                })
+                .collect();
+            pw.extend(e.warnings);
+            e.warnings = pw;
+        }
+        e
+    };
+    let strict_types = match Vm::file_strict_types(&program.statements) {
+        Ok(v) => v || opts.strict_types,
+        Err(e) => return Some(Err(attach_parse_warnings(e))),
+    };
+    let _dce = crate::zend_compile::DceStatics::new(
+        for_cache && opt_level & (1 << 5) != 0 && opt_level & (1 << 13) != 0,
+    );
+    let _call_graph = crate::zend_compile::CallGraphPass::new(
+        for_cache && opt_level & (1 << 5) != 0 && opt_level & (1 << 6) != 0,
+    );
+
+    // Single borrowing AST pre-scan: collects top-level functions, named
+    // classes, inner classes, and anonymous classes with zero AST clones.
+    let scanned = crate::zend_compile::scan_file_decls(&program.statements);
+
+    // Pre-mint anonymous class names in document order so both the method
+    // pass (`menv.class_name`, `__CLASS__`, `__METHOD__`, closure names)
+    // and the main/body passes (`DECLARE_ANON_CLASS`) share identical names.
+    let mut anon_counter = anon_base;
+    let mut anon_table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> =
+        Vec::with_capacity(scanned.anon_classes.len());
+    for (cd, ns) in &scanned.anon_classes {
+        let (name, parent) = match crate::zend_compile::mint_anon_class_name(
+            cd,
+            ns,
+            path.as_bytes(),
+            anon_counter,
+        ) {
+            Ok(v) => v,
+            Err(crate::zend_compile::CompileFail::Error(e)) => {
+                return Some(Err(attach_parse_warnings(e)))
+            }
+            Err(crate::zend_compile::CompileFail::Unsupported) => return None,
+        };
+        anon_counter = anon_counter.wrapping_add(1);
+        anon_table.push((cd.span.start, name, parent));
+    }
+    let anon_lookup = if anon_table.is_empty() {
+        None
+    } else {
+        let table = anon_table.clone();
+        Some(crate::zend_compile::AnonClassLookup(Rc::new(
+            move |start: u32| {
+                table
+                    .iter()
+                    .find(|(s, _, _)| *s == start)
+                    .map(|(_, n, p)| (n.clone(), p.clone()))
+            },
+        )))
+    };
+
+    let mut env = crate::zend_compile::ZendCompile::env(
+        internal,
+        ct_constants,
+        Some(path.clone()),
+        classes,
+        None,
+        class_const,
+    );
+    env.anon_base = anon_base;
+    env.anon_next = anon_counter;
+    env.anon_class = anon_lookup;
+    env.stack_limit = opts.stack_limit;
+    env.strict_types = strict_types;
+    env.is_eval = opts.is_eval;
+    env.class_name = opts.eval_class.clone();
+    env.closure_name_override = opts.closure_name.clone();
+    env.halt_offset = program
+        .halt_compiler_offset
+        .and_then(|o| i64::try_from(o).ok());
+    env.assertions = Some(assertions);
+
+    // Compiled method & hook op arrays awaiting attachment once
+    // `decl_builder` constructs the unit's `ClassDecl`s.
+    // Keyed by `(class_join_start: Option<u32>, class_name_bytes, class_line, member_name, is_hook, oa, nested)`.
+    let mut pending_methods: Vec<(
+        Option<u32>,
+        Vec<u8>,
+        u32,
+        Vec<u8>,
+        bool,
+        Box<crate::zend_execute::OpArray>,
+        Vec<(ZStr, Box<crate::zend_execute::OpArray>)>,
+    )> = Vec::new();
+    // Deferred method/hook compile errors: only surfaced after
+    // `compile_script_env` if the declaring class survived into `rec.classes`
+    // (dead-code-eliminated classes such as `assert(false && new class { ... })`
+    // are never compiled by php-src).
+    let mut pending_method_errors: Vec<(Option<u32>, Vec<u8>, u32, compiler::CompileError)> =
+        Vec::new();
+    let mut on_zend: Vec<(Vec<u8>, Vec<u8>, Option<Vec<bool>>)> = Vec::new();
+    let mut not_public: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut parents: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+
+    {
+        let mut fenv = env.method_env();
+        fenv.declared = std::rc::Rc::new(scanned.functions);
+        let mut work: Vec<(
+            &php_parser::ast::ClassDecl,
+            crate::zend_compile::NsCtx,
             u32,
-            Vec<u8>,
+            Option<u32>,
             bool,
-            Box<crate::zend_execute::OpArray>,
-            Vec<(ZStr, Box<crate::zend_execute::OpArray>)>,
-        )> = Vec::new();
-        // Deferred method/hook compile errors: only surfaced after
-        // `compile_script_env` if the declaring class survived into `rec.classes`
-        // (dead-code-eliminated classes such as `assert(false && new class { ... })`
-        // are never compiled by php-src).
-        let mut pending_method_errors: Vec<(Option<u32>, Vec<u8>, u32, compiler::CompileError)> =
-            Vec::new();
-        let mut on_zend: Vec<(Vec<u8>, Vec<u8>, Option<Vec<bool>>)> = Vec::new();
-        let mut not_public: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut parents: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+        )> = Vec::with_capacity(
+            scanned.file_classes.len() + scanned.inner_classes.len() + scanned.anon_classes.len(),
+        );
+        for (d, ns, line, start, top) in scanned.file_classes {
+            work.push((d, ns, line, Some(start), top));
+        }
+        for (d, ns, line) in scanned.inner_classes {
+            work.push((d, ns, line, None, false));
+        }
+        for (d, ns) in scanned.anon_classes {
+            let line = d.span.line;
+            let start = d.span.start;
+            work.push((d, ns, line, Some(start), false));
+        }
 
-        {
-            let mut fenv = env.method_env();
-            fenv.declared = std::rc::Rc::new(scanned.functions);
-            let mut work: Vec<(
-                &php_parser::ast::ClassDecl,
-                crate::zend_compile::NsCtx,
-                u32,
-                Option<u32>,
-                bool,
-            )> = Vec::with_capacity(
-                scanned.file_classes.len()
-                    + scanned.inner_classes.len()
-                    + scanned.anon_classes.len(),
-            );
-            for (d, ns, line, start, top) in scanned.file_classes {
-                work.push((d, ns, line, Some(start), top));
+        for (d, ns, line, join_start, top) in work {
+            if d.members.is_empty() && d.extends.is_none() {
+                continue;
             }
-            for (d, ns, line) in scanned.inner_classes {
-                work.push((d, ns, line, None, false));
-            }
-            for (d, ns) in scanned.anon_classes {
-                let line = d.span.line;
+            let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
+            let (full, parent_lc) = if d.name.is_none() {
                 let start = d.span.start;
-                work.push((d, ns, line, Some(start), false));
+                let Some((_, n, p)) = anon_table.iter().find(|(s, _, _)| *s == start) else {
+                    return None;
+                };
+                (n.clone(), p.clone())
+            } else {
+                let Some(name) = d.name.as_ref() else {
+                    continue;
+                };
+                let full = ns.prefix_with_ns(&name.name);
+                let parent_lc = d
+                    .extends
+                    .as_ref()
+                    .map(|p| ns.resolve_class_name(p).to_ascii_lowercase());
+                (full, parent_lc)
+            };
+            let lc = full.to_ascii_lowercase();
+            if !is_trait && top {
+                parents.push((lc.clone(), parent_lc));
             }
 
-            for (d, ns, line, join_start, top) in work {
-                if d.members.is_empty() && d.extends.is_none() {
-                    continue;
-                }
-                let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
-                let (full, parent_lc) = if d.name.is_none() {
-                    let start = d.span.start;
-                    let Some((_, n, p)) = anon_table.iter().find(|(s, _, _)| *s == start) else {
-                        return None;
-                    };
-                    (n.clone(), p.clone())
-                } else {
-                    let Some(name) = d.name.as_ref() else {
-                        continue;
-                    };
-                    let full = ns.prefix_with_ns(&name.name);
-                    let parent_lc = d
-                        .extends
-                        .as_ref()
-                        .map(|p| ns.resolve_class_name(p).to_ascii_lowercase());
-                    (full, parent_lc)
-                };
-                let lc = full.to_ascii_lowercase();
-                if !is_trait && top {
-                    parents.push((lc.clone(), parent_lc));
-                }
+            let mut menv = fenv.method_env();
+            menv.ns = ns;
+            menv.class_name = Some(ZStr::from(full.clone()));
+            menv.in_trait = is_trait;
+            menv.ticks = crate::zend_compile::file_ticks_at(&program.statements, d.span.start);
+            let class_methods = crate::zend_compile::ClassMethods::default();
+            menv.class_methods = class_methods.clone();
+            let class_consts = crate::zend_compile::ClassConsts::default();
+            menv.class_consts = class_consts.clone();
 
-                let mut menv = fenv.method_env();
-                menv.ns = ns;
-                menv.class_name = Some(ZStr::from(full.clone()));
-                menv.in_trait = is_trait;
-                menv.ticks = crate::zend_compile::file_ticks_at(&program.statements, d.span.start);
-                let class_methods = crate::zend_compile::ClassMethods::default();
-                menv.class_methods = class_methods.clone();
-                let class_consts = crate::zend_compile::ClassConsts::default();
-                menv.class_consts = class_consts.clone();
-
-                let mut hooked: Vec<(
-                    &[u8],
-                    Option<&php_parser::ast::Type>,
-                    &[php_parser::ast::PropertyHook],
-                )> = Vec::new();
-                for m in &d.members {
-                    match &m.kind {
-                        php_parser::ast::ClassMemberKind::Const(_) if is_trait => continue,
-                        php_parser::ast::ClassMemberKind::Const(g) => {
-                            let deprecated = menv.has_deprecated_attribute(&g.attributes);
-                            for c in &g.consts {
-                                let value = menv.class_const_value(&c.value);
-                                class_consts
-                                    .borrow_mut()
-                                    .push(crate::zend_compile::ClassConstCt {
-                                        name: c.name.name.to_vec(),
-                                        value,
-                                        deprecated,
-                                    });
-                            }
-                            continue;
-                        }
-                        php_parser::ast::ClassMemberKind::EnumCase(ec) => {
+            let mut hooked: Vec<(
+                &[u8],
+                Option<&php_parser::ast::Type>,
+                &[php_parser::ast::PropertyHook],
+            )> = Vec::new();
+            for m in &d.members {
+                match &m.kind {
+                    php_parser::ast::ClassMemberKind::Const(_) if is_trait => continue,
+                    php_parser::ast::ClassMemberKind::Const(g) => {
+                        let deprecated = menv.has_deprecated_attribute(&g.attributes);
+                        for c in &g.consts {
+                            let value = menv.class_const_value(&c.value);
                             class_consts
                                 .borrow_mut()
                                 .push(crate::zend_compile::ClassConstCt {
-                                    name: ec.name.name.to_vec(),
-                                    value: None,
-                                    deprecated: false,
+                                    name: c.name.name.to_vec(),
+                                    value,
+                                    deprecated,
                                 });
-                            continue;
                         }
-                        php_parser::ast::ClassMemberKind::Property(pg) => {
-                            for p in &pg.props {
-                                if let Some(h) = &p.hooks {
-                                    hooked.push((&p.name.name[..], pg.ty.as_ref(), h));
-                                }
-                            }
-                            continue;
-                        }
-                        _ => {}
+                        continue;
                     }
-                    let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else {
+                    php_parser::ast::ClassMemberKind::EnumCase(ec) => {
+                        class_consts
+                            .borrow_mut()
+                            .push(crate::zend_compile::ClassConstCt {
+                                name: ec.name.name.to_vec(),
+                                value: None,
+                                deprecated: false,
+                            });
+                        continue;
+                    }
+                    php_parser::ast::ClassMemberKind::Property(pg) => {
+                        for p in &pg.props {
+                            if let Some(h) = &p.hooks {
+                                hooked.push((&p.name.name[..], pg.ty.as_ref(), h));
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else {
+                    continue;
+                };
+                for p in &md.params {
+                    if let Some(h) = &p.hooks {
+                        hooked.push((&p.name.name[..], p.ty.as_ref(), h));
+                    }
+                }
+                let call_notice = menv.has_call_attribute(&md.attributes);
+                class_methods
+                    .borrow_mut()
+                    .push(crate::zend_compile::ClassMethod {
+                        lc: md.name.name.to_ascii_lowercase(),
+                        bound: md.modifiers.intersects(
+                            php_parser::ast::Modifiers::PRIVATE | php_parser::ast::Modifiers::FINAL,
+                        ),
+                        ref_params: (
+                            md.params.iter().map(|p| p.by_ref).collect(),
+                            md.params.last().is_some_and(|p| p.variadic),
+                        ),
+                        on_zend: !call_notice,
+                    });
+                if !is_trait && top {
+                    on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
+                    if md.modifiers.intersects(
+                        php_parser::ast::Modifiers::PRIVATE | php_parser::ast::Modifiers::PROTECTED,
+                    ) {
+                        not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
+                    }
+                }
+                if md.body.is_none() {
+                    if let Some(e) = class_methods.borrow_mut().last_mut() {
+                        e.on_zend = false;
+                    }
+                    continue;
+                }
+                let (fn_base, cls_base) = fenv.record_counts();
+                menv.fn_idx_base = fn_base;
+                menv.class_idx_base = cls_base;
+                crate::zend_compile::reset_unsupported();
+                let mut mc = match menv.compile_method(&lc, md) {
+                    Ok(mc) => mc,
+                    Err(crate::zend_compile::CompileFail::Error(e)) => {
+                        pending_method_errors.push((join_start, full.clone(), line, e));
+                        continue;
+                    }
+                    Err(crate::zend_compile::CompileFail::Unsupported) => return None,
+                };
+                fenv.merge_record(mc.take_record());
+                menv.anon_next = mc.anon_next;
+                let ref_params = mc.ref_params.clone();
+                let mut nested = Vec::new();
+                let oa = crate::zend_execute::build_op_array(mc, path, &mut nested)?;
+                if !is_trait && top && !call_notice {
+                    if let Some(e) = on_zend.last_mut() {
+                        e.2 = Some(ref_params);
+                    }
+                }
+                pending_methods.push((
+                    join_start,
+                    full.clone(),
+                    line,
+                    md.name.name.to_vec(),
+                    false,
+                    oa,
+                    nested,
+                ));
+            }
+            for (pname, ty, hooks) in hooked {
+                for h in hooks {
+                    let Some(md) = crate::zend_compile::hook_as_method(pname, ty, h) else {
                         continue;
                     };
-                    for p in &md.params {
-                        if let Some(h) = &p.hooks {
-                            hooked.push((&p.name.name[..], p.ty.as_ref(), h));
-                        }
-                    }
-                    let call_notice = menv.has_call_attribute(&md.attributes);
-                    class_methods
-                        .borrow_mut()
-                        .push(crate::zend_compile::ClassMethod {
-                            lc: md.name.name.to_ascii_lowercase(),
-                            bound: md.modifiers.intersects(
-                                php_parser::ast::Modifiers::PRIVATE
-                                    | php_parser::ast::Modifiers::FINAL,
-                            ),
-                            ref_params: (
-                                md.params.iter().map(|p| p.by_ref).collect(),
-                                md.params.last().is_some_and(|p| p.variadic),
-                            ),
-                            on_zend: !call_notice,
-                        });
-                    if !is_trait && top {
-                        on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
-                        if md.modifiers.intersects(
-                            php_parser::ast::Modifiers::PRIVATE
-                                | php_parser::ast::Modifiers::PROTECTED,
-                        ) {
-                            not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
-                        }
-                    }
-                    if md.body.is_none() {
-                        if let Some(e) = class_methods.borrow_mut().last_mut() {
-                            e.on_zend = false;
-                        }
-                        continue;
-                    }
                     let (fn_base, cls_base) = fenv.record_counts();
                     menv.fn_idx_base = fn_base;
                     menv.class_idx_base = cls_base;
                     crate::zend_compile::reset_unsupported();
-                    let mut mc = match menv.compile_method(&lc, md) {
+                    let mut mc = match menv.compile_method(&lc, &md) {
                         Ok(mc) => mc,
                         Err(crate::zend_compile::CompileFail::Error(e)) => {
                             pending_method_errors.push((join_start, full.clone(), line, e));
@@ -2003,200 +2011,160 @@ impl Vm {
                     };
                     fenv.merge_record(mc.take_record());
                     menv.anon_next = mc.anon_next;
-                    let ref_params = mc.ref_params.clone();
                     let mut nested = Vec::new();
                     let oa = crate::zend_execute::build_op_array(mc, path, &mut nested)?;
-                    if !is_trait && top && !call_notice {
-                        if let Some(e) = on_zend.last_mut() {
-                            e.2 = Some(ref_params);
-                        }
-                    }
                     pending_methods.push((
                         join_start,
                         full.clone(),
                         line,
                         md.name.name.to_vec(),
-                        false,
+                        true,
                         oa,
                         nested,
                     ));
                 }
-                for (pname, ty, hooks) in hooked {
-                    for h in hooks {
-                        let Some(md) = crate::zend_compile::hook_as_method(pname, ty, h) else {
-                            continue;
-                        };
-                        let (fn_base, cls_base) = fenv.record_counts();
-                        menv.fn_idx_base = fn_base;
-                        menv.class_idx_base = cls_base;
-                        crate::zend_compile::reset_unsupported();
-                        let mut mc = match menv.compile_method(&lc, &md) {
-                            Ok(mc) => mc,
-                            Err(crate::zend_compile::CompileFail::Error(e)) => {
-                                pending_method_errors.push((join_start, full.clone(), line, e));
-                                continue;
-                            }
-                            Err(crate::zend_compile::CompileFail::Unsupported) => return None,
-                        };
-                        fenv.merge_record(mc.take_record());
-                        menv.anon_next = mc.anon_next;
-                        let mut nested = Vec::new();
-                        let oa = crate::zend_execute::build_op_array(mc, path, &mut nested)?;
-                        pending_methods.push((
-                            join_start,
-                            full.clone(),
-                            line,
-                            md.name.name.to_vec(),
-                            true,
-                            oa,
-                            nested,
-                        ));
-                    }
-                }
-                fenv.anon_next = menv.anon_next;
             }
-            env.merge_record(fenv.take_record());
-            env.anon_next = fenv.anon_next;
+            fenv.anon_next = menv.anon_next;
         }
+        env.merge_record(fenv.take_record());
+        env.anon_next = fenv.anon_next;
+    }
 
-        if !on_zend.is_empty() {
-            env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(
-                move |c: &[u8], m: &[u8]| {
-                    let mut c = c.to_vec();
-                    for _ in 0..=parents.len() {
-                        if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
-                            let t = (t.0.clone(), t.1.clone(), t.2.clone());
-                            if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
-                                return None;
-                            }
-                            return Some(t.2);
+    if !on_zend.is_empty() {
+        env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(
+            move |c: &[u8], m: &[u8]| {
+                let mut c = c.to_vec();
+                for _ in 0..=parents.len() {
+                    if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
+                        let t = (t.0.clone(), t.1.clone(), t.2.clone());
+                        if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
+                            return None;
                         }
-                        match parents
-                            .iter()
-                            .find(|(cl, _)| *cl == c)
-                            .and_then(|(_, p)| p.clone())
-                        {
-                            Some(p) => c = p,
-                            None => return None,
-                        }
+                        return Some(t.2);
                     }
-                    None
-                },
-            )));
-        }
-
-        crate::zend_compile::reset_unsupported();
-        let mut c =
-            match crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env) {
-                Ok(c) => c,
-                Err(crate::zend_compile::CompileFail::Error(e)) => {
-                    return Some(Err(attach_parse_warnings(e)))
+                    match parents
+                        .iter()
+                        .find(|(cl, _)| *cl == c)
+                        .and_then(|(_, p)| p.clone())
+                    {
+                        Some(p) => c = p,
+                        None => return None,
+                    }
                 }
-                Err(crate::zend_compile::CompileFail::Unsupported) => return None,
-            };
-        let rec = c.take_record();
-        for (join_start, cls_name, cls_line, e) in pending_method_errors {
-            let live = if let Some(start) = join_start {
-                rec.classes.iter().any(|r| r.start == start)
+                None
+            },
+        )));
+    }
+
+    crate::zend_compile::reset_unsupported();
+    let mut c = match crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env)
+    {
+        Ok(c) => c,
+        Err(crate::zend_compile::CompileFail::Error(e)) => {
+            return Some(Err(attach_parse_warnings(e)))
+        }
+        Err(crate::zend_compile::CompileFail::Unsupported) => return None,
+    };
+    let rec = c.take_record();
+    for (join_start, cls_name, cls_line, e) in pending_method_errors {
+        let live = if let Some(start) = join_start {
+            rec.classes.iter().any(|r| r.start == start)
+        } else {
+            rec.classes
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case(&cls_name) && r.line == cls_line)
+        };
+        if live {
+            return Some(Err(attach_parse_warnings(e)));
+        }
+    }
+    let anon_end = anon_counter.max(c.anon_next);
+
+    let mut replay_opts = opts.clone();
+    replay_opts.strict_types = strict_types;
+    let built = match crate::decl_builder::build_decls(program, src.clone(), replay_opts, &rec) {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e)),
+    };
+    let main = crate::decl_builder::build_main_host(
+        built.table.clone(),
+        path.clone(),
+        strict_types,
+        built.main_num_statics,
+    );
+    let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
+
+    // Attach main + top-level/nested/closure op arrays.
+    if crate::zend_execute::attach_unit_op_arrays(c, path, &unit).is_none() {
+        return None;
+    }
+
+    // Attach every compiled method and property-hook op array to the
+    // builder's hosts.
+    {
+        let classes = unit.decls.classes.borrow();
+        for (join_start, cls_name, cls_line, m_name, is_hook, mut oa, nested) in pending_methods {
+            for (key, f) in nested {
+                if let Some(idx) = crate::zend_compile::closure_key_index(&key) {
+                    crate::zend_execute::attach_closure_body(Some(&unit.decls), idx, f);
+                }
+            }
+            let cls_idx = if let Some(start) = join_start {
+                rec.classes.iter().position(|r| r.start == start)
             } else {
                 rec.classes
                     .iter()
-                    .any(|r| r.name.eq_ignore_ascii_case(&cls_name) && r.line == cls_line)
+                    .position(|r| r.name.eq_ignore_ascii_case(&cls_name) && r.line == cls_line)
             };
-            if live {
-                return Some(Err(attach_parse_warnings(e)));
-            }
-        }
-        let anon_end = anon_counter.max(c.anon_next);
-
-        let mut replay_opts = opts.clone();
-        replay_opts.strict_types = strict_types;
-        let built = match crate::decl_builder::build_decls(program, src.clone(), replay_opts, &rec)
-        {
-            Ok(b) => b,
-            Err(e) => return Some(Err(e)),
-        };
-        let main = crate::decl_builder::build_main_host(
-            built.table.clone(),
-            path.clone(),
-            strict_types,
-            built.main_num_statics,
-        );
-        let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
-
-        // Attach main + top-level/nested/closure op arrays.
-        if crate::zend_execute::attach_unit_op_arrays(c, path, &unit).is_none() {
-            return None;
-        }
-
-        // Attach every compiled method and property-hook op array to the
-        // builder's hosts.
-        {
-            let classes = unit.decls.classes.borrow();
-            for (join_start, cls_name, cls_line, m_name, is_hook, mut oa, nested) in pending_methods
-            {
-                for (key, f) in nested {
-                    if let Some(idx) = crate::zend_compile::closure_key_index(&key) {
-                        crate::zend_execute::attach_closure_body(Some(&unit.decls), idx, f);
-                    }
-                }
-                let cls_idx = if let Some(start) = join_start {
-                    rec.classes.iter().position(|r| r.start == start)
-                } else {
-                    rec.classes
-                        .iter()
-                        .position(|r| r.name.eq_ignore_ascii_case(&cls_name) && r.line == cls_line)
-                };
-                let Some(decl) = cls_idx.and_then(|i| classes.get(i)) else {
-                    // Dead-code-eliminated class (e.g. `assert(false && new class { ... })`):
-                    // `scan_file_decls` scanned it, but `compile_script_env` folded it away.
-                    continue;
-                };
-                let uf = if !is_hook {
-                    let Some(m) = decl
-                        .methods
-                        .iter()
-                        .find(|m| m.name.as_bytes().eq_ignore_ascii_case(&m_name))
-                    else {
-                        return None;
-                    };
-                    &m.func
-                } else {
-                    let rest = m_name.strip_prefix(b"$")?;
-                    let mut parts = rest.splitn(2, |&b| b == b':');
-                    let pname = parts.next()?;
-                    let kind = parts.next()?.strip_prefix(b":")?;
-                    let p = decl.props.iter().find(|p| p.name.as_bytes() == pname)?;
-                    let ph = p.hooks.as_ref()?;
-                    if kind.eq_ignore_ascii_case(b"set") {
-                        ph.set.as_ref()?
-                    } else {
-                        ph.get.as_ref()?
-                    }
-                };
-                if crate::zend_execute::localize_decls(&mut oa, &unit.decls, &uf.code.decls)
-                    .is_none()
-                {
+            let Some(decl) = cls_idx.and_then(|i| classes.get(i)) else {
+                // Dead-code-eliminated class (e.g. `assert(false && new class { ... })`):
+                // `scan_file_decls` scanned it, but `compile_script_env` folded it away.
+                continue;
+            };
+            let uf = if !is_hook {
+                let Some(m) = decl
+                    .methods
+                    .iter()
+                    .find(|m| m.name.as_bytes().eq_ignore_ascii_case(&m_name))
+                else {
                     return None;
-                }
-                oa.statics_of = Rc::as_ptr(uf);
-                oa.fn_flags = uf.flags;
-                let string_ret;
-                let ret = match uf.return_type.as_ref() {
-                    None if !is_hook && m_name.eq_ignore_ascii_case(b"__tostring") => {
-                        string_ret = crate::types::TypeDecl::simple(crate::types::mask::STRING);
-                        Some(&string_ret)
-                    }
-                    r => r,
                 };
-                crate::zend_execute::attach_arg_info(&mut oa, &uf.params, ret);
-                let _ = uf.code.zend.set(oa);
+                &m.func
+            } else {
+                let rest = m_name.strip_prefix(b"$")?;
+                let mut parts = rest.splitn(2, |&b| b == b':');
+                let pname = parts.next()?;
+                let kind = parts.next()?.strip_prefix(b":")?;
+                let p = decl.props.iter().find(|p| p.name.as_bytes() == pname)?;
+                let ph = p.hooks.as_ref()?;
+                if kind.eq_ignore_ascii_case(b"set") {
+                    ph.set.as_ref()?
+                } else {
+                    ph.get.as_ref()?
+                }
+            };
+            if crate::zend_execute::localize_decls(&mut oa, &unit.decls, &uf.code.decls).is_none() {
+                return None;
             }
+            oa.statics_of = Rc::as_ptr(uf);
+            oa.fn_flags = uf.flags;
+            let string_ret;
+            let ret = match uf.return_type.as_ref() {
+                None if !is_hook && m_name.eq_ignore_ascii_case(b"__tostring") => {
+                    string_ret = crate::types::TypeDecl::simple(crate::types::mask::STRING);
+                    Some(&string_ret)
+                }
+                r => r,
+            };
+            crate::zend_execute::attach_arg_info(&mut oa, &uf.params, ret);
+            let _ = uf.code.zend.set(oa);
         }
-
-        Some(Ok(unit))
     }
 
+    Some(Ok(unit))
+}
+
+impl Vm {
     /// The next file compile ([`Vm::compile_source_default`]) keeps its
     /// parse, for [`Vm::compile_zend_ops_for_cache`] to compile the same
     /// file to C's ops from instead of parsing it a second time.

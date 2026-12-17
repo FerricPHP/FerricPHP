@@ -218,12 +218,10 @@ fn a_cached_scripts_image_keeps_its_op_arrays_on_cs_ops() {
         ["main.php", "lib.php"]
     );
     // `lib.php`: its main code, three functions, two closures, the
-    // constructor and `area()` (`unit()`, `new static`, is not compiled to
-    // C's ops yet: it stays on the old ops, in the image too); `main.php`:
-    // its main code.
+    // constructor, `area()` and `unit()`; `main.php`: its main code.
     assert_eq!(
         compiled.iter().map(|e| e.2).collect::<Vec<_>>(),
-        [1, 1 + 3 + 2 + 2],
+        [1, 1 + 3 + 2 + 3],
         "{events:?}"
     );
     assert_eq!(read_back.len(), 4, "{events:?}");

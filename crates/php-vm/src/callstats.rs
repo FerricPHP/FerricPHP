@@ -53,7 +53,11 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn note_frame(code: &Rc<crate::opcode::Code>, kind: crate::vm::FrameKind) {
-    let line = code.lines.first().copied().unwrap_or(0);
+    let line = code
+        .zend
+        .get()
+        .and_then(|z| z.block.ops().first())
+        .map_or(0, |o| o.lineno);
     let k = match kind {
         crate::vm::FrameKind::Function => "user",
         crate::vm::FrameKind::Main => "main",

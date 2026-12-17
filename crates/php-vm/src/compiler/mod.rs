@@ -1,116 +1,96 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! AST → opcode compiler (`Zend/zend_compile.c`).
+//! Compilation types, declaration metadata, and standalone C-ops entry points.
 
 pub(crate) mod attrs;
 mod constexpr;
 pub(crate) mod decl;
 #[cfg(test)]
 mod decl_tree_tests;
-pub(crate) mod expr;
-pub(crate) use expr::dirname;
-#[cfg(test)]
-mod fbc_tests;
-#[cfg(test)]
-mod fold_tests;
-#[cfg(test)]
-mod loop_layout_tests;
 pub(crate) mod meta;
 pub(crate) use meta::{ActiveFn, DeclMeta};
 pub mod optimizer;
-mod specialise;
 pub(crate) mod stack;
-#[cfg(test)]
-mod static_vars_tests;
-pub(crate) mod stmt;
-#[cfg(test)]
-mod tmp_free_tests;
 
 pub use stack::CompileStackLimit;
 
-use crate::ast::{self, Name, NameKind};
-use crate::class::{ClassDecl, ConstExpr};
+use crate::ast::{self, BinaryOp as AB, Expr, ExprKind};
 use crate::func::UserFunction;
-use crate::opcode::{
-    ClassSpec, Code, DeclTable, Label, Op, OpArray, Operand, Place, PlaceBase, PlaceId, TryEntry,
-};
-use crate::types::TypeDecl;
-use php_runtime::{KeyRef, Kind, KindMut, Owned};
-use php_runtime::{Value, ZStr};
+use crate::opcode::DeclTable;
+use php_runtime::{BinaryOp, KeyRef, Kind, KindMut, Value, ZStr};
 use std::collections::HashMap;
-
 use std::rc::Rc;
+
+/// Symbol kind bit: class/interface/trait/enum declaration.
+pub(crate) const SYMBOL_CLASS: u8 = 1 << 0;
+/// Symbol kind bit: function declaration.
+pub(crate) const SYMBOL_FUNCTION: u8 = 1 << 1;
+/// Symbol kind bit: global constant declaration.
+pub(crate) const SYMBOL_CONST: u8 = 1 << 2;
 
 /// The compiler's tables of names (variables, labels, `use` imports,
 /// declared functions): keyed by identifiers of the script, so hashed with
-/// [`rustc_hash::FxHasher`] rather than `SipHash` (~0.5% of a framework's
-/// start-up went to hashing them).
+/// [`rustc_hash::FxHasher`] rather than `SipHash`.
 pub type FxMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 
-/// How many compiled variables [`FnCtx::find_cv`] scans before a map is
-/// made of them.
-const CV_SCAN: usize = 16;
-
-/// The string literals of an op array being compiled, by text, for
-/// `zend_add_literal`'s reuse of an equal string. A function has a few
-/// (Laravel and Symfony average six): the first ones are found by
-/// comparing the literal table's strings, a hash map takes over past
-/// [`LitStrs::SMALL`] (hashing each literal and growing a map per function
-/// cost ~3% of a compile).
-#[derive(Debug, Default)]
-pub(crate) struct LitStrs {
-    /// Lengths and indexes of the string literals in the literal table,
-    /// while few (the length rejects most strings without reading the
-    /// literal).
-    small: Vec<(u32, u32)>,
-    /// All of them, once there are more than [`LitStrs::SMALL`].
-    map: Option<crate::class::NameMap<u32>>,
+/// `zend_is_auto_global()` at compile time: whether `name` is a
+/// superglobal (always global). Like php-src, naming one arms its JIT
+/// creation: the VM creates `$_ENV`/`$_REQUEST` (and a JIT `$_SERVER`)
+/// once the compilation finishes (see `crate::auto_globals`).
+pub(crate) fn is_superglobal(name: &[u8]) -> bool {
+    name.first() == Some(&b'_') && crate::auto_globals::note_compiled(name)
 }
 
-impl LitStrs {
-    const SMALL: usize = 16;
+/// Maps a parser binary operator to the runtime [`BinaryOp`] for compile-time
+/// constant folding.
+pub(crate) fn map_binop(op: AB) -> Option<BinaryOp> {
+    Some(match op {
+        AB::Add => BinaryOp::Add,
+        AB::Sub => BinaryOp::Sub,
+        AB::Mul => BinaryOp::Mul,
+        AB::Div => BinaryOp::Div,
+        AB::Mod => BinaryOp::Mod,
+        AB::Pow => BinaryOp::Pow,
+        AB::Concat => BinaryOp::Concat,
+        AB::ShiftLeft => BinaryOp::ShiftLeft,
+        AB::ShiftRight => BinaryOp::ShiftRight,
+        AB::BitOr => BinaryOp::BitOr,
+        AB::BitAnd => BinaryOp::BitAnd,
+        AB::BitXor => BinaryOp::BitXor,
+        AB::BoolXor => BinaryOp::BoolXor,
+        _ => return None,
+    })
+}
 
-    /// The literal holding the string `s`.
-    fn get(&self, s: &[u8], literals: &[Value]) -> Option<u32> {
-        if let Some(m) = &self.map {
-            return m.get(s).copied();
+/// `zend_ast_is_short_circuited` (`Zend/zend_compile.c`): whether `e` ends a
+/// chain containing `?->`.
+pub(crate) fn contains_nullsafe(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Prop {
+            object, nullsafe, ..
         }
-        let len = u32::try_from(s.len()).ok()?;
-        self.small.iter().find_map(|&(n, i)| {
-            (n == len
-                && matches!(literals.get(i as usize).map(Value::kind), Some(Kind::Str(l)) if l.as_bytes() == s))
-            .then_some(i)
-        })
+        | ExprKind::MethodCall {
+            object, nullsafe, ..
+        } => *nullsafe || contains_nullsafe(object),
+        ExprKind::Dim { base, .. } => contains_nullsafe(base),
+        ExprKind::StaticProp { class, .. } | ExprKind::StaticCall { class, .. } => {
+            matches!(&**class, ast::ClassRef::Expr(c) if contains_nullsafe(c))
+        }
+        _ => false,
     }
+}
 
-    /// Records that literal `i` holds the string `s`.
-    fn insert(&mut self, s: &ZStr, i: u32, literals: &[Value]) {
-        if let Some(m) = &mut self.map {
-            m.insert(s.clone(), i);
-            return;
-        }
-        if self.small.len() < Self::SMALL {
-            if let Ok(len) = u32::try_from(s.len()) {
-                self.small.push((len, i));
-                return;
-            }
-        }
-        let mut m = crate::class::NameMap::default();
-        m.reserve(Self::SMALL * 2);
-        for &(_, j) in &self.small {
-            if let Some(l) = literals.get(j as usize).and_then(Value::as_str) {
-                m.insert(l.clone(), j);
-            }
-        }
-        m.insert(s.clone(), i);
-        self.map = Some(m);
-        self.small = Vec::new();
+/// `dirname()` for `__DIR__`.
+pub(crate) fn dirname(path: &[u8]) -> Vec<u8> {
+    match path.iter().rposition(|&c| c == b'/') {
+        Some(0) => b"/".to_vec(),
+        Some(p) => path[..p].to_vec(),
+        None => b".".to_vec(),
     }
 }
 
 /// `ns\\name` (`name` alone in the global namespace), allocated once at its
-/// final size: a clone of the namespace grown by the push reallocated on
-/// every name the compiler resolved.
+/// final size.
 pub(crate) fn ns_join(ns: &[u8], name: &[u8]) -> Vec<u8> {
     if ns.is_empty() {
         return name.to_vec();
@@ -246,9 +226,6 @@ impl CtConstants {
         use std::hash::{Hash, Hasher};
         type Memo = Option<(std::rc::Weak<crate::class::NameMap<Value>>, u64)>;
         thread_local! {
-            /// The table last fingerprinted and its fingerprint. The table
-            /// is held weakly: that keeps its allocation, so a table built
-            /// later cannot have its address and take its fingerprint.
             static MEMO: std::cell::RefCell<Memo> = const { std::cell::RefCell::new(None) };
         }
         let memo = MEMO.with(|m| {
@@ -272,7 +249,6 @@ impl CtConstants {
                 Kind::Int(i) => (2_u8, *i).hash(&mut h),
                 Kind::Float(f) => (3_u8, f.to_bits()).hash(&mut h),
                 Kind::Str(s) => (4_u8, s.as_bytes()).hash(&mut h),
-                // Only scalars are substitutable (`can_ct_eval_const`).
                 _ => 5_u8.hash(&mut h),
             }
         }
@@ -290,8 +266,7 @@ impl std::fmt::Debug for CtConstants {
 
 /// The builtins of `zend_try_compile_special_func_ex()` that compile to a
 /// dedicated opcode or a constant here (bit order of
-/// [`CompileOptions::special_builtins`]). Aliases (`is_integer`,
-/// `doubleval`, `key_exists`, ...) are not special in php-src.
+/// [`CompileOptions::special_builtins`]).
 pub const SPECIAL_BUILTINS: &[&str] = &[
     "strlen",
     "count",
@@ -322,47 +297,6 @@ pub const SPECIAL_BUILTINS: &[&str] = &[
     "call_user_func_array",
 ];
 
-/// The internal functions with `@frameless-function` handlers in php-src
-/// master's stubs (`Zend/zend_builtin_functions.stub.php`,
-/// `ext/standard/basic_functions.stub.php`, `ext/pcre/php_pcre.stub.php`),
-/// with the argument counts they have a handler for
-/// (`zend_frameless_function_info.num_args`).
-const FRAMELESS_FUNCTIONS: &[(&str, &[u32])] = &[
-    ("clamp", &[3]),
-    ("class_exists", &[1, 2]),
-    ("dechex", &[1]),
-    ("dirname", &[1, 2]),
-    ("implode", &[1, 2]),
-    ("in_array", &[2, 3]),
-    ("is_numeric", &[1]),
-    ("ltrim", &[1, 2]),
-    ("max", &[2]),
-    ("min", &[2]),
-    ("preg_match", &[2]),
-    ("preg_replace", &[3]),
-    ("property_exists", &[2]),
-    ("rtrim", &[1, 2]),
-    ("str_contains", &[2]),
-    ("str_ends_with", &[2]),
-    ("str_replace", &[3]),
-    ("str_starts_with", &[2]),
-    ("strpos", &[2, 3]),
-    ("strstr", &[2, 3]),
-    ("strtolower", &[1]),
-    ("strtoupper", &[1]),
-    ("strtr", &[2, 3]),
-    ("substr", &[2, 3]),
-    ("trim", &[1, 2]),
-];
-
-/// The frameless handler arities of internal function `lcname`.
-pub(crate) fn frameless_arities(lcname: &[u8]) -> Option<&'static [u32]> {
-    FRAMELESS_FUNCTIONS
-        .iter()
-        .find(|(name, _)| name.as_bytes() == lcname)
-        .map(|&(_, arities)| arities)
-}
-
 /// The [`CompileOptions::special_builtins`] bit of lower-case `name`.
 pub fn special_builtin_bit(name: &[u8]) -> Option<u32> {
     SPECIAL_BUILTINS
@@ -391,32 +325,21 @@ pub struct CompileOptions {
     pub strict_types: bool,
     /// Whether `sprintf` is currently registered as an internal function.
     pub sprintf_builtin: bool,
-    /// Whether `array_map` is currently registered as an internal function
-    /// (`zend_compile_func_array_map()` needs its arginfo).
+    /// Whether `array_map` is currently registered as an internal function.
     pub array_map_builtin: bool,
-    /// Whether `strlen` is currently registered as an internal function
-    /// (`zend_try_compile_special_func()` only applies to internal
-    /// functions found at compile time).
+    /// Whether `strlen` is currently registered as an internal function.
     pub strlen_builtin: bool,
     /// The builtins `zend_try_compile_special_func()` may compile to
-    /// dedicated opcodes: bit `i` is set when [`SPECIAL_BUILTINS`]`[i]` is
-    /// currently registered as an internal function
-    /// (`fbc->type == ZEND_INTERNAL_FUNCTION`). Zero (the default) compiles
-    /// ordinary calls.
+    /// dedicated opcodes.
     pub special_builtins: u32,
     /// The request-wide anonymous class counter at the start of this
-    /// compilation (`CG(rtd_key_counter)`), so recompiling a file or eval
-    /// string names its anonymous classes afresh.
+    /// compilation (`CG(rtd_key_counter)`).
     pub anon_base: u32,
-    /// Internal constants substituted at compile time
-    /// (`zend_try_ct_eval_const`); `None` substitutes only `true`, `false`
-    /// and `null`.
+    /// Internal constants substituted at compile time.
     pub ct_constants: Option<CtConstants>,
-    /// The C stack model of compile-time `zend_check_stack_limit()`;
-    /// `None` disables the check.
+    /// The C stack model of compile-time `zend_check_stack_limit()`.
     pub stack_limit: Option<CompileStackLimit>,
-    /// Zend opcodes with a `zend_set_user_opcode_handler()` hook: each is
-    /// preceded by an `Op::UserOpcode`.
+    /// Zend opcodes with a `zend_set_user_opcode_handler()` hook.
     pub user_opcodes: Vec<&'static str>,
     /// `opcache.optimization_level` bits (`0` = disabled).
     pub optimization_level: u32,
@@ -431,55 +354,6 @@ pub(crate) enum FnKind {
     ConstExpr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LoopKind {
-    Loop,
-    Switch,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cleanup {
-    None,
-    FeFree(u32),
-    FreeTmp(u32),
-}
-
-#[derive(Debug)]
-pub(crate) struct LoopInfo {
-    pub kind: LoopKind,
-    pub break_patches: Vec<usize>,
-    pub continue_patches: Vec<usize>,
-    pub cleanup: Cleanup,
-    pub finally_depth: usize,
-    /// Finally-body nesting (`FnCtx::in_finally`) the loop was opened at:
-    /// a `break`/`continue` compiled deeper jumps out of a finally block.
-    pub in_finally: u32,
-}
-
-/// An unwinding op emitted before a `goto` (`zend_compile_goto` calls
-/// `zend_handle_loops_and_finally`); the ones the jump does not leave are
-/// turned into NOPs once the label is known (`zend_resolve_goto_label`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GotoUnwind {
-    /// Frees the variable of the loop with this id.
-    Loop(usize),
-    /// Calls the finally block with this id.
-    Finally(u32),
-}
-
-/// A `goto` whose label is resolved when the function is finished.
-#[derive(Debug)]
-pub(crate) struct PendingGoto {
-    /// The `Jmp` op.
-    pub at: usize,
-    pub label: Vec<u8>,
-    pub line: u32,
-    /// Ids of the loops enclosing the `goto`.
-    pub loops: Vec<usize>,
-    /// The unwinding ops emitted before the jump, innermost first.
-    pub unwind: Vec<(usize, GotoUnwind)>,
-}
-
 /// Class context while compiling methods.
 #[derive(Clone, Debug)]
 pub(crate) struct ClassCtx {
@@ -490,223 +364,12 @@ pub(crate) struct ClassCtx {
     pub is_interface: bool,
     pub is_anon: bool,
     /// The class's constants declared so far whose value is a scalar or a
-    /// string (`Z_TYPE_P(c) < IS_ARRAY`) and that are not deprecated: what
-    /// `zend_try_ct_eval_class_const()` substitutes for `self::X` (and
-    /// `ThisClass::X`) in its methods compiled after them. php-src also
-    /// substitutes a constant array, sharing the constant's own array; ours
-    /// would be a second handle, which `debug_zval_dump` shows, so arrays
-    /// are fetched at run time.
+    /// string and that are not deprecated.
     pub ct_consts: Vec<(ZStr, Value)>,
 }
 
-/// Per-function compilation state.
-#[derive(Debug)]
-pub(crate) struct FnCtx {
-    pub kind: FnKind,
-    pub ops: Vec<Op>,
-    pub lines: Vec<u32>,
-    pub literals: Vec<Value>,
-    /// The literal slot of each string literal, keyed by its interned
-    /// instance (looked up by bytes).
-    lit_strs: LitStrs,
-    pub places: Vec<Place>,
-    /// The line of each segment of the place [`Compiler::compile_place`]
-    /// built last, with that place: the line the compiler was on once the
-    /// segment's offset or name was compiled (`CG(zend_lineno)` when
-    /// php-src emits the segment's FETCH opline). Read by
-    /// [`Compiler::fetch_place`], which splits a read across lines.
-    pub place_lines: Option<(Place, Vec<u32>)>,
-    pub cv_names: Vec<ZStr>,
-    /// The variables by name, once there are more than [`CV_SCAN`]
-    /// (fewer are found by scanning `cv_names`).
-    cv_map: Option<FxMap<Vec<u8>, u32>>,
-    pub num_tmps: u32,
-    pub num_iters: u32,
-    pub num_finally: u32,
-    pub num_statics: u32,
-    /// See [`OpArray::static_vars`].
-    pub static_vars: Vec<crate::opcode::StaticVarDecl>,
-    pub try_table: Vec<(TryEntry, Label)>,
-    pub loops: Vec<LoopInfo>,
-    pub finally_stack: Vec<u32>,
-    pub labels: FxMap<Vec<u8>, (Label, Vec<usize>)>,
-    pub gotos: Vec<PendingGoto>,
-    pub loop_ids: Vec<usize>,
-    /// `FE_RESET` op of each foreach iterator (exceptions thrown while a
-    /// `return` frees the loop are dispatched from the loop's position).
-    pub iter_starts: FxMap<u32, u32>,
-    next_loop_id: usize,
-    pub line: u32,
-    pub is_generator: bool,
-    pub returns_ref: bool,
-    pub has_return_type: bool,
-    pub return_type: Option<TypeDecl>,
-    pub func_name: ZStr,
-    pub method_name: ZStr,
-    pub is_static: bool,
-    /// Short-circuit jumps of the current nullsafe chain.
-    pub sc_jumps: Vec<usize>,
-    /// Compiling an `isset()`/`empty()`/`??` operand: nullsafe bases are
-    /// fetched in `BP_VAR_IS` mode.
-    pub sc_quiet: bool,
-    /// See [`OpArray::live_tmps`].
-    pub live_tmps: Vec<crate::opcode::LiveTmp>,
-    pub in_finally: u32,
-    /// Pending `FastCall` patches: (finally id, op index).
-    pub fast_calls: Vec<(u32, usize)>,
-    /// `CG(context).has_assigned_to_http_response_header`: once this op
-    /// array writes `$http_response_header` (or takes it as a parameter),
-    /// later reads no longer raise the deprecation.
-    pub http_response_header_assigned: bool,
-    /// `CG(context).in_jmp_frameless_branch`: compiling the arguments of a
-    /// namespaced call that has a frameless branch, so calls nested in them
-    /// get none (`zend_compile_ns_call`).
-    pub in_frameless_branch: bool,
-    /// The functions, closures, classes and constant attributes declared in
-    /// this op array (php-src's `dynamic_func_defs`): what its declaration
-    /// ops index ([`OpArray::decls`]). `None` until the first declaration;
-    /// the main op array's is the unit's table ([`Compiler::decls`]).
-    pub decls: Option<Rc<DeclTable>>,
-    /// The CVs bound before the first op (parameters, then closure `use`
-    /// variables), with whether each is bound by reference (for the
-    /// optimizer).
-    pub bound_cvs: Vec<(u32, bool)>,
-    /// The by-value, non-variadic parameters whose declared type is
-    /// scalar-only (`int`, `?string`, `bool|float`, ...): what they are
-    /// bound to has no destructor (for the optimizer).
-    pub scalar_params: Vec<u32>,
-    /// An arrow function's body: each variable it names that is not a
-    /// parameter is bound when the closure is made, if the enclosing scope
-    /// has it then (php-src's implicit `BIND_STATIC`s), so none of them is
-    /// known undefined at entry (for the optimizer).
-    pub implicit_binds: bool,
-}
-
-impl FnCtx {
-    pub(crate) fn pending_fast_calls(&mut self) -> &mut Vec<(u32, usize)> {
-        &mut self.fast_calls
-    }
-
-    /// The variable named `name` (`lookup_cv`): a function has a few
-    /// (five on average in Laravel and Symfony), compared in order as
-    /// php-src compares them, past [`CV_SCAN`] found in a map.
-    fn find_cv(&self, name: &[u8]) -> Option<u32> {
-        match &self.cv_map {
-            Some(m) => m.get(name).copied(),
-            None => self
-                .cv_names
-                .iter()
-                .position(|n| n.as_bytes() == name)
-                .and_then(|i| u32::try_from(i).ok()),
-        }
-    }
-
-    pub(crate) fn new(kind: FnKind) -> Self {
-        FnCtx {
-            kind,
-            // Sized for a usual function (a few variables and literals, a
-            // score of ops), so that they grow less often from empty:
-            // growing one step at a time was ~1% of compiling Laravel.
-            ops: Vec::with_capacity(16),
-            lines: Vec::with_capacity(16),
-            literals: Vec::with_capacity(8),
-            lit_strs: LitStrs {
-                small: Vec::with_capacity(LitStrs::SMALL),
-                map: None,
-            },
-            places: Vec::new(),
-            place_lines: None,
-            cv_names: Vec::with_capacity(8),
-            cv_map: None,
-            num_tmps: 0,
-            num_iters: 0,
-            num_finally: 0,
-            num_statics: 0,
-            static_vars: Vec::new(),
-            try_table: Vec::new(),
-            loops: Vec::new(),
-            finally_stack: Vec::new(),
-            labels: FxMap::default(),
-            gotos: Vec::new(),
-            loop_ids: Vec::new(),
-            iter_starts: FxMap::default(),
-            next_loop_id: 0,
-            line: 1,
-            is_generator: false,
-            returns_ref: false,
-            has_return_type: false,
-            return_type: None,
-            func_name: ZStr::empty(),
-            method_name: ZStr::empty(),
-            is_static: false,
-            sc_jumps: Vec::new(),
-            sc_quiet: false,
-            live_tmps: Vec::new(),
-            in_finally: 0,
-            fast_calls: Vec::new(),
-            http_response_header_assigned: false,
-            in_frameless_branch: false,
-            decls: None,
-            bound_cvs: Vec::new(),
-            scalar_params: Vec::new(),
-            implicit_binds: false,
-        }
-    }
-}
-
-/// The compiler for one file.
-pub(crate) struct Compiler<'f> {
-    /// Standalone metadata context (namespace/use tables, class/function
-    /// context, attribute validation, constant folding, C-ops const exprs),
-    /// exposed transparently via `Deref`/`DerefMut`.
-    pub(crate) meta_ctx: DeclMeta,
-    /// `FC(declarables).ticks`: N of the active `declare(ticks=N)`.
-    pub(crate) ticks: u32,
-    /// The table of the op arrays that declare nothing.
-    empty_decls: Rc<DeclTable>,
-    /// Boxed: a context is a few hundred bytes, and pushing, popping and
-    /// finishing one moved it whole each time (~1.5% of a compile).
-    #[allow(clippy::vec_box)] // moved by pointer, see above
-    pub fns: Vec<Box<FnCtx>>,
-    pub hoisted_functions: Vec<u32>,
-    pub hoisted_classes: Vec<u32>,
-    /// Set by `compile_class_stmt` for the declaration it compiles next:
-    /// whether the statement is in the file's top-level statement list.
-    pub(crate) class_stmt_top_level: bool,
-    pub opts: CompileOptions,
-    /// Names of functions declared in this file (for redeclare errors).
-    pub declared_functions: FxMap<Vec<u8>, u32>,
-    /// `CG(function_table)` entries finalized so far: the top-level
-    /// functions of this file whose compilation finished, by lower-case
-    /// name. `zend_compile_args` knows their arginfo (`fbc`).
-    pub known_functions: FxMap<Vec<u8>, FunctionInfo>,
-    /// The rest of `CG(function_table)`: the functions declared when the
-    /// compilation started (`None`: only this file's are known).
-    pub functions: Option<&'f dyn FunctionTable>,
-    /// `fns.len()` while a global `const` value or a parameter default is
-    /// compiled inline (0 otherwise): these are constant expressions in
-    /// php-src, evaluated by `zend_ast_evaluate_ex`.
-    pub inline_const_depth: usize,
-}
-
-impl std::ops::Deref for Compiler<'_> {
-    type Target = DeclMeta;
-    #[inline]
-    fn deref(&self) -> &DeclMeta {
-        &self.meta_ctx
-    }
-}
-
-impl std::ops::DerefMut for Compiler<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut DeclMeta {
-        &mut self.meta_ctx
-    }
-}
-
-/// What `zend_compile_args` reads of a function it finds in
-/// `CG(function_table)` at compile time (its `fbc`): how each argument is
-/// sent.
+/// The parameter send modes of a function known at compile time
+/// (`zend_function->common`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionInfo {
     /// `fbc->type == ZEND_INTERNAL_FUNCTION`.
@@ -717,8 +380,7 @@ pub struct FunctionInfo {
     pub num_params: u32,
     /// The last parameter is variadic (`ZEND_ACC_VARIADIC`).
     pub variadic: bool,
-    /// Bit `i`: parameter `i` is sent by reference (`ZEND_SEND_BY_REF` or
-    /// `ZEND_SEND_PREFER_REF`); parameters past the 64th count as by value.
+    /// Bit `i`: parameter `i` is sent by reference.
     pub by_ref: u64,
     /// The parameters' names (`zend_get_arg_num`); empty when unknown.
     pub param_names: std::rc::Rc<[ZStr]>,
@@ -792,30 +454,22 @@ impl FunctionInfo {
     }
 }
 
-/// `CG(function_table)` when a compilation starts: the functions declared
-/// so far (the internal ones and those of the code that already ran), which
-/// `zend_compile_call` looks up by lower-case name to know a call's `fbc`.
+/// `CG(function_table)` when a compilation starts.
 pub trait FunctionTable {
     /// The function `lcname`, if one is declared.
     fn find(&self, lcname: &[u8]) -> Option<FunctionInfo>;
 
-    /// The preloaded user function `lcname` (`ZEND_ACC_PRELOADED`), whose
-    /// code the optimizer may look into: opcache's optimizer takes
-    /// functions of other files only when they are preloaded
-    /// (`zend_optimizer_get_called_func`).
+    /// The preloaded user function `lcname` (`ZEND_ACC_PRELOADED`).
     fn preloaded(&self, _lcname: &[u8]) -> Option<Rc<UserFunction>> {
         None
     }
 
-    /// The parameter names of the function `lcname`, which named
-    /// arguments resolve against (`zend_get_arg_num`).
+    /// The parameter names of the function `lcname`.
     fn param_names(&self, _lcname: &[u8]) -> Option<Vec<ZStr>> {
         None
     }
 
-    /// The constructor `zend_compile_new` knows for the internal class
-    /// `class_lc` (`ce->constructor` with the standard `get_constructor`):
-    /// its send modes and parameter names.
+    /// The constructor `zend_compile_new` knows for the internal class `class_lc`.
     fn internal_ctor(&self, _class_lc: &[u8]) -> Option<(FunctionInfo, Vec<ZStr>)> {
         None
     }
@@ -825,7 +479,11 @@ pub trait FunctionTable {
 /// preloaded user functions among them.
 pub struct TableWithPreloaded<F, P>(pub F, pub P);
 
-impl<F, P> std::fmt::Debug for TableWithPreloaded<F, P> {
+impl<F, P> std::fmt::Debug for TableWithPreloaded<F, P>
+where
+    F: Fn(&[u8]) -> Option<FunctionInfo>,
+    P: Fn(&[u8]) -> Option<Rc<UserFunction>>,
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("TableWithPreloaded")
     }
@@ -851,875 +509,93 @@ impl<F: Fn(&[u8]) -> Option<FunctionInfo>> FunctionTable for F {
     }
 }
 
-/// Compiles a parsed program.
+/// Compiles a parsed program directly onto C's ops (`zend_compile` + `decl_builder`).
 pub fn compile(
     program: &ast::Program,
     source: Rc<[u8]>,
     opts: CompileOptions,
 ) -> CResult<CompiledUnit> {
-    let mut c = Compiler::start(program, source, opts, None);
-    c.compile_top_statements(&program.statements)?;
-    c.finish_unit()
+    let empty = |_: &[u8]| None;
+    compile_with_functions(program, source, opts, &empty)
 }
 
-/// [`compile`] knowing the functions declared when it starts: with a
-/// known `fbc`, `zend_compile_args` compiles an argument for a by-value
-/// parameter for reading (`f($a[])` is then "Cannot use [] for reading"
-/// at compile time, a run-time `Error` otherwise).
+/// [`compile`] knowing the functions declared when it starts.
 pub fn compile_with_functions(
     program: &ast::Program,
     source: Rc<[u8]>,
     opts: CompileOptions,
     functions: &dyn FunctionTable,
 ) -> CResult<CompiledUnit> {
-    let mut c = Compiler::start(program, source, opts, Some(functions));
-    c.compile_top_statements(&program.statements)?;
-    c.finish_unit()
-}
-
-/// Compiles a parsed program it consumes, releasing the AST of each
-/// top-level statement as soon as it is compiled. php-src frees a file's
-/// AST arena only after `zend_compile_top_stmt` is done, but its arena
-/// nodes are a fraction of the size of ours: dropping statements as we go
-/// keeps the AST of a large file and its op array from being alive in full
-/// together (`Zend/tests/runtime_compile_time_binary_operands.phpt`
-/// includes 11 MB of generated code under `memory_limit=256M`).
-pub fn compile_program(
-    program: ast::Program,
-    source: Rc<[u8]>,
-    opts: CompileOptions,
-) -> CResult<CompiledUnit> {
-    compile_program_inner(program, source, opts, None)
-}
-
-/// [`compile_program`] knowing the functions declared when it starts (see
-/// [`compile_with_functions`]).
-pub fn compile_program_with_functions(
-    program: ast::Program,
-    source: Rc<[u8]>,
-    opts: CompileOptions,
-    functions: &dyn FunctionTable,
-) -> CResult<CompiledUnit> {
-    compile_program_inner(program, source, opts, Some(functions))
-}
-
-fn compile_program_inner(
-    mut program: ast::Program,
-    source: Rc<[u8]>,
-    opts: CompileOptions,
-    functions: Option<&dyn FunctionTable>,
-) -> CResult<CompiledUnit> {
-    let mut c = Compiler::start(&program, source, opts, functions);
-    let statements = std::mem::take(&mut program.statements);
-    drop(program);
-    c.compile_top_statements_owned(statements)?;
-    c.finish_unit()
-}
-
-impl<'f> Compiler<'f> {
-    /// The compiler state for a new file (`zend_compile_top_stmt` callers):
-    /// the main op array is open and the parser's diagnostics are queued.
-    fn start(
-        program: &ast::Program,
-        source: Rc<[u8]>,
-        opts: CompileOptions,
-        functions: Option<&'f dyn FunctionTable>,
-    ) -> Self {
-        let meta_ctx = DeclMeta::new(program, source, &opts);
-        let mut c = Compiler {
-            meta_ctx,
-            ticks: 0,
-            empty_decls: Rc::new(DeclTable::default()),
-            fns: Vec::new(),
-            hoisted_functions: Vec::new(),
-            hoisted_classes: Vec::new(),
-            class_stmt_top_level: false,
-            opts,
-            declared_functions: FxMap::default(),
-            known_functions: FxMap::default(),
-            functions,
-            inline_const_depth: 0,
-        };
-        for w in &program.warnings {
-            let level = match w.level {
-                ast::DiagnosticLevel::CompileWarning => 128,
-                ast::DiagnosticLevel::Deprecated => 8192,
-                ast::DiagnosticLevel::Warning => 2,
-            };
-            c.warnings.push((level, w.message.clone(), w.line));
-        }
-        if let Some(cls) = c.opts.eval_class.clone() {
-            let parent = c.opts.eval_parent.clone();
-            c.classes.push(ClassCtx {
-                name: cls,
-                parent,
-                is_trait: false,
-                is_interface: false,
-                is_anon: false,
-                ct_consts: Vec::new(),
+    // SAFETY: `lookup` (and the `ZendCompile` environment holding it) is dropped
+    // before `compile_with_functions` returns, so the erased lifetime never outlives
+    // `functions`.
+    let fn_ptr: *const (dyn FunctionTable + 'static) =
+        unsafe { std::mem::transmute::<*const dyn FunctionTable, _>(functions) };
+    let sp = opts.special_builtins;
+    let has_sprintf = opts.sprintf_builtin;
+    let has_array_map = opts.array_map_builtin;
+    let has_strlen = opts.strlen_builtin;
+    let lookup = crate::zend_compile::InternalLookup(Rc::new(move |lc: &[u8]| {
+        // SAFETY: `functions` outlives this call.
+        if let Some(info) = unsafe { (*fn_ptr).find(lc) } {
+            let ref_modes: Vec<(bool, bool)> = (0..info.num_params as usize)
+                .map(|i| (info.sends_by_ref(i), false))
+                .collect();
+            return Some(crate::zend_compile::Internal {
+                refused: false,
+                any_by_ref: info.by_ref != 0,
+                deprecated: false,
+                required: info.required,
+                variadic: info.variadic,
+                ref_modes,
+                names: info.param_names.to_vec(),
             });
         }
-        let mut f = Box::new(FnCtx::new(FnKind::Main));
-        f.line = program.statements.first().map_or(1, |s| s.span.line);
-        f.decls = Some(c.decls.clone());
-        c.fns.push(f);
-        c
-    }
-
-    /// Closes the main op array and returns the unit.
-    fn finish_unit(mut self) -> CResult<CompiledUnit> {
-        let c = &mut self;
-        let line = c.f().line;
-        let one = c.lit(Value::Int(1));
-        c.f().line = line;
-        c.emit(Op::Return { val: one });
-        let f = c.fns.pop().expect("main fn ctx");
-        let code = c.finish_fn(f)?;
-        let main = Rc::new(UserFunction {
-            name: ZStr::empty(),
-            params: Vec::new(),
+        let present = special_builtin_bit(lc).is_some_and(|b| sp & b != 0)
+            || (has_sprintf && lc == b"sprintf")
+            || (has_array_map && lc == b"array_map")
+            || (has_strlen && lc == b"strlen");
+        present.then(|| crate::zend_compile::Internal {
+            refused: false,
+            any_by_ref: false,
+            deprecated: false,
             required: 0,
-            return_type: None,
-            flags: 0,
-            code: crate::opcode::Code::shared(code),
-            line_start: 1,
-            line_end: 0,
-            doc_comment: None,
-            statics: std::cell::RefCell::new(Vec::new()),
-            uses: Vec::new(),
-            class_name: None,
-            attributes: Vec::new(),
-            hook_prop: None,
-            call_shape: crate::func::CallShape::default(),
-        });
-        Ok(CompiledUnit {
-            main,
-            hoisted_functions: std::mem::take(&mut c.hoisted_functions),
-            hoisted_classes: std::mem::take(&mut c.hoisted_classes),
-            decls: c.decls.clone(),
-            warnings: std::mem::take(&mut c.warnings),
-            anon_end: c.anon_counter,
-            meta: UnitMeta::default(),
-            in_script_cache: std::cell::Cell::new(false),
+            variadic: false,
+            ref_modes: Vec::new(),
+            names: Vec::new(),
         })
-    }
-}
-
-impl Compiler<'_> {
-    /// The current function context.
-    pub(crate) fn f(&mut self) -> &mut FnCtx {
-        self.fns.last_mut().expect("function context")
-    }
-
-    pub(crate) fn fref(&self) -> &FnCtx {
-        self.fns.last().expect("function context")
-    }
-
-    /// The `Op::UserOpcode` before an instruction implementing `opcode`,
-    /// when that Zend opcode has a user handler.
-    pub(crate) fn user_opcode_hook(&mut self, opcode: &'static str) {
-        if self.opts.user_opcodes.contains(&opcode) {
-            let name = self.lit_str(opcode.as_bytes());
-            self.emit(Op::UserOpcode { opcode: name });
-        }
-    }
-
-    pub(crate) fn emit(&mut self, op: Op) -> usize {
-        let f = self.f();
-        let line = f.line;
-        f.ops.push(op);
-        f.lines.push(line);
-        f.ops.len() - 1
-    }
-
-    pub(crate) fn here(&mut self) -> Label {
-        u32::try_from(self.f().ops.len()).unwrap_or(u32::MAX)
-    }
-
-    pub(crate) fn tmp(&mut self) -> u32 {
-        let f = self.f();
-        f.num_tmps += 1;
-        f.num_tmps - 1
-    }
-
-    pub(crate) fn lit(&mut self, v: Value) -> Operand {
-        Operand::Lit(self.lit_idx(v))
-    }
-
-    pub(crate) fn lit_idx(&mut self, v: Value) -> u32 {
-        let f = self.f();
-        let v = match v.into_owned() {
-            Owned::Str(s) => {
-                if let Some(i) = f.lit_strs.get(s.as_bytes(), &f.literals) {
-                    return i;
-                }
-                // `zend_insert_literal` -> `zval_make_interned_string`: a
-                // literal nothing else holds becomes the interned instance
-                // itself, without a copy.
-                let s = s.into_interned();
-                let i = u32::try_from(f.literals.len()).unwrap_or(u32::MAX);
-                f.lit_strs.insert(&s, i, &f.literals);
-                f.literals.push(Value::Str(s));
-                return i;
-            }
-            Owned::Array(mut a) => {
-                intern_array_strings(&mut a);
-                Value::Array(a)
-            }
-            other => Value::from(other),
-        };
-        f.literals.push(v);
-        u32::try_from(f.literals.len() - 1).unwrap_or(u32::MAX)
-    }
-
-    /// The literal operand of a string given as bytes: interned straight
-    /// from them, without first building a string that interning would
-    /// often find already there and throw away.
-    pub(crate) fn lit_bytes(&mut self, s: impl AsRef<[u8]>) -> Operand {
-        Operand::Lit(self.lit_str(s.as_ref()))
-    }
-
-    pub(crate) fn lit_str(&mut self, s: &[u8]) -> u32 {
-        let f = self.f();
-        if let Some(i) = f.lit_strs.get(s, &f.literals) {
-            return i;
-        }
-        self.lit_idx(Value::Str(ZStr::intern(s)))
-    }
-
-    pub(crate) fn cv(&mut self, name: &[u8]) -> u32 {
-        let f = self.f();
-        if let Some(i) = f.find_cv(name) {
-            return i;
-        }
-        let i = u32::try_from(f.cv_names.len()).unwrap_or(u32::MAX);
-        f.cv_names.push(ZStr::from(name));
-        match &mut f.cv_map {
-            Some(m) => {
-                m.insert(name.to_vec(), i);
-            }
-            None if f.cv_names.len() > CV_SCAN => {
-                let m = f
-                    .cv_names
-                    .iter()
-                    .zip(0u32..)
-                    .map(|(n, j)| (n.as_bytes().to_vec(), j))
-                    .collect();
-                f.cv_map = Some(m);
-            }
-            None => {}
-        }
-        i
-    }
-
-    /// `zend_try_compile_cv` with `BP_VAR_R` (`Zend/zend_compile.c`):
-    /// reading the CV `$http_response_header` before this op array has
-    /// assigned it raises the compile-time deprecation.
-    pub(crate) fn note_cv_read(&mut self, name: &[u8], line: u32) {
-        if name == b"http_response_header" {
-            self.http_response_header_read(line);
-        }
-    }
-
-    #[cold]
-    fn http_response_header_read(&mut self, line: u32) {
-        if !self.f().http_response_header_assigned {
-            self.push_http_response_header_deprecation(line);
-        }
-    }
-
-    /// `zend_try_compile_cv` with `BP_VAR_W` and `zend_compile_params`:
-    /// writing `$http_response_header` silences later reads in this op
-    /// array.
-    pub(crate) fn note_cv_write(&mut self, name: &[u8]) {
-        if name == b"http_response_header" {
-            self.f().http_response_header_assigned = true;
-        }
-    }
-
-    /// The read side of a compiled place: a CV base goes through
-    /// [`Self::note_cv_read`], and a `${'http_response_header'}` base with
-    /// a constant name always warns (`zend_compile_simple_var_no_cv`).
-    pub(crate) fn note_place_read(&mut self, p: &Place, line: u32) {
-        match p.base {
-            PlaceBase::Cv(i) => {
-                let is_hrh = self
-                    .fref()
-                    .cv_names
-                    .get(i as usize)
-                    .is_some_and(|n| n.as_bytes() == b"http_response_header");
-                if is_hrh {
-                    self.http_response_header_read(line);
-                }
-            }
-            PlaceBase::VarVar(Operand::Lit(i)) => {
-                let is_hrh = matches!(
-                    self.fref().literals.get(i as usize).map(Value::kind),
-                    Some(Kind::Str(s)) if s.as_bytes() == b"http_response_header"
-                );
-                if is_hrh {
-                    self.push_http_response_header_deprecation(line);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[cold]
-    fn push_http_response_header_deprecation(&mut self, line: u32) {
-        self.warnings.push((
-            8192,
-            "The predefined locally scoped $http_response_header variable is deprecated, call http_get_last_response_headers() instead".to_string(),
-            line,
-        ));
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn has_cv(&self, name: &[u8]) -> bool {
-        self.fref().find_cv(name).is_some()
-    }
-
-    pub(crate) fn place(&mut self, p: Place) -> PlaceId {
-        let f = self.f();
-        f.places.push(p);
-        u32::try_from(f.places.len() - 1).unwrap_or(u32::MAX)
-    }
-
-    /// Patches the jump target of op `at` to `target`.
-    pub(crate) fn patch(&mut self, at: usize, target: Label) {
-        let op = &mut self.f().ops[at];
-        match op {
-            Op::Jmp(t)
-            | Op::JmpZ(_, t)
-            | Op::JmpNz(_, t)
-            | Op::JmpZEx { target: t, .. }
-            | Op::JmpNzEx { target: t, .. }
-            | Op::JmpSet { target: t, .. }
-            | Op::Coalesce { target: t, .. }
-            | Op::JmpNull { target: t, .. }
-            | Op::New { skip: t, .. }
-            | Op::RecvInit { skip: t, .. }
-            | Op::BindStatic { skip: t, .. }
-            | Op::FastCall { target: t, .. }
-            | Op::FeReset { end: t, .. }
-            | Op::FeFetch { end: t, .. }
-            | Op::Catch { next: t, .. }
-            | Op::AssertCheck { skip: t, .. } => *t = target,
-            _ => {}
-        }
-    }
-
-    pub(crate) fn patch_here(&mut self, at: usize) {
-        let h = self.here();
-        self.patch(at, h);
-    }
-
-    /// Turns an operand into one that can be read twice: tmps become
-    /// `TmpKeep`.
-    pub(crate) fn keep(op: Operand) -> Operand {
-        match op {
-            Operand::Tmp(t) => Operand::TmpKeep(t),
-            o => o,
-        }
-    }
-
-    /// Finalises a function context into an op array.
-    #[allow(clippy::too_many_lines)] // the steps of `pass_two`, in its order
-    pub(crate) fn finish_fn(&mut self, mut f: Box<FnCtx>) -> CResult<Rc<OpArray>> {
-        let is_main = f.kind == FnKind::Main;
-        // Resolve gotos.
-        for PendingGoto {
-            at,
-            label,
-            line,
-            loops,
-            unwind,
-        } in std::mem::take(&mut f.gotos)
-        {
-            let Some((target, label_loops)) = f.labels.get(&label) else {
-                return self.err(
-                    format!(
-                        "'goto' to undefined label '{}'",
-                        String::from_utf8_lossy(&label)
-                    ),
-                    line,
-                );
-            };
-            // `zend_check_finally_breakout`.
-            let target_op = *target;
-            let at_op = u32::try_from(at).unwrap_or(u32::MAX);
-            for (e, _) in &f.try_table {
-                let Some((_, fs, fe)) = e.finally else {
-                    continue;
-                };
-                let last = fe.saturating_sub(1);
-                let in_fin = |op: u32| op >= fs && op <= last;
-                if !in_fin(at_op) && in_fin(target_op) {
-                    return self.err("jump into a finally block is disallowed", line);
-                }
-                if in_fin(at_op) && !in_fin(target_op) {
-                    return self.err("jump out of a finally block is disallowed", line);
-                }
-            }
-            // A jump into a loop is not allowed.
-            if !label_loops.iter().all(|l| loops.contains(l)) {
-                return self.err("'goto' into loop or switch statement is disallowed", line);
-            }
-            // `zend_resolve_goto_label`: the loop frees and finally calls of
-            // the constructs the jump stays inside become NOPs.
-            for (op, u) in unwind {
-                let crossed = match u {
-                    GotoUnwind::Loop(id) => !label_loops.contains(&id),
-                    GotoUnwind::Finally(fid) => f
-                        .try_table
-                        .iter()
-                        .find_map(|(e, _)| match e.finally {
-                            Some((id, _, fe)) if id == fid => {
-                                Some(target_op < e.try_start || target_op >= fe)
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or(true),
-                };
-                if !crossed {
-                    f.ops[op] = Op::Nop;
-                }
-            }
-            if let Op::Jmp(t) = &mut f.ops[at] {
-                *t = target_op;
-            }
-        }
-        let mut try_table: Vec<(TryEntry, Label)> = std::mem::take(&mut f.try_table);
-        try_table.sort_by(|a, b| b.0.try_start.cmp(&a.0.try_start));
-        let mut op_array = OpArray {
-            ops: f.ops,
-            lines: f.lines,
-            literals: f.literals,
-            places: f.places,
-            cv_names: f.cv_names,
-            // A file's code keeps one temporary: where an include made by
-            // code on C's ops leaves its value in the old main frame
-            // (`Vm::zend_include`), whether or not the file itself
-            // includes anything (`zend_test_compile_string`'s code may).
-            num_tmps: if is_main {
-                f.num_tmps.max(1)
-            } else {
-                f.num_tmps
-            },
-            num_iters: f.num_iters,
-            num_finally: f.num_finally,
-            num_statics: f.num_statics,
-            static_vars: f.static_vars,
-            try_table: try_table.into_iter().map(|(e, _)| e).collect(),
-            live_tmps: f.live_tmps,
-            dropped_tmps: Vec::new(),
-            filename: self.filename.clone(),
-            strict_types: self.strict_types,
-            decls: f.decls.unwrap_or_else(|| self.empty_decls.clone()),
-            cv_index: std::cell::OnceCell::new(),
-        };
-        // Optimizer passes run when opcache.optimization_level is nonzero
-        // and no user opcode handlers are hooked.
-        let mut reduced_to_literal = false;
-        // (php-src's optimizer runs whatever user opcode handlers are set;
-        // only the handler specialisation below stays off with them.)
-        if self.opts.optimization_level != 0 {
-            let raw_literal = optimizer::dump::returns_literal(&op_array);
-            // Top-level code's CVs are the global symbol table: other
-            // functions reach them through `global`/`$GLOBALS` and included
-            // files share them, so no assignment there is ever dead (php-src
-            // does not remove unused variables of pseudo-main code).
-            let level = if is_main {
-                self.opts.optimization_level & !optimizer::PASS_13
-            } else {
-                self.opts.optimization_level
-            };
-            // The callees a compiled name is certain to reach: a finalized
-            // top-level function of this file, or an internal function (a
-            // user function of another file may be another one when the
-            // compiled code runs again).
-            let (file_functions, declared) = (&self.known_functions, self.functions);
-            let known = |lc: &[u8]| {
-                file_functions.get(lc).cloned().or_else(|| {
-                    declared
-                        .and_then(|table| table.find(lc))
-                        .filter(|info| info.internal)
-                })
-            };
-            // The functions of this file compiled so far that only return
-            // a literal: their calls are that literal (`zend_try_inline_call`;
-            // a top-level function is declared before the file runs).
-            let (unit_functions, hoisted) = (&self.decls.functions, &self.hoisted_functions);
-            let inline = |lc: &[u8], sent: u32, used: bool| {
-                let own = {
-                    let table = unit_functions.try_borrow().ok()?;
-                    hoisted
-                        .iter()
-                        .filter_map(|&k| table.get(k as usize))
-                        .find(|f| f.name.as_bytes().eq_ignore_ascii_case(lc))
-                        .cloned()
-                };
-                // Else a preloaded function (one of another file).
-                let f = own.or_else(|| declared.and_then(|t| t.preloaded(lc)))?;
-                optimizer::dump::literal_return_value(&f, sent, false, used)
-            };
-            // The top-level classes of this file compiled so far whose
-            // objects do nothing visible when made, written or freed.
-            let (unit_classes, hoisted_classes) = (&self.decls.classes, &self.hoisted_classes);
-            let plain_class = |lc: &[u8]| {
-                let Ok(table) = unit_classes.try_borrow() else {
-                    return false;
-                };
-                hoisted_classes
-                    .iter()
-                    .filter_map(|&k| table.get(k as usize))
-                    .find(|c| c.name.as_bytes().eq_ignore_ascii_case(lc))
-                    .is_some_and(|c| plain_object_class(c))
-            };
-            let ctx = optimizer::OptContext {
-                is_main,
-                bound_cvs: &f.bound_cvs,
-                implicit_binds: f.implicit_binds,
-                scalar_params: &f.scalar_params,
-                sapi_name: self
-                    .opts
-                    .ct_constants
-                    .as_ref()
-                    .and_then(|c| c.get(b"PHP_SAPI")),
-                verifies_return: f.has_return_type && !f.is_generator && !f.returns_ref,
-                known: Some(&known),
-                inline: Some(optimizer::Inliner(&inline)),
-                plain_class: Some(optimizer::ClassCheck(&plain_class)),
-            };
-            optimizer::optimize_op_array_with(&mut op_array, level, &ctx);
-            refresh_static_inits(&mut op_array);
-            reduced_to_literal = !raw_literal && optimizer::dump::returns_literal(&op_array);
-        }
-        // Handler specialisation, last: every jump target is final. A
-        // `zend_set_user_opcode_handler()` hook runs before its generic
-        // opcode, so hooked code keeps the generic ops.
-        if self.opts.user_opcodes.is_empty() {
-            // Without the optimizer, whose own passes send jumps on as
-            // opcache's do and whose dump shows php-src's ops.
-            if self.opts.optimization_level == 0 {
-                let _ = specialise::thread_short_circuits(&mut op_array.ops);
-            }
-            specialise::specialise(&mut op_array.ops, &op_array.places, &op_array.literals);
-            specialise::fuse_frameless_calls(&mut op_array);
-        }
-        // The opcache dump inlines calls of a function only if its compiled
-        // code (not the optimized one) is a literal return.
-        if reduced_to_literal {
-            optimizer::dump::note_reduced_to_literal(&op_array);
-        }
-        // `pass_two`'s `erealloc` of the opcodes (and literals) to their
-        // final count: what was pushed while compiling keeps up to twice
-        // its length, a cost every function of a code base pays for as long
-        // as it is loaded.
-        // (A few spare bytes are not worth the reallocation.)
-        trim(&mut op_array.ops);
-        trim(&mut op_array.lines);
-        trim(&mut op_array.literals);
-        trim(&mut op_array.places);
-        trim(&mut op_array.cv_names);
-        trim(&mut op_array.live_tmps);
-        trim(&mut op_array.static_vars);
-        // (Shared here: returned by value, the 760-byte op array was moved
-        // once more on its way into the `Rc` each caller made.)
-        Ok(Rc::new(op_array))
-    }
-
-    // ------------------------------------------------------------------
-    // Name resolution
-    // ------------------------------------------------------------------
-
-    /// Builds a [`ClassSpec`] from a class name used in an expression.
-    pub(crate) fn class_spec_name(&mut self, name: &Name) -> CResult<ClassSpec> {
-        if name.kind == NameKind::Unqualified {
-            let lc = name.name.to_ascii_lowercase();
-            match lc.as_slice() {
-                b"self" => {
-                    self.check_class_scope("self", name.span.line)?;
-                    return Ok(ClassSpec::SelfClass);
-                }
-                b"parent" => {
-                    self.check_class_scope("parent", name.span.line)?;
-                    return Ok(ClassSpec::Parent);
-                }
-                b"static" => {
-                    self.check_class_scope("static", name.span.line)?;
-                    return Ok(ClassSpec::Static);
-                }
-                _ => {}
-            }
-        }
-        let resolved = self.resolve_class_name(name);
-        let l = self.lit_str(&resolved);
-        Ok(ClassSpec::Named(l))
-    }
-
-    /// The compile-time `self`/`parent`/`static` check of a class
-    /// reference. Constant expressions (parameter defaults, constant and
-    /// property initializers) defer it to evaluation: the
-    /// `zend_compile_const_expr_*` helpers for `new` and `X::C` do not call
-    /// `zend_ensure_valid_class_fetch_type()`.
-    fn check_class_scope(&self, what: &str, line: u32) -> CResult<()> {
-        if self.in_const_expr() {
-            return Ok(());
-        }
-        self.ensure_valid_class_fetch(what, line)
-    }
-
-    /// Whether the code being compiled is a constant expression evaluated
-    /// by `zend_ast_evaluate_ex` (not a closure body inside one).
-    pub(crate) fn in_evaluated_const_expr(&self) -> bool {
-        self.fref().kind == FnKind::ConstExpr || self.inline_const_depth == self.fns.len()
-    }
-
-    pub(crate) fn class_spec(&mut self, cref: &ast::ClassRef) -> CResult<ClassSpec> {
-        match cref {
-            ast::ClassRef::Name(n) => self.class_spec_name(n),
-            ast::ClassRef::Expr(e) => {
-                // `zend_compile_class_ref`: a class reference that compiles
-                // to a constant other than a string is "Illegal class name".
-                if !matches!(
-                    self.try_fold(e).map(Value::into_owned),
-                    None | Some(Owned::Str(_))
-                ) {
-                    return self.err("Illegal class name", e.span.line);
-                }
-                let op = self.compile_expr(e)?;
-                Ok(ClassSpec::Dyn(op))
-            }
-        }
-    }
-
-    /// Compiles a constant expression into a [`ConstExpr`].
-    pub(crate) fn const_expr(&mut self, e: &ast::Expr) -> CResult<ConstExpr> {
-        if let Some(v) = self.try_fold(e) {
-            let v = match v.into_owned() {
-                Owned::Str(s) => Value::Str(s.into_interned()),
-                Owned::Array(mut a) => {
-                    intern_array_strings(&mut a);
-                    Value::Array(a)
-                }
-                other => Value::from(other),
-            };
-            return Ok(ConstExpr::Value(v));
-        }
-        let mut f = Box::new(FnCtx::new(FnKind::ConstExpr));
-        f.line = e.span.line;
-        self.fns.push(f);
-        self.active_fn.push(ActiveFn {
-            kind: FnKind::ConstExpr,
-            func_name: ZStr::empty(),
-            method_name: ZStr::empty(),
-        });
-        let r = self.compile_expr(e);
-        let r = match r {
-            Ok(op) => {
-                self.emit(Op::Return { val: op });
-                Ok(())
-            }
-            Err(err) => Err(err),
-        };
-        self.active_fn.pop();
-        let f = self.fns.pop().expect("const expr ctx");
-        r?;
-        let code = Code::shared(self.finish_fn(f)?);
-        // Its form on C's ops, which evaluates it (`Vm::eval_const_expr`:
-        // the old interpreter is off).
-        if let Some(oa) = self.zend_const_expr(e) {
-            let _ = code.zend.set(oa);
-        }
-        Ok(ConstExpr::Code(code))
-    }
-
-    /// A constant expression compiled to C's ops
-    /// ([`crate::zend_compile::ZendCompile::compile_const_expr`]) with the
-    /// names in effect here; `None` when it uses what is not ported yet.
-    fn zend_const_expr(&self, e: &ast::Expr) -> Option<Box<crate::zend_execute::OpArray>> {
-        let pairs = |m: &FxMap<Vec<u8>, Vec<u8>>| -> Rc<Vec<(Vec<u8>, Vec<u8>)>> {
-            Rc::new(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        };
-        let ns = crate::zend_compile::NsCtx {
-            current: (!self.namespace.is_empty()).then(|| self.namespace.clone()),
-            imports: pairs(&self.class_uses),
-            imports_function: pairs(&self.fn_uses),
-            imports_const: pairs(&self.const_uses),
-        };
-        let class = self.classes.last().map(|c| (c.name.clone(), c.is_trait));
-        // `CG(active_op_array)` where the expression is compiled: a
-        // parameter's default is in its function's, a class member's in
-        // the code around the class (`zend_try_ct_eval_magic_const`:
-        // `__FUNCTION__` its name; `__METHOD__` the method's
-        // `Class::name`, a function's or a closure's name, nothing in a
-        // class body outside a method).
-        let (fn_name, method_const) = {
-            let f = self.fns.iter().rev().find(|f| f.kind != FnKind::ConstExpr);
-            let in_class_body = !self.in_param_default && self.classes.last().is_some();
-            match f.map(|f| (f.kind, f)) {
-                Some((FnKind::Method, f)) => {
-                    let m = f.method_name.clone();
-                    let full = match self.classes.last() {
-                        Some(c) if !in_class_body => {
-                            let mut v = c.name.as_bytes().to_vec();
-                            v.extend_from_slice(b"::");
-                            v.extend_from_slice(m.as_bytes());
-                            ZStr::from(v)
-                        }
-                        _ => ZStr::empty(),
-                    };
-                    (m, full)
-                }
-                Some((FnKind::Function | FnKind::Closure, f)) => {
-                    let n = f.func_name.clone();
-                    let m = if in_class_body {
-                        ZStr::empty()
-                    } else {
-                        n.clone()
-                    };
-                    (n, m)
-                }
-                _ => (ZStr::empty(), ZStr::empty()),
-            }
-        };
-        crate::zend_compile::reset_unsupported();
-        let refused = |what: &str| {
-            crate::include::zend_ops_log(&format!(
-                "{}\tconstexpr\tline {}\tsite {}\t{what}",
-                self.filename.to_string_lossy(),
-                crate::zend_compile::unsupported_line().max(e.span.line),
+    }));
+    let path = opts.filename.clone();
+    let opt_level = opts.optimization_level;
+    let anon_base = opts.anon_base;
+    let assertions = opts.assertions;
+    let ct_constants = opts.ct_constants.clone();
+    crate::include::compile_standalone_core(
+        program,
+        &source,
+        &path,
+        &opts,
+        false,
+        opt_level,
+        anon_base,
+        assertions,
+        Some(lookup),
+        ct_constants,
+        None,
+        None,
+    )
+    .unwrap_or_else(|| {
+        let line = crate::zend_compile::unsupported_line();
+        Err(CompileError::new(
+            format!(
+                "Unsupported syntax in compiler ({}): {}",
                 crate::zend_compile::unsupported_site(),
-            ));
-        };
-        // A closure in the expression (`zend_compile_const_expr_closure`):
-        // its declaration is in the file's table by now, found by the byte
-        // it starts at.
-        let closure_decl = {
-            let decls = self.decls.clone();
-            crate::zend_compile::ClosureDeclLookup(Rc::new(move |start: u32| {
-                let i = decls
-                    .closure_starts
-                    .borrow()
-                    .iter()
-                    .find(|(s, _)| *s == start)
-                    .map(|&(_, i)| i)?;
-                let funcs = decls.functions.borrow();
-                let f = funcs.get(i as usize)?;
-                let uses = f
-                    .uses
-                    .iter()
-                    .map(|u| (u.name.as_bytes().to_vec(), u.by_ref, u.implicit))
-                    .collect();
-                Some((i, uses, f.name.clone()))
-            }))
-        };
-        let Ok(c) = crate::zend_compile::ZendCompile::compile_const_expr(
-            e,
-            ns,
-            self.filename.clone(),
-            class,
-            self.strict_types,
-            Some(closure_decl),
-            // `zend_is_scope_known`: not in a closure, which can be bound
-            // to another scope (its attributes' `self` is the bound one).
-            self.closure_depth > 0,
-            // `CG(context).active_property_info_name` (`__PROPERTY__`).
-            self.hook_prop.as_deref().map(ZStr::from),
-            fn_name.clone(),
-            method_const,
-        ) else {
-            refused(&crate::zend_compile::unsupported_what());
-            return None;
-        };
-        let mut nested = Vec::new();
-        let Some(mut oa) = crate::zend_execute::build_op_array(c, &self.filename, &mut nested)
-        else {
-            refused("no handler");
-            return None;
-        };
-        // The closures' op arrays, compiled with the expression, are their
-        // declarations' (the file's table, which the expression's
-        // `ZEND_DECLARE_LAMBDA_FUNCTION` reads).
-        if !nested.is_empty() {
-            for (key, f) in nested {
-                let Some(idx) = crate::zend_compile::closure_key_index(&key) else {
-                    refused("a function in a constant expression");
-                    return None;
-                };
-                crate::zend_execute::attach_closure_body(Some(&self.decls), idx, f);
-            }
-            oa.decls = Some(self.decls.clone());
-        }
-        Some(oa)
-    }
-
-    /// The declaration table of the op array being compiled, created on
-    /// its first declaration.
-    pub(crate) fn current_decls(&mut self) -> Rc<DeclTable> {
-        self.f()
-            .decls
-            .get_or_insert_with(|| Rc::new(DeclTable::default()))
-            .clone()
-    }
-
-    /// Whether `table` is a nested op array's, whose declarations are also
-    /// listed in the unit's table ([`Compiler::decls`]).
-    fn is_nested_table(&self, table: &Rc<DeclTable>) -> bool {
-        !Rc::ptr_eq(table, &self.decls)
-    }
-
-    /// Registers a class declaration of the current op array; returns its
-    /// index in that op array's table.
-    pub(crate) fn add_class(&mut self, decl: ClassDecl) -> u32 {
-        let table = self.current_decls();
-        let decl = Rc::new(decl);
-        if self.is_nested_table(&table) {
-            self.decls.classes.borrow_mut().push(decl.clone());
-        }
-        let mut cs = table.classes.borrow_mut();
-        cs.push(decl);
-        u32::try_from(cs.len() - 1).unwrap_or(u32::MAX)
-    }
-
-    /// Registers a function or closure declared in the current op array;
-    /// returns its index in that op array's table.
-    pub(crate) fn add_function(&mut self, f: UserFunction) -> u32 {
-        let table = self.current_decls();
-        let f = Rc::new(f);
-        if self.is_nested_table(&table) {
-            self.decls.functions.borrow_mut().push(f.clone());
-        }
-        let mut fs = table.functions.borrow_mut();
-        fs.push(f);
-        u32::try_from(fs.len() - 1).unwrap_or(u32::MAX)
-    }
-
-    /// Records the class just added (the file's last) as the anonymous
-    /// class starting at byte `start` ([`DeclTable::anon_class_starts`]).
-    pub(crate) fn note_anon_class_start(&mut self, start: u32) {
-        let n = self.decls.classes.borrow().len();
-        if let Some(i) = n.checked_sub(1).and_then(|i| u32::try_from(i).ok()) {
-            self.decls.anon_class_starts.borrow_mut().push((start, i));
-        }
-    }
-
-    /// Records the closure just added (the file's last function) as the
-    /// one starting at byte `start` ([`DeclTable::closure_starts`]).
-    pub(crate) fn note_closure_start(&mut self, start: u32) {
-        let n = self.decls.functions.borrow().len();
-        if let Some(i) = n.checked_sub(1).and_then(|i| u32::try_from(i).ok()) {
-            self.decls.closure_starts.borrow_mut().push((start, i));
-        }
-    }
-}
-
-/// Gives back `v`'s spare capacity when it is at least 64 bytes.
-fn trim<T>(v: &mut Vec<T>) {
-    if (v.capacity() - v.len()) * std::mem::size_of::<T>() >= 64 {
-        v.shrink_to_fit();
-    }
+                crate::zend_compile::unsupported_what()
+            ),
+            line,
+            Vec::new(),
+        ))
+    })
 }
 
 /// Whether a folded array holds an empty or one-byte string that is not
@@ -1735,18 +611,11 @@ fn has_uninterned_strings(a: &php_runtime::ZArray) -> bool {
 }
 
 /// The scanner makes empty and one-byte string literals the shared
-/// interned `ZSTR_EMPTY_ALLOC()` / `ZSTR_CHAR(c)` (`zend_scan_escape_string`);
-/// a compile-time array keeps those zvals (`zend_try_ct_eval_array`), so
-/// `debug_zval_dump()` shows them "interned" (longer strings are not).
+/// interned `ZSTR_EMPTY_ALLOC()` / `ZSTR_CHAR(c)`.
 pub(crate) fn intern_array_strings(a: &mut php_runtime::ZArray) {
     if !has_uninterned_strings(a) {
         return;
     }
-    // The keys of a compile-time array are interned strings, as every
-    // string the compiler keeps is (php-src builds the array from the
-    // AST's interned strings): `$a['key']`, whose literal is interned as
-    // well, then finds its bucket by pointer. Without it every such
-    // lookup compared the bytes.
     let table = a.make_mut();
     table.intern_str_keys();
     for (_, v) in table.iter_mut() {
@@ -1754,60 +623,6 @@ pub(crate) fn intern_array_strings(a: &mut php_runtime::ZArray) {
             KindMut::Str(mut s) if s.len() <= 1 && !s.is_interned() => *s = s.interned(),
             KindMut::Array(mut inner) => intern_array_strings(&mut inner),
             _ => {}
-        }
-    }
-}
-
-/// Whether objects of the class `c` do nothing visible when made,
-/// written through dynamic properties or freed: a plain `class` with no
-/// parent, interface or trait, no constructor, destructor or property
-/// magic, no declared property, and dynamic properties allowed
-/// (`#[AllowDynamicProperties]`).
-fn plain_object_class(c: &ClassDecl) -> bool {
-    use crate::class::cflags;
-    const MAGIC: &[&[u8]] = &[
-        b"__construct",
-        b"__destruct",
-        b"__get",
-        b"__set",
-        b"__isset",
-        b"__unset",
-    ];
-    c.kind == crate::class::ClassKind::Class
-        && c.flags & (cflags::ABSTRACT | cflags::READONLY | cflags::ANON) == 0
-        && c.parent.is_none()
-        && c.interfaces.is_empty()
-        && c.traits.is_empty()
-        && c.props.is_empty()
-        && !c.methods.iter().any(|m| {
-            MAGIC
-                .iter()
-                .any(|n| m.name.as_bytes().eq_ignore_ascii_case(n))
-        })
-        && c.attributes.iter().any(|a| {
-            a.name
-                .as_bytes()
-                .eq_ignore_ascii_case(b"AllowDynamicProperties")
-        })
-}
-
-/// Records in [`OpArray::static_vars`] the constant initializers that the
-/// optimizer folded into a literal `InitStatic` operand, so reflection shows
-/// the value the declaration will assign.
-fn refresh_static_inits(op_array: &mut OpArray) {
-    for op in &op_array.ops {
-        if let Op::InitStatic {
-            idx,
-            val: Operand::Lit(l),
-            ..
-        } = op
-        {
-            if let (Some(d), Some(v)) = (
-                op_array.static_vars.get_mut(*idx as usize),
-                op_array.literals.get(*l as usize),
-            ) {
-                d.init = Some(v.clone());
-            }
         }
     }
 }

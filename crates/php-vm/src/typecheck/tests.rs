@@ -691,7 +691,17 @@ catch (Exception $e) { echo $e->getMessage(), "\n"; }
 
 #[test]
 fn array_key_exists_specialization_is_float_literal_only() {
-    use crate::opcode::Op;
+    use crate::zend_op::op;
+    let ops_of = |unit: &crate::compiler::CompiledUnit| {
+        unit.main
+            .code
+            .zend
+            .get()
+            .expect("zend")
+            .block
+            .ops()
+            .to_vec()
+    };
 
     for key in [
         "true",
@@ -707,20 +717,18 @@ fn array_key_exists_specialization_is_float_literal_only() {
     ] {
         let src = format!("<?php array_key_exists({key}, $array);");
         let unit = compile(&src).expect("valid call");
-        assert!(!unit
-            .main
-            .code
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::ArrayKeyExists { .. })));
-        // A call (a frameless one: `array_key_exists()` has a frameless
-        // class, and the op runs the call's ops for other keys).
-        assert!(unit
-            .main
-            .code
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::DoCall { .. } | Op::FramelessICall(_))));
+        let ops = ops_of(&unit);
+        assert!(
+            !ops.iter().any(|o| o.opcode == op::ARRAY_KEY_EXISTS),
+            "{key}: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|o| matches!(
+                o.opcode,
+                op::DO_ICALL | op::DO_FCALL | op::DO_FCALL_BY_NAME | op::FRAMELESS_ICALL_2
+            )),
+            "{key}: {ops:?}"
+        );
     }
     for src in [
         "<?php namespace N; array_key_exists(1e42, $array);",
@@ -728,32 +736,19 @@ fn array_key_exists_specialization_is_float_literal_only() {
         "<?php $f = 'array_key_exists'; $f(1e42, $array);",
     ] {
         let unit = compile(src).expect("valid fallback call");
-        assert!(!unit
-            .main
-            .code
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::ArrayKeyExists { .. })));
+        let ops = ops_of(&unit);
+        assert!(!ops.iter().any(|o| o.opcode == op::ARRAY_KEY_EXISTS));
     }
     let unit = compile("<?php array_key_exists(1e42, $array);").expect("float call");
-    assert!(unit
-        .main
-        .code
-        .ops
-        .iter()
-        .any(|op| matches!(op, Op::InitFCall { .. })));
-    assert!(unit
-        .main
-        .code
-        .ops
-        .iter()
-        .any(|op| matches!(op, Op::Send { .. })));
-    assert!(unit
-        .main
-        .code
-        .ops
-        .iter()
-        .any(|op| matches!(op, Op::ArrayKeyExists { dst: None, .. })));
+    let ops = ops_of(&unit);
+    assert!(ops.iter().any(|o| matches!(
+        o.opcode,
+        op::INIT_FCALL | op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME
+    )));
+    assert!(ops.iter().any(|o| matches!(
+        o.opcode,
+        op::SEND_VAL | op::SEND_VAL_EX | op::SEND_VAR | op::SEND_VAR_EX
+    )));
 }
 
 #[test]

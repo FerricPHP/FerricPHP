@@ -1309,12 +1309,13 @@ impl FrameStack {
             crate::callstats::note_frame(code, kind);
         }
         let idx = self.live;
+        let ntmps = usize::from(kind == FrameKind::Main);
         if idx < self.vec.len() {
             let f = &mut self.vec[idx];
             if f.slots.cvs().len() == code.cv_names.len()
-                && f.slots.tmps().len() == code.num_tmps as usize
-                && f.iters.len() == code.num_iters as usize
-                && f.fins.len() == code.num_finally as usize
+                && f.slots.tmps().len() == ntmps
+                && f.iters.is_empty()
+                && f.fins.is_empty()
             {
                 f.reinit_same_call(code, kind);
             } else {
@@ -4288,9 +4289,9 @@ impl Frame {
     /// sharing them on every call (`VarNames::share`).
     pub(crate) fn reinit_for_call(&mut self, code: &Rc<Code>, kind: FrameKind) {
         debug_assert!(self.slots_released());
-        self.slots.fit_tmps(code.num_tmps as usize);
-        fit_released(&mut self.iters, code.num_iters as usize, || None);
-        fit_released(&mut self.fins, code.num_finally as usize, || FinState::None);
+        self.slots.fit_tmps(usize::from(kind == FrameKind::Main));
+        fit_released(&mut self.iters, 0, || None);
+        fit_released(&mut self.fins, 0, || FinState::None);
         self.slots.fit_cvs(code.cv_names.len());
         self.reinit_same_call(code, kind);
     }
@@ -4320,9 +4321,7 @@ impl Frame {
     /// Creates a frame for `code`.
     pub fn new(code: Rc<Code>, kind: FrameKind) -> Self {
         let ncv = code.cv_names.len();
-        let ntmps = code.num_tmps as usize;
-        let niters = code.num_iters as usize;
-        let nfin = code.num_finally as usize;
+        let ntmps = usize::from(kind == FrameKind::Main);
         Frame {
             slots: FrameSlots::from_vecs(
                 if ntmps == 0 {
@@ -4336,16 +4335,8 @@ impl Frame {
                     (0..ncv).map(|_| CvSlot::new(None)).collect()
                 },
             ),
-            iters: if niters == 0 {
-                Vec::new()
-            } else {
-                (0..niters).map(|_| None).collect()
-            },
-            fins: if nfin == 0 {
-                Vec::new()
-            } else {
-                vec![FinState::None; nfin]
-            },
+            iters: Vec::new(),
+            fins: Vec::new(),
             calls: Vec::with_capacity(4),
             call_info: std::cell::Cell::new(0),
             args: Vec::with_capacity(8),
@@ -4384,19 +4375,9 @@ impl Frame {
         cv as usize
     }
 
-    /// Looks at compiled variable `cv` in place (php-src's `EX_VAR(cv)`):
-    /// `read` gets the slot's value (`None` = undefined), and what it
-    /// returns cannot borrow from it.
-    #[inline(always)]
-    #[allow(clippy::inline_always)]
-    pub(crate) fn peek_cv<R>(&self, cv: u32, read: impl FnOnce(Option<&Value>) -> R) -> R {
-        let idx = cv as usize;
-        read(self.slots.cvs().get(idx).and_then(CvSlot::get))
-    }
-
     /// The current line.
     pub fn line(&self) -> u32 {
-        self.code.line(self.ip.saturating_sub(1))
+        0
     }
 }
 
@@ -5313,7 +5294,6 @@ mod tests {
         let empty = Code::new(OpArray::default());
         let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a"), ZStr::from("b")],
-            num_tmps: 3,
             ..OpArray::default()
         });
         let mut stack = super::FrameStack::new();
@@ -5342,7 +5322,7 @@ mod tests {
         let idx = stack.push_in_place(&code, FrameKind::Function);
         assert_eq!(idx, 0);
         assert_eq!(stack.vec[0].slots.cvs().len(), 2);
-        assert_eq!(stack.vec[0].slots.tmps().len(), 3);
+        assert_eq!(stack.vec[0].slots.tmps().len(), 0);
     }
 
     #[test]
@@ -5419,11 +5399,10 @@ mod tests {
         let empty = Code::new(OpArray::default());
         let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a")],
-            num_tmps: 2,
             ..OpArray::default()
         });
         let mut stack = super::FrameStack::new();
-        stack.push_in_place(&code, FrameKind::Function);
+        stack.push_in_place(&code, FrameKind::Main);
         stack.release_top(&empty);
         stack.push_builtin(&empty);
         assert!(stack.vec[0].slots.tmps.capacity() > 0);
@@ -5442,19 +5421,15 @@ mod tests {
         let empty = Code::new(OpArray::default());
         let big = crate::opcode::Code::new(OpArray {
             cv_names: ["a", "b", "c", "d"].map(ZStr::from).to_vec(),
-            num_tmps: 6,
-            num_iters: 2,
-            num_finally: 1,
             ..OpArray::default()
         });
         let small = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("x")],
-            num_tmps: 2,
             ..OpArray::default()
         });
         let mut f = Frame::new_pooled(empty.clone());
         for round in 0..3 {
-            f.reinit_for_call(&big, FrameKind::Function);
+            f.reinit_for_call(&big, FrameKind::Main);
             assert_eq!(
                 (
                     f.slots.cvs().len(),
@@ -5462,12 +5437,12 @@ mod tests {
                     f.iters.len(),
                     f.fins.len()
                 ),
-                (4, 6, 2, 1)
+                (4, 1, 0, 0)
             );
             assert!(f.slots_released());
             let tmps_at = f.slots.tmps.as_ptr();
             let s = ZStr::from(format!("v{round}").as_str());
-            f.slots.tmps[5] = Value::Str(s.clone());
+            f.slots.tmps[0] = Value::Str(s.clone());
             f.slots.cvs[3].set(Some(Value::Str(s.clone())));
             f.clear_for_reuse(&empty);
             assert_eq!(s.refcount(), 1);
@@ -5480,7 +5455,7 @@ mod tests {
                     f.iters.len(),
                     f.fins.len()
                 ),
-                (1, 2, 0, 0)
+                (1, 0, 0, 0)
             );
             assert_eq!(f.slots.tmps.as_ptr(), tmps_at);
             assert!(f.slots_released());
@@ -5516,17 +5491,14 @@ mod tests {
         let empty = Code::new(OpArray::default());
         let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a"), ZStr::from("b")],
-            num_tmps: 3,
-            num_iters: 1,
-            num_finally: 1,
             ..OpArray::default()
         });
         let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code, FrameKind::Function);
-        assert_eq!(f.slots.tmps().len(), 3);
-        assert_eq!(f.iters.len(), 1);
-        assert_eq!(f.fins.len(), 1);
-        assert_eq!(f.kind, FrameKind::Function);
+        f.reinit_for_call(&code, FrameKind::Main);
+        assert_eq!(f.slots.tmps().len(), 1);
+        assert_eq!(f.iters.len(), 0);
+        assert_eq!(f.fins.len(), 0);
+        assert_eq!(f.kind, FrameKind::Main);
         assert!(Rc::ptr_eq(&f.code, &code));
         // `reinit_for_user` fills CVs as undefined.
         f.clear_for_pool(&empty);
@@ -5540,11 +5512,10 @@ mod tests {
         let empty = Code::new(OpArray::default());
         let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a")],
-            num_tmps: 1,
             ..OpArray::default()
         });
         let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_user(code.clone(), FrameKind::Function);
+        f.reinit_for_user(code.clone(), FrameKind::Main);
         // Longer than 7 bytes: a counted block (a shorter string is kept in
         // its handle and has no count to watch).
         let s = ZStr::from("a counted value");

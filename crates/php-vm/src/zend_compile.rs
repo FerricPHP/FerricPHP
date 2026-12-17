@@ -2503,7 +2503,7 @@ impl ZendCompile {
                 let mut returns_function = false;
                 let v = match value {
                     Some(v) if self.returns_ref => {
-                        if crate::compiler::expr::contains_nullsafe(v) {
+                        if crate::compiler::contains_nullsafe(v) {
                             return Err(cerr(
                                 "Cannot take reference of a nullsafe chain",
                                 v.span.line,
@@ -3107,7 +3107,13 @@ impl ZendCompile {
                     }),
                     value: msg,
                 },
-                // (The compile error is the old compiler's.)
+                ArgKind::Unpack(_) => {
+                    return Err(CompileFail::Error(crate::compiler::CompileError::new(
+                        "Cannot use positional argument after argument unpacking",
+                        a.span.line,
+                        Vec::new(),
+                    )));
+                }
                 _ => return Err(unsup()),
             };
             with_msg = args.clone();

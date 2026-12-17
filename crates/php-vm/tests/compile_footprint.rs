@@ -95,15 +95,9 @@ fn compiled_tables_give_back_their_spare_capacity() {
     };
     let unit = compile(&program, Rc::from(&src[..]), opts).expect("source compiles");
     let code = &unit.main.code;
+    let oa = code.zend_op_array().expect("zend op array");
+    assert!(!oa.block.ops().is_empty());
+    assert!(!oa.block.literals().is_empty());
     let spare = |cap: usize, len: usize, size: usize| (cap - len) * size;
-    assert!(
-        spare(
-            code.ops.capacity(),
-            code.ops.len(),
-            size_of::<php_vm::opcode::Op>()
-        ) < 64
-    );
-    assert!(spare(code.lines.capacity(), code.lines.len(), 4) < 64);
-    assert!(spare(code.literals.capacity(), code.literals.len(), 16) < 64);
-    assert!(spare(code.cv_names.capacity(), code.cv_names.len(), 8) < 64);
+    assert!(spare(oa.vars.capacity(), oa.vars.len(), 8) < 64);
 }

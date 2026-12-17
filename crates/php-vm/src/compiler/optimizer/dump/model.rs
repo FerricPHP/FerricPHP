@@ -169,21 +169,6 @@ impl ZLine {
         self
     }
 
-    /// Sets a VAR result.
-    pub(crate) fn v(mut self, t: u32) -> Self {
-        self.res = Z::Tmp(t);
-        self.res_var = true;
-        self
-    }
-
-    /// Sets a TMP result when there is one.
-    pub(crate) fn ot(self, t: Option<u32>) -> Self {
-        match t {
-            Some(t) => self.t(t),
-            None => self,
-        }
-    }
-
     /// Sets the result operand.
     pub(crate) fn r(mut self, z: Z) -> Self {
         self.res = z;
@@ -193,12 +178,6 @@ impl ZLine {
     /// Sets the printed extended value.
     pub(crate) fn x(mut self, s: impl Into<String>) -> Self {
         self.ext = s.into();
-        self
-    }
-
-    /// Sets the jump target printed after the operands.
-    pub(crate) fn j(mut self, z: Z) -> Self {
-        self.ext_jmp = Some(z);
         self
     }
 

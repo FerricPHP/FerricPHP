@@ -214,40 +214,20 @@ impl<'w> Encoder<'w> {
         // The run-time caches are the thread's (`Code`), not encoded.
         let data: &OpArray = code;
         let OpArray {
-            ops,
-            lines,
-            literals,
-            places,
             cv_names,
-            num_tmps,
-            num_iters,
-            num_finally,
             num_statics,
             static_vars,
-            try_table,
-            live_tmps,
             filename,
             strict_types,
             decls,
-            dropped_tmps,
             cv_index: _,
         } = data;
-        ops.encode(self.w)?;
-        lines.encode(self.w)?;
-        literals.encode(self.w)?;
-        places.encode(self.w)?;
         cv_names.encode(self.w)?;
-        self.w.u32(*num_tmps);
-        self.w.u32(*num_iters);
-        self.w.u32(*num_finally);
         self.w.u32(*num_statics);
         static_vars.encode(self.w)?;
-        try_table.encode(self.w)?;
-        live_tmps.encode(self.w)?;
         self.w.zstr(filename);
         self.w.bool(*strict_types);
         self.table(decls);
-        dropped_tmps.encode(self.w)?;
         // Its op array on C's ops, which opcache keeps with the script.
         match code.zend.get() {
             None => self.w.u8(0),
@@ -750,23 +730,13 @@ impl<'r, 'a> Decoder<'r, 'a> {
         if let Some(c) = self.code.lookup(id)? {
             return Ok(c);
         }
-        let mut code = OpArray {
-            ops: Vec::decode(self.r)?,
-            lines: Vec::decode(self.r)?,
-            literals: Vec::decode(self.r)?,
-            places: Vec::decode(self.r)?,
+        let code = OpArray {
             cv_names: Vec::decode(self.r)?,
-            num_tmps: self.r.u32()?,
-            num_iters: self.r.u32()?,
-            num_finally: self.r.u32()?,
             num_statics: self.r.u32()?,
             static_vars: Vec::decode(self.r)?,
-            try_table: Vec::decode(self.r)?,
-            live_tmps: Vec::decode(self.r)?,
             filename: self.r.zstr()?,
             strict_types: self.r.bool()?,
             decls: self.table()?,
-            dropped_tmps: Vec::decode(self.r)?,
             cv_index: std::cell::OnceCell::new(),
         };
         let zend = match self.r.u8()? {
@@ -774,12 +744,6 @@ impl<'r, 'a> Decoder<'r, 'a> {
             1 => Some(self.zend_op_array()?),
             _ => return Err(DecodeError("invalid option tag")),
         };
-        if code.lines.len() != code.ops.len() {
-            return Err(DecodeError("line table does not match ops"));
-        }
-        if !references_in_range(&mut code) {
-            return Err(DecodeError("operand or jump target out of range"));
-        }
         let code = self.code.fill(id, Code::new(code));
         match zend {
             // Its function's static variables: attached with the function.
@@ -1409,33 +1373,17 @@ pub(super) fn zend_ops_in_range(
     })
 }
 
-/// Whether every operand and jump target of `code` refers to something it
-/// has: a literal, a compiled variable, a temporary or an instruction. The
-/// checksum catches a damaged entry, not one written inconsistently (a
-/// codec bug, or a file put in the cache directory); a reference past its
-/// table would fail when the script runs, in the interpreter or in code the
-/// JIT compiled from it, where a refused entry is only a cache miss. php-src
-/// trusts an entry whose checksum holds (`zend_file_cache_script_load`).
-pub(super) fn references_in_range(code: &mut OpArray) -> bool {
-    use crate::opcode::Operand;
-    let literals = code.literals.len();
-    let cvs = code.cv_names.len();
-    let tmps = code.num_tmps as usize;
-    let ops = code.ops.len();
-    let mut ok = true;
-    for op in &mut code.ops {
-        crate::compiler::optimizer::for_each_operand_mut(op, |o| {
-            ok &= match *o {
-                Operand::Cv(i) => (i as usize) < cvs,
-                Operand::Tmp(i) | Operand::TmpKeep(i) => (i as usize) < tmps,
-                Operand::Lit(i) => (i as usize) < literals,
-                Operand::Unused => true,
-            };
-        });
-        crate::compiler::optimizer::for_each_label_mut(op, |l| ok &= (*l as usize) < ops);
-        if !ok {
-            return false;
-        }
+impl Codec for crate::opcode::StaticVarDecl {
+    fn encode(&self, w: &mut Writer) -> EResult {
+        let Self { name, init } = self;
+        name.encode(w)?;
+        init.encode(w)
     }
-    true
+
+    fn decode(r: &mut Reader<'_>) -> DResult<Self> {
+        Ok(Self {
+            name: Codec::decode(r)?,
+            init: Codec::decode(r)?,
+        })
+    }
 }

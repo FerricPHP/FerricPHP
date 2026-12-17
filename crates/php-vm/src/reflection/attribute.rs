@@ -320,8 +320,10 @@ fn source_arg(vm: &Vm, r: &AttrRef, i: usize) -> Option<Vec<u8>> {
     // The closures the argument compiled to, in order (their names are
     // what `zend_ast_export` prints for a `ZEND_AST_OP_ARRAY`).
     let closures: Vec<ZStr> = match r.info.args.get(i) {
-        Some((_, ConstExpr::Code(code))) => {
-            if let Some(oa) = code.zend.get() {
+        Some((_, ConstExpr::Code(code))) => code
+            .zend
+            .get()
+            .map(|oa| {
                 let decls = oa.decls.as_ref().unwrap_or(&code.decls);
                 let fns = decls.functions.borrow();
                 oa.block
@@ -333,19 +335,8 @@ fn source_arg(vm: &Vm, r: &AttrRef, i: usize) -> Option<Vec<u8>> {
                             .flatten()
                     })
                     .collect()
-            } else {
-                let fns = code.decls.functions.borrow();
-                code.ops
-                    .iter()
-                    .filter_map(|op| match op {
-                        crate::opcode::Op::MakeClosure { idx, .. } => {
-                            fns.get(*idx as usize).map(|f| f.name.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            }
-        }
+            })
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
     if let Some(source) = &r.info.source {

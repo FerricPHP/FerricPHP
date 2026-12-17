@@ -12,7 +12,6 @@ use crate::func::{flags, Func, Method, UserFunction};
 use crate::object;
 use crate::opcode::ClassSpec;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
-use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -183,27 +182,6 @@ impl Vm {
     #[inline]
     pub(crate) fn resolve_class_spec(&mut self, spec: &ClassSpec) -> VmResult<Rc<Class>> {
         match spec {
-            ClassSpec::Named(l) => {
-                let slot = *l as usize;
-                let cached = self
-                    .frame()
-                    .code()
-                    .class_cache
-                    .borrow()
-                    .get(slot)
-                    .and_then(Weak::upgrade);
-                if let Some(c) = cached {
-                    return Ok(c);
-                }
-                let n = self.lit_str(*l);
-                let c = self.lookup_class_or_error(&n)?;
-                let mut cache = self.frame().code().class_cache.borrow_mut();
-                if cache.len() <= slot {
-                    crate::rtcache::grow_slots(&mut cache, slot + 1, Weak::new);
-                }
-                cache[slot] = Rc::downgrade(&c);
-                Ok(c)
-            }
             ClassSpec::SelfClass => match self.scope() {
                 Some(c) => Ok(c),
                 None => Err(self.make_throw(
@@ -232,17 +210,6 @@ impl Vm {
                         "Error",
                         "Cannot access \"static\" when no class scope is active",
                     )),
-                }
-            }
-            ClassSpec::Dyn(op) => {
-                let v = self.read(*op)?;
-                match v.into_owned() {
-                    Owned::Object(o) => Ok(object::class_of(&o).clone()),
-                    Owned::Str(s) => self.lookup_class_or_error(&s),
-                    _ => {
-                        Err(self
-                            .make_throw("Error", "Class name must be a valid object or a string"))
-                    }
                 }
             }
         }

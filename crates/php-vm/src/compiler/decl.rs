@@ -2,17 +2,15 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Function, closure and class declarations; parameters and types.
 
-use super::{ActiveFn, CResult, ClassCtx, Compiler, DeclMeta, FnCtx, FnKind};
-use crate::ast::{self, ClassMemberKind, Expr, Stmt, StmtKind, TypeKind};
+use super::{CResult, ClassCtx, DeclMeta, FnKind};
+use crate::ast::{self, ClassMemberKind, Expr, TypeKind};
 use crate::class::{
     cflags, AttributeInfo, ClassDecl, ClassKind, ConstDecl, ConstExpr, MethodDecl, PropDecl,
     PropHooks, TraitRule,
 };
-use crate::func::{flags, ClosureUse, UserFunction};
-use crate::opcode::{Op, Operand, ParamInfo, Place, PlaceBase, Seg};
+use crate::func::{flags, UserFunction};
 use crate::types::{mask, TypeDecl};
 use php_runtime::{Value, ZStr};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Source text of an expression (used for `assert()` messages).
@@ -145,272 +143,7 @@ pub(crate) struct BodySpec<'a> {
     pub(crate) doc_comment: Option<&'a Vec<u8>>,
     pub(crate) attributes: &'a ast::Attributes,
     pub(crate) is_ctor: bool,
-    pub(crate) uses: Vec<(ZStr, bool, u32, bool)>,
     pub(crate) has_body: bool,
-}
-
-impl Compiler<'_> {
-    pub(crate) fn compile_function_decl(
-        &mut self,
-        fd: &ast::FunctionDecl,
-        top_level: bool,
-    ) -> CResult<()> {
-        let name = self.ns_prefixed_pub(&fd.name.name);
-        let lc = name.to_ascii_lowercase();
-        let known_key = lc.clone();
-        // `zend_begin_func_decl`: the unqualified name must not name a
-        // different function imported by `use function`.
-        if self
-            .fn_uses
-            .get(&fd.name.name.to_ascii_lowercase())
-            .is_some_and(|import| !import.eq_ignore_ascii_case(&lc))
-        {
-            return self.err(
-                format!(
-                    "Cannot redeclare function {}() (previously declared as local import)",
-                    String::from_utf8_lossy(&name)
-                ),
-                fd.span.line,
-            );
-        }
-        self.register_seen_symbol(lc.clone(), super::stmt::SYMBOL_FUNCTION);
-        if top_level {
-            if let Some(&line) = self.declared_functions.get(&lc) {
-                return self.err(
-                    format!(
-                        "Cannot redeclare function {}() (previously declared in {}:{})",
-                        String::from_utf8_lossy(&name),
-                        self.filename,
-                        line
-                    ),
-                    fd.span.line,
-                );
-            }
-            self.declared_functions.insert(lc, fd.span.line);
-        }
-        // `zend_begin_func_decl` identifier deprecation.
-        let unq = &fd.name.name;
-        if unq.eq_ignore_ascii_case(b"readonly")
-            || unq.eq_ignore_ascii_case(b"let")
-            || unq.eq_ignore_ascii_case(b"is")
-        {
-            self.warnings.push((
-                8192,
-                format!(
-                    "Calling a function \"{}\" is deprecated since 8.6",
-                    String::from_utf8_lossy(unq)
-                ),
-                fd.span.line,
-            ));
-        }
-        if unq.eq_ignore_ascii_case(b"assert") {
-            return self.err(
-                "Defining a custom assert() function is not allowed, as the function has special semantics",
-                fd.span.line,
-            );
-        }
-        let spec = BodySpec {
-            kind: FnKind::Function,
-            name: ZStr::from(name),
-            method_name: ZStr::empty(),
-            params: &fd.params,
-            return_type: fd.return_type.as_ref(),
-            by_ref: fd.by_ref,
-            is_generator: fd.is_generator,
-            is_static: false,
-            line_start: fd.span.line,
-            line_end: fd.end_line,
-            doc_comment: fd.doc_comment.as_ref(),
-            attributes: &fd.attributes,
-            is_ctor: false,
-            uses: Vec::new(),
-            has_body: true,
-        };
-        // `zend_compile_func_decl`: a function declared inside a method has
-        // no class scope (`CG(active_class_entry) = NULL`), so `__CLASS__`
-        // is empty there (`nested_method_and_function.phpt`).
-        let classes = std::mem::take(&mut self.classes);
-        let uf = self.compile_body(&spec, BodyKind::Stmts(&fd.body));
-        self.classes = classes;
-        let uf = uf?;
-        let idx = self.add_function(uf);
-        if top_level {
-            self.hoisted_functions.push(idx);
-            // `pass_two()` done: later calls in this file know its arginfo.
-            let required = fd
-                .params
-                .iter()
-                .rposition(|p| p.default.is_none() && !p.variadic)
-                .map_or(0, |i| u32::try_from(i + 1).unwrap_or(u32::MAX));
-            let info = super::FunctionInfo::from_flags(
-                false,
-                required,
-                fd.params.iter().map(|p| (p.by_ref, p.variadic)),
-            )
-            .with_names(fd.params.iter().map(|p| ZStr::from(p.name.name.as_ref())));
-            self.known_functions.insert(known_key, info);
-        } else {
-            self.f().line = fd.span.line;
-            self.emit(Op::DeclareFunction(idx));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn closure_name(&self, line: u32) -> ZStr {
-        if self.closure_depth == 0 {
-            if let Some(n) = &self.opts.closure_name {
-                return n.clone();
-            }
-        }
-        let mut f = self.fref();
-        if f.kind == FnKind::ConstExpr {
-            // `CG(active_op_array)`: the function whose attributes are being
-            // compiled, else the code the constant expression appears in.
-            if let Some(owner) = &self.attr_owner {
-                return ZStr::from(format!("{{closure:{owner}:{line}}}"));
-            }
-            if let Some(outer) = self.fns.iter().rev().find(|c| c.kind != FnKind::ConstExpr) {
-                f = outer;
-            }
-        }
-        // Built from the names' bytes, as php-src's `%s` copies them: a
-        // `format!` went through `Display` (a lossy UTF-8 conversion per
-        // name) at ~1,900 instructions a closure.
-        let (scope, name, call): (&[u8], &[u8], bool) = match f.kind {
-            FnKind::Closure => (b"", f.func_name.as_bytes(), false),
-            FnKind::Function => (b"", f.func_name.as_bytes(), true),
-            FnKind::Method => match self.current_class() {
-                Some(c) => (c.name.as_bytes(), f.method_name.as_bytes(), true),
-                None => (b"", f.method_name.as_bytes(), true),
-            },
-            FnKind::Main | FnKind::ConstExpr => (b"", self.filename.as_bytes(), false),
-        };
-        let line = line.to_string();
-        let mut s = Vec::with_capacity(16 + scope.len() + name.len() + line.len());
-        s.extend_from_slice(b"{closure:");
-        if !scope.is_empty() {
-            s.extend_from_slice(scope);
-            s.extend_from_slice(b"::");
-        }
-        s.extend_from_slice(name);
-        if call {
-            s.extend_from_slice(b"()");
-        }
-        s.push(b':');
-        s.extend_from_slice(line.as_bytes());
-        s.push(b'}');
-        ZStr::from(s)
-    }
-
-    pub(crate) fn compile_closure(&mut self, c: &ast::Closure) -> CResult<Operand> {
-        let mut uses = Vec::new();
-        for u in &c.uses {
-            if *u.name.name == *b"this" {
-                return self.err("Cannot use $this as lexical variable", u.span.line);
-            }
-            if is_superglobal_or_globals(&u.name.name) {
-                return self.err(
-                    "Cannot use auto-global as lexical variable".to_string(),
-                    u.span.line,
-                );
-            }
-            if uses
-                .iter()
-                .any(|(n, _, _, _): &(ZStr, bool, u32, bool)| n.as_bytes() == u.name.name.as_ref())
-            {
-                return self.err(
-                    format!("Cannot use variable ${} twice", u.name.as_str_lossy()),
-                    u.span.line,
-                );
-            }
-            if c.params.iter().any(|p| p.name.name == u.name.name) {
-                return self.err(
-                    format!(
-                        "Cannot use lexical variable ${} as a parameter name",
-                        u.name.as_str_lossy()
-                    ),
-                    u.span.line,
-                );
-            }
-            let pcv = self.cv(&u.name.name);
-            uses.push((ZStr::from(u.name.name.as_ref()), u.by_ref, pcv, false));
-        }
-        let name = self.closure_name(c.span.line);
-        let spec = BodySpec {
-            kind: FnKind::Closure,
-            name,
-            method_name: ZStr::empty(),
-            params: &c.params,
-            return_type: c.return_type.as_ref(),
-            by_ref: c.by_ref,
-            is_generator: c.is_generator,
-            is_static: c.is_static,
-            line_start: c.span.line,
-            line_end: c.end_line,
-            doc_comment: c.doc_comment.as_ref(),
-            attributes: &c.attributes,
-            is_ctor: false,
-            uses,
-            has_body: true,
-        };
-        self.closure_depth += 1;
-        let r = self.compile_body(&spec, BodyKind::Stmts(&c.body));
-        self.closure_depth -= 1;
-        let uf = r?;
-        let idx = self.add_function(uf);
-        self.note_closure_start(c.span.start);
-        let t = self.tmp();
-        self.f().line = c.span.line;
-        self.emit(Op::MakeClosure { idx, dst: t });
-        Ok(Operand::Tmp(t))
-    }
-
-    pub(crate) fn compile_arrow_fn(&mut self, a: &ast::ArrowFn) -> CResult<Operand> {
-        let name = self.closure_name(a.span.line);
-        let spec = BodySpec {
-            kind: FnKind::Closure,
-            name,
-            method_name: ZStr::empty(),
-            params: &a.params,
-            return_type: a.return_type.as_ref(),
-            by_ref: a.by_ref,
-            is_generator: a.is_generator,
-            is_static: a.is_static,
-            line_start: a.span.line,
-            line_end: a.end_line,
-            doc_comment: a.doc_comment.as_ref(),
-            attributes: &a.attributes,
-            is_ctor: false,
-            uses: Vec::new(),
-            has_body: true,
-        };
-        self.closure_depth += 1;
-        let r = self.compile_body(&spec, BodyKind::Arrow(&a.body));
-        self.closure_depth -= 1;
-        let mut uf = r?;
-        // Implicit by-value capture of every non-parameter variable.
-        let nparams = a.params.len();
-        let names: Vec<ZStr> = uf.code.cv_names.clone();
-        let mut uses = Vec::new();
-        for (i, n) in names.iter().enumerate().skip(nparams) {
-            let pcv = self.cv(n.as_bytes());
-            uses.push(ClosureUse {
-                name: n.clone(),
-                by_ref: false,
-                parent_cv: pcv,
-                cv: u32::try_from(i).unwrap_or(0),
-                implicit: true,
-            });
-        }
-        uf.uses = uses;
-        uf.flags |= flags::ARROW;
-        let idx = self.add_function(uf);
-        self.note_closure_start(a.span.start);
-        let t = self.tmp();
-        self.f().line = a.span.line;
-        self.emit(Op::MakeClosure { idx, dst: t });
-        Ok(Operand::Tmp(t))
-    }
 }
 
 impl DeclMeta {
@@ -452,517 +185,6 @@ impl DeclMeta {
         }
         text.extend_from_slice(&self.source[at..end]);
         String::from_utf8_lossy(&text).into_owned()
-    }
-}
-
-impl Compiler<'_> {
-    #[allow(clippy::too_many_lines)]
-    fn compile_body(&mut self, spec: &BodySpec<'_>, body: BodyKind<'_>) -> CResult<UserFunction> {
-        let saved_hook = if spec.kind != FnKind::Method || !spec.name.as_bytes().starts_with(b"$") {
-            self.hook_prop.take()
-        } else {
-            None
-        };
-        // Attributes first (`zend_compile_func_decl`).
-        // The owner names closures in the attributes' arguments only.
-        let owner = match spec.kind {
-            _ if spec.attributes.is_empty() => None,
-            FnKind::Function => Some(format!("{}()", spec.name)),
-            FnKind::Method => self
-                .current_class()
-                .map(|c| format!("{}::{}()", c.name, spec.method_name)),
-            _ => None,
-        };
-        let saved_owner = std::mem::replace(&mut self.attr_owner, owner);
-        let attributes = self.attributes_at(spec.attributes, Some(spec.line_start));
-        self.attr_owner = saved_owner;
-        let attributes = attributes?;
-        let tgt = if spec.kind == FnKind::Method {
-            super::attrs::target::METHOD
-        } else {
-            super::attrs::target::FUNCTION
-        };
-        let in_hook = self.hook_prop.is_some();
-        self.validate_attributes(&attributes, tgt, 0, None, in_hook)?;
-        let has = |n: &[u8]| attributes.iter().any(|a| a.name.eq_ignore_ascii_case(n));
-        let delayed = has(b"DelayedTargetValidation");
-        if has(b"NoDiscard") && !in_hook {
-            let what = if self.current_class().is_some() {
-                "method"
-            } else {
-                "function"
-            };
-            if let Some(rt) = spec.return_type {
-                let line = spec.line_start;
-                if matches!(&rt.kind, ast::TypeKind::Named(n) if n.name.eq_ignore_ascii_case(b"void"))
-                {
-                    return self.err(
-                        format!("A void {what} does not return a value, but #[\\NoDiscard] requires a return value"),
-                        line,
-                    );
-                }
-                if matches!(&rt.kind, ast::TypeKind::Named(n) if n.name.eq_ignore_ascii_case(b"never"))
-                {
-                    return self.err(
-                        format!("A never returning {what} does not return a value, but #[\\NoDiscard] requires a return value"),
-                        line,
-                    );
-                }
-            }
-        }
-        let _ = delayed;
-        let mut f = Box::new(FnCtx::new(spec.kind));
-        f.line = spec.line_start;
-        f.func_name = spec.name.clone();
-        f.method_name = spec.method_name.clone();
-        f.is_generator = spec.is_generator;
-        f.returns_ref = spec.by_ref;
-        f.is_static = spec.is_static;
-        // Sized from the body's source length (Laravel and Symfony average
-        // ~12 bytes of source per op, ~33 per literal): grown from empty,
-        // each vector was reallocated three or four times per function.
-        if let BodyKind::Stmts([first, .., last] | [first @ last]) = body {
-            let bytes = last.span.hi().saturating_sub(first.span.lo());
-            let ops = (bytes / 12).clamp(4, 8192);
-            f.ops.reserve_exact(ops);
-            f.lines.reserve_exact(ops);
-            f.literals.reserve_exact((bytes / 40).clamp(2, 4096));
-        }
-        self.fns.push(f);
-        self.active_fn.push(ActiveFn {
-            kind: spec.kind,
-            func_name: spec.name.clone(),
-            method_name: spec.method_name.clone(),
-        });
-        let r = self.compile_body_inner(spec, body);
-        self.active_fn.pop();
-        let f = self.fns.pop().expect("fn ctx");
-        let (params, required, return_type, ctx_uses) = r?;
-        let code = crate::opcode::Code::shared(self.finish_fn(f)?);
-        let mut fl = 0;
-        if spec.kind == FnKind::Closure {
-            fl |= flags::CLOSURE;
-        }
-        if spec.is_generator {
-            fl |= flags::GENERATOR;
-        }
-        if spec.by_ref {
-            fl |= flags::RETURN_REF;
-        }
-        if spec.is_static {
-            fl |= flags::STATIC;
-        }
-        if params.last().is_some_and(|p: &ParamInfo| p.variadic) {
-            fl |= flags::VARIADIC;
-        }
-        if !spec.has_body {
-            fl |= flags::NO_BODY;
-        }
-        if attributes
-            .iter()
-            .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
-        {
-            fl |= flags::DEPRECATED;
-        }
-        if attributes
-            .iter()
-            .any(|a| a.name.eq_ignore_ascii_case(b"NoDiscard"))
-            && !in_hook
-        {
-            fl |= flags::NODISCARD;
-        }
-        if saved_hook.is_some() {
-            self.hook_prop = saved_hook;
-        }
-        Ok(UserFunction {
-            name: spec.name.clone(),
-            params,
-            required,
-            return_type,
-            flags: fl,
-            code,
-            line_start: spec.line_start,
-            line_end: spec.line_end,
-            doc_comment: spec.doc_comment.map(|d| ZStr::from(d.as_slice())),
-            statics: RefCell::new(Vec::new()),
-            uses: ctx_uses,
-            class_name: self.current_class().map(|c| c.name.clone()),
-            attributes,
-            hook_prop: None,
-            call_shape: crate::func::CallShape::default(),
-        })
-    }
-
-    #[allow(clippy::type_complexity, clippy::too_many_lines)]
-    fn compile_body_inner(
-        &mut self,
-        spec: &BodySpec<'_>,
-        body: BodyKind<'_>,
-    ) -> CResult<(Vec<ParamInfo>, u32, Option<TypeDecl>, Vec<ClosureUse>)> {
-        // Parameters occupy the first CVs.
-        let mut params = Vec::with_capacity(spec.params.len());
-        // Required count: up to the last required parameter.
-        let mut required = 0u32;
-        for (i, p) in spec.params.iter().enumerate() {
-            if p.default.is_none() && !p.variadic {
-                required = u32::try_from(i + 1).unwrap_or(0);
-            }
-        }
-        for (i, p) in spec.params.iter().enumerate() {
-            if *p.name.name == *b"this" {
-                return self.err("Cannot use $this as parameter", p.span.line);
-            }
-            if params
-                .iter()
-                .any(|q: &ParamInfo| q.name.as_bytes() == p.name.name.as_ref())
-            {
-                return self.err(
-                    format!("Redefinition of parameter ${}", p.name.as_str_lossy()),
-                    p.span.line,
-                );
-            }
-            if is_superglobal_or_globals(&p.name.name) && *p.name.name != *b"GLOBALS" {
-                return self.err(
-                    format!(
-                        "Cannot re-assign auto-global variable ${}",
-                        p.name.as_str_lossy()
-                    ),
-                    p.span.line,
-                );
-            }
-            let param_cv = self.cv(&p.name.name);
-            self.f().bound_cvs.push((param_cv, p.by_ref));
-            self.note_cv_write(&p.name.name);
-            let mut ty = match &p.ty {
-                Some(t) => Some(self.resolve_type(t)?),
-                None => None,
-            };
-            if !p.by_ref && !p.variadic && ty.as_ref().is_some_and(is_scalar_only) {
-                self.f().scalar_params.push(param_cv);
-            }
-            // `zend_compile_params` compiles the default without constant
-            // substitution.
-            let saved_subst = std::mem::replace(&mut self.no_const_subst, true);
-            let folded_default = p.default.as_ref().and_then(|d| self.try_fold(d));
-            self.no_const_subst = saved_subst;
-            let mut forced = false;
-            if let (Some(t), Some(true)) = (&mut ty, folded_default.as_ref().map(Value::is_null)) {
-                if p.modifiers.is_empty() && p.hooks.is_none() && !t.allows_null() && !t.is_mixed()
-                {
-                    if t.mask & mask::VOID != 0 {
-                        return self.err("Void can only be used as a standalone type", p.span.line);
-                    }
-                    if t.mask & mask::NEVER != 0 {
-                        return self
-                            .err("never can only be used as a standalone type", p.span.line);
-                    }
-                    t.mask |= mask::NULL;
-                    t.pure_intersection = false;
-                    forced = true;
-                    let fn_name = self.fn_display_name();
-                    self.warnings.push((
-                        8192,
-                        format!(
-                            "{fn_name}(): Implicitly marking parameter ${} as nullable is deprecated, the explicit nullable type must be used instead",
-                            p.name.as_str_lossy()
-                        ),
-                        p.span.line,
-                    ));
-                }
-            }
-            if let Some(t) = &ty {
-                if t.mask & mask::VOID != 0 {
-                    return self.err("void cannot be used as a parameter type", p.span.line);
-                }
-                if t.mask & mask::NEVER != 0 {
-                    return self.err("never cannot be used as a parameter type", p.span.line);
-                }
-                if let Some(value) = &folded_default {
-                    if !t.accepts_default(value) {
-                        return self.err(
-                            format!(
-                                "Cannot use {} as default value for parameter ${} of type {}",
-                                value.type_name(),
-                                p.name.as_str_lossy(),
-                                t.to_php_string()
-                            ),
-                            p.span.line,
-                        );
-                    }
-                }
-            }
-            if p.variadic && p.default.is_some() {
-                return self.err(
-                    "Variadic parameter cannot have a default value",
-                    p.span.line,
-                );
-            }
-            let promote = if p.modifiers.is_empty() && p.hooks.is_none() {
-                0
-            } else {
-                if !spec.is_ctor {
-                    return self.err(
-                        "Cannot declare promoted property outside a constructor",
-                        p.span.line,
-                    );
-                }
-                if p.variadic {
-                    return self.err("Cannot declare variadic promoted property", p.span.line);
-                }
-                modifiers_to_flags(p.modifiers)
-            };
-            // `zend_compile_params` sets `CG(zend_lineno)` to the parameter's
-            // line first: its AST node's, that of its first child (the type,
-            // else the variable).
-            let param_line = p.ty.as_ref().map_or(p.name.span.line, |t| t.span.line);
-            let mut attrs = self.attributes_at(&p.attributes, Some(param_line))?;
-            let promoted_tgt = if promote == 0 {
-                0
-            } else {
-                super::attrs::target::PROPERTY
-            };
-            self.validate_attributes(
-                &attrs,
-                super::attrs::target::PARAMETER,
-                promoted_tgt,
-                None,
-                false,
-            )?;
-            if promoted_tgt != 0 {
-                super::attrs::retain_promoted(
-                    &mut attrs,
-                    super::attrs::target::PARAMETER,
-                    promoted_tgt,
-                );
-            }
-            // `Type $p = null` (PHP 5 style, `forced_allow_nullable`) is
-            // exempt from the optional-before-required notice.
-            if p.default.is_some() && !forced && u32::try_from(i).is_ok_and(|i| i < required) {
-                // php-src names the last required parameter.
-                let later = (required as usize)
-                    .checked_sub(1)
-                    .and_then(|r| spec.params.get(r))
-                    .map(|q| q.name.as_str_lossy().into_owned())
-                    .unwrap_or_default();
-                let fn_name = self.fn_display_name();
-                self.warnings.push((
-                    8192,
-                    format!(
-                        "{fn_name}(): Optional parameter ${} declared before required parameter ${} is implicitly treated as a required parameter",
-                        p.name.as_str_lossy(),
-                        later
-                    ),
-                    p.span.line,
-                ));
-            }
-            let default_expr = match &p.default {
-                Some(d) => {
-                    self.check_const_expr(d, true)?;
-                    let saved_subst = std::mem::replace(&mut self.no_const_subst, true);
-                    let saved_pd = std::mem::replace(&mut self.in_param_default, true);
-                    let r = self.const_expr(d);
-                    self.in_param_default = saved_pd;
-                    self.no_const_subst = saved_subst;
-                    Some(r?)
-                }
-                None => None,
-            };
-            params.push(ParamInfo {
-                name: ZStr::from(p.name.name.as_ref()),
-                by_ref: p.by_ref,
-                variadic: p.variadic,
-                ty,
-                has_default: p.default.is_some(),
-                default_text: p.default.as_ref().map(|d| self.const_expr_text(d)),
-                promote,
-                sensitive: attrs
-                    .iter()
-                    .any(|a| a.name.eq_ignore_ascii_case(b"SensitiveParameter")),
-                default_expr,
-                doc_comment: p.doc_comment.as_deref().map(ZStr::from),
-                attributes: attrs,
-            });
-        }
-        // Closure uses after params.
-        let mut uses = Vec::new();
-        for (name, by_ref, pcv, implicit) in &spec.uses {
-            let cv = self.cv(name.as_bytes());
-            self.f().bound_cvs.push((cv, *by_ref));
-            uses.push(ClosureUse {
-                name: name.clone(),
-                by_ref: *by_ref,
-                parent_cv: *pcv,
-                cv,
-                implicit: *implicit,
-            });
-        }
-        let return_type = match spec.return_type {
-            Some(t) => {
-                let rt = self.resolve_type(t)?;
-                Some(rt)
-            }
-            None => None,
-        };
-        if let Some(rt) = &return_type {
-            if spec.by_ref && rt.is_void() {
-                let fn_name = self.fn_display_name();
-                self.warnings.push((
-                    8192,
-                    format!(
-                        "{fn_name}(): Returning by reference from a void function is deprecated"
-                    ),
-                    spec.line_start,
-                ));
-            }
-            if spec.is_generator {
-                let ok = rt.mask & (mask::OBJECT | mask::ITERABLE) != 0
-                    || rt.is_mixed()
-                    || rt.classes.iter().any(|c| {
-                        let l = c.to_ascii_lowercase();
-                        matches!(l.as_bytes(), b"traversable" | b"iterator" | b"generator")
-                    });
-                if !ok {
-                    return self.err(
-                        format!(
-                            "Generator return type must be a supertype of Generator, {} given",
-                            rt.to_php_string()
-                        ),
-                        spec.return_type.map_or(spec.line_start, |t| t.span.line),
-                    );
-                }
-            }
-        }
-        {
-            let f = self.f();
-            f.has_return_type = return_type.is_some();
-            f.return_type.clone_from(&return_type);
-        }
-        // RECV ops.
-        for (i, p) in spec.params.iter().enumerate() {
-            let n = u32::try_from(i).unwrap_or(0);
-            self.f().line = p.span.line;
-            let cv = n;
-            // `zend_compile_params`: a default before the last required
-            // parameter is dropped (ZEND_RECV), so a named-argument call
-            // cannot skip it either.
-            let default = p.default.as_ref().filter(|_| n >= required);
-            if p.variadic {
-                self.emit(Op::RecvVariadic { n, cv });
-            } else if let Some(d) = default {
-                let at = self.emit(Op::RecvInit { n, cv, skip: 0 });
-                let saved = std::mem::replace(&mut self.in_const_default, true);
-                let saved_subst = std::mem::replace(&mut self.no_const_subst, true);
-                let depth = std::mem::replace(&mut self.inline_const_depth, self.fns.len());
-                let v = self.compile_expr(d);
-                self.in_const_default = saved;
-                self.no_const_subst = saved_subst;
-                self.inline_const_depth = depth;
-                let v = v?;
-                self.f().line = p.span.line;
-                self.emit(Op::RecvDefault { n, cv, val: v });
-                self.patch_here(at);
-            } else {
-                self.emit(Op::Recv { n, cv });
-            }
-        }
-        // Constructor promotion.
-        if spec.is_ctor {
-            for (i, p) in spec.params.iter().enumerate() {
-                if !p.modifiers.is_empty() || p.hooks.is_some() {
-                    self.f().line = p.span.line;
-                    let name = self.lit_bytes(p.name.name.as_ref());
-                    let cv = u32::try_from(i).unwrap_or(0);
-                    let place = self.place(Place {
-                        base: PlaceBase::This,
-                        segs: vec![Seg::Prop(name)],
-                    });
-                    if p.by_ref {
-                        // ZEND_ASSIGN_OBJ_REF for `public T &$x`
-                        // (zend_compile_params).
-                        let src = self.place(Place {
-                            base: PlaceBase::Cv(cv),
-                            segs: Vec::new(),
-                        });
-                        let t = self.tmp();
-                        self.emit(Op::MakeRef { place: src, dst: t });
-                        self.emit(Op::AssignRef {
-                            place,
-                            src: Operand::Tmp(t),
-                            dst: None,
-                        });
-                    } else {
-                        self.emit(Op::Assign {
-                            place,
-                            val: Operand::Cv(cv),
-                            dst: None,
-                        });
-                    }
-                }
-            }
-        }
-        if spec.is_generator {
-            self.f().line = spec.line_start;
-            self.emit(Op::GeneratorCreate);
-        }
-        match body {
-            BodyKind::Stmts(stmts) => {
-                self.compile_stmts(stmts)?;
-                self.f().line = spec.line_end;
-                if spec.by_ref && !spec.is_generator {
-                    // ZEND_RETURN_BY_REF of the implicit null.
-                    self.emit(Op::ReturnByRefValue {
-                        val: Operand::Unused,
-                    });
-                } else {
-                    self.emit(Op::Return {
-                        val: Operand::Unused,
-                    });
-                }
-            }
-            BodyKind::Arrow(e) => {
-                self.f().line = e.span.line;
-                self.f().implicit_binds = true;
-                // The body is `return e;` (`zend_compile_return`): in a
-                // by-reference arrow function a variable or a call may not
-                // end a nullsafe chain (`zend_assert_not_short_circuited`).
-                let by_ref = spec.by_ref && !spec.is_generator;
-                if by_ref
-                    && (super::stmt::is_ref_expr(e) || super::expr::is_call_expr(e))
-                    && super::expr::contains_nullsafe(e)
-                {
-                    return self.err("Cannot take reference of a nullsafe chain", e.span.line);
-                }
-                if spec.by_ref && super::stmt::is_ref_expr(e) {
-                    let p = self.compile_place(e, false)?;
-                    let pid = self.place(p);
-                    self.emit(Op::ReturnRef { place: pid });
-                } else {
-                    let v = if by_ref {
-                        self.by_ref_return_operand(e)?
-                    } else {
-                        self.compile_expr(e)?
-                    };
-                    if return_type.as_ref().is_some_and(TypeDecl::is_void) {
-                        self.free(v);
-                        self.emit(Op::Return {
-                            val: Operand::Unused,
-                        });
-                    } else if spec.by_ref && !spec.is_generator {
-                        // `fn&() => expr` on a non-variable: ZEND_RETURN_BY_REF
-                        // of a value, with its notice (oss_fuzz_58181).
-                        self.emit(Op::ReturnByRefValue { val: v });
-                    } else {
-                        self.emit(Op::Return { val: v });
-                    }
-                }
-            }
-            BodyKind::None => {
-                self.emit(Op::Return {
-                    val: Operand::Unused,
-                });
-            }
-        }
-        Ok((params, required, return_type, uses))
     }
 }
 
@@ -1364,128 +586,9 @@ impl DeclMeta {
         }
         Ok(ZStr::from(self.resolve_class_name(name)))
     }
-
-    /// Builds a `ClassDecl` in metadata-only mode (for [`crate::decl_builder`]),
-    /// with zero legacy `Compiler`, `FnCtx`, or `Op` emission.
-    pub(crate) fn build_class_decl(
-        &mut self,
-        cd: &ast::ClassDecl,
-        is_anon: bool,
-        top_level: bool,
-        anon_name_override: Option<&[u8]>,
-    ) -> CResult<ClassDecl> {
-        ClassHost::Meta(self).build_class_decl(cd, is_anon, top_level, anon_name_override)
-    }
 }
 
-enum ClassHost<'a, 'f> {
-    Meta(&'a mut DeclMeta),
-    Full(&'a mut Compiler<'f>),
-}
-
-impl std::ops::Deref for ClassHost<'_, '_> {
-    type Target = DeclMeta;
-    #[inline]
-    fn deref(&self) -> &DeclMeta {
-        match self {
-            Self::Meta(m) => m,
-            Self::Full(c) => &c.meta_ctx,
-        }
-    }
-}
-
-impl std::ops::DerefMut for ClassHost<'_, '_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut DeclMeta {
-        match self {
-            Self::Meta(m) => m,
-            Self::Full(c) => &mut c.meta_ctx,
-        }
-    }
-}
-
-impl ClassHost<'_, '_> {
-    #[inline]
-    fn is_meta(&self) -> bool {
-        matches!(self, Self::Meta(_))
-    }
-
-    #[inline]
-    fn set_line(&mut self, line: u32) {
-        if let Self::Full(c) = self {
-            c.f().line = line;
-        }
-    }
-
-    fn compile_const_expr(&mut self, e: &Expr) -> CResult<ConstExpr> {
-        match self {
-            Self::Meta(m) => m.const_expr_zend(e),
-            Self::Full(c) => c.const_expr(e),
-        }
-    }
-
-    fn compile_body(&mut self, spec: &BodySpec<'_>, body: BodyKind<'_>) -> CResult<UserFunction> {
-        match self {
-            Self::Meta(m) => m.build_method_host_meta(spec),
-            Self::Full(c) => c.compile_body(spec, body),
-        }
-    }
-}
-
-impl Compiler<'_> {
-    pub(crate) fn compile_class_stmt(
-        &mut self,
-        cd: &ast::ClassDecl,
-        top_level: bool,
-    ) -> CResult<()> {
-        self.class_stmt_top_level = top_level;
-        let idx = self.compile_class_decl(cd, false)?;
-        if top_level && self.can_early_bind(idx) {
-            self.hoisted_classes.push(idx);
-        }
-        self.f().line = cd.span.line;
-        self.emit(Op::DeclareClass(idx));
-        Ok(())
-    }
-
-    /// `zend_compile_class_decl`: only classes that implement no interface
-    /// (enums and non-trait classes with `__toString()` implement one
-    /// implicitly) and
-    /// use no trait are bound at compile time; the others are declared when
-    /// their statement runs.
-    fn can_early_bind(&self, idx: u32) -> bool {
-        // `idx` is in the table of the op array the class is declared in.
-        let Some(table) = self.fref().decls.as_ref() else {
-            return false;
-        };
-        let classes = table.classes.borrow();
-        let Some(d) = classes.get(idx as usize) else {
-            return false;
-        };
-        d.kind != ClassKind::Enum
-            && d.interfaces.is_empty()
-            && d.traits.is_empty()
-            && (d.kind == ClassKind::Trait
-                || !d
-                    .methods
-                    .iter()
-                    .any(|m| m.name.eq_ignore_ascii_case(b"__tostring")))
-    }
-
-    pub(crate) fn compile_class_decl(
-        &mut self,
-        cd: &ast::ClassDecl,
-        is_anon: bool,
-    ) -> CResult<u32> {
-        // Taken at once: a class compiled while this one's body is (an
-        // anonymous class in a method) is not the statement's.
-        let top_level = std::mem::take(&mut self.class_stmt_top_level) && !is_anon;
-        let decl = ClassHost::Full(self).build_class_decl(cd, is_anon, top_level, None)?;
-        Ok(self.add_class(decl))
-    }
-}
-
-impl ClassHost<'_, '_> {
+impl DeclMeta {
     /// Builds the `ClassDecl` without registering it in the class table.
     /// The single-compile declaration builder ([`crate::decl_builder`])
     /// reuses it to derive the class declaration — and, through
@@ -1606,7 +709,7 @@ impl ClassHost<'_, '_> {
                     cd.span.line,
                 );
             }
-            self.register_seen_symbol(full.to_ascii_lowercase(), super::stmt::SYMBOL_CLASS);
+            self.register_seen_symbol(full.to_ascii_lowercase(), super::SYMBOL_CLASS);
             ZStr::from(full)
         };
         let mut cflag = 0u32;
@@ -1870,7 +973,6 @@ impl ClassHost<'_, '_> {
                         false,
                     )?;
                     for (pi, p) in pg.props.iter().enumerate() {
-                        self.set_line(p.span.line);
                         if props
                             .iter()
                             .any(|q| q.name.as_bytes() == p.name.name.as_ref())
@@ -1904,7 +1006,7 @@ impl ClassHost<'_, '_> {
                             Some(d) => {
                                 self.check_const_expr(d, false)?;
                                 let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
-                                let v = self.compile_const_expr(d);
+                                let v = self.const_expr_zend(d);
                                 self.hook_prop = saved_prop;
                                 Some(v?)
                             }
@@ -2053,7 +1155,6 @@ impl ClassHost<'_, '_> {
                                 c.span.line,
                             );
                         }
-                        self.set_line(c.span.line);
                         self.check_const_expr(&c.value, false)?;
                         if let Some(ty) = &ty {
                             if ty.mask & (mask::CALLABLE | mask::VOID | mask::NEVER) != 0 {
@@ -2067,7 +1168,7 @@ impl ClassHost<'_, '_> {
                                 );
                             }
                         }
-                        let value = self.compile_const_expr(&c.value)?;
+                        let value = self.const_expr_zend(&c.value)?;
                         if let (Some(ty), ConstExpr::Value(value)) = (&ty, &value) {
                             if !ty.accepts_default(value) {
                                 return self.err(format!("Cannot use {} as value for class constant {cname}::{} of type {}", value.value_name(), c.name.as_str_lossy(), ty.to_php_string()), c.span.line);
@@ -2318,22 +1419,12 @@ impl ClassHost<'_, '_> {
                         doc_comment: md.doc_comment.as_ref(),
                         attributes: &md.attributes,
                         is_ctor,
-                        uses: Vec::new(),
                         has_body: md.body.is_some(),
                     };
-                    // Single-compile declaration builder mode: method
-                    // bodies compile metadata-only (the C-ops pass has the
-                    // real bodies and attaches them to the host later). The
-                    // real compiler emits them in full.
-                    let body = if self.is_meta() {
-                        BodyKind::None
-                    } else {
-                        match &md.body {
-                            Some(b) => BodyKind::Stmts(b),
-                            None => BodyKind::None,
-                        }
-                    };
-                    let mut uf = self.compile_body(&spec, body)?;
+                    // Single-compile declaration builder: method bodies compile
+                    // metadata-only (the C-ops pass has the real bodies and
+                    // attaches them to the host later).
+                    let mut uf = self.build_method_host_meta(&spec)?;
                     uf.flags |= fl;
                     // (Magic methods' names start with `__`: no other is checked.)
                     if md.name.name.starts_with(b"__") {
@@ -2426,7 +1517,7 @@ impl ClassHost<'_, '_> {
                     let v = match &ec.value {
                         Some(e) => {
                             self.check_const_expr(e, false)?;
-                            Some(self.compile_const_expr(e)?)
+                            Some(self.const_expr_zend(e)?)
                         }
                         None => None,
                     };
@@ -2496,7 +1587,7 @@ impl ClassHost<'_, '_> {
     }
 }
 
-impl ClassHost<'_, '_> {
+impl DeclMeta {
     /// Compiles the hooks of a property; returns the hooks and whether the
     /// property is virtual.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2662,56 +1753,7 @@ impl ClassHost<'_, '_> {
                 }];
                 &implicit_param
             };
-            // Body: in metadata-only mode (`decl_builder`), C's ops compile the
-            // hook body directly, so skip emitting legacy `Op`s here.
-            let body_stmts: Vec<ast::Stmt>;
-            let body = if self.is_meta() {
-                BodyKind::None
-            } else {
-                match &h.body {
-                    ast::HookBody::None => BodyKind::None,
-                    ast::HookBody::Block(b) => BodyKind::Stmts(b),
-                    ast::HookBody::Expr(e) => {
-                        let sp = e.span;
-                        let st = if is_get {
-                            ast::Stmt {
-                                kind: ast::StmtKind::Return(Some((**e).clone())),
-                                span: sp,
-                            }
-                        } else {
-                            let target = ast::Expr::new(
-                                ast::ExprKind::Prop {
-                                    object: Box::new(ast::Expr::new(
-                                        ast::ExprKind::Var(ast::VarName::Name(ast::Ident::new(
-                                            b"this".to_vec(),
-                                            sp,
-                                        ))),
-                                        sp,
-                                    )),
-                                    name: ast::MemberName::Ident(ast::Ident::new(
-                                        prop.to_vec(),
-                                        sp,
-                                    )),
-                                    nullsafe: false,
-                                },
-                                sp,
-                            );
-                            ast::Stmt {
-                                kind: ast::StmtKind::Expr(ast::Expr::new(
-                                    ast::ExprKind::Assign {
-                                        target: Box::new(target),
-                                        value: e.clone(),
-                                    },
-                                    sp,
-                                )),
-                                span: sp,
-                            }
-                        };
-                        body_stmts = vec![st];
-                        BodyKind::Stmts(&body_stmts)
-                    }
-                }
-            };
+            // Body: C's ops compile the hook body directly; build metadata host only.
             let void_ty;
             let ret: Option<&ast::Type> = if is_get {
                 prop_ty
@@ -2741,11 +1783,10 @@ impl ClassHost<'_, '_> {
                 doc_comment: h.doc_comment.as_ref(),
                 attributes: &h.attributes,
                 is_ctor: false,
-                uses: Vec::new(),
                 has_body,
             };
             let saved = self.hook_prop.replace(prop.to_vec());
-            let r = self.compile_body(&spec, body);
+            let r = self.build_method_host_meta(&spec);
             self.hook_prop = saved;
             let mut uf = r?;
             uf.hook_prop = Some(ZStr::from(prop));
@@ -3120,14 +2161,8 @@ fn normalize_set_visibility(
     Ok(fl)
 }
 
-pub(crate) enum BodyKind<'a> {
-    Stmts(&'a [Stmt]),
-    Arrow(&'a Expr),
-    None,
-}
-
 pub(crate) fn is_superglobal_or_globals(n: &[u8]) -> bool {
-    super::expr::is_superglobal(n) || n == b"GLOBALS"
+    super::is_superglobal(n) || n == b"GLOBALS"
 }
 
 fn is_builtin_type(lc: &[u8]) -> bool {
@@ -3188,17 +2223,6 @@ pub(crate) fn is_reserved_class_name(lc: &[u8]) -> bool {
             | b"array"
             | b"callable"
     )
-}
-
-#[allow(dead_code)]
-fn unused(_: StmtKind) {}
-
-/// Whether `t` admits only scalars and null (no array, object, resource,
-/// callable, iterable or class name): a value of it has no destructor.
-fn is_scalar_only(t: &crate::types::TypeDecl) -> bool {
-    use crate::types::mask;
-    let scalars = mask::NULL | mask::BOOL | mask::LONG | mask::DOUBLE | mask::STRING;
-    t.mask != 0 && t.mask & !scalars == 0 && t.classes.is_empty() && t.intersections.is_empty()
 }
 
 /// Bytes shown as `String::from_utf8_lossy` shows them, converted only when

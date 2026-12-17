@@ -131,16 +131,18 @@ fn magic_constants_fold_into_compile_time_arrays() {
     };
     let unit = compile(&program, Rc::from(&src[..]), opts).expect("compiles");
     let code = &unit.main.code;
+    let oa = code.zend_op_array().expect("zend op array");
     assert!(
-        !code
-            .ops
+        !oa.block
+            .ops()
             .iter()
-            .any(|op| matches!(op, php_vm::opcode::Op::InitArray { .. })),
+            .any(|o| o.opcode == php_vm::zend_op::op::INIT_ARRAY),
         "{:?}",
-        code.ops
+        oa.block.ops()
     );
-    let arr = code
-        .literals
+    let arr = oa
+        .block
+        .literals()
         .iter()
         .find_map(|v| match v.kind() {
             Kind::Array(a) => Some(a.clone()),

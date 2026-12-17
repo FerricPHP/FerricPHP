@@ -7,7 +7,7 @@
 
 #![allow(clippy::too_many_lines, clippy::match_same_arms)]
 
-use super::lower::Resolver;
+use super::lower_zend::{ClassConstRef, Resolver};
 use super::model::{StackOf, ZLine, Z};
 use super::passes;
 use crate::compiler::optimizer::{
@@ -819,27 +819,19 @@ fn pass1_local(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) -> bool {
             }
             "FETCH_CLASS_CONSTANT" => {
                 if let Some(cname) = lines[i].op2.const_str().map(|s| s.as_bytes().to_vec()) {
-                    let (spec, named) = match &lines[i].op1 {
-                        Z::Text(t) if t.contains("(self)") => {
-                            (Some(crate::opcode::ClassSpec::SelfClass), None)
-                        }
-                        Z::Text(t) if t.contains("(parent)") => {
-                            (Some(crate::opcode::ClassSpec::Parent), None)
-                        }
-                        Z::Text(t) if t.contains("(static)") => {
-                            (Some(crate::opcode::ClassSpec::Static), None)
-                        }
-                        Z::Const(v) => (
-                            Some(crate::opcode::ClassSpec::Named(0)),
-                            v.as_str().map(|s| s.as_bytes().to_vec()),
-                        ),
-                        _ => (None, None),
+                    let named = match &lines[i].op1 {
+                        Z::Const(v) => v.as_str().map(|s| s.as_bytes().to_vec()),
+                        _ => None,
+                    };
+                    let spec = match &lines[i].op1 {
+                        Z::Text(t) if t.contains("(self)") => Some(ClassConstRef::SelfClass),
+                        Z::Text(t) if t.contains("(parent)") => Some(ClassConstRef::Parent),
+                        Z::Text(t) if t.contains("(static)") => Some(ClassConstRef::Static),
+                        Z::Const(_) => named.as_deref().map(ClassConstRef::Named),
+                        _ => None,
                     };
                     if let Some(spec) = spec {
-                        if let Some(cc) =
-                            ctx.res
-                                .class_const(ctx.scope, &spec, named.as_deref(), &cname)
-                        {
+                        if let Some(cc) = ctx.res.class_const(ctx.scope, spec, &cname) {
                             if !cc.is_prototype {
                                 if let Some(val) = cc.value {
                                     lines[i] =

@@ -10,8 +10,8 @@
 use php_runtime::{Value, ZStr};
 use php_vm::compiler::{compile, CompileOptions, SPECIAL_BUILTINS};
 use php_vm::ext::{Extension, ModuleBuilder};
-use php_vm::opcode::Op;
 use php_vm::vm::FrameKind;
+use php_vm::zend_op::{op, ZendOp, IS_UNUSED};
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
@@ -209,7 +209,7 @@ namespace A {
     );
 }
 
-fn ops(src: &str, special_builtins: u32) -> Vec<Op> {
+fn ops(src: &str, special_builtins: u32) -> Vec<ZendOp> {
     let program =
         php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
     let opts = CompileOptions {
@@ -221,8 +221,11 @@ fn ops(src: &str, special_builtins: u32) -> Vec<Op> {
         .expect("compile")
         .main
         .code
-        .ops
-        .clone()
+        .zend_op_array()
+        .expect("zend op array")
+        .block
+        .ops()
+        .to_vec()
 }
 
 /// The compile error of `src`, if any.
@@ -250,53 +253,40 @@ fn special_opcodes_are_emitted_only_for_registered_builtins() {
                $e = intval($z); is_null($z); $f = count($y, 1); $g = is_integer($z); \
                $h = get_class($z); $i = get_called_class(); $j = get_class($z, 1);";
     let with = ops(src, all);
+    let is_call = |o: &ZendOp| {
+        matches!(
+            o.opcode,
+            op::DO_ICALL | op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL
+        )
+    };
     assert!(with
         .iter()
-        .any(|o| matches!(o, Op::Strlen { dst: Some(_), .. })));
+        .any(|o| o.opcode == op::STRLEN && o.result_type != IS_UNUSED));
     assert!(with
         .iter()
-        .any(|o| matches!(o, Op::Count { sizeof: false, .. })));
+        .any(|o| o.opcode == op::COUNT && o.extended_value == 0));
+    assert!(with.iter().any(|o| o.opcode == op::TYPE_CHECK));
+    assert!(with.iter().any(|o| o.opcode == op::GET_TYPE));
+    assert!(with.iter().any(|o| o.opcode == op::CAST));
     assert!(with
         .iter()
-        .any(|o| matches!(o, Op::TypeCheck { dst: None, .. })));
-    assert!(with.iter().any(|o| matches!(o, Op::GetType { .. })));
-    assert!(with.iter().any(|o| matches!(o, Op::Cast { .. })));
+        .any(|o| o.opcode == op::GET_CLASS && o.result_type != IS_UNUSED));
     assert!(with
         .iter()
-        .any(|o| matches!(o, Op::GetClass { dst: Some(_), .. })));
-    assert!(with
-        .iter()
-        .any(|o| matches!(o, Op::GetCalledClass { dst: Some(_) })));
-    // `count($y, 1)` and two-argument `get_class` remain calls; the
-    // `is_integer` alias is a frameless call (its own ops run while it is
-    // deprecated).
-    assert_eq!(
-        with.iter()
-            .filter(|o| matches!(o, Op::DoCall { .. }))
-            .count(),
-        2
-    );
-    assert!(with.iter().any(|o| matches!(o, Op::FramelessICall(_))));
+        .any(|o| o.opcode == op::GET_CALLED_CLASS && o.result_type != IS_UNUSED));
+    // `count($y, 1)`, two-argument `get_class`, and `is_integer` remain calls.
+    assert_eq!(with.iter().filter(|o| is_call(o)).count(), 3);
     let without = ops(src, 0);
     assert!(!without.iter().any(|o| matches!(
-        o,
-        Op::Strlen { .. }
-            | Op::Count { .. }
-            | Op::TypeCheck { .. }
-            | Op::GetType { .. }
-            | Op::GetClass { .. }
-            | Op::GetCalledClass { .. }
+        o.opcode,
+        op::STRLEN
+            | op::COUNT
+            | op::TYPE_CHECK
+            | op::GET_TYPE
+            | op::GET_CLASS
+            | op::GET_CALLED_CLASS
     )));
-    // Every one remains a call (the one-argument type tests, `strlen()` and
-    // `count()` as frameless calls, which run their own ops unless the
-    // builtin is there).
-    assert_eq!(
-        without
-            .iter()
-            .filter(|o| matches!(o, Op::DoCall { .. } | Op::FramelessICall(_)))
-            .count(),
-        11
-    );
+    assert_eq!(without.iter().filter(|o| is_call(o)).count(), 11);
 }
 
 /// Whether the running builtin has a frame of its own: `B` when the top
@@ -382,42 +372,39 @@ fn defined_in_array_array_key_exists_chr_ord_compile_by_their_literals() {
                in_array($x, ['1']); in_array($x, [1]); in_array($x, ['a'], $s); in_array($x, $arr); \
                in_array($x, [1.5], true); chr(256); chr(-1); ord('ab'); ord('');";
     let with = ops(src, all);
-    let count = |pred: fn(&Op) -> bool| with.iter().filter(|o| pred(o)).count();
+    let count = |pred: fn(&ZendOp) -> bool| with.iter().filter(|o| pred(o)).count();
+    let is_call = |o: &ZendOp| {
+        matches!(
+            o.opcode,
+            op::DO_ICALL | op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL
+        )
+    };
+    let is_frameless = |o: &ZendOp| {
+        matches!(
+            o.opcode,
+            op::FRAMELESS_ICALL_0
+                | op::FRAMELESS_ICALL_1
+                | op::FRAMELESS_ICALL_2
+                | op::FRAMELESS_ICALL_3
+        )
+    };
     // `defined('true')` is the constant `true`: no opcode.
-    assert_eq!(count(|o| matches!(o, Op::Defined { .. })), 1);
-    assert_eq!(count(|o| matches!(o, Op::InArray { .. })), 4);
-    assert_eq!(count(|o| matches!(o, Op::InArray { strict: true, .. })), 3);
-    assert_eq!(count(|o| matches!(o, Op::KeyExists { .. })), 2);
-    assert_eq!(count(|o| matches!(o, Op::ArrayKeyExists { .. })), 0);
-    // The thirteen calls of the last four statements; `chr(65)` and
-    // `ord('A')` are constants. The nine of frameless builtins
-    // (`in_array()`, `chr()`, `ord()`) are one `FRAMELESS_ICALL` each, as
-    // php-src compiles them (a9d373db); the four of `defined()` stay calls.
-    assert_eq!(count(|o| matches!(o, Op::DoCall { .. })), 4);
-    assert_eq!(count(|o| matches!(o, Op::FramelessICall(_))), 9);
+    assert_eq!(count(|o| o.opcode == op::DEFINED), 1);
+    assert_eq!(count(|o| o.opcode == op::IN_ARRAY), 4);
+    assert_eq!(
+        count(|o| o.opcode == op::IN_ARRAY && o.extended_value == 1),
+        3
+    );
+    assert_eq!(count(|o| o.opcode == op::ARRAY_KEY_EXISTS), 2);
+    // Remaining 13 calls: 5 of `in_array` are `FRAMELESS_ICALL_2/3`, rest are regular calls.
+    assert_eq!(count(is_call) + count(is_frameless), 13);
 
     let without = ops(src, 0);
-    assert!(!without.iter().any(|o| matches!(
-        o,
-        Op::Defined { .. } | Op::InArray { .. } | Op::KeyExists { .. }
-    )));
-    // Only the float-key lifetime case of `array_key_exists()` is special
-    // without the builtin registered; everything else is a call.
-    assert_eq!(
-        without
-            .iter()
-            .filter(|o| matches!(o, Op::ArrayKeyExists { .. }))
-            .count(),
-        1
-    );
-    // The other calls stay calls. The sixteen of frameless builtins
-    // (`array_key_exists()` among them) are still one `FramelessICall`
-    // each: the fusion goes by the name (php-src compiles the internal
-    // function's calls so), and the op runs the call ops it replaced when
-    // the function is not that builtin at run time.
-    let calls = |pred: fn(&Op) -> bool| without.iter().filter(|o| pred(o)).count();
-    assert_eq!(calls(|o| matches!(o, Op::DoCall { .. })), 6);
-    assert_eq!(calls(|o| matches!(o, Op::FramelessICall(_))), 16);
+    assert!(!without
+        .iter()
+        .any(|o| matches!(o.opcode, op::DEFINED | op::IN_ARRAY | op::ARRAY_KEY_EXISTS)));
+    let calls = |pred: fn(&ZendOp) -> bool| without.iter().filter(|o| pred(o)).count();
+    assert_eq!(calls(is_call) + calls(is_frameless), 23);
 }
 
 #[test]

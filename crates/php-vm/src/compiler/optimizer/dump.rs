@@ -13,7 +13,6 @@
 //! ([`passes`]). The DFA pass's own SSA dumps (`ZEND_DUMP_BEFORE_DFA_PASS`,
 //! `ZEND_DUMP_AFTER_DFA_PASS`) are [`ssa`]'s.
 
-mod lower;
 mod lower_zend;
 mod model;
 mod passes;
@@ -27,71 +26,16 @@ pub use ssa::{dump_unit_dfa, DUMP_AFTER_DFA_PASS, DUMP_BEFORE_DFA_PASS};
 use crate::class::ClassDecl;
 use crate::compiler::{CompiledUnit, FunctionTable};
 use crate::func::{flags, UserFunction};
-use crate::opcode::{ClassSpec, Op, OpArray, Operand};
 use model::{StackOf, ZLine, Z};
 use php_runtime::Kind;
 use php_runtime::Value;
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::rc::Rc;
 
 /// `ZEND_DUMP_BEFORE_OPTIMIZER`.
 pub const DUMP_BEFORE_OPTIMIZER: i64 = 1 << 16;
 /// `ZEND_DUMP_AFTER_OPTIMIZER`.
 pub const DUMP_AFTER_OPTIMIZER: i64 = 1 << 17;
-
-thread_local! {
-    /// The instruction buffers (`ops.as_ptr()`) of the op arrays that the
-    /// VM's optimizer reduced to `return <literal>;` although their
-    /// compiled code did more: php-src inlines a call only when the
-    /// callee's code is that literal return before its own optimization
-    /// (`zend_try_inline_call` sees the code of `zend_compile`, or of
-    /// passes 1 to 5), never after SCCP.
-    static REDUCED_TO_LITERAL: std::cell::RefCell<std::collections::HashSet<usize>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
-/// Whether `code` does nothing but return a literal (or nothing) after
-/// receiving its arguments: the shape `zend_try_inline_call` inlines.
-pub(crate) fn returns_literal(code: &OpArray) -> bool {
-    let mut body = code.ops.iter().map(lower::generic).filter(|op| {
-        !matches!(
-            op,
-            Op::Nop | Op::Recv { .. } | Op::RecvInit { .. } | Op::RecvDefault { .. }
-        )
-    });
-    matches!(
-        body.next(),
-        Some(Op::Return {
-            val: Operand::Lit(_) | Operand::Unused
-        })
-    )
-}
-
-/// Records that the optimizer reduced `code` to a literal return that
-/// its compiled code was not ([`returns_literal`]).
-pub(crate) fn note_reduced_to_literal(code: &OpArray) {
-    // Bounded: a long-running process forgets old entries (which only
-    // makes the dump of an old function's callers less exact).
-    const MAX_ENTRIES: usize = 1 << 16;
-    let key = code.ops.as_ptr().addr();
-    REDUCED_TO_LITERAL.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.len() >= MAX_ENTRIES {
-            s.clear();
-        }
-        s.insert(key);
-    });
-}
-
-pub(crate) use lower::literal_return_value;
-
-/// Whether `code` was reduced to a literal return by the VM's optimizer
-/// ([`note_reduced_to_literal`]).
-fn reduced_to_literal(code: &OpArray) -> bool {
-    let key = code.ops.as_ptr().addr();
-    REDUCED_TO_LITERAL.with(|s| s.borrow().contains(&key))
-}
 
 /// One op array to dump.
 struct Entry {
@@ -106,40 +50,18 @@ struct Entry {
     dyn_defs: Vec<u32>,
 }
 
-/// The compiled variable names of `func` (`code.zend.vars` when compiled
-/// standalone on C's ops, otherwise legacy `code.cv_names`).
+/// The compiled variable names of `func` (`code.zend.vars`).
 pub(crate) fn cv_names_of(func: &UserFunction) -> &[php_runtime::ZStr] {
-    if func.code.ops.is_empty() {
-        if let Some(oa) = func.code.zend.get() {
-            return &oa.vars;
-        }
+    if let Some(oa) = func.code.zend.get() {
+        return &oa.vars;
     }
     &func.code.cv_names
-}
-
-/// Whether `func` uses standalone C ops (`code.zend`) with no legacy `code.ops`.
-pub(crate) fn uses_zend_ops(func: &UserFunction) -> bool {
-    func.code.ops.is_empty() && func.code.zend.get().is_some()
 }
 
 /// The function decls op array `func` declares itself
 /// (`DECLARE_FUNCTION`, `DECLARE_LAMBDA_FUNCTION`), in decl order.
 fn dyn_defs_of(func: &UserFunction) -> Vec<u32> {
-    if uses_zend_ops(func) {
-        return lower_zend::dyn_defs_of_zend(func);
-    }
-    let mut v: Vec<u32> = func
-        .code
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            Op::DeclareFunction(i) | Op::MakeClosure { idx: i, .. } => Some(*i),
-            _ => None,
-        })
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
+    lower_zend::dyn_defs_of_zend(func)
 }
 
 /// Adds `func` and, recursively, the functions it declares
@@ -241,41 +163,34 @@ struct Done {
     exc: Vec<[Option<u32>; 4]>,
 }
 
-fn finish(e: &Entry, res: &lower::Resolver<'_>) -> Done {
-    let zend = uses_zend_ops(&e.func);
-    let lower::Lowered { mut lines, first_z } = if zend {
-        lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res)
-    } else {
-        lower::Lower::new(&e.func, e.scope.clone(), &e.dyn_defs, res).run()
-    };
+fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
+    let lower_zend::Lowered { mut lines, first_z } =
+        lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res);
     passes::resolve_labels(&mut lines, &first_z);
-    let oa = &e.func.code;
     let ncv = cv_names_of(&e.func).len();
-    if zend {
-        let mut try_targets = Vec::new();
-        let has_try = e.func.code.zend.get().is_some_and(|z| {
-            for tc in &z.try_catch {
-                for op in [tc.catch_op, tc.finally_op, tc.finally_end] {
-                    if op != 0 {
-                        if let Some(&zi) = first_z.get(op as usize) {
-                            try_targets.push(zi as usize);
-                        }
+    let mut try_targets = Vec::new();
+    let has_try = e.func.code.zend.get().is_some_and(|z| {
+        for tc in &z.try_catch {
+            for op in [tc.catch_op, tc.finally_op, tc.finally_end] {
+                if op != 0 {
+                    if let Some(&zi) = first_z.get(op as usize) {
+                        try_targets.push(zi as usize);
                     }
                 }
             }
-            !z.try_catch.is_empty()
-        });
-        let zctx = zopt::ZOptCtx {
-            func: &e.func,
-            is_main: e.is_main,
-            scope: e.scope.as_deref(),
-            ncv,
-            res,
-            try_targets,
-            has_try,
-        };
-        zopt::optimize_zlines(&mut lines, &zctx);
-    }
+        }
+        !z.try_catch.is_empty()
+    });
+    let zctx = zopt::ZOptCtx {
+        func: &e.func,
+        is_main: e.is_main,
+        scope: e.scope.as_deref(),
+        ncv,
+        res,
+        try_targets,
+        has_try,
+    };
+    zopt::optimize_zlines(&mut lines, &zctx);
     if res.level & (super::PASS_6 | super::PASS_8) != 0 {
         passes::drop_empty_foreach(&mut lines);
     }
@@ -320,60 +235,35 @@ fn finish(e: &Entry, res: &lower::Resolver<'_>) -> Done {
             .copied()
             .unwrap_or(0)
     };
-    let mut exc: Vec<[Option<u32>; 4]> = if zend {
-        e.func
-            .code
-            .zend
-            .get()
-            .map(|z| {
-                z.try_catch
-                    .iter()
-                    .map(|tc| {
-                        let catch = (tc.catch_op != 0).then(|| at(tc.catch_op));
-                        let (fin, fin_end) = if tc.finally_op != 0 {
-                            let mut end = at(tc.finally_end);
-                            if end > 0
-                                && lines.get(end as usize).is_none_or(|l| l.op != "FAST_RET")
-                                && lines
-                                    .get(end as usize - 1)
-                                    .is_some_and(|l| l.op == "FAST_RET")
-                            {
-                                end -= 1;
-                            }
-                            (Some(at(tc.finally_op)), Some(end))
-                        } else {
-                            (None, None)
-                        };
-                        [Some(at(tc.try_op)), catch, fin, fin_end]
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        oa.try_table
-            .iter()
-            .rev()
-            .map(|t| {
-                let (fin, fin_end) = match t.finally {
-                    Some((_, start, end)) => {
-                        let mut e = at(end);
-                        // `finally_end` is the `FAST_RET`.
-                        if e > 0
-                            && lines.get(e as usize).is_none_or(|l| l.op != "FAST_RET")
+    let mut exc: Vec<[Option<u32>; 4]> = e
+        .func
+        .code
+        .zend
+        .get()
+        .map(|z| {
+            z.try_catch
+                .iter()
+                .map(|tc| {
+                    let catch = (tc.catch_op != 0).then(|| at(tc.catch_op));
+                    let (fin, fin_end) = if tc.finally_op != 0 {
+                        let mut end = at(tc.finally_end);
+                        if end > 0
+                            && lines.get(end as usize).is_none_or(|l| l.op != "FAST_RET")
                             && lines
-                                .get(e as usize - 1)
+                                .get(end as usize - 1)
                                 .is_some_and(|l| l.op == "FAST_RET")
                         {
-                            e -= 1;
+                            end -= 1;
                         }
-                        (Some(at(start)), Some(e))
-                    }
-                    None => (None, None),
-                };
-                [Some(at(t.try_start)), t.catch_start.map(at), fin, fin_end]
-            })
-            .collect()
-    };
+                        (Some(at(tc.finally_op)), Some(end))
+                    } else {
+                        (None, None)
+                    };
+                    [Some(at(tc.try_op)), catch, fin, fin_end]
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     exc.sort_by_key(|e| e[0]);
     let kept = if level & super::PASS_13 != 0 {
         passes::compact_cvs(&mut lines, ncv)
@@ -418,15 +308,12 @@ fn finish(e: &Entry, res: &lower::Resolver<'_>) -> Done {
             .tmp()
             .is_some_and(|t| is_var.get(&t).copied().unwrap_or(false));
     }
-    let has_finally = if zend {
-        e.func
-            .code
-            .zend
-            .get()
-            .is_some_and(|z| z.try_catch.iter().any(|tc| tc.finally_op != 0))
-    } else {
-        oa.num_finally > 0
-    };
+    let has_finally = e
+        .func
+        .code
+        .zend
+        .get()
+        .is_some_and(|z| z.try_catch.iter().any(|tc| tc.finally_op != 0));
     let tmps = if level & super::PASS_9 != 0 {
         passes::compact_tmps(&mut lines, has_finally)
     } else {
@@ -729,17 +616,13 @@ fn dump_unit_parts(
         }
         classes.entry(lc).or_insert_with(|| (c.clone(), methods));
     }
-    let res = lower::Resolver {
+    let res = lower_zend::Resolver {
         table: functions,
         functions: fn_index,
         classes,
         internal,
         level,
-        bound: if uses_zend_ops(&unit.main) {
-            lower_zend::early_bound_classes_zend(&unit.main)
-        } else {
-            lower::early_bound_classes(&unit.main)
-        },
+        bound: lower_zend::early_bound_classes_zend(&unit.main),
         ambiguous,
         funcs: entries.iter().map(|e| e.func.clone()).collect(),
     };
@@ -806,225 +689,4 @@ pub fn main_line_end(src: &[u8], halt_offset: Option<usize>) -> u32 {
     let src = halt_offset.map_or(src, |o| &src[..o.min(src.len())]);
     let n = src.iter().filter(|&&c| c == b'\n').count();
     u32::try_from(n + 1).unwrap_or(u32::MAX)
-}
-
-/// Formats `op_array` in `zend_dump.c` style.
-#[must_use]
-pub fn dump_op_array(op_array: &OpArray, title: &str) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "; (lines={}, vars={}, tmps={})",
-        op_array.ops.len(),
-        op_array.cv_names.len(),
-        op_array.num_tmps
-    );
-    if !title.is_empty() {
-        let _ = writeln!(out, "; ({title})");
-    }
-    for (i, op) in op_array.ops.iter().enumerate() {
-        let _ = write!(out, "{i:04} ");
-        format_op(&mut out, op, op_array);
-        let _ = writeln!(out);
-    }
-    out
-}
-
-fn format_operand(out: &mut String, op: &Operand, op_array: &OpArray) {
-    match op {
-        Operand::Cv(idx) => {
-            if let Some(name) = op_array.cv_names.get(*idx as usize) {
-                let _ = write!(
-                    out,
-                    "CV{idx}(${})",
-                    String::from_utf8_lossy(name.as_bytes())
-                );
-            } else {
-                let _ = write!(out, "CV{idx}");
-            }
-        }
-        Operand::Tmp(t) => {
-            let _ = write!(out, "T{t}");
-        }
-        Operand::TmpKeep(t) => {
-            let _ = write!(out, "T{t}[keep]");
-        }
-        Operand::Lit(l) => {
-            if let Some(val) = op_array.literals.get(*l as usize) {
-                match val.kind() {
-                    Kind::Undef | Kind::Null => out.push_str("null"),
-                    Kind::Bool(b) => {
-                        let _ = write!(out, "bool({b})");
-                    }
-                    Kind::Int(i) => {
-                        let _ = write!(out, "int({i})");
-                    }
-                    Kind::Float(f) => {
-                        let _ = write!(out, "float({f})");
-                    }
-                    Kind::Str(s) => {
-                        let _ =
-                            write!(out, "string(\"{}\")", String::from_utf8_lossy(s.as_bytes()));
-                    }
-                    Kind::Array(_) => out.push_str("array(...)"),
-                    _ => {
-                        let _ = write!(out, "lit({l})");
-                    }
-                }
-            } else {
-                let _ = write!(out, "lit({l})");
-            }
-        }
-        Operand::Unused => out.push_str("unused"),
-    }
-}
-
-#[allow(dead_code)]
-fn format_class_spec(out: &mut String, class: &ClassSpec, op_array: &OpArray) {
-    match class {
-        ClassSpec::Named(l) => {
-            if let Some(s) = op_array.literals.get(*l as usize).and_then(Value::as_str) {
-                let _ = write!(out, "{}", String::from_utf8_lossy(s.as_bytes()));
-            } else {
-                let _ = write!(out, "class_lit({l})");
-            }
-        }
-        ClassSpec::SelfClass => out.push_str("self"),
-        ClassSpec::Parent => out.push_str("parent"),
-        ClassSpec::Static => out.push_str("static"),
-        ClassSpec::Dyn(op) => format_operand(out, op, op_array),
-    }
-}
-
-fn format_op(out: &mut String, op: &Op, op_array: &OpArray) {
-    match op {
-        Op::Nop => out.push_str("NOP"),
-        Op::Move { src, dst } => {
-            let _ = write!(out, "T{dst} = QM_ASSIGN ");
-            format_operand(out, src, op_array);
-        }
-        Op::Bin { op, a, b, dst } => {
-            let _ = write!(out, "T{dst} = {op:?} ");
-            format_operand(out, a, op_array);
-            out.push(' ');
-            format_operand(out, b, op_array);
-        }
-        Op::Unary { op, a, dst } => {
-            let _ = write!(out, "T{dst} = {op:?} ");
-            format_operand(out, a, op_array);
-        }
-        Op::Cast { kind, a, dst } => {
-            let _ = write!(out, "T{dst} = CAST({kind:?}) ");
-            format_operand(out, a, op_array);
-        }
-        Op::Jmp(t) => {
-            let _ = write!(out, "JMP {t:04}");
-        }
-        Op::JmpZ(cond, t) => {
-            out.push_str("JMPZ ");
-            format_operand(out, cond, op_array);
-            let _ = write!(out, " {t:04}");
-        }
-        Op::JmpNz(cond, t) => {
-            out.push_str("JMPNZ ");
-            format_operand(out, cond, op_array);
-            let _ = write!(out, " {t:04}");
-        }
-        Op::JmpZEx { a, dst, target } => {
-            let _ = write!(out, "T{dst} = JMPZ_EX ");
-            format_operand(out, a, op_array);
-            let _ = write!(out, " {target:04}");
-        }
-        Op::JmpNzEx { a, dst, target } => {
-            let _ = write!(out, "T{dst} = JMPNZ_EX ");
-            format_operand(out, a, op_array);
-            let _ = write!(out, " {target:04}");
-        }
-        Op::JmpSet { a, dst, target } => {
-            let _ = write!(out, "T{dst} = JMP_SET ");
-            format_operand(out, a, op_array);
-            let _ = write!(out, " {target:04}");
-        }
-        Op::Coalesce { a, dst, target } => {
-            let _ = write!(out, "T{dst} = COALESCE ");
-            format_operand(out, a, op_array);
-            let _ = write!(out, " {target:04}");
-        }
-        Op::JmpNull { a, dst, target, .. } => {
-            let _ = write!(out, "T{dst} = JMP_NULL ");
-            format_operand(out, a, op_array);
-            let _ = write!(out, " {target:04}");
-        }
-        Op::AssignCv { cv, val, dst } => {
-            if let Some(d) = dst {
-                let _ = write!(out, "T{d} = ");
-            }
-            if let Some(name) = op_array.cv_names.get(*cv as usize) {
-                let _ = write!(
-                    out,
-                    "ASSIGN CV{cv}(${}) ",
-                    String::from_utf8_lossy(name.as_bytes())
-                );
-            } else {
-                let _ = write!(out, "ASSIGN CV{cv} ");
-            }
-            format_operand(out, val, op_array);
-        }
-        Op::Assign { place, val, dst } => {
-            if let Some(d) = dst {
-                let _ = write!(out, "T{d} = ");
-            }
-            let _ = write!(out, "ASSIGN place({place}) ");
-            format_operand(out, val, op_array);
-        }
-        Op::Echo(op) => {
-            out.push_str("ECHO ");
-            format_operand(out, op, op_array);
-        }
-        Op::Return { val } => {
-            out.push_str("RETURN ");
-            format_operand(out, val, op_array);
-        }
-        Op::Free(op) => {
-            out.push_str("FREE ");
-            format_operand(out, op, op_array);
-        }
-        Op::Strlen { a, dst } => {
-            if let Some(d) = dst {
-                let _ = write!(out, "T{d} = ");
-            }
-            out.push_str("STRLEN ");
-            format_operand(out, a, op_array);
-        }
-        Op::TypeCheck { a, mask, dst } => {
-            if let Some(d) = dst {
-                let _ = write!(out, "T{d} = ");
-            }
-            let _ = write!(out, "TYPE_CHECK(0x{mask:02x}) ");
-            format_operand(out, a, op_array);
-        }
-        Op::CmpJmp {
-            op,
-            a,
-            b,
-            dst,
-            target,
-            jmp_if,
-            ..
-        } => {
-            let _ = write!(out, "T{dst} = CMP_JMP({op:?}, if={jmp_if}, {target:04}) ");
-            format_operand(out, a, op_array);
-            out.push(' ');
-            format_operand(out, b, op_array);
-        }
-        Op::BinAssignCv { op, a, b, dst, cv } => {
-            let _ = write!(out, "T{dst} = BIN_ASSIGN_CV(CV{cv}, {op:?}) ");
-            format_operand(out, a, op_array);
-            out.push(' ');
-            format_operand(out, b, op_array);
-        }
-        other => {
-            let _ = write!(out, "{other:?}");
-        }
-    }
 }
