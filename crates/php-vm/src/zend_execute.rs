@@ -11414,7 +11414,7 @@ unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
                 ptr::drop_in_place(return_value);
             }
         }
-        Ok(zend_leave_helper(vm, ex, false))
+        Ok(Flow::Tail(tc::<LeaveFast> as Handler))
     }
 }
 
@@ -11545,7 +11545,7 @@ unsafe fn zend_return_by_ref_handler<const OBS: bool>(
                 }
             }
         }
-        Ok(zend_leave_helper(vm, ex, false))
+        Ok(Flow::Tail(tc::<LeaveFast> as Handler))
     }
 }
 
@@ -14367,9 +14367,8 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
     // SAFETY: the returning frame and its caller's.
     unsafe {
         // C's fast path: none of the uncommon kinds of frame, nothing to
-        // release but a still referenced `$this` (its count decremented):
-        // no call, no destructor to wait for. Anything else the full
-        // helper, tail-called.
+        // release but still-referenced CVs / `$this` / closure (zero-call leaf,
+        // shared by all `Return` variants via `tc::<LeaveFast>`).
         let ci = (*ex).call_info();
         if !unwinding
             && ci
@@ -14385,32 +14384,31 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
             let mut cv = ExecuteData::var_num(ex, 0);
             let end = ExecuteData::var_num(ex, f.last_var as usize);
             while cv != end {
-                if (*cv).is_refcounted() {
-                    // Fast inline release for still-referenced CVs that need no
-                    // destructor or new GC root buffering: strings, resources,
-                    // references (already buffered or holding a scalar — covers
-                    // `global $x;`), already-buffered arrays, and rooted objects.
-                    // Clear the CV's type_info to `IS_UNDEF` (0) before moving
-                    // on so any later bailout to `LeaveFull` never double-frees.
+                let flags = *cv.cast::<u8>().add(php_runtime::value::TYPE_FLAGS_OFFSET);
+                if flags & php_runtime::value::IS_TYPE_REFCOUNTED != 0 {
                     let count = *cv.cast::<*mut u32>();
-                    let can_dec = *count > 1
-                        && match (*cv).ty() {
-                            ty::STRING | ty::RESOURCE => true,
-                            ty::REFERENCE => (*cv)
-                                .as_php_ref()
-                                .is_some_and(|r| r.gc_mark() != 0 || !r.holds_collectable()),
-                            ty::ARRAY => (*cv)
-                                .as_array()
-                                .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty()),
-                            ty::OBJECT => (*cv).as_object().is_some_and(|o| {
-                                crate::object::data_unchecked(o).flags.get()
-                                    & crate::object::oflags::GC_ROOTED
-                                    != 0
-                            }),
-                            _ => false,
+                    let c = *count;
+                    let can_dec = c > 1
+                        && if flags & php_runtime::value::IS_TYPE_COLLECTABLE == 0 {
+                            true
+                        } else {
+                            match (*cv).ty() {
+                                ty::ARRAY => (*cv)
+                                    .as_array()
+                                    .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty()),
+                                ty::OBJECT => (*cv).as_object().is_some_and(|o| {
+                                    crate::object::data_unchecked(o).flags.get()
+                                        & crate::object::oflags::GC_ROOTED
+                                        != 0
+                                }),
+                                ty::REFERENCE => (*cv)
+                                    .as_php_ref()
+                                    .is_some_and(|r| r.gc_mark() != 0 || !r.holds_collectable()),
+                                _ => false,
+                            }
                         };
                     if php_runtime::hint::expected(can_dec) {
-                        *count -= 1;
+                        *count = c - 1;
                         cv.cast::<u8>().add(8).cast::<u32>().write(0);
                     } else {
                         return Flow::Tail(tc_cold::<LeaveFull> as Handler);
@@ -14419,24 +14417,32 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 cv = cv.add(1);
             }
             if ci & call_info::RELEASE_THIS != 0 {
-                // `OBJ_RELEASE(Z_OBJ(EX(This)))`: the count decremented in
-                // place; at zero, or not already a GC root (`GC_MAY_LEAK`),
-                // the count restored and the full helper's release instead.
+                // `OBJ_RELEASE(Z_OBJ(EX(This)))`: shared + already rooted.
                 let count = (*ex).this.word as *mut u32;
-                *count -= 1;
-                if *count == 0 {
-                    *count += 1;
+                let c = *count;
+                if c <= 1 {
                     return Flow::Tail(tc_cold::<LeaveFull> as Handler);
                 }
                 let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
                 if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
                     == 0
                 {
-                    *count += 1;
                     return Flow::Tail(tc_cold::<LeaveFull> as Handler);
                 }
+                *count = c - 1;
             } else if ci & call_info::CLOSURE != 0 {
-                return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                let count = f.closure_obj as *mut u32;
+                let c = *count;
+                if c <= 1 {
+                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                }
+                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
+                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
+                    == 0
+                {
+                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                }
+                *count = c - 1;
             }
             let prev = (*ex).prev_execute_data;
             vm.current_execute_data = prev;
@@ -14829,8 +14835,72 @@ struct Return<const T1: u8, const OBS: bool>;
 impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // Zero-call leaf fast path for normal `!OBS` returns: write the return
+        // value and tail-call the single shared `tc::<LeaveFast>` (eliminating
+        // prologue register spills and 7 duplicate copies of `zend_leave_helper`
+        // in L1i).
+        // SAFETY: the trait's contract.
+        unsafe {
+            if !OBS {
+                let ret = (*ex).return_value;
+                if !ret.is_null() {
+                    if T1 == IS_CV {
+                        let rv = ex_var(ex, (*opline).op1);
+                        if !(*rv).is_undef()
+                            && !(*rv).is_reference()
+                            && (*ex).call_info()
+                                & (crate::vm_stack::call_info::CODE
+                                    | crate::vm_stack::call_info::HAS_SYMBOL_TABLE)
+                                == 0
+                        {
+                            ptr::write(ret, ptr::replace(rv, Value::UNDEF));
+                            return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                        }
+                    } else if T1 == IS_TMP_VAR {
+                        let rv = ex_var(ex, (*opline).op1);
+                        ptr::write(ret, ptr::replace(rv, Value::UNDEF));
+                        return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                    } else if T1 == IS_CONST {
+                        let rv = rt_constant(opline, (*opline).op1);
+                        if !(*rv).is_refcounted() {
+                            ptr::copy_nonoverlapping(rv, ret, 1);
+                            return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                        }
+                    }
+                } else if T1 == IS_CONST {
+                    return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                } else if T1 == IS_CV {
+                    let rv = ex_var(ex, (*opline).op1);
+                    if !(*rv).is_undef() {
+                        return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                    }
+                } else if T1 == IS_TMP_VAR {
+                    let rv = ex_var(ex, (*opline).op1);
+                    if !(*rv).is_refcounted() {
+                        rv.cast::<u8>().add(8).cast::<u32>().write(0);
+                        return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                    }
+                }
+            }
+            let _ = vm;
+            Ok(Flow::Tail(tc_cold::<ReturnFull<T1, OBS>> as Handler))
+        }
+    }
+}
+struct ReturnFull<const T1: u8, const OBS: bool>;
+impl<const T1: u8, const OBS: bool> OpBody for ReturnFull<T1, OBS> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_return_handler::<T1, OBS>(vm, ex, opline) }
+    }
+}
+struct LeaveFast;
+impl OpBody for LeaveFast {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
+        // SAFETY: the returning frame.
+        Ok(unsafe { zend_leave_helper(vm, ex, false) })
     }
 }
 struct Assign<const T1: u8, const T2: u8>;
@@ -15679,16 +15749,53 @@ struct DoFcall<const OBS: bool>;
 impl<const OBS: bool> OpBody for DoFcall<OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // Zero-call leaf fast path for normal `!OBS` user-function/method calls
+        // (`num_args <= op_array.num_args` and fresh run-time cache epoch) so
+        // `tc::<DoFcall<false>>` spills no registers in its `preserve_none`
+        // prologue.
         // SAFETY: the trait's contract.
         unsafe {
-            // A function on C's ops entered here; an internal one, or a call
-            // the old protocol prepared, by its own handler.
-            if *(*(*ex).call).func == ZEND_USER_FUNCTION {
-                // (`ZEND_ACC_DEPRECATED`, `ZEND_ACC_NODISCARD`: its notice
-                // first, out of line.)
-                let flags = (*(*(*ex).call).func.cast::<OpArray>()).fn_flags;
-                if flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) == 0 {
-                    return zend_do_ucall_handler::<OBS>(vm, ex, opline);
+            let call = (*ex).call;
+            if *(*call).func == ZEND_USER_FUNCTION {
+                let fbc: &OpArray = &*(*call).func.cast::<OpArray>();
+                if fbc.fn_flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
+                    == 0
+                {
+                    if !OBS
+                        && (*call).num_args() <= fbc.num_args
+                        && fbc.cache_epoch.get() == vm.cache_epoch
+                    {
+                        (*ex).opline = opline.cast();
+                        (*ex).call = (*call).prev_execute_data;
+                        (*call).prev_execute_data = ex;
+                        (*call).call = ptr::null_mut();
+                        (*call).return_value = if (*opline).result_type == IS_UNUSED {
+                            ptr::null_mut()
+                        } else {
+                            ex_var(ex, (*opline).result)
+                        };
+                        let num_args = (*call).num_args();
+                        let mut first = fbc.block.ops().as_ptr();
+                        if !fbc.has_type_hints {
+                            first = first.add(num_args as usize);
+                        }
+                        let mut cv = ExecuteData::var_num(call, num_args as usize);
+                        let end = ExecuteData::var_num(call, fbc.last_var as usize);
+                        while cv < end {
+                            ptr::write(
+                                cv.cast::<u8>().add(8).cast::<u32>(),
+                                u32::from(php_runtime::value::ty::UNDEF),
+                            );
+                            cv = cv.add(1);
+                        }
+                        (*call).run_time_cache = fbc.cache.as_ptr().cast_mut().cast();
+                        (*call).opline = first.cast();
+                        vm.current_execute_data = call;
+                        return Ok(Flow::EnterEx(first));
+                    }
+                    if OBS {
+                        return zend_do_ucall_handler::<OBS>(vm, ex, opline);
+                    }
                 }
             }
             Ok(Flow::Tail(tc_cold::<DoFcallOther<OBS>> as Handler))
@@ -17094,6 +17201,45 @@ struct InitStaticMethodCall<const T1: u8>;
 impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+        // Zero-call leaf fast path for cached `IS_CONST` static method calls.
+        // SAFETY: the trait's contract.
+        unsafe {
+            if T1 == IS_CONST && (*opline).op2_type == IS_CONST {
+                let cache = (*ex)
+                    .run_time_cache
+                    .cast::<u8>()
+                    .add((*opline).result as usize)
+                    .cast::<usize>();
+                let ce = *cache;
+                if ce != 0 {
+                    let oa = &*(*cache.add(1) as *const OpArray);
+                    let argc = (*opline).extended_value;
+                    let used = (CALL_FRAME_SLOT
+                        + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize)
+                        * size_of::<Value>();
+                    if (*vm.vm_stack).has_room(used) {
+                        let frame = (*vm.vm_stack).push_call_frame_in_room(
+                            used,
+                            call_info::NESTED,
+                            std::ptr::from_ref::<OpArray>(oa).cast(),
+                            argc,
+                            ce as u64,
+                        );
+                        (*frame).prev_execute_data = (*ex).call;
+                        (*ex).call = frame;
+                        return next(opline);
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<InitStaticMethodCallFull<T1>> as Handler))
+        }
+    }
+}
+struct InitStaticMethodCallFull<const T1: u8>;
+impl<const T1: u8> OpBody for InitStaticMethodCallFull<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_init_static_method_call_handler::<T1>(vm, ex, opline) }
     }
@@ -17216,6 +17362,45 @@ impl<const T2: u8> OpBody for InitDynamicCall<T2> {
 }
 struct InitFcallByName<const NS: bool>;
 impl<const NS: bool> OpBody for InitFcallByName<NS> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+        // Zero-call leaf fast path for cached `INIT_FCALL_BY_NAME` /
+        // `INIT_NS_FCALL_BY_NAME` calls (no `preserve_none` register spills).
+        // SAFETY: the trait's contract.
+        unsafe {
+            let fbc = *(*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add((*opline).result as usize)
+                .cast::<usize>() as *const u8;
+            if !fbc.is_null() {
+                let num_args = (*opline).extended_value;
+                let used = (if *fbc == ZEND_INTERNAL_FUNCTION {
+                    CALL_FRAME_SLOT + num_args as usize
+                } else {
+                    let f = &*fbc.cast::<OpArray>();
+                    CALL_FRAME_SLOT + (num_args + f.t + f.last_var - f.num_args.min(num_args)) as usize
+                }) * size_of::<Value>();
+                if (*vm.vm_stack).has_room(used) {
+                    let call = (*vm.vm_stack).push_call_frame_in_room(
+                        used,
+                        call_info::NESTED,
+                        fbc,
+                        num_args,
+                        0,
+                    );
+                    (*call).prev_execute_data = (*ex).call;
+                    (*ex).call = call;
+                    return next(opline);
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<InitFcallByNameMiss<NS>> as Handler))
+        }
+    }
+}
+struct InitFcallByNameMiss<const NS: bool>;
+impl<const NS: bool> OpBody for InitFcallByNameMiss<NS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
