@@ -534,7 +534,7 @@ impl MbState {
             }
         }
         let incode = self.internal_encoding();
-        if incode.is_utf8() && passes_through_utf8(s) {
+        if incode.is_utf8() && passes_through_utf8(s, indent) {
             return Ok(Cow::Borrowed(s));
         }
         Ok(Cow::Owned(mime_header_encode(
@@ -568,13 +568,50 @@ impl MbState {
     }
 }
 
-/// The pass-through check of [`mime_header_encode`] for UTF-8 input: after
-/// leading spaces, only printable ASCII other than `=`, `?` and `_`.
-fn passes_through_utf8(input: &[u8]) -> bool {
-    input
-        .iter()
-        .skip_while(|&&b| b == b' ')
-        .all(|&b| (0x21..=0x7E).contains(&b) && b != b'=' && b != b'?' && b != b'_')
+/// The pass-through check of [`mime_header_encode`] for UTF-8 input:
+/// 1. After leading spaces, only printable ASCII other than `=`, `?`, `_` (no
+///    embedded spaces at all — triggers the early passthrough in C).
+/// 2. Single-line printable ASCII with single internal spaces (`0x20..=0x7E`,
+///    no `=`, `?`, `_`, no leading/trailing/consecutive spaces, and
+///    `input.len() + clamped_indent <= 74`), where the ASCII phase outputs the
+///    exact input bytes with no folding or MIME words.
+fn passes_through_utf8(input: &[u8], indent: i64) -> bool {
+    let mut i = 0usize;
+    let len = input.len();
+    while i < len && input[i] == b' ' {
+        i += 1;
+    }
+    let had_leading = i > 0;
+    let mut has_space = false;
+    let mut prev_space = false;
+    while i < len {
+        let b = input[i];
+        if b == b' ' {
+            if prev_space || had_leading {
+                return false;
+            }
+            has_space = true;
+            prev_space = true;
+        } else if (0x21..=0x7E).contains(&b) && b != b'=' && b != b'?' && b != b'_' {
+            prev_space = false;
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    if !has_space {
+        return true;
+    }
+    if prev_space {
+        return false;
+    }
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    let indent = if (0..74).contains(&indent) {
+        indent as usize
+    } else {
+        0
+    };
+    len + indent <= 74
 }
 
 #[cfg(test)]

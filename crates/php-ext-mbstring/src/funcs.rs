@@ -639,11 +639,32 @@ fn mb_detect_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn mb_encode_mimeheader(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    if let (Some(s_ref), Some(nl_ref)) = (
+        a.values.first().and_then(Value::as_str),
+        a.values.get(3).and_then(Value::as_str),
+    ) {
+        let sb = s_ref.as_bytes();
+        if sb.len() > HUGE {
+            mem::check(vm, 0, sb.len().saturating_mul(4))?;
+        }
+        let charset = a.values.get(1).and_then(Value::as_str).map(ZStr::as_bytes);
+        let te = a.values.get(2).and_then(Value::as_str).map(ZStr::as_bytes);
+        let indent = a.int(4);
+        let v = call(vm, a, |st| {
+            st.mb_encode_mimeheader_cow(sb, charset, te, nl_ref.as_bytes(), indent)
+                .map(|out| match out {
+                    Cow::Borrowed(_) => Value::Str(s_ref.clone()),
+                    Cow::Owned(v) => bytes(v),
+                })
+        })?;
+        return mem::result(vm, mem::zstr(sb.len()), v);
+    }
     let (s, charset, te, nl, indent) = (a.str(0), opt_str(a, 1), opt_str(a, 2), a.str(3), a.int(4));
     if s.as_bytes().len() > HUGE {
         // Encoded words take up to four times the input.
         mem::check(vm, 0, s.as_bytes().len().saturating_mul(4))?;
     }
+    let len = s.as_bytes().len();
     let v = call(vm, a, |st| {
         st.mb_encode_mimeheader_cow(
             s.as_bytes(),
@@ -657,7 +678,7 @@ fn mb_encode_mimeheader(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Cow::Owned(v) => bytes(v),
         })
     })?;
-    mem::result(vm, mem::zstr(s.as_bytes().len()), v)
+    mem::result(vm, mem::zstr(len), v)
 }
 
 fn mb_decode_mimeheader(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

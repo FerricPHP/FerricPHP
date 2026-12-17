@@ -1073,8 +1073,9 @@ fn nl2br(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.zstr(0);
+    let s_bytes = s.as_bytes();
     // From its initial state only `<` and NUL change what is copied.
-    if a.opt_ref(1).is_none() && search::find_any_byte2(s.as_bytes(), b'<', 0).is_none() {
+    if a.opt_ref(1).is_none() && search::find_any_byte2(s_bytes, b'<', 0).is_none() {
         return Ok(Value::Str(s.into_owned()));
     }
     let allowed = match a.opt(1).map(Value::into_owned) {
@@ -1088,10 +1089,12 @@ fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         Some(v) => Some(to_str(vm, &Value::from(v))?.as_bytes().to_vec()),
     };
-    Ok(bytes(strip_tags::strip_tags(
-        s.as_bytes(),
-        allowed.as_deref(),
-    )))
+    if s_bytes.len() <= 512 {
+        let mut stack = [0u8; 512];
+        let n = strip_tags::strip_tags_into(s_bytes, allowed.as_deref(), &mut stack);
+        return Ok(Value::Str(ZStr::new(&stack[..n])));
+    }
+    Ok(bytes(strip_tags::strip_tags(s_bytes, allowed.as_deref())))
 }
 
 /// Results up to this many bytes are built on the stack by `str_repeat()`.

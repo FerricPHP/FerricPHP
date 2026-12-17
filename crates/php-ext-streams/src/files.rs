@@ -642,6 +642,21 @@ fn link(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn fnmatch(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    if let (Some(pat), Some(name)) = (
+        a.values.first().and_then(Value::as_str),
+        a.values.get(1).and_then(Value::as_str),
+    ) {
+        let pb = pat.as_bytes();
+        let nb = name.as_bytes();
+        if pb.len() < php_streams::fnmatch::MAXPATHLEN
+            && nb.len() < php_streams::fnmatch::MAXPATHLEN
+            && !pb.contains(&0)
+            && !nb.contains(&0)
+        {
+            let flags = i32::try_from(a.int(2)).unwrap_or(0);
+            return Ok(Value::Bool(php_streams::fnmatch::fnmatch(pb, nb, flags)));
+        }
+    }
     let pat = path_arg(vm, a, 0)?;
     let name = path_arg(vm, a, 1)?;
     let flags = i32::try_from(a.int(2)).unwrap_or(0);

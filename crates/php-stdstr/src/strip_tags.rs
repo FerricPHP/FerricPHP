@@ -40,6 +40,53 @@ pub fn strip_tags(s: &[u8], allowed_tags: Option<&[u8]>) -> Vec<u8> {
     strip_tags_ex(s, allowed_tags, false)
 }
 
+/// Output sink for [`strip_tags_sink`] (either a `Vec<u8>` or a fixed stack
+/// slice of length `>= buf.len()`).
+trait OutSink {
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, s: &[u8]);
+}
+
+impl OutSink for Vec<u8> {
+    #[inline]
+    fn push(&mut self, b: u8) {
+        Vec::push(self, b);
+    }
+    #[inline]
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        Vec::extend_from_slice(self, s);
+    }
+}
+
+struct SliceSink<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl OutSink for SliceSink<'_> {
+    #[inline]
+    fn push(&mut self, b: u8) {
+        self.buf[self.pos] = b;
+        self.pos += 1;
+    }
+    #[inline]
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        let end = self.pos + s.len();
+        self.buf[self.pos..end].copy_from_slice(s);
+        self.pos = end;
+    }
+}
+
+/// [`strip_tags`] writing directly into a caller-provided buffer (`out.len()
+/// >= s.len()`), avoiding any heap allocation for the output. Returns the
+/// number of bytes written.
+pub fn strip_tags_into(s: &[u8], allowed_tags: Option<&[u8]>, out: &mut [u8]) -> usize {
+    debug_assert!(out.len() >= s.len());
+    let mut sink = SliceSink { buf: out, pos: 0 };
+    strip_tags_sink(s, allowed_tags, false, &mut sink);
+    sink.pos
+}
+
 /// `php_tag_find()`: normalises the collected tag (`<a href…>` → `<a>`,
 /// `</a>` → `<a>`, `<br/>` → `<br>`) and looks it up in `set` (already
 /// lowercased and truncated at its first NUL, like C's `strstr`).
@@ -92,6 +139,18 @@ fn is_c_space(c: u8) -> bool {
 // The `match` arms deliberately mirror the C `switch` cases one to one.
 #[allow(clippy::too_many_lines, clippy::collapsible_match)]
 pub fn strip_tags_ex(buf: &[u8], allow: Option<&[u8]>, allow_tag_spaces: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(buf.len());
+    strip_tags_sink(buf, allow, allow_tag_spaces, &mut out);
+    out
+}
+
+#[allow(clippy::too_many_lines, clippy::collapsible_match)]
+fn strip_tags_sink<O: OutSink>(
+    buf: &[u8],
+    allow: Option<&[u8]>,
+    allow_tag_spaces: bool,
+    out: &mut O,
+) {
     // `zend_str_tolower_dup_ex` + C-string semantics of `strstr`.
     let allow: Option<Vec<u8>> = allow.map(|a| {
         let a = a.iter().position(|&b| b == 0).map_or(a, |n| &a[..n]);
@@ -99,7 +158,6 @@ pub fn strip_tags_ex(buf: &[u8], allow: Option<&[u8]>, allow_tag_spaces: bool) -
     });
     let end = buf.len();
     let at = |i: usize| buf.get(i).copied().unwrap_or(0);
-    let mut out = Vec::with_capacity(buf.len());
     let mut tbuf: Vec<u8> = Vec::new();
     let mut lc = 0u8;
     let mut br: i32 = 0;
@@ -280,7 +338,6 @@ pub fn strip_tags_ex(buf: &[u8], allow: Option<&[u8]>, allow_tag_spaces: bool) -
         }
         p += 1;
     }
-    out
 }
 
 #[cfg(test)]

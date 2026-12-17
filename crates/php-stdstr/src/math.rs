@@ -266,6 +266,54 @@ pub fn number_to_base(arg: Number, base: u32) -> StdResult<Vec<u8>> {
     Ok(out)
 }
 
+/// Fast zero-allocation [`base_convert`] for clean non-empty integer inputs
+/// that fit in `i64` (no invalid/ignored digits -> no deprecation notice).
+/// Writes the result at the end of `buf` (`&buf[start..]`) and returns
+/// `Some(start)`, or `None` to fall back to [`base_convert`].
+pub fn base_convert_fast(
+    num: &[u8],
+    from_base: i64,
+    to_base: i64,
+    buf: &mut [u8; 64],
+) -> Option<usize> {
+    if !(2..=36).contains(&from_base) || !(2..=36).contains(&to_base) || num.is_empty() {
+        return None;
+    }
+    #[allow(clippy::cast_sign_loss)]
+    let from = from_base as u64;
+    #[allow(clippy::cast_sign_loss)]
+    let to = to_base as u64;
+    let mut val: u64 = 0;
+    for &b in num {
+        let d = match b {
+            b'0'..=b'9' => u64::from(b - b'0'),
+            b'a'..=b'z' => u64::from(b - b'a') + 10,
+            b'A'..=b'Z' => u64::from(b - b'A') + 10,
+            _ => return None,
+        };
+        if d >= from {
+            return None;
+        }
+        val = val.checked_mul(from)?.checked_add(d)?;
+        if val > i64::MAX as u64 {
+            return None;
+        }
+    }
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            buf[pos] = DIGITS[(val % to) as usize];
+        }
+        val /= to;
+        if val == 0 {
+            break;
+        }
+    }
+    Some(pos)
+}
+
 /// `base_convert(string $num, int $from_base, int $to_base): string`.
 ///
 /// VM coercion: `Z_PARAM_STR` for `$num`, `Z_PARAM_LONG` for the bases.

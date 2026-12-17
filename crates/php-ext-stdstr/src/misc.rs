@@ -339,6 +339,23 @@ fn metaphone(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn levenshtein(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cost = |n: usize| if a.has(n) { a.int(n) } else { 1 };
+    if let (Some(s1), Some(s2)) = (
+        a.values.first().and_then(Value::as_str),
+        a.values.get(1).and_then(Value::as_str),
+    ) {
+        let (b1, b2) = (s1.as_bytes(), s2.as_bytes());
+        if b2.len() >= 256 && !b1.is_empty() {
+            let row = (b2.len() + 1).saturating_mul(8);
+            mem::check(vm, row)?;
+        }
+        return Ok(Value::Int(analysis::levenshtein(
+            b1,
+            b2,
+            cost(2),
+            cost(3),
+            cost(4),
+        )));
+    }
     let (s1, s2) = (a.str(0), a.str(1));
     if !s1.is_empty() && !s2.is_empty() {
         // The first of the two workspace rows.

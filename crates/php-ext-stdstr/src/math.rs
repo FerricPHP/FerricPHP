@@ -213,8 +213,16 @@ fn dechex(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn base_convert(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let from = a.int(1);
+    let to = a.int(2);
+    if let Some(s) = a.values.first().and_then(Value::as_str) {
+        let mut buf = [0u8; 64];
+        if let Some(start) = math::base_convert_fast(s.as_bytes(), from, to, &mut buf) {
+            return Ok(Value::Str(php_runtime::ZStr::new(&buf[start..])));
+        }
+    }
     let mut n = Notices::new();
-    let r = math::base_convert(a.str(0).as_bytes(), a.int(1), a.int(2), &mut n);
+    let r = math::base_convert(a.str(0).as_bytes(), from, to, &mut n);
     emit(vm, n)?;
     Ok(bytes(check(vm, r)?))
 }

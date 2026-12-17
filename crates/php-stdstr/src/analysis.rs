@@ -123,10 +123,23 @@ pub fn levenshtein(s1: &[u8], s2: &[u8], cost_ins: i64, cost_rep: i64, cost_del:
     } else {
         (s1, s2)
     };
-    let mut p1: Vec<i64> = (0..=s2.len())
-        .map(|i| len_i64(i).wrapping_mul(cost_ins))
-        .collect();
-    let mut p2 = vec![0i64; s2.len() + 1];
+    let n2 = s2.len();
+    let mut stack1 = [0i64; 256];
+    let mut stack2 = [0i64; 256];
+    let mut heap1: Vec<i64>;
+    let mut heap2: Vec<i64>;
+    let (mut p1, mut p2): (&mut [i64], &mut [i64]) = if n2 < 256 {
+        for (i, slot) in stack1[..=n2].iter_mut().enumerate() {
+            *slot = len_i64(i).wrapping_mul(cost_ins);
+        }
+        (&mut stack1[..=n2], &mut stack2[..=n2])
+    } else {
+        heap1 = (0..=n2)
+            .map(|i| len_i64(i).wrapping_mul(cost_ins))
+            .collect();
+        heap2 = vec![0i64; n2 + 1];
+        (&mut heap1, &mut heap2)
+    };
     for &c1 in s1 {
         p2[0] = p1[0].wrapping_add(cost_del);
         for (i2, &c2) in s2.iter().enumerate() {
@@ -143,7 +156,7 @@ pub fn levenshtein(s1: &[u8], s2: &[u8], cost_ins: i64, cost_rep: i64, cost_del:
         }
         std::mem::swap(&mut p1, &mut p2);
     }
-    p1[s2.len()]
+    p1[n2]
 }
 
 /// Backs `soundex(string $string): string`.  Always returns four bytes
