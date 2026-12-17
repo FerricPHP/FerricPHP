@@ -98,6 +98,80 @@ pub fn base64_decode(input: &[u8], strict: bool) -> Option<Vec<u8>> {
     base64_decode_into(input, strict, &mut out).then_some(out)
 }
 
+/// Decodes base64 `input` directly into `dst` (which must have room for at
+/// least `input.len() / 4 * 3 + 3` bytes) without heap allocation or per-chunk
+/// `ByteSink` capacity checks. Returns `Some(written)` on success or `None` on
+/// strict-mode failure.
+pub fn base64_decode_to_slice(input: &[u8], strict: bool, dst: &mut [u8]) -> Option<usize> {
+    let mut pos: usize = 0;
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    let mut padding: usize = 0;
+    let mut cur: u8 = 0;
+    let len = input.len();
+    while pos < len {
+        if (i & 3) == 0 && padding == 0 && pos + 4 <= len {
+            let a = REVERSE[usize::from(input[pos])];
+            let b = REVERSE[usize::from(input[pos + 1])];
+            let c = REVERSE[usize::from(input[pos + 2])];
+            let d = REVERSE[usize::from(input[pos + 3])];
+            if (a | b | c | d) >= 0 {
+                let (a, b, c, d) = (a as u8, b as u8, c as u8, d as u8);
+                dst[j] = (a << 2) | (b >> 4);
+                dst[j + 1] = (b << 4) | (c >> 2);
+                dst[j + 2] = (c << 6) | d;
+                j += 3;
+                pos += 4;
+                i += 4;
+                continue;
+            }
+        }
+        let byte = input[pos];
+        pos += 1;
+        if byte == PAD {
+            padding += 1;
+            continue;
+        }
+        let ch = REVERSE[usize::from(byte)];
+        if strict {
+            if ch == -1 {
+                continue;
+            }
+            if ch == -2 || padding > 0 {
+                return None;
+            }
+        } else if ch < 0 {
+            continue;
+        }
+        let ch = ch as u8;
+        match i & 3 {
+            0 => cur = ch << 2,
+            1 => {
+                dst[j] = cur | (ch >> 4);
+                j += 1;
+                cur = (ch & 0x0f) << 4;
+            }
+            2 => {
+                dst[j] = cur | (ch >> 2);
+                j += 1;
+                cur = (ch & 0x03) << 6;
+            }
+            _ => {
+                dst[j] = cur | ch;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    if strict && (i & 3) == 1 {
+        return None;
+    }
+    if strict && padding > 0 && (padding > 2 || (i + padding) % 4 != 0) {
+        return None;
+    }
+    Some(j)
+}
+
 /// [`base64_decode`] writing to `out`; `false` is the `false` result (what
 /// was written is to be dropped).
 pub fn base64_decode_into<S: ByteSink>(input: &[u8], strict: bool, out: &mut S) -> bool {

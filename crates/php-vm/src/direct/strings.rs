@@ -111,12 +111,25 @@ of_string!(base64_encode, |s| {
 });
 of_string!(urlencode, |s| url_encode(s, false));
 of_string!(rawurlencode, |s| url_encode(s, true));
-of_string!(urldecode, |s| str_value(php_stdstr::url::urldecode(
-    s.as_bytes()
-)));
-of_string!(rawurldecode, |s| str_value(php_stdstr::url::rawurldecode(
-    s.as_bytes()
-)));
+of_string!(urldecode, |s| url_decode(s, true));
+of_string!(rawurldecode, |s| url_decode(s, false));
+
+fn url_decode(s: &ZStr, plus_is_space: bool) -> Value {
+    let src = s.as_bytes();
+    if src.is_empty() {
+        return Value::Str(ZStr::empty());
+    }
+    if src.len() <= 256 {
+        let mut buf = [0u8; 256];
+        let n = php_stdstr::url::url_decode_to_slice(src, plus_is_space, &mut buf);
+        return Value::Str(ZStr::from(&buf[..n]));
+    }
+    str_value(if plus_is_space {
+        php_stdstr::url::urldecode(src)
+    } else {
+        php_stdstr::url::rawurldecode(src)
+    })
+}
 of_string!(addslashes, |s| {
     if php_stdstr::slashes::needs_addslashes(s.as_bytes()) {
         str_value(php_stdstr::slashes::addslashes(s.as_bytes()))
@@ -256,9 +269,19 @@ fn base64_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Kind::Str(s), Kind::Bool(b)] => (s, *b),
         _ => return None,
     };
+    let src = s.as_bytes();
+    if src.len() <= 340 {
+        let mut buf = [0u8; 258];
+        return Some(
+            match php_stdstr::base64::base64_decode_to_slice(src, strict, &mut buf) {
+                Some(n) => Value::Str(ZStr::from(&buf[..n])),
+                None => Value::Bool(false),
+            },
+        );
+    }
     let mut out = Out(ZStrBuilder::new());
     Some(
-        if php_stdstr::base64::base64_decode_into(s.as_bytes(), strict, &mut out) {
+        if php_stdstr::base64::base64_decode_into(src, strict, &mut out) {
             Value::Str(out.0.finish())
         } else {
             Value::Bool(false)
@@ -623,7 +646,9 @@ fn substr_replace_array(
 fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let r = implode_join(vm, args)?;
     if let Some(Kind::Array(p)) = args.last().map(|v| v.kind()) {
-        crate::gc::implode_released(p);
+        if !p.is_immutable_leaf() {
+            crate::gc::implode_released(p);
+        }
     }
     Some(r)
 }
@@ -639,6 +664,48 @@ fn implode_join(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let count = pieces.len();
     if count == 0 {
         return Some(Value::Str(ZStr::empty()));
+    }
+    // Single-pass stack fast path for small packed string arrays (e.g. `join(',', $a)`):
+    // avoids double iteration and `ZStr::join_exact` closure overhead.
+    if pieces.is_packed() && pieces.is_without_holes() && count <= 32 {
+        let gb = glue.as_bytes();
+        let mut buf = [0u8; 256];
+        let mut pos = 0usize;
+        let mut valid = count == 1 || glue.is_valid_utf8();
+        let mut fits_stack = true;
+        for i in 0..count {
+            let Some((v, _)) = pieces.entry_at(i as u32) else {
+                fits_stack = false;
+                break;
+            };
+            let Kind::Str(s) = v.kind() else {
+                fits_stack = false;
+                break;
+            };
+            if count == 1 {
+                return Some(Value::Str(s.clone()));
+            }
+            let sb = s.as_bytes();
+            let add = if i > 0 { gb.len() + sb.len() } else { sb.len() };
+            if pos + add > buf.len() {
+                fits_stack = false;
+                break;
+            }
+            if i > 0 && !gb.is_empty() {
+                buf[pos..pos + gb.len()].copy_from_slice(gb);
+                pos += gb.len();
+            }
+            buf[pos..pos + sb.len()].copy_from_slice(sb);
+            pos += sb.len();
+            valid &= s.is_valid_utf8();
+        }
+        if fits_stack {
+            let out = ZStr::from(&buf[..pos]);
+            if valid && !out.is_valid_utf8() {
+                out.mark_valid_utf8();
+            }
+            return Some(Value::Str(out));
+        }
     }
     let mut known = 0usize;
     let mut all_str = true;

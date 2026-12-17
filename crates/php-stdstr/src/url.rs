@@ -100,25 +100,38 @@ fn hex_val(c: u8) -> u8 {
     9 * (c >> 6) + (c & 0xf)
 }
 
-fn url_decode_impl(s: &[u8], plus_is_space: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
+/// Decodes `s` into `dst` (which must have `dst.len() >= s.len()`), returning
+/// the decoded byte length. `+` becomes space when `plus_is_space` is true.
+pub fn url_decode_to_slice(s: &[u8], plus_is_space: bool, dst: &mut [u8]) -> usize {
     let mut i = 0;
-    while i < s.len() {
+    let mut j = 0;
+    let len = s.len();
+    while i < len {
         let c = s[i];
         if plus_is_space && c == b'+' {
-            out.push(b' ');
+            dst[j] = b' ';
+            j += 1;
         } else if c == b'%'
-            && i + 2 < s.len()
+            && i + 2 < len
             && s[i + 1].is_ascii_hexdigit()
             && s[i + 2].is_ascii_hexdigit()
         {
-            out.push(hex_val(s[i + 1]) * 16 + hex_val(s[i + 2]));
+            dst[j] = (hex_val(s[i + 1]) << 4) | hex_val(s[i + 2]);
+            j += 1;
             i += 2;
         } else {
-            out.push(c);
+            dst[j] = c;
+            j += 1;
         }
         i += 1;
     }
+    j
+}
+
+fn url_decode_impl(s: &[u8], plus_is_space: bool) -> Vec<u8> {
+    let mut out = vec![0u8; s.len()];
+    let n = url_decode_to_slice(s, plus_is_space, &mut out);
+    out.truncate(n);
     out
 }
 

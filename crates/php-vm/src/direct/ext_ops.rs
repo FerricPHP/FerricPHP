@@ -9,7 +9,7 @@ use crate::func::flags;
 use crate::object;
 use crate::vm::Vm;
 use php_runtime::Kind;
-use php_runtime::{Value, ZArray};
+use php_runtime::{Value, ZArray, ZStr};
 
 use super::Entry;
 
@@ -138,6 +138,115 @@ fn http_get_last_response_headers(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     http_last_headers()
 }
 
+/// Formats a simple `sprintf`/`vsprintf` format string containing only literal
+/// text, `%%`, `%s`, `%d`, and non-negative `%u` into a 256-byte stack buffer.
+fn format_plain<'a>(fmt: &ZStr, mut vals: impl Iterator<Item = &'a Value>) -> Option<Value> {
+    let fb = fmt.as_bytes();
+    if !fb.contains(&b'%') {
+        return Some(Value::Str(fmt.clone()));
+    }
+    let mut buf = [0u8; 256];
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    let len = fb.len();
+    while i < len {
+        let b = fb[i];
+        if b != b'%' {
+            if pos >= buf.len() {
+                return None;
+            }
+            buf[pos] = b;
+            pos += 1;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let spec = *fb.get(i)?;
+        i += 1;
+        match spec {
+            b'%' => {
+                if pos >= buf.len() {
+                    return None;
+                }
+                buf[pos] = b'%';
+                pos += 1;
+            }
+            b's' => {
+                let v = vals.next()?;
+                match v.kind() {
+                    Kind::Str(s) => {
+                        let sb = s.as_bytes();
+                        if pos + sb.len() > buf.len() {
+                            return None;
+                        }
+                        buf[pos..pos + sb.len()].copy_from_slice(sb);
+                        pos += sb.len();
+                    }
+                    Kind::Int(n) => {
+                        let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
+                        let ds = php_runtime::string::format_long(*n, &mut digits);
+                        if pos + ds.len() > buf.len() {
+                            return None;
+                        }
+                        buf[pos..pos + ds.len()].copy_from_slice(ds);
+                        pos += ds.len();
+                    }
+                    Kind::Null => {}
+                    _ => return None,
+                }
+            }
+            b'd' => {
+                let v = vals.next()?;
+                let Kind::Int(n) = v.kind() else {
+                    return None;
+                };
+                let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
+                let ds = php_runtime::string::format_long(*n, &mut digits);
+                if pos + ds.len() > buf.len() {
+                    return None;
+                }
+                buf[pos..pos + ds.len()].copy_from_slice(ds);
+                pos += ds.len();
+            }
+            b'u' => {
+                let v = vals.next()?;
+                let Kind::Int(n) = v.kind() else {
+                    return None;
+                };
+                if *n < 0 {
+                    return None;
+                }
+                let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
+                let ds = php_runtime::string::format_long(*n, &mut digits);
+                if pos + ds.len() > buf.len() {
+                    return None;
+                }
+                buf[pos..pos + ds.len()].copy_from_slice(ds);
+                pos += ds.len();
+            }
+            _ => return None,
+        }
+    }
+    Some(Value::Str(php_runtime::ZStr::from(&buf[..pos])))
+}
+
+/// `vsprintf(string $format, array $values)`.
+fn vsprintf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let &[Kind::Str(fmt), Kind::Array(vals)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    format_plain(fmt, vals.values())
+}
+
+/// Dynamic `sprintf(string $format, mixed ...$values)`.
+fn sprintf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (first, rest) = args.split_first()?;
+    let Kind::Str(fmt) = first.kind() else {
+        return None;
+    };
+    format_plain(fmt, rest.iter().copied())
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"is_callable", is_callable),
     (b"get_cfg_var", get_cfg_var),
@@ -157,4 +266,6 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"convert_uuencode", super::strings::convert_uuencode),
     (b"unpack", super::text::unpack),
     (b"array_merge_recursive", super::arrays::array_merge_recursive),
+    (b"vsprintf", vsprintf),
+    (b"sprintf", sprintf),
 ];
