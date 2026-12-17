@@ -13487,6 +13487,7 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_shift" => zend_icall_array_shift,
         b"array_push" => zend_icall_array_push,
         b"array_unshift" => zend_icall_array_unshift,
+        b"array_splice" => zend_icall_array_splice,
         b"next" | b"prev" | b"reset" | b"end" => zend_icall_array_ptr,
         b"sort" => zend_icall_sort::<0>,
         b"rsort" => zend_icall_sort::<1>,
@@ -14419,6 +14420,79 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                 if handled {
                     Vm::free_icall_slots(slots, n);
                     return Some(icall_finish(vm, Value::Bool(true)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `array_splice(&$array, $offset, $length?, $replacement?)`
+/// directly on `ExecuteData` slots.
+unsafe fn zend_icall_array_splice(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if (2..=4).contains(&n) {
+            if let (php_runtime::Kind::Reference(r0), php_runtime::Kind::Int(offset)) =
+                ((*slots).kind(), (*slots.add(1)).kind())
+            {
+                let len_opt: Option<Option<i64>> = if n == 2 {
+                    Some(None)
+                } else {
+                    match (*slots.add(2)).kind() {
+                        php_runtime::Kind::Int(l) => Some(Some(*l)),
+                        php_runtime::Kind::Null => Some(None),
+                        _ => None,
+                    }
+                };
+                let repl_opt: Option<Option<&php_runtime::HashTable>> = if n < 4 {
+                    Some(None)
+                } else if let php_runtime::Kind::Array(a) = (*slots.add(3)).kind() {
+                    Some(Some(&**a))
+                } else {
+                    None
+                };
+                if let (Some(len), Some(repl)) = (len_opt, repl_opt) {
+                    let used_ret = vm.zend_used_ret().unwrap_or(true);
+                    let mut fast_result: Option<Value> = None;
+                    if let Some(mut guard) = r0.try_borrow_mut() {
+                        if let php_runtime::KindMut::Array(mut z) = guard.kind_mut() {
+                            if z.len() <= 1024 {
+                                let length = len
+                                    .unwrap_or_else(|| i64::try_from(z.len()).unwrap_or(i64::MAX));
+                                let safe_unused = used_ret
+                                    || z.values().all(|v| {
+                                        !v.ty_in(
+                                            php_runtime::tymask::OBJECT
+                                                | php_runtime::tymask::ARRAY
+                                                | php_runtime::tymask::REFERENCE,
+                                        )
+                                    });
+                                if safe_unused {
+                                    let removed = z.make_mut().splice(
+                                        *offset,
+                                        length,
+                                        repl,
+                                        used_ret,
+                                    );
+                                    fast_result = Some(Value::Array(
+                                        removed
+                                            .map(php_runtime::ZArray::from_table)
+                                            .unwrap_or_default(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(val) = fast_result {
+                        Vm::free_icall_slots(slots, n);
+                        return Some(icall_finish(vm, val));
+                    }
                 }
             }
         }

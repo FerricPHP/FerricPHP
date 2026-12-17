@@ -5042,18 +5042,13 @@ impl HashTable {
         } else if (offset as u32).wrapping_add(length as u32) > num_in as u32 {
             length = num_in - offset;
         }
-        // A packed table spliced without a replacement: the removed
-        // elements are one slice and the tail slides down over them, all
-        // inside the table, no contents round trip. (An array under
-        // iteration takes the general path, which moves its pointers.)
+        // A packed table spliced without active iterators: the removed
+        // elements are one slice and the tail slides over them in place,
+        // with optional replacement values copied directly into the gap.
         let length = length.max(0);
-        if self.is_packed()
-            && self.used == self.count
-            && replacement.is_none()
-            && !self.has_iterators()
-        {
+        if self.is_packed() && self.used == self.count && !self.has_iterators() {
             let length = length.min(num_in - offset);
-            return self.splice_packed(offset as u32, length as u32, want_removed);
+            return self.splice_packed(offset as u32, length as u32, replacement, want_removed);
         }
 
         // `num_in - MAX(length, 0)` and the replacement, as php-src counts.
@@ -5140,15 +5135,23 @@ impl HashTable {
         removed
     }
 
-    /// [`splice`](Self::splice) of a packed table without a replacement:
+    /// [`splice`](Self::splice) of a packed table without active iterators:
     /// `length` elements from `offset` (both already clamped into the
-    /// table) move out as the removed table and the rest slides down.
-    fn splice_packed(&mut self, offset: u32, length: u32, want_removed: bool) -> Option<HashTable> {
+    /// table) move out as the removed table, optional `replacement` values
+    /// fill the gap, and the tail slides into place.
+    fn splice_packed(
+        &mut self,
+        offset: u32,
+        length: u32,
+        replacement: Option<&HashTable>,
+        want_removed: bool,
+    ) -> Option<HashTable> {
         let used = self.used;
         debug_assert!(self.is_packed() && u64::from(offset) + u64::from(length) <= u64::from(used));
         // The table is a list: every slot below `used` holds a value, so
         // `count` equals `used` and follows it.
         debug_assert_eq!(self.count, used);
+        let rlen = replacement.map_or(0u32, |r| r.len() as u32);
         // The removed elements move out as one block (the list a
         // `ZEND_HASH_FILL` makes), or are dropped when not wanted; their
         // slots are overwritten by the slide below or cleared after it.
@@ -5180,20 +5183,41 @@ impl HashTable {
             }
             None
         };
-        // SAFETY: below `used`; the tail moves down over the removed
-        // range, and the slots it leaves at the end are written empty
-        // without a drop (their values moved).
+        let new_used = used - length + rlen;
+        if new_used > self.cap {
+            // Clear the already-moved/taken removed slots first so resize
+            // copies only valid values if anything inspects `0..used`.
+            unsafe {
+                let base = self.slots();
+                for i in offset..offset + length {
+                    base.add(i as usize).write(Value::UNDEF);
+                }
+            }
+            self.packed_resize(size_for(new_used as usize));
+        }
+        // SAFETY: `new_used <= self.cap`, `offset + length <= used`, and
+        // `offset + rlen + tail == new_used`.
         unsafe {
             let base = self.slots();
             let tail = (used - offset - length) as usize;
-            ptr::copy(
-                base.add((offset + length) as usize),
-                base.add(offset as usize),
-                tail,
-            );
-            let new_used = used - length;
-            for i in new_used..used {
-                base.add(i as usize).write(Value::UNDEF);
+            if rlen != length && tail > 0 {
+                ptr::copy(
+                    base.add((offset + length) as usize),
+                    base.add((offset + rlen) as usize),
+                    tail,
+                );
+            }
+            if let Some(repl) = replacement {
+                let mut dst = offset as usize;
+                for v in repl.values() {
+                    base.add(dst).write(v.clone());
+                    dst += 1;
+                }
+            }
+            if new_used < used {
+                for i in new_used..used {
+                    base.add(i as usize).write(Value::UNDEF);
+                }
             }
             self.used = new_used;
             self.count = new_used;

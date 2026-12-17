@@ -790,19 +790,233 @@ pub fn array_diff_key<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -
     key_based(ctx, "array_diff_key", args, DataCmp::None, false)
 }
 
-/// `array_diff_assoc()` of arrays, answered when no pair of values it
+/// `array_diff()` of all-integer or all-string arrays without cloning the
+/// argument arrays or converting integers to strings.
+/// Returns `None` for mixed/non-plain types or non-array arguments so the
+/// general path handles conversions and errors.
+#[must_use]
+pub fn array_diff_plain(args: &[&Value]) -> Option<ZArray> {
+    let (first, others) = args.split_first()?;
+    let Kind::Array(first) = first.kind() else {
+        return None;
+    };
+    let mut other_total: usize = 0;
+    for o in others {
+        let Kind::Array(a) = o.kind() else {
+            return None;
+        };
+        other_total = other_total.checked_add(a.len())?;
+    }
+    if first.is_empty() {
+        return Some(ZArray::new());
+    }
+    if other_total == 0 {
+        return Some(first.clone());
+    }
+    if other_total <= 32 {
+        // Check first element of `first` to pick the homogeneous fast path.
+        let first_val = first.values().next()?;
+        match first_val.kind() {
+            Kind::Int(_) => {
+                let mut ex = [0i64; 32];
+                let mut n = 0usize;
+                for o in others {
+                    let Kind::Array(a) = o.kind() else {
+                        return None;
+                    };
+                    for v in a.values() {
+                        let Kind::Int(i) = v.kind() else {
+                            return None;
+                        };
+                        ex[n] = *i;
+                        n += 1;
+                    }
+                }
+                let ex = &ex[..n];
+                let mut out = HashTable::with_capacity(first.len());
+                for (k, v) in first {
+                    let Kind::Int(i) = v.kind() else {
+                        return None;
+                    };
+                    if !ex.contains(i) {
+                        add_new(&mut out, k, Value::Int(*i));
+                    }
+                }
+                return Some(ZArray::from_table(out));
+            }
+            Kind::Str(_) if other_total <= 16 => {
+                for o in others {
+                    let Kind::Array(a) = o.kind() else {
+                        return None;
+                    };
+                    if !a.values().all(|v| v.ty_in(php_runtime::tymask::STRING)) {
+                        return None;
+                    }
+                }
+                let mut out = HashTable::with_capacity(first.len());
+                for (k, v) in first {
+                    let Kind::Str(s) = v.kind() else {
+                        return None;
+                    };
+                    let mut excluded = false;
+                    'scan: for o in others {
+                        if let Kind::Array(a) = o.kind() {
+                            for ov in a.values() {
+                                if let Kind::Str(os) = ov.kind() {
+                                    if s == os {
+                                        excluded = true;
+                                        break 'scan;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !excluded {
+                        add_new(&mut out, k, v.clone());
+                    }
+                }
+                return Some(ZArray::from_table(out));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `array_intersect()` of all-integer or all-string arrays without cloning
+/// the argument arrays or building a `HashTable` set when the other arrays
+/// are small.
+#[must_use]
+pub fn array_intersect_plain(args: &[&Value]) -> Option<ZArray> {
+    let (first, others) = args.split_first()?;
+    let Kind::Array(first) = first.kind() else {
+        return None;
+    };
+    if others.is_empty() {
+        return Some(first.clone());
+    }
+    let mut max_other: usize = 0;
+    let mut any_empty = false;
+    for o in others {
+        let Kind::Array(a) = o.kind() else {
+            return None;
+        };
+        if a.is_empty() {
+            any_empty = true;
+        }
+        max_other = max_other.max(a.len());
+    }
+    if first.is_empty() || any_empty {
+        if any_empty && !first.is_empty() {
+            // Preserve `first`'s `next_free` and table state like `intersect_hash`.
+            return None;
+        }
+        return Some(first.clone());
+    }
+    if max_other <= 32 {
+        let first_val = first.values().next()?;
+        match first_val.kind() {
+            Kind::Int(_) => {
+                for o in others {
+                    let Kind::Array(a) = o.kind() else {
+                        return None;
+                    };
+                    if !a.values().all(|v| v.ty_in(php_runtime::tymask::LONG)) {
+                        return None;
+                    }
+                }
+                if !first.values().all(|v| v.ty_in(php_runtime::tymask::LONG)) {
+                    return None;
+                }
+                let mut out: HashTable = (**first).clone();
+                for (k, v) in first {
+                    let Kind::Int(i) = v.kind() else {
+                        return None;
+                    };
+                    let keep = others.iter().all(|o| {
+                        let Kind::Array(a) = o.kind() else {
+                            return false;
+                        };
+                        a.values().any(|ov| matches!(ov.kind(), Kind::Int(oi) if oi == i))
+                    });
+                    if !keep {
+                        match k.kind() {
+                            php_runtime::KeyRef::Int(ki) => {
+                                out.remove_int(*ki);
+                            }
+                            php_runtime::KeyRef::Str(ks) => {
+                                out.remove_sym(ks, false);
+                            }
+                        }
+                    }
+                }
+                return Some(ZArray::from_table(out));
+            }
+            Kind::Str(_) if max_other <= 16 => {
+                for o in others {
+                    let Kind::Array(a) = o.kind() else {
+                        return None;
+                    };
+                    if !a.values().all(|v| v.ty_in(php_runtime::tymask::STRING)) {
+                        return None;
+                    }
+                }
+                if !first.values().all(|v| v.ty_in(php_runtime::tymask::STRING)) {
+                    return None;
+                }
+                let mut out: HashTable = (**first).clone();
+                for (k, v) in first {
+                    let Kind::Str(s) = v.kind() else {
+                        return None;
+                    };
+                    let keep = others.iter().all(|o| {
+                        let Kind::Array(a) = o.kind() else {
+                            return false;
+                        };
+                        a.values().any(|ov| matches!(ov.kind(), Kind::Str(os) if os == s))
+                    });
+                    if !keep {
+                        match k.kind() {
+                            php_runtime::KeyRef::Int(ki) => {
+                                out.remove_int(*ki);
+                            }
+                            php_runtime::KeyRef::Str(ks) => {
+                                out.remove_sym(ks, false);
+                            }
+                        }
+                    }
+                }
+                return Some(ZArray::from_table(out));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `array_diff_assoc()` (`intersect` false) or `array_intersect_assoc()`
+/// (`intersect` true) of arrays, answered when no pair of values it
 /// compares is anything but two integers or two strings (`None` for any
 /// other pair, or an argument that is not an array: the general call
 /// converts, reports or throws then). Nothing is cloned or collected but
 /// the result.
 #[must_use]
-pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
+pub fn assoc_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
     let (first, others) = args.split_first()?;
     let Kind::Array(first) = first.kind() else {
         return None;
     };
-    if !others.iter().all(|o| matches!(o.kind(), Kind::Array(_))) {
-        return None;
+    let mut any_empty = false;
+    for o in others {
+        let Kind::Array(a) = o.kind() else {
+            return None;
+        };
+        if a.is_empty() {
+            any_empty = true;
+        }
+    }
+    if first.is_empty() || (intersect && any_empty) {
+        return Some(ZArray::new());
     }
     let mut out = HashTable::with_capacity(first.len());
     for (k, raw) in first {
@@ -811,15 +1025,15 @@ pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
             let Kind::Array(other) = other.kind() else {
                 return None;
             };
-            let Some(d) = other.get(k) else {
-                continue;
+            let matched = match other.get(k) {
+                None => false,
+                Some(d) => match (raw.kind(), d.kind()) {
+                    (Kind::Str(a), Kind::Str(b)) => a == b,
+                    (Kind::Int(a), Kind::Int(b)) => a == b,
+                    _ => return None,
+                },
             };
-            let same = match (raw.kind(), d.kind()) {
-                (Kind::Str(a), Kind::Str(b)) => a == b,
-                (Kind::Int(a), Kind::Int(b)) => a == b,
-                _ => return None,
-            };
-            if same {
+            if matched != intersect {
                 keep = false;
                 break;
             }
@@ -829,6 +1043,12 @@ pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
         }
     }
     Some(ZArray::from_table(out))
+}
+
+/// `array_diff_assoc()` of arrays (plain integer/string pairs).
+#[must_use]
+pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
+    assoc_set_plain(args, false)
 }
 
 /// `array_diff_key()` (`intersect` false) or `array_intersect_key()` of

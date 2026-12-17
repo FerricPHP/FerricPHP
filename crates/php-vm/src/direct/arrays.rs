@@ -464,13 +464,28 @@ fn array_diff_key(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 fn array_intersect_key(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     sa::setops::key_set_plain(args, true).map(Value::Array)
 }
-by_value!(array_diff, sa::setops::array_diff);
-
-fn array_diff_assoc(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    sa::setops::array_diff_assoc_plain(args).map(Value::Array)
+/// `array_diff()`.
+fn array_diff(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if let Some(res) = sa::setops::array_diff_plain(args) {
+        return Some(Value::Array(res));
+    }
+    array_diff_general(vm, args)
 }
 
-by_value!(array_intersect_assoc, sa::setops::array_intersect_assoc);
+by_value!(array_diff_general, sa::setops::array_diff);
+
+/// `array_intersect()`.
+fn array_intersect(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    sa::setops::array_intersect_plain(args).map(Value::Array)
+}
+
+fn array_diff_assoc(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    sa::setops::assoc_set_plain(args, false).map(Value::Array)
+}
+
+fn array_intersect_assoc(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    sa::setops::assoc_set_plain(args, true).map(Value::Array)
+}
 
 // ---------------------------------------------------------------------
 // counting, searching, summing
@@ -675,6 +690,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"array_diff_key", array_diff_key),
     (b"array_intersect_key", array_intersect_key),
     (b"array_diff", array_diff),
+    (b"array_intersect", array_intersect),
     (b"array_diff_assoc", array_diff_assoc),
     (b"array_intersect_assoc", array_intersect_assoc),
     (b"array_count_values", array_count_values),
