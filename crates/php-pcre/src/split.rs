@@ -279,6 +279,41 @@ pub fn quoted_len(input: &[u8], delimiter: Option<&[u8]>) -> Option<usize> {
     (extra != 0).then(|| input.len() + extra)
 }
 
+/// Single-pass `preg_quote()` into a caller-provided stack buffer when the
+/// worst-case expansion (`4 * input.len()`) fits in `out`. Returns `Ok(None)`
+/// when nothing in `input` needed escaping, `Ok(Some(len))` when `out[..len]`
+/// holds the quoted bytes, or `Err(())` when `out` is too small.
+#[inline]
+pub fn quote_single_pass(
+    input: &[u8],
+    delimiter: Option<&[u8]>,
+    out: &mut [u8],
+) -> Result<Option<usize>, ()> {
+    if input.len().saturating_mul(4) > out.len() {
+        return Err(());
+    }
+    let delim = delimiter.and_then(|d| d.first().copied()).unwrap_or(0);
+    let mut at = 0usize;
+    let mut changed = false;
+    for &c in input {
+        if quoted(c, delim) {
+            changed = true;
+            if c == 0 {
+                out[at..at + 4].copy_from_slice(b"\\000");
+                at += 4;
+            } else {
+                out[at] = b'\\';
+                out[at + 1] = c;
+                at += 2;
+            }
+        } else {
+            out[at] = c;
+            at += 1;
+        }
+    }
+    Ok(changed.then_some(at))
+}
+
 /// Writes `preg_quote()`'s result into `out`, which is [`quoted_len`]
 /// bytes long.
 pub fn quote_into(input: &[u8], delimiter: Option<&[u8]>, out: &mut [u8]) {

@@ -1117,23 +1117,39 @@ fn grep_impl(vm: &mut Vm, re: &Regex, input: &ZArray, invert: bool) -> VmResult<
 
 #[allow(clippy::unnecessary_wraps)] // the `NativeFn` signature
 fn preg_quote(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let s = a.str(0);
-    let delim = match a.opt(1).map(Value::into_owned) {
-        Some(Owned::Str(d)) => Some(d),
-        _ => None,
+    let Some(s_ref) = a.values.first().and_then(Value::as_str) else {
+        let s = a.str(0);
+        if s.is_empty() {
+            return Ok(Value::Str(ZStr::empty()));
+        }
+        let delim = a.values.get(1).and_then(Value::as_str).map(ZStr::as_bytes);
+        return Ok(Value::Str(
+            match php_pcre::quoted_len(s.as_bytes(), delim) {
+                Some(len) => {
+                    ZStr::build(len, |out| php_pcre::quote_into(s.as_bytes(), delim, out))
+                }
+                None => s,
+            },
+        ));
     };
-    // `RETURN_EMPTY_STRING()` for an empty string, the argument itself
-    // (`RETURN_STR_COPY`) when nothing in it is escaped.
-    if s.is_empty() {
+    let bytes = s_ref.as_bytes();
+    if bytes.is_empty() {
         return Ok(Value::Str(ZStr::empty()));
     }
-    let delim = delim.as_ref().map(ZStr::as_bytes);
-    Ok(Value::Str(
-        match php_pcre::quoted_len(s.as_bytes(), delim) {
-            Some(len) => ZStr::build(len, |out| php_pcre::quote_into(s.as_bytes(), delim, out)),
-            None => s,
-        },
-    ))
+    let delim = a.values.get(1).and_then(Value::as_str).map(ZStr::as_bytes);
+    if bytes.len() <= 128 {
+        let mut buf = [0u8; 512];
+        if let Ok(res) = php_pcre::quote_single_pass(bytes, delim, &mut buf) {
+            return Ok(Value::Str(match res {
+                Some(len) => ZStr::new(&buf[..len]),
+                None => s_ref.clone(),
+            }));
+        }
+    }
+    Ok(Value::Str(match php_pcre::quoted_len(bytes, delim) {
+        Some(len) => ZStr::build(len, |out| php_pcre::quote_into(bytes, delim, out)),
+        None => s_ref.clone(),
+    }))
 }
 
 #[allow(clippy::unnecessary_wraps)] // the `NativeFn` signature

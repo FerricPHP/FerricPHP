@@ -59,8 +59,8 @@ pub use replace::{
     Replacement, ReplacementPiece, Replacements,
 };
 pub use split::{
-    grep, grep_one, quote, quote_if_needed, quote_into, quoted_len, split, split_spans,
-    split_with_tail, UNSET_SPAN,
+    grep, grep_one, quote, quote_if_needed, quote_into, quote_single_pass, quoted_len, split,
+    split_spans, split_with_tail, UNSET_SPAN,
 };
 pub use value::{Key, MatchArray, Value};
 

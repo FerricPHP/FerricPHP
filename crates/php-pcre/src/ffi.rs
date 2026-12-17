@@ -7,7 +7,7 @@
 //! documented next to the type.  The rest of the crate only sees safe Rust.
 
 use core::ffi::c_void;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{OnceCell, UnsafeCell};
 use std::ptr::NonNull;
 
 use pcre2_sys as sys;
@@ -379,8 +379,13 @@ struct Pool {
     md: Option<MatchData>,
 }
 
+/// Minimum ovector capacity for pooled match data, matching C PHP's
+/// `pcre2_match_data_create(32, NULL)` in `ext/pcre/php_pcre.c` so patterns
+/// with 1..31 capture groups reuse the same block without reallocating.
+const MIN_POOLED_PAIRS: usize = 32;
+
 thread_local! {
-    static POOL: RefCell<Pool> = const { RefCell::new(Pool { ctx: None, md: None }) };
+    static POOL: UnsafeCell<Pool> = const { UnsafeCell::new(Pool { ctx: None, md: None }) };
 }
 
 /// Match data for a pattern of `pairs` pairs and a match context with
@@ -389,28 +394,28 @@ thread_local! {
 /// A match started while another one runs (from a callback) makes its own.
 /// `None` on allocation failure.
 pub(crate) fn acquire(
-    code: &Code,
+    _code: &Code,
     pairs: usize,
     limits: (u32, u32, bool),
 ) -> Option<(MatchData, MatchContext)> {
-    let (md, ctx) = POOL
-        .with(|p| {
-            let mut p = p.try_borrow_mut().ok()?;
-            let md = p.md.take_if(|md| md.capacity >= pairs).map(|mut md| {
-                md.pairs = pairs;
-                md
-            });
-            let ctx = p
-                .ctx
-                .take_if(|c| (c.0, c.1, c.2) == limits)
-                .map(|(_, _, _, ctx)| ctx);
-            Some((md, ctx))
-        })
-        .unwrap_or((None, None));
+    let (md, ctx) = POOL.with(|cell| {
+        // SAFETY: thread-local `POOL` is only accessed inside `acquire` and
+        // `release`, neither of which can re-enter while holding `&mut Pool`.
+        let p = unsafe { &mut *cell.get() };
+        let md = p.md.take_if(|md| md.capacity >= pairs).map(|mut md| {
+            md.pairs = pairs;
+            md
+        });
+        let ctx = p
+            .ctx
+            .take_if(|c| (c.0, c.1, c.2) == limits)
+            .map(|(_, _, _, ctx)| ctx);
+        (md, ctx)
+    });
     // (On an allocation failure what was taken is simply freed.)
     let md = match md {
         Some(md) => md,
-        None => MatchData::for_code(code)?,
+        None => MatchData::with_capacity(pairs)?,
     };
     let ctx = match ctx {
         Some(ctx) => ctx,
@@ -423,14 +428,15 @@ pub(crate) fn acquire(
 /// data block is kept, and the context when the pool holds none (the rest
 /// are freed).
 pub(crate) fn release(md: MatchData, ctx: MatchContext, limits: (u32, u32, bool)) {
-    POOL.with(|p| {
-        if let Ok(mut p) = p.try_borrow_mut() {
-            if p.md.as_ref().is_none_or(|old| old.capacity < md.capacity) {
-                p.md = Some(md);
-            }
-            if p.ctx.is_none() {
-                p.ctx = Some((limits.0, limits.1, limits.2, ctx));
-            }
+    POOL.with(|cell| {
+        // SAFETY: as in `acquire`; dropping a replaced `MatchData` only calls
+        // `pcre2_match_data_free_8`, which cannot re-enter `POOL`.
+        let p = unsafe { &mut *cell.get() };
+        if p.md.as_ref().is_none_or(|old| old.capacity < md.capacity) {
+            p.md = Some(md);
+        }
+        if p.ctx.is_none() {
+            p.ctx = Some((limits.0, limits.1, limits.2, ctx));
         }
     });
 }
@@ -446,18 +452,23 @@ pub(crate) struct MatchData {
 }
 
 impl MatchData {
-    /// `pcre2_match_data_create_from_pattern()`.
-    pub(crate) fn for_code(code: &Code) -> Option<Self> {
-        // SAFETY: code is a valid compiled pattern; NULL context → malloc.
-        let ptr = NonNull::new(unsafe {
-            sys::pcre2_match_data_create_from_pattern_8(code.ptr.as_ptr(), std::ptr::null_mut())
-        })?;
+    /// `pcre2_match_data_create(max(pairs, 32), NULL)`.
+    pub(crate) fn with_capacity(pairs: usize) -> Option<Self> {
+        let wanted = pairs.max(MIN_POOLED_PAIRS);
+        let req = u32::try_from(wanted).unwrap_or(u32::MAX);
+        // SAFETY: NULL general context → malloc.
+        let ptr = NonNull::new(unsafe { sys::pcre2_match_data_create_8(req, std::ptr::null_mut()) })?;
         // SAFETY: ptr is valid match data.
-        let pairs = unsafe { sys::pcre2_get_ovector_count_8(ptr.as_ptr()) } as usize;
+        let capacity = unsafe { sys::pcre2_get_ovector_count_8(ptr.as_ptr()) } as usize;
+        if capacity < pairs {
+            // SAFETY: freshly allocated above and not returned.
+            unsafe { sys::pcre2_match_data_free_8(ptr.as_ptr()) };
+            return None;
+        }
         Some(Self {
             ptr,
             pairs,
-            capacity: pairs,
+            capacity,
         })
     }
 
