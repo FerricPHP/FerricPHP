@@ -4548,6 +4548,12 @@ pub struct Vm {
     /// records by lower-case name.
     pub(crate) zend_internal_functions:
         std::collections::HashMap<Vec<u8>, Box<crate::zend_execute::InternalFunction>>,
+    /// Pointer-keyed cache of [`InternalFunction`] records (`Rc::as_ptr(b)` ->
+    /// `Box<InternalFunction>`) for O(1), zero-allocation lookup from
+    /// `call_prepared_builtin`, `INIT_USER_CALL`, `INIT_DYNAMIC_CALL`, and
+    /// `push_internal_call_frame`.
+    pub(crate) zend_internal_by_ptr:
+        rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order

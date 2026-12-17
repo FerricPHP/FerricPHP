@@ -440,17 +440,6 @@ pub(crate) fn frameless_args(class: u32, args: &[Value]) -> bool {
     frameless_refs(class, sent)
 }
 
-/// [`frameless_args`] of arguments read straight from their operands
-/// ([`Vm::frameless_icall_op`]). The borrows are built at fixed positions
-/// (a loop over a zipped iterator into a zeroed array cost ~48
-/// instructions a call).
-#[inline]
-pub(crate) fn frameless_values(class: u32, args: &[Value]) -> bool {
-    let refs = [args.first(), args.get(1), args.get(2)];
-    refs.get(..args.len())
-        .is_some_and(|sent| frameless_refs(class, sent))
-}
-
 /// [`frameless_args`] of borrowed arguments (`None`: a position not
 /// sent, which no class takes).
 fn frameless_refs(class: u32, args: &[Option<&Value>]) -> bool {

@@ -264,6 +264,7 @@ impl Vm {
             eg_exception: None,
             vm_stack: std::ptr::null_mut(),
             zend_internal_functions: std::collections::HashMap::new(),
+            zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
             zend_bridges: Vec::new(),
             zend_include_ctx: None,
             zend_include_value: None,

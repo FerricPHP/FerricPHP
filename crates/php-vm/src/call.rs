@@ -1825,34 +1825,7 @@ impl Vm {
                 return Some(Ok(res));
             }
         }
-        let (kind, upto) = b.plain_call_upto();
-        if kind != crate::func::PlainCall::Named {
-            std::hint::cold_path();
-            return None;
-        }
-        let sig = b.signature();
-        let nparams = sig.params.len();
-        if n < sig.required as usize || (b.flags & flags::VARIADIC == 0 && n > nparams) {
-            std::hint::cold_path();
-            return None;
-        }
-        let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
-        if class != 0 && crate::special::frameless_values(class, args) {
-            std::hint::cold_path();
-            return None;
-        }
-        let table = b.accepts();
-        let last = table.last().copied().unwrap_or(u32::MAX);
-        let taken = args.iter().enumerate().all(|(i, v)| {
-            if i >= upto {
-                let (by_ref, prefer) = b.param_ref_at(i);
-                if by_ref {
-                    return prefer;
-                }
-            }
-            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
-        });
-        if !taken {
+        if self.frames.len() != self.zend_old_base {
             std::hint::cold_path();
             return None;
         }
@@ -1862,24 +1835,62 @@ impl Vm {
         if self.checked_callable.is_some() {
             self.checked_callable = None;
         }
-        let mut hargs = self.call_bufs.take_args();
-        let live = self.frames.len();
-        {
-            // Readied for `b`, named (tested above).
-            let frame = self.frames.push_builtin_for(&self.empty_code, b, true);
-            if !frame.args().is_empty() {
-                frame.args_mut().clear();
+        // C's `zend_call_function` internal-function path: push a real
+        // `ZEND_INTERNAL_FUNCTION` frame on `vm_stack`, move `args[0..n]`
+        // directly into `ZEND_CALL_ARG`, and dispatch via `b.zend_handler`
+        // (zero legacy `Frame`, zero `call_bufs`, zero argument clones, zero
+        // `Args` drop glue).
+        let f = crate::zend_execute::internal_function_for_builtin(self, b);
+        // SAFETY: `stack` is live; `call` has room for `n` argument slots.
+        unsafe {
+            use crate::vm_stack::{call_info, ExecuteData, CALL_FRAME_SLOT};
+            let stack = crate::vm_stack::current();
+            #[allow(clippy::cast_possible_truncation)]
+            let call = (*stack).push_call_frame(
+                CALL_FRAME_SLOT + n,
+                call_info::TOP | call_info::FUNCTION | call_info::DYNAMIC,
+                f.cast(),
+                n as u32,
+                0,
+            );
+            let slots = ExecuteData::var_num(call, 0);
+            for (i, a) in args.iter_mut().enumerate() {
+                std::ptr::write(slots.add(i), std::mem::take(a));
             }
-            for a in args.iter_mut() {
-                frame.args_mut().push(std::mem::take(a));
+            (*call).prev_execute_data = self.current_execute_data;
+            self.current_execute_data = call;
+            let saved_stack = std::mem::replace(&mut self.vm_stack, stack);
+            let handler = b.zend_handler.get();
+            let res = handler(self, b, slots, n);
+            self.vm_stack = saved_stack;
+            self.current_execute_data = (*call).prev_execute_data;
+            if let Some(mut r) = res {
+                (*stack).free_call_frame(call);
+                if php_runtime::hint::unexpected(object::has_pending_destructors()) {
+                    if let Err(e) = self.run_pending_destructors() {
+                        r = match (r, e) {
+                            (Ok(_), e) => Err(e),
+                            (Err(Throw::Exception(old)), Throw::Exception(new)) => {
+                                crate::exceptions::chain_previous(&new, &old);
+                                Err(Throw::Exception(new))
+                            }
+                            (Err(old), _) => Err(old),
+                        };
+                    }
+                }
+                return Some(match r {
+                    Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
+                    r => r,
+                });
             }
-            crate::func::push_sent_args(&mut hargs, frame.args());
-            ready_plain_builtin_frame(frame);
+            // Handler declined (e.g. argument coercion or wrong arity): move
+            // the untouched arguments back into `args` and fall back.
+            for (i, a) in args.iter_mut().enumerate() {
+                std::ptr::write(a, std::ptr::read(slots.add(i)));
+            }
+            (*stack).free_call_frame(call);
         }
-        Some(match self.run_pooled_builtin(b, hargs, live, None) {
-            Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
-            r => r,
-        })
+        None
     }
 
     /// The part of [`Vm::call_builtin_pooled`] after its builtin frame

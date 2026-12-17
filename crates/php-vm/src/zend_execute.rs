@@ -6590,19 +6590,12 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
 unsafe fn push_fast_user_call(
     vm: &mut Vm,
     ex: *mut ExecuteData,
-    pending: &crate::vm::PendingCall,
+    pending: &mut crate::vm::PendingCall,
     argc: u32,
 ) -> Option<()> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     // SAFETY: the caller's; the pending call's fields.
     unsafe {
-        let oa = match &pending.func {
-            crate::func::Func::User(u) => u.zend_op_array(),
-            crate::func::Func::Builtin(_) => None,
-        };
-        let Some(oa) = oa else {
-            return None;
-        };
         if pending.extra.is_some()
             || pending.has_named
             || pending.closure.is_some()
@@ -6610,34 +6603,255 @@ unsafe fn push_fast_user_call(
         {
             return None;
         }
-        // `zend_vm_calc_used_stack`: the temporaries and the compiled
-        // variables past the arguments passed (`MIN(num_args, argc)`: a
-        // call with fewer arguments than the function declares still has
-        // every parameter's variable).
-        let room = (argc as usize)
-            .saturating_add(oa.t as usize)
-            .saturating_add(oa.last_var as usize)
-            .saturating_sub(oa.num_args.min(argc) as usize);
-        let info;
-        let ocs;
-        if pending.this.is_some() {
-            // `ZEND_CALL_RELEASE_THIS`: the frame holds the object; its
-            // own reference (the pending call's) is released with it.
-            info = call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS;
-            ocs = 0;
-        } else {
-            info = call_info::NESTED | call_info::DYNAMIC;
-            ocs = pending.called.as_ref().map_or(0, called_scope_word);
+        match &pending.func {
+            crate::func::Func::User(u) => {
+                let oa = u.zend_op_array()?;
+                // `zend_vm_calc_used_stack`: the temporaries and the compiled
+                // variables past the arguments passed (`MIN(num_args, argc)`: a
+                // call with fewer arguments than the function declares still has
+                // every parameter's variable).
+                let room = (argc as usize)
+                    .saturating_add(oa.t as usize)
+                    .saturating_add(oa.last_var as usize)
+                    .saturating_sub(oa.num_args.min(argc) as usize);
+                let info;
+                let ocs;
+                let this = pending.this.take();
+                if this.is_some() {
+                    // `ZEND_CALL_RELEASE_THIS`: the frame holds the object; its
+                    // own reference (the pending call's) is released with it.
+                    info = call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS;
+                    ocs = 0;
+                } else {
+                    info = call_info::NESTED | call_info::DYNAMIC;
+                    ocs = pending.called.as_ref().map_or(0, called_scope_word);
+                }
+                let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
+                let call = (*vm.vm_stack).push_call_frame(
+                    used,
+                    info,
+                    std::ptr::from_ref(oa).cast(),
+                    argc,
+                    ocs,
+                );
+                if let Some(o) = this {
+                    set_frame_this(call, o);
+                }
+                (*call).prev_execute_data = (*ex).call;
+                (*ex).call = call;
+                Some(())
+            }
+            crate::func::Func::Builtin(b) => {
+                if pending.this.is_some()
+                    || pending.scope.is_some()
+                    || pending.called.is_some()
+                {
+                    return None;
+                }
+                let f = internal_function_for_builtin(vm, b);
+                let call = (*vm.vm_stack).push_call_frame(
+                    CALL_FRAME_SLOT + argc as usize,
+                    call_info::NESTED | call_info::DYNAMIC,
+                    f.cast(),
+                    argc,
+                    0,
+                );
+                (*call).prev_execute_data = (*ex).call;
+                (*ex).call = call;
+                Some(())
+            }
         }
-        let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
-        let call =
-            (*vm.vm_stack).push_call_frame(used, info, std::ptr::from_ref(oa).cast(), argc, ocs);
-        if let Some(o) = &pending.this {
-            set_frame_this(call, o.clone());
+    }
+}
+
+/// Fast path for `ZEND_INIT_USER_CALL` / `ZEND_INIT_DYNAMIC_CALL` directly on
+/// the borrowed callable operand `v` without constructing a `PendingCall`,
+/// cloning the callable value, or boxing a `PreparedCall`:
+/// 1. Closure object (`zend_closure_call`),
+/// 2. Plain string function name (standalone `Func::User` or `Func::Builtin`),
+/// 3. 2-element array `[$obj, 'publicMethod']` (public non-abstract user method
+///    with no private ancestor shadow in the calling scope).
+///
+/// # Safety
+/// `ex` is a live frame on C's ops; `v` is a dereferenced live `Value`.
+#[inline(always)]
+unsafe fn try_push_fast_callable(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    v: &Value,
+    argc: u32,
+) -> bool {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: caller's contract.
+    unsafe {
+        match v.ty() {
+            ty::OBJECT => {
+                let o = &*ptr::from_ref(v).cast::<php_runtime::Obj>();
+                if let Some(c) = crate::closure::zend_closure_call(o) {
+                    let oa = &*c.oa;
+                    let used = CALL_FRAME_SLOT
+                        + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
+                    std::mem::forget(o.clone());
+                    let info = call_info::NESTED | call_info::DYNAMIC | call_info::CLOSURE;
+                    let frame = (*vm.vm_stack).push_call_frame(
+                        used,
+                        info,
+                        c.oa.cast(),
+                        argc,
+                        c.this.unwrap_or(c.called),
+                    );
+                    if c.this.is_some() {
+                        (*frame).this.type_info =
+                            ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
+                    }
+                    (*frame).prev_execute_data = (*ex).call;
+                    (*ex).call = frame;
+                    return true;
+                }
+                false
+            }
+            ty::STRING if !vm.called_from_old_code() => {
+                let s = &*ptr::from_ref(v).cast::<ZStr>();
+                let raw = s.as_bytes();
+                let name = raw.strip_prefix(b"\\").unwrap_or(raw);
+                let found: Option<*const crate::func::Func> = if s.is_known_ascii_lowercase() {
+                    vm.functions.get(name).map(ptr::from_ref)
+                } else {
+                    crate::classlink::with_lc(name, |lc| vm.functions.get(lc).map(ptr::from_ref))
+                };
+                let Some(fp) = found else {
+                    return false;
+                };
+                match &*fp {
+                    crate::func::Func::User(u) => {
+                        let Some(oa) = u.zend_op_array() else {
+                            return false;
+                        };
+                        let room = (argc as usize)
+                            .saturating_add(oa.t as usize)
+                            .saturating_add(oa.last_var as usize)
+                            .saturating_sub(oa.num_args.min(argc) as usize);
+                        let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
+                        let call = (*vm.vm_stack).push_call_frame(
+                            used,
+                            call_info::NESTED | call_info::DYNAMIC,
+                            ptr::from_ref(oa).cast(),
+                            argc,
+                            0,
+                        );
+                        (*call).prev_execute_data = (*ex).call;
+                        (*ex).call = call;
+                        true
+                    }
+                    crate::func::Func::Builtin(b) => {
+                        let b_ptr = ptr::from_ref(b);
+                        let f = if let Some(cached) = vm.zend_internal_by_ptr.get(&(std::rc::Rc::as_ptr(&*b_ptr) as usize)) {
+                            ptr::from_ref::<InternalFunction>(&**cached)
+                        } else {
+                            let b_owned = (*b_ptr).clone();
+                            internal_function_for_builtin(vm, &b_owned)
+                        };
+                        let call = (*vm.vm_stack).push_call_frame(
+                            CALL_FRAME_SLOT + argc as usize,
+                            call_info::NESTED | call_info::DYNAMIC,
+                            f.cast(),
+                            argc,
+                            0,
+                        );
+                        (*call).prev_execute_data = (*ex).call;
+                        (*ex).call = call;
+                        true
+                    }
+                }
+            }
+            ty::ARRAY if !vm.called_from_old_code() => {
+                let a = &*ptr::from_ref(v).cast::<php_runtime::ZArray>();
+                if a.len() != 2 {
+                    return false;
+                }
+                let (Some(target_raw), Some(method_raw)) = (a.get_int(0), a.get_int(1)) else {
+                    return false;
+                };
+                if target_raw.ty() != ty::OBJECT || method_raw.ty() != ty::STRING {
+                    return false;
+                }
+                let o = &*ptr::from_ref(target_raw).cast::<php_runtime::Obj>();
+                let ms = &*ptr::from_ref(method_raw).cast::<ZStr>();
+                let mb = ms.as_bytes();
+                if mb.contains(&b':') {
+                    return false;
+                }
+                let cls = crate::object::class_of(o);
+                let m = if ms.is_known_ascii_lowercase() {
+                    cls.methods.get(mb)
+                } else {
+                    crate::classlink::with_lc(mb, |lc| cls.methods.get(lc))
+                };
+                let Some(m) = m else {
+                    return false;
+                };
+                if m.visibility() != crate::func::flags::PUBLIC || m.is_abstract() {
+                    return false;
+                }
+                let crate::func::Func::User(u) = &m.func else {
+                    return false;
+                };
+                let Some(oa) = u.zend_op_array() else {
+                    return false;
+                };
+                let mscope = m.scope();
+                let no_private_shadow = mscope.parent.is_none() || {
+                    if *(*ex).func == ZEND_USER_FUNCTION {
+                        let caller_oa = &*(*ex).func.cast::<OpArray>();
+                        let sp = caller_oa.scope_ptr.get();
+                        let mut is_ancestor = false;
+                        if sp != 0 && sp != std::rc::Rc::as_ptr(&mscope) as usize {
+                            let mut cur = mscope.parent.as_ref();
+                            while let Some(p) = cur {
+                                if std::rc::Rc::as_ptr(p) as usize == sp {
+                                    is_ancestor = true;
+                                    break;
+                                }
+                                cur = p.parent.as_ref();
+                            }
+                        }
+                        (sp == 0
+                            && caller_oa.scope_lc.is_none()
+                            && (*ex).call_info() & call_info::CODE == 0)
+                            || (sp != 0 && !is_ancestor)
+                    } else {
+                        false
+                    }
+                };
+                if !no_private_shadow {
+                    return false;
+                }
+                let room = (argc as usize)
+                    .saturating_add(oa.t as usize)
+                    .saturating_add(oa.last_var as usize)
+                    .saturating_sub(oa.num_args.min(argc) as usize);
+                let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
+                let (info, ocs) = if m.is_static() {
+                    (call_info::NESTED | call_info::DYNAMIC, called_scope_word(cls))
+                } else {
+                    (call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS, 0)
+                };
+                let call = (*vm.vm_stack).push_call_frame(
+                    used,
+                    info,
+                    ptr::from_ref(oa).cast(),
+                    argc,
+                    ocs,
+                );
+                if !m.is_static() {
+                    set_frame_this(call, o.clone());
+                }
+                (*call).prev_execute_data = (*ex).call;
+                (*ex).call = call;
+                true
+            }
+            _ => false,
         }
-        (*call).prev_execute_data = (*ex).call;
-        (*ex).call = call;
-        Some(())
     }
 }
 
@@ -6744,20 +6958,30 @@ unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let p = operand::<T2>(ex, opline, (*opline).op2);
+        let argc = (*opline).extended_value;
+        if !(T2 == IS_CV && (*p).is_undef()) {
+            let vp = zval_deref(p);
+            if (*opline.add(1)).opcode != op::CALLABLE_CONVERT
+                && try_push_fast_callable(vm, ex, &*vp, argc)
+            {
+                free_op::<T2>(p);
+                return next(opline);
+            }
+        }
         let v = if T2 == IS_CV && (*p).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
             Value::Null
         } else {
             (*p).deref()
         };
-        // `zend_init_dynamic_call_object` of a closure on C's ops: its own
-        // function (`&closure->func`), the closure held until the call
-        // returns (`GC_ADDREF`, `ZEND_CALL_CLOSURE`), `EX(This)` its bound
-        // object (`ZEND_CALL_HAS_THIS`) or its called scope.
+        // `zend_init_dynamic_call_object` of a closure on C's ops (reached when
+        // followed by `CALLABLE_CONVERT`): its own function (`&closure->func`),
+        // the closure held until the call returns (`GC_ADDREF`,
+        // `ZEND_CALL_CLOSURE`), `EX(This)` its bound object (`ZEND_CALL_HAS_THIS`)
+        // or its called scope.
         if let Some(o) = v.as_object() {
             if let Some(c) = crate::closure::zend_closure_call(o) {
                 let oa = &*c.oa;
-                let argc = (*opline).extended_value;
                 let used =
                     CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
                 std::mem::forget(o.clone());
@@ -6798,9 +7022,8 @@ unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
         if converted.is_some() {
             pending.closure = converted;
         }
-        let argc = (*opline).extended_value;
-        // A plain user function on C's ops: the final frame now.
-        if push_fast_user_call(vm, ex, &pending, argc).is_some() {
+        // A plain user or builtin function on C's ops: the final frame now.
+        if push_fast_user_call(vm, ex, &mut pending, argc).is_some() {
             return next(opline);
         }
         let trampoline = pending.magic_name().is_some();
@@ -6855,42 +7078,20 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let p = operand::<T2>(ex, opline, (*opline).op2);
+        let argc = (*opline).extended_value;
+        if !(T2 == IS_CV && (*p).is_undef()) {
+            let vp = zval_deref(p);
+            if try_push_fast_callable(vm, ex, &*vp, argc) {
+                free_op::<T2>(p);
+                return next(opline);
+            }
+        }
         let v = if T2 == IS_CV && (*p).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
             Value::Null
         } else {
             (*p).deref()
         };
-        // `zend_init_dynamic_call_object` of a closure on C's ops: its own
-        // function (`&closure->func`), the closure held until the call
-        // returns (`GC_ADDREF`, `ZEND_CALL_CLOSURE`), `EX(This)` its bound
-        // object (`ZEND_CALL_HAS_THIS`) or its called scope.
-        if let Some(o) = v.as_object() {
-            if let Some(c) = crate::closure::zend_closure_call(o) {
-                let oa = &*c.oa;
-                let argc = (*opline).extended_value;
-                let used =
-                    CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
-                std::mem::forget(o.clone());
-                let info = call_info::NESTED | call_info::DYNAMIC | call_info::CLOSURE;
-                let frame = (*vm.vm_stack).push_call_frame(
-                    used,
-                    info,
-                    c.oa.cast(),
-                    argc,
-                    c.this.unwrap_or(c.called),
-                );
-                if c.this.is_some() {
-                    (*frame).this.type_info =
-                        ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
-                }
-                (*frame).prev_execute_data = (*ex).call;
-                (*ex).call = frame;
-                free_op::<T2>(p);
-                drop(v);
-                return next(opline);
-            }
-        }
         // C reads the op1 literal only inside the not-callable error path
         // (`zend_vm_def.h:4036`); pass the `ZStr` without validating UTF-8
         // on the hot success path.
@@ -6901,10 +7102,9 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
         });
         free_op::<T2>(p);
         drop(v);
-        let pending = pending?;
-        let argc = (*opline).extended_value;
-        // A plain user function on C's ops: the final frame now.
-        if push_fast_user_call(vm, ex, &pending, argc).is_some() {
+        let mut pending = pending?;
+        // A plain user or builtin function on C's ops: the final frame now.
+        if push_fast_user_call(vm, ex, &mut pending, argc).is_some() {
             return next(opline);
         }
         let trampoline = pending.magic_name().is_some();
@@ -13123,6 +13323,29 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
     })
 }
 
+/// Pointer-keyed O(1) lookup for a builtin's persistent [`InternalFunction`]
+/// record (zero allocation and zero `Rc::clone` on cache hit).
+#[inline]
+pub(crate) fn internal_function_for_builtin(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+) -> *const InternalFunction {
+    let key = std::rc::Rc::as_ptr(b) as usize;
+    if let Some(f) = vm.zend_internal_by_ptr.get(&key) {
+        return std::ptr::from_ref::<InternalFunction>(f);
+    }
+    php_memlimit::persistent(|| {
+        let f = Box::new(InternalFunction {
+            ty: ZEND_INTERNAL_FUNCTION,
+            ref_args: builtin_ref_args(b),
+            builtin: b.clone(),
+        });
+        let p = std::ptr::from_ref::<InternalFunction>(&*f);
+        vm.zend_internal_by_ptr.insert(key, f);
+        p
+    })
+}
+
 /// `zend_call_function` of internal function `b` from Rust (a fiber's
 /// function, a shutdown function): its call frame pushed on the current
 /// VM stack (`ZEND_CALL_TOP_FUNCTION`, `args` copied in as
@@ -13140,23 +13363,7 @@ pub(crate) unsafe fn push_internal_call_frame(
     args: &[Value],
 ) -> *mut ExecuteData {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
-    // The record, kept like the function table's (persistent), under a
-    // key no function's lower-case name can be.
-    let mut key = b"\0call:".to_vec();
-    key.extend_from_slice(b.name.as_bytes());
-    let f: *const InternalFunction = match vm.zend_internal_functions.get(&key) {
-        Some(f) => std::ptr::from_ref::<InternalFunction>(f),
-        None => php_memlimit::persistent(|| {
-            let f = Box::new(InternalFunction {
-                ty: ZEND_INTERNAL_FUNCTION,
-                ref_args: builtin_ref_args(b),
-                builtin: b.clone(),
-            });
-            let p = std::ptr::from_ref::<InternalFunction>(&*f);
-            vm.zend_internal_functions.insert(key, f);
-            p
-        }),
-    };
+    let f = internal_function_for_builtin(vm, b);
     // SAFETY: the caller's; the current stack is live, the frame sized for
     // the arguments written into it.
     unsafe {
@@ -13897,6 +14104,7 @@ unsafe fn zend_do_icall_slow(
             crate::vm::PendingCall::new(crate::func::Func::Builtin(fbc.builtin.clone()));
         // `ZEND_ARG_USES_STRICT_TYPES()` of the caller.
         pending.strict = frame_strict(ex);
+        pending.dynamic = (*call).call_info() & crate::vm_stack::call_info::DYNAMIC != 0;
         // `ZEND_DO_FCALL_BY_NAME` of a `#[\NoDiscard]` function with its
         // result unused: `zend_nodiscard_function` first.
         let nodiscard = (*opline).result_type == IS_UNUSED
@@ -16616,12 +16824,13 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
         // SAFETY: the trait's contract.
         unsafe {
             // `CACHED_PTR(opline->result.num) == called_scope`: the object
-            // borrowed where it is, the method on C's ops its class
+            // borrowed where it is (or moved directly out of a temporary slot
+            // with zero refcount traffic), the method on C's ops its class
             // resolved to before, the call's block pushed with the object
             // held; anything else the full handler.
-            if T1 == IS_CV || T1 == IS_UNUSED {
-                let c: *const Value = if T1 == IS_UNUSED {
-                    ptr::addr_of!((*ex).this).cast()
+            if T1 == IS_CV || T1 == IS_UNUSED || T1 == IS_TMP_VAR || T1 == IS_VAR {
+                let c: *mut Value = if T1 == IS_UNUSED {
+                    ptr::addr_of_mut!((*ex).this).cast()
                 } else {
                     ex_var(ex, (*opline).op1)
                 };
@@ -16643,11 +16852,23 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         // handler pushes it.
                         if w1 & 1 == 0 {
                             let oa = w1 as *const OpArray;
+                            let obj = if T1 == IS_TMP_VAR || T1 == IS_VAR {
+                                // Move the `Obj` directly out of the temporary
+                                // slot into `(*frame).this` (zero RC bump/drop).
+                                let moved = ptr::read(c.cast::<php_runtime::Obj>());
+                                ptr::write(
+                                    c.cast::<u8>().add(8).cast::<u32>(),
+                                    u32::from(ty::UNDEF),
+                                );
+                                moved
+                            } else {
+                                o.clone()
+                            };
                             return init_method_frame(
                                 vm,
                                 ex,
                                 opline,
-                                o.clone(),
+                                obj,
                                 oa,
                                 (*opline).extended_value,
                             );
@@ -21840,6 +22061,8 @@ pub unsafe fn call_function_named(
                 | call_info::FUNCTION
                 | if closure.is_some() {
                     call_info::CLOSURE
+                } else if this.is_some() {
+                    call_info::RELEASE_THIS
                 } else {
                     0
                 },
@@ -21906,16 +22129,17 @@ pub unsafe fn call_function_named(
         vm.depth -= 1;
         vm.zend_entry_strict = saved_strict;
         vm.zend_old_base = saved_base;
-        for i in 0..oa.last_var as usize {
-            zval_ptr_dtor(ptr::replace(ExecuteData::var_num(ex, i), Value::UNDEF));
+        Vm::free_icall_slots(ExecuteData::var_num(ex, 0), oa.last_var as usize);
+        let info = (*ex).call_info();
+        if php_runtime::hint::unexpected(info & call_info::HAS_SYMBOL_TABLE != 0) {
+            release_symbol_table(ex);
         }
-        release_symbol_table(ex);
-        if (*ex).call_info() & call_info::FREE_EXTRA_ARGS != 0 {
+        if php_runtime::hint::unexpected(info & call_info::FREE_EXTRA_ARGS != 0) {
             free_extra_args(ex, oa);
         }
-        if (*ex).call_info() & call_info::CLOSURE != 0 {
+        if info & call_info::CLOSURE != 0 {
             release_closure(ex);
-        } else {
+        } else if info & call_info::RELEASE_THIS != 0 {
             release_this(ex);
         }
         (*stack).free_call_frame(ex);
