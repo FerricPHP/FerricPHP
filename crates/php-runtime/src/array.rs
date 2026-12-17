@@ -820,11 +820,11 @@ unsafe fn dup_packed_elements(
 ) {
     // SAFETY: `src` holds `n` initialised 16-byte slots; `dst` is non-overlapping.
     unsafe {
-        let end = dst.add(n * 16);
+        ptr::copy_nonoverlapping(src, dst, n * 16);
+        let end = src.add(n * 16);
         let mut s = src;
         let mut d = dst;
-        while d != end {
-            ptr::copy_nonoverlapping(s, d, 16);
+        while s != end {
             let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
             if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                 if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, source) {
@@ -6810,7 +6810,7 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
                     crate::string::free_block(rc.cast());
                 } else if t == ty::ARRAY {
                     H::on_array_visit();
-                    let ptr = slot.cast::<NonNull<ArrBox>>().read();
+                    let ptr = NonNull::new_unchecked(rc.cast::<ArrBox>());
                     (*ptr.as_ptr()).count.set(0);
                     free_array_with::<H>(ptr);
                 } else {
@@ -6822,11 +6822,11 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
                     if (ti as u8) == ty::ARRAY {
                         H::on_array_visit();
                         if H::BUFFER_ARRAY_ROOTS {
-                            let ptr = slot.cast::<NonNull<ArrBox>>().read();
-                            if (*ptr.as_ptr()).table.count != 0
-                                && unexpected((*ptr.as_ptr()).gc.get() & !WATCHED == 0)
+                            let arr = rc.cast::<ArrBox>();
+                            if (*arr).table.count != 0
+                                && unexpected((*arr).gc.get() & !WATCHED == 0)
                             {
-                                release_slot_shared_array(ptr);
+                                release_slot_shared_array(NonNull::new_unchecked(arr));
                             }
                         }
                     } else {
