@@ -122,59 +122,60 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     if data.class.internal != crate::class::InternalKind::Closure {
         return None;
     }
-    let internal = data.extra()?.internal.try_borrow().ok()?;
-    let d = internal.as_ref()?.downcast_ref::<ClosureData>()?;
-    if let Some(copy) = d.zend.0.get() {
+    object::internal_ref::<ClosureData, _>(o, |d| {
+        if let Some(copy) = d.zend.0.get() {
+            let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
+            let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
+            let called = d
+                .called
+                .as_ref()
+                .map_or(0, crate::zend_execute::called_scope_word);
+            return Some(ZendClosureCall { oa, this, called });
+        }
+        if d.fake || d.magic_name.is_some() {
+            return None;
+        }
+        let Func::User(u) = &d.func else { return None };
+        // (A generator's closure too: its generator holds the closure,
+        // `ZEND_GENERATOR_CREATE`.)
+        let base = u.code.zend.get()?;
+        // SAFETY: a bitwise copy whose borrowed fields are never
+        // released (`ManuallyDrop`); the declaration's op array lives
+        // as long as the closure's function, which the closure holds.
+        let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
+        let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
+        let same_scope = scope_lc == base.scope_lc;
+        // SAFETY: the copy's fields replaced without releasing the
+        // declaration's (`ptr::write`).
+        unsafe {
+            if !same_scope {
+                std::ptr::write(&raw mut oa.scope_lc, scope_lc);
+                let cache: Box<[std::cell::Cell<usize>]> =
+                    base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
+                std::ptr::write(&raw mut oa.cache, cache);
+            }
+        }
+        oa.statics_of = std::ptr::null();
+        // (Its scope found again: it may not be the declaration's.)
+        oa.scope_ptr = std::cell::Cell::new(0);
+        oa.closure_data = std::ptr::from_ref(d);
+        oa.closure_obj = crate::zend_execute::obj_word(o);
+        let made = Box::new(ClosureOpArray {
+            oa,
+            own_scope: !same_scope,
+            own_cache: !same_scope,
+        });
+        let _ = d.zend.0.set(made);
+        let copy = d.zend.0.get()?;
         let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
         let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
         let called = d
             .called
             .as_ref()
             .map_or(0, crate::zend_execute::called_scope_word);
-        return Some(ZendClosureCall { oa, this, called });
-    }
-    if d.fake || d.magic_name.is_some() {
-        return None;
-    }
-    let Func::User(u) = &d.func else { return None };
-    // (A generator's closure too: its generator holds the closure,
-    // `ZEND_GENERATOR_CREATE`.)
-    let base = u.code.zend.get()?;
-    // SAFETY: a bitwise copy whose borrowed fields are never
-    // released (`ManuallyDrop`); the declaration's op array lives
-    // as long as the closure's function, which the closure holds.
-    let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
-    let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
-    let same_scope = scope_lc == base.scope_lc;
-    // SAFETY: the copy's fields replaced without releasing the
-    // declaration's (`ptr::write`).
-    unsafe {
-        if !same_scope {
-            std::ptr::write(&raw mut oa.scope_lc, scope_lc);
-            let cache: Box<[std::cell::Cell<usize>]> =
-                base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
-            std::ptr::write(&raw mut oa.cache, cache);
-        }
-    }
-    oa.statics_of = std::ptr::null();
-    // (Its scope found again: it may not be the declaration's.)
-    oa.scope_ptr = std::cell::Cell::new(0);
-    oa.closure_data = std::ptr::from_ref(d);
-    oa.closure_obj = crate::zend_execute::obj_word(o);
-    let made = Box::new(ClosureOpArray {
-        oa,
-        own_scope: !same_scope,
-        own_cache: !same_scope,
-    });
-    let _ = d.zend.0.set(made);
-    let copy = d.zend.0.get()?;
-    let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
-    let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
-    let called = d
-        .called
-        .as_ref()
-        .map_or(0, crate::zend_execute::called_scope_word);
-    Some(ZendClosureCall { oa, this, called })
+        Some(ZendClosureCall { oa, this, called })
+    })
+    .flatten()
 }
 
 /// A closure's static-variable store.
@@ -268,9 +269,7 @@ impl Vm {
             self.closure_cls = self.classes.get(&b"closure"[..]).cloned();
         }
         let cls = self.closure_class().expect("Closure class");
-        let o = object::new_object(cls, Vec::new());
-        object::set_internal(&o, data);
-        o
+        object::new_native_object(cls, data, true)
     }
 
     /// [`new_closure_object`](Self::new_closure_object) for an object that
@@ -284,9 +283,7 @@ impl Vm {
             self.closure_cls = self.classes.get(&b"closure"[..]).cloned();
         }
         let cls = self.closure_class().expect("Closure class");
-        let o = object::new_unregistered_object(cls, Vec::new());
-        object::set_internal(&o, data);
-        o
+        object::new_unregistered_native_object(cls, data, true)
     }
 
     /// `zend_create_closure` for `ZEND_DECLARE_LAMBDA_FUNCTION` on C's ops:
@@ -705,36 +702,28 @@ impl Vm {
         let Some(f) = self.frames.get_mut(frame) else {
             return;
         };
-        let Some(extra) = object::data(c).extra() else {
-            return;
-        };
-        let internal = extra.internal.borrow();
-        let Some(d) = internal
-            .as_ref()
-            .and_then(|x| x.downcast_ref::<ClosureData>())
-        else {
-            return;
-        };
-        if f.this().is_none() && d.this.is_some() {
-            f.this_mut().clone_from(&d.this);
-        }
-        if f.scope().is_none() && d.scope.is_some() {
-            f.scope_mut().clone_from(&d.scope);
-        }
-        if f.called().is_none() && d.called.is_some() {
-            f.called_mut().clone_from(&d.called);
-        }
-        if f.magic_name().is_none() && d.magic_name.is_some() {
-            f.magic_name_mut().clone_from(&d.magic_name);
-        }
-        for (cv, v) in &d.vars {
-            if let Some(slot) = f.slots.cvs_mut().get_mut(*cv as usize) {
-                slot.set(Some(v.clone()));
+        let _ = object::internal_ref::<ClosureData, _>(c, |d| {
+            if f.this().is_none() && d.this.is_some() {
+                f.this_mut().clone_from(&d.this);
             }
-        }
-        if has_statics(&d.func) {
-            *f.statics_mut() = Some(d.statics.clone());
-        }
+            if f.scope().is_none() && d.scope.is_some() {
+                f.scope_mut().clone_from(&d.scope);
+            }
+            if f.called().is_none() && d.called.is_some() {
+                f.called_mut().clone_from(&d.called);
+            }
+            if f.magic_name().is_none() && d.magic_name.is_some() {
+                f.magic_name_mut().clone_from(&d.magic_name);
+            }
+            for (cv, v) in &d.vars {
+                if let Some(slot) = f.slots.cvs_mut().get_mut(*cv as usize) {
+                    slot.set(Some(v.clone()));
+                }
+            }
+            if has_statics(&d.func) {
+                *f.statics_mut() = Some(d.statics.clone());
+            }
+        });
     }
 
     /// `zend_valid_closure_binding`: whether `d` may be rebound to

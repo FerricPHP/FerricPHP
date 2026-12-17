@@ -2030,6 +2030,60 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
     })
 }
 
+/// Like [`new_native_object`], for an unregistered object (handle 0,
+/// [`oflags::UNREGISTERED`]): C PHP's `Closure::call` temporary closure.
+#[must_use]
+pub fn new_unregistered_native_object<T: 'static>(
+    class: Rc<Class>,
+    state: T,
+    has_gc: bool,
+) -> Obj {
+    debug_assert!(class.props.is_empty());
+    let flags =
+        oflags::UNREGISTERED | oflags::INLINE_NATIVE | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
+    let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
+        .cast::<Value>()
+        .cast_mut();
+    // SAFETY: `NativeBlock<T>` is `repr(C)` starting with `ObjectData`,
+    // `ops_ptr` is non-null and 8-aligned (`InlineNativeOps` is align(8)),
+    // and the closure initializes every field of `NativeBlock<T>`.
+    unsafe {
+        Obj::new_in_family_with::<NativeBlock<T>, ObjectData>(|p| {
+            let block = p.as_ptr();
+            ptr::addr_of_mut!((*block).data).write(ObjectData {
+                handle: Cell::new(0),
+                flags: Cell::new(flags),
+                class,
+                slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
+                dynamic: RefCell::new(None),
+                unset_bits: Cell::new(0),
+                extra: Cell::new(ptr::null_mut()),
+            });
+            ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
+        })
+    }
+}
+
+/// Shared (read-only) typed access to an object's internal state (returning
+/// `None` if absent, of another type, or currently mutably borrowed).
+#[inline]
+pub fn internal_ref<T: 'static, R>(o: &Obj, f: impl FnOnce(&T) -> R) -> Option<R> {
+    let d = data(o);
+    if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+        // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`
+        // and `d` is the first field of `NativeBlock<T>` when `type_id` matches.
+        let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
+        if ops.type_id == TypeId::of::<T>() {
+            let block = unsafe { &*ptr::from_ref(d).cast::<NativeBlock<T>>() };
+            let b = block.state.try_borrow().ok()?;
+            return b.as_ref().map(f);
+        }
+        return None;
+    }
+    let b = d.extra()?.internal.try_borrow().ok()?;
+    b.as_ref().and_then(|x| x.downcast_ref::<T>()).map(f)
+}
+
 /// Typed access to an object's internal state.
 pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let d = data(o);

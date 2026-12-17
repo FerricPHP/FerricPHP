@@ -3358,33 +3358,108 @@ impl HashTable {
         if n < 2 || self.used != self.count {
             return false;
         }
+        // Fast path for tiny 2- and 3-element integer tables (zero stack array
+        // initialization or general sort overhead).
+        if n <= 3 {
+            // SAFETY: `0..n` are below `used` of a hole-free table.
+            let v0 = match unsafe { &*self.value_at(0) }.as_opt().map(Value::kind) {
+                Some(Kind::Int(v)) => *v,
+                _ => return false,
+            };
+            let v1 = match unsafe { &*self.value_at(1) }.as_opt().map(Value::kind) {
+                Some(Kind::Int(v)) => *v,
+                _ => return false,
+            };
+            if n == 2 {
+                let swap = if reverse { v0 < v1 } else { v0 > v1 };
+                if self.is_packed() {
+                    self.packed_to_hash();
+                }
+                self.pos = 0;
+                if swap {
+                    // SAFETY: hash table without holes, `used == 2`.
+                    unsafe {
+                        std::ptr::swap(self.bucket(0), self.bucket(1));
+                        for h in 0..self.cap {
+                            *self.head(h) = INVALID;
+                        }
+                        self.rechain();
+                    }
+                }
+                return true;
+            }
+            let v2 = match unsafe { &*self.value_at(2) }.as_opt().map(Value::kind) {
+                Some(Kind::Int(v)) => *v,
+                _ => return false,
+            };
+            let mut a = [(v0, 0u32), (v1, 1u32), (v2, 2u32)];
+            let gt = |x: (i64, u32), y: (i64, u32)| {
+                if reverse {
+                    x.0 < y.0
+                } else {
+                    x.0 > y.0
+                }
+            };
+            if gt(a[0], a[1]) {
+                a.swap(0, 1);
+            }
+            if gt(a[1], a[2]) {
+                a.swap(1, 2);
+                if gt(a[0], a[1]) {
+                    a.swap(0, 1);
+                }
+            }
+            if self.is_packed() {
+                self.packed_to_hash();
+            }
+            self.pos = 0;
+            if a[0].1 == 0 && a[1].1 == 1 && a[2].1 == 2 {
+                return true;
+            }
+            let mut idx = [a[0].1, a[1].1, a[2].1];
+            self.permute_buckets(&mut idx);
+            return true;
+        }
         // A first value that is no integer settles it before the buffer
         // is set up.
-        // SAFETY: 0 is below `used` (at least 2) of a table without holes.
+        // SAFETY: 0 is below `used` (at least 4) of a table without holes.
         if !matches!(
             unsafe { &*self.value_at(0) }.as_opt().map(Value::kind),
             Some(Kind::Int(_))
         ) {
             return false;
         }
-        let mut stack_pairs = [(0i64, 0u32); 256];
-        let mut heap_pairs;
+        let mut stack_pairs = [std::mem::MaybeUninit::<(i64, u32)>::uninit(); 256];
+        let mut heap_pairs: Vec<(i64, u32)>;
         let pairs: &mut [(i64, u32)] = if n <= 256 {
-            &mut stack_pairs[..n]
+            for (i, slot) in stack_pairs[..n].iter_mut().enumerate() {
+                // SAFETY: below `used` of a table without holes.
+                match unsafe { &*self.value_at(i as u32) }
+                    .as_opt()
+                    .map(Value::kind)
+                {
+                    Some(Kind::Int(v)) => {
+                        slot.write((*v, i as u32));
+                    }
+                    _ => return false,
+                }
+            }
+            // SAFETY: all `n` slots were initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_pairs.as_mut_ptr().cast(), n) }
         } else {
-            heap_pairs = vec![(0i64, 0u32); n];
+            heap_pairs = Vec::with_capacity(n);
+            for i in 0..n {
+                // SAFETY: below `used` of a table without holes.
+                match unsafe { &*self.value_at(i as u32) }
+                    .as_opt()
+                    .map(Value::kind)
+                {
+                    Some(Kind::Int(v)) => heap_pairs.push((*v, i as u32)),
+                    _ => return false,
+                }
+            }
             &mut heap_pairs
         };
-        for (i, pair) in pairs.iter_mut().enumerate() {
-            // SAFETY: below `used` of a table without holes.
-            match unsafe { &*self.value_at(i as u32) }
-                .as_opt()
-                .map(Value::kind)
-            {
-                Some(Kind::Int(v)) => *pair = (*v, i as u32),
-                _ => return false,
-            }
-        }
         // A total order (the position breaks ties), so the unstable sort
         // gives the stable result.
         if reverse {
@@ -3401,17 +3476,18 @@ impl HashTable {
         if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
             return true;
         }
-        let mut stack_idx = [0u32; 256];
-        let mut heap_idx;
+        let mut stack_idx = [std::mem::MaybeUninit::<u32>::uninit(); 256];
+        let mut heap_idx: Vec<u32>;
         let idx: &mut [u32] = if n <= 256 {
-            &mut stack_idx[..n]
+            for (slot, p) in stack_idx[..n].iter_mut().zip(pairs.iter()) {
+                slot.write(p.1);
+            }
+            // SAFETY: all `n` slots initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_idx.as_mut_ptr().cast(), n) }
         } else {
-            heap_idx = vec![0u32; n];
+            heap_idx = pairs.iter().map(|p| p.1).collect();
             &mut heap_idx
         };
-        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
-            *slot = p.1;
-        }
         self.permute_buckets(idx);
         true
     }
@@ -3432,20 +3508,29 @@ impl HashTable {
         if !self.is_packed() && !matches!(self.elem(0), Some((k, _)) if k.is_int()) {
             return false;
         }
-        let mut stack_pairs = [(0i64, 0u32); 256];
-        let mut heap_pairs;
+        let mut stack_pairs = [std::mem::MaybeUninit::<(i64, u32)>::uninit(); 256];
+        let mut heap_pairs: Vec<(i64, u32)>;
         let pairs: &mut [(i64, u32)] = if n <= 256 {
-            &mut stack_pairs[..n]
+            for (i, slot) in (0u32..).zip(stack_pairs[..n].iter_mut()) {
+                match self.elem(i) {
+                    Some((k, _)) if k.is_int() => {
+                        slot.write((k.h() as i64, i));
+                    }
+                    _ => return false,
+                }
+            }
+            // SAFETY: all `n` slots initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_pairs.as_mut_ptr().cast(), n) }
         } else {
-            heap_pairs = vec![(0i64, 0u32); n];
+            heap_pairs = Vec::with_capacity(n);
+            for i in 0..n as u32 {
+                match self.elem(i) {
+                    Some((k, _)) if k.is_int() => heap_pairs.push((k.h() as i64, i)),
+                    _ => return false,
+                }
+            }
             &mut heap_pairs
         };
-        for (i, pair) in (0u32..).zip(pairs.iter_mut()) {
-            match self.elem(i) {
-                Some((k, _)) if k.is_int() => *pair = (k.h() as i64, i),
-                _ => return false,
-            }
-        }
         if reverse {
             pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         } else {
@@ -3458,17 +3543,18 @@ impl HashTable {
         if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
             return true;
         }
-        let mut stack_idx = [0u32; 256];
-        let mut heap_idx;
+        let mut stack_idx = [std::mem::MaybeUninit::<u32>::uninit(); 256];
+        let mut heap_idx: Vec<u32>;
         let idx: &mut [u32] = if n <= 256 {
-            &mut stack_idx[..n]
+            for (slot, p) in stack_idx[..n].iter_mut().zip(pairs.iter()) {
+                slot.write(p.1);
+            }
+            // SAFETY: all `n` slots initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_idx.as_mut_ptr().cast(), n) }
         } else {
-            heap_idx = vec![0u32; n];
+            heap_idx = pairs.iter().map(|p| p.1).collect();
             &mut heap_idx
         };
-        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
-            *slot = p.1;
-        }
         self.permute_buckets(idx);
         true
     }
@@ -3512,27 +3598,41 @@ impl HashTable {
             self.pos = 0;
             return true;
         }
-        let mut stack_pairs: [(*const u8, usize, u32); 256] = [(std::ptr::null(), 0, 0); 256];
-        let mut heap_pairs;
+        let mut stack_pairs = [std::mem::MaybeUninit::<(*const u8, usize, u32)>::uninit(); 256];
+        let mut heap_pairs: Vec<(*const u8, usize, u32)>;
         let pairs: &mut [(*const u8, usize, u32)] = if n <= 256 {
-            &mut stack_pairs[..n]
+            for (i, slot) in (0u32..).zip(stack_pairs[..n].iter_mut()) {
+                // SAFETY: hash table without holes, `i < used`.
+                let bytes = unsafe {
+                    let KeyRef::Str(s) = (*self.bucket(i)).key.kind() else {
+                        return false;
+                    };
+                    s.as_bytes()
+                };
+                if !bytes.first().is_none_or(|&c| c > b'9') {
+                    return false;
+                }
+                slot.write((bytes.as_ptr(), bytes.len(), i));
+            }
+            // SAFETY: all `n` slots initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_pairs.as_mut_ptr().cast(), n) }
         } else {
-            heap_pairs = vec![(std::ptr::null(), 0, 0); n];
+            heap_pairs = Vec::with_capacity(n);
+            for i in 0..n as u32 {
+                // SAFETY: hash table without holes, `i < used`.
+                let bytes = unsafe {
+                    let KeyRef::Str(s) = (*self.bucket(i)).key.kind() else {
+                        return false;
+                    };
+                    s.as_bytes()
+                };
+                if !bytes.first().is_none_or(|&c| c > b'9') {
+                    return false;
+                }
+                heap_pairs.push((bytes.as_ptr(), bytes.len(), i));
+            }
             &mut heap_pairs
         };
-        for (i, pair) in (0u32..).zip(pairs.iter_mut()) {
-            // SAFETY: hash table without holes, `i < used`.
-            let bytes = unsafe {
-                let KeyRef::Str(s) = (*self.bucket(i)).key.kind() else {
-                    return false;
-                };
-                s.as_bytes()
-            };
-            if !bytes.first().is_none_or(|&c| c > b'9') {
-                return false;
-            }
-            *pair = (bytes.as_ptr(), bytes.len(), i);
-        }
         let cmp = |a: &(*const u8, usize, u32), b: &(*const u8, usize, u32)| {
             // SAFETY: all key `ZStr`s remain alive and immovable in `self`
             // until `permute_buckets` runs below.
@@ -3549,17 +3649,18 @@ impl HashTable {
         if pairs.iter().zip(0u32..).all(|(p, i)| p.2 == i) {
             return true;
         }
-        let mut stack_idx = [0u32; 256];
-        let mut heap_idx;
+        let mut stack_idx = [std::mem::MaybeUninit::<u32>::uninit(); 256];
+        let mut heap_idx: Vec<u32>;
         let idx: &mut [u32] = if n <= 256 {
-            &mut stack_idx[..n]
+            for (slot, p) in stack_idx[..n].iter_mut().zip(pairs.iter()) {
+                slot.write(p.2);
+            }
+            // SAFETY: all `n` slots initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_idx.as_mut_ptr().cast(), n) }
         } else {
-            heap_idx = vec![0u32; n];
+            heap_idx = pairs.iter().map(|p| p.2).collect();
             &mut heap_idx
         };
-        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
-            *slot = p.2;
-        }
         self.permute_buckets(idx);
         true
     }
