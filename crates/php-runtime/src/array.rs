@@ -3058,8 +3058,9 @@ impl HashTable {
         // A table whose entries stay where they are: the order only ever
         // moves values between positions, never keys, so when no key is
         // added or renumbered (`sort()` of a list, every by-key sort) the
-        // values can be permuted in place. zend's sort works the same way.
-        if n > 1 && n <= 64 && self.is_without_holes() {
+        // values/buckets can be permuted in place without allocating a new
+        // table or rehashing keys (`zend_hash_sort_ex`).
+        if n > 1 && self.is_without_holes() {
             if renumber && self.keys_are_sequential() {
                 // A renumbering sort over sequential keys leaves the
                 // keys where they are, so only the values move between
@@ -3152,8 +3153,15 @@ impl HashTable {
         cmp: &mut impl FnMut(&ArrayKey, &Value, &ArrayKey, &Value) -> i32,
     ) -> bool {
         let packed = self.is_packed();
-        let mut buf = [0u32; 64];
-        let idx = &mut buf[..self.used as usize];
+        let used = self.used as usize;
+        let mut stack_buf = [0u32; 256];
+        let mut heap_buf = Vec::new();
+        let idx: &mut [u32] = if used <= stack_buf.len() {
+            &mut stack_buf[..used]
+        } else {
+            heap_buf.resize(used, 0);
+            &mut heap_buf
+        };
         for (i, slot) in idx.iter_mut().enumerate() {
             *slot = i as u32;
         }
@@ -3247,8 +3255,15 @@ impl HashTable {
         &mut self,
         cmp: &mut impl FnMut(&ArrayKey, &Value, &ArrayKey, &Value) -> i32,
     ) -> bool {
-        let mut buf = [0u32; 64];
-        let idx = &mut buf[..self.used as usize];
+        let used = self.used as usize;
+        let mut stack_buf = [0u32; 256];
+        let mut heap_buf = Vec::new();
+        let idx: &mut [u32] = if used <= stack_buf.len() {
+            &mut stack_buf[..used]
+        } else {
+            heap_buf.resize(used, 0);
+            &mut heap_buf
+        };
         for (i, slot) in idx.iter_mut().enumerate() {
             *slot = i as u32;
         }

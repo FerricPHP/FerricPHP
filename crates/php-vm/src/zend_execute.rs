@@ -16075,30 +16075,47 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
         unsafe {
             if T1 == IS_CV && (*opline).result_type == IS_UNUSED {
                 let variable_ptr = ex_var(ex, (*opline).op1);
+                let ti = *variable_ptr
+                    .cast::<u8>()
+                    .add(php_runtime::value::TYPE_OFFSET)
+                    .cast::<u32>();
                 if T2 == IS_TMP_VAR {
-                    let src = ex_var(ex, (*opline).op2);
-                    if !(*variable_ptr).is_refcounted() {
+                    if can_overwrite_cv_leaf(variable_ptr, ti) {
+                        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                            let rc = *variable_ptr.cast::<*mut u32>();
+                            *rc -= 1;
+                        }
+                        let src = ex_var(ex, (*opline).op2);
                         ptr::copy_nonoverlapping(src, variable_ptr, 1);
                         return next(opline);
                     }
-                    if (*variable_ptr).ty() == ty::STRING {
-                        let rc = *variable_ptr.cast::<*mut u32>();
-                        if *rc > 1 {
-                            *rc -= 1;
-                            ptr::copy_nonoverlapping(src, variable_ptr, 1);
-                            return next(opline);
-                        }
-                    }
                 } else if T2 == IS_CONST {
-                    if !(*variable_ptr).is_refcounted() {
+                    if can_overwrite_cv_leaf(variable_ptr, ti) {
+                        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                            let rc = *variable_ptr.cast::<*mut u32>();
+                            *rc -= 1;
+                        }
                         zval_copy(variable_ptr, rt_constant(opline, (*opline).op2));
                         return next(opline);
                     }
                 } else if T2 == IS_CV {
                     let src = ex_var(ex, (*opline).op2);
                     let st = (*src).ty();
-                    if !(*variable_ptr).is_refcounted() && st > ty::UNDEF && st != ty::REFERENCE {
+                    if st > ty::UNDEF
+                        && st != ty::REFERENCE
+                        && can_overwrite_cv_leaf(variable_ptr, ti)
+                    {
+                        let old_rc = if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8)
+                            != 0
+                        {
+                            *variable_ptr.cast::<*mut u32>()
+                        } else {
+                            ptr::null_mut()
+                        };
                         zval_copy(variable_ptr, src);
+                        if !old_rc.is_null() {
+                            *old_rc -= 1;
+                        }
                         return next(opline);
                     }
                 }
@@ -16596,6 +16613,19 @@ impl<const M: u8> OpBody for FetchDimFull<M> {
         unsafe { zend_fetch_dim_full_handler::<M>(vm, ex, opline) }
     }
 }
+/// `ZVAL_ARR(dst, arr)` preserving `(*dst).u2()` (required when `dst` is an
+/// `IS_INDIRECT` pointer into a `HashTable` bucket whose `u2` holds the hash
+/// collision chain `next` index).
+#[inline(always)]
+unsafe fn zval_arr_keep_u2(dst: *mut Value, arr: php_runtime::ZArray) {
+    let mut v = Value::Array(arr);
+    // SAFETY: caller guarantees `dst` is a valid `Value` slot.
+    unsafe {
+        v.set_u2((*dst).u2());
+        ptr::write(dst, v);
+    }
+}
+
 #[inline(always)]
 unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
     vm: &mut Vm,
@@ -16617,12 +16647,16 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                 let c = zval_deref(container);
                 let data_op = opline.add(1);
                 let vp = operand::<T3>(ex, data_op, (*data_op).op1);
-                if (*c).ty() == ty::ARRAY
+                let ct = (*c).ty();
+                let can_autoviv = ct == ty::NULL && (*container).ty() == ty::NULL;
+                if (ct == ty::ARRAY || can_autoviv)
                     && (*vp).ty() > ty::UNDEF
                     && (*vp).ty() != ty::REFERENCE
-                    && (*c).as_array().is_some_and(|a| a.refcount() == 1)
                 {
                     if T2 == IS_UNUSED {
+                        if can_autoviv {
+                            zval_arr_keep_u2(c, php_runtime::ZArray::new_mutable(8, false));
+                        }
                         if let Some(t) = (*c).as_array_mut() {
                             let v = if T3 == IS_TMP_VAR {
                                 ptr::replace(vp, Value::UNDEF)
@@ -16642,6 +16676,15 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                         if !(T2 == IS_CV && (*dp).is_undef()) {
                             let d = zval_deref(dp);
                             if matches!((*d).ty(), ty::LONG | ty::STRING) {
+                                if can_autoviv {
+                                    zval_arr_keep_u2(
+                                        c,
+                                        php_runtime::ZArray::new_mutable(
+                                            8,
+                                            (*d).ty() == ty::STRING,
+                                        ),
+                                    );
+                                }
                                 let v = if T3 == IS_TMP_VAR {
                                     ptr::replace(vp, Value::UNDEF)
                                 } else {
@@ -16710,12 +16753,20 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                 };
                 if let Some(container) = container {
                     let target = zval_deref(container);
-                    if (*target).ty() == ty::ARRAY {
+                    let tt = (*target).ty();
+                    let can_autoviv = tt == ty::NULL && (*container).ty() == ty::NULL;
+                    if tt == ty::ARRAY || can_autoviv {
                         let dp = operand::<T2>(ex, opline, (*opline).op2);
                         if !(T2 == IS_CV && (*dp).is_undef()) {
                             let d = zval_deref(dp);
                             match (*d).ty() {
                                 ty::LONG => {
+                                    if can_autoviv {
+                                        zval_arr_keep_u2(
+                                            target,
+                                            php_runtime::ZArray::new_mutable(8, false),
+                                        );
+                                    }
                                     let i = ptr::read(d.cast::<i64>());
                                     let elem =
                                         (*target).as_array_mut().unwrap().entry_int_or_null(i);
@@ -16723,6 +16774,12 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                                     return next(opline);
                                 }
                                 ty::STRING => {
+                                    if can_autoviv {
+                                        zval_arr_keep_u2(
+                                            target,
+                                            php_runtime::ZArray::new_mutable(8, true),
+                                        );
+                                    }
                                     let elem = (*target)
                                         .as_array_mut()
                                         .unwrap()
