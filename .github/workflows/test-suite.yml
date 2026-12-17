@@ -604,7 +604,11 @@ jobs:
           set -x
           mkdir base
           git archive "${{ github.event.pull_request.base.sha }}" | tar -x -C base
-          cargo build --release --manifest-path base/Cargo.toml --target-dir base/target -p php-cli
+          if [ -d base/crates/php-shims ]; then
+            cargo build --release --manifest-path base/Cargo.toml --target-dir base/target -p php-cli -p php-shims
+          else
+            cargo build --release --manifest-path base/Cargo.toml --target-dir base/target -p php-cli
+          fi
           base/target/release/php modules/php-src/benchmark/benchmark.php false base/target/release/php-cgi > base.json
           cat base.json
       - name: Show diff

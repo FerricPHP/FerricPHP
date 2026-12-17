@@ -1,19 +1,13 @@
 # php-src's actions/configure-x64, `make` and actions/install-linux, as one Cargo step:
-# php-cli's binaries (`php`, `php-cgi`, `php-fpm`, `php-server`) and phpt-runner, built
-# in place (nothing is installed; PHP_BIN_DIR names their directory for the later steps).
+# the multicall `php` binary (`php-cli`), the thin `php-cgi`/`php-fpm`/`php-server` exec
+# shims (`php-shims`), and `phpt-runner`, built in place (nothing is installed;
+# PHP_BIN_DIR names their directory for the later steps).
 # `debug` is the dev profile (debug assertions, overflow checks), the counterpart of
 # --enable-debug; otherwise the release profile.
 #
-# The release profile is fat LTO with one codegen unit: each binary ends in a
-# whole-program LTO inside its own rustc (the linker only gets the one object it
-# produces), and a single `cargo build` runs php-cli's four of them side by side.
-# Together they need more memory than the AArch64 runner has (the build is killed there:
-# exit 143, "The runner has received a shutdown signal"); x86_64's runner copes. On
-# AArch64 the four are therefore built one at a time, then the single build finishes
-# phpt-runner. Each `--bin` build selects the same packages, so Cargo resolves the same
-# features and builds the same units the single build does, each once (the single build
-# then finds the four binaries fresh). vmstat logs the memory every 30 seconds
-# meanwhile, so a build that still runs out shows how close it came.
+# Because `php-cgi`, `php-fpm` and `php-server` are zero-dependency exec shims into the
+# single multicall `php` binary, the release build only runs fat LTO on the PHP engine
+# once instead of four times.
 name: Build
 inputs:
   debug:
@@ -26,16 +20,9 @@ runs:
       run: |
         set -x
         if [[ "${{ inputs.debug }}" == true ]]; then
-          cargo build -p php-cli -p phpt-runner
+          cargo build -p php-cli -p php-shims -p phpt-runner
           echo "PHP_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
         else
-          if [[ "$(uname -m)" == "aarch64" ]]; then
-            vmstat -S M -t 30 &
-            trap "kill $! || true" EXIT
-            for bin in php php-cgi php-fpm php-server; do
-              cargo build --release -p php-cli -p phpt-runner --bin "$bin"
-            done
-          fi
-          cargo build --release -p php-cli -p phpt-runner
+          cargo build --release -p php-cli -p php-shims -p phpt-runner
           echo "PHP_BIN_DIR=$PWD/target/release" >> "$GITHUB_ENV"
         fi

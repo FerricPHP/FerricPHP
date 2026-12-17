@@ -126,15 +126,15 @@ def run_once(binary, script, cores):
 
 
 def release_php():
-    """Where `cargo build --release -p php-cli` puts the `php` binary."""
+    """Where `cargo build --release -p php-cli -p php-shims` puts the `php` binary."""
     target = os.environ.get('CARGO_TARGET_DIR') or os.path.join(ROOT, 'target')
     return os.path.join(os.path.abspath(target), 'release', 'php')
 
 
 def build_release():
-    """Builds the release `php` of this checkout; its path, or None."""
-    print(f'# building {release_php()} (cargo build --release -p php-cli)', flush=True)
-    r = subprocess.run(['cargo', 'build', '--release', '-p', 'php-cli'], cwd=ROOT)
+    """Builds the release `php` and SAPI shims of this checkout; its path, or None."""
+    print(f'# building {release_php()} (cargo build --release -p php-cli -p php-shims)', flush=True)
+    r = subprocess.run(['cargo', 'build', '--release', '-p', 'php-cli', '-p', 'php-shims'], cwd=ROOT)
     if r.returncode != 0:
         print('timing.py: the release build failed', file=sys.stderr)
         return None

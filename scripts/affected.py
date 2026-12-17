@@ -72,6 +72,7 @@ EXT_DIRS = {
 SAPI_DIRS = {
     "php-cli-server": ["sapi/cli/tests"],
     "php-sapi-apache2": ["sapi/apache2handler/tests"],
+    "php-shims": ["sapi/cgi/tests", "sapi/fpm/tests"],
 }
 
 PHP_SRC = "modules/php-src"
