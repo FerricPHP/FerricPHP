@@ -1302,6 +1302,66 @@ impl HashTable {
         ptr::null_mut()
     }
 
+    /// Zero-call inline variant of [`find_str`](Self::find_str): returns
+    /// `Ok(bucket_or_null)` when resolved without an out-of-line content
+    /// comparison, or `Err(())` when two distinct `>= 32`-byte heap blocks
+    /// collide on hash and require [`find_str_by_content`](Self::find_str_by_content).
+    #[inline(always)]
+    fn find_str_fast(&self, s: &ZStr, h: u64) -> Result<*mut Bucket, ()> {
+        let (bits, same) = s.identity();
+        // SAFETY: as in `find_int`.
+        unsafe {
+            let mut i = *self.head(h as u32);
+            while i != INVALID {
+                let b = self.bucket(i);
+                if *b_h(b) == h && *b_key(b) != 0 {
+                    if (*b_key(b) ^ bits) & same == 0 {
+                        return Ok(b);
+                    }
+                    if same == usize::MAX {
+                        match string::eq_quick(&*b_key(b).cast::<ZStr>(), s) {
+                            Some(true) => return Ok(b),
+                            Some(false) => {}
+                            None => return Err(()),
+                        }
+                    }
+                }
+                i = *b_next(b);
+            }
+        }
+        Ok(ptr::null_mut())
+    }
+
+    /// Zero-call inline variant of [`get_str`](Self::get_str) for a [`ZStr`]
+    /// key: returns `Some(found)` when resolved completely inline, or `None`
+    /// if the key needs out-of-line hashing or `>= 32`-byte content compare.
+    #[inline(always)]
+    #[must_use]
+    pub fn get_str_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
+        let h = s.hash_value_fast()?;
+        let b = self.find_str_fast(s, h).ok()?;
+        if b.is_null() {
+            Some(None)
+        } else {
+            // SAFETY: a found bucket is live.
+            Some(Some(unsafe { chained_val(b) }))
+        }
+    }
+
+    /// Zero-call inline variant of [`get_sym`](Self::get_sym) for a [`ZStr`]
+    /// key: bails (`None`) if the key might be numeric (starts with `0`..=`9`
+    /// or `-`) or if [`get_str_fast`](Self::get_str_fast) bails.
+    #[inline(always)]
+    #[must_use]
+    pub fn get_sym_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
+        if let Some(&c) = s.as_bytes().first() {
+            if c <= b'9' && (c >= b'0' || c == b'-') {
+                return None;
+            }
+        }
+        self.get_str_fast(s)
+    }
+
     /// [`find_str`](Self::find_str) from bucket `i` on, whose key word is
     /// `want`, comparing a block key by content (`zend_string_equal_content`).
     #[inline(never)]

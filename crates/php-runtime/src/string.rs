@@ -1302,6 +1302,39 @@ impl ZStr {
         }
     }
 
+    /// Zero-call inline variant of [`hash_value`](Self::hash_value): returns
+    /// `Some(h)` for inline strings, strings with a cached hash, and short
+    /// `< 16`-byte blocks; returns `None` only when an unhashed `>= 16`-byte
+    /// block requires the out-of-line [`hash_block`] call.
+    #[inline(always)]
+    #[must_use]
+    pub fn hash_value_fast(&self) -> Option<u64> {
+        if self.is_inline() {
+            return Some(hash_inline(self.bits()));
+        }
+        // SAFETY: a block; same invariants as `hash_value`.
+        unsafe {
+            let p = self.0.as_ptr();
+            let h = rd64(p.add(OFF_HASH));
+            if (h as i64) < 0 {
+                return Some(h);
+            }
+            if HASH_INLINE && INLINE_SHORT {
+                let len = len_of(p);
+                if len < 16 {
+                    let c = crc::word(
+                        crc::word(SEED ^ len as u32, rd64(p.add(HDR))),
+                        rd64(p.add(HDR + 8)),
+                    );
+                    let h = hash_finish(c);
+                    wr64(p.add(OFF_HASH), h);
+                    return Some(h);
+                }
+            }
+            None
+        }
+    }
+
     /// For `perf/bench/string-bench`: `zend_string_forget_hash_val` on a
     /// counted string, so that the next [`hash_value`](Self::hash_value)
     /// computes it again.

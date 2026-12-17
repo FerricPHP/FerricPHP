@@ -1851,6 +1851,53 @@ const DIM_IS: u8 = 1;
 /// `ZEND_FETCH_LIST_R`.
 const DIM_LIST: u8 = 2;
 
+/// Whether a temporary operand `p` can be released inline by [`free_op_leaf`]
+/// without any out-of-line drop or GC root registration.
+#[inline(always)]
+unsafe fn can_free_op_leaf<const T: u8>(p: *const Value) -> bool {
+    if T & (IS_TMP_VAR | IS_VAR) == 0 {
+        return true;
+    }
+    // SAFETY: `p` is a live `IS_TMP_VAR`/`IS_VAR` slot.
+    unsafe {
+        let ti = ptr::read(p.cast::<u8>().add(8).cast::<u32>());
+        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
+            return true;
+        }
+        let count = ptr::read(p.cast::<*const u32>());
+        if *count <= 1 {
+            return false;
+        }
+        if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
+            return true;
+        }
+        if ti as u8 == ty::ARRAY {
+            return (*p)
+                .as_array()
+                .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty());
+        }
+        false
+    }
+}
+
+/// Zero-call inline release of a temporary operand `p` for which
+/// [`can_free_op_leaf::<T>(p)`] returned `true`.
+#[inline(always)]
+unsafe fn free_op_leaf<const T: u8>(p: *mut Value) {
+    if T & (IS_TMP_VAR | IS_VAR) == 0 {
+        return;
+    }
+    // SAFETY: caller verified `can_free_op_leaf::<T>(p)`.
+    unsafe {
+        let ti = ptr::read(p.cast::<u8>().add(8).cast::<u32>());
+        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+            let count = ptr::read(p.cast::<*mut u32>());
+            *count -= 1;
+        }
+        ptr::write(p.cast::<u8>().add(8).cast::<u32>(), u32::from(ty::UNDEF));
+    }
+}
+
 /// `ZEND_FETCH_DIM_R` (`M` [`DIM_R`]), `ZEND_FETCH_DIM_IS` ([`DIM_IS`]),
 /// `ZEND_FETCH_LIST_R` ([`DIM_LIST`], which keeps its container: the
 /// list's later elements read it too): an array's
@@ -1869,42 +1916,39 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
     unsafe {
         let container = operand::<T1>(ex, opline, (*opline).op1);
         let dim = operand::<T2>(ex, opline, (*opline).op2);
-        // `zend_fetch_dimension_address_read_R` / `_IS`: an array (directly or
-        // through a reference, e.g. `global $arr; $arr[$k]`), a long or string
-        // key (`T2 == IS_CONST` already has numeric literals lowered to `Int`,
-        // skipping `numeric_key`; other `T2` use `get_sym` without cloning into
-        // `ArrayKey`). Slow paths (strings, objects, unshared temp containers,
-        // `DIM_LIST`, missing keys in `DIM_R`) tail-call `FetchDimFull`.
+        // Zero-call leaf fast path for `ZEND_FETCH_DIM_R` / `_IS`: avoids
+        // `preserve_none` register spills on all cached-hash array lookups.
         let c_deref = zval_deref(container);
         let d_deref = zval_deref(dim);
         if M != DIM_LIST
             && (*c_deref).ty() == ty::ARRAY
             && matches!((*d_deref).ty(), ty::LONG | ty::STRING)
+            && can_free_op_leaf::<T1>(container)
+            && can_free_op_leaf::<T2>(dim)
         {
             if let Some(a) = (*c_deref).as_array() {
-                let shared = a.refcount() > 1;
-                if T1 & (IS_TMP_VAR | IS_VAR) == 0 || shared {
-                    let found = match (*d_deref).kind() {
-                        php_runtime::Kind::Str(k) => {
-                            if T2 == IS_CONST {
-                                a.get_str(k)
-                            } else {
-                                a.get_sym(k)
-                            }
+                let lookup = match (*d_deref).kind() {
+                    php_runtime::Kind::Str(k) => {
+                        if T2 == IS_CONST {
+                            a.get_str_fast(k)
+                        } else {
+                            a.get_sym_fast(k)
                         }
-                        _ => a.get_int(ptr::read(d_deref.cast::<i64>())),
-                    };
+                    }
+                    _ => Some(a.get_int(ptr::read(d_deref.cast::<i64>()))),
+                };
+                if let Some(found) = lookup {
                     if let Some(v) = found {
                         let vp = zval_deref(ptr::from_ref(v).cast_mut());
                         zval_copy(ex_var(ex, (*opline).result), vp);
-                        free_op::<T2>(dim);
-                        free_op::<T1>(container);
+                        free_op_leaf::<T2>(dim);
+                        free_op_leaf::<T1>(container);
                         return next(opline);
                     }
                     if M == DIM_IS {
                         ptr::write(ex_var(ex, (*opline).result), Value::Null);
-                        free_op::<T2>(dim);
-                        free_op::<T1>(container);
+                        free_op_leaf::<T2>(dim);
+                        free_op_leaf::<T1>(container);
                         return next(opline);
                     }
                 }
@@ -4468,33 +4512,36 @@ unsafe fn zend_isset_isempty_dim_handler<
     unsafe {
         let cp = operand::<T1>(ex, opline, (*opline).op1);
         let dp = operand::<T2>(ex, opline, (*opline).op2);
-        // `ZEND_ISSET_ISEMPTY_DIM_OBJ`'s array fast path; strings, objects,
-        // unshared temporary arrays, and undefined dims tail-call
-        // `IssetIsemptyDimFull` so ~50 monomorphised hot handlers stay small
-        // in L1i.
+        // Zero-call leaf fast path for `ZEND_ISSET_ISEMPTY_DIM_OBJ`: avoids
+        // `preserve_none` register spills on all cached-hash array lookups.
         let c_deref = zval_deref(cp);
-        if (*c_deref).ty() == ty::ARRAY && !(T2 == IS_CV && (*dp).is_undef()) {
+        if (*c_deref).ty() == ty::ARRAY
+            && !(T2 == IS_CV && (*dp).is_undef())
+            && can_free_op_leaf::<T1>(cp)
+            && can_free_op_leaf::<T2>(dp)
+        {
             let d_deref = zval_deref(dp);
             if matches!((*d_deref).ty(), ty::LONG | ty::STRING) {
                 if let Some(a) = (*c_deref).as_array() {
-                    if T1 & (IS_TMP_VAR | IS_VAR) == 0 || a.refcount() > 1 {
-                        let v = match (*d_deref).kind() {
-                            php_runtime::Kind::Int(i) => a.get_int(*i),
-                            php_runtime::Kind::Str(s) => {
-                                if T2 == IS_CONST {
-                                    a.get_str(s)
-                                } else {
-                                    a.get_sym(s)
-                                }
+                    let lookup = match (*d_deref).kind() {
+                        php_runtime::Kind::Int(i) => Some(a.get_int(*i)),
+                        php_runtime::Kind::Str(s) => {
+                            if T2 == IS_CONST {
+                                a.get_str_fast(s)
+                            } else {
+                                a.get_sym_fast(s)
                             }
-                            _ => None,
-                        };
+                        }
+                        _ => None,
+                    };
+                    if let Some(v) = lookup {
                         let r = if !EMPTY {
-                            // `isset($a[$k])`: present and not `null` (C's
-                            // `Z_TYPE_P(value) != IS_NULL` after deref).
+                            // `isset($a[$k])`: present and not `null`.
                             Some(match v {
                                 None => false,
-                                Some(v) => (*zval_deref(ptr::from_ref(v).cast_mut())).ty() != ty::NULL,
+                                Some(v) => {
+                                    (*zval_deref(ptr::from_ref(v).cast_mut())).ty() != ty::NULL
+                                }
                             })
                         } else {
                             match v.map(|v| (*zval_deref(ptr::from_ref(v).cast_mut())).kind()) {
@@ -4511,8 +4558,8 @@ unsafe fn zend_isset_isempty_dim_handler<
                             }
                         };
                         if let Some(r) = r {
-                            free_op::<T2>(dp);
-                            free_op::<T1>(cp);
+                            free_op_leaf::<T2>(dp);
+                            free_op_leaf::<T1>(cp);
                             return smart_branch::<SB>(ex, opline, r);
                         }
                     }
@@ -15340,6 +15387,35 @@ impl<const T1: u8> OpBody for Strlen<T1> {
 struct TypeCheck<const T1: u8, const SB: u8>;
 impl<const T1: u8, const SB: u8> OpBody for TypeCheck<T1, SB> {
     #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // Zero-call leaf fast path for `ZEND_TYPE_CHECK` (`is_array`, `is_string`,
+        // `is_null`, `is_int`, etc.): defined, non-reference, non-closed-resource
+        // values require ~8 instructions and zero register spills.
+        // SAFETY: the trait's contract.
+        unsafe {
+            let mask = (*opline).extended_value;
+            let slot = operand::<T1>(ex, opline, (*opline).op1);
+            let ti = *slot.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+            let t = ti as u8;
+            if php_runtime::hint::expected(
+                t != ty::UNDEF
+                    && t != ty::REFERENCE
+                    && (t != ty::RESOURCE || mask != (1 << ty::RESOURCE))
+                    && (T1 & (IS_TMP_VAR | IS_VAR) == 0
+                        || ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0),
+            ) {
+                if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+                    slot.cast::<u8>().add(8).cast::<u32>().write(0);
+                }
+                return smart_branch::<SB>(ex, opline, (mask >> t) & 1 != 0);
+            }
+            Ok(Flow::Tail(tc_cold::<TypeCheckFull<T1, SB>> as Handler))
+        }
+    }
+}
+struct TypeCheckFull<const T1: u8, const SB: u8>;
+impl<const T1: u8, const SB: u8> OpBody for TypeCheckFull<T1, SB> {
+    #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_type_check_handler::<T1, SB>(vm, ex, opline) }
@@ -15772,6 +15848,83 @@ impl<const T1: u8> OpBody for FeResetR<T1> {
 }
 struct FeFetchR<const WANT_KEY: bool>;
 impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // Zero-call leaf fast path for `ZEND_FE_FETCH_R` over arrays: checks
+        // whether `op2` can be overwritten without a destructor/GC-root call
+        // BEFORE mutating `pos` or cloning `key`, so object iterators and slow
+        // CV replacements tail-call `FeFetchRFull` cleanly with zero spills.
+        // SAFETY: the trait's contract.
+        unsafe {
+            let array = ex_var(ex, (*opline).op1);
+            if let Some(t) = (*array).as_array() {
+                let variable_ptr = ex_var(ex, (*opline).op2);
+                let op2_cv = (*opline).op2_type == IS_CV;
+                let var_ti = if op2_cv {
+                    *variable_ptr
+                        .cast::<u8>()
+                        .add(php_runtime::value::TYPE_OFFSET)
+                        .cast::<u32>()
+                } else {
+                    0
+                };
+                let var_rc = var_ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0;
+                let can_fast = if !op2_cv || !var_rc {
+                    true
+                } else {
+                    let rc = *variable_ptr.cast::<*mut u32>();
+                    *rc > 1
+                        && if var_ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0
+                        {
+                            true
+                        } else {
+                            let ty = var_ti as u8;
+                            if ty == ty::ARRAY {
+                                (*variable_ptr)
+                                    .as_array()
+                                    .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty())
+                            } else if ty == ty::OBJECT {
+                                (*variable_ptr).as_object().is_some_and(|o| {
+                                    crate::object::data_unchecked(o).flags.get()
+                                        & crate::object::oflags::GC_ROOTED
+                                        != 0
+                                })
+                            } else {
+                                false
+                            }
+                        }
+                };
+                if php_runtime::hint::expected(can_fast) {
+                    let mut pos = (*array).u2();
+                    let Some((val_ptr, key)) = t.fe_fetch_r(&mut pos, WANT_KEY) else {
+                        return Ok(Flow::Jump(
+                            opline
+                                .cast::<u8>()
+                                .offset((*opline).extended_value as i32 as isize)
+                                .cast(),
+                        ));
+                    };
+                    (*array).set_u2(pos);
+                    if WANT_KEY {
+                        if let Some(k) = key {
+                            ptr::write(ex_var(ex, (*opline).result), k);
+                        }
+                    }
+                    if var_rc {
+                        let rc = *variable_ptr.cast::<*mut u32>();
+                        *rc -= 1;
+                    }
+                    let vp = zval_deref(val_ptr.cast_mut());
+                    zval_copy(variable_ptr, vp);
+                    return next(opline);
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<FeFetchRFull<WANT_KEY>> as Handler))
+        }
+    }
+}
+struct FeFetchRFull<const WANT_KEY: bool>;
+impl<const WANT_KEY: bool> OpBody for FeFetchRFull<WANT_KEY> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
