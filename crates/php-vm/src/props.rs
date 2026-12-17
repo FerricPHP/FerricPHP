@@ -31,6 +31,16 @@ pub(crate) enum PropLookup {
     NotFound,
 }
 
+/// Borrowed result of a property lookup (no `Rc<PropInfo>` clone/drop).
+pub(crate) enum PropLookupRef<'a> {
+    /// A declared, accessible property.
+    Found(&'a Rc<PropInfo>),
+    /// A declared property the scope cannot access.
+    Inaccessible(&'a Rc<PropInfo>),
+    /// No declared property: dynamic.
+    NotFound,
+}
+
 pub(crate) const G_GET: u8 = 0;
 pub(crate) const G_SET: u8 = 1;
 pub(crate) const G_ISSET: u8 = 2;
@@ -38,16 +48,6 @@ const G_UNSET: u8 = 3;
 /// Not a recursion guard: marks a readonly property of an object being
 /// cloned that was already re-initialized (`IS_PROP_REINITABLE` cleared).
 const G_REINIT: u8 = 4;
-
-/// Whether the executing scope's `prop_map` is empty (or is the object's
-/// class): the only case where a `lookup_prop` skip on an empty class map
-/// is sound — the scope probe of a non-empty scope map can still hit a
-/// parent-private instance property that a child's map excludes.
-fn scope_scope_empty(scope: &Option<Rc<Class>>, cls: &Rc<Class>) -> bool {
-    scope
-        .as_ref()
-        .is_none_or(|s| Rc::ptr_eq(s, cls) || s.prop_map.is_empty())
-}
 
 impl Vm {
     /// Whether an object is an instance of the (lower-case) class name.
@@ -61,39 +61,44 @@ impl Vm {
         crate::classlink::with_lc(name.as_bytes(), |lc| self.classes.get(lc).cloned())
     }
 
-    /// Property visibility lookup.
-    pub(crate) fn lookup_prop(
+    /// Borrowed property visibility lookup (`zend_get_property_info` order):
+    /// skips the ancestor-scope probe entirely when `cls` has no ancestor
+    /// private properties (`HAS_ANCESTOR_PRIVATE` clear) and never clones
+    /// `Rc<PropInfo>`.
+    pub(crate) fn lookup_prop_ref<'a>(
         &self,
-        cls: &Rc<Class>,
+        cls: &'a Class,
         name: &ZStr,
-        scope: Option<&Rc<Class>>,
-    ) -> PropLookup {
-        if let Some(s) = scope {
-            if !Rc::ptr_eq(s, cls) {
-                if let Some(pi) = s.prop_map.get(name) {
-                    if pi.visibility() == flags::PRIVATE
-                        && pi.flags & flags::STATIC == 0
-                        && pi.class.eq_ignore_ascii_case(s.name.as_bytes())
-                        && cls.is_subclass_of(s)
-                    {
-                        return PropLookup::Found(pi.clone());
+        scope: Option<&'a Class>,
+    ) -> PropLookupRef<'a> {
+        if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 {
+            if let Some(s) = scope {
+                if !std::ptr::eq(s, cls) {
+                    if let Some(pi) = s.prop_map.get(name) {
+                        if pi.visibility() == flags::PRIVATE
+                            && pi.flags & flags::STATIC == 0
+                            && pi.class.eq_ignore_ascii_case(s.name.as_bytes())
+                            && cls.is_subclass_of(s)
+                        {
+                            return PropLookupRef::Found(pi);
+                        }
                     }
                 }
             }
         }
         let Some(pi) = cls.prop_map.get(name) else {
-            return PropLookup::NotFound;
+            return PropLookupRef::NotFound;
         };
         if pi.flags & flags::STATIC != 0 {
-            return PropLookup::NotFound;
+            return PropLookupRef::NotFound;
         }
         match pi.visibility() {
-            flags::PUBLIC => PropLookup::Found(pi.clone()),
+            flags::PUBLIC => PropLookupRef::Found(pi),
             flags::PRIVATE => {
                 if scope.is_some_and(|s| pi.class.eq_ignore_ascii_case(s.name.as_bytes())) {
-                    PropLookup::Found(pi.clone())
+                    PropLookupRef::Found(pi)
                 } else {
-                    PropLookup::Inaccessible(pi.clone())
+                    PropLookupRef::Inaccessible(pi)
                 }
             }
             _ => {
@@ -103,11 +108,25 @@ impl Vm {
                     None => true,
                 });
                 if ok {
-                    PropLookup::Found(pi.clone())
+                    PropLookupRef::Found(pi)
                 } else {
-                    PropLookup::Inaccessible(pi.clone())
+                    PropLookupRef::Inaccessible(pi)
                 }
             }
+        }
+    }
+
+    /// Property visibility lookup.
+    pub(crate) fn lookup_prop(
+        &self,
+        cls: &Rc<Class>,
+        name: &ZStr,
+        scope: Option<&Rc<Class>>,
+    ) -> PropLookup {
+        match self.lookup_prop_ref(cls, name, scope.map(Rc::as_ref)) {
+            PropLookupRef::Found(pi) => PropLookup::Found(pi.clone()),
+            PropLookupRef::Inaccessible(pi) => PropLookup::Inaccessible(pi.clone()),
+            PropLookupRef::NotFound => PropLookup::NotFound,
         }
     }
 
@@ -385,28 +404,25 @@ impl Vm {
     }
 
     /// Initialized plain public slots need no lazy, native or visibility
-    /// dispatch. `dyn_exists` is the caller's own test of whether the
-    /// object carries a dynamic table (C's `num_elements == 0` side of
-    /// `zend_get_property_offset`, read without the cell's borrow
-    /// counter); `None` re-reads it through the borrow.
+    /// dispatch. Declared public properties are never shadowed by an object's
+    /// dynamic property table, and subclasses without ancestor private
+    /// properties (`HAS_ANCESTOR_PRIVATE` clear) cannot have a public property
+    /// shadowed by a parent-private scope lookup.
     pub(crate) fn plain_property_slot(
         data: &ObjectData,
         name: &ZStr,
         write: bool,
-        dyn_exists: Option<bool>,
+        _dyn_exists: Option<bool>,
     ) -> Option<usize> {
         let cls = &data.class;
-        // The class and object tests first: they decide every object of
-        // a class with a parent, hooks or a magic property method (the
-        // `__get` path) without the hash lookup of the name.
-        if cls.parent.is_some()
+        if cls.prop_map.is_empty()
+            || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
             || cls.hooks.is_some()
             || cls.magic.get.is_some()
             || cls.magic.set.is_some()
             || cls.magic.isset.is_some()
             || cls.magic.unset.is_some()
-            || data.lazy.borrow().is_some()
-            || dyn_exists.unwrap_or_else(|| data.dynamic.borrow().is_some())
+            || !data.not_lazy()
         {
             return None;
         }
@@ -430,29 +446,9 @@ impl Vm {
         name: &ZStr,
         mode: FetchMode,
     ) -> VmResult<Value> {
-        // Whether the object carries a dynamic table, read without
-        // marking the cell's borrow counter: the plain-slot test below
-        // needs it, and C answers the same question with one pointer
-        // test (`num_elements == 0`). A dynamic table also decides the
-        // plain-slot test itself — its `dyn_exists` clause is the last
-        // of the ladder's tests and ends it with a miss — so the call
-        // is skipped when the table exists, as C's `num_elements == 0`
-        // test skips the declared-property lookup.
-        //
-        // `data` is resolved once for the whole ladder, where C walks
-        // `zobj->gc`'s `Ast` pointer once per `zend_std_read_property`:
-        // every later test, and the dynamic-table fetch at the end, read
-        // the same `ObjectData`. The handle keeps the object alive and
-        // `ObjectData` lives in it, so the reference stays valid across
-        // user code; only the two rebinding sites below (the lazy target
-        // and a hooked property's backing object) move it, and each
-        // re-derives it from the new handle.
         let mut data = object::data(o);
-        let dyn_exists = unsafe { data.dynamic_peek().is_some() };
-        if !dyn_exists {
-            if let Some(slot) = Self::plain_property_slot(data, name, false, Some(dyn_exists)) {
-                return Ok(data.slots.borrow()[slot].clone());
-            }
+        if let Some(slot) = Self::plain_property_slot(data, name, false, None) {
+            return Ok(data.slots.borrow()[slot].clone());
         }
         if self.reads_through_magic(o, data, name, mode) {
             return self.magic_read(o, name, mode);
@@ -503,39 +499,40 @@ impl Vm {
                 return Ok(v);
             }
         }
-        // The scope is computed only where a value for it can change the
-        // outcome. C computes it only on a `properties_info` hit with
-        // CHANGED|PRIVATE|PROTECTED flags, never on a miss. The two probes
-        // that consult a scope — `lookup_prop`'s parent-private instance
-        // probe and `undeclared_prop_check`'s parent-private static probe —
-        // both require the scope to be a strict ancestor of `cls`
-        // (`cls.is_subclass_of(s)`): with no parent the ancestry walk is
-        // empty, and the one other way `is_subclass_of` can hold (the
-        // scope an interface `cls` implements) can carry no property at
-        // all — PHP rejects properties and hook bodies in interfaces. A
-        // parentless class with an empty map therefore makes both probes
-        // miss for every possible scope, and computing one is waste. The
-        // map is C's `properties_info`, which holds the static properties
-        // too: a static of the class's own needs the scope for its
-        // visibility ("Accessing static property ... as non static", or
-        // "Cannot access private property", bug #30820).
-        let scope = if cls.prop_map.is_empty() && cls.static_map.is_empty() && cls.parent.is_none()
+        // Compute scope pointer without `Rc` refcount traffic, only when a
+        // declared/static/ancestor-private lookup could actually consult it.
+        let scope_ptr = if cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
+            && cls.prop_map.is_empty()
+            && cls.static_map.is_empty()
         {
             None
         } else {
-            self.scope()
+            self.scope_ptr()
         };
-        // C's `zend_get_property_offset` short-circuits on an empty
-        // `properties_info` (the `num_elements == 0` test,
-        // `Zend/zend_object_handlers.c`): with no declared properties the
-        // lookup is a guaranteed miss. The child's own map being empty is
-        // not enough: `lookup_prop` also probes the *scope's* map for the
-        // scope's parent-private instance properties (excluded from a
-        // child's map), so skip only when the scope cannot hit either.
-        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, cls) {
+        // SAFETY: `scope_ptr` points to a `Class` kept alive by the VM's class
+        // table / call stack for the duration of this non-mutating lookup.
+        let scope_ref = scope_ptr.map(|p| unsafe { &*p });
+        let found = if cls.prop_map.is_empty()
+            && (cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
+                || scope_ref.is_none_or(|s| std::ptr::eq(s, Rc::as_ptr(cls)) || s.prop_map.is_empty()))
+        {
             PropLookup::NotFound
         } else {
-            self.lookup_prop(cls, name, scope.as_ref())
+            match self.lookup_prop_ref(cls, name, scope_ref) {
+                PropLookupRef::Found(pi) => {
+                    // Fast inline return for initialized non-hooked declared slots
+                    // without cloning `Rc<PropInfo>`.
+                    if pi.hooks.is_none() {
+                        let v = data.slots.borrow()[pi.slot as usize].clone();
+                        if let Some(v) = v.into_opt() {
+                            return Ok(v.deref());
+                        }
+                    }
+                    PropLookup::Found(pi.clone())
+                }
+                PropLookupRef::Inaccessible(pi) => PropLookup::Inaccessible(pi.clone()),
+                PropLookupRef::NotFound => PropLookup::NotFound,
+            }
         };
         match found {
             PropLookup::Found(pi) => {
@@ -609,14 +606,16 @@ impl Vm {
             }
             PropLookup::NotFound => {
                 let silent = mode == FetchMode::Is || cls.magic.get.is_some();
-                if self.undeclared_prop_check(cls, name, silent, scope.as_ref())? {
+                let scope_ref = scope_ptr.map(|p| unsafe { &*p });
+                if self.undeclared_prop_check(cls, name, silent, scope_ref)? {
                     if self.has_read_magic(o, name, mode) {
                         return self.magic_read(o, name, mode);
                     }
                     if mode == FetchMode::Is {
                         return Ok(Value::Null);
                     }
-                    self.undeclared_prop_check(cls, name, false, scope.as_ref())?;
+                    let scope_ref = scope_ptr.map(|p| unsafe { &*p });
+                    self.undeclared_prop_check(cls, name, false, scope_ref)?;
                     return Ok(Value::Null);
                 }
                 let v = data
@@ -700,10 +699,10 @@ impl Vm {
     /// which throws).
     fn undeclared_prop_check(
         &mut self,
-        cls: &Rc<Class>,
+        cls: &Class,
         name: &ZStr,
         silent: bool,
-        scope: Option<&Rc<Class>>,
+        scope: Option<&Class>,
     ) -> VmResult<bool> {
         if name.as_bytes().first() == Some(&0) {
             if silent {
@@ -711,34 +710,31 @@ impl Vm {
             }
             return Err(self.make_throw("Error", "Cannot access property starting with \"\\0\""));
         }
-        // C's `zend_get_property_offset` short-circuits on
-        // `num_elements == 0`: a class with neither declared nor static
-        // properties probes no map, a miss is a miss, straight to the
-        // dynamic table. The NUL-name error above is the one check that
-        // side still owes. The scope condition mirrors the two guards in
-        // `read_property`/`write_property_ex`: the parent-private static
-        // probe below reads the *scope's* map, so an empty scope map (or
-        // no scope) is required for the skip to be sound.
-        if cls.prop_map.is_empty()
-            && cls.static_map.is_empty()
-            && scope
-                .as_ref()
-                .is_none_or(|s| Rc::ptr_eq(s, cls) || s.static_map.is_empty())
+        // C's `zend_get_property_offset` short-circuits when the class has no
+        // static properties and no ancestor private properties.
+        if cls.static_map.is_empty()
+            && (cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
+                || scope.is_none_or(|s| std::ptr::eq(s, cls) || s.static_map.is_empty()))
         {
             return Ok(false);
         }
         // `zend_get_parent_private_property`: the scope's own private
         // static wins over what the object's class sees.
-        let parent_private = scope.as_ref().and_then(|s| {
-            if Rc::ptr_eq(s, cls) || !cls.is_subclass_of(s) {
-                return None;
-            }
-            s.find_static(name.as_bytes())
-                .filter(|p| {
-                    p.flags & flags::PRIVATE != 0 && p.class.eq_ignore_ascii_case(s.name.as_bytes())
-                })
-                .map(|p| (p.flags, p.class.clone()))
-        });
+        let parent_private = if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 {
+            scope.and_then(|s| {
+                if std::ptr::eq(s, cls) || !cls.is_subclass_of(s) {
+                    return None;
+                }
+                s.find_static(name.as_bytes())
+                    .filter(|p| {
+                        p.flags & flags::PRIVATE != 0
+                            && p.class.eq_ignore_ascii_case(s.name.as_bytes())
+                    })
+                    .map(|p| (p.flags, p.class.clone()))
+            })
+        } else {
+            None
+        };
         let Some((sflags, sclass)) = parent_private.or_else(|| {
             cls.find_static(name.as_bytes())
                 .map(|p| (p.flags, p.class.clone()))
@@ -1208,7 +1204,20 @@ impl Vm {
 
     /// Writes `$o->name = v`; returns the assigned value.
     pub(crate) fn write_property(&mut self, o: &Obj, name: &ZStr, v: Value) -> VmResult<Value> {
-        self.write_property_ex(o, name, v, 0)
+        Ok(self
+            .write_property_ex(o, name, v, 0, true)?
+            .unwrap_or(Value::Null))
+    }
+
+    /// Writes `$o->name = v`, skipping the result clone when `!need_result`.
+    pub(crate) fn write_property_assign(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        v: Value,
+        need_result: bool,
+    ) -> VmResult<Option<Value>> {
+        self.write_property_ex(o, name, v, 0, need_result)
     }
 
     /// [`Vm::write_property`] from an assignment walk, whose `o` is a
@@ -1222,7 +1231,20 @@ impl Vm {
         name: &ZStr,
         v: Value,
     ) -> VmResult<Value> {
-        self.write_property_ex(o, name, v, 1)
+        Ok(self
+            .write_property_ex(o, name, v, 1, true)?
+            .unwrap_or(Value::Null))
+    }
+
+    /// [`Vm::write_property_walk`], skipping the result clone when `!need_result`.
+    pub(crate) fn write_property_walk_assign(
+        &mut self,
+        o: &Obj,
+        name: &ZStr,
+        v: Value,
+        need_result: bool,
+    ) -> VmResult<Option<Value>> {
+        self.write_property_ex(o, name, v, 1, need_result)
     }
 
     /// `zend_object_released_while_assigning_to_property_error`.
@@ -1239,7 +1261,8 @@ impl Vm {
     }
 
     /// [`Vm::write_property`]; `caller_temps` counts the handles to `o`
-    /// the caller holds only as temporaries.
+    /// the caller holds only as temporaries; when `!need_result` the assigned
+    /// value is moved directly into storage with no extra clone/drop.
     #[allow(clippy::too_many_lines)]
     fn write_property_ex(
         &mut self,
@@ -1247,43 +1270,31 @@ impl Vm {
         name: &ZStr,
         v: Value,
         caller_temps: usize,
-    ) -> VmResult<Value> {
+        need_result: bool,
+    ) -> VmResult<Option<Value>> {
         if !v.ty_in(php_runtime::tymask::REFERENCE) {
-            // As in `read_property`: the plain-slot test's `dyn_exists`
-            // clause ends its ladder with a miss when the table exists,
-            // so the call is skipped entirely — a dynamic table decides
-            // the outcome on its own.
-            //
-            // `data` is resolved once for the whole ladder, as in
-            // `read_property`: the handle keeps the object alive and
-            // `ObjectData` lives in it, so the reference stays valid
-            // across user code; only the two rebinding sites below (the
-            // lazy target and a hooked property's backing object) move
-            // it, and each re-derives it from the new handle.
             let data = object::data(o);
-            let dyn_exists = unsafe { data.dynamic_peek().is_some() };
-            if !dyn_exists {
-                if let Some(slot) = Self::plain_property_slot(data, name, true, Some(dyn_exists)) {
-                    let mut slots = data.slots.borrow_mut();
-                    if let Some(cell) = slots.get_mut(slot) {
-                        let mut old = None;
-                        match cell.as_opt_mut() {
-                            Some(cur) => {
-                                if cur.is_plain() && v.is_plain() {
-                                    *cur = v.clone();
-                                } else {
-                                    old = Some(std::mem::replace(cur, v.clone()));
-                                }
-                            }
-                            None => {
-                                *cell = v.clone();
+            if let Some(slot) = Self::plain_property_slot(data, name, true, None) {
+                let mut slots = data.slots.borrow_mut();
+                if let Some(cell) = slots.get_mut(slot) {
+                    let ret = if need_result { Some(v.clone()) } else { None };
+                    let mut old = None;
+                    match cell.as_opt_mut() {
+                        Some(cur) => {
+                            if cur.is_plain() && v.is_plain() {
+                                *cur = v;
+                            } else {
+                                old = Some(std::mem::replace(cur, v));
                             }
                         }
-                        drop(slots);
-                        drop(old);
-                        data.set_slot_unset(slot, false);
-                        return Ok(v);
+                        None => {
+                            *cell = v;
+                        }
                     }
+                    drop(slots);
+                    drop(old);
+                    data.set_slot_unset(slot, false);
+                    return Ok(ret);
                 }
             }
         }
@@ -1309,30 +1320,56 @@ impl Vm {
         let cls = &data.class;
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.write_property) {
             if f(self, o, name, &v)? {
-                return Ok(v);
+                return Ok(need_result.then_some(v));
             }
         }
-        // The scope is computed only where a value for it can change the
-        // outcome, as in `read_property`: both scope probes require the
-        // scope to be a strict ancestor of `cls`, impossible for a
-        // parentless class, and a static property of the class's own
-        // needs it for its visibility (`properties_info` holds the
-        // statics too).
-        let scope = if cls.prop_map.is_empty() && cls.static_map.is_empty() && cls.parent.is_none()
+        let scope_ptr = if cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
+            && cls.prop_map.is_empty()
+            && cls.static_map.is_empty()
         {
             None
         } else {
-            self.scope()
+            self.scope_ptr()
         };
-        // The empty-`properties_info` short-circuit of
-        // `zend_get_property_offset`, as in `read_property`: no declared
-        // properties means the lookup is a guaranteed miss, and the
-        // scope's parent-private probe cannot hit either (the scope's own
-        // map is empty).
-        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, cls) {
+        // SAFETY: `scope_ptr` points to a `Class` alive for this lookup.
+        let scope_ref = scope_ptr.map(|p| unsafe { &*p });
+        let found = if cls.prop_map.is_empty()
+            && (cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
+                || scope_ref.is_none_or(|s| std::ptr::eq(s, Rc::as_ptr(cls)) || s.prop_map.is_empty()))
+        {
             PropLookup::NotFound
         } else {
-            self.lookup_prop(cls, name, scope.as_ref())
+            match self.lookup_prop_ref(cls, name, scope_ref) {
+                PropLookupRef::Found(pi) => {
+                    // Fast inline declared-slot write for plain accessible
+                    // non-hooked/non-readonly/non-asym/untyped properties
+                    // without cloning `Rc<PropInfo>` (or `v` when `!need_result`).
+                    if pi.hooks.is_none()
+                        && pi.ty.is_none()
+                        && pi.flags & (flags::READONLY | flags::SET_MASK) == 0
+                        && !v.ty_in(php_runtime::tymask::REFERENCE)
+                    {
+                        let idx = pi.slot as usize;
+                        let (cur_defined, is_ref) = {
+                            let s = &data.slots.borrow()[idx];
+                            (s.is_def(), s.is_reference())
+                        };
+                        if !is_ref && (cur_defined || cls.magic.set.is_none()) {
+                            let ret = if need_result { Some(v.clone()) } else { None };
+                            data.set_slot_unset(idx, false);
+                            let old = {
+                                let mut slots = data.slots.borrow_mut();
+                                slots[idx].replace(v)
+                            };
+                            drop(old);
+                            return Ok(ret);
+                        }
+                    }
+                    PropLookup::Found(pi.clone())
+                }
+                PropLookupRef::Inaccessible(pi) => PropLookup::Inaccessible(pi.clone()),
+                PropLookupRef::NotFound => PropLookup::NotFound,
+            }
         };
         match found {
             PropLookup::Found(pi) => {
@@ -1343,8 +1380,9 @@ impl Vm {
                                 let cn = cls.name.clone();
                                 return Err(self.asym_error(&cn, &pi, "modify"));
                             }
-                            self.call_hook(o, sh, &pi, vec![v.clone()])?;
-                            return Ok(v);
+                            let ret = if need_result { Some(v.clone()) } else { None };
+                            self.call_hook(o, sh, &pi, vec![v])?;
+                            return Ok(ret);
                         }
                         if pi.is_virtual() {
                             std::hint::cold_path();
@@ -1375,7 +1413,8 @@ impl Vm {
                 let cur_defined = data.slots.borrow()[idx].is_def();
                 let magic_ok = !cur_defined && (pi.ty.is_none() || data.slot_unset(idx));
                 if magic_ok && self.has_magic(o, name, G_SET) {
-                    return self.magic_write(o, name, v);
+                    let r = self.magic_write(o, name, v)?;
+                    return Ok(need_result.then_some(r));
                 }
                 self.check_write_access(o, &pi, cur_defined, "modify")?;
                 // Handles held only by this call chain: the caller's
@@ -1398,23 +1437,26 @@ impl Vm {
                 data.set_slot_unset(idx, false);
                 self.consume_reinit(o, &pi);
                 if let Some(r) = typed_ref {
-                    return self.assign_ref(&r, v);
+                    let res = self.assign_ref(&r, v)?;
+                    return Ok(need_result.then_some(res));
                 }
+                let ret = if need_result { Some(v.clone()) } else { None };
                 let old = {
                     let mut slots = data.slots.borrow_mut();
                     let slot = &mut slots[idx];
                     if let Some(r) = slot.as_php_ref() {
-                        Some(r.replace(v.clone()))
+                        Some(r.replace(v))
                     } else {
-                        slot.replace(v.clone())
+                        slot.replace(v)
                     }
                 };
                 drop(old);
-                Ok(v)
+                Ok(ret)
             }
             PropLookup::Inaccessible(pi) => {
                 if self.has_magic(o, name, G_SET) {
-                    return self.magic_write(o, name, v);
+                    let r = self.magic_write(o, name, v)?;
+                    return Ok(need_result.then_some(r));
                 }
                 if pi.flags & flags::READONLY != 0 && pi.visibility() == flags::PUBLIC {
                     std::hint::cold_path();
@@ -1430,48 +1472,44 @@ impl Vm {
                 Err(self.inaccessible_error(cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(cls, name, cls.magic.set.is_some(), scope.as_ref())? {
+                let scope_ref = scope_ptr.map(|p| unsafe { &*p });
+                if self.undeclared_prop_check(cls, name, cls.magic.set.is_some(), scope_ref)? {
                     if self.has_magic(o, name, G_SET) {
-                        return self.magic_write(o, name, v);
+                        let r = self.magic_write(o, name, v)?;
+                        return Ok(need_result.then_some(r));
                     }
-                    self.undeclared_prop_check(cls, name, false, scope.as_ref())?;
-                    return Ok(v);
+                    let scope_ref = scope_ptr.map(|p| unsafe { &*p });
+                    self.undeclared_prop_check(cls, name, false, scope_ref)?;
+                    return Ok(need_result.then_some(v));
                 }
-                // The existing-name hot path in one table walk (C does
-                // one `zend_hash_find` then assigns in place,
-                // `Zend/zend_object_handlers.c`'s dynamic-property write):
-                // look the name up once; an existing non-reference value is
-                // replaced in the bucket (`Slot::replace`, which keeps the
-                // collision chain link in `u2`); the old value's
-                // destructor runs after the borrow guard drops, as a
-                // `__destruct` may write this object's table. Anything else
-                // (absent, a reference, no table yet) falls into the cold
-                // path below, unchanged.
+                // Existing dynamic-property hot path in one table walk:
+                // replace in place (moving `v` directly when `!need_result`),
+                // dropping the old value after the borrow guard releases.
+                let mut v_opt = Some(v);
+                let mut ret = None;
                 let replaced = {
                     let mut old = None;
                     let mut dynp = data.dynamic.borrow_mut();
                     let mut done = false;
-                    // The lookup compares the key by identity or content
-                    // (`find_str`), under this same borrow with no user code
-                    // between, so the slot it finds is the property: no
-                    // revalidation of the position or the key (C's dynamic
-                    // write does one `zend_hash_find`, then assigns in place).
                     if let Some(slot) = dynp.as_mut().and_then(|t| t.get_str_mut(name)) {
                         let cur_ty = slot.ty();
                         if cur_ty != php_runtime::ty::UNDEF && cur_ty != php_runtime::ty::REFERENCE
                         {
-                            old = Some(slot.replace(v.clone()));
+                            let val = v_opt.take().unwrap();
+                            if need_result {
+                                ret = Some(val.clone());
+                            }
+                            old = Some(slot.replace(val));
                             done = true;
                         }
                     }
                     (done, old)
                 };
-                // The old value's destructor runs after the borrow guard
-                // drops (a `__destruct` may write this object's table).
                 drop(replaced.1);
                 if replaced.0 {
-                    return Ok(v);
+                    return Ok(ret);
                 }
+                let v = v_opt.take().unwrap();
                 let key = ArrayKey::Str(name.clone());
                 let exists = data
                     .dynamic
@@ -1480,26 +1518,27 @@ impl Vm {
                     .is_some_and(|t| t.contains_key(&key));
                 if !exists {
                     if self.has_magic(o, name, G_SET) {
-                        return self.magic_write(o, name, v);
+                        let r = self.magic_write(o, name, v)?;
+                        return Ok(need_result.then_some(r));
                     }
-                    // The caller's temporaries and, when the object
-                    // could be lazy, `lazy_target`.
                     let temps = caller_temps + usize::from(caller_temps > 0 && !fast);
                     self.check_dynamic_creation(o, name, temps)?;
                 }
                 if let Some(r) = crate::typed_refs::dynamic_typed_ref(o, &key) {
-                    return self.assign_ref(&r, v);
+                    let res = self.assign_ref(&r, v)?;
+                    return Ok(need_result.then_some(res));
                 }
+                let ret = if need_result { Some(v.clone()) } else { None };
                 let old = {
                     let mut dynp = data.dynamic.borrow_mut();
                     let t = dynp.get_or_insert_with(Box::default);
                     match t.get_mut(&key).map(|v| v.kind()) {
-                        Some(Kind::Reference(r)) => Some(r.replace(v.clone())),
-                        _ => t.insert(key, v.clone()),
+                        Some(Kind::Reference(r)) => Some(r.replace(v)),
+                        _ => t.insert(key, v),
                     }
                 };
                 drop(old);
-                Ok(v)
+                Ok(ret)
             }
         }
     }
@@ -1779,12 +1818,12 @@ impl Vm {
                     &cls,
                     name,
                     cls.magic.get.is_some(),
-                    scope.as_ref(),
+                    scope.as_deref(),
                 )? {
                     if self.has_magic(o, name, G_GET) {
                         return self.magic_container(o, name);
                     }
-                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
+                    self.undeclared_prop_check(&cls, name, false, scope.as_deref())?;
                 }
                 let key = ArrayKey::Str(name.clone());
                 let exists = object::data(o)
@@ -2161,12 +2200,12 @@ impl Vm {
                     &cls,
                     name,
                     cls.magic.unset.is_some(),
-                    scope.as_ref(),
+                    scope.as_deref(),
                 )? {
                     if self.has_magic(o, name, G_UNSET) {
                         return self.magic_unset(o, name);
                     }
-                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
+                    self.undeclared_prop_check(&cls, name, false, scope.as_deref())?;
                     return Ok(());
                 }
                 let key = ArrayKey::Str(name.clone());

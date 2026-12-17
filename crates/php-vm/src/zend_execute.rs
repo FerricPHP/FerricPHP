@@ -162,11 +162,15 @@ pub(crate) fn trait_method_op_array(
 /// method from `ex`, if any.
 ///
 /// # Safety
-/// `ex` is a live frame on C's ops.
-pub unsafe fn frame_scope(
+/// Borrowed raw pointer to the class scope of the innermost user frame
+/// from `ex` out, without `Rc` refcount traffic.
+///
+/// # Safety
+/// `ex` is null or a live frame on C's ops.
+pub unsafe fn frame_scope_ptr(
     vm: &Vm,
     mut ex: *mut ExecuteData,
-) -> Option<std::rc::Rc<crate::class::Class>> {
+) -> Option<*const crate::class::Class> {
     // SAFETY: the caller's.
     unsafe {
         while !ex.is_null() {
@@ -176,17 +180,16 @@ pub unsafe fn frame_scope(
                     // `EX(func)->op_array.scope`.
                     let p = oa.scope_ptr.get();
                     if p != 0 {
-                        let p = p as *const crate::class::Class;
-                        std::rc::Rc::increment_strong_count(p);
-                        return Some(std::rc::Rc::from_raw(p));
+                        return Some(p as *const crate::class::Class);
                     }
-                    let c = oa
+                    if let Some(c) = oa
                         .scope_lc
                         .as_ref()
-                        .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
-                    if let Some(c) = &c {
-                        oa.scope_ptr.set(std::rc::Rc::as_ptr(c) as usize);
-                        return c.clone().into();
+                        .and_then(|lc| vm.classes.get(lc.as_slice()))
+                    {
+                        let p = std::rc::Rc::as_ptr(c);
+                        oa.scope_ptr.set(p as usize);
+                        return Some(p);
                     }
                     // An included file's or `eval()`'d code (`ZEND_CALL_CODE`)
                     // has its includer's scope (`new_op_array->scope =
@@ -200,31 +203,27 @@ pub unsafe fn frame_scope(
                     return None;
                 }
                 MAGIC_CALL => {
-                    // A trampoline's frame: `__call`'s op array (what
-                    // `zend_get_call_trampoline_func` copies) gives the
-                    // scope.
                     let rec = &*(*ex).func.cast::<MagicCallRec>();
                     let oa: &OpArray = &*rec.magic_oa;
                     let p = oa.scope_ptr.get();
                     if p != 0 {
-                        let p = p as *const crate::class::Class;
-                        std::rc::Rc::increment_strong_count(p);
-                        return Some(std::rc::Rc::from_raw(p));
+                        return Some(p as *const crate::class::Class);
                     }
-                    let c = oa
+                    if let Some(c) = oa
                         .scope_lc
                         .as_ref()
-                        .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
-                    if let Some(c) = &c {
-                        oa.scope_ptr.set(std::rc::Rc::as_ptr(c) as usize);
-                        return c.clone().into();
+                        .and_then(|lc| vm.classes.get(lc.as_slice()))
+                    {
+                        let p = std::rc::Rc::as_ptr(c);
+                        oa.scope_ptr.set(p as usize);
+                        return Some(p);
                     }
                     return None;
                 }
                 PREPARED_CALL => {
                     if let Some(c) = &(&*(*ex).func.cast::<PreparedCall>()).call {
-                        if c.scope.is_some() {
-                            return c.scope.clone();
+                        if let Some(s) = &c.scope {
+                            return Some(std::rc::Rc::as_ptr(s));
                         }
                     }
                 }
@@ -233,6 +232,21 @@ pub unsafe fn frame_scope(
             ex = (*ex).prev_execute_data;
         }
         None
+    }
+}
+
+/// `ex` is a live frame on C's ops.
+pub unsafe fn frame_scope(
+    vm: &Vm,
+    ex: *mut ExecuteData,
+) -> Option<std::rc::Rc<crate::class::Class>> {
+    // SAFETY: `frame_scope_ptr` returns a valid `Rc::as_ptr` kept alive by
+    // `vm.classes` or the frame.
+    unsafe {
+        frame_scope_ptr(vm, ex).map(|p| {
+            std::rc::Rc::increment_strong_count(p);
+            std::rc::Rc::from_raw(p)
+        })
     }
 }
 
@@ -2524,15 +2538,6 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                                     return Ok(Flow::Next(opline.add(1)));
                                 }
                             }
-                        } else if data.class.magic.get.is_none()
-                            && data.class.hooks.is_none()
-                            && data.dynamic_peek().is_none()
-                        {
-                            ptr::write(result, Value::Null);
-                            if T1 == IS_VAR {
-                                free_var_ptr_extract(op1, result);
-                            }
-                            return Ok(Flow::Next(opline.add(1)));
                         }
                     }
                 }
@@ -8184,12 +8189,13 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
             }
         };
         if T1 == IS_UNUSED {
-            // `$this->name = ...`: `write_property`.
+            // `$this->name = ...`: `write_property_assign` (moves `value`
+            // directly into storage when result is unused).
             let Some(o) = frame_this(ex).cloned() else {
                 return Err(vm.throw_error("Error", "Using $this when not in object context"));
             };
-            let r = vm.write_property(&o, &name, value)?;
-            if (*opline).result_type != IS_UNUSED {
+            let r = vm.write_property_assign(&o, &name, value, used)?;
+            if let Some(r) = r {
                 ptr::write(ex_var(ex, (*opline).result), r);
             }
             // The old value's destructor runs in the assignment.
@@ -8205,10 +8211,10 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
         if vm.error_handlers.is_empty() && T2 != IS_CONST {
             if let php_runtime::Kind::Object(o) = (*c).kind() {
                 let o = o.clone();
-                let walked = vm.write_property_walk(&o, &name, value);
+                let walked = vm.write_property_walk_assign(&o, &name, value, used);
                 crate::place::flush_deferred_ref_assigns();
                 let r = walked?;
-                if used {
+                if let Some(r) = r {
                     ptr::write(ex_var(ex, (*opline).result), r);
                 }
                 poll_destructors(vm)?;
@@ -8368,8 +8374,8 @@ unsafe fn prop_cache_fill_at(
 ) -> Option<(usize, u32)> {
     // SAFETY: the caller's.
     unsafe {
-        let name = (*rt_constant(opline, (*opline).op2)).as_str()?.clone();
-        let cls = crate::object::class_of(o).clone();
+        let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
+        let cls = crate::object::class_of(o);
         if cls.hooks.as_ref().is_some_and(|h| {
             if write {
                 h.write_property.is_some()
@@ -8379,9 +8385,9 @@ unsafe fn prop_cache_fill_at(
         }) {
             return None;
         }
-        let scope = frame_scope(vm, ex);
-        match vm.lookup_prop(&cls, &name, scope.as_ref()) {
-            crate::props::PropLookup::Found(info) => {
+        let scope_ref = frame_scope_ptr(vm, ex).map(|p| &*p);
+        match vm.lookup_prop_ref(cls, name, scope_ref) {
+            crate::props::PropLookupRef::Found(info) => {
                 if info.hooks.is_some() || info.is_virtual() {
                     return None;
                 }
@@ -8392,20 +8398,20 @@ unsafe fn prop_cache_fill_at(
                     return None;
                 }
                 // The class word (`obj->ce` as the object holds it) and the slot.
-                *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
                 *pair.add(1) = info.slot as usize;
                 let accept = info.ty.as_ref().map_or(u32::MAX, |t| t.mask);
                 *pair.add(2) = accept as usize;
                 Some((info.slot as usize, accept))
             }
-            crate::props::PropLookup::Inaccessible(_) => None,
+            crate::props::PropLookupRef::Inaccessible(_) => None,
             // A dynamic property (`zend_get_property_offset`'s `dynamic:`
             // label): the bucket's position, or the not-found word while
             // the object lacks it. A write through `__set` caches the
             // magic word instead (C's `ZEND_DYNAMIC_PROPERTY_OFFSET`,
             // re-checked every write): this write and every later one
             // dispatch `__set` without a rejected fill.
-            crate::props::PropLookup::NotFound => {
+            crate::props::PropLookupRef::NotFound => {
                 // A static property of that name (`zend_get_property_offset`:
                 // "Accessing static property %s::$%s as non static", then
                 // `ZEND_DYNAMIC_PROPERTY_OFFSET` without the cache): every
@@ -8415,7 +8421,7 @@ unsafe fn prop_cache_fill_at(
                 }
                 if write && cls.magic.set.is_some() {
                     *pair =
-                        std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                        std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
                     *pair.add(1) = MAGIC_WRITE_WORD;
                     *pair.add(2) = u32::MAX as usize;
                     return Some((MAGIC_WRITE_WORD, u32::MAX));
@@ -8429,12 +8435,12 @@ unsafe fn prop_cache_fill_at(
                 // (`prop_cache_read_magic`), not here.
                 if !write && cls.magic.get.is_some() {
                     *pair =
-                        std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                        std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
                     *pair.add(1) = MAGIC_READ_WORD;
                     *pair.add(2) = u32::MAX as usize;
                     return Some((MAGIC_READ_WORD, u32::MAX));
                 }
-                dyn_cache_fill(pair, o, &cls, &name)
+                dyn_cache_fill(pair, o, cls, name)
             }
         }
     }
@@ -8541,9 +8547,8 @@ unsafe fn prop_cache_read_magic(
         let Some(name) = (*rt_constant(opline, (*opline).op2)).as_str() else {
             return Ok(None);
         };
-        let name = name.clone();
         let data = crate::object::data_unchecked(o);
-        if data.lazy.borrow().is_some() {
+        if !data.not_lazy() {
             return Ok(None);
         }
         // C's bucket re-probe (`IS_DYNAMIC_PROPERTY_OFFSET`): the word was
@@ -8552,7 +8557,7 @@ unsafe fn prop_cache_read_magic(
         // called again.
         let live = match data.dynamic.try_borrow() {
             Ok(t) => match t.as_ref() {
-                Some(t) => t.get_str_pos(&name).map(|(_, v)| {
+                Some(t) => t.get_str_pos(name).map(|(_, v)| {
                     let t = v.ty();
                     (t, v.deref())
                 }),
@@ -8577,21 +8582,22 @@ unsafe fn prop_cache_read_magic(
         if cls.hooks.is_some()
             || b.first().is_none_or(|&c| c == 0)
             || cls.find_static(b).is_some()
-            || cls.prop_map.contains_key(&name)
+            || cls.prop_map.contains_key(name)
         {
             return Ok(None);
         }
-        if let Some(s) = frame_scope(vm, ex) {
-            if !std::rc::Rc::ptr_eq(&s, cls)
-                && (s.prop_map.contains_key(&name) || s.find_static(b).is_some())
+        if let Some(sp) = frame_scope_ptr(vm, ex) {
+            let s = &*sp;
+            if !std::ptr::eq(s, std::rc::Rc::as_ptr(cls))
+                && (s.prop_map.contains_key(name) || s.find_static(b).is_some())
             {
                 return Ok(None);
             }
         }
-        if !vm.has_magic(o, &name, crate::props::G_GET) {
+        if !vm.has_magic(o, name, crate::props::G_GET) {
             return Ok(None);
         }
-        Ok(Some(vm.call_magic_get(o, &name)?.deref()))
+        Ok(Some(vm.call_magic_get(o, name)?.deref()))
     }
 }
 
@@ -8720,7 +8726,16 @@ unsafe fn prop_cache_write(
         let Some(cur) = data.slots.slot_for_write(slot) else {
             return Ok(Err(value));
         };
-        if (*cur).is_undef() || (*cur).is_reference() {
+        if (*cur).is_undef() {
+            if data.class.magic.set.is_some() || !data.not_lazy() {
+                return Ok(Err(value));
+            }
+            let r = if used { Some(value.clone()) } else { None };
+            ptr::write(cur, value);
+            data.set_slot_unset(slot, false);
+            return Ok(Ok(r));
+        }
+        if (*cur).is_reference() {
             return Ok(Err(value));
         }
         let r = if used { Some(value.clone()) } else { None };
@@ -8795,7 +8810,6 @@ unsafe fn prop_cache_write_dyn(
         let Some(name) = (*rt_constant(opline, (*opline).op2)).as_str() else {
             return Err(value);
         };
-        let name = name.clone();
         let data = crate::object::data_unchecked(o);
         let old = {
             let Ok(mut table) = data.dynamic.try_borrow_mut() else {
@@ -8805,17 +8819,17 @@ unsafe fn prop_cache_write_dyn(
                 return Err(value);
             };
             let found = match u32::try_from(dyn_decode(word)) {
-                Ok(pos) => table.entry_at_str_mut(pos, &name),
+                Ok(pos) => table.entry_at_str_mut(pos, name),
                 Err(_) => None,
             };
             let v = match found {
                 Some(v) => v,
                 None => {
-                    let Some((pos, _)) = table.get_str_pos(&name) else {
+                    let Some((pos, _)) = table.get_str_pos(name) else {
                         return Err(value);
                     };
                     *pair.add(1) = dyn_encode(pos);
-                    let Some(v) = table.entry_at_str_mut(pos, &name) else {
+                    let Some(v) = table.entry_at_str_mut(pos, name) else {
                         return Err(value);
                     };
                     v

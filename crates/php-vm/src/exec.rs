@@ -734,6 +734,25 @@ impl Vm {
             .find(|f| f.kind() != crate::vm::FrameKind::Builtin)
             .and_then(|f| f.scope().cloned())
     }
+
+    /// Borrowed raw pointer to the current class scope (`EG(fake_scope)` or
+    /// `EX(func)->common.scope`) without `Rc` refcount traffic.
+    pub(crate) fn scope_ptr(&self) -> Option<*const crate::class::Class> {
+        if let Some(s) = &self.fake_scope {
+            return s.as_ref().map(Rc::as_ptr);
+        }
+        if self.zend_on_top() {
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe {
+                crate::zend_execute::frame_scope_ptr(self, self.current_execute_data)
+            };
+        }
+        self.frames
+            .iter()
+            .rev()
+            .find(|f| f.kind() != crate::vm::FrameKind::Builtin)
+            .and_then(|f| f.scope().map(Rc::as_ptr))
+    }
 }
 
 /// How a key is used (affects error messages).

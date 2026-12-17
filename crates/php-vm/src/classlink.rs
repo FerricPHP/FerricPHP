@@ -3604,6 +3604,18 @@ fn build_class(
     if decl.kind == ClassKind::Interface {
         cflag |= cflags::ABSTRACT;
     }
+    if let Some(p) = &parent {
+        if p.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
+            || p.prop_map
+                .values()
+                .any(|pi| pi.visibility() == flags::PRIVATE)
+            || p.static_props
+                .iter()
+                .any(|sp| sp.flags & flags::PRIVATE != 0)
+        {
+            cflag |= cflags::HAS_ANCESTOR_PRIVATE;
+        }
+    }
     let magic = build_magic(&methods);
     let internal = if parent
         .as_ref()

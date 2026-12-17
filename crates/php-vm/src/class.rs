@@ -70,6 +70,11 @@ pub mod cflags {
     /// another block. Preloading links only these (and anonymous classes)
     /// when the preload script has run.
     pub const TOP_LEVEL: u32 = 1 << 15;
+    /// At least one strict ancestor class declares a `private` instance or
+    /// static property. When clear, a property lookup on this class never
+    /// needs to probe an ancestor scope's map for hidden parent-private
+    /// properties.
+    pub const HAS_ANCESTOR_PRIVATE: u32 = 1 << 16;
 }
 
 /// An attribute applied to a declaration (for Reflection).
@@ -671,8 +676,8 @@ impl Class {
 
     /// `instanceof_function`: whether `self` is `other` or a subclass /
     /// implementation of it.
-    pub fn is_subclass_of(self: &Rc<Class>, other: &Class) -> bool {
-        if std::ptr::eq(Rc::as_ptr(self), other) {
+    pub fn is_subclass_of(&self, other: &Class) -> bool {
+        if std::ptr::eq(self, other) {
             return true;
         }
         if other.is_interface() {
@@ -681,12 +686,12 @@ impl Class {
                 .iter()
                 .any(|i| std::ptr::eq(Rc::as_ptr(i), other));
         }
-        let mut c = self.parent.clone();
+        let mut c = self.parent.as_deref();
         while let Some(p) = c {
-            if std::ptr::eq(Rc::as_ptr(&p), other) {
+            if std::ptr::eq(p, other) {
                 return true;
             }
-            c = p.parent.clone();
+            c = p.parent.as_deref();
         }
         false
     }
