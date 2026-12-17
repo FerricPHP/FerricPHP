@@ -6883,12 +6883,9 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
             }
         }
         // C reads the op1 literal only inside the not-callable error path
-        // (`zend_vm_def.h:4036`); the name is borrowed from the literal
-        // here, no String built per execution.
-        let fname = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .and_then(ZStr::to_str)
-            .unwrap_or_default();
+        // (`zend_vm_def.h:4036`); pass the `ZStr` without validating UTF-8
+        // on the hot success path.
+        let fname = (*rt_constant(opline, (*opline).op1)).as_str();
         let pending = vm.zend_user_call_resolve(&v, fname).map(|mut c| {
             c.dynamic = true;
             c
@@ -12211,6 +12208,8 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
             } else if ta == ty::DOUBLE {
                 #[allow(clippy::float_cmp)]
                 Some(ptr::read(a.cast::<f64>()) == ptr::read(b.cast::<f64>()))
+            } else if ta == ty::STRING {
+                php_runtime::string::eq_quick(&*a.cast::<ZStr>(), &*b.cast::<ZStr>())
             } else if ptr::read(a.cast::<u64>()) == ptr::read(b.cast::<u64>()) {
                 Some(true)
             } else {
@@ -15902,130 +15901,147 @@ impl<const M: u8> OpBody for FetchDimFull<M> {
         unsafe { zend_fetch_dim_full_handler::<M>(vm, ex, opline) }
     }
 }
-struct AssignDim<const T2: u8, const T3: u8>;
-impl<const T2: u8, const T3: u8> OpBody for AssignDim<T2, T3> {
-    #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the trait's contract.
-        unsafe {
-            // `try_assign_dim_array`'s common case: the variable's own array
-            // (not shared: `SEPARATE_ARRAY` copies nothing), an int key
-            // already there (`zend_fetch_dimension_address_inner_W`), its
-            // old value nothing counted, a value that is neither undefined
-            // nor a reference: the value stored in the element
-            // (`zend_assign_to_variable`). Anything else the full handler.
-            // (A temporary key holding a long has nothing to free.)
-            if (T2 == IS_CONST || T2 == IS_CV || T2 == IS_TMP_VAR)
-                && T3 != IS_VAR
-                && (*opline).result_type == IS_UNUSED
-            {
-                let c = zval_deref(ex_var(ex, (*opline).op1));
-                let dp = operand::<T2>(ex, opline, (*opline).op2);
+#[inline(always)]
+unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the caller's; `opline` is `ZEND_ASSIGN_DIM` followed by `OP_DATA`.
+    unsafe {
+        if T3 != IS_VAR && (*opline).result_type == IS_UNUSED {
+            let op1 = ex_var(ex, (*opline).op1);
+            let container = if T1 == IS_VAR {
+                // `IS_INDIRECT` needs no `free_var_ptr`; any other `IS_VAR`
+                // value falls through to the full handler.
+                (*op1).as_indirect()
+            } else {
+                Some(op1)
+            };
+            if let Some(container) = container {
+                let c = zval_deref(container);
                 let data_op = opline.add(1);
                 let vp = operand::<T3>(ex, data_op, (*data_op).op1);
                 if (*c).ty() == ty::ARRAY
-                    && matches!((*dp).ty(), ty::LONG | ty::STRING)
                     && (*vp).ty() > ty::UNDEF
                     && (*vp).ty() != ty::REFERENCE
                     && (*c).as_array().is_some_and(|a| a.refcount() == 1)
                 {
-                    // (A string key as `ZEND_HANDLE_NUMERIC_STR` makes it.)
-                    let key = match (*dp).kind() {
-                        php_runtime::Kind::Str(k) => php_runtime::ArrayKey::from_zstr(k),
-                        _ => php_runtime::ArrayKey::Int(ptr::read(dp.cast::<i64>())),
-                    };
-                    if let Some(t) = (*c).as_array_mut() {
-                        // A key not there: `zend_hash_add_new`, the value
-                        // stored in the new element.
-                        if t.get(&key).is_none() {
+                    if T2 == IS_UNUSED {
+                        if let Some(t) = (*c).as_array_mut() {
                             let v = if T3 == IS_TMP_VAR {
                                 ptr::replace(vp, Value::UNDEF)
                             } else {
                                 (*vp).clone()
                             };
-                            let _ = t.insert(key, v);
-                            return Ok(Flow::Next(opline.add(2)));
-                        }
-                        if let Some(slot) = t.get_mut(&key) {
-                            let p = std::ptr::from_mut(slot).cast::<Value>();
-                            if !(*p).is_refcounted() {
+                            if let Err(v) = t.try_push(v) {
                                 if T3 == IS_TMP_VAR {
-                                    // `ZVAL_COPY_VALUE`: the word and
-                                    // `u1`; the bucket's `u2` (its chain
-                                    // link) kept.
-                                    ptr::write(p.cast::<u64>(), ptr::read(vp.cast::<u64>()));
-                                    ptr::write(
-                                        p.cast::<u8>().add(8).cast::<u32>(),
-                                        ptr::read(vp.cast::<u8>().add(8).cast::<u32>()),
-                                    );
-                                    ptr::write(vp.cast::<u8>().add(8).cast::<u32>(), 0);
-                                } else {
-                                    zval_copy(p, vp);
+                                    ptr::write(vp, v);
                                 }
+                            } else {
                                 return Ok(Flow::Next(opline.add(2)));
                             }
-                            // A counted old value that is not a reference:
-                            // replaced, then released
-                            // (`zend_assign_to_variable`'s `garbage`).
-                            if (*p).ty() != ty::REFERENCE {
-                                let old = ptr::read(p);
-                                if T3 == IS_TMP_VAR {
-                                    ptr::write(p.cast::<u64>(), ptr::read(vp.cast::<u64>()));
-                                    ptr::write(
-                                        p.cast::<u8>().add(8).cast::<u32>(),
-                                        ptr::read(vp.cast::<u8>().add(8).cast::<u32>()),
-                                    );
-                                    ptr::write(vp.cast::<u8>().add(8).cast::<u32>(), 0);
+                        }
+                    } else if T2 == IS_CONST || T2 == IS_CV || T2 == IS_TMP_VAR {
+                        let dp = operand::<T2>(ex, opline, (*opline).op2);
+                        if !(T2 == IS_CV && (*dp).is_undef()) {
+                            let d = zval_deref(dp);
+                            if matches!((*d).ty(), ty::LONG | ty::STRING) {
+                                let v = if T3 == IS_TMP_VAR {
+                                    ptr::replace(vp, Value::UNDEF)
                                 } else {
-                                    zval_copy(p, vp);
+                                    (*vp).clone()
+                                };
+                                let t = (*c).as_array_mut().unwrap();
+                                let done = if (*d).ty() == ty::LONG {
+                                    t.insert_int_if_not_ref(ptr::read(d.cast::<i64>()), v)
+                                } else {
+                                    t.insert_sym_if_not_ref(&*d.cast::<ZStr>(), T2 != IS_CONST, v)
+                                };
+                                match done {
+                                    Ok(old) => {
+                                        if T2 == IS_TMP_VAR {
+                                            free_op::<T2>(dp);
+                                        }
+                                        if let Some(old) = old {
+                                            if old.is_refcounted() {
+                                                (*ex).opline = opline.cast();
+                                                zval_ptr_dtor(old);
+                                                poll_destructors(vm)?;
+                                            }
+                                        }
+                                        return Ok(Flow::Next(opline.add(2)));
+                                    }
+                                    Err(v) => {
+                                        if T3 == IS_TMP_VAR {
+                                            ptr::write(vp, v);
+                                        }
+                                    }
                                 }
-                                (*ex).opline = opline.cast();
-                                zval_ptr_dtor(old);
-                                poll_destructors(vm)?;
-                                return Ok(Flow::Next(opline.add(2)));
                             }
                         }
                     }
                 }
             }
-            // `$a[] = $v`: `ZEND_ASSIGN_DIM`'s append (`OP2_TYPE ==
-            // IS_UNUSED`): the container's own array (`SEPARATE_ARRAY`
-            // copies nothing), a value that is neither undefined nor a
-            // reference. A temporary is moved in, a literal or a CV is
-            // copied with one increment (`Z_ADDREF_P` of the inserted
-            // element); the inserted element is the whole of it. (A taken
-            // next index, a reference or an undefined CV the full handler:
-            // it dereferences, defines, and throws what
-            // `zend_hash_next_index_insert` cannot.)
-            if T2 == IS_UNUSED && T3 != IS_VAR && (*opline).result_type == IS_UNUSED {
-                let c = zval_deref(ex_var(ex, (*opline).op1));
-                let data_op = opline.add(1);
-                let vp = operand::<T3>(ex, data_op, (*data_op).op1);
-                if (*c).ty() == ty::ARRAY
-                    && (*vp).ty() > ty::UNDEF
-                    && (*vp).ty() != ty::REFERENCE
-                    && (*c).as_array().is_some_and(|a| a.refcount() == 1)
-                {
-                    if let Some(t) = (*c).as_array_mut() {
-                        let v = if T3 == IS_TMP_VAR {
-                            ptr::replace(vp, Value::UNDEF)
-                        } else {
-                            (*vp).clone()
-                        };
-                        if let Err(v) = t.try_push(v) {
-                            // The next index is taken: the value is given
-                            // back, a moved temporary restored, and the
-                            // full handler throws as C does.
-                            if T3 == IS_TMP_VAR {
-                                ptr::write(vp, v);
-                            }
-                        } else {
-                            return Ok(Flow::Next(opline.add(2)));
-                        }
-                    }
-                }
-            }
+        }
+        if T1 == IS_VAR {
+            Ok(Flow::Tail(tc_cold::<AssignDimVarFull<T2, T3>> as Handler))
+        } else {
             Ok(Flow::Tail(tc_cold::<AssignDimFull<T2, T3>> as Handler))
+        }
+    }
+}
+
+struct AssignDim<const T2: u8, const T3: u8>;
+impl<const T2: u8, const T3: u8> OpBody for AssignDim<T2, T3> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { assign_dim_fast::<IS_CV, T2, T3>(vm, ex, opline) }
+    }
+}
+struct FetchDimWFast<const T1: u8, const T2: u8>;
+impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract (`RW == false`, `T2` in `IS_CONST | IS_CV`).
+        unsafe {
+            if (*opline).extended_value == 0 {
+                let op1 = ex_var(ex, (*opline).op1);
+                let container = if T1 == IS_VAR {
+                    (*op1).as_indirect()
+                } else {
+                    Some(op1)
+                };
+                if let Some(container) = container {
+                    let target = zval_deref(container);
+                    if (*target).ty() == ty::ARRAY {
+                        let dp = operand::<T2>(ex, opline, (*opline).op2);
+                        if !(T2 == IS_CV && (*dp).is_undef()) {
+                            let d = zval_deref(dp);
+                            match (*d).ty() {
+                                ty::LONG => {
+                                    let i = ptr::read(d.cast::<i64>());
+                                    let elem =
+                                        (*target).as_array_mut().unwrap().entry_int_or_null(i);
+                                    ptr::write(ex_var(ex, (*opline).result), Value::indirect(elem));
+                                    return next(opline);
+                                }
+                                ty::STRING => {
+                                    let elem = (*target)
+                                        .as_array_mut()
+                                        .unwrap()
+                                        .entry_str_or_null(&*d.cast::<ZStr>(), T2 != IS_CONST);
+                                    ptr::write(ex_var(ex, (*opline).result), Value::indirect(elem));
+                                    return next(opline);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<FetchDimW<T1, T2, false>> as Handler))
         }
     }
 }
@@ -16063,6 +16079,14 @@ impl<const T1: u8, const T3: u8, const DYN: bool> OpBody for AssignObjOp<T1, T3,
 }
 struct AssignDimVar<const T2: u8, const T3: u8>;
 impl<const T2: u8, const T3: u8> OpBody for AssignDimVar<T2, T3> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { assign_dim_fast::<IS_VAR, T2, T3>(vm, ex, opline) }
+    }
+}
+struct AssignDimVarFull<const T2: u8, const T3: u8>;
+impl<const T2: u8, const T3: u8> OpBody for AssignDimVarFull<T2, T3> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -19002,8 +19026,10 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 ($t1:tt, $rw:tt) => {
                     match opline.op2_type {
                         IS_UNUSED => Some(hc!(FetchDimW<$t1, IS_UNUSED, $rw>)),
+                        IS_CONST if !$rw => Some(h!(FetchDimWFast<$t1, IS_CONST>)),
                         IS_CONST => Some(hc!(FetchDimW<$t1, IS_CONST, $rw>)),
                         IS_TMP_VAR | IS_VAR => Some(hc!(FetchDimW<$t1, IS_TMP_VAR, $rw>)),
+                        IS_CV if !$rw => Some(h!(FetchDimWFast<$t1, IS_CV>)),
                         IS_CV => Some(hc!(FetchDimW<$t1, IS_CV, $rw>)),
                         _ => None,
                     }
@@ -19094,21 +19120,26 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::ASSIGN_DIM if opline.op1_type == IS_VAR => {
             // SAFETY: an `ASSIGN_DIM` is followed by its `OP_DATA`.
             let data = unsafe { &*std::ptr::from_ref(opline).add(1) };
-            macro_rules! adv {
+            macro_rules! adv_hot {
                 ($t2:tt) => {
                     match data.op1_type {
-                        IS_CONST => Some(hc!(AssignDimVar<$t2, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(hc!(AssignDimVar<$t2, IS_TMP_VAR>)),
-                        IS_CV => Some(hc!(AssignDimVar<$t2, IS_CV>)),
+                        IS_CONST => Some(h!(AssignDimVar<$t2, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(h!(AssignDimVar<$t2, IS_TMP_VAR>)),
+                        IS_CV => Some(h!(AssignDimVar<$t2, IS_CV>)),
                         _ => None,
                     }
                 };
             }
             match opline.op2_type {
-                IS_UNUSED => adv!(IS_UNUSED),
-                IS_CONST => adv!(IS_CONST),
-                IS_TMP_VAR | IS_VAR => adv!(IS_TMP_VAR),
-                IS_CV => adv!(IS_CV),
+                IS_UNUSED => adv_hot!(IS_UNUSED),
+                IS_CONST => adv_hot!(IS_CONST),
+                IS_TMP_VAR | IS_VAR => match data.op1_type {
+                    IS_CONST => Some(hc!(AssignDimVarFull<IS_TMP_VAR, IS_CONST>)),
+                    IS_TMP_VAR | IS_VAR => Some(hc!(AssignDimVarFull<IS_TMP_VAR, IS_TMP_VAR>)),
+                    IS_CV => Some(hc!(AssignDimVarFull<IS_TMP_VAR, IS_CV>)),
+                    _ => None,
+                },
+                IS_CV => adv_hot!(IS_CV),
                 _ => None,
             }
         }
@@ -19539,17 +19570,41 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::BW_AND => by_t1_t2_a!(LongOp, { op::BW_AND }),
         op::BW_XOR => by_t1_t2_a!(LongOp, { op::BW_XOR }),
         op::IS_IDENTICAL | op::IS_NOT_IDENTICAL => {
+            macro_rules! ident {
+                ($not:tt, $sb:tt) => {
+                    match (opline.op1_type, opline.op2_type) {
+                        (IS_CONST, IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV) => {
+                            Some(hc!(IdenticalSlow<$not, $sb>))
+                        }
+                        (IS_TMP_VAR | IS_VAR, IS_CONST) => {
+                            Some(h!(Identical<IS_TMP_VAR, IS_CONST, $not, $sb>))
+                        }
+                        (IS_TMP_VAR | IS_VAR, IS_TMP_VAR | IS_VAR) => {
+                            Some(h!(Identical<IS_TMP_VAR, IS_TMP_VAR, $not, $sb>))
+                        }
+                        (IS_TMP_VAR | IS_VAR, IS_CV) => {
+                            Some(h!(Identical<IS_TMP_VAR, IS_CV, $not, $sb>))
+                        }
+                        (IS_CV, IS_CONST) => Some(h!(Identical<IS_CV, IS_CONST, $not, $sb>)),
+                        (IS_CV, IS_TMP_VAR | IS_VAR) => {
+                            Some(h!(Identical<IS_CV, IS_TMP_VAR, $not, $sb>))
+                        }
+                        (IS_CV, IS_CV) => Some(h!(Identical<IS_CV, IS_CV, $not, $sb>)),
+                        _ => None,
+                    }
+                };
+            }
             let not = opline.opcode == op::IS_NOT_IDENTICAL;
             match (
                 not,
                 opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ),
             ) {
-                (false, IS_SMART_BRANCH_JMPZ) => by_t1_t2_c!(Identical, false, 1),
-                (false, IS_SMART_BRANCH_JMPNZ) => by_t1_t2_c!(Identical, false, 2),
-                (false, _) => by_t1_t2_c!(Identical, false, 0),
-                (true, IS_SMART_BRANCH_JMPZ) => by_t1_t2_c!(Identical, true, 1),
-                (true, IS_SMART_BRANCH_JMPNZ) => by_t1_t2_c!(Identical, true, 2),
-                (true, _) => by_t1_t2_c!(Identical, true, 0),
+                (false, IS_SMART_BRANCH_JMPZ) => ident!(false, 1),
+                (false, IS_SMART_BRANCH_JMPNZ) => ident!(false, 2),
+                (false, _) => ident!(false, 0),
+                (true, IS_SMART_BRANCH_JMPZ) => ident!(true, 1),
+                (true, IS_SMART_BRANCH_JMPNZ) => ident!(true, 2),
+                (true, _) => ident!(true, 0),
             }
         }
         op::IS_EQUAL => cmp!({ op::IS_EQUAL }),

@@ -4839,12 +4839,13 @@ impl Vm {
     pub(crate) fn zend_user_call_resolve(
         &mut self,
         cb: &Value,
-        fname: &str,
+        fname: Option<&ZStr>,
     ) -> VmResult<PendingCall> {
         match self.zend_is_callable(cb, false) {
             Ok(Ok(call)) => Ok(call),
             Ok(Err(reason)) => {
                 std::hint::cold_path();
+                let fname = fname.and_then(ZStr::to_str).unwrap_or_default();
                 Err(self.make_throw(
                     "TypeError",
                     &format!(
@@ -4857,6 +4858,7 @@ impl Vm {
             // opcode's `TypeError` gets the exception as its previous one.
             Err(Throw::Exception(prev)) if names_callable_keyword(cb) => {
                 std::hint::cold_path();
+                let fname = fname.and_then(ZStr::to_str).unwrap_or_default();
                 Err(cuf_keyword_error(self, fname, &prev))
             }
             Err(t) => Err(t),

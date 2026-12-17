@@ -1390,9 +1390,21 @@ impl ZStr {
     }
 
     /// The bytes as text, if they are valid UTF-8.
+    #[inline]
     #[must_use]
     pub fn to_str(&self) -> Option<&str> {
-        std::str::from_utf8(self.as_bytes()).ok()
+        let bytes = self.as_bytes();
+        let known = if self.is_inline() {
+            ((self.bits() as u64) >> 8) & (0x80 * ONES) == 0
+        } else {
+            // SAFETY: a block.
+            unsafe { flags_of(self.0.as_ptr()) & F_VALID_UTF8 != 0 }
+        };
+        if known {
+            // SAFETY: all-ASCII inline bytes or `F_VALID_UTF8` block bytes are valid UTF-8.
+            return Some(unsafe { std::str::from_utf8_unchecked(bytes) });
+        }
+        std::str::from_utf8(bytes).ok()
     }
 
     /// The bytes as text, invalid UTF-8 replaced.
@@ -2339,7 +2351,7 @@ impl Drop for ZStr {
 /// ([`PartialEq`]).
 #[inline(always)]
 #[must_use]
-pub(crate) fn eq_quick(a: &ZStr, b: &ZStr) -> Option<bool> {
+pub fn eq_quick(a: &ZStr, b: &ZStr) -> Option<bool> {
     let (x, y) = (a.bits(), b.bits());
     if x == y {
         return Some(true);
