@@ -2228,26 +2228,30 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
     // SAFETY: the op's operands and result slot.
     unsafe {
         // Direct C-style `zend_fetch_dimension_address_inner_W` / `_RW` fast
-        // path: an array (or `null`/`undef` autovivifying for `W`), int/string
-        // or append (`[]`) key, returning `IS_INDIRECT` directly to the bucket
-        // or packed slot without allocating a `Vec<RSeg>` or calling
-        // `place::descend`.
+        // path: an array (or `null`/`undef` autovivifying for `W`, including
+        // untyped references and `by_ref` array fetches), int/string or append
+        // (`[]`) key, returning `IS_INDIRECT` directly to the bucket or packed
+        // slot without allocating a `Vec<RSeg>` or calling `place::descend`.
         let by_ref = !RW && (*opline).extended_value == 1;
-        if !by_ref && (T1 == IS_CV || (T1 == IS_VAR && (*op1).ty() == ty::INDIRECT)) {
+        if T1 == IS_CV || (T1 == IS_VAR && (*op1).ty() == ty::INDIRECT) {
             let target = zval_deref(c);
             let is_arr = (*target).ty() == ty::ARRAY;
             let can_autoviv = !RW
                 && !is_arr
-                && (*c).ty() != ty::REFERENCE
-                && matches!((*target).ty(), ty::UNDEF | ty::NULL);
+                && matches!((*target).ty(), ty::UNDEF | ty::NULL)
+                && ((*c).ty() != ty::REFERENCE
+                    || (*c).as_php_ref().is_some_and(php_runtime::PhpRef::is_untyped));
             if is_arr || can_autoviv {
                 if T2 == IS_UNUSED {
                     if can_autoviv {
                         php_runtime::Slot::from_mut(&mut *target)
-                            .set(Value::Array(php_runtime::ZArray::new()));
+                            .set(Value::Array(php_runtime::ZArray::new_mutable(1, false)));
                     }
                     if let Some(t) = (*target).as_array_mut() {
                         if let Ok(slot) = t.push_mut(Value::Null) {
+                            if by_ref && vm.zend_dim_obj.is_some() {
+                                vm.zend_dim_obj = None;
+                            }
                             ptr::write(
                                 ex_var(ex, (*opline).result),
                                 Value::indirect(ptr::from_mut(slot).cast()),
@@ -2289,11 +2293,15 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
                                     }
                                 } else {
                                     if can_autoviv {
-                                        php_runtime::Slot::from_mut(&mut *target)
-                                            .set(Value::Array(php_runtime::ZArray::new()));
+                                        php_runtime::Slot::from_mut(&mut *target).set(
+                                            Value::Array(php_runtime::ZArray::new_mutable(1, i != 0)),
+                                        );
                                     }
                                     let elem =
                                         (*target).as_array_mut().unwrap().entry_int_or_null(i);
+                                    if by_ref && vm.zend_dim_obj.is_some() {
+                                        vm.zend_dim_obj = None;
+                                    }
                                     free_op::<T2>(dp);
                                     ptr::write(ex_var(ex, (*opline).result), Value::indirect(elem));
                                     return Ok(Flow::Next(opline.add(1)));
@@ -2344,13 +2352,19 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
                                         }
                                     } else {
                                         if can_autoviv {
-                                            php_runtime::Slot::from_mut(&mut *target)
-                                                .set(Value::Array(php_runtime::ZArray::new()));
+                                            php_runtime::Slot::from_mut(&mut *target).set(
+                                                Value::Array(php_runtime::ZArray::new_mutable(
+                                                    1, true,
+                                                )),
+                                            );
                                         }
                                         let elem = (*target)
                                             .as_array_mut()
                                             .unwrap()
                                             .entry_str_or_null(s, T2 != IS_CONST);
+                                        if by_ref && vm.zend_dim_obj.is_some() {
+                                            vm.zend_dim_obj = None;
+                                        }
                                         free_op::<T2>(dp);
                                         ptr::write(
                                             ex_var(ex, (*opline).result),
@@ -2461,6 +2475,148 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
         } else {
             ex_var(ex, (*opline).op1)
         };
+        // Direct C-style `zend_fetch_property_address` (`BP_VAR_UNSET`) fast
+        // path using the op's 3-slot run-time property cache (avoids `Vec<RSeg>`,
+        // `zend_walk_obj`, and `lookup_prop`).
+        if OBJ && T2 == IS_CONST {
+            let obj_ref = if T1 == IS_UNUSED {
+                frame_this(ex)
+            } else {
+                let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
+                if (*c).ty() == ty::OBJECT {
+                    (*c).as_object()
+                } else if (*c).ty() == ty::REFERENCE {
+                    (*zval_deref(c)).as_object()
+                } else {
+                    None
+                }
+            };
+            if let Some(o) = obj_ref {
+                let data = crate::object::data_unchecked(o);
+                if data.not_lazy() {
+                    let pair = prop_cache_pair(ex, opline);
+                    let w = if *pair
+                        == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(
+                            &data.class,
+                        ) {
+                        Some(*pair.add(1))
+                    } else {
+                        prop_cache_fill(vm, ex, opline, o, true).map(|x| x.0)
+                    };
+                    if let Some(w) = w {
+                        if !is_dyn_word(w) {
+                            if let Some(slot) = data.slots.slot_for_write(w) {
+                                if (*slot).is_undef() {
+                                    if data.class.magic.get.is_none() {
+                                        ptr::write(result, Value::Null);
+                                        if T1 == IS_VAR {
+                                            free_var_ptr_extract(op1, result);
+                                        }
+                                        return Ok(Flow::Next(opline.add(1)));
+                                    }
+                                } else if *pair.add(2) as u32 == u32::MAX
+                                    || (*slot).ty() == ty::ARRAY
+                                {
+                                    ptr::write(result, Value::indirect(slot));
+                                    if T1 == IS_VAR {
+                                        free_var_ptr_extract(op1, result);
+                                    }
+                                    return Ok(Flow::Next(opline.add(1)));
+                                }
+                            }
+                        } else if data.class.magic.get.is_none()
+                            && data.class.hooks.is_none()
+                            && data.dynamic_peek().is_none()
+                        {
+                            ptr::write(result, Value::Null);
+                            if T1 == IS_VAR {
+                                free_var_ptr_extract(op1, result);
+                            }
+                            return Ok(Flow::Next(opline.add(1)));
+                        }
+                    }
+                }
+            }
+        }
+        // Direct C-style `zend_fetch_dimension_address_UNSET` fast path: avoids
+        // `Vec<RSeg>` and `zend_walk_slot` on arrays and missing (`null`)
+        // containers; never separates a shared array when the key is absent.
+        if !OBJ
+            && (T1 == IS_CV
+                || (T1 == IS_VAR && ((*op1).ty() == ty::INDIRECT || (*op1).ty() == ty::NULL)))
+        {
+            let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
+            if !(T1 == IS_CV && (*c).is_undef()) {
+                let target = zval_deref(c);
+                let tty = (*target).ty();
+                if tty == ty::ARRAY {
+                    let dp = operand::<T2>(ex, opline, (*opline).op2);
+                    if !(T2 == IS_CV && (*dp).is_undef()) {
+                        let d = zval_deref(dp);
+                        match (*d).ty() {
+                            ty::LONG => {
+                                let i = ptr::read(d.cast::<i64>());
+                                let present =
+                                    (*target).as_array().is_some_and(|a| a.get_int(i).is_some());
+                                let out = if present {
+                                    let slot = (*target)
+                                        .as_array_mut()
+                                        .unwrap()
+                                        .get_int_mut(i)
+                                        .unwrap();
+                                    Value::indirect(ptr::from_mut(slot).cast())
+                                } else {
+                                    Value::Null
+                                };
+                                free_op::<T2>(dp);
+                                ptr::write(result, out);
+                                return Ok(Flow::Next(opline.add(1)));
+                            }
+                            ty::STRING => {
+                                if let Some(s) = (*d).as_str() {
+                                    let present = (*target).as_array().is_some_and(|a| {
+                                        if T2 == IS_CONST {
+                                            a.get_str(s).is_some()
+                                        } else {
+                                            a.get_sym(s).is_some()
+                                        }
+                                    });
+                                    let out = if present {
+                                        let t = (*target).as_array_mut().unwrap();
+                                        let slot = if T2 == IS_CONST {
+                                            t.get_str_mut(s)
+                                        } else {
+                                            t.get_sym_mut(s)
+                                        }
+                                        .unwrap();
+                                        Value::indirect(ptr::from_mut(slot).cast())
+                                    } else {
+                                        Value::Null
+                                    };
+                                    free_op::<T2>(dp);
+                                    ptr::write(result, out);
+                                    return Ok(Flow::Next(opline.add(1)));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if tty == ty::NULL {
+                    let dp = operand::<T2>(ex, opline, (*opline).op2);
+                    if !(T2 == IS_CV && (*dp).is_undef()) {
+                        let d = zval_deref(dp);
+                        if matches!(
+                            (*d).ty(),
+                            ty::LONG | ty::STRING | ty::NULL | ty::FALSE | ty::TRUE
+                        ) {
+                            free_op::<T2>(dp);
+                            ptr::write(result, Value::Null);
+                            return Ok(Flow::Next(opline.add(1)));
+                        }
+                    }
+                }
+            }
+        }
         let r = (|| {
             if OBJ {
                 let name = prop_name_operand::<T2>(vm, ex, opline)?;
