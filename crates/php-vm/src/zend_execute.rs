@@ -19783,13 +19783,17 @@ fn log_unhandled_op(ops: &[ZendOp], filename: &ZStr) {
 /// handler, a cleared run-time cache; the functions it declared built the
 /// same way into `functions`. `None` when an op has no handler yet.
 pub fn build_op_array(
-    c: crate::zend_compile::ZendCompile,
+    mut c: crate::zend_compile::ZendCompile,
     filename: &ZStr,
     functions: &mut Vec<(ZStr, Box<OpArray>)>,
 ) -> Option<Box<OpArray>> {
-    for (lc, f) in c.functions {
+    for (lc, f) in std::mem::take(&mut c.functions) {
         let oa = build_op_array(f, filename, functions)?;
         functions.push((lc, oa));
+    }
+    let opt_level = crate::zend_opt::current_level();
+    if opt_level != 0 {
+        crate::zend_opt::optimize(&mut c, opt_level);
     }
     let last_var = u32::try_from(c.vars.len()).ok()?;
     let block = crate::zend_opcode::pass_two(

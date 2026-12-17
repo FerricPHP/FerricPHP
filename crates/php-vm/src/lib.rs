@@ -74,6 +74,7 @@ pub mod zend_compile;
 pub mod zend_execute;
 pub mod zend_op;
 pub mod zend_opcode;
+pub mod zend_opt;
 
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
 pub use exec::{oom_pending, set_thread_stack_hint, try_reserve_memory};

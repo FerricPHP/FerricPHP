@@ -1737,6 +1737,11 @@ pub(crate) fn compile_standalone_core(
     let _call_graph = crate::zend_compile::CallGraphPass::new(
         for_cache && opt_level & (1 << 5) != 0 && opt_level & (1 << 6) != 0,
     );
+    let _zopt = crate::zend_opt::ZendOptLevel::new(if for_cache && opts.optimization_level == 0 {
+        opt_level
+    } else {
+        0
+    });
 
     // Single borrowing AST pre-scan: collects top-level functions, named
     // classes, inner classes, and anonymous classes with zero AST clones.
@@ -2209,6 +2214,11 @@ impl Vm {
         let _call_graph = crate::zend_compile::CallGraphPass::new(
             for_cache && level & (1 << 5) != 0 && level & (1 << 6) != 0,
         );
+        let _zopt = crate::zend_opt::ZendOptLevel::new(if for_cache && !self.opcache_dumps() {
+            level
+        } else {
+            0
+        });
         // The class table as this compile starts (keyed by lower-case name),
         // for the lookups below: taken once, asked only for the names the
         // file uses.
