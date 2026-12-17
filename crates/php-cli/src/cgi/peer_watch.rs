@@ -17,7 +17,7 @@
 //! No signal is used: `SIGIO` would also fire when the socket's send buffer
 //! drains, and cut a script's `sleep()` short.
 
-use crate::{fastcgi, sys};
+use super::{fastcgi, sys};
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{Read, Write};

@@ -702,7 +702,7 @@ static SOFT_QUIT: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn child_soft_quit(_signo: libc::c_int) {
     SOFT_QUIT.store(1, Ordering::Relaxed);
-    crate::sys::request_shutdown();
+    crate::cgi::sys::request_shutdown();
 }
 
 /// Whether the worker was asked to stop after its request.

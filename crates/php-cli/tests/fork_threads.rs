@@ -12,12 +12,22 @@
 //! an idle worker shares it copy-on-write instead of making its own.
 
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const PHP_FPM: &str = env!("CARGO_BIN_EXE_php-fpm");
-const PHP_CGI: &str = env!("CARGO_BIN_EXE_php-cgi");
+fn php_fpm() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_php"));
+    c.arg0("php-fpm");
+    c
+}
+
+fn php_cgi() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_php"));
+    c.arg0("php-cgi");
+    c
+}
 
 /// The VM's stack (`main_stack::VM_STACK`).
 const VM_STACK: u64 = 256 << 20;
@@ -134,7 +144,7 @@ fn php_fpm_master_forks_its_workers_single_threaded() {
     )
     .unwrap();
     let mut fpm = Proc(
-        Command::new(PHP_FPM)
+        php_fpm()
             // -R: the tests may run as root (a container).
             .args(["-n", "-R", "-F", "-y"])
             .arg(&conf)
@@ -163,7 +173,7 @@ fn php_cgi_parent_forks_its_children_single_threaded() {
     let dir = ScratchDir::new("cgi-threads");
     let socket = dir.0.join("cgi.sock");
     let mut cgi = Proc(
-        Command::new(PHP_CGI)
+        php_cgi()
             .arg("-n")
             .arg("-b")
             .arg(&socket)
@@ -233,7 +243,7 @@ fn php_fpm_workers_share_the_masters_vm() {
     )
     .unwrap();
     let mut fpm = Proc(
-        Command::new(PHP_FPM)
+        php_fpm()
             // -R: the tests may run as root (a container).
             .args(["-n", "-R", "-F", "-y"])
             .arg(&conf)
@@ -306,7 +316,7 @@ fn php_cgi_children_share_the_parents_vm() {
     let dir = ScratchDir::new("cgi-shared");
     let socket = dir.0.join("cgi.sock");
     let mut cgi = Proc(
-        Command::new(PHP_CGI)
+        php_cgi()
             .arg("-n")
             .arg("-b")
             .arg(&socket)

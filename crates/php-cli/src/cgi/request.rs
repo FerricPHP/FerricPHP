@@ -6,8 +6,9 @@
 //! `sapi_cgi_register_variables`, `init_request_info`). The configuration
 //! helpers, the VM each request gets, and one `FastCGI` request.
 
+use super::{env, fastcgi, peer_watch};
 use crate::config::Config;
-use crate::{env, extensions, fastcgi};
+use crate::extensions;
 use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::sapi::{
@@ -672,11 +673,11 @@ pub(crate) fn new_prepared_vm(cfg: &Config, ini: Vec<(String, String)>) -> Prepa
     vm.register_interrupt_handler(peer_interrupt);
     // After `Vm::activate()`, which resets the connection status: an abort
     // seen before it would be lost.
-    vm.startup_hooks.push(crate::peer_watch::start_for_request);
+    vm.startup_hooks.push(peer_watch::start_for_request);
     PreparedVm { vm, slot }
 }
 
-/// `run_request` with the connection watched ([`crate::peer_watch`]): the
+/// `run_request` with the connection watched ([`super::peer_watch`]): the
 /// body is read, so what the web server sends from now on is an abort, the
 /// end of the connection or a record for another request. The request's
 /// VM comes back.
@@ -686,21 +687,21 @@ fn run_watched(
     server_cfg: &php_cli_server::sapi::ServerConfig,
     conn: &fastcgi::Connection,
 ) -> Vm {
-    crate::peer_watch::arm_for_request(conn.raw_fd());
+    peer_watch::arm_for_request(conn.raw_fd());
     let (outcome, vm) = php_cli_server::sapi::run_request(prepared, ctx, server_cfg, false);
-    crate::peer_watch::end_request();
+    peer_watch::end_request();
     // Only the built-in server's router serves static files.
     debug_assert_eq!(outcome, php_cli_server::sapi::Outcome::Done);
     vm
 }
 
 /// The VM's interrupt handler for a `FastCGI` request: when the connection
-/// watch ([`crate::peer_watch`]) saw something, reads it; a web server that
+/// watch ([`super::peer_watch`]) saw something, reads it; a web server that
 /// aborted the request or closed the connection is a gone client, as a
 /// failed write is (`php_handle_aborted_connection()`). Anything else was
 /// handled, and the watch goes on.
 fn peer_interrupt(vm: &mut Vm) -> VmResult<()> {
-    if crate::peer_watch::take_ready() {
+    if peer_watch::take_ready() {
         let state = php_cli_server::sapi::with_ctx(|c| {
             c.fcgi.as_ref().map(|f| (f.peer_gone(), f.peer_watchable()))
         });
@@ -709,7 +710,7 @@ fn peer_interrupt(vm: &mut Vm) -> VmResult<()> {
             // The watch stopped for this request: not armed again (the
             // socket stays readable, so it would only fire again at once).
             Some(Some((false, false))) => {}
-            _ => crate::peer_watch::rearm(),
+            _ => peer_watch::rearm(),
         }
     }
     php_vm::connection::finish_pending_abort(vm)

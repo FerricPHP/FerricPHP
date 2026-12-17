@@ -6,11 +6,13 @@
 //! run finds a relative script again; `opcache.preload` declares for every
 //! run. Expected: php-src master's php-cgi (cb90f9a2377).
 
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
 fn cgi(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_php-cgi"))
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .arg0("php-cgi")
         .current_dir(dir)
         .arg("-n")
         .arg("-q")

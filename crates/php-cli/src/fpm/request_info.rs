@@ -18,7 +18,7 @@
 //! path, URL-decoded unless `fastcgi.script_path_encoded`, with
 //! `PATH_INFO` taken from the path and removed from `SCRIPT_NAME`.
 
-use crate::env::{self, Env, Fs, RequestInfo, Settings};
+use crate::cgi::env::{self, Env, Fs, RequestInfo, Settings};
 
 const APACHE_PROXY_FCGI_PREFIX: &[u8] = b"proxy:fcgi://";
 const APACHE_PROXY_BALANCER_PREFIX: &[u8] = b"proxy:balancer://";

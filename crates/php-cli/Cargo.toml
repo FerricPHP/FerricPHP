@@ -10,14 +10,6 @@ rust-version.workspace = true
 name = "php"
 path = "src/main.rs"
 
-[[bin]]
-name = "php-cgi"
-path = "src/cgi/main.rs"
-
-[[bin]]
-name = "php-fpm"
-path = "src/fpm/main.rs"
-
 [features]
 default = ["zts", "fast", "all-extensions"]
 # The extensions that bind a C library or exist for tests are one feature
@@ -47,15 +39,10 @@ zts = [
     "php-ext-opcache/zts",
     "php-cli-server/zts",
 ]
-# The `php-server` binary: the engine's per-thread state on (`zts`) for
-# its several PHP threads. A separate feature keeps the `php` binary's
-# default build as it is.
+# The `php-server` mode of the multicall `php` binary: the engine's per-thread
+# state on (`zts`) for its several PHP threads. A separate feature keeps static
+# builds (`scripts/build-static.sh`) free of tokio/hyper/rustls.
 fast = ["zts", "dep:php-server"]
-
-[[bin]]
-name = "php-server"
-path = "src/server/main.rs"
-required-features = ["fast"]
 
 
 [[test]]

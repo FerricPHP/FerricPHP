@@ -319,6 +319,23 @@ impl Vm {
             // code or of an internal function (one a builtin, or the VM
             // for C-ops code, called) is more recent than C's.
             let first = self.zend_first_old_frame();
+            // When an interrupt handler calls `vm.call_function("debug_backtrace", ...)`
+            // directly on top of C's ops, the only old frame above `first` is
+            // `debug_backtrace` itself; `skip_last` skips that old frame, not
+            // the C-ops frame (`usleep`, etc.) underneath it.
+            if skip_last
+                && first + 1 == self.frames.len()
+                && self.frames[first].kind() == FrameKind::Builtin
+                && self.frames[first].builtin_name().is_some()
+            {
+                return crate::zend_execute::fetch_debug_backtrace(
+                    self,
+                    false,
+                    ignore_args,
+                    provide_object,
+                    limit,
+                );
+            }
             let old_on_top = (first..self.frames.len()).any(|i| {
                 let f = &self.frames[i];
                 f.kind() != FrameKind::Builtin || f.builtin_name().is_some()

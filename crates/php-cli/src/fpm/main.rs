@@ -11,36 +11,8 @@
 //! workers (`fpm/master.rs`), the scoreboard, the status and ping pages,
 //! and the access log.
 
-#[allow(dead_code)]
-#[path = "../config.rs"]
-mod config;
-#[allow(dead_code)]
-#[path = "../cgi/env.rs"]
-mod env;
-#[allow(dead_code)]
-#[path = "../extensions.rs"]
-mod extensions;
-#[allow(dead_code)]
-#[path = "../cgi/fastcgi.rs"]
-mod fastcgi;
-#[allow(dead_code)]
-#[path = "../getopt.rs"]
-mod getopt;
-#[path = "../main_stack.rs"]
-mod main_stack;
-#[allow(dead_code)]
-#[path = "../memcap.rs"]
-mod memcap;
-#[allow(dead_code)]
-#[path = "../cgi/peer_watch.rs"]
-mod peer_watch;
-#[path = "../cgi/request.rs"]
-mod request;
-#[path = "../startup.rs"]
-mod startup;
-#[allow(dead_code)]
-#[path = "../cgi/sys.rs"]
-mod sys;
+use crate::cgi::{env, fastcgi, request};
+use crate::{config, extensions, getopt, main_stack, memcap, startup};
 
 mod access_log;
 mod conf;
@@ -202,11 +174,6 @@ fn version_banner() -> String {
     )
 }
 
-// The request heap: without it a worker counted nothing, so
-// `memory_get_usage()` stayed at its start value and `memory_limit` held
-// only where a builtin checks a size before allocating.
-php_memlimit::install_global_allocator!();
-
 fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
     let _ = std::io::stderr().write_all(format!("{e} in Unknown on line 0\n").as_bytes());
     // SAFETY: `_exit` ends the process at once; nothing relies on
@@ -214,7 +181,7 @@ fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
     unsafe { libc::_exit(137) }
 }
 
-fn main() {
+pub(crate) fn main() {
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
     // before the heap grows).

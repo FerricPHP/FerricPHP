@@ -253,7 +253,7 @@ def parse_callgrind(path):
 
 def callgrind_wrap(prefix):
     return ['valgrind', '--tool=callgrind', '--instr-atstart=no',
-            f'--callgrind-out-file={prefix}.%p']
+            '--trace-children=yes', f'--callgrind-out-file={prefix}.%p']
 
 
 def callgrind_control(pid, *args):

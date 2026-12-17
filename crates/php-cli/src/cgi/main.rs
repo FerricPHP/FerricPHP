@@ -31,30 +31,16 @@
 //! `SCRIPT_FILENAME`/`PATH_TRANSLATED` (the test file), `HTTP_COOKIE`,
 //! `CONTENT_TYPE` and `CONTENT_LENGTH` set and the body on standard input.
 
-#[allow(dead_code)]
-#[path = "../config.rs"]
-mod config;
-mod env;
-#[allow(dead_code)]
-#[path = "../extensions.rs"]
-mod extensions;
-mod fastcgi;
-#[allow(dead_code)]
-#[path = "../getopt.rs"]
-mod getopt;
-#[path = "../main_stack.rs"]
-mod main_stack;
-#[allow(dead_code)]
-#[path = "../memcap.rs"]
-mod memcap;
-mod peer_watch;
+pub(crate) mod env;
+pub(crate) mod fastcgi;
+pub(crate) mod peer_watch;
 // `php-fpm` uses the parts `php-cgi` does not (`set_fpm`, `RequestDone`'s
 // bookkeeping fields).
 #[allow(dead_code)]
-mod request;
-#[path = "../startup.rs"]
-mod startup;
-mod sys;
+pub(crate) mod request;
+pub(crate) mod sys;
+
+use crate::{config, extensions, getopt, main_stack, memcap, startup};
 
 use config::Config;
 use getopt::{GetOpt, Opt, INVALID};
@@ -278,8 +264,6 @@ fn parse_command_line(argv: &[Vec<u8>]) -> CommandLine {
     cl
 }
 
-php_memlimit::install_global_allocator!();
-
 /// An allocation crossed the hard ceiling above `memory_limit`: PHP's
 /// message on stderr, then exit 137 without unwinding (as the `php` binary).
 fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
@@ -289,7 +273,7 @@ fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
     unsafe { libc::_exit(137) }
 }
 
-fn main() {
+pub(crate) fn main() {
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
     // before the heap grows).

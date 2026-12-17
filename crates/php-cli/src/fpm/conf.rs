@@ -1229,16 +1229,16 @@ fn post_process(conf: &mut Conf, force_daemon: Option<bool>, run_as_root: bool) 
         ));
     }
     // `fpm_stdio_open_error_log(0)`: from here on errors reach the log.
-    if !crate::open_error_log(&conf.global) {
+    if !super::open_error_log(&conf.global) {
         return false;
     }
     if !process_all_pools(conf, run_as_root) {
         return false;
     }
     // `fpm_log_open(0)`, then each `access.format` is checked.
-    crate::open_access_logs(&conf.pools)
+    super::open_access_logs(&conf.pools)
         && super::access_log::check_formats(&conf.pools)
-        && crate::open_slowlogs(&conf.pools)
+        && super::open_slowlogs(&conf.pools)
 }
 
 /// `fpm_conf_dump()` (`-tt`): the configuration as notices.

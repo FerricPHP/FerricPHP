@@ -9,9 +9,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The `php` command line interface (`sapi/cli/php_cli.c`).
 
+#[path = "cgi/main.rs"]
+mod cgi;
 mod config;
 mod embedded;
 mod extensions;
+#[path = "fpm/main.rs"]
+mod fpm;
 mod getopt;
 mod main_stack;
 mod memcap;
@@ -149,7 +153,44 @@ fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
     unsafe { libc::_exit(137) }
 }
 
+fn is_multicall_mode(base: &[u8], prefix: &[u8]) -> bool {
+    base.strip_prefix(prefix).is_some_and(|rest| {
+        rest.is_empty() || rest[0].is_ascii_digit() || rest[0] == b'-' || rest[0] == b'.'
+    })
+}
+
 fn main() {
+    // Multicall dispatch on `argv[0]` basename (or `PHP_MULTICALL_MODE` from
+    // `php-shims`, needed when Valgrind rewrites `argv[0]` on `execve`) so
+    // `php-cgi`, `php-fpm`, and `php-server` share one compiled engine binary
+    // instead of four fat-LTO links. Unset `PHP_MULTICALL_MODE` immediately
+    // while still single-threaded so PHP code and child processes never see it.
+    let env_mode = std::env::var_os("PHP_MULTICALL_MODE");
+    if env_mode.is_some() {
+        // SAFETY: first statement in `main()`, single-threaded process.
+        unsafe { std::env::remove_var("PHP_MULTICALL_MODE") };
+    }
+    let dispatch = env_mode.or_else(|| std::env::args_os().next());
+    if let Some(arg0) = dispatch {
+        let bytes = arg0.as_bytes();
+        let base = match bytes.iter().rposition(|&b| b == b'/') {
+            Some(i) => &bytes[i + 1..],
+            None => bytes,
+        };
+        if is_multicall_mode(base, b"php-cgi") {
+            cgi::main();
+            return;
+        }
+        if is_multicall_mode(base, b"php-fpm") {
+            fpm::main();
+            return;
+        }
+        #[cfg(feature = "fast")]
+        if is_multicall_mode(base, b"php-server") {
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            std::process::exit(php_server::main(&args, extensions::all));
+        }
+    }
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
     // before the heap grows).

@@ -6,6 +6,7 @@
 //! stdio buffer until exit. Expected output: php-src master's php-cgi
 //! (cb90f9a2377), without the `X-Powered-By` line.
 
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 fn cgi(options: &[&str]) -> String {
@@ -17,7 +18,8 @@ fn cgi(options: &[&str]) -> String {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let script = dir.join("cg.php");
     std::fs::write(&script, "<?php echo \"out\\n\";").expect("write the script");
-    let out = Command::new(env!("CARGO_BIN_EXE_php-cgi"))
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .arg0("php-cgi")
         .arg("-n")
         .args(options)
         .arg(&script)

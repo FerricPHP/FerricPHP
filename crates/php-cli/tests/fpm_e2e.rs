@@ -18,11 +18,16 @@
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const PHP_FPM: &str = env!("CARGO_BIN_EXE_php-fpm");
+fn php_fpm() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_php"));
+    c.arg0("php-fpm");
+    c
+}
 
 /// A scratch directory, removed on drop.
 struct TempDir(PathBuf);
@@ -314,7 +319,7 @@ fn nginx_runs_php_through_php_fpm() {
     let fpm_log = root.join("fpm.log");
 
     // php-fpm checks its configuration (-t), then runs in the foreground.
-    let t = Command::new(PHP_FPM)
+    let t = php_fpm()
         .args(["-n", "-t", "-y"])
         .arg(&fpm_conf_path)
         .output()
@@ -324,7 +329,7 @@ fn nginx_runs_php_through_php_fpm() {
         t.status.success() && t_out.contains("test is successful"),
         "php-fpm -t: {t_out}"
     );
-    let mut fpm = Command::new(PHP_FPM)
+    let mut fpm = php_fpm()
         .args(["-n", "-F", "-y"])
         .arg(&fpm_conf_path)
         .stdin(Stdio::null())

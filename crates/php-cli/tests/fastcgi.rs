@@ -12,11 +12,16 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const PHP_CGI: &str = env!("CARGO_BIN_EXE_php-cgi");
+fn php_cgi() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_php"));
+    c.arg0("php-cgi");
+    c
+}
 
 /// A scratch directory, removed on drop.
 struct TempDir(PathBuf);
@@ -76,7 +81,7 @@ fn wait_for(child: &mut Child, what: &str, ready: impl Fn() -> bool) -> Result<(
 
 /// The version `php-cgi -v` reports.
 fn php_version() -> String {
-    let out = Command::new(PHP_CGI).args(["-n", "-v"]).output().unwrap();
+    let out = php_cgi().args(["-n", "-v"]).output().unwrap();
     let banner = String::from_utf8_lossy(&out.stdout).into_owned();
     banner
         .strip_prefix("PHP ")
@@ -223,7 +228,7 @@ fn php_cgi_speaks_fastcgi() {
     let script = dir.0.join("e2e.php");
     std::fs::write(&script, SCRIPT).unwrap();
     let port = free_port();
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .args(["-n", "-b", &format!("127.0.0.1:{port}")])
         .env("PHP_FCGI_MAX_REQUESTS", "3")
         .env_remove("PHP_FCGI_CHILDREN")
@@ -493,7 +498,7 @@ fn nginx_runs_php_through_fastcgi() {
     );
 
     // php-cgi as the FastCGI server on a Unix socket.
-    let mut php = Command::new(PHP_CGI)
+    let mut php = php_cgi()
         .args(["-n", "-b", socket.to_str().unwrap()])
         .env_remove("PHP_FCGI_CHILDREN")
         .env_remove("PHP_FCGI_MAX_REQUESTS")
@@ -594,7 +599,7 @@ fn request_state_does_not_reach_the_next_request() {
     // by another test's server before this one binds it (the request then
     // reached a server that was shut down under it, and came back empty).
     let socket = dir.0.join("cgi.sock");
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .args(["-n", "-b"])
         .arg(&socket)
         .env_remove("PHP_FCGI_CHILDREN")
@@ -663,7 +668,7 @@ fn abort_after_first_output(query: &str) -> String {
     std::fs::write(&script, ABORT_SCRIPT).unwrap();
     let log = dir.0.join("abort.log");
     let port = free_port();
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .args(["-n", "-b", &format!("127.0.0.1:{port}")])
         .env_remove("PHP_FCGI_CHILDREN")
         .env_remove("PHP_FCGI_MAX_REQUESTS")
@@ -752,7 +757,7 @@ fn quiet_server(dir: &TempDir) -> (Proc, String, PathBuf, PathBuf) {
     let script = dir.0.join("quiet.php");
     std::fs::write(&script, QUIET_SCRIPT).unwrap();
     let port = free_port();
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .args(["-n", "-b", &format!("127.0.0.1:{port}")])
         .env_remove("PHP_FCGI_CHILDREN")
         .env_remove("PHP_FCGI_MAX_REQUESTS")
@@ -860,7 +865,7 @@ fn a_closed_connection_stops_a_quiet_script() {
     std::fs::write(&script, QUIET_SCRIPT).unwrap();
     let log = dir.0.join("quiet.log");
     let socket = dir.0.join("cgi.sock");
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .args(["-n", "-b"])
         .arg(&socket)
         .env_remove("PHP_FCGI_CHILDREN")
@@ -962,7 +967,7 @@ fn preloaded_declarations_reach_every_fastcgi_request() {
     std::fs::write(&script, "<?php echo PreA::X, ' ', preloaded_sum(1, 1);").unwrap();
     let socket = dir.0.join("cgi.sock");
     let preload = format!("opcache.preload={}", dir.0.join("preload.php").display());
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .args(["-n", "-d", "opcache.enable=1", "-d", &preload, "-b"])
         .arg(&socket)
         .env_remove("PHP_FCGI_CHILDREN")

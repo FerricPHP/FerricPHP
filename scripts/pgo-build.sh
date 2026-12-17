@@ -44,7 +44,8 @@ echo "pgo-build: 1/3 instrumented build ($(rustc --version))"
 # program this size; with the default the runtime runs out and says so on every exit.
 RUSTFLAGS="-Cprofile-generate=$raw -Cllvm-args=-vp-counters-per-site=8" \
     cargo build --release -p php-cli --target-dir "$work/gen" || exit 2
-# The runner is built plainly: it only starts the tests.
+# The shims and runner need no instrumentation: shims exec `php` in-place.
+cargo build --release -p php-shims --target-dir "$work/gen" || exit 2
 cargo build --release -p phpt-runner || exit 2
 gen=$work/gen/release
 
@@ -74,5 +75,6 @@ unset LLVM_PROFILE_FILE
 
 echo "pgo-build: 3/3 optimised build"
 RUSTFLAGS="-Cprofile-use=$work/php.profdata" cargo build --release -p php-cli || exit 2
+cargo build --release -p php-shims || exit 2
 [ -n "${PGO_KEEP:-}" ] || rm -rf "$work/gen" "$raw"
 echo "pgo-build: done: target/release/php, php-cgi and php-fpm are profile-guided builds (profile: $work/php.profdata)"

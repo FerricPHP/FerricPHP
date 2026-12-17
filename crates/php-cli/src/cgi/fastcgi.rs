@@ -12,7 +12,7 @@
 //! A connection is one [`Connection`]; while a request runs, the request
 //! context holds it as its [`FastCgiStreams`].
 
-use crate::sys;
+use super::sys;
 use php_cli_server::sapi::FastCgiStreams;
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};

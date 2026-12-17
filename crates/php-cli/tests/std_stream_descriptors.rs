@@ -11,13 +11,18 @@
 //! reload, until `ulimit -n` (sapi/fpm/tests/bug80024 with the usual limit
 //! of 1024). Expected output from `/usr/bin/php-cgi8.5 -n -q`.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PHP: &str = env!("CARGO_BIN_EXE_php");
-const PHP_CGI: &str = env!("CARGO_BIN_EXE_php-cgi");
-const PHP_FPM: &str = env!("CARGO_BIN_EXE_php-fpm");
+
+fn php_fpm() -> Command {
+    let mut c = Command::new(PHP);
+    c.arg0("php-fpm");
+    c
+}
 
 /// A scratch directory, removed on drop.
 struct Scratch(PathBuf);
@@ -48,8 +53,9 @@ impl Drop for Proc {
     }
 }
 
-fn stdout_of(bin: &str, args: &[&str], script: &Path) -> String {
-    let out = Command::new(bin)
+fn stdout_of(arg0: &str, args: &[&str], script: &Path) -> String {
+    let out = Command::new(PHP)
+        .arg0(arg0)
         .args(args)
         .arg(script)
         .stdin(Stdio::null())
@@ -74,7 +80,7 @@ fn php_cgi_runs_open_no_descriptors_for_the_standard_streams() {
     .expect("script");
     // php8.5: "6 6 6 6 6 6 " (the number itself is the build's; that it
     // stays is the point).
-    let out = stdout_of(PHP_CGI, &["-n", "-q", "-T", "6"], &script);
+    let out = stdout_of("php-cgi", &["-n", "-q", "-T", "6"], &script);
     let counts: Vec<&str> = out.split_whitespace().collect();
     assert_eq!(counts.len(), 6, "{out}");
     assert!(counts.iter().all(|c| *c == counts[0]), "{out}");
@@ -94,12 +100,12 @@ fn only_the_cli_has_the_constants_and_direct_descriptor_access() {
     )
     .expect("script");
     assert_eq!(
-        stdout_of(PHP_CGI, &["-n", "-q"], &script),
+        stdout_of("php-cgi", &["-n", "-q"], &script),
         "bool(false)\nbool(false)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\nafter\n"
     );
     // php8.5 (the CLI): the constants exist and php://fd/1 opens.
     assert_eq!(
-        stdout_of(PHP, &["-n"], &script),
+        stdout_of("php", &["-n"], &script),
         "bool(true)\nbool(true)\nbool(true)\nbool(false)\nbool(true)\nbool(true)\nafter\n"
     );
 }
@@ -122,7 +128,7 @@ fn fpm_master_keeps_its_descriptors_across_reloads() {
     let conf_path = dir.0.join("fpm.conf");
     std::fs::write(&conf_path, conf).expect("conf");
     let _fpm = Proc(
-        Command::new(PHP_FPM)
+        php_fpm()
             .args(["-n", "-F", "-y"])
             .arg(&conf_path)
             .stdin(Stdio::null())

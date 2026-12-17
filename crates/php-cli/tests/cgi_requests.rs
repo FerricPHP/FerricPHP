@@ -6,10 +6,15 @@
 //! left out of the comparisons (its version differs).
 
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const PHP_CGI: &str = env!("CARGO_BIN_EXE_php-cgi");
+fn php_cgi() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_php"));
+    c.arg0("php-cgi");
+    c
+}
 
 /// A scratch directory, removed on drop.
 struct TempDir(PathBuf);
@@ -43,7 +48,7 @@ fn cgi_raw(tag: &str, script: &str, args: &[&str], method: &str, body: &[u8]) ->
     let dir = TempDir::new(tag);
     let file = dir.0.join("s.php");
     std::fs::write(&file, script).unwrap();
-    let mut child = Command::new(PHP_CGI)
+    let mut child = php_cgi()
         .arg("-n")
         .args(args)
         .env_clear()
@@ -156,7 +161,7 @@ fn a_relative_script_name_is_the_absolute_opened_path() {
     )
     .unwrap();
     std::fs::write(base.join("sub/y.php"), "<?php return \"y\\n\";").unwrap();
-    let out = Command::new(PHP_CGI)
+    let out = php_cgi()
         .args(["-n", "-q", "-d", "html_errors=0", "sub/x.php"])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")

@@ -81,15 +81,15 @@ fn stdin_family() -> i32 {
 
 /// The listening socket on standard input (checked with
 /// [`stdin_is_listening_socket`]).
-pub fn stdin_listener() -> crate::fastcgi::Listener {
+pub fn stdin_listener() -> super::fastcgi::Listener {
     if stdin_family() == libc::AF_UNIX {
         // SAFETY: descriptor 0 is a listening Unix socket that nothing
         // else in the process uses; the listener takes ownership of it.
-        crate::fastcgi::Listener::Unix(unsafe { UnixListener::from_raw_fd(0) })
+        super::fastcgi::Listener::Unix(unsafe { UnixListener::from_raw_fd(0) })
     } else {
         // SAFETY: descriptor 0 is a listening TCP socket that nothing
         // else in the process uses; the listener takes ownership of it.
-        crate::fastcgi::Listener::Tcp(unsafe { std::net::TcpListener::from_raw_fd(0) })
+        super::fastcgi::Listener::Tcp(unsafe { std::net::TcpListener::from_raw_fd(0) })
     }
 }
 
