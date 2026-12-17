@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At e7b380093 (2026-12-17). "Implemented" means it is in the code and runs;
+At b3f0533a6 (2026-12-17). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -325,16 +325,39 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `zend_icall_direct_ex` 9.06M -> **8.56M**, `flf_quick::<3>` 2.86M ->
      **2.46M** (167 -> 143 instr/call), `DoFcall<false>` 5.73M -> **5.63M**,
      `zend_leave_full` 5.51M -> **5.41M**.
-   - Current top own-instruction symbols on `wordpress/home` cached (`e7b380093`):
-     `free_array_with::<EngineRelease>` 8.71M + 4.51M,
-     `zend_icall_direct_ex` 8.56M, `__memcpy_avx_unaligned_erms` 7.68M,
-     `ZArray::separate` 7.46M, `LeaveFast` 6.54M, `DoFcall<false>` 5.63M,
-     `zend_leave_full` 5.41M, `FeFetchR<false>` 4.64M, `DoIcall` 4.45M,
-     `IssetIsemptyDim<8,8>` 4.42M, `in_array_identical` 3.58M,
-     `SendVarEx<8>` 3.45M, `FeFetchR<true>` 3.41M, `FetchDim<8,1,0>` 3.39M,
-     `FetchDim<8,8,0>` 3.29M, `insert_sym_if_not_ref` 2.98M,
-     `Assign<8,2>` 2.82M, `Scanner::scan` 2.67M, `Heap::gc` 2.64M,
-     `str_add_new` 2.46M, `flf_quick::<3>` 2.46M, `drop_counted` 2.32M.
+   - `b3f0533a6` (Wave 8: restore inline `ZStr::eq_quick` in `Identical` +
+     shared single-probe `AssignDim`/`AssignDimVar` fast path + `FetchDimWFast`
+     + known-UTF-8 `ZStr::to_str` and lazy `InitUserCall` fname (`2c24ba523`);
+     layout-driven small `dealloc` in `php-memlimit` (`const SIZE_INFO`,
+     skipping `chunk->map[page]`/`BIN_SIZE` loads) + single-pass
+     `dup_hash_elements` in `dup_into` (`ee73a7a45`); zero-clone stack buffer
+     for bare/nested `zend_icall_direct_ex` defaults, direct `call_function_named`
+     for `call_plain`/`call_prepared` closures, fast 1-arg `array_keys` /
+     2-arg `array_merge`, single-borrow PCRE `compile_and_config` (`a7079879c`);
+     second hot `tc::` shrink pruning dead `IS_CONST` & cold handlers
+     (`cc0f59132`, cutting hot `tc::` from 427.3 KB / 908 funcs to **316.8 KB
+     across 698 funcs**, -25.9%); inline 32/64-byte empty hash-head fill +
+     empty-table `ensure_hash` + inline `insert_str_raw` append + inline
+     `Value::to_bool` fast path (`b3f0533a6`)): uncached C 1,980.0M vs ours
+     **1,980.9M (1.00x)**, cached C 235.8M vs ours **349.8M (1.48x, first time
+     under 350M, -8.1M Ir / -2.3% vs `e7b380093`, -200.9M Ir / -36.5% vs
+     `ab25c395d`)**; `perf stat` 301.0 Mcycles (IPC 1.13), **2.86x** L1i misses
+     (16.36M vs 5.72M, -400k / -2.4%), iTLB misses 85.9k -> **83.5k** (-2.8%).
+     Eliminated `zend_icall_direct_pooled` (2.66M -> **0**), `str_add_new`
+     (2.46M -> **0**), `__memset` (2.28M -> **0.03M**), `IdenticalSlow`
+     (~3.5M -> **0.27M**), `converts::from_utf8` (1.30M -> **0.06M**),
+     `Value::to_bool` (1.41M -> **0.23M**), and `__memcpy` (7.68M -> **6.05M**).
+   - Current top own-instruction symbols on `wordpress/home` cached (`b3f0533a6`):
+     `ZArray::separate` 9.25M, `zend_icall_direct_ex` 8.81M,
+     `free_array_with::<EngineRelease>` 8.64M + 4.32M, `LeaveFast` 6.54M,
+     `__memcpy_avx_unaligned_erms` 6.05M, `DoFcall<false>` 5.63M,
+     `zend_leave_full` 5.41M, `insert_sym_if_not_ref` 4.90M,
+     `FeFetchR<false>` 4.64M, `DoIcall` 4.44M, `IssetIsemptyDim<8,8>` 4.42M,
+     `in_array_identical` 3.58M, `SendVarEx<8>` 3.45M, `FeFetchR<true>` 3.41M,
+     `FetchDim<8,1,0>` 3.39M, `FetchDim<8,8,0>` 3.29M, `Assign<8,2>` 2.82M,
+     `Scanner::scan` 2.67M, `Heap::gc` 2.65M,
+     `free_array_with::<PlainRelease>` 2.62M, `flf_quick::<3>` 2.46M,
+     `drop_counted` 2.33M, `entry_str_or_null` 2.29M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
