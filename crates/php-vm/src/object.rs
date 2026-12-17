@@ -101,6 +101,17 @@ pub mod oflags {
     pub const UNREGISTERED: u32 = 1 << 13;
 }
 
+/// Rarely-used per-object state (lazy-object metadata and boxed `dyn Any`
+/// internal state for non-inline builtin classes), stored out of line behind
+/// [`ObjectData::extra`] so `ObjectData` fits in a single 64-byte cache line.
+#[derive(Debug)]
+pub struct ObjectExtra {
+    /// Internal state for builtin classes (non-inline).
+    pub internal: RefCell<Option<Box<dyn Any>>>,
+    /// Lazy-object state (`ReflectionClass::newLazyGhost()` & co).
+    pub lazy: RefCell<Option<Box<crate::lazy::LazyInfo>>>,
+}
+
 /// The state of a PHP object: the fixed part of its allocation (the
 /// declared property slots follow it, see [`Slots`]).
 pub struct ObjectData {
@@ -108,6 +119,8 @@ pub struct ObjectData {
     /// last object gives the block the handle a new object would get
     /// ([`reuse_for_new`]).
     pub handle: Cell<u32>,
+    /// `oflags`.
+    pub flags: Cell<u32>,
     /// The class.
     pub class: Rc<Class>,
     /// Declared property slots (`None` = undefined/uninitialized), stored
@@ -116,10 +129,6 @@ pub struct ObjectData {
     /// Dynamic properties (`zend_object.properties`). Boxed: most objects
     /// have none, and an inline table added ~90 bytes to every object.
     pub dynamic: RefCell<Option<Box<HashTable>>>,
-    /// Internal state for builtin classes.
-    pub internal: RefCell<Option<Box<dyn Any>>>,
-    /// `oflags`.
-    pub flags: Cell<u32>,
     /// Per declared slot: explicitly unset (`IS_PROP_UNINIT` cleared, so
     /// `__get()` & co. apply). Bit `i` for slot `i < 63`; bit 63 means the
     /// flags of slots 63 and up live in [`UNSET_OVERFLOW`]. Read and written
@@ -128,9 +137,25 @@ pub struct ObjectData {
     /// costs 8 bytes per object instead of a `RefCell<Vec<bool>>` (32 bytes
     /// plus an allocation).
     unset_bits: Cell<u64>,
-    /// Lazy-object state (`ReflectionClass::newLazyGhost()` & co). Boxed:
-    /// few objects are lazy, and inline it added ~70 bytes to every object.
-    pub lazy: RefCell<Option<Box<crate::lazy::LazyInfo>>>,
+    /// Out-of-line [`ObjectExtra`] (null on plain PHP objects and inline-native
+    /// objects). Freed when the object is destroyed.
+    extra: Cell<*mut ObjectExtra>,
+}
+
+const _: () = assert!(std::mem::size_of::<ObjectData>() == 64);
+
+impl Drop for ObjectData {
+    #[inline]
+    fn drop(&mut self) {
+        let p = self.extra.replace(ptr::null_mut());
+        if php_runtime::hint::unexpected(!p.is_null()) {
+            // SAFETY: `extra` is exclusively owned by `ObjectData` and was
+            // created with `Box::into_raw(Box::new(ObjectExtra { .. }))`.
+            unsafe {
+                drop(Box::from_raw(p));
+            }
+        }
+    }
 }
 
 /// Slots whose "explicitly unset" flag fits in [`ObjectData::unset_bits`].
@@ -163,8 +188,54 @@ impl ObjectData {
         // The flag says what the state's cell would: `Some` or being
         // changed (borrowed) only while it is set.
         let not_lazy = self.flags.get() & oflags::LAZY == 0;
-        debug_assert!(!not_lazy || self.lazy.try_borrow().is_ok_and(|l| l.is_none()));
+        debug_assert!(
+            !not_lazy
+                || self
+                    .extra()
+                    .is_none_or(|e| e.lazy.try_borrow().is_ok_and(|l| l.is_none()))
+        );
         not_lazy
+    }
+
+    /// Out-of-line [`ObjectExtra`], if allocated.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[must_use]
+    pub fn extra(&self) -> Option<&ObjectExtra> {
+        let p = self.extra.get();
+        if php_runtime::hint::expected(p.is_null()) {
+            None
+        } else {
+            // SAFETY: `extra` is only ever populated by `extra_or_init` with
+            // `Box::into_raw` and freed on `Drop` / `free_object` when no
+            // borrows remain.
+            Some(unsafe { &*p })
+        }
+    }
+
+    /// Out-of-line [`ObjectExtra`], allocating it lazily on first use.
+    #[cold]
+    #[inline(never)]
+    pub fn extra_or_init(&self) -> &ObjectExtra {
+        let p = self.extra.get();
+        if !p.is_null() {
+            // SAFETY: as in `extra`.
+            return unsafe { &*p };
+        }
+        let b = Box::into_raw(Box::new(ObjectExtra {
+            internal: RefCell::new(None),
+            lazy: RefCell::new(None),
+        }));
+        self.extra.set(b);
+        // SAFETY: freshly allocated and owned by `self`.
+        unsafe { &*b }
+    }
+
+    /// Whether the object currently has boxed (non-inline) internal state.
+    #[inline]
+    #[must_use]
+    pub fn has_boxed_internal(&self) -> bool {
+        self.extra().is_some_and(|e| e.internal.borrow().is_some())
     }
 
     /// The dynamic property table (`zobj->properties`), read without
@@ -300,14 +371,14 @@ impl fmt::Debug for ObjectData {
 pub struct Slots {
     /// `RefCell`'s borrow state: 0 unused, `n > 0` shared borrows, -1 the
     /// exclusive one.
-    borrow: Cell<isize>,
+    borrow: Cell<i32>,
+    /// The slot count.
+    len: u32,
     /// The first slot (inside the allocation, written while the block is
     /// built in place by [`Obj::new_in_family_with`]); the pointer carries
     /// the provenance of the whole allocation (or of the separate buffer),
     /// which a reference to the fixed part does not.
     first: Cell<NonNull<Value>>,
-    /// The slot count.
-    len: usize,
 }
 
 // Byte offsets of the `Slots` fields, mirroring what `RefCell::try_borrow`
@@ -316,11 +387,13 @@ pub struct Slots {
 
 impl Slots {
     /// `len` slots at `first`.
+    #[allow(clippy::cast_possible_truncation)]
     fn new(first: NonNull<Value>, len: usize) -> Self {
+        debug_assert!(len <= u32::MAX as usize);
         Slots {
             borrow: Cell::new(0),
+            len: len as u32,
             first: Cell::new(first),
-            len,
         }
     }
 
@@ -328,7 +401,7 @@ impl Slots {
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.len
+        self.len as usize
     }
 
     /// Whether the object has no declared slots.
@@ -340,7 +413,7 @@ impl Slots {
 
     #[inline]
     fn slice(&self) -> NonNull<[Value]> {
-        NonNull::slice_from_raw_parts(self.first.get(), self.len)
+        NonNull::slice_from_raw_parts(self.first.get(), self.len as usize)
     }
 
     /// Slot `idx` for a read in place (`OBJ_PROP_NUM`), unless the slots
@@ -351,7 +424,7 @@ impl Slots {
     #[inline(always)]
     #[must_use]
     pub unsafe fn slot_for_read(&self, idx: usize) -> Option<*const Value> {
-        if self.borrow.get() < 0 || idx >= self.len {
+        if self.borrow.get() < 0 || idx >= self.len as usize {
             return None;
         }
         // SAFETY: `idx` is in bounds of the allocation `first` points into.
@@ -365,7 +438,7 @@ impl Slots {
     #[inline(always)]
     #[must_use]
     pub unsafe fn slot_for_write(&self, idx: usize) -> Option<*mut Value> {
-        if self.borrow.get() != 0 || idx >= self.len {
+        if self.borrow.get() != 0 || idx >= self.len as usize {
             return None;
         }
         // SAFETY: as above.
@@ -390,8 +463,8 @@ impl Slots {
     #[inline]
     pub fn try_borrow(&self) -> Result<SlotsRef<'_>, SlotsBorrowError> {
         let b = self.borrow.get();
-        // Negative: mutably borrowed; `isize::MAX`: the count is full.
-        if b < 0 || b == isize::MAX {
+        // Negative: mutably borrowed; `i32::MAX`: the count is full.
+        if b < 0 || b == i32::MAX {
             return Err(SlotsBorrowError);
         }
         self.borrow.set(b + 1);
@@ -517,7 +590,7 @@ impl std::error::Error for SlotsBorrowError {}
 /// A shared borrow of an object's slots ([`Slots::borrow`]).
 pub struct SlotsRef<'a> {
     slots: NonNull<[Value]>,
-    borrow: &'a Cell<isize>,
+    borrow: &'a Cell<i32>,
 }
 
 impl SlotsRef<'_> {
@@ -562,7 +635,7 @@ impl fmt::Debug for SlotsRef<'_> {
 /// An exclusive borrow of an object's slots ([`Slots::borrow_mut`]).
 pub struct SlotsRefMut<'a> {
     slots: NonNull<[Value]>,
-    borrow: &'a Cell<isize>,
+    borrow: &'a Cell<i32>,
     _marker: PhantomData<&'a mut [Value]>,
 }
 
@@ -639,7 +712,7 @@ impl<const N: usize> PhpObject for ObjectBlock<N> {
 impl<const N: usize> Drop for ObjectBlock<N> {
     fn drop(&mut self) {
         let cell = Obj::addr_of_payload::<Self>(self);
-        let len = self.data.slots.len;
+        let len = self.data.slots.len();
         if len > N {
             // SAFETY: slots that do not fit inline (a block of `N == 0` for
             // more than `MAX_INLINE`) are the `len` of the buffer
@@ -765,7 +838,7 @@ impl<T: 'static> Drop for NativeBlock<T> {
         // and state cannot hold PHP objects (`NATIVE_NO_GC`).
         if flags == (oflags::INLINE_NATIVE | oflags::NATIVE_NO_GC)
             && self.data.dynamic.get_mut().is_none()
-            && self.data.internal.get_mut().is_none()
+            && self.data.extra.get().is_null()
         {
             drop(state);
             release_store_slot(self.data.handle.get(), None);
@@ -950,8 +1023,13 @@ pub(crate) fn free_object_storage() {
             .map(|mut s| s.iter_mut().map(Value::take_undef).collect())
             .unwrap_or_default();
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
-        let internal = d.internal.try_borrow_mut().ok().and_then(|mut t| t.take());
-        let lazy = d.lazy.try_borrow_mut().ok().and_then(|mut t| t.take());
+        let (internal, lazy) = match d.extra() {
+            Some(e) => (
+                e.internal.try_borrow_mut().ok().and_then(|mut t| t.take()),
+                e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()),
+            ),
+            None => (None, None),
+        };
         if d.flags.get() & oflags::INLINE_NATIVE != 0 {
             // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`.
             unsafe {
@@ -1054,10 +1132,11 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
     // (the slots are left as they are: inline ones are never dropped
     // again, `MaybeUninit`, and a separate buffer's drop releases
     // nothing); anything else is [`free_contents`]'s.
+    let extra_ptr = d.extra.get();
     let plain = flags & oflags::STALE_PROPS == 0
         && d.unset_bits.get() & UNSET_OVERFLOW_BIT == 0
         && d.dynamic.get_mut().is_none()
-        && d.internal.get_mut().is_none()
+        && extra_ptr.is_null()
         && slots.iter().all(owns_nothing);
     if flags & oflags::GC_BUFFERED != 0 {
         // `GC_REMOVE_FROM_BUFFER`: an object that was `$this` of a
@@ -1090,9 +1169,15 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
             && d.dynamic.get_mut().is_none()
             && slots.iter().all(owns_nothing)
         {
-            // Only native state (a `DateTimeZone`, an `IntlTimeZone`, ...).
-            if let Some(state) = d.internal.get_mut().take() {
-                crate::gc::root_native_state(&*state);
+            // Only native/lazy state (a `DateTimeZone`, an `IntlTimeZone`, ...).
+            let p = d.extra.replace(ptr::null_mut());
+            if !p.is_null() {
+                // SAFETY: `d` is being destroyed exclusively; `p` was created
+                // with `Box::into_raw`.
+                let mut extra = unsafe { Box::from_raw(p) };
+                if let Some(state) = extra.internal.get_mut().take() {
+                    crate::gc::root_native_state(&*state);
+                }
             }
         } else {
             free_contents(d, slots, flags);
@@ -1123,7 +1208,19 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
 #[inline(never)]
 fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32) {
     let dynamic = d.dynamic.get_mut().take();
-    let internal = d.internal.get_mut().take();
+    let extra_box = {
+        let p = d.extra.replace(ptr::null_mut());
+        if p.is_null() {
+            None
+        } else {
+            // SAFETY: `d` is exclusively borrowed during destruction.
+            Some(unsafe { Box::from_raw(p) })
+        }
+    };
+    let (internal, _lazy) = match extra_box {
+        Some(mut e) => (e.internal.get_mut().take(), e.lazy.get_mut().take()),
+        None => (None, None),
+    };
     let stale = if flags & oflags::STALE_PROPS == 0 {
         None
     } else {
@@ -1258,13 +1355,12 @@ pub fn new_unregistered_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
             let first = buf.unwrap_or_else(|| NonNull::new_unchecked(inline.cast::<Value>()));
             ptr::addr_of_mut!((*block).data).write(ObjectData {
                 handle: Cell::new(0),
+                flags: Cell::new(oflags::UNREGISTERED),
                 class,
                 slots: Slots::new(first, len),
                 dynamic: RefCell::new(None),
-                internal: RefCell::new(None),
-                flags: Cell::new(oflags::UNREGISTERED),
                 unset_bits: Cell::new(0),
-                lazy: RefCell::new(None),
+                extra: Cell::new(ptr::null_mut()),
             });
         })
     }
@@ -1324,13 +1420,12 @@ fn new_defaults_plain<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -
                 }
                 ptr::addr_of_mut!((*block).data).write(ObjectData {
                     handle: Cell::new(handle),
+                    flags: Cell::new(0),
                     class,
                     slots: Slots::new(NonNull::new_unchecked(inline), N),
                     dynamic: RefCell::new(None),
-                    internal: RefCell::new(None),
-                    flags: Cell::new(0),
                     unset_bits: Cell::new(0),
-                    lazy: RefCell::new(None),
+                    extra: Cell::new(ptr::null_mut()),
                 });
             })
         };
@@ -1372,13 +1467,12 @@ fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -> Obj 
                 }
                 ptr::addr_of_mut!((*block).data).write(ObjectData {
                     handle: Cell::new(handle),
+                    flags: Cell::new(0),
                     class,
                     slots: Slots::new(NonNull::new_unchecked(inline), N),
                     dynamic: RefCell::new(None),
-                    internal: RefCell::new(None),
-                    flags: Cell::new(0),
                     unset_bits: Cell::new(0),
-                    lazy: RefCell::new(None),
+                    extra: Cell::new(ptr::null_mut()),
                 });
             })
         };
@@ -1524,13 +1618,12 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
                 };
                 ptr::addr_of_mut!((*block).data).write(ObjectData {
                     handle: Cell::new(handle),
+                    flags: Cell::new(0),
                     class,
                     slots: Slots::new(first, len),
                     dynamic: RefCell::new(None),
-                    internal: RefCell::new(None),
-                    flags: Cell::new(0),
                     unset_bits: Cell::new(0),
-                    lazy: RefCell::new(None),
+                    extra: Cell::new(ptr::null_mut()),
                 });
             })
         };
@@ -1922,13 +2015,12 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
                 let block = p.as_ptr();
                 ptr::addr_of_mut!((*block).data).write(ObjectData {
                     handle: Cell::new(handle),
+                    flags: Cell::new(flags),
                     class,
                     slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
                     dynamic: RefCell::new(None),
-                    internal: RefCell::new(None),
-                    flags: Cell::new(flags),
                     unset_bits: Cell::new(0),
-                    lazy: RefCell::new(None),
+                    extra: Cell::new(ptr::null_mut()),
                 });
                 ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
             })
@@ -1952,7 +2044,7 @@ pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R
         }
         return None;
     }
-    let mut b = d.internal.borrow_mut();
+    let mut b = d.extra()?.internal.borrow_mut();
     b.as_mut().and_then(|x| x.downcast_mut::<T>()).map(f)
 }
 
@@ -1968,7 +2060,7 @@ pub fn set_internal<T: 'static>(o: &Obj, v: T) {
             return;
         }
     }
-    *d.internal.borrow_mut() = Some(Box::new(v));
+    *d.extra_or_init().internal.borrow_mut() = Some(Box::new(v));
 }
 
 /// Whether the object has internal state of type `T`.
@@ -1979,7 +2071,8 @@ pub fn has_internal<T: 'static>(o: &Obj) -> bool {
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
         return ops.type_id == TypeId::of::<T>() && unsafe { (ops.has_state)(d) };
     }
-    d.internal.borrow().as_ref().is_some_and(|x| x.is::<T>())
+    d.extra()
+        .is_some_and(|e| e.internal.borrow().as_ref().is_some_and(|x| x.is::<T>()))
 }
 
 /// A class name as PHP prints it with `%s` (anonymous class names are cut
@@ -2267,7 +2360,7 @@ mod tests {
     #[test]
     fn object_data_is_a_compact_cell_payload() {
         use std::mem::{align_of, offset_of, size_of};
-        assert!(size_of::<ObjectData>() <= 104);
+        assert!(size_of::<ObjectData>() <= 64);
         assert_eq!(align_of::<ObjectData>(), 8);
         assert_eq!(size_of::<Value>(), 16);
         assert_eq!(size_of::<Slots>(), 24);

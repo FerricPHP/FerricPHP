@@ -3561,7 +3561,7 @@ pub(crate) enum PropContainer {
 /// or a lazy initializer would be involved.
 fn stored_property(obj: &Obj, name: &ZStr) -> Option<Value> {
     let d = object::data(obj);
-    if d.class.magic.get.is_some() || d.lazy.borrow().is_some() {
+    if d.class.magic.get.is_some() || !d.not_lazy() {
         std::hint::cold_path();
         return None;
     }

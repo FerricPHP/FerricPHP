@@ -945,11 +945,12 @@ fn var_dump_object(
     // (The synthetic proxy instance table owns a PHP-visible reference.)
     let _held = zv.map(|_| HeldMark::new());
     if zv.is_some()
-        && !crate::object::data(o)
-            .lazy
-            .borrow()
-            .as_ref()
-            .is_some_and(|info| info.proxy && info.initialized)
+        && !crate::object::data(o).extra().is_some_and(|e| {
+            e.lazy
+                .borrow()
+                .as_ref()
+                .is_some_and(|info| info.proxy && info.initialized)
+        })
     {
         for (_, slot) in properties.iter().flatten() {
             if let PropertySlot::Value(v) = slot {

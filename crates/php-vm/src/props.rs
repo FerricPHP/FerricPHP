@@ -152,12 +152,14 @@ impl Vm {
             return false;
         }
         self.prop_guards.contains(o.handle(), name, kind)
-            || object::data(o).lazy.borrow().as_ref().is_some_and(|info| {
-                info.proxy
-                    && info.initialized
-                    && info.instance.as_ref().is_some_and(|instance| {
-                        self.prop_guards.contains(instance.handle(), name, kind)
-                    })
+            || object::data(o).extra().is_some_and(|e| {
+                e.lazy.borrow().as_ref().is_some_and(|info| {
+                    info.proxy
+                        && info.initialized
+                        && info.instance.as_ref().is_some_and(|instance| {
+                            self.prop_guards.contains(instance.handle(), name, kind)
+                        })
+                })
             })
             // A proxy's guard covers its instance: the frames' `$this` are
             // tested for being the proxy first, which nearly none is, and
@@ -168,21 +170,21 @@ impl Vm {
                 .filter_map(|f| f.this().cloned())
                 .chain(crate::zend_execute::zend_frames_this(self))
                 .any(|this| {
-                    object::data(&this)
-                        .lazy
-                        .try_borrow()
-                        .ok()
-                        .as_deref()
-                        .and_then(Option::as_ref)
-                        .is_some_and(|info| {
-                            info.proxy
-                                && info.initialized
-                                && info
-                                    .instance
-                                    .as_ref()
-                                    .is_some_and(|instance| Obj::ptr_eq(instance, o))
-                        })
-                        && self.prop_guards.contains(this.handle(), name, kind)
+                    object::data(&this).extra().is_some_and(|e| {
+                        e.lazy
+                            .try_borrow()
+                            .ok()
+                            .as_deref()
+                            .and_then(Option::as_ref)
+                            .is_some_and(|info| {
+                                info.proxy
+                                    && info.initialized
+                                    && info
+                                        .instance
+                                        .as_ref()
+                                        .is_some_and(|instance| Obj::ptr_eq(instance, o))
+                            })
+                    }) && self.prop_guards.contains(this.handle(), name, kind)
                 })
     }
 
@@ -263,10 +265,12 @@ impl Vm {
                     *n == pi.name
                         && this.is_some_and(|t| {
                             Obj::ptr_eq(t, o)
-                                || object::data(t).lazy.borrow().as_ref().is_some_and(|i| {
-                                    i.proxy
-                                        && i.initialized
-                                        && i.instance.as_ref().is_some_and(|x| Obj::ptr_eq(x, o))
+                                || object::data(t).extra().is_some_and(|e| {
+                                    e.lazy.borrow().as_ref().is_some_and(|i| {
+                                        i.proxy
+                                            && i.initialized
+                                            && i.instance.as_ref().is_some_and(|x| Obj::ptr_eq(x, o))
+                                    })
                                 })
                         })
                 });
@@ -287,10 +291,12 @@ impl Vm {
                 *n == pi.name
                     && f.this().is_some_and(|t| {
                         Obj::ptr_eq(t, o)
-                            || object::data(t).lazy.borrow().as_ref().is_some_and(|i| {
-                                i.proxy
-                                    && i.initialized
-                                    && i.instance.as_ref().is_some_and(|x| Obj::ptr_eq(x, o))
+                            || object::data(t).extra().is_some_and(|e| {
+                                e.lazy.borrow().as_ref().is_some_and(|i| {
+                                    i.proxy
+                                        && i.initialized
+                                        && i.instance.as_ref().is_some_and(|x| Obj::ptr_eq(x, o))
+                                })
                             })
                     })
             }
@@ -303,12 +309,14 @@ impl Vm {
     /// initializes the object first, an initialized proxy forwards to its
     /// real instance.
     fn lazy_backing(&mut self, o: &Obj, pi: &PropInfo) -> VmResult<Obj> {
-        let lazy = object::data(o).lazy.borrow().as_ref().is_some_and(|i| {
-            if i.initialized {
-                i.proxy
-            } else {
-                !i.initializing && i.lazy_slots.get(pi.slot as usize).copied().unwrap_or(false)
-            }
+        let lazy = object::data(o).extra().is_some_and(|e| {
+            e.lazy.borrow().as_ref().is_some_and(|i| {
+                if i.initialized {
+                    i.proxy
+                } else {
+                    !i.initializing && i.lazy_slots.get(pi.slot as usize).copied().unwrap_or(false)
+                }
+            })
         });
         if lazy {
             self.lazy_object_for(o, None)
@@ -462,7 +470,7 @@ impl Vm {
         let o: &Obj = if data.not_lazy() {
             o
         } else {
-            if data.lazy.borrow().is_some()
+            if data.extra().is_some_and(|e| e.lazy.borrow().is_some())
                 && !data.class.prop_map.contains_key(name)
                 && !data
                     .dynamic
@@ -656,7 +664,7 @@ impl Vm {
         mode: FetchMode,
     ) -> bool {
         let cls = &data.class;
-        if cls.magic.get.is_none() || cls.hooks.is_some() || data.lazy.borrow().is_some() {
+        if cls.magic.get.is_none() || cls.hooks.is_some() || !data.not_lazy() {
             return false;
         }
         let b = name.as_bytes();
@@ -1622,7 +1630,7 @@ impl Vm {
             || name.as_bytes().first() == Some(&0)
             || cls.find_static(name.as_bytes()).is_some()
             || self.has_magic(o, name, G_GET)
-            || object::data(o).lazy.borrow().is_some()
+            || !object::data(o).not_lazy()
         {
             return Ok(None);
         }
@@ -2729,7 +2737,7 @@ impl Vm {
         let d = object::data(o);
         if !d.class.props.is_empty()
             || d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) != 0
-            || d.lazy.borrow().is_some()
+            || !d.not_lazy()
         {
             std::hint::cold_path();
             return None;
@@ -2973,8 +2981,8 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
                 | oflags::STALE_PROPS
                 | oflags::INLINE_NATIVE)
             != 0
-        || d.lazy.borrow().is_some()
-        || d.internal.borrow().is_some()
+        || !d.not_lazy()
+        || d.has_boxed_internal()
     {
         return None;
     }

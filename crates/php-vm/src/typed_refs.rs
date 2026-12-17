@@ -925,7 +925,7 @@ impl Vm {
             .is_ok_and(|s| matches!(s.get(idx).map(Value::kind), Some(Kind::Undef)));
         // After unset(), `__get()` takes over.
         let reinit = d.slot_unset(idx) && cls.magic.get.is_some();
-        if !uninit || reinit || d.lazy.borrow().is_some() {
+        if !uninit || reinit || !d.not_lazy() {
             return None;
         }
         Some(pi)
@@ -1390,7 +1390,7 @@ impl Vm {
         if !accessible
             || (uninit && (unset_since && cls.magic.get.is_some()))
             || pi.flags & (crate::func::flags::READONLY | crate::func::flags::SET_MASK) != 0
-            || d.lazy.borrow().is_some()
+            || !d.not_lazy()
         {
             return Ok(());
         }

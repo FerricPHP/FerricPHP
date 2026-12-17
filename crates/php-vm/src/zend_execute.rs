@@ -9010,7 +9010,7 @@ unsafe fn prop_fetch_w_hit(
     // SAFETY: the caller's; the pair and the slot are touched at once.
     unsafe {
         let data = crate::object::data_unchecked(o);
-        if data.lazy.borrow().is_some() {
+        if !data.not_lazy() {
             return None;
         }
         let pair = prop_cache_pair(ex, opline);
@@ -9158,7 +9158,7 @@ unsafe fn prop_cache_write_magic(
         };
         let name = name.clone();
         let data = crate::object::data_unchecked(o);
-        if data.lazy.borrow().is_some() {
+        if !data.not_lazy() {
             return Ok(Err(value));
         }
         // C's `IS_DYNAMIC_PROPERTY_OFFSET` branch (`zend_std_write_property`):
@@ -9274,7 +9274,7 @@ unsafe fn prop_cache_isset_dyn(
             // `__isset`, property hooks or a mangled name is the slow
             // path's.
             let cls = crate::object::class_of(o);
-            if data.lazy.borrow().is_some()
+            if !data.not_lazy()
                 || cls.magic.isset.is_some()
                 || cls.hooks.is_some()
                 || name.as_bytes().first() == Some(&0)

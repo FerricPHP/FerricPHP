@@ -122,7 +122,7 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     if data.class.internal != crate::class::InternalKind::Closure {
         return None;
     }
-    let internal = data.internal.try_borrow().ok()?;
+    let internal = data.extra()?.internal.try_borrow().ok()?;
     let d = internal.as_ref()?.downcast_ref::<ClosureData>()?;
     if let Some(copy) = d.zend.0.get() {
         let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
@@ -705,7 +705,10 @@ impl Vm {
         let Some(f) = self.frames.get_mut(frame) else {
             return;
         };
-        let internal = object::data(c).internal.borrow();
+        let Some(extra) = object::data(c).extra() else {
+            return;
+        };
+        let internal = extra.internal.borrow();
         let Some(d) = internal
             .as_ref()
             .and_then(|x| x.downcast_ref::<ClosureData>())

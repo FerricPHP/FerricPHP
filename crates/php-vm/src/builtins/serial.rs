@@ -636,11 +636,12 @@ impl Serializer<'_> {
 /// its raw properties instead of being initialized.
 fn serialize_table(vm: &mut Vm, o: &Obj) -> VmResult<ZArray> {
     const SKIP_INITIALIZATION_ON_SERIALIZE: i64 = 8;
-    let skip = object::data(o)
-        .lazy
-        .borrow()
-        .as_ref()
-        .is_some_and(|i| !i.initialized && i.options & SKIP_INITIALIZATION_ON_SERIALIZE != 0);
+    let skip = object::data(o).extra().is_some_and(|e| {
+        e.lazy
+            .borrow()
+            .as_ref()
+            .is_some_and(|i| !i.initialized && i.options & SKIP_INITIALIZATION_ON_SERIALIZE != 0)
+    });
     if skip {
         let mut t = HashTable::new();
         for (k, v, _) in vm.object_prop_table(o, false) {

@@ -562,18 +562,20 @@ impl Graph {
         }) {
             self.pin(me);
         }
-        match d.internal.try_borrow() {
-            Ok(state) => {
-                if let Some(state) = state.as_ref() {
-                    let any: &dyn std::any::Any = &**state;
-                    if let Some(f) = lookup(any.type_id()) {
-                        let mut v = GcVisitor::new(self, me);
-                        f(any, &mut v);
+        if let Some(extra) = d.extra() {
+            match extra.internal.try_borrow() {
+                Ok(state) => {
+                    if let Some(state) = state.as_ref() {
+                        let any: &dyn std::any::Any = &**state;
+                        if let Some(f) = lookup(any.type_id()) {
+                            let mut v = GcVisitor::new(self, me);
+                            f(any, &mut v);
+                        }
                     }
                 }
+                // Native code is working on the state right now.
+                Err(_) => self.pin(me),
             }
-            // Native code is working on the state right now.
-            Err(_) => self.pin(me),
         }
     }
 

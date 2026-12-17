@@ -26,7 +26,7 @@ pub(crate) const SKIP_INITIALIZATION_ON_SERIALIZE: i64 = 8;
 pub(crate) const SKIP_DESTRUCTOR: i64 = 16;
 
 fn info(o: &Obj) -> Option<LazyInfo> {
-    object::data(o).lazy.borrow().as_deref().cloned()
+    object::data(o).extra()?.lazy.borrow().as_deref().cloned()
 }
 
 /// `zend_object_is_lazy() && !zend_lazy_object_initialized()`.
@@ -36,11 +36,12 @@ pub(crate) fn is_uninit(o: &Obj) -> bool {
 
 /// Whether slot `slot` of `o` is lazy.
 fn slot_is_lazy(o: &Obj, slot: usize) -> bool {
-    object::data(o)
-        .lazy
-        .borrow()
-        .as_ref()
-        .is_some_and(|i| !i.initialized && i.lazy_slots.get(slot).copied().unwrap_or(false))
+    object::data(o).extra().is_some_and(|e| {
+        e.lazy
+            .borrow()
+            .as_ref()
+            .is_some_and(|i| !i.initialized && i.lazy_slots.get(slot).copied().unwrap_or(false))
+    })
 }
 
 /// The slot of a declared, non-virtual property `name` of `o`'s class.
@@ -114,16 +115,23 @@ fn set_info(o: &Obj, i: Option<LazyInfo>) {
     // `oflags::LAZY` covers the whole change: set before the state is
     // stored, cleared only once the old state has been dropped (its drop
     // may run code that reads the object's properties).
+    if i.is_none() && d.extra().is_none() {
+        d.flags.set(d.flags.get() & !oflags::LAZY);
+        return;
+    }
     d.flags.set(d.flags.get() | oflags::LAZY);
-    *d.lazy.borrow_mut() = i.map(Box::new);
-    if d.lazy.borrow().is_none() {
+    let extra = d.extra_or_init();
+    *extra.lazy.borrow_mut() = i.map(Box::new);
+    if extra.lazy.borrow().is_none() {
         d.flags.set(d.flags.get() & !oflags::LAZY);
     }
 }
 
 fn with_info(o: &Obj, f: impl FnOnce(&mut LazyInfo)) {
-    if let Some(i) = object::data(o).lazy.borrow_mut().as_deref_mut() {
-        f(i);
+    if let Some(extra) = object::data(o).extra() {
+        if let Some(i) = extra.lazy.borrow_mut().as_deref_mut() {
+            f(i);
+        }
     }
 }
 
@@ -501,11 +509,12 @@ fn make_lazy(
 /// Decrements the lazy property count; realizes the object when none is
 /// left (`zend_lazy_object_decr_lazy_props` + `zend_lazy_object_realize`).
 fn after_slot_unmarked(o: &Obj) {
-    let done = object::data(o)
-        .lazy
-        .borrow()
-        .as_ref()
-        .is_some_and(|i| !i.initialized && !i.lazy_slots.iter().any(|x| *x));
+    let done = object::data(o).extra().is_some_and(|e| {
+        e.lazy
+            .borrow()
+            .as_ref()
+            .is_some_and(|i| !i.initialized && !i.lazy_slots.iter().any(|x| *x))
+    });
     if done {
         set_info(o, None);
         clear_destructed(o);

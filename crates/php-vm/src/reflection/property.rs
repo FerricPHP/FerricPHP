@@ -804,10 +804,8 @@ fn magic_get_readable(
     }
     if let Some(o) = obj {
         if object::data(o)
-            .lazy
-            .borrow()
-            .as_ref()
-            .is_some_and(|l| !l.initialized)
+            .extra()
+            .is_some_and(|e| e.lazy.borrow().as_ref().is_some_and(|l| !l.initialized))
         {
             let t = vm.lazy_object_for(o, None)?;
             super::lazy::force_init(vm, o)?;
@@ -877,10 +875,8 @@ fn rp_is_readable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .is_some_and(Value::is_undef)
             {
                 if object::data(&o)
-                    .lazy
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|l| !l.initialized)
+                    .extra()
+                    .is_some_and(|e| e.lazy.borrow().as_ref().is_some_and(|l| !l.initialized))
                 {
                     o = super::lazy::force_init(vm, &o)?;
                     if object::data(&o)
@@ -952,10 +948,8 @@ fn rp_is_writable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .get(pi.slot as usize)
                 .is_some_and(Value::is_undef)
                 && object::data(&o)
-                    .lazy
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|l| !l.initialized)
+                    .extra()
+                    .is_some_and(|e| e.lazy.borrow().as_ref().is_some_and(|l| !l.initialized))
             {
                 o = super::lazy::force_init(vm, &o)?;
             }
