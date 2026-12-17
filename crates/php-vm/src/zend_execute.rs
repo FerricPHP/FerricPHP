@@ -13188,7 +13188,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                     let arg_deref = zval_deref(arg);
                     if let Some(res) = crate::call::fast_eval(id, &*arg_deref) {
                         vm.current_execute_data = ex;
-                        ptr::drop_in_place(arg);
+                        Vm::free_icall_slots(arg, 1);
                         (*vm.vm_stack).free_call_frame(call);
                         vm.check_interrupt()?;
                         if (*opline).result_type != IS_UNUSED {
@@ -15803,7 +15803,12 @@ impl OpBody for FeFree {
         // SAFETY: the trait's contract.
         unsafe {
             let var = ex_var(ex, (*opline).op1);
-            if (*var).ty() == ty::ARRAY {
+            let ti = *var.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+            if (ti as u8) == ty::ARRAY {
+                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
+                    var.cast::<u8>().add(8).cast::<u32>().write(0);
+                    return next(opline);
+                }
                 let count = *var.cast::<*mut u32>();
                 let c = *count;
                 if php_runtime::hint::expected(c > 1) {
@@ -23506,6 +23511,47 @@ unsafe fn zend_send_array_handler(
         } else {
             ex_var(ex, (*opline).op1)
         };
+        // Fast path for `call_user_func_array($cb, $packed_args)` (`op2` unused):
+        // borrow `&ZArray` directly without cloning/dropping it twice, and when
+        // the target takes no by-ref arguments, copy packed slots in one tight loop.
+        if (*opline).op2_type == IS_UNUSED && !(t1 == IS_CV && (*p).is_undef()) {
+            let dp = zval_deref(p);
+            if let Some(a) = (*dp).as_array() {
+                let len = a.len();
+                let call = (*ex).call;
+                let tag = *(*call).func;
+                let no_by_ref = if tag == ZEND_USER_FUNCTION {
+                    (*(*call).func.cast::<OpArray>()).ref_args == 0
+                } else if tag == ZEND_INTERNAL_FUNCTION {
+                    !(*(*call).func.cast::<InternalFunction>())
+                        .builtin
+                        .sends_ref_within(len)
+                } else {
+                    false
+                };
+                if a.table().is_packed() && no_by_ref {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let n = len as u32;
+                    let call0 = (*vm.vm_stack).extend_call_frame(call, 0, n);
+                    (*ex).call = call0;
+                    (*call0).set_num_args(n);
+                    let mut idx = 0usize;
+                    for v in a.values() {
+                        let out = if v.is_reference() {
+                            v.deref()
+                        } else {
+                            v.clone()
+                        };
+                        ptr::write(ExecuteData::var_num(call0, idx), out);
+                        idx += 1;
+                    }
+                    if t1 & (IS_TMP_VAR | crate::zend_op::IS_VAR) != 0 {
+                        Vm::free_icall_slots(p, 1);
+                    }
+                    return next(opline);
+                }
+            }
+        }
         let args = if t1 == IS_CV && (*p).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
             Value::Null

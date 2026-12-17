@@ -1388,7 +1388,7 @@ impl Vm {
     /// `release_array` / drop for last handles).
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    unsafe fn free_icall_slots(slots: *mut Value, n: usize) {
+    pub(crate) unsafe fn free_icall_slots(slots: *mut Value, n: usize) {
         // SAFETY: `slots[0..n]` are initialized owned `Value`s not read afterwards.
         unsafe {
             let mut p = slots;
@@ -1569,18 +1569,21 @@ impl Vm {
         } else {
             sig.params.len()
         };
-        let needs_defaults = n < upto
-            && n >= sig.required as usize
-            && self.builtin_default(b, n).is_some();
         crate::callstats::note_native(b.name.as_bytes());
-        let mut r = if php_runtime::hint::expected(!needs_defaults && n <= 16) {
+        let first_default = if n < upto && n >= sig.required as usize {
+            self.builtin_default(b, n)
+        } else {
+            None
+        };
+        let mut r = if php_runtime::hint::expected(first_default.is_none() && n <= 16) {
             // Zero-allocation stack `Args` borrowing `slots[0..n]` directly
             // from `ExecuteData` (`ZEND_CALL_ARG`): no `call_bufs` pop/push,
             // no `Frame` push/pop, no `Value` clones.
             // SAFETY: `slots[0..n]` live on the segmented VM stack for the
             // entire duration of `(b.handler)(self, &mut args)` and `n <= 16`.
-            let mut args =
-                unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, Rc::clone(b)) };
+            let mut args = unsafe {
+                crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, Rc::clone(b))
+            };
             if bare {
                 let saved = std::mem::replace(
                     &mut self.zend_bare_icall,
@@ -1596,17 +1599,64 @@ impl Vm {
                 self.zend_direct_icall_ex = saved_direct;
                 res
             }
+        } else if first_default.is_some()
+            && !bare
+            && upto <= 16
+            && unsafe {
+                (*self.vm_stack).top() == slots.add(n)
+                    && (*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
+            }
+        {
+            let d0 = first_default.unwrap();
+            // Zero-copy trailing defaults directly in `vm_stack` right after
+            // `slots[0..n]`: eliminates `call_bufs.take_args()`, `push_sent_args`
+            // (cloning every sent argument), and `args.release_in_place()`.
+            let mut total = n;
+            // SAFETY: `top == slots.add(n)` and `has_room((upto - n) * sizeof(Value))`.
+            unsafe {
+                slots.add(total).write(d0);
+                total += 1;
+                while total < upto {
+                    match self.builtin_default(b, total) {
+                        Some(d) => {
+                            slots.add(total).write(d);
+                            total += 1;
+                        }
+                        None => break,
+                    }
+                }
+                (*self.vm_stack).set_top(slots.add(total).cast());
+            }
+            let mut args = unsafe {
+                crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, Rc::clone(b))
+            };
+            let saved_direct =
+                std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+            let res = (b.handler)(self, &mut args);
+            self.zend_direct_icall_ex = saved_direct;
+            drop(args);
+            // SAFETY: restore `vm_stack.top` and release the trailing default
+            // slots we appended (`slots[0..n]` are released below).
+            unsafe {
+                (*self.vm_stack).set_top(slots.add(n).cast());
+                Self::free_icall_slots(slots.add(n), total - n);
+            }
+            res
         } else {
             let mut args = self.call_bufs.take_args();
             crate::func::push_sent_args(&mut args, sent);
-            while args.values.len() < upto {
-                let i = args.values.len();
-                match self.builtin_default(b, i) {
-                    Some(d) if i >= sig.required as usize => {
-                        args.values.push(d);
-                        args.passed.push(false);
+            if let Some(d0) = first_default {
+                args.values.push(d0);
+                args.passed.push(false);
+                while args.values.len() < upto {
+                    let i = args.values.len();
+                    match self.builtin_default(b, i) {
+                        Some(d) if i >= sig.required as usize => {
+                            args.values.push(d);
+                            args.passed.push(false);
+                        }
+                        _ => break,
                     }
-                    _ => break,
                 }
             }
             if let Some(old) = args.func.replace(Rc::clone(b)) {
@@ -3288,31 +3338,32 @@ impl Vm {
         // A user function on the old ops called from a frame on C's ops:
         // the old frames run with `EG(current_execute_data)` set aside, the
         // boundary recorded for their errors and backtraces.
-        if !self.current_execute_data.is_null() {
-            if let Func::User(_) = &call.func {
-                if self.zend_op_array_for(&call).is_none() {
-                    if crate::callstats::enabled() {
-                        self.note_old_call(&call);
-                    }
-                    // The boundary: where the old frames begin, those of user
-                    // code already running above C's (a generator a builtin
-                    // resumed) included.
-                    let at = if self.called_from_old_code() {
-                        self.zend_first_old_frame()
-                    } else {
-                        self.frames.len()
-                    };
-                    let ex =
-                        std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
-                    self.zend_bridges.push((at, ex));
-                    let r = self.call_pending_ex_old(call, from_internal);
-                    self.zend_bridges.pop();
-                    self.current_execute_data = ex;
-                    return r;
+        let cached_oa = if let Func::User(_) = &call.func {
+            let oa = self.zend_op_array_for(&call);
+            if !self.current_execute_data.is_null() && oa.is_none() {
+                if crate::callstats::enabled() {
+                    self.note_old_call(&call);
                 }
+                // The boundary: where the old frames begin, those of user
+                // code already running above C's (a generator a builtin
+                // resumed) included.
+                let at = if self.called_from_old_code() {
+                    self.zend_first_old_frame()
+                } else {
+                    self.frames.len()
+                };
+                let ex = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
+                self.zend_bridges.push((at, ex));
+                let r = self.call_pending_ex_old(call, from_internal, None);
+                self.zend_bridges.pop();
+                self.current_execute_data = ex;
+                return r;
             }
-        }
-        self.call_pending_ex_old(call, from_internal)
+            oa
+        } else {
+            None
+        };
+        self.call_pending_ex_old(call, from_internal, cached_oa)
     }
 
     /// The op array on C's ops a user call runs (a plain call of a
@@ -3422,6 +3473,7 @@ impl Vm {
         &mut self,
         mut call: PendingCall,
         from_internal: bool,
+        cached_oa: Option<*const crate::zend_execute::OpArray>,
     ) -> VmResult<Value> {
         // `zend_call_function` services pending interrupts (async signals)
         // before entering user code from internal code.
@@ -3429,56 +3481,65 @@ impl Vm {
         // A function whose body is on C's ops runs there (ALIGNING_DATA.md,
         // step 3), when the call is a plain one it takes.
         if let Func::User(_) = &call.func {
-            let oa = self.zend_op_array_for(&call);
+            let oa = cached_oa;
             if oa.is_none() && self.current_execute_data.is_null() && crate::callstats::enabled() {
                 self.note_old_call(&call);
             }
             if let Some(oa) = oa {
                 // `zend_call_function`: `zend_deprecated_function`.
                 self.check_deprecated_call(&call)?;
-                // `zend_call_function`'s arguments: a parameter taken by
-                // reference gets the reference (a value warned about and
-                // wrapped in a new one), any other the value.
-                let closure_invoke = call
-                    .magic_name()
-                    .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
-                    && call.func.is_closure();
-                let mut args: Vec<Value> = Vec::with_capacity(call.args.len());
-                for i in 0..call.args.len() {
-                    let v = std::mem::take(&mut call.args[i]);
-                    // (An undefined one is forwarded as it is:
-                    // `ZEND_CALL_MAY_HAVE_UNDEF`.)
-                    if v.is_undef() {
-                        args.push(v);
-                        continue;
-                    }
-                    let param = call
-                        .func
-                        .params()
-                        .get(i)
-                        .or_else(|| call.func.params().last().filter(|p| p.variadic));
-                    match param.filter(|p| p.by_ref) {
-                        Some(param) if !v.is_reference() => {
-                            if param.promote & crate::opcode::PREFER_REF == 0 {
-                                let pname = if param.variadic {
-                                    String::new()
-                                } else {
-                                    format!(" (${})", param.name)
-                                };
-                                let fname = if closure_invoke {
-                                    "Closure::__invoke".to_string()
-                                } else {
-                                    self.func_display(&call.func, call.scope.as_ref())
-                                };
-                                self.warning(&format!(
-                                    "{fname}(): Argument #{}{pname} must be passed by reference, value given",
-                                    i + 1
-                                ))?;
-                            }
-                            args.push(Value::Reference(PhpRef::new(v)));
+                // `zend_call_function`'s arguments: normalize `call.args` in
+                // place (avoiding an extra `Vec<Value>` allocation + drop_glue).
+                // SAFETY: `oa` is valid while `call.func` is alive.
+                let ref_args = unsafe { (*oa).ref_args };
+                if ref_args == 0 {
+                    for v in call.args.iter_mut() {
+                        if v.is_reference() {
+                            *v = v.deref();
                         }
-                        Some(_) => args.push(v),
-                        None => args.push(v.deref()),
+                    }
+                } else {
+                    let closure_invoke = call
+                        .magic_name()
+                        .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                        && call.func.is_closure();
+                    for i in 0..call.args.len() {
+                        if call.args[i].is_undef() {
+                            continue;
+                        }
+                        let param = call
+                            .func
+                            .params()
+                            .get(i)
+                            .or_else(|| call.func.params().last().filter(|p| p.variadic));
+                        match param.filter(|p| p.by_ref) {
+                            Some(param) if !call.args[i].is_reference() => {
+                                if param.promote & crate::opcode::PREFER_REF == 0 {
+                                    let pname = if param.variadic {
+                                        String::new()
+                                    } else {
+                                        format!(" (${})", param.name)
+                                    };
+                                    let fname = if closure_invoke {
+                                        "Closure::__invoke".to_string()
+                                    } else {
+                                        self.func_display(&call.func, call.scope.as_ref())
+                                    };
+                                    self.warning(&format!(
+                                        "{fname}(): Argument #{}{pname} must be passed by reference, value given",
+                                        i + 1
+                                    ))?;
+                                }
+                                let v = std::mem::take(&mut call.args[i]);
+                                call.args[i] = Value::Reference(PhpRef::new(v));
+                            }
+                            Some(_) => {}
+                            None => {
+                                if call.args[i].is_reference() {
+                                    call.args[i] = call.args[i].deref();
+                                }
+                            }
+                        }
                     }
                 }
                 let this = call.this.take();
@@ -3510,7 +3571,7 @@ impl Vm {
                         this,
                         call.called.as_ref(),
                         call.strict,
-                        &mut args,
+                        &mut call.args,
                         named,
                         closure,
                     );

@@ -1052,7 +1052,6 @@ impl Method {
 
 /// Shared slice for [`ArgPassed`] when all positional arguments (`<= 16`)
 /// were passed without named-argument holes.
-static ALL_PASSED_TRUE: [bool; 16] = [true; 16];
 
 /// Positional argument values for a builtin handler (`ZEND_CALL_ARG`).
 ///
@@ -1188,14 +1187,31 @@ impl<'a> IntoIterator for &'a ArgValues {
     }
 }
 
+/// Static lookup table of passed-argument bit slices: `PASSED_TABLE[n][..total]`
+/// has `n` `true`s followed by `total - n` `false`s (for `n <= total <= 16`).
+const PASSED_TABLE: [[bool; 16]; 17] = {
+    let mut t = [[false; 16]; 17];
+    let mut n = 0;
+    while n <= 16 {
+        let mut i = 0;
+        while i < n {
+            t[n][i] = true;
+            i += 1;
+        }
+        n += 1;
+    }
+    t
+};
+
 /// Passed-argument flags for a builtin handler.
 ///
-/// For positional calls with `<= 16` passed arguments and no trailing defaults
-/// or named-argument holes, stores only `prefix_true` and derefs to
-/// `&ALL_PASSED_TRUE[..prefix_true]` with zero heap writes.
+/// For positional calls with `total <= 16` (including optional trailing
+/// defaults) and no named-argument holes, stores only `(prefix_true, total_len)`
+/// and derefs to `&PASSED_TABLE[prefix_true][..total_len]` with zero heap writes.
 #[derive(Debug, Default)]
 pub struct ArgPassed {
     prefix_true: usize,
+    total_len: usize,
     bits: Vec<bool>,
 }
 
@@ -1205,6 +1221,7 @@ impl ArgPassed {
     pub fn with_capacity(cap: usize) -> Self {
         ArgPassed {
             prefix_true: 0,
+            total_len: 0,
             bits: Vec::with_capacity(cap),
         }
     }
@@ -1214,10 +1231,12 @@ impl ArgPassed {
     #[allow(clippy::inline_always)]
     pub(crate) fn set_prefix_true(&mut self, n: usize) {
         debug_assert!(self.bits.is_empty());
-        if n <= ALL_PASSED_TRUE.len() {
+        if n <= 16 {
             self.prefix_true = n;
+            self.total_len = n;
         } else {
             self.prefix_true = 0;
+            self.total_len = 0;
             self.bits.resize(n, true);
         }
     }
@@ -1226,9 +1245,11 @@ impl ArgPassed {
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub(crate) fn push(&mut self, b: bool) {
-        if self.prefix_true != 0 {
+        if self.total_len != 0 {
             self.bits.resize(self.prefix_true, true);
+            self.bits.resize(self.total_len, false);
             self.prefix_true = 0;
+            self.total_len = 0;
         }
         self.bits.push(b);
     }
@@ -1238,6 +1259,7 @@ impl ArgPassed {
     #[allow(clippy::inline_always)]
     pub(crate) fn clear(&mut self) {
         self.prefix_true = 0;
+        self.total_len = 0;
         if !self.bits.is_empty() {
             self.bits.clear();
         }
@@ -1248,6 +1270,7 @@ impl ArgPassed {
     #[allow(clippy::inline_always)]
     pub(crate) fn take_owned(&mut self) -> Vec<bool> {
         self.prefix_true = 0;
+        self.total_len = 0;
         std::mem::take(&mut self.bits)
     }
 }
@@ -1258,6 +1281,7 @@ impl From<Vec<bool>> for ArgPassed {
     fn from(bits: Vec<bool>) -> Self {
         ArgPassed {
             prefix_true: 0,
+            total_len: 0,
             bits,
         }
     }
@@ -1269,7 +1293,7 @@ impl std::ops::Deref for ArgPassed {
     #[allow(clippy::inline_always)]
     fn deref(&self) -> &[bool] {
         if self.bits.is_empty() {
-            &ALL_PASSED_TRUE[..self.prefix_true]
+            &PASSED_TABLE[self.prefix_true][..self.total_len]
         } else {
             &self.bits
         }
@@ -1296,28 +1320,31 @@ pub struct Args {
 }
 
 impl Args {
-    /// Constructs a zero-allocation stack `Args` borrowing `slots[0..n]`
-    /// directly from `ExecuteData` (`ZEND_CALL_ARG`).
+    /// Constructs a zero-allocation stack `Args` borrowing `slots[0..total]`
+    /// directly from `ExecuteData` (`ZEND_CALL_ARG`), with `0..passed` marked
+    /// passed and `passed..total` marked as filled defaults.
     ///
     /// # Safety
-    /// `slots..slots.add(n)` must remain valid for the lifetime of this `Args`,
-    /// and `n <= ALL_PASSED_TRUE.len()`.
+    /// `slots..slots.add(total)` must remain valid for the lifetime of this
+    /// `Args`, and `passed <= total <= 16`.
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub(crate) unsafe fn borrowed_on_stack(
         slots: *const Value,
-        n: usize,
+        passed: usize,
+        total: usize,
         func: Rc<Builtin>,
     ) -> Self {
-        debug_assert!(n <= ALL_PASSED_TRUE.len());
+        debug_assert!(passed <= total && total <= 16);
         Args {
             values: ArgValues {
                 borrowed_ptr: slots,
-                borrowed_len: n,
+                borrowed_len: total,
                 owned: Vec::new(),
             },
             passed: ArgPassed {
-                prefix_true: n,
+                prefix_true: passed,
+                total_len: total,
                 bits: Vec::new(),
             },
             named: Vec::new(),

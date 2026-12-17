@@ -119,11 +119,20 @@ pub(crate) fn closure_call_is_own(o: &Obj, this: Option<&Obj>, scope: Option<&Rc
 /// protocol's).
 pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     let data = object::data(o);
-    if data.class.lc_name.as_bytes() != b"closure" {
+    if data.class.internal != crate::class::InternalKind::Closure {
         return None;
     }
     let internal = data.internal.try_borrow().ok()?;
     let d = internal.as_ref()?.downcast_ref::<ClosureData>()?;
+    if let Some(copy) = d.zend.0.get() {
+        let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
+        let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
+        let called = d
+            .called
+            .as_ref()
+            .map_or(0, crate::zend_execute::called_scope_word);
+        return Some(ZendClosureCall { oa, this, called });
+    }
     if d.fake || d.magic_name.is_some() {
         return None;
     }
@@ -131,39 +140,34 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     // (A generator's closure too: its generator holds the closure,
     // `ZEND_GENERATOR_CREATE`.)
     let base = u.code.zend.get()?;
-    let copy = match d.zend.0.get() {
-        Some(c) => c,
-        None => {
-            // SAFETY: a bitwise copy whose borrowed fields are never
-            // released (`ManuallyDrop`); the declaration's op array lives
-            // as long as the closure's function, which the closure holds.
-            let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
-            let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
-            let same_scope = scope_lc == base.scope_lc;
-            // SAFETY: the copy's fields replaced without releasing the
-            // declaration's (`ptr::write`).
-            unsafe {
-                if !same_scope {
-                    std::ptr::write(&raw mut oa.scope_lc, scope_lc);
-                    let cache: Box<[std::cell::Cell<usize>]> =
-                        base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
-                    std::ptr::write(&raw mut oa.cache, cache);
-                }
-            }
-            oa.statics_of = std::ptr::null();
-            // (Its scope found again: it may not be the declaration's.)
-            oa.scope_ptr = std::cell::Cell::new(0);
-            oa.closure_data = std::ptr::from_ref(d);
-            oa.closure_obj = crate::zend_execute::obj_word(o);
-            let made = Box::new(ClosureOpArray {
-                oa,
-                own_scope: !same_scope,
-                own_cache: !same_scope,
-            });
-            let _ = d.zend.0.set(made);
-            d.zend.0.get()?
+    // SAFETY: a bitwise copy whose borrowed fields are never
+    // released (`ManuallyDrop`); the declaration's op array lives
+    // as long as the closure's function, which the closure holds.
+    let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
+    let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
+    let same_scope = scope_lc == base.scope_lc;
+    // SAFETY: the copy's fields replaced without releasing the
+    // declaration's (`ptr::write`).
+    unsafe {
+        if !same_scope {
+            std::ptr::write(&raw mut oa.scope_lc, scope_lc);
+            let cache: Box<[std::cell::Cell<usize>]> =
+                base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
+            std::ptr::write(&raw mut oa.cache, cache);
         }
-    };
+    }
+    oa.statics_of = std::ptr::null();
+    // (Its scope found again: it may not be the declaration's.)
+    oa.scope_ptr = std::cell::Cell::new(0);
+    oa.closure_data = std::ptr::from_ref(d);
+    oa.closure_obj = crate::zend_execute::obj_word(o);
+    let made = Box::new(ClosureOpArray {
+        oa,
+        own_scope: !same_scope,
+        own_cache: !same_scope,
+    });
+    let _ = d.zend.0.set(made);
+    let copy = d.zend.0.get()?;
     let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
     let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
     let called = d
