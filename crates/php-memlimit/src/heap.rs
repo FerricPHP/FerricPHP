@@ -1047,8 +1047,12 @@ impl Heap {
         // SAFETY: forwarded contract.
         let used = unsafe { self.used_pages() };
         let gc_chunks = self.gc_chunks.load(Relaxed);
-        if gc_chunks > 0
-            && self.chunks() <= gc_chunks.saturating_add(GC_SLACK_CHUNKS)
+        // Before the first collection (`gc_chunks == 0`, `gc_pages == 0`), a
+        // fresh worker thread still gets the same steady-state slack budget
+        // (`1 + GC_SLACK_CHUNKS` chunks, `GC_SLACK_PAGES` pages) so normal
+        // requests never pay a multi-million-instruction free-list walk.
+        let base_chunks = if gc_chunks == 0 { 1 } else { gc_chunks };
+        if self.chunks() <= base_chunks.saturating_add(GC_SLACK_CHUNKS)
             && used <= self.gc_pages.load(Relaxed).saturating_add(GC_SLACK_PAGES)
         {
             return 0;
@@ -1755,19 +1759,11 @@ mod tests {
                 unsafe { heap.free(p, bin, true) };
             }
         };
-        // Nothing collected yet: the first request end collects.
+        // A small first request within the steady-state slack stays listed
+        // without walking free lists.
         let small = alloc_runs(2);
         free_all(&small);
         // SAFETY: this thread owns `heap`.
-        assert_eq!(
-            unsafe { heap.gc_at_request_end(&System) },
-            2 * pages * PAGE_SIZE
-        );
-        assert!(free_list(&heap, bin).is_empty());
-        // A request within the slack: its blocks stay listed.
-        let small = alloc_runs(2);
-        free_all(&small);
-        // SAFETY: as above.
         assert_eq!(unsafe { heap.gc_at_request_end(&System) }, 0);
         assert_eq!(free_list(&heap, bin).len(), 2 * per_run);
         // The next request takes them before it carves a run.
@@ -1785,6 +1781,12 @@ mod tests {
         assert_eq!(freed, runs * pages * PAGE_SIZE);
         assert!(free_list(&heap, bin).is_empty());
         assert_eq!(heap.chunks(), 1);
+        // After a collection, another small request within slack stays listed.
+        let small2 = alloc_runs(2);
+        free_all(&small2);
+        // SAFETY: as above.
+        assert_eq!(unsafe { heap.gc_at_request_end(&System) }, 0);
+        assert_eq!(free_list(&heap, bin).len(), 2 * per_run);
     }
 
     #[test]

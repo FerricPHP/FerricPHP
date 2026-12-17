@@ -829,26 +829,26 @@ unsafe fn dup_packed_elements(
     }
 }
 
-/// Copies `n` hash buckets (32 bytes each) from `src` to `dst` in a single
-/// pass while raising value (and, when `STR_KEYS`, key) refcounts.
+/// Raises refcounts on `n` already-copied hash buckets in `dst`, reading
+/// type tags, refcount pointers, and key words from `src` to avoid
+/// store-to-load forwarding stalls right after `memcpy`.
 #[inline(always)]
-unsafe fn dup_hash_elements<const STR_KEYS: bool>(
+unsafe fn dup_hash_counts<const STR_KEYS: bool>(
     src: *const u8,
     dst: *mut u8,
     n: usize,
     source: *const HashTable,
 ) {
-    // SAFETY: `src` holds `n` initialised 32-byte buckets; `dst` is non-overlapping.
+    // SAFETY: the caller copied `n` initialised 32-byte buckets from `src` to `dst`.
     unsafe {
-        let end = dst.add(n * 32);
+        let end = src.add(n * 32);
         let mut s = src;
         let mut d = dst;
-        while d != end {
-            ptr::copy_nonoverlapping(s, d, 32);
+        while s != end {
             let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
             if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                 if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, source) {
-                    // Unwrapped lone reference already copied its target.
+                    // Unwrapped lone reference already copied its target into `d`.
                 } else {
                     let rc = s.cast::<*mut u32>().read();
                     *rc = (*rc).wrapping_add(1);
@@ -5405,22 +5405,11 @@ impl HashTable {
                     next_free: self.next_free,
                 });
                 let n = self.used as usize;
-                // Copy hash heads inline for the commonest small capacities
-                // (avoiding a libc `memcpy` call), then copy + addref buckets
-                // in a single pass.
-                if heads == 32 {
-                    p.cast::<[u64; 4]>()
-                        .write(src.sub(32).cast::<[u64; 4]>().read());
-                } else if heads == 64 {
-                    p.cast::<[u64; 8]>()
-                        .write(src.sub(64).cast::<[u64; 8]>().read());
-                } else {
-                    ptr::copy_nonoverlapping(src.sub(heads), p, heads);
-                }
+                ptr::copy_nonoverlapping(src.sub(heads), p, heads + n * 32);
                 if self.flags & STATIC_KEYS != 0 {
-                    dup_hash_elements::<false>(src, dst, n, source);
+                    dup_hash_counts::<false>(src, dst, n, source);
                 } else {
-                    dup_hash_elements::<true>(src, dst, n, source);
+                    dup_hash_counts::<true>(src, dst, n, source);
                 }
                 if unexpected(self.flags & INDEX_RESET != 0) {
                     // The heads copied are all empty: the copy's are linked.
