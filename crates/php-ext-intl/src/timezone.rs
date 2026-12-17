@@ -280,6 +280,19 @@ fn get_windows_id(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn get_id_for_windows_id(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
+    if let Some(php_runtime::Kind::Str(win)) = a.values.first().map(Value::kind) {
+        let reg_bytes: Option<Option<&[u8]>> = match a.values.get(1).map(Value::kind) {
+            None | Some(php_runtime::Kind::Null) => Some(None),
+            Some(php_runtime::Kind::Str(r)) => Some(Some(r.as_bytes())),
+            _ => None,
+        };
+        if let Some(reg) = reg_bytes {
+            let mut buf = [0u8; 128];
+            if let Some(n) = lib::id_for_windows_id_ascii(win.as_bytes(), reg, &mut buf) {
+                return Ok(Value::Str(php_runtime::ZStr::from(&buf[..n])));
+            }
+        }
+    }
     let region = a.opt(1).map(|v| match v.into_owned() {
         Owned::Str(z) => text(&z),
         _ => String::new(),

@@ -155,4 +155,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     // (String functions past the strings group's size.)
     (b"addcslashes", super::strings::addcslashes),
     (b"convert_uuencode", super::strings::convert_uuencode),
+    (b"unpack", super::text::unpack),
 ];

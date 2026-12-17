@@ -314,11 +314,17 @@ fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         length = ((slen - from) + length).max(0);
     }
     if from > slen || length == 0 {
-        return Some(Value::Str(ZStr::from("")));
+        return Some(Value::Str(ZStr::empty()));
     }
     let from = usize::try_from(from).ok()?;
     let length = usize::try_from(length).ok()?;
-    let (lo, hi) = php_mbstring::codecs::utf8::cut_utf8_range(sb, from, length);
+    let (lo, hi) = if sb.is_ascii() {
+        let lo = from.min(sb.len());
+        let hi = lo.saturating_add(length).min(sb.len());
+        (lo, hi)
+    } else {
+        php_mbstring::codecs::utf8::cut_utf8_range(sb, from, length)
+    };
     if lo == 0 && hi == sb.len() {
         return Some(Value::Str(s.clone()));
     }
@@ -327,6 +333,72 @@ fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         cut.mark_valid_utf8();
     }
     Some(Value::Str(cut))
+}
+
+/// `unpack(string $format, string $string, int $offset = 0)` for a single
+/// scalar format code directly without `Args` framing or packed→hash resize.
+pub(super) fn unpack(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (fmt, data, off) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(f), Kind::Str(d)] => (f.as_bytes(), d.as_bytes(), 0i64),
+        [Kind::Str(f), Kind::Str(d), Kind::Int(o)] => (f.as_bytes(), d.as_bytes(), *o),
+        _ => return None,
+    };
+    if fmt.len() != 1 || off < 0 {
+        return None;
+    }
+    let off_u = usize::try_from(off).ok()?;
+    if off_u > data.len() {
+        return None;
+    }
+    let s = &data[off_u..];
+    let val = match fmt[0] {
+        b'c' if !s.is_empty() =>
+        {
+            #[allow(clippy::cast_possible_wrap)]
+            Value::Int(i64::from(s[0] as i8))
+        }
+        b'C' if !s.is_empty() => Value::Int(i64::from(s[0])),
+        b's' if s.len() >= 2 => Value::Int(i64::from(i16::from_le_bytes([s[0], s[1]]))),
+        b'S' | b'v' if s.len() >= 2 => Value::Int(i64::from(u16::from_le_bytes([s[0], s[1]]))),
+        b'n' if s.len() >= 2 => Value::Int(i64::from(u16::from_be_bytes([s[0], s[1]]))),
+        b'i' | b'l' if s.len() >= 4 => {
+            Value::Int(i64::from(i32::from_le_bytes([s[0], s[1], s[2], s[3]])))
+        }
+        b'I' | b'L' | b'V' if s.len() >= 4 => {
+            Value::Int(i64::from(u32::from_le_bytes([s[0], s[1], s[2], s[3]])))
+        }
+        b'N' if s.len() >= 4 => {
+            Value::Int(i64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]])))
+        }
+        b'q' | b'Q' | b'P' if s.len() >= 8 => {
+            let b = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
+            #[allow(clippy::cast_possible_wrap)]
+            Value::Int(u64::from_le_bytes(b) as i64)
+        }
+        b'J' if s.len() >= 8 => {
+            let b = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
+            #[allow(clippy::cast_possible_wrap)]
+            Value::Int(u64::from_be_bytes(b) as i64)
+        }
+        b'f' | b'g' if s.len() >= 4 => {
+            Value::Float(f64::from(f32::from_le_bytes([s[0], s[1], s[2], s[3]])))
+        }
+        b'G' if s.len() >= 4 => {
+            Value::Float(f64::from(f32::from_be_bytes([s[0], s[1], s[2], s[3]])))
+        }
+        b'd' | b'e' if s.len() >= 8 => {
+            let b = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
+            Value::Float(f64::from_le_bytes(b))
+        }
+        b'E' if s.len() >= 8 => {
+            let b = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
+            Value::Float(f64::from_be_bytes(b))
+        }
+        _ => return None,
+    };
+    let mut table = php_runtime::HashTable::with_capacity_mixed(1);
+    table.insert_int(1, val);
+    Some(Value::Array(php_runtime::ZArray::from_table(table)))
 }
 
 pub(super) const ENTRIES: &[Entry] = &[

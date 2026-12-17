@@ -41,7 +41,7 @@ use php_gmp::{php as gmp, GmpError, Mpz};
 use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use php_vm::ext::{Args, Extension, ModuleBuilder, Throw, VmResult};
-use php_vm::object::{has_internal, internal};
+use php_vm::object::{has_internal, internal_ref};
 use php_vm::Vm;
 
 /// The `gmp` extension.
@@ -64,16 +64,16 @@ pub(crate) fn is_gmp(o: &Obj) -> bool {
 
 /// The number held by a `GMP` object.
 pub(crate) fn mpz_of(o: &Obj) -> Option<Mpz> {
-    internal::<GmpState, _>(o, |s| s.0.clone())
+    internal_ref::<GmpState, _>(o, |s| s.0.clone())
 }
 
-/// Wraps `m` in a new `GMP` object.
+/// Wraps `m` in a new `GMP` object with `GmpState` stored inline in a single
+/// `NativeBlock<GmpState>` allocation (no `ObjectExtra`, no `Box<dyn Any>`).
 pub(crate) fn new_gmp(vm: &mut Vm, m: Mpz) -> VmResult<Value> {
     let Some(class) = vm.find_class(b"GMP") else {
         return Err(vm.throw("Error", "Class \"GMP\" not found"));
     };
-    let o = vm.new_object(&class)?;
-    php_vm::object::set_internal(&o, GmpState(m));
+    let o = php_vm::object::new_native_object(class, GmpState(m), false);
     Ok(Value::Object(o))
 }
 

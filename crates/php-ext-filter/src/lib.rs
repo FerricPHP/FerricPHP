@@ -450,7 +450,18 @@ fn filter_input_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn filter_has_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (ty, name) = (a.int(0), a.str(1));
+    let ty = match a.values.first().map(Value::kind) {
+        Some(php_runtime::Kind::Int(i)) => *i,
+        _ => a.int(0),
+    };
+    let name_owned;
+    let name_bytes: &[u8] = match a.values.get(1).map(Value::kind) {
+        Some(php_runtime::Kind::Str(s)) => s.as_bytes(),
+        _ => {
+            name_owned = a.str(1);
+            name_owned.as_bytes()
+        }
+    };
     // GET, POST and COOKIE are the request's own: no auto-global to
     // create or look for, and the stored arrays are read where they are.
     if matches!(
@@ -462,7 +473,7 @@ fn filter_has_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let found = INPUTS.with(|i| {
             i.borrow()
                 .as_ref()
-                .map(|inputs| php_filter::filter_has_var(inputs, ty, name.as_bytes()))
+                .map(|inputs| php_filter::filter_has_var(inputs, ty, name_bytes))
         });
         return match found {
             Some(r) => r.map(Value::Bool).map_err(|e| rt_throw(vm, e)),
@@ -471,7 +482,7 @@ fn filter_has_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let inputs = inputs(vm, ty);
     run(vm, |_| {
-        php_filter::filter_has_var(&inputs, ty, name.as_bytes()).map(Value::Bool)
+        php_filter::filter_has_var(&inputs, ty, name_bytes).map(Value::Bool)
     })
 }
 

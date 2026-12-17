@@ -405,6 +405,61 @@ fn mb_substr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn mb_strcut(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    if let (Some(Kind::Str(s)), Some(Kind::Int(start))) = (
+        a.values.first().map(Value::kind),
+        a.values.get(1).map(Value::kind),
+    ) {
+        let len_opt = match a.values.get(2).map(Value::kind) {
+            None | Some(Kind::Null) => Some(None),
+            Some(Kind::Int(l)) => Some(Some(*l)),
+            _ => None,
+        };
+        let enc_opt = match a.values.get(3).map(Value::kind) {
+            None | Some(Kind::Null) => Some(None),
+            Some(Kind::Str(e)) => Some(Some(e)),
+            _ => None,
+        };
+        if let (Some(len), Some(enc)) = (len_opt, enc_opt) {
+            if is_utf8_arg(enc) {
+                let sb = s.as_bytes();
+                let slen = i64::try_from(sb.len()).unwrap_or(i64::MAX);
+                let mut from = *start;
+                let mut length = len.unwrap_or(slen);
+                if from < 0 {
+                    from = (slen + from).max(0);
+                }
+                if length < 0 {
+                    length = ((slen - from) + length).max(0);
+                }
+                if from > slen || length == 0 {
+                    return Ok(Value::Str(ZStr::empty()));
+                }
+                let from = usize::try_from(from).unwrap_or(0);
+                let length = usize::try_from(length).unwrap_or(0);
+                let sb_len = sb.len();
+                let (lo, hi) = if sb.is_ascii() {
+                    let lo = from.min(sb_len);
+                    let hi = lo.saturating_add(length).min(sb_len);
+                    (lo, hi)
+                } else {
+                    php_mbstring::codecs::utf8::cut_utf8_range(sb, from, length)
+                };
+                let out = if lo == 0 && hi == sb_len {
+                    Value::Str(s.clone())
+                } else {
+                    let cut = ZStr::from(&sb[lo..hi]);
+                    if s.is_valid_utf8() {
+                        cut.mark_valid_utf8();
+                    }
+                    Value::Str(cut)
+                };
+                if sb_len <= LARGE {
+                    return Ok(out);
+                }
+                return mem::result(vm, mem::zstr(sb_len), out);
+            }
+        }
+    }
     let (s, start, len, enc) = (a.str(0), a.int(1), opt_int(a, 2), opt_str(a, 3));
     if is_utf8_arg(enc.as_ref()) {
         let sb = s.as_bytes();
@@ -418,7 +473,7 @@ fn mb_strcut(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             length = ((slen - from) + length).max(0);
         }
         if from > slen || length == 0 {
-            return Ok(Value::Str(ZStr::from("")));
+            return Ok(Value::Str(ZStr::empty()));
         }
         let from = usize::try_from(from).unwrap_or(0);
         let length = usize::try_from(length).unwrap_or(0);
@@ -433,6 +488,9 @@ fn mb_strcut(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             Value::Str(cut)
         };
+        if sb_len <= LARGE {
+            return Ok(out);
+        }
         return mem::result(vm, mem::zstr(sb_len), out);
     }
     // Encodings without a length table are cut through a filter chain into

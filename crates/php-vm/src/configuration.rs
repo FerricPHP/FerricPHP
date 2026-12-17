@@ -21,6 +21,9 @@ impl Vm {
         if let Some(configuration) = &self.configuration {
             return configuration.get_bytes(name).map(configuration_value);
         }
+        if let Ok(s) = std::str::from_utf8(name) {
+            return self.ini.config_value(s).map(|v| Value::Str(ZStr::from(v)));
+        }
         let name = String::from_utf8_lossy(name);
         self.ini
             .config_value(&name)
@@ -32,7 +35,7 @@ fn configuration_value(value: &IniValue) -> Value {
     match value {
         IniValue::Scalar(IniScalar::Str(s)) => Value::Str(ZStr::from(s.as_slice())),
         IniValue::Scalar(IniScalar::Bool(true)) => Value::Str(ZStr::from("1")),
-        IniValue::Scalar(IniScalar::Bool(false) | IniScalar::Null) => Value::Str(ZStr::from("")),
+        IniValue::Scalar(IniScalar::Bool(false) | IniScalar::Null) => Value::Str(ZStr::empty()),
         IniValue::Scalar(other) => Value::Str(ZStr::from(other.to_bytes())),
         IniValue::Array(map) => {
             let mut table = HashTable::new();

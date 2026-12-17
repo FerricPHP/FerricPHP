@@ -88,11 +88,19 @@ fn gmp_init(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn gmp_import(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let r = gmp::gmp_import(
-        a.str(0).as_bytes(),
-        int_or(a, 1, 1),
-        int_or(a, 2, gmp::DEFAULT_IMPORT_EXPORT_FLAGS),
-    );
+    let r = if let Some(Kind::Str(s)) = a.values.first().map(Value::kind) {
+        gmp::gmp_import(
+            s.as_bytes(),
+            int_or(a, 1, 1),
+            int_or(a, 2, gmp::DEFAULT_IMPORT_EXPORT_FLAGS),
+        )
+    } else {
+        gmp::gmp_import(
+            a.str(0).as_bytes(),
+            int_or(a, 1, 1),
+            int_or(a, 2, gmp::DEFAULT_IMPORT_EXPORT_FLAGS),
+        )
+    };
     gmp_result(vm, "gmp_import", r)
 }
 

@@ -372,6 +372,61 @@ pub fn id_for_windows_id(winid: &[u16], region: Option<&str>) -> Result<Vec<u16>
     })
 }
 
+/// Zero-allocation stack fast path for `ucal_getTimeZoneIDForWindowsID()`
+/// when `win` is short ASCII and the returned IANA timezone ID is ASCII.
+/// Returns `Some(Ok(n))` with `out[..n]` populated, or `None` to fall back
+/// to the general path (which handles non-ASCII, errors, and empty results).
+pub fn id_for_windows_id_ascii(
+    win: &[u8],
+    region: Option<&[u8]>,
+    out: &mut [u8; 128],
+) -> Option<usize> {
+    if win.len() > 128 || !win.is_ascii() {
+        return None;
+    }
+    let mut reg_buf = [0u8; 64];
+    let reg_ptr = match region {
+        None => std::ptr::null(),
+        Some(r) => {
+            if r.len() >= reg_buf.len() || r.contains(&0) {
+                return None;
+            }
+            reg_buf[..r.len()].copy_from_slice(r);
+            reg_buf[r.len()] = 0;
+            reg_buf.as_ptr().cast()
+        }
+    };
+    let mut u_win = [0u16; 128];
+    for (dst, &b) in u_win.iter_mut().zip(win) {
+        *dst = u16::from(b);
+    }
+    let mut u_out = [0u16; 128];
+    let mut status = UErrorCode::ZERO;
+    // SAFETY: `u_win` has `win.len()` elements, `reg_ptr` is null or NUL-terminated,
+    // and `u_out` has room for 128 UTF-16 code units.
+    let len = unsafe {
+        ffi::ucal_getTimeZoneIDForWindowsID(
+            u_win.as_ptr(),
+            win.len() as i32,
+            reg_ptr,
+            u_out.as_mut_ptr(),
+            128,
+            &mut status,
+        )
+    };
+    if status.is_failure() || len <= 0 || len > 128 {
+        return None;
+    }
+    let n = len as usize;
+    for (&u, dst) in u_out[..n].iter().zip(out.iter_mut()) {
+        if u >= 0x80 {
+            return None;
+        }
+        *dst = u as u8;
+    }
+    Some(n)
+}
+
 /// `ucal_getTZDataVersion()`.
 pub fn tz_data_version() -> Result<String, UErrorCode> {
     let mut st = UErrorCode::ZERO;
