@@ -830,6 +830,33 @@ unsafe fn operand<const T: u8>(
     }
 }
 
+/// Runtime-typed operand lookup for shared cold/slow helpers.
+#[inline(always)]
+unsafe fn operand_dyn(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    ty: u8,
+    node: u32,
+) -> *mut Value {
+    // SAFETY: `node` is an operand of `opline` of type `ty`.
+    unsafe {
+        if ty == IS_CONST {
+            rt_constant(opline, node).cast_mut()
+        } else {
+            ex_var(ex, node)
+        }
+    }
+}
+
+/// Runtime-typed `FREE_OP` for shared cold/slow helpers.
+#[inline(always)]
+unsafe fn free_op_dyn(ty: u8, p: *mut Value) {
+    if ty & (IS_TMP_VAR | IS_VAR) != 0 {
+        // SAFETY: `p` is a live temporary operand slot.
+        unsafe { drop(ptr::replace(p, Value::UNDEF)) };
+    }
+}
+
 /// `zval_undefined_cv`: the "Undefined variable" warning of compiled
 /// variable `var` of the frame, unless an exception is pending.
 #[cold]
@@ -8100,14 +8127,31 @@ unsafe fn zend_isset_isempty_prop_handler<
                 }
             }
         }
+        let r = isset_isempty_prop_slow(vm, ex, opline, EMPTY)?;
+        smart_branch::<SB>(ex, opline, r)
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn isset_isempty_prop_slow(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    empty: bool,
+) -> VmResult<bool> {
+    // SAFETY: the op's operands.
+    unsafe {
         (*ex).opline = opline.cast();
-        let cp = if T1 == IS_UNUSED {
+        let t1 = (*opline).op1_type;
+        let t2 = (*opline).op2_type;
+        let cp = if t1 == IS_UNUSED {
             ptr::null_mut()
         } else {
-            operand::<T1>(ex, opline, (*opline).op1)
+            operand_dyn(ex, opline, t1, (*opline).op1)
         };
-        let np = operand::<T2>(ex, opline, (*opline).op2);
-        let c = if T1 == IS_UNUSED {
+        let np = operand_dyn(ex, opline, t2, (*opline).op2);
+        let c = if t1 == IS_UNUSED {
             frame_this(ex).map_or(Value::Null, |o| Value::Object(o.clone()))
         } else {
             (*cp).deref()
@@ -8115,7 +8159,7 @@ unsafe fn zend_isset_isempty_prop_handler<
         // `GET_OP2_ZVAL_PTR(BP_VAR_R)`: an undefined name warned about
         // first; then a container that is no object answers without the
         // name read as a string (`isset_object_finish`).
-        let undef_name = T2 == IS_CV && (*np).is_undef();
+        let undef_name = t2 == IS_CV && (*np).is_undef();
         if undef_name {
             zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
         }
@@ -8131,15 +8175,15 @@ unsafe fn zend_isset_isempty_prop_handler<
                     }
                 };
                 // Its answer is `isset()`'s or `empty()`'s.
-                name.and_then(|name| vm.has_property(&o, &name, EMPTY))
+                name.and_then(|name| vm.has_property(&o, &name, empty))
             }
-            None => Ok(EMPTY),
+            None => Ok(empty),
         };
-        if T1 != IS_UNUSED {
-            free_op::<T1>(cp);
+        if t1 != IS_UNUSED {
+            free_op_dyn(t1, cp);
         }
-        free_op::<T2>(np);
-        smart_branch::<SB>(ex, opline, r?)
+        free_op_dyn(t2, np);
+        r
     }
 }
 
@@ -12044,7 +12088,7 @@ unsafe fn zend_long_op_handler<const T1: u8, const T2: u8, const OPC: u8>(
 /// stored.
 #[inline(always)]
 unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool, const SB: u8>(
-    vm: &mut Vm,
+    _vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
@@ -12052,27 +12096,76 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
     unsafe {
         let op1 = operand::<T1>(ex, opline, (*opline).op1);
         let op2 = operand::<T2>(ex, opline, (*opline).op2);
-        // `GET_OPn_ZVAL_PTR_DEREF(BP_VAR_R)`: an undefined variable warned
-        // about (cold path).
-        if php_runtime::hint::unexpected(
-            (T1 == IS_CV && (*op1).is_undef()) || (T2 == IS_CV && (*op2).is_undef()),
-        ) {
-            is_identical_undef::<T1, T2>(vm, ex, opline, op1, op2)?;
+        // Zero-call leaf fast path for `===` / `!==`: handles all defined
+        // scalar / pointer-identity comparisons without spilling registers or
+        // duplicating slow/drop/error paths across 40 monomorphizations.
+        if !(T1 == IS_CV && (*op1).is_undef())
+            && !(T2 == IS_CV && (*op2).is_undef())
+            && can_free_op_leaf::<T1>(op1)
+            && can_free_op_leaf::<T2>(op2)
+        {
+            let a = zval_deref(op1).cast_const();
+            let b = zval_deref(op2).cast_const();
+            let ta = (*a).ty();
+            let tb = (*b).ty();
+            let fast = if ta != tb {
+                Some(false)
+            } else if ta <= ty::TRUE {
+                Some(true)
+            } else if ta == ty::LONG || ta == ty::OBJECT || ta == ty::RESOURCE {
+                Some(ptr::read(a.cast::<u64>()) == ptr::read(b.cast::<u64>()))
+            } else if ta == ty::DOUBLE {
+                #[allow(clippy::float_cmp)]
+                Some(ptr::read(a.cast::<f64>()) == ptr::read(b.cast::<f64>()))
+            } else if ptr::read(a.cast::<u64>()) == ptr::read(b.cast::<u64>()) {
+                Some(true)
+            } else {
+                None
+            };
+            if let Some(r) = fast {
+                free_op_leaf::<T1>(op1);
+                free_op_leaf::<T2>(op2);
+                return smart_branch::<SB>(ex, opline, r != NOT);
+            }
+        }
+        Ok(Flow::Tail(tc_cold::<IdenticalSlow<NOT, SB>> as Handler))
+    }
+}
+
+/// Shared cold path for [`zend_is_identical_handler`]: undef CVs, distinct-ptr
+/// strings/arrays, and temp operands that need full drop / destructor polling.
+#[inline(always)]
+unsafe fn zend_is_identical_slow_handler<const NOT: bool, const SB: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands and result slot.
+    unsafe {
+        let t1 = (*opline).op1_type;
+        let t2 = (*opline).op2_type;
+        let op1 = operand_dyn(ex, opline, t1, (*opline).op1);
+        let op2 = operand_dyn(ex, opline, t2, (*opline).op2);
+        if (t1 == IS_CV && (*op1).is_undef()) || (t2 == IS_CV && (*op2).is_undef()) {
+            (*ex).opline = opline.cast();
+            if t1 == IS_CV && (*op1).is_undef() {
+                zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+            }
+            if t2 == IS_CV && (*op2).is_undef() {
+                zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+            }
         }
         let null = Value::Null;
-        let a = if T1 == IS_CV && php_runtime::hint::unexpected((*op1).is_undef()) {
+        let a = if t1 == IS_CV && (*op1).is_undef() {
             ptr::from_ref(&null)
         } else {
             zval_deref(op1).cast_const()
         };
-        let b = if T2 == IS_CV && php_runtime::hint::unexpected((*op2).is_undef()) {
+        let b = if t2 == IS_CV && (*op2).is_undef() {
             ptr::from_ref(&null)
         } else {
             zval_deref(op2).cast_const()
         };
-        // `fast_is_identical_function` (`Zend/zend_operators.h`): inline
-        // type-tag and scalar/pointer-identity checks; only non-identical-ptr
-        // arrays and distinct-word strings call out.
         let ta = (*a).ty();
         let tb = (*b).ty();
         let r: php_runtime::RtResult<bool> = if ta != tb {
@@ -12095,15 +12188,13 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
         } else {
             is_identical_slow(&*a, &*b)
         };
-        // `FREE_OP1()`, `FREE_OP2()`: a released object's destructor runs
-        // in this op, before the branch.
         let mut freed = false;
-        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+        if t1 & (IS_TMP_VAR | IS_VAR) != 0 {
             let v = ptr::replace(op1, Value::UNDEF);
             freed |= matches!(v.ty(), ty::ARRAY | ty::OBJECT | ty::RESOURCE);
             zval_ptr_dtor(v);
         }
-        if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+        if t2 & (IS_TMP_VAR | IS_VAR) != 0 {
             let v = ptr::replace(op2, Value::UNDEF);
             freed |= matches!(v.ty(), ty::ARRAY | ty::OBJECT | ty::RESOURCE);
             zval_ptr_dtor(v);
@@ -12120,28 +12211,6 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
             poll_destructors(vm)?;
         }
         smart_branch::<SB>(ex, opline, r != NOT)
-    }
-}
-
-#[cold]
-#[inline(never)]
-unsafe fn is_identical_undef<const T1: u8, const T2: u8>(
-    vm: &mut Vm,
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-    op1: *mut Value,
-    op2: *mut Value,
-) -> VmResult<()> {
-    // SAFETY: caller verified at least one CV is undef.
-    unsafe {
-        (*ex).opline = opline.cast();
-        if T1 == IS_CV && (*op1).is_undef() {
-            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
-        }
-        if T2 == IS_CV && (*op2).is_undef() {
-            zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
-        }
-        Ok(())
     }
 }
 
@@ -12430,8 +12499,21 @@ unsafe fn zend_concat_handler<const T1: u8, const T2: u8>(
             ptr::write(ex_var(ex, (*opline).result), r);
             return next(opline);
         }
-        // A string and a long (`smart_str_append_long`): the long's digits
-        // appended, one new string.
+        concat_slow::<T1, T2>(vm, ex, opline, op1, op2)
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn concat_slow<const T1: u8, const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    op1: *mut Value,
+    op2: *mut Value,
+) -> Body {
+    // SAFETY: the op's operands and result slot.
+    unsafe {
         let digits = |p: *mut Value| {
             let mut buf = [0u8; 20];
             let mut i = buf.len();
@@ -15487,6 +15569,14 @@ impl<const T1: u8, const T2: u8, const NOT: bool, const SB: u8> OpBody
         unsafe { zend_is_identical_handler::<T1, T2, NOT, SB>(vm, ex, opline) }
     }
 }
+struct IdenticalSlow<const NOT: bool, const SB: u8>;
+impl<const NOT: bool, const SB: u8> OpBody for IdenticalSlow<NOT, SB> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_is_identical_slow_handler::<NOT, SB>(vm, ex, opline) }
+    }
+}
 struct JmpzEx<const T1: u8, const Z: bool>;
 impl<const T1: u8, const Z: bool> OpBody for JmpzEx<T1, Z> {
     #[inline(always)]
@@ -16356,6 +16446,17 @@ impl<const T1: u8, const T2: u8, const EMPTY: bool, const SB: u8> OpBody
         unsafe { zend_isset_isempty_prop_handler::<T1, T2, EMPTY, SB>(vm, ex, opline) }
     }
 }
+struct IssetIsemptyPropCold<const EMPTY: bool, const SB: u8>;
+impl<const EMPTY: bool, const SB: u8> OpBody for IssetIsemptyPropCold<EMPTY, SB> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe {
+            let r = isset_isempty_prop_slow(vm, ex, opline, EMPTY)?;
+            smart_branch::<SB>(ex, opline, r)
+        }
+    }
+}
 struct AssignObj<const T1: u8, const T3: u8>;
 impl<const T1: u8, const T3: u8> OpBody for AssignObj<T1, T3> {
     #[inline(always)]
@@ -16794,7 +16895,7 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimFuncArg<T1, T2> {
                 if T1 == IS_CONST || T1 == IS_TMP_VAR {
                     return zend_use_tmp_in_write_context::<T1, T2>(vm, ex, opline);
                 }
-                Ok(Flow::Tail(tc::<FetchDimW<T1, T2, false>> as Handler))
+                Ok(Flow::Tail(tc_cold::<FetchDimW<T1, T2, false>> as Handler))
             } else if T1 == IS_CV {
                 Ok(Flow::Tail(tc::<FetchDim<IS_CV, T2, DIM_R>> as Handler))
             } else if T1 == IS_CONST {
@@ -16818,7 +16919,7 @@ impl<const T1: u8> OpBody for FetchDimFuncArgAppend<T1> {
                 if T1 == IS_CONST || T1 == IS_TMP_VAR {
                     return zend_use_tmp_in_write_context::<T1, IS_UNUSED>(vm, ex, opline);
                 }
-                return Ok(Flow::Tail(tc::<FetchDimW<T1, IS_UNUSED, false>> as Handler));
+                return Ok(Flow::Tail(tc_cold::<FetchDimW<T1, IS_UNUSED, false>> as Handler));
             }
             (*ex).opline = opline.cast();
             let t = vm.throw_error("Error", "Cannot use [] for reading");
@@ -16855,7 +16956,7 @@ impl<const T1: u8, const T2: u8> OpBody for FetchObjFuncArg<T1, T2> {
         unsafe {
             // `ZEND_FETCH_OBJ_FUNC_ARG`: `ZEND_FETCH_OBJ_W` or `_R`.
             if func_arg_by_ref(ex) {
-                Ok(Flow::Tail(tc::<FetchObjW<T1, T2, false>> as Handler))
+                Ok(Flow::Tail(tc_cold::<FetchObjW<T1, T2, false>> as Handler))
             } else if T1 == IS_CV {
                 Ok(Flow::Tail(tc::<FetchObj<IS_CV, T2, false>> as Handler))
             } else if T1 == IS_UNUSED {
@@ -17273,163 +17374,213 @@ struct InArray<const T1: u8, const SB: u8>;
 impl<const T1: u8, const SB: u8> OpBody for InArray<T1, SB> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the op's operands (a constant array in `op2`) and result
-        // slot.
+        // SAFETY: the op's operands (a constant array in `op2`) and result slot.
         unsafe {
-            // `ZEND_IN_ARRAY`: the needle looked up among the keys of the
-            // compile-time table (`zend_compile_func_in_array`).
-            let Some(ht) = (*rt_constant(opline, (*opline).op2)).as_array().cloned() else {
+            let Some(ht) = (*rt_constant(opline, (*opline).op2)).as_array() else {
                 return smart_branch::<SB>(ex, opline, false);
             };
             let op1 = operand::<T1>(ex, opline, (*opline).op1);
             if let Some(s) = (*op1).as_str() {
-                let r = ht.get_str(s).is_some();
-                free_op::<T1>(op1);
-                return smart_branch::<SB>(ex, opline, r);
-            }
-            (*ex).opline = opline.cast();
-            let strict = (*opline).extended_value != 0;
-            let r = if strict {
-                let v = (*op1).deref();
-                if let Some(i) = v.as_int() {
-                    Ok(ht.get_int(i).is_some())
-                } else if let Some(s) = v.as_str() {
-                    Ok(ht.get_str(s).is_some())
-                } else if T1 == IS_CV && (*op1).is_undef() {
-                    zval_undefined_cv(vm, ex, opline, (*opline).op1).map(|()| false)
-                } else {
-                    Ok(false)
-                }
-            } else if (*op1).deref().ty() <= php_runtime::ty::FALSE {
-                // (Undefined, null, false: the empty string.)
-                let r = if T1 == IS_CV && (*op1).is_undef() {
-                    zval_undefined_cv(vm, ex, opline, (*opline).op1)
-                } else {
-                    Ok(())
-                };
-                r.map(|()| ht.get_str(&b""[..]).is_some())
-            } else {
-                let v = (*op1).deref();
-                if let Some(s) = v.as_str() {
-                    Ok(ht.get_str(s).is_some())
-                } else {
-                    let mut found = Ok(false);
-                    for (k, _) in ht.iter() {
-                        if let php_runtime::KeyRef::Str(ks) = k.kind() {
-                            match php_runtime::ops::compare(&v, &Value::Str(ks.clone()), vm) {
-                                Ok(0) => {
-                                    found = Ok(true);
-                                    break;
-                                }
-                                Ok(_) => {}
-                                Err(e) => {
-                                    found = Err(vm.rt_throw(e));
-                                    break;
-                                }
-                            }
-                        }
+                if can_free_op_leaf::<T1>(op1) {
+                    if let Some(found) = ht.get_str_fast(s) {
+                        free_op_leaf::<T1>(op1);
+                        return smart_branch::<SB>(ex, opline, found.is_some());
                     }
-                    found
                 }
-            };
-            free_op::<T1>(op1);
-            smart_branch::<SB>(ex, opline, r?)
+            }
+            let r = in_array_slow(vm, ex, opline, op1, ht)?;
+            smart_branch::<SB>(ex, opline, r)
         }
     }
 }
+
+#[cold]
+#[inline(never)]
+unsafe fn in_array_slow(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    op1: *mut Value,
+    ht: &php_runtime::ZArray,
+) -> VmResult<bool> {
+    // SAFETY: the op's operands.
+    unsafe {
+        let t1 = (*opline).op1_type;
+        let ht = ht.clone();
+        if let Some(s) = (*op1).as_str() {
+            let r = ht.get_str(s).is_some();
+            free_op_dyn(t1, op1);
+            return Ok(r);
+        }
+        (*ex).opline = opline.cast();
+        let strict = (*opline).extended_value != 0;
+        let r = if strict {
+            let v = (*op1).deref();
+            if let Some(i) = v.as_int() {
+                Ok(ht.get_int(i).is_some())
+            } else if let Some(s) = v.as_str() {
+                Ok(ht.get_str(s).is_some())
+            } else if t1 == IS_CV && (*op1).is_undef() {
+                zval_undefined_cv(vm, ex, opline, (*opline).op1).map(|()| false)
+            } else {
+                Ok(false)
+            }
+        } else if (*op1).deref().ty() <= php_runtime::ty::FALSE {
+            let r = if t1 == IS_CV && (*op1).is_undef() {
+                zval_undefined_cv(vm, ex, opline, (*opline).op1)
+            } else {
+                Ok(())
+            };
+            r.map(|()| ht.get_str(&b""[..]).is_some())
+        } else {
+            let v = (*op1).deref();
+            if let Some(s) = v.as_str() {
+                Ok(ht.get_str(s).is_some())
+            } else {
+                let mut found = Ok(false);
+                for (k, _) in ht.iter() {
+                    if let php_runtime::KeyRef::Str(ks) = k.kind() {
+                        match php_runtime::ops::compare(&v, &Value::Str(ks.clone()), vm) {
+                            Ok(0) => {
+                                found = Ok(true);
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                found = Err(vm.rt_throw(e));
+                                break;
+                            }
+                        }
+                    }
+                }
+                found
+            }
+        };
+        free_op_dyn(t1, op1);
+        r
+    }
+}
+
 struct ArrayKeyExists<const T1: u8, const T2: u8, const SB: u8>;
 impl<const T1: u8, const T2: u8, const SB: u8> OpBody for ArrayKeyExists<T1, T2, SB> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the op's operands and result slot.
         unsafe {
-            // `ZEND_ARRAY_KEY_EXISTS`: the key looked up in the array
-            // (`zend_array_key_exists_fast`), else `zend_array_key_exists_error`.
-            (*ex).opline = opline.cast();
             let kp = operand::<T1>(ex, opline, (*opline).op1);
             let sp = operand::<T2>(ex, opline, (*opline).op2);
-            // The fast function's two `EXPECTED` arms — a string or long key
-            // read by pointer, never cloned — in an array the subject slot
-            // holds directly; `get_sym` folds `ZEND_HANDLE_NUMERIC` as C does.
-            if (*sp).ty() == ty::ARRAY {
+            if (*sp).ty() == ty::ARRAY
+                && can_free_op_leaf::<T1>(kp)
+                && can_free_op_leaf::<T2>(sp)
+            {
                 if let Some(a) = (*sp).as_array() {
                     let fast = match (*kp).kind() {
-                        php_runtime::Kind::Str(s) => Some(a.get_sym(s).is_some()),
+                        php_runtime::Kind::Str(s) => a.get_sym_fast(s).map(|v| v.is_some()),
                         php_runtime::Kind::Int(i) => Some(a.get_int(*i).is_some()),
                         _ => None,
                     };
                     if let Some(r) = fast {
-                        free_op::<T2>(sp);
-                        free_op::<T1>(kp);
+                        free_op_leaf::<T2>(sp);
+                        free_op_leaf::<T1>(kp);
                         return smart_branch::<SB>(ex, opline, r);
                     }
                 }
             }
-            let subject = (*sp).deref();
-            let r = if let php_runtime::Kind::Array(a) = subject.kind() {
-                // An undefined key: its warning, then the empty string's
-                // lookup (`ZVAL_UNDEFINED_OP1()`, not null's deprecation).
-                let key = if T1 == IS_CV && (*kp).is_undef() {
-                    match zval_undefined_cv(vm, ex, opline, (*opline).op1) {
-                        Ok(()) => Ok(Value::Str(ZStr::empty())),
-                        Err(t) => Err(t),
-                    }
-                } else {
-                    Ok((*kp).deref())
+            let r = array_key_exists_slow(vm, ex, opline, kp, sp)?;
+            smart_branch::<SB>(ex, opline, r)
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn array_key_exists_slow(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    kp: *mut Value,
+    sp: *mut Value,
+) -> VmResult<bool> {
+    // SAFETY: the op's operands.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let t1 = (*opline).op1_type;
+        let t2 = (*opline).op2_type;
+        if (*sp).ty() == ty::ARRAY {
+            if let Some(a) = (*sp).as_array() {
+                let fast = match (*kp).kind() {
+                    php_runtime::Kind::Str(s) => Some(a.get_sym(s).is_some()),
+                    php_runtime::Kind::Int(i) => Some(a.get_int(*i).is_some()),
+                    _ => None,
                 };
-                match key {
-                    // `zend_illegal_array_offset_isset`: the key's value name
-                    // (an object's class).
-                    Ok(k)
-                        if matches!(
-                            k.kind(),
-                            php_runtime::Kind::Array(_) | php_runtime::Kind::Object(_)
-                        ) =>
-                    {
-                        Err(vm.throw_error(
-                            "TypeError",
-                            &format!("Cannot access offset of type {} on array", k.value_name()),
-                        ))
-                    }
-                    Ok(k) => {
-                        let float = k.as_float().is_some();
-                        let r = php_stdarr::basic::array_key_exists(vm, "array_key_exists", &k, a)
-                            .map_err(|e| vm.rt_throw(e));
-                        // A float key's warning: the array, held across it,
-                        // destroyed by its handler (this hold the last
-                        // reference) is not searched.
-                        if float && a.refcount() == 1 {
-                            r.map(|_| false)
-                        } else {
-                            r
-                        }
-                    }
+                if let Some(r) = fast {
+                    free_op_dyn(t2, sp);
+                    free_op_dyn(t1, kp);
+                    return Ok(r);
+                }
+            }
+        }
+        let subject = (*sp).deref();
+        let r = if let php_runtime::Kind::Array(a) = subject.kind() {
+            let key = if t1 == IS_CV && (*kp).is_undef() {
+                match zval_undefined_cv(vm, ex, opline, (*opline).op1) {
+                    Ok(()) => Ok(Value::Str(ZStr::empty())),
                     Err(t) => Err(t),
                 }
             } else {
-                let mut r = Ok(false);
-                if T1 == IS_CV && (*kp).is_undef() {
-                    r = zval_undefined_cv(vm, ex, opline, (*opline).op1).map(|()| false);
-                }
-                if r.is_ok() && T2 == IS_CV && (*sp).is_undef() {
-                    r = zval_undefined_cv(vm, ex, opline, (*opline).op2).map(|()| false);
-                }
-                match r {
-                    Ok(_) => Err(vm.throw_error(
-                        "TypeError",
-                        &format!(
-                            "array_key_exists(): Argument #2 ($array) must be of type array, {} given",
-                            if subject.is_undef() { "null".to_string() } else { subject.value_name() }
-                        ),
-                    )),
-                    Err(t) => Err(t),
-                }
+                Ok((*kp).deref())
             };
-            drop(subject);
-            free_op::<T2>(sp);
-            free_op::<T1>(kp);
-            smart_branch::<SB>(ex, opline, r?)
-        }
+            match key {
+                Ok(k)
+                    if matches!(
+                        k.kind(),
+                        php_runtime::Kind::Array(_) | php_runtime::Kind::Object(_)
+                    ) =>
+                {
+                    Err(vm.throw_error(
+                        "TypeError",
+                        &format!("Cannot access offset of type {} on array", k.value_name()),
+                    ))
+                }
+                Ok(k) => {
+                    let float = k.as_float().is_some();
+                    let r = php_stdarr::basic::array_key_exists(vm, "array_key_exists", &k, a)
+                        .map_err(|e| vm.rt_throw(e));
+                    if float && a.refcount() == 1 {
+                        r.map(|_| false)
+                    } else {
+                        r
+                    }
+                }
+                Err(t) => Err(t),
+            }
+        } else {
+            let mut r = Ok(false);
+            if t1 == IS_CV && (*kp).is_undef() {
+                r = zval_undefined_cv(vm, ex, opline, (*opline).op1).map(|()| false);
+            }
+            if r.is_ok() && t2 == IS_CV && (*sp).is_undef() {
+                r = zval_undefined_cv(vm, ex, opline, (*opline).op2).map(|()| false);
+            }
+            match r {
+                Ok(_) => Err(vm.throw_error(
+                    "TypeError",
+                    &format!(
+                        "array_key_exists(): Argument #2 ($array) must be of type array, {} given",
+                        if subject.is_undef() {
+                            "null".to_string()
+                        } else {
+                            subject.value_name()
+                        }
+                    ),
+                )),
+                Err(t) => Err(t),
+            }
+        };
+        drop(subject);
+        free_op_dyn(t2, sp);
+        free_op_dyn(t1, kp);
+        r
     }
 }
 struct FetchClassConstantDyn<const T1: u8>;
@@ -18100,6 +18251,11 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             tc::<$t> as Handler
         };
     }
+    macro_rules! hc {
+        ($t:ty) => {
+            tc_cold::<$t> as Handler
+        };
+    }
     macro_rules! by_t1 {
         ($h:ident $(, $extra:tt)*) => {
             match opline.op1_type {
@@ -18107,6 +18263,35 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 IS_TMP_VAR => Some(h!($h<IS_TMP_VAR $(, $extra)*>)),
                 IS_VAR => Some(h!($h<IS_VAR $(, $extra)*>)),
                 IS_CV => Some(h!($h<IS_CV $(, $extra)*>)),
+                _ => None,
+            }
+        };
+    }
+    macro_rules! by_t1_cold {
+        ($h:ident $(, $extra:tt)*) => {
+            match opline.op1_type {
+                IS_CONST => Some(hc!($h<IS_CONST $(, $extra)*>)),
+                IS_TMP_VAR => Some(hc!($h<IS_TMP_VAR $(, $extra)*>)),
+                IS_VAR => Some(hc!($h<IS_VAR $(, $extra)*>)),
+                IS_CV => Some(hc!($h<IS_CV $(, $extra)*>)),
+                _ => None,
+            }
+        };
+    }
+    macro_rules! by_t1_t2_cold {
+        ($h:ident) => {
+            match (opline.op1_type, opline.op2_type) {
+                (IS_CONST, IS_CONST) => Some(hc!($h<IS_CONST, IS_CONST>)),
+                (IS_CONST, IS_TMP_VAR | IS_VAR) => Some(hc!($h<IS_CONST, IS_TMP_VAR>)),
+                (IS_CONST, IS_CV) => Some(hc!($h<IS_CONST, IS_CV>)),
+                (IS_TMP_VAR | IS_VAR, IS_CONST) => Some(hc!($h<IS_TMP_VAR, IS_CONST>)),
+                (IS_TMP_VAR | IS_VAR, IS_TMP_VAR | IS_VAR) => {
+                    Some(hc!($h<IS_TMP_VAR, IS_TMP_VAR>))
+                }
+                (IS_TMP_VAR | IS_VAR, IS_CV) => Some(hc!($h<IS_TMP_VAR, IS_CV>)),
+                (IS_CV, IS_CONST) => Some(hc!($h<IS_CV, IS_CONST>)),
+                (IS_CV, IS_TMP_VAR | IS_VAR) => Some(hc!($h<IS_CV, IS_TMP_VAR>)),
+                (IS_CV, IS_CV) => Some(hc!($h<IS_CV, IS_CV>)),
                 _ => None,
             }
         };
@@ -18182,7 +18367,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::JMPNZ_EX => by_t1!(JmpzEx, false),
         op::COALESCE => by_t1!(Coalesce),
         op::JMP_NULL => by_t1!(JmpNull),
-        op::INIT_PARENT_PROPERTY_HOOK_CALL => Some(h!(InitParentPropertyHookCall)),
+        op::INIT_PARENT_PROPERTY_HOOK_CALL => Some(hc!(InitParentPropertyHookCall)),
         op::ROPE_INIT | op::ROPE_ADD | op::ROPE_END => {
             macro_rules! rope {
                 ($k:tt) => {
@@ -18200,7 +18385,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 _ => rope!(2),
             }
         }
-        op::FAST_CONCAT => by_t1_t2!(FastConcat),
+        op::FAST_CONCAT => by_t1_t2_cold!(FastConcat),
         op::COUNT => by_t1!(Count),
         op::FE_RESET_R => by_t1!(FeResetR),
         op::FE_RESET_RW => by_t1!(FeResetRw),
@@ -18268,10 +18453,10 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! y {
                 ($t1:tt) => {
                     match opline.op2_type {
-                        IS_UNUSED => Some(h!(YieldOp<$t1, IS_UNUSED>)),
-                        IS_CONST => Some(h!(YieldOp<$t1, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(YieldOp<$t1, IS_TMP_VAR>)),
-                        IS_CV => Some(h!(YieldOp<$t1, IS_CV>)),
+                        IS_UNUSED => Some(hc!(YieldOp<$t1, IS_UNUSED>)),
+                        IS_CONST => Some(hc!(YieldOp<$t1, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(YieldOp<$t1, IS_TMP_VAR>)),
+                        IS_CV => Some(hc!(YieldOp<$t1, IS_CV>)),
                         _ => None,
                     }
                 };
@@ -18291,9 +18476,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::INIT_METHOD_CALL if opline.op2_type != IS_CONST => match opline.op1_type {
-            IS_TMP_VAR | IS_VAR => Some(h!(InitMethodCallFull<IS_TMP_VAR>)),
-            IS_CV => Some(h!(InitMethodCallFull<IS_CV>)),
-            IS_UNUSED => Some(h!(InitMethodCallFull<IS_UNUSED>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(InitMethodCallFull<IS_TMP_VAR>)),
+            IS_CV => Some(hc!(InitMethodCallFull<IS_CV>)),
+            IS_UNUSED => Some(hc!(InitMethodCallFull<IS_UNUSED>)),
             _ => None,
         },
         op::INIT_METHOD_CALL if opline.op2_type == IS_CONST => match opline.op1_type {
@@ -18304,7 +18489,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         },
         op::FETCH_THIS => Some(h!(FetchThis)),
         op::ISSET_ISEMPTY_THIS => Some(h!(IssetIsemptyThis)),
-        op::UNSET_STATIC_PROP => Some(h!(UnsetStaticProp)),
+        op::UNSET_STATIC_PROP => Some(hc!(UnsetStaticProp)),
         op::DO_FCALL if obs => Some(h!(DoFcall<true>)),
         op::DO_FCALL => Some(h!(DoFcall<false>)),
         op::JMP_SET => by_t1!(JmpSet),
@@ -18397,9 +18582,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! uo {
                 ($t2:tt) => {
                     match opline.op1_type {
-                        IS_UNUSED => Some(h!(UnsetObj<IS_UNUSED, $t2>)),
-                        IS_CV => Some(h!(UnsetObj<IS_CV, $t2>)),
-                        IS_VAR => Some(h!(UnsetObj<IS_VAR, $t2>)),
+                        IS_UNUSED => Some(hc!(UnsetObj<IS_UNUSED, $t2>)),
+                        IS_CV => Some(hc!(UnsetObj<IS_CV, $t2>)),
+                        IS_VAR => Some(hc!(UnsetObj<IS_VAR, $t2>)),
                         _ => None,
                     }
                 };
@@ -18424,10 +18609,10 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             Some(h!(BindGlobal))
         }
         op::ASSIGN_REF => match (opline.op1_type, opline.op2_type) {
-            (IS_CV, IS_CV) => Some(h!(AssignRef<IS_CV, IS_CV>)),
-            (IS_CV, IS_VAR) => Some(h!(AssignRef<IS_CV, IS_VAR>)),
-            (IS_VAR, IS_CV) => Some(h!(AssignRef<IS_VAR, IS_CV>)),
-            (IS_VAR, IS_VAR) => Some(h!(AssignRef<IS_VAR, IS_VAR>)),
+            (IS_CV, IS_CV) => Some(hc!(AssignRef<IS_CV, IS_CV>)),
+            (IS_CV, IS_VAR) => Some(hc!(AssignRef<IS_CV, IS_VAR>)),
+            (IS_VAR, IS_CV) => Some(hc!(AssignRef<IS_VAR, IS_CV>)),
+            (IS_VAR, IS_VAR) => Some(hc!(AssignRef<IS_VAR, IS_VAR>)),
             _ => None,
         },
         op::MAKE_REF => match opline.op1_type {
@@ -18436,11 +18621,11 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::BIND_STATIC if opline.op1_type == IS_CV => match opline.op2_type {
-            IS_UNUSED => Some(h!(BindStatic<IS_UNUSED>)),
-            IS_CONST => Some(h!(BindStatic<IS_CONST>)),
-            IS_TMP_VAR => Some(h!(BindStatic<IS_TMP_VAR>)),
-            IS_VAR => Some(h!(BindStatic<IS_VAR>)),
-            IS_CV => Some(h!(BindStatic<IS_CV>)),
+            IS_UNUSED => Some(hc!(BindStatic<IS_UNUSED>)),
+            IS_CONST => Some(hc!(BindStatic<IS_CONST>)),
+            IS_TMP_VAR => Some(hc!(BindStatic<IS_TMP_VAR>)),
+            IS_VAR => Some(hc!(BindStatic<IS_VAR>)),
+            IS_CV => Some(hc!(BindStatic<IS_CV>)),
             _ => None,
         },
         op::BIND_INIT_STATIC_OR_JMP if opline.op1_type == IS_CV => Some(h!(BindInitStaticOrJmp)),
@@ -18450,9 +18635,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             Some(h!(BindLexical))
         }
         op::INCLUDE_OR_EVAL => match opline.op1_type {
-            IS_CONST => Some(h!(IncludeOrEval<IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(IncludeOrEval<IS_TMP_VAR>)),
-            IS_CV => Some(h!(IncludeOrEval<IS_CV>)),
+            IS_CONST => Some(hc!(IncludeOrEval<IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(IncludeOrEval<IS_TMP_VAR>)),
+            IS_CV => Some(hc!(IncludeOrEval<IS_CV>)),
             _ => None,
         },
         op::CLONE => match opline.op1_type {
@@ -18596,58 +18781,81 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::FETCH_OBJ_R => by_t1_t2_a!(FetchObj, false),
         op::FETCH_OBJ_IS => by_t1_t2_a!(FetchObj, true),
         op::ISSET_ISEMPTY_PROP_OBJ if opline.op1_type == IS_UNUSED => {
-            macro_rules! iip {
-                ($t2:tt) => {
-                    match (
-                        opline.extended_value & 1 != 0,
-                        opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ),
-                    ) {
-                        (false, IS_SMART_BRANCH_JMPZ) => {
-                            Some(h!(IssetIsemptyProp<IS_UNUSED, $t2, false, 1>))
-                        }
-                        (false, IS_SMART_BRANCH_JMPNZ) => {
-                            Some(h!(IssetIsemptyProp<IS_UNUSED, $t2, false, 2>))
-                        }
-                        (false, _) => Some(h!(IssetIsemptyProp<IS_UNUSED, $t2, false, 0>)),
-                        (true, IS_SMART_BRANCH_JMPZ) => {
-                            Some(h!(IssetIsemptyProp<IS_UNUSED, $t2, true, 1>))
-                        }
-                        (true, IS_SMART_BRANCH_JMPNZ) => {
-                            Some(h!(IssetIsemptyProp<IS_UNUSED, $t2, true, 2>))
-                        }
-                        (true, _) => Some(h!(IssetIsemptyProp<IS_UNUSED, $t2, true, 0>)),
+            let empty = opline.extended_value & 1 != 0;
+            let sb = opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ);
+            if opline.op2_type == IS_CONST {
+                match (empty, sb) {
+                    (false, IS_SMART_BRANCH_JMPZ) => {
+                        Some(h!(IssetIsemptyProp<IS_UNUSED, IS_CONST, false, 1>))
                     }
-                };
-            }
-            match opline.op2_type {
-                IS_CONST => iip!(IS_CONST),
-                IS_TMP_VAR | IS_VAR => iip!(IS_TMP_VAR),
-                IS_CV => iip!(IS_CV),
-                _ => None,
+                    (false, IS_SMART_BRANCH_JMPNZ) => {
+                        Some(h!(IssetIsemptyProp<IS_UNUSED, IS_CONST, false, 2>))
+                    }
+                    (false, _) => Some(h!(IssetIsemptyProp<IS_UNUSED, IS_CONST, false, 0>)),
+                    (true, IS_SMART_BRANCH_JMPZ) => {
+                        Some(h!(IssetIsemptyProp<IS_UNUSED, IS_CONST, true, 1>))
+                    }
+                    (true, IS_SMART_BRANCH_JMPNZ) => {
+                        Some(h!(IssetIsemptyProp<IS_UNUSED, IS_CONST, true, 2>))
+                    }
+                    (true, _) => Some(h!(IssetIsemptyProp<IS_UNUSED, IS_CONST, true, 0>)),
+                }
+            } else if matches!(opline.op2_type, IS_TMP_VAR | IS_VAR | IS_CV) {
+                match (empty, sb) {
+                    (false, IS_SMART_BRANCH_JMPZ) => Some(hc!(IssetIsemptyPropCold<false, 1>)),
+                    (false, IS_SMART_BRANCH_JMPNZ) => Some(hc!(IssetIsemptyPropCold<false, 2>)),
+                    (false, _) => Some(hc!(IssetIsemptyPropCold<false, 0>)),
+                    (true, IS_SMART_BRANCH_JMPZ) => Some(hc!(IssetIsemptyPropCold<true, 1>)),
+                    (true, IS_SMART_BRANCH_JMPNZ) => Some(hc!(IssetIsemptyPropCold<true, 2>)),
+                    (true, _) => Some(hc!(IssetIsemptyPropCold<true, 0>)),
+                }
+            } else {
+                None
             }
         }
         op::ISSET_ISEMPTY_PROP_OBJ => {
             let empty = opline.extended_value & 1 != 0;
-            match (
-                empty,
-                opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ),
-            ) {
-                (false, IS_SMART_BRANCH_JMPZ) => by_t1_t2_c!(IssetIsemptyProp, false, 1),
-                (false, IS_SMART_BRANCH_JMPNZ) => by_t1_t2_c!(IssetIsemptyProp, false, 2),
-                (false, _) => by_t1_t2_c!(IssetIsemptyProp, false, 0),
-                (true, IS_SMART_BRANCH_JMPZ) => by_t1_t2_c!(IssetIsemptyProp, true, 1),
-                (true, IS_SMART_BRANCH_JMPNZ) => by_t1_t2_c!(IssetIsemptyProp, true, 2),
-                (true, _) => by_t1_t2_c!(IssetIsemptyProp, true, 0),
+            let sb = opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ);
+            if opline.op1_type == IS_CV && opline.op2_type == IS_CONST {
+                match (empty, sb) {
+                    (false, IS_SMART_BRANCH_JMPZ) => {
+                        Some(h!(IssetIsemptyProp<IS_CV, IS_CONST, false, 1>))
+                    }
+                    (false, IS_SMART_BRANCH_JMPNZ) => {
+                        Some(h!(IssetIsemptyProp<IS_CV, IS_CONST, false, 2>))
+                    }
+                    (false, _) => Some(h!(IssetIsemptyProp<IS_CV, IS_CONST, false, 0>)),
+                    (true, IS_SMART_BRANCH_JMPZ) => {
+                        Some(h!(IssetIsemptyProp<IS_CV, IS_CONST, true, 1>))
+                    }
+                    (true, IS_SMART_BRANCH_JMPNZ) => {
+                        Some(h!(IssetIsemptyProp<IS_CV, IS_CONST, true, 2>))
+                    }
+                    (true, _) => Some(h!(IssetIsemptyProp<IS_CV, IS_CONST, true, 0>)),
+                }
+            } else if matches!(opline.op1_type, IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV)
+                && matches!(opline.op2_type, IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV)
+            {
+                match (empty, sb) {
+                    (false, IS_SMART_BRANCH_JMPZ) => Some(hc!(IssetIsemptyPropCold<false, 1>)),
+                    (false, IS_SMART_BRANCH_JMPNZ) => Some(hc!(IssetIsemptyPropCold<false, 2>)),
+                    (false, _) => Some(hc!(IssetIsemptyPropCold<false, 0>)),
+                    (true, IS_SMART_BRANCH_JMPZ) => Some(hc!(IssetIsemptyPropCold<true, 1>)),
+                    (true, IS_SMART_BRANCH_JMPNZ) => Some(hc!(IssetIsemptyPropCold<true, 2>)),
+                    (true, _) => Some(hc!(IssetIsemptyPropCold<true, 0>)),
+                }
+            } else {
+                None
             }
         }
         op::FETCH_DIM_W | op::FETCH_DIM_RW if matches!(opline.op1_type, IS_CV | IS_VAR) => {
             macro_rules! fdw {
                 ($t1:tt, $rw:tt) => {
                     match opline.op2_type {
-                        IS_UNUSED => Some(h!(FetchDimW<$t1, IS_UNUSED, $rw>)),
-                        IS_CONST => Some(h!(FetchDimW<$t1, IS_CONST, $rw>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(FetchDimW<$t1, IS_TMP_VAR, $rw>)),
-                        IS_CV => Some(h!(FetchDimW<$t1, IS_CV, $rw>)),
+                        IS_UNUSED => Some(hc!(FetchDimW<$t1, IS_UNUSED, $rw>)),
+                        IS_CONST => Some(hc!(FetchDimW<$t1, IS_CONST, $rw>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(FetchDimW<$t1, IS_TMP_VAR, $rw>)),
+                        IS_CV => Some(hc!(FetchDimW<$t1, IS_CV, $rw>)),
                         _ => None,
                     }
                 };
@@ -18663,12 +18871,12 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! fow {
                 ($t2:tt) => {
                     match (opline.op1_type, opline.opcode == op::FETCH_OBJ_RW) {
-                        (IS_CV, false) => Some(h!(FetchObjW<IS_CV, $t2, false>)),
-                        (IS_VAR, false) => Some(h!(FetchObjW<IS_VAR, $t2, false>)),
-                        (IS_UNUSED, false) => Some(h!(FetchObjW<IS_UNUSED, $t2, false>)),
-                        (IS_CV, true) => Some(h!(FetchObjW<IS_CV, $t2, true>)),
-                        (IS_VAR, true) => Some(h!(FetchObjW<IS_VAR, $t2, true>)),
-                        (IS_UNUSED, true) => Some(h!(FetchObjW<IS_UNUSED, $t2, true>)),
+                        (IS_CV, false) => Some(hc!(FetchObjW<IS_CV, $t2, false>)),
+                        (IS_VAR, false) => Some(hc!(FetchObjW<IS_VAR, $t2, false>)),
+                        (IS_UNUSED, false) => Some(hc!(FetchObjW<IS_UNUSED, $t2, false>)),
+                        (IS_CV, true) => Some(hc!(FetchObjW<IS_CV, $t2, true>)),
+                        (IS_VAR, true) => Some(hc!(FetchObjW<IS_VAR, $t2, true>)),
+                        (IS_UNUSED, true) => Some(hc!(FetchObjW<IS_UNUSED, $t2, true>)),
                         _ => None,
                     }
                 };
@@ -18686,9 +18894,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! ado3 {
                 ($t1:tt, $t2:tt) => {
                     match data.op1_type {
-                        IS_CONST => Some(h!(AssignDimOp<$t1, $t2, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(AssignDimOp<$t1, $t2, IS_TMP_VAR>)),
-                        IS_CV => Some(h!(AssignDimOp<$t1, $t2, IS_CV>)),
+                        IS_CONST => Some(hc!(AssignDimOp<$t1, $t2, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(AssignDimOp<$t1, $t2, IS_TMP_VAR>)),
+                        IS_CV => Some(hc!(AssignDimOp<$t1, $t2, IS_CV>)),
                         _ => None,
                     }
                 };
@@ -18717,9 +18925,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! aoo {
                 ($t1:tt, $dyn:tt) => {
                     match data.op1_type {
-                        IS_CONST => Some(h!(AssignObjOp<$t1, IS_CONST, $dyn>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(AssignObjOp<$t1, IS_TMP_VAR, $dyn>)),
-                        IS_CV => Some(h!(AssignObjOp<$t1, IS_CV, $dyn>)),
+                        IS_CONST => Some(hc!(AssignObjOp<$t1, IS_CONST, $dyn>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(AssignObjOp<$t1, IS_TMP_VAR, $dyn>)),
+                        IS_CV => Some(hc!(AssignObjOp<$t1, IS_CV, $dyn>)),
                         _ => None,
                     }
                 };
@@ -18740,9 +18948,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! adv {
                 ($t2:tt) => {
                     match data.op1_type {
-                        IS_CONST => Some(h!(AssignDimVar<$t2, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(AssignDimVar<$t2, IS_TMP_VAR>)),
-                        IS_CV => Some(h!(AssignDimVar<$t2, IS_CV>)),
+                        IS_CONST => Some(hc!(AssignDimVar<$t2, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(AssignDimVar<$t2, IS_TMP_VAR>)),
+                        IS_CV => Some(hc!(AssignDimVar<$t2, IS_CV>)),
                         _ => None,
                     }
                 };
@@ -18761,9 +18969,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! t3 {
                 ($t1:tt, $t2:tt) => {
                     match data.op1_type {
-                        IS_CONST => Some(h!(AssignObjDyn<$t1, $t2, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(AssignObjDyn<$t1, $t2, IS_TMP_VAR>)),
-                        IS_CV => Some(h!(AssignObjDyn<$t1, $t2, IS_CV>)),
+                        IS_CONST => Some(hc!(AssignObjDyn<$t1, $t2, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(AssignObjDyn<$t1, $t2, IS_TMP_VAR>)),
+                        IS_CV => Some(hc!(AssignObjDyn<$t1, $t2, IS_CV>)),
                         _ => None,
                     }
                 };
@@ -18782,9 +18990,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             // SAFETY: an `ASSIGN_OBJ` is followed by its `OP_DATA`.
             let data = unsafe { &*std::ptr::from_ref(opline).add(1) };
             match data.op1_type {
-                IS_CONST => Some(h!(AssignObjFull<IS_VAR, IS_CONST>)),
-                IS_TMP_VAR | IS_VAR => Some(h!(AssignObjFull<IS_VAR, IS_TMP_VAR>)),
-                IS_CV => Some(h!(AssignObjFull<IS_VAR, IS_CV>)),
+                IS_CONST => Some(hc!(AssignObjFull<IS_VAR, IS_CONST>)),
+                IS_TMP_VAR | IS_VAR => Some(hc!(AssignObjFull<IS_VAR, IS_TMP_VAR>)),
+                IS_CV => Some(hc!(AssignObjFull<IS_VAR, IS_CV>)),
                 _ => None,
             }
         }
@@ -18809,17 +19017,17 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 ao!(IS_UNUSED)
             }
         }
-        op::THROW => by_t1!(ThrowOp),
-        op::CATCH => Some(h!(Catch)),
+        op::THROW => by_t1_cold!(ThrowOp),
+        op::CATCH => Some(hc!(Catch)),
         op::BW_NOT => by_t1!(BwNot),
         op::UNSET_CV => Some(h!(UnsetCv)),
         op::UNSET_DIM if matches!(opline.op1_type, IS_CV | IS_VAR) => {
             macro_rules! ud {
                 ($t1:tt) => {
                     match opline.op2_type {
-                        IS_CONST => Some(h!(UnsetDim<$t1, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(UnsetDim<$t1, IS_TMP_VAR>)),
-                        IS_CV => Some(h!(UnsetDim<$t1, IS_CV>)),
+                        IS_CONST => Some(hc!(UnsetDim<$t1, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(UnsetDim<$t1, IS_TMP_VAR>)),
+                        IS_CV => Some(hc!(UnsetDim<$t1, IS_CV>)),
                         _ => None,
                     }
                 };
@@ -18834,9 +19042,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! fdu {
                 ($t1:tt) => {
                     match opline.op2_type {
-                        IS_CONST => Some(h!(FetchUnset<$t1, IS_CONST, false>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(FetchUnset<$t1, IS_TMP_VAR, false>)),
-                        IS_CV => Some(h!(FetchUnset<$t1, IS_CV, false>)),
+                        IS_CONST => Some(hc!(FetchUnset<$t1, IS_CONST, false>)),
+                        IS_TMP_VAR | IS_VAR => Some(hc!(FetchUnset<$t1, IS_TMP_VAR, false>)),
+                        IS_CV => Some(hc!(FetchUnset<$t1, IS_CV, false>)),
                         _ => None,
                     }
                 };
@@ -18851,9 +19059,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             macro_rules! fou {
                 ($t2:tt) => {
                     match opline.op1_type {
-                        IS_CV => Some(h!(FetchUnset<IS_CV, $t2, true>)),
-                        IS_VAR => Some(h!(FetchUnset<IS_VAR, $t2, true>)),
-                        IS_UNUSED => Some(h!(FetchUnset<IS_UNUSED, $t2, true>)),
+                        IS_CV => Some(hc!(FetchUnset<IS_CV, $t2, true>)),
+                        IS_VAR => Some(hc!(FetchUnset<IS_VAR, $t2, true>)),
+                        IS_UNUSED => Some(hc!(FetchUnset<IS_UNUSED, $t2, true>)),
                         _ => None,
                     }
                 };
@@ -19006,15 +19214,15 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             }
         }
         op::ASSIGN_OP if opline.op1_type == IS_CV => match opline.op2_type {
-            IS_CONST => Some(h!(AssignOp<IS_CV, IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(AssignOp<IS_CV, IS_TMP_VAR>)),
-            IS_CV => Some(h!(AssignOp<IS_CV, IS_CV>)),
+            IS_CONST => Some(hc!(AssignOp<IS_CV, IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(AssignOp<IS_CV, IS_TMP_VAR>)),
+            IS_CV => Some(hc!(AssignOp<IS_CV, IS_CV>)),
             _ => None,
         },
         op::ASSIGN_OP if opline.op1_type == IS_VAR => match opline.op2_type {
-            IS_CONST => Some(h!(AssignOp<IS_VAR, IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(AssignOp<IS_VAR, IS_TMP_VAR>)),
-            IS_CV => Some(h!(AssignOp<IS_VAR, IS_CV>)),
+            IS_CONST => Some(hc!(AssignOp<IS_VAR, IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(AssignOp<IS_VAR, IS_TMP_VAR>)),
+            IS_CV => Some(hc!(AssignOp<IS_VAR, IS_CV>)),
             _ => None,
         },
         op::FETCH_W
