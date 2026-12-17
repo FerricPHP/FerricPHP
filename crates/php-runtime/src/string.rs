@@ -828,7 +828,7 @@ unsafe fn block_size(p: *const u8) -> usize {
 }
 
 #[inline(never)]
-pub(crate) unsafe fn free_block(p: *mut u8) {
+pub unsafe fn free_block(p: *mut u8) {
     // SAFETY: `p` is a counted block nobody references any more.
     unsafe {
         let size = block_size(p);

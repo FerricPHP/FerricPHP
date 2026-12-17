@@ -2182,6 +2182,42 @@ impl HashTable {
         }
     }
 
+    /// Zero-call fast-path probe for `ZEND_BIND_GLOBAL` when the cached
+    /// bucket index hits by string identity (`p->key == varname`) and the
+    /// bucket (and any `IS_INDIRECT` target) is defined.
+    ///
+    /// # Safety
+    /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub unsafe fn symtab_bind_hit_fast(
+        &mut self,
+        name_word: usize,
+        cache_word: usize,
+    ) -> Option<*mut Value> {
+        let idx = cache_word.wrapping_sub(1);
+        if crate::hint::expected(idx < self.used as usize && (self.flags & PACKED) == 0) {
+            // SAFETY: `idx < self.used` and table is in hash mode.
+            unsafe {
+                let b = self.bucket(idx as u32);
+                if crate::hint::expected(*b_key(b) == name_word && !(*b).val.is_undef()) {
+                    let v = &mut (*b).val;
+                    return match v.as_indirect() {
+                        Some(t) => {
+                            if crate::hint::expected(!(*t).is_undef()) {
+                                Some(t)
+                            } else {
+                                None
+                            }
+                        }
+                        None => Some(ptr::from_mut(v)),
+                    };
+                }
+            }
+        }
+        None
+    }
+
     /// `ZEND_BIND_GLOBAL` lookup with one run-time cache slot (`*cache` stores
     /// bucket index + 1): returns a pointer to the variable's unwrapped value
     /// slot (initializing a missing entry or an `IS_UNDEF` indirect target to
@@ -5467,6 +5503,32 @@ impl ZArray {
             HashTable::with_capacity(size)
         };
         ZArray::boxed(table)
+    }
+
+    /// Creates a mutable packed array copied from `src` in a single allocation
+    /// (for `ZEND_RECV_VARIADIC` and packed slice copies).
+    #[inline]
+    #[must_use]
+    pub fn from_value_slice(src: &[Value]) -> ZArray {
+        let len = src.len();
+        if len == 0 {
+            return ZArray::new();
+        }
+        let mut t = HashTable::new();
+        t.packed_resize(size_for(len));
+        // SAFETY: `packed_resize(size_for(len))` allocated capacity `>= len`.
+        unsafe {
+            let dst = t.slots();
+            for (i, v) in src.iter().enumerate() {
+                dst.add(i).write(v.clone());
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let n = len as u32;
+            t.used = n;
+            t.count = n;
+            t.next_free = i64::from(n);
+        }
+        ZArray::boxed(t)
     }
 
     /// An empty array that will hold about `n` elements.
