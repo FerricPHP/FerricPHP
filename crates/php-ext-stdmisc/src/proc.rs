@@ -89,10 +89,13 @@ struct Host {
     warnings: Vec<String>,
 }
 
-fn open_options(mode: &[u8]) -> std::fs::OpenOptions {
+fn open_options(mode: &[u8]) -> Result<std::fs::OpenOptions, String> {
     let mut o = std::fs::OpenOptions::new();
     let plus = mode.contains(&b'+');
     match mode.first() {
+        Some(b'r') => {
+            o.read(true).write(plus);
+        }
         Some(b'w') => {
             o.write(true).create(true).truncate(true).read(plus);
         }
@@ -106,16 +109,25 @@ fn open_options(mode: &[u8]) -> std::fs::OpenOptions {
             o.write(true).create(true).read(plus);
         }
         _ => {
-            o.read(true).write(plus);
+            let m = String::from_utf8_lossy(mode);
+            return Err(format!("`{m}' is not a valid mode for fopen"));
         }
     }
-    o
+    Ok(o)
 }
 
 impl ProcHost for Host {
     fn open_file_fd(&mut self, path: &[u8], mode: &[u8]) -> RtResult<Option<OwnedFd>> {
         use std::os::unix::ffi::OsStrExt;
-        match open_options(mode).open(std::ffi::OsStr::from_bytes(path)) {
+        let opts = match open_options(mode) {
+            Ok(o) => o,
+            Err(reason) => {
+                self.warnings
+                    .push(format!("proc_open(): Failed to open stream: {reason}"));
+                return Ok(None);
+            }
+        };
+        match opts.open(std::ffi::OsStr::from_bytes(path)) {
             Ok(f) => Ok(Some(OwnedFd::from(f))),
             Err(e) => {
                 let reason = match e.kind() {

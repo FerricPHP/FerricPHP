@@ -44,11 +44,12 @@ pub fn run(mode: &str) -> ! {
         .ok()
         .and_then(|exe| find_php(&exe))
         .unwrap_or_else(|| PathBuf::from("php"));
-    let err = Command::new(&php)
-        .arg0(&arg0)
-        .env("PHP_MULTICALL_MODE", mode)
-        .args(args)
-        .exec();
+    // Set `PHP_MULTICALL_MODE` in the process environment instead of via
+    // `Command::env`, because `Command::env` rebuilds `environ` through a
+    // `BTreeMap` (sorting all environment variables alphabetically, which
+    // breaks order-sensitive callers like FPM's `gh13563-conf-bool-env.phpt`).
+    env::set_var("PHP_MULTICALL_MODE", mode);
+    let err = Command::new(&php).arg0(&arg0).args(args).exec();
     eprintln!(
         "{}: failed to exec {}: {err}",
         arg0.to_string_lossy(),

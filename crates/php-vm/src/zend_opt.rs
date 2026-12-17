@@ -21,10 +21,21 @@
 //! - Unreachable code elimination (trailing `RETURN null`, dead branches) and
 //!   NOP compaction (`nop_removal.c`).
 
-use crate::compiler::optimizer::{PASS_1, PASS_3, PASS_5, PASS_6};
+use crate::compiler::optimizer::{PASS_1, PASS_16, PASS_3, PASS_4, PASS_5, PASS_6};
 use crate::zend_compile::ZendCompile;
 use crate::zend_op::{op, ZendOp, IS_CONST, IS_CV, IS_TMP_VAR, IS_UNUSED, IS_VAR};
 use php_runtime::{ty, HashTable, Kind, Value, ZArray, ZStr};
+
+/// A top-level unconditional user function in the same script eligible for
+/// `zend_try_inline_call` (`PASS_4 | PASS_16`): does nothing but `RECV*` and
+/// `RETURN <literal>`.
+#[derive(Clone)]
+pub(crate) struct InlineFunc {
+    pub lc: ZStr,
+    pub val: Value,
+    pub min_sent: u32,
+    pub no_discard: bool,
+}
 
 thread_local! {
     /// Active `opcache.optimization_level` for executed `ZendCompile` ->
@@ -1287,14 +1298,159 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
     changed
 }
 
+/// Pass 4 + Pass 16 (`optimize_func_calls.c::zend_try_inline_call`): inline
+/// calls to unconditional same-script user functions that only `RECV*` and
+/// `RETURN <literal>`.
+fn pass4_inline_literal_calls(c: &mut ZendCompile, inlines: &[InlineFunc]) -> bool {
+    if inlines.is_empty() || c.ops.len() < 2 {
+        return false;
+    }
+    struct CallFrame {
+        init_idx: usize,
+        func: Option<usize>,
+        sends: Vec<usize>,
+        sent: u32,
+        try_inline: bool,
+    }
+    let targets = compute_targets(c);
+    let mut stack: Vec<CallFrame> = Vec::new();
+    let mut changed = false;
+    let n = c.ops.len();
+    for i in 0..n {
+        let opcode = c.ops[i].opcode;
+        match opcode {
+            op::INIT_FCALL | op::INIT_FCALL_BY_NAME => {
+                let func = if c.ops[i].op2_type == IS_CONST {
+                    c.literals
+                        .get(c.ops[i].op2 as usize)
+                        .and_then(Value::as_str)
+                        .and_then(|s| {
+                            inlines
+                                .iter()
+                                .position(|f| f.lc.as_bytes().eq_ignore_ascii_case(s.as_bytes()))
+                        })
+                } else {
+                    None
+                };
+                stack.push(CallFrame {
+                    init_idx: i,
+                    func,
+                    sends: Vec::new(),
+                    sent: 0,
+                    try_inline: func.is_some(),
+                });
+            }
+            op::INIT_NS_FCALL_BY_NAME
+            | op::INIT_METHOD_CALL
+            | op::INIT_STATIC_METHOD_CALL
+            | op::INIT_DYNAMIC_CALL
+            | op::INIT_USER_CALL
+            | op::INIT_PARENT_PROPERTY_HOOK_CALL
+            | op::NEW => {
+                stack.push(CallFrame {
+                    init_idx: i,
+                    func: None,
+                    sends: Vec::new(),
+                    sent: 0,
+                    try_inline: false,
+                });
+            }
+            op::SEND_VAL | op::SEND_VAL_EX => {
+                if let Some(top) = stack.last_mut() {
+                    if c.ops[i].op2_type == IS_CONST
+                        || !matches!(c.ops[i].op1_type, IS_CONST | IS_TMP_VAR)
+                    {
+                        top.try_inline = false;
+                    } else {
+                        top.sends.push(i);
+                        top.sent = top.sent.saturating_add(1);
+                    }
+                }
+            }
+            op::SEND_VAR
+            | op::SEND_VAR_EX
+            | op::SEND_VAR_NO_REF
+            | op::SEND_VAR_NO_REF_EX
+            | op::SEND_REF
+            | op::SEND_UNPACK
+            | op::SEND_ARRAY
+            | op::SEND_USER
+            | op::CHECK_FUNC_ARG
+            | op::SEND_FUNC_ARG
+            | op::SEND_PLACEHOLDER => {
+                if let Some(top) = stack.last_mut() {
+                    top.try_inline = false;
+                }
+            }
+            op::CALLABLE_CONVERT | op::CALLABLE_CONVERT_PARTIAL => {
+                stack.pop();
+            }
+            op::DO_UCALL | op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_ICALL => {
+                let Some(frame) = stack.pop() else {
+                    continue;
+                };
+                if !matches!(opcode, op::DO_UCALL | op::DO_FCALL | op::DO_FCALL_BY_NAME)
+                    || !frame.try_inline
+                {
+                    continue;
+                }
+                let Some(idx) = frame.func else {
+                    continue;
+                };
+                let inf = &inlines[idx];
+                let res_used = c.ops[i].result_type != IS_UNUSED;
+                if frame.sent < inf.min_sent || (!res_used && inf.no_discard) {
+                    continue;
+                }
+                if (frame.init_idx + 1..=i).any(|k| targets[k]) {
+                    continue;
+                }
+                make_nop(&mut c.ops[frame.init_idx]);
+                for &si in &frame.sends {
+                    if c.ops[si].op1_type == IS_CONST {
+                        make_nop(&mut c.ops[si]);
+                    } else {
+                        let o = &mut c.ops[si];
+                        o.opcode = op::FREE;
+                        o.op2 = 0;
+                        o.op2_type = IS_UNUSED;
+                        o.result = 0;
+                        o.result_type = IS_UNUSED;
+                        o.extended_value = 0;
+                    }
+                }
+                if res_used {
+                    let lit = add_literal(&mut c.literals, inf.val.clone());
+                    let o = &mut c.ops[i];
+                    o.opcode = op::QM_ASSIGN;
+                    o.op1 = lit;
+                    o.op1_type = IS_CONST;
+                    o.op2 = 0;
+                    o.op2_type = IS_UNUSED;
+                    o.extended_value = 0;
+                } else {
+                    make_nop(&mut c.ops[i]);
+                }
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
 /// Runs the enabled `opcache.optimization_level` passes on `c` before
 /// `pass_two`.
-pub(crate) fn optimize(c: &mut ZendCompile, level: u32) {
+pub(crate) fn optimize(c: &mut ZendCompile, level: u32, inlines: &[InlineFunc]) {
     if level == 0 || c.ops.is_empty() {
         return;
     }
+    let do_inline = !inlines.is_empty() && level & PASS_4 != 0 && level & PASS_16 != 0;
     for _round in 0..4 {
         let mut changed = false;
+        if do_inline {
+            changed |= pass4_inline_literal_calls(c, inlines);
+        }
         if level & PASS_1 != 0 {
             changed |= pass1(c);
         }

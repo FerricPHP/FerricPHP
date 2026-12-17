@@ -1540,6 +1540,9 @@ impl Vm {
         if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
             return Ok(None);
         }
+        if self.opcache_dumps() {
+            self.opcache_dump(&unit, &src, None, filename);
+        }
         let f = unit.decls.functions.borrow().first().cloned();
         Ok(f.filter(|f| f.code.zend.get().is_some()))
     }

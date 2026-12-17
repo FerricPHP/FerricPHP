@@ -22229,21 +22229,141 @@ fn log_unhandled_op(ops: &[ZendOp], filename: &ZStr) {
     }
 }
 
+/// Extracts an [`crate::zend_opt::InlineFunc`] candidate when `u` + `oa` is an
+/// unconditional same-script user function eligible for `zend_try_inline_call`
+/// (`PASS_4 | PASS_16`).
+fn inline_candidate_for(
+    lc: &ZStr,
+    u: &crate::func::UserFunction,
+    oa: &OpArray,
+) -> Option<crate::zend_opt::InlineFunc> {
+    use crate::func::flags as fflags;
+    use crate::types::mask as tm;
+    use php_runtime::Kind;
+    if u.flags
+        & (fflags::ABSTRACT
+            | fflags::DEPRECATED
+            | fflags::VARIADIC
+            | fflags::RETURN_REF
+            | fflags::NO_BODY)
+        != 0
+        || u.is_generator()
+        || u.is_closure()
+        || !oa.static_variables.is_empty()
+        || u.params
+            .iter()
+            .any(|p| p.by_ref || p.variadic || p.ty.is_some())
+    {
+        return None;
+    }
+    let mut min_sent = u.required;
+    for (idx, p) in u.params.iter().enumerate() {
+        let idx_u32 = u32::try_from(idx).ok()?;
+        if idx_u32 >= min_sent && !matches!(p.default_expr, Some(crate::class::ConstExpr::Value(_)))
+        {
+            min_sent = idx_u32 + 1;
+        }
+    }
+    let ops = oa.block.ops();
+    let first = ops.iter().find(|o| {
+        !matches!(
+            o.opcode,
+            op::NOP | op::RECV | op::RECV_INIT | op::RECV_VARIADIC
+        )
+    })?;
+    if first.opcode != op::RETURN {
+        return None;
+    }
+    let val = if first.op1_type == IS_CONST {
+        // SAFETY: `first` is inside `oa.block.ops()`.
+        unsafe { (*rt_constant(std::ptr::from_ref(first), first.op1)).clone() }
+    } else if first.op1_type == IS_UNUSED
+        && u.return_type
+            .as_ref()
+            .is_none_or(crate::types::TypeDecl::is_void)
+    {
+        Value::Null
+    } else {
+        return None;
+    };
+    if let Some(rt) = &u.return_type {
+        let mixed =
+            rt.classes.is_empty() && rt.intersections.is_empty() && rt.mask & tm::ANY == tm::ANY;
+        if !mixed {
+            let bit = match val.kind() {
+                Kind::Null => tm::NULL,
+                Kind::Bool(false) => tm::FALSE,
+                Kind::Bool(true) => tm::TRUE,
+                Kind::Int(_) => tm::LONG,
+                Kind::Float(_) => tm::DOUBLE,
+                Kind::Str(_) => tm::STRING,
+                Kind::Array(_) => tm::ARRAY,
+                _ => 0,
+            };
+            if bit == 0 || rt.mask & bit == 0 {
+                return None;
+            }
+        }
+    }
+    Some(crate::zend_opt::InlineFunc {
+        lc: lc.clone(),
+        val,
+        min_sent,
+        no_discard: u.flags & fflags::NODISCARD != 0,
+    })
+}
+
 /// An op array of C's ops from its compilation: `pass_two`, each op's
 /// handler, a cleared run-time cache; the functions it declared built the
 /// same way into `functions`. `None` when an op has no handler yet.
 pub fn build_op_array(
-    mut c: crate::zend_compile::ZendCompile,
+    c: crate::zend_compile::ZendCompile,
     filename: &ZStr,
     functions: &mut Vec<(ZStr, Box<OpArray>)>,
 ) -> Option<Box<OpArray>> {
+    build_op_array_with_decls(c, filename, functions, None, &[])
+}
+
+fn build_op_array_with_decls(
+    mut c: crate::zend_compile::ZendCompile,
+    filename: &ZStr,
+    functions: &mut Vec<(ZStr, Box<OpArray>)>,
+    decls: Option<&crate::opcode::DeclTable>,
+    parent_inlines: &[crate::zend_opt::InlineFunc],
+) -> Option<Box<OpArray>> {
+    let opt_level = crate::zend_opt::current_level();
+    let collect_inlines = decls.is_some()
+        && opt_level & crate::compiler::optimizer::PASS_4 != 0
+        && opt_level & crate::compiler::optimizer::PASS_16 != 0;
+    let mut inlines: Vec<crate::zend_opt::InlineFunc> = if collect_inlines {
+        parent_inlines.to_vec()
+    } else {
+        Vec::new()
+    };
     for (lc, f) in std::mem::take(&mut c.functions) {
-        let oa = build_op_array(f, filename, functions)?;
+        let oa = build_op_array_with_decls(f, filename, functions, decls, &inlines)?;
+        if collect_inlines && crate::zend_compile::closure_key_index(&lc).is_none() {
+            if let Some(decls) = decls {
+                let funcs = decls.functions.borrow();
+                let mut found = None;
+                let mut count = 0usize;
+                for u in funcs.iter() {
+                    if u.name.as_bytes().eq_ignore_ascii_case(lc.as_bytes()) {
+                        found = Some(u);
+                        count += 1;
+                    }
+                }
+                if count == 1 {
+                    if let Some(inf) = found.and_then(|u| inline_candidate_for(&lc, u, &oa)) {
+                        inlines.push(inf);
+                    }
+                }
+            }
+        }
         functions.push((lc, oa));
     }
-    let opt_level = crate::zend_opt::current_level();
     if opt_level != 0 {
-        crate::zend_opt::optimize(&mut c, opt_level);
+        crate::zend_opt::optimize(&mut c, opt_level, &inlines);
     }
     let last_var = u32::try_from(c.vars.len()).ok()?;
     let block = crate::zend_opcode::pass_two(
@@ -22879,7 +22999,7 @@ pub(crate) fn attach_unit_op_arrays(
 ) -> Option<()> {
     let decls = unit.decls.clone();
     let mut functions = Vec::new();
-    let mut oa = build_op_array(c, filename, &mut functions)?;
+    let mut oa = build_op_array_with_decls(c, filename, &mut functions, Some(&decls), &[])?;
     oa.decls = Some(decls.clone());
     oa.statics_of = std::rc::Rc::as_ptr(&unit.main);
     for (lc, f) in functions {
@@ -22918,7 +23038,7 @@ pub(crate) fn build_unit_op_array(
 ) -> Option<Box<OpArray>> {
     let decls = unit.map(|u| u.decls.clone());
     let mut functions = Vec::new();
-    let mut oa = build_op_array(c, filename, &mut functions)?;
+    let mut oa = build_op_array_with_decls(c, filename, &mut functions, decls.as_deref(), &[])?;
     oa.decls = decls.clone();
     // `ZEND_MAP_PTR(static_variables_ptr)` of the file's code: its unit's
     // main function keeps its static variables (cleared with the unit's

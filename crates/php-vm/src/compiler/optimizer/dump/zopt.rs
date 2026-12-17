@@ -1432,7 +1432,7 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
             changed |= specialize_sends(lines, &send_indices, &known.info);
         }
         if lines[i].op == "INIT_FCALL" && can_specialize_do {
-            let target_do = if known.user.is_some() {
+            let target_do = if known.user.is_some() || !known.info.internal {
                 "DO_UCALL"
             } else {
                 "DO_ICALL"
