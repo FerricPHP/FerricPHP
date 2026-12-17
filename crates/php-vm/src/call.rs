@@ -1539,15 +1539,14 @@ impl Vm {
             None
         };
         let mut r = if php_runtime::hint::expected(first_default.is_none() && n <= 16) {
-            // Zero-allocation stack `Args` borrowing `slots[0..n]` directly
-            // from `ExecuteData` (`ZEND_CALL_ARG`): no `call_bufs` pop/push,
-            // no `Frame` push/pop, no `Value` clones.
-            // SAFETY: `slots[0..n]` live on the segmented VM stack for the
-            // entire duration of `(b.handler)(self, &mut args)` and `n <= 16`.
+            // Zero-allocation, zero-drop stack `Args` borrowing `slots[0..n]`
+            // directly from `ExecuteData` (`ZEND_CALL_ARG`): no `call_bufs`,
+            // no `Frame`, no `Rc::clone(b)`, no `drop_glue::<Args>`.
+            // SAFETY: `slots[0..n]` and `b` stay live for the call and `n <= 16`.
             let mut args = unsafe {
-                crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, Rc::clone(b))
+                crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b)
             };
-            if bare {
+            let res = if bare {
                 let saved = std::mem::replace(
                     &mut self.zend_bare_icall,
                     (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
@@ -1561,7 +1560,10 @@ impl Vm {
                 let res = (b.handler)(self, &mut args);
                 self.zend_direct_icall_ex = saved_direct;
                 res
-            }
+            };
+            // SAFETY: `args` came from `borrowed_on_stack`.
+            unsafe { crate::func::Args::finish_borrowed(&mut args) };
+            res
         } else if first_default.is_some() && upto <= 16 {
             let d0 = first_default.unwrap();
             if !bare
@@ -1590,16 +1592,16 @@ impl Vm {
                     (*self.vm_stack).set_top(slots.add(total).cast());
                 }
                 let mut args = unsafe {
-                    crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, Rc::clone(b))
+                    crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b)
                 };
                 let saved_direct =
                     std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
                 let res = (b.handler)(self, &mut args);
                 self.zend_direct_icall_ex = saved_direct;
-                drop(args);
-                // SAFETY: restore `vm_stack.top` and release the trailing default
-                // slots we appended (`slots[0..n]` are released below).
+                // SAFETY: `args` came from `borrowed_on_stack`; restore `vm_stack.top`
+                // and release the trailing default slots (`slots[0..n]` are released below).
                 unsafe {
+                    crate::func::Args::finish_borrowed(&mut args);
                     (*self.vm_stack).set_top(slots.add(n).cast());
                     Self::free_icall_slots(slots.add(n), total - n);
                 }
@@ -1631,12 +1633,7 @@ impl Vm {
                     }
                 }
                 let mut args = unsafe {
-                    crate::func::Args::borrowed_on_stack(
-                        buf_ptr.cast_const(),
-                        n,
-                        total,
-                        Rc::clone(b),
-                    )
+                    crate::func::Args::borrowed_on_stack(buf_ptr.cast_const(), n, total, b)
                 };
                 let res = if bare {
                     let saved = std::mem::replace(
@@ -1653,10 +1650,12 @@ impl Vm {
                     self.zend_direct_icall_ex = saved_direct;
                     res
                 };
-                drop(args);
-                // SAFETY: release only the default values written into
-                // `buf[n..total]`; `buf[0..n]` were shallow copies of `slots[0..n]`.
-                unsafe { Self::free_icall_slots(buf_ptr.add(n), total - n) };
+                // SAFETY: `args` came from `borrowed_on_stack`; release only
+                // the default values written into `buf[n..total]`.
+                unsafe {
+                    crate::func::Args::finish_borrowed(&mut args);
+                    Self::free_icall_slots(buf_ptr.add(n), total - n);
+                }
                 res
             }
         } else {
@@ -3140,10 +3139,18 @@ impl Vm {
     ///
     /// The literal (what nearly every omitted parameter has) is read in
     /// line; only a default given by name goes out of line.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     pub(crate) fn builtin_default(&mut self, b: &Builtin, i: usize) -> Option<Value> {
         if let Some(v) = b.defaults.get(i).and_then(Value::as_opt) {
+            if !v.is_refcounted() {
+                // SAFETY: non-refcounted scalar value is bitwise Copy.
+                return Some(unsafe { std::ptr::read(v) });
+            }
             return Some(clone_value(v));
+        }
+        if i < 8 && b.named_default_absent.get() & (1u8 << i) != 0 {
+            return None;
         }
         self.builtin_default_named(b, i)
     }

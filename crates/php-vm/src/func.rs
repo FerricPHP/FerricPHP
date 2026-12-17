@@ -382,6 +382,9 @@ pub struct Builtin {
     /// (`SORT_STRING`, `Class::CONST`, `UNKNOWN`), by position
     /// ([`Builtin::cached_default`]): filled on first use.
     named_defaults: RefCell<Vec<NamedDefault>>,
+    /// Bitmask of parameter positions `0..8` known to have `NamedDefault::Absent`
+    /// (e.g. `UNKNOWN` or no default): skips `RefCell` borrow in `builtin_default`.
+    pub(crate) named_default_absent: Cell<u8>,
     /// [`Builtin::getter`], when the method has one.
     getter: Cell<Option<GetterFn>>,
 }
@@ -559,6 +562,7 @@ impl Builtin {
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
             named_defaults: RefCell::new(Vec::new()),
+            named_default_absent: Cell::new(0),
             getter: Cell::new(None),
         }
     }
@@ -592,6 +596,7 @@ impl Builtin {
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
             named_defaults: RefCell::new(Vec::new()),
+            named_default_absent: Cell::new(0),
             getter: Cell::new(None),
         }
     }
@@ -613,6 +618,7 @@ impl Builtin {
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
             named_defaults: RefCell::new(Vec::new()),
+            named_default_absent: Cell::new(0),
             getter: Cell::new(None),
         }
     }
@@ -652,7 +658,13 @@ impl Builtin {
     /// the request's memory (`memory_get_usage()`).
     pub(crate) fn cache_default(&self, i: usize, v: Option<&Value>) {
         let entry = match v.map(|v| (v, v.kind())) {
-            None => NamedDefault::Absent,
+            None => {
+                if i < 8 {
+                    self.named_default_absent
+                        .set(self.named_default_absent.get() | (1u8 << i));
+                }
+                NamedDefault::Absent
+            }
             Some((v, Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_))) => {
                 NamedDefault::Value(v.clone())
             }
@@ -1191,6 +1203,15 @@ impl From<Vec<Value>> for ArgValues {
     }
 }
 
+impl ArgValues {
+    /// Capacity of the owned backing vector (0 for borrowed `ExecuteData` args).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn owned_capacity(&self) -> usize {
+        self.owned.capacity()
+    }
+}
+
 impl std::ops::Deref for ArgValues {
     type Target = [Value];
     #[inline(always)]
@@ -1348,23 +1369,30 @@ pub struct Args {
 }
 
 impl Args {
-    /// Constructs a zero-allocation stack `Args` borrowing `slots[0..total]`
-    /// directly from `ExecuteData` (`ZEND_CALL_ARG`), with `0..passed` marked
-    /// passed and `passed..total` marked as filled defaults.
+    /// Constructs a zero-allocation, zero-drop stack `Args` borrowing
+    /// `slots[0..total]` directly from `ExecuteData` (`ZEND_CALL_ARG`) and
+    /// holding a non-owning bitwise copy of `func` (matching C's raw
+    /// `EX(func)` pointer: eliminates `Rc::clone` and `drop_glue::<Args>`).
+    ///
+    /// Caller MUST call [`Args::finish_borrowed`] after the handler returns
+    /// and MUST NOT drop the returned `ManuallyDrop<Args>`.
     ///
     /// # Safety
-    /// `slots..slots.add(total)` must remain valid for the lifetime of this
-    /// `Args`, and `passed <= total <= 16`.
+    /// `slots..slots.add(total)` and `func` must remain alive for the entire
+    /// duration of the handler call, and `passed <= total <= 16`.
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub(crate) unsafe fn borrowed_on_stack(
         slots: *const Value,
         passed: usize,
         total: usize,
-        func: Rc<Builtin>,
-    ) -> Self {
+        func: &Rc<Builtin>,
+    ) -> std::mem::ManuallyDrop<Self> {
         debug_assert!(passed <= total && total <= 16);
-        Args {
+        // SAFETY: `func` stays alive for the call; `ManuallyDrop` ensures this
+        // non-owning bitwise copy never decrements `func`'s refcount.
+        let func_borrow = unsafe { std::ptr::read(func) };
+        std::mem::ManuallyDrop::new(Args {
             values: ArgValues {
                 borrowed_ptr: slots,
                 borrowed_len: total,
@@ -1378,7 +1406,33 @@ impl Args {
             named: Vec::new(),
             this: None,
             called: None,
-            func: Some(func),
+            func: Some(func_borrow),
+        })
+    }
+
+    /// Cold cleanup if a handler unexpectedly replaced `values` or `named` on
+    /// a borrowed stack `Args` (e.g., `zend_test`), without touching the
+    /// non-owning `func` handle.
+    #[cold]
+    #[inline(never)]
+    unsafe fn release_borrowed_cold(args: &mut std::mem::ManuallyDrop<Self>) {
+        let _ = std::mem::take(&mut args.values);
+        let _ = std::mem::take(&mut args.named);
+    }
+
+    /// Completes a [`Self::borrowed_on_stack`] call with zero `drop_glue::<Args>`
+    /// and zero `Rc::drop` on the common path.
+    ///
+    /// # Safety
+    /// `args` must have been created by [`Self::borrowed_on_stack`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) unsafe fn finish_borrowed(args: &mut std::mem::ManuallyDrop<Self>) {
+        if php_runtime::hint::unexpected(
+            args.values.owned_capacity() != 0 || args.named.capacity() != 0,
+        ) {
+            // SAFETY: caller contract.
+            unsafe { Self::release_borrowed_cold(args) };
         }
     }
 }
