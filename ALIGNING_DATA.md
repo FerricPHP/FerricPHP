@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At ff900adfe (2026-12-17). "Implemented" means it is in the code and runs;
+At e7b380093 (2026-12-17). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -301,14 +301,40 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `FeFetchR<false>` 4.79M -> 4.64M, `FeFetchR<true>` 3.57M -> 3.41M,
      `zend_leave_full` 5.62M -> 5.51M, and `array_keys` (2.16M) + `array_merge`
      (1.58M) dropped out of the top 25.
-   - Current top own-instruction symbols on `wordpress/home` cached (`ff900adfe`):
-     `ZArray::separate` 9.48M, `zend_icall_direct_ex` 9.06M,
-     `free_array_with::<EngineRelease>` 8.14M + 4.37M, `LeaveFast` 6.51M,
-     `__memcpy_avx_unaligned_erms` 6.02M, `DoFcall<false>` 5.73M,
-     `zend_leave_full` 5.51M, `FeFetchR<false>` 4.64M, `DoIcall` 4.44M,
-     `IssetIsemptyDim<8,8>` 4.27M, `in_array_identical` 3.58M,
-     `isset_dim` 3.57M, `drop_counted` 3.47M, `SendVarEx<8>` 3.45M,
-     `FeFetchR<true>` 3.41M, `FetchDim<8,1,0>` 3.33M, `FetchDim<8,8,0>` 3.24M.
+   - `e7b380093` (Wave 7: hot `tc::` L1i shrink via slow-path outlining in
+     `ArrayKeyExists`/`InArray`/`IssetIsemptyProp`/`Identical`/`Concat` + `hc!`
+     (`tc_cold`) routing for cold/write/compound ops (`53529ab74`, cutting hot
+     `tc::` from 966.6 KB across 1,156 funcs to **427.3 KB across 908 funcs**,
+     -55.8%); `IMMUTABLE_LEAF` literal array zero-walk `dup_into`/`free_array_with`
+     + outlined `dup_into_holes` + tighter key release (`33ad441be`); zero-call
+     leaf `can_free_op_leaf` for `free_op_nogc` + inline null/scalar `DIM_IS`/
+     `IssetIsemptyDim` + collapsed `FetchDimFull`/`IssetIsemptyDimFull` with
+     direct array lookup (`429215c73`); `defined`/`method_exists` leaves in
+     `do_icall_special_leaf` + tighter `zend_icall_direct_ex`/`free_icall_slots`
+     + unrolled `flf_quick` (`e7f9b6133`); `IMMUTABLE_LEAF`/`last_var==0`/direct
+     `release_array` in `LeaveFast`/`zend_leave_full` and `DoFcall<false>`
+     (`e7b380093`)): uncached C 1,994.2M vs ours **1,992.9M (1.00x, faster than
+     C 8.5)**, cached C 235.8M vs ours **357.9M (1.52x, -12.6M Ir / -3.4% vs
+     `ff900adfe`, -192.8M Ir / -35.0% vs `ab25c395d`)**; `perf stat` **1.50x**
+     cycles (299.6 vs 200.1 Mcycles, **first time under 300 Mcycles**, IPC
+     **1.17 vs C's 1.17**), **2.89x** L1i misses (16.76M vs 5.79M, **first time
+     below 3.0x C**, -1.66M / -9.0%), iTLB misses 99.1k -> **85.9k** (-13.3%).
+     `isset_dim` (3.57M, 39,854 calls) dropped completely out of the top 25;
+     `ZArray::separate` 9.48M -> **7.46M** (220 -> 173 instr/call, -21.3%),
+     `drop_counted` 3.47M -> **2.32M** (372k -> 245k calls, -33%),
+     `zend_icall_direct_ex` 9.06M -> **8.56M**, `flf_quick::<3>` 2.86M ->
+     **2.46M** (167 -> 143 instr/call), `DoFcall<false>` 5.73M -> **5.63M**,
+     `zend_leave_full` 5.51M -> **5.41M**.
+   - Current top own-instruction symbols on `wordpress/home` cached (`e7b380093`):
+     `free_array_with::<EngineRelease>` 8.71M + 4.51M,
+     `zend_icall_direct_ex` 8.56M, `__memcpy_avx_unaligned_erms` 7.68M,
+     `ZArray::separate` 7.46M, `LeaveFast` 6.54M, `DoFcall<false>` 5.63M,
+     `zend_leave_full` 5.41M, `FeFetchR<false>` 4.64M, `DoIcall` 4.45M,
+     `IssetIsemptyDim<8,8>` 4.42M, `in_array_identical` 3.58M,
+     `SendVarEx<8>` 3.45M, `FeFetchR<true>` 3.41M, `FetchDim<8,1,0>` 3.39M,
+     `FetchDim<8,8,0>` 3.29M, `insert_sym_if_not_ref` 2.98M,
+     `Assign<8,2>` 2.82M, `Scanner::scan` 2.67M, `Heap::gc` 2.64M,
+     `str_add_new` 2.46M, `flf_quick::<3>` 2.46M, `drop_counted` 2.32M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
