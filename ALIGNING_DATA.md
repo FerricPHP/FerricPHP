@@ -478,17 +478,51 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `free_array_with` 12.93M -> **12.70M**, `LeaveFast`+`zend_leave_resume_cvs`
      11.96M -> **11.97M** (`zend_leave_full` dropped out of top-25), hot `tc::`
      unchanged at **260.5 KB** (583 funcs).
-   - Current top own-instruction symbols on `wordpress/home` cached (`ee75363f3`):
-     `free_array_with::<EngineRelease>` 8.41M + 4.29M, `LeaveFast` 7.60M,
-     `ZArray::separate` 7.51M, `__memcpy_avx_unaligned_erms` 6.78M,
-     `DoFcall<false>` 5.63M, `insert_sym_if_not_ref` 4.90M,
-     `FeFetchR<false>` 4.74M, `IssetIsemptyDim<8,8>` 4.42M,
-     `zend_leave_resume_cvs` 4.37M, `DoIcall` 3.84M, `in_array_identical` 3.58M,
-     `Assign<8,2>` 3.47M, `FetchDim<8,1,0>` 3.39M, `FeFetchR<true>` 3.32M,
-     `FetchDim<8,8,0>` 3.29M, `Scanner::scan` 3.27M, `SendVarEx<8>` 2.99M,
-     `Heap::gc` 2.65M, `entry_str_or_null` 2.29M, `__memset_avx2_unaligned_erms`
-     2.28M, `insert_str_raw` 2.26M, `FetchObj<0,1,false>` 2.11M,
-     `InitFcallByName<false>` 2.11M.
+   - `5268a6ec4` (Wave 14: option-aware 256-byte escape tables, compact
+     non-pretty-print loop, and zero-clone array borrowing in `json_encode`
+     (`a7bcd4611`); `HashTable::slice_packed`, `reverse_packed`, single-probe
+     `add_int_if_absent`/`add_sym_if_absent`, direct `array_merge_recursive`,
+     and 1-arg/`null`-callback `zend_icall_array_filter` (`62e5c9703`);
+     `sort_strs_assoc_by`, `sort_str_keys_lex` (`SORT_STRING`), and direct
+     `ExecuteData` handlers for `natsort`, `natcasesort`, `usort`, `uasort`,
+     and `uksort` (`6fd2f5e2e`); zero-alloc stack fast paths for
+     `base64_decode`, `urldecode`, `rawurldecode`, `implode`/`join`, and
+     direct `vsprintf`/`sprintf` (`4b03135a9`); tighter `LeaveFast` loop
+     induction + `block_skip_gc_root`, direct leaf `get_object_vars`, and
+     single-TLS `preg_split` (`5268a6ec4`)): **dynamic virtual ops `>= 1.10x C`
+     dropped from 277/408 to `269/408`**; full `perf/bench/timing.py` **1.023x C
+     wall / 1.024x cpu (`MET <= 1.10x C`, 17.266s C vs 17.671s ours over 298
+     scripts)**. Core suites improved across the board: `zend/bench.php` 1.03x ->
+     **1.00x**, `zend/micro_bench.php` 1.07x -> **1.05x**, `suite/strings.php`
+     1.12x -> **1.07x**, `suite/objects.php` 1.15x -> **1.12x**. Individual slow
+     ops: `array_merge_recursive` 1.41x -> **0.90x**, `natsort` 1.36x ->
+     **0.94x**, `natcasesort` 1.33x -> **0.97x**, `base64_decode` 1.38x ->
+     **1.01x**, `rawurldecode` 1.31x -> **1.15x**, `array_fill_keys` 1.34x ->
+     **1.18x**, `array_reverse` 1.30x -> **1.19x**, `urldecode` 1.31x ->
+     **1.23x**, `preg_split` 1.39x -> **1.24x**, `array_slice` 1.40x ->
+     **1.30x**, and `uasort` (1.51x), `uksort` (1.48x), `vsprintf` (1.31x)
+     dropped completely out of the slow-ops list (`< 1.10x C`).
+     `apps/wordpress/home` (JIT off both): uncached **1,969.1M (0.99x)**,
+     cached **328.4M (1.39x)**, **`perf stat` dropped from 289.4 to 283.0
+     Mcycles (1.66x C, IPC 1.11 -> 1.13)**, `builtins (other)` 19.3M ->
+     **18.9M**, `arrays` 50.2M -> **50.0M**, `objects` 6.1M -> **6.0M**,
+     `LeaveFast` 7.60M (60 Ir/call) -> **6.62M (52 Ir/call)**, hot `tc::`
+     **260.4 KB** (583 funcs). Note: removing `ty::REFERENCE` from `LeaveFast`
+     caused 15,127 `global $var` returns in WordPress to bail to
+     `zend_leave_resume_cvs` (4.37M -> 6.05M, +1.68M Ir) — restoring
+     `ty::REFERENCE` after `ty::ARRAY`/`ty::OBJECT` in Wave 15 recovers ~1.7M Ir
+     immediately.
+   - Current top own-instruction symbols on `wordpress/home` cached (`5268a6ec4`):
+     `free_array_with::<EngineRelease>` 8.41M + 4.28M, `ZArray::separate` 7.51M,
+     `__memcpy_avx_unaligned_erms` 6.77M, `LeaveFast` 6.62M,
+     `zend_leave_resume_cvs` 6.05M, `DoFcall<false>` 5.63M,
+     `insert_sym_if_not_ref` 4.90M, `FeFetchR<false>` 4.71M,
+     `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 3.84M, `in_array_identical` 3.58M,
+     `Assign<8,2>` 3.42M, `FetchDim<8,1,0>` 3.39M, `FetchDim<8,8,0>` 3.29M,
+     `FeFetchR<true>` 3.27M, `Scanner::scan` 3.27M, `SendVarEx<8>` 2.99M,
+     `Heap::gc` 2.65M, `drop_counted` 2.31M, `entry_str_or_null` 2.29M,
+     `__memset_avx2_unaligned_erms` 2.27M, `free_array_with::<PlainRelease>`
+     2.13M, `FetchObj<0,1,false>` 2.11M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
