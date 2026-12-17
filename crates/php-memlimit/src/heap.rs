@@ -151,7 +151,7 @@ pub const fn small_size_to_bin(size: usize) -> usize {
 // Bins are below 30 and bin sizes below 2^16: the narrowing cannot
 // truncate (and `u32::from` is not usable in a constant).
 #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-static SIZE_INFO: [u32; MAX_SMALL_SIZE / 8 + 1] = {
+const SIZE_INFO: [u32; MAX_SMALL_SIZE / 8 + 1] = {
     let mut t = [0u32; MAX_SMALL_SIZE / 8 + 1];
     let mut i = 0;
     while i < t.len() {
@@ -758,7 +758,8 @@ impl Heap {
     /// The calling thread owns the heap; `p` is a block of this heap
     /// allocated from bin `bin` (its layout maps to `bin` through
     /// [`small_bin`]) that is not used again.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the hot half of every small free
     pub(crate) unsafe fn push(&self, p: *mut u8, bin: usize) {
         // SAFETY: a block's bin is below `BINS` (contract).
         let head = unsafe { self.free_head(bin) };
@@ -781,40 +782,6 @@ impl Heap {
         debug_assert!(bin < BINS);
         // SAFETY: `bin < BINS` (contract).
         unsafe { self.free.get_unchecked(bin) }
-    }
-
-    /// `zend_mm_free_heap()`'s small-block half followed by
-    /// `zend_mm_free_small()`, on the owner thread: the block's bin from
-    /// its run's page-map entry (`chunk->map[page_num]`,
-    /// `ZEND_MM_SRUN_BIN_NUM`; the second and later pages of a run hold
-    /// the same bin bits, see [`nrun`]), the block pushed onto that bin's
-    /// free list. Returns the bin's element size (`bin_data_size[bin_num]`,
-    /// what the caller takes off `heap->size`). Neither the layout nor a
-    /// lookup table is needed: a load of the page-map entry, a mask, and
-    /// the push.
-    ///
-    /// # Safety
-    ///
-    /// The calling thread owns the heap; `p` is a live block of this heap
-    /// (it lies in one of its chunks: [`is_heap_block`] and [`chunk_heap`]
-    /// or [`chunk_home`] say so) that is not used again.
-    #[inline(always)]
-    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // the free fast path
-    pub(crate) unsafe fn free_small(&self, p: *mut u8) -> usize {
-        // `ZEND_MM_ALIGNED_BASE` / `ZEND_MM_ALIGNED_OFFSET`.
-        let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
-        let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
-        // SAFETY: `chunk` is the live chunk holding `p` (contract) and
-        // `page < PAGES`; the page map is the owner's (the caller), and
-        // only this entry is read, through a raw pointer.
-        let info = unsafe { ptr::addr_of!((*chunk).map).cast::<u32>().add(page).read() };
-        let bin = info_bin(info);
-        // SAFETY: a page of a live small run holds its run's bin, below
-        // `BINS`; `p` is a block of that bin, given up (contract).
-        unsafe {
-            self.push(p, bin);
-            usize::from(*BIN_SIZE.get_unchecked(bin))
-        }
     }
 
     /// `zend_mm_alloc_small()`: a block of bin `bin`, or null when no

@@ -398,23 +398,24 @@ unsafe impl GlobalAlloc for ThreadAlloc {
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         // The commonest free: a small block of the heap the calling thread
-        // owns. As `_efree` / `zend_mm_free_heap`, the chunk's header
-        // names the heap (here the allocator embedding it) and the run's
-        // page-map entry the bin; the layout is not needed. One chunk-map
-        // test, one header load compared with `OWNED` (which both finds
-        // the thread's heap and proves it owns it), the push.
-        if heap::is_heap_block(ptr) {
-            // SAFETY: a block of a live heap chunk, held by the caller.
-            let home = unsafe { heap::chunk_home(ptr) }.cast::<CountingAlloc<MiHeap>>();
-            let a = owned();
-            if ptr::eq(home, a) {
-                // SAFETY: `home` equals `OWNED`, so it is not `NOT_OWNED`
-                // (no chunk names that address) and, by `OWNED`'s
-                // invariant, a static allocator the calling thread owns;
-                // `ptr` is a live block of its heap, given up by the
-                // caller.
-                unsafe { (*a).free_small_owned(ptr) };
-                return;
+        // owns. The bin and charged bytes come from `layout` (constant-folded
+        // for fixed-size types like `ArrBox`, one L1-hot `SIZE_INFO` load for
+        // dynamic small sizes), avoiding the `chunk->map[page]` and `BIN_SIZE`
+        // loads on every free.
+        if let Some(info) = heap::small_layout_info(layout) {
+            if heap::is_heap_block(ptr) {
+                // SAFETY: a block of a live heap chunk, held by the caller.
+                let home = unsafe { heap::chunk_home(ptr) }.cast::<CountingAlloc<MiHeap>>();
+                let a = owned();
+                if ptr::eq(home, a) {
+                    // SAFETY: `home` equals `OWNED`, so it is not `NOT_OWNED`
+                    // (no chunk names that address) and, by `OWNED`'s
+                    // invariant, a static allocator the calling thread owns;
+                    // `ptr` is a live small block of its heap whose bin is a
+                    // pure function of `layout`.
+                    unsafe { (*a).free_small_owned(ptr, info) };
+                    return;
+                }
             }
         }
         // SAFETY: forwarded contract.

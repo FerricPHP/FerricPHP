@@ -1378,9 +1378,10 @@ impl<A> CountingAlloc<A> {
     /// gives it up.
     #[inline(always)]
     #[allow(clippy::inline_always)] // the hot half of every small free
-    pub(crate) unsafe fn free_small_owned(&self, ptr: *mut u8) {
-        // SAFETY: forwarded contract.
-        let size = unsafe { self.heap.free_small(ptr) };
+    pub(crate) unsafe fn free_small_owned(&self, ptr: *mut u8, info: u32) {
+        // SAFETY: forwarded contract; `info` came from `heap::small_layout_info(layout)`.
+        unsafe { self.heap.push(ptr, heap::size_info_bin(info)) };
+        let size = heap::size_info_charge(info);
         self.owned
             .store(self.owned.load(Relaxed).wrapping_sub(size), Relaxed);
     }
@@ -2168,17 +2169,18 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // Fast path: a heap block freed by the owner (`_efree`:
-        // `zend_mm_free_heap` and `zend_mm_free_small` plus the
-        // accounting), without calls. Like C, the bin comes from the run's
-        // page-map entry, not from the layout.
-        if heap::is_heap_block(ptr) && self.is_owner() {
-            // SAFETY: `ptr` lies in a heap chunk, so it is a block of this
-            // allocator's heap (the caller guarantees it was allocated
-            // here, and `inner`'s own blocks cannot overlap a chunk, itself
-            // a live `inner` block); the calling thread owns the heap.
-            unsafe { self.free_small_owned(ptr) };
-            return;
+        // Fast path: a small heap block freed by the owner (`_efree`:
+        // `zend_mm_free_small` plus accounting), without calls. Using Rust's
+        // `layout` avoids loading `chunk->map[page]` and `BIN_SIZE[bin]` and
+        // constant-folds `(bin, charge)` for fixed-size types like `ArrBox`.
+        if let Some(info) = heap::small_layout_info(layout) {
+            if heap::is_heap_block(ptr) && self.is_owner() {
+                // SAFETY: `ptr` lies in a heap chunk, so it is a small block of
+                // this allocator's heap whose bin is a pure function of `layout`;
+                // the calling thread owns the heap.
+                unsafe { self.free_small_owned(ptr, info) };
+                return;
+            }
         }
         std::hint::cold_path();
         // SAFETY: caller upholds `GlobalAlloc::dealloc`'s contract.
