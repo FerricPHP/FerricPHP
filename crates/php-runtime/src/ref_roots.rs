@@ -167,13 +167,6 @@ impl<T> Clone for Slot<T> {
 }
 impl<T> Copy for Slot<T> {}
 
-impl<T> Slot<T> {
-    const UNUSED: Slot<T> = Slot {
-        block: std::ptr::null(),
-        stash: 0,
-    };
-}
-
 /// A root buffer (`GC_G(buf)`): slot `i` is the one whose block's mark is
 /// `i + 1`. Freed slots are reused last-in first-out (`GC_FETCH_UNUSED`),
 /// and a collection takes the entries in slot order.
@@ -209,26 +202,22 @@ impl<T> Roots<T> {
         let i = if self.unused != 0 {
             // `GC_FETCH_UNUSED()`: the head of the unused list.
             let i = self.unused - 1;
-            self.unused = self.slots[i as usize].stash;
+            // SAFETY: every index on the unused list was previously pushed to `self.slots`.
+            let slot = unsafe { self.slots.get_unchecked_mut(i as usize) };
+            self.unused = slot.stash;
+            *slot = Slot { block, stash: 0 };
             i
         } else {
-            self.next_unused()?
+            let i = u32::try_from(self.slots.len()).ok()?;
+            if i >= ZArray::GC_IMMUTABLE - 1 {
+                return None;
+            }
+            push_persistent(&mut self.slots, Slot { block, stash: 0 });
+            i
         };
-        self.slots[i as usize] = Slot { block, stash: 0 };
         self.live += 1;
         self.used += 1;
         Some(i + 1)
-    }
-
-    /// `GC_FETCH_NEXT_UNUSED()`: a slot past those handed out.
-    #[inline]
-    fn next_unused(&mut self) -> Option<u32> {
-        let i = u32::try_from(self.slots.len()).ok()?;
-        if i >= ZArray::GC_IMMUTABLE - 1 {
-            return None;
-        }
-        push_persistent(&mut self.slots, Slot::UNUSED);
-        Some(i)
     }
 
     /// Frees slot `i` (its entry was taken or its block freed:
@@ -389,13 +378,40 @@ fn possible_root_when_full() {
 /// callers test inline too) or nothing is recorded (`gc_possible_root`).
 #[inline(never)]
 pub fn array_released(a: &ZArray) {
-    if a.gc_root_mark() != 0 || unexpected(!recording()) {
+    if a.gc_root_mark() != 0 {
         return;
     }
-    if unexpected(!fetch_quiet_slot()) {
-        possible_root_when_full();
-        if a.gc_root_mark() != 0 {
-            return;
+    // Combine `recording()` and `fetch_quiet_slot()` into a single `HOT` TLS access.
+    enum SlotCheck {
+        Off,
+        Quiet,
+        Full,
+    }
+    let check = HOT.with(|h| {
+        if unexpected(!h.recording.get()) {
+            return SlotCheck::Off;
+        }
+        let freed = h.freed.get();
+        if freed != 0 {
+            h.freed.set(freed - 1);
+            return SlotCheck::Quiet;
+        }
+        let room = h.headroom.get();
+        if room != 0 {
+            h.headroom.set(room - 1);
+            h.deferred.set(h.deferred.get() + 1);
+            return SlotCheck::Quiet;
+        }
+        SlotCheck::Full
+    });
+    match check {
+        SlotCheck::Off => return,
+        SlotCheck::Quiet => {}
+        SlotCheck::Full => {
+            possible_root_when_full();
+            if a.gc_root_mark() != 0 {
+                return;
+            }
         }
     }
     let block = a.block();

@@ -16647,8 +16647,25 @@ impl<const T1: u8, const T2: u8, const IS: bool> OpBody for FetchObj<T1, T2, IS>
                         )
                     {
                         if let Some(p) = data.slots.slot_for_read(*pair.add(1)) {
-                            if (*p).ty() > ty::UNDEF && (*p).ty() != ty::REFERENCE {
-                                zval_copy(ex_var(ex, (*opline).result), p);
+                            let ti = *p
+                                .cast::<u8>()
+                                .add(php_runtime::value::TYPE_OFFSET)
+                                .cast::<u32>();
+                            let t = ti as u8;
+                            if t > ty::UNDEF && t != ty::REFERENCE {
+                                let dst = ex_var(ex, (*opline).result);
+                                let word = ptr::read(p.cast::<u64>());
+                                ptr::write(dst.cast::<u64>(), word);
+                                ptr::write(
+                                    dst.cast::<u8>()
+                                        .add(php_runtime::value::TYPE_OFFSET)
+                                        .cast::<u32>(),
+                                    ti,
+                                );
+                                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                                    let rc = word as usize as *mut u32;
+                                    *rc = (*rc).wrapping_add(1);
+                                }
                                 return next(opline);
                             }
                         }
@@ -24201,15 +24218,20 @@ unsafe fn zend_send_array_handler(
                     let call0 = (*vm.vm_stack).extend_call_frame(call, 0, n);
                     (*ex).call = call0;
                     (*call0).set_num_args(n);
-                    let mut idx = 0usize;
-                    for v in a.values() {
-                        let out = if v.is_reference() {
-                            v.deref()
-                        } else {
-                            v.clone()
-                        };
-                        ptr::write(ExecuteData::var_num(call0, idx), out);
-                        idx += 1;
+                    let mut dst = ExecuteData::var_num(call0, 0);
+                    if a.table().is_without_holes() {
+                        let mut src = a.table().packed_slots().cast_mut();
+                        let end = src.add(len);
+                        while src != end {
+                            zval_copy(dst, zval_deref(src));
+                            src = src.add(1);
+                            dst = dst.add(1);
+                        }
+                    } else {
+                        for v in a.values() {
+                            zval_copy(dst, zval_deref(ptr::from_ref(v).cast_mut()));
+                            dst = dst.add(1);
+                        }
                     }
                     if t1 & (IS_TMP_VAR | crate::zend_op::IS_VAR) != 0 {
                         Vm::free_icall_slots(p, 1);

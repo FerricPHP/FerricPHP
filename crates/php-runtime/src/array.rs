@@ -996,6 +996,14 @@ impl HashTable {
         self.data.as_ptr().cast()
     }
 
+    /// Raw pointer to the packed `Value` slot array (`arPacked`).
+    /// Caller must ensure `self.is_packed()` and stay within `0..self.used()`.
+    #[inline(always)]
+    #[must_use]
+    pub fn packed_slots(&self) -> *const Value {
+        self.slots().cast_const()
+    }
+
     #[inline(always)]
     fn bucket(&self, i: u32) -> *mut Bucket {
         // SAFETY: the caller keeps `i` at or below `cap`.
@@ -4022,42 +4030,108 @@ impl HashTable {
         }
         let mut t = HashTable::new();
         t.packed_resize(size_for(count));
+        let mut all_leaf = true;
         // SAFETY: `t` has packed room for `count` elements; `self.used <= self.cap`.
         unsafe {
+            #[inline(always)]
+            unsafe fn write_raw_zval(dst: *mut Value, payload: u64, type_info: u32) {
+                let words = dst.cast::<u64>();
+                unsafe {
+                    words.write(payload);
+                    words.add(1).write(u64::from(type_info));
+                }
+            }
+
             let mut dst = t.slots();
             if self.flags & PACKED != 0 {
                 if self.used == self.count {
                     for i in 0..count {
-                        ptr::write(dst.add(i), Value::Int(i as i64));
+                        write_raw_zval(dst.add(i), i as u64, u32::from(ty::LONG));
                     }
                 } else {
                     let src = self.slots();
                     for i in 0..self.used {
                         if !(*src.add(i as usize)).is_undef() {
-                            ptr::write(dst, Value::Int(i64::from(i)));
+                            write_raw_zval(dst, u64::from(i), u32::from(ty::LONG));
                             dst = dst.add(1);
                         }
                     }
                 }
             } else {
-                for i in 0..self.used {
-                    let b = self.bucket(i);
-                    if (*b).val.is_undef() {
-                        continue;
-                    }
-                    let kword = *b_key(b);
-                    if kword == 0 {
-                        ptr::write(dst, Value::Int(*b_h(b) as i64));
+                let mut b = self.bucket(0);
+                let end = self.bucket(self.used);
+                let no_holes = self.used == self.count;
+                if self.flags & STATIC_KEYS != 0 {
+                    // Every string key is non-counted (static/interned/inline):
+                    // zero refcount updates, and the output array is an `IMMUTABLE_LEAF`.
+                    if no_holes {
+                        while b != end {
+                            let kword = *b_key(b);
+                            if kword == 0 {
+                                write_raw_zval(dst, *b_h(b), u32::from(ty::LONG));
+                            } else {
+                                write_raw_zval(dst, kword as u64, u32::from(ty::STRING));
+                            }
+                            b = b.add(1);
+                            dst = dst.add(1);
+                        }
                     } else {
-                        ptr::write(dst, Value::Str((*b_key(b).cast::<ZStr>()).clone()));
+                        while b != end {
+                            if !(*b).val.is_undef() {
+                                let kword = *b_key(b);
+                                if kword == 0 {
+                                    write_raw_zval(dst, *b_h(b), u32::from(ty::LONG));
+                                } else {
+                                    write_raw_zval(dst, kword as u64, u32::from(ty::STRING));
+                                }
+                                dst = dst.add(1);
+                            }
+                            b = b.add(1);
+                        }
                     }
-                    dst = dst.add(1);
+                } else if no_holes {
+                    while b != end {
+                        let kword = *b_key(b);
+                        if kword == 0 {
+                            write_raw_zval(dst, *b_h(b), u32::from(ty::LONG));
+                        } else if (kword & 3) == 0 {
+                            let rc = kword as *mut u32;
+                            *rc = (*rc).wrapping_add(1);
+                            write_raw_zval(dst, kword as u64, crate::value::IS_STRING_EX);
+                            all_leaf = false;
+                        } else {
+                            write_raw_zval(dst, kword as u64, u32::from(ty::STRING));
+                        }
+                        b = b.add(1);
+                        dst = dst.add(1);
+                    }
+                } else {
+                    while b != end {
+                        if !(*b).val.is_undef() {
+                            let kword = *b_key(b);
+                            if kword == 0 {
+                                write_raw_zval(dst, *b_h(b), u32::from(ty::LONG));
+                            } else if (kword & 3) == 0 {
+                                let rc = kword as *mut u32;
+                                *rc = (*rc).wrapping_add(1);
+                                write_raw_zval(dst, kword as u64, crate::value::IS_STRING_EX);
+                                all_leaf = false;
+                            } else {
+                                write_raw_zval(dst, kword as u64, u32::from(ty::STRING));
+                            }
+                            dst = dst.add(1);
+                        }
+                        b = b.add(1);
+                    }
                 }
             }
         }
         t.used = self.count;
         t.count = self.count;
         t.next_free = i64::from(self.count);
+        if all_leaf {
+            t.flags |= IMMUTABLE_LEAF;
+        }
         ZArray::from_table(t)
     }
 

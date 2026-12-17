@@ -129,8 +129,13 @@ impl Vm {
                 self.zend_is_callable(&inner, suppress_deprecations)
             }
             Kind::Str(s) => {
-                let name = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
-                let f = crate::classlink::with_lc(name, |lc| self.functions.get(lc).cloned());
+                let raw = s.as_bytes();
+                let name = raw.strip_prefix(b"\\").unwrap_or(raw);
+                let f = if s.is_known_ascii_lowercase() {
+                    self.functions.get(name).cloned()
+                } else {
+                    crate::classlink::with_lc(name, |lc| self.functions.get(lc).cloned())
+                };
                 if let Some(f) = f {
                     return Ok(Ok(PendingCall::new(f)));
                 }
@@ -151,9 +156,12 @@ impl Vm {
                     let mb = ms.as_bytes();
                     if !mb.contains(&b':') {
                         let cls = object::class_of(o);
-                        if let Some(m) =
+                        let m = if ms.is_known_ascii_lowercase() {
+                            cls.methods.get(mb).cloned()
+                        } else {
                             crate::classlink::with_lc(mb, |lc| cls.methods.get(lc).cloned())
-                        {
+                        };
+                        if let Some(m) = m {
                             if m.visibility() == crate::func::flags::PUBLIC && !m.is_abstract() {
                                 let mscope = m.scope();
                                 // A private ancestor method can only shadow `m` if `mscope`

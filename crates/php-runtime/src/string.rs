@@ -1250,6 +1250,20 @@ impl ZStr {
         }
     }
 
+    /// Whether the string is already known to contain no ASCII uppercase
+    /// letters (`A..=Z`): checks `upper_mask` for inline strings or the cached
+    /// `F_LOWER` flag for blocks.
+    #[inline(always)]
+    #[must_use]
+    pub fn is_known_ascii_lowercase(&self) -> bool {
+        if self.is_inline() {
+            upper_mask(self.bits() as u64) == 0
+        } else {
+            // SAFETY: a block.
+            unsafe { flags_of(self.0.as_ptr()) & F_LOWER != 0 }
+        }
+    }
+
     /// `ZSTR_IS_VALID_UTF8`: known to be valid UTF-8.
     #[inline(always)]
     #[must_use]
