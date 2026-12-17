@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At 35791e1e1 (2026-12-17). "Implemented" means it is in the code and runs;
+At 1c6757314 (2026-12-17). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -53,8 +53,8 @@ of "Where each structure stands".
 | `zend_object`, `zend_class_entry` (step 5) | — | Not started. |
 | `zend_reference` (step 6) | — | Not started. |
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
-| Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). Executed cached `OpArray`s run C's optimizer passes 1, 3, 5 and 10 (`crates/php-vm/src/zend_opt.rs`, `172b4101d`: `BOOL`/`BOOL_NOT`+`JMPZ`/`JMPNZ` fusion enabling smart-branch fusion, comparison inversion, constant folding, single-use `QM_ASSIGN(CONST)` propagation, jump threading, reachability DCE, and NOP removal) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | CFG/SSA/SCCP passes on executed cached op arrays; `0x10000` (before optimizer) dump is not wired. |
-| Builtins (2b, C and E) | Frameless calls answered on their operands (`flf_quick`); the by-reference array builtins answered without a frame (`byref_leaf`). | C's `zend_internal_function` handler on the call frame; `fast_eval`, the quick evaluations and the direct functions are ours (2b, item 26). |
+| Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). Executed cached `OpArray`s run C's optimizer passes 1, 3, 5, 6 (basic-block local constant/type propagation), and 10 (`crates/php-vm/src/zend_opt.rs`, `172b4101d`, `16160aeff`: `BOOL`/`BOOL_NOT`+`JMPZ`/`JMPNZ` fusion enabling smart-branch fusion, comparison inversion, constant/type-check/strlen folding, single-use `QM_ASSIGN(CONST)` propagation, block-local CV constant/type propagation, jump threading, reachability DCE, and NOP removal) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | Full cross-block SSA/SCCP passes on executed cached op arrays; `0x10000` (before optimizer) dump is not wired. |
+| Builtins (2b, C and E) | Frameless calls answered on their operands (`flf_quick`, including cached `DirectFn` in `FlfEntry` for `str_replace`/`trim`/`implode`/`strtr`/`strstr`/`dirname`/`strtoupper`/`strtolower`/`dechex`/`is_numeric` in `9775f01eb`); standalone direct builtins (including untyped `by_ref` args like `preg_match`/`ksort`/`usort`) run on `ExecuteData` with stack-allocated `Args` and `free_icall_slots`; by-reference array builtins answered without a frame (`byref_leaf`). | C's `zend_internal_function` handler on the call frame; `fast_eval`, the quick evaluations and the direct functions are ours (2b, item 26). |
 | The gate (2b, F) | The full PHPT suite on the release build of 50554e10e (`15-DEC-2026.full-test-run.log`): 22,156 pass, 4 fail, 0 warn (Faster, item 1); the 25 pages timed against C. | The 4 `ext/opcache` failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh` has not been run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` remain failing. |
 
 ## TODO
@@ -255,13 +255,35 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `Jmpz<2,true>` (4.3M) dropped out of the top 25; `DoFcall` 7.5M -> 6.6M,
      `FeFetchR<false>` 5.4M -> 4.8M, `IssetIsemptyDim<8,8>` 5.4M -> 4.6M,
      `SendVarEx<8>` 4.3M -> 3.45M (27 instr/call).
-   - Current top own-instruction symbols on `wordpress/home` cached (`35791e1e1`):
-     `zend_icall_direct_ex` 11.0M (now absorbing former `run_pooled_builtin` +
-     arg-free work), `ZArray::separate` 9.7M,
-     `free_array_with::<EngineRelease>` 9.2M + 4.3M, `DoFcall` 6.6M,
-     `__memcpy_avx_unaligned_erms` 6.4M, `zend_leave_full` 5.6M,
-     `FeFetchR<false>` 4.8M, `IssetIsemptyDim<8,8>` 4.6M, `DoIcall` 4.3M,
-     `Return<8,false>` 4.1M, `drop_counted` 3.8M.
+   - `1c6757314` (Wave 5: `ZArray::new_mutable` + `release_slot_last` + skipped
+     post-`packed_to_hash` probes (`ca2d223e9`); `FlfEntry::direct_fn` in-place
+     frameless builtins + stack-allocated `Args` + `free_icall_slots` +
+     `ExecuteData`-native untyped `by_ref` builtins (`9775f01eb`); shared
+     `tc::<LeaveFast>` across all `Return` variants + zero-call leaf fast paths
+     in `DoFcall`/`InitFcallByName`/`InitStaticMethodCall` (`06d579a61`); direct
+     `FETCH_DIM_W` `by_ref`/autoviv + `FETCH_DIM_UNSET` + 3-slot-cached
+     `FETCH_OBJ_UNSET` + opcache `PASS_6` basic-block DFA (`16160aeff`);
+     `cflags::HAS_ANCESTOR_PRIVATE`, zero-clone `frame_scope_ptr`/`lookup_prop_ref`/
+     `Class::is_subclass_of`, `plain_property_slot` on dynamic-bearing objects,
+     move-on-unused-result `write_property_assign`, and `UNDEF`-slot writes in
+     `prop_cache_write` (`1c6757314`)): uncached C 1,994.2M vs ours 2,158.5M
+     (1.08x; extra ~190M compile-time cost from `pass6_block_dfa`), cached C
+     235.8M vs ours **373.7M (1.58x, -17.1M Ir / -4.4% vs `35791e1e1`, -177.0M
+     Ir / -32.1% vs `ab25c395d`)**; `perf stat` **1.80x** cycles (319.5 vs
+     177.3 Mcycles, -22.4 Mcycles / -6.6%), **3.02x** L1i misses (17.7M vs
+     5.85M, -1.85M / -9.5%). `Return<8,false>` (4.1M) dropped out of the top 25
+     (merged into shared `LeaveFast`: 6.56M across all 126,855 returns, 52
+     instr/call); `zend_icall_direct_ex` 11.0M -> 9.32M (39,128 calls),
+     `ZArray::separate` 9.7M -> 9.10M, `DoFcall<false>` 6.6M -> 5.73M,
+     `__memcpy_avx_unaligned_erms` 6.4M -> 5.98M, `drop_counted` 3.8M -> 3.32M.
+   - Current top own-instruction symbols on `wordpress/home` cached (`1c6757314`):
+     `zend_icall_direct_ex` 9.32M, `free_array_with::<EngineRelease>` 9.11M +
+     4.28M, `ZArray::separate` 9.10M, `LeaveFast` 6.56M,
+     `__memcpy_avx_unaligned_erms` 5.98M, `DoFcall<false>` 5.73M,
+     `zend_leave_full` 5.62M, `FeFetchR<false>` 4.79M,
+     `IssetIsemptyDim<8,8>` 4.60M, `DoIcall` 4.43M, `in_array_identical` 3.62M,
+     `FeFetchR<true>` 3.57M, `FetchDim<8,1,0>` 3.54M, `SendVarEx<8>` 3.45M,
+     `FetchDim<8,8,0>` 3.42M, `drop_counted` 3.32M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
