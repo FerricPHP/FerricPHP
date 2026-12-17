@@ -14845,29 +14845,6 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 == 0
         {
             let f: &OpArray = &*(*ex).func.cast::<OpArray>();
-            // Bail before scanning CVs when `$this` or closure cannot be
-            // released on the zero-call leaf path (single ref or unrooted).
-            if ci & call_info::RELEASE_THIS != 0 {
-                let count = (*ex).this.word as *mut u32;
-                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
-                if *count <= 1
-                    || crate::object::data_unchecked(o).flags.get()
-                        & crate::object::oflags::GC_ROOTED
-                        == 0
-                {
-                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
-                }
-            } else if ci & call_info::CLOSURE != 0 {
-                let count = f.closure_obj as *mut u32;
-                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
-                if *count <= 1
-                    || crate::object::data_unchecked(o).flags.get()
-                        & crate::object::oflags::GC_ROOTED
-                        == 0
-                {
-                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
-                }
-            }
             if f.last_var != 0 {
                 let mut cv = ExecuteData::var_num(ex, 0);
                 let end = ExecuteData::var_num(ex, f.last_var as usize);
@@ -14909,10 +14886,16 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 }
             }
             if ci & call_info::RELEASE_THIS != 0 {
-                // Re-check `*count > 1` in case a CV also held `$this`.
+                // `OBJ_RELEASE(Z_OBJ(EX(This)))`: shared + already rooted.
                 let count = (*ex).this.word as *mut u32;
                 let c = *count;
                 if c <= 1 {
+                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                }
+                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
+                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
+                    == 0
+                {
                     return Flow::Tail(tc_cold::<LeaveFull> as Handler);
                 }
                 *count = c - 1;
@@ -14920,6 +14903,12 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 let count = f.closure_obj as *mut u32;
                 let c = *count;
                 if c <= 1 {
+                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                }
+                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
+                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
+                    == 0
+                {
                     return Flow::Tail(tc_cold::<LeaveFull> as Handler);
                 }
                 *count = c - 1;
@@ -15432,42 +15421,31 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
         unsafe {
             if T1 == IS_CV && (*opline).result_type == IS_UNUSED {
                 let variable_ptr = ex_var(ex, (*opline).op1);
-                let var_ti = *variable_ptr
-                    .cast::<u8>()
-                    .add(php_runtime::value::TYPE_OFFSET)
-                    .cast::<u32>();
-                let var_rc = var_ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0;
-                if can_overwrite_cv_leaf(variable_ptr, var_ti) {
-                    if T2 == IS_TMP_VAR {
-                        let src = ex_var(ex, (*opline).op2);
-                        if var_rc {
-                            let rc = *variable_ptr.cast::<*mut u32>();
-                            *rc -= 1;
-                        }
+                if T2 == IS_TMP_VAR {
+                    let src = ex_var(ex, (*opline).op2);
+                    if !(*variable_ptr).is_refcounted() {
                         ptr::copy_nonoverlapping(src, variable_ptr, 1);
                         return next(opline);
-                    } else if T2 == IS_CONST {
-                        if var_rc {
-                            let rc = *variable_ptr.cast::<*mut u32>();
+                    }
+                    if (*variable_ptr).ty() == ty::STRING {
+                        let rc = *variable_ptr.cast::<*mut u32>();
+                        if *rc > 1 {
                             *rc -= 1;
-                        }
-                        zval_copy(variable_ptr, rt_constant(opline, (*opline).op2));
-                        return next(opline);
-                    } else if T2 == IS_CV {
-                        let src = ex_var(ex, (*opline).op2);
-                        let st = (*src).ty();
-                        if st > ty::UNDEF && st != ty::REFERENCE {
-                            let old_rc = if var_rc {
-                                *variable_ptr.cast::<*mut u32>()
-                            } else {
-                                ptr::null_mut()
-                            };
-                            zval_copy(variable_ptr, src);
-                            if !old_rc.is_null() {
-                                *old_rc -= 1;
-                            }
+                            ptr::copy_nonoverlapping(src, variable_ptr, 1);
                             return next(opline);
                         }
+                    }
+                } else if T2 == IS_CONST {
+                    if !(*variable_ptr).is_refcounted() {
+                        zval_copy(variable_ptr, rt_constant(opline, (*opline).op2));
+                        return next(opline);
+                    }
+                } else if T2 == IS_CV {
+                    let src = ex_var(ex, (*opline).op2);
+                    let st = (*src).ty();
+                    if !(*variable_ptr).is_refcounted() && st > ty::UNDEF && st != ty::REFERENCE {
+                        zval_copy(variable_ptr, src);
+                        return next(opline);
                     }
                 }
             }
