@@ -771,6 +771,26 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
     }
 }
 
+/// Same as [`dup_value`], reading the type/flags and handle from `src` after
+/// copying into `dst` so x86-64 avoids a store-to-load forwarding stall on
+/// `dst`.
+#[inline(always)]
+unsafe fn dup_value_from(src: *const u8, dst: *mut u8, source: *const HashTable) {
+    // SAFETY: `dst` holds a bitwise copy of `src` from `source`.
+    unsafe {
+        if *src.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED == 0 {
+            return;
+        }
+        if unexpected(*src.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
+            && dup_value_ref(dst, source)
+        {
+            return;
+        }
+        let rc = src.cast::<*mut u32>().read();
+        *rc = (*rc).wrapping_add(1);
+    }
+}
+
 /// Arrays of up to this many elements are copied element by element in
 /// the pass that raises the counts (`zend_array_dup_elements`), larger ones
 /// by one `memcpy` before it.
@@ -800,9 +820,9 @@ unsafe fn dup_run<const STRIDE: usize, const STR_KEYS: bool>(
             let mut d = dst;
             while d != end {
                 ptr::copy_nonoverlapping(s, d, STRIDE);
-                dup_value(d, source);
+                dup_value_from(s, d, source);
                 if STR_KEYS {
-                    let kw = *d.add(24).cast::<u64>();
+                    let kw = *s.add(24).cast::<u64>();
                     if kw != 0 {
                         key_addref(kw);
                     }
@@ -812,17 +832,31 @@ unsafe fn dup_run<const STRIDE: usize, const STR_KEYS: bool>(
             }
         } else {
             ptr::copy_nonoverlapping(src, dst, n * STRIDE);
-            let mut d = dst;
-            while d != end {
-                dup_value(d, source);
-                if STR_KEYS {
-                    let kw = *d.add(24).cast::<u64>();
-                    if kw != 0 {
-                        key_addref(kw);
-                    }
+            dup_counts_only::<STRIDE, STR_KEYS>(dst, n, source);
+        }
+    }
+}
+
+/// Raises refcounts on `n` already-copied elements in `dst`.
+#[inline(always)]
+unsafe fn dup_counts_only<const STRIDE: usize, const STR_KEYS: bool>(
+    dst: *mut u8,
+    n: usize,
+    source: *const HashTable,
+) {
+    // SAFETY: the caller copied `n` initialised elements from `source` into `dst`.
+    unsafe {
+        let end = dst.add(n * STRIDE);
+        let mut d = dst;
+        while d != end {
+            dup_value(d, source);
+            if STR_KEYS {
+                let kw = *d.add(24).cast::<u64>();
+                if kw != 0 {
+                    key_addref(kw);
                 }
-                d = d.add(STRIDE);
             }
+            d = d.add(STRIDE);
         }
     }
 }
@@ -4973,6 +5007,21 @@ impl HashTable {
         // SAFETY: the new block is as large as the old one; raising a count
         // cannot fail, so the copy is complete whenever control leaves.
         unsafe {
+            // `zend_array_dup`: an empty table (`nNumOfElements == 0`) stays
+            // uninitialized (`cap == 0`, no data block allocated).
+            if self.count == 0 {
+                t.write(HashTable {
+                    data: no_data(),
+                    mask: MIN_MASK,
+                    cap: 0,
+                    used: 0,
+                    count: 0,
+                    pos: 0,
+                    flags: PACKED | STATIC_KEYS,
+                    next_free: self.next_free,
+                });
+                return;
+            }
             t.write(HashTable {
                 data: no_data(),
                 mask: MIN_MASK,
@@ -4983,9 +5032,6 @@ impl HashTable {
                 flags: self.flags & !(ITER_MASK | INDEX_RESET),
                 next_free: self.next_free,
             });
-            if self.cap == 0 {
-                return;
-            }
             let t = &mut *t;
             let src = self.data.as_ptr();
             let source: *const HashTable = self;
@@ -5010,16 +5056,27 @@ impl HashTable {
                     alloc::handle_alloc_error(layout);
                 }
                 let heads = self.cap as usize * 4;
-                copy_heads(src.sub(heads), p, self.cap);
                 let dst = p.add(heads);
                 t.data = NonNull::new_unchecked(dst);
                 t.cap = self.cap;
                 t.mask = self.mask;
                 let n = self.used as usize;
-                if self.flags & STATIC_KEYS != 0 {
-                    dup_run::<32, false>(src, dst, n, source);
+                if n <= DUP_IN_PASS {
+                    copy_heads(src.sub(heads), p, self.cap);
+                    if self.flags & STATIC_KEYS != 0 {
+                        dup_run::<32, false>(src, dst, n, source);
+                    } else {
+                        dup_run::<32, true>(src, dst, n, source);
+                    }
                 } else {
-                    dup_run::<32, true>(src, dst, n, source);
+                    // One contiguous `memcpy` of `heads + buckets[0..used]`
+                    // (`HT_USED_SIZE(source)`), matching `zend_array_dup`.
+                    ptr::copy_nonoverlapping(src.sub(heads), p, heads + n * 32);
+                    if self.flags & STATIC_KEYS != 0 {
+                        dup_counts_only::<32, false>(dst, n, source);
+                    } else {
+                        dup_counts_only::<32, true>(dst, n, source);
+                    }
                 }
                 if self.flags & INDEX_RESET != 0 {
                     // The heads copied are all empty: the copy's are linked.
@@ -5806,10 +5863,22 @@ pub trait ElementRelease {
     #[inline(always)]
     #[allow(clippy::inline_always)]
     fn on_array_visit() {}
-    /// An object element.
+    /// An object element whose last handle is being released (`refcount == 1`).
     fn release_object(o: crate::Obj);
-    /// A reference element.
+    /// A shared object element whose refcount was already decremented from
+    /// `>= 2` to `>= 1` (`gc_check_possible_root`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn release_shared_object(_o: &crate::Obj) {}
+    /// A reference element whose last handle is being released (`refcount == 1`).
     fn release_reference(r: crate::PhpRef);
+    /// A shared reference element whose refcount was already decremented from
+    /// `>= 2` to `>= 1` (`gc_check_possible_root`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn release_shared_reference(r: &crate::PhpRef) {
+        r.check_possible_root();
+    }
 }
 
 /// [`ElementRelease`] as dropping does it (`Drop` of the last handle of an
@@ -5863,45 +5932,95 @@ impl ZArray {
 /// line at zero; neither is collectable); an array, object or reference
 /// goes to `H`, inline, with its handle word (offset 0).
 ///
+/// Releases the value in `slot`, following C's `i_zval_ptr_dtor`
+/// (`Zend/zend_variables.h`): one refcounted bit test, one refcount
+/// decrement, and out-of-line slow paths for last-handle destruction or
+/// collectable root buffering so the destroy loops stay compact in L1i.
+///
 /// # Safety
 ///
 /// `slot` is an initialised element slot, not used again.
 #[inline(always)]
 unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
-    // SAFETY: the caller's. A counted value's word (offset 0) is its
-    // handle; reading it as its handle type moves the handle out of the
-    // slot, which is not used again.
+    // SAFETY: the caller's. Every refcounted handle's heap block starts with
+    // its 32-bit refcount at offset 0.
     unsafe {
-        if *slot.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED != 0 {
-            match *slot.add(crate::value::TYPE_OFFSET) {
-                ty::STRING => {
-                    let rc = slot.cast::<*mut u32>().read();
-                    if unexpected(*rc == 1) {
-                        drop_raw(slot);
-                    } else {
-                        *rc -= 1;
+        let flags = *slot.add(crate::value::TYPE_FLAGS_OFFSET);
+        if flags & crate::value::IS_TYPE_REFCOUNTED != 0 {
+            let rc = slot.cast::<*mut u32>().read();
+            let c = *rc;
+            if unexpected(c == 1) {
+                release_slot_last::<H>(slot);
+            } else {
+                *rc = c - 1;
+                if flags & crate::value::IS_TYPE_COLLECTABLE != 0 {
+                    // `gc_check_possible_root`: check the GC-buffered mark
+                    // inline (same cache line as `rc`) before calling out of
+                    // line, matching `Zend/zend_gc.h:gc_check_possible_root`.
+                    let t = *slot.add(crate::value::TYPE_OFFSET);
+                    if t == ty::ARRAY {
+                        H::on_array_visit();
+                        if H::BUFFER_ARRAY_ROOTS {
+                            let ptr = slot.cast::<NonNull<ArrBox>>().read();
+                            if unexpected((*ptr.as_ptr()).gc.get() & !WATCHED == 0) {
+                                release_slot_shared_array(ptr);
+                            }
+                        }
+                    } else if t == ty::OBJECT {
+                        H::release_shared_object(&*slot.cast::<crate::Obj>());
+                    } else if t == ty::REFERENCE {
+                        let r = &*slot.cast::<crate::PhpRef>();
+                        if unexpected(r.gc_mark() == 0) {
+                            release_slot_shared_reference::<H>(r);
+                        }
                     }
                 }
-                ty::ARRAY => {
-                    H::on_array_visit();
-                    let ptr = slot.cast::<NonNull<ArrBox>>().read();
-                    let c = &(*ptr.as_ptr()).count;
-                    let n = c.get() - 1;
-                    c.set(n);
-                    if n == 0 {
-                        free_array_with::<H>(ptr);
-                    } else if H::BUFFER_ARRAY_ROOTS && (*ptr.as_ptr()).gc.get() & !WATCHED == 0 {
-                        let a = std::mem::ManuallyDrop::new(ZArray(ptr));
-                        crate::ref_roots::array_released(&a);
-                    }
-                }
-                ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
-                ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
-                // `IS_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at zero.
-                _ => drop_raw(slot),
             }
         }
     }
+}
+
+/// Out-of-line `gc_possible_root` for an unbuffered shared array element.
+#[cold]
+#[inline(never)]
+unsafe fn release_slot_shared_array(ptr: NonNull<ArrBox>) {
+    let a = std::mem::ManuallyDrop::new(ZArray(ptr));
+    crate::ref_roots::array_released(&a);
+}
+
+/// Out-of-line `gc_possible_root` for an unbuffered shared reference element.
+#[cold]
+#[inline(never)]
+fn release_slot_shared_reference<H: ElementRelease>(r: &crate::PhpRef) {
+    H::release_shared_reference(r);
+}
+
+/// Out-of-line `rc_dtor_func` for an array element whose last handle went.
+#[cold]
+#[inline(never)]
+unsafe fn release_slot_last<H: ElementRelease>(slot: *mut u8) {
+    // SAFETY: `slot` holds a refcounted value with refcount == 1.
+    unsafe {
+        match *slot.add(crate::value::TYPE_OFFSET) {
+            ty::ARRAY => {
+                H::on_array_visit();
+                let ptr = slot.cast::<NonNull<ArrBox>>().read();
+                (*ptr.as_ptr()).count.set(0);
+                free_array_with::<H>(ptr);
+            }
+            ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
+            ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
+            _ => crate::value::drop_last(slot),
+        }
+    }
+}
+
+/// Out-of-line last-handle drop of a bucket's counted string key.
+#[cold]
+#[inline(never)]
+unsafe fn drop_key_last(key_slot: *mut u8) {
+    // SAFETY: `key_slot` holds a counted `ZStr` with refcount == 1.
+    unsafe { ptr::drop_in_place(key_slot.cast::<ZStr>()) }
 }
 
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
@@ -5958,10 +6077,11 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                         let kw = *b_key(bk.cast());
                         if kw != 0 && kw & 3 == 0 {
                             let rc = kw as *mut u32;
-                            if unexpected(*rc == 1) {
-                                ptr::drop_in_place(bk.add(24).cast::<ZStr>());
+                            let c = *rc;
+                            if unexpected(c == 1) {
+                                drop_key_last(bk.add(24));
                             } else {
-                                *rc -= 1;
+                                *rc = c - 1;
                             }
                         }
                         bk = bk.add(32);
@@ -6224,9 +6344,18 @@ mod tests {
             SEEN.with(|s| s.borrow_mut().push(ty::OBJECT));
             drop(o);
         }
+        fn release_shared_object(_o: &crate::Obj) {
+            SEEN.with(|s| s.borrow_mut().push(ty::OBJECT));
+        }
         fn release_reference(r: crate::PhpRef) {
             SEEN.with(|s| s.borrow_mut().push(ty::REFERENCE));
             drop(r);
+        }
+        fn release_shared_reference(r: &crate::PhpRef) {
+            SEEN.with(|s| s.borrow_mut().push(ty::REFERENCE));
+            if r.gc_mark() == 0 && r.holds_collectable() {
+                crate::ref_roots::released(r);
+            }
         }
     }
 

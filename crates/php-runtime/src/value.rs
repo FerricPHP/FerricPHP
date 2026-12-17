@@ -379,7 +379,7 @@ unsafe fn ref_released(p: *mut u8) {
 /// 1, and is not used again.
 #[cold]
 #[inline(never)]
-unsafe fn drop_last(p: *mut u8) {
+pub(crate) unsafe fn drop_last(p: *mut u8) {
     // SAFETY: the caller's: the type says which handle the payload word
     // is; it is read out once and dropped through the handle type's own
     // release, which sees the last count.

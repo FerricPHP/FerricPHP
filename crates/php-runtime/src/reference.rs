@@ -425,6 +425,17 @@ impl Clone for PhpRef {
     }
 }
 
+impl PhpRef {
+    /// Buffers this shared reference as a possible GC root if it is not yet
+    /// buffered and holds a collectable value (`gc_check_possible_root`).
+    #[inline]
+    pub(crate) fn check_possible_root(&self) {
+        if self.inner().gc.get() == 0 && self.holds_collectable() {
+            crate::ref_roots::released(self);
+        }
+    }
+}
+
 impl Drop for PhpRef {
     /// `GC_DELREF`, and `efree_size(ref, sizeof(zend_reference))` at zero.
     #[inline(always)]

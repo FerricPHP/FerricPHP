@@ -806,6 +806,13 @@ impl php_runtime::array::ElementRelease for EngineRelease {
     }
 
     #[inline(always)]
+    fn release_shared_object(o: &Obj) {
+        if php_runtime::hint::unexpected(!is_rooted(o)) {
+            root_shared_obj(o);
+        }
+    }
+
+    #[inline(always)]
     fn release_reference(r: php_runtime::PhpRef) {
         if r.refcount() == 1 {
             released_ref(&r);
@@ -994,6 +1001,7 @@ fn root_obj(o: &Obj) {
 /// current buffer: the object's data is looked up once for the check and
 /// the buffering.
 #[inline(never)]
+#[cold]
 fn root_shared_obj(o: &Obj) {
     if let Some(d) = o.downcast_ref::<ObjectData>() {
         with_state(|s| buffer_obj_data(s, o, d));
