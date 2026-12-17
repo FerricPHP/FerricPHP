@@ -448,16 +448,46 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      due to zero-initializing `[_; 256]` stack arrays (4 KB `memset` per call)
      and `Closure` objects now allocate `Box<ObjectExtra>` — both queued for
      immediate cleanup (`MaybeUninit` + inline `NativeBlock<ClosureData>`).
-   - Current top own-instruction symbols on `wordpress/home` cached (`63e8ddd8e`):
-     `free_array_with::<EngineRelease>` 8.63M + 4.30M, `ZArray::separate` 7.53M,
-     `__memcpy_avx_unaligned_erms` 6.78M, `LeaveFast` 6.55M, `DoFcall<false>`
-     5.63M, `zend_leave_full` 5.41M, `insert_sym_if_not_ref` 4.90M,
-     `FeFetchR<false>` 4.74M, `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 3.84M,
-     `in_array_identical` 3.58M, `Assign<8,2>` 3.47M, `FetchDim<8,1,0>` 3.39M,
-     `FeFetchR<true>` 3.32M, `FetchDim<8,8,0>` 3.29M, `SendVarEx<8>` 2.99M,
-     `Scanner::scan` 2.67M, `Heap::gc` 2.65M (req-1 teardown),
-     `entry_str_or_null` 2.29M, `insert_str_raw` 2.28M,
-     `__memset_avx2_unaligned_erms` 2.28M, `zend_icall_direct_ex` 2.22M,
+   - `ee75363f3` (Wave 13: inline `ClosureData` into `NativeBlock<ClosureData>`
+     and switch `sort_ints_assoc`/`sort_int_keys`/`sort_str_keys` to
+     `[MaybeUninit<...>; 256]` + inline `n <= 3` sort (`23603876a`); direct
+     `ExecuteData` handlers for `array_map`, `array_filter`, `array_reduce`,
+     `array_all`, `array_any`, `array_find`, `array_find_key` (`4dabc9431`);
+     zero-clone plain setops for `array_diff`, `array_intersect`,
+     `array_intersect_assoc`, in-place packed `array_splice` with replacement,
+     and direct `zend_icall_array_splice` (`af022b22f`); eliminate `LeaveFast`
+     `write(0)` CV stores and double CV re-walks via `LeaveResumeCvs`/
+     `LeaveAfterCvs` + vectorized `dup_packed_elements` (`5f3993d8c`); inline
+     `GMP` into `NativeBlock<GmpState>` (3 allocs -> 1), direct leaf `unpack`
+     with mixed-table result, zero-alloc stack `intltz_get_id_for_windows_id`,
+     zero-clone `mb_strcut`/`filter_has_var`, and alloc-free UTF-8 `get_cfg_var`
+     (`ee75363f3`)): **full `perf/bench/timing.py` improved from `1.042x` to
+     `1.019x C` wall / `1.020x` cpu (`MET <= 1.10x C`)** (19.581s C vs 19.958s
+     ours; 143/306 scripts `<= 1.00x C`, 212/306 `<= 1.10x C`; dynamic virtual
+     ops `>= 1.10x C` down from 283/408 to **277/408**). Individual slow ops:
+     `asort` 1.75x -> **0.81x**, `array_reduce` 1.26x -> **0.92x**,
+     `array_map` 1.33x -> **1.00x**, `array_filter` 1.22x -> **1.03x**,
+     `gmp_import` 1.42x -> **1.07x**, `gmp_random_bits` 1.70x -> **1.10x**,
+     `array_diff` 1.62x -> **1.10x**, `array_intersect_assoc` 1.41x ->
+     **1.23x**, `get_cfg_var` 1.39x -> **1.29x**, `unpack` 1.43x -> **1.32x**,
+     and `arsort`, `array_splice`, `array_all`, `array_any`, `array_find`,
+     `array_find_key` dropped completely out of the slow-ops list (`< 1.10x C`).
+     `apps/wordpress/home` (JIT off both): uncached **1,969.4M (0.99x)**,
+     cached **328.2M (1.39x, -2.9M Ir vs Wave 12; gap 92.4M)**, `perf stat`
+     **289.4 Mcycles** (IPC 1.11), `builtins (other)` 19.6M -> **19.3M**,
+     `free_array_with` 12.93M -> **12.70M**, `LeaveFast`+`zend_leave_resume_cvs`
+     11.96M -> **11.97M** (`zend_leave_full` dropped out of top-25), hot `tc::`
+     unchanged at **260.5 KB** (583 funcs).
+   - Current top own-instruction symbols on `wordpress/home` cached (`ee75363f3`):
+     `free_array_with::<EngineRelease>` 8.41M + 4.29M, `LeaveFast` 7.60M,
+     `ZArray::separate` 7.51M, `__memcpy_avx_unaligned_erms` 6.78M,
+     `DoFcall<false>` 5.63M, `insert_sym_if_not_ref` 4.90M,
+     `FeFetchR<false>` 4.74M, `IssetIsemptyDim<8,8>` 4.42M,
+     `zend_leave_resume_cvs` 4.37M, `DoIcall` 3.84M, `in_array_identical` 3.58M,
+     `Assign<8,2>` 3.47M, `FetchDim<8,1,0>` 3.39M, `FeFetchR<true>` 3.32M,
+     `FetchDim<8,8,0>` 3.29M, `Scanner::scan` 3.27M, `SendVarEx<8>` 2.99M,
+     `Heap::gc` 2.65M, `entry_str_or_null` 2.29M, `__memset_avx2_unaligned_erms`
+     2.28M, `insert_str_raw` 2.26M, `FetchObj<0,1,false>` 2.11M,
      `InitFcallByName<false>` 2.11M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
