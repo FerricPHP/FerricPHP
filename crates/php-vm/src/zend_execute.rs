@@ -13494,6 +13494,13 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"arsort" => zend_icall_sort::<3>,
         b"ksort" => zend_icall_sort::<4>,
         b"krsort" => zend_icall_sort::<5>,
+        b"array_map" => zend_icall_array_map,
+        b"array_filter" => zend_icall_array_filter,
+        b"array_reduce" => zend_icall_array_reduce,
+        b"array_all" => zend_icall_array_find::<0>,
+        b"array_any" => zend_icall_array_find::<1>,
+        b"array_find" => zend_icall_array_find::<2>,
+        b"array_find_key" => zend_icall_array_find::<3>,
         name => {
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
@@ -14030,6 +14037,349 @@ unsafe fn zend_icall_property_exists(
             {
                 Vm::free_icall_slots(slots, 2);
                 return Some(vm.check_interrupt().map(|()| v));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Zero-clone fast-callable resolver for `zend_icall_array_*` handlers.
+/// The returned `*const OpArray` stays valid as long as `callable` (or `vm.functions`)
+/// stays alive.
+#[inline]
+fn resolve_fast_callable(vm: &Vm, callable: &Value) -> Option<(*const OpArray, u64, bool)> {
+    if vm.fake_scope.is_some() {
+        return None;
+    }
+    match callable.kind() {
+        php_runtime::Kind::Object(o) => crate::closure::closure_fast_call(o),
+        php_runtime::Kind::Str(s) => {
+            let raw = s.as_bytes();
+            let name = raw.strip_prefix(b"\\").unwrap_or(raw);
+            let f = if s.is_known_ascii_lowercase() {
+                vm.functions.get(name)
+            } else {
+                crate::classlink::with_lc(name, |lc| vm.functions.get(lc))
+            }?;
+            let crate::func::Func::User(uf) = f else {
+                return None;
+            };
+            if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+                || uf.flags & crate::func::flags::DEPRECATED != 0
+                || uf.hook_prop.is_some()
+            {
+                return None;
+            }
+            let oa = uf.zend_op_array()?;
+            if oa.ref_args != 0 {
+                return None;
+            }
+            Some((std::ptr::from_ref(oa), 0, false))
+        }
+        _ => None,
+    }
+}
+
+#[inline(always)]
+fn icall_clone_val(v: &Value) -> Value {
+    match v.kind() {
+        php_runtime::Kind::Reference(r) => r.get(),
+        _ => v.clone(),
+    }
+}
+
+#[inline(always)]
+fn icall_copy_elem(v: &Value) -> Value {
+    match v.kind() {
+        php_runtime::Kind::Reference(r) if r.refcount() == 1 => r.get(),
+        _ => v.clone(),
+    }
+}
+
+#[inline(always)]
+fn icall_is_true(vm: &mut Vm, v: &Value) -> VmResult<bool> {
+    Ok(match v.kind() {
+        php_runtime::Kind::Null => false,
+        php_runtime::Kind::Bool(b) => *b,
+        php_runtime::Kind::Int(i) => *i != 0,
+        php_runtime::Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+        _ => v.to_bool(vm).map_err(|e| vm.rt_throw(e))?,
+    })
+}
+
+/// Direct `ZEND_DO_ICALL` handler for 2-arg `array_map($cb, $arr)` on plain
+/// closures/user functions directly on `ExecuteData` slots.
+unsafe fn zend_icall_array_map(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 2 {
+            if let php_runtime::Kind::Array(input) = (*slots.add(1)).kind() {
+                if (*slots).is_null() {
+                    let res = input.clone();
+                    Vm::free_icall_slots(slots, 2);
+                    return Some(icall_finish(vm, Value::Array(res)));
+                }
+                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots) {
+                    let input = input.clone();
+                    if input.is_empty() {
+                        Vm::free_icall_slots(slots, 2);
+                        return Some(icall_finish(vm, Value::Array(input)));
+                    }
+                    let res: VmResult<Value> = (|| {
+                        let out = if input.is_packed() {
+                            let mut out = php_runtime::HashTable::with_capacity_packed(input.len());
+                            let hole_free = input.is_without_holes();
+                            for pos in 0..input.used() {
+                                let Some((v, _)) = input.entry_at(pos) else {
+                                    continue;
+                                };
+                                let mut a0 = [icall_clone_val(v)];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                if hole_free {
+                                    let _ = out.push(r);
+                                } else {
+                                    let key = i64::from(pos);
+                                    if out.next_index() == key {
+                                        if let Err(r) = out.try_push(r) {
+                                            out.insert(key, r);
+                                        }
+                                    } else {
+                                        out.insert(key, r);
+                                    }
+                                }
+                            }
+                            out
+                        } else {
+                            let mut out = php_runtime::HashTable::with_capacity_mixed(input.len());
+                            for (k, v) in input.iter() {
+                                let mut a0 = [icall_clone_val(v)];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                out.insert(k.clone(), r);
+                            }
+                            out
+                        };
+                        Ok(Value::Array(php_runtime::ZArray::from_table(out)))
+                    })();
+                    drop(input);
+                    Vm::free_icall_slots(slots, 2);
+                    return Some(res.and_then(|v| icall_finish(vm, v)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for 2-arg `array_filter($arr, $cb)` on plain
+/// closures/user functions directly on `ExecuteData` slots.
+unsafe fn zend_icall_array_filter(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 2 {
+            if let php_runtime::Kind::Array(input) = (*slots).kind() {
+                if let Some((oa, this_word, has_this)) =
+                    resolve_fast_callable(vm, &*slots.add(1))
+                {
+                    let input = input.clone();
+                    if input.is_empty() {
+                        Vm::free_icall_slots(slots, 2);
+                        return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::new())));
+                    }
+                    let res: VmResult<Value> = (|| {
+                        let mut out = php_runtime::HashTable::with_capacity(input.len().min(64));
+                        if input.is_packed() {
+                            for pos in 0..input.used() {
+                                let Some((v, _)) = input.entry_at(pos) else {
+                                    continue;
+                                };
+                                let mut a0 = [icall_clone_val(v)];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                if icall_is_true(vm, &r)? {
+                                    let key = i64::from(pos);
+                                    if out.next_index() == key {
+                                        let _ = out.push(icall_copy_elem(v));
+                                    } else {
+                                        out.insert(key, icall_copy_elem(v));
+                                    }
+                                }
+                            }
+                        } else {
+                            for (k, v) in input.iter() {
+                                let mut a0 = [icall_clone_val(v)];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut a0)?;
+                                if icall_is_true(vm, &r)? {
+                                    out.insert(k.clone(), icall_copy_elem(v));
+                                }
+                            }
+                        }
+                        Ok(Value::Array(php_runtime::ZArray::from_table(out)))
+                    })();
+                    drop(input);
+                    Vm::free_icall_slots(slots, 2);
+                    return Some(res.and_then(|v| icall_finish(vm, v)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `array_reduce($arr, $cb, $initial = null)`
+/// on plain closures/user functions directly on `ExecuteData` slots.
+unsafe fn zend_icall_array_reduce(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 2 || n == 3 {
+            if let php_runtime::Kind::Array(input) = (*slots).kind() {
+                if let Some((oa, this_word, has_this)) =
+                    resolve_fast_callable(vm, &*slots.add(1))
+                {
+                    let input = input.clone();
+                    let mut acc = if n == 3 {
+                        icall_clone_val(&*slots.add(2))
+                    } else {
+                        Value::Null
+                    };
+                    let res: VmResult<Value> = (|| {
+                        if input.is_packed() {
+                            for pos in 0..input.used() {
+                                let Some((v, _)) = input.entry_at(pos) else {
+                                    continue;
+                                };
+                                let mut args = [acc, icall_clone_val(v)];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                acc = match r.kind() {
+                                    php_runtime::Kind::Reference(rf) => rf.get(),
+                                    _ => r,
+                                };
+                            }
+                        } else {
+                            for v in input.values() {
+                                let mut args = [acc, icall_clone_val(v)];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                acc = match r.kind() {
+                                    php_runtime::Kind::Reference(rf) => rf.get(),
+                                    _ => r,
+                                };
+                            }
+                        }
+                        Ok(acc)
+                    })();
+                    drop(input);
+                    Vm::free_icall_slots(slots, n);
+                    return Some(res.and_then(|v| icall_finish(vm, v)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `array_all` (`0`), `array_any` (`1`),
+/// `array_find` (`2`), and `array_find_key` (`3`) on plain closures/user
+/// functions directly on `ExecuteData` slots.
+unsafe fn zend_icall_array_find<const MODE: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 2 {
+            if let php_runtime::Kind::Array(input) = (*slots).kind() {
+                if let Some((oa, this_word, has_this)) =
+                    resolve_fast_callable(vm, &*slots.add(1))
+                {
+                    let input = input.clone();
+                    let res: VmResult<Value> = (|| {
+                        if input.is_packed() {
+                            for pos in 0..input.used() {
+                                let Some((v, _)) = input.entry_at(pos) else {
+                                    continue;
+                                };
+                                let kv = Value::Int(i64::from(pos));
+                                let mut args = [icall_clone_val(v), kv];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                let hit = icall_is_true(vm, &r)?;
+                                match MODE {
+                                    0 => {
+                                        if !hit {
+                                            return Ok(Value::Bool(false));
+                                        }
+                                    }
+                                    1 => {
+                                        if hit {
+                                            return Ok(Value::Bool(true));
+                                        }
+                                    }
+                                    2 => {
+                                        if hit {
+                                            return Ok(icall_clone_val(v));
+                                        }
+                                    }
+                                    _ => {
+                                        if hit {
+                                            return Ok(Value::Int(i64::from(pos)));
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            for (k, v) in input.iter() {
+                                let kv = k.to_value();
+                                let mut args = [icall_clone_val(v), kv];
+                                let r = call_plain_fast(vm, &*oa, this_word, has_this, &mut args)?;
+                                let hit = icall_is_true(vm, &r)?;
+                                match MODE {
+                                    0 => {
+                                        if !hit {
+                                            return Ok(Value::Bool(false));
+                                        }
+                                    }
+                                    1 => {
+                                        if hit {
+                                            return Ok(Value::Bool(true));
+                                        }
+                                    }
+                                    2 => {
+                                        if hit {
+                                            return Ok(icall_clone_val(v));
+                                        }
+                                    }
+                                    _ => {
+                                        if hit {
+                                            return Ok(k.to_value());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(match MODE {
+                            0 => Value::Bool(true),
+                            1 => Value::Bool(false),
+                            _ => Value::Null,
+                        })
+                    })();
+                    drop(input);
+                    Vm::free_icall_slots(slots, 2);
+                    return Some(res.and_then(|v| icall_finish(vm, v)));
+                }
             }
         }
         vm.zend_icall_direct_ex(b, slots, n, false)

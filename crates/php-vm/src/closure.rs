@@ -117,6 +117,70 @@ pub(crate) fn closure_call_is_own(o: &Obj, this: Option<&Obj>, scope: Option<&Rc
 /// `None` for one that is not a real closure of a user function whose
 /// body is on C's ops (a fake or partial closure, a generator: the old
 /// protocol's).
+/// Zero-clone fast-path resolver for plain closures (`zend_call_known_function`
+/// in `array_map`/`array_filter`/`array_reduce`/`array_find*`): returns
+/// `(oa_ptr, this_word, has_this)` without cloning `Rc<UserFunction>`, `Obj`,
+/// or `Rc<Class>` when `o` is a real closure whose op array takes no by-ref
+/// args and has a plain call shape.
+///
+/// The caller must keep `o` alive for as long as the returned `*const OpArray`
+/// is dereferenced.
+pub(crate) fn closure_fast_call(o: &Obj) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+    let data = object::data(o);
+    if data.class.internal != crate::class::InternalKind::Closure {
+        return None;
+    }
+    enum Res {
+        Ready(*const crate::zend_execute::OpArray, u64, bool),
+        NeedsInit,
+        No,
+    }
+    let res = object::internal_ref::<ClosureData, _>(o, |d| {
+        if d.fake || d.magic_name.is_some() {
+            return Res::No;
+        }
+        let Func::User(uf) = &d.func else {
+            return Res::No;
+        };
+        if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+            || uf.flags & flags::DEPRECATED != 0
+            || uf.hook_prop.is_some()
+        {
+            return Res::No;
+        }
+        if let Some(copy) = d.zend.0.get() {
+            if copy.oa.ref_args != 0 {
+                return Res::No;
+            }
+            let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
+            let (this_word, has_this) = match &d.this {
+                Some(t) => (crate::zend_execute::obj_word(t), true),
+                None => (
+                    d.called
+                        .as_ref()
+                        .map_or(0, crate::zend_execute::called_scope_word),
+                    false,
+                ),
+            };
+            Res::Ready(oa, this_word, has_this)
+        } else {
+            Res::NeedsInit
+        }
+    })?;
+    match res {
+        Res::Ready(oa, tw, ht) => Some((oa, tw, ht)),
+        Res::No => None,
+        Res::NeedsInit => {
+            let cc = zend_closure_call(o)?;
+            // SAFETY: `cc.oa` stays alive with `o`.
+            if unsafe { (*cc.oa).ref_args != 0 } {
+                return None;
+            }
+            Some((cc.oa, cc.this.unwrap_or(cc.called), cc.this.is_some()))
+        }
+    }
+}
+
 pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     let data = object::data(o);
     if data.class.internal != crate::class::InternalKind::Closure {
