@@ -13495,6 +13495,11 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"arsort" => zend_icall_sort::<3>,
         b"ksort" => zend_icall_sort::<4>,
         b"krsort" => zend_icall_sort::<5>,
+        b"natsort" => zend_icall_natsort::<false>,
+        b"natcasesort" => zend_icall_natsort::<true>,
+        b"usort" => zend_icall_usort::<0>,
+        b"uasort" => zend_icall_usort::<1>,
+        b"uksort" => zend_icall_usort::<2>,
         b"array_map" => zend_icall_array_map,
         b"array_filter" => zend_icall_array_filter,
         b"array_reduce" => zend_icall_array_reduce,
@@ -14440,7 +14445,8 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
 }
 
 /// Direct `ZEND_DO_ICALL` handler for `sort`/`rsort`/`asort`/`arsort`/`ksort`/
-/// `krsort` on `SORT_REGULAR` (0) arrays directly on `ExecuteData` slots.
+/// `krsort` on `SORT_REGULAR` (0) and `SORT_STRING` (2 for `ksort`/`krsort`)
+/// arrays directly on `ExecuteData` slots.
 unsafe fn zend_icall_sort<const KIND: u8>(
     vm: &mut Vm,
     b: &std::rc::Rc<crate::func::Builtin>,
@@ -14449,7 +14455,17 @@ unsafe fn zend_icall_sort<const KIND: u8>(
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
     unsafe {
-        if n == 1 || (n == 2 && matches!((*slots.add(1)).kind(), php_runtime::Kind::Int(0))) {
+        let sort_flag = if n == 1 {
+            Some(0i64)
+        } else if n == 2 {
+            match (*slots.add(1)).kind() {
+                php_runtime::Kind::Int(f @ (0 | 2)) => Some(*f),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(flag) = sort_flag {
             if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
                 let mut handled = false;
                 if let Some(mut guard) = r0.try_borrow_mut() {
@@ -14458,13 +14474,22 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                             handled = true;
                         } else if a.len() >= 2 {
                             let ht = a.make_mut();
-                            handled = match KIND {
-                                0 => ht.sort_ints(false),
-                                1 => ht.sort_ints(true),
-                                2 => ht.sort_ints_assoc(false),
-                                3 => ht.sort_ints_assoc(true),
-                                4 => ht.sort_int_keys(false) || ht.sort_str_keys(false),
-                                _ => ht.sort_int_keys(true) || ht.sort_str_keys(true),
+                            handled = if flag == 0 {
+                                match KIND {
+                                    0 => ht.sort_ints(false),
+                                    1 => ht.sort_ints(true),
+                                    2 => ht.sort_ints_assoc(false),
+                                    3 => ht.sort_ints_assoc(true),
+                                    4 => ht.sort_int_keys(false) || ht.sort_str_keys(false),
+                                    _ => ht.sort_int_keys(true) || ht.sort_str_keys(true),
+                                }
+                            } else {
+                                // `SORT_STRING` (2)
+                                match KIND {
+                                    4 => ht.sort_str_keys_lex(false),
+                                    5 => ht.sort_str_keys_lex(true),
+                                    _ => false,
+                                }
                             };
                         }
                     }
@@ -14472,6 +14497,193 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                 if handled {
                     Vm::free_icall_slots(slots, n);
                     return Some(icall_finish(vm, Value::Bool(true)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `natsort(&$array)` and `natcasesort(&$array)`
+/// on all-string arrays directly on `ExecuteData` slots.
+unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 1 {
+            if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
+                let mut handled = false;
+                if let Some(mut guard) = r0.try_borrow_mut() {
+                    if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
+                        if a.is_empty() {
+                            handled = true;
+                        } else if a.len() == 1 {
+                            a.make_mut().reset();
+                            handled = true;
+                        } else {
+                            let ht = a.make_mut();
+                            handled = ht.sort_strs_assoc_by(|x, y| {
+                                php_stdstr::compare::strnatcmp(x, y, FOLD_CASE).cmp(&0)
+                            });
+                        }
+                    }
+                }
+                if handled {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::Bool(true)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Cold path for `zend_icall_usort` when the callback returns a non-integer
+/// (handles `bool` deprecation + reversed retry and `to_long` coercion).
+#[cold]
+#[inline(never)]
+unsafe fn icall_usort_non_int(
+    vm: &mut Vm,
+    func: &str,
+    oa: &OpArray,
+    this_word: u64,
+    has_this: bool,
+    warned: &mut bool,
+    ret: Value,
+    a: Value,
+    b: Value,
+) -> VmResult<i32> {
+    let ret = ret.deref();
+    if let php_runtime::Kind::Bool(bv) = ret.kind() {
+        let bv = *bv;
+        if !*warned {
+            *warned = true;
+            vm.raise(
+                8192, // E_DEPRECATED
+                &format!(
+                    "{func}(): Returning bool from comparison function is deprecated, return an integer less than, equal to, or greater than zero"
+                ),
+            )?;
+        }
+        if !bv {
+            let mut rev_args = [b, a];
+            // SAFETY: caller validated `oa`, `this_word`, `has_this`.
+            let ret2 = unsafe { call_plain_fast(vm, oa, this_word, has_this, &mut rev_args)? };
+            let n = ret2.to_long(vm).map_err(|e| vm.rt_throw(e))?;
+            return Ok(if n > 0 { -1 } else if n < 0 { 1 } else { 0 });
+        }
+    }
+    let n = ret.to_long(vm).map_err(|e| vm.rt_throw(e))?;
+    Ok(if n > 0 { 1 } else if n < 0 { -1 } else { 0 })
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `usort` (`KIND=0`), `uasort` (`KIND=1`),
+/// and `uksort` (`KIND=2`) with plain closure/user-function callbacks directly
+/// on `ExecuteData` slots.
+unsafe fn zend_icall_usort<const KIND: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 2 {
+            if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
+                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
+                    let initial: Option<Option<php_runtime::HashTable>> = {
+                        let guard = r0.borrow();
+                        match guard.kind() {
+                            php_runtime::Kind::Array(arr) => {
+                                if arr.is_empty() {
+                                    Some(None)
+                                } else {
+                                    Some(Some((**arr).clone()))
+                                }
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(opt_copy) = initial {
+                        let Some(mut copy) = opt_copy else {
+                            Vm::free_icall_slots(slots, 2);
+                            return Some(icall_finish(vm, Value::Bool(true)));
+                        };
+                        let func_name = match KIND {
+                            0 => "usort",
+                            1 => "uasort",
+                            _ => "uksort",
+                        };
+                        let by_key = KIND == 2;
+                        let renumber = KIND == 0;
+                        let mut err: Option<crate::vm::Throw> = None;
+                        let mut warned = false;
+                        copy.sort_by(
+                            |ka, va, kb, vb| {
+                                if err.is_some() {
+                                    return 0;
+                                }
+                                let (a_val, b_val) = if by_key {
+                                    (ka.to_value(), kb.to_value())
+                                } else {
+                                    (icall_clone_val(va), icall_clone_val(vb))
+                                };
+                                let mut call_args = [a_val, b_val];
+                                match call_plain_fast(vm, &*oa, this_word, has_this, &mut call_args)
+                                {
+                                    Ok(ret) => {
+                                        if let php_runtime::Kind::Int(i) = ret.kind() {
+                                            if *i > 0 {
+                                                1
+                                            } else if *i < 0 {
+                                                -1
+                                            } else {
+                                                0
+                                            }
+                                        } else {
+                                            let (a_arg, b_arg) = if by_key {
+                                                (ka.to_value(), kb.to_value())
+                                            } else {
+                                                (icall_clone_val(va), icall_clone_val(vb))
+                                            };
+                                            match icall_usort_non_int(
+                                                vm,
+                                                func_name,
+                                                &*oa,
+                                                this_word,
+                                                has_this,
+                                                &mut warned,
+                                                ret,
+                                                a_arg,
+                                                b_arg,
+                                            ) {
+                                                Ok(c) => c,
+                                                Err(t) => {
+                                                    err = Some(t);
+                                                    0
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(t) => {
+                                        err = Some(t);
+                                        0
+                                    }
+                                }
+                            },
+                            renumber,
+                        );
+                        r0.set(Value::Array(php_runtime::ZArray::from_table(copy)));
+                        Vm::free_icall_slots(slots, 2);
+                        return Some(match err {
+                            Some(t) => Err(t),
+                            None => icall_finish(vm, Value::Bool(true)),
+                        });
+                    }
                 }
             }
         }

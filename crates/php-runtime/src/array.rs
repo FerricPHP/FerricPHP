@@ -3678,7 +3678,141 @@ impl HashTable {
     /// all guaranteed non-numeric strings (empty or first byte `> b'9'`, so
     /// PHP's regular comparison is pure bytewise lexicographical order).
     /// Returns `false` (leaving the table unchanged) for any other table.
+    /// Sorts a hole-free table whose values are all strings using comparator
+    /// `cmp`, preserving keys (`natsort()`, `natcasesort()`, `asort(..., SORT_STRING)`).
+    /// Returns `false` (leaving `self` untouched) if any value is not a string
+    /// or the table has holes / `< 2` elements.
+    pub fn sort_strs_assoc_by(
+        &mut self,
+        cmp: impl Fn(&[u8], &[u8]) -> std::cmp::Ordering,
+    ) -> bool {
+        let n = self.used as usize;
+        if n < 2 || self.used != self.count {
+            return false;
+        }
+        if n <= 3 {
+            // SAFETY: `0..n` are below `used` of a hole-free table.
+            let b0 = match unsafe { &*self.value_at(0) }.as_opt().map(Value::kind) {
+                Some(Kind::Str(s)) => s.as_bytes(),
+                _ => return false,
+            };
+            let b1 = match unsafe { &*self.value_at(1) }.as_opt().map(Value::kind) {
+                Some(Kind::Str(s)) => s.as_bytes(),
+                _ => return false,
+            };
+            if n == 2 {
+                let swap = cmp(b0, b1).is_gt();
+                if self.is_packed() {
+                    self.packed_to_hash();
+                }
+                self.pos = 0;
+                if swap {
+                    // SAFETY: hash table without holes, `used == 2`.
+                    unsafe {
+                        std::ptr::swap(self.bucket(0), self.bucket(1));
+                        for h in 0..self.cap {
+                            *self.head(h) = INVALID;
+                        }
+                        self.rechain();
+                    }
+                }
+                return true;
+            }
+            let b2 = match unsafe { &*self.value_at(2) }.as_opt().map(Value::kind) {
+                Some(Kind::Str(s)) => s.as_bytes(),
+                _ => return false,
+            };
+            let mut a = [(b0, 0u32), (b1, 1u32), (b2, 2u32)];
+            if cmp(a[0].0, a[1].0).is_gt() {
+                a.swap(0, 1);
+            }
+            if cmp(a[1].0, a[2].0).is_gt() {
+                a.swap(1, 2);
+                if cmp(a[0].0, a[1].0).is_gt() {
+                    a.swap(0, 1);
+                }
+            }
+            let order = [a[0].1, a[1].1, a[2].1];
+            if self.is_packed() {
+                self.packed_to_hash();
+            }
+            self.pos = 0;
+            if order == [0, 1, 2] {
+                return true;
+            }
+            let mut idx = order;
+            self.permute_buckets(&mut idx);
+            return true;
+        }
+        // Check first value before setting up buffer.
+        if !matches!(
+            unsafe { &*self.value_at(0) }.as_opt().map(Value::kind),
+            Some(Kind::Str(_))
+        ) {
+            return false;
+        }
+        let mut stack_pairs = [std::mem::MaybeUninit::<(*const u8, usize, u32)>::uninit(); 256];
+        let mut heap_pairs: Vec<(*const u8, usize, u32)>;
+        let pairs: &mut [(*const u8, usize, u32)] = if n <= 256 {
+            for (i, slot) in (0u32..).zip(stack_pairs[..n].iter_mut()) {
+                // SAFETY: below `used` of a hole-free table.
+                let bytes = match unsafe { &*self.value_at(i) }.as_opt().map(Value::kind) {
+                    Some(Kind::Str(s)) => s.as_bytes(),
+                    _ => return false,
+                };
+                slot.write((bytes.as_ptr(), bytes.len(), i));
+            }
+            // SAFETY: all `n` slots initialized above.
+            unsafe { std::slice::from_raw_parts_mut(stack_pairs.as_mut_ptr().cast(), n) }
+        } else {
+            heap_pairs = Vec::with_capacity(n);
+            for i in 0..n as u32 {
+                // SAFETY: below `used` of a hole-free table.
+                let bytes = match unsafe { &*self.value_at(i) }.as_opt().map(Value::kind) {
+                    Some(Kind::Str(s)) => s.as_bytes(),
+                    _ => return false,
+                };
+                heap_pairs.push((bytes.as_ptr(), bytes.len(), i));
+            }
+            &mut heap_pairs
+        };
+        // SAFETY: `self` is not mutated until after sorting finishes, so all
+        // inline and heap `ZStr` byte pointers stay valid during comparison.
+        pairs.sort_unstable_by(|a, b| {
+            let sa = unsafe { std::slice::from_raw_parts(a.0, a.1) };
+            let sb = unsafe { std::slice::from_raw_parts(b.0, b.1) };
+            cmp(sa, sb).then(a.2.cmp(&b.2))
+        });
+        let mut stack_idx = [std::mem::MaybeUninit::<u32>::uninit(); 256];
+        let mut heap_idx: Vec<u32>;
+        let idx: &mut [u32] = if n <= 256 {
+            for (dst, &(_, _, pos)) in stack_idx[..n].iter_mut().zip(pairs.iter()) {
+                dst.write(pos);
+            }
+            unsafe { std::slice::from_raw_parts_mut(stack_idx.as_mut_ptr().cast(), n) }
+        } else {
+            heap_idx = pairs.iter().map(|&(_, _, pos)| pos).collect();
+            &mut heap_idx
+        };
+        if self.is_packed() {
+            self.packed_to_hash();
+        }
+        self.permute_buckets(idx);
+        self.pos = 0;
+        true
+    }
+
+    /// Sorts a hole-free hash table whose keys are all string keys under pure
+    /// byte-order comparison (`ksort`/`krsort` with `SORT_STRING`).
+    pub fn sort_str_keys_lex(&mut self, reverse: bool) -> bool {
+        self.sort_str_keys_inner(reverse, false)
+    }
+
     pub fn sort_str_keys(&mut self, reverse: bool) -> bool {
+        self.sort_str_keys_inner(reverse, true)
+    }
+
+    fn sort_str_keys_inner(&mut self, reverse: bool, reject_numeric: bool) -> bool {
         let n = self.used as usize;
         if n < 2 || self.is_packed() || self.used != self.count {
             return false;
@@ -3694,7 +3828,10 @@ impl HashTable {
                 };
                 (s0.as_bytes(), s1.as_bytes())
             };
-            if !s0.first().is_none_or(|&c| c > b'9') || !s1.first().is_none_or(|&c| c > b'9') {
+            if reject_numeric
+                && (!s0.first().is_none_or(|&c| c > b'9')
+                    || !s1.first().is_none_or(|&c| c > b'9'))
+            {
                 return false;
             }
             let swap = if reverse { s0 < s1 } else { s0 > s1 };
@@ -3724,7 +3861,7 @@ impl HashTable {
                     };
                     s.as_bytes()
                 };
-                if !bytes.first().is_none_or(|&c| c > b'9') {
+                if reject_numeric && !bytes.first().is_none_or(|&c| c > b'9') {
                     return false;
                 }
                 slot.write((bytes.as_ptr(), bytes.len(), i));
@@ -3741,7 +3878,7 @@ impl HashTable {
                     };
                     s.as_bytes()
                 };
-                if !bytes.first().is_none_or(|&c| c > b'9') {
+                if reject_numeric && !bytes.first().is_none_or(|&c| c > b'9') {
                     return false;
                 }
                 heap_pairs.push((bytes.as_ptr(), bytes.len(), i));
