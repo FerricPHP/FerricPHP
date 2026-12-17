@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At b3f0533a6 (2026-12-17). "Implemented" means it is in the code and runs;
+At 2207959c3 (2026-12-17). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -347,17 +347,44 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      (2.46M -> **0**), `__memset` (2.28M -> **0.03M**), `IdenticalSlow`
      (~3.5M -> **0.27M**), `converts::from_utf8` (1.30M -> **0.06M**),
      `Value::to_bool` (1.41M -> **0.23M**), and `__memcpy` (7.68M -> **6.05M**).
-   - Current top own-instruction symbols on `wordpress/home` cached (`b3f0533a6`):
-     `ZArray::separate` 9.25M, `zend_icall_direct_ex` 8.81M,
-     `free_array_with::<EngineRelease>` 8.64M + 4.32M, `LeaveFast` 6.54M,
-     `__memcpy_avx_unaligned_erms` 6.05M, `DoFcall<false>` 5.63M,
-     `zend_leave_full` 5.41M, `insert_sym_if_not_ref` 4.90M,
-     `FeFetchR<false>` 4.64M, `DoIcall` 4.44M, `IssetIsemptyDim<8,8>` 4.42M,
-     `in_array_identical` 3.58M, `SendVarEx<8>` 3.45M, `FeFetchR<true>` 3.41M,
-     `FetchDim<8,1,0>` 3.39M, `FetchDim<8,8,0>` 3.29M, `Assign<8,2>` 2.82M,
-     `Scanner::scan` 2.67M, `Heap::gc` 2.65M,
-     `free_array_with::<PlainRelease>` 2.62M, `flf_quick::<3>` 2.46M,
-     `drop_counted` 2.33M, `entry_str_or_null` 2.29M.
+   - `2207959c3` (Wave 9: fresh-worker slack in `Heap::gc_at_request_end` +
+     contiguous `memcpy` + `src`-reading `dup_hash_counts` in `dup_into`
+     (`eea10d21a`); restored hot `IssetIsemptyDim<IS_CV, IS_CONST|IS_CV, true, 0>`
+     + `ref_args == 0` short-circuit in `SendValEx`/`SendVarEx` + zero-wrapper
+     `fe_fetch_r_into` (`d008770bd`, `2207959c3`); `array_keys`/`array_values`/
+     `array_key_first`/`array_key_last` in `DoIcall`'s `fast_eval` leaf path +
+     unrolled 2-arg `zend_icall_direct_ex` + cached `LC_CTYPE` in
+     `php-support::fmt::locale` eliminating 3,101 `setlocale()` calls/req in
+     `ext/pcre` (`01d2277c4`); direct `tc_dispatch_body!` expansion inside
+     `#[cold] tc_cold<B>` eliminating duplicate cold `tc::` symbols and
+     trampoline stubs (`063433029`, cutting hot `tc::` from 316.8 KB / 698 funcs
+     to **255.2 KB across 584 funcs**, -19.4%); raw-pointer `IMMUTABLE_LEAF`
+     `keys_to_packed`, single-TLS `array_released`, single-load `FetchObj`,
+     raw-pointer packed `zend_send_array_handler`, and `is_known_ascii_lowercase`
+     skip in `zend_is_callable` (`288ea62a0`)): uncached C 1,980.0M vs ours
+     **1,977.1M (1.00x, faster than C 8.5)**, cached C 235.8M vs ours **344.5M
+     (1.46x, -5.3M Ir / -1.5% vs `b3f0533a6`, -206.2M Ir / -37.4% vs
+     `ab25c395d`)** (note: the single `Heap::gc` 2.65M call in the cached
+     callgrind trace is request 1's uncached compile-spike teardown running
+     after `php-server`'s `channel.close()`; steady-state cached requests incur
+     0 `Heap::gc` calls). `zend_icall_direct_ex` 8.81M (39,128 calls) ->
+     **6.78M (27,348 calls, -23%)**, `ZArray::separate` 9.25M -> **7.56M
+     (-18%)**, `SendVarEx<8>` 3.45M -> **2.99M (-13%)**, `compile_and_config`
+     1.29M -> **0.45M (-65%)**, `IssetIsemptyDimFull<true, 0>` 1.74M ->
+     **0.49M (-72%)**, `keys_to_packed` 1.72M -> **1.21M (-30%)**,
+     `array_released` 1.60M -> **1.37M (-14%)**, and
+     `free_array_with::<PlainRelease>` (2.62M -> **1.90M**) dropped out of the
+     top 25.
+   - Current top own-instruction symbols on `wordpress/home` cached (`2207959c3`):
+     `free_array_with::<EngineRelease>` 8.64M + 4.30M, `ZArray::separate` 7.56M,
+     `__memcpy_avx_unaligned_erms` 7.51M, `zend_icall_direct_ex` 6.78M,
+     `LeaveFast` 6.55M, `DoFcall<false>` 5.63M, `zend_leave_full` 5.41M,
+     `insert_sym_if_not_ref` 4.90M, `FeFetchR<false>` 4.74M,
+     `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 4.23M, `in_array_identical` 3.58M,
+     `FetchDim<8,1,0>` 3.39M, `FeFetchR<true>` 3.32M, `FetchDim<8,8,0>` 3.29M,
+     `SendVarEx<8>` 2.99M, `Assign<8,2>` 2.82M, `Scanner::scan` 2.67M,
+     `Heap::gc` 2.65M (req-1 teardown), `flf_quick::<3>` 2.46M,
+     `drop_counted` 2.33M, `entry_str_or_null` 2.29M, `insert_str_raw` 2.28M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):

@@ -38,8 +38,6 @@ Last updated 17 Dec 2026.
   (`request_reset` rebuilds tables such as `CallBufs` and `ExtState`).
 - [ ] `unserialize()` about 5.3× C (25 Nov): the two-pass node tree; look at the
   representation before micro-fixing it.
-- [ ] Memory allocator (FEATURE_GAP 50%): the per-allocation cost (about 81 -> 30
-  instructions) is a design estimate; profile the release build and set the % from it.
 
 ## C. Conformance and features
 
