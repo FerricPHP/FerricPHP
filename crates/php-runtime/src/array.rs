@@ -477,6 +477,10 @@ const ITER_OVERFLOW: u32 = 0x3f;
 /// past such a table without this check.
 const HAS_EMPTY_IND: u32 = 1 << 13;
 const INDEX_RESET: u32 = 1 << 16;
+/// Non-empty, hole-free read-only literal array with static keys and zero
+/// refcounted element values (`IS_ARRAY_IMMUTABLE` fast path in `dup_into`
+/// and `free_array_with`). Cleared on any mutable access or `dup_into`.
+const IMMUTABLE_LEAF: u32 = 1 << 17;
 /// The size asked for at creation, as a power of two, until the first
 /// element allocates the block.
 const HINT_SHIFT: u32 = 8;
@@ -794,81 +798,33 @@ unsafe fn dup_merge_val(vp: *const Value) -> Value {
     }
 }
 
-/// Same as [`dup_value`], reading the type/flags and handle from `src` after
-/// copying into `dst` so x86-64 avoids a store-to-load forwarding stall on
-/// `dst`.
+/// Copies `n` packed elements (16 bytes each) from `src` to `dst` in one
+/// pass while raising refcounts (`zend_array_dup_packed_elements`).
 #[inline(always)]
-unsafe fn dup_value_from(src: *const u8, dst: *mut u8, source: *const HashTable) {
-    // SAFETY: `dst` holds a bitwise copy of `src` from `source`.
-    unsafe {
-        let ti = src.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
-            return;
-        }
-        if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(dst, source) {
-            return;
-        }
-        let rc = src.cast::<*mut u32>().read();
-        *rc = (*rc).wrapping_add(1);
-    }
-}
-
-/// Arrays of up to this many elements are copied element by element in
-/// the pass that raises the counts (`zend_array_dup_elements`), larger ones
-/// by one `memcpy` before it.
-const DUP_IN_PASS: usize = 16;
-
-/// Copies `n` elements of `STRIDE` bytes (16 for a list, 32 for buckets)
-/// element-by-element from `src` to `dst` while raising refcounts.
-#[inline(always)]
-unsafe fn dup_run_small<const STRIDE: usize, const STR_KEYS: bool>(
+unsafe fn dup_packed_elements(
     src: *const u8,
     dst: *mut u8,
     n: usize,
     source: *const HashTable,
 ) {
+    // SAFETY: `src` holds `n` initialised 16-byte slots; `dst` is non-overlapping.
     unsafe {
-        let end = dst.add(n * STRIDE);
+        let end = dst.add(n * 16);
         let mut s = src;
         let mut d = dst;
         while d != end {
-            ptr::copy_nonoverlapping(s, d, STRIDE);
-            dup_value_from(s, d, source);
-            if STR_KEYS {
-                let kw = *s.add(24).cast::<u64>();
-                if kw != 0 {
-                    key_addref(kw);
+            ptr::copy_nonoverlapping(s, d, 16);
+            let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+            if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, source) {
+                    // Unwrapped lone reference already copied its target.
+                } else {
+                    let rc = s.cast::<*mut u32>().read();
+                    *rc = (*rc).wrapping_add(1);
                 }
             }
-            s = s.add(STRIDE);
-            d = d.add(STRIDE);
-        }
-    }
-}
-
-/// Copies `n` elements of `STRIDE` bytes (16 for a list, 32 for buckets)
-/// from `src` to `dst` and raises what each holds ([`dup_value`]), and
-/// the counts of string keys when `STR_KEYS`.
-///
-/// # Safety
-///
-/// `src` holds `n` initialised elements of the table at `source`; `dst`
-/// is writable for as many and overlaps nothing of `src`.
-#[inline(always)]
-unsafe fn dup_run<const STRIDE: usize, const STR_KEYS: bool>(
-    src: *const u8,
-    dst: *mut u8,
-    n: usize,
-    source: *const HashTable,
-) {
-    // SAFETY: the caller's; every element is copied before its counts are
-    // raised, and raising a count cannot fail.
-    unsafe {
-        if n <= DUP_IN_PASS {
-            dup_run_small::<STRIDE, STR_KEYS>(src, dst, n, source);
-        } else {
-            ptr::copy_nonoverlapping(src, dst, n * STRIDE);
-            dup_counts_only::<STRIDE, STR_KEYS>(dst, n, source);
+            s = s.add(16);
+            d = d.add(16);
         }
     }
 }
@@ -888,29 +844,12 @@ unsafe fn dup_counts_only<const STRIDE: usize, const STR_KEYS: bool>(
             dup_value(d, source);
             if STR_KEYS {
                 let kw = *d.add(24).cast::<u64>();
-                if kw != 0 {
-                    key_addref(kw);
+                if (kw & 3) == 0 && kw != 0 {
+                    let rc = kw as usize as *mut u32;
+                    *rc = (*rc).wrapping_add(1);
                 }
             }
             d = d.add(STRIDE);
-        }
-    }
-}
-
-/// Copies the `cap` chain heads in front of a hash block (`HT_HASH_SIZE`
-/// bytes): the two common sizes as a fixed copy, without a call.
-///
-/// # Safety
-///
-/// Both pointers address `cap * 4` bytes, not overlapping.
-#[inline(always)]
-unsafe fn copy_heads(src: *const u8, dst: *mut u8, cap: u32) {
-    // SAFETY: the caller's.
-    unsafe {
-        match cap {
-            8 => ptr::copy_nonoverlapping(src, dst, 32),
-            16 => ptr::copy_nonoverlapping(src, dst, 64),
-            _ => ptr::copy_nonoverlapping(src, dst, cap as usize * 4),
         }
     }
 }
@@ -5331,7 +5270,54 @@ impl HashTable {
             }
             let src = self.data.as_ptr();
             let source: *const HashTable = self;
-            let flags = self.flags & !(ITER_MASK | INDEX_RESET);
+            let flags = self.flags & !(ITER_MASK | INDEX_RESET | IMMUTABLE_LEAF);
+            if self.flags & IMMUTABLE_LEAF != 0 {
+                // `IS_ARRAY_IMMUTABLE` (`Zend/zend_hash.c:2702`): static keys,
+                // no holes, no refcounted values — one `memcpy`, zero element walk.
+                if self.is_packed() {
+                    let layout = packed_layout(self.cap);
+                    let p = alloc::alloc(layout);
+                    if unexpected(p.is_null()) {
+                        alloc::handle_alloc_error(layout);
+                    }
+                    let dst = p.add(8);
+                    t.write(HashTable {
+                        data: NonNull::new_unchecked(dst),
+                        mask: MIN_MASK,
+                        cap: self.cap,
+                        used: self.used,
+                        count: self.count,
+                        pos: self.pos,
+                        flags,
+                        next_free: self.next_free,
+                    });
+                    ptr::copy_nonoverlapping(src.sub(8), p, 8 + self.used as usize * 16);
+                } else {
+                    let layout = hash_layout(self.cap);
+                    let p = alloc::alloc(layout);
+                    if unexpected(p.is_null()) {
+                        alloc::handle_alloc_error(layout);
+                    }
+                    let heads = self.cap as usize * 4;
+                    let dst = p.add(heads);
+                    t.write(HashTable {
+                        data: NonNull::new_unchecked(dst),
+                        mask: self.mask,
+                        cap: self.cap,
+                        used: self.used,
+                        count: self.count,
+                        pos: self.pos,
+                        flags,
+                        next_free: self.next_free,
+                    });
+                    ptr::copy_nonoverlapping(
+                        src.sub(heads),
+                        p,
+                        heads + self.used as usize * 32,
+                    );
+                }
+                return;
+            }
             if self.is_packed() {
                 // `zend_array_dup_packed_elements`: holes are copied too.
                 let layout = packed_layout(self.cap);
@@ -5351,9 +5337,10 @@ impl HashTable {
                     flags,
                     next_free: self.next_free,
                 });
-                dup_run::<16, false>(src, dst, self.used as usize, source);
+                dup_packed_elements(src, dst, self.used as usize, source);
             } else if self.used == self.count {
-                // No holes: heads, links and buckets as they are.
+                // No holes: one contiguous `memcpy` of `heads + buckets[0..used]`
+                // (`HT_USED_SIZE(source)`), then refcount pass.
                 let layout = hash_layout(self.cap);
                 let p = alloc::alloc(layout);
                 if unexpected(p.is_null()) {
@@ -5372,62 +5359,61 @@ impl HashTable {
                     next_free: self.next_free,
                 });
                 let n = self.used as usize;
-                if n <= DUP_IN_PASS {
-                    copy_heads(src.sub(heads), p, self.cap);
-                    if self.flags & STATIC_KEYS != 0 {
-                        dup_run_small::<32, false>(src, dst, n, source);
-                    } else {
-                        dup_run_small::<32, true>(src, dst, n, source);
-                    }
+                ptr::copy_nonoverlapping(src.sub(heads), p, heads + n * 32);
+                if self.flags & STATIC_KEYS != 0 {
+                    dup_counts_only::<32, false>(dst, n, source);
                 } else {
-                    // One contiguous `memcpy` of `heads + buckets[0..used]`
-                    // (`HT_USED_SIZE(source)`), matching `zend_array_dup`.
-                    ptr::copy_nonoverlapping(src.sub(heads), p, heads + n * 32);
-                    if self.flags & STATIC_KEYS != 0 {
-                        dup_counts_only::<32, false>(dst, n, source);
-                    } else {
-                        dup_counts_only::<32, true>(dst, n, source);
-                    }
+                    dup_counts_only::<32, true>(dst, n, source);
                 }
                 if unexpected(self.flags & INDEX_RESET != 0) {
                     // The heads copied are all empty: the copy's are linked.
                     (*t).rechain();
                 }
             } else {
-                // Holes are left behind (`zend_array_dup` packs them out).
-                t.write(HashTable {
-                    data: Self::hash_alloc(self.cap),
-                    mask: self.mask,
-                    cap: self.cap,
-                    used: 0,
-                    count: 0,
-                    pos: self.pos,
-                    flags,
-                    next_free: self.next_free,
-                });
-                let t = &mut *t;
-                let mut to = 0u32;
-                for from in 0..self.used {
-                    if self.pos == from {
-                        t.pos = to;
-                    }
-                    let b = self.bucket(from);
-                    if (*b).val.is_undef() {
-                        continue;
-                    }
-                    let d = t.bucket(to);
-                    ptr::copy_nonoverlapping(b, d, 1);
-                    dup_value(d.cast(), self);
-                    if *b_key(d) != 0 {
-                        key_addref(*b_key(d) as u64);
-                    }
-                    to += 1;
-                }
-                t.used = to;
-                t.count = to;
-                t.pos = t.pos.min(to);
-                t.rechain();
+                self.dup_into_holes(t, flags);
             }
+        }
+    }
+
+    /// Cold compaction path of [`dup_into`](Self::dup_into) for hash tables
+    /// with holes (`zend_array_dup` packs holes out).
+    #[cold]
+    #[inline(never)]
+    unsafe fn dup_into_holes(&self, t: *mut HashTable, flags: u32) {
+        // SAFETY: as in `dup_into`.
+        unsafe {
+            t.write(HashTable {
+                data: Self::hash_alloc(self.cap),
+                mask: self.mask,
+                cap: self.cap,
+                used: 0,
+                count: 0,
+                pos: self.pos,
+                flags,
+                next_free: self.next_free,
+            });
+            let t = &mut *t;
+            let mut to = 0u32;
+            for from in 0..self.used {
+                if self.pos == from {
+                    t.pos = to;
+                }
+                let b = self.bucket(from);
+                if (*b).val.is_undef() {
+                    continue;
+                }
+                let d = t.bucket(to);
+                ptr::copy_nonoverlapping(b, d, 1);
+                dup_value(d.cast(), self);
+                if *b_key(d) != 0 {
+                    key_addref(*b_key(d) as u64);
+                }
+                to += 1;
+            }
+            t.used = to;
+            t.count = to;
+            t.pos = t.pos.min(to);
+            t.rechain();
         }
     }
 }
@@ -5815,10 +5801,49 @@ impl ZArray {
         // SAFETY: after this the block is ours alone.
         unsafe {
             if !self.is_empty_handle() && (*self.0.as_ptr()).count.get() == 1 {
-                &mut (*self.0.as_ptr()).table
+                let t = &mut (*self.0.as_ptr()).table;
+                t.flags &= !IMMUTABLE_LEAF;
+                t
             } else {
                 self.separate()
             }
+        }
+    }
+
+    /// Marks this array with `IMMUTABLE_LEAF` when it is a non-empty,
+    /// hole-free array with static keys, no active iterators or reset index,
+    /// and zero refcounted element values (enabling C's `IS_ARRAY_IMMUTABLE`
+    /// zero-walk `memcpy` in `dup_into` and `free_array_with`). Any mutable
+    /// access clears the bit.
+    pub fn try_mark_immutable_leaf(&self) {
+        if self.is_empty_handle() {
+            return;
+        }
+        // SAFETY: live non-empty `ArrBox`, single-threaded.
+        unsafe {
+            let t = &mut (*self.0.as_ptr()).table;
+            if t.count == 0
+                || t.used != t.count
+                || t.flags & STATIC_KEYS == 0
+                || t.flags & (ITER_MASK | INDEX_RESET | IMMUTABLE_LEAF) != 0
+            {
+                return;
+            }
+            if t.flags & PACKED != 0 {
+                let slots = t.slots();
+                for i in 0..t.used {
+                    if (*slots.add(i as usize)).is_refcounted() {
+                        return;
+                    }
+                }
+            } else {
+                for i in 0..t.used {
+                    if (*t.bucket(i)).val.is_refcounted() {
+                        return;
+                    }
+                }
+            }
+            t.flags |= IMMUTABLE_LEAF;
         }
     }
 
@@ -6027,7 +6052,7 @@ impl ZArray {
                 0xff,
                 t.cap as usize * 4,
             );
-            t.flags |= INDEX_RESET;
+            t.flags = (t.flags & !IMMUTABLE_LEAF) | INDEX_RESET;
         }
     }
 
@@ -6058,7 +6083,9 @@ impl ZArray {
         // SAFETY: a block whose count is 1 is this handle's alone.
         unsafe {
             if !self.is_empty_handle() && (*self.0.as_ptr()).count.get() == 1 {
-                Some(&mut (*self.0.as_ptr()).table)
+                let t = &mut (*self.0.as_ptr()).table;
+                t.flags &= !IMMUTABLE_LEAF;
+                Some(t)
             } else {
                 None
             }
@@ -6133,6 +6160,7 @@ impl ZArray {
         // SAFETY: the block lives while this handle does. The table is
         // written while other handles to it may exist: that is the point.
         let mut table = unsafe { &mut (*self.0.as_ptr()).table };
+        table.flags &= !IMMUTABLE_LEAF;
         for step in down {
             let slot = match step {
                 Some(k) => table.get_mut(k)?,
@@ -6326,7 +6354,9 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
                         H::on_array_visit();
                         if H::BUFFER_ARRAY_ROOTS {
                             let ptr = slot.cast::<NonNull<ArrBox>>().read();
-                            if unexpected((*ptr.as_ptr()).gc.get() & !WATCHED == 0) {
+                            if (*ptr.as_ptr()).table.count != 0
+                                && unexpected((*ptr.as_ptr()).gc.get() & !WATCHED == 0)
+                            {
                                 release_slot_shared_array(ptr);
                             }
                         }
@@ -6412,7 +6442,7 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
             let used = t.used as usize;
             if t.flags & PACKED != 0 {
                 // `arPacked`: zvals only, then `efree(HT_GET_DATA_ADDR)`.
-                if t.count != 0 {
+                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
                     let mut zv = data;
                     let end = data.add(used * 16);
                     while zv != end {
@@ -6422,7 +6452,7 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                 }
                 alloc::dealloc(data.sub(8), packed_layout(cap));
             } else {
-                if t.count != 0 {
+                if t.count != 0 && t.flags & IMMUTABLE_LEAF == 0 {
                     let mut bk = data;
                     let end = data.add(used * 32);
                     if t.flags & STATIC_KEYS != 0 {
@@ -6435,13 +6465,15 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                         while bk != end {
                             release_slot::<H>(bk);
                             let kw = *b_key(bk.cast());
-                            if kw != 0 && kw & 3 == 0 {
-                                let rc = kw as *mut u32;
-                                let c = *rc;
-                                if unexpected(c == 1) {
-                                    crate::string::free_block(rc.cast());
-                                } else {
-                                    *rc = c - 1;
+                            if kw & 3 == 0 {
+                                if kw != 0 {
+                                    let rc = kw as *mut u32;
+                                    let c = *rc;
+                                    if unexpected(c == 1) {
+                                        crate::string::free_block(rc.cast());
+                                    } else {
+                                        *rc = c - 1;
+                                    }
                                 }
                             }
                             bk = bk.add(32);

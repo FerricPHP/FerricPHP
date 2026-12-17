@@ -68,6 +68,11 @@ impl OpBlock {
     pub fn from_parts(ops: &[ZendOp], literals: Vec<Value>) -> OpBlock {
         let last = ops.len();
         let last_literal = literals.len();
+        for v in &literals {
+            if let Some(a) = v.as_array() {
+                a.try_mark_immutable_leaf();
+            }
+        }
         let layout = Self::layout(last, last_literal);
         // SAFETY: the layout has a non-zero size; the ops are copied and
         // the literals moved into it (the vector's copies forgotten, not
