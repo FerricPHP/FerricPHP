@@ -26,14 +26,14 @@ thread_local! {
     /// word instead of hashing and comparing the pattern's bytes. The memo
     /// holds the handle, so an equal handle has the same bytes. Emptied
     /// with the settings it was found under ([`invalidate_config`]).
-    static LAST: RefCell<Option<(ZStr, Regex)>> = const { RefCell::new(None) };
+    static LAST: RefCell<Option<(ZStr, Regex, MatchConfig)>> = const { RefCell::new(None) };
 }
 
-/// [`LAST`]'s regex for `pattern`, when it is the handle remembered.
+/// [`LAST`]'s regex and config for `pattern`, when it is the handle remembered.
 #[inline]
-fn last_hit(pattern: &ZStr) -> Option<Regex> {
+fn last_hit(pattern: &ZStr) -> Option<(Regex, MatchConfig)> {
     LAST.with(|l| match &*l.borrow() {
-        Some((p, re)) if ZStr::ptr_eq(p, pattern) => Some(re.clone()),
+        Some((p, re, cfg)) if ZStr::ptr_eq(p, pattern) => Some((re.clone(), *cfg)),
         _ => None,
     })
 }
@@ -211,23 +211,56 @@ pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
         sync_config(vm);
     }
     if ctype_is_c() {
-        if let Some(re) = last_hit(pattern) {
+        if let Some((re, _)) = last_hit(pattern) {
             return Ok(Some(re));
         }
         let bytes = pattern.as_bytes();
         let hash = pattern.hash_value();
-        if let Some(re) = with(|p| p.cached(bytes, hash)) {
+        if let Some((re, cfg)) = with(|p| p.cached(bytes, hash).map(|re| (re, p.config()))) {
             // (An interned pattern only, a literal its code holds anyway:
             // a built one kept alive here would show in
             // `memory_get_usage()`.)
             if pattern.is_interned() {
-                LAST.with(|l| *l.borrow_mut() = Some((pattern.clone(), re.clone())));
+                LAST.with(|l| *l.borrow_mut() = Some((pattern.clone(), re.clone(), cfg)));
             }
             return Ok(Some(re));
         }
         return compile_slow(vm, bytes, None);
     }
     compile_slow(vm, pattern.as_bytes(), ctype_locale())
+}
+
+/// [`compile`] paired with the match config for `subject`, avoiding a second
+/// TLS borrow of `STATE` on every `preg_match` / `preg_match_all` call.
+pub(crate) fn compile_and_config(
+    vm: &mut Vm,
+    pattern: &ZStr,
+    subject: &ZStr,
+) -> VmResult<Option<(Regex, MatchConfig)>> {
+    if CONFIG_STALE.with(Cell::get) {
+        sync_config(vm);
+    }
+    if ctype_is_c() {
+        if let Some((re, cfg)) = last_hit(pattern) {
+            return Ok(Some((
+                re,
+                cfg.with_known_valid_utf8(known_valid_utf8(subject)),
+            )));
+        }
+        let bytes = pattern.as_bytes();
+        let hash = pattern.hash_value();
+        if let Some((re, cfg)) = with(|p| p.cached(bytes, hash).map(|re| (re, p.config()))) {
+            if pattern.is_interned() {
+                LAST.with(|l| *l.borrow_mut() = Some((pattern.clone(), re.clone(), cfg)));
+            }
+            return Ok(Some((
+                re,
+                cfg.with_known_valid_utf8(known_valid_utf8(subject)),
+            )));
+        }
+        return Ok(compile_slow(vm, bytes, None)?.map(|re| (re, config_for(subject))));
+    }
+    Ok(compile_slow(vm, pattern.as_bytes(), ctype_locale())?.map(|re| (re, config_for(subject))))
 }
 
 /// [`compile`] past a cache hit: compiles (under the locale's key when

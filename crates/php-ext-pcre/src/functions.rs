@@ -90,10 +90,9 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
     let capture = a.has(2);
     let flags = a.int(3);
     let offset = a.int(4);
-    let Some(re) = state::compile(vm, &pattern)? else {
+    let Some((re, cfg)) = state::compile_and_config(vm, &pattern, &subject)? else {
         return Ok(Value::Bool(false));
     };
-    let cfg = state::config_for(&subject);
     if global && capture {
         memory::precheck_match_all(vm, &re, &cfg, subject.as_bytes())?;
     }
@@ -986,10 +985,9 @@ fn split_into(vm: &mut Vm, a: &mut Args, spans: &mut Vec<(usize, usize)>) -> VmR
     let subject = a.str(1);
     let limit = a.int(2);
     let flags = a.int(3);
-    let Some(re) = state::compile(vm, &pattern)? else {
+    let Some((re, cfg)) = state::compile_and_config(vm, &pattern, &subject)? else {
         return Ok(Value::Bool(false));
     };
-    let cfg = state::config_for(&subject);
     let no_empty = flags & php_pcre::PREG_SPLIT_NO_EMPTY != 0;
     memory::precheck_split(vm, &re, &cfg, subject.as_bytes(), no_empty)?;
     match php_pcre::split_spans(&re, &cfg, subject.as_bytes(), limit, flags, spans) {

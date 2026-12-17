@@ -1638,49 +1638,103 @@ impl Vm {
                 self.zend_direct_icall_ex = saved_direct;
                 res
             }
-        } else if first_default.is_some()
-            && !bare
-            && upto <= 16
-            && unsafe {
-                (*self.vm_stack).top() == slots.add(n)
-                    && (*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
-            }
-        {
+        } else if first_default.is_some() && upto <= 16 {
             let d0 = first_default.unwrap();
-            // Zero-copy trailing defaults directly in `vm_stack` right after
-            // `slots[0..n]`: eliminates `call_bufs.take_args()`, `push_sent_args`
-            // (cloning every sent argument), and `args.release_in_place()`.
-            let mut total = n;
-            // SAFETY: `top == slots.add(n)` and `has_room((upto - n) * sizeof(Value))`.
-            unsafe {
-                slots.add(total).write(d0);
-                total += 1;
-                while total < upto {
-                    match self.builtin_default(b, total) {
-                        Some(d) => {
-                            slots.add(total).write(d);
-                            total += 1;
+            if !bare
+                && unsafe {
+                    (*self.vm_stack).top() == slots.add(n)
+                        && (*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
+                }
+            {
+                // Zero-copy trailing defaults directly in `vm_stack` right after
+                // `slots[0..n]`: eliminates `call_bufs.take_args()`, `push_sent_args`
+                // (cloning every sent argument), and `args.release_in_place()`.
+                let mut total = n;
+                // SAFETY: `top == slots.add(n)` and `has_room((upto - n) * sizeof(Value))`.
+                unsafe {
+                    slots.add(total).write(d0);
+                    total += 1;
+                    while total < upto {
+                        match self.builtin_default(b, total) {
+                            Some(d) => {
+                                slots.add(total).write(d);
+                                total += 1;
+                            }
+                            None => break,
                         }
-                        None => break,
+                    }
+                    (*self.vm_stack).set_top(slots.add(total).cast());
+                }
+                let mut args = unsafe {
+                    crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, Rc::clone(b))
+                };
+                let saved_direct =
+                    std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+                let res = (b.handler)(self, &mut args);
+                self.zend_direct_icall_ex = saved_direct;
+                drop(args);
+                // SAFETY: restore `vm_stack.top` and release the trailing default
+                // slots we appended (`slots[0..n]` are released below).
+                unsafe {
+                    (*self.vm_stack).set_top(slots.add(n).cast());
+                    Self::free_icall_slots(slots.add(n), total - n);
+                }
+                res
+            } else {
+                // Zero-clone stack buffer for `bare` (frameless) calls with
+                // defaults or nested `!bare` calls where `vm_stack.top` has
+                // moved past `slots + n`: bitwise-borrows `slots[0..n]` (still
+                // owned and freed by `slots` below) and appends defaults in
+                // `buf[n..total]`.
+                let mut buf: [std::mem::MaybeUninit<Value>; 16] =
+                    [const { std::mem::MaybeUninit::uninit() }; 16];
+                let buf_ptr = buf.as_mut_ptr().cast::<Value>();
+                let mut total = n;
+                // SAFETY: `n <= total <= upto <= 16`; `slots[0..n]` stay live
+                // for the duration of `(b.handler)` and are released below.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(slots.cast_const(), buf_ptr, n);
+                    buf_ptr.add(total).write(d0);
+                    total += 1;
+                    while total < upto {
+                        match self.builtin_default(b, total) {
+                            Some(d) => {
+                                buf_ptr.add(total).write(d);
+                                total += 1;
+                            }
+                            None => break,
+                        }
                     }
                 }
-                (*self.vm_stack).set_top(slots.add(total).cast());
+                let mut args = unsafe {
+                    crate::func::Args::borrowed_on_stack(
+                        buf_ptr.cast_const(),
+                        n,
+                        total,
+                        Rc::clone(b),
+                    )
+                };
+                let res = if bare {
+                    let saved = std::mem::replace(
+                        &mut self.zend_bare_icall,
+                        (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+                    );
+                    let res = (b.handler)(self, &mut args);
+                    self.zend_bare_icall = saved;
+                    res
+                } else {
+                    let saved_direct =
+                        std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+                    let res = (b.handler)(self, &mut args);
+                    self.zend_direct_icall_ex = saved_direct;
+                    res
+                };
+                drop(args);
+                // SAFETY: release only the default values written into
+                // `buf[n..total]`; `buf[0..n]` were shallow copies of `slots[0..n]`.
+                unsafe { Self::free_icall_slots(buf_ptr.add(n), total - n) };
+                res
             }
-            let mut args = unsafe {
-                crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, Rc::clone(b))
-            };
-            let saved_direct =
-                std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
-            let res = (b.handler)(self, &mut args);
-            self.zend_direct_icall_ex = saved_direct;
-            drop(args);
-            // SAFETY: restore `vm_stack.top` and release the trailing default
-            // slots we appended (`slots[0..n]` are released below).
-            unsafe {
-                (*self.vm_stack).set_top(slots.add(n).cast());
-                Self::free_icall_slots(slots.add(n), total - n);
-            }
-            res
         } else {
             self.zend_icall_direct_pooled(b, slots, sent, n, upto, sig.required as usize, bare, first_default)
         };
@@ -3964,6 +4018,49 @@ impl Vm {
 
     /// [`Vm::call_prepared`] of a [`PlainClosure`].
     pub fn call_plain(&mut self, call: &PlainClosure, args: &mut [Value]) -> VmResult<Value> {
+        // Direct Zend-VM execution for plain closures: avoids building and
+        // dropping two 192-byte `PendingCall`s and allocating a `Vec<Value>`
+        // per element in `array_all`/`array_filter`/`array_map`/`usort`.
+        if CLOSURES_FROM_RUST_ON_ZEND
+            && self.fake_scope.is_none()
+            && call.uf.flags & flags::DEPRECATED == 0
+            && call.uf.hook_prop.is_none()
+        {
+            let oa = if let Some(c) = &call.closure {
+                if crate::closure::closure_call_is_own(c, call.this.as_ref(), call.scope.as_ref()) {
+                    crate::closure::zend_closure_call(c).map(|cc| cc.oa)
+                } else {
+                    None
+                }
+            } else {
+                call.uf.zend_op_array().map(|oa| &raw const *oa)
+            };
+            if let Some(oa) = oa {
+                // SAFETY: `oa` stays alive for the call while `call` is borrowed.
+                let oa_ref = unsafe { &*oa };
+                if oa_ref.ref_args == 0 {
+                    self.check_interrupt()?;
+                    for v in args.iter_mut() {
+                        if v.is_reference() {
+                            *v = v.deref();
+                        }
+                    }
+                    // SAFETY: `oa_ref` lives for the call; `call.uf` / `call.closure` held.
+                    return unsafe {
+                        crate::zend_execute::call_function_named(
+                            self,
+                            oa_ref,
+                            call.this.clone(),
+                            call.called.as_ref(),
+                            false,
+                            args,
+                            Vec::new(),
+                            call.closure.clone(),
+                        )
+                    };
+                }
+            }
+        }
         let template = PendingCall {
             this: call.this.clone(),
             scope: call.scope.clone(),
@@ -4013,18 +4110,47 @@ impl Vm {
                 return r;
             }
         }
-        // A user callee: `call_pending`, which runs it on C's ops.
-        let n = args.len();
-        let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
-        call_args.clear();
-        call_args.reserve(n);
-        call_args.extend(args.iter_mut().map(std::mem::take));
-        let mut call = if template.args.is_empty()
+        // Direct Zend-VM execution for plain user functions / closures
+        // without constructing a second `PendingCall` or `Vec<Value>`.
+        let plain_template = template.args.is_empty()
             && template.named().is_empty()
             && !template.has_named
             && template.pfa().is_none()
-            && template.magic_name().is_none()
-        {
+            && template.magic_name().is_none();
+        if plain_template && self.fake_scope.is_none() {
+            if let Func::User(uf) = &template.func {
+                if uf.flags & flags::DEPRECATED == 0 && uf.hook_prop.is_none() {
+                    if let Some(oa) = self.zend_op_array_for(template) {
+                        // SAFETY: `oa` stays alive with `template.func` / `template.closure`.
+                        let oa_ref = unsafe { &*oa };
+                        if oa_ref.ref_args == 0 {
+                            self.check_interrupt()?;
+                            for v in args.iter_mut() {
+                                if v.is_reference() {
+                                    *v = v.deref();
+                                }
+                            }
+                            // SAFETY: `oa_ref` lives for the call.
+                            return unsafe {
+                                crate::zend_execute::call_function_named(
+                                    self,
+                                    oa_ref,
+                                    template.this.clone(),
+                                    template.called.as_ref(),
+                                    template.strict,
+                                    args,
+                                    Vec::new(),
+                                    template.closure.clone(),
+                                )
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        // A user callee: `call_pending`, which runs it on C's ops.
+        let n = args.len();
+        let mut call = if plain_template {
             // The template's handles only: a derived `clone` would copy
             // six empty inline slots and two empty vectors per call.
             PendingCall {
@@ -4041,7 +4167,16 @@ impl Vm {
         } else {
             template.clone()
         };
-        call.args = crate::vm::CallArgs::from(call_args);
+        if n <= crate::vm::INLINE_ARGS {
+            call.args.clear();
+            call.args.extend(args.iter_mut().map(std::mem::take));
+        } else {
+            let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
+            call_args.clear();
+            call_args.reserve(n);
+            call_args.extend(args.iter_mut().map(std::mem::take));
+            call.args = crate::vm::CallArgs::from(call_args);
+        }
         self.call_pending(call)
     }
 

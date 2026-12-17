@@ -73,10 +73,10 @@ fn array_values(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
+    if args.len() != 1 {
         return None;
-    };
-    Some(Value::Array(a.keys_to_packed()))
+    }
+    Some(Value::Array(args[0].as_array()?.keys_to_packed()))
 }
 
 fn array_key_first(_vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -299,6 +299,30 @@ fn range(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.len() == 2 {
+        let a = args[0].as_array()?;
+        let b = args[1].as_array()?;
+        if a.is_empty() && b.is_packed() && b.is_without_holes() {
+            return Some(Value::Array(b.clone()));
+        }
+        if b.is_empty() && a.is_packed() && a.is_without_holes() {
+            return Some(Value::Array(a.clone()));
+        }
+        if (a.is_empty() || (a.is_packed() && a.is_without_holes()))
+            && (b.is_empty() || (b.is_packed() && b.is_without_holes()))
+        {
+            let total = a.len() + b.len();
+            if (total as u64) < u64::from(sa::HT_MAX_SIZE) {
+                return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
+                    total,
+                    [a.table(), b.table()].into_iter(),
+                ))));
+            }
+        }
+        return sa::merge::array_merge_tables(&[a, b])
+            .ok()
+            .map(Value::Array);
+    }
     // Lists (or empty arrays) only: the values are copied straight from
     // the arguments, whose handles are not cloned for the library.
     let mut total = 0usize;
@@ -314,15 +338,8 @@ fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         total += t.len();
     }
     if lists && (total as u64) < u64::from(sa::HT_MAX_SIZE) {
-        match *php_runtime::Kinds::of(args).as_slice() {
-            [] => return Some(Value::Array(ZArray::new())),
-            [Kind::Array(a), Kind::Array(b)] if a.is_empty() => {
-                return Some(Value::Array(b.clone()));
-            }
-            [Kind::Array(a), Kind::Array(b)] if b.is_empty() => {
-                return Some(Value::Array(a.clone()));
-            }
-            _ => {}
+        if args.is_empty() {
+            return Some(Value::Array(ZArray::new()));
         }
         let tables = args.iter().filter_map(|a| match a.kind() {
             Kind::Array(t) => Some(t.table()),
