@@ -401,17 +401,38 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      **3.70M (-12.5%)**, `flf_quick::<3>` 2.46M -> **1.89M (-23%, dropped out of
      top 25)**, `drop_counted` (2.33M) dropped out of top 25,
      `__memcpy_avx_unaligned_erms` 7.51M -> **6.86M**.
-   - Current top own-instruction symbols on `wordpress/home` cached (`d6545ebd1`):
-     `free_array_with::<EngineRelease>` 8.63M + 4.30M, `ZArray::separate` 7.56M,
-     `__memcpy_avx_unaligned_erms` 6.86M, `LeaveFast` 6.54M, `DoFcall<false>`
-     5.63M, `zend_leave_full` 5.44M, `insert_sym_if_not_ref` 4.90M,
-     `FeFetchR<false>` 4.74M, `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 3.70M,
-     `in_array_identical` 3.58M, `FetchDim<8,1,0>` 3.39M, `FeFetchR<true>`
-     3.32M, `FetchDim<8,8,0>` 3.29M, `SendVarEx<8>` 2.99M, `Assign<8,2>` 2.82M,
+   - `445f3726e` (Wave 11: fast `ZEND_NEW` via `Class::defaults_raw` +
+     `new_defaults_plain`/`owns_nothing`/single-TLS `free_object` + direct
+     `gc::insert_new_with_data` (`684ecb86a`); pre-resolved `PlainClosure`
+     `call_plain_fast` + packed array callback loops in `php-stdarr`
+     (`fe729ce12`); `Builtin::direct_meta` inline cache + auto-installed
+     `zend_icall_zero_arg` + direct `key_exists`/`strcmp`/`float2` handlers +
+     single-pass 2-arg `explode` (`e5e1c094f`); in-place `HashTable::sort_by`
+     for all sizes + COW/`null`-autoviv `assign_dim_fast`/`FetchDimWFast` +
+     leaf CV overwrite in `Assign` (`445f3726e`)): uncached C 1,994.2M vs ours
+     **1,965.7M (0.99x, faster than C 8.5, -4.2M Ir)**, cached C 235.8M vs ours
+     **331.0M (1.40x, -2.3M Ir vs `d6545ebd1`, gap down to 95.2M, -219.7M Ir /
+     -39.9% vs `ab25c395d`)**; `perf stat` **2.52x** L1i misses (**14.62M** vs
+     5.79M, -480k / -3.2%), hot `tc::` **260.5 KB** (583 funcs),
+     `AssignDimVarFull` (2.26M) dropped completely out of the top 25.
+     Slow `ops/*.php` benchmarks (wall ratio vs C 8.5): `key_exists` 1.79x ->
+     **0.86x**, `atan2` 1.45x -> **0.91x**, `strcmp` 1.19x -> **0.91x**,
+     `time` 1.43x -> **1.00x**, `json_last_error` 1.61x -> **1.05x**,
+     `array_find` / `array_any` / `array_find_key` 1.71x -> **1.05x-1.07x**,
+     `new_obj` -> **1.15x**, `explode` -> **1.20x**, `array_reduce` -> **1.26x**,
+     `array_filter` -> **1.27x**, `array_map` -> **1.30x**, `asort` -> **1.39x**,
+     `uksort` -> **1.41x**, `uasort` -> **1.44x**.
+   - Current top own-instruction symbols on `wordpress/home` cached (`445f3726e`):
+     `free_array_with::<EngineRelease>` 8.63M + 4.30M, `ZArray::separate` 7.53M,
+     `__memcpy_avx_unaligned_erms` 6.78M, `LeaveFast` 6.55M, `DoFcall<false>`
+     5.63M, `zend_leave_full` 5.41M, `insert_sym_if_not_ref` 4.90M,
+     `FeFetchR<false>` 4.74M, `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 3.84M,
+     `in_array_identical` 3.58M, `Assign<8,2>` 3.47M, `FetchDim<8,1,0>` 3.39M,
+     `FeFetchR<true>` 3.32M, `FetchDim<8,8,0>` 3.29M, `SendVarEx<8>` 2.99M,
      `Scanner::scan` 2.67M, `Heap::gc` 2.65M (req-1 teardown),
      `entry_str_or_null` 2.29M, `insert_str_raw` 2.28M,
-     `__memset_avx2_unaligned_erms` 2.27M, `AssignDimVarFull` 2.26M,
-     `zend_icall_direct_ex` 2.25M.
+     `__memset_avx2_unaligned_erms` 2.28M, `zend_icall_direct_ex` 2.22M,
+     `InitFcallByName<false>` 2.11M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
