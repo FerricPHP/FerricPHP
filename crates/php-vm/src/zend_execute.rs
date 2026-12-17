@@ -14836,6 +14836,29 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 == 0
         {
             let f: &OpArray = &*(*ex).func.cast::<OpArray>();
+            // Bail before scanning CVs when `$this` or closure cannot be
+            // released on the zero-call leaf path (single ref or unrooted).
+            if ci & call_info::RELEASE_THIS != 0 {
+                let count = (*ex).this.word as *mut u32;
+                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
+                if *count <= 1
+                    || crate::object::data_unchecked(o).flags.get()
+                        & crate::object::oflags::GC_ROOTED
+                        == 0
+                {
+                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                }
+            } else if ci & call_info::CLOSURE != 0 {
+                let count = f.closure_obj as *mut u32;
+                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
+                if *count <= 1
+                    || crate::object::data_unchecked(o).flags.get()
+                        & crate::object::oflags::GC_ROOTED
+                        == 0
+                {
+                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                }
+            }
             if f.last_var != 0 {
                 let mut cv = ExecuteData::var_num(ex, 0);
                 let end = ExecuteData::var_num(ex, f.last_var as usize);
@@ -14877,16 +14900,10 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 }
             }
             if ci & call_info::RELEASE_THIS != 0 {
-                // `OBJ_RELEASE(Z_OBJ(EX(This)))`: shared + already rooted.
+                // Re-check `*count > 1` in case a CV also held `$this`.
                 let count = (*ex).this.word as *mut u32;
                 let c = *count;
                 if c <= 1 {
-                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
-                }
-                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
-                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
-                    == 0
-                {
                     return Flow::Tail(tc_cold::<LeaveFull> as Handler);
                 }
                 *count = c - 1;
@@ -14894,12 +14911,6 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 let count = f.closure_obj as *mut u32;
                 let c = *count;
                 if c <= 1 {
-                    return Flow::Tail(tc_cold::<LeaveFull> as Handler);
-                }
-                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
-                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
-                    == 0
-                {
                     return Flow::Tail(tc_cold::<LeaveFull> as Handler);
                 }
                 *count = c - 1;
@@ -15371,6 +15382,38 @@ impl OpBody for LeaveFast {
         Ok(unsafe { zend_leave_helper(vm, ex, false) })
     }
 }
+/// Whether a CV slot `slot` with `type_info` `ti` can be overwritten on a
+/// zero-call leaf path by decrementing its refcount (when `IS_TYPE_REFCOUNTED`)
+/// without running destructors or GC root buffering.
+#[inline(always)]
+unsafe fn can_overwrite_cv_leaf(slot: *const Value, ti: u32) -> bool {
+    // SAFETY: caller guarantees `slot` is a live CV whose `type_info` is `ti`.
+    unsafe {
+        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
+            return true;
+        }
+        let rc = *slot.cast::<*mut u32>();
+        if *rc <= 1 {
+            return false;
+        }
+        if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
+            return true;
+        }
+        let ty = ti as u8;
+        if ty == ty::ARRAY {
+            (*slot)
+                .as_array()
+                .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty() || a.is_immutable_leaf())
+        } else if ty == ty::OBJECT {
+            (*slot).as_object().is_some_and(|o| {
+                crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0
+            })
+        } else {
+            false
+        }
+    }
+}
+
 struct Assign<const T1: u8, const T2: u8>;
 impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
     #[inline(always)]
@@ -15380,31 +15423,42 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
         unsafe {
             if T1 == IS_CV && (*opline).result_type == IS_UNUSED {
                 let variable_ptr = ex_var(ex, (*opline).op1);
-                if T2 == IS_TMP_VAR {
-                    let src = ex_var(ex, (*opline).op2);
-                    if !(*variable_ptr).is_refcounted() {
+                let var_ti = *variable_ptr
+                    .cast::<u8>()
+                    .add(php_runtime::value::TYPE_OFFSET)
+                    .cast::<u32>();
+                let var_rc = var_ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0;
+                if can_overwrite_cv_leaf(variable_ptr, var_ti) {
+                    if T2 == IS_TMP_VAR {
+                        let src = ex_var(ex, (*opline).op2);
+                        if var_rc {
+                            let rc = *variable_ptr.cast::<*mut u32>();
+                            *rc -= 1;
+                        }
                         ptr::copy_nonoverlapping(src, variable_ptr, 1);
                         return next(opline);
-                    }
-                    if (*variable_ptr).ty() == ty::STRING {
-                        let rc = *variable_ptr.cast::<*mut u32>();
-                        if *rc > 1 {
+                    } else if T2 == IS_CONST {
+                        if var_rc {
+                            let rc = *variable_ptr.cast::<*mut u32>();
                             *rc -= 1;
-                            ptr::copy_nonoverlapping(src, variable_ptr, 1);
-                            return next(opline);
                         }
-                    }
-                } else if T2 == IS_CONST {
-                    if !(*variable_ptr).is_refcounted() {
                         zval_copy(variable_ptr, rt_constant(opline, (*opline).op2));
                         return next(opline);
-                    }
-                } else if T2 == IS_CV {
-                    let src = ex_var(ex, (*opline).op2);
-                    let st = (*src).ty();
-                    if !(*variable_ptr).is_refcounted() && st > ty::UNDEF && st != ty::REFERENCE {
-                        zval_copy(variable_ptr, src);
-                        return next(opline);
+                    } else if T2 == IS_CV {
+                        let src = ex_var(ex, (*opline).op2);
+                        let st = (*src).ty();
+                        if st > ty::UNDEF && st != ty::REFERENCE {
+                            let old_rc = if var_rc {
+                                *variable_ptr.cast::<*mut u32>()
+                            } else {
+                                ptr::null_mut()
+                            };
+                            zval_copy(variable_ptr, src);
+                            if !old_rc.is_null() {
+                                *old_rc -= 1;
+                            }
+                            return next(opline);
+                        }
                     }
                 }
             }
@@ -16132,34 +16186,15 @@ impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
                     0
                 };
                 let var_rc = var_ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0;
-                let can_fast = if !op2_cv || !var_rc {
-                    true
-                } else {
-                    let rc = *variable_ptr.cast::<*mut u32>();
-                    *rc > 1
-                        && if var_ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0
-                        {
-                            true
-                        } else {
-                            let ty = var_ti as u8;
-                            if ty == ty::ARRAY {
-                                (*variable_ptr)
-                                    .as_array()
-                                    .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty())
-                            } else if ty == ty::OBJECT {
-                                (*variable_ptr).as_object().is_some_and(|o| {
-                                    crate::object::data_unchecked(o).flags.get()
-                                        & crate::object::oflags::GC_ROOTED
-                                        != 0
-                                })
-                            } else {
-                                false
-                            }
-                        }
-                };
+                let can_fast = !op2_cv || can_overwrite_cv_leaf(variable_ptr, var_ti);
                 if php_runtime::hint::expected(can_fast) {
                     let mut pos = (*array).u2();
-                    let Some((val_ptr, key)) = t.fe_fetch_r(&mut pos, WANT_KEY) else {
+                    let key_out = if WANT_KEY {
+                        ex_var(ex, (*opline).result)
+                    } else {
+                        ptr::null_mut()
+                    };
+                    let Some(val_ptr) = t.fe_fetch_r_into::<WANT_KEY>(&mut pos, key_out) else {
                         return Ok(Flow::Jump(
                             opline
                                 .cast::<u8>()
@@ -16168,11 +16203,6 @@ impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
                         ));
                     };
                     (*array).set_u2(pos);
-                    if WANT_KEY {
-                        if let Some(k) = key {
-                            ptr::write(ex_var(ex, (*opline).result), k);
-                        }
-                    }
                     if var_rc {
                         let rc = *variable_ptr.cast::<*mut u32>();
                         *rc -= 1;
@@ -16481,8 +16511,10 @@ impl<const T1: u8> OpBody for SendValEx<T1> {
             let func = (*call).func;
             if *func <= ZEND_USER_FUNCTION {
                 let ref_args = *func.add(8).cast::<u64>();
-                let n = (*opline).op2 - 1;
-                if n < 63 && (ref_args >> n) & 1 == 0 {
+                if php_runtime::hint::expected(ref_args == 0) || {
+                    let n = (*opline).op2 - 1;
+                    n < 63 && (ref_args >> n) & 1 == 0
+                } {
                     if T1 == IS_CONST {
                         zval_copy(
                             ex_var(call, (*opline).result),
@@ -16523,12 +16555,30 @@ impl<const T1: u8> OpBody for SendVarEx<T1> {
                 let func = (*call).func;
                 if *func <= ZEND_USER_FUNCTION {
                     let ref_args = *func.add(8).cast::<u64>();
-                    let n = (*opline).op2 - 1;
-                    if n < 63 && (ref_args >> n) & 1 == 0 {
+                    if php_runtime::hint::expected(ref_args == 0) || {
+                        let n = (*opline).op2 - 1;
+                        n < 63 && (ref_args >> n) & 1 == 0
+                    } {
                         let varptr = ex_var(ex, (*opline).op1);
-                        let t = (*varptr).ty();
+                        let ti = *varptr
+                            .cast::<u8>()
+                            .add(php_runtime::value::TYPE_OFFSET)
+                            .cast::<u32>();
+                        let t = ti as u8;
                         if t > ty::UNDEF && t != ty::REFERENCE {
-                            zval_copy(ex_var(call, (*opline).result), varptr);
+                            let dst = ex_var(call, (*opline).result);
+                            let word = ptr::read(varptr.cast::<u64>());
+                            ptr::write(dst.cast::<u64>(), word);
+                            ptr::write(
+                                dst.cast::<u8>()
+                                    .add(php_runtime::value::TYPE_OFFSET)
+                                    .cast::<u32>(),
+                                ti,
+                            );
+                            if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                                let rc = word as usize as *mut u32;
+                                *rc = (*rc).wrapping_add(1);
+                            }
                             return next(opline);
                         }
                     }
@@ -19312,13 +19362,15 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 (false, _) => iid!(false, 0),
                 (true, IS_SMART_BRANCH_JMPZ) => iid!(true, 1),
                 (true, IS_SMART_BRANCH_JMPNZ) => iid!(true, 2),
-                (true, _)
-                    if matches!(opline.op1_type, IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV)
-                        && matches!(opline.op2_type, IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV) =>
-                {
-                    Some(hc!(IssetIsemptyDimFull<true, 0>))
-                }
-                (true, _) => None,
+                (true, _) => match (opline.op1_type, opline.op2_type) {
+                    (IS_CV, IS_CONST) => Some(h!(IssetIsemptyDim<IS_CV, IS_CONST, true, 0>)),
+                    (IS_CV, IS_CV) => Some(h!(IssetIsemptyDim<IS_CV, IS_CV, true, 0>)),
+                    (
+                        IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV,
+                        IS_CONST | IS_TMP_VAR | IS_VAR | IS_CV,
+                    ) => Some(hc!(IssetIsemptyDimFull<true, 0>)),
+                    _ => None,
+                },
             }
         }
         op::ASSIGN_DIM if opline.op1_type == IS_CV => {

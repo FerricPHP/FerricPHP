@@ -4203,6 +4203,87 @@ impl HashTable {
         None
     }
 
+    /// Direct `ZEND_FE_FETCH_R` step writing the key (when `WANT_KEY`) straight
+    /// into `key_out` without constructing an intermediate `Option<Value>`.
+    ///
+    /// # Safety
+    /// When `WANT_KEY` is `true`, `key_out` must be valid for writing a `Value`.
+    #[inline(always)]
+    pub unsafe fn fe_fetch_r_into<const WANT_KEY: bool>(
+        &self,
+        pos: &mut u32,
+        key_out: *mut Value,
+    ) -> Option<*const Value> {
+        let used = self.used;
+        let mut p = *pos;
+        if self.flags & PACKED != 0 {
+            let slots = self.slots();
+            while p < used {
+                // SAFETY: `p < used <= cap`.
+                let v = unsafe { slots.add(p as usize) };
+                if unsafe { !(*v).is_undef() } {
+                    *pos = p + 1;
+                    if WANT_KEY {
+                        // SAFETY: caller guarantees `key_out` is writable.
+                        unsafe {
+                            key_out.cast::<i64>().write(i64::from(p));
+                            key_out
+                                .cast::<u8>()
+                                .add(crate::value::TYPE_OFFSET)
+                                .cast::<u32>()
+                                .write(u32::from(ty::LONG));
+                        }
+                    }
+                    return Some(v.cast_const());
+                }
+                p += 1;
+            }
+            return None;
+        }
+        let buckets = self.bucket(0);
+        while p < used {
+            // SAFETY: `p < used <= cap`.
+            let b = unsafe { buckets.add(p as usize) };
+            if unsafe { !(*b).val.is_undef() } {
+                *pos = p + 1;
+                if WANT_KEY {
+                    // SAFETY: live bucket; `key == 0` means integer key in `h`,
+                    // non-zero is a `ZStr` handle.
+                    unsafe {
+                        let kw = *b_key(b);
+                        if kw == 0 {
+                            key_out.cast::<i64>().write(*b_h(b) as i64);
+                            key_out
+                                .cast::<u8>()
+                                .add(crate::value::TYPE_OFFSET)
+                                .cast::<u32>()
+                                .write(u32::from(ty::LONG));
+                        } else {
+                            let ti = if (kw & 3) == 0 {
+                                let rc = kw as *mut u32;
+                                *rc = (*rc).wrapping_add(1);
+                                u32::from(ty::STRING)
+                                    | (u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8)
+                            } else {
+                                u32::from(ty::STRING)
+                            };
+                            key_out.cast::<usize>().write(kw);
+                            key_out
+                                .cast::<u8>()
+                                .add(crate::value::TYPE_OFFSET)
+                                .cast::<u32>()
+                                .write(ti);
+                        }
+                    }
+                }
+                // SAFETY: live bucket's value slot.
+                return Some(unsafe { ptr::from_ref(&(*b).val) });
+            }
+            p += 1;
+        }
+        None
+    }
+
     /// The value at position `pos` and, for a table that is no list, its
     /// key (a list's key is the position). In line everywhere: a bounds
     /// test and one load per branch, which as a call cost each `foreach`
