@@ -9073,10 +9073,38 @@ impl ZendCompile {
         }
         let class_node = self.compile_class_ref_chain(class, line)?;
         let m = self.compile_expr(method)?;
+        let mut const_method_str = false;
         let op2 = match m {
             Znode::Cv(v) => (IS_CV, v),
             Znode::Tmp(t) => (IS_TMP_VAR, t),
             Znode::Var(v) => (crate::zend_op::IS_VAR, v),
+            Znode::Const(val) => {
+                // `zend_compile_static_call`: a constant expression that folds
+                // to a string (`A::{'foo' . 'bar'}()`, `A::{__FUNCTION__}()`)
+                // compiles as a literal method name (with its lowercase copy
+                // and 2 cache slots); a non-string constant (`A::{123}()`) goes
+                // through a temporary so the runtime reports the dynamic call
+                // error.
+                if let Some(s) = val.as_str().map(|s| s.as_bytes().to_vec()) {
+                    if s.eq_ignore_ascii_case(b"__construct") {
+                        (IS_UNUSED, 0)
+                    } else {
+                        let mlit = self.add_literal(Value::Str(ZStr::from(&s[..])));
+                        self.add_literal(Value::Str(ZStr::from(s.to_ascii_lowercase())));
+                        const_method_str = true;
+                        (IS_CONST, mlit)
+                    }
+                } else {
+                    let lit = self.add_literal(val);
+                    self.line = line;
+                    let qm = self.get_next_op(op::QM_ASSIGN);
+                    let t = self.get_temporary_variable();
+                    let o = &mut self.ops[qm];
+                    (o.op1_type, o.op1) = (IS_CONST, lit);
+                    (o.result_type, o.result) = (IS_TMP_VAR, t);
+                    (IS_TMP_VAR, t)
+                }
+            }
             _ => return Err(unsup()),
         };
         self.line = line;
@@ -9086,10 +9114,32 @@ impl ZendCompile {
             ClassNode::Name(n) => {
                 let lit = self.add_literal(Value::Str(ZStr::from(&n[..])));
                 self.add_literal(Value::Str(ZStr::from(n.to_ascii_lowercase())));
-                ((IS_CONST, lit), self.alloc_cache_slot())
+                let slot = self.alloc_cache_slot();
+                if const_method_str {
+                    self.alloc_cache_slot();
+                }
+                ((IS_CONST, lit), slot)
             }
-            ClassNode::Fetch(t) => ((IS_UNUSED, t | ZEND_FETCH_CLASS_EXCEPTION), 0),
-            ClassNode::Var(v) => ((crate::zend_op::IS_VAR, v), 0),
+            ClassNode::Fetch(t) => {
+                let slot = if const_method_str {
+                    let s = self.alloc_cache_slot();
+                    self.alloc_cache_slot();
+                    s
+                } else {
+                    0
+                };
+                ((IS_UNUSED, t | ZEND_FETCH_CLASS_EXCEPTION), slot)
+            }
+            ClassNode::Var(v) => {
+                let slot = if const_method_str {
+                    let s = self.alloc_cache_slot();
+                    self.alloc_cache_slot();
+                    s
+                } else {
+                    0
+                };
+                ((crate::zend_op::IS_VAR, v), slot)
+            }
         };
         {
             let o = &mut self.ops[at];
