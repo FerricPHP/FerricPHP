@@ -30,7 +30,7 @@ const YYMAXDEPTH: usize = 10_000;
 /// a `memory_limit` violation of a small allocation itself, and the parser
 /// stops at the next value ([`Sink::aborted`]). Only a large allocation can
 /// jump from under the limit to over the hard ceiling at once.
-const RESERVE_MIN: usize = 4096;
+pub(crate) const RESERVE_MIN: usize = 4096;
 
 /// A failure inside a semantic action.
 #[derive(Debug)]

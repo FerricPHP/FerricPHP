@@ -246,6 +246,17 @@ impl ArrayKey {
         }
     }
 
+    /// As [`from_zstr`](Self::from_zstr), consuming an owned [`ZStr`] without
+    /// cloning when the key is not a canonical integer string.
+    #[inline]
+    #[must_use]
+    pub fn from_zstr_owned(s: ZStr) -> ArrayKey {
+        match numeric_key(s.as_bytes()) {
+            Some(i) => ArrayKey::Int(i),
+            None => ArrayKey::Str(s),
+        }
+    }
+
     /// As [`from_zstr`](Self::from_zstr), from bytes.
     #[inline]
     #[must_use]

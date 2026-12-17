@@ -65,7 +65,7 @@ impl Sink for DecodeSink<'_> {
 
     fn object_create(&mut self) -> Result<ObjectBuilder, ActionError> {
         if self.assoc {
-            Ok(ObjectBuilder::Assoc(HashTable::new()))
+            Ok(ObjectBuilder::Assoc(HashTable::with_capacity_mixed(8)))
         } else {
             self.host
                 .new_std_class()
@@ -83,7 +83,7 @@ impl Sink for DecodeSink<'_> {
         match object {
             ObjectBuilder::Assoc(table) => {
                 // zend_symtable_update: numeric keys become integers.
-                table.insert(ArrayKey::from_zstr(&key), value);
+                table.insert(ArrayKey::from_zstr_owned(key), value);
                 Ok(())
             }
             ObjectBuilder::Std(obj) => {

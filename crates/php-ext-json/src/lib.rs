@@ -92,38 +92,6 @@ fn check_value_utf8(v: &Value, open: &mut [usize; UTF8_PREPASS_MAX_DEPTH], depth
     }
 }
 
-/// Marks decoded string values and keys as valid UTF-8 since valid JSON is
-/// guaranteed to be UTF-8.
-fn mark_decoded_utf8(vm: &mut Vm, v: &Value) {
-    match v.kind() {
-        Kind::Str(s) => {
-            s.mark_valid_utf8();
-        }
-        Kind::Array(arr) => {
-            for (key, entry) in arr {
-                if let KeyRef::Str(k) = key.kind() {
-                    k.mark_valid_utf8();
-                }
-                mark_decoded_utf8(vm, entry);
-            }
-        }
-        Kind::Object(o) => {
-            if let Ok(Some(props)) = vm.standard_json_properties(o) {
-                for (key, entry) in &props {
-                    if let KeyRef::Str(k) = key.kind() {
-                        k.mark_valid_utf8();
-                    }
-                    mark_decoded_utf8(vm, entry);
-                }
-            }
-        }
-        Kind::Reference(r) => {
-            mark_decoded_utf8(vm, &r.get());
-        }
-        _ => {}
-    }
-}
-
 /// The `json_encode()` of a plain value without a frame
 /// ([`php_vm::ext::JsonEncodeLeafFn`]): scalars, strings and arrays of them
 /// under flags that cannot fail are encoded by [`php_json::plain`], which
@@ -200,7 +168,6 @@ fn json_decode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Null);
     }
     let r = r.map_err(|e| host::rt_throw(vm, e))?;
-    mark_decoded_utf8(vm, &r);
     Ok(r)
 }
 

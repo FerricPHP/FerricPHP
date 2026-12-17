@@ -414,9 +414,60 @@ impl<'a> Scanner<'a> {
     /// In validation mode no value is built and the token is an empty
     /// [`Token::Str`].
     fn string(&mut self) -> Token {
+        let s = self.input;
+        let len = s.len();
         let start = self.cursor;
+        let mut p = start;
+        // Fast path: pure ASCII unescaped string (`0x20..=0x7F`, no `"` or `\`).
+        while p + 8 <= len {
+            // SAFETY: `p + 8 <= len`, unaligned load from input slice.
+            let w = u64::from_ne_bytes(unsafe {
+                s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned()
+            });
+            let hi = w & 0x8080_8080_8080_8080;
+            let ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & 0x8080_8080_8080_8080;
+            let q = w ^ 0x2222_2222_2222_2222;
+            let has_q = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
+            let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
+            let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
+            if (hi | ctrl | has_q | has_bs) != 0 {
+                break;
+            }
+            p += 8;
+        }
+        while p < len {
+            let c = s[p];
+            if c == b'"' {
+                self.cursor = p + 1;
+                if self.validate {
+                    return Token::Str(ZStr::empty());
+                }
+                let n = p - start;
+                if n < crate::parser::RESERVE_MIN {
+                    let z = ZStr::from(&s[start..p]);
+                    z.mark_valid_utf8();
+                    return Token::Str(z);
+                }
+                self.pending = PendingStr {
+                    start,
+                    end: p,
+                    copy: false,
+                };
+                return Token::StrLen(n);
+            }
+            if c < 0x20 || c >= 0x80 || c == b'\\' {
+                break;
+            }
+            p += 1;
+        }
+        self.string_slow(start, p)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn string_slow(&mut self, start: usize, p: usize) -> Token {
         let mut len = 0usize;
-        match self.string_body(&mut len) {
+        match self.string_body_from(start, p, &mut len) {
             Ok(copy) => {
                 if self.validate {
                     return Token::Str(ZStr::empty());
@@ -442,30 +493,36 @@ impl<'a> Scanner<'a> {
     pub(crate) fn string_value(&mut self, len: usize) -> ZStr {
         let PendingStr { start, end, copy } = self.pending;
         if !copy {
-            return ZStr::from(&self.input[start..end]);
+            let z = ZStr::from(&self.input[start..end]);
+            z.mark_valid_utf8();
+            return z;
         }
         let mut out = ZStrBuilder::with_capacity(len);
         let resume = self.cursor;
         self.cursor = start;
-        let second = self.string_body(&mut out);
+        let second = self.string_body_from(start, start, &mut out);
         debug_assert!(second.is_ok() && self.cursor == resume && out.len() == len);
         self.cursor = resume;
-        out.finish()
+        let z = out.finish();
+        z.mark_valid_utf8();
+        z
     }
 
-    /// One pass over a string body, from the cursor to just after the
-    /// closing quote, writing the value to `out`. Returns whether the value
-    /// differs from the input bytes (escapes or replaced/dropped invalid
+    /// One pass over a string body, starting at `p` (with `run..p` already
+    /// verified as safe ASCII), writing the value to `out`. Returns whether the
+    /// value differs from the input bytes (escapes or replaced/dropped invalid
     /// UTF-8: php-src's `str_esc || utf8_invalid`), or the error.
-    fn string_body<O: StrOut>(&mut self, out: &mut O) -> Result<bool, ErrorCode> {
+    fn string_body_from<O: StrOut>(
+        &mut self,
+        mut run: usize,
+        mut p: usize,
+        out: &mut O,
+    ) -> Result<bool, ErrorCode> {
         let s = self.input;
         let len = s.len();
         let ignore_or_subst = self.options & (INVALID_UTF8_IGNORE | INVALID_UTF8_SUBSTITUTE) != 0;
         let substitute = self.options & INVALID_UTF8_SUBSTITUTE != 0;
         let mut copy = false;
-        let mut p = self.cursor;
-        // Start of the pending run of literal bytes.
-        let mut run = p;
         loop {
             // Fast-skip 8 safe ASCII bytes (`0x20..=0x7F`, excluding `"` and `\`)
             // per iteration using SWAR.
@@ -756,11 +813,16 @@ mod tests {
         ];
         for &(input, options) in cases {
             let mut s = Scanner::new(input, options, false);
-            let Token::StrLen(len) = s.scan() else {
-                panic!("not a string: {input:?}");
-            };
-            let value = s.string_value(len);
-            assert_eq!(value.len(), len, "{input:?}");
+            match s.scan() {
+                Token::StrLen(len) => {
+                    let value = s.string_value(len);
+                    assert_eq!(value.len(), len, "{input:?}");
+                }
+                Token::Str(value) => {
+                    assert_eq!(value.len(), input.len() - 2, "{input:?}");
+                }
+                other => panic!("not a string ({other:?}): {input:?}"),
+            }
             // The cursor is after the closing quote either way.
             assert_eq!(s.scan(), Token::Eoi, "{input:?}");
         }
