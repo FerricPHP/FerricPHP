@@ -18,14 +18,14 @@
 > costs. A number above C's means the port is not yet C's. (A count
 > below C's counts as exact: no-ops could make it equal.)
 
-Measured 2026-12-15 on the release build of 50554e10e (`15-DEC-2026.full-test-run.log`,
+Measured 2026-12-17 on the release build of 43961afbb (`17-DEC-2026.full-test-run.log`,
 `perf/bench/timing.py`, 3 rounds, the fastest round, against C 8.5 in the same run):
-the 349 script inputs (11 suite scripts, 2 of `Zend/`'s benchmarks, 336 op loops)
-take 1.27x C's wall time together (`25.62 s` vs `20.16 s`, 154 within 1.10x), and the
-25 WordPress and MediaWiki pages 1.59x C on their first request and 2.42x C on the
-request right after it, C with its JIT on (1.96x on the first request with no JIT on
-either side; down from 1.73x / 2.13x / 2.57x on 2026-12-13). Every page answers as C's
-does. The work is the same as C's; each step of it costs
+the 330 script inputs (11 suite scripts, 2 of `Zend/`'s benchmarks, 317 op loops)
+take **1.124x** C's wall time together (`22.44 s` vs `19.96 s`, 15 of 16 core VM ops
+at `0.50x–0.89x C`), and the 25 WordPress and MediaWiki pages **1.323x C** on their
+first request and **1.920x C** on the request right after it, C with its JIT on
+(down from 1.59x / 2.42x on 2026-12-15 and 1.73x / 2.57x on 2026-12-13). Every page
+answers as C's does. The work is the same as C's; each step of it costs
 more, because the executor's data is shaped differently from C's and every
 operation pays for the difference.
 
@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At 2207959c3 (2026-12-17). "Implemented" means it is in the code and runs;
+At d6545ebd1 (2026-12-17). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -54,8 +54,8 @@ of "Where each structure stands".
 | `zend_reference` (step 6) | — | Not started. |
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
 | Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). Executed cached `OpArray`s run C's optimizer passes 1, 3, 5, 6 (basic-block local constant/type propagation), and 10 (`crates/php-vm/src/zend_opt.rs`, `172b4101d`, `16160aeff`: `BOOL`/`BOOL_NOT`+`JMPZ`/`JMPNZ` fusion enabling smart-branch fusion, comparison inversion, constant/type-check/strlen folding, single-use `QM_ASSIGN(CONST)` propagation, block-local CV constant/type propagation, jump threading, reachability DCE, and NOP removal) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | Full cross-block SSA/SCCP passes on executed cached op arrays; `0x10000` (before optimizer) dump is not wired. |
-| Builtins (2b, C and E) | Frameless calls answered on their operands (`flf_quick`, including cached `DirectFn` in `FlfEntry` for `str_replace`/`trim`/`implode`/`strtr`/`strstr`/`dirname`/`strtoupper`/`strtolower`/`dechex`/`is_numeric` in `9775f01eb`); standalone direct builtins (including untyped `by_ref` args like `preg_match`/`ksort`/`usort`) run on `ExecuteData` with stack-allocated `Args` and `free_icall_slots`; by-reference array builtins answered without a frame (`byref_leaf`). | C's `zend_internal_function` handler on the call frame; `fast_eval`, the quick evaluations and the direct functions are ours (2b, item 26). |
-| The gate (2b, F) | The full PHPT suite on the release build of 50554e10e (`15-DEC-2026.full-test-run.log`): 22,156 pass, 4 fail, 0 warn (Faster, item 1); the 25 pages timed against C. | The 4 `ext/opcache` failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh` has not been run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` remain failing. |
+| Builtins (2b, C and E) | Compile-time `const FLF_HANDLERS: [FlfHandler; 37]` direct pointer table (`ZEND_FLF_HANDLER`, `48fea16ed`, including `preg_match(2)`/`property_exists`/`class_exists`/`dirname`/`strtr`/`clamp`); self-patching `Builtin::zend_handler: Cell<ZendIcallFn>` dispatching `ZEND_DO_ICALL` directly on `ZEND_CALL_ARG` (including `PREG_MATCH_HOOK` for 3-arg `preg_match`/`preg_match_all`, `48fea16ed`); zero-drop `ManuallyDrop<Args>` borrowing `ExecuteData` slots + `named_default_absent` bitmask in `builtin_default` (`f6a8ef12e`); `ExecuteData`-native `call_prepared_builtin`, direct `InternalFunction` frames for `INIT_USER_CALL`/`INIT_DYNAMIC_CALL` standalone builtins, and zero-`PendingCall` `try_push_fast_callable` (`d6545ebd1`). | Per-builtin migration of the remaining ~1,500 extension handlers from `Args` ZPP to direct `ZEND_CALL_ARG` (`zend_internal_function` handler signature), internal-class method frames, and observer hooks on `ExecuteData` (2b, items 17, 19-21). |
+| The gate (2b, F) | The full PHPT suite on the release build of 43961afbb (`17-DEC-2026.full-test-run.log`): 22,154 pass, 5 fail, 0 warn (Faster, item 1); the 25 pages timed against C (1.323x uncached / 1.920x cached wall, C JIT on; scripts 1.124x). | The 4 `ext/opcache` failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh` has not been run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` remain failing. |
 
 ## TODO
 
@@ -375,16 +375,43 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `array_released` 1.60M -> **1.37M (-14%)**, and
      `free_array_with::<PlainRelease>` (2.62M -> **1.90M**) dropped out of the
      top 25.
-   - Current top own-instruction symbols on `wordpress/home` cached (`2207959c3`):
-     `free_array_with::<EngineRelease>` 8.64M + 4.30M, `ZArray::separate` 7.56M,
-     `__memcpy_avx_unaligned_erms` 7.51M, `zend_icall_direct_ex` 6.78M,
-     `LeaveFast` 6.55M, `DoFcall<false>` 5.63M, `zend_leave_full` 5.41M,
-     `insert_sym_if_not_ref` 4.90M, `FeFetchR<false>` 4.74M,
-     `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 4.23M, `in_array_identical` 3.58M,
-     `FetchDim<8,1,0>` 3.39M, `FeFetchR<true>` 3.32M, `FetchDim<8,8,0>` 3.29M,
-     `SendVarEx<8>` 2.99M, `Assign<8,2>` 2.82M, `Scanner::scan` 2.67M,
-     `Heap::gc` 2.65M (req-1 teardown), `flf_quick::<3>` 2.46M,
-     `drop_counted` 2.33M, `entry_str_or_null` 2.29M, `insert_str_raw` 2.28M.
+   - `d6545ebd1` (Step 2b-C + 2b-E: compile-time `const FLF_HANDLERS: [FlfHandler; 37]`
+     direct pointer table replacing `FlfEntry`/`OnceLock`/`quick_eval_N` +
+     `UnsafeCell` `flf_func` + direct `preg_match(2)`/`property_exists`/
+     `class_exists`/`dirname`/`strtr`/`clamp` frameless handlers; self-patching
+     `Builtin::zend_handler: Cell<ZendIcallFn>` on `ZEND_DO_ICALL` re-wiring
+     `php-ext-pcre`'s `PREG_MATCH_HOOK` for 3-arg `preg_match`/`preg_match_all`
+     (`48fea16ed`); zero-drop `ManuallyDrop<Args>` borrowing `ExecuteData` slots
+     without `Rc::clone(b)`/`drop_glue::<Args>` + `named_default_absent` bitmask
+     in `builtin_default` (`f6a8ef12e`); `ExecuteData`-native
+     `call_prepared_builtin` + pointer-keyed `internal_function_for_builtin` +
+     zero-`PendingCall` `try_push_fast_callable` in `INIT_USER_CALL`/
+     `INIT_DYNAMIC_CALL` + zero-RC move in `InitMethodCall<IS_TMP_VAR|IS_VAR>` +
+     inline CV release / flag-gated cleanup in `call_function_named`
+     (`d6545ebd1`)): uncached C 1,980.0M vs ours **1,969.9M (0.99x, faster than
+     C 8.5)**, cached C 235.8M vs ours **333.3M (1.41x, -11.2M Ir / -3.3% vs
+     `2207959c3`, gap below 100M at 97.5M, -217.4M Ir / -39.5% vs `ab25c395d`)**;
+     `perf stat` **1.67x** cycles (**289.8** vs 173.8 Mcycles, first time under
+     290 Mcycles), **2.57x** L1i misses (**15.10M** vs 5.88M, -1.26M / -7.7%),
+     iTLB misses **78.9k** (first time under 80k), hot `tc::` **254.7 KB** (584
+     funcs). `drop_in_place<Args>` (0.65M, 10,501 calls) -> **0**, `flf_func` ->
+     **0**, `zend_icall_direct_ex` 6.78M (27,348 calls) -> **2.25M (8,481 calls,
+     -67%)**, `compile_and_config` 0.45M -> **0.026M (-94%)**,
+     `InitMethodCallFull<2>` 0.80M -> **0.022M (-97%)**, `DoIcall` 4.23M ->
+     **3.70M (-12.5%)**, `flf_quick::<3>` 2.46M -> **1.89M (-23%, dropped out of
+     top 25)**, `drop_counted` (2.33M) dropped out of top 25,
+     `__memcpy_avx_unaligned_erms` 7.51M -> **6.86M**.
+   - Current top own-instruction symbols on `wordpress/home` cached (`d6545ebd1`):
+     `free_array_with::<EngineRelease>` 8.63M + 4.30M, `ZArray::separate` 7.56M,
+     `__memcpy_avx_unaligned_erms` 6.86M, `LeaveFast` 6.54M, `DoFcall<false>`
+     5.63M, `zend_leave_full` 5.44M, `insert_sym_if_not_ref` 4.90M,
+     `FeFetchR<false>` 4.74M, `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 3.70M,
+     `in_array_identical` 3.58M, `FetchDim<8,1,0>` 3.39M, `FeFetchR<true>`
+     3.32M, `FetchDim<8,8,0>` 3.29M, `SendVarEx<8>` 2.99M, `Assign<8,2>` 2.82M,
+     `Scanner::scan` 2.67M, `Heap::gc` 2.65M (req-1 teardown),
+     `entry_str_or_null` 2.29M, `insert_str_raw` 2.28M,
+     `__memset_avx2_unaligned_erms` 2.27M, `AssignDimVarFull` 2.26M,
+     `zend_icall_direct_ex` 2.25M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
@@ -957,19 +984,28 @@ this list belongs to 2a.
       Still to go: `Frame`, `FrameStack`, the frame pool
       (`Frame::new_pooled`) and `FrameSlots` (builtins' frames, items
       19-20).
-- **C. Internal functions are not C's:**
-  19. Builtins take our `Args` protocol, not C's handler on the call frame
-      (`zend_internal_function` with ZPP reading `ZEND_CALL_ARG`): every
-      builtin entry point in C's shape. (Partial step `3e4bb3147`:
-      `ArgValues` borrows `ExecuteData` argument slots directly with zero
-      copies when no trailing defaults need synthesis.)
-  20. Fallback, observed, coerced, and method builtin calls still push an
-      old `Frame` (`FrameStack::push_builtin`); direct standalone builtin
-      calls (`zend_icall_direct_ex`, `3e4bb3147`) now run natively on
-      `ExecuteData` without pushing a legacy `Frame`.
-  21. Internal-class methods, and calls the compiler cannot bind, go
-      through a `PreparedCall` record and `Vm::call_pending`, not C's call
-      path.
+- **C. Internal functions (in progress — dispatch & frame path aligned in `48fea16ed`–`d6545ebd1`):**
+  19. Delivered in part: `Builtin::zend_handler: Cell<ZendIcallFn>` dispatches
+      `ZEND_DO_ICALL` directly on `ZEND_CALL_ARG` (`48fea16ed`), with hot
+      builtins (`preg_match`, `preg_match_all`, `array_keys`, `array_values`,
+      `array_merge`, `defined`, `function_exists`, `class_exists`,
+      `method_exists`, `property_exists`, `array_pop`/`shift`/`push`/`unshift`,
+      `next`/`prev`/`reset`/`end`, `direct::*`, `fast_eval`) running directly on
+      `ExecuteData` slots, and generic builtins borrowing `ExecuteData` slots
+      through zero-drop `ManuallyDrop<Args>` (`f6a8ef12e`). Still to go:
+      migrating the remaining extension handlers off `Args` ZPP to direct
+      `ZEND_CALL_ARG`.
+  20. Delivered in part: direct standalone builtin calls (`zend_icall_direct_ex`),
+      callback builtin calls (`call_prepared_builtin`), and `INIT_USER_CALL`/
+      `INIT_DYNAMIC_CALL` standalone builtins (`d6545ebd1`) all run natively on
+      `ExecuteData` (`ZEND_INTERNAL_FUNCTION`) without pushing a legacy `Frame`.
+      Still to go: coerced/observed/method fallback builtin calls still push an
+      old `Frame` (`FrameStack::push_builtin`).
+  21. Delivered in part: `INIT_USER_CALL`/`INIT_DYNAMIC_CALL` closures, plain
+      functions, standalone builtins, and public user methods bypass
+      `PreparedCall` and `Vm::call_pending` (`try_push_fast_callable`,
+      `d6545ebd1`). Still to go: internal-class methods and non-public/trampoline
+      calls still use `PreparedCall` and `Vm::call_pending`.
 - **D. Callbacks into PHP from Rust:**
   22. Delivered: closures called from builtins, fibers and shutdown
       functions run on C's ops (`CLOSURES_FROM_RUST_ON_ZEND`).
@@ -982,10 +1018,12 @@ this list belongs to 2a.
       `scope_ptr`, `cache_epoch`, `closure_data`, `closure_obj`); a
       closure finds its object through `closure_obj` where C uses
       `ZEND_CLOSURE_OBJECT`'s offset.
-  26. Internal calls answered by `fast_eval`, the quick evaluations and
-      the direct functions, and frameless functions answered by
-      `flf_quick` and `flf_copy_path` (through `Args`), instead of C's
-      frameless handlers.
+  26. Delivered in part: frameless functions now dispatch through C's static
+      `const FLF_HANDLERS: [FlfHandler; 37]` direct pointer table
+      (`ZEND_FLF_HANDLER`, `48fea16ed`, replacing `FlfEntry`/`OnceLock`/
+      `quick_eval_N`), and `ZEND_DO_ICALL` dispatches through
+      `Builtin::zend_handler`. Still to go: replacing the remaining `fast_eval`/
+      `direct::*` wrappers with full C `zend_internal_function` handlers.
 - **F. Counts and the gate:**
   27. Every workload at or below C's count: not measured on the one
       interpreter.
