@@ -6675,6 +6675,21 @@ impl ZArray {
     /// The offset of `GC_INFO` in an array's block, which the JIT tests.
     pub const GC_ROOT_OFFSET: usize = std::mem::offset_of!(ArrBox, gc);
 
+    /// Whether a refcounted (non-empty) `ZArray` whose `ArrBox` pointer is
+    /// `block` needs no GC root buffering when decremented while shared
+    /// (already buffered, empty, or `IMMUTABLE_LEAF`).
+    ///
+    /// # Safety
+    /// `block` points to a live heap `ArrBox` (never the static empty handle).
+    #[inline(always)]
+    pub unsafe fn block_skip_gc_root(block: *const u32) -> bool {
+        // SAFETY: `count` is at offset 0 of `ArrBox`.
+        let b = unsafe { &*block.cast::<ArrBox>() };
+        (b.gc.get() & !WATCHED != 0)
+            || b.table.count == 0
+            || (b.table.flags & IMMUTABLE_LEAF != 0)
+    }
+
     /// `GC_INFO`: the array's root-buffer slot + 1, 0 while it is not
     /// buffered, [`GC_IMMUTABLE`](Self::GC_IMMUTABLE) for the empty array.
     #[inline(always)]

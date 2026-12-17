@@ -16233,9 +16233,10 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 == 0
         {
             let f: &OpArray = &*(*ex).func.cast::<OpArray>();
-            if f.last_var != 0 {
+            let last_var = f.last_var as usize;
+            if last_var != 0 {
                 let mut cv = ExecuteData::var_num(ex, 0);
-                let end = ExecuteData::var_num(ex, f.last_var as usize);
+                let end = cv.add(last_var);
                 while cv != end {
                     let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
                     if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
@@ -16246,24 +16247,16 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                             {
                                 true
                             } else {
-                                match ti as u8 {
-                                    ty::ARRAY => {
-                                        let a = &*cv.cast::<php_runtime::ZArray>();
-                                        a.gc_root_mark() != 0
-                                            || a.is_empty()
-                                            || a.is_immutable_leaf()
-                                    }
-                                    ty::OBJECT => {
-                                        let o = &*cv.cast::<php_runtime::Obj>();
-                                        crate::object::data_unchecked(o).flags.get()
-                                            & crate::object::oflags::GC_ROOTED
-                                            != 0
-                                    }
-                                    ty::REFERENCE => {
-                                        let r = &*cv.cast::<php_runtime::PhpRef>();
-                                        r.gc_mark() != 0 || !r.holds_collectable()
-                                    }
-                                    _ => false,
+                                let t = ti as u8;
+                                if t == ty::ARRAY {
+                                    php_runtime::ZArray::block_skip_gc_root(count)
+                                } else if t == ty::OBJECT {
+                                    let o = &*cv.cast::<php_runtime::Obj>();
+                                    crate::object::data_unchecked(o).flags.get()
+                                        & crate::object::oflags::GC_ROOTED
+                                        != 0
+                                } else {
+                                    false
                                 }
                             };
                         if php_runtime::hint::expected(can_dec) {
@@ -16834,8 +16827,7 @@ unsafe fn can_overwrite_cv_leaf(slot: *const Value, ti: u32) -> bool {
         }
         let ty = ti as u8;
         if ty == ty::ARRAY {
-            let a = &*slot.cast::<php_runtime::ZArray>();
-            a.gc_root_mark() != 0 || a.is_empty() || a.is_immutable_leaf()
+            php_runtime::ZArray::block_skip_gc_root(rc)
         } else if ty == ty::OBJECT {
             let o = &*slot.cast::<php_runtime::Obj>();
             crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0

@@ -247,6 +247,66 @@ fn sprintf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     format_plain(fmt, rest.iter().copied())
 }
 
+/// `get_object_vars(object $object)` for non-lazy, non-hooked objects whose
+/// declared properties are all public and without custom property-order state
+/// (covers `stdClass`, `WP_Post`, `WP_Term`, etc. without `Args` framing or
+/// `PropTableBuilder`).
+fn get_object_vars(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let &[Kind::Object(o)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    let d = object::data(o);
+    if !d.not_lazy() || d.extra().is_some() {
+        return None;
+    }
+    let cls = &d.class;
+    if cls.hooks.is_some() {
+        return None;
+    }
+    if !cls
+        .props
+        .iter()
+        .all(|p| p.visibility() == flags::PUBLIC && p.hooks.is_none())
+    {
+        return None;
+    }
+    let dyn_guard = d.dynamic.try_borrow().ok()?;
+    let dyn_ref = dyn_guard.as_ref().filter(|t| !t.is_empty());
+    if cls.props.is_empty() {
+        object::note_property_table(d);
+        let Some(dyn_t) = dyn_ref else {
+            return Some(Value::Array(ZArray::new()));
+        };
+        if dyn_t.iter().all(|(k, v)| {
+            !v.ty_in(php_runtime::tymask::REFERENCE)
+                && matches!(k.kind(), php_runtime::KeyRef::Str(s) if php_runtime::ArrayKey::surely_str(s.as_bytes()))
+        }) {
+            return Some(Value::Array(ZArray::from_table((**dyn_t).clone())));
+        }
+        return None;
+    }
+    if dyn_ref.is_some() {
+        return None;
+    }
+    object::note_property_table(d);
+    let slots = d.slots.try_borrow().ok()?;
+    let mut out = php_runtime::HashTable::with_capacity_mixed(cls.props.len());
+    for pi in &cls.props {
+        let Some(slot) = slots.get(pi.slot as usize) else {
+            continue;
+        };
+        let Some(v) = slot.as_opt() else {
+            continue;
+        };
+        let val = match v.kind() {
+            Kind::Reference(r) if r.refcount() == 1 => r.get(),
+            _ => v.clone(),
+        };
+        out.add_new_str(pi.name.clone(), val);
+    }
+    Some(Value::Array(ZArray::from_table(out)))
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"is_callable", is_callable),
     (b"get_cfg_var", get_cfg_var),
@@ -268,4 +328,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"array_merge_recursive", super::arrays::array_merge_recursive),
     (b"vsprintf", vsprintf),
     (b"sprintf", sprintf),
+    (b"get_object_vars", get_object_vars),
 ];

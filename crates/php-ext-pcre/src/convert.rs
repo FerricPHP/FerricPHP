@@ -42,6 +42,18 @@ pub(crate) fn split_spans_to_zarray(
     whole_tail: bool,
 ) -> ZArray {
     let bytes = subject.as_bytes();
+    if !offset_capture && !whole_tail {
+        return ZArray::from_list_sized(
+            spans.len(),
+            spans.iter().map(|&(start, end)| {
+                if start == php_pcre::UNSET_SPAN {
+                    Value::Str(ZStr::empty())
+                } else {
+                    Value::Str(str_utf(bytes.get(start..end).unwrap_or_default(), utf))
+                }
+            }),
+        );
+    }
     let mut out = HashTable::with_capacity_packed(spans.len());
     for (i, &(start, end)) in spans.iter().enumerate() {
         let unset = start == php_pcre::UNSET_SPAN;

@@ -478,39 +478,42 @@ pub(crate) fn split_in_place(
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
-    let mut spans = SPLIT_SPANS.try_with(Cell::take).unwrap_or_default();
-    spans.clear();
-    let value = state::try_with_ref(|p| {
-        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
-        let no_empty = flags & php_pcre::PREG_SPLIT_NO_EMPTY != 0;
-        if !memory::split_fits(re, subject.len(), no_empty) {
-            return None;
-        }
-        let cfg = p.config().with_known_valid_utf8(utf_known);
-        let whole_tail =
-            php_pcre::split_spans(re, &cfg, subject.as_bytes(), limit, flags, &mut spans).ok()?;
-        let offset_capture = flags & php_pcre::PREG_SPLIT_OFFSET_CAPTURE != 0;
-        // Without `NO_EMPTY` the bound `split_fits` tested (a slot and a
-        // string header for every possible piece) covers a result without
-        // offset pairs, so the measured size need not be reserved again.
-        if (no_empty || offset_capture)
-            && !memory::try_check(memory::split_spans_size(&spans, offset_capture))
-        {
-            return None;
-        }
-        Some(Value::Array(split_spans_to_zarray(
-            &spans,
-            subject,
-            re.is_utf(),
-            offset_capture,
-            whole_tail,
-        )))
-    })
-    .flatten();
-    // A runaway result is not kept around.
-    if spans.capacity() <= 1 << 16 {
-        let _ = SPLIT_SPANS.try_with(|c| c.set(spans));
-    }
+    let value = SPLIT_SPANS
+        .try_with(|c| {
+            let mut spans = c.take();
+            spans.clear();
+            let res = state::try_with_ref(|p| {
+                let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+                let no_empty = flags & php_pcre::PREG_SPLIT_NO_EMPTY != 0;
+                if !memory::split_fits(re, subject.len(), no_empty) {
+                    return None;
+                }
+                let cfg = p.config().with_known_valid_utf8(utf_known);
+                let whole_tail =
+                    php_pcre::split_spans(re, &cfg, subject.as_bytes(), limit, flags, &mut spans)
+                        .ok()?;
+                let offset_capture = flags & php_pcre::PREG_SPLIT_OFFSET_CAPTURE != 0;
+                if (no_empty || offset_capture)
+                    && !memory::try_check(memory::split_spans_size(&spans, offset_capture))
+                {
+                    return None;
+                }
+                Some(Value::Array(split_spans_to_zarray(
+                    &spans,
+                    subject,
+                    re.is_utf(),
+                    offset_capture,
+                    whole_tail,
+                )))
+            })
+            .flatten();
+            if spans.capacity() <= 1 << 16 {
+                c.set(spans);
+            }
+            res
+        })
+        .ok()
+        .flatten();
     if value.is_some() {
         state::set_last_error(PregError::NoError);
     }
