@@ -505,6 +505,13 @@ pub struct PlainClosure {
     pub(crate) scope: Option<Rc<Class>>,
     pub(crate) called: Option<Rc<Class>>,
     pub(crate) closure: Option<Obj>,
+    /// Pre-resolved `OpArray` for [`crate::zend_execute::call_plain_fast`]
+    /// (C's `zend_fcall_info_cache`), null when the fallback path is needed.
+    pub(crate) fast_oa: *const crate::zend_execute::OpArray,
+    /// Pre-resolved `EX(This)` word (`$this` object bits or called scope word).
+    pub(crate) fast_this_word: u64,
+    /// Whether `fast_this_word` is an `IS_OBJECT` (`$this`).
+    pub(crate) fast_has_this: bool,
 }
 
 /// How many argument records [`CallBufs::args_pool`] keeps: the depth of

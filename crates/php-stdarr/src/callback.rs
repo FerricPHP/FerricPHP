@@ -359,24 +359,53 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
     if array.is_empty() {
         return Ok(ZArray::new());
     }
-    let mut out = HashTable::new();
+    let mut out = HashTable::with_capacity(array.len().min(64));
     let mut cb = callback;
-    for (k, v) in array {
-        let keep = match cb.as_deref_mut() {
-            Some(cb) => {
-                let r = match mode {
-                    ARRAY_FILTER_USE_KEY => cb.call_slice(ctx, &mut [k.to_value()])?,
-                    ARRAY_FILTER_USE_BOTH => {
-                        cb.call_slice(ctx, &mut [clone_val(v), k.to_value()])?
-                    }
-                    _ => cb.call_slice(ctx, &mut [clone_val(v)])?,
-                };
-                is_true(ctx, &r)?
+    if array.is_packed() {
+        for pos in 0..array.used() {
+            let Some((v, _)) = array.entry_at(pos) else {
+                continue;
+            };
+            let keep = match cb.as_deref_mut() {
+                Some(cb) => {
+                    let r = match mode {
+                        ARRAY_FILTER_USE_KEY => cb.call_slice(ctx, &mut [Value::Int(i64::from(pos))])?,
+                        ARRAY_FILTER_USE_BOTH => {
+                            cb.call_slice(ctx, &mut [clone_val(v), Value::Int(i64::from(pos))])?
+                        }
+                        _ => cb.call_slice(ctx, &mut [clone_val(v)])?,
+                    };
+                    is_true(ctx, &r)?
+                }
+                None => is_true(ctx, v)?,
+            };
+            if keep {
+                let key = i64::from(pos);
+                if out.next_index() == key {
+                    let _ = out.push(copy_elem(v));
+                } else {
+                    out.insert(key, copy_elem(v));
+                }
             }
-            None => is_true(ctx, v)?,
-        };
-        if keep {
-            add_new(&mut out, k, copy_elem(v));
+        }
+    } else {
+        for (k, v) in array {
+            let keep = match cb.as_deref_mut() {
+                Some(cb) => {
+                    let r = match mode {
+                        ARRAY_FILTER_USE_KEY => cb.call_slice(ctx, &mut [k.to_value()])?,
+                        ARRAY_FILTER_USE_BOTH => {
+                            cb.call_slice(ctx, &mut [clone_val(v), k.to_value()])?
+                        }
+                        _ => cb.call_slice(ctx, &mut [clone_val(v)])?,
+                    };
+                    is_true(ctx, &r)?
+                }
+                None => is_true(ctx, v)?,
+            };
+            if keep {
+                add_new(&mut out, k, copy_elem(v));
+            }
         }
     }
     Ok(ZArray::from_table(out))
@@ -403,9 +432,19 @@ pub fn array_reduce<C: RuntimeContext + ?Sized>(
     initial: Option<&Value>,
 ) -> RtResult<Value> {
     let mut acc = initial.cloned().unwrap_or(Value::Null);
-    for v in array.values() {
-        let r = callback.call_slice(ctx, &mut [acc, v.clone()])?;
-        acc = deref_owned(r);
+    if array.is_packed() {
+        for pos in 0..array.used() {
+            let Some((v, _)) = array.entry_at(pos) else {
+                continue;
+            };
+            let r = callback.call_slice(ctx, &mut [acc, clone_val(v)])?;
+            acc = deref_owned(r);
+        }
+    } else {
+        for v in array.values() {
+            let r = callback.call_slice(ctx, &mut [acc, clone_val(v)])?;
+            acc = deref_owned(r);
+        }
     }
     Ok(acc)
 }
@@ -421,11 +460,23 @@ fn find_entry<'a, C: RuntimeContext + ?Sized>(
     array: &'a HashTable,
     callback: &mut Callback<'_, C>,
     negate: bool,
-) -> RtResult<Option<(&'a ArrayKey, &'a Value)>> {
+) -> RtResult<Option<(ArrayKey, &'a Value)>> {
+    if array.is_packed() {
+        for pos in 0..array.used() {
+            let Some((v, _)) = array.entry_at(pos) else {
+                continue;
+            };
+            let r = callback.call_slice(ctx, &mut [clone_val(v), Value::Int(i64::from(pos))])?;
+            if is_true(ctx, &r)? ^ negate {
+                return Ok(Some((ArrayKey::Int(i64::from(pos)), v)));
+            }
+        }
+        return Ok(None);
+    }
     for (k, v) in array {
         let r = callback.call_slice(ctx, &mut [clone_val(v), k.to_value()])?;
         if is_true(ctx, &r)? ^ negate {
-            return Ok(Some((k, v)));
+            return Ok(Some((k.clone(), v)));
         }
     }
     Ok(None)
@@ -439,7 +490,7 @@ pub fn php_array_find<C: RuntimeContext + ?Sized>(
     callback: &mut Callback<'_, C>,
     negate: bool,
 ) -> RtResult<Option<(ArrayKey, Value)>> {
-    Ok(find_entry(ctx, array, callback, negate)?.map(|(k, v)| (k.clone(), deref(v))))
+    Ok(find_entry(ctx, array, callback, negate)?.map(|(k, v)| (k, deref(v))))
 }
 
 /// `array_find(array $array, callable $callback): mixed`.

@@ -3986,60 +3986,68 @@ impl Vm {
         Ok(self.zend_is_callable(callable, true)?.ok())
     }
 
-    /// [`Vm::prepare_call_value`] of a closure of a plain user function,
-    /// without the pending call: what [`Vm::call_plain`] calls.
+    /// [`Vm::prepare_call_value`] of a closure or plain standalone user
+    /// function, without the pending call: what [`Vm::call_plain`] calls.
     #[must_use]
     pub fn prepare_plain_closure(&self, callable: &Value) -> Option<PlainClosure> {
         match callable.kind() {
             Kind::Object(o) => self.closure_plain_call(o),
+            Kind::Str(s) => {
+                let raw = s.as_bytes();
+                let name = raw.strip_prefix(b"\\").unwrap_or(raw);
+                let f = if s.is_known_ascii_lowercase() {
+                    self.functions.get(name)
+                } else {
+                    crate::classlink::with_lc(name, |lc| self.functions.get(lc))
+                }?;
+                let Func::User(uf) = f else {
+                    return None;
+                };
+                if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+                    || uf.flags & flags::DEPRECATED != 0
+                    || uf.hook_prop.is_some()
+                {
+                    return None;
+                }
+                let oa = uf.zend_op_array()?;
+                if oa.ref_args != 0 {
+                    return None;
+                }
+                Some(PlainClosure {
+                    uf: Rc::clone(uf),
+                    this: None,
+                    scope: None,
+                    called: None,
+                    closure: None,
+                    fast_oa: std::ptr::from_ref(oa),
+                    fast_this_word: 0,
+                    fast_has_this: false,
+                })
+            }
             _ => None,
         }
     }
 
     /// [`Vm::call_prepared`] of a [`PlainClosure`].
     pub fn call_plain(&mut self, call: &PlainClosure, args: &mut [Value]) -> VmResult<Value> {
-        // Direct Zend-VM execution for plain closures: avoids building and
-        // dropping two 192-byte `PendingCall`s and allocating a `Vec<Value>`
-        // per element in `array_all`/`array_filter`/`array_map`/`usort`.
+        // Direct Zend-VM execution for pre-resolved plain closures/functions
+        // (`zend_call_known_function`): avoids per-element `closure_call_is_own`,
+        // triple `zend_closure_call`, `Obj::clone`/`drop` + GC root buffering,
+        // `PendingCall`, and `Vec` allocations in `array_*`/`u*sort`.
         if CLOSURES_FROM_RUST_ON_ZEND
             && self.fake_scope.is_none()
-            && call.uf.flags & flags::DEPRECATED == 0
-            && call.uf.hook_prop.is_none()
+            && !call.fast_oa.is_null()
         {
-            let oa = if let Some(c) = &call.closure {
-                if crate::closure::closure_call_is_own(c, call.this.as_ref(), call.scope.as_ref()) {
-                    crate::closure::zend_closure_call(c).map(|cc| cc.oa)
-                } else {
-                    None
-                }
-            } else {
-                call.uf.zend_op_array().map(|oa| &raw const *oa)
+            // SAFETY: `call.fast_oa` lives for the call while `call` is borrowed.
+            return unsafe {
+                crate::zend_execute::call_plain_fast(
+                    self,
+                    &*call.fast_oa,
+                    call.fast_this_word,
+                    call.fast_has_this,
+                    args,
+                )
             };
-            if let Some(oa) = oa {
-                // SAFETY: `oa` stays alive for the call while `call` is borrowed.
-                let oa_ref = unsafe { &*oa };
-                if oa_ref.ref_args == 0 {
-                    self.check_interrupt()?;
-                    for v in args.iter_mut() {
-                        if v.is_reference() {
-                            *v = v.deref();
-                        }
-                    }
-                    // SAFETY: `oa_ref` lives for the call; `call.uf` / `call.closure` held.
-                    return unsafe {
-                        crate::zend_execute::call_function_named(
-                            self,
-                            oa_ref,
-                            call.this.clone(),
-                            call.called.as_ref(),
-                            false,
-                            args,
-                            Vec::new(),
-                            call.closure.clone(),
-                        )
-                    };
-                }
-            }
         }
         let template = PendingCall {
             this: call.this.clone(),

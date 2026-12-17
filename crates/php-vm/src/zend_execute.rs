@@ -22094,6 +22094,130 @@ pub unsafe fn call_function(
     unsafe { call_function_named(vm, oa, this, called, strict, args, Vec::new(), closure) }
 }
 
+/// Fast CV release for a returning top-level user frame (`call_plain_fast` /
+/// `call_function_named`): skips non-refcounted slots in one bit test, handles
+/// refcounted strings inline, and routes collectable values through
+/// `zval_ptr_dtor` for exact GC root buffering.
+#[inline(always)]
+unsafe fn free_cvs_fast(ex: *mut ExecuteData, last_var: usize) {
+    // SAFETY: `ex` has `last_var` initialized CV slots and is freed immediately after.
+    unsafe {
+        let mut p = ExecuteData::var_num(ex, 0);
+        let end = p.add(last_var);
+        while p < end {
+            let ti = *p
+                .cast::<u8>()
+                .add(php_runtime::value::TYPE_OFFSET)
+                .cast::<u32>();
+            if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
+                    let rc = *p.cast::<*mut u32>();
+                    let c = *rc;
+                    if php_runtime::hint::expected(c > 1) {
+                        *rc = c - 1;
+                    } else if ti as u8 == ty::STRING {
+                        php_runtime::string::free_block(rc.cast());
+                    } else {
+                        ptr::drop_in_place(p);
+                    }
+                } else {
+                    zval_ptr_dtor(ptr::read(p));
+                }
+            }
+            p = p.add(1);
+        }
+    }
+}
+
+/// Fast `zend_call_known_function` path for a pre-resolved [`PlainClosure`]
+/// (`array_map`, `array_filter`, `array_reduce`, `array_find*`, `u*sort`):
+/// borrows the caller's already-owned closure/`$this` without cloning/dropping
+/// them or buffering GC roots on every element, skips named-argument handling
+/// and `execute_ex`'s redundant TLS stack lookup, and enters `execute_loop`
+/// directly.
+///
+/// # Safety
+/// `oa` stays alive for the duration of the call, `oa.ref_args == 0`, and
+/// `this_word` (when `has_this` is true) stays alive in the caller's
+/// `PlainClosure` for the duration of the call.
+pub unsafe fn call_plain_fast(
+    vm: &mut Vm,
+    oa: &OpArray,
+    this_word: u64,
+    has_this: bool,
+    args: &mut [Value],
+) -> VmResult<Value> {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        vm.check_interrupt()?;
+    }
+    if php_runtime::hint::unexpected(vm.native_stack_exhausted() || vm.past_stack_overflow_mark()) {
+        if !vm.past_stack_overflow_mark() {
+            vm.stack_overflow_mark = Some((vm.depth, vm.native_stack_base));
+        }
+        return Err(crate::builtins::dump::stack_size_error(vm));
+    }
+    // SAFETY: caller's contract; frame sized for `oa` + `extra`.
+    unsafe {
+        let stack = crate::vm_stack::current();
+        let n = args.len();
+        let extra = n.saturating_sub(oa.num_args as usize);
+        let slots = (oa.last_var + oa.t) as usize + extra;
+        let ex = (*stack).push_call_frame(
+            CALL_FRAME_SLOT + slots,
+            call_info::TOP | call_info::FUNCTION,
+            ptr::from_ref::<OpArray>(oa).cast(),
+            n as u32,
+            this_word,
+        );
+        if has_this {
+            (*ex).this.type_info = ((*ex).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
+        }
+        let prev = vm.current_execute_data;
+        (*ex).prev_execute_data = prev;
+        let mut dst = ExecuteData::var_num(ex, 0);
+        for a in args.iter_mut() {
+            let v = std::mem::replace(a, Value::UNDEF);
+            let v = if php_runtime::hint::unexpected(v.is_reference()) {
+                v.deref()
+            } else {
+                v
+            };
+            ptr::write(dst, v);
+            dst = dst.add(1);
+        }
+        let mut ret = Value::Null;
+        i_init_func_execute_data(vm, ex, oa, &raw mut ret);
+        if php_runtime::hint::unexpected(vm.observer.enabled) {
+            vm.zend_observer_fcall_begin(ex);
+        }
+        let saved_stack = std::mem::replace(&mut vm.vm_stack, stack);
+        let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        let saved_strict = std::mem::replace(&mut vm.zend_entry_strict, false);
+        vm.depth += 1;
+        let r = execute_loop(vm, ex);
+        vm.depth -= 1;
+        vm.zend_entry_strict = saved_strict;
+        vm.zend_old_base = saved_base;
+        vm.vm_stack = saved_stack;
+        vm.current_execute_data = prev;
+        free_cvs_fast(ex, oa.last_var as usize);
+        let info = (*ex).call_info();
+        if php_runtime::hint::unexpected(
+            info & (call_info::HAS_SYMBOL_TABLE | call_info::FREE_EXTRA_ARGS) != 0,
+        ) {
+            if info & call_info::HAS_SYMBOL_TABLE != 0 {
+                release_symbol_table(ex);
+            }
+            if info & call_info::FREE_EXTRA_ARGS != 0 {
+                free_extra_args(ex, oa);
+            }
+        }
+        (*stack).free_call_frame(ex);
+        r.map(|()| ret)
+    }
+}
+
 /// [`call_function`] with named arguments (`zend_call_function`'s
 /// `fci->named_params`): each put in its parameter's place
 /// (`zend_handle_named_arg`: an unknown one's error, a variadic's extra
@@ -22206,7 +22330,7 @@ pub unsafe fn call_function_named(
         vm.depth -= 1;
         vm.zend_entry_strict = saved_strict;
         vm.zend_old_base = saved_base;
-        Vm::free_icall_slots(ExecuteData::var_num(ex, 0), oa.last_var as usize);
+        free_cvs_fast(ex, oa.last_var as usize);
         let info = (*ex).call_info();
         if php_runtime::hint::unexpected(info & call_info::HAS_SYMBOL_TABLE != 0) {
             release_symbol_table(ex);

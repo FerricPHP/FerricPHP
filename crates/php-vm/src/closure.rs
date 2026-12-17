@@ -554,7 +554,7 @@ impl Vm {
         if object::class_of(o).lc_name.as_bytes() != b"closure" {
             return None;
         }
-        object::internal::<ClosureData, _>(o, |d| {
+        let mut plain = object::internal::<ClosureData, _>(o, |d| {
             let Func::User(uf) = &d.func else {
                 return None;
             };
@@ -567,9 +567,40 @@ impl Vm {
                 scope: d.scope.clone(),
                 called: d.called.clone(),
                 closure: if d.fake { None } else { Some(o.clone()) },
+                fast_oa: std::ptr::null(),
+                fast_this_word: 0,
+                fast_has_this: false,
             })
         })
-        .flatten()
+        .flatten()?;
+        if plain.uf.flags & flags::DEPRECATED == 0 && plain.uf.hook_prop.is_none() {
+            if let Some(c) = &plain.closure {
+                if closure_call_is_own(c, plain.this.as_ref(), plain.scope.as_ref()) {
+                    if let Some(cc) = zend_closure_call(c) {
+                        // SAFETY: `cc.oa` stays alive with `plain.closure`.
+                        if unsafe { (*cc.oa).ref_args == 0 } {
+                            plain.fast_oa = cc.oa;
+                            plain.fast_this_word = cc.this.unwrap_or(cc.called);
+                            plain.fast_has_this = cc.this.is_some();
+                        }
+                    }
+                }
+            } else if let Some(oa) = plain.uf.zend_op_array() {
+                if oa.ref_args == 0 {
+                    plain.fast_oa = std::ptr::from_ref(oa);
+                    if let Some(t) = &plain.this {
+                        plain.fast_this_word = crate::zend_execute::obj_word(t);
+                        plain.fast_has_this = true;
+                    } else if oa.scope_lc.is_some() {
+                        plain.fast_this_word = plain
+                            .called
+                            .as_ref()
+                            .map_or(0, crate::zend_execute::called_scope_word);
+                    }
+                }
+            }
+        }
+        Some(plain)
     }
 
     /// The closure data of a `Closure` object.
