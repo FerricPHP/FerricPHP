@@ -3570,7 +3570,6 @@ unsafe fn prop_name_operand<const T2: u8>(
 /// dim++;`: an object's offset is the numeric string as written (the
 /// literal after the integer, bug #63217).
 #[inline(always)]
-#[inline(always)]
 unsafe fn object_dim<const T2: u8>(dp: *mut Value, container: &Value) -> *mut Value {
     // SAFETY: forwarded to `object_dim_dyn`.
     unsafe { object_dim_dyn(T2, dp, container) }
@@ -13491,6 +13490,50 @@ unsafe fn do_icall_special_leaf(
         {
             return byref_leaf(vm, ex, call, opline, b, n, leaf);
         }
+        if leaf == crate::special::leaf::DEFINED && n == 1 && !vm.observer.enabled {
+            let arg = ExecuteData::var_num(call, 0);
+            if !(*arg).is_reference() {
+                if let php_runtime::Kind::Str(s) = (*arg).kind() {
+                    let bytes = s.as_bytes();
+                    if crate::call::find_double_colon(bytes).is_none() {
+                        let name = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+                        let found = vm.find_global_constant(name).is_some();
+                        vm.current_execute_data = ex;
+                        Vm::free_icall_slots(arg, 1);
+                        (*vm.vm_stack).free_call_frame(call);
+                        vm.check_interrupt()?;
+                        if (*opline).result_type != IS_UNUSED {
+                            ptr::write(ex_var(ex, (*opline).result), Value::Bool(found));
+                        }
+                        return Ok(Some(Flow::Next(opline.add(1))));
+                    }
+                }
+            }
+        }
+        if leaf == crate::special::leaf::METHOD_EXISTS && n == 2 && !vm.observer.enabled {
+            let arg0 = ExecuteData::var_num(call, 0);
+            let arg1 = ExecuteData::var_num(call, 1);
+            if !(*arg0).is_reference() && !(*arg1).is_reference() {
+                if let (php_runtime::Kind::Object(o), php_runtime::Kind::Str(m)) =
+                    ((*arg0).kind(), (*arg1).kind())
+                {
+                    let cls = &crate::object::data_unchecked(o).class;
+                    if cls.internal == crate::class::InternalKind::None
+                        && crate::ext::hooks_of(o).is_none()
+                    {
+                        let found = cls.find_method(m.as_bytes()).is_some();
+                        vm.current_execute_data = ex;
+                        Vm::free_icall_slots(arg0, 2);
+                        (*vm.vm_stack).free_call_frame(call);
+                        vm.check_interrupt()?;
+                        if (*opline).result_type != IS_UNUSED {
+                            ptr::write(ex_var(ex, (*opline).result), Value::Bool(found));
+                        }
+                        return Ok(Some(Flow::Next(opline.add(1))));
+                    }
+                }
+            }
+        }
         if leaf == crate::special::leaf::STR1
             && n == 1
             && !vm.observer.enabled
@@ -20390,23 +20433,6 @@ unsafe fn zend_frameless_icall_handler<const N: u8>(
     }
 }
 
-/// The `i`th operand of a frameless op: its op (the third lives in the
-/// `OP_DATA` op), type and node.
-#[inline(always)]
-unsafe fn flf_opnd(opline: *const ZendOp, i: u32) -> (*const ZendOp, u8, u32) {
-    // SAFETY: the op's operands; the third is the next op's `op1`.
-    unsafe {
-        if i == 2 {
-            let d = opline.add(1);
-            (d, (*d).op1_type, (*d).op1)
-        } else if i == 1 {
-            (opline, (*opline).op2_type, (*opline).op2)
-        } else {
-            (opline, (*opline).op1_type, (*opline).op1)
-        }
-    }
-}
-
 /// The frameless call's hot path: the function's quick id from
 /// [`flf_entry`] and the operands' addresses (`GET_OPn_ZVAL_PTR(BP_VAR_R)`)
 /// worked out once, [`crate::special::quick_eval_n`] answering them where
@@ -20435,39 +20461,59 @@ unsafe fn flf_quick<const N: u8>(
         if qid == 0 && e.direct_fn.is_none() {
             return None;
         }
-        let mut ps: [*mut Value; 3] = [ptr::null_mut(); 3];
-        let mut plain = true;
-        for i in 0..N as usize {
-            let (o, o_ty, node) = flf_opnd(opline, i as u32);
-            let p = get_zval_ptr(ex, o, o_ty, node);
-            ps[i] = p;
-            if (o_ty == IS_CV && (*p).is_undef()) || (*p).ty() == ty::REFERENCE {
-                plain = false;
-            }
-        }
-        if !plain {
+        // Unrolled operand decode: read each operand's type and pointer ONCE
+        // into local registers instead of three separate `flf_opnd` loops.
+        let t0 = (*opline).op1_type;
+        let p0 = operand_dyn(ex, opline, t0, (*opline).op1);
+        if (t0 == IS_CV && (*p0).is_undef()) || (*p0).ty() == ty::REFERENCE {
             return None;
         }
-        // `quick_eval_n` / `direct_fn` read the operands in place without
-        // copying or calling back, so their pointers stay valid through them.
+        let (t1, p1) = if N >= 2 {
+            let t = (*opline).op2_type;
+            let p = operand_dyn(ex, opline, t, (*opline).op2);
+            if (t == IS_CV && (*p).is_undef()) || (*p).ty() == ty::REFERENCE {
+                return None;
+            }
+            (t, p)
+        } else {
+            (IS_UNUSED, ptr::null_mut())
+        };
+        let (t2, p2) = if N == 3 {
+            let d = opline.add(1);
+            let t = (*d).op1_type;
+            let p = operand_dyn(ex, d, t, (*d).op1);
+            if (t == IS_CV && (*p).is_undef()) || (*p).ty() == ty::REFERENCE {
+                return None;
+            }
+            (t, p)
+        } else {
+            (IS_UNUSED, ptr::null_mut())
+        };
         let res = if qid != 0 {
             if N == 1 {
-                crate::special::quick_eval(qid, &*ps[0])
+                crate::special::quick_eval(qid, &*p0)
             } else if N == 2 {
-                crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
+                crate::special::quick_eval_2(qid, &*p0, &*p1)
             } else {
-                crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])
+                crate::special::quick_eval_3(qid, &*p0, &*p1, &*p2)
             }
         } else if let Some(df) = e.direct_fn {
-            let mut budget: usize = 0;
-            for i in 0..N as usize {
-                match (*ps[i]).kind() {
-                    php_runtime::Kind::Str(s) => budget = budget.saturating_add(s.len()),
-                    php_runtime::Kind::Array(a) => {
-                        budget = budget.saturating_add(a.len().saturating_mul(64));
-                    }
-                    _ => {}
+            let arg_budget = |p: *mut Value| -> usize {
+                let t = (*p).ty();
+                if t == ty::STRING {
+                    (*p).as_str().map_or(0, |s| s.len())
+                } else if t == ty::ARRAY {
+                    (*p).as_array().map_or(0, |a| a.len().saturating_mul(64))
+                } else {
+                    0
                 }
+            };
+            let mut budget = arg_budget(p0);
+            if N >= 2 {
+                budget = budget.saturating_add(arg_budget(p1));
+            }
+            if N == 3 {
+                budget = budget.saturating_add(arg_budget(p2));
             }
             if budget != 0
                 && !php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16))
@@ -20475,48 +20521,31 @@ unsafe fn flf_quick<const N: u8>(
                 return None;
             }
             if N == 1 {
-                df(vm, &[&*ps[0]])
+                df(vm, &[&*p0])
             } else if N == 2 {
-                df(vm, &[&*ps[0], &*ps[1]])
+                df(vm, &[&*p0, &*p1])
             } else {
-                df(vm, &[&*ps[0], &*ps[1], &*ps[2]])
+                df(vm, &[&*p0, &*p1, &*p2])
             }
         } else {
             None
         };
-        let res = match res {
-            Some(res) => res,
-            None => return None,
-        };
-        // C's order (`ZEND_FRAMELESS_ICALL_2/3`): the function's write to
-        // the result slot, then `FREE_OPn`, then the interrupt check. The
-        // write is raw, as C's is (`ZVAL_NULL(result)` then the handler
-        // writes the result, neither dropping the slot's old value): the
-        // slot may hold a stale duplicate — a `ZEND_ASSIGN` that consumed a
-        // temp source leaves the temp's bits in place (`zend_copy_to_variable`
-        // of `IS_TMP_VAR`: `ZVAL_COPY_VALUE`, no clear, no addref), and the
-        // compiler reuses the slot across statements. Dropping it here would
-        // release the block the consuming variable still owns: the variable's
-        // own release later then decrements a freed block's refcount field —
-        // the free-list link's low half.
+        let res = res?;
         ptr::write(ex_var(ex, (*opline).result), res);
-        for i in 0..N as usize {
-            let (o, o_ty, node) = flf_opnd(opline, i as u32);
-            if o_ty & (IS_TMP_VAR | IS_VAR) != 0 {
-                drop(ptr::replace(get_zval_ptr(ex, o, o_ty, node), Value::UNDEF));
-            }
+        free_op_dyn(t0, p0);
+        if N >= 2 {
+            free_op_dyn(t1, p1);
+        }
+        if N == 3 {
+            free_op_dyn(t2, p2);
         }
         if let Err(e) = vm.check_interrupt() {
             return Some(Err(e));
         }
-        // `poll_oom` ends with the destructor poll: the result write and
-        // the free loop's releases (and any close a release queued) run
-        // their destructors here, as C's release runs them.
         if let Err(e) = poll_oom(vm) {
             return Some(Err(e));
         }
         if N == 3 {
-            // Past the `OP_DATA`.
             return Some(Ok(Flow::Next(opline.add(2))));
         }
         Some(next(opline))

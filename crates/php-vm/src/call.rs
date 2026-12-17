@@ -1394,17 +1394,27 @@ impl Vm {
             let mut p = slots;
             let end = slots.add(n);
             while p != end {
-                let flags = *p.cast::<u8>().add(php_runtime::value::TYPE_FLAGS_OFFSET);
-                if flags & php_runtime::value::IS_TYPE_REFCOUNTED != 0 {
+                let ti = *p
+                    .cast::<u8>()
+                    .add(php_runtime::value::TYPE_OFFSET)
+                    .cast::<u32>();
+                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                     let rc = *p.cast::<*mut u32>();
                     let c = *rc;
                     if php_runtime::hint::expected(c > 1) {
                         *rc = c - 1;
-                    } else if (*p).ty() == php_runtime::value::ty::ARRAY {
-                        crate::gc::release_array(std::ptr::read(p.cast::<php_runtime::ZArray>()));
                     } else {
-                        crate::gc::possible_root(&*p);
-                        std::ptr::drop_in_place(p);
+                        let t = ti as u8;
+                        if t == php_runtime::value::ty::STRING {
+                            php_runtime::string::free_block(rc.cast());
+                        } else if t == php_runtime::value::ty::ARRAY {
+                            crate::gc::release_array(std::ptr::read(
+                                p.cast::<php_runtime::ZArray>(),
+                            ));
+                        } else {
+                            crate::gc::possible_root(&*p);
+                            std::ptr::drop_in_place(p);
+                        }
                     }
                 }
                 p = p.add(1);
@@ -1464,7 +1474,12 @@ impl Vm {
         // compute the memory-limit budget when the builtin actually has a
         // `fast_eval` or `direct` leaf entry, and combine reference check,
         // budget accumulation, and `&Value` slice assembly into one pass.
-        let fe_id = if n == 1 { b.fast_eval_id() } else { fe::NONE };
+        // `DoIcall` already checked `n == 1 && fast_eval_id != NONE` for `!bare`.
+        let fe_id = if bare && n == 1 {
+            b.fast_eval_id()
+        } else {
+            fe::NONE
+        };
         let leaf = b.leaf_id();
         let may_direct = leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n);
         if fe_id != fe::NONE || may_direct {
@@ -1472,23 +1487,27 @@ impl Vm {
                 [const { std::mem::MaybeUninit::uninit() }; DIRECT_ARGS];
             let mut has_ref = false;
             let mut budget: usize = 0;
-            for (i, v) in sent.iter().enumerate() {
-                match v.kind() {
-                    Kind::Reference(_) => {
-                        has_ref = true;
-                        break;
-                    }
-                    Kind::Str(s) => {
+            let mut i = 0;
+            while i < n {
+                let v = &sent[i];
+                let t = v.ty();
+                if t == php_runtime::ty::REFERENCE {
+                    has_ref = true;
+                    break;
+                }
+                if t == php_runtime::ty::STRING {
+                    if let Some(s) = v.as_str() {
                         budget = budget.saturating_add(s.len());
                     }
-                    Kind::Array(a) => {
+                } else if t == php_runtime::ty::ARRAY {
+                    if let Some(a) = v.as_array() {
                         budget = budget.saturating_add(a.len().saturating_mul(64));
                     }
-                    _ => {}
                 }
                 if i < DIRECT_ARGS {
                     args[i].write(v);
                 }
+                i += 1;
             }
             if !has_ref
                 && (budget == 0
@@ -1524,21 +1543,35 @@ impl Vm {
             return None;
         }
         let table = b.accepts();
+        let tlen = table.len();
         let last = table.last().copied().unwrap_or(u32::MAX);
         let taken = if php_runtime::hint::expected(n <= first_ref) {
-            sent.iter().enumerate().all(|(i, v)| {
-                !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                    && crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
-            })
+            let mut ok = true;
+            let mut i = 0;
+            while i < n {
+                let v = &sent[i];
+                let mask = if i < tlen { table[i] } else { last };
+                if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                    || !crate::func::accepted_param(v, mask, b, i)
+                {
+                    ok = false;
+                    break;
+                }
+                i += 1;
+            }
+            ok
         } else {
             // Calls with already-referenced by-ref arguments (`preg_match`,
             // `preg_match_all`, `ksort`, `usort`, `str_replace(..., &$count)`):
             // accept directly on `ExecuteData` when every by-ref slot holds an
             // untyped `PhpRef` whose inner value satisfies the parameter mask.
-            sent.iter().enumerate().all(|(i, v)| {
-                let mask = table.get(i).copied().unwrap_or(last);
+            let mut ok = true;
+            let mut i = 0;
+            while i < n {
+                let v = &sent[i];
+                let mask = if i < tlen { table[i] } else { last };
                 let (by_ref, prefer_ref) = b.param_ref_at(i);
-                if by_ref {
+                let pass = if by_ref {
                     if let Kind::Reference(r) = v.kind() {
                         r.is_untyped()
                             && r.with(|inner| crate::func::accepted_param(inner, mask, b, i))
@@ -1551,8 +1584,14 @@ impl Vm {
                 } else {
                     !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
                         && crate::func::accepted_param(v, mask, b, i)
+                };
+                if !pass {
+                    ok = false;
+                    break;
                 }
-            })
+                i += 1;
+            }
+            ok
         };
         if !taken {
             std::hint::cold_path();
@@ -1643,43 +1682,7 @@ impl Vm {
             }
             res
         } else {
-            let mut args = self.call_bufs.take_args();
-            crate::func::push_sent_args(&mut args, sent);
-            if let Some(d0) = first_default {
-                args.values.push(d0);
-                args.passed.push(false);
-                while args.values.len() < upto {
-                    let i = args.values.len();
-                    match self.builtin_default(b, i) {
-                        Some(d) if i >= sig.required as usize => {
-                            args.values.push(d);
-                            args.passed.push(false);
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            if let Some(old) = args.func.replace(Rc::clone(b)) {
-                drop(old);
-            }
-            let res = if bare {
-                let saved = std::mem::replace(
-                    &mut self.zend_bare_icall,
-                    (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
-                );
-                let res = (b.handler)(self, &mut args);
-                self.zend_bare_icall = saved;
-                res
-            } else {
-                let saved_direct =
-                    std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
-                let res = (b.handler)(self, &mut args);
-                self.zend_direct_icall_ex = saved_direct;
-                res
-            };
-            args.release_in_place();
-            self.call_bufs.put_args(args);
-            res
+            self.zend_icall_direct_pooled(b, slots, sent, n, upto, sig.required as usize, bare, first_default)
         };
         if php_memlimit::is_pending() {
             std::hint::cold_path();
@@ -1709,6 +1712,62 @@ impl Vm {
         // SAFETY: `slots[0..n]` are owned by this call and not read after `Some`.
         unsafe { Self::free_icall_slots(slots, n) };
         Some(r)
+    }
+
+    /// Cold pooled-`Args` fallback for [`zend_icall_direct_ex`] (calls with
+    /// `> 16` arguments, `bare` calls with defaults, or when `vm_stack` cannot
+    /// append defaults in place).
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn zend_icall_direct_pooled(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        sent: &[Value],
+        n: usize,
+        upto: usize,
+        required: usize,
+        bare: bool,
+        first_default: Option<Value>,
+    ) -> VmResult<Value> {
+        let mut args = self.call_bufs.take_args();
+        crate::func::push_sent_args(&mut args, sent);
+        if let Some(d0) = first_default {
+            args.values.push(d0);
+            args.passed.push(false);
+            while args.values.len() < upto {
+                let i = args.values.len();
+                match self.builtin_default(b, i) {
+                    Some(d) if i >= required => {
+                        args.values.push(d);
+                        args.passed.push(false);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if let Some(old) = args.func.replace(Rc::clone(b)) {
+            drop(old);
+        }
+        let res = if bare {
+            let saved = std::mem::replace(
+                &mut self.zend_bare_icall,
+                (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+            );
+            let res = (b.handler)(self, &mut args);
+            self.zend_bare_icall = saved;
+            res
+        } else {
+            let saved_direct =
+                std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+            let res = (b.handler)(self, &mut args);
+            self.zend_direct_icall_ex = saved_direct;
+            res
+        };
+        args.release_in_place();
+        self.call_bufs.put_args(args);
+        res
     }
 
     /// [`Vm::call_prepared`] of a builtin function (`array_map('strtoupper',
