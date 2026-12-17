@@ -7,7 +7,7 @@ column is refreshed from a PHPT run by `scripts/update_feature_gap.py`. The work
 makes the executor's data C's is planned in `ALIGNING_DATA.md`, not here.
 
 Status: [ ] open · [~] in progress · [-] blocked/awaiting.
-Last updated 15 Dec 2026.
+Last updated 17 Dec 2026.
 
 ## A. Next
 

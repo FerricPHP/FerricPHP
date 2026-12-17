@@ -13,7 +13,7 @@ and to run as fast as the C implementation or faster (see "Performance").
 ## Commands
 
 ```sh
-cargo build -p php-cli -p phpt-runner            # target/debug/php and target/debug/phpt-runner
+cargo build -p php-cli -p php-shims -p phpt-runner # target/debug/{php,php-cgi,php-fpm,php-server,phpt-runner}
 target/debug/php -r 'echo 1+2, "\n";'            # smoke test
 
 # Required before declaring work done (scope with -p; combine several -p in one command):
@@ -46,7 +46,7 @@ env -u LANGUAGE target/debug/phpt-runner --php target/debug/php -j 6 -q --no-art
 
 The workspace has ~100 crates in strict layers:
 
-1. **Engine pipeline**: `php-lexer` → `php-parser` (AST with exact parse-error messages) → `php-vm` (`zend_compile.rs` compiles the AST to C's `zend_op`s and `zend_execute.rs` runs them with handlers ported from `zend_vm_def.h`: the one interpreter; `compiler/`, the declarations compiler, still compiles every file first for its declarations, compile-time errors and constant expressions (its own ops are never run); classes, exceptions, generators, fibers, GC, reflection live alongside) → `php-cli` (the `php` binary). `php-cli-server` (`php -S`) and `php-sapi-apache2` (mod_php) are the other SAPIs.
+1. **Engine pipeline**: `php-lexer` → `php-parser` (AST with exact parse-error messages) → `php-vm` (`zend_compile.rs` + `decl_builder` compile the AST directly to C's `zend_op`s in a single pass, `zend_opt.rs` optimizes cached op arrays, and `zend_execute.rs` runs them with handlers ported from `zend_vm_def.h`: the one interpreter; classes, exceptions, generators, fibers, GC, reflection live alongside) → `php-cli` (the single multicall `php` binary) + `php-shims` (zero-dependency `php-cgi`/`php-fpm`/`php-server` exec shims). `php-cli-server` (`php -S`) and `php-sapi-apache2` (mod_php) are the other SAPIs.
 2. **`php-runtime`** is the shared vocabulary: `Value` (zval), `ZStr` (zend_string), `ZArray` (ordered hash table), operators and type juggling, var_dump/serialize. Crates coordinate only through its types.
 3. **Library / binding split.** Each PHP extension is two crates:
    - `php-<name>` holds the pure logic. It is VM-independent and has its own oracle-driven test suite.
@@ -63,7 +63,8 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-parser`  — AST + parser (ref: Zend/zend_language_parser.y, zend_ast.c)
 - `crates/php-runtime` — values, strings, ordered hash table, operators/type juggling (ref: zend_types.h, zend_hash.c, zend_operators.c)
 - `crates/php-vm`      — compiler + executor, classes, exceptions, output (ref: zend_compile.c, zend_execute.c)
-- `crates/php-cli`     — the `php` binary (ref: sapi/cli)
+- `crates/php-cli`     — the multicall `php` binary (CLI, CGI/FastCGI, FPM, php-server; ref: sapi/cli, sapi/cgi, sapi/fpm)
+- `crates/php-shims`   — zero-dependency `php-cgi`, `php-fpm`, and `php-server` exec shims into the multicall `php` binary
 - `crates/phpt-runner` — runs `.phpt` files from modules/php-src against our binary (ref: run-tests.php)
 - `crates/php-support` — INI parser, output-buffering stack, printf/sprintf format engine (ref: Zend/zend_ini_*, main/output.c, main/snprintf.c, ext/standard/formatted_print.c)
 - `crates/php-hash`    — hash()/md5/sha*/crc32 etc. (ref: ext/hash, ext/standard/{md5,sha1,crc32}.c)

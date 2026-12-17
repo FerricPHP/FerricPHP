@@ -70,9 +70,6 @@ Versions:
 - **What CI builds with:** 1.95.0 in the gating jobs (`.github/matrix.php`), and the latest
   stable in a nightly job of its own (`LATEST_STABLE_RUST`), so that a compiler change shows
   up there first.
-- The x86-64 and AArch64 JIT emits machine code that relies on how the compiler lays out a
-  PHP value. After changing compiler version, run `cargo test -p php-vm value_layout`: if it
-  fails, run with `BUZZS_JIT=0` and report it.
 
 The extension crates also link system C libraries (libxml2, ICU, libgd, OpenSSL and others);
 the package list CI installs on Ubuntu 24.04 is `.github/actions/apt-x64/action.yml`.
@@ -80,7 +77,7 @@ the package list CI installs on Ubuntu 24.04 is `.github/actions/apt-x64/action.
 ## Building and running
 
 ```sh
-cargo build -p php-cli -p phpt-runner           # builds target/debug/php and the runner
+cargo build -p php-cli -p php-shims -p phpt-runner # builds target/debug/{php,php-cgi,php-fpm,php-server,phpt-runner}
 target/debug/php -r 'echo 1+2, "\n";'           # 3
 target/debug/php script.php
 ```
