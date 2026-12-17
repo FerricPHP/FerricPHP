@@ -3350,13 +3350,12 @@ impl HashTable {
         t
     }
 
-    /// `asort()` / `arsort()` of a table of up to 64 integers without
-    /// holes: the buckets are ordered by value (equal values keep their
-    /// order) with each key staying with its value. `false`, nothing
-    /// changed, for any other table.
+    /// `asort()` / `arsort()` of a table of integers without holes: the buckets
+    /// are ordered by value (equal values keep their order) with each key
+    /// staying with its value. `false`, nothing changed, for any other table.
     pub fn sort_ints_assoc(&mut self, reverse: bool) -> bool {
         let n = self.used as usize;
-        if !(2..=64).contains(&n) || self.used != self.count {
+        if n < 2 || self.used != self.count {
             return false;
         }
         // A first value that is no integer settles it before the buffer
@@ -3368,8 +3367,14 @@ impl HashTable {
         ) {
             return false;
         }
-        let mut pairs = [(0i64, 0u32); 64];
-        let pairs = &mut pairs[..n];
+        let mut stack_pairs = [(0i64, 0u32); 256];
+        let mut heap_pairs;
+        let pairs: &mut [(i64, u32)] = if n <= 256 {
+            &mut stack_pairs[..n]
+        } else {
+            heap_pairs = vec![(0i64, 0u32); n];
+            &mut heap_pairs
+        };
         for (i, pair) in pairs.iter_mut().enumerate() {
             // SAFETY: below `used` of a table without holes.
             match unsafe { &*self.value_at(i as u32) }
@@ -3387,39 +3392,54 @@ impl HashTable {
         } else {
             pairs.sort_unstable();
         }
-        let mut buf = [0u32; 64];
-        let idx = &mut buf[..n];
-        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
-            *slot = p.1;
-        }
         // A list becomes a hash first, as in `zend_hash_sort_ex`
         // (`zend_hash_packed_to_hash`).
         if self.is_packed() {
             self.packed_to_hash();
         }
-        self.permute_buckets(idx);
         self.pos = 0;
+        if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
+            return true;
+        }
+        let mut stack_idx = [0u32; 256];
+        let mut heap_idx;
+        let idx: &mut [u32] = if n <= 256 {
+            &mut stack_idx[..n]
+        } else {
+            heap_idx = vec![0u32; n];
+            &mut heap_idx
+        };
+        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
+            *slot = p.1;
+        }
+        self.permute_buckets(idx);
         true
     }
 
-    /// `ksort()` / `krsort()` of a table of 2 to 64 integer keys without
-    /// holes: the buckets are ordered by key (keys are distinct, so the
-    /// order is total). `false`, nothing changed, for any other table. A
-    /// list becomes a hash first, as in `zend_hash_sort_ex`; buckets
-    /// already in order are left where they are.
+    /// `ksort()` / `krsort()` of a table of integer keys without holes: the
+    /// buckets are ordered by key (keys are distinct, so the order is total).
+    /// `false`, nothing changed, for any other table. A list becomes a hash
+    /// first, as in `zend_hash_sort_ex`; buckets already in order are left
+    /// where they are.
     pub fn sort_int_keys(&mut self, reverse: bool) -> bool {
         let n = self.used as usize;
-        if !(2..=64).contains(&n) || self.used != self.count {
+        if n < 2 || self.used != self.count {
             return false;
         }
         // A string first key settles it before the buffer is set up: a
         // list's keys are integers; a hash with a string key is left to
-        // the general sort.
+        // the string-key or general sort.
         if !self.is_packed() && !matches!(self.elem(0), Some((k, _)) if k.is_int()) {
             return false;
         }
-        let mut pairs = [(0i64, 0u32); 64];
-        let pairs = &mut pairs[..n];
+        let mut stack_pairs = [(0i64, 0u32); 256];
+        let mut heap_pairs;
+        let pairs: &mut [(i64, u32)] = if n <= 256 {
+            &mut stack_pairs[..n]
+        } else {
+            heap_pairs = vec![(0i64, 0u32); n];
+            &mut heap_pairs
+        };
         for (i, pair) in (0u32..).zip(pairs.iter_mut()) {
             match self.elem(i) {
                 Some((k, _)) if k.is_int() => *pair = (k.h() as i64, i),
@@ -3438,10 +3458,107 @@ impl HashTable {
         if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
             return true;
         }
-        let mut buf = [0u32; 64];
-        let idx = &mut buf[..n];
+        let mut stack_idx = [0u32; 256];
+        let mut heap_idx;
+        let idx: &mut [u32] = if n <= 256 {
+            &mut stack_idx[..n]
+        } else {
+            heap_idx = vec![0u32; n];
+            &mut heap_idx
+        };
         for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
             *slot = p.1;
+        }
+        self.permute_buckets(idx);
+        true
+    }
+
+    /// `ksort()` / `krsort()` (`SORT_REGULAR`) of a hash table whose keys are
+    /// all guaranteed non-numeric strings (empty or first byte `> b'9'`, so
+    /// PHP's regular comparison is pure bytewise lexicographical order).
+    /// Returns `false` (leaving the table unchanged) for any other table.
+    pub fn sort_str_keys(&mut self, reverse: bool) -> bool {
+        let n = self.used as usize;
+        if n < 2 || self.is_packed() || self.used != self.count {
+            return false;
+        }
+        // Fast path for 2-element associative arrays (no index buffer or sort).
+        if n == 2 {
+            // SAFETY: hash table without holes, `used == 2`.
+            let (b0, b1) = (self.bucket(0), self.bucket(1));
+            let (s0, s1) = unsafe {
+                let (KeyRef::Str(s0), KeyRef::Str(s1)) = ((*b0).key.kind(), (*b1).key.kind())
+                else {
+                    return false;
+                };
+                (s0.as_bytes(), s1.as_bytes())
+            };
+            if !s0.first().is_none_or(|&c| c > b'9') || !s1.first().is_none_or(|&c| c > b'9') {
+                return false;
+            }
+            let swap = if reverse { s0 < s1 } else { s0 > s1 };
+            if swap {
+                // SAFETY: `b0` and `b1` are distinct live buckets; swap moves
+                // their raw bytes without dropping or duplicating handles, then
+                // rechains all hash heads.
+                unsafe {
+                    std::ptr::swap(b0, b1);
+                    for h in 0..self.cap {
+                        *self.head(h) = INVALID;
+                    }
+                    self.rechain();
+                }
+            }
+            self.pos = 0;
+            return true;
+        }
+        let mut stack_pairs: [(*const u8, usize, u32); 256] = [(std::ptr::null(), 0, 0); 256];
+        let mut heap_pairs;
+        let pairs: &mut [(*const u8, usize, u32)] = if n <= 256 {
+            &mut stack_pairs[..n]
+        } else {
+            heap_pairs = vec![(std::ptr::null(), 0, 0); n];
+            &mut heap_pairs
+        };
+        for (i, pair) in (0u32..).zip(pairs.iter_mut()) {
+            // SAFETY: hash table without holes, `i < used`.
+            let bytes = unsafe {
+                let KeyRef::Str(s) = (*self.bucket(i)).key.kind() else {
+                    return false;
+                };
+                s.as_bytes()
+            };
+            if !bytes.first().is_none_or(|&c| c > b'9') {
+                return false;
+            }
+            *pair = (bytes.as_ptr(), bytes.len(), i);
+        }
+        let cmp = |a: &(*const u8, usize, u32), b: &(*const u8, usize, u32)| {
+            // SAFETY: all key `ZStr`s remain alive and immovable in `self`
+            // until `permute_buckets` runs below.
+            let sa = unsafe { std::slice::from_raw_parts(a.0, a.1) };
+            let sb = unsafe { std::slice::from_raw_parts(b.0, b.1) };
+            if reverse {
+                sb.cmp(sa)
+            } else {
+                sa.cmp(sb)
+            }
+        };
+        pairs.sort_unstable_by(cmp);
+        self.pos = 0;
+        if pairs.iter().zip(0u32..).all(|(p, i)| p.2 == i) {
+            return true;
+        }
+        let mut stack_idx = [0u32; 256];
+        let mut heap_idx;
+        let idx: &mut [u32] = if n <= 256 {
+            &mut stack_idx[..n]
+        } else {
+            heap_idx = vec![0u32; n];
+            &mut heap_idx
+        };
+        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
+            *slot = p.2;
         }
         self.permute_buckets(idx);
         true

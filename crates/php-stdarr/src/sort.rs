@@ -42,8 +42,13 @@ pub fn sort_table<C: ArrayContext + ?Sized>(
     if !by_key && kind == SortKind::Regular && !renumber && ht.sort_ints_assoc(reverse) {
         return Ok(());
     }
-    // `ksort()` / `krsort()` of integer keys: the buckets are ordered by key.
-    if by_key && kind == SortKind::Regular && !renumber && ht.sort_int_keys(reverse) {
+    // `ksort()` / `krsort()` of integer keys or non-numeric string keys: the
+    // buckets are ordered directly by key without general comparison dispatch.
+    if by_key
+        && kind == SortKind::Regular
+        && !renumber
+        && (ht.sort_int_keys(reverse) || ht.sort_str_keys(reverse))
+    {
         return Ok(());
     }
     // The common comparisons get a copy of the sort with the comparison

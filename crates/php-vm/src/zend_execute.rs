@@ -13488,6 +13488,12 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_push" => zend_icall_array_push,
         b"array_unshift" => zend_icall_array_unshift,
         b"next" | b"prev" | b"reset" | b"end" => zend_icall_array_ptr,
+        b"sort" => zend_icall_sort::<0>,
+        b"rsort" => zend_icall_sort::<1>,
+        b"asort" => zend_icall_sort::<2>,
+        b"arsort" => zend_icall_sort::<3>,
+        b"ksort" => zend_icall_sort::<4>,
+        b"krsort" => zend_icall_sort::<5>,
         name => {
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
@@ -14024,6 +14030,46 @@ unsafe fn zend_icall_property_exists(
             {
                 Vm::free_icall_slots(slots, 2);
                 return Some(vm.check_interrupt().map(|()| v));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `sort`/`rsort`/`asort`/`arsort`/`ksort`/
+/// `krsort` on `SORT_REGULAR` (0) arrays directly on `ExecuteData` slots.
+unsafe fn zend_icall_sort<const KIND: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 1 || (n == 2 && matches!((*slots.add(1)).kind(), php_runtime::Kind::Int(0))) {
+            if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
+                let mut handled = false;
+                if let Some(mut guard) = r0.try_borrow_mut() {
+                    if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
+                        if a.is_empty() {
+                            handled = true;
+                        } else if a.len() >= 2 {
+                            let ht = a.make_mut();
+                            handled = match KIND {
+                                0 => ht.sort_ints(false),
+                                1 => ht.sort_ints(true),
+                                2 => ht.sort_ints_assoc(false),
+                                3 => ht.sort_ints_assoc(true),
+                                4 => ht.sort_int_keys(false) || ht.sort_str_keys(false),
+                                _ => ht.sort_int_keys(true) || ht.sort_str_keys(true),
+                            };
+                        }
+                    }
+                }
+                if handled {
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, Value::Bool(true)));
+                }
             }
         }
         vm.zend_icall_direct_ex(b, slots, n, false)
