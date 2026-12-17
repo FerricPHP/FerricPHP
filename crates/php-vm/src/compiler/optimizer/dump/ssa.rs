@@ -357,7 +357,11 @@ fn resolver<'a>(
         classes,
         internal,
         level,
-        bound: super::lower::early_bound_classes(&unit.main),
+        bound: if super::uses_zend_ops(&unit.main) {
+            super::lower_zend::early_bound_classes_zend(&unit.main)
+        } else {
+            super::lower::early_bound_classes(&unit.main)
+        },
         ambiguous,
         funcs: entries.iter().map(|e| e.func.clone()).collect(),
     }
@@ -366,12 +370,37 @@ fn resolver<'a>(
 /// `zend_dfa_analyze_op_array` and the dumps of `zend_dfa_optimize_op_array`
 /// for one op array.
 fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main_line_end: u32) {
-    let Lowered { mut lines, first_z } =
-        Lower::new(&e.func, e.scope.clone(), &e.dyn_defs, res).run();
+    let zend = super::uses_zend_ops(&e.func);
+    let Lowered { mut lines, first_z } = if zend {
+        super::lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res)
+    } else {
+        Lower::new(&e.func, e.scope.clone(), &e.dyn_defs, res).run()
+    };
     passes::resolve_labels(&mut lines, &first_z);
     // No SSA for code with try/catch or indirect variable access.
-    if !e.func.code.try_table.is_empty() || !passes::dfa_allowed(&lines) {
+    let has_try = if zend {
+        e.func
+            .code
+            .zend
+            .get()
+            .is_some_and(|z| !z.try_catch.is_empty())
+    } else {
+        !e.func.code.try_table.is_empty()
+    };
+    if has_try || !passes::dfa_allowed(&lines) {
         return;
+    }
+    if zend {
+        let zctx = super::zopt::ZOptCtx {
+            func: &e.func,
+            is_main: e.is_main,
+            scope: e.scope.as_deref(),
+            ncv: super::cv_names_of(&e.func).len(),
+            res,
+            try_targets: Vec::new(),
+            has_try: false,
+        };
+        super::zopt::optimize_zlines(&mut lines, &zctx);
     }
     let shape = shape_of(e);
     let types = passes::infer(&lines, &shape);
@@ -386,7 +415,7 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
     let (mut pre, _) = passes::remove_nops(pre_raw);
     let (mut post, _) = passes::remove_nops(lines);
     let tmps = number(&mut pre, &mut post);
-    let ncv = e.func.code.cv_names.len();
+    let ncv = super::cv_names_of(&e.func).len();
     let f = Func {
         e,
         res,
@@ -450,7 +479,7 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
 fn shape_of(e: &Entry) -> passes::FuncShape {
     passes::FuncShape {
         is_main: e.is_main,
-        ncv: e.func.code.cv_names.len(),
+        ncv: super::cv_names_of(&e.func).len(),
         params: e
             .func
             .params
@@ -2952,7 +2981,7 @@ fn write_range(out: &mut Vec<u8>, r: &Range) {
 fn write_var(out: &mut Vec<u8>, f: &Func<'_, '_>, kind: u8, v: usize) {
     if v < f.ncv {
         out.extend_from_slice(format!("CV{v}($").as_bytes());
-        if let Some(n) = f.e.func.code.cv_names.get(v) {
+        if let Some(n) = super::cv_names_of(&f.e.func).get(v) {
             out.extend_from_slice(n.as_bytes());
         }
         out.push(b')');

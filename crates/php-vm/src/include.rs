@@ -181,6 +181,13 @@ impl compiler::FunctionTable for DumpTable<'_> {
         }
     }
 
+    fn preloaded(&self, lcname: &[u8]) -> Option<Rc<crate::func::UserFunction>> {
+        match self.functions.get(lcname) {
+            Some(crate::func::Func::User(u)) if Vm::is_preloaded_name(lcname) => Some(u.clone()),
+            _ => None,
+        }
+    }
+
     fn param_names(&self, lcname: &[u8]) -> Option<Vec<ZStr>> {
         let f = self.functions.get(lcname)?;
         Some(f.params().iter().map(|p| p.name.clone()).collect())
@@ -602,12 +609,9 @@ impl Vm {
         // `Rc` clone, so it costs a refcount.
         let warn_src = src.clone();
         let multibyte = program.multibyte;
-        let standalone_try = if !self.opcache_dumps() {
-            let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
-            self.compile_source_standalone(&program, &src, filename, &opts, for_cache)
-        } else {
-            None
-        };
+        let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
+        let standalone_try =
+            self.compile_source_standalone(&program, &src, filename, &opts, for_cache);
         let (compiled, kept, lookups) = if let Some(unit) = standalone_try {
             let need_zend_parse = keep_for_zend
                 && !unit

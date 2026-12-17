@@ -14,11 +14,13 @@
 //! `ZEND_DUMP_AFTER_DFA_PASS`) are [`ssa`]'s.
 
 mod lower;
+mod lower_zend;
 mod model;
 mod passes;
 mod ssa;
 #[cfg(test)]
 mod tests;
+mod zopt;
 
 pub use ssa::{dump_unit_dfa, DUMP_AFTER_DFA_PASS, DUMP_BEFORE_DFA_PASS};
 
@@ -104,9 +106,28 @@ struct Entry {
     dyn_defs: Vec<u32>,
 }
 
+/// The compiled variable names of `func` (`code.zend.vars` when compiled
+/// standalone on C's ops, otherwise legacy `code.cv_names`).
+pub(crate) fn cv_names_of(func: &UserFunction) -> &[php_runtime::ZStr] {
+    if func.code.ops.is_empty() {
+        if let Some(oa) = func.code.zend.get() {
+            return &oa.vars;
+        }
+    }
+    &func.code.cv_names
+}
+
+/// Whether `func` uses standalone C ops (`code.zend`) with no legacy `code.ops`.
+pub(crate) fn uses_zend_ops(func: &UserFunction) -> bool {
+    func.code.ops.is_empty() && func.code.zend.get().is_some()
+}
+
 /// The function decls op array `func` declares itself
 /// (`DECLARE_FUNCTION`, `DECLARE_LAMBDA_FUNCTION`), in decl order.
 fn dyn_defs_of(func: &UserFunction) -> Vec<u32> {
+    if uses_zend_ops(func) {
+        return lower_zend::dyn_defs_of_zend(func);
+    }
     let mut v: Vec<u32> = func
         .code
         .ops
@@ -221,16 +242,46 @@ struct Done {
 }
 
 fn finish(e: &Entry, res: &lower::Resolver<'_>) -> Done {
-    let lower::Lowered { mut lines, first_z } =
-        lower::Lower::new(&e.func, e.scope.clone(), &e.dyn_defs, res).run();
+    let zend = uses_zend_ops(&e.func);
+    let lower::Lowered { mut lines, first_z } = if zend {
+        lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res)
+    } else {
+        lower::Lower::new(&e.func, e.scope.clone(), &e.dyn_defs, res).run()
+    };
     passes::resolve_labels(&mut lines, &first_z);
+    let oa = &e.func.code;
+    let ncv = cv_names_of(&e.func).len();
+    if zend {
+        let mut try_targets = Vec::new();
+        let has_try = e.func.code.zend.get().is_some_and(|z| {
+            for tc in &z.try_catch {
+                for op in [tc.catch_op, tc.finally_op, tc.finally_end] {
+                    if op != 0 {
+                        if let Some(&zi) = first_z.get(op as usize) {
+                            try_targets.push(zi as usize);
+                        }
+                    }
+                }
+            }
+            !z.try_catch.is_empty()
+        });
+        let zctx = zopt::ZOptCtx {
+            func: &e.func,
+            is_main: e.is_main,
+            scope: e.scope.as_deref(),
+            ncv,
+            res,
+            try_targets,
+            has_try,
+        };
+        zopt::optimize_zlines(&mut lines, &zctx);
+    }
     if res.level & (super::PASS_6 | super::PASS_8) != 0 {
         passes::drop_empty_foreach(&mut lines);
     }
-    let oa = &e.func.code;
     let shape = passes::FuncShape {
         is_main: e.is_main,
-        ncv: oa.cv_names.len(),
+        ncv,
         params: e
             .func
             .params
@@ -269,35 +320,65 @@ fn finish(e: &Entry, res: &lower::Resolver<'_>) -> Done {
             .copied()
             .unwrap_or(0)
     };
-    let mut exc: Vec<[Option<u32>; 4]> = oa
-        .try_table
-        .iter()
-        .rev()
-        .map(|t| {
-            let (fin, fin_end) = match t.finally {
-                Some((_, start, end)) => {
-                    let mut e = at(end);
-                    // `finally_end` is the `FAST_RET`.
-                    if e > 0
-                        && lines.get(e as usize).is_none_or(|l| l.op != "FAST_RET")
-                        && lines
-                            .get(e as usize - 1)
-                            .is_some_and(|l| l.op == "FAST_RET")
-                    {
-                        e -= 1;
+    let mut exc: Vec<[Option<u32>; 4]> = if zend {
+        e.func
+            .code
+            .zend
+            .get()
+            .map(|z| {
+                z.try_catch
+                    .iter()
+                    .map(|tc| {
+                        let catch = (tc.catch_op != 0).then(|| at(tc.catch_op));
+                        let (fin, fin_end) = if tc.finally_op != 0 {
+                            let mut end = at(tc.finally_end);
+                            if end > 0
+                                && lines.get(end as usize).is_none_or(|l| l.op != "FAST_RET")
+                                && lines
+                                    .get(end as usize - 1)
+                                    .is_some_and(|l| l.op == "FAST_RET")
+                            {
+                                end -= 1;
+                            }
+                            (Some(at(tc.finally_op)), Some(end))
+                        } else {
+                            (None, None)
+                        };
+                        [Some(at(tc.try_op)), catch, fin, fin_end]
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        oa.try_table
+            .iter()
+            .rev()
+            .map(|t| {
+                let (fin, fin_end) = match t.finally {
+                    Some((_, start, end)) => {
+                        let mut e = at(end);
+                        // `finally_end` is the `FAST_RET`.
+                        if e > 0
+                            && lines.get(e as usize).is_none_or(|l| l.op != "FAST_RET")
+                            && lines
+                                .get(e as usize - 1)
+                                .is_some_and(|l| l.op == "FAST_RET")
+                        {
+                            e -= 1;
+                        }
+                        (Some(at(start)), Some(e))
                     }
-                    (Some(at(start)), Some(e))
-                }
-                None => (None, None),
-            };
-            [Some(at(t.try_start)), t.catch_start.map(at), fin, fin_end]
-        })
-        .collect();
+                    None => (None, None),
+                };
+                [Some(at(t.try_start)), t.catch_start.map(at), fin, fin_end]
+            })
+            .collect()
+    };
     exc.sort_by_key(|e| e[0]);
     let kept = if level & super::PASS_13 != 0 {
-        passes::compact_cvs(&mut lines, oa.cv_names.len())
+        passes::compact_cvs(&mut lines, ncv)
     } else {
-        (0..u32::try_from(oa.cv_names.len()).unwrap_or(0)).collect()
+        (0..u32::try_from(ncv).unwrap_or(0)).collect()
     };
     let mut is_var: HashMap<u32, bool> = HashMap::new();
     for l in &lines {
@@ -337,8 +418,17 @@ fn finish(e: &Entry, res: &lower::Resolver<'_>) -> Done {
             .tmp()
             .is_some_and(|t| is_var.get(&t).copied().unwrap_or(false));
     }
+    let has_finally = if zend {
+        e.func
+            .code
+            .zend
+            .get()
+            .is_some_and(|z| z.try_catch.iter().any(|tc| tc.finally_op != 0))
+    } else {
+        oa.num_finally > 0
+    };
     let tmps = if level & super::PASS_9 != 0 {
-        passes::compact_tmps(&mut lines, oa.num_finally > 0)
+        passes::compact_tmps(&mut lines, has_finally)
     } else {
         passes::number_tmps(&mut lines)
     };
@@ -503,7 +593,7 @@ fn stack_size(s: StackOf, done: &[Done]) -> u32 {
 }
 
 fn write_entry(out: &mut Vec<u8>, e: &Entry, d: &Done, done: &[Done], msg: &str, line_end: u32) {
-    let names = &e.func.code.cv_names;
+    let names = cv_names_of(&e.func);
     out.push(b'\n');
     out.extend_from_slice(&e.name);
     out.extend_from_slice(
@@ -645,7 +735,11 @@ fn dump_unit_parts(
         classes,
         internal,
         level,
-        bound: lower::early_bound_classes(&unit.main),
+        bound: if uses_zend_ops(&unit.main) {
+            lower_zend::early_bound_classes_zend(&unit.main)
+        } else {
+            lower::early_bound_classes(&unit.main)
+        },
         ambiguous,
         funcs: entries.iter().map(|e| e.func.clone()).collect(),
     };

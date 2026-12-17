@@ -308,6 +308,31 @@ impl Resolver<'_> {
         literal_return_value(self.funcs.get(user)?, sent, static_call, result_used)
     }
 
+    pub(crate) fn function_pub(&self, lc: &[u8], line: u32) -> Option<Known> {
+        self.function(lc, line)
+    }
+
+    pub(crate) fn method_ret_pub(&self, class_lc: &[u8], method_lc: &[u8]) -> Option<u32> {
+        self.method(class_lc, method_lc).map(|(k, _, _)| k.ret)
+    }
+
+    pub(crate) fn method_inline_pub(
+        &self,
+        class_lc: &[u8],
+        method_lc: &[u8],
+    ) -> Option<(usize, u32, u32)> {
+        let (k, mf, cf) = self.method(class_lc, method_lc)?;
+        Some((k.user?, mf, cf))
+    }
+
+    pub(crate) fn method_known_pub(
+        &self,
+        class_lc: &[u8],
+        method_lc: &[u8],
+    ) -> Option<(Known, u32, u32)> {
+        self.method(class_lc, method_lc)
+    }
+
     /// A method of a script class.
     fn method(&self, class_lc: &[u8], method_lc: &[u8]) -> Option<(Known, u32, u32)> {
         let (decl, idx) = self.classes.get(class_lc)?;
