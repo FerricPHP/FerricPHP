@@ -14837,40 +14837,45 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 == 0
         {
             let f: &OpArray = &*(*ex).func.cast::<OpArray>();
-            let mut cv = ExecuteData::var_num(ex, 0);
-            let end = ExecuteData::var_num(ex, f.last_var as usize);
-            while cv != end {
-                let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
-                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                    let count = *cv.cast::<*mut u32>();
-                    let c = *count;
-                    let can_dec = c > 1
-                        && if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
-                            true
+            if f.last_var != 0 {
+                let mut cv = ExecuteData::var_num(ex, 0);
+                let end = ExecuteData::var_num(ex, f.last_var as usize);
+                while cv != end {
+                    let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+                    if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                        let count = *cv.cast::<*mut u32>();
+                        let c = *count;
+                        let can_dec = c > 1
+                            && if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0
+                            {
+                                true
+                            } else {
+                                match ti as u8 {
+                                    ty::ARRAY => (*cv).as_array().is_some_and(|a| {
+                                        a.gc_root_mark() != 0
+                                            || a.is_empty()
+                                            || a.is_immutable_leaf()
+                                    }),
+                                    ty::OBJECT => (*cv).as_object().is_some_and(|o| {
+                                        crate::object::data_unchecked(o).flags.get()
+                                            & crate::object::oflags::GC_ROOTED
+                                            != 0
+                                    }),
+                                    ty::REFERENCE => (*cv).as_php_ref().is_some_and(|r| {
+                                        r.gc_mark() != 0 || !r.holds_collectable()
+                                    }),
+                                    _ => false,
+                                }
+                            };
+                        if php_runtime::hint::expected(can_dec) {
+                            *count = c - 1;
+                            cv.cast::<u8>().add(8).cast::<u32>().write(0);
                         } else {
-                            match ti as u8 {
-                                ty::ARRAY => (*cv)
-                                    .as_array()
-                                    .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty()),
-                                ty::OBJECT => (*cv).as_object().is_some_and(|o| {
-                                    crate::object::data_unchecked(o).flags.get()
-                                        & crate::object::oflags::GC_ROOTED
-                                        != 0
-                                }),
-                                ty::REFERENCE => (*cv)
-                                    .as_php_ref()
-                                    .is_some_and(|r| r.gc_mark() != 0 || !r.holds_collectable()),
-                                _ => false,
-                            }
-                        };
-                    if php_runtime::hint::expected(can_dec) {
-                        *count = c - 1;
-                        cv.cast::<u8>().add(8).cast::<u32>().write(0);
-                    } else {
-                        return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                            return Flow::Tail(tc_cold::<LeaveFull> as Handler);
+                        }
                     }
+                    cv = cv.add(1);
                 }
-                cv = cv.add(1);
             }
             if ci & call_info::RELEASE_THIS != 0 {
                 // `OBJ_RELEASE(Z_OBJ(EX(This)))`: shared + already rooted.
@@ -14935,49 +14940,55 @@ unsafe fn zend_leave_full(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) ->
         // matching `i_zval_ptr_dtor`: single refcounted test + refcount
         // decrement; no `ptr::replace(cv, Value::UNDEF)` on a dead frame
         // (`ex` is detached and freed before any destructors run).
-        let mut cv = ExecuteData::var_num(ex, 0);
-        let end = ExecuteData::var_num(ex, f.last_var as usize);
-        while cv != end {
-            let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
-            if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                let count = *cv.cast::<*mut u32>();
-                let c = *count;
-                let t = ti as u8;
-                if c > 1 {
-                    if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
-                        *count = c - 1;
-                    } else {
-                        // Shared collectable: inline the already-buffered
-                        // check (`gc_check_possible_root`) to skip `zval_ptr_dtor`.
-                        if t == ty::ARRAY {
-                            let a = &*cv.cast::<php_runtime::ZArray>();
+        if f.last_var != 0 {
+            let mut cv = ExecuteData::var_num(ex, 0);
+            let end = ExecuteData::var_num(ex, f.last_var as usize);
+            while cv != end {
+                let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                    let count = *cv.cast::<*mut u32>();
+                    let c = *count;
+                    let t = ti as u8;
+                    if c > 1 {
+                        if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
                             *count = c - 1;
-                            if php_runtime::hint::unexpected(
-                                a.gc_root_mark() == 0 && !a.is_empty(),
-                            ) {
-                                php_runtime::ref_roots::array_released(a);
-                            }
-                        } else if t == ty::OBJECT {
-                            let o = &*cv.cast::<php_runtime::Obj>();
-                            *count = c - 1;
-                            if php_runtime::hint::unexpected(
-                                crate::object::data_unchecked(o).flags.get()
-                                    & crate::object::oflags::GC_ROOTED
-                                    == 0,
-                            ) {
-                                crate::gc::root_shared_obj(o);
-                            }
                         } else {
-                            zval_ptr_dtor(ptr::read(cv));
+                            // Shared collectable: inline the already-buffered
+                            // check (`gc_check_possible_root`) to skip `zval_ptr_dtor`.
+                            if t == ty::ARRAY {
+                                let a = &*cv.cast::<php_runtime::ZArray>();
+                                *count = c - 1;
+                                if php_runtime::hint::unexpected(
+                                    a.gc_root_mark() == 0
+                                        && !a.is_empty()
+                                        && !a.is_immutable_leaf(),
+                                ) {
+                                    php_runtime::ref_roots::array_released(a);
+                                }
+                            } else if t == ty::OBJECT {
+                                let o = &*cv.cast::<php_runtime::Obj>();
+                                *count = c - 1;
+                                if php_runtime::hint::unexpected(
+                                    crate::object::data_unchecked(o).flags.get()
+                                        & crate::object::oflags::GC_ROOTED
+                                        == 0,
+                                ) {
+                                    crate::gc::root_shared_obj(o);
+                                }
+                            } else {
+                                zval_ptr_dtor(ptr::read(cv));
+                            }
                         }
+                    } else if t == ty::STRING {
+                        php_runtime::string::free_block(count.cast());
+                    } else if t == ty::ARRAY {
+                        crate::gc::release_array(ptr::read(cv.cast::<php_runtime::ZArray>()));
+                    } else {
+                        zval_ptr_dtor(ptr::read(cv));
                     }
-                } else if t == ty::STRING {
-                    php_runtime::string::free_block(count.cast());
-                } else {
-                    zval_ptr_dtor(ptr::read(cv));
                 }
+                cv = cv.add(1);
             }
-            cv = cv.add(1);
         }
         // `zend_clean_and_cache_symbol_table` + rare call_info flags.
         if php_runtime::hint::unexpected(
@@ -16359,8 +16370,9 @@ impl<const OBS: bool> OpBody for DoFcall<OBS> {
                 if fbc.fn_flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
                     == 0
                 {
+                    let num_args = (*call).num_args();
                     if !OBS
-                        && (*call).num_args() <= fbc.num_args
+                        && num_args <= fbc.num_args
                         && fbc.cache_epoch.get() == vm.cache_epoch
                     {
                         (*ex).opline = opline.cast();
@@ -16372,19 +16384,20 @@ impl<const OBS: bool> OpBody for DoFcall<OBS> {
                         } else {
                             ex_var(ex, (*opline).result)
                         };
-                        let num_args = (*call).num_args();
                         let mut first = fbc.block.ops().as_ptr();
                         if !fbc.has_type_hints {
                             first = first.add(num_args as usize);
                         }
-                        let mut cv = ExecuteData::var_num(call, num_args as usize);
-                        let end = ExecuteData::var_num(call, fbc.last_var as usize);
-                        while cv < end {
-                            ptr::write(
-                                cv.cast::<u8>().add(8).cast::<u32>(),
-                                u32::from(php_runtime::value::ty::UNDEF),
-                            );
-                            cv = cv.add(1);
+                        if num_args < fbc.last_var {
+                            let mut cv = ExecuteData::var_num(call, num_args as usize);
+                            let end = ExecuteData::var_num(call, fbc.last_var as usize);
+                            while cv < end {
+                                ptr::write(
+                                    cv.cast::<u8>().add(8).cast::<u32>(),
+                                    u32::from(php_runtime::value::ty::UNDEF),
+                                );
+                                cv = cv.add(1);
+                            }
                         }
                         (*call).run_time_cache = fbc.cache.as_ptr().cast_mut().cast();
                         (*call).opline = first.cast();

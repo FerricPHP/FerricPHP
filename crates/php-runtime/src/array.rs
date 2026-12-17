@@ -933,6 +933,14 @@ impl HashTable {
         self.flags & PACKED != 0
     }
 
+    /// Whether this table is a read-only leaf literal (`IMMUTABLE_LEAF`):
+    /// static keys, no holes, and zero refcounted elements (cannot form a GC cycle).
+    #[inline(always)]
+    #[must_use]
+    pub fn is_immutable_leaf(&self) -> bool {
+        self.flags & IMMUTABLE_LEAF != 0
+    }
+
     /// `zend_array_is_list`: the keys are 0, 1, 2 ... in order.
     #[must_use]
     pub fn is_list(&self) -> bool {
