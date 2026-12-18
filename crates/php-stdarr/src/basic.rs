@@ -496,6 +496,67 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
     Ok(ZArray::from_table(out))
 }
 
+/// Fast-path `array_flip($array)` when every element is `int` or `string`:
+/// skips `CollectingContext` and diagnostic checks, returning `None` on any
+/// other element type so callers fall back to [`array_flip`].
+#[must_use]
+pub fn array_flip_plain(array: &HashTable) -> Option<ZArray> {
+    if array.is_empty() {
+        return Some(ZArray::new());
+    }
+    let first_is_zero = array
+        .values()
+        .next()
+        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)));
+    let mut out = if first_is_zero {
+        HashTable::with_capacity(array.len())
+    } else {
+        HashTable::with_capacity_mixed(array.len())
+    };
+    if array.is_packed() && array.is_without_holes() {
+        for (i, v) in array.values().enumerate() {
+            #[allow(clippy::cast_possible_wrap)]
+            let old = Value::Int(i as i64);
+            match v.kind() {
+                Kind::Int(k) => {
+                    out.insert_int(*k, old);
+                }
+                Kind::Str(s) => match ArrayKey::from_zstr(s).kind() {
+                    KeyRef::Int(k) => {
+                        out.insert_int(*k, old);
+                    }
+                    KeyRef::Str(s) => {
+                        out.insert_str_raw_ref(s, old);
+                    }
+                },
+                _ => return None,
+            }
+        }
+    } else {
+        for (k, v) in array {
+            let old = match k.kind() {
+                KeyRef::Int(i) => Value::Int(*i),
+                KeyRef::Str(s) => Value::Str(s.clone()),
+            };
+            match v.kind() {
+                Kind::Int(i) => {
+                    out.insert_int(*i, old);
+                }
+                Kind::Str(s) => match ArrayKey::from_zstr(s).kind() {
+                    KeyRef::Int(i) => {
+                        out.insert_int(*i, old);
+                    }
+                    KeyRef::Str(s) => {
+                        out.insert_str_raw_ref(s, old);
+                    }
+                },
+                _ => return None,
+            }
+        }
+    }
+    Some(ZArray::from_table(out))
+}
+
 /// `array_flip(array $array): array`.
 pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) -> RtResult<ZArray> {
     // A flipped array is a list only when its values are 0, 1, 2 ... in

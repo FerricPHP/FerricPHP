@@ -14357,18 +14357,22 @@ unsafe fn zend_icall_implode(
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
-            let v0 = &*slots;
-            let v1 = &*slots.add(1);
-            if v0.ty() == ty::STRING && v1.ty() == ty::ARRAY {
-                if let Some(res) = crate::direct::strings::implode(vm, &[v0, v1]) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::ARRAY {
+                let g = &*p0.cast::<ZStr>();
+                let a = &*p1.cast::<php_runtime::ZArray>();
+                if let Some(res) = crate::direct::strings::implode_direct(g, a) {
                     Vm::free_icall_slots(slots, 2);
                     return Some(icall_finish(vm, res));
                 }
             }
         } else if n == 1 {
-            let v0 = &*slots;
-            if v0.ty() == ty::ARRAY {
-                if let Some(res) = crate::direct::strings::implode(vm, &[v0]) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::ARRAY {
+                let empty = ZStr::empty();
+                let a = &*p0.cast::<php_runtime::ZArray>();
+                if let Some(res) = crate::direct::strings::implode_direct(&empty, a) {
                     Vm::free_icall_slots(slots, 1);
                     return Some(icall_finish(vm, res));
                 }
@@ -14947,6 +14951,25 @@ unsafe fn zend_icall_array_replace(
                     return Some(icall_finish(vm, res));
                 }
             }
+        } else if n == 1 {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::ARRAY {
+                let a0 = &*p0.cast::<php_runtime::ZArray>();
+                if a0.is_empty() {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::empty_array()));
+                }
+                if a0.is_immutable_leaf() {
+                    let res = Value::Array(a0.clone());
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, res));
+                }
+                if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
+                    let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, res));
+                }
+            }
         } else if n == 3 {
             let p0 = zval_deref(slots);
             let p1 = zval_deref(slots.add(1));
@@ -14987,12 +15010,9 @@ unsafe fn zend_icall_array_flip(
                     return Some(icall_finish(vm, Value::empty_array()));
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
-                    let mut ctx = php_runtime::CollectingContext::new();
-                    if let Ok(arr) = php_stdarr::basic::array_flip(&mut ctx, a) {
-                        if ctx.diagnostics.is_empty() {
-                            Vm::free_icall_slots(slots, 1);
-                            return Some(icall_finish(vm, Value::Array(arr)));
-                        }
+                    if let Some(arr) = php_stdarr::basic::array_flip_plain(a) {
+                        Vm::free_icall_slots(slots, 1);
+                        return Some(icall_finish(vm, Value::Array(arr)));
                     }
                 }
             }
@@ -15051,7 +15071,7 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
     unsafe {
-        if php_runtime::hint::expected(n == 2) {
+        if n == 2 {
             let v0 = &*slots;
             let v1 = &*slots.add(1);
             if v0.ty() == ty::ARRAY && v1.ty() == ty::ARRAY {
@@ -15067,6 +15087,54 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                     };
                     if let Some(arr) = res {
                         Vm::free_icall_slots(slots, 2);
+                        return Some(icall_finish(vm, Value::Array(arr)));
+                    }
+                }
+            }
+        } else if n == 1 {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::ARRAY {
+                let a0 = &*p0.cast::<php_runtime::ZArray>();
+                if a0.is_empty() {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::empty_array()));
+                }
+                if a0.is_immutable_leaf() {
+                    let res = Value::Array(a0.clone());
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, res));
+                }
+                if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
+                    let v0 = &*p0;
+                    let res = match WHICH {
+                        0 => php_stdarr::setops::key_set_plain(&[v0], false),
+                        1 => php_stdarr::setops::key_set_plain(&[v0], true),
+                        2 => php_stdarr::setops::assoc_set_plain(&[v0], false),
+                        _ => php_stdarr::setops::assoc_set_plain(&[v0], true),
+                    };
+                    if let Some(arr) = res {
+                        Vm::free_icall_slots(slots, 1);
+                        return Some(icall_finish(vm, Value::Array(arr)));
+                    }
+                }
+            }
+        } else if n == 3 {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            let v2 = &*slots.add(2);
+            if v0.ty() == ty::ARRAY && v1.ty() == ty::ARRAY && v2.ty() == ty::ARRAY {
+                let len = v0.as_array().map_or(0, |a| a.len());
+                if len == 0
+                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
+                {
+                    let res = match WHICH {
+                        0 => php_stdarr::setops::key_set_plain(&[v0, v1, v2], false),
+                        1 => php_stdarr::setops::key_set_plain(&[v0, v1, v2], true),
+                        2 => php_stdarr::setops::assoc_set_plain(&[v0, v1, v2], false),
+                        _ => php_stdarr::setops::assoc_set_plain(&[v0, v1, v2], true),
+                    };
+                    if let Some(arr) = res {
+                        Vm::free_icall_slots(slots, 3);
                         return Some(icall_finish(vm, Value::Array(arr)));
                     }
                 }
