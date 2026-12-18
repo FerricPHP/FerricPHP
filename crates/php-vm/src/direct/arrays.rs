@@ -582,6 +582,17 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [n, Kind::Array(h), Kind::Bool(s)] => (n, h, *s),
         _ => return None,
     };
+    if strict {
+        return match needle {
+            Kind::Int(n) => h
+                .find_int_strict(*n)
+                .map(|r| r.unwrap_or(Value::Bool(false))),
+            Kind::Str(s) => h
+                .find_str_strict(s)
+                .map(|r| r.unwrap_or(Value::Bool(false))),
+            _ => None,
+        };
+    }
     if !matches!(needle, Kind::Int(_) | Kind::Str(_)) {
         return None;
     }
@@ -593,11 +604,7 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         let found = match (needle, v.kind()) {
             (Kind::Int(a), Kind::Int(b)) => a == b,
             (_, Kind::Int(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Undef | Kind::Null) => {
-                if strict {
-                    ops::is_identical(args[0], v).ok()?
-                } else {
-                    ops::is_equal(args[0], v, &mut ctx).ok()?
-                }
+                ops::is_equal(args[0], v, &mut ctx).ok()?
             }
             _ => return None,
         };

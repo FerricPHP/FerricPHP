@@ -14827,23 +14827,37 @@ unsafe fn zend_icall_array_push(
     unsafe {
         if n == 2 {
             if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
-                if r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
-                    let arg1 = slots.add(1);
-                    let k1 = (*arg1).kind();
-                    if !matches!(k1, php_runtime::Kind::Reference(_))
-                        && !matches!(
-                            k1,
-                            php_runtime::Kind::Array(a1)
-                                if r0
-                                    .borrow()
-                                    .as_array()
-                                    .is_some_and(|a0| php_runtime::ZArray::ptr_eq(a0, a1))
-                        )
-                    {
-                        if let Ok(len) = php_stdarr::stack::array_push_one(r0, (*arg1).clone()) {
-                            Vm::free_icall_slots(slots, 2);
-                            return Some(vm.check_interrupt().map(|()| Value::Int(len)));
+                let arg1 = slots.add(1);
+                let k1 = (*arg1).kind();
+                if !matches!(k1, php_runtime::Kind::Reference(_)) {
+                    let pushed_len = if let Some(mut guard) = r0.try_borrow_mut() {
+                        if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
+                            let self_alias = matches!(
+                                k1,
+                                php_runtime::Kind::Array(a1)
+                                    if php_runtime::ZArray::ptr_eq(&*a, a1)
+                            );
+                            if !self_alias && a.next_index() != i64::MAX {
+                                // `next_index() != i64::MAX` guarantees `push`
+                                // cannot fail with `NextIndexOccupied`, so we
+                                // can transfer ownership of `arg1` directly
+                                // without cloning or dropping it.
+                                let val = std::ptr::read(arg1);
+                                let t = a.make_mut();
+                                let _ = t.push(val);
+                                Some(i64::try_from(t.len()).unwrap_or(i64::MAX))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
                         }
+                    } else {
+                        None
+                    };
+                    if let Some(len) = pushed_len {
+                        Vm::free_icall_slots(slots, 1);
+                        return Some(vm.check_interrupt().map(|()| Value::Int(len)));
                     }
                 }
             }

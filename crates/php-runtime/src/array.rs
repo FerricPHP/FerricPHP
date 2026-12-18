@@ -4523,6 +4523,138 @@ impl HashTable {
         Some(false)
     }
 
+    /// Key at raw element pointer `p` given base pointer `base` and element stride.
+    ///
+    /// # Safety
+    /// `p` must point to a live slot (`STRIDE == 16`) or live `Bucket` (`STRIDE == 32`)
+    /// inside `self`'s data buffer starting at `base`.
+    #[inline(always)]
+    unsafe fn key_at_ptr<const STRIDE: usize>(base: *const u8, p: *const u8) -> Value {
+        if STRIDE == 16 {
+            #[allow(clippy::cast_possible_wrap)]
+            Value::Int(((p as usize - base as usize) / 16) as i64)
+        } else {
+            // SAFETY: `STRIDE == 32` implies `Bucket` storage.
+            unsafe { (*p.cast::<Bucket>()).key.to_value() }
+        }
+    }
+
+    /// Direct strict (`===`) key search for an integer needle over raw packed
+    /// or hash storage (`array_search($int, $arr, true)`).
+    /// Returns `Some(Some(key))` if found, `Some(None)` if not found, or `None`
+    /// if a reference could not be borrowed.
+    #[inline]
+    pub fn find_int_strict(&self, n: i64) -> Option<Option<Value>> {
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(None);
+        }
+        if self.flags & PACKED != 0 {
+            self.find_int_strict_stride::<16>(n, used)
+        } else {
+            self.find_int_strict_stride::<32>(n, used)
+        }
+    }
+
+    #[inline(always)]
+    fn find_int_strict_stride<const STRIDE: usize>(
+        &self,
+        n: i64,
+        used: usize,
+    ) -> Option<Option<Value>> {
+        let base = self.data.as_ptr();
+        let mut p = base;
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`
+        // (16 bytes, or `Bucket.val` at offset 0 of a 32-byte `Bucket`).
+        unsafe {
+            let end = p.add(used * STRIDE);
+            while p != end {
+                let ty = *p.add(crate::value::TYPE_OFFSET);
+                if ty == ty::LONG {
+                    if p.cast::<i64>().read() == n {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                } else if unexpected(ty == ty::REFERENCE) {
+                    let r = &*p.cast::<crate::PhpRef>();
+                    if r.try_borrow()?.as_int() == Some(n) {
+                        return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                    }
+                }
+                p = p.add(STRIDE);
+            }
+        }
+        Some(None)
+    }
+
+    /// Direct strict (`===`) key search for a string needle over raw packed or
+    /// hash storage (`array_search($str, $arr, true)`).
+    #[inline]
+    pub fn find_str_strict(&self, needle: &ZStr) -> Option<Option<Value>> {
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(None);
+        }
+        if self.flags & PACKED != 0 {
+            self.find_str_strict_stride::<16>(needle, used)
+        } else {
+            self.find_str_strict_stride::<32>(needle, used)
+        }
+    }
+
+    #[inline(always)]
+    fn find_str_strict_stride<const STRIDE: usize>(
+        &self,
+        needle: &ZStr,
+        used: usize,
+    ) -> Option<Option<Value>> {
+        let base = self.data.as_ptr();
+        let mut p = base;
+        // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
+        unsafe {
+            let end = p.add(used * STRIDE);
+            if needle.is_inline() {
+                let (bits, same) = needle.identity();
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if (word ^ bits) & same == 0 {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    } else if unexpected(ty == ty::REFERENCE) {
+                        let r = &*p.cast::<crate::PhpRef>();
+                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    }
+                    p = p.add(STRIDE);
+                }
+            } else {
+                let bits = needle.bits();
+                let n_bytes = needle.as_bytes();
+                let n_ptr = n_bytes.as_ptr();
+                let n_len = n_bytes.len();
+                let (n_w0, n_w1) = needle.heap_head_words();
+                while p != end {
+                    let ty = *p.add(crate::value::TYPE_OFFSET);
+                    if ty == ty::STRING {
+                        let word = p.cast::<usize>().read();
+                        if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    } else if unexpected(ty == ty::REFERENCE) {
+                        let r = &*p.cast::<crate::PhpRef>();
+                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
+                            return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
+                        }
+                    }
+                    p = p.add(STRIDE);
+                }
+            }
+        }
+        Some(None)
+    }
+
     /// Direct `array_keys($array)` without a filter value: writes all live
     /// keys straight into a pre-sized packed `ZArray` without constructing
     /// an iterator or intermediate `ArrayKey` values.
