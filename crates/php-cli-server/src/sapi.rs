@@ -1499,9 +1499,10 @@ pub fn worker_request_begin(
     vm.worker_request_reset();
     ctx.refresh_facts(vm);
     // `php://input` caches the body it read: the previous request's. So do
-    // the stat cache's entries.
+    // the stat cache's entries and `PG(connection_status)`.
     php_streams::state::forget_request_body();
     php_streams::state::clear_stat_cache();
+    php_sapi::connection::request_startup();
     let auth = crate::vars::auth_data(ctx.request.header(b"authorization"));
     vm.request_info = request_info(ctx, &auth);
     output_startup(vm);
@@ -1894,5 +1895,29 @@ mod tests {
         assert_eq!(ctx.input(), b"");
         ctx.buffer_body();
         assert_eq!(ctx.request_body(), Some(&b""[..]));
+    }
+
+    /// Issue #64: a previous worker request that aborted must not leave
+    /// `PG(connection_status)` as `ABORTED` for the next request.
+    #[test]
+    fn worker_request_begin_clears_aborted_connection_state() {
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(Vec::new()));
+        let slot: OutputSlot = Rc::new(RefCell::new(None));
+        let ctx = Rc::new(ctx_with(None));
+        let cfg = ServerConfig {
+            document_root: b"/tmp".to_vec(),
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            router: None,
+            ini: Vec::new(),
+            extensions: Vec::new,
+        };
+        php_sapi::connection::note_abort(None);
+        assert!(php_sapi::connection::aborted());
+        let _started = worker_request_begin(&mut vm, &slot, &ctx, &cfg);
+        assert!(!php_sapi::connection::aborted());
+        assert_eq!(php_sapi::connection::status(), php_sapi::connection::NORMAL);
+        CURRENT.with(|c| *c.borrow_mut() = None);
+        *slot.borrow_mut() = None;
     }
 }

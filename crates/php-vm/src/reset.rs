@@ -249,6 +249,7 @@ impl Vm {
         self.response_mimetype = None;
         self.send_default_content_type = true;
         crate::builtins::headers::reset();
+        php_sapi::connection::request_startup();
         self.output = php_support::output::OutputStack::new();
         self.output_handler_threw = false;
         self.last_error = None;
