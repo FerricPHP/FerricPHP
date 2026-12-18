@@ -55,9 +55,9 @@ of "Where each structure stands".
 | `zend_object`, `zend_class_entry` (step 5) | — | Not started. |
 | `zend_reference` (step 6) | — | Not started. |
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
-| Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). Executed cached `OpArray`s run C's optimizer passes 1, 3, 5, 6 (basic-block local constant/type propagation), and 10 (`crates/php-vm/src/zend_opt.rs`, `172b4101d`, `16160aeff`: `BOOL`/`BOOL_NOT`+`JMPZ`/`JMPNZ` fusion enabling smart-branch fusion, comparison inversion, constant/type-check/strlen folding, single-use `QM_ASSIGN(CONST)` propagation, block-local CV constant/type propagation, jump threading, reachability DCE, and NOP removal) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | Full cross-block SSA/SCCP passes on executed cached op arrays; `0x10000` (before optimizer) dump is not wired. |
-| Builtins (2b, C and E) | Compile-time `const FLF_HANDLERS: [FlfHandler; 37]` direct pointer table (`ZEND_FLF_HANDLER`, `48fea16ed`, including `preg_match(2)`/`property_exists`/`class_exists`/`dirname`/`strtr`/`clamp`); self-patching `Builtin::zend_handler: Cell<ZendIcallFn>` dispatching `ZEND_DO_ICALL` directly on `ZEND_CALL_ARG` (including `PREG_MATCH_HOOK` for 3-arg `preg_match`/`preg_match_all`, `48fea16ed`); zero-drop `ManuallyDrop<Args>` borrowing `ExecuteData` slots + `named_default_absent` bitmask in `builtin_default` (`f6a8ef12e`); `ExecuteData`-native `call_prepared_builtin`, direct `InternalFunction` frames for `INIT_USER_CALL`/`INIT_DYNAMIC_CALL` standalone builtins, and zero-`PendingCall` `try_push_fast_callable` (`d6545ebd1`). | Per-builtin migration of the remaining ~1,500 extension handlers from `Args` ZPP to direct `ZEND_CALL_ARG` (`zend_internal_function` handler signature), internal-class method frames, and observer hooks on `ExecuteData` (2b, items 17, 19-21). |
-| The gate (2b, F) | The full PHPT suite on `43961afbb` (`17-DEC-2026.full-test-run.log`): 22,154 pass, 5 fail, 0 warn (all 5 baseline regressions fixed in `e098719f1`); Wave 14 `timing.py` is **1.023x wall / 1.024x cpu** (`MET <= 1.10x`), WP home cached **328.4M Ir (1.39x)** / **283.0 Mcycles (1.66x)**. | Next full-suite archive run after `e098719f1`; `scripts/acceptance.sh` not yet run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` deferred to `TODO.md` §B. |
+| Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. True recursive `IS_ARRAY_IMMUTABLE` (`IMMUTABLE_TAG` bit 1, `type_flags == 0`) for constant array literals, nested arrays, and class constant/property defaults on cached scripts (`fdbdf03d4`). `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). Executed cached `OpArray`s run C's optimizer passes 1, 3 (`JMPZ_EX`/`JMPNZ_EX` short-circuit threading), 5, 6 (cross-block CFG forward dataflow / SCCP with path-sensitive branch narrowing on `TYPE_CHECK`/`ISSET_ISEMPTY_CV`/`IS_IDENTICAL`), 10, and post-opt `IS_SMART_BRANCH_*` recomputation (`crates/php-vm/src/zend_opt.rs`, `6220b8ac2`) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | Full SSA phi-node / range-inference passes beyond 64-CV CFG SCCP; `0x10000` (before optimizer) dump is not wired. |
+| Builtins (2b, C and E) | Compile-time `const FLF_HANDLERS: [FlfHandler; 37]` direct pointer table (`ZEND_FLF_HANDLER`, `48fea16ed`); self-patching `Builtin::zend_handler: Cell<ZendIcallFn>` dispatching `ZEND_DO_ICALL` directly on `ZEND_CALL_ARG` (including 2..=5-arg `preg_match` with `PREG_OFFSET_CAPTURE`/offset, `json_decode`, 1-elem/`SORT_NUMERIC` `sort`/`ksort`, `[Object, Str]` fast callables for `usort`/`array_map`/`array_filter`/`array_reduce`, direct `strtr`, 3-arg UTF-8 `html_entity_decode`/`htmlentities`, and 2-arg/`[Object, Str]` `is_callable`, `0b338a3d7`); zero-drop `ManuallyDrop<Args>` borrowing `ExecuteData` slots + `named_default_absent` bitmask in `builtin_default` (`f6a8ef12e`); `ExecuteData`-native `call_prepared_builtin`, direct `InternalFunction` frames for `INIT_USER_CALL`/`INIT_DYNAMIC_CALL` standalone builtins, and zero-`PendingCall` `try_push_fast_callable` (`d6545ebd1`). | Per-builtin migration of the remaining extension handlers from `Args` ZPP to direct `ZEND_CALL_ARG` (`zend_internal_function` handler signature), internal-class method frames, and observer hooks on `ExecuteData` (2b, items 17, 19-21). |
+| The gate (2b, F) | The full PHPT suite on `43961afbb` (`17-DEC-2026.full-test-run.log`): 22,154 pass, 5 fail, 0 warn (all 5 baseline regressions fixed in `e098719f1`); post-Workpieces 1–4 `timing.py` is **0.983x wall / 0.983x cpu** (`MET <= 1.10x`, faster than C overall), WP home cached **307.4M Ir (1.30x)** / **254.0 Mcycles (1.51x, IPC 1.18, iTLB 74.8k)** with PGO + `cdsort` (`scripts/pgo-build.sh`). | Next full-suite archive run after `e098719f1`; `scripts/acceptance.sh` not yet run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` deferred to `TODO.md` §B. |
 
 ## TODO
 
@@ -549,6 +549,43 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `Heap::gc` 2.65M, `entry_str_or_null` 2.29M, `__memset` 2.27M,
      `FetchObj<0,1,false>` 2.11M, `InitFcallByName<false>` 2.11M,
      `free_array_with::<PlainRelease>` 2.10M.
+   - `6220b8ac2` + PGO/`cdsort` (Track 1 Workpieces 1–4, 2026-12-18:
+     Workpiece 1 true recursive `IS_ARRAY_IMMUTABLE` with `IMMUTABLE_TAG` bit
+     1 across cached op literals, nested arrays, class constants/property
+     defaults, and bytecode-cache decode (`fdbdf03d4`); Workpiece 2 inlined
+     `php_memlimit::would_fit`, 4/5-arg `preg_match` (`PREG_OFFSET_CAPTURE`/
+     offset), direct `zend_icall_json_decode`, 1-elem/`SORT_NUMERIC` `sort`/
+     `ksort`, `[Object, Str]` fast callables for `usort`/`array_map`/`filter`/
+     `reduce`, and direct `strtr`/3-arg `html_entity_decode`/`is_callable`
+     (`0b338a3d7`); Workpiece 3 cross-block CFG forward dataflow / SCCP with
+     path-sensitive branch narrowing, bool-op+`BOOL` elimination, `JMPZ_EX`/
+     `JMPNZ_EX` short-circuit threading, and post-opt `IS_SMART_BRANCH_*`
+     recomputation (`6220b8ac2`); Workpiece 4 upgraded `scripts/pgo-build.sh`
+     training on live WordPress + MediaWiki + CLI benchmarks and linking with
+     LLVM 23 PGO + `-hot-cold-split=true` + `-Wl,-z,keep-text-section-prefix`
+     + `rust-lld --call-graph-profile-sort=cdsort`):
+     - **Full `perf/bench/timing.py` (plain release, Workpieces 1–3)**:
+       **`0.983x C` wall / `0.983x C` cpu** (`20.586s` ours vs `20.942s` C,
+       down from `0.998x C`; `suite/arrays` **0.36x**, `suite/int_loop`
+       **0.53x**, `suite/array_rw` **0.63x**, `suite/page_render` **0.67x**,
+       `suite/calls` **0.80x**, `suite/props` **0.81x**, `suite/builtins`
+       **0.89x**, `suite/fib` **0.99x**).
+     - **`apps/wordpress/home` (JIT off both, plain release Workpieces 1–3)**:
+       cached **311.0M vs 235.8M (1.32x C, -11.3M Ir vs Wave 15, gap 75.2M)**,
+       `arrays` 48.9M -> **44.0M**, `values/GC` 9.1M -> **8.1M**, `VM` 191.0M
+       -> **185.7M**, `free_array_with::<EngineRelease>` 12.26M -> **9.29M**,
+       `ZArray::separate` 7.20M -> **5.31M**, and `IssetIsemptyDim<8,8,0>`
+       (3.74M), `BoolOp<2,false>` (1.54M), `JmpzEx` (2.58M), `Jmpz` (3.18M),
+       and `TypeCheck<8,0>` (1.99M) all dropped completely out of the top 25.
+     - **`apps/wordpress/home` (JIT off both, PGO + `cdsort`, Workpieces 1–4)**:
+       uncached **1,973.2M vs 1,980.0M (1.00x C)**, cached **307.4M vs 235.8M
+       (1.30x C, -14.9M Ir vs Wave 15, gap down to 71.6M)**, **`perf stat`
+       dropped 275.1 -> 254.0 Mcycles (1.51x C, -21.1 Mcycles / -7.7%, IPC
+       1.14 -> 1.18 vs C 1.39)**, iTLB misses 83.1k -> **74.8k (-10.0%)**;
+       arrays (`26.9M` vs `40.0M`), allocation (`6.0M` vs `14.7M`), operators
+       (`0.3M` vs `5.5M`), and objects (`4.4M` vs `5.1M`) are now all **below
+       C** (`strings` 20.6M -> **15.6M**, `values/GC` 9.1M -> **7.1M**,
+       `builtins (other)` 18.4M -> **16.3M**).
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
