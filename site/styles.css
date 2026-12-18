@@ -143,10 +143,10 @@ code, pre { font-family: var(--mono); }
 }
 .hero h1 {
   margin: 18px 0 14px;
-  font-size: clamp(2.2rem, 5vw, 3.6rem);
+  font-size: clamp(2.1rem, 4.4vw, 3.35rem);
   line-height: 1.08;
   letter-spacing: -0.03em;
-  max-width: 880px;
+  max-width: 100%;
 }
 .hero h1 .accent {
   background: linear-gradient(90deg, #fb923c, #fbbf24, #34d399);

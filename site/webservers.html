@@ -40,8 +40,8 @@
           FerricPHP works with <strong>Nginx</strong> and <strong>Caddy</strong> via <code>php-fpm</code>,
           <strong>Apache</strong> via native <code>mod_php</code>, and <code>php-cgi</code> — and also ships
           with a brand-new single-process, multi-threaded Rust <code>php-server</code> (HTTP/1.1, HTTP/2 &amp; TLS)
-          that hits <strong class="hero-shout">134,484 req/s</strong> on static files (<strong class="hero-shout">2.17× faster than Caddy</strong>,
-          faster than Nginx from 1–16 users) and matches <code>nginx + php-fpm</code> on live WordPress with <strong>zero errors up to 512 concurrent users</strong>.
+          that hits <strong class="hero-shout">137,273 req/s</strong> on static files (<strong class="hero-shout">2.11× faster than Caddy</strong>,
+          faster than Nginx at 1–8, 128 &amp; 256 users) and matches <code>nginx + our php-fpm</code> on live WordPress with <strong>zero errors up to 512 concurrent users</strong>.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="#static">↓ Static File Benchmarks</a>
@@ -53,23 +53,23 @@
         <div class="kpi-grid">
           <div class="kpi highlight">
             <div class="kpi-label">Static Peak (5 Cores, ab -k)</div>
-            <div class="kpi-value good">134,484 req/s</div>
-            <div class="kpi-note"><span class="kpi-shout">2.17× faster than Caddy</span><br />Saturates ab (0.86× Nginx peak; faster 1–16 users)</div>
+            <div class="kpi-value good">137,273 req/s</div>
+            <div class="kpi-note"><span class="kpi-shout">2.11× faster than Caddy</span><br />Saturates ab (0.89× Nginx peak; faster 1–8 users)</div>
           </div>
           <div class="kpi highlight">
             <div class="kpi-label">Static p95 Latency @ 512 Users</div>
-            <div class="kpi-value good">8 ms</div>
-            <div class="kpi-note"><span class="kpi-shout">4.4× lower p95 than Caddy</span><br />vs 6 ms Nginx • 35 ms Caddy • 0 errors</div>
+            <div class="kpi-value good">7 ms</div>
+            <div class="kpi-note"><span class="kpi-shout">4.7× lower p95 than Caddy</span><br />vs 6 ms Nginx • 33 ms Caddy • 0 errors</div>
           </div>
           <div class="kpi highlight">
             <div class="kpi-label">WordPress Home Peak (5 Cores)</div>
-            <div class="kpi-value good">49.6 req/s</div>
-            <div class="kpi-note"><span class="kpi-shout">Matches Nginx + FPM</span><br />0.94× of Nginx+FPM (52.6) • 2.3× faster than C php -S</div>
+            <div class="kpi-value good">51.5 req/s</div>
+            <div class="kpi-note"><span class="kpi-shout">0.91× of Nginx + our FPM</span><br />2.2× faster than C php -S • vs 84.8 Nginx+C FPM</div>
           </div>
           <div class="kpi highlight">
             <div class="kpi-label">Max Concurrency (0 Errors)</div>
             <div class="kpi-value good">512 users</div>
-            <div class="kpi-note"><span class="kpi-shout">0 errors on Static &amp; WP</span><br />Matches Nginx (512) • beats Caddy on WP (256)</div>
+            <div class="kpi-note"><span class="kpi-shout">0 errors on Static &amp; WP</span><br />Matches Nginx (512) • beats Caddy+FPM (256)</div>
           </div>
         </div>
       </div>
@@ -138,9 +138,11 @@
 
         <div class="chart-box" style="margin-bottom: 18px;">
           <div class="chart-legend">
-            <span><span class="swatch" style="background:#34d399;"></span><strong>php-server (single process)</strong></span>
+            <span><span class="swatch" style="background:#34d399;"></span><strong>php-server (FerricPHP, single process)</strong></span>
             <span><span class="swatch" style="background:#38bdf8;"></span>nginx + our php-fpm</span>
             <span><span class="swatch" style="background:#fb923c;"></span>caddy + our php-fpm</span>
+            <span><span class="swatch" style="background:#f43f5e;"></span>nginx + C php-fpm 8.5</span>
+            <span><span class="swatch" style="background:#eab308;"></span>caddy + C php-fpm 8.5</span>
             <span><span class="swatch" style="background:#a78bfa;"></span>php -S (C PHP 8.5)</span>
             <span><span class="swatch" style="background:#64748b;"></span>php -S (ours)</span>
           </div>
@@ -167,12 +169,14 @@
         </div>
 
         <p style="font-size:0.84rem; color:var(--muted); margin-top: 8px;">
-          <strong>Methodology &amp; honesty note:</strong> Measured with
-          <code>WEB_SECONDS=3 WEB_MAX_USERS=512 python3 perf/bench/timing.py --webservers-only</code>.
-          All three production stacks (<code>php-server</code>, <code>nginx + our php-fpm</code>, <code>caddy + our php-fpm</code>) peak around
-          <strong>50–53 req/s</strong> on 5 cores (CPU/DB bound by WordPress + MariaDB) with <strong>0 errors</strong>.
-          At 256–512 users, a full wave of requests takes longer than the 3 s <code>ab -t 3</code> window to drain: <code>nginx</code> completes ready sockets fastest inside 3 s, while FIFO queueing in <code>php-server</code> (still 0 errors at 512 users) and <code>caddy</code> (stopped coping at 512) drains across the window boundary.
-          <code>nginx/caddy + C php-fpm</code> are omitted on this host because <code>php-fpm8.5</code> is not installed; <code>php -S (C PHP 8.5)</code> is included directly for comparison.
+          <strong>Methodology &amp; honesty note:</strong> Every stack above was measured in one single run with
+          <code>WEB_SECONDS=3 WEB_MAX_USERS=512 python3 perf/bench/timing.py --webservers-only</code>
+          on 5 pinned server cores (<code>10–14</code>) against identical MariaDB + WordPress data and stock
+          <code>/usr/sbin/php-fpm8.5</code> (PHP 8.5.13 + Zend OPcache).
+          Comparing the HTTP layer on the <em>same</em> FerricPHP engine, single-process <code>php-server</code> hits
+          <strong>51.5 req/s</strong> (vs <strong>56.8</strong> for <code>nginx + our php-fpm</code> and <strong>55.1</strong> for <code>caddy + our php-fpm</code>)
+          with <strong>0 errors up to 512 users</strong>. Against upstream C PHP 8.5 FPM (<strong>84.8 req/s</strong> on Nginx, <strong>88.2</strong> on Caddy),
+          the gap reflects the per-request WordPress engine delta (~0.6× on 5-core concurrent WordPress with C OPcache/JIT vs pure Rust interpreter, no JIT) — and <code>php-server</code> still runs <strong>2.2× faster than C <code>php -S</code></strong>.
         </p>
       </div>
     </section>
@@ -364,17 +368,21 @@ cargo test -p php-cli --test suite fpm_e2e</code></pre>
         renderLineChart('wp-chart', wLabels, [
           { color: '#64748b', dashed: true, values: wpActive.map((r) => r.php_s_ours ? r.php_s_ours.rps : null) },
           { color: '#a78bfa', dashed: true, values: wpActive.map((r) => r.php_s_c ? r.php_s_c.rps : null) },
+          { color: '#eab308', dashed: true, values: wpActive.map((r) => r.caddy_c_fpm ? r.caddy_c_fpm.rps : null) },
+          { color: '#f43f5e', dashed: true, values: wpActive.map((r) => r.nginx_c_fpm ? r.nginx_c_fpm.rps : null) },
           { color: '#fb923c', values: wpActive.map((r) => r.caddy_fpm ? r.caddy_fpm.rps : null) },
           { color: '#38bdf8', values: wpActive.map((r) => r.nginx_fpm ? r.nginx_fpm.rps : null) },
           { color: '#34d399', values: wpActive.map((r) => r.php_server ? r.php_server.rps : null), bold: true },
-        ], 60, (v) => `${Math.round(v)}`);
+        ], 95, (v) => `${Math.round(v)}`);
 
         const stackRows = [
-          { name: 'php-server (FerricPHP)', key: 'php_server', peak: 49.6, maxUsers: 512, hl: true },
-          { name: 'nginx + our php-fpm',    key: 'nginx_fpm',  peak: 52.6, maxUsers: 512, hl: false },
-          { name: 'caddy + our php-fpm',    key: 'caddy_fpm',  peak: 51.5, maxUsers: 256, hl: false },
-          { name: 'php -S (C PHP 8.5)',     key: 'php_s_c',    peak: 21.7, maxUsers: 128, hl: false },
-          { name: 'php -S (ours)',          key: 'php_s_ours', peak: 13.3, maxUsers: 64,  hl: false },
+          { name: 'caddy + C php-fpm 8.5',  key: 'caddy_c_fpm', peak: 88.2, maxUsers: 512, hl: false },
+          { name: 'nginx + C php-fpm 8.5',  key: 'nginx_c_fpm', peak: 84.8, maxUsers: 512, hl: false },
+          { name: 'nginx + our php-fpm',    key: 'nginx_fpm',   peak: 56.8, maxUsers: 512, hl: false },
+          { name: 'caddy + our php-fpm',    key: 'caddy_fpm',   peak: 55.1, maxUsers: 256, hl: false },
+          { name: 'php-server (FerricPHP)', key: 'php_server',  peak: 51.5, maxUsers: 512, hl: true  },
+          { name: 'php -S (C PHP 8.5)',     key: 'php_s_c',     peak: 23.2, maxUsers: 128, hl: false },
+          { name: 'php -S (ours)',          key: 'php_s_ours',  peak: 14.5, maxUsers: 64,  hl: false },
         ];
         const byUsers = Object.fromEntries(data.wp_levels.map((r) => [r.users, r]));
         document.getElementById('wp-summary-tbody').innerHTML = stackRows.map((s) => {
