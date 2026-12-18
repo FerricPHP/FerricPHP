@@ -39,6 +39,7 @@ fi
 
 rm -rf "$BUILDDIR"
 emcmake cmake -S "$SRCDIR" -B "$BUILDDIR" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DBUILD_SHARED_LIBS=OFF \
