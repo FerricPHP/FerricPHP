@@ -15,12 +15,12 @@
 //! httpd child, as under prefork), while the lifecycle tests run VMs
 //! concurrently.
 
-use phprust_apache2::backend::{
+use ferricphp_apache2::backend::{
     Backend, DirEntry, DirStatus, IntField, LogLevel, MockBackend, StrField, Table, TableOp,
 };
-use phprust_apache2::config::ProcessConfig;
-use phprust_apache2::handler;
-use phprust_apache2::request::{RunParams, Timer};
+use ferricphp_apache2::config::ProcessConfig;
+use ferricphp_apache2::handler;
+use ferricphp_apache2::request::{RunParams, Timer};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

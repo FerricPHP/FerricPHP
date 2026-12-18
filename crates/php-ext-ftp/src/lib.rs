@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/ftp` for the phprust VM: binds the [`php_ftp`] engine through the
+//! `ext/ftp` for the FerricPHP VM: binds the [`php_ftp`] engine through the
 //! `php_vm::ext` extension API (`ext/ftp/php_ftp.c`).
 //!
 //! * `FTP\Connection` is a final, non-serializable, non-cloneable opaque

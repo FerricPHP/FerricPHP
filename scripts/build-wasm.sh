@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds buzz-rust-php.wasm + buzz-rust-php.js (stripped and size-optimised)
+# Builds ferricphp.wasm + ferricphp.js (stripped and size-optimised)
 # into site/wasm/ (or $1).
 set -euo pipefail
 
@@ -36,7 +36,7 @@ export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
 -C target-feature=+tail-call \
 -C link-arg=-mtail-call \
 -C link-arg=-sMODULARIZE=1 \
--C link-arg=-sEXPORT_NAME=createBuzzPhp \
+-C link-arg=-sEXPORT_NAME=createFerricPhp \
 -C link-arg=-sEXPORTED_FUNCTIONS=['_main','_malloc','_free','_php_wasm_init','_php_wasm_eval','_php_wasm_request','_php_wasm_free_buf'] \
 -C link-arg=-sEXPORTED_RUNTIME_METHODS=['FS','UTF8ToString','stringToUTF8','lengthBytesUTF8','HEAPU8','HEAPU32'] \
 -C link-arg=-sALLOW_MEMORY_GROWTH=1 \
@@ -49,7 +49,7 @@ export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="\
 -C link-arg=-sERROR_ON_UNDEFINED_SYMBOLS=0 \
 -C link-arg=-Oz"
 
-echo "Building buzz-rust-php.wasm (profile=$PROFILE)..."
+echo "Building ferricphp.wasm (profile=$PROFILE)..."
 cargo build \
     --target wasm32-unknown-emscripten \
     --profile "$PROFILE" \
@@ -58,13 +58,10 @@ cargo build \
 
 ART_DIR="$ROOT/target/wasm32-unknown-emscripten/$PROFILE"
 mkdir -p "$OUT_DIR"
-JS_SRC="$ART_DIR/buzz-rust-php.js"
-[ -f "$JS_SRC" ] || JS_SRC="$ART_DIR/buzz_rust_php.js"
-WASM_SRC="$ART_DIR/buzz_rust_php.wasm"
-[ -f "$WASM_SRC" ] || WASM_SRC="$ART_DIR/buzz-rust-php.wasm"
-cp "$JS_SRC" "$OUT_DIR/buzz-rust-php.js"
-cp "$WASM_SRC" "$OUT_DIR/buzz-rust-php.wasm"
-sed -i 's/buzz_rust_php\.wasm/buzz-rust-php.wasm/g' "$OUT_DIR/buzz-rust-php.js"
+JS_SRC="$ART_DIR/ferricphp.js"
+WASM_SRC="$ART_DIR/ferricphp.wasm"
+cp "$JS_SRC" "$OUT_DIR/ferricphp.js"
+cp "$WASM_SRC" "$OUT_DIR/ferricphp.wasm"
 
 WASM_OPT=""
 EM_BIN_DIR="$(cd "$(dirname "$(command -v emcc)")/../bin" 2>/dev/null && pwd || true)"
@@ -79,11 +76,11 @@ if [ -n "$WASM_OPT" ]; then
     "$WASM_OPT" -Oz --strip-debug --strip-producers \
         --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
         --enable-nontrapping-float-to-int --enable-tail-call --enable-exception-handling \
-        "$OUT_DIR/buzz-rust-php.wasm" -o "$OUT_DIR/buzz-rust-php.wasm.opt" && \
-        mv "$OUT_DIR/buzz-rust-php.wasm.opt" "$OUT_DIR/buzz-rust-php.wasm"
+        "$OUT_DIR/ferricphp.wasm" -o "$OUT_DIR/ferricphp.wasm.opt" && \
+        mv "$OUT_DIR/ferricphp.wasm.opt" "$OUT_DIR/ferricphp.wasm"
 fi
 
-ls -lh "$OUT_DIR/buzz-rust-php.js" "$OUT_DIR/buzz-rust-php.wasm"
-gzip -kf9 "$OUT_DIR/buzz-rust-php.wasm"
-echo "gzipped wasm size: $(du -h "$OUT_DIR/buzz-rust-php.wasm.gz" | cut -f1)"
-rm -f "$OUT_DIR/buzz-rust-php.wasm.gz"
+ls -lh "$OUT_DIR/ferricphp.js" "$OUT_DIR/ferricphp.wasm"
+gzip -kf9 "$OUT_DIR/ferricphp.wasm"
+echo "gzipped wasm size: $(du -h "$OUT_DIR/ferricphp.wasm.gz" | cut -f1)"
+rm -f "$OUT_DIR/ferricphp.wasm.gz"

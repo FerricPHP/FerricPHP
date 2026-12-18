@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `buzz-rust-php.wasm`: Emscripten WebAssembly entry point for client-side
+//! `ferricphp.wasm`: Emscripten WebAssembly entry point for client-side
 //! PHP execution (interactive PHP playground, WordPress, MediaWiki).
 //!
 //! Exports a small C ABI for JavaScript (Web Worker or Node.js):
@@ -317,7 +317,7 @@ fn run_http_request(req_json: &[u8], body: &[u8]) -> *mut u8 {
 
     let mut env_vars: Vec<(Vec<u8>, Vec<u8>)> = vec![
         (b"GATEWAY_INTERFACE".to_vec(), b"CGI/1.1".to_vec()),
-        (b"SERVER_SOFTWARE".to_vec(), b"buzz-rust-php/wasm".to_vec()),
+        (b"SERVER_SOFTWARE".to_vec(), b"ferricphp/wasm".to_vec()),
         (b"SERVER_PROTOCOL".to_vec(), b"HTTP/1.1".to_vec()),
         (b"REQUEST_METHOD".to_vec(), method_str.as_bytes().to_vec()),
         (b"REQUEST_URI".to_vec(), request_uri.as_bytes().to_vec()),

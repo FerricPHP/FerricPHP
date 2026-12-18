@@ -22,7 +22,7 @@
         <a href="#why-faster">Why It's Faster</a>
         <a href="#micro-ops">Fastest Micro-Ops</a>
         <a href="webservers.html">Web Servers</a>
-        <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub</a>
         <a class="btn btn-primary btn-sm" href="try.html">Try in Browser (WASM) →</a>
       </nav>
     </div>
@@ -53,8 +53,8 @@
         </ul>
         <div class="hero-actions">
           <a class="btn btn-primary" href="try.html">▶ Try WordPress &amp; MediaWiki in WASM</a>
-          <a class="btn btn-secondary" href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub Repository</a>
-          <a class="btn btn-secondary" id="latest-log-link" href="https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/18-DEC-2026.full-test-run.log" target="_blank" rel="noopener">Verify Raw Test Log</a>
+          <a class="btn btn-secondary" href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub Repository</a>
+          <a class="btn btn-secondary" id="latest-log-link" href="https://github.com/FerricPHP/FerricPHP/blob/master/18-DEC-2026.full-test-run.log" target="_blank" rel="noopener">Verify Raw Test Log</a>
         </div>
 
         <div class="kpi-grid">
@@ -226,7 +226,7 @@
           <div class="card feature-card">
             <h3>Can Also Run Client-Side in WebAssembly</h3>
             <p>
-              The same Rust engine compiles to stripped <code>buzz-rust-php.wasm</code> with bundled SQLite3, PCRE2,
+              The same Rust engine compiles to stripped <code>ferricphp.wasm</code> with bundled SQLite3, PCRE2,
               libxml2/DOM (with HTML5 lexbor), zlib, and OPcache — rendering real WordPress and MediaWiki locally in
               your browser.
             </p>
@@ -297,14 +297,14 @@
       <div style="display:flex; gap:16px;">
         <a href="webservers.html">Web Servers</a>
         <a href="try.html">Try in WASM</a>
-        <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/davidbuzz/buzzs-rust-php-project/issues/35" target="_blank" rel="noopener">Performance Log (#35)</a>
+        <a href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/FerricPHP/FerricPHP/issues/35" target="_blank" rel="noopener">Performance Log (#35)</a>
       </div>
     </div>
   </footer>
 
   <script>
-    const REPO = 'https://github.com/davidbuzz/buzzs-rust-php-project';
+    const REPO = 'https://github.com/FerricPHP/FerricPHP';
 
     function ratioPill(r, invertThreshold = 1.0) {
       const cls = r <= invertThreshold ? 'pill-green' : (r <= 1.5 ? 'pill-blue' : 'pill-rust');

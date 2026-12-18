@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/json` for the phprust VM: binds the `php-json` library through the
+//! `ext/json` for the FerricPHP VM: binds the `php-json` library through the
 //! `php_vm::ext` extension API.
 //!
 //! * `json_encode`, `json_decode`, `json_validate`, `json_last_error`,

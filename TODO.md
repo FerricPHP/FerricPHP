@@ -1,4 +1,4 @@
-# TODO — phprust (entire project)
+# TODO — FerricPHP (entire project)
 
 The single priority-ordered work queue for the entire project, listing only unfinished work (completed items are deleted rather than ticked; finished work lives in git history). Companion docs: **`FEATURE_GAP.md`** is the factual per-area completion scorecard (`%` pass rates and status, refreshed from PHPT runs by `scripts/update_feature_gap.py`), and **`ALIGNING_DATA.md`** is the VM architecture specification, C-layout reference, and WordPress/MediaWiki profiling log that feeds the performance work below.
 

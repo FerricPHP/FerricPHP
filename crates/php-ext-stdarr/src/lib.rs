@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/standard` array functions (`array.c`) for the phprust VM.
+//! `ext/standard` array functions (`array.c`) for the FerricPHP VM.
 //!
 //! The algorithms live in `php-stdarr`; this crate binds them through the
 //! `php_vm::ext` API: stub signatures (by-reference `&$array` parameters,

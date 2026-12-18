@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! End-to-end tests: loads `libphprust_apache2.so` into the system
+//! End-to-end tests: loads `libferricphp_apache2.so` into the system
 //! `apache2` binary (prefork MPM) on 127.0.0.1:8089 and exercises it over
 //! HTTP with `curl`.
 //!
@@ -41,13 +41,13 @@ fn build() -> (PathBuf, Option<PathBuf>) {
     let profile = target_dir().join("debug");
     let mtime = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
     let so = [
-        profile.join("deps/libphprust_apache2.so"),
-        profile.join("libphprust_apache2.so"),
+        profile.join("deps/libferricphp_apache2.so"),
+        profile.join("libferricphp_apache2.so"),
     ]
     .into_iter()
     .filter(|p| p.is_file())
     .max_by_key(|p| mtime(p))
-    .expect("libphprust_apache2.so not built");
+    .expect("libferricphp_apache2.so not built");
     let cli = profile.join("php");
     (so, cli.is_file().then_some(cli))
 }
@@ -763,12 +763,12 @@ fn threaded_mpm_requires_opt_in() {
         Err(e) => e,
     };
     assert!(
-        err.contains("threaded MPM") && err.contains("PhpRustAllowThreads On"),
+        err.contains("threaded MPM") && err.contains("FerricPhpAllowThreads On"),
         "event MPM must be refused: {err}"
     );
     let server = Server::start(
         &root,
-        &config(&root, &so, "event", "PhpRustAllowThreads On"),
+        &config(&root, &so, "event", "FerricPhpAllowThreads On"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let handles: Vec<_> = (0..4)

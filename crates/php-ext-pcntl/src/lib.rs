@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/pcntl` for the phprust VM: binds the `php-pcntl` library through
+//! `ext/pcntl` for the FerricPHP VM: binds the `php-pcntl` library through
 //! the `php_vm::ext` extension API (ref: `ext/pcntl/pcntl.c`).
 //!
 //! The library owns `PCNTL_G` ([`Pcntl`], generic over the callable type —

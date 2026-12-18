@@ -1,6 +1,6 @@
 [package]
 name = "php-ext-ctype"
-description = "ext/ctype binding for the phprust VM (example extension)"
+description = "ext/ctype binding for the FerricPHP VM (example extension)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

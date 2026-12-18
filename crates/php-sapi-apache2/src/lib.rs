@@ -1,11 +1,11 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The `apache2handler` SAPI: phprust as an Apache httpd 2.4 module
-//! (`mod_php` replacement), built as `libphprust_apache2.so`.
+//! (`mod_php` replacement), built as `libferricphp_apache2.so`.
 //!
 //! * `csrc/mod_phprust.c` — the small C shim declaring `php_module`, the
 //!   `php_value`/`php_flag`/`php_admin_value`/`php_admin_flag`/`PHPINIDir`
-//!   /`PhpRustAllowThreads` directives and the hooks; it reaches Rust
+//!   /`FerricPhpAllowThreads` directives and the hooks; it reaches Rust
 //!   through [`ffi`].
 //! * [`handler`] — `php_handler()`: filtering, the request lock and
 //!   thread, the `max_execution_time` watchdog, error-log capture.

@@ -1,6 +1,6 @@
-// Service Worker for buzz-rust-php.wasm client-side PHP apps (WordPress, MediaWiki, etc.).
+// Service Worker for ferricphp.wasm client-side PHP apps (WordPress, MediaWiki, etc.).
 // Intercepts requests under `<scope>/wasm-app/<app>/*` and forwards them to the
-// controlling try.html page, which executes them inside php-worker.js (buzz-rust-php.wasm).
+// controlling try.html page, which executes them inside php-worker.js (ferricphp.wasm).
 
 self.addEventListener('install', () => {
   self.skipWaiting();

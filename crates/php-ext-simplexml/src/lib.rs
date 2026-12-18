@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/simplexml` for the phprust VM: binds the `php-simplexml` library
+//! `ext/simplexml` for the FerricPHP VM: binds the `php-simplexml` library
 //! (`SimpleXMLElement`, `SimpleXMLIterator`, `simplexml_*()`) through the
 //! `php_vm::ext` extension API.
 //!

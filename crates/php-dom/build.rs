@@ -74,11 +74,13 @@ fn main() {
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     // A directory containing `lexbor/` (the vendored copy by default).
-    let lexbor_ext = std::env::var_os("PHPRUST_LEXBOR_SRC")
+    let lexbor_ext = std::env::var_os("FERRICPHP_LEXBOR_SRC")
+        .or_else(|| std::env::var_os("PHPRUST_LEXBOR_SRC"))
         .map_or_else(|| manifest.join("vendor/lexbor"), PathBuf::from);
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=csrc");
     println!("cargo:rerun-if-changed=vendor");
+    println!("cargo:rerun-if-env-changed=FERRICPHP_LEXBOR_SRC");
     println!("cargo:rerun-if-env-changed=PHPRUST_LEXBOR_SRC");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=LIBXML2_INCLUDE_DIR");

@@ -4,11 +4,11 @@
 //! VM runs real scripts and the test inspects status, headers, body and
 //! log entries the SAPI produced.
 
-use phprust_apache2::backend::{
+use ferricphp_apache2::backend::{
     Backend, DirEntry, DirStatus, IntField, LogLevel, MockBackend, StrField, Table,
 };
-use phprust_apache2::config::ProcessConfig;
-use phprust_apache2::request::{self, RunParams, Timer};
+use ferricphp_apache2::config::ProcessConfig;
+use ferricphp_apache2::request::{self, RunParams, Timer};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;

@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `ext/standard` string, HTML, URL, math, formatted-print, pack and scanf
-//! functions for the phprust VM.
+//! functions for the FerricPHP VM.
 //!
 //! The byte-level algorithms live in `php-stdstr` (and the printf /
 //! `number_format` / `round` engines in `php-support`); this crate only

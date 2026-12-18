@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The "misc" of `ext/standard` for the phprust VM: binds the
+//! The "misc" of `ext/standard` for the FerricPHP VM: binds the
 //! `php-stdmisc` library through the `php_vm::ext` extension API.
 //!
 //! * [`browscap`] — `get_browser()`.

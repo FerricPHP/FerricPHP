@@ -56,6 +56,7 @@ pub struct LazyLib<'a> {
 /// caller must then NOT link the library), `false` when the fallback was
 /// written (the caller links the library normally).
 pub fn generate(lib: &LazyLib<'_>) -> bool {
+    println!("cargo:rerun-if-env-changed=FERRICPHP_EAGER_LINK");
     println!("cargo:rerun-if-env-changed=PHPRUST_EAGER_LINK");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     for sub in ["src", "csrc"] {
@@ -84,8 +85,10 @@ pub fn generate(lib: &LazyLib<'_>) -> bool {
 }
 
 fn lazy_code(lib: &LazyLib<'_>, manifest: &Path) -> Result<String, String> {
-    if std::env::var_os("PHPRUST_EAGER_LINK").is_some() {
-        return Err("PHPRUST_EAGER_LINK is set".into());
+    if std::env::var_os("FERRICPHP_EAGER_LINK").is_some()
+        || std::env::var_os("PHPRUST_EAGER_LINK").is_some()
+    {
+        return Err("FERRICPHP_EAGER_LINK is set".into());
     }
     // A statically linked build (scripts/build-static.sh) must not depend
     // on a shared library at run time: it links the archive.

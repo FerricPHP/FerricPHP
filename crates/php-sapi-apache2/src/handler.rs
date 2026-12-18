@@ -19,7 +19,7 @@
 //! with per-request clean state restoration via `request_reset()`.
 //! Requests of one process are serialised by a process-wide mutex: under
 //! `mpm_prefork` (one request per process) this costs nothing; under
-//! `mpm_worker`/`mpm_event` — only allowed with `PhpRustAllowThreads On` —
+//! `mpm_worker`/`mpm_event` — only allowed with `FerricPhpAllowThreads On` —
 //! PHP requests of a child run one at a time.
 
 use crate::backend::{Backend, IntField, LogLevel, StrField};

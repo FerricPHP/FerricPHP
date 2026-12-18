@@ -20,7 +20,7 @@
         <a href="index.html">← Benchmarks &amp; Overview</a>
         <a href="webservers.html">Web Servers</a>
         <a class="active" href="try.html">Try in Browser (WASM)</a>
-        <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/FerricPHP/FerricPHP" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
@@ -29,10 +29,10 @@
     <div class="wrap">
       <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
         <strong>FerricPHP — Live Client-Side PHP 8.5 in WebAssembly (Zero Backend Server)</strong>
-        <span class="pill pill-green" id="wasm-pill">buzz-rust-php.wasm</span>
+        <span class="pill pill-green" id="wasm-pill">ferricphp.wasm</span>
       </div>
       <p>
-        Your browser downloads FerricPHP's stripped, size-optimised <code>buzz-rust-php.wasm</code> binary (Rust PHP 8.5 VM +
+        Your browser downloads FerricPHP's stripped, size-optimised <code>ferricphp.wasm</code> binary (Rust PHP 8.5 VM +
         bundled SQLite3, PCRE2, libxml2/DOM, zlib, OPcache). Pick an app below — a local Service Worker routes iframe
         requests straight into the WASM Web Worker and renders real WordPress, MediaWiki, or your own PHP right here.
       </p>
@@ -76,7 +76,7 @@
       <div class="frame-shell">
         <div class="overlay" id="loading-overlay">
           <div class="spinner"></div>
-          <div id="overlay-title" style="font-weight:700; font-size:1.05rem;">Booting buzz-rust-php.wasm…</div>
+          <div id="overlay-title" style="font-weight:700; font-size:1.05rem;">Booting ferricphp.wasm…</div>
           <div id="overlay-detail" style="color:var(--muted); font-size:0.88rem; max-width:480px;">
             Downloading the stripped Rust PHP 8.5 WebAssembly binary and registering the local Service Worker.
           </div>
@@ -102,7 +102,7 @@
       </div>
       <div class="viewport-wrap" style="min-height:460px;">
         <div class="browser-chrome">
-          <span style="font-family:var(--mono); font-size:0.82rem; color:var(--muted);">Rendered iframe output (buzz-rust-php.wasm)</span>
+          <span style="font-family:var(--mono); font-size:0.82rem; color:var(--muted);">Rendered iframe output (ferricphp.wasm)</span>
         </div>
         <div class="frame-shell" style="min-height:420px;">
           <iframe id="playground-frame" title="PHP Playground output" style="min-height:420px;"></iframe>
@@ -197,7 +197,7 @@ for ($i = 1; $i <= 500000; $i++) {
 }
 $dt = (microtime(true) - $t0) * 1000;
 echo "<div style='font-family:monospace;padding:24px;font-size:15px;'>";
-echo "<h3>500,000-iteration integer loop in buzz-rust-php.wasm</h3>";
+echo "<h3>500,000-iteration integer loop in ferricphp.wasm</h3>";
 echo "<p>Result: <b>$sum</b></p>";
 echo "<p>Elapsed inside browser WASM: <b>" . number_format($dt, 2) . " ms</b></p>";
 echo "</div>";`,
@@ -338,7 +338,7 @@ echo "</div>";`,
       appViewport.style.display = 'flex';
 
       if (app === 'phpinfo') {
-        showOverlay('Running phpinfo() in buzz-rust-php.wasm…', '');
+        showOverlay('Running phpinfo() in ferricphp.wasm…', '');
         const res = await callWorker({ type: 'eval', code: '<?php phpinfo();' });
         const html = new TextDecoder().decode(new Uint8Array(res.body));
         urlBar.value = 'wasm://phpinfo()';
@@ -359,7 +359,7 @@ echo "</div>";`,
           ? `${MOUNT_PREFIX}wordpress/`
           : `${MOUNT_PREFIX}mediawiki/index.php?title=Main_Page`;
         urlBar.value = startUrl;
-        showOverlay(`Rendering ${app} in buzz-rust-php.wasm…`, 'Executing PHP 8.5 + SQLite3 locally in your browser');
+        showOverlay(`Rendering ${app} in ferricphp.wasm…`, 'Executing PHP 8.5 + SQLite3 locally in your browser');
 
         if (swReady && navigator.serviceWorker.controller) {
           appFrame.removeAttribute('srcdoc');
@@ -377,14 +377,14 @@ echo "</div>";`,
     }
 
     async function runPlayground() {
-      setStatus('busy', 'Running PHP in buzz-rust-php.wasm…');
+      setStatus('busy', 'Running PHP in ferricphp.wasm…');
       try {
         const res = await callWorker({ type: 'eval', code: editor.value });
         const html = new TextDecoder().decode(new Uint8Array(res.body));
         renderTime.textContent = `${res.meta.elapsed_ms.toFixed(1)} ms (${res.meta.status})`;
         if (res.meta.stderr) appendLog(`[php stderr] ${res.meta.stderr.trim()}`);
         playgroundFrame.srcdoc = html;
-        setStatus('ready', 'buzz-rust-php.wasm ready');
+        setStatus('ready', 'ferricphp.wasm ready');
       } catch (err) {
         setStatus('error', err.message);
         playgroundFrame.srcdoc = `<pre style="color:#b91c1c;padding:16px;">${err.message}</pre>`;
@@ -429,7 +429,7 @@ echo "</div>";`,
         callWorker({ type: 'init' }),
       ]);
       swReady = swOk;
-      setStatus('ready', 'buzz-rust-php.wasm ready');
+      setStatus('ready', 'ferricphp.wasm ready');
       await switchApp('wordpress');
     })();
   </script>

@@ -5,10 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "apache2handler SAPI: phprust as an Apache 2.4 module (mod_php replacement)"
+description = "apache2handler SAPI: FerricPHP as an Apache 2.4 module (mod_php replacement)"
 
 [lib]
-name = "phprust_apache2"
+name = "ferricphp_apache2"
 crate-type = ["cdylib", "rlib"]
 
 [[test]]

@@ -1,7 +1,7 @@
-# php-sapi-apache2 — buzzs-rust-php-project as an Apache 2.4 module
+# php-sapi-apache2 — FerricPHP as an Apache 2.4 module
 
 `apache2handler` SAPI (ref: `sapi/apache2handler`): builds
-`target/<profile>/libphprust_apache2.so`, a drop-in replacement for
+`target/<profile>/libferricphp_apache2.so`, a drop-in replacement for
 `mod_php` (`LoadModule php_module …`).
 
 ## Build
@@ -16,7 +16,7 @@ cargo build --release -p php-sapi-apache2
 ## Install (no `apxs -i`)
 
 ```sh
-sudo install -m 0644 target/release/libphprust_apache2.so /usr/lib/apache2/modules/libphprust_apache2.so
+sudo install -m 0644 target/release/libferricphp_apache2.so /usr/lib/apache2/modules/libferricphp_apache2.so
 ```
 
 Disable any real `mod_php` first (`a2dismod php8.x`) — both define `php_module`.
@@ -26,7 +26,7 @@ Disable any real `mod_php` first (`a2dismod php8.x`) — both define `php_module
 ```apache
 # Only mpm_prefork is supported out of the box (see "Threads" below).
 LoadModule mpm_prefork_module /usr/lib/apache2/modules/mod_mpm_prefork.so
-LoadModule php_module /usr/lib/apache2/modules/libphprust_apache2.so
+LoadModule php_module /usr/lib/apache2/modules/libferricphp_apache2.so
 
 <FilesMatch "\.php$">
     SetHandler application/x-httpd-php
@@ -40,7 +40,7 @@ DirectoryIndex index.php index.html
 # Optional: directory holding php.ini (otherwise $PHPRC; $PHP_INI_SCAN_DIR
 # adds *.ini files).  Without a php.ini PHP's built-in defaults apply
 # (display_errors=1, log_errors=0, max_execution_time=30, ...).
-PHPINIDir /etc/phprust
+PHPINIDir /etc/ferricphp
 
 <Directory /var/www/html>
     AllowOverride Options          # lets .htaccess use php_value/php_flag
@@ -117,7 +117,7 @@ thread-local state, 256 MiB stack) under a process-wide lock.  The module
 refuses to start under `mpm_event`/`mpm_worker` unless
 
 ```apache
-PhpRustAllowThreads On
+FerricPhpAllowThreads On
 ```
 
 is set; then PHP requests within one child run one at a time (throughput

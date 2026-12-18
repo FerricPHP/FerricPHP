@@ -17,7 +17,7 @@ php-support = { path = "../php-support", default-features = false }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # `local_dynamic_tls`: mimalloc's C code uses the local-dynamic TLS model
 # instead of initial-exec. With initial-exec, a shared object that links it
-# (libphprust_apache2.so, mod_php) is marked STATIC_TLS and its whole TLS
+# (libferricphp_apache2.so, mod_php) is marked STATIC_TLS and its whole TLS
 # block must fit glibc's static TLS surplus, which it does not: apache2
 # fails to load it ("cannot allocate memory in static TLS block"). In an
 # executable (`php`, `php-cgi`) the linker relaxes the accesses to

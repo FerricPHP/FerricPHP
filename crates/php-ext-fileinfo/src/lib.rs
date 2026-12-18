@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/fileinfo` for the phprust VM: binds the `php-fileinfo` library (the
+//! `ext/fileinfo` for the FerricPHP VM: binds the `php-fileinfo` library (the
 //! system libmagic) through the `php_vm::ext` extension API.
 //!
 //! Registers the `finfo` class (`__construct`, `file`, `buffer`,

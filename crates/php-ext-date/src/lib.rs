@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/date` for the phprust VM: binds the `php-date` timelib port through
+//! `ext/date` for the FerricPHP VM: binds the `php-date` timelib port through
 //! the `php_vm::ext` extension API.
 //!
 //! * [`functions`] — `date()`, `strtotime()`, `mktime()`, `date_parse()`,

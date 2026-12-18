@@ -21,5 +21,5 @@ selectors-adapted/
     php-src's BSD-3-Clause license (see selectors-adapted/LICENSE).
     build.rs compiles it against the Zend shim in ../csrc/phpdom_shim.h.
 
-Set PHPRUST_LEXBOR_SRC to a directory containing a lexbor/ source tree
+Set FERRICPHP_LEXBOR_SRC (or PHPRUST_LEXBOR_SRC) to a directory containing a lexbor/ source tree
 (e.g. php-src's ext/lexbor) to build against it instead of lexbor/ here.

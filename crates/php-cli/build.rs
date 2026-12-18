@@ -79,10 +79,12 @@ fn main() {
 /// instructions, and ~1-2 MB less of the file to read. Needs GNU ld 2.38
 /// or lld 15 and glibc 2.36 at run time, so it is enabled only when a
 /// probe program linked with the flag (through `cc`, rustc's default
-/// linker driver) runs; `PHPRUST_NO_RELR` disables it.
+/// linker driver) runs; `FERRICPHP_NO_RELR` (or `PHPRUST_NO_RELR`) disables it.
 fn pack_relative_relocs() {
+    println!("cargo:rerun-if-env-changed=FERRICPHP_NO_RELR");
     println!("cargo:rerun-if-env-changed=PHPRUST_NO_RELR");
-    if std::env::var_os("PHPRUST_NO_RELR").is_some()
+    if std::env::var_os("FERRICPHP_NO_RELR").is_some()
+        || std::env::var_os("PHPRUST_NO_RELR").is_some()
         || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
         || std::env::var("TARGET").ok() != std::env::var("HOST").ok()
     {

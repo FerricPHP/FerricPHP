@@ -1,14 +1,14 @@
 [package]
 name = "php-wasm"
 autotests = false
-description = "WebAssembly build of buzzs-rust-php-project (Emscripten + MEMFS + SQLite3 + PCRE2 + libxml2/DOM + zlib)"
+description = "WebAssembly build of FerricPHP (Emscripten + MEMFS + SQLite3 + PCRE2 + libxml2/DOM + zlib)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "buzz-rust-php"
+name = "ferricphp"
 path = "src/main.rs"
 
 [features]

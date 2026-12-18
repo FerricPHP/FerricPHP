@@ -1,6 +1,6 @@
 [package]
 name = "php-ext-opcache"
-description = "ext/opcache binding for the phprust VM: opcache_* functions, INI entries and the compile hook"
+description = "ext/opcache binding for the FerricPHP VM: opcache_* functions, INI entries and the compile hook"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

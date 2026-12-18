@@ -49,7 +49,7 @@
 //!   `--php-threads N` (default: available CPUs) runs N PHP threads, one VM and
 //!   allocator each, on one bounded queue (default 512; [`config::Config::php_threads`]).
 //!
-//! [`SERVER_PLAN.md`]: https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/crates/servers/single-process/SERVER_PLAN.md
+//! [`SERVER_PLAN.md`]: https://github.com/FerricPHP/FerricPHP/blob/master/crates/servers/single-process/SERVER_PLAN.md
 
 pub mod body;
 pub mod cache;

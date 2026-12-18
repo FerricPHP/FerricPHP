@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/phar` for the phprust VM.
+//! `ext/phar` for the FerricPHP VM.
 //!
 //! The archive formats, the registry, the `phar://` wrapper and every
 //! method's semantics live in the VM-independent `php-phar` library; this

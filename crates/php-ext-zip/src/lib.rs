@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/zip` for the phprust VM: binds the `php-zip` library (the system
+//! `ext/zip` for the FerricPHP VM: binds the `php-zip` library (the system
 //! libzip) through the `php_vm::ext` extension API.
 //!
 //! * [`class`] — `ZipArchive`: every method, its constants, the virtual

@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! End to end: `mod_php` in a real Apache httpd (ref: sapi/apache2handler).
 //!
-//! The module this build made (`libphprust_apache2.so`) is loaded into
+//! The module this build made (`libferricphp_apache2.so`) is loaded into
 //! the system `apache2` with a configuration of its own (prefork MPM, a
 //! free port on 127.0.0.1, everything under a temporary directory). The
 //! test checks that httpd accepts the configuration and lists
@@ -24,7 +24,7 @@ const MODULES: &str = "/usr/lib/apache2/modules";
 /// or the one a plain build linked into the profile directory: the newer
 /// one.
 fn module() -> PathBuf {
-    const NAME: &str = "libphprust_apache2.so";
+    const NAME: &str = "libferricphp_apache2.so";
     let exe = std::env::current_exe().unwrap();
     let mtime = |p: &PathBuf| p.metadata().and_then(|m| m.modified()).ok();
     // Where Cargo puts the two differs by version. Up to 1.9x the test is
@@ -47,7 +47,7 @@ fn module() -> PathBuf {
         .into_iter()
         .filter(|p| p.is_file())
         .max_by_key(mtime)
-        .expect("libphprust_apache2.so was not built")
+        .expect("libferricphp_apache2.so was not built")
 }
 
 fn apache2() -> Option<PathBuf> {

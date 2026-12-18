@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/sockets` for the phprust VM: binds the `php-sockets` library
+//! `ext/sockets` for the FerricPHP VM: binds the `php-sockets` library
 //! through the `php_vm::ext` extension API (ref: `ext/sockets/sockets.c`).
 //!
 //! The library owns the module globals ([`Sockets`]) and all libc work;

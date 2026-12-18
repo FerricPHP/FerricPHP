@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/random` for the phprust VM: binds the `php-random` library through
+//! `ext/random` for the FerricPHP VM: binds the `php-random` library through
 //! the `php_vm::ext` extension API.
 //!
 //! * Functions: `mt_srand()`, `srand()`, `mt_rand()`, `rand()`,

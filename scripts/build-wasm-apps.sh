@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds pre-seeded, size-trimmed SQLite WordPress and MediaWiki .tar.gz bundles
-# for client-side execution inside buzz-rust-php.wasm's MEMFS.
+# for client-side execution inside ferricphp.wasm's MEMFS.
 #
 # Output:
 #   site/bundles/wordpress.tar.gz
@@ -83,14 +83,14 @@ define('DB_ENGINE', 'sqlite');
 define('DB_DIR', __DIR__ . '/wp-content/database/');
 define('DB_FILE', '.ht.sqlite');
 
-define('AUTH_KEY',         'buzz-rust-php-wasm-demo-auth-key-01');
-define('SECURE_AUTH_KEY',  'buzz-rust-php-wasm-demo-secure-key-02');
-define('LOGGED_IN_KEY',    'buzz-rust-php-wasm-demo-logged-key-03');
-define('NONCE_KEY',        'buzz-rust-php-wasm-demo-nonce-key-04');
-define('AUTH_SALT',        'buzz-rust-php-wasm-demo-auth-salt-05');
-define('SECURE_AUTH_SALT', 'buzz-rust-php-wasm-demo-secure-salt-06');
-define('LOGGED_IN_SALT',   'buzz-rust-php-wasm-demo-logged-salt-07');
-define('NONCE_SALT',       'buzz-rust-php-wasm-demo-nonce-salt-08');
+define('AUTH_KEY',         'ferricphp-wasm-demo-auth-key-01');
+define('SECURE_AUTH_KEY',  'ferricphp-wasm-demo-secure-key-02');
+define('LOGGED_IN_KEY',    'ferricphp-wasm-demo-logged-key-03');
+define('NONCE_KEY',        'ferricphp-wasm-demo-nonce-key-04');
+define('AUTH_SALT',        'ferricphp-wasm-demo-auth-salt-05');
+define('SECURE_AUTH_SALT', 'ferricphp-wasm-demo-secure-salt-06');
+define('LOGGED_IN_SALT',   'ferricphp-wasm-demo-logged-salt-07');
+define('NONCE_SALT',       'ferricphp-wasm-demo-nonce-salt-08');
 
 $table_prefix = 'wp_';
 define('WP_DEBUG', false);
@@ -134,13 +134,13 @@ WPCONF
             "",
             "demo-pass-1234"
         );
-        update_option("blogdescription", "Rendered 100% client-side in your browser by FerricPHP (buzz-rust-php.wasm) + SQLite");
+        update_option("blogdescription", "Rendered 100% client-side in your browser by FerricPHP (ferricphp.wasm) + SQLite");
         update_option("permalink_structure", "");
         // Update the default Hello World post with an informative demo post.
         wp_update_post([
             "ID" => 1,
             "post_title" => "Hello from FerricPHP (Rust PHP 8.5) running inside WebAssembly!",
-            "post_content" => "<!-- wp:paragraph --><p>This entire WordPress site is executing <strong>client-side inside your browser</strong> on <code>FerricPHP</code> (<code>buzz-rust-php.wasm</code>) — our from-scratch Rust implementation of PHP 8.5 with bundled SQLite3, PCRE2, libxml2/DOM, and OPcache.</p><!-- /wp:paragraph --><!-- wp:paragraph --><p>Every page click, search query, and comment runs through a Service Worker straight into a Web Worker running our Rust PHP VM with zero backend server.</p><!-- /wp:paragraph -->",
+            "post_content" => "<!-- wp:paragraph --><p>This entire WordPress site is executing <strong>client-side inside your browser</strong> on <code>FerricPHP</code> (<code>ferricphp.wasm</code>) — our from-scratch Rust implementation of PHP 8.5 with bundled SQLite3, PCRE2, libxml2/DOM, and OPcache.</p><!-- /wp:paragraph --><!-- wp:paragraph --><p>Every page click, search query, and comment runs through a Service Worker straight into a Web Worker running our Rust PHP VM with zero backend server.</p><!-- /wp:paragraph -->",
         ]);
         wp_insert_post([
             "post_title" => "Performance Benchmarks vs C PHP 8.5",
@@ -226,7 +226,7 @@ build_mediawiki() {
         --user=Admin --summary="Seed WASM demo Main Page" "Main_Page" <<'WIKIMAIN'
 == Welcome to FerricPHP (Running Live in WebAssembly!) ==
 
-This '''MediaWiki''' instance is rendering '''100% client-side in your web browser''' using <code>FerricPHP</code> (<code>buzz-rust-php.wasm</code>) — our from-scratch Rust implementation of PHP 8.5, backed by an in-memory SQLite database and a browser Service Worker.
+This '''MediaWiki''' instance is rendering '''100% client-side in your web browser''' using <code>FerricPHP</code> (<code>ferricphp.wasm</code>) — our from-scratch Rust implementation of PHP 8.5, backed by an in-memory SQLite database and a browser Service Worker.
 
 === Highlights ===
 * '''22,161 / 22,161''' in-scope php-src PHPT conformance tests passing ('''0 failures''')
@@ -245,7 +245,7 @@ WIKIMAIN
         --user=Admin --summary="Seed Architecture page" "Architecture" <<'WIKIARCH'
 == How This Works ==
 
-# Your browser downloads <code>buzz-rust-php.wasm</code> and this trimmed MediaWiki SQLite bundle once.
+# Your browser downloads <code>ferricphp.wasm</code> and this trimmed MediaWiki SQLite bundle once.
 # A '''Service Worker''' intercepts page navigations, CSS/JS loads, and form submissions under the iframe scope.
 # Static files are served directly from memory; PHP requests are forwarded to a '''Web Worker''' running FerricPHP's Rust PHP 8.5 VM over Emscripten MEMFS.
 # MediaWiki queries its embedded '''SQLite3''' database, renders wikitext to HTML, and streams the HTTP response back into the iframe.

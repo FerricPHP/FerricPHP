@@ -55,7 +55,7 @@ fn main() {
     if !includes.iter().any(|d| d.join("httpd.h").is_file()) {
         println!(
             "cargo:warning=httpd headers not found (install apache2-dev / set APXS): \
-             libphprust_apache2.so will not contain the Apache module"
+             libferricphp_apache2.so will not contain the Apache module"
         );
         return;
     }

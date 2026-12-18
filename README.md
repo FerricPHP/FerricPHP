@@ -5,7 +5,7 @@
 - **Conformance:** **22,161 / 22,161** in-scope `php-src` `.phpt` tests passing (**0 failures, 0 warnings**), plus **5,629** Rust workspace unit/integration tests across 218 binaries — recorded in [18-DEC-2026.full-test-run.log](18-DEC-2026.full-test-run.log).
 - **Script speed (no JIT):** **0.978× C PHP 8.5.13** total wall & CPU time across 291 benchmarks (`perf/bench/timing.py`, 243/291 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
 - **Real applications (25 WordPress & MediaWiki pages):** **1.30× C** first request (**1.12×** vs C without JIT) and **1.75× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.37× / 0.99× C**).
-- **WebAssembly:** compiles to `site/wasm/buzz-rust-php.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
+- **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
 
 | Benchmark suite (18 Dec 2026, `c52da1f6c`) | C PHP 8.5.13 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
 | --- | --- | --- | --- |
@@ -299,5 +299,5 @@ and its Disboard listing carries the invite:
 
 Many agents build concurrently on one machine, so `.cargo/config.toml` caps `cargo` at 6
 jobs, every oracle `php` invocation passes `-d memory_limit=1G`, and the `php` binary caps its
-own address space (at the larger of 4 GiB and 75% of RAM plus swap; `PHPRUST_MAX_AS_MB`
+own address space (at the larger of 4 GiB and 75% of RAM plus swap; `FERRICPHP_MAX_AS_MB`
 overrides it). See the "Resource limits" section of CLAUDE.md.

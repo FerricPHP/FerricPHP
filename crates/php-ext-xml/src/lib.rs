@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/libxml`, `ext/xml` and `ext/xmlwriter` for the phprust VM: binds
+//! `ext/libxml`, `ext/xml` and `ext/xmlwriter` for the FerricPHP VM: binds
 //! the `php-libxml` library through the `php_vm::ext` extension API.
 //!
 //! * [`libxml`] — the `libxml_*()` functions, `LibXMLError`, the `LIBXML_*`

@@ -209,8 +209,10 @@ static const command_rec php_dir_cmds[] = {
     AP_INIT_TAKE2("php_admin_value", php_admin_value_hnd, NULL, ACCESS_CONF | RSRC_CONF, "PHP Value Modifier (Admin)"),
     AP_INIT_TAKE2("php_admin_flag", php_admin_flag_hnd, NULL, ACCESS_CONF | RSRC_CONF, "PHP Flag Modifier (Admin)"),
     AP_INIT_TAKE1("PHPINIDir", php_ini_dir_hnd, NULL, RSRC_CONF, "Directory containing the php.ini file"),
-    AP_INIT_FLAG("PhpRustAllowThreads", php_allow_threads_hnd, NULL, RSRC_CONF,
+    AP_INIT_FLAG("FerricPhpAllowThreads", php_allow_threads_hnd, NULL, RSRC_CONF,
                  "Allow loading under a threaded MPM (requests are serialised per process)"),
+    AP_INIT_FLAG("PhpRustAllowThreads", php_allow_threads_hnd, NULL, RSRC_CONF,
+                 "Deprecated alias for FerricPhpAllowThreads"),
     {NULL}
 };
 
@@ -552,8 +554,8 @@ static int php_post_config(apr_pool_t *pconf, apr_pool_t *plog, apr_pool_t *ptem
     }
     if (threaded != AP_MPMQ_NOT_SUPPORTED && !phprs_allow_threads) {
         ap_log_error(APLOG_MARK, APLOG_CRIT, 0, s,
-                     "Apache is running a threaded MPM, but the phprust PHP module is not thread-safe: "
-                     "use mpm_prefork, or set \"PhpRustAllowThreads On\" to serialise PHP requests "
+                     "Apache is running a threaded MPM, but the FerricPHP module is not thread-safe: "
+                     "use mpm_prefork, or set \"FerricPhpAllowThreads On\" to serialise PHP requests "
                      "within each process (one PHP request at a time per child)");
         return DONE;
     }

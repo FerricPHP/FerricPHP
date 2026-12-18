@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// End-to-end Node.js smoke test for buzz-rust-php.wasm:
+// End-to-end Node.js smoke test for ferricphp.wasm:
 //   1. Evaluates PHP (version, SQLite3/PDO, PCRE2, HTML5 DOM)
 //   2. Unpacks site/bundles/wordpress.tar.gz into MEMFS and renders /
 //   3. Unpacks site/bundles/mediawiki.tar.gz into MEMFS and renders Main_Page
@@ -10,11 +10,11 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const wasmJs = path.join(root, 'site', 'wasm', 'buzz-rust-php.js');
+const wasmJs = path.join(root, 'site', 'wasm', 'ferricphp.js');
 const wpBundle = path.join(root, 'site', 'bundles', 'wordpress.tar.gz');
 const mwBundle = path.join(root, 'site', 'bundles', 'mediawiki.tar.gz');
 
-const createBuzzPhp = require(wasmJs);
+const createFerricPhp = require(wasmJs);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -91,7 +91,7 @@ function untarGz(FS, gzPath, destRoot) {
   return files;
 }
 
-const mod = await createBuzzPhp({ print: () => {}, printErr: (s) => console.error('[wasm]', s) });
+const mod = await createFerricPhp({ print: () => {}, printErr: (s) => console.error('[wasm]', s) });
 mod._php_wasm_init();
 mkdirp(mod.FS, '/www');
 mkdirp(mod.FS, '/tmp');

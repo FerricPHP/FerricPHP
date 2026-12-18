@@ -1,7 +1,7 @@
 [package]
 name = "php-ext-simplexml"
 autotests = false
-description = "ext/simplexml binding for the phprust VM"
+description = "ext/simplexml binding for the FerricPHP VM"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

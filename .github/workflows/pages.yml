@@ -14,6 +14,9 @@ on:
       - 'scripts/generate-site-data.py'
       - '*-2026.full-test-run.log'
       - '.github/workflows/pages.yml'
+  schedule:
+    # Rebuild & redeploy the website and ferricphp.wasm once per day (03:00 UTC)
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -66,13 +69,13 @@ jobs:
       - name: Generate benchmark data from committed full-test-run logs
         run: python3 scripts/generate-site-data.py site/data/benchmarks.json
 
-      - name: Build stripped buzz-rust-php.wasm
+      - name: Build stripped ferricphp.wasm
         run: bash scripts/build-wasm.sh site/wasm
 
       - name: Build trimmed SQLite WordPress & MediaWiki bundles
         run: bash scripts/build-wasm-apps.sh site/bundles
 
-      - name: Smoke test buzz-rust-php.wasm in Node.js
+      - name: Smoke test ferricphp.wasm in Node.js
         run: "${EMSDK_NODE:-node}" scripts/test-wasm.mjs
 
       - name: Setup GitHub Pages

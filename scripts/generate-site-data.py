@@ -192,7 +192,7 @@ def main():
 
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
     payload = {
-        "repo": "davidbuzz/buzzs-rust-php-project",
+        "repo": "FerricPHP/FerricPHP",
         "latest": latest,
         "history": [
             {

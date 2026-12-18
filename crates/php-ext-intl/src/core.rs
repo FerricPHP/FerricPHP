@@ -489,7 +489,7 @@ pub(crate) fn not_implemented(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = active_function(vm).unwrap_or_else(|| a.func_name());
     Err(vm.throw(
         "Error",
-        &format!("{name}() is not implemented in phprust yet"),
+        &format!("{name}() is not implemented in FerricPHP yet"),
     ))
 }
 

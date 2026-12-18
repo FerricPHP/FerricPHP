@@ -1,6 +1,6 @@
 [package]
 name = "php-ext-xml"
-description = "ext/libxml, ext/xml and ext/xmlwriter bindings for the phprust VM"
+description = "ext/libxml, ext/xml and ext/xmlwriter bindings for the FerricPHP VM"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

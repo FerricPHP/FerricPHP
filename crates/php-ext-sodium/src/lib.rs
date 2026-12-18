@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/sodium` for the phprust VM: binds the `php-sodium` library (the
+//! `ext/sodium` for the FerricPHP VM: binds the `php-sodium` library (the
 //! system libsodium) through the `php_vm::ext` extension API.
 //!
 //! Every `sodium_*` function, the `SODIUM_*` constants and the

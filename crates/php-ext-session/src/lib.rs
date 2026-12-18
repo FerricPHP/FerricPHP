@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/session` bindings for the phprust VM.
+//! `ext/session` bindings for the FerricPHP VM.
 //!
 //! The session semantics live in the `php-session` library; this crate
 //! implements its [`php_session::SessionHost`] over the VM ([`host`]) and

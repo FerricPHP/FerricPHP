@@ -6,7 +6,7 @@
 //            Dmitry Stogov <dmitry@php.net>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
-//! `ext/opcache` for the phprust VM: binds the `php-opcache` library
+//! `ext/opcache` for the FerricPHP VM: binds the `php-opcache` library
 //! through the `php_vm::ext` extension API.
 //!
 //! ref: `ext/opcache/zend_accelerator_module.c`, ext/opcache/ZendAccelerator.c,

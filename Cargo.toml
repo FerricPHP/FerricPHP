@@ -131,7 +131,7 @@ missing_panics_doc = "allow"
 lto = "fat"
 codegen-units = 1
 
-# Stripped, size-optimised WebAssembly release profile (`buzz-rust-php.wasm`).
+# Stripped, size-optimised WebAssembly release profile (`ferricphp.wasm`).
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"

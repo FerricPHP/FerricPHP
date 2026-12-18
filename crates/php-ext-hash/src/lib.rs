@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/hash` for the phprust VM: binds the `php-hash` library through the
+//! `ext/hash` for the FerricPHP VM: binds the `php-hash` library through the
 //! `php_vm::ext` extension API.
 //!
 //! * `hash()`, `hash_file()`, `hash_hmac()`, `hash_hmac_file()`,

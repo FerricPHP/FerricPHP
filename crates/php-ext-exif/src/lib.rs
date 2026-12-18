@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `ext/exif` and the image functions of `ext/standard` (`image.c`,
-//! `iptc.c`) for the phprust VM.
+//! `iptc.c`) for the FerricPHP VM.
 //!
 //! The parsing lives in the `php-exif` library; this crate translates PHP
 //! arguments, opens files through the stream layer (`php-ext-streams`),

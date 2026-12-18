@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/intl` for the phprust VM: binds the `php-intl` ICU library through
+//! `ext/intl` for the FerricPHP VM: binds the `php-intl` ICU library through
 //! the `php_vm::ext` extension API.
 //!
 //! The class, method and function declarations come from the php-src

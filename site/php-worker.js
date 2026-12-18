@@ -1,6 +1,6 @@
-// Dedicated Web Worker hosting buzz-rust-php.wasm + Emscripten MEMFS.
+// Dedicated Web Worker hosting ferricphp.wasm + Emscripten MEMFS.
 // Supports:
-//   - init: loads wasm/buzz-rust-php.js + .wasm and pre-warms the Rust PHP VM
+//   - init: loads wasm/ferricphp.js + .wasm and pre-warms the Rust PHP VM
 //   - mount: lazily downloads & unpacks bundles/<app>.tar.gz into MEMFS (/www/<app>)
 //   - eval: runs inline PHP snippets directly
 //   - request: handles full HTTP requests forwarded from the Service Worker
@@ -40,9 +40,9 @@ function postStatus(phase, detail) {
 
 async function ensureWasm() {
   if (mod) return mod;
-  postStatus('loading-wasm', 'Downloading & compiling buzz-rust-php.wasm…');
-  importScripts('./wasm/buzz-rust-php.js');
-  mod = await createBuzzPhp({
+  postStatus('loading-wasm', 'Downloading & compiling ferricphp.wasm…');
+  importScripts('./wasm/ferricphp.js');
+  mod = await createFerricPhp({
     locateFile: (p) => `./wasm/${p}`,
     print: () => {},
     printErr: (txt) => self.postMessage({ type: 'log', text: `[wasm] ${txt}` }),
@@ -50,7 +50,7 @@ async function ensureWasm() {
   mod._php_wasm_init();
   try { mod.FS.mkdir('/www'); } catch (_) {}
   try { mod.FS.mkdir('/tmp'); } catch (_) {}
-  postStatus('ready', 'buzz-rust-php.wasm ready');
+  postStatus('ready', 'ferricphp.wasm ready');
   return mod;
 }
 
@@ -212,7 +212,7 @@ function storeSetCookies(app, respHeaders) {
 }
 
 function handleAppRequest(msg) {
-  const mountPrefix = msg.mountPrefix; // e.g. "/buzzs-rust-php-project/wasm-app/"
+  const mountPrefix = msg.mountPrefix; // e.g. "/FerricPHP/wasm-app/"
   const rel = msg.pathname.slice(mountPrefix.length); // e.g. "wordpress/wp-includes/..."
   const slash = rel.indexOf('/');
   const app = slash === -1 ? rel : rel.slice(0, slash);

@@ -6,10 +6,11 @@
 /// instead of exhausting the machine's memory. C PHP has no such cap:
 /// `memory_limit` bounds the script's own allocations here as there, this
 /// only guards what allocates outside the request heap (libgmp, libxml2,
-/// ...). The cap is [`address_space_cap`]: `PHPRUST_MAX_AS_MB` when set,
-/// else adapted to the machine.
+/// ...). The cap is [`address_space_cap`]: `FERRICPHP_MAX_AS_MB` (or legacy
+/// `PHPRUST_MAX_AS_MB`) when set, else adapted to the machine.
 pub(crate) fn limit_memory() {
-    let override_mb = std::env::var("PHPRUST_MAX_AS_MB")
+    let override_mb = std::env::var("FERRICPHP_MAX_AS_MB")
+        .or_else(|_| std::env::var("PHPRUST_MAX_AS_MB"))
         .ok()
         .and_then(|v| v.parse().ok());
     let meminfo = std::fs::read("/proc/meminfo").ok();
