@@ -568,7 +568,7 @@ pub fn print_info(
             });
             p.print("\" alt=\"PHP logo\" /></a>");
             p.print(format!(
-                "<h1 class=\"p\">PHP Version {}</h1>\n",
+                "<h1 class=\"p\">FerricPHP Version {}</h1>\n",
                 src.php_version
             ));
         }
