@@ -701,16 +701,17 @@ however much faster its paths have become.
 
 To avoid chasing low-ROI structural changes while user-experienced performance is still above C on cached WordPress/MediaWiki pages, the remaining open items in this spec are split into two buckets (scheduled in `TODO.md` §A):
 
-- **Active / High-ROI (Track 1 — exceed C on WordPress/MediaWiki & `timing.py`):**
-  - Top WordPress cached own-instruction bottlenecks (`5268a6ec4`): `free_array_with` (16.8M) + `ZArray::separate` (7.5M), call/return/dispatch (`LeaveFast` + `zend_leave_resume_cvs` 12.7M, `DoFcall` 5.6M, `DoIcall` 3.8M, `SendVarEx` 3.0M) + L1i misses (2.52× C), dim/foreach ops (`IssetIsemptyDim`/`FetchDim` 15.0M, `FeFetchR` 8.0M, `insert_sym_if_not_ref` 4.9M), and hot builtins (`in_array_identical` 3.6M, `Scanner::scan` 3.3M).
-  - Step 2b-B/C (`#17–21`) where deleting legacy `Frame`/`FrameStack` and migrating hot builtins directly onto `ExecuteData` reduces call cost or code size.
-  - Opcache cross-block CFG/SSA/SCCP passes (where they cut executed instructions on WordPress/MediaWiki).
-  - Slow `ops/*.php` loops (`269/408` dynamic ops `>= 1.10× C`, total `1.023× C`).
+- **Active / High-ROI (Track 1 — exceed C on WordPress/MediaWiki & `timing.py`, no JIT):**
+  1. **True recursive `IS_ARRAY_IMMUTABLE`** (constant/literal arrays with `IS_TYPE_REFCOUNTED = 0`, including nested constant arrays): attacks `+16.6M Ir` arrays + GC gap.
+  2. **Step 2b-B/C on remaining WP-hot builtins**: migrate WP-hot `builtins (other)` (`+18.4M Ir`) directly onto `ExecuteData` and delete remaining legacy `Frame`/`FrameStack` overhead.
+  3. **Cross-block opcache optimizer (CFG/SSA/SCCP) + superinstructions**: fuse WordPress's dominant 2–3 opcode sequences + cross-block const/type propagation & DCE (`+48.9M Ir` VM gap).
+  4. **PGO + BOLT / hot-code layout** (`Smaller #2`): slash `2.52×` L1i misses & `4.85×` iTLB misses (~35–55 Mcycles on WP cached).
 - **Parked / Low-ROI (revisit only after Track 1 exceeds C):**
-  - **Step 5** (`zend_object`, `zend_class_entry` raw pointers): objects are 0.9% of the WP cached gap (`6.0M` Ir) and `ObjectData` is already shrunk to 64B.
+  - **The JIT (`ext/opcache/jit` port)**: explicitly parked per owner decision (18 Dec); Track 1 beats C in the interpreter + optimizer + PGO.
+  - **Step 5** (`zend_object`, `zend_class_entry` raw pointers): objects are 1.0% of the WP cached gap (`6.0M` Ir) and `ObjectData` is already shrunk to 64B.
   - **Step 6** (`zend_reference` borrow-state word) & **Step 7** (pointer-only run-time cache entries) & **2b-E** (`OpArray` exact C fields): structural purity, not top WP bottlenecks.
   - **`zend_array` (40B vs C's 56B)** and **Step 1 inline short-string refcount (`<= 7B`)**: our representation is smaller/faster than C's.
-  - **Remaining 10/212 rare opcodes** & **JIT (`ext/opcache/jit` port)**: deferred until interpreter + optimizer exceed C on app workloads.
+  - **Remaining 10/212 rare opcodes**.
 
 ## The steps: worst first
 

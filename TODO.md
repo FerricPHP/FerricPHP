@@ -5,17 +5,20 @@ The single priority-ordered work queue for the entire project, listing only unfi
 Status: [ ] open · [~] in progress · [-] blocked/awaiting.
 Last updated 18 Dec 2026.
 
-## A. Current Steering Priority (Track 1: Exceed C on user-experienced performance)
+## A. Current Steering Priority (Track 1: Exceed C on user-experienced performance, no JIT)
 
-**Active rule (owner, 18 Dec):** Stay on Track 1 until user-experienced performance (WordPress / MediaWiki cached & uncached pages, plus `perf/bench/timing.py`) **exceeds C PHP** (`< 1.00× C`). Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
+**Active rule (owner, 18 Dec):** Stay on Track 1 until user-experienced performance (WordPress / MediaWiki cached & uncached pages, plus `perf/bench/timing.py`) **exceeds C PHP** (`< 1.00× C`) — **without a JIT compiler**. Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
 
-- [~] **WordPress & MediaWiki cached request gap** (`apps/wordpress/home` cached on `5268a6ec4`: **328.4M vs 235.8M Ir = 1.39× C**, `perf stat` **283.0 Mcycles = 1.66× C**, L1i misses **2.52× C**; uncached already **0.99× C**). Top measured own-instruction gaps to attack in order (full profile log in `ALIGNING_DATA.md`):
-  1. `free_array_with` (**16.8M Ir**, 5.1% of WP) + `ZArray::separate` (**7.5M Ir**) = **24.3M Ir**.
-  2. Call/return & dispatch (`LeaveFast` + `zend_leave_resume_cvs` **12.7M**, `DoFcall` **5.6M**, `DoIcall` **3.8M**, `SendVarEx` **3.0M**) + L1i cache footprint (`2.52× C` misses; hot `tc::` `260 KB`).
-  3. Dim & foreach ops (`IssetIsemptyDim` + `FetchDim` **15.0M**, `FeFetchR` **8.0M**, `insert_sym_if_not_ref` **4.9M**).
-  4. Hot app builtins (`in_array_identical` **3.6M**, `php_json::Scanner::scan` **3.3M**).
-  5. Cross-block opcache optimizer passes (CFG/SSA/SCCP) and deleting remaining legacy `Frame`/`FrameStack` (`ALIGNING_DATA.md` 2b-B/C) where they shrink hot-path code or call cost.
-- [~] **`perf/bench/timing.py` script & op loops** (`5268a6ec4`: **1.023× C wall / 1.024× cpu** over 298 scripts; `269/408` dynamic slow ops `>= 1.10× C`): drive total below `1.00× C` and push slow ops toward `0.5×–1.0× C` (Wave 15 in progress).
+### Ordered Track 1 Workpieces (to exceed C on cached WordPress/MediaWiki):
+
+1. [~] **True recursive `IS_ARRAY_IMMUTABLE`** (constant/literal arrays with `IS_TYPE_REFCOUNTED = 0`, including nested constant arrays): eliminates refcount churn, copies, destroys, and GC root buffering on WordPress's huge constant/config arrays (attacks the `+16.6M Ir` arrays + GC gap on `apps/wordpress/home` cached).
+2. [ ] **Finish Step 2b-B/C on remaining WP-hot builtins**: migrate the hottest WordPress cached `builtins (other)` (`+18.4M Ir` gap) directly onto `ExecuteData` / zero-`Args` handlers and cut remaining `Frame`/`FrameStack` overhead.
+3. [ ] **Cross-block opcache optimizer (CFG/SSA/SCCP) + superinstructions**: cross-block constant/type propagation & DCE plus fusing WordPress's dominant 2–3 opcode sequences (e.g., `ISSET_ISEMPTY_DIM+JMPZ`, `FETCH_DIM_R+FETCH_DIM_R`, `INIT_FCALL+SEND+DO_ICALL`) so we execute **fewer opcodes than C** on the same PHP code (attacks the `+48.9M Ir` VM gap).
+4. [ ] **PGO + BOLT / hot-code layout** (`ALIGNING_DATA.md` Smaller #2): profile-guided compilation + hot-section packing to slash our `2.52×` L1i misses (`14.55M` vs `5.77M`) and `4.85×` iTLB misses (`128k` vs `26.4k`) and recover IPC from `1.13` toward C's `1.37`+ (~35–55 Mcycles on WP cached).
+
+### Secondary Track 1 outliers (after/alongside the 4 workpieces):
+
+- [~] **`perf/bench/timing.py` script & op loops** (`5268a6ec4`: **1.023× C wall / 1.024× cpu** over 298 scripts; Wave 15 benchmark running): keep total `< 1.00× C` and push slow ops toward `0.5×–1.0× C`.
 - [ ] **Real-world builtin outliers** (non-benchmark slowdowns):
   - `unserialize()` about **5.3× C** (25 Nov): two-pass node tree — rethink representation before micro-fixing.
   - `get_browser()` about **30× C** (`1.1 s` vs `0.03 s` release on test `browscap.ini`, `php-stdmisc` browscap matching; causes `gh12621.phpt` timeout in debug runs).
