@@ -1189,6 +1189,59 @@ impl ZStr {
     /// `needle_bits`; when `INLINE_SHORT` is true, `needle_w0` and `needle_w1`
     /// are the first two 8-byte words at `needle_ptr` (which is at least 16
     /// bytes, zero-padded).
+    #[cold]
+    #[inline(never)]
+    unsafe fn eq_heap_tail_cold(hdr: *const u8, needle_ptr: *const u8, needle_len: usize) -> bool {
+        // SAFETY: caller verified `len == needle_len > 16` and both buffers hold `needle_len` bytes.
+        unsafe {
+            std::slice::from_raw_parts(hdr.add(HDR + 16), needle_len - 16)
+                == std::slice::from_raw_parts(needle_ptr.add(16), needle_len - 16)
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) unsafe fn eq_heap_word_fast_le8(
+        word: usize,
+        needle_bits: usize,
+        needle_len: usize,
+        needle_w0: u64,
+    ) -> bool {
+        if word == needle_bits {
+            return true;
+        }
+        if INLINE_SHORT && word & TAG_INLINE != 0 {
+            return false;
+        }
+        let hdr = (word & !TAG_MASK) as *const u8;
+        // SAFETY: non-inline `ZStr` word points to a valid zero-padded block header.
+        unsafe {
+            rd64(hdr.add(OFF_LEN)) as usize == needle_len && rd64(hdr.add(HDR)) == needle_w0
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) unsafe fn eq_heap_word_fast_le16(
+        word: usize,
+        needle_bits: usize,
+        needle_len: usize,
+        needle_w0: u64,
+        needle_w1: u64,
+    ) -> bool {
+        if word == needle_bits {
+            return true;
+        }
+        if INLINE_SHORT && word & TAG_INLINE != 0 {
+            return false;
+        }
+        let hdr = (word & !TAG_MASK) as *const u8;
+        // SAFETY: non-inline `ZStr` word points to a valid zero-padded block header.
+        unsafe {
+            rd64(hdr.add(OFF_LEN)) as usize == needle_len
+                && rd64(hdr.add(HDR)) == needle_w0
+                && rd64(hdr.add(HDR + 8)) == needle_w1
+        }
+    }
+
     #[inline(always)]
     pub(crate) unsafe fn eq_heap_word_fast(
         word: usize,
@@ -1226,8 +1279,7 @@ impl ZStr {
                 if needle_len <= 16 {
                     return true;
                 }
-                std::slice::from_raw_parts(hdr.add(HDR + 16), needle_len - 16)
-                    == std::slice::from_raw_parts(needle_ptr.add(16), needle_len - 16)
+                Self::eq_heap_tail_cold(hdr, needle_ptr, needle_len)
             } else {
                 std::slice::from_raw_parts(hdr.add(HDR), len)
                     == std::slice::from_raw_parts(needle_ptr, needle_len)

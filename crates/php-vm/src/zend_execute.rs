@@ -13536,6 +13536,21 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_keys" => zend_icall_array_keys,
         b"array_values" => zend_icall_array_values,
         b"array_merge" => zend_icall_array_merge,
+        b"array_is_list" => zend_icall_array_is_list,
+        b"array_first" => zend_icall_array_edge::<0>,
+        b"array_last" => zend_icall_array_edge::<1>,
+        b"array_key_first" => zend_icall_array_edge::<2>,
+        b"array_key_last" => zend_icall_array_edge::<3>,
+        b"array_slice" => zend_icall_array_slice,
+        b"array_pad" => zend_icall_array_pad,
+        b"array_reverse" => zend_icall_array_reverse,
+        b"array_replace" => zend_icall_array_replace,
+        b"array_flip" => zend_icall_array_flip,
+        b"array_column" => zend_icall_array_column,
+        b"array_diff_key" => zend_icall_array_setop::<0>,
+        b"array_intersect_key" => zend_icall_array_setop::<1>,
+        b"array_diff_assoc" => zend_icall_array_setop::<2>,
+        b"array_intersect_assoc" => zend_icall_array_setop::<3>,
         b"key_exists" | b"array_key_exists" => zend_icall_key_exists,
         b"strcmp" => zend_icall_strcmp,
         b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => zend_icall_float2,
@@ -13808,12 +13823,342 @@ unsafe fn zend_icall_array_values(
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 if a.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(vm.check_interrupt().map(|()| Value::empty_array()));
+                    return Some(icall_finish(vm, Value::empty_array()));
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::basic::array_values(a));
                     Vm::free_icall_slots(slots, 1);
-                    return Some(vm.check_interrupt().map(|()| res));
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_is_list(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            if let Some(a) = (*zval_deref(slots)).as_array() {
+                let res = php_stdarr::basic::array_is_list(a);
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, Value::Bool(res)));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `array_first` (0), `array_last` (1),
+/// `array_key_first` (2), `array_key_last` (3).
+unsafe fn zend_icall_array_edge<const WHICH: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            if let Some(a) = (*zval_deref(slots)).as_array() {
+                let res = match WHICH {
+                    0 => php_stdarr::basic::array_first(a),
+                    1 => php_stdarr::basic::array_last(a),
+                    2 => php_stdarr::basic::array_key_first(a),
+                    _ => php_stdarr::basic::array_key_last(a),
+                };
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, res));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_slice(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected((2..=4).contains(&n)) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::ARRAY && (*p1).ty() == ty::LONG {
+                let a = &*p0.cast::<php_runtime::ZArray>();
+                let offset = ptr::read(p1.cast::<i64>());
+                let mut ok = true;
+                let length = if n >= 3 {
+                    let p2 = zval_deref(slots.add(2));
+                    match (*p2).ty() {
+                        ty::LONG => Some(ptr::read(p2.cast::<i64>())),
+                        ty::NULL | ty::UNDEF => None,
+                        _ => {
+                            ok = false;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let preserve = if ok && n == 4 {
+                    let p3 = zval_deref(slots.add(3));
+                    match (*p3).ty() {
+                        ty::FALSE => false,
+                        ty::TRUE => true,
+                        _ => {
+                            ok = false;
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                if ok
+                    && (a.is_empty()
+                        || php_memlimit::would_fit(
+                            a.len().saturating_mul(256).saturating_add(1 << 16),
+                        ))
+                {
+                    let res = Value::Array(php_stdarr::basic::array_slice(
+                        a, offset, length, preserve,
+                    ));
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_pad(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 3) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            let p2 = &*slots.add(2);
+            if (*p0).ty() == ty::ARRAY && (*p1).ty() == ty::LONG && !p2.is_reference() {
+                let a = &*p0.cast::<php_runtime::ZArray>();
+                let size = ptr::read(p1.cast::<i64>());
+                let abs = size.unsigned_abs();
+                if abs <= 4096
+                    && (abs == 0
+                        || php_memlimit::would_fit(
+                            (abs as usize).saturating_mul(256).saturating_add(1 << 16),
+                        ))
+                {
+                    if let Ok(arr) = php_stdarr::basic::array_pad(a, size, p2) {
+                        Vm::free_icall_slots(slots, 3);
+                        return Some(icall_finish(vm, Value::Array(arr)));
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_reverse(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1 || n == 2) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::ARRAY {
+                let preserve = if n == 2 {
+                    match (*zval_deref(slots.add(1))).ty() {
+                        ty::FALSE => Some(false),
+                        ty::TRUE => Some(true),
+                        _ => None,
+                    }
+                } else {
+                    Some(false)
+                };
+                if let Some(preserve) = preserve {
+                    let a = &*p0.cast::<php_runtime::ZArray>();
+                    if a.is_empty()
+                        || php_memlimit::would_fit(
+                            a.len().saturating_mul(256).saturating_add(1 << 16),
+                        )
+                    {
+                        let res = Value::Array(php_stdarr::basic::array_reverse(a, preserve));
+                        Vm::free_icall_slots(slots, n);
+                        return Some(icall_finish(vm, res));
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_replace(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::ARRAY && (*p1).ty() == ty::ARRAY {
+                let a0 = &*p0.cast::<php_runtime::ZArray>();
+                let a1 = &*p1.cast::<php_runtime::ZArray>();
+                let len = a0.len().saturating_add(a1.len());
+                if len == 0
+                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
+                {
+                    let res = Value::Array(php_stdarr::merge::array_replace_tables(
+                        a0,
+                        &[a1.table()],
+                    ));
+                    Vm::free_icall_slots(slots, 2);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        } else if n == 3 {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            let p2 = zval_deref(slots.add(2));
+            if (*p0).ty() == ty::ARRAY && (*p1).ty() == ty::ARRAY && (*p2).ty() == ty::ARRAY {
+                let a0 = &*p0.cast::<php_runtime::ZArray>();
+                let a1 = &*p1.cast::<php_runtime::ZArray>();
+                let a2 = &*p2.cast::<php_runtime::ZArray>();
+                let len = a0.len().saturating_add(a1.len()).saturating_add(a2.len());
+                if len == 0
+                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
+                {
+                    let res = Value::Array(php_stdarr::merge::array_replace_tables(
+                        a0,
+                        &[a1.table(), a2.table()],
+                    ));
+                    Vm::free_icall_slots(slots, 3);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_flip(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            if let Some(a) = (*zval_deref(slots)).as_array() {
+                if a.is_empty() {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::empty_array()));
+                }
+                if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
+                    let mut ctx = php_runtime::CollectingContext::new();
+                    if let Ok(arr) = php_stdarr::basic::array_flip(&mut ctx, a) {
+                        if ctx.diagnostics.is_empty() {
+                            Vm::free_icall_slots(slots, 1);
+                            return Some(icall_finish(vm, Value::Array(arr)));
+                        }
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_array_column(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2 || (n == 3 && (*zval_deref(slots.add(2))).is_null()))
+        {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::ARRAY {
+                let col_key = match (*p1).ty() {
+                    ty::STRING => Some(Some(php_runtime::ArrayKey::from_zstr(&*p1.cast::<ZStr>()))),
+                    ty::LONG => Some(Some(php_runtime::ArrayKey::Int(ptr::read(p1.cast::<i64>())))),
+                    ty::NULL | ty::UNDEF => Some(None),
+                    _ => None,
+                };
+                if let Some(col_key) = col_key {
+                    let a = &*p0.cast::<php_runtime::ZArray>();
+                    if a.is_empty()
+                        || php_memlimit::would_fit(
+                            a.len().saturating_mul(256).saturating_add(1 << 16),
+                        )
+                    {
+                        if let Some(arr) =
+                            php_stdarr::basic::array_column_plain(a, col_key.as_ref())
+                        {
+                            Vm::free_icall_slots(slots, n);
+                            return Some(icall_finish(vm, Value::Array(arr)));
+                        }
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `array_diff_key` (0),
+/// `array_intersect_key` (1), `array_diff_assoc` (2), `array_intersect_assoc` (3).
+unsafe fn zend_icall_array_setop<const WHICH: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2) {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            if v0.ty() == ty::ARRAY && v1.ty() == ty::ARRAY {
+                let len = v0.as_array().map_or(0, |a| a.len());
+                if len == 0
+                    || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
+                {
+                    let res = match WHICH {
+                        0 => php_stdarr::setops::key_set_plain(&[v0, v1], false),
+                        1 => php_stdarr::setops::key_set_plain(&[v0, v1], true),
+                        2 => php_stdarr::setops::assoc_set_plain(&[v0, v1], false),
+                        _ => php_stdarr::setops::assoc_set_plain(&[v0, v1], true),
+                    };
+                    if let Some(arr) = res {
+                        Vm::free_icall_slots(slots, 2);
+                        return Some(icall_finish(vm, Value::Array(arr)));
+                    }
                 }
             }
         }
@@ -13840,7 +14185,7 @@ unsafe fn zend_icall_array_merge(
                 {
                     if let Some(res) = crate::direct::arrays::array_merge(vm, &[v0, v1]) {
                         Vm::free_icall_slots(slots, 2);
-                        return Some(vm.check_interrupt().map(|()| res));
+                        return Some(icall_finish(vm, res));
                     }
                 }
             }
@@ -13865,7 +14210,7 @@ unsafe fn zend_icall_array_merge(
                 let slice = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
                 if let Some(res) = crate::direct::arrays::array_merge(vm, slice) {
                     Vm::free_icall_slots(slots, n);
-                    return Some(vm.check_interrupt().map(|()| res));
+                    return Some(icall_finish(vm, res));
                 }
             }
         }
@@ -14012,6 +14357,20 @@ unsafe fn zend_icall_direct_fn(
                 if !v0.is_reference() && flf_budget_ok(&[v0]) {
                     if let Some(res) = df(vm, &[v0]) {
                         Vm::free_icall_slots(slots, 1);
+                        return Some(icall_finish(vm, res));
+                    }
+                }
+            } else if n == 3 {
+                let v0 = &*slots;
+                let v1 = &*slots.add(1);
+                let v2 = &*slots.add(2);
+                if !v0.is_reference()
+                    && !v1.is_reference()
+                    && !v2.is_reference()
+                    && flf_budget_ok(&[v0, v1, v2])
+                {
+                    if let Some(res) = df(vm, &[v0, v1, v2]) {
+                        Vm::free_icall_slots(slots, 3);
                         return Some(icall_finish(vm, res));
                     }
                 }
@@ -22361,8 +22720,11 @@ pub const FLF_FUNCTIONS: [(&str, u8); 37] = [
 /// [`flf_copy_path`] when coercion, autoloading, hooks, errors, or OOM apply.
 type FlfHandler = unsafe fn(&mut Vm, *const Value, *const Value, *const Value) -> Option<Value>;
 
-#[inline]
+#[inline(always)]
 fn flf_budget_ok(args: &[&Value]) -> bool {
+    if php_memlimit::is_unlimited() {
+        return true;
+    }
     let mut budget = 0usize;
     for v in args {
         let t = v.ty();

@@ -64,7 +64,7 @@
 use crate::hint::unexpected;
 use crate::numeric::handle_numeric_str;
 use crate::string::{self, ZStr};
-use crate::value::{addref_raw, addref_raw_n, drop_raw, ty, Slot, Value};
+use crate::value::{addref_raw_n, drop_raw, ty, Slot, Value};
 #[allow(unused_imports)]
 use crate::value::{Kind, KindMut, Owned};
 use std::alloc::{self, Layout};
@@ -1833,6 +1833,27 @@ impl HashTable {
         None
     }
 
+    /// Like [`Self::insert_str_raw`], borrowing `s` so replacing an existing
+    /// entry avoids cloning the key string.
+    #[inline]
+    pub fn insert_str_raw_ref(&mut self, s: &ZStr, value: Value) -> Option<Value> {
+        let h = str_h(s);
+        if self.flags & PACKED != 0 {
+            self.ensure_hash();
+            // SAFETY: packed table contained no string keys.
+            unsafe { self.append_str(s.clone(), h, value) };
+            return None;
+        }
+        let b = self.find_str(s, h);
+        if !b.is_null() {
+            // SAFETY: a found bucket is live.
+            return unsafe { (*b).val.replace(value) };
+        }
+        // SAFETY: key is absent.
+        unsafe { self.append_str(s.clone(), h, value) };
+        None
+    }
+
     /// `zend_hash_index_lookup` / `zend_hash_index_add_empty_element`:
     /// returns a raw pointer to the slot for integer key `k`, inserting
     /// `Value::Null` when absent.
@@ -2674,6 +2695,52 @@ impl HashTable {
         ZArray::from_table(t)
     }
 
+    /// Pads a hole-free packed table to `size` elements with copies of `value`
+    /// (`array_pad`), using a single allocation, raw copy, and a single bulk
+    /// refcount increment for the pad value.
+    #[must_use]
+    pub fn pad_packed(&self, size: usize, pad_left: bool, value: &Value) -> ZArray {
+        debug_assert!(self.is_packed() && self.is_without_holes());
+        let len = self.used as usize;
+        debug_assert!(size > len);
+        let pads = size - len;
+        let mut t = HashTable::new();
+        t.packed_resize(size_for(size));
+        // SAFETY: `t` has room for `size` packed slots; `self` has `len` live
+        // packed slots.
+        unsafe {
+            let base = t.data.as_ptr();
+            let (src_dst, pad_dst) = if pad_left {
+                (base.add(pads * 16), base)
+            } else {
+                (base, base.add(len * 16))
+            };
+            let self_leaf = self.flags & IMMUTABLE_LEAF != 0;
+            if len > 0 {
+                if self_leaf {
+                    ptr::copy_nonoverlapping(self.data.as_ptr(), src_dst, len * 16);
+                } else {
+                    dup_packed_elements(self.data.as_ptr(), src_dst, len, self);
+                }
+            }
+            let val_leaf = !value.is_refcounted();
+            if !val_leaf {
+                addref_raw_n(ptr::from_ref(value).cast::<u8>(), pads as u32);
+            }
+            let pad_slots = pad_dst.cast::<Value>();
+            for i in 0..pads {
+                pad_slots.add(i).write(ptr::read(value));
+            }
+            if self_leaf && val_leaf {
+                t.flags |= IMMUTABLE_LEAF;
+            }
+            t.used = size as u32;
+            t.count = size as u32;
+            t.next_free = size as i64;
+        }
+        ZArray::from_table(t)
+    }
+
     /// Reverses a hole-free packed table (`array_reverse($a, false)`), using
     /// one allocation and a direct reverse copy + refcount bump.
     #[must_use]
@@ -3437,6 +3504,7 @@ impl HashTable {
         }
         t.packed_resize(size_for(n));
         let mut at = 0usize;
+        let mut all_leaf = true;
         for src in lists {
             if src.is_empty() {
                 continue;
@@ -3451,19 +3519,30 @@ impl HashTable {
             unsafe {
                 let dst = t.data.as_ptr().add(at * 16);
                 ptr::copy_nonoverlapping(src.data.as_ptr(), dst, len * 16);
-                for i in 0..len {
-                    let p = dst.add(i * 16);
-                    if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
-                        if r.refcount() == 1 {
-                            let inner = (*r.as_ptr()).clone();
-                            b_set_val(p.cast::<Bucket>(), inner);
-                            continue;
+                if src.flags & IMMUTABLE_LEAF == 0 {
+                    all_leaf = false;
+                    for i in 0..len {
+                        let p = dst.add(i * 16);
+                        let ti = p.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+                        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                            if unexpected((ti as u8) == ty::REFERENCE) {
+                                let r = &*p.cast::<crate::PhpRef>();
+                                if r.refcount() == 1 {
+                                    let inner = (*r.as_ptr()).clone();
+                                    b_set_val(p.cast::<Bucket>(), inner);
+                                    continue;
+                                }
+                            }
+                            let rc = p.cast::<*mut u32>().read();
+                            *rc = (*rc).wrapping_add(1);
                         }
                     }
-                    addref_raw(p);
                 }
             }
             at += len;
+        }
+        if all_leaf {
+            t.flags |= IMMUTABLE_LEAF;
         }
         t.used = at as u32;
         t.count = at as u32;
@@ -4047,7 +4126,11 @@ fn fill_repeated(n: usize, v: &Value) -> HashTable {
     // copies are bitwise, and the one increment below pays for all of them
     // (`addref_raw_n`).
     unsafe {
-        addref_raw_n(std::ptr::from_ref(v).cast::<u8>(), n as u32);
+        if !v.is_refcounted() {
+            t.flags |= IMMUTABLE_LEAF;
+        } else {
+            addref_raw_n(std::ptr::from_ref(v).cast::<u8>(), n as u32);
+        }
         for i in 0..n {
             base.add(i).cast::<Value>().write(std::ptr::read(v));
         }
@@ -4468,6 +4551,14 @@ impl HashTable {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    unsafe fn contains_str_strict_ref(p: *const u8, needle: &ZStr) -> Option<bool> {
+        // SAFETY: `p` points to a live `ty::REFERENCE` `Value`.
+        let r = unsafe { &*p.cast::<crate::PhpRef>() };
+        Some(r.try_borrow()?.as_str().is_some_and(|s| s == needle))
+    }
+
     #[inline(always)]
     fn contains_str_strict_stride<const STRIDE: usize>(
         &self,
@@ -4475,46 +4566,91 @@ impl HashTable {
         used: usize,
     ) -> Option<bool> {
         let mut p = self.data.as_ptr();
+        let is_leaf = self.flags & IMMUTABLE_LEAF != 0;
         // SAFETY: `used <= cap`; each slot at `p` is an initialised `Value`.
         unsafe {
             let end = p.add(used * STRIDE);
             if needle.is_inline() {
                 let (bits, same) = needle.identity();
-                while p != end {
-                    let ty = *p.add(crate::value::TYPE_OFFSET);
-                    if ty == ty::STRING {
-                        let word = p.cast::<usize>().read();
-                        if (word ^ bits) & same == 0 {
-                            return Some(true);
+                if is_leaf {
+                    while p != end {
+                        let ty = *p.add(crate::value::TYPE_OFFSET);
+                        if ty == ty::STRING {
+                            let word = p.cast::<usize>().read();
+                            if (word ^ bits) & same == 0 {
+                                return Some(true);
+                            }
                         }
-                    } else if unexpected(ty == ty::REFERENCE) {
-                        let r = &*p.cast::<crate::PhpRef>();
-                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
-                            return Some(true);
-                        }
+                        p = p.add(STRIDE);
                     }
-                    p = p.add(STRIDE);
+                } else {
+                    while p != end {
+                        let ty = *p.add(crate::value::TYPE_OFFSET);
+                        if ty == ty::STRING {
+                            let word = p.cast::<usize>().read();
+                            if (word ^ bits) & same == 0 {
+                                return Some(true);
+                            }
+                        } else if unexpected(ty == ty::REFERENCE) && Self::contains_str_strict_ref(p, needle)? {
+                            return Some(true);
+                        }
+                        p = p.add(STRIDE);
+                    }
                 }
             } else {
                 let bits = needle.bits();
                 let n_bytes = needle.as_bytes();
-                let n_ptr = n_bytes.as_ptr();
                 let n_len = n_bytes.len();
                 let (n_w0, n_w1) = needle.heap_head_words();
-                while p != end {
-                    let ty = *p.add(crate::value::TYPE_OFFSET);
-                    if ty == ty::STRING {
-                        let word = p.cast::<usize>().read();
-                        if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
+                if n_len <= 8 {
+                    while p != end {
+                        let ty = *p.add(crate::value::TYPE_OFFSET);
+                        if ty == ty::STRING {
+                            let word = p.cast::<usize>().read();
+                            if ZStr::eq_heap_word_fast_le8(word, bits, n_len, n_w0) {
+                                return Some(true);
+                            }
+                        } else if !is_leaf
+                            && unexpected(ty == ty::REFERENCE)
+                            && Self::contains_str_strict_ref(p, needle)?
+                        {
                             return Some(true);
                         }
-                    } else if unexpected(ty == ty::REFERENCE) {
-                        let r = &*p.cast::<crate::PhpRef>();
-                        if r.try_borrow()?.as_str().is_some_and(|s| s == needle) {
-                            return Some(true);
-                        }
+                        p = p.add(STRIDE);
                     }
-                    p = p.add(STRIDE);
+                } else if n_len <= 16 {
+                    while p != end {
+                        let ty = *p.add(crate::value::TYPE_OFFSET);
+                        if ty == ty::STRING {
+                            let word = p.cast::<usize>().read();
+                            if ZStr::eq_heap_word_fast_le16(word, bits, n_len, n_w0, n_w1) {
+                                return Some(true);
+                            }
+                        } else if !is_leaf
+                            && unexpected(ty == ty::REFERENCE)
+                            && Self::contains_str_strict_ref(p, needle)?
+                        {
+                            return Some(true);
+                        }
+                        p = p.add(STRIDE);
+                    }
+                } else {
+                    let n_ptr = n_bytes.as_ptr();
+                    while p != end {
+                        let ty = *p.add(crate::value::TYPE_OFFSET);
+                        if ty == ty::STRING {
+                            let word = p.cast::<usize>().read();
+                            if ZStr::eq_heap_word_fast(word, bits, n_ptr, n_len, n_w0, n_w1) {
+                                return Some(true);
+                            }
+                        } else if !is_leaf
+                            && unexpected(ty == ty::REFERENCE)
+                            && Self::contains_str_strict_ref(p, needle)?
+                        {
+                            return Some(true);
+                        }
+                        p = p.add(STRIDE);
+                    }
                 }
             }
         }
@@ -5188,13 +5324,108 @@ impl HashTable {
     /// into this table's element.
     #[must_use]
     pub fn to_list(&self) -> HashTable {
-        fill_packed(
-            self.len(),
-            self.values().map(|v| match v.kind() {
-                Kind::Reference(r) if r.refcount() == 1 => r.get(),
-                _ => v.clone(),
-            }),
-        )
+        let count = self.count as usize;
+        if count == 0 {
+            return HashTable::new();
+        }
+        let mut t = HashTable::new();
+        t.packed_resize(size_for(count));
+        let mut all_leaf = true;
+        // SAFETY: `t` has packed room for `count` elements; `self.used <= self.cap`.
+        unsafe {
+            let mut dst = t.data.as_ptr();
+            let self_leaf = self.flags & IMMUTABLE_LEAF != 0;
+            let no_holes = self.used == self.count;
+            if self.flags & PACKED != 0 {
+                if no_holes {
+                    if self_leaf {
+                        ptr::copy_nonoverlapping(self.data.as_ptr(), dst, count * 16);
+                    } else {
+                        dup_packed_elements(self.data.as_ptr(), dst, count, self);
+                        all_leaf = false;
+                    }
+                } else {
+                    let mut p = self.data.as_ptr();
+                    let end = p.add(self.used as usize * 16);
+                    while p != end {
+                        let ti = p.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+                        if (ti as u8) != ty::UNDEF {
+                            ptr::copy_nonoverlapping(p, dst, 16);
+                            if !self_leaf
+                                && ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0
+                            {
+                                all_leaf = false;
+                                if unexpected((ti as u8) == ty::REFERENCE)
+                                    && dup_value_ref(dst, self)
+                                {
+                                    // Unwrapped lone reference already copied its target.
+                                } else {
+                                    let rc = p.cast::<*mut u32>().read();
+                                    *rc = (*rc).wrapping_add(1);
+                                }
+                            }
+                            dst = dst.add(16);
+                        }
+                        p = p.add(16);
+                    }
+                }
+            } else {
+                let mut b = self.data.as_ptr();
+                let end = b.add(self.used as usize * 32);
+                if self_leaf && no_holes {
+                    while b != end {
+                        ptr::copy_nonoverlapping(b, dst, 16);
+                        b = b.add(32);
+                        dst = dst.add(16);
+                    }
+                } else if no_holes {
+                    while b != end {
+                        ptr::copy_nonoverlapping(b, dst, 16);
+                        let ti = b.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+                        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                            all_leaf = false;
+                            if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(dst, self) {
+                                // Unwrapped lone reference already copied its target.
+                            } else {
+                                let rc = b.cast::<*mut u32>().read();
+                                *rc = (*rc).wrapping_add(1);
+                            }
+                        }
+                        b = b.add(32);
+                        dst = dst.add(16);
+                    }
+                } else {
+                    while b != end {
+                        let ti = b.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
+                        if (ti as u8) != ty::UNDEF {
+                            ptr::copy_nonoverlapping(b, dst, 16);
+                            if !self_leaf
+                                && ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0
+                            {
+                                all_leaf = false;
+                                if unexpected((ti as u8) == ty::REFERENCE)
+                                    && dup_value_ref(dst, self)
+                                {
+                                    // Unwrapped lone reference already copied its target.
+                                } else {
+                                    let rc = b.cast::<*mut u32>().read();
+                                    *rc = (*rc).wrapping_add(1);
+                                }
+                            }
+                            dst = dst.add(16);
+                        }
+                        b = b.add(32);
+                    }
+                }
+            }
+        }
+        if all_leaf {
+            t.flags |= IMMUTABLE_LEAF;
+        }
+        t.used = self.count;
+        t.count = self.count;
+        t.next_free = i64::from(self.count);
+        t
     }
 
     /// The slots of a non-empty list without holes (keys 0, 1, ... in

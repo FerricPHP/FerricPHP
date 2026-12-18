@@ -347,7 +347,7 @@ fn replace_into(dest: &mut HashTable, src: &HashTable) {
     for (k, v) in src {
         match k.kind() {
             KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(v))),
-            KeyRef::Str(s) => drop(dest.insert_str_raw(s.clone(), copy_elem(v))),
+            KeyRef::Str(s) => drop(dest.insert_str_raw_ref(s, copy_elem(v))),
         }
     }
 }

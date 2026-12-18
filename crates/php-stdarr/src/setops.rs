@@ -1018,7 +1018,11 @@ pub fn assoc_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
     if first.is_empty() || (intersect && any_empty) {
         return Some(ZArray::new());
     }
-    let mut out = HashTable::with_capacity(first.len());
+    let mut out = if first.is_packed() {
+        HashTable::with_capacity(first.len())
+    } else {
+        HashTable::with_capacity_mixed(first.len())
+    };
     for (k, raw) in first {
         let mut keep = true;
         for other in others {
@@ -1064,7 +1068,11 @@ pub fn key_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
     if !others.iter().all(|o| matches!(o.kind(), Kind::Array(_))) {
         return None;
     }
-    let mut out = HashTable::with_capacity(first.len());
+    let mut out = if first.is_packed() {
+        HashTable::with_capacity(first.len())
+    } else {
+        HashTable::with_capacity_mixed(first.len())
+    };
     for (k, raw) in first {
         let mut keep = true;
         for other in others {

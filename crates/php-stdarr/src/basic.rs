@@ -18,7 +18,7 @@ use php_runtime::{
     ops, ArrayKey, CastTarget, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
     ZStr,
 };
-use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
+use php_runtime::{KeyRef, Kind, Owned};
 
 // ---------------------------------------------------------------------------
 // count
@@ -510,22 +510,21 @@ pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) ->
     } else {
         HashTable::with_capacity_mixed(array.len())
     };
-    for pos in 0..array.used() {
-        let Some((v, key)) = array.entry_at(pos) else {
-            continue;
+    for (k, v) in array {
+        let old_key = || match k.kind() {
+            KeyRef::Int(i) => Value::Int(*i),
+            KeyRef::Str(s) => Value::Str(s.clone()),
         };
-        // The new value: the old key (a list's key is its position).
-        let old_key = || key.map_or_else(|| Value::Int(i64::from(pos)), ArrayKey::to_value);
         match v.kind() {
             Kind::Int(i) => {
                 out.insert_int(*i, old_key());
             }
-            Kind::Str(s) => match ArrayKey::from_zstr(s).into_owned() {
-                KeyOwned::Int(i) => {
-                    out.insert_int(i, old_key());
+            Kind::Str(s) => match ArrayKey::from_zstr(s).kind() {
+                KeyRef::Int(i) => {
+                    out.insert_int(*i, old_key());
                 }
-                KeyOwned::Str(s) => {
-                    out.insert_str_raw(s, old_key());
+                KeyRef::Str(s) => {
+                    out.insert_str_raw_ref(s, old_key());
                 }
             },
             _ => {
@@ -744,6 +743,9 @@ pub fn array_pad(array: &ZArray, length: i64, value: &Value) -> RtResult<ZArray>
     let size = usize::try_from(abs).unwrap_or(0);
     // A list padded at either end is a list, filled to size.
     if array.is_packed() {
+        if array.is_without_holes() && !value.is_reference() {
+            return Ok(array.pad_packed(size, length < 0, value));
+        }
         let pads = usize::try_from(pads).unwrap_or(0);
         let pad = move || std::iter::repeat_with(move || clone_val(value)).take(pads);
         let elems = array.values().map(clone_val);
@@ -996,6 +998,38 @@ fn column_fetch<C: ArrayContext + ?Sized>(
         Kind::Array(a) => Ok(a.get(ak).map(deref)),
         _ => Ok(None),
     }
+}
+
+/// Fast-path `array_column($input, $column_key)` when `index_key` is omitted
+/// and every row is a plain array (returns `None` on object/reference rows so
+/// callers fall back to full `array_column`).
+#[must_use]
+pub fn array_column_plain(input: &HashTable, column: Option<&ArrayKey>) -> Option<ZArray> {
+    if input.is_empty() {
+        return Some(ZArray::new());
+    }
+    let mut out = HashTable::with_capacity(input.len());
+    for data in input.values() {
+        match data.kind() {
+            Kind::Array(row) => match column {
+                None => {
+                    out.push(Value::Array(row.clone())).ok()?;
+                }
+                Some(ak) => {
+                    if let Some(v) = row.get(ak) {
+                        out.push(copy_elem(v)).ok()?;
+                    }
+                }
+            },
+            Kind::Object(_) | Kind::Reference(_) => return None,
+            _ => {
+                if column.is_none() {
+                    out.push(data.clone()).ok()?;
+                }
+            }
+        }
+    }
+    Some(ZArray::from_table(out))
 }
 
 /// `array_column(array $array, int|string|null $column_key, int|string|null $index_key = null): array`.
