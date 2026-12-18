@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FerricPHP — Faster than C PHP 8.5, Built From Scratch in Rust</title>
+  <title>FerricPHP — Faster than C PHP and Safer, Built From Scratch in Rust</title>
   <meta name="description" content="FerricPHP: a from-scratch Rust PHP 8.5 engine — 22,161/22,161 php-src PHPTs passing (100.0% pass rate, 0 failures), 2.2% faster than C PHP 8.5 on scripts without a JIT, real WordPress & MediaWiki, and live in your browser via WebAssembly." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" href="favicon.ico" sizes="any" />
@@ -33,7 +33,7 @@
       <div class="wrap">
         <span class="eyebrow">FERRICPHP • PHP 8.5 ENGINE IN RUST • NO JIT • 0 PHPT FAILURES • <a href="try.html" style="color:inherit;text-decoration:underline;">TRY THE DEMO LIVE NOW (wasm)</a></span>
         <h1>
-          <span class="accent">FerricPHP: Faster than C PHP 8.5.</span><br />
+          <span class="accent">FerricPHP: Faster than C PHP and Safer</span><br />
           Rebuilt from scratch in Rust.
         </h1>
         <p class="hero-sub">
@@ -42,6 +42,15 @@
           <strong>22,161 / 22,161</strong> official <code>php-src</code> conformance tests (<strong class="hero-shout">100.0% pass rate</strong>, zero failures),
           and running real <strong>WordPress</strong> &amp; <strong>MediaWiki</strong> right inside your browser. (wasm for live demo)
         </p>
+        <ul class="safety-list">
+          <li><strong>Mostly safe Rust:</strong> 83% of source files (1,042 / 1,256) and 47 of 106 crates (lexer, date, exif, filter, session, bcmath, and more) use zero <code>unsafe</code>, confining <code>unsafe</code> to C FFI and the 16-byte VM inner loop.</li>
+          <li><strong>No null pointers in safe code:</strong> Rust models absence with <code>Option&lt;T&gt;</code> instead of raw nulls, preventing null-pointer dereferences across extensions, parser, and SAPI request handling.</li>
+          <li><strong>Immutability by default:</strong> Bindings are immutable unless explicitly <code>mut</code>, reinforced at runtime by read-only <code>IS_ARRAY_IMMUTABLE</code> arrays and shared OPcache bytecode.</li>
+          <li><strong>Compiler-guaranteed thread safety:</strong> <code>Send</code> and <code>Sync</code> are checked by <code>rustc</code> at compile time — enabling multi-threaded <code>php-server</code> with per-thread VMs and shared caches without data races.</li>
+          <li><strong>No uninitialized reads:</strong> Rust enforces definite initialization before any variable is read, eliminating uninitialized-stack and heap-disclosure bugs.</li>
+          <li><strong>Bounds-checked indexing:</strong> Safe slice and <code>Vec</code> indexing checks bounds automatically, blocking classic C buffer over-reads and heap overwrites across string, array, and format parsers.</li>
+          <li><strong>Debug integer overflow checks:</strong> Dev and test builds trap integer overflow automatically, backed by 916 explicit <code>checked_*</code> / <code>saturating_*</code> operations active in release builds too.</li>
+        </ul>
         <div class="hero-actions">
           <a class="btn btn-primary" href="try.html">▶ Try WordPress &amp; MediaWiki in WASM</a>
           <a class="btn btn-secondary" href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub Repository</a>
