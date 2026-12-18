@@ -1405,6 +1405,7 @@ impl Vm {
         if unit.main.code.zend.get().is_some() {
             return;
         }
+        let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
         if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed, false) {
             let _ = crate::zend_execute::attach_unit_op_arrays(c, path, unit);
         }
@@ -1745,6 +1746,7 @@ pub(crate) fn compile_standalone_core(
     } else {
         0
     });
+    let _persist = crate::zend_opcode::PersistImmutableLiterals::new(for_cache);
 
     // Single borrowing AST pre-scan: collects top-level functions, named
     // classes, inner classes, and anonymous classes with zero AST clones.

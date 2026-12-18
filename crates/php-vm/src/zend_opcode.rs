@@ -11,9 +11,71 @@
 //! offsets the handlers read (ALIGNING_DATA.md, step 3).
 
 use crate::zend_op::{ex_num_to_var, op, ZendOp, ZnodeOp, IS_CONST, IS_TMP_VAR, IS_VAR};
-use php_runtime::Value;
+use php_runtime::{Kind, Value, ZStr};
 use std::alloc::{self, Layout};
+use std::cell::Cell;
 use std::ptr::{self, NonNull};
+
+thread_local! {
+    /// When true (compiling or decoding a cached opcache script), constant
+    /// array literals and counted string literals in [`OpBlock::from_parts`]
+    /// are promoted to permanent uncounted `IS_ARRAY_IMMUTABLE` / interned
+    /// handles (`type_flags == 0`), matching C opcache's `zend_persist_zval`.
+    static PERSIST_IMMUTABLE_LITERALS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// RAII guard enabling permanent immutable literal promotion for newly built
+/// [`OpBlock`]s (used by opcache script caching and bytecode-cache decoding).
+#[derive(Debug)]
+pub(crate) struct PersistImmutableLiterals(bool);
+
+impl PersistImmutableLiterals {
+    #[must_use]
+    pub(crate) fn new(enable: bool) -> Self {
+        PersistImmutableLiterals(PERSIST_IMMUTABLE_LITERALS.with(|c| c.replace(enable)))
+    }
+}
+
+impl Drop for PersistImmutableLiterals {
+    fn drop(&mut self) {
+        PERSIST_IMMUTABLE_LITERALS.with(|c| c.set(self.0));
+    }
+}
+
+/// Whether permanent immutable literal promotion is active on this thread.
+#[inline]
+pub(crate) fn persist_immutable_literals_active() -> bool {
+    PERSIST_IMMUTABLE_LITERALS.with(Cell::get)
+}
+
+/// Promotes a constant `Value::Array` or counted `Value::Str` into a permanent
+/// uncounted handle (`IS_ARRAY_IMMUTABLE` / permanent interned string) outside
+/// per-request `memory_limit` accounting.
+pub(crate) fn persist_const_value(v: Value) -> Value {
+    match v.kind() {
+        Kind::Array(a) if !a.is_uncounted() => {
+            let persisted = php_memlimit::persistent(|| a.to_immutable_persistent());
+            match persisted {
+                Some(imm) => Value::Array(imm),
+                None => {
+                    a.try_mark_immutable_leaf();
+                    v
+                }
+            }
+        }
+        Kind::Str(s) if s.is_counted() => {
+            let interned = php_memlimit::persistent(|| {
+                let is = ZStr::intern_permanent(s.as_bytes());
+                if s.is_valid_utf8() {
+                    is.mark_valid_utf8();
+                }
+                is
+            });
+            Value::Str(interned)
+        }
+        _ => v,
+    }
+}
 
 /// `ZEND_MM_ALIGNED_SIZE_EX(size, 16)`.
 const fn aligned16(size: usize) -> usize {
@@ -65,12 +127,36 @@ impl OpBlock {
     /// block, and an op array read back from the file cache
     /// (`zend_file_cache_unserialize_op_array`) or copied.
     #[must_use]
-    pub fn from_parts(ops: &[ZendOp], literals: Vec<Value>) -> OpBlock {
+    pub fn from_parts(ops: &[ZendOp], mut literals: Vec<Value>) -> OpBlock {
         let last = ops.len();
         let last_literal = literals.len();
-        for v in &literals {
-            if let Some(a) = v.as_array() {
-                a.try_mark_immutable_leaf();
+        if PERSIST_IMMUTABLE_LITERALS.with(Cell::get) {
+            php_memlimit::persistent(|| {
+                for v in &mut literals {
+                    match v.kind() {
+                        Kind::Array(a) => {
+                            if let Some(imm) = a.to_immutable_persistent() {
+                                *v = Value::Array(imm);
+                            } else {
+                                a.try_mark_immutable_leaf();
+                            }
+                        }
+                        Kind::Str(s) if s.is_counted() => {
+                            let interned = ZStr::intern_permanent(s.as_bytes());
+                            if s.is_valid_utf8() {
+                                interned.mark_valid_utf8();
+                            }
+                            *v = Value::Str(interned);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        } else {
+            for v in &literals {
+                if let Some(a) = v.as_array() {
+                    a.try_mark_immutable_leaf();
+                }
             }
         }
         let layout = Self::layout(last, last_literal);

@@ -6511,9 +6511,15 @@ static EMPTY: EmptyTable = EmptyTable(HashTable::new());
 /// handle says "not counted" (as a string handle does).
 const EMPTY_HANDLE: usize = 1;
 
+/// Tag bit on an immutable persistent `ArrBox` pointer (`IS_ARRAY_IMMUTABLE`):
+/// `addr & 3 == 2`, so `Value::Array` automatically sets `type_flags = 0`
+/// (`IS_TYPE_REFCOUNTED = 0`, `IS_TYPE_COLLECTABLE = 0`), skipping all
+/// refcount traffic, `free_array_with`, and GC root checks.
+const IMMUTABLE_TAG: usize = 2;
+
 /// A PHP array value (`zend_array*`): a counted handle to a [`HashTable`],
-/// copied on write. The empty array is a handle of its own that points at
-/// nothing and is never counted.
+/// copied on write. The empty array and immutable opcache arrays carry a low
+/// tag bit (`addr & 3 != 0`) and are never counted.
 ///
 /// Not `Send` or `Sync`: the count is not atomic.
 #[repr(transparent)]
@@ -6533,6 +6539,27 @@ impl ZArray {
     #[inline(always)]
     pub fn is_empty_handle(&self) -> bool {
         self.0.as_ptr().addr() == EMPTY_HANDLE
+    }
+
+    /// Whether this handle points to an immutable persistent array (`addr & 2 != 0`).
+    #[inline(always)]
+    #[must_use]
+    pub fn is_immutable(&self) -> bool {
+        self.0.as_ptr().addr() & IMMUTABLE_TAG != 0
+    }
+
+    /// Whether this handle is uncounted (either the empty sentinel or an
+    /// immutable persistent array: `addr & 3 != 0`).
+    #[inline(always)]
+    #[must_use]
+    pub fn is_uncounted(&self) -> bool {
+        self.0.as_ptr().addr() & 3 != 0
+    }
+
+    /// The untagged `ArrBox` pointer (valid only when `!self.is_empty_handle()`).
+    #[inline(always)]
+    fn box_ptr(&self) -> *mut ArrBox {
+        self.0.as_ptr().map_addr(|a| a & !IMMUTABLE_TAG)
     }
 
     #[inline]
@@ -6648,8 +6675,8 @@ impl ZArray {
         if self.is_empty_handle() {
             &EMPTY.0
         } else {
-            // SAFETY: the block lives while a handle does.
-            unsafe { &(*self.0.as_ptr()).table }
+            // SAFETY: the block lives while a handle does (`box_ptr` clears `IMMUTABLE_TAG`).
+            unsafe { &(*self.box_ptr()).table }
         }
     }
 
@@ -6657,9 +6684,10 @@ impl ZArray {
     /// (`SEPARATE_ARRAY`).
     #[inline(always)]
     pub fn make_mut(&mut self) -> &mut HashTable {
-        // SAFETY: after this the block is ours alone.
+        // SAFETY: after this the block is ours alone (`!is_uncounted()` proves
+        // `self.0` is an untagged mutable `ArrBox`).
         unsafe {
-            if !self.is_empty_handle() && (*self.0.as_ptr()).count.get() == 1 {
+            if !self.is_uncounted() && (*self.0.as_ptr()).count.get() == 1 {
                 let t = &mut (*self.0.as_ptr()).table;
                 t.flags &= !IMMUTABLE_LEAF;
                 t
@@ -6675,10 +6703,10 @@ impl ZArray {
     /// zero-walk `memcpy` in `dup_into` and `free_array_with`). Any mutable
     /// access clears the bit.
     pub fn try_mark_immutable_leaf(&self) {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             return;
         }
-        // SAFETY: live non-empty `ArrBox`, single-threaded.
+        // SAFETY: live non-empty mutable `ArrBox`, single-threaded.
         unsafe {
             let t = &mut (*self.0.as_ptr()).table;
             if t.count == 0
@@ -6706,6 +6734,108 @@ impl ZArray {
         }
     }
 
+    /// Recursively converts a constant/literal array (including nested arrays
+    /// and counted strings) into a permanently allocated, uncounted
+    /// `IS_ARRAY_IMMUTABLE` handle (`IMMUTABLE_TAG` + `IMMUTABLE_LEAF` +
+    /// `STATIC_KEYS`). Returns `None` if any descendant holds a non-constant
+    /// value (`Object`, `Resource`, `Reference`) or exceeds recursion depth.
+    ///
+    /// Callers in the VM should wrap this in `php_memlimit::persistent` so
+    /// cached script arrays are not billed to per-request `memory_limit`.
+    #[must_use]
+    pub fn to_immutable_persistent(&self) -> Option<ZArray> {
+        self.to_immutable_persistent_depth(0)
+    }
+
+    fn to_immutable_persistent_depth(&self, depth: u32) -> Option<ZArray> {
+        if depth > 64 {
+            return None;
+        }
+        if self.is_empty_handle() || self.is_immutable() {
+            return Some(self.clone());
+        }
+        let src = self.table();
+        if src.is_empty() {
+            return Some(ZArray::new());
+        }
+        // Quick pre-check: reject non-constant values before allocating.
+        for (_, v) in src.iter() {
+            if matches!(
+                v.kind(),
+                Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_)
+            ) {
+                return None;
+            }
+        }
+        let mut out = if src.is_packed() && src.used == src.count {
+            let mut t = HashTable::new();
+            t.packed_resize(size_for(src.count as usize));
+            for (_, v) in src.iter() {
+                let pv = Self::persist_value(v, depth + 1)?;
+                let _ = t.push(pv);
+            }
+            t
+        } else {
+            let mut t = HashTable::with_capacity_mixed(src.count as usize);
+            for (k, v) in src.iter() {
+                let pv = Self::persist_value(v, depth + 1)?;
+                match k.kind() {
+                    KeyRef::Int(i) => {
+                        t.insert_int(*i, pv);
+                    }
+                    KeyRef::Str(s) => {
+                        let pk = if s.is_counted() {
+                            let interned = ZStr::intern_permanent(s.as_bytes());
+                            if s.is_valid_utf8() {
+                                interned.mark_valid_utf8();
+                            }
+                            interned
+                        } else {
+                            s.clone()
+                        };
+                        t.insert_str_raw(pk, pv);
+                    }
+                }
+            }
+            t
+        };
+        debug_assert_eq!(out.used, out.count);
+        debug_assert!(out.flags & STATIC_KEYS != 0);
+        out.flags |= IMMUTABLE_LEAF;
+        let b = Box::new(ArrBox {
+            count: Cell::new(2),
+            gc: Cell::new(0),
+            table: out,
+        });
+        let raw = Box::leak(b) as *mut ArrBox;
+        // SAFETY: `raw` is 8-byte aligned and non-null, so `addr | IMMUTABLE_TAG` is non-null.
+        let tagged = unsafe { NonNull::new_unchecked(raw.map_addr(|a| a | IMMUTABLE_TAG)) };
+        Some(ZArray(tagged))
+    }
+
+    fn persist_value(v: &Value, depth: u32) -> Option<Value> {
+        match v.kind() {
+            Kind::Undef => Some(Value::UNDEF),
+            Kind::Null => Some(Value::Null),
+            Kind::Bool(b) => Some(Value::Bool(*b)),
+            Kind::Int(i) => Some(Value::Int(*i)),
+            Kind::Float(f) => Some(Value::Float(*f)),
+            Kind::Str(s) => {
+                if s.is_counted() {
+                    let interned = ZStr::intern_permanent(s.as_bytes());
+                    if s.is_valid_utf8() {
+                        interned.mark_valid_utf8();
+                    }
+                    Some(Value::Str(interned))
+                } else {
+                    Some(Value::Str(s.clone()))
+                }
+            }
+            Kind::Array(a) => a.to_immutable_persistent_depth(depth).map(Value::Array),
+            Kind::Object(_) | Kind::Resource(_) | Kind::Reference(_) => None,
+        }
+    }
+
     /// `zend_hash_iterator_del(id)` of an iterator registered with this
     /// array's table: the table's iterator count is lowered in place,
     /// whoever else holds the table, as php-src lowers `nIteratorsCount`
@@ -6713,7 +6843,7 @@ impl ZArray {
     /// to change one counter). An iterator of another table is released
     /// and no count changes ([`HashTable::iterator_del`]).
     pub fn iterator_del_in_place(&self, id: IterId) {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             iterator_del(id);
             return;
         }
@@ -6758,23 +6888,25 @@ impl ZArray {
             // SAFETY: just allocated, count 1.
             src.dup_iterators(unsafe { &mut (*new.0.as_ptr()).table }, squeezed);
         }
-        // SAFETY: `separate` is called only when `count >= 2`, so decrementing
-        // the old handle can never reach 0.
+        // SAFETY: `separate` is called only when `is_immutable()` or `count >= 2`,
+        // so decrementing a mutable old handle can never reach 0.
         unsafe {
-            let c = &(*self.0.as_ptr()).count;
-            c.set(c.get() - 1);
+            if !self.is_immutable() {
+                let c = &(*self.0.as_ptr()).count;
+                c.set(c.get() - 1);
+            }
             self.0 = new.0;
             std::mem::forget(new);
             &mut (*self.0.as_ptr()).table
         }
     }
 
-    /// `GC_REFCOUNT`; 2 for the empty array, which is never written in
-    /// place.
+    /// `GC_REFCOUNT`; 2 for uncounted (empty or immutable) arrays, which are
+    /// never written in place.
     #[inline]
     #[must_use]
     pub fn refcount(&self) -> u32 {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             2
         } else {
             // SAFETY: the block lives while a handle does.
@@ -6829,11 +6961,11 @@ impl ZArray {
     }
 
     /// `GC_INFO`: the array's root-buffer slot + 1, 0 while it is not
-    /// buffered, [`GC_IMMUTABLE`](Self::GC_IMMUTABLE) for the empty array.
+    /// buffered, [`GC_IMMUTABLE`](Self::GC_IMMUTABLE) for uncounted arrays.
     #[inline(always)]
     #[must_use]
     pub fn gc_root_mark(&self) -> u32 {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             ZArray::GC_IMMUTABLE
         } else {
             // SAFETY: the block lives while a handle does.
@@ -6844,7 +6976,7 @@ impl ZArray {
     /// The block, as the root buffer records it.
     #[inline(always)]
     pub(crate) fn block(&self) -> *const ArrBox {
-        self.0.as_ptr()
+        self.box_ptr()
     }
 
     /// A new handle to the buffered array at `p` (`GC_ADDREF`).
@@ -6887,7 +7019,7 @@ impl ZArray {
     /// watched until it is freed. The empty array is never freed.
     #[must_use]
     pub fn watch(&self) -> WeakZArray {
-        if !self.is_empty_handle() {
+        if !self.is_uncounted() {
             // SAFETY: the block lives while a handle does.
             unsafe {
                 let gc = &(*self.0.as_ptr()).gc;
@@ -6912,7 +7044,7 @@ impl ZArray {
     /// before [`index_restore`](Self::index_restore) or until it is freed
     /// (the caller holds a second handle, so a write separates it).
     pub unsafe fn index_reset(&self) {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             return;
         }
         // SAFETY: the caller's; the heads are plain words of the block.
@@ -6936,7 +7068,7 @@ impl ZArray {
     ///
     /// As for [`index_reset`](Self::index_reset).
     pub unsafe fn index_restore(&self) {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             return;
         }
         // SAFETY: the caller's; the heads are empty, which `rechain` needs.
@@ -6950,13 +7082,13 @@ impl ZArray {
     }
 
     /// The table, writable, if this handle is its only one (`Rc::get_mut`):
-    /// never for the empty array.
+    /// never for uncounted (empty or immutable) arrays.
     #[inline(always)]
     #[must_use]
     pub fn get_mut_unshared(&mut self) -> Option<&mut HashTable> {
         // SAFETY: a block whose count is 1 is this handle's alone.
         unsafe {
-            if !self.is_empty_handle() && (*self.0.as_ptr()).count.get() == 1 {
+            if !self.is_uncounted() && (*self.0.as_ptr()).count.get() == 1 {
                 let t = &mut (*self.0.as_ptr()).table;
                 t.flags &= !IMMUTABLE_LEAF;
                 Some(t)
@@ -7008,7 +7140,7 @@ impl ZArray {
     /// into it is alive.
     #[must_use]
     pub unsafe fn gc_take_contents(&self) -> HashTable {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             return HashTable::new();
         }
         // SAFETY: the caller's.
@@ -7027,7 +7159,7 @@ impl ZArray {
     ///
     /// Returns `None`, storing nothing, when the path leads nowhere.
     pub fn store_self_at(&mut self, path: &[Option<ArrayKey>]) -> Option<()> {
-        if self.is_empty_handle() {
+        if self.is_uncounted() {
             return None;
         }
         let (last, down) = path.split_last()?;
@@ -7071,10 +7203,10 @@ impl Deref for ZArray {
 }
 
 impl Clone for ZArray {
-    /// `GC_ADDREF`, or nothing for the empty array.
+    /// `GC_ADDREF`, or nothing for uncounted (empty or immutable) arrays.
     #[inline(always)]
     fn clone(&self) -> ZArray {
-        if !self.is_empty_handle() {
+        if !self.is_uncounted() {
             // SAFETY: the block lives while a handle does.
             let c = unsafe { &(*self.0.as_ptr()).count };
             debug_assert!(c.get() != u32::MAX, "array refcount overflow");
@@ -7088,7 +7220,7 @@ impl Drop for ZArray {
     /// `GC_DELREF` and `zend_array_destroy` at zero.
     #[inline(always)]
     fn drop(&mut self) {
-        if !self.is_empty_handle() {
+        if !self.is_uncounted() {
             // SAFETY: the block lives while a handle does.
             let c = unsafe { &(*self.0.as_ptr()).count };
             let n = c.get() - 1;
@@ -7172,7 +7304,7 @@ impl ZArray {
     #[allow(clippy::inline_always)] // a count test in front of the destroy
     pub fn release_last_with<H: ElementRelease>(self) {
         let this = std::mem::ManuallyDrop::new(self);
-        if this.is_empty_handle() {
+        if this.is_uncounted() {
             return;
         }
         // SAFETY: the block lives while a handle does.
@@ -8828,5 +8960,65 @@ mod tests {
             drop(Box::from_raw(cv_new));
             drop(Box::from_raw(cv_unset));
         }
+    }
+
+    #[test]
+    fn immutable_persistent_recursive_and_cow() {
+        let mut inner = ZArray::new();
+        inner
+            .make_mut()
+            .insert(ZStr::from("k_inner"), Value::Str(ZStr::from("v_inner")));
+        let _ = inner.make_mut().push(Value::Int(42));
+
+        let mut outer = ZArray::new();
+        outer
+            .make_mut()
+            .insert(ZStr::from("nested"), Value::Array(inner));
+        outer
+            .make_mut()
+            .insert(ZStr::from("str"), Value::Str(ZStr::from("hello")));
+        outer.make_mut().insert_int(7, Value::Bool(true));
+
+        let imm = outer.to_immutable_persistent().expect("should persist");
+        assert!(imm.is_immutable());
+        assert!(imm.is_uncounted());
+        assert!(imm.is_immutable_leaf());
+        assert_ne!(imm.table().flags & STATIC_KEYS, 0);
+
+        // Value wrapping an immutable array must be non-refcounted & non-collectable.
+        let v = Value::Array(imm.clone());
+        assert!(!v.is_refcounted());
+        assert_eq!(v.type_info(), crate::ty::ARRAY as u32);
+
+        // Nested array and string values are also immutable / non-refcounted.
+        let nested_v = imm.get_str(b"nested").expect("nested");
+        assert!(!nested_v.is_refcounted());
+        let nested_a = nested_v.as_array().expect("nested array");
+        assert!(nested_a.is_immutable());
+        assert!(nested_a.is_immutable_leaf());
+        let inner_s = nested_a.get_str(b"k_inner").expect("k_inner");
+        assert!(!inner_s.is_refcounted());
+        assert_eq!(inner_s.as_str().unwrap().as_bytes(), b"v_inner");
+
+        // Cloning and dropping does not mutate or free the immutable array.
+        let v2 = v.clone();
+        drop(v2);
+        assert_eq!(imm.len(), 3);
+
+        // Mutating via Value::as_array_mut performs COW and upgrades type_info to refcounted.
+        let mut mv = v.clone();
+        mv.as_array_mut().unwrap().insert_int(99, Value::Int(123));
+        assert!(mv.is_refcounted());
+        assert!(!mv.as_array().unwrap().is_immutable());
+        assert_eq!(mv.as_array().unwrap().len(), 4);
+        assert_eq!(imm.len(), 3);
+        assert!(imm.get_int(99).is_none());
+
+        // Non-constant values (e.g. Reference) must refuse to persist.
+        let mut with_ref = ZArray::new();
+        let _ = with_ref
+            .make_mut()
+            .push(Value::Reference(crate::PhpRef::new(Value::Int(1))));
+        assert!(with_ref.to_immutable_persistent().is_none());
     }
 }

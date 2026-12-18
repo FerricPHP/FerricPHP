@@ -808,6 +808,8 @@ pub(crate) fn var_dump(
                     let packed = if a.is_packed() { "packed " } else { "" };
                     if a.is_empty() {
                         out.put(b"array(0) interned {\n");
+                    } else if a.is_immutable() {
+                        out.put(format!("array({}) {packed}interned {{\n", a.len()).as_bytes());
                     } else {
                         let n = rc_of(a.refcount() as usize, z, a.addr());
                         out.put(format!("array({}) {packed}refcount({n}){{\n", a.len()).as_bytes());

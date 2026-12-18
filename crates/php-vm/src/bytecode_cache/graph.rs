@@ -658,7 +658,9 @@ impl<'r, 'a> Decoder<'r, 'a> {
 
     fn expr(&mut self) -> DResult<ConstExpr> {
         match self.r.u8()? {
-            0 => Ok(ConstExpr::Value(php_runtime::Value::decode(self.r)?)),
+            0 => Ok(ConstExpr::Value(crate::zend_opcode::persist_const_value(
+                php_runtime::Value::decode(self.r)?,
+            ))),
             1 => Ok(ConstExpr::Code(self.code()?)),
             _ => Err(DecodeError("invalid const expr tag")),
         }
@@ -862,7 +864,10 @@ impl<'r, 'a> Decoder<'r, 'a> {
                 "C op operand, jump or range out of its op array",
             ));
         }
-        let block = OpBlock::from_parts(&ops, literals);
+        let block = {
+            let _persist = crate::zend_opcode::PersistImmutableLiterals::new(true);
+            OpBlock::from_parts(&ops, literals)
+        };
         // SAFETY: the block's ops, written only through this view, before
         // anything runs them.
         let ops = unsafe {

@@ -652,6 +652,11 @@ impl DeclMeta {
                 }
                 other => Value::from(other),
             };
+            let v = if crate::zend_opcode::persist_immutable_literals_active() {
+                crate::zend_opcode::persist_const_value(v)
+            } else {
+                v
+            };
             return Ok(ConstExpr::Value(v));
         }
         let (fn_name, method_const) = self.const_expr_magic_names();
