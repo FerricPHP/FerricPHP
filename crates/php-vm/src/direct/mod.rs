@@ -39,7 +39,7 @@ fn str_value(bytes: Vec<u8>) -> Value {
 }
 
 /// The most entries of a group.
-pub(crate) const GROUP_SIZE: u16 = 32;
+pub(crate) const GROUP_SIZE: u16 = 64;
 
 /// The first leaf class of a direct function: the classes below it are
 /// the special ones (`special::leaf`, 0 to 31).

@@ -465,35 +465,190 @@ fn str_ireplace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
 }
 
-/// `html_entity_decode()` without an encoding (ref: `ext/standard/html.c`).
+/// `html_entity_decode()` with default or explicit UTF-8 encoding
+/// (ref: `ext/standard/html.c`).
 fn html_entity_decode(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags) = match *php_runtime::Kinds::of(args).as_slice() {
-        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS),
-        [Kind::Str(s), Kind::Int(f)] => (s, *f),
+    let (s, flags, enc_hint) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS, None),
+        [Kind::Str(s), Kind::Int(f)] => (s, *f, None),
+        [Kind::Str(s), Kind::Int(f), Kind::Null] => (s, *f, None),
+        [Kind::Str(s), Kind::Int(f), Kind::Str(enc)] => {
+            let eb = enc.as_bytes();
+            if eb.is_empty() {
+                (s, *f, None)
+            } else if eb.eq_ignore_ascii_case(b"utf-8") || eb.eq_ignore_ascii_case(b"utf8") {
+                (s, *f, Some(b"UTF-8".as_slice()))
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
     if search::find_byte(s.as_bytes(), b'&').is_none() {
         return Some(Value::Str(s.clone()));
     }
     let mut n = Notices::new();
-    let r = with_default_charset(vm, |cs| {
-        html::html_entity_decode(s.as_bytes(), flags, cs, &mut n)
-    });
+    let r = if enc_hint.is_some() {
+        html::html_entity_decode(s.as_bytes(), flags, enc_hint, &mut n)
+    } else {
+        with_default_charset(vm, |cs| {
+            html::html_entity_decode(s.as_bytes(), flags, cs, &mut n)
+        })
+    };
     n.is_empty().then(|| str_value(r))
 }
 
-/// `htmlentities()` without an encoding (ref: `ext/standard/html.c`).
+/// `htmlentities()` with default or explicit UTF-8 encoding
+/// (ref: `ext/standard/html.c`).
 fn htmlentities(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags) = match *php_runtime::Kinds::of(args).as_slice() {
-        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS),
-        [Kind::Str(s), Kind::Int(f)] => (s, *f),
+    let (s, flags, enc_hint, double_encode) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS, None, true),
+        [Kind::Str(s), Kind::Int(f)] => (s, *f, None, true),
+        [Kind::Str(s), Kind::Int(f), Kind::Null] => (s, *f, None, true),
+        [Kind::Str(s), Kind::Int(f), Kind::Str(enc)] => {
+            let eb = enc.as_bytes();
+            if eb.is_empty() {
+                (s, *f, None, true)
+            } else if eb.eq_ignore_ascii_case(b"utf-8") || eb.eq_ignore_ascii_case(b"utf8") {
+                (s, *f, Some(b"UTF-8".as_slice()), true)
+            } else {
+                return None;
+            }
+        }
+        [Kind::Str(s), Kind::Int(f), Kind::Str(enc), Kind::Bool(de)] => {
+            let eb = enc.as_bytes();
+            if eb.is_empty() {
+                (s, *f, None, *de)
+            } else if eb.eq_ignore_ascii_case(b"utf-8") || eb.eq_ignore_ascii_case(b"utf8") {
+                (s, *f, Some(b"UTF-8".as_slice()), *de)
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
     let mut n = Notices::new();
-    let r = with_default_charset(vm, |cs| {
-        html::htmlentities(s.as_bytes(), flags, cs, true, &mut n)
-    });
+    let r = if enc_hint.is_some() {
+        html::htmlentities(s.as_bytes(), flags, enc_hint, double_encode, &mut n)
+    } else {
+        with_default_charset(vm, |cs| {
+            html::htmlentities(s.as_bytes(), flags, cs, double_encode, &mut n)
+        })
+    };
     n.is_empty().then(|| str_value(r))
+}
+
+/// `strtr($string, $from, $to)` and `strtr($string, $replace_pairs)`
+/// (ref: `ext/standard/string.c`).
+fn strtr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s), Kind::Str(from), Kind::Str(to)] => {
+            if s.is_empty() {
+                return Some(Value::Str(ZStr::empty()));
+            }
+            let fb = from.as_bytes();
+            let tb = to.as_bytes();
+            let n = fb.len().min(tb.len());
+            if n == 0 || (n == 1 && !s.as_bytes().contains(&fb[0])) {
+                return Some(Value::Str(s.clone()));
+            }
+            let r = transform::strtr(s.as_bytes(), fb, tb);
+            if n > 1 && r == s.as_bytes() {
+                return Some(Value::Str(s.clone()));
+            }
+            Some(Value::Str(ZStr::from(r)))
+        }
+        [Kind::Str(s), Kind::Array(pairs)] => {
+            if s.is_empty() {
+                return Some(Value::Str(ZStr::empty()));
+            }
+            if pairs.is_empty() {
+                return Some(Value::Str(s.clone()));
+            }
+            if pairs.len() == 1 {
+                let (k, v) = pairs.iter().next()?;
+                let Kind::Str(val) = v.kind() else {
+                    return None;
+                };
+                let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+                let key: &[u8] = match k.kind() {
+                    php_runtime::KeyRef::Str(ks) => {
+                        if ks.is_empty() {
+                            return None;
+                        }
+                        ks.as_bytes()
+                    }
+                    php_runtime::KeyRef::Int(i) => {
+                        php_runtime::string::format_long(*i, &mut int_buf)
+                    }
+                };
+                let hay = s.as_bytes();
+                let mut count = 0usize;
+                let mut scan = 0usize;
+                while let Some(r) = search::memnstr(&hay[scan..], key) {
+                    count += 1;
+                    scan += r + key.len();
+                }
+                if count == 0 {
+                    return Some(Value::Str(s.clone()));
+                }
+                let grown = hay
+                    .len()
+                    .saturating_add(count.saturating_mul(val.len().saturating_sub(key.len())));
+                if !fits(zstr_size(grown)) {
+                    return None;
+                }
+                let out_cap = grown
+                    .saturating_sub(count.saturating_mul(key.len().saturating_sub(val.len())));
+                let mut out = Vec::with_capacity(out_cap);
+                let mut p = 0;
+                while let Some(r) = search::memnstr(&hay[p..], key) {
+                    out.extend_from_slice(&hay[p..p + r]);
+                    out.extend_from_slice(val.as_bytes());
+                    p += r + key.len();
+                }
+                out.extend_from_slice(&hay[p..]);
+                return Some(Value::Str(ZStr::from(out)));
+            }
+            let mut keys = transform::StrtrKeys::new();
+            let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+            for (k, v) in pairs {
+                if !matches!(v.kind(), Kind::Str(_)) {
+                    return None;
+                }
+                match k.kind() {
+                    php_runtime::KeyRef::Str(ks) => {
+                        if ks.is_empty() {
+                            return None;
+                        }
+                        keys.add(ks.as_bytes(), s.len());
+                    }
+                    php_runtime::KeyRef::Int(i) => {
+                        keys.add(php_runtime::string::format_long(*i, &mut int_buf), s.len());
+                    }
+                }
+            }
+            let mut alloc = s.len();
+            let r = transform::strtr_scan_with(
+                s.as_bytes(),
+                &keys,
+                |key| pairs.get_sym(key),
+                |key, v, capacity| -> Result<ZStr, ()> {
+                    let Kind::Str(val) = v.kind() else {
+                        return Err(());
+                    };
+                    alloc = alloc.saturating_sub(key.len()).saturating_add(val.len());
+                    if alloc > capacity && !fits(zstr_size(alloc - capacity)) {
+                        return Err(());
+                    }
+                    Ok(val.clone())
+                },
+            )
+            .ok()?;
+            Some(Value::Str(r.map_or_else(|| s.clone(), ZStr::from)))
+        }
+        _ => None,
+    }
 }
 
 /// `wordwrap()` (ref: `ext/standard/string.c`).
@@ -933,6 +1088,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"implode", implode),
     (b"join", implode),
     (b"explode", explode),
+    (b"strtr", strtr),
 ];
 
 #[cfg(test)]

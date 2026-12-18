@@ -13518,6 +13518,7 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_find_key" => zend_icall_array_find::<3>,
         b"mt_rand" => zend_icall_mt_rand::<false>,
         b"rand" => zend_icall_mt_rand::<true>,
+        b"json_decode" => zend_icall_json_decode,
         name => {
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
@@ -13837,18 +13838,34 @@ unsafe fn zend_icall_preg_match(
                     return Some(vm.check_interrupt().map(|()| res));
                 }
             }
-        } else if n == 3 {
+        } else if (3..=5).contains(&n) {
             let v0 = &*slots;
             let v1 = &*slots.add(1);
             let v2 = &*slots.add(2);
-            if let (Some(pat), Some(subj), php_runtime::Kind::Reference(r)) =
-                (v0.as_str(), v1.as_str(), v2.kind())
+            let flags = if n >= 4 {
+                match (*slots.add(3)).kind() {
+                    php_runtime::Kind::Int(f) => Some(*f),
+                    _ => None,
+                }
+            } else {
+                Some(0)
+            };
+            let offset = if n == 5 {
+                match (*slots.add(4)).kind() {
+                    php_runtime::Kind::Int(o) => Some(*o),
+                    _ => None,
+                }
+            } else {
+                Some(0)
+            };
+            if let (Some(pat), Some(subj), php_runtime::Kind::Reference(r), Some(flags), Some(offset)) =
+                (v0.as_str(), v1.as_str(), v2.kind(), flags, offset)
             {
                 if r.is_untyped() {
-                    if let Some(res) =
-                        r.with_mut(|slot| crate::ext::preg_match_in_place(pat, subj, false, slot))
-                    {
-                        Vm::free_icall_slots(slots, 3);
+                    if let Some(res) = r.with_mut(|slot| {
+                        crate::ext::preg_match_in_place(pat, subj, false, flags, offset, slot)
+                    }) {
+                        Vm::free_icall_slots(slots, n);
                         return Some(vm.check_interrupt().map(|()| res));
                     }
                 }
@@ -13874,12 +13891,44 @@ unsafe fn zend_icall_preg_match_all(
                 (v0.as_str(), v1.as_str(), v2.kind())
             {
                 if r.is_untyped() {
-                    if let Some(res) =
-                        r.with_mut(|slot| crate::ext::preg_match_in_place(pat, subj, true, slot))
-                    {
+                    if let Some(res) = r.with_mut(|slot| {
+                        crate::ext::preg_match_in_place(pat, subj, true, 0, 0, slot)
+                    }) {
                         Vm::free_icall_slots(slots, 3);
                         return Some(vm.check_interrupt().map(|()| res));
                     }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_json_decode(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if (1..=4).contains(&n) {
+            let mut refs: [std::mem::MaybeUninit<&Value>; 4] =
+                [const { std::mem::MaybeUninit::uninit() }; 4];
+            let mut ok = true;
+            for i in 0..n {
+                let v = &*slots.add(i);
+                if v.is_reference() {
+                    ok = false;
+                    break;
+                }
+                refs[i].write(v);
+            }
+            if ok {
+                let slice = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
+                if let Some(res) = crate::ext::json_decode_leaf(vm, slice) {
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, res));
                 }
             }
         }
@@ -14092,6 +14141,51 @@ fn resolve_fast_callable(vm: &Vm, callable: &Value) -> Option<(*const OpArray, u
                 return None;
             }
             Some((std::ptr::from_ref(oa), 0, false))
+        }
+        php_runtime::Kind::Array(a) if a.len() == 2 && a.is_packed() => {
+            let (Some(v0), Some(v1)) = (a.get_int(0), a.get_int(1)) else {
+                return None;
+            };
+            let (php_runtime::Kind::Object(o), php_runtime::Kind::Str(mname)) =
+                (v0.kind(), v1.kind())
+            else {
+                return None;
+            };
+            let cls = crate::object::class_of(o);
+            let m = cls.find_method(mname.as_bytes())?;
+            if m.flags
+                & (crate::func::flags::PRIVATE
+                    | crate::func::flags::PROTECTED
+                    | crate::func::flags::STATIC
+                    | crate::func::flags::DEPRECATED
+                    | crate::func::flags::ABSTRACT)
+                != 0
+            {
+                return None;
+            }
+            let crate::func::Func::User(uf) = &m.func else {
+                return None;
+            };
+            if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+                || uf.flags & crate::func::flags::DEPRECATED != 0
+                || uf.hook_prop.is_some()
+            {
+                return None;
+            }
+            let oa = uf.zend_op_array()?;
+            if oa.ref_args != 0 {
+                return None;
+            }
+            let scope = m.scope.upgrade()?;
+            let scope_ptr = std::rc::Rc::as_ptr(&scope) as usize;
+            let cur_sp = oa.scope_ptr.get();
+            if cur_sp != scope_ptr {
+                if cur_sp != 0 {
+                    return None;
+                }
+                oa.scope_ptr.set(scope_ptr);
+            }
+            Some((std::ptr::from_ref(oa), obj_word(o), true))
         }
         _ => None,
     }
@@ -14470,7 +14564,7 @@ unsafe fn zend_icall_sort<const KIND: u8>(
             Some(0i64)
         } else if n == 2 {
             match (*slots.add(1)).kind() {
-                php_runtime::Kind::Int(f @ (0 | 2)) => Some(*f),
+                php_runtime::Kind::Int(f @ (0 | 1 | 2)) => Some(*f),
                 _ => None,
             }
         } else {
@@ -14483,7 +14577,14 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                     if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
                         if a.is_empty() {
                             handled = true;
-                        } else if a.len() >= 2 {
+                        } else if a.len() == 1 {
+                            if KIND >= 2 || (a.is_packed() && a.table().is_without_holes()) {
+                                if a.table().internal_pointer() != 0 {
+                                    a.make_mut().set_internal_pointer(0);
+                                }
+                                handled = true;
+                            }
+                        } else {
                             let ht = a.make_mut();
                             handled = if flag == 0 {
                                 match KIND {
@@ -14493,6 +14594,16 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                                     3 => ht.sort_ints_assoc(true),
                                     4 => ht.sort_int_keys(false) || ht.sort_str_keys(false),
                                     _ => ht.sort_int_keys(true) || ht.sort_str_keys(true),
+                                }
+                            } else if flag == 1 {
+                                // `SORT_NUMERIC` (1): exact match on all-int keys/values.
+                                match KIND {
+                                    0 => ht.sort_ints(false),
+                                    1 => ht.sort_ints(true),
+                                    2 => ht.sort_ints_assoc(false),
+                                    3 => ht.sort_ints_assoc(true),
+                                    4 => ht.sort_int_keys(false),
+                                    _ => ht.sort_int_keys(true),
                                 }
                             } else {
                                 // `SORT_STRING` (2)

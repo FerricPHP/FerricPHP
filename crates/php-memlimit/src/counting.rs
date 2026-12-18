@@ -511,6 +511,7 @@ impl<A> CountingAlloc<A> {
 
     /// `memory_get_usage(false)`: live bytes since the baseline plus
     /// [`PHP_BASELINE`].
+    #[inline]
     pub fn usage(&self) -> usize {
         self.reported(self.raw_usage())
     }
@@ -655,6 +656,7 @@ impl<A> CountingAlloc<A> {
     // ---- limits -----------------------------------------------------
 
     /// The soft limit in bytes, `None` when unlimited.
+    #[inline]
     pub fn limit(&self) -> Option<usize> {
         match self.limit.load(Relaxed) {
             UNLIMITED => None,
@@ -844,6 +846,7 @@ impl<A> CountingAlloc<A> {
     }
 
     /// Whether `bytes` more would still fit under the soft limit.
+    #[inline]
     pub fn would_fit(&self, bytes: usize) -> bool {
         // A small or large request with a whole chunk to spare passes
         // `zend_limit_allows` (`round_to_chunks(x) < x + CHUNK_SIZE`) and
@@ -1296,6 +1299,7 @@ impl<A> CountingAlloc<A> {
     }
 
     /// Live huge-block bytes allocated since the baseline.
+    #[inline]
     fn request_huge(&self) -> usize {
         self.huge
             .load(Relaxed)

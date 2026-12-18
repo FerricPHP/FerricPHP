@@ -195,6 +195,57 @@ fn json_decode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(r)
 }
 
+/// [`php_vm::ext::JsonDecodeLeafFn`]: `json_decode($json[, $assoc[, $depth[, $flags]]])`
+/// run straight from `DO_ICALL` without `Args` framing when arguments already have
+/// their exact PHP types and no `JSON_THROW_ON_ERROR` exception or OOM occurs.
+fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
+    if args.is_empty() || args.len() > 4 {
+        return None;
+    }
+    let Kind::Str(json) = args[0].kind() else {
+        return None;
+    };
+    let assoc = match args.get(1).map(|v| v.kind()) {
+        None | Some(Kind::Null) => None,
+        Some(Kind::Bool(b)) => Some(*b),
+        _ => return None,
+    };
+    let depth = match args.get(2).map(|v| v.kind()) {
+        None => php_json::flags::DEFAULT_DEPTH,
+        Some(Kind::Int(d)) if *d > 0 && *d <= 0x7fff_ffff => *d,
+        _ => return None,
+    };
+    let flags = match args.get(3).map(|v| v.kind()) {
+        None => 0,
+        Some(Kind::Int(f)) => *f,
+        _ => return None,
+    };
+    // Leave `JSON_THROW_ON_ERROR` to the framed handler so exception backtraces
+    // include the `json_decode` frame cleanly.
+    if flags & php_json::flags::THROW_ON_ERROR != 0 {
+        return None;
+    }
+    // Check memory headroom up front so OOM takes the framed handler.
+    if !php_memlimit::would_fit(json.len().saturating_mul(16).saturating_add(1 << 16)) {
+        return None;
+    }
+    let mut st = STATE.with(|s| *s.borrow());
+    let r = {
+        let mut h = VmJsonHost::new(vm);
+        functions::json_decode(&mut st, &mut h, json.as_bytes(), assoc, depth, flags)
+    };
+    if php_vm::oom_pending() {
+        return None;
+    }
+    match r {
+        Ok(val) => {
+            STATE.with(|s| *s.borrow_mut() = st);
+            Some(val)
+        }
+        Err(_) => None,
+    }
+}
+
 fn json_validate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let json = a.str(0);
     let depth = if a.has(1) {
@@ -256,6 +307,7 @@ impl Extension for Json {
                 .register(vm);
         }
         php_vm::ext::set_json_encode_hook(json_encode_leaf);
+        php_vm::ext::set_json_decode_hook(json_decode_leaf);
         m.on_request_shutdown(|_| STATE.with(|s| s.borrow_mut().clear()));
     }
 }

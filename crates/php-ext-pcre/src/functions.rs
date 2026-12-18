@@ -249,6 +249,8 @@ pub(crate) fn match_in_place(
     pattern: &ZStr,
     subject: &ZStr,
     global: bool,
+    flags: i64,
+    offset: i64,
     slot: &mut Value,
 ) -> Option<Value> {
     if state::config_stale() || !state::ctype_is_c() || !drops_quietly(slot.as_opt(), 0) {
@@ -259,9 +261,14 @@ pub(crate) fn match_in_place(
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
         if global {
+            if flags != 0 || offset != 0 {
+                return None;
+            }
             in_place_all(re, &cfg, subject)
-        } else {
+        } else if flags == 0 && offset == 0 {
             in_place_first(re, &cfg, subject)
+        } else {
+            in_place_first_with(re, &cfg, subject, flags, offset)
         }
     })??;
     if built.valid_utf8 {
@@ -357,6 +364,53 @@ fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPla
         },
         last_error: Some(found.last_error),
         valid_utf8: found.subject_valid_utf8,
+    })
+}
+
+/// Single `preg_match()` with non-zero `$flags` (`PREG_OFFSET_CAPTURE` /
+/// `PREG_UNMATCHED_AS_NULL`) or non-zero `$offset`, without `Args` framing.
+fn in_place_first_with(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &ZStr,
+    flags: i64,
+    offset: i64,
+) -> Option<InPlace> {
+    const ALLOWED: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
+    if flags & !ALLOWED != 0 || offset == i64::MIN {
+        return None;
+    }
+    let spans = php_pcre::match_one_spans(re, cfg, subject.as_bytes(), true, flags, offset);
+    if spans.warning().is_some() {
+        return None;
+    }
+    let res = match spans.result() {
+        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
+        Err(MatchFailure::Failed) => Value::Bool(false),
+        Err(MatchFailure::InvalidFlags | MatchFailure::InvalidOffset) => return None,
+    };
+    if !memory::try_check(memory::spans_size(&spans, re, false, flags)) {
+        return None;
+    }
+    let utf = re.is_utf();
+    if re.name_count() == 0 {
+        let matches = spans.matches().next().map_or_else(HashTable::new, |m| {
+            unnamed_subpats_table(m, re.capture_count() + 1, flags, utf)
+        });
+        return Some(InPlace {
+            matches,
+            result: res,
+            last_error: spans.last_error(),
+            valid_utf8: spans.subject_valid_utf8(),
+        });
+    }
+    let out = spans.into_outcome();
+    let arr = out.matches.map(|m| to_zarray(m, utf))?;
+    Some(InPlace {
+        matches: arr.table().clone(),
+        result: res,
+        last_error: out.last_error,
+        valid_utf8: out.subject_valid_utf8,
     })
 }
 

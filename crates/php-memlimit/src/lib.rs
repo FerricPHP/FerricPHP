@@ -266,6 +266,7 @@ pub fn try_reserve_n(count: usize, elem_size: usize, extra: usize) -> Result<(),
 }
 
 /// [`CountingAlloc::would_fit`] on the calling thread's allocator ([`current`]).
+#[inline]
 pub fn would_fit(bytes: usize) -> bool {
     current().would_fit(bytes)
 }

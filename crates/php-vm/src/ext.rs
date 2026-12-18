@@ -357,6 +357,30 @@ pub(crate) fn json_encode_leaf(args: &[&Value], precision: i64) -> Option<Value>
         .and_then(|f| f(args, precision))
 }
 
+/// `json_decode($json[, $associative[, $depth[, $flags]]])`, run directly from
+/// `DO_ICALL` without `Args` framing when no exception/OOM occurs.
+pub type JsonDecodeLeafFn = fn(&mut Vm, &[&Value]) -> Option<Value>;
+
+thread_local! {
+    static JSON_DECODE_HOOK: std::cell::Cell<Option<JsonDecodeLeafFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the JSON extension's [`JsonDecodeLeafFn`].
+pub fn set_json_decode_hook(f: JsonDecodeLeafFn) {
+    JSON_DECODE_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`JsonDecodeLeafFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn json_decode_leaf(vm: &mut Vm, args: &[&Value]) -> Option<Value> {
+    JSON_DECODE_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .and_then(|f| f(vm, args))
+}
+
 /// `http_build_query($data[, $numeric_prefix[, $arg_separator[,
 /// $encoding_type]]])` of plain data (scalars and arrays of them), installed
 /// by the `standard` extension: given the sent values, the encoded string,
@@ -394,7 +418,7 @@ pub(crate) fn http_build_query_leaf(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// warning, error or `memory_limit` overrun can follow, and what the
 /// variable holds can be dropped without running any PHP code. The call
 /// then runs as the framed one.
-pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, &mut Value) -> Option<Value>;
+pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, i64, i64, &mut Value) -> Option<Value>;
 
 /// `preg_match($pattern, $subject)` without `$matches` (`ZEND_FRAMELESS_ICALL_2`),
 /// run in place for a cached compiled pattern without `Args` or a call frame.
@@ -423,13 +447,15 @@ pub(crate) fn preg_match_in_place(
     pattern: &ZStr,
     subject: &ZStr,
     global: bool,
+    flags: i64,
+    offset: i64,
     slot: &mut Value,
 ) -> Option<Value> {
     let f = PREG_MATCH_HOOK
         .try_with(std::cell::Cell::get)
         .ok()
         .flatten()?;
-    f(pattern, subject, global, slot)
+    f(pattern, subject, global, flags, offset, slot)
 }
 
 /// The installed [`PregMatch2InPlaceFn`]'s answer; `None` without one.

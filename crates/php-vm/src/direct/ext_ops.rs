@@ -16,11 +16,16 @@ use php_runtime::{Value, ZArray, ZStr};
 
 use super::Entry;
 
-/// `is_callable($value)` without `$syntax_only` or `$callable_name` for
+/// `is_callable($value[, $syntax_only])` without `$callable_name` for
 /// shapes that never autoload, deprecate, or throw.
 fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [v] = args else {
-        return None;
+    let (v, syntax_only) = match args {
+        [v] => (*v, false),
+        [v, so] => match so.kind() {
+            Kind::Bool(b) => (*v, *b),
+            _ => return None,
+        },
+        _ => return None,
     };
     match v.kind() {
         Kind::Undef
@@ -30,6 +35,9 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
         | Kind::Float(_)
         | Kind::Resource(_) => Some(Value::Bool(false)),
         Kind::Str(s) => {
+            if syntax_only {
+                return Some(Value::Bool(true));
+            }
             let b = s.as_bytes();
             if b.is_empty() || b.contains(&b':') || b[0] == b'\\' {
                 return None;
@@ -43,6 +51,9 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
             if crate::typecheck::is_closure_class(cls) {
                 return Some(Value::Bool(true));
             }
+            if syntax_only {
+                return Some(Value::Bool(cls.magic.invoke.is_some()));
+            }
             match &cls.magic.invoke {
                 None => Some(Value::Bool(false)),
                 Some(m) if m.flags & (flags::PRIVATE | flags::PROTECTED) == 0 => {
@@ -51,7 +62,46 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
                 Some(_) => None,
             }
         }
-        _ => None,
+        Kind::Array(a) => {
+            if a.len() != 2 {
+                return Some(Value::Bool(false));
+            }
+            let (Some(v0), Some(v1)) = (a.get_int(0), a.get_int(1)) else {
+                return Some(Value::Bool(false));
+            };
+            if v0.is_reference() || v1.is_reference() {
+                return None;
+            }
+            let Kind::Str(mname) = v1.kind() else {
+                return Some(Value::Bool(false));
+            };
+            if syntax_only {
+                return Some(Value::Bool(matches!(
+                    v0.kind(),
+                    Kind::Object(_) | Kind::Str(_)
+                )));
+            }
+            let Kind::Object(o) = v0.kind() else {
+                return None;
+            };
+            let mb = mname.as_bytes();
+            if mb.contains(&b':') {
+                return None;
+            }
+            let cls = object::class_of(o);
+            if let Some(m) = cls.find_method(mb) {
+                if m.flags & (flags::PRIVATE | flags::PROTECTED) == 0 {
+                    return Some(Value::Bool(true));
+                }
+                return None;
+            }
+            if cls.magic.call.is_none() {
+                Some(Value::Bool(false))
+            } else {
+                None
+            }
+        }
+        Kind::Reference(_) => None,
     }
 }
 
