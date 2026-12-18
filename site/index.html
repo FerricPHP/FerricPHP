@@ -19,8 +19,8 @@
       <nav class="nav-links">
         <a href="#benchmarks">Benchmarks</a>
         <a href="#apps">WordPress &amp; MediaWiki</a>
-        <a href="#comparison">Why It's Faster</a>
-        <a href="#architecture">Architecture</a>
+        <a href="#why-faster">Why It's Faster</a>
+        <a href="#micro-ops">Fastest Micro-Ops</a>
         <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
         <a class="btn btn-primary btn-sm" href="try.html">Try in Browser (WASM) →</a>
       </nav>
@@ -76,7 +76,7 @@
       <div class="wrap">
         <div class="section-head">
           <div>
-            <h2>Verified Performance Trajectory vs C PHP 8.5.13</h2>
+            <h2>Benchmarks vs C PHP 8.5.13</h2>
             <p>
               Every number below is parsed directly from our committed <code>*-DEC-2026.full-test-run.log</code>
               evidence files — produced by <code>./run-all-tests.sh</code> against stock <code>/usr/bin/php8.5</code>
@@ -123,7 +123,7 @@
       <div class="wrap">
         <div class="section-head">
           <div>
-            <h2>Real Applications: 25 WordPress &amp; MediaWiki Pages</h2>
+            <h2>WordPress &amp; MediaWiki: 25 Real Pages</h2>
             <p>
               Real full-stack HTTP page renders verified response-for-response against C PHP 8.5.13
               (including HTML, admin dashboards, REST APIs, and search). Want to see them run right now?
@@ -185,11 +185,11 @@
       </div>
     </section>
 
-    <section id="comparison">
+    <section id="why-faster">
       <div class="wrap">
         <div class="section-head">
           <div>
-            <h2>Across-the-Board Engineering Advantages</h2>
+            <h2>Why It's Faster</h2>
             <p>
               Built for 100% PHP 8.5 behavioral compatibility <em>and</em> C-beating runtime throughput — not toy benchmarks.
             </p>
@@ -249,7 +249,7 @@
       </div>
     </section>
 
-    <section id="architecture">
+    <section id="micro-ops">
       <div class="wrap">
         <div class="section-head">
           <div>
