@@ -68,7 +68,9 @@ const WRITING: u32 = u32::MAX;
 #[repr(transparent)]
 pub struct PhpRef(NonNull<RefBox>);
 
-const _: () = assert!(size_of::<PhpRef>() == 8 && size_of::<Option<PhpRef>>() == 8);
+const _: () = assert!(
+    size_of::<PhpRef>() == size_of::<usize>() && size_of::<Option<PhpRef>>() == size_of::<usize>()
+);
 
 impl PhpRef {
     /// `ZVAL_NEW_REF`: a new reference holding `value`, count 1.

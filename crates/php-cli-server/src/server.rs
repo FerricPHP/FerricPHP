@@ -603,6 +603,7 @@ pub fn startup_workers() -> Vec<libc::pid_t> {
     }
     log::set_with_pid(true);
     // SAFETY: getpid has no preconditions.
+    #[cfg(not(target_os = "emscripten"))]
     let master = unsafe { libc::getpid() };
     let mut pids = Vec::new();
     for _ in 0..n {
@@ -613,6 +614,7 @@ pub fn startup_workers() -> Vec<libc::pid_t> {
             break;
         }
         if pid == 0 {
+            #[cfg(not(target_os = "emscripten"))]
             // SAFETY: prctl/getppid have no memory-safety preconditions.
             unsafe {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);

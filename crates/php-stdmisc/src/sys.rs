@@ -52,6 +52,7 @@ fn from_cstr(p: *const libc::c_char) -> Option<Vec<u8>> {
 
 // ------------------------------------------------------------- multibyte
 
+#[cfg(not(target_os = "emscripten"))]
 extern "C" {
     fn mbrlen(s: *const libc::c_char, n: libc::size_t, ps: *mut libc::mbstate_t) -> libc::size_t;
 }
@@ -59,6 +60,7 @@ extern "C" {
 /// `mbrlen()` in the current `LC_CTYPE` with a fresh shift state: the
 /// length of the character at the start of `s` (0 for NUL, -1 invalid,
 /// -2 incomplete).
+#[cfg(not(target_os = "emscripten"))]
 #[must_use]
 pub fn mblen(s: &[u8]) -> isize {
     if s.is_empty() {
@@ -71,6 +73,38 @@ pub fn mblen(s: &[u8]) -> isize {
     #[allow(clippy::cast_possible_wrap)]
     let r = r as isize;
     r
+}
+
+/// UTF-8 multibyte length fallback for Emscripten (no `libc::mbstate_t`).
+#[cfg(target_os = "emscripten")]
+#[must_use]
+pub fn mblen(s: &[u8]) -> isize {
+    let Some(&b0) = s.first() else {
+        return 0;
+    };
+    if b0 == 0 {
+        return 0;
+    }
+    if b0 < 0x80 {
+        return 1;
+    }
+    let need = if b0 & 0xE0 == 0xC0 {
+        2
+    } else if b0 & 0xF0 == 0xE0 {
+        3
+    } else if b0 & 0xF8 == 0xF0 {
+        4
+    } else {
+        return -1;
+    };
+    if s.len() < need {
+        return -2;
+    }
+    if std::str::from_utf8(&s[..need]).is_ok() {
+        need.cast_signed()
+    } else {
+        -1
+    }
 }
 
 /// `(tm_mon, tm_mday)` of `php_localtime_r(time(NULL))` (months count
@@ -95,7 +129,8 @@ pub fn local_month_day() -> Option<(i32, i32)> {
 #[must_use]
 pub fn arg_max() -> i64 {
     // SAFETY: sysconf has no memory-safety preconditions.
-    unsafe { libc::sysconf(libc::_SC_ARG_MAX) }
+    #[allow(clippy::useless_conversion)]
+    i64::from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) })
 }
 
 // ------------------------------------------------------------- fds
@@ -210,6 +245,19 @@ pub enum SpawnError {
 /// inherit `environ`), applying `actions` in the child. `use_path` selects
 /// `posix_spawnp`. Returns the child's pid. Action failures are reported
 /// through `on_action_error` (PHP only warns for `chdir`).
+#[cfg(target_os = "emscripten")]
+pub fn spawn(
+    _program: &[u8],
+    _argv: &[Vec<u8>],
+    _envp: Option<&[Vec<u8>]>,
+    _actions: &[FileAction],
+    _use_path: bool,
+    _on_action_error: &mut dyn FnMut(usize, i32) -> bool,
+) -> Result<libc::pid_t, SpawnError> {
+    Err(SpawnError::Spawn(libc::ENOSYS))
+}
+
+#[cfg(not(target_os = "emscripten"))]
 pub fn spawn(
     program: &[u8],
     argv: &[Vec<u8>],
@@ -989,24 +1037,25 @@ pub fn getrusage(children: bool) -> Option<Vec<(&'static str, i64)>> {
     if unsafe { libc::getrusage(who, &raw mut u) } == -1 {
         return None;
     }
+    #[allow(clippy::useless_conversion)]
     Some(vec![
-        ("ru_oublock", u.ru_oublock),
-        ("ru_inblock", u.ru_inblock),
-        ("ru_msgsnd", u.ru_msgsnd),
-        ("ru_msgrcv", u.ru_msgrcv),
-        ("ru_maxrss", u.ru_maxrss),
-        ("ru_ixrss", u.ru_ixrss),
-        ("ru_idrss", u.ru_idrss),
-        ("ru_minflt", u.ru_minflt),
-        ("ru_majflt", u.ru_majflt),
-        ("ru_nsignals", u.ru_nsignals),
-        ("ru_nvcsw", u.ru_nvcsw),
-        ("ru_nivcsw", u.ru_nivcsw),
-        ("ru_nswap", u.ru_nswap),
-        ("ru_utime.tv_usec", u.ru_utime.tv_usec),
-        ("ru_utime.tv_sec", u.ru_utime.tv_sec),
-        ("ru_stime.tv_usec", u.ru_stime.tv_usec),
-        ("ru_stime.tv_sec", u.ru_stime.tv_sec),
+        ("ru_oublock", i64::from(u.ru_oublock)),
+        ("ru_inblock", i64::from(u.ru_inblock)),
+        ("ru_msgsnd", i64::from(u.ru_msgsnd)),
+        ("ru_msgrcv", i64::from(u.ru_msgrcv)),
+        ("ru_maxrss", i64::from(u.ru_maxrss)),
+        ("ru_ixrss", i64::from(u.ru_ixrss)),
+        ("ru_idrss", i64::from(u.ru_idrss)),
+        ("ru_minflt", i64::from(u.ru_minflt)),
+        ("ru_majflt", i64::from(u.ru_majflt)),
+        ("ru_nsignals", i64::from(u.ru_nsignals)),
+        ("ru_nvcsw", i64::from(u.ru_nvcsw)),
+        ("ru_nivcsw", i64::from(u.ru_nivcsw)),
+        ("ru_nswap", i64::from(u.ru_nswap)),
+        ("ru_utime.tv_usec", i64::from(u.ru_utime.tv_usec)),
+        ("ru_utime.tv_sec", i64::from(u.ru_utime.tv_sec)),
+        ("ru_stime.tv_usec", i64::from(u.ru_stime.tv_usec)),
+        ("ru_stime.tv_sec", i64::from(u.ru_stime.tv_sec)),
     ])
 }
 
@@ -1064,9 +1113,10 @@ pub fn usleep(usecs: u32) {
 /// `nanosleep(req, &rem)`: `Ok(())`, `Err(Some(rem))` on EINTR, or
 /// `Err(None)` on other errors.
 pub fn nanosleep(sec: i64, nsec: i64) -> Result<(), Option<(i64, i64)>> {
+    #[allow(clippy::cast_possible_truncation)]
     let req = libc::timespec {
-        tv_sec: sec,
-        tv_nsec: nsec,
+        tv_sec: sec as libc::time_t,
+        tv_nsec: nsec as libc::c_long,
     };
     // SAFETY: zeroed timespec is valid storage.
     let mut rem: libc::timespec = unsafe { std::mem::zeroed() };
@@ -1075,7 +1125,8 @@ pub fn nanosleep(sec: i64, nsec: i64) -> Result<(), Option<(i64, i64)>> {
         return Ok(());
     }
     if errno() == libc::EINTR {
-        return Err(Some((rem.tv_sec, rem.tv_nsec)));
+        #[allow(clippy::useless_conversion)]
+        return Err(Some((i64::from(rem.tv_sec), i64::from(rem.tv_nsec))));
     }
     Err(None)
 }
@@ -1095,11 +1146,19 @@ pub fn stat_ino_mtime(path: &[u8]) -> Option<(i64, i64)> {
 }
 
 /// `ftok(path, proj)`.
+#[cfg(not(target_os = "emscripten"))]
 #[must_use]
 pub fn ftok(path: &[u8], proj: u8) -> i64 {
     let c = cstring(path);
     // SAFETY: valid C string.
     i64::from(unsafe { libc::ftok(c.as_ptr(), i32::from(proj)) })
+}
+
+/// `ftok(path, proj)` stub on Emscripten (no SysV IPC).
+#[cfg(target_os = "emscripten")]
+#[must_use]
+pub fn ftok(_path: &[u8], _proj: u8) -> i64 {
+    -1
 }
 
 /// `strsignal(sig)`.

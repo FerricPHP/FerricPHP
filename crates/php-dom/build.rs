@@ -47,6 +47,9 @@ fn lexbor_sources(root: &Path) -> Vec<PathBuf> {
 }
 
 fn libxml2_includes() -> Vec<PathBuf> {
+    if let Ok(dir) = std::env::var("LIBXML2_INCLUDE_DIR") {
+        return vec![PathBuf::from(dir)];
+    }
     let mut dirs = Vec::new();
     if let Ok(out) = Command::new("pkg-config")
         .args(["--cflags-only-I", "libxml-2.0"])
@@ -78,6 +81,7 @@ fn main() {
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-env-changed=PHPRUST_LEXBOR_SRC");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo:rerun-if-env-changed=LIBXML2_INCLUDE_DIR");
 
     // 2. The adapted selector engine, copied next to shim headers so its
     //    relative `../../php_dom.h` includes resolve to the shims.

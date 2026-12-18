@@ -42,6 +42,7 @@ pub struct ZendOp {
 }
 
 // `struct _zend_op` as `scripts/c_layout.c` measures it on x86-64.
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<ZendOp>() == 32);
     assert!(std::mem::offset_of!(ZendOp, handler) == 0);

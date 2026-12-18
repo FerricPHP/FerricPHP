@@ -7,6 +7,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+bundled = ["libsqlite3-sys/bundled"]
+
 [dependencies]
 php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }

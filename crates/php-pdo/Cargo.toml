@@ -7,11 +7,15 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["mysql"]
+mysql = ["dep:php-mysqlnd"]
+
 [dependencies]
 php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-sqlite = { path = "../php-sqlite" }
-php-mysqlnd = { path = "../php-mysqlnd" }
+php-mysqlnd = { path = "../php-mysqlnd", optional = true }
 
 [lints]
 workspace = true

@@ -65,6 +65,7 @@ pub struct ExecuteData {
     pub extra_named_params: *mut u8,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<ExecuteData>() == 80);
     assert!(std::mem::offset_of!(ExecuteData, opline) == 0);
@@ -220,6 +221,7 @@ struct Page {
 
 // `struct _zend_vm_stack` as `scripts/c_layout.c` measures it on x86-64:
 // 24 bytes, `top` at 0, `end` at 8, `prev` at 16.
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<Page>() == 24);
     assert!(std::mem::offset_of!(Page, top) == 0);

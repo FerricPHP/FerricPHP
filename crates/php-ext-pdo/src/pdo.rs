@@ -179,6 +179,7 @@ fn pdo_drivers(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 /// `Pdo\Mysql::getWarningCount()` (`PDO_CONSTRUCT_CHECK` +
 /// `mysql_warning_count()`).
+#[cfg(feature = "mysql")]
 fn mysql_get_warning_count(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, p) = this_pdo(a);
     if let Some(n) = p.mysql_warning_count() {
@@ -502,6 +503,7 @@ pub fn register(vm: &mut Vm) {
     for (name, v) in pdo_class_constants() {
         pdo = pdo.constant(name, const_value(v));
     }
+    #[cfg(feature = "mysql")]
     for &(name, v) in php_pdo::mysql::PDO_MYSQL_CLASS_CONSTANTS {
         let msg = format!("use Pdo\\Mysql::{name} instead");
         pdo = pdo.deprecated_constant(&format!("MYSQL_{name}"), Value::Int(v), "8.5", &msg);
@@ -567,14 +569,17 @@ pub fn register(vm: &mut Vm) {
         );
     }
 
-    let mut my = ClassBuilder::new("Pdo\\Mysql")
-        .extends(vm, "PDO")
-        .flags(class_flags::NOT_SERIALIZABLE | class_flags::NO_CLONE);
-    for &(name, v) in php_pdo::mysql::PDO_MYSQL_CLASS_CONSTANTS {
-        my = my.constant(name, Value::Int(v));
+    #[cfg(feature = "mysql")]
+    {
+        let mut my = ClassBuilder::new("Pdo\\Mysql")
+            .extends(vm, "PDO")
+            .flags(class_flags::NOT_SERIALIZABLE | class_flags::NO_CLONE);
+        for &(name, v) in php_pdo::mysql::PDO_MYSQL_CLASS_CONSTANTS {
+            my = my.constant(name, Value::Int(v));
+        }
+        my.method("getWarningCount(): int", pub_, mysql_get_warning_count)
+            .register(vm);
     }
-    my.method("getWarningCount(): int", pub_, mysql_get_warning_count)
-        .register(vm);
 
     let mut sq = ClassBuilder::new("Pdo\\Sqlite")
         .extends(vm, "PDO")

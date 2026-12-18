@@ -150,7 +150,7 @@ pub unsafe fn shared_node_object(
 /// The API family (`Some(true)` for `Dom\`) of the DOM objects of a shared
 /// tree, when DOM already has objects for it.
 pub fn shared_family(shared: &SharedDocument) -> Option<bool> {
-    crate::xsl::family_of(shared)
+    shared.family()
 }
 
 /// Serializes a node of a shared tree whose DOM family is modern
@@ -171,7 +171,7 @@ pub unsafe fn serialize_shared_node(
     shared: &SharedDocument,
     node: NonNull<c_void>,
 ) -> VmResult<Option<Vec<u8>>> {
-    if crate::xsl::family_of(shared) != Some(true) {
+    if shared.family() != Some(true) {
         // Not imported as modern by this binding: modern only if DOM
         // already has a modern reference object for the document.
         let doc = php_dom::interop::adopt_shared_document(shared.clone(), false, None);

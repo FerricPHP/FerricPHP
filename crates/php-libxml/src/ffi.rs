@@ -731,7 +731,10 @@ extern "C" {
     pub fn xmlFreeNode(node: *mut xmlNode);
     pub fn xmlFreeProp(attr: *mut xmlAttr);
     pub fn xmlNodeGetContent(node: *const xmlNode) -> *mut xmlChar;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar) -> c_int;
     pub fn xmlNodeGetBase(doc: *const xmlDoc, node: *const xmlNode) -> *mut xmlChar;
     pub fn xmlGetNodePath(node: *const xmlNode) -> *mut xmlChar;
     pub fn xmlGetLineNo(node: *const xmlNode) -> c_long;
@@ -764,7 +767,10 @@ extern "C" {
         value: *const xmlChar,
     ) -> *mut xmlAttr;
     pub fn xmlDocCopyNode(node: *mut xmlNode, doc: *mut xmlDoc, extended: c_int) -> *mut xmlNode;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc) -> c_int;
     pub fn xmlDocDumpFormatMemoryEnc(
         doc: *mut xmlDoc,
         mem: *mut *mut xmlChar,

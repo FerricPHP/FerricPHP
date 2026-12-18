@@ -458,7 +458,10 @@ extern "C" {
     pub fn xmlRemoveProp(attr: *mut xmlAttr) -> c_int;
     pub fn xmlDocGetRootElement(doc: *const xmlDoc) -> *mut xmlNode;
     pub fn xmlDocSetRootElement(doc: *mut xmlDoc, root: *mut xmlNode) -> *mut xmlNode;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlSetTreeDoc(tree: *mut xmlNode, doc: *mut xmlDoc) -> c_int;
     pub fn xmlSetListDoc(list: *mut xmlNode, doc: *mut xmlDoc);
     pub fn xmlDocCopyNode(node: *mut xmlNode, doc: *mut xmlDoc, extended: c_int) -> *mut xmlNode;
     pub fn xmlDocCopyNodeList(doc: *mut xmlDoc, node: *mut xmlNode) -> *mut xmlNode;
@@ -466,10 +469,22 @@ extern "C" {
     pub fn xmlTextMerge(first: *mut xmlNode, second: *mut xmlNode) -> *mut xmlNode;
     pub fn xmlNodeSetName(node: *mut xmlNode, name: *const xmlChar);
     pub fn xmlNodeGetContent(node: *const xmlNode) -> *mut xmlChar;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlNodeSetContent(node: *mut xmlNode, content: *const xmlChar) -> c_int;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeSetContentLen(node: *mut xmlNode, content: *const xmlChar, len: c_int);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlNodeSetContentLen(node: *mut xmlNode, content: *const xmlChar, len: c_int) -> c_int;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeAddContent(node: *mut xmlNode, content: *const xmlChar);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlNodeAddContent(node: *mut xmlNode, content: *const xmlChar) -> c_int;
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn xmlNodeAddContentLen(node: *mut xmlNode, content: *const xmlChar, len: c_int);
+    #[cfg(target_arch = "wasm32")]
+    pub fn xmlNodeAddContentLen(node: *mut xmlNode, content: *const xmlChar, len: c_int) -> c_int;
     pub fn xmlNodeListGetString(
         doc: *mut xmlDoc,
         list: *const xmlNode,

@@ -631,7 +631,8 @@ fn boottime_ns() -> Option<i64> {
     if r != 0 {
         r = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts) };
     }
-    (r == 0).then(|| ts.tv_sec.saturating_mul(NS).saturating_add(ts.tv_nsec))
+    #[allow(clippy::useless_conversion)]
+    (r == 0).then(|| ts.tv_sec.saturating_mul(NS).saturating_add(i64::from(ts.tv_nsec)))
 }
 
 /// What the watchdog found at one check of the timer.
@@ -713,7 +714,8 @@ fn process_cpu_ns() -> Option<i64> {
     };
     // SAFETY: clock_gettime writes only into the timespec we own.
     let r = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut ts) };
-    (r == 0).then(|| ts.tv_sec.saturating_mul(NS).saturating_add(ts.tv_nsec))
+    #[allow(clippy::useless_conversion)]
+    (r == 0).then(|| ts.tv_sec.saturating_mul(NS).saturating_add(i64::from(ts.tv_nsec)))
 }
 
 impl Vm {

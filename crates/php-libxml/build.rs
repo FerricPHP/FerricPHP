@@ -10,10 +10,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=LIBXML2_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=LIBXML2_VERSION");
 
     check_minimum_version();
 
     if let Ok(dir) = std::env::var("LIBXML2_LIB_DIR") {
+        println!("cargo:rerun-if-changed={dir}/libxml2.a");
         println!("cargo:rustc-link-search=native={dir}");
         println!("cargo:rustc-link-lib=xml2");
         return;
@@ -51,6 +53,10 @@ const MINIMUM: &str = "2.9.4";
 /// php-dom and php-xsl), as php-src leaves them: nothing here hard-codes the
 /// release that renamed a function.
 fn check_minimum_version() {
+    if let Ok(v) = std::env::var("LIBXML2_VERSION") {
+        println!("cargo:rustc-env=PHP_LIBXML_DOTTED_VERSION={v}");
+        return;
+    }
     let Ok(out) = Command::new("pkg-config")
         .args(["--modversion", "libxml-2.0"])
         .output()

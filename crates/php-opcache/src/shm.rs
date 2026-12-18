@@ -67,6 +67,15 @@ use std::sync::atomic::{
 };
 use std::sync::Mutex;
 
+#[cfg(not(target_os = "emscripten"))]
+use libc::{F_RDLCK, F_UNLCK, F_WRLCK};
+#[cfg(target_os = "emscripten")]
+const F_RDLCK: libc::c_int = 0;
+#[cfg(target_os = "emscripten")]
+const F_WRLCK: libc::c_int = 1;
+#[cfg(target_os = "emscripten")]
+const F_UNLCK: libc::c_int = 2;
+
 /// What php-src charges at startup besides the interned strings buffer and
 /// the hash table: `sizeof(zend_smm_shared_globals)`, the segment list and
 /// `sizeof(zend_accel_shared_globals)`, each rounded up to 8 bytes. With
@@ -417,7 +426,7 @@ pub struct Locked<'a> {
 
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
-        self.shm.fcntl(libc::F_SETLK, libc::F_UNLCK, 0);
+        self.shm.fcntl(libc::F_SETLK, F_UNLCK, 0);
     }
 }
 
@@ -652,7 +661,7 @@ impl Shm {
             .thread_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.fcntl(libc::F_SETLKW, libc::F_WRLCK, 0);
+        self.fcntl(libc::F_SETLKW, F_WRLCK, 0);
         Locked {
             shm: self,
             _thread: guard,
@@ -667,7 +676,7 @@ impl Shm {
             .local_readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *readers == 0 && !self.fcntl(libc::F_SETLK, libc::F_RDLCK, 1) {
+        if *readers == 0 && !self.fcntl(libc::F_SETLK, F_RDLCK, 1) {
             return false;
         }
         *readers += 1;
@@ -685,7 +694,7 @@ impl Shm {
         }
         *readers -= 1;
         if *readers == 0 {
-            self.fcntl(libc::F_SETLK, libc::F_UNLCK, 1);
+            self.fcntl(libc::F_SETLK, F_UNLCK, 1);
         }
     }
 
@@ -716,7 +725,7 @@ impl Shm {
         }
         // SAFETY: a plain `struct flock` query on the lock file.
         let mut fl: libc::flock = unsafe { std::mem::zeroed() };
-        fl.l_type = libc::F_WRLCK as libc::c_short;
+        fl.l_type = F_WRLCK as libc::c_short;
         fl.l_whence = libc::SEEK_SET as libc::c_short;
         fl.l_start = 1;
         fl.l_len = 1;
@@ -725,7 +734,7 @@ impl Shm {
         if unsafe { libc::fcntl(self.lock_fd, libc::F_GETLK, &raw mut fl) } == -1 {
             return false;
         }
-        if i32::from(fl.l_type) == libc::F_UNLCK {
+        if i32::from(fl.l_type) == F_UNLCK {
             return true;
         }
         let force_at = self.g().force_restart_time.load(Ordering::Relaxed);
@@ -742,7 +751,7 @@ impl Shm {
     /// `kill_all_lockers`: kills each process holding the read lock, then
     /// checks the lock again, until none is left (or a kill fails).
     fn kill_all_lockers(&self, mut fl: libc::flock) {
-        while i32::from(fl.l_type) != libc::F_UNLCK && fl.l_pid > 0 {
+        while i32::from(fl.l_type) != F_UNLCK && fl.l_pid > 0 {
             let pid = fl.l_pid;
             // SAFETY: plain signal sends to the reported lock holder.
             unsafe {
@@ -758,7 +767,7 @@ impl Shm {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            fl.l_type = libc::F_WRLCK as libc::c_short;
+            fl.l_type = F_WRLCK as libc::c_short;
             fl.l_whence = libc::SEEK_SET as libc::c_short;
             fl.l_start = 1;
             fl.l_len = 1;
@@ -1752,9 +1761,12 @@ pub enum LogEvent<'a> {
 fn create_lock(lockfile_path: &str) -> Result<i32, String> {
     // SAFETY: plain system calls; every result is checked.
     unsafe {
-        let fd = libc::memfd_create(c"opcache_lock".as_ptr(), libc::MFD_CLOEXEC);
-        if fd >= 0 {
-            return Ok(fd);
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            let fd = libc::memfd_create(c"opcache_lock".as_ptr(), libc::MFD_CLOEXEC);
+            if fd >= 0 {
+                return Ok(fd);
+            }
         }
         let dir = std::ffi::CString::new(lockfile_path).map_err(|e| e.to_string())?;
         let fd = libc::open(

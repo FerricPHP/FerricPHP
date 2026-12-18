@@ -48,6 +48,7 @@ mod limit;
 mod threads;
 
 pub use huge_pages::{huge_pages_from_env, set_huge_pages};
+#[cfg(not(target_arch = "wasm32"))]
 pub use mimalloc::MiMalloc;
 pub use threads::{attach_thread, current, Attached, MiHeap, ThreadAlloc, MAX_THREADS};
 

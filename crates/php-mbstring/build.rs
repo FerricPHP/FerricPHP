@@ -94,9 +94,21 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ONIG_LIB_DIR");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     if let Ok(d) = std::env::var("ONIG_LIB_DIR") {
-        if link_from_dir(Path::new(&d)) {
+        let dir = Path::new(&d);
+        if dir.join("libonig.a").exists()
+            && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        {
+            println!("cargo:rustc-link-search=native={}", dir.display());
+            println!("cargo:rustc-link-lib=static=onig");
             return;
         }
+        if link_from_dir(dir) {
+            return;
+        }
+    }
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        // Stripped WASM builds omit Oniguruma (`mb_ereg*`) unless `ONIG_LIB_DIR` is set.
+        return;
     }
     if link_pkg_config() {
         return;

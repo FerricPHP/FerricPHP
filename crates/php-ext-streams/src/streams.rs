@@ -330,14 +330,29 @@ fn stream_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     let nfds = libc::nfds_t::try_from(pfds.len()).unwrap_or(0);
-    let ts_ptr = timeout
-        .as_ref()
-        .map_or(std::ptr::null(), std::ptr::from_ref::<libc::timespec>);
-    // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
-    // structures that outlives the call; `ts_ptr` is null or points to
-    // `timeout`, which outlives it too; a null signal mask keeps the
-    // thread's mask, as poll() does.
-    let rc = unsafe { libc::ppoll(pfds.as_mut_ptr(), nfds, ts_ptr, std::ptr::null()) };
+    #[cfg(not(target_os = "emscripten"))]
+    let rc = {
+        let ts_ptr = timeout
+            .as_ref()
+            .map_or(std::ptr::null(), std::ptr::from_ref::<libc::timespec>);
+        // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
+        // structures that outlives the call; `ts_ptr` is null or points to
+        // `timeout`, which outlives it too; a null signal mask keeps the
+        // thread's mask, as poll() does.
+        unsafe { libc::ppoll(pfds.as_mut_ptr(), nfds, ts_ptr, std::ptr::null()) }
+    };
+    #[cfg(target_os = "emscripten")]
+    let rc = {
+        let timeout_ms: libc::c_int = timeout.as_ref().map_or(-1, |ts| {
+            let ms = i64::from(ts.tv_sec)
+                .saturating_mul(1000)
+                .saturating_add(i64::from(ts.tv_nsec) / 1_000_000);
+            libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
+        });
+        // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
+        // structures that outlives the call.
+        unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) }
+    };
     if rc < 0 {
         let e = std::io::Error::last_os_error();
         let errno = e.raw_os_error().unwrap_or(0);

@@ -33,7 +33,9 @@ fn utf8_strndup(s: &std::ffi::CStr, len: i32) -> Option<Vec<u8>> {
 fn set_content(n: N, s: Option<&[u8]>) {
     match s {
         // SAFETY: live node.
-        None => unsafe { ffi::xmlNodeSetContent(n.p(), ptr::null()) },
+        None => {
+            unsafe { ffi::xmlNodeSetContent(n.p(), ptr::null()) };
+        }
         Some(s) => {
             let c = cs(s);
             // SAFETY: live node.
@@ -452,8 +454,8 @@ impl Node {
         } else {
             // SAFETY: live attribute.
             unsafe {
-                ffi::xmlNodeSetContentLen(n.p(), crate::raw::c_bytes(value), c_len(value.len()))
-            };
+                ffi::xmlNodeSetContentLen(n.p(), crate::raw::c_bytes(value), c_len(value.len()));
+            }
         }
         Ok(())
     }

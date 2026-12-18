@@ -62,6 +62,7 @@ impl Extension for Pdo {
             ModifyHandler::Bool,
             "sqlite3",
         ));
+        #[cfg(feature = "mysql")]
         m.ini(IniDirective::new(
             "pdo_mysql.default_socket",
             Some(php_pdo::mysql::DEFAULT_SOCKET),
@@ -75,14 +76,21 @@ impl Extension for Pdo {
         sqlite3::register(vm);
         // `PHP_MINFO` of the four modules this extension stands for.
         vm.module_info.push(("PDO".to_string(), pdo_info));
+        #[cfg(feature = "mysql")]
         vm.module_info
             .push(("pdo_mysql".to_string(), pdo_mysql_info));
         vm.module_info
             .push(("pdo_sqlite".to_string(), pdo_sqlite_info));
         vm.module_info.push(("sqlite3".to_string(), sqlite3_info));
-        for ext in ["pdo_mysql", "pdo_sqlite", "sqlite3"] {
+        let exts: &[&str] = &[
+            #[cfg(feature = "mysql")]
+            "pdo_mysql",
+            "pdo_sqlite",
+            "sqlite3",
+        ];
+        for ext in exts {
             if !vm.loaded_extensions.iter().any(|e| e == ext) {
-                vm.loaded_extensions.push(ext.to_string());
+                vm.loaded_extensions.push((*ext).to_string());
             }
         }
     }
@@ -111,6 +119,7 @@ fn pdo_info(_vm: &mut Vm) -> Vec<InfoItem> {
 }
 
 /// `PHP_MINFO_FUNCTION(pdo_mysql)` (the client is mysqlnd).
+#[cfg(feature = "mysql")]
 fn pdo_mysql_info(_vm: &mut Vm) -> Vec<InfoItem> {
     vec![
         InfoItem::TableStart,

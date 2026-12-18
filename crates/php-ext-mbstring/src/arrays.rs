@@ -345,7 +345,7 @@ fn find_strings(v: &Value, out: &mut Vec<ZStr>, guard: &mut Guard) -> bool {
             true
         }
         Owned::Object(o) => {
-            if !guard.enter(o.handle() as usize | (1 << 62)) {
+            if !guard.enter(o.handle() as usize | (1usize << (usize::BITS - 2))) {
                 return false;
             }
             for e in object_values(&o) {
@@ -507,7 +507,7 @@ impl VarConverter {
                 vm.php_deprecated(&format!(
                     "Passing an object for argument #{arg_num} $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead"
                 ))?;
-                let addr = o.handle() as usize | (1 << 62);
+                let addr = o.handle() as usize | (1usize << (usize::BITS - 2));
                 if self.arrays.contains(&addr) {
                     return Ok(Err(Stop::Recursion));
                 }

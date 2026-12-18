@@ -142,6 +142,7 @@ pub struct ObjectData {
     extra: Cell<*mut ObjectExtra>,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<ObjectData>() == 64);
 
 impl Drop for ObjectData {

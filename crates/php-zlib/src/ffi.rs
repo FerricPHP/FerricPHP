@@ -279,7 +279,8 @@ impl ZStream {
 
     /// `total_in`.
     pub fn total_in(&self) -> u64 {
-        self.strm.total_in
+        #[allow(clippy::useless_conversion)]
+        u64::from(self.strm.total_in)
     }
 
     /// `strm->msg`, if zlib set one.

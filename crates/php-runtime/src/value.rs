@@ -2105,7 +2105,7 @@ pub const fn obj_payload_offset<T>() -> usize {
 
 const _: () = assert!(obj_payload_offset::<u64>() == 32);
 // A `*const dyn Trait` is a data pointer and a vtable pointer.
-const _: () = assert!(size_of::<*const dyn PhpObject>() == 16);
+const _: () = assert!(size_of::<*const dyn PhpObject>() == 2 * size_of::<usize>());
 
 /// The header of any object block.
 type ObjHead = ObjBox<()>;
@@ -2116,7 +2116,9 @@ type ObjHead = ObjBox<()>;
 #[repr(transparent)]
 pub struct Obj(NonNull<ObjHead>);
 
-const _: () = assert!(size_of::<Obj>() == 8 && size_of::<Option<Obj>>() == 8);
+const _: () = assert!(
+    size_of::<Obj>() == size_of::<usize>() && size_of::<Option<Obj>>() == size_of::<usize>()
+);
 
 impl Obj {
     /// A new object, count 1.

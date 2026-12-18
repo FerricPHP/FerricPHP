@@ -7,6 +7,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["xsl"]
+xsl = ["dep:php-ext-xsl", "dep:php-xsl"]
+
 [dependencies]
 php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
@@ -15,8 +19,8 @@ php-libxml = { path = "../php-libxml" }
 php-ext-xml = { path = "../php-ext-xml" }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
 php-streams = { path = "../php-streams", default-features = false }
-php-ext-xsl = { path = "../php-ext-xsl" }
-php-xsl = { path = "../php-xsl" }
+php-ext-xsl = { path = "../php-ext-xsl", optional = true }
+php-xsl = { path = "../php-xsl", optional = true }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 rustc-hash = "2"
 

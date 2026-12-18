@@ -339,6 +339,7 @@ impl Pdo {
     }
 
     /// The `MySQL` driver handle, for the `Pdo\Mysql` methods.
+    #[cfg(feature = "mysql")]
     pub fn mysql_warning_count(&self) -> Option<i64> {
         let d = self.driver()?;
         d.as_any()

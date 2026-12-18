@@ -226,6 +226,7 @@ const SUN_PATH_LEN: usize = 108;
 /// a leading NUL selects Linux's abstract namespace; names that do not fit
 /// `sun_path` are truncated with PHP's notice.
 pub fn unix_socket_addr(name: &[u8]) -> io::Result<std::os::unix::net::SocketAddr> {
+    #[cfg(target_os = "linux")]
     use std::os::linux::net::SocketAddrExt;
     let abstract_ns = name.first() == Some(&0);
     let max = if abstract_ns {
@@ -249,7 +250,17 @@ pub fn unix_socket_addr(name: &[u8]) -> io::Result<std::os::unix::net::SocketAdd
         name
     };
     if abstract_ns {
-        std::os::unix::net::SocketAddr::from_abstract_name(&name[1..])
+        #[cfg(target_os = "linux")]
+        {
+            std::os::unix::net::SocketAddr::from_abstract_name(&name[1..])
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "abstract unix domain sockets are not supported on this platform",
+            ))
+        }
     } else {
         std::os::unix::net::SocketAddr::from_pathname(crate::util::os_path(name))
     }

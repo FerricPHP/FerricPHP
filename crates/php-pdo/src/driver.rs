@@ -406,8 +406,11 @@ pub struct DriverEntry {
 }
 
 thread_local! {
-    static REGISTRY: std::cell::RefCell<Vec<DriverEntry>> =
-        std::cell::RefCell::new(vec![crate::mysql::MYSQL_DRIVER, crate::sqlite::SQLITE_DRIVER]);
+    static REGISTRY: std::cell::RefCell<Vec<DriverEntry>> = std::cell::RefCell::new(vec![
+        #[cfg(feature = "mysql")]
+        crate::mysql::MYSQL_DRIVER,
+        crate::sqlite::SQLITE_DRIVER,
+    ]);
 }
 
 /// The registered drivers, in registration order (`pdo_driver_hash`).

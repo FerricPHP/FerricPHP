@@ -1421,8 +1421,9 @@ impl Node {
 
     /// `xmlGetLineNo`.
     pub fn line(&self) -> i64 {
+        #[allow(clippy::useless_conversion)]
         // SAFETY: the node is live.
-        unsafe { ffi::xmlGetLineNo(self.ptr.as_ptr()) }
+        i64::from(unsafe { ffi::xmlGetLineNo(self.ptr.as_ptr()) })
     }
 
     /// `xmlGetNodePath` (e.g. `/root/child[2]`).

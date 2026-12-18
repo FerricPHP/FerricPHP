@@ -10,8 +10,10 @@
 
 #[cfg(target_os = "linux")]
 use std::ffi::c_void;
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::{c_int, c_long};
 
+#[cfg(not(target_arch = "wasm32"))]
 extern "C" {
     fn mi_option_set(option: c_int, value: c_long);
 }
@@ -19,6 +21,7 @@ extern "C" {
 /// `mi_option_allow_thp` in mimalloc's `mi_option_e`, which the Rust
 /// binding does not name; read from `mimalloc.h` of version 3.3.2 (a test
 /// fails when the linked mimalloc is another).
+#[cfg(not(target_arch = "wasm32"))]
 const MI_OPTION_ALLOW_THP: c_int = 43;
 
 /// `USE_ZEND_ALLOC_HUGE_PAGES` as php-src reads it: huge pages when the
@@ -38,9 +41,12 @@ pub fn set_huge_pages(on: bool) {
     if on {
         return;
     }
-    // SAFETY: mimalloc's option setter takes any option and value.
-    unsafe { mi_option_set(MI_OPTION_ALLOW_THP, 0) };
-    unmark_heap_mapping();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: mimalloc's option setter takes any option and value.
+        unsafe { mi_option_set(MI_OPTION_ALLOW_THP, 0) };
+        unmark_heap_mapping();
+    }
 }
 
 /// Takes `MADV_HUGEPAGE` back from the mapping that holds the heap (Linux:
@@ -63,7 +69,7 @@ fn unmark_heap_mapping() {
 }
 
 /// Elsewhere mimalloc's option is all there is.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
 fn unmark_heap_mapping() {}
 
 /// The start and end of the mapping in the `/proc/self/maps` listing

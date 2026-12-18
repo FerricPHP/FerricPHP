@@ -214,7 +214,7 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
         unsafe {
             if !same_scope {
                 std::ptr::write(&raw mut oa.scope_lc, scope_lc);
-                let cache: Box<[std::cell::Cell<usize>]> =
+                let cache: Box<[std::cell::Cell<u64>]> =
                     base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
                 std::ptr::write(&raw mut oa.cache, cache);
             }

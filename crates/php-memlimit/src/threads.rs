@@ -41,9 +41,11 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ptr;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::Ordering::Acquire;
 use std::sync::atomic::{
     AtomicBool, AtomicPtr,
-    Ordering::{AcqRel, Acquire, Relaxed, Release},
+    Ordering::{AcqRel, Relaxed, Release},
 };
 
 /// The most PHP threads attached at a time.
@@ -51,6 +53,7 @@ pub const MAX_THREADS: usize = 128;
 
 // mimalloc v3's heap API (`mimalloc.h`), linked through `libmimalloc-sys`
 // with the rest of mimalloc.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn mi_heap_new() -> *mut c_void;
     fn mi_heap_main() -> *mut c_void;
@@ -74,6 +77,7 @@ unsafe extern "C" {
 /// so that `mi_heap_of` tells its blocks from other threads').
 #[derive(Debug)]
 pub struct MiHeap {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     heap: AtomicPtr<c_void>,
 }
 
@@ -88,21 +92,29 @@ impl MiHeap {
     /// Gives this allocator a mimalloc heap of its own, once; it is kept
     /// for the allocator's life (a pool slot outlives its threads).
     fn own_heap(&self) -> bool {
-        if !self.heap.load(Acquire).is_null() {
-            return true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
-        // SAFETY: plain FFI call; mimalloc's heap structures come from its
-        // own OS memory, not from the Rust allocator.
-        let h = unsafe { mi_heap_new() };
-        if h.is_null() {
-            return false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.heap.load(Acquire).is_null() {
+                return true;
+            }
+            // SAFETY: plain FFI call; mimalloc's heap structures come from its
+            // own OS memory, not from the Rust allocator.
+            let h = unsafe { mi_heap_new() };
+            if h.is_null() {
+                return false;
+            }
+            // One thread attaches a slot at a time, so no other heap races in.
+            self.heap.store(h, Release);
+            true
         }
-        // One thread attaches a slot at a time, so no other heap races in.
-        self.heap.store(h, Release);
-        true
     }
 
     /// Whether mimalloc's block `p` is this allocator's.
+    #[cfg(not(target_arch = "wasm32"))]
     fn holds(&self, owner_heap: *mut c_void) -> bool {
         let h = self.heap.load(Relaxed);
         !h.is_null() && h == owner_heap
@@ -111,49 +123,83 @@ impl MiHeap {
 
 // SAFETY: every method forwards to mimalloc's aligned API for the same
 // layout (the heap variants allocate from this allocator's heap); `mi_free`
-// releases a block of any heap, from any thread.
+// releases a block of any heap, from any thread. On wasm32, forwards to
+// `std::alloc::System` (Emscripten's allocator).
 unsafe impl GlobalAlloc for MiHeap {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let h = self.heap.load(Relaxed);
-        // SAFETY: as the impl comment says.
+        #[cfg(target_arch = "wasm32")]
+        // SAFETY: delegated to `std::alloc::System`.
         unsafe {
-            if h.is_null() {
-                mi_malloc_aligned(layout.size(), layout.align()).cast()
-            } else {
-                mi_heap_malloc_aligned(h, layout.size(), layout.align()).cast()
+            std::alloc::System.alloc(layout)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let h = self.heap.load(Relaxed);
+            // SAFETY: as the impl comment says.
+            unsafe {
+                if h.is_null() {
+                    mi_malloc_aligned(layout.size(), layout.align()).cast()
+                } else {
+                    mi_heap_malloc_aligned(h, layout.size(), layout.align()).cast()
+                }
             }
         }
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let h = self.heap.load(Relaxed);
-        // SAFETY: as the impl comment says.
+        #[cfg(target_arch = "wasm32")]
+        // SAFETY: delegated to `std::alloc::System`.
         unsafe {
-            if h.is_null() {
-                mi_zalloc_aligned(layout.size(), layout.align()).cast()
-            } else {
-                mi_heap_zalloc_aligned(h, layout.size(), layout.align()).cast()
+            std::alloc::System.alloc_zeroed(layout)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let h = self.heap.load(Relaxed);
+            // SAFETY: as the impl comment says.
+            unsafe {
+                if h.is_null() {
+                    mi_zalloc_aligned(layout.size(), layout.align()).cast()
+                } else {
+                    mi_heap_zalloc_aligned(h, layout.size(), layout.align()).cast()
+                }
             }
         }
     }
 
     #[inline]
-    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        // SAFETY: `ptr` is a live mimalloc block (contract).
-        unsafe { mi_free(ptr.cast()) }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(target_arch = "wasm32")]
+        // SAFETY: delegated to `std::alloc::System`.
+        unsafe {
+            std::alloc::System.dealloc(ptr, layout);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = layout;
+            // SAFETY: `ptr` is a live mimalloc block (contract).
+            unsafe { mi_free(ptr.cast()) }
+        }
     }
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let h = self.heap.load(Relaxed);
-        // SAFETY: as the impl comment says.
+        #[cfg(target_arch = "wasm32")]
+        // SAFETY: delegated to `std::alloc::System`.
         unsafe {
-            if h.is_null() {
-                mi_realloc_aligned(ptr.cast(), new_size, layout.align()).cast()
-            } else {
-                mi_heap_realloc_aligned(h, ptr.cast(), new_size, layout.align()).cast()
+            std::alloc::System.realloc(ptr, layout, new_size)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let h = self.heap.load(Relaxed);
+            // SAFETY: as the impl comment says.
+            unsafe {
+                if h.is_null() {
+                    mi_realloc_aligned(ptr.cast(), new_size, layout.align()).cast()
+                } else {
+                    mi_heap_realloc_aligned(h, ptr.cast(), new_size, layout.align()).cast()
+                }
             }
         }
     }
@@ -329,13 +375,20 @@ fn owner_of(p: *mut u8, layout: Layout) -> &'static CountingAlloc<MiHeap> {
         let h = unsafe { heap::chunk_heap(p) };
         return all().find(|a| ptr::eq(a.heap_addr(), h)).unwrap_or(&GLOBAL);
     }
-    // SAFETY: `p` is a live mimalloc block; `mi_heap_main` is a plain
-    // accessor.
-    let (h, main) = unsafe { (mi_heap_of(p.cast()), mi_heap_main()) };
-    if h == main {
-        return &GLOBAL;
+    #[cfg(target_arch = "wasm32")]
+    {
+        &GLOBAL
     }
-    POOL.iter().find(|a| a.inner().holds(h)).unwrap_or(&GLOBAL)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `p` is a live mimalloc block; `mi_heap_main` is a plain
+        // accessor.
+        let (h, main) = unsafe { (mi_heap_of(p.cast()), mi_heap_main()) };
+        if h == main {
+            return &GLOBAL;
+        }
+        POOL.iter().find(|a| a.inner().holds(h)).unwrap_or(&GLOBAL)
+    }
 }
 
 /// Whether the calling thread's allocator `cur` owns the live block `p`.
@@ -345,14 +398,21 @@ fn owns(cur: &CountingAlloc<MiHeap>, p: *mut u8, layout: Layout) -> bool {
         // SAFETY: a block of a live heap chunk, held by the caller.
         return ptr::eq(unsafe { heap::chunk_heap(p) }, cur.heap_addr());
     }
-    // SAFETY: `p` is a live mimalloc block.
-    let h = unsafe { mi_heap_of(p.cast()) };
-    if ptr::eq(cur, &raw const GLOBAL) {
-        // `GLOBAL` allocates from mimalloc's main heap.
-        // SAFETY: a plain accessor.
-        return h == unsafe { mi_heap_main() };
+    #[cfg(target_arch = "wasm32")]
+    {
+        ptr::eq(cur, &raw const GLOBAL)
     }
-    cur.inner().holds(h)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `p` is a live mimalloc block.
+        let h = unsafe { mi_heap_of(p.cast()) };
+        if ptr::eq(cur, &raw const GLOBAL) {
+            // `GLOBAL` allocates from mimalloc's main heap.
+            // SAFETY: a plain accessor.
+            return h == unsafe { mi_heap_main() };
+        }
+        cur.inner().holds(h)
+    }
 }
 
 /// The program's global allocator ([`install_global_allocator!`]): the

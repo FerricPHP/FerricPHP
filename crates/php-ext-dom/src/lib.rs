@@ -37,6 +37,7 @@ pub mod interop;
 mod methods;
 mod run;
 mod state;
+#[cfg(feature = "xsl")]
 mod xsl;
 
 use std::collections::HashSet;
@@ -268,8 +269,17 @@ fn register_classes(vm: &mut Vm) {
 }
 
 /// `dom_import_simplexml()`.
+#[cfg(feature = "xsl")]
 fn import_simplexml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     xsl::import_simplexml(vm, a)
+}
+
+#[cfg(not(feature = "xsl"))]
+fn import_simplexml(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    Err(vm.throw(
+        "TypeError",
+        "dom_import_simplexml(): Argument #1 ($node) must be of type SimpleXMLElement",
+    ))
 }
 
 impl Extension for Dom {
@@ -298,6 +308,7 @@ impl Extension for Dom {
             "Dom\\import_simplexml(object $node): Dom\\Attr|Dom\\Element",
             import_simplexml,
         );
+        #[cfg(feature = "xsl")]
         php_ext_xsl::access::register(&xsl::ACCESS);
         methods::reset_meta_cache();
         // The class cache of the object hooks is the request's (class

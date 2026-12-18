@@ -4602,7 +4602,7 @@ impl HashTable {
                 let n_bytes = needle.as_bytes();
                 let n_len = n_bytes.len();
                 let (n_w0, n_w1) = needle.heap_head_words();
-                if n_len <= 8 {
+                if crate::string::INLINE_SHORT && n_len <= 8 {
                     while p != end {
                         let ty = *p.add(crate::value::TYPE_OFFSET);
                         if ty == ty::STRING {
@@ -4618,7 +4618,7 @@ impl HashTable {
                         }
                         p = p.add(STRIDE);
                     }
-                } else if n_len <= 16 {
+                } else if crate::string::INLINE_SHORT && n_len <= 16 {
                     while p != end {
                         let ty = *p.add(crate::value::TYPE_OFFSET);
                         if ty == ty::STRING {
@@ -6810,7 +6810,9 @@ const IMMUTABLE_TAG: usize = 2;
 #[repr(transparent)]
 pub struct ZArray(NonNull<ArrBox>);
 
-const _: () = assert!(size_of::<ZArray>() == 8 && size_of::<Option<ZArray>>() == 8);
+const _: () = assert!(
+    size_of::<ZArray>() == size_of::<usize>() && size_of::<Option<ZArray>>() == size_of::<usize>()
+);
 
 impl ZArray {
     /// The empty array: nothing is allocated.

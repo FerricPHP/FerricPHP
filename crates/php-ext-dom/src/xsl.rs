@@ -15,7 +15,6 @@ use php_dom::dispatch::{self, DomObject, PropRead};
 use php_dom::interop::{adopt_document, namespace_node, wrap_raw_node};
 use php_dom::{DomValue, Node};
 use php_ext_xsl::access::{DomAccess, ImportedNode, XmlSource};
-use php_libxml::tree::SharedDocument;
 use php_runtime::{Obj, Value};
 use php_vm::class::Class;
 use php_vm::ext::{Args, VmResult};
@@ -164,13 +163,6 @@ impl DomAccess for DomXslAccess {
         let old = RETURNED.with(|r| std::mem::take(&mut *r.borrow_mut()));
         drop(old);
     }
-}
-
-/// The family a shared document was imported with, if known
-/// (`nodeobj->document->class_type`: kept on the document itself, so a
-/// later document at the same address starts unlocked).
-pub(crate) fn family_of(shared: &SharedDocument) -> Option<bool> {
-    shared.family()
 }
 
 /// `dom_import_simplexml()` / `Dom\import_simplexml()`: the element or

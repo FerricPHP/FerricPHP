@@ -7,16 +7,20 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["xsl"]
+xsl = ["dep:php-ext-xsl", "dep:php-xsl", "php-ext-dom/xsl"]
+
 [dependencies]
 php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-simplexml = { path = "../php-simplexml" }
 php-ext-xml = { path = "../php-ext-xml" }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
-php-ext-xsl = { path = "../php-ext-xsl" }
+php-ext-xsl = { path = "../php-ext-xsl", optional = true }
 php-libxml = { path = "../php-libxml" }
-php-ext-dom = { path = "../php-ext-dom" }
-php-xsl = { path = "../php-xsl" }
+php-ext-dom = { path = "../php-ext-dom", default-features = false }
+php-xsl = { path = "../php-xsl", optional = true }
 
 [dev-dependencies]
 libc = "0.2"

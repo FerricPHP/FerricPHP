@@ -86,17 +86,16 @@ use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::atomic::{AtomicPtr, Ordering as AtomicOrdering};
 
-#[cfg(not(target_pointer_width = "64"))]
-compile_error!("php-runtime's string representation needs a 64-bit target");
-
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
 
 /// Whether strings of up to [`INLINE_MAX`] bytes are stored in the handle.
-/// On for little-endian targets; `--cfg zstr_no_inline` turns it off (the
-/// benchmark builds both).
-pub const INLINE_SHORT: bool = cfg!(target_endian = "little") && !cfg!(zstr_no_inline);
+/// On for 64-bit little-endian targets; `--cfg zstr_no_inline` turns it off
+/// (the benchmark builds both). 32-bit targets (such as `wasm32`) always store
+/// strings in heap/static blocks.
+pub const INLINE_SHORT: bool =
+    cfg!(all(target_pointer_width = "64", target_endian = "little")) && !cfg!(zstr_no_inline);
 
 /// The longest string stored in the handle.
 pub const INLINE_MAX: usize = 7;
@@ -974,7 +973,9 @@ unsafe fn area_eq_slice(a: *const u8, s: *const u8, len: usize) -> bool {
 #[repr(transparent)]
 pub struct ZStr(NonNull<u8>);
 
-const _: () = assert!(size_of::<ZStr>() == 8 && size_of::<Option<ZStr>>() == 8);
+const _: () = assert!(
+    size_of::<ZStr>() == size_of::<usize>() && size_of::<Option<ZStr>>() == size_of::<usize>()
+);
 
 impl ZStr {
     #[inline(always)]
@@ -1212,8 +1213,10 @@ impl ZStr {
         if INLINE_SHORT && word & TAG_INLINE != 0 {
             return false;
         }
-        let hdr = (word & !TAG_MASK) as *const u8;
-        // SAFETY: non-inline `ZStr` word points to a valid zero-padded block header.
+        let hdr = word as *const u8;
+        // SAFETY: non-inline `ZStr` word is already the exact block header
+        // pointer (counted blocks are 4-byte aligned; uncounted/interned
+        // blocks live at an odd `base + 1` address — never mask off bit 0).
         unsafe {
             rd64(hdr.add(OFF_LEN)) as usize == needle_len && rd64(hdr.add(HDR)) == needle_w0
         }
@@ -1233,8 +1236,9 @@ impl ZStr {
         if INLINE_SHORT && word & TAG_INLINE != 0 {
             return false;
         }
-        let hdr = (word & !TAG_MASK) as *const u8;
-        // SAFETY: non-inline `ZStr` word points to a valid zero-padded block header.
+        let hdr = word as *const u8;
+        // SAFETY: non-inline `ZStr` word is already the exact block header
+        // pointer (uncounted blocks live at an odd `base + 1` address).
         unsafe {
             rd64(hdr.add(OFF_LEN)) as usize == needle_len
                 && rd64(hdr.add(HDR)) == needle_w0
@@ -1257,8 +1261,9 @@ impl ZStr {
         if INLINE_SHORT && word & TAG_INLINE != 0 {
             return false;
         }
-        let hdr = (word & !TAG_MASK) as *const u8;
-        // SAFETY: non-inline `ZStr` word points to a valid block header; when
+        let hdr = word as *const u8;
+        // SAFETY: non-inline `ZStr` word is already the exact block header
+        // pointer (uncounted blocks live at an odd `base + 1` address); when
         // `INLINE_SHORT` is true every block's payload area is zero-padded to
         // at least 16 bytes (same invariant as `eq_quick`).
         unsafe {
@@ -1292,7 +1297,9 @@ impl ZStr {
     #[inline(always)]
     pub(crate) fn heap_head_words(&self) -> (u64, u64) {
         if INLINE_SHORT && !self.is_inline() {
-            // SAFETY: non-inline block has at least 16 zero-padded payload bytes.
+            // SAFETY: non-inline block pointer (`self.0`) is the exact block
+            // header address (even for counted blocks, odd for uncounted
+            // blocks) and has at least 16 zero-padded payload bytes (`len >= 8`).
             unsafe {
                 let p = self.0.as_ptr().add(HDR);
                 (rd64(p), rd64(p.add(8)))

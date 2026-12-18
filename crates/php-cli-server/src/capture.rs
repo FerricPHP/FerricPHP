@@ -13,7 +13,9 @@
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(not(target_os = "emscripten"))]
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 
 /// An active capture.
 #[derive(Debug)]
@@ -32,6 +34,7 @@ thread_local! {
     static ACTIVE: RefCell<Option<Capture>> = const { RefCell::new(None) };
 }
 
+#[cfg(not(target_os = "emscripten"))]
 fn dup(fd: i32) -> Option<OwnedFd> {
     // SAFETY: dup has no memory-safety preconditions; a valid result is a
     // fresh descriptor we take ownership of.
@@ -45,8 +48,12 @@ fn dup2(from: i32, to: i32) -> bool {
     unsafe { libc::dup2(from, to) >= 0 }
 }
 
+#[cfg(target_os = "emscripten")]
+pub fn start() {}
+
 /// Starts capturing fd 2 on this thread's behalf (no-op if active or on
 /// failure).
+#[cfg(not(target_os = "emscripten"))]
 pub fn start() {
     ACTIVE.with(|a| {
         let mut a = a.borrow_mut();

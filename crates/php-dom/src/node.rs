@@ -284,8 +284,12 @@ impl Node {
         if set_content {
             // SAFETY: live node, s valid for its length.
             unsafe {
-                ffi::xmlNodeSetContentLen(n.p(), crate::raw::c_bytes(s), crate::raw::c_len(s.len()))
-            };
+                ffi::xmlNodeSetContentLen(
+                    n.p(),
+                    crate::raw::c_bytes(s),
+                    crate::raw::c_len(s.len()),
+                );
+            }
         }
         self.invalidate();
         Ok(())
@@ -1147,7 +1151,8 @@ impl Node {
     pub fn get_line_no(&self) -> DomResult<i64> {
         let n = self.node()?;
         // SAFETY: live node.
-        Ok(unsafe { ffi::xmlGetLineNo(n.p()) })
+        #[allow(clippy::useless_conversion)]
+        Ok(i64::from(unsafe { ffi::xmlGetLineNo(n.p()) }))
     }
 
     /// `contains($other)`.

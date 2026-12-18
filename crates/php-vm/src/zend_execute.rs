@@ -56,8 +56,9 @@ pub struct OpArray {
     /// `required_num_args`.
     pub required_num_args: u32,
     /// The run-time cache (`RUN_TIME_CACHE(op_array)`): `cache_size` bytes
-    /// of pointers, cleared.
-    pub cache: Box<[std::cell::Cell<usize>]>,
+    /// of 8-byte-aligned slots (matching `alloc_cache_slot`'s 8-byte stride on
+    /// both 64-bit and 32-bit targets), cleared.
+    pub cache: Box<[std::cell::Cell<u64>]>,
     /// The request the cache was filled in ([`request_epoch`]): as C's
     /// run-time caches are, it is the request's alone, cleared when a frame
     /// of a new request enters it ([`fresh_run_time_cache`]).
@@ -412,7 +413,23 @@ unsafe fn zval_deref(p: *mut Value) -> *mut Value {
 #[inline(always)]
 pub(crate) fn obj_word(o: &php_runtime::Obj) -> u64 {
     // SAFETY: `Obj` is one pointer.
-    unsafe { std::mem::transmute_copy::<php_runtime::Obj, u64>(o) }
+    unsafe { std::mem::transmute_copy::<php_runtime::Obj, usize>(o) as u64 }
+}
+
+/// Encodes an [`Obj`] handle into a 64-bit word (zero-extended on 32-bit
+/// targets such as `wasm32`, identity on 64-bit).
+#[inline(always)]
+unsafe fn obj_to_u64(o: php_runtime::Obj) -> u64 {
+    // SAFETY: `Obj` is `#[repr(transparent)]` around a `NonNull` pointer.
+    unsafe { std::mem::transmute::<php_runtime::Obj, usize>(o) as u64 }
+}
+
+/// Decodes a 64-bit word produced by [`obj_to_u64`] back into an [`Obj`].
+#[inline(always)]
+#[allow(clippy::cast_possible_truncation)]
+unsafe fn u64_to_obj(w: u64) -> php_runtime::Obj {
+    // SAFETY: `w` holds a live `Obj` pointer in its low pointer-width bits.
+    unsafe { std::mem::transmute::<usize, php_runtime::Obj>(w as usize) }
 }
 
 pub(crate) fn called_scope_word(c: &std::rc::Rc<crate::class::Class>) -> u64 {
@@ -444,7 +461,7 @@ pub unsafe fn frame_this<'a>(ex: *mut ExecuteData) -> Option<&'a php_runtime::Ob
 unsafe fn set_frame_this(ex: *mut ExecuteData, o: php_runtime::Obj) {
     // SAFETY: the caller's; `Obj` is one pointer.
     unsafe {
-        (*ex).this.word = std::mem::transmute::<php_runtime::Obj, u64>(o);
+        (*ex).this.word = obj_to_u64(o);
         (*ex).this.type_info = ((*ex).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
     }
 }
@@ -459,7 +476,7 @@ unsafe fn release_closure(ex: *mut ExecuteData) {
     // SAFETY: the caller's; the call holds the reference.
     unsafe {
         let w = (*(*ex).func.cast::<OpArray>()).closure_obj;
-        drop(std::mem::transmute::<u64, php_runtime::Obj>(w));
+        drop(u64_to_obj(w));
     }
 }
 
@@ -475,7 +492,7 @@ unsafe fn release_this(ex: *mut ExecuteData) {
             (*ex).this.type_info &= 0xffff_0000;
             // `OBJ_RELEASE`: still referenced, a possible GC root (its mark
             // tested inline); the last handle's release out of line.
-            let o = std::mem::transmute::<u64, php_runtime::Obj>((*ex).this.word);
+            let o = u64_to_obj((*ex).this.word);
             if o.refcount() >= 2 {
                 crate::gc::possible_root_held_obj(&o);
                 drop(o);
@@ -7427,7 +7444,7 @@ unsafe fn zend_closure_from_frame(
                 let oa: &OpArray = &*(*call).func.cast::<OpArray>();
                 if (*call).call_info() & crate::vm_stack::call_info::CLOSURE != 0 {
                     // `RETURN_OBJ(ZEND_CLOSURE_OBJECT(mptr))`.
-                    let o = std::mem::transmute::<u64, php_runtime::Obj>(oa.closure_obj);
+                    let o = u64_to_obj(oa.closure_obj);
                     return (Value::Object(o), false);
                 }
                 let Some(func) = user(oa) else {
@@ -7614,9 +7631,7 @@ unsafe fn pfa_target(vm: &mut Vm, call: *mut ExecuteData) -> Option<crate::pfa::
                     // A closure's call (`&closure->func`): its function and
                     // scope the closure's. The call's own reference stays
                     // its, released with the frame.
-                    let o = std::mem::ManuallyDrop::new(
-                        std::mem::transmute::<u64, php_runtime::Obj>(oa.closure_obj),
-                    );
+                    let o = std::mem::ManuallyDrop::new(u64_to_obj(oa.closure_obj));
                     let o: php_runtime::Obj = (*o).clone();
                     let d = vm.closure_data(&o)?;
                     return Some(crate::pfa::PfaTarget {
@@ -8730,7 +8745,7 @@ const DYN_UNKNOWN: usize = usize::MAX;
 /// later write dispatches `__set` without a rejected fill. Positive like
 /// a declared slot but far above any slot count, so `slot_for_write` and
 /// `slot_for_read` reject it wherever a slot is expected.
-const MAGIC_WRITE_WORD: usize = 1 << 62;
+const MAGIC_WRITE_WORD: usize = 1 << (usize::BITS - 2);
 
 /// The magic-read cache word: a name the lookup did not find on a class
 /// with `__get`. C's `zend_get_property_offset` caches
@@ -8746,7 +8761,7 @@ const MAGIC_WRITE_WORD: usize = 1 << 62;
 /// (`__isset`/write semantics) untouched. Separate from
 /// [`MAGIC_WRITE_WORD`] because read and write ops hold distinct cache
 /// slots (one `alloc_cache_slot` per op).
-const MAGIC_READ_WORD: usize = 1 << 61;
+const MAGIC_READ_WORD: usize = 1 << (usize::BITS - 3);
 
 /// [`DYN_UNKNOWN`]'s inverse: the position a dynamic word encodes.
 #[inline(always)]
@@ -9499,7 +9514,14 @@ unsafe fn zend_fetch_constant_handler(
                 let k = k.clone();
                 let v = vm.fetch_constant_named(&k)?;
                 // (A deprecated one is not cached: each fetch reports it.)
-                if !vm.constant_is_deprecated(&k) && !v.is_reference() {
+                // On 32-bit targets, 64-bit Int/Float payloads do not fit in a
+                // single `usize` cache word, so only cache pointer/bool/null
+                // values there.
+                if !vm.constant_is_deprecated(&k)
+                    && !v.is_reference()
+                    && (cfg!(target_pointer_width = "64")
+                        || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
+                {
                     *cache = ptr::read(std::ptr::from_ref(&v).cast::<u8>().add(8).cast::<u32>())
                         as usize;
                     *cache.add(1) = ptr::read(std::ptr::from_ref(&v).cast::<u64>()) as usize;
@@ -10575,6 +10597,7 @@ unsafe fn zend_fetch_class_constant_handler(
         if !cls.is_trait()
             && !v.is_reference()
             && !v.is_undef()
+            && (cfg!(target_pointer_width = "64") || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
             && cls
                 .find_const(name.as_bytes())
                 .is_some_and(|c| !c.is_deprecated())
@@ -26352,9 +26375,7 @@ unsafe fn zend_generator_create_handler(
             // copy of the op array it runs (`generator->func`), its frame
             // does not; the call's own reference is released as the call
             // is left (a top call's by `call_function`).
-            let c = std::mem::ManuallyDrop::new(std::mem::transmute::<u64, php_runtime::Obj>(
-                oa.closure_obj,
-            ));
+            let c = std::mem::ManuallyDrop::new(u64_to_obj(oa.closure_obj));
             crate::generator::set_closure(&g, (*c).clone());
             ginfo &= !call_info::CLOSURE;
             if info & call_info::TOP == 0 {
@@ -26723,9 +26744,7 @@ pub(crate) fn zend_calling_closure(vm: &Vm, name: &[u8]) -> Option<php_runtime::
         if oa.closure_obj == 0 {
             return None;
         }
-        let o = std::mem::ManuallyDrop::new(std::mem::transmute::<u64, php_runtime::Obj>(
-            oa.closure_obj,
-        ));
+        let o = std::mem::ManuallyDrop::new(u64_to_obj(oa.closure_obj));
         Some((*o).clone())
     }
 }

@@ -13,7 +13,7 @@ php-runtime = { path = "../php-runtime" }
 php-xmlreader = { path = "../php-xmlreader" }
 php-ext-xml = { path = "../php-ext-xml" }
 php-ext-streams = { path = "../php-ext-streams", default-features = false }
-php-ext-dom = { path = "../php-ext-dom" }
+php-ext-dom = { path = "../php-ext-dom", default-features = false }
 
 [dev-dependencies]
 libc = "0.2"

@@ -13,16 +13,26 @@ use std::ffi::{c_char, c_int, c_void};
 
 use php_libxml::ffi::{xmlAttr, xmlChar, xmlDoc, xmlNode, xmlNs, xmlOutputBuffer};
 
-/// The leading fields of `xmlXPathContext` that `SimpleXML` writes (offsets
-/// checked against the 2.9.14 headers: `node` at 8, `namespaces` at 80,
-/// `nsNr` at 88). Only ever used through a pointer to a context allocated
-/// by `xmlXPathNewContext`.
+/// The leading fields of `xmlXPathContext` that `SimpleXML` writes (`doc`,
+/// `node`, `namespaces`, `nsNr`). Only ever used through a pointer to a
+/// context allocated by `xmlXPathNewContext`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct xmlXPathContext {
     pub doc: *mut xmlDoc,
     pub node: *mut xmlNode,
-    _unused: [u64; 8],
+    _nb_variables_unused: c_int,
+    _max_variables_unused: c_int,
+    _var_hash: *mut c_void,
+    _nb_types: c_int,
+    _max_types: c_int,
+    _types: *mut c_void,
+    _nb_funcs_unused: c_int,
+    _max_funcs_unused: c_int,
+    _func_hash: *mut c_void,
+    _nb_axis: c_int,
+    _max_axis: c_int,
+    _axis: *mut c_void,
     pub namespaces: *mut *mut xmlNs,
     pub nsNr: c_int,
 }
@@ -56,11 +66,21 @@ pub const XPATH_NUMBER: c_int = 3;
 /// `XPATH_STRING`.
 pub const XPATH_STRING: c_int = 4;
 
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::offset_of!(xmlXPathContext, node) == 8);
     assert!(std::mem::offset_of!(xmlXPathContext, namespaces) == 80);
     assert!(std::mem::offset_of!(xmlXPathContext, nsNr) == 88);
     assert!(std::mem::offset_of!(xmlXPathObject, nodesetval) == 8);
+    assert!(std::mem::offset_of!(xmlNodeSet, nodeTab) == 8);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(std::mem::offset_of!(xmlXPathContext, node) == 4);
+    assert!(std::mem::offset_of!(xmlXPathContext, namespaces) == 56);
+    assert!(std::mem::offset_of!(xmlXPathContext, nsNr) == 60);
+    assert!(std::mem::offset_of!(xmlXPathObject, nodesetval) == 4);
     assert!(std::mem::offset_of!(xmlNodeSet, nodeTab) == 8);
 };
 

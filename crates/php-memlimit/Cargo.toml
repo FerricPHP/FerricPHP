@@ -11,6 +11,10 @@ default = ["zts"]
 zts = []
 
 [dependencies]
+libc = "0.2"
+php-support = { path = "../php-support", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # `local_dynamic_tls`: mimalloc's C code uses the local-dynamic TLS model
 # instead of initial-exec. With initial-exec, a shared object that links it
 # (libphprust_apache2.so, mod_php) is marked STATIC_TLS and its whole TLS
@@ -19,8 +23,6 @@ zts = []
 # executable (`php`, `php-cgi`) the linker relaxes the accesses to
 # local-exec, so the binaries are unchanged.
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
-libc = "0.2"
-php-support = { path = "../php-support", default-features = false }
 
 [lints]
 workspace = true

@@ -62,6 +62,7 @@ pub mod dsn;
 pub mod error;
 pub mod fetch;
 pub mod host;
+#[cfg(feature = "mysql")]
 pub mod mysql;
 pub mod persistent;
 pub mod row;
