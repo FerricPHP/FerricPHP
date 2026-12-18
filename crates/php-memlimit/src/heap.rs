@@ -686,14 +686,15 @@ pub(crate) struct Heap {
 
 /// How many pages (beyond those in use after the last collection) the
 /// request-end collection lets the free lists hold before it runs
-/// ([`Heap::gc_at_request_end`]): 16 MiB (eight 2 MiB chunks of steady-state
-/// request working set, matching `zend_mm_shutdown`'s cached-chunk reuse so
-/// WordPress/MediaWiki requests do not scan free lists on every response).
-const GC_SLACK_PAGES: usize = 4096;
+/// ([`Heap::gc_at_request_end`]): 32 MiB (sixteen 2 MiB chunks of steady-state
+/// opcache + request working set, matching `zend_mm_shutdown`'s cached-chunk
+/// reuse so WordPress/MediaWiki requests do not scan free lists on cached
+/// responses).
+const GC_SLACK_PAGES: usize = 8192;
 /// Extra 2 MiB chunks (beyond the baseline left by the last collection) that
 /// [`Heap::gc_at_request_end`] keeps cached for subsequent requests before
 /// walking free lists.
-const GC_SLACK_CHUNKS: usize = 8;
+const GC_SLACK_CHUNKS: usize = 16;
 
 impl Heap {
     pub(crate) const fn new() -> Self {

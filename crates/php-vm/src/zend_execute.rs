@@ -4337,7 +4337,7 @@ unsafe fn zend_fe_fetch_r_handler<const WANT_KEY: bool>(
         let Some(t) = (*array).as_array() else {
             return fe_fetch_object(vm, ex, opline, pos as usize, false);
         };
-        let Some((val_ptr, key)) = t.fe_fetch_r(&mut pos, WANT_KEY) else {
+        let Some((val_ptr, mut key)) = t.fe_fetch_r(&mut pos, WANT_KEY) else {
             // Past the end: the jump in `extended_value`.
             return Ok(Flow::Jump(
                 opline
@@ -4347,8 +4347,9 @@ unsafe fn zend_fe_fetch_r_handler<const WANT_KEY: bool>(
             ));
         };
         (*array).set_u2(pos);
-        if WANT_KEY {
-            if let Some(k) = key {
+        let key_is_cv = WANT_KEY && (*opline).result_type == IS_CV;
+        if WANT_KEY && !key_is_cv {
+            if let Some(k) = key.take() {
                 ptr::write(ex_var(ex, (*opline).result), k);
             }
         }
@@ -4357,43 +4358,88 @@ unsafe fn zend_fe_fetch_r_handler<const WANT_KEY: bool>(
         if php_runtime::hint::expected((*opline).op2_type == IS_CV) {
             if php_runtime::hint::expected(!(*variable_ptr).is_refcounted()) {
                 zval_copy(variable_ptr, vp);
-                return next(opline);
-            }
-            let rc = *variable_ptr.cast::<*mut u32>();
-            if php_runtime::hint::expected(*rc > 1) {
-                let flags = *variable_ptr.cast::<u8>().add(php_runtime::value::TYPE_FLAGS_OFFSET);
-                if flags & php_runtime::value::IS_TYPE_COLLECTABLE == 0 {
-                    // Shared string or resource (`GC_DELREF` only).
-                    *rc -= 1;
-                    zval_copy(variable_ptr, vp);
-                    return next(opline);
+            } else {
+                let rc = *variable_ptr.cast::<*mut u32>();
+                let mut done = false;
+                if php_runtime::hint::expected(*rc > 1) {
+                    let flags =
+                        *variable_ptr.cast::<u8>().add(php_runtime::value::TYPE_FLAGS_OFFSET);
+                    if flags & php_runtime::value::IS_TYPE_COLLECTABLE == 0 {
+                        // Shared string or resource (`GC_DELREF` only).
+                        *rc -= 1;
+                        zval_copy(variable_ptr, vp);
+                        done = true;
+                    } else {
+                        let ty = (*variable_ptr).ty();
+                        let already_buffered = if ty == ty::ARRAY {
+                            (*variable_ptr)
+                                .as_array()
+                                .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty())
+                        } else if ty == ty::OBJECT {
+                            (*variable_ptr).as_object().is_some_and(|o| {
+                                crate::object::data_unchecked(o).flags.get()
+                                    & crate::object::oflags::GC_ROOTED
+                                    != 0
+                            })
+                        } else {
+                            false
+                        };
+                        if php_runtime::hint::expected(already_buffered) {
+                            *rc -= 1;
+                            zval_copy(variable_ptr, vp);
+                            done = true;
+                        }
+                    }
                 }
-                let ty = (*variable_ptr).ty();
-                let already_buffered = if ty == ty::ARRAY {
-                    (*variable_ptr)
-                        .as_array()
-                        .is_some_and(|a| a.gc_root_mark() != 0 || a.is_empty())
-                } else if ty == ty::OBJECT {
-                    (*variable_ptr).as_object().is_some_and(|o| {
-                        crate::object::data_unchecked(o).flags.get()
-                            & crate::object::oflags::GC_ROOTED
-                            != 0
-                    })
-                } else {
-                    false
-                };
-                if php_runtime::hint::expected(already_buffered) {
-                    *rc -= 1;
-                    zval_copy(variable_ptr, vp);
-                    return next(opline);
+                if !done {
+                    fe_fetch_replace_slow(vm, ex, opline, variable_ptr, vp)?;
                 }
             }
-            fe_fetch_replace_slow(vm, ex, opline, variable_ptr, vp)?;
-            return next(opline);
+        } else {
+            // A `VAR` the value is assigned from (`ZVAL_COPY_DEREF`).
+            zval_copy(variable_ptr, vp);
         }
-        // A `VAR` the value is assigned from (`ZVAL_COPY_DEREF`).
-        zval_copy(variable_ptr, vp);
+        if key_is_cv {
+            if let Some(k) = key {
+                fe_fetch_assign_key_cv(vm, ex, opline, ex_var(ex, (*opline).result), k)?;
+            }
+        }
         next(opline)
+    }
+}
+
+/// Assigns the fused `foreach ($a as $k => $v)` key into a CV slot, preserving
+/// reference-assignment and destructor-polling semantics.
+#[inline(never)]
+unsafe fn fe_fetch_assign_key_cv(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    key_ptr: *mut Value,
+    key: Value,
+) -> VmResult<()> {
+    // SAFETY: `key_ptr` is a live CV slot in `ex`.
+    unsafe {
+        if !(*key_ptr).is_refcounted() {
+            ptr::write(key_ptr, key);
+            return Ok(());
+        }
+        if php_runtime::hint::unexpected((*key_ptr).ty() == ty::REFERENCE) {
+            if let php_runtime::Kind::Reference(r) = (*key_ptr).kind() {
+                let r = r.clone();
+                (*ex).opline = opline.cast();
+                vm.assign_ref(&r, key)?;
+            }
+            return Ok(());
+        }
+        let old = ptr::replace(key_ptr, key);
+        let may_dtor = matches!(old.ty(), ty::ARRAY | ty::OBJECT | ty::RESOURCE);
+        zval_ptr_dtor(old);
+        if may_dtor {
+            (*ex).opline = opline.cast();
+            poll_destructors(vm)?;
+        }
+        Ok(())
     }
 }
 
@@ -4456,7 +4502,7 @@ unsafe fn fe_fetch_object(
         if let Some(slot) = vm.zend_fe_iters.get_mut(idx) {
             *slot = Some(it);
         }
-        let Some((value, key)) = r? else {
+        let Some((value, mut key)) = r? else {
             return Ok(Flow::Jump(
                 opline
                     .cast::<u8>()
@@ -4464,15 +4510,14 @@ unsafe fn fe_fetch_object(
                     .cast(),
             ));
         };
-        if want_key {
-            ptr::write(ex_var(ex, (*opline).result), key.unwrap_or(Value::Null));
+        let key_is_cv = want_key && (*opline).result_type == IS_CV;
+        if want_key && !key_is_cv {
+            ptr::write(ex_var(ex, (*opline).result), key.take().unwrap_or(Value::Null));
         }
         let variable_ptr = ex_var(ex, (*opline).op2);
         if !by_ref && (*opline).op2_type != IS_CV {
             ptr::write(variable_ptr, value.deref());
-            return next(opline);
-        }
-        if by_ref {
+        } else if by_ref {
             // `ZEND_FE_FETCH_RW`: the value made a reference
             // (`ZVAL_MAKE_REF_EX`) and bound to the variable.
             let rf = match value.as_php_ref() {
@@ -4484,14 +4529,21 @@ unsafe fn fe_fetch_object(
                 drop(ptr::replace(variable_ptr, Value::Reference(rf)));
                 poll_destructors(vm)?;
             }
-            return next(opline);
-        }
-        if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
+        } else if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
             let r = r.clone();
             vm.assign_ref(&r, value.deref())?;
         } else {
             drop(ptr::replace(variable_ptr, value.deref()));
             poll_destructors(vm)?;
+        }
+        if key_is_cv {
+            fe_fetch_assign_key_cv(
+                vm,
+                ex,
+                opline,
+                ex_var(ex, (*opline).result),
+                key.unwrap_or(Value::Null),
+            )?;
         }
         next(opline)
     }
@@ -16521,6 +16573,8 @@ unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
                         ) {
                             crate::gc::root_shared_obj(o);
                         }
+                    } else if t == ty::REFERENCE {
+                        drop(ptr::read(cv.cast::<php_runtime::PhpRef>()));
                     } else {
                         zval_ptr_dtor(ptr::read(cv));
                     }
@@ -17826,53 +17880,96 @@ impl<const T1: u8> OpBody for FeResetR<T1> {
         unsafe { zend_fe_reset_r_handler::<T1>(vm, ex, opline) }
     }
 }
+/// If `slot` (with `type_info == ti`) can be overwritten on the zero-call leaf
+/// path, returns `Some(rc_ptr)` where `rc_ptr` is null if non-refcounted or the
+/// `*mut u32` refcount word to decrement after the overwrite commits.
+#[inline(always)]
+unsafe fn cv_leaf_old_rc(slot: *const Value, ti: u32) -> Option<*mut u32> {
+    // SAFETY: caller guarantees `slot` is a live CV whose `type_info` is `ti`.
+    unsafe {
+        if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
+            return Some(ptr::null_mut());
+        }
+        let rc = *slot.cast::<*mut u32>();
+        if *rc <= 1 {
+            return None;
+        }
+        if ti & ((php_runtime::value::IS_TYPE_COLLECTABLE as u32) << 8) == 0 {
+            return Some(rc);
+        }
+        let ty = ti as u8;
+        if ty == ty::ARRAY {
+            php_runtime::ZArray::block_skip_gc_root(rc).then_some(rc)
+        } else if ty == ty::OBJECT {
+            let o = &*slot.cast::<php_runtime::Obj>();
+            (crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED != 0)
+                .then_some(rc)
+        } else {
+            None
+        }
+    }
+}
+
 struct FeFetchR<const WANT_KEY: bool>;
 impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
     #[inline(always)]
     unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // Zero-call leaf fast path for `ZEND_FE_FETCH_R` over arrays: checks
-        // whether `op2` can be overwritten without a destructor/GC-root call
-        // BEFORE mutating `pos` or cloning `key`, so object iterators and slow
-        // CV replacements tail-call `FeFetchRFull` cleanly with zero spills.
+        // whether `op2` (and fused `result` CV when `WANT_KEY`) can be
+        // overwritten without a destructor/GC-root call BEFORE mutating `pos`
+        // or cloning `key`, so object iterators and slow CV replacements
+        // tail-call `FeFetchRFull` cleanly with zero spills.
         // SAFETY: the trait's contract.
         unsafe {
             let array = ex_var(ex, (*opline).op1);
-            if let Some(t) = (*array).as_array() {
+            if php_runtime::hint::expected((*array).ty() == ty::ARRAY) {
+                let t = &*array.cast::<php_runtime::ZArray>();
                 let variable_ptr = ex_var(ex, (*opline).op2);
-                let op2_cv = (*opline).op2_type == IS_CV;
-                let var_ti = if op2_cv {
-                    *variable_ptr
+                let old_val_rc = if (*opline).op2_type == IS_CV {
+                    let var_ti = *variable_ptr
                         .cast::<u8>()
                         .add(php_runtime::value::TYPE_OFFSET)
-                        .cast::<u32>()
+                        .cast::<u32>();
+                    cv_leaf_old_rc(variable_ptr, var_ti)
                 } else {
-                    0
+                    Some(ptr::null_mut())
                 };
-                let var_rc = var_ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0;
-                let can_fast = !op2_cv || can_overwrite_cv_leaf(variable_ptr, var_ti);
-                if php_runtime::hint::expected(can_fast) {
-                    let mut pos = (*array).u2();
+                if let Some(val_rc) = old_val_rc {
                     let key_out = if WANT_KEY {
                         ex_var(ex, (*opline).result)
                     } else {
                         ptr::null_mut()
                     };
-                    let Some(val_ptr) = t.fe_fetch_r_into::<WANT_KEY>(&mut pos, key_out) else {
-                        return Ok(Flow::Jump(
-                            opline
-                                .cast::<u8>()
-                                .offset((*opline).extended_value as i32 as isize)
-                                .cast(),
-                        ));
+                    let old_key_rc = if WANT_KEY && (*opline).result_type == IS_CV {
+                        let key_ti = *key_out
+                            .cast::<u8>()
+                            .add(php_runtime::value::TYPE_OFFSET)
+                            .cast::<u32>();
+                        cv_leaf_old_rc(key_out, key_ti).filter(|&krc| krc.is_null() || krc != val_rc)
+                    } else {
+                        Some(ptr::null_mut())
                     };
-                    (*array).set_u2(pos);
-                    if var_rc {
-                        let rc = *variable_ptr.cast::<*mut u32>();
-                        *rc -= 1;
+                    if let Some(key_rc) = old_key_rc {
+                        let mut pos = (*array).u2();
+                        let Some(val_ptr) = t.fe_fetch_r_into::<WANT_KEY>(&mut pos, key_out) else {
+                            return Ok(Flow::Jump(
+                                opline
+                                    .cast::<u8>()
+                                    .offset((*opline).extended_value as i32 as isize)
+                                    .cast(),
+                            ));
+                        };
+                        (*array).set_u2(pos);
+                        if !val_rc.is_null() {
+                            *val_rc -= 1;
+                        }
+                        if WANT_KEY && !key_rc.is_null() {
+                            *key_rc -= 1;
+                        }
+                        let vp = zval_deref(val_ptr.cast_mut());
+                        zval_copy(variable_ptr, vp);
+                        return next(opline);
                     }
-                    let vp = zval_deref(val_ptr.cast_mut());
-                    zval_copy(variable_ptr, vp);
-                    return next(opline);
                 }
             }
             Ok(Flow::Tail(tc_cold::<FeFetchRFull<WANT_KEY>> as Handler))

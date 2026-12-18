@@ -24,10 +24,22 @@
 use crate::compiler::optimizer::{PASS_1, PASS_16, PASS_3, PASS_4, PASS_5, PASS_6};
 use crate::zend_compile::ZendCompile;
 use crate::zend_op::{
-    op, ZendOp, IS_CONST, IS_CV, IS_SMART_BRANCH_JMPNZ, IS_SMART_BRANCH_JMPZ, IS_TMP_VAR,
-    IS_UNUSED, IS_VAR,
+    ex_num_to_var, ex_var_to_num, op, ZendOp, IS_CONST, IS_CV, IS_SMART_BRANCH_JMPNZ,
+    IS_SMART_BRANCH_JMPZ, IS_TMP_VAR, IS_UNUSED, IS_VAR,
 };
 use php_runtime::{ty, HashTable, Kind, Value, ZArray, ZStr};
+
+/// Converts an `IS_CV` operand's byte offset (`EX_NUM_TO_VAR(idx)`) into its
+/// zero-based CV index (`0..nvars`).
+#[inline]
+fn cv_index(var_off: u32, nvars: usize) -> Option<usize> {
+    let min_off = ex_num_to_var(0);
+    if var_off < min_off {
+        return None;
+    }
+    let idx = ex_var_to_num(var_off) as usize;
+    (idx < nvars).then_some(idx)
+}
 
 /// Opcodes whose result is always `bool` and whose handler supports
 /// `IS_SMART_BRANCH_JMPZ` / `IS_SMART_BRANCH_JMPNZ` fusion (matches
@@ -620,6 +632,28 @@ fn pass1(c: &mut ZendCompile) -> bool {
                     }
                 }
             }
+            // Fuse `FE_FETCH_R(T_fe, CV($v)) -> T_key` + `ASSIGN(CV($k), T_key) -> UNUSED`
+            // into `FE_FETCH_R(T_fe, CV($v)) -> CV($k)` when `$k != $v`, eliminating
+            // the per-iteration `ASSIGN` dispatch in `foreach ($a as $k => $v)`.
+            op::FE_FETCH_R => {
+                if c.ops[i].result_type == IS_TMP_VAR
+                    && c.ops[i].op2_type == IS_CV
+                    && single_tmp(c.ops[i].result)
+                    && i + 1 < n
+                    && !targets[i + 1]
+                    && c.ops[i + 1].opcode == op::ASSIGN
+                    && c.ops[i + 1].op1_type == IS_CV
+                    && c.ops[i + 1].op1 != c.ops[i].op2
+                    && c.ops[i + 1].op2_type == IS_TMP_VAR
+                    && c.ops[i + 1].op2 == c.ops[i].result
+                    && c.ops[i + 1].result_type == IS_UNUSED
+                {
+                    c.ops[i].result_type = IS_CV;
+                    c.ops[i].result = c.ops[i + 1].op1;
+                    make_nop(&mut c.ops[i + 1]);
+                    changed = true;
+                }
+            }
             // Dead `FREE` on a constant (if any constant folding produced one).
             op::FREE => {
                 if c.ops[i].op1_type == IS_CONST {
@@ -1076,10 +1110,17 @@ fn narrow_edge(
             if f.types == 0 {
                 return false;
             }
-            if taken_true {
-                f.types &= mask;
+            let undef_matches_null =
+                (f.types & (1 << ty::UNDEF)) != 0 && (mask & (1 << ty::NULL)) != 0;
+            let eff_mask = if undef_matches_null {
+                mask | (1 << ty::UNDEF)
             } else {
-                f.types &= !mask;
+                mask
+            };
+            if taken_true {
+                f.types &= eff_mask;
+            } else {
+                f.types &= !eff_mask;
             }
             if f.types == 0 {
                 return false;
@@ -1123,18 +1164,25 @@ fn narrow_edge(
                 return true;
             };
             let v_bit = 1u32 << v.ty();
+            let undef_matches_null =
+                v.ty() == ty::NULL && (f.types & (1 << ty::UNDEF)) != 0;
+            let eff_bit = if undef_matches_null {
+                v_bit | (1 << ty::UNDEF)
+            } else {
+                v_bit
+            };
             let is_eq = taken_true != negated;
             if is_eq {
-                f.types &= v_bit;
+                f.types &= eff_bit;
                 if f.types == 0 {
                     return false;
                 }
-                if is_propagatable_scalar(v) {
+                if !undef_matches_null && is_propagatable_scalar(v) {
                     f.lit = lit;
                 }
             } else {
                 if matches!(v.ty(), ty::NULL | ty::FALSE | ty::TRUE) {
-                    f.types &= !v_bit;
+                    f.types &= !eff_bit;
                     if f.types == 0 {
                         return false;
                     }
@@ -1159,7 +1207,12 @@ fn narrow_edge(
 fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
     let n = c.ops.len();
     let nvars = c.vars.len();
-    if n < 2 || nvars == 0 || nvars > 64 || !c.const_expr_ranges.is_empty() {
+    if n < 2
+        || nvars == 0
+        || nvars > 64
+        || c.function_name.is_empty()
+        || !c.const_expr_ranges.is_empty()
+    {
         return false;
     }
     // Single cheap pre-scan before allocating any vectors: skip functions
@@ -1211,7 +1264,12 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
     }
 
     let mut escaped = [false; 64];
-    for o in &c.ops {
+    for (idx, &is_ref) in c.ref_params.iter().enumerate() {
+        if is_ref && idx < nvars {
+            escaped[idx] = true;
+        }
+    }
+    for (i, o) in c.ops.iter().enumerate() {
         match o.opcode {
             op::ASSIGN_REF
             | op::BIND_GLOBAL
@@ -1225,12 +1283,39 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::SEND_VAR_NO_REF_EX
             | op::SEND_FUNC_ARG
             | op::CHECK_FUNC_ARG
-            | op::BIND_LEXICAL => {
-                if o.op1_type == IS_CV && (o.op1 as usize) < nvars {
-                    escaped[o.op1 as usize] = true;
+            | op::BIND_LEXICAL
+            | op::RETURN_BY_REF => {
+                if o.op1_type == IS_CV {
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        escaped[cv] = true;
+                    }
                 }
-                if o.op2_type == IS_CV && (o.op2 as usize) < nvars {
-                    escaped[o.op2 as usize] = true;
+                if o.op2_type == IS_CV {
+                    if let Some(cv) = cv_index(o.op2, nvars) {
+                        escaped[cv] = true;
+                    }
+                }
+            }
+            op::YIELD if c.returns_ref => {
+                if o.op1_type == IS_CV {
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        escaped[cv] = true;
+                    }
+                }
+            }
+            op::ASSIGN_OBJ_REF | op::ASSIGN_STATIC_PROP_REF => {
+                if o.op1_type == IS_CV {
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        escaped[cv] = true;
+                    }
+                }
+                if i + 1 < n
+                    && c.ops[i + 1].opcode == op::OP_DATA
+                    && c.ops[i + 1].op1_type == IS_CV
+                {
+                    if let Some(cv) = cv_index(c.ops[i + 1].op1, nvars) {
+                        escaped[cv] = true;
+                    }
                 }
             }
             op::FETCH_DIM_W
@@ -1239,8 +1324,10 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::FETCH_OBJ_W
             | op::FETCH_OBJ_RW
             | op::FETCH_OBJ_UNSET => {
-                if o.op1_type == IS_CV && (o.op1 as usize) < nvars {
-                    escaped[o.op1 as usize] = true;
+                if o.op1_type == IS_CV {
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        escaped[cv] = true;
+                    }
                 }
             }
             _ => {}
@@ -1380,75 +1467,93 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             op::NOP | op::OP_DATA => {}
             op::ASSIGN => {
                 if o.op1_type == IS_CV {
-                    let cv = o.op1 as usize;
-                    let fact = if cv < nvars && !escaped[cv] {
-                        match o.op2_type {
-                            IS_CONST => literals.get(o.op2 as usize).map_or(CvFact::DEFINED, |v| {
-                                CvFact {
-                                    types: 1 << v.ty(),
-                                    lit: if is_propagatable_scalar(v) {
-                                        o.op2
-                                    } else {
-                                        NO_LIT
-                                    },
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        let fact = if !escaped[cv] {
+                            match o.op2_type {
+                                IS_CONST => {
+                                    literals.get(o.op2 as usize).map_or(CvFact::DEFINED, |v| {
+                                        CvFact {
+                                            types: 1 << v.ty(),
+                                            lit: if is_propagatable_scalar(v) {
+                                                o.op2
+                                            } else {
+                                                NO_LIT
+                                            },
+                                        }
+                                    })
                                 }
-                            }),
-                            IS_TMP_VAR => {
-                                let m = tmp_type.get(o.op2 as usize).copied().unwrap_or(0);
-                                CvFact {
-                                    types: if m != 0 { m } else { ALL_DEFINED_MASK },
-                                    lit: NO_LIT,
-                                }
-                            }
-                            IS_CV => {
-                                let src = o.op2 as usize;
-                                if src < nvars && !escaped[src] && state[src].types != 0 {
+                                IS_TMP_VAR => {
+                                    let m = tmp_type.get(o.op2 as usize).copied().unwrap_or(0);
                                     CvFact {
-                                        types: state[src].types & !(1 << ty::UNDEF),
-                                        lit: state[src].lit,
+                                        types: if m != 0 { m } else { ALL_DEFINED_MASK },
+                                        lit: NO_LIT,
                                     }
-                                } else {
-                                    CvFact::DEFINED
                                 }
+                                IS_CV => {
+                                    if let Some(src) = cv_index(o.op2, nvars) {
+                                        if !escaped[src] && state[src].types != 0 {
+                                            let may_undef =
+                                                (state[src].types & (1 << ty::UNDEF)) != 0;
+                                            let mut types = state[src].types & !(1 << ty::UNDEF);
+                                            if may_undef {
+                                                types |= 1 << ty::NULL;
+                                            }
+                                            CvFact {
+                                                types,
+                                                lit: if may_undef { NO_LIT } else { state[src].lit },
+                                            }
+                                        } else {
+                                            CvFact::DEFINED
+                                        }
+                                    } else {
+                                        CvFact::DEFINED
+                                    }
+                                }
+                                _ => CvFact::DEFINED,
                             }
-                            _ => CvFact::DEFINED,
-                        }
-                    } else {
-                        CvFact::UNKNOWN
-                    };
-                    kill_cv(
-                        state,
-                        tmp_cond,
-                        &escaped,
-                        nvars,
-                        cv,
-                        if fact.types != 0 { fact } else { CvFact::DEFINED },
-                    );
+                        } else {
+                            CvFact::UNKNOWN
+                        };
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            &escaped,
+                            nvars,
+                            cv,
+                            if fact.types != 0 { fact } else { CvFact::DEFINED },
+                        );
+                    }
                 }
             }
             op::RECV | op::RECV_INIT => {
                 if o.result_type == IS_CV {
-                    kill_cv(state, tmp_cond, &escaped, nvars, o.result as usize, CvFact::DEFINED);
+                    if let Some(cv) = cv_index(o.result, nvars) {
+                        kill_cv(state, tmp_cond, &escaped, nvars, cv, CvFact::DEFINED);
+                    }
                 }
             }
             op::RECV_VARIADIC => {
                 if o.result_type == IS_CV {
-                    kill_cv(
-                        state,
-                        tmp_cond,
-                        &escaped,
-                        nvars,
-                        o.result as usize,
-                        CvFact {
-                            types: 1 << ty::ARRAY,
-                            lit: NO_LIT,
-                        },
-                    );
+                    if let Some(cv) = cv_index(o.result, nvars) {
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact {
+                                types: 1 << ty::ARRAY,
+                                lit: NO_LIT,
+                            },
+                        );
+                    }
                 }
             }
             op::UNSET_CV => {
                 if o.op1_type == IS_CV {
-                    kill_cv(state, tmp_cond, &escaped, nvars, o.op1 as usize, CvFact::UNKNOWN);
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        kill_cv(state, tmp_cond, &escaped, nvars, cv, CvFact::UNKNOWN);
+                    }
                 }
             }
             op::ASSIGN_OP
@@ -1463,30 +1568,38 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::UNSET_DIM
             | op::UNSET_OBJ => {
                 if o.op1_type == IS_CV {
-                    kill_cv(state, tmp_cond, &escaped, nvars, o.op1 as usize, CvFact::UNKNOWN);
+                    if let Some(cv) = cv_index(o.op1, nvars) {
+                        kill_cv(state, tmp_cond, &escaped, nvars, cv, CvFact::UNKNOWN);
+                    }
                 }
             }
             op::FE_FETCH_R | op::FE_FETCH_RW => {
                 if o.op2_type == IS_CV {
-                    kill_cv(state, tmp_cond, &escaped, nvars, o.op2 as usize, CvFact::DEFINED);
+                    if let Some(cv) = cv_index(o.op2, nvars) {
+                        kill_cv(state, tmp_cond, &escaped, nvars, cv, CvFact::DEFINED);
+                    }
                 }
                 if o.result_type == IS_CV {
-                    kill_cv(state, tmp_cond, &escaped, nvars, o.result as usize, CvFact::DEFINED);
+                    if let Some(cv) = cv_index(o.result, nvars) {
+                        kill_cv(state, tmp_cond, &escaped, nvars, cv, CvFact::DEFINED);
+                    }
                 }
             }
             op::CATCH => {
                 if o.result_type == IS_CV {
-                    kill_cv(
-                        state,
-                        tmp_cond,
-                        &escaped,
-                        nvars,
-                        o.result as usize,
-                        CvFact {
-                            types: 1 << ty::OBJECT,
-                            lit: NO_LIT,
-                        },
-                    );
+                    if let Some(cv) = cv_index(o.result, nvars) {
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact {
+                                types: 1 << ty::OBJECT,
+                                lit: NO_LIT,
+                            },
+                        );
+                    }
                 }
             }
             op::INIT_ARRAY | op::ADD_ARRAY_ELEMENT => {
@@ -1518,9 +1631,17 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                                 .get(o.op1 as usize)
                                 .map_or(0, |v| 1 << v.ty()),
                             IS_CV => {
-                                let cv = o.op1 as usize;
-                                if cv < nvars && !escaped[cv] {
-                                    state[cv].types & !(1 << ty::UNDEF)
+                                if let Some(cv) = cv_index(o.op1, nvars) {
+                                    if !escaped[cv] {
+                                        let may_undef = (state[cv].types & (1 << ty::UNDEF)) != 0;
+                                        let mut types = state[cv].types & !(1 << ty::UNDEF);
+                                        if may_undef {
+                                            types |= 1 << ty::NULL;
+                                        }
+                                        types
+                                    } else {
+                                        0
+                                    }
                                 } else {
                                     0
                                 }
@@ -1536,14 +1657,15 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     if rt < tmp_type.len() {
                         tmp_type[rt] = BOOL_TYPE_MASK;
                         if o.op1_type == IS_CV && o.extended_value != (1 << ty::RESOURCE) {
-                            let cv = o.op1 as usize;
-                            if cv < nvars && !escaped[cv] {
-                                #[allow(clippy::cast_possible_truncation)]
-                                {
-                                    tmp_cond[rt] = Some(BranchCond::TypeCheck {
-                                        cv: cv as u16,
-                                        mask: o.extended_value,
-                                    });
+                            if let Some(cv) = cv_index(o.op1, nvars) {
+                                if !escaped[cv] {
+                                    #[allow(clippy::cast_possible_truncation)]
+                                    {
+                                        tmp_cond[rt] = Some(BranchCond::TypeCheck {
+                                            cv: cv as u16,
+                                            mask: o.extended_value,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -1555,11 +1677,12 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     if rt < tmp_type.len() {
                         tmp_type[rt] = BOOL_TYPE_MASK;
                         if o.op1_type == IS_CV && (o.extended_value & 1 == 0) {
-                            let cv = o.op1 as usize;
-                            if cv < nvars && !escaped[cv] {
-                                #[allow(clippy::cast_possible_truncation)]
-                                {
-                                    tmp_cond[rt] = Some(BranchCond::IssetCv { cv: cv as u16 });
+                            if let Some(cv) = cv_index(o.op1, nvars) {
+                                if !escaped[cv] {
+                                    #[allow(clippy::cast_possible_truncation)]
+                                    {
+                                        tmp_cond[rt] = Some(BranchCond::IssetCv { cv: cv as u16 });
+                                    }
                                 }
                             }
                         }
@@ -1572,14 +1695,14 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                         tmp_type[rt] = BOOL_TYPE_MASK;
                         let negated = o.opcode == op::IS_NOT_IDENTICAL;
                         let pair = if o.op1_type == IS_CV && o.op2_type == IS_CONST {
-                            Some((o.op1 as usize, o.op2))
+                            cv_index(o.op1, nvars).map(|cv| (cv, o.op2))
                         } else if o.op1_type == IS_CONST && o.op2_type == IS_CV {
-                            Some((o.op2 as usize, o.op1))
+                            cv_index(o.op2, nvars).map(|cv| (cv, o.op1))
                         } else {
                             None
                         };
                         if let Some((cv, lit)) = pair {
-                            if cv < nvars && !escaped[cv] {
+                            if !escaped[cv] {
                                 #[allow(clippy::cast_possible_truncation)]
                                 {
                                     tmp_cond[rt] = Some(BranchCond::IdenticalConst {
@@ -1624,7 +1747,9 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             _ => {
                 // Any other opcode whose result writes directly to a CV.
                 if o.result_type == IS_CV {
-                    kill_cv(state, tmp_cond, &escaped, nvars, o.result as usize, CvFact::UNKNOWN);
+                    if let Some(cv) = cv_index(o.result, nvars) {
+                        kill_cv(state, tmp_cond, &escaped, nvars, cv, CvFact::UNKNOWN);
+                    }
                 }
             }
         }
@@ -1668,11 +1793,64 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
         tmp_type.fill(0);
         tmp_cond.fill(None);
 
-        for i in start..end {
+        for i in start..(end - 1) {
             step_op(&c.ops[i], &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond);
         }
 
         let last = &c.ops[end - 1];
+        if matches!(last.opcode, op::FE_FETCH_R | op::FE_FETCH_RW) {
+            // Loop-exit edge: neither `$v` nor `$k` is overwritten on end-of-iteration.
+            propagate_edge(
+                last.extended_value as usize,
+                &cur,
+                &op_to_block,
+                &mut in_state,
+                &mut reachable,
+                &mut in_work,
+                &mut worklist,
+            );
+            step_op(last, &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond);
+            if end < n {
+                propagate_edge(
+                    end,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+            }
+            continue;
+        }
+        if last.opcode == op::CATCH {
+            // No-match edge: catch variable is not assigned if exception class doesn't match.
+            if last.extended_value & 1 == 0 {
+                propagate_edge(
+                    last.op2 as usize,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+            }
+            step_op(last, &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond);
+            if end < n {
+                propagate_edge(
+                    end,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+            }
+            continue;
+        }
+        step_op(last, &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond);
         match last.opcode {
             op::JMP => {
                 propagate_edge(
@@ -1779,52 +1957,7 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     );
                 }
             }
-            op::CATCH => {
-                if last.extended_value & 1 == 0 {
-                    propagate_edge(
-                        last.op2 as usize,
-                        &cur,
-                        &op_to_block,
-                        &mut in_state,
-                        &mut reachable,
-                        &mut in_work,
-                        &mut worklist,
-                    );
-                }
-                if end < n {
-                    propagate_edge(
-                        end,
-                        &cur,
-                        &op_to_block,
-                        &mut in_state,
-                        &mut reachable,
-                        &mut in_work,
-                        &mut worklist,
-                    );
-                }
-            }
-            op::FE_FETCH_R | op::FE_FETCH_RW => {
-                propagate_edge(
-                    last.extended_value as usize,
-                    &cur,
-                    &op_to_block,
-                    &mut in_state,
-                    &mut reachable,
-                    &mut in_work,
-                    &mut worklist,
-                );
-                if end < n {
-                    propagate_edge(
-                        end,
-                        &cur,
-                        &op_to_block,
-                        &mut in_state,
-                        &mut reachable,
-                        &mut in_work,
-                        &mut worklist,
-                    );
-                }
-            }
+            op::CATCH | op::FE_FETCH_R | op::FE_FETCH_RW => unreachable!(),
             op::SWITCH_LONG | op::SWITCH_STRING | op::MATCH => {
                 propagate_edge(
                     last.extended_value as usize,
@@ -1901,20 +2034,71 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     op::TYPE_CHECK => {
                         let mask = c.ops[i].extended_value;
                         if c.ops[i].op1_type == IS_CV && mask != (1 << ty::RESOURCE) {
-                            let cv = c.ops[i].op1 as usize;
-                            if cv < nvars && !escaped[cv] {
-                                let f = cur[cv];
-                                let defined = f.types != 0 && (f.types & (1 << ty::UNDEF)) == 0;
-                                if defined && f.lit != NO_LIT {
-                                    c.ops[i].op1_type = IS_CONST;
-                                    c.ops[i].op1 = f.lit;
-                                    changed = true;
-                                } else if defined && (f.types & (1 << ty::RESOURCE)) == 0 {
-                                    let always_true = (f.types & !mask) == 0;
-                                    let always_false = (f.types & mask) == 0;
-                                    if always_true || always_false {
-                                        let lit =
-                                            add_literal(&mut c.literals, Value::Bool(always_true));
+                            if let Some(cv) = cv_index(c.ops[i].op1, nvars) {
+                                if !escaped[cv] {
+                                    let f = cur[cv];
+                                    let defined =
+                                        f.types != 0 && (f.types & (1 << ty::UNDEF)) == 0;
+                                    if defined && f.lit != NO_LIT {
+                                        c.ops[i].op1_type = IS_CONST;
+                                        c.ops[i].op1 = f.lit;
+                                        changed = true;
+                                    } else if defined && (f.types & (1 << ty::RESOURCE)) == 0 {
+                                        let always_true = (f.types & !mask) == 0;
+                                        let always_false = (f.types & mask) == 0;
+                                        if always_true || always_false {
+                                            let lit = add_literal(
+                                                &mut c.literals,
+                                                Value::Bool(always_true),
+                                            );
+                                            c.ops[i].opcode = op::QM_ASSIGN;
+                                            c.ops[i].op1_type = IS_CONST;
+                                            c.ops[i].op1 = lit;
+                                            c.ops[i].op2_type = IS_UNUSED;
+                                            c.ops[i].op2 = 0;
+                                            c.ops[i].extended_value = 0;
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    op::ISSET_ISEMPTY_CV => {
+                        if c.ops[i].op1_type == IS_CV {
+                            if let Some(cv) = cv_index(c.ops[i].op1, nvars) {
+                                if !escaped[cv] {
+                                    let f = cur[cv];
+                                    let empty = c.ops[i].extended_value & 1 != 0;
+                                    let null_undef = (1 << ty::NULL) | (1 << ty::UNDEF);
+                                    let folded = if f.lit != NO_LIT
+                                        && (f.types & (1 << ty::UNDEF)) == 0
+                                    {
+                                        c.literals.get(f.lit as usize).and_then(|v| {
+                                            if empty {
+                                                const_truthy(v).map(|t| !t)
+                                            } else {
+                                                Some(!v.is_null())
+                                            }
+                                        })
+                                    } else if !empty && f.types != 0 {
+                                        if (f.types & null_undef) == 0 {
+                                            Some(true)
+                                        } else if (f.types & !null_undef) == 0 {
+                                            Some(false)
+                                        } else {
+                                            None
+                                        }
+                                    } else if empty
+                                        && f.types != 0
+                                        && (f.types & !null_undef) == 0
+                                    {
+                                        Some(true)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(res) = folded {
+                                        let lit = add_literal(&mut c.literals, Value::Bool(res));
                                         c.ops[i].opcode = op::QM_ASSIGN;
                                         c.ops[i].op1_type = IS_CONST;
                                         c.ops[i].op1 = lit;
@@ -1927,85 +2111,44 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                             }
                         }
                     }
-                    op::ISSET_ISEMPTY_CV => {
+                    op::IS_IDENTICAL | op::IS_NOT_IDENTICAL => {
                         if c.ops[i].op1_type == IS_CV {
-                            let cv = c.ops[i].op1 as usize;
-                            if cv < nvars && !escaped[cv] {
-                                let f = cur[cv];
-                                let empty = c.ops[i].extended_value & 1 != 0;
-                                let null_undef = (1 << ty::NULL) | (1 << ty::UNDEF);
-                                let folded = if f.lit != NO_LIT
-                                    && (f.types & (1 << ty::UNDEF)) == 0
+                            if let Some(cv) = cv_index(c.ops[i].op1, nvars) {
+                                if !escaped[cv]
+                                    && cur[cv].lit != NO_LIT
+                                    && (cur[cv].types & (1 << ty::UNDEF)) == 0
                                 {
-                                    c.literals.get(f.lit as usize).and_then(|v| {
-                                        if empty {
-                                            const_truthy(v).map(|t| !t)
-                                        } else {
-                                            Some(!v.is_null())
-                                        }
-                                    })
-                                } else if !empty && f.types != 0 {
-                                    if (f.types & null_undef) == 0 {
-                                        Some(true)
-                                    } else if (f.types & !null_undef) == 0 {
-                                        Some(false)
-                                    } else {
-                                        None
-                                    }
-                                } else if empty && f.types != 0 && (f.types & !null_undef) == 0 {
-                                    Some(true)
-                                } else {
-                                    None
-                                };
-                                if let Some(res) = folded {
-                                    let lit = add_literal(&mut c.literals, Value::Bool(res));
-                                    c.ops[i].opcode = op::QM_ASSIGN;
                                     c.ops[i].op1_type = IS_CONST;
-                                    c.ops[i].op1 = lit;
-                                    c.ops[i].op2_type = IS_UNUSED;
-                                    c.ops[i].op2 = 0;
-                                    c.ops[i].extended_value = 0;
+                                    c.ops[i].op1 = cur[cv].lit;
                                     changed = true;
                                 }
                             }
                         }
-                    }
-                    op::IS_IDENTICAL | op::IS_NOT_IDENTICAL => {
-                        if c.ops[i].op1_type == IS_CV {
-                            let cv = c.ops[i].op1 as usize;
-                            if cv < nvars
-                                && !escaped[cv]
-                                && cur[cv].lit != NO_LIT
-                                && (cur[cv].types & (1 << ty::UNDEF)) == 0
-                            {
-                                c.ops[i].op1_type = IS_CONST;
-                                c.ops[i].op1 = cur[cv].lit;
-                                changed = true;
-                            }
-                        }
                         if c.ops[i].op2_type == IS_CV {
-                            let cv = c.ops[i].op2 as usize;
-                            if cv < nvars
-                                && !escaped[cv]
-                                && cur[cv].lit != NO_LIT
-                                && (cur[cv].types & (1 << ty::UNDEF)) == 0
-                            {
-                                c.ops[i].op2_type = IS_CONST;
-                                c.ops[i].op2 = cur[cv].lit;
-                                changed = true;
+                            if let Some(cv) = cv_index(c.ops[i].op2, nvars) {
+                                if !escaped[cv]
+                                    && cur[cv].lit != NO_LIT
+                                    && (cur[cv].types & (1 << ty::UNDEF)) == 0
+                                {
+                                    c.ops[i].op2_type = IS_CONST;
+                                    c.ops[i].op2 = cur[cv].lit;
+                                    changed = true;
+                                }
                             }
                         }
                         // Type-disjoint fold: e.g. `$x === null` when `$x` is known non-null.
-                        let cv_const = if c.ops[i].op1_type == IS_CV && c.ops[i].op2_type == IS_CONST
-                        {
-                            Some((c.ops[i].op1 as usize, c.ops[i].op2 as usize))
-                        } else if c.ops[i].op1_type == IS_CONST && c.ops[i].op2_type == IS_CV {
-                            Some((c.ops[i].op2 as usize, c.ops[i].op1 as usize))
-                        } else {
-                            None
-                        };
+                        let cv_const =
+                            if c.ops[i].op1_type == IS_CV && c.ops[i].op2_type == IS_CONST {
+                                cv_index(c.ops[i].op1, nvars)
+                                    .map(|cv| (cv, c.ops[i].op2 as usize))
+                            } else if c.ops[i].op1_type == IS_CONST && c.ops[i].op2_type == IS_CV {
+                                cv_index(c.ops[i].op2, nvars)
+                                    .map(|cv| (cv, c.ops[i].op1 as usize))
+                            } else {
+                                None
+                            };
                         if let Some((cv, lit_idx)) = cv_const {
-                            if cv < nvars && !escaped[cv] {
+                            if !escaped[cv] {
                                 let f = cur[cv];
                                 if f.types != 0 && (f.types & (1 << ty::UNDEF)) == 0 {
                                     if let Some(v) = c.literals.get(lit_idx) {
@@ -2045,15 +2188,15 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     | op::BOOL_NOT
                     | op::STRLEN => {
                         if c.ops[i].op1_type == IS_CV {
-                            let cv = c.ops[i].op1 as usize;
-                            if cv < nvars
-                                && !escaped[cv]
-                                && cur[cv].lit != NO_LIT
-                                && (cur[cv].types & (1 << ty::UNDEF)) == 0
-                            {
-                                c.ops[i].op1_type = IS_CONST;
-                                c.ops[i].op1 = cur[cv].lit;
-                                changed = true;
+                            if let Some(cv) = cv_index(c.ops[i].op1, nvars) {
+                                if !escaped[cv]
+                                    && cur[cv].lit != NO_LIT
+                                    && (cur[cv].types & (1 << ty::UNDEF)) == 0
+                                {
+                                    c.ops[i].op1_type = IS_CONST;
+                                    c.ops[i].op1 = cur[cv].lit;
+                                    changed = true;
+                                }
                             }
                         }
                     }
