@@ -1,0 +1,60 @@
+[package]
+name = "php-wasm"
+autotests = false
+description = "WebAssembly build of buzzs-rust-php-project (Emscripten + MEMFS + SQLite3 + PCRE2 + libxml2/DOM + zlib)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "buzz-rust-php"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enabled by `scripts/build-wasm.sh` so Emscripten builds bundle static SQLite3
+# and zlib without affecting host workspace feature unification.
+bundled-deps = ["php-sqlite/bundled", "php-zlib/static"]
+
+[dependencies]
+php-vm = { path = "../php-vm", default-features = false }
+php-runtime = { path = "../php-runtime" }
+php-support = { path = "../php-support", default-features = false }
+php-sapi = { path = "../php-sapi" }
+php-cli-server = { path = "../php-cli-server", default-features = false }
+php-json = { path = "../php-json" }
+php-random = { path = "../php-random" }
+php-sqlite = { path = "../php-sqlite" }
+php-zlib = { path = "../php-zlib" }
+
+# Core pure-Rust + C-for-WASM PHP 8.5 extensions (WordPress + MediaWiki ready).
+php-ext-stdstr = { path = "../php-ext-stdstr" }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
+php-ext-date = { path = "../php-ext-date" }
+php-ext-ctype = { path = "../php-ext-ctype" }
+php-ext-json = { path = "../php-ext-json" }
+php-ext-hash = { path = "../php-ext-hash" }
+php-ext-random = { path = "../php-ext-random" }
+php-ext-filter = { path = "../php-ext-filter" }
+php-ext-pcre = { path = "../php-ext-pcre" }
+php-ext-stdarr = { path = "../php-ext-stdarr" }
+php-ext-stdmisc = { path = "../php-ext-stdmisc", default-features = false }
+php-ext-spl = { path = "../php-ext-spl" }
+php-ext-mbstring = { path = "../php-ext-mbstring" }
+php-ext-pdo = { path = "../php-ext-pdo", default-features = false }
+php-ext-session = { path = "../php-ext-session" }
+php-ext-exif = { path = "../php-ext-exif" }
+php-ext-uri = { path = "../php-ext-uri" }
+php-ext-zlib = { path = "../php-ext-zlib" }
+php-ext-calendar = { path = "../php-ext-calendar" }
+php-ext-bcmath = { path = "../php-ext-bcmath" }
+php-ext-tokenizer = { path = "../php-ext-tokenizer" }
+php-ext-opcache = { path = "../php-ext-opcache", default-features = false }
+php-ext-xml = { path = "../php-ext-xml" }
+php-ext-dom = { path = "../php-ext-dom", default-features = false }
+php-ext-simplexml = { path = "../php-ext-simplexml", default-features = false }
+php-ext-xmlreader = { path = "../php-ext-xmlreader" }
+
+[lints]
+workspace = true

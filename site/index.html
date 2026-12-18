@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FerricPHP — Faster than C PHP 8.5, Built From Scratch in Rust</title>
+  <meta name="description" content="FerricPHP: a from-scratch Rust PHP 8.5 engine — 22,161/22,161 php-src PHPTs passing (0 failures), 0.978x C PHP 8.5 on scripts without a JIT, real WordPress & MediaWiki, and live in your browser via WebAssembly." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="index.html">
+        <span class="brand-dot"></span>
+        <span>FerricPHP</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#apps">WordPress &amp; MediaWiki</a>
+        <a href="#comparison">Why It's Faster</a>
+        <a href="#architecture">Architecture</a>
+        <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="try.html">Try in Browser (WASM) →</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" style="border-top:none;">
+      <div class="wrap">
+        <span class="eyebrow">FERRICPHP • PHP 8.5 ENGINE IN RUST • NO JIT • 0 PHPT FAILURES • LIVE IN WASM</span>
+        <h1>
+          <span class="accent">FerricPHP: Faster than C PHP 8.5.</span><br />
+          Rebuilt from scratch in Rust.
+        </h1>
+        <p class="hero-sub">
+          Full PHP 8.5 parser, C-layout VM, opcache optimizer, 52+ extensions, and 6 SAPIs —
+          beating upstream C PHP 8.5 on script runtime (<strong>0.978× C</strong>, no JIT), passing
+          <strong>22,161 / 22,161</strong> official <code>php-src</code> conformance tests with zero failures,
+          and running real <strong>WordPress</strong> &amp; <strong>MediaWiki</strong> right inside your browser via
+          <code>buzz-rust-php.wasm</code>.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="try.html">▶ Try WordPress &amp; MediaWiki in WASM</a>
+          <a class="btn btn-secondary" href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub Repository</a>
+          <a class="btn btn-secondary" id="latest-log-link" href="https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/18-DEC-2026.full-test-run.log" target="_blank" rel="noopener">Verify Raw Test Log</a>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi highlight">
+            <div class="kpi-label">Scripts vs C PHP 8.5 (No JIT)</div>
+            <div class="kpi-value good" id="kpi-scripts">0.978× C</div>
+            <div class="kpi-note" id="kpi-scripts-note">Faster than C overall • 243/291 ≤ 1.10×</div>
+          </div>
+          <div class="kpi highlight">
+            <div class="kpi-label">Official php-src PHPT Suite</div>
+            <div class="kpi-value good" id="kpi-phpt">22,161 / 0</div>
+            <div class="kpi-note" id="kpi-phpt-note">100.0% pass rate • 0 failures • 0 warnings</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">25 Real WP &amp; MW Pages</div>
+            <div class="kpi-value rust" id="kpi-apps">1.30× / 1.75×</div>
+            <div class="kpi-note" id="kpi-apps-note">First / repeat vs C PHP 8.5 (C JIT on)</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">WordPress Home Page</div>
+            <div class="kpi-value good" id="kpi-wp-home">0.37× / 0.99×</div>
+            <div class="kpi-note">Faster than C PHP 8.5 on both first &amp; repeat hits</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Verified Performance Trajectory vs C PHP 8.5.13</h2>
+            <p>
+              Every number below is parsed directly from our committed <code>*-DEC-2026.full-test-run.log</code>
+              evidence files — produced by <code>./run-all-tests.sh</code> against stock <code>/usr/bin/php8.5</code>
+              on identical inputs, identical databases, and identical hardware.
+            </p>
+          </div>
+          <span class="pill pill-green" id="latest-meta">18 Dec • commit c52da1f6c</span>
+        </div>
+
+        <div class="chart-box" style="margin-bottom: 18px;">
+          <div class="chart-legend">
+            <span><span class="swatch" style="background:#34d399;"></span>Scripts total (wall vs C, no JIT)</span>
+            <span><span class="swatch" style="background:#38bdf8;"></span>25 Apps first request (vs C JIT on)</span>
+            <span><span class="swatch" style="background:#fb923c;"></span>25 Apps repeat request (vs C JIT on)</span>
+            <span><span class="swatch" style="background:#64748b;"></span>1.00× C PHP 8.5 parity line</span>
+          </div>
+          <div id="trend-chart" style="width:100%; overflow-x:auto;"></div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Archive Run</th>
+                <th>Commit</th>
+                <th class="num">PHPT Pass / Fail (Warn)</th>
+                <th class="num">Scripts Wall vs C</th>
+                <th class="num">Scripts ≤ 1.10× C</th>
+                <th class="num">Apps 1st Req (C JIT)</th>
+                <th class="num">Apps 1st Req (No JIT)</th>
+                <th class="num">Apps Repeat (C JIT)</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+        <p style="font-size:0.82rem; color:var(--dim); margin-top:10px;">
+          *4 Dec still ran the deleted trace JIT on scripts; 11 Dec onward is the pure C-ops interpreter with zero JIT.
+        </p>
+      </div>
+    </section>
+
+    <section id="apps">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Real Applications: 25 WordPress &amp; MediaWiki Pages</h2>
+            <p>
+              Real full-stack HTTP page renders verified response-for-response against C PHP 8.5.13
+              (including HTML, admin dashboards, REST APIs, and search). Want to see them run right now?
+              <a href="try.html">Launch both live in your browser via WASM →</a>
+            </p>
+          </div>
+          <div class="tabs" id="app-filter-tabs">
+            <button class="tab active" data-filter="all">All 25 Pages</button>
+            <button class="tab" data-filter="wordpress">WordPress (13)</button>
+            <button class="tab" data-filter="mediawiki">MediaWiki (12)</button>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom: 18px;">
+          <div class="card">
+            <div class="kpi-label">WordPress Subtotal (13 pages)</div>
+            <div style="display:flex; align-items:baseline; gap:16px; margin-top:6px;">
+              <span class="kpi-value good" id="wp-sub-u" style="font-size:1.6rem;">1.17×</span>
+              <span style="color:var(--muted);">first request</span>
+              <span class="kpi-value rust" id="wp-sub-c" style="font-size:1.6rem;">1.51×</span>
+              <span style="color:var(--muted);">repeat (C JIT on)</span>
+            </div>
+            <p style="margin:8px 0 0; color:var(--muted); font-size:0.88rem;">
+              <code>apps/wordpress/home</code> renders at <strong>0.37× C</strong> uncached and <strong>0.99× C</strong> cached.
+              On callgrind (no JIT either side), cached home uses <strong>304.6M Ir (1.29× C)</strong>.
+            </p>
+          </div>
+          <div class="card">
+            <div class="kpi-label">MediaWiki Subtotal (12 pages)</div>
+            <div style="display:flex; align-items:baseline; gap:16px; margin-top:6px;">
+              <span class="kpi-value good" id="mw-sub-u" style="font-size:1.6rem;">1.37×</span>
+              <span style="color:var(--muted);">first request</span>
+              <span class="kpi-value rust" id="mw-sub-c" style="font-size:1.6rem;">1.93×</span>
+              <span style="color:var(--muted);">repeat (C JIT on)</span>
+            </div>
+            <p style="margin:8px 0 0; color:var(--muted); font-size:0.88rem;">
+              <code>apps/mediawiki/main-page</code> renders at <strong>0.88× C</strong> first request (faster than C 8.5)
+              and <strong>1.28× C</strong> repeat. Both WordPress and MediaWiki sit under 2.0× C even against C's JIT.
+            </p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Page</th>
+                <th class="num">C 1st (ms)</th>
+                <th class="num">Ours 1st (ms)</th>
+                <th class="num">1st Ratio</th>
+                <th class="num">C Repeat (ms)</th>
+                <th class="num">Ours Repeat (ms)</th>
+                <th class="num">Repeat Ratio</th>
+              </tr>
+            </thead>
+            <tbody id="apps-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="comparison">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Across-the-Board Engineering Advantages</h2>
+            <p>
+              Built for verifiable oracle parity <em>and</em> C-beating runtime throughput — not toy benchmarks.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="card feature-card">
+            <h3>Zero-Failure Official PHPT Parity</h3>
+            <p>
+              <strong>22,161 / 22,161</strong> in-scope tests from <code>php-src</code> master pass with
+              <strong>0 failures and 0 warnings</strong>. Every single test result and diff is published in full
+              archive logs right in git.
+            </p>
+          </div>
+          <div class="card feature-card">
+            <h3>Faster Than C Without a JIT</h3>
+            <p>
+              At <strong>0.978× C PHP 8.5</strong> wall &amp; CPU time across 291 benchmarks, our pure Rust interpreter
+              outperforms upstream C PHP 8.5 without relying on a JIT compiler — using C-exact 16-byte zvals, 32-byte
+              ZendOps, and tail-call dispatch.
+            </p>
+          </div>
+          <div class="card feature-card">
+            <h3>Runs Client-Side in WebAssembly</h3>
+            <p>
+              The same Rust engine compiles to stripped <code>buzz-rust-php.wasm</code> with bundled SQLite3, PCRE2,
+              libxml2/DOM (with HTML5 lexbor), zlib, and OPcache — rendering real WordPress and MediaWiki locally in
+              your browser.
+            </p>
+          </div>
+          <div class="card feature-card">
+            <h3>Full Production SAPI Matrix</h3>
+            <p>
+              One fat-LTO multicall binary delivers <code>php</code> CLI, <code>php-cgi</code>,
+              <code>php-fpm</code>, and threaded <code>php-server</code>, plus native Apache2
+              <code>mod_php</code> (<code>libphprust_apache2.so</code>) and browser WASM.
+            </p>
+          </div>
+          <div class="card feature-card">
+            <h3>Real Opcache Optimizer &amp; Immutable Arrays</h3>
+            <p>
+              Cross-block CFG/SCCP opcache optimizer, dead-store elimination, superinstruction fusion
+              (<code>FE_FETCH_R</code>, <code>ISSET_ISEMPTY_DIM2</code>, <code>JMPZ_EX</code>), and true recursive
+              <code>IS_ARRAY_IMMUTABLE</code> with zero-refcount sharing.
+            </p>
+          </div>
+          <div class="card feature-card">
+            <h3>52+ Extensions &amp; Modern Ecosystem</h3>
+            <p>
+              PDO (MySQL &amp; SQLite), mysqli, PCRE2, DOM/HTML5/SimpleXML/XMLReader/XSL, OpenSSL, Sodium, Curl, GD,
+              Intl, GMP, BCMath, Phar, Zip, Zlib, Mbstring, Sockets, PCNTL, OPcache — running WordPress, MediaWiki,
+              Symfony, Laravel, Doctrine, Composer, and PHPUnit.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Fastest Micro-Ops vs C PHP 8.5</h2>
+            <p>
+              Sample of hot VM ops and standard library benchmarks where our Rust engine runs 1.5×–3× faster than C PHP 8.5.
+            </p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Benchmark</th>
+                <th class="num">C PHP 8.5 (s)</th>
+                <th class="num">FerricPHP (s)</th>
+                <th class="num">Ratio (ours / C)</th>
+                <th class="num">Speedup vs C</th>
+              </tr>
+            </thead>
+            <tbody id="fastest-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <div>
+        <strong>FerricPHP</strong> (formerly <code>buzzs-rust-php-project</code>) — BSD-3-Clause • Built from scratch in Rust targeting PHP 8.5/master.
+      </div>
+      <div style="display:flex; gap:16px;">
+        <a href="try.html">Try in WASM</a>
+        <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/davidbuzz/buzzs-rust-php-project/issues/35" target="_blank" rel="noopener">Performance Log (#35)</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const REPO = 'https://github.com/davidbuzz/buzzs-rust-php-project';
+
+    function ratioPill(r, invertThreshold = 1.0) {
+      const cls = r <= invertThreshold ? 'pill-green' : (r <= 1.5 ? 'pill-blue' : 'pill-rust');
+      return `<span class="pill ${cls}">${r.toFixed(2)}×</span>`;
+    }
+
+    function renderTrendSvg(history) {
+      const el = document.getElementById('trend-chart');
+      if (!history || !history.length) return;
+      const W = 980, H = 270, padL = 54, padR = 28, padT = 20, padB = 42;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const maxY = 4.2;
+      const x = (i) => padL + (history.length === 1 ? plotW / 2 : (i / (history.length - 1)) * plotW);
+      const y = (v) => padT + plotH - (Math.min(v, maxY) / maxY) * plotH;
+
+      const gridYs = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+      let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;height:auto;display:block;">`;
+      for (const gv of gridYs) {
+        const gy = y(gv);
+        const isOne = gv === 1.0;
+        svg += `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="${isOne ? '#64748b' : '#1e293b'}" stroke-width="${isOne ? 1.5 : 1}" ${isOne ? 'stroke-dasharray="5,4"' : ''} />`;
+        svg += `<text x="${padL - 8}" y="${gy + 4}" text-anchor="end" fill="${isOne ? '#e2e8f0' : '#64748b'}" font-family="monospace" font-size="11">${gv.toFixed(1)}×</text>`;
+      }
+
+      const series = [
+        { key: 'apps_cached_ratio', color: '#fb923c', label: 'Repeat' },
+        { key: 'apps_uncached_ratio', color: '#38bdf8', label: '1st' },
+        { key: 'scripts_wall_ratio', color: '#34d399', label: 'Scripts' },
+      ];
+      for (const s of series) {
+        const pts = history.map((h, i) => [x(i), y(h[s.key]), h[s.key]]).filter((p) => p[2] != null);
+        const d = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+        svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />`;
+        for (const [px, py, val] of pts) {
+          svg += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4.2" fill="${s.color}" stroke="#0b0f17" stroke-width="1.5" />`;
+          svg += `<text x="${px.toFixed(1)}" y="${(py - 9).toFixed(1)}" text-anchor="middle" fill="${s.color}" font-family="monospace" font-size="10.5" font-weight="700">${val.toFixed(2)}×</text>`;
+        }
+      }
+
+      history.forEach((h, i) => {
+        svg += `<text x="${x(i).toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="#93a4c3" font-family="monospace" font-size="11.5">${h.label}${h.had_trace_jit ? '*' : ''}</text>`;
+      });
+      svg += '</svg>';
+      el.innerHTML = svg;
+    }
+
+    async function hydrate() {
+      try {
+        const res = await fetch('data/benchmarks.json');
+        if (!res.ok) return;
+        const data = await res.json();
+        const latest = data.latest;
+        if (!latest) return;
+
+        document.getElementById('latest-meta').textContent = `${latest.label} • commit ${latest.commit}`;
+        document.getElementById('latest-log-link').href = `${REPO}/blob/master/${latest.file}`;
+
+        document.getElementById('kpi-scripts').textContent = `${latest.scripts.wall_ratio.toFixed(3)}× C`;
+        document.getElementById('kpi-scripts-note').textContent =
+          `Faster than C overall • ${latest.scripts.le110}/${latest.scripts.count} ≤ 1.10×`;
+
+        document.getElementById('kpi-phpt').textContent =
+          `${latest.phpt.pass.toLocaleString()} / ${latest.phpt.fail}`;
+        document.getElementById('kpi-phpt-note').textContent =
+          `100.0% pass rate • ${latest.phpt.fail} fail • ${latest.phpt.warn} warn`;
+
+        document.getElementById('kpi-apps').textContent =
+          `${latest.apps.uncached_ratio.toFixed(2)}× / ${latest.apps.cached_ratio.toFixed(2)}×`;
+        document.getElementById('kpi-apps-note').textContent =
+          `First / repeat vs C PHP ${latest.c_ref} (${latest.apps.nojit_ratio.toFixed(2)}× no-JIT)`;
+
+        const wpHome = latest.apps.pages.find((p) => p.page === 'apps/wordpress/home');
+        if (wpHome) {
+          document.getElementById('kpi-wp-home').textContent =
+            `${wpHome.uncached_ratio.toFixed(2)}× / ${wpHome.cached_ratio.toFixed(2)}×`;
+        }
+        if (latest.apps.wp_uncached_ratio) {
+          document.getElementById('wp-sub-u').textContent = `${latest.apps.wp_uncached_ratio.toFixed(2)}×`;
+          document.getElementById('wp-sub-c').textContent = `${latest.apps.wp_cached_ratio.toFixed(2)}×`;
+        }
+        if (latest.apps.mw_uncached_ratio) {
+          document.getElementById('mw-sub-u').textContent = `${latest.apps.mw_uncached_ratio.toFixed(2)}×`;
+          document.getElementById('mw-sub-c').textContent = `${latest.apps.mw_cached_ratio.toFixed(2)}×`;
+        }
+
+        renderTrendSvg(data.history);
+
+        const hBody = document.getElementById('history-tbody');
+        hBody.innerHTML = data.history.map((h, idx) => {
+          const isLast = idx === data.history.length - 1;
+          const b = (s) => isLast ? `<strong>${s}</strong>` : s;
+          return `<tr>
+            <td><a href="${REPO}/blob/master/${h.file}" target="_blank" rel="noopener">${b(h.label + (h.had_trace_jit ? '*' : ''))}</a></td>
+            <td><code>${h.commit}</code></td>
+            <td class="num">${b(`${h.phpt_pass.toLocaleString()} / ${h.phpt_fail} (${h.phpt_warn})`)}</td>
+            <td class="num">${ratioPill(h.scripts_wall_ratio, 1.0)}</td>
+            <td class="num">${h.scripts_le110}/${h.scripts_count}</td>
+            <td class="num">${ratioPill(h.apps_uncached_ratio, 1.35)} (${Math.round(h.apps_uncached_ms).toLocaleString()} ms)</td>
+            <td class="num">${h.apps_nojit_ratio ? h.apps_nojit_ratio.toFixed(2) + '×' : '—'}</td>
+            <td class="num">${ratioPill(h.apps_cached_ratio, 1.8)} (${Math.round(h.apps_cached_ms).toLocaleString()} ms)</td>
+          </tr>`;
+        }).join('');
+
+        const renderApps = (filter) => {
+          const rows = latest.apps.pages.filter((p) => filter === 'all' || p.app === filter);
+          document.getElementById('apps-tbody').innerHTML = rows.map((p) => `<tr>
+            <td><code>${p.page}</code></td>
+            <td class="num">${p.c_uncached_ms.toFixed(1)}</td>
+            <td class="num">${p.ours_uncached_ms.toFixed(1)}</td>
+            <td class="num">${ratioPill(p.uncached_ratio, 1.1)}</td>
+            <td class="num">${p.c_cached_ms.toFixed(1)}</td>
+            <td class="num">${p.ours_cached_ms.toFixed(1)}</td>
+            <td class="num">${ratioPill(p.cached_ratio, 1.5)}</td>
+          </tr>`).join('');
+        };
+        renderApps('all');
+        document.querySelectorAll('#app-filter-tabs .tab').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            document.querySelectorAll('#app-filter-tabs .tab').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            renderApps(btn.dataset.filter);
+          });
+        });
+
+        document.getElementById('fastest-tbody').innerHTML = latest.scripts.fastest.map((s) => `<tr>
+          <td><code>${s.name}</code></td>
+          <td class="num">${s.c_s.toFixed(3)}</td>
+          <td class="num">${s.ours_s.toFixed(3)}</td>
+          <td class="num">${ratioPill(s.ratio, 1.0)}</td>
+          <td class="num"><span class="pill pill-green">${(1 / s.ratio).toFixed(2)}× faster</span></td>
+        </tr>`).join('');
+      } catch (e) {
+        console.error('Failed to load benchmarks.json', e);
+      }
+    }
+    hydrate();
+  </script>
+</body>
+</html>

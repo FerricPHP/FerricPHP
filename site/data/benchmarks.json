@@ -1,0 +1,498 @@
+{
+  "repo": "davidbuzz/buzzs-rust-php-project",
+  "latest": {
+    "sort_key": [
+      2026,
+      12,
+      18
+    ],
+    "file": "18-DEC-2026.full-test-run.log",
+    "label": "18 Dec",
+    "commit": "c52da1f6c",
+    "c_ref": "8.5.13",
+    "had_trace_jit": false,
+    "phpt": {
+      "pass": 22161,
+      "fail": 0,
+      "warn": 0,
+      "skip": 1104,
+      "xfail": 13
+    },
+    "scripts": {
+      "count": 291,
+      "le110": 243,
+      "c_wall_s": 16.903,
+      "ours_wall_s": 16.526,
+      "wall_ratio": 0.978,
+      "cpu_ratio": 0.978,
+      "fastest": [
+        {
+          "name": "suite/arrays.php",
+          "c_s": 0.269,
+          "ours_s": 0.097,
+          "ratio": 0.36
+        },
+        {
+          "name": "ops/empty_loop.php",
+          "c_s": 0.022,
+          "ours_s": 0.011,
+          "ratio": 0.48
+        },
+        {
+          "name": "ops/is_smaller_jmp.php",
+          "c_s": 0.025,
+          "ours_s": 0.013,
+          "ratio": 0.52
+        },
+        {
+          "name": "ops/hash_read.php",
+          "c_s": 0.033,
+          "ours_s": 0.017,
+          "ratio": 0.53
+        },
+        {
+          "name": "suite/int_loop.php",
+          "c_s": 0.106,
+          "ours_s": 0.058,
+          "ratio": 0.55
+        },
+        {
+          "name": "ops/prop_write.php",
+          "c_s": 0.026,
+          "ours_s": 0.015,
+          "ratio": 0.56
+        },
+        {
+          "name": "ops/int_add.php",
+          "c_s": 0.027,
+          "ours_s": 0.015,
+          "ratio": 0.58
+        },
+        {
+          "name": "ops/prop_read.php",
+          "c_s": 0.028,
+          "ours_s": 0.016,
+          "ratio": 0.58
+        },
+        {
+          "name": "ops/static_method.php",
+          "c_s": 0.035,
+          "ours_s": 0.02,
+          "ratio": 0.58
+        },
+        {
+          "name": "ops/userfunc.php",
+          "c_s": 0.032,
+          "ours_s": 0.019,
+          "ratio": 0.6
+        },
+        {
+          "name": "ops/dim_read.php",
+          "c_s": 0.029,
+          "ours_s": 0.018,
+          "ratio": 0.61
+        },
+        {
+          "name": "suite/array_rw.php",
+          "c_s": 0.049,
+          "ours_s": 0.03,
+          "ratio": 0.62
+        },
+        {
+          "name": "ops/float_mul.php",
+          "c_s": 0.027,
+          "ours_s": 0.016,
+          "ratio": 0.62
+        },
+        {
+          "name": "ops/method.php",
+          "c_s": 0.035,
+          "ours_s": 0.022,
+          "ratio": 0.62
+        },
+        {
+          "name": "ops/is_array.php",
+          "c_s": 0.027,
+          "ours_s": 0.018,
+          "ratio": 0.64
+        },
+        {
+          "name": "ops/is_null.php",
+          "c_s": 0.028,
+          "ours_s": 0.018,
+          "ratio": 0.64
+        }
+      ]
+    },
+    "apps": {
+      "count": 25,
+      "c_uncached_ms": 2108.4,
+      "ours_uncached_ms": 2736.2,
+      "uncached_ratio": 1.298,
+      "nojit_ratio": 1.58,
+      "c_cached_ms": 1176.5,
+      "ours_cached_ms": 2055.1,
+      "cached_ratio": 1.747,
+      "wp_uncached_ratio": 1.17,
+      "wp_cached_ratio": 1.51,
+      "mw_uncached_ratio": 1.37,
+      "mw_cached_ratio": 1.93,
+      "pages": [
+        {
+          "page": "apps/wordpress/home",
+          "app": "wordpress",
+          "c_uncached_ms": 204.5,
+          "ours_uncached_ms": 74.8,
+          "c_cached_ms": 68.3,
+          "ours_cached_ms": 67.9,
+          "uncached_ratio": 0.37,
+          "cached_ratio": 0.99
+        },
+        {
+          "page": "apps/wordpress/post",
+          "app": "wordpress",
+          "c_uncached_ms": 55.6,
+          "ours_uncached_ms": 72.3,
+          "c_cached_ms": 49.9,
+          "ours_cached_ms": 71.0,
+          "uncached_ratio": 1.3,
+          "cached_ratio": 1.42
+        },
+        {
+          "page": "apps/wordpress/page",
+          "app": "wordpress",
+          "c_uncached_ms": 36.6,
+          "ours_uncached_ms": 55.4,
+          "c_cached_ms": 34.0,
+          "ours_cached_ms": 55.3,
+          "uncached_ratio": 1.52,
+          "cached_ratio": 1.63
+        },
+        {
+          "page": "apps/wordpress/search",
+          "app": "wordpress",
+          "c_uncached_ms": 44.0,
+          "ours_uncached_ms": 65.9,
+          "c_cached_ms": 45.5,
+          "ours_cached_ms": 67.0,
+          "uncached_ratio": 1.5,
+          "cached_ratio": 1.47
+        },
+        {
+          "page": "apps/wordpress/feed",
+          "app": "wordpress",
+          "c_uncached_ms": 16.3,
+          "ours_uncached_ms": 27.5,
+          "c_cached_ms": 14.0,
+          "ours_cached_ms": 27.2,
+          "uncached_ratio": 1.69,
+          "cached_ratio": 1.95
+        },
+        {
+          "page": "apps/wordpress/rest-posts",
+          "app": "wordpress",
+          "c_uncached_ms": 10.4,
+          "ours_uncached_ms": 18.5,
+          "c_cached_ms": 9.9,
+          "ours_cached_ms": 18.9,
+          "uncached_ratio": 1.79,
+          "cached_ratio": 1.91
+        },
+        {
+          "page": "apps/wordpress/login-form",
+          "app": "wordpress",
+          "c_uncached_ms": 10.4,
+          "ours_uncached_ms": 23.6,
+          "c_cached_ms": 10.3,
+          "ours_cached_ms": 17.1,
+          "uncached_ratio": 2.27,
+          "cached_ratio": 1.66
+        },
+        {
+          "page": "apps/wordpress/admin-dashboard",
+          "app": "wordpress",
+          "c_uncached_ms": 91.6,
+          "ours_uncached_ms": 112.4,
+          "c_cached_ms": 41.8,
+          "ours_cached_ms": 60.4,
+          "uncached_ratio": 1.23,
+          "cached_ratio": 1.45
+        },
+        {
+          "page": "apps/wordpress/admin-posts",
+          "app": "wordpress",
+          "c_uncached_ms": 62.0,
+          "ours_uncached_ms": 92.5,
+          "c_cached_ms": 51.0,
+          "ours_cached_ms": 87.8,
+          "uncached_ratio": 1.49,
+          "cached_ratio": 1.72
+        },
+        {
+          "page": "apps/wordpress/admin-new-post",
+          "app": "wordpress",
+          "c_uncached_ms": 135.2,
+          "ours_uncached_ms": 178.5,
+          "c_cached_ms": 102.5,
+          "ours_cached_ms": 160.7,
+          "uncached_ratio": 1.32,
+          "cached_ratio": 1.57
+        },
+        {
+          "page": "apps/wordpress/admin-options",
+          "app": "wordpress",
+          "c_uncached_ms": 35.8,
+          "ours_uncached_ms": 60.2,
+          "c_cached_ms": 35.8,
+          "ours_cached_ms": 58.3,
+          "uncached_ratio": 1.68,
+          "cached_ratio": 1.63
+        },
+        {
+          "page": "apps/wordpress/admin-plugins",
+          "app": "wordpress",
+          "c_uncached_ms": 41.6,
+          "ours_uncached_ms": 69.4,
+          "c_cached_ms": 35.5,
+          "ours_cached_ms": 55.5,
+          "uncached_ratio": 1.67,
+          "cached_ratio": 1.56
+        },
+        {
+          "page": "apps/wordpress/admin-users",
+          "app": "wordpress",
+          "c_uncached_ms": 33.1,
+          "ours_uncached_ms": 59.1,
+          "c_cached_ms": 29.5,
+          "ours_cached_ms": 52.6,
+          "uncached_ratio": 1.79,
+          "cached_ratio": 1.79
+        },
+        {
+          "page": "apps/mediawiki/main-page",
+          "app": "mediawiki",
+          "c_uncached_ms": 611.2,
+          "ours_uncached_ms": 538.0,
+          "c_cached_ms": 85.9,
+          "ours_cached_ms": 110.2,
+          "uncached_ratio": 0.88,
+          "cached_ratio": 1.28
+        },
+        {
+          "page": "apps/mediawiki/article",
+          "app": "mediawiki",
+          "c_uncached_ms": 66.8,
+          "ours_uncached_ms": 123.0,
+          "c_cached_ms": 64.6,
+          "ours_cached_ms": 114.4,
+          "uncached_ratio": 1.84,
+          "cached_ratio": 1.77
+        },
+        {
+          "page": "apps/mediawiki/article-history",
+          "app": "mediawiki",
+          "c_uncached_ms": 93.5,
+          "ours_uncached_ms": 140.7,
+          "c_cached_ms": 60.4,
+          "ours_cached_ms": 112.6,
+          "uncached_ratio": 1.5,
+          "cached_ratio": 1.86
+        },
+        {
+          "page": "apps/mediawiki/article-edit-form",
+          "app": "mediawiki",
+          "c_uncached_ms": 62.5,
+          "ours_uncached_ms": 119.9,
+          "c_cached_ms": 54.8,
+          "ours_cached_ms": 114.6,
+          "uncached_ratio": 1.92,
+          "cached_ratio": 2.09
+        },
+        {
+          "page": "apps/mediawiki/version",
+          "app": "mediawiki",
+          "c_uncached_ms": 96.8,
+          "ours_uncached_ms": 183.4,
+          "c_cached_ms": 76.0,
+          "ours_cached_ms": 165.9,
+          "uncached_ratio": 1.89,
+          "cached_ratio": 2.18
+        },
+        {
+          "page": "apps/mediawiki/recent-changes",
+          "app": "mediawiki",
+          "c_uncached_ms": 81.1,
+          "ours_uncached_ms": 149.3,
+          "c_cached_ms": 62.1,
+          "ours_cached_ms": 132.6,
+          "uncached_ratio": 1.84,
+          "cached_ratio": 2.13
+        },
+        {
+          "page": "apps/mediawiki/all-pages",
+          "app": "mediawiki",
+          "c_uncached_ms": 45.8,
+          "ours_uncached_ms": 92.3,
+          "c_cached_ms": 41.0,
+          "ours_cached_ms": 89.4,
+          "uncached_ratio": 2.02,
+          "cached_ratio": 2.18
+        },
+        {
+          "page": "apps/mediawiki/not-found",
+          "app": "mediawiki",
+          "c_uncached_ms": 42.2,
+          "ours_uncached_ms": 93.6,
+          "c_cached_ms": 42.3,
+          "ours_cached_ms": 90.9,
+          "uncached_ratio": 2.22,
+          "cached_ratio": 2.15
+        },
+        {
+          "page": "apps/mediawiki/api-siteinfo",
+          "app": "mediawiki",
+          "c_uncached_ms": 43.3,
+          "ours_uncached_ms": 52.8,
+          "c_cached_ms": 8.8,
+          "ours_cached_ms": 23.9,
+          "uncached_ratio": 1.22,
+          "cached_ratio": 2.72
+        },
+        {
+          "page": "apps/mediawiki/api-parse",
+          "app": "mediawiki",
+          "c_uncached_ms": 42.6,
+          "ours_uncached_ms": 79.8,
+          "c_cached_ms": 36.1,
+          "ours_cached_ms": 76.0,
+          "uncached_ratio": 1.88,
+          "cached_ratio": 2.1
+        },
+        {
+          "page": "apps/mediawiki/load-startup",
+          "app": "mediawiki",
+          "c_uncached_ms": 118.3,
+          "ours_uncached_ms": 210.7,
+          "c_cached_ms": 105.2,
+          "ours_cached_ms": 203.3,
+          "uncached_ratio": 1.78,
+          "cached_ratio": 1.93
+        },
+        {
+          "page": "apps/mediawiki/rest-search",
+          "app": "mediawiki",
+          "c_uncached_ms": 27.3,
+          "ours_uncached_ms": 42.5,
+          "c_cached_ms": 11.5,
+          "ours_cached_ms": 21.4,
+          "uncached_ratio": 1.56,
+          "cached_ratio": 1.85
+        }
+      ]
+    }
+  },
+  "history": [
+    {
+      "label": "4 Dec",
+      "file": "04-DEC-2026.full-test-run.log",
+      "commit": "0cda5ac4a",
+      "had_trace_jit": true,
+      "phpt_pass": 22158,
+      "phpt_fail": 3,
+      "phpt_warn": 2,
+      "scripts_wall_ratio": 0.917,
+      "scripts_le110": 262,
+      "scripts_count": 347,
+      "apps_uncached_ratio": 2.735,
+      "apps_uncached_ms": 5638.1,
+      "apps_nojit_ratio": 3.27,
+      "apps_cached_ratio": 3.97,
+      "apps_cached_ms": 4515.5
+    },
+    {
+      "label": "11 Dec",
+      "file": "11-DEC-2026.full-test-run.log",
+      "commit": "02d9b3c38",
+      "had_trace_jit": false,
+      "phpt_pass": 21956,
+      "phpt_fail": 207,
+      "phpt_warn": 2,
+      "scripts_wall_ratio": 1.359,
+      "scripts_le110": 93,
+      "scripts_count": 284,
+      "apps_uncached_ratio": 1.858,
+      "apps_uncached_ms": 4325.6,
+      "apps_nojit_ratio": 2.0,
+      "apps_cached_ratio": 2.839,
+      "apps_cached_ms": 3627.0
+    },
+    {
+      "label": "13 Dec",
+      "file": "13-DEC-2026.full-test-run.log",
+      "commit": "db7a20b1f",
+      "had_trace_jit": false,
+      "phpt_pass": 22153,
+      "phpt_fail": 9,
+      "phpt_warn": 2,
+      "scripts_wall_ratio": 1.283,
+      "scripts_le110": 135,
+      "scripts_count": 330,
+      "apps_uncached_ratio": 1.73,
+      "apps_uncached_ms": 3695.3,
+      "apps_nojit_ratio": 2.13,
+      "apps_cached_ratio": 2.567,
+      "apps_cached_ms": 2966.1
+    },
+    {
+      "label": "15 Dec",
+      "file": "15-DEC-2026.full-test-run.log",
+      "commit": "50554e10e",
+      "had_trace_jit": false,
+      "phpt_pass": 22156,
+      "phpt_fail": 4,
+      "phpt_warn": 0,
+      "scripts_wall_ratio": 1.271,
+      "scripts_le110": 154,
+      "scripts_count": 349,
+      "apps_uncached_ratio": 1.594,
+      "apps_uncached_ms": 3202.1,
+      "apps_nojit_ratio": 1.96,
+      "apps_cached_ratio": 2.422,
+      "apps_cached_ms": 2706.3
+    },
+    {
+      "label": "17 Dec",
+      "file": "17-DEC-2026.full-test-run.log",
+      "commit": "43961afbb",
+      "had_trace_jit": false,
+      "phpt_pass": 22154,
+      "phpt_fail": 5,
+      "phpt_warn": 0,
+      "scripts_wall_ratio": 1.124,
+      "scripts_le110": 182,
+      "scripts_count": 330,
+      "apps_uncached_ratio": 1.323,
+      "apps_uncached_ms": 2884.7,
+      "apps_nojit_ratio": 1.65,
+      "apps_cached_ratio": 1.92,
+      "apps_cached_ms": 2293.1
+    },
+    {
+      "label": "18 Dec",
+      "file": "18-DEC-2026.full-test-run.log",
+      "commit": "c52da1f6c",
+      "had_trace_jit": false,
+      "phpt_pass": 22161,
+      "phpt_fail": 0,
+      "phpt_warn": 0,
+      "scripts_wall_ratio": 0.978,
+      "scripts_le110": 243,
+      "scripts_count": 291,
+      "apps_uncached_ratio": 1.298,
+      "apps_uncached_ms": 2736.2,
+      "apps_nojit_ratio": 1.58,
+      "apps_cached_ratio": 1.747,
+      "apps_cached_ms": 2055.1
+    }
+  ]
+}

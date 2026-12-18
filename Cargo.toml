@@ -106,6 +106,7 @@ members = [
     "crates/php-gd",
     "crates/php-ext-gd",
     "crates/php-ext-xsl",
+    "crates/php-wasm",
 ]
 
 [workspace.package]
@@ -129,6 +130,15 @@ missing_panics_doc = "allow"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# Stripped, size-optimised WebAssembly release profile (`buzz-rust-php.wasm`).
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
 
 # Test binaries are never optimised: whatever compiles and links fastest.
 [profile.test]

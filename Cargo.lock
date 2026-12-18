@@ -400,6 +400,7 @@ version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f111c8c41e7c61a49cd34e44c7619462967221a6443b0ec299e0ac30cfb9b1"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -1698,6 +1699,47 @@ dependencies = [
  "php-support",
  "rustc-hash",
  "twox-hash",
+]
+
+[[package]]
+name = "php-wasm"
+version = "0.1.0"
+dependencies = [
+ "php-cli-server",
+ "php-ext-bcmath",
+ "php-ext-calendar",
+ "php-ext-ctype",
+ "php-ext-date",
+ "php-ext-dom",
+ "php-ext-exif",
+ "php-ext-filter",
+ "php-ext-hash",
+ "php-ext-json",
+ "php-ext-mbstring",
+ "php-ext-opcache",
+ "php-ext-pcre",
+ "php-ext-pdo",
+ "php-ext-random",
+ "php-ext-session",
+ "php-ext-simplexml",
+ "php-ext-spl",
+ "php-ext-stdarr",
+ "php-ext-stdmisc",
+ "php-ext-stdstr",
+ "php-ext-streams",
+ "php-ext-tokenizer",
+ "php-ext-uri",
+ "php-ext-xml",
+ "php-ext-xmlreader",
+ "php-ext-zlib",
+ "php-json",
+ "php-random",
+ "php-runtime",
+ "php-sapi",
+ "php-sqlite",
+ "php-support",
+ "php-vm",
+ "php-zlib",
 ]
 
 [[package]]

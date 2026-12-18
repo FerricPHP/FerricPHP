@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Try FerricPHP Live in Your Browser (WebAssembly)</title>
+  <meta name="description" content="Run WordPress, MediaWiki, phpinfo(), and arbitrary PHP 8.5 code 100% client-side inside your browser via FerricPHP WebAssembly." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="try-page">
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="index.html">
+        <span class="brand-dot"></span>
+        <span>FerricPHP</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html">← Benchmarks &amp; Overview</a>
+        <a class="active" href="try.html">Try in Browser (WASM)</a>
+        <a href="https://github.com/davidbuzz/buzzs-rust-php-project" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="try-banner">
+    <div class="wrap">
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+        <strong>FerricPHP — Live Client-Side PHP 8.5 in WebAssembly (Zero Backend Server)</strong>
+        <span class="pill pill-green" id="wasm-pill">buzz-rust-php.wasm</span>
+      </div>
+      <p>
+        Your browser downloads FerricPHP's stripped, size-optimised <code>buzz-rust-php.wasm</code> binary (Rust PHP 8.5 VM +
+        bundled SQLite3, PCRE2, libxml2/DOM, zlib, OPcache). Pick an app below — a local Service Worker routes iframe
+        requests straight into the WASM Web Worker and renders real WordPress, MediaWiki, or your own PHP right here.
+      </p>
+    </div>
+  </div>
+
+  <div class="try-controls">
+    <div class="wrap try-controls-row">
+      <div class="app-buttons">
+        <button class="app-btn active" data-app="wordpress">
+          WordPress <span class="sub">SQLite</span>
+        </button>
+        <button class="app-btn" data-app="mediawiki">
+          MediaWiki <span class="sub">SQLite</span>
+        </button>
+        <button class="app-btn" data-app="phpinfo">
+          phpinfo() <span class="sub">instant</span>
+        </button>
+        <button class="app-btn" data-app="playground">
+          PHP Playground <span class="sub">live editor</span>
+        </button>
+      </div>
+      <div class="status-bar">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Initializing WASM engine…</span>
+        <span class="pill pill-blue" id="render-time">—</span>
+        <button class="btn btn-secondary btn-sm" id="toggle-log">Console</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="try-main">
+    <!-- App iframe view (WordPress / MediaWiki / phpinfo) -->
+    <div class="viewport-wrap" id="app-viewport">
+      <div class="browser-chrome">
+        <button class="btn btn-secondary btn-sm" id="btn-back" title="Back">←</button>
+        <button class="btn btn-secondary btn-sm" id="btn-reload" title="Reload">↻</button>
+        <input type="text" id="url-bar" value="/wasm-app/wordpress/" aria-label="Iframe URL" />
+        <button class="btn btn-primary btn-sm" id="btn-go">Go</button>
+      </div>
+      <div class="frame-shell">
+        <div class="overlay" id="loading-overlay">
+          <div class="spinner"></div>
+          <div id="overlay-title" style="font-weight:700; font-size:1.05rem;">Booting buzz-rust-php.wasm…</div>
+          <div id="overlay-detail" style="color:var(--muted); font-size:0.88rem; max-width:480px;">
+            Downloading the stripped Rust PHP 8.5 WebAssembly binary and registering the local Service Worker.
+          </div>
+        </div>
+        <iframe id="app-frame" title="WASM PHP rendered output"></iframe>
+      </div>
+    </div>
+
+    <!-- Interactive PHP Playground view -->
+    <div class="playground-grid" id="playground-viewport" style="display:none;">
+      <div class="editor-pane">
+        <div class="editor-bar">
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            <strong style="font-size:0.86rem; margin-right:6px;">Presets:</strong>
+            <button class="btn btn-secondary btn-sm" data-preset="welcome">Welcome</button>
+            <button class="btn btn-secondary btn-sm" data-preset="sqlite">SQLite3 + PDO</button>
+            <button class="btn btn-secondary btn-sm" data-preset="dom">HTML5 DOM + PCRE2</button>
+            <button class="btn btn-secondary btn-sm" data-preset="bench">Microbench</button>
+          </div>
+          <button class="btn btn-primary btn-sm" id="btn-run-php">▶ Run in WASM</button>
+        </div>
+        <textarea id="php-editor" spellcheck="false"></textarea>
+      </div>
+      <div class="viewport-wrap" style="min-height:460px;">
+        <div class="browser-chrome">
+          <span style="font-family:var(--mono); font-size:0.82rem; color:var(--muted);">Rendered iframe output (buzz-rust-php.wasm)</span>
+        </div>
+        <div class="frame-shell" style="min-height:420px;">
+          <iframe id="playground-frame" title="PHP Playground output" style="min-height:420px;"></iframe>
+        </div>
+      </div>
+    </div>
+
+    <div class="console-box hidden" id="console-box"></div>
+  </main>
+
+  <script>
+    const SCOPE_PATH = new URL('./', window.location.href).pathname.replace(/\/$/, '');
+    const MOUNT_PREFIX = `${SCOPE_PATH}/wasm-app/`;
+
+    const statusDot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+    const renderTime = document.getElementById('render-time');
+    const overlay = document.getElementById('loading-overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const overlayDetail = document.getElementById('overlay-detail');
+    const appViewport = document.getElementById('app-viewport');
+    const playgroundViewport = document.getElementById('playground-viewport');
+    const appFrame = document.getElementById('app-frame');
+    const playgroundFrame = document.getElementById('playground-frame');
+    const urlBar = document.getElementById('url-bar');
+    const editor = document.getElementById('php-editor');
+    const consoleBox = document.getElementById('console-box');
+
+    let worker = null;
+    let reqSeq = 1;
+    const pending = new Map();
+    let swReady = false;
+    let activeApp = 'wordpress';
+
+    const PRESETS = {
+      welcome: `<?php
+header('Content-Type: text/html; charset=utf-8');
+$exts = get_loaded_extensions();
+sort($exts);
+?>
+<!doctype html>
+<html><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;">
+  <h1 style="margin-top:0;">Hello from FerricPHP (PHP <?= htmlspecialchars(PHP_VERSION) ?>)!</h1>
+  <p>Executed <strong>100% client-side inside WebAssembly</strong> (<code><?= htmlspecialchars(PHP_OS_FAMILY) ?></code> / <code><?= htmlspecialchars(php_uname('m')) ?></code>).</p>
+  <p><strong>Loaded extensions (<?= count($exts) ?>):</strong><br>
+    <code><?= htmlspecialchars(implode(', ', $exts)) ?></code>
+  </p>
+  <p>Current UTC time: <strong><?= gmdate('Y-m-d H:i:s') ?></strong></p>
+</body></html>`,
+      sqlite: `<?php
+header('Content-Type: text/html; charset=utf-8');
+$pdo = new PDO('sqlite::memory:');
+$pdo->exec('CREATE TABLE bench (name TEXT, ratio REAL)');
+$stmt = $pdo->prepare('INSERT INTO bench VALUES (?, ?)');
+foreach ([
+  ['timing.py scripts (291 total)', 0.978],
+  ['apps/wordpress/home (1st hit)', 0.37],
+  ['apps/wordpress/home (repeat)', 0.99],
+  ['apps/mediawiki/main-page (1st)', 0.88],
+] as $row) {
+  $stmt->execute($row);
+}
+$rows = $pdo->query('SELECT name, ratio FROM bench ORDER BY ratio ASC')->fetchAll(PDO::FETCH_ASSOC);
+?>
+<!doctype html>
+<html><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;">
+  <h2>Bundled SQLite3 + PDO running inside WASM</h2>
+  <p>SQLite version: <code><?= htmlspecialchars(SQLite3::version()['versionString']) ?></code></p>
+  <table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;">
+    <tr><th>Benchmark</th><th>Ratio vs C PHP 8.5</th></tr>
+    <?php foreach ($rows as $r): ?>
+      <tr><td><?= htmlspecialchars($r['name']) ?></td><td><strong><?= number_format($r['ratio'], 3) ?>×</strong></td></tr>
+    <?php endforeach; ?>
+  </table>
+</body></html>`,
+      dom: `<?php
+header('Content-Type: text/html; charset=utf-8');
+$doc = Dom\\HTMLDocument::createFromString('<!doctype html><main><h2>HTML5 DOM + PCRE2 in WASM</h2><ul><li class="ok">lexbor HTML5 parser</li><li class="ok">libxml2 XPath</li><li class="ok">PCRE2 regex engine</li></ul></main>');
+$items = [];
+foreach ($doc->querySelectorAll('li.ok') as $li) {
+  $items[] = preg_replace('/(\\w+)/', '<b>$1</b>', $li->textContent, 1);
+}
+echo '<div style="font-family:system-ui,sans-serif;padding:24px;"><h3>CSS Selector + PCRE2 Output</h3><ul>';
+foreach ($items as $it) echo "<li>$it</li>";
+echo '</ul></div>';`,
+      bench: `<?php
+header('Content-Type: text/html; charset=utf-8');
+$t0 = microtime(true);
+$sum = 0;
+for ($i = 1; $i <= 500000; $i++) {
+  $sum += ($i * 3) ^ ($i >> 1);
+}
+$dt = (microtime(true) - $t0) * 1000;
+echo "<div style='font-family:monospace;padding:24px;font-size:15px;'>";
+echo "<h3>500,000-iteration integer loop in buzz-rust-php.wasm</h3>";
+echo "<p>Result: <b>$sum</b></p>";
+echo "<p>Elapsed inside browser WASM: <b>" . number_format($dt, 2) . " ms</b></p>";
+echo "</div>";`,
+    };
+    editor.value = PRESETS.welcome;
+
+    function appendLog(line) {
+      consoleBox.textContent += `${line}\n`;
+      consoleBox.scrollTop = consoleBox.scrollHeight;
+    }
+
+    function setStatus(state, text) {
+      statusDot.className = 'status-dot' + (state === 'ready' ? ' ready' : state === 'error' ? ' error' : '');
+      statusText.textContent = text;
+    }
+
+    function showOverlay(title, detail) {
+      overlayTitle.textContent = title;
+      overlayDetail.textContent = detail || '';
+      overlay.classList.remove('hidden');
+    }
+
+    function hideOverlay() {
+      overlay.classList.add('hidden');
+    }
+
+    function callWorker(msg, transfer = []) {
+      return new Promise((resolve, reject) => {
+        const id = reqSeq++;
+        pending.set(id, { resolve, reject });
+        worker.postMessage({ ...msg, id }, transfer);
+      });
+    }
+
+    function initWorker() {
+      worker = new Worker('./php-worker.js');
+      worker.onmessage = (ev) => {
+        const msg = ev.data || {};
+        if (msg.type === 'status') {
+          setStatus(msg.phase === 'ready' ? 'ready' : 'busy', msg.detail);
+          overlayDetail.textContent = msg.detail;
+          return;
+        }
+        if (msg.type === 'log') {
+          appendLog(msg.text);
+          return;
+        }
+        const p = pending.get(msg.id);
+        if (!p) return;
+        pending.delete(msg.id);
+        if (msg.ok) p.resolve(msg);
+        else p.reject(new Error(msg.error || 'WASM worker error'));
+      };
+      worker.onerror = (err) => {
+        setStatus('error', `Worker error: ${err.message}`);
+        appendLog(`[worker-error] ${err.message}`);
+      };
+    }
+
+    async function registerServiceWorker() {
+      if (!('serviceWorker' in navigator)) return false;
+      try {
+        const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+        await navigator.serviceWorker.ready;
+        // Wait until this page is controlled (handles first-load hard refresh cleanly).
+        if (!navigator.serviceWorker.controller) {
+          await new Promise((resolve) => {
+            const onCtrl = () => {
+              navigator.serviceWorker.removeEventListener('controllerchange', onCtrl);
+              resolve();
+            };
+            navigator.serviceWorker.addEventListener('controllerchange', onCtrl);
+            setTimeout(resolve, 1500);
+          });
+        }
+        navigator.serviceWorker.addEventListener('message', async (ev) => {
+          const msg = ev.data || {};
+          if (msg.type !== 'wasm-fetch') return;
+          const replyPort = ev.ports[0];
+          try {
+            const transfer = msg.body && msg.body.byteLength ? [msg.body] : [];
+            const res = await callWorker({ type: 'request', req: msg }, transfer);
+            if (!res.isStatic) {
+              renderTime.textContent = `${res.elapsed_ms.toFixed(1)} ms (${res.status})`;
+              urlBar.value = msg.pathname + (msg.search || '');
+              if (res.stderr) appendLog(`[php stderr] ${res.stderr.trim()}`);
+            }
+            replyPort.postMessage(
+              { status: res.status, headers: res.headers, body: res.body },
+              [res.body]
+            );
+          } catch (err) {
+            appendLog(`[sw-bridge error] ${err.message}`);
+            replyPort.postMessage({ error: err.message });
+          }
+        });
+        return !!reg;
+      } catch (err) {
+        appendLog(`[sw] Service Worker unavailable: ${err.message}`);
+        return false;
+      }
+    }
+
+    async function renderDirectFallback(app, subPath = '/') {
+      const pathname = `${MOUNT_PREFIX}${app}${subPath}`;
+      const res = await callWorker({
+        type: 'request',
+        req: {
+          method: 'GET',
+          origin: window.location.origin,
+          pathname,
+          search: app === 'mediawiki' ? '?title=Main_Page' : '',
+          mountPrefix: MOUNT_PREFIX,
+          headers: [],
+          body: new ArrayBuffer(0),
+        },
+      });
+      renderTime.textContent = `${res.elapsed_ms.toFixed(1)} ms (${res.status})`;
+      const html = new TextDecoder().decode(new Uint8Array(res.body));
+      appFrame.srcdoc = html;
+      hideOverlay();
+    }
+
+    async function switchApp(app) {
+      activeApp = app;
+      document.querySelectorAll('.app-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.app === app);
+      });
+
+      if (app === 'playground') {
+        appViewport.style.display = 'none';
+        playgroundViewport.style.display = 'grid';
+        await runPlayground();
+        return;
+      }
+
+      playgroundViewport.style.display = 'none';
+      appViewport.style.display = 'flex';
+
+      if (app === 'phpinfo') {
+        showOverlay('Running phpinfo() in buzz-rust-php.wasm…', '');
+        const res = await callWorker({ type: 'eval', code: '<?php phpinfo();' });
+        const html = new TextDecoder().decode(new Uint8Array(res.body));
+        urlBar.value = 'wasm://phpinfo()';
+        renderTime.textContent = `${res.meta.elapsed_ms.toFixed(1)} ms (200)`;
+        appFrame.removeAttribute('src');
+        appFrame.srcdoc = html;
+        hideOverlay();
+        return;
+      }
+
+      try {
+        showOverlay(
+          `Loading ${app === 'wordpress' ? 'WordPress' : 'MediaWiki'} into WASM MEMFS…`,
+          'First load downloads the trimmed SQLite bundle once; subsequent clicks are instant.'
+        );
+        await callWorker({ type: 'mount', app });
+        const startUrl = app === 'wordpress'
+          ? `${MOUNT_PREFIX}wordpress/`
+          : `${MOUNT_PREFIX}mediawiki/index.php?title=Main_Page`;
+        urlBar.value = startUrl;
+        showOverlay(`Rendering ${app} in buzz-rust-php.wasm…`, 'Executing PHP 8.5 + SQLite3 locally in your browser');
+
+        if (swReady && navigator.serviceWorker.controller) {
+          appFrame.removeAttribute('srcdoc');
+          appFrame.onload = () => hideOverlay();
+          appFrame.src = startUrl;
+        } else {
+          appendLog('[info] Service Worker not controlling page yet; using direct srcdoc render.');
+          await renderDirectFallback(app, app === 'wordpress' ? '/' : '/index.php');
+        }
+      } catch (err) {
+        setStatus('error', err.message);
+        showOverlay(`Could not launch ${app}`, err.message);
+        appendLog(`[error] ${err.message}`);
+      }
+    }
+
+    async function runPlayground() {
+      setStatus('busy', 'Running PHP in buzz-rust-php.wasm…');
+      try {
+        const res = await callWorker({ type: 'eval', code: editor.value });
+        const html = new TextDecoder().decode(new Uint8Array(res.body));
+        renderTime.textContent = `${res.meta.elapsed_ms.toFixed(1)} ms (${res.meta.status})`;
+        if (res.meta.stderr) appendLog(`[php stderr] ${res.meta.stderr.trim()}`);
+        playgroundFrame.srcdoc = html;
+        setStatus('ready', 'buzz-rust-php.wasm ready');
+      } catch (err) {
+        setStatus('error', err.message);
+        playgroundFrame.srcdoc = `<pre style="color:#b91c1c;padding:16px;">${err.message}</pre>`;
+      }
+    }
+
+    // Wire UI controls
+    document.querySelectorAll('.app-btn').forEach((btn) => {
+      btn.addEventListener('click', () => switchApp(btn.dataset.app));
+    });
+    document.querySelectorAll('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        editor.value = PRESETS[btn.dataset.preset];
+        runPlayground();
+      });
+    });
+    document.getElementById('btn-run-php').addEventListener('click', runPlayground);
+    document.getElementById('toggle-log').addEventListener('click', () => {
+      consoleBox.classList.toggle('hidden');
+    });
+    document.getElementById('btn-back').addEventListener('click', () => {
+      try { appFrame.contentWindow.history.back(); } catch (_) {}
+    });
+    document.getElementById('btn-reload').addEventListener('click', () => {
+      if (activeApp === 'phpinfo') switchApp('phpinfo');
+      else if (appFrame.src) appFrame.src = urlBar.value;
+    });
+    document.getElementById('btn-go').addEventListener('click', () => {
+      if (urlBar.value.startsWith(MOUNT_PREFIX)) {
+        appFrame.removeAttribute('srcdoc');
+        appFrame.src = urlBar.value;
+      }
+    });
+    urlBar.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('btn-go').click();
+    });
+
+    (async () => {
+      initWorker();
+      const [swOk] = await Promise.all([
+        registerServiceWorker(),
+        callWorker({ type: 'init' }),
+      ]);
+      swReady = swOk;
+      setStatus('ready', 'buzz-rust-php.wasm ready');
+      await switchApp('wordpress');
+    })();
+  </script>
+</body>
+</html>

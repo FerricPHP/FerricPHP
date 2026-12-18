@@ -1,0 +1,95 @@
+name: Deploy Website & WASM Demo to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'site/**'
+      - 'crates/php-wasm/**'
+      - 'scripts/build-wasm.sh'
+      - 'scripts/build-wasm-libxml2.sh'
+      - 'scripts/build-wasm-onig.sh'
+      - 'scripts/build-wasm-apps.sh'
+      - 'scripts/test-wasm.mjs'
+      - 'scripts/generate-site-data.py'
+      - '*-2026.full-test-run.log'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies (cmake, ninja, binaryen, php-sqlite3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build binaryen unzip curl xz-utils \
+            php-cli php-sqlite3 php-xml php-mbstring php-intl
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Setup Rust nightly + wasm32-unknown-emscripten
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-unknown-emscripten
+
+      - name: Cache Cargo and WASM native deps (libxml2 + app downloads)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/wasm32-unknown-emscripten
+            target/wasm-deps/libxml2
+            target/wasm-deps/onig
+            target/wasm-deps/apps-cache
+          key: wasm-pages-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'scripts/build-wasm-libxml2.sh', 'scripts/build-wasm-onig.sh') }}
+          restore-keys: |
+            wasm-pages-${{ runner.os }}-
+
+      - name: Generate benchmark data from committed full-test-run logs
+        run: python3 scripts/generate-site-data.py site/data/benchmarks.json
+
+      - name: Build stripped buzz-rust-php.wasm
+        run: bash scripts/build-wasm.sh site/wasm
+
+      - name: Build trimmed SQLite WordPress & MediaWiki bundles
+        run: bash scripts/build-wasm-apps.sh site/bundles
+
+      - name: Smoke test buzz-rust-php.wasm in Node.js
+        run: "${EMSDK_NODE:-node}" scripts/test-wasm.mjs
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

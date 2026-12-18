@@ -6,3 +6,5 @@
 /modules/php-rust
 __pycache__/
 /scratchpad/
+/site/wasm/
+/site/bundles/
