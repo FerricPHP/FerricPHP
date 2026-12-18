@@ -124,70 +124,80 @@ pub fn levenshtein(s1: &[u8], s2: &[u8], cost_ins: i64, cost_rep: i64, cost_del:
         (s1, s2)
     };
     let n2 = s2.len();
-    let mut stack1 = [0i64; 256];
-    let mut stack2 = [0i64; 256];
-    let mut heap1: Vec<i64>;
-    let mut heap2: Vec<i64>;
-    let (mut p1, mut p2): (&mut [i64], &mut [i64]) = if n2 < 256 {
-        for (i, slot) in stack1[..=n2].iter_mut().enumerate() {
-            *slot = len_i64(i).wrapping_mul(cost_ins);
+    let mut stack = [std::mem::MaybeUninit::<i64>::uninit(); 256];
+    let mut heap: Vec<i64>;
+    let row: &mut [i64] = if n2 < 256 {
+        for (i, slot) in stack[..=n2].iter_mut().enumerate() {
+            slot.write(len_i64(i).wrapping_mul(cost_ins));
         }
-        (&mut stack1[..=n2], &mut stack2[..=n2])
+        // SAFETY: `stack[..=n2]` was fully initialized right above.
+        unsafe { std::slice::from_raw_parts_mut(stack.as_mut_ptr().cast::<i64>(), n2 + 1) }
     } else {
-        heap1 = (0..=n2)
+        heap = (0..=n2)
             .map(|i| len_i64(i).wrapping_mul(cost_ins))
             .collect();
-        heap2 = vec![0i64; n2 + 1];
-        (&mut heap1, &mut heap2)
+        &mut heap
     };
     for &c1 in s1 {
-        p2[0] = p1[0].wrapping_add(cost_del);
+        let mut prev_diag = row[0];
+        row[0] = prev_diag.wrapping_add(cost_del);
+        let mut left = row[0];
         for (i2, &c2) in s2.iter().enumerate() {
-            let mut c0 = p1[i2].wrapping_add(if c1 == c2 { 0 } else { cost_rep });
-            let d = p1[i2 + 1].wrapping_add(cost_del);
+            let up = row[i2 + 1];
+            let mut c0 = prev_diag.wrapping_add(if c1 == c2 { 0 } else { cost_rep });
+            let d = up.wrapping_add(cost_del);
             if d < c0 {
                 c0 = d;
             }
-            let ins = p2[i2].wrapping_add(cost_ins);
+            let ins = left.wrapping_add(cost_ins);
             if ins < c0 {
                 c0 = ins;
             }
-            p2[i2 + 1] = c0;
+            prev_diag = up;
+            row[i2 + 1] = c0;
+            left = c0;
         }
-        std::mem::swap(&mut p1, &mut p2);
     }
-    p1[n2]
+    row[n2]
+}
+
+/// Zero-allocation stack version of [`soundex`].
+pub fn soundex_bytes(s: &[u8]) -> [u8; 4] {
+    const TABLE: [u8; 26] = [
+        0, b'1', b'2', b'3', 0, b'1', b'2', 0, 0, b'2', b'2', b'4', b'5', b'5', 0, b'1', b'2',
+        b'6', b'2', b'3', 0, b'1', 0, b'2', 0, b'2',
+    ];
+    let mut out = [b'0'; 4];
+    let mut len = 0usize;
+    let mut last = 0xffu8;
+    for &b in s {
+        let code = b.to_ascii_uppercase();
+        if !code.is_ascii_uppercase() {
+            continue;
+        }
+        let t = TABLE[usize::from(code - b'A')];
+        if len == 0 {
+            out[0] = code;
+            len = 1;
+            last = t;
+        } else if t != last {
+            if t != 0 {
+                out[len] = t;
+                len += 1;
+                if len >= 4 {
+                    break;
+                }
+            }
+            last = t;
+        }
+    }
+    out
 }
 
 /// Backs `soundex(string $string): string`.  Always returns four bytes
 /// (`"0000"` for input without ASCII letters, including `""`).
 pub fn soundex(s: &[u8]) -> Vec<u8> {
-    const TABLE: [u8; 26] = [
-        0, b'1', b'2', b'3', 0, b'1', b'2', 0, 0, b'2', b'2', b'4', b'5', b'5', 0, b'1', b'2',
-        b'6', b'2', b'3', 0, b'1', 0, b'2', 0, b'2',
-    ];
-    let mut out = Vec::with_capacity(4);
-    let mut last = 0xffu8; // (size_t)-1: never equal to a table code
-    for &b in s {
-        if out.len() >= 4 {
-            break;
-        }
-        let code = b.to_ascii_uppercase();
-        if code.is_ascii_uppercase() {
-            let t = TABLE[usize::from(code - b'A')];
-            if out.is_empty() {
-                out.push(code);
-                last = t;
-            } else if t != last {
-                if t != 0 {
-                    out.push(t);
-                }
-                last = t;
-            }
-        }
-    }
-    out.resize(4, b'0');
-    out
+    soundex_bytes(s).to_vec()
 }
 
 /// Metaphone letter classes (`_codes`), indexed by uppercase letter.

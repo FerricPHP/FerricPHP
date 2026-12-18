@@ -13553,6 +13553,32 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_intersect_assoc" => zend_icall_array_setop::<3>,
         b"key_exists" | b"array_key_exists" => zend_icall_key_exists,
         b"strcmp" => zend_icall_strcmp,
+        b"strcasecmp" => zend_icall_strcasecmp,
+        b"strncmp" => zend_icall_strncmp::<false>,
+        b"strncasecmp" => zend_icall_strncmp::<true>,
+        b"stripos" => zend_icall_strsearch::<0>,
+        b"strrpos" => zend_icall_strsearch::<1>,
+        b"strripos" => zend_icall_strsearch::<2>,
+        b"strspn" => zend_icall_strspn::<false>,
+        b"strcspn" => zend_icall_strspn::<true>,
+        b"substr_compare" => zend_icall_substr_compare,
+        b"lcfirst" => zend_icall_first_case::<false>,
+        b"ucfirst" => zend_icall_first_case::<true>,
+        b"levenshtein" => zend_icall_levenshtein,
+        b"soundex" => zend_icall_soundex,
+        b"unpack" => zend_icall_unpack,
+        b"urldecode" => zend_icall_urldecode::<true>,
+        b"rawurldecode" => zend_icall_urldecode::<false>,
+        b"explode" => zend_icall_explode,
+        b"implode" | b"join" => zend_icall_implode,
+        b"hrtime" => zend_icall_hrtime,
+        b"get_cfg_var" => zend_icall_get_cfg_var,
+        b"mb_list_encodings" => zend_icall_mb_list_encodings,
+        b"mb_encoding_aliases" => zend_icall_mb_encoding_aliases,
+        b"mb_ord" => zend_icall_mb_ord,
+        b"ip2long" => zend_icall_ip2long,
+        b"date_get_last_errors" => zend_icall_date_get_last_errors,
+        b"get_mangled_object_vars" => zend_icall_get_mangled_object_vars,
         b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => zend_icall_float2,
         b"defined" => zend_icall_defined,
         b"function_exists" => zend_icall_function_exists,
@@ -13709,6 +13735,716 @@ unsafe fn zend_icall_strcmp(
                 let ord = s0.as_bytes().cmp(s1.as_bytes()) as i64;
                 Vm::free_icall_slots(slots, 2);
                 return Some(icall_finish(vm, Value::Int(ord)));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_strcasecmp(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING {
+                let s0 = &*p0.cast::<ZStr>();
+                let s1 = &*p1.cast::<ZStr>();
+                let ord = php_stdstr::compare::strcasecmp(s0.as_bytes(), s1.as_bytes());
+                Vm::free_icall_slots(slots, 2);
+                return Some(icall_finish(vm, Value::Int(ord)));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_strncmp<const CI: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 3) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            let p2 = zval_deref(slots.add(2));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING && (*p2).ty() == ty::LONG {
+                let len = ptr::read(p2.cast::<i64>());
+                if let Ok(len) = usize::try_from(len) {
+                    let s0 = (&*p0.cast::<ZStr>()).as_bytes();
+                    let s1 = (&*p1.cast::<ZStr>()).as_bytes();
+                    let ord = if CI {
+                        php_stdstr::compare::binary_strncasecmp(s0, s1, len)
+                    } else {
+                        php_stdstr::compare::binary_strncmp(s0, s1, len)
+                    };
+                    Vm::free_icall_slots(slots, 3);
+                    return Some(icall_finish(vm, Value::Int(ord)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Direct `ZEND_DO_ICALL` handler for `stripos` (0), `strrpos` (1), `strripos` (2).
+unsafe fn zend_icall_strsearch<const WHICH: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2 || n == 3) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING {
+                let off = if n == 3 {
+                    let p2 = zval_deref(slots.add(2));
+                    if (*p2).ty() == ty::LONG {
+                        Some(ptr::read(p2.cast::<i64>()))
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(0)
+                };
+                if let Some(off) = off {
+                    let h = (&*p0.cast::<ZStr>()).as_bytes();
+                    let nd = (&*p1.cast::<ZStr>()).as_bytes();
+                    let r = match WHICH {
+                        0 => php_stdstr::search::stripos(h, nd, off),
+                        1 => php_stdstr::search::strrpos(h, nd, off),
+                        _ => php_stdstr::search::strripos(h, nd, off),
+                    };
+                    if let Ok(found) = r {
+                        let v = match found {
+                            Some(pos) => Value::Int(pos),
+                            None => Value::Bool(false),
+                        };
+                        Vm::free_icall_slots(slots, n);
+                        return Some(icall_finish(vm, v));
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_strspn<const COMPLEMENT: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected((2..=4).contains(&n)) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING {
+                let mut ok = true;
+                let off = if n >= 3 {
+                    let p2 = zval_deref(slots.add(2));
+                    if (*p2).ty() == ty::LONG {
+                        ptr::read(p2.cast::<i64>())
+                    } else {
+                        ok = false;
+                        0
+                    }
+                } else {
+                    0
+                };
+                let len = if ok && n == 4 {
+                    let p3 = zval_deref(slots.add(3));
+                    match (*p3).ty() {
+                        ty::LONG => Some(ptr::read(p3.cast::<i64>())),
+                        ty::NULL | ty::UNDEF => None,
+                        _ => {
+                            ok = false;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if ok {
+                    let s = (&*p0.cast::<ZStr>()).as_bytes();
+                    let mask = (&*p1.cast::<ZStr>()).as_bytes();
+                    let res = if COMPLEMENT {
+                        php_stdstr::search::strcspn(s, mask, off, len)
+                    } else {
+                        php_stdstr::search::strspn(s, mask, off, len)
+                    };
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, Value::Int(res)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_substr_compare(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected((3..=5).contains(&n)) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            let p2 = zval_deref(slots.add(2));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING && (*p2).ty() == ty::LONG {
+                let off = ptr::read(p2.cast::<i64>());
+                let mut ok = true;
+                let len = if n >= 4 {
+                    let p3 = zval_deref(slots.add(3));
+                    match (*p3).ty() {
+                        ty::LONG => Some(ptr::read(p3.cast::<i64>())),
+                        ty::NULL | ty::UNDEF => None,
+                        _ => {
+                            ok = false;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let ci = if ok && n == 5 {
+                    let p4 = zval_deref(slots.add(4));
+                    match (*p4).ty() {
+                        ty::FALSE => false,
+                        ty::TRUE => true,
+                        _ => {
+                            ok = false;
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                if ok {
+                    let h = (&*p0.cast::<ZStr>()).as_bytes();
+                    let nd = (&*p1.cast::<ZStr>()).as_bytes();
+                    if let Ok(ord) = php_stdstr::compare::substr_compare(h, nd, off, len, ci) {
+                        Vm::free_icall_slots(slots, n);
+                        return Some(icall_finish(vm, Value::Int(ord)));
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_first_case<const UPPER: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let s = &*p0.cast::<ZStr>();
+                let bytes = s.as_bytes();
+                let res = if let Some(&first) = bytes.first() {
+                    let changed = if UPPER {
+                        first.to_ascii_uppercase()
+                    } else {
+                        first.to_ascii_lowercase()
+                    };
+                    if changed == first {
+                        Value::Str(s.clone())
+                    } else if bytes.len() <= 256 {
+                        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
+                        let dst = buf.as_mut_ptr().cast::<u8>();
+                        dst.write(changed);
+                        if bytes.len() > 1 {
+                            ptr::copy_nonoverlapping(bytes.as_ptr().add(1), dst.add(1), bytes.len() - 1);
+                        }
+                        let out = ZStr::init_fast(std::slice::from_raw_parts(dst, bytes.len()));
+                        if s.is_valid_utf8() && !out.is_valid_utf8() {
+                            out.mark_valid_utf8();
+                        }
+                        Value::Str(out)
+                    } else if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
+                        let mut v = bytes.to_vec();
+                        v[0] = changed;
+                        let out = ZStr::from(v);
+                        if s.is_valid_utf8() && !out.is_valid_utf8() {
+                            out.mark_valid_utf8();
+                        }
+                        Value::Str(out)
+                    } else {
+                        return vm.zend_icall_direct_ex(b, slots, n, false);
+                    }
+                } else {
+                    Value::Str(ZStr::empty())
+                };
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, res));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_levenshtein(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2 || n == 5) {
+            let p0 = zval_deref(slots);
+            let p1 = zval_deref(slots.add(1));
+            if (*p0).ty() == ty::STRING && (*p1).ty() == ty::STRING {
+                let s0 = (&*p0.cast::<ZStr>()).as_bytes();
+                let s1 = (&*p1.cast::<ZStr>()).as_bytes();
+                let costs = if n == 2 {
+                    Some((1i64, 1i64, 1i64))
+                } else {
+                    let p2 = zval_deref(slots.add(2));
+                    let p3 = zval_deref(slots.add(3));
+                    let p4 = zval_deref(slots.add(4));
+                    if (*p2).ty() == ty::LONG && (*p3).ty() == ty::LONG && (*p4).ty() == ty::LONG {
+                        Some((
+                            ptr::read(p2.cast::<i64>()),
+                            ptr::read(p3.cast::<i64>()),
+                            ptr::read(p4.cast::<i64>()),
+                        ))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((ci, cr, cd)) = costs {
+                    if s0.len() <= 255 && s1.len() <= 255 {
+                        let d = php_stdstr::analysis::levenshtein(s0, s1, ci, cr, cd);
+                        Vm::free_icall_slots(slots, n);
+                        return Some(icall_finish(vm, Value::Int(d)));
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_soundex(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let s0 = (&*p0.cast::<ZStr>()).as_bytes();
+                let out = php_stdstr::analysis::soundex_bytes(s0);
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, Value::Str(ZStr::init_fast(&out))));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_unpack(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2 || n == 3) {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            if v0.ty() == ty::STRING && v1.ty() == ty::STRING {
+                let res = if n == 2 {
+                    crate::direct::text::unpack(vm, &[v0, v1])
+                } else {
+                    let v2 = &*slots.add(2);
+                    if v2.ty() == ty::LONG {
+                        crate::direct::text::unpack(vm, &[v0, v1, v2])
+                    } else {
+                        None
+                    }
+                };
+                if let Some(res) = res {
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let s = &*p0.cast::<ZStr>();
+                let bytes = s.as_bytes();
+                if bytes.is_empty() {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::Str(ZStr::empty())));
+                }
+                if bytes.len() <= 256 {
+                    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
+                    let slice =
+                        std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len());
+                    let len = php_stdstr::url::url_decode_to_slice(bytes, PLUS_IS_SPACE, slice);
+                    let out = Value::Str(ZStr::init_fast(&slice[..len]));
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, out));
+                }
+                if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
+                    let decoded = if PLUS_IS_SPACE {
+                        php_stdstr::url::urldecode(bytes)
+                    } else {
+                        php_stdstr::url::rawurldecode(bytes)
+                    };
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::Str(ZStr::from(decoded))));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_explode(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2 || n == 3) {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            if v0.ty() == ty::STRING && v1.ty() == ty::STRING {
+                let res = if n == 2 {
+                    crate::direct::strings::explode(vm, &[v0, v1])
+                } else {
+                    let v2 = &*slots.add(2);
+                    if v2.ty() == ty::LONG {
+                        crate::direct::strings::explode(vm, &[v0, v1, v2])
+                    } else {
+                        None
+                    }
+                };
+                if let Some(res) = res {
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_implode(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 2) {
+            let v0 = &*slots;
+            let v1 = &*slots.add(1);
+            if v0.ty() == ty::STRING && v1.ty() == ty::ARRAY {
+                if let Some(res) = crate::direct::strings::implode(vm, &[v0, v1]) {
+                    Vm::free_icall_slots(slots, 2);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        } else if n == 1 {
+            let v0 = &*slots;
+            if v0.ty() == ty::ARRAY {
+                if let Some(res) = crate::direct::strings::implode(vm, &[v0]) {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, res));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+#[allow(clippy::cast_possible_wrap)]
+unsafe fn zend_icall_hrtime(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        let as_number = if n == 0 {
+            Some(false)
+        } else if n == 1 {
+            match (*zval_deref(slots)).ty() {
+                ty::FALSE => Some(false),
+                ty::TRUE => Some(true),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(as_number) = as_number {
+            let mut ts = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts);
+            let sec = ts.tv_sec as u64;
+            let nsec = ts.tv_nsec as u64;
+            if n == 1 {
+                Vm::free_icall_slots(slots, 1);
+            }
+            let res = if as_number {
+                Value::Int((sec * 1_000_000_000 + nsec) as i64)
+            } else {
+                Value::Array(php_runtime::HashTable::pair_packed(
+                    Value::Int(sec as i64),
+                    Value::Int(nsec as i64),
+                ))
+            };
+            return Some(icall_finish(vm, res));
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_get_cfg_var(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let s = &*p0.cast::<ZStr>();
+                let res = vm
+                    .configuration_value(s.as_bytes())
+                    .unwrap_or(Value::Bool(false));
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, res));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_mb_list_encodings(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 0) {
+            return Some(icall_finish(
+                vm,
+                Value::Array(crate::direct::mbstring::all_encodings_cached()),
+            ));
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_mb_encoding_aliases(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let s = &*p0.cast::<ZStr>();
+                if let Some(arr) = crate::direct::mbstring::mb_encoding_aliases_cached(s) {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::Array(arr)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_mb_ord(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1 || n == 2) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let enc = if n == 2 {
+                    let p1 = zval_deref(slots.add(1));
+                    match (*p1).ty() {
+                        ty::STRING => Some(Some((&*p1.cast::<ZStr>()).as_bytes())),
+                        ty::NULL | ty::UNDEF => Some(None),
+                        _ => None,
+                    }
+                } else {
+                    Some(None)
+                };
+                if let Some(enc) = enc {
+                    let s = &*p0.cast::<ZStr>();
+                    if let Some(res) = crate::direct::mbstring::mb_ord_fast(s, enc) {
+                        Vm::free_icall_slots(slots, n);
+                        return Some(icall_finish(vm, res));
+                    }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// Parses a strict canonical decimal dotted-quad IPv4 address (`a.b.c.d`, no
+/// leading zeros, each octet `0..=255`). Returns `None` for any exotic/invalid
+/// input so callers fall back to full `ip2long`.
+#[inline]
+fn parse_ipv4_canonical(bytes: &[u8]) -> Option<i64> {
+    if bytes.len() < 7 || bytes.len() > 15 {
+        return None;
+    }
+    let mut acc = 0u32;
+    let mut part = 0u32;
+    let mut digits = 0u32;
+    let mut dots = 0u32;
+    let mut leading_zero = false;
+    for &b in bytes {
+        if b == b'.' {
+            if digits == 0 || dots == 3 {
+                return None;
+            }
+            acc = (acc << 8) | part;
+            part = 0;
+            digits = 0;
+            leading_zero = false;
+            dots += 1;
+        } else if b.is_ascii_digit() {
+            if digits == 0 {
+                leading_zero = b == b'0';
+            } else if leading_zero || digits == 3 {
+                return None;
+            }
+            part = part * 10 + u32::from(b - b'0');
+            if part > 255 {
+                return None;
+            }
+            digits += 1;
+        } else {
+            return None;
+        }
+    }
+    if dots != 3 || digits == 0 {
+        return None;
+    }
+    acc = (acc << 8) | part;
+    Some(i64::from(acc))
+}
+
+unsafe fn zend_icall_ip2long(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::STRING {
+                let s = &*p0.cast::<ZStr>();
+                if let Some(ip) = parse_ipv4_canonical(s.as_bytes()) {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(icall_finish(vm, Value::Int(ip)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_date_get_last_errors(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 0) {
+            if let Some(res) = crate::direct::date::date_get_last_errors(vm, &[]) {
+                return Some(icall_finish(vm, res));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_get_mangled_object_vars(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let p0 = zval_deref(slots);
+            if (*p0).ty() == ty::OBJECT {
+                let o = &*p0.cast::<php_runtime::Obj>();
+                let res = crate::builtins::core::get_mangled_object_vars_fast(vm, o);
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, res));
             }
         }
         vm.zend_icall_direct_ex(b, slots, n, false)

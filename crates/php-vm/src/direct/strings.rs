@@ -812,7 +812,7 @@ fn substr_replace_array(
 
 /// `implode()` and `join()` of an array of strings and integers (ref:
 /// `ext/standard/string.c` `php_implode`).
-fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let r = implode_join(vm, args)?;
     if let Some(Kind::Array(p)) = args.last().map(|v| v.kind()) {
         if !p.is_immutable_leaf() {
@@ -835,18 +835,14 @@ fn implode_join(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return Some(Value::Str(ZStr::empty()));
     }
     // Single-pass stack fast path for small packed string arrays (e.g. `join(',', $a)`):
-    // avoids double iteration and `ZStr::join_exact` closure overhead.
+    // avoids double iteration, stack zero-init, and `ZStr::join_exact` closure overhead.
     if pieces.is_packed() && pieces.is_without_holes() && count <= 32 {
         let gb = glue.as_bytes();
-        let mut buf = [0u8; 256];
+        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
         let mut pos = 0usize;
         let mut valid = count == 1 || glue.is_valid_utf8();
         let mut fits_stack = true;
-        for i in 0..count {
-            let Some((v, _)) = pieces.entry_at(i as u32) else {
-                fits_stack = false;
-                break;
-            };
+        for (i, v) in pieces.values().enumerate() {
             let Kind::Str(s) = v.kind() else {
                 fits_stack = false;
                 break;
@@ -856,20 +852,28 @@ fn implode_join(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             }
             let sb = s.as_bytes();
             let add = if i > 0 { gb.len() + sb.len() } else { sb.len() };
-            if pos + add > buf.len() {
+            if pos + add > 256 {
                 fits_stack = false;
                 break;
             }
-            if i > 0 && !gb.is_empty() {
-                buf[pos..pos + gb.len()].copy_from_slice(gb);
-                pos += gb.len();
+            // SAFETY: `pos + add <= 256` checked right above.
+            unsafe {
+                let dst = buf.as_mut_ptr().cast::<u8>();
+                if i > 0 && !gb.is_empty() {
+                    std::ptr::copy_nonoverlapping(gb.as_ptr(), dst.add(pos), gb.len());
+                    pos += gb.len();
+                }
+                if !sb.is_empty() {
+                    std::ptr::copy_nonoverlapping(sb.as_ptr(), dst.add(pos), sb.len());
+                    pos += sb.len();
+                }
             }
-            buf[pos..pos + sb.len()].copy_from_slice(sb);
-            pos += sb.len();
             valid &= s.is_valid_utf8();
         }
         if fits_stack {
-            let out = ZStr::from(&buf[..pos]);
+            // SAFETY: `buf[..pos]` was initialized above.
+            let slice = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), pos) };
+            let out = ZStr::init_fast(slice);
             if valid && !out.is_valid_utf8() {
                 out.mark_valid_utf8();
             }
@@ -949,7 +953,7 @@ fn occurrences(hay: &[u8], needle: &[u8]) -> usize {
 
 /// `explode()` with a non-empty separator (ref: `ext/standard/string.c`
 /// `php_explode`).
-fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let (sep, s, limit) = match *php_runtime::Kinds::of(args).as_slice() {
         [Kind::Str(sep), Kind::Str(s)] => (sep, s, i64::MAX),
         [Kind::Str(sep), Kind::Str(s), Kind::Int(l)] => (sep, s, *l),
@@ -966,32 +970,48 @@ fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         let max_pieces = hay.len() + 1;
         if fits(max_pieces.saturating_mul(ELEM_EMPTY).saturating_add(hay.len())) {
             let mut out = php_runtime::HashTable::with_capacity_packed(8);
+            let mut all_leaf = true;
             if sb.len() == 1 {
                 let needle = sb[0];
                 let mut start = 0usize;
                 for i in 0..hay.len() {
                     if hay[i] == needle {
-                        let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..i])));
+                        let piece = Value::Str(ZStr::init_fast(&hay[start..i]));
+                        all_leaf &= !piece.is_refcounted();
+                        let _ = out.push(piece);
                         start = i + 1;
                     }
                 }
                 if start == 0 {
                     // No separator found: share the original string handle (`ZVAL_STR_COPY`).
-                    let _ = out.push(Value::Str(s.clone()));
+                    let piece = Value::Str(s.clone());
+                    all_leaf &= !piece.is_refcounted();
+                    let _ = out.push(piece);
                 } else {
-                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..])));
+                    let piece = Value::Str(ZStr::init_fast(&hay[start..]));
+                    all_leaf &= !piece.is_refcounted();
+                    let _ = out.push(piece);
                 }
             } else {
                 let mut start = 0usize;
                 while let Some(at) = search::memnstr(&hay[start..], sb) {
-                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..start + at])));
+                    let piece = Value::Str(ZStr::init_fast(&hay[start..start + at]));
+                    all_leaf &= !piece.is_refcounted();
+                    let _ = out.push(piece);
                     start += at + sb.len();
                 }
                 if start == 0 {
-                    let _ = out.push(Value::Str(s.clone()));
+                    let piece = Value::Str(s.clone());
+                    all_leaf &= !piece.is_refcounted();
+                    let _ = out.push(piece);
                 } else {
-                    let _ = out.push(Value::Str(ZStr::init_fast(&hay[start..])));
+                    let piece = Value::Str(ZStr::init_fast(&hay[start..]));
+                    all_leaf &= !piece.is_refcounted();
+                    let _ = out.push(piece);
                 }
+            }
+            if all_leaf {
+                out.mark_immutable_leaf();
             }
             return Some(Value::Array(ZArray::from_table(out)));
         }

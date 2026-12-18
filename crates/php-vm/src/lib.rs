@@ -38,6 +38,10 @@ mod context;
 #[allow(dead_code)] // issue #61: filling in, stage by stage
 mod decl_builder;
 mod direct;
+pub use direct::mbstring::{
+    all_encodings_cached as mb_all_encodings_cached,
+    is_all_encodings_cached as mb_is_all_encodings_cached,
+};
 mod discard;
 mod enums;
 mod errors;

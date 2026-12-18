@@ -481,15 +481,12 @@ fn class_arg(vm: &mut Vm, v: &Value, autoload: bool) -> VmResult<Option<Rc<Class
 
 /// `get_mangled_object_vars()`: the raw property table (mangled names, no
 /// scope rules, no lazy initialization) as a symbol table.
-fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Owned::Object(o) = a.at(0).into_owned() else {
-        return Ok(Value::Array(ZArray::new()));
-    };
-    if let Some(arr) = vm.mangled_vars_dynamic_only(&o) {
-        return Ok(Value::Array(arr));
+pub(crate) fn get_mangled_object_vars_fast(vm: &mut Vm, o: &php_runtime::Obj) -> Value {
+    if let Some(arr) = vm.mangled_vars_dynamic_only(o) {
+        return Value::Array(arr);
     }
-    let props = vm.object_prop_table(&o, false);
-    let mut t = HashTable::with_capacity(props.len());
+    let props = vm.object_prop_table(o, false);
+    let mut t = HashTable::with_capacity_mixed(props.len());
     for (k, v, _) in props {
         let Some(v) = v else { continue };
         let k = match k.into_owned() {
@@ -505,7 +502,14 @@ fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         t.insert(k, v);
     }
-    Ok(Value::Array(ZArray::from_table(t)))
+    Value::Array(ZArray::from_table(t))
+}
+
+fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let Owned::Object(o) = a.at(0).into_owned() else {
+        return Ok(Value::Array(ZArray::new()));
+    };
+    Ok(get_mangled_object_vars_fast(vm, &o))
 }
 
 /// `zend_check_property_access()` for a declared instance property of

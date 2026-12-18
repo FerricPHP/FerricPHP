@@ -4789,6 +4789,60 @@ impl HashTable {
         Some(None)
     }
 
+    /// Marks a newly-built table whose elements and keys are all non-refcounted
+    /// as `IMMUTABLE_LEAF`, skipping element release loops on drop.
+    #[inline(always)]
+    pub fn mark_immutable_leaf(&mut self) {
+        self.flags |= IMMUTABLE_LEAF;
+    }
+
+    /// Builds a 1-element packed array `[1 => val]` directly (e.g. single-code
+    /// `unpack()`), using packed storage (136 bytes instead of a 288-byte hash
+    /// table) and setting `IMMUTABLE_LEAF` when `val` is non-refcounted.
+    #[inline]
+    #[must_use]
+    pub fn single_int_one(val: Value) -> ZArray {
+        let mut t = HashTable::new();
+        t.packed_resize(MIN_SIZE);
+        let is_leaf = !val.is_refcounted();
+        // SAFETY: `MIN_SIZE >= 2`; slots 0 and 1 are inside the packed block.
+        unsafe {
+            let slots = t.slots();
+            slots.write(Value::UNDEF);
+            slots.add(1).write(val);
+        }
+        if is_leaf {
+            t.flags |= IMMUTABLE_LEAF;
+        }
+        t.used = 2;
+        t.count = 1;
+        t.next_free = 2;
+        ZArray::boxed(t)
+    }
+
+    /// Builds a 2-element packed array `[v0, v1]` directly (e.g. `hrtime(false)`),
+    /// setting `IMMUTABLE_LEAF` when both values are non-refcounted.
+    #[inline]
+    #[must_use]
+    pub fn pair_packed(v0: Value, v1: Value) -> ZArray {
+        let mut t = HashTable::new();
+        t.packed_resize(MIN_SIZE);
+        let is_leaf = !v0.is_refcounted() && !v1.is_refcounted();
+        // SAFETY: `MIN_SIZE >= 2`; slots 0 and 1 are inside the packed block.
+        unsafe {
+            let slots = t.slots();
+            slots.write(v0);
+            slots.add(1).write(v1);
+        }
+        if is_leaf {
+            t.flags |= IMMUTABLE_LEAF;
+        }
+        t.used = 2;
+        t.count = 2;
+        t.next_free = 2;
+        ZArray::boxed(t)
+    }
+
     /// Direct `array_keys($array)` without a filter value: writes all live
     /// keys straight into a pre-sized packed `ZArray` without constructing
     /// an iterator or intermediate `ArrayKey` values.

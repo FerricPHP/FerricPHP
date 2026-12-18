@@ -356,7 +356,7 @@ fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `unpack(string $format, string $string, int $offset = 0)` for a single
 /// scalar format code directly without `Args` framing or packed→hash resize.
-pub(super) fn unpack(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn unpack(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let (fmt, data, off) = match *php_runtime::Kinds::of(args).as_slice() {
         [Kind::Str(f), Kind::Str(d)] => (f.as_bytes(), d.as_bytes(), 0i64),
         [Kind::Str(f), Kind::Str(d), Kind::Int(o)] => (f.as_bytes(), d.as_bytes(), *o),
@@ -415,9 +415,7 @@ pub(super) fn unpack(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         }
         _ => return None,
     };
-    let mut table = php_runtime::HashTable::with_capacity_mixed(1);
-    table.insert_int(1, val);
-    Some(Value::Array(php_runtime::ZArray::from_table(table)))
+    Some(Value::Array(php_runtime::HashTable::single_int_one(val)))
 }
 
 pub(super) const ENTRIES: &[Entry] = &[

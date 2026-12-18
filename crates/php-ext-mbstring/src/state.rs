@@ -10,18 +10,11 @@
 //! re-enter `mb_*` functions freely.
 
 use php_runtime::Owned;
-use std::cell::RefCell;
 
 use php_mbstring::{Level, MbError, MbResult, MbState};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
-
-thread_local! {
-    /// The array `mb_list_encodings()` hands out (`MBSTRG(all_encodings_list)`),
-    /// so that callers passing it back can be recognised.
-    static ALL_ENCODINGS: RefCell<Option<ZArray>> = const { RefCell::new(None) };
-}
 
 /// Runs `f` with the request's [`MbState`].
 pub(crate) fn with<R>(f: impl FnOnce(&mut MbState) -> R) -> R {
@@ -35,22 +28,12 @@ pub(crate) fn replace(st: MbState) {
 
 /// The cached `mb_list_encodings()` array.
 pub(crate) fn all_encodings() -> ZArray {
-    ALL_ENCODINGS.with(|c| {
-        c.borrow_mut()
-            .get_or_insert_with(|| {
-                ZArray::from_values(
-                    php_mbstring::state::mb_list_encodings()
-                        .into_iter()
-                        .map(Value::from),
-                )
-            })
-            .clone()
-    })
+    php_vm::mb_all_encodings_cached()
 }
 
 /// Whether `arr` is the very array returned by `mb_list_encodings()`.
 pub(crate) fn is_all_encodings(arr: &ZArray) -> bool {
-    ALL_ENCODINGS.with(|c| c.borrow().as_ref().is_some_and(|a| ZArray::ptr_eq(a, arr)))
+    php_vm::mb_is_all_encodings_cached(arr)
 }
 
 /// Raises the diagnostics queued by the library, prefixed with the running

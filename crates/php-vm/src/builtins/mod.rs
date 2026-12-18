@@ -3,7 +3,7 @@
 //! Builtin functions and classes.
 
 pub mod classbuilder;
-mod core;
+pub(crate) mod core;
 pub(crate) use core::assert_ini;
 pub(crate) mod dump;
 pub(crate) mod headers;

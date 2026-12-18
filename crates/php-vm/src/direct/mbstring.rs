@@ -653,17 +653,90 @@ pub(super) fn mb_strwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     state(enc, |st| st.mb_strwidth(s.as_bytes(), enc)).map(Value::Int)
 }
 
+thread_local! {
+    /// Cached permanently immutable `mb_list_encodings()` array (shared with
+    /// `php-ext-mbstring` so `is_all_encodings` pointer-equality matches).
+    static ALL_ENCODINGS: std::cell::OnceCell<ZArray> = const { std::cell::OnceCell::new() };
+    /// Cached permanently immutable `mb_encoding_aliases($enc)` results keyed
+    /// by the raw lookup encoding name (small linear cache — scripts typically
+    /// query a handful of encodings).
+    static ALIASES_CACHE: std::cell::RefCell<Vec<(ZStr, ZArray)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Cached immutable `mb_list_encodings()` array (`IS_ARRAY_IMMUTABLE`: zero
+/// refcount ops, zero per-call allocations).
+#[must_use]
+pub fn all_encodings_cached() -> ZArray {
+    ALL_ENCODINGS.with(|c| {
+        c.get_or_init(|| {
+            php_memlimit::persistent(|| {
+                let raw = ZArray::from_values(
+                    php_mbstring::state::mb_list_encodings()
+                        .into_iter()
+                        .map(Value::from),
+                );
+                raw.to_immutable_persistent().unwrap_or(raw)
+            })
+        })
+        .clone()
+    })
+}
+
+/// Whether `arr` is the cached array returned by [`all_encodings_cached`].
+#[must_use]
+pub fn is_all_encodings_cached(arr: &ZArray) -> bool {
+    ALL_ENCODINGS.with(|c| c.get().is_some_and(|a| ZArray::ptr_eq(a, arr)))
+}
+
+/// `mb_encoding_aliases($encoding)` backed by an immutable persistent cache.
+pub(crate) fn mb_encoding_aliases_cached(name: &ZStr) -> Option<ZArray> {
+    let bytes = name.as_bytes();
+    if let Some(hit) = ALIASES_CACHE.with(|c| {
+        let v = c.borrow();
+        v.iter()
+            .find(|(k, _)| k.as_bytes() == bytes)
+            .map(|(_, a)| a.clone())
+    }) {
+        return Some(hit);
+    }
+    let aliases = state(None, |st| st.encoding_aliases(bytes))?;
+    let arr = php_memlimit::persistent(|| {
+        let raw = ZArray::from_list_sized(
+            aliases.len(),
+            aliases.iter().map(|a| Value::Str(ZStr::from(a.as_bytes()))),
+        );
+        raw.to_immutable_persistent().unwrap_or(raw)
+    });
+    ALIASES_CACHE.with(|c| {
+        let mut v = c.borrow_mut();
+        if v.len() < 64 {
+            let key = php_memlimit::persistent(|| ZStr::intern(bytes));
+            v.push((key, arr.clone()));
+        }
+    });
+    Some(arr)
+}
+
 /// `mb_encoding_aliases($encoding)`.
 pub(super) fn mb_encoding_aliases(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() != 1 {
         return None;
     }
     let name = str_at(args, 0)?;
-    let aliases = state(None, |st| st.encoding_aliases(name.as_bytes()))?;
-    Some(Value::Array(ZArray::from_list_sized(
-        aliases.len(),
-        aliases.iter().map(|a| Value::Str(ZStr::from(a.as_bytes()))),
-    )))
+    mb_encoding_aliases_cached(name).map(Value::Array)
+}
+
+/// Direct `mb_ord($string, $encoding = null)` helper for `zend_icall_mb_ord`.
+pub(crate) fn mb_ord_fast(s: &ZStr, enc: Option<&[u8]>) -> Option<Value> {
+    let b = s.as_bytes();
+    if !b.is_empty() && b[0] < 0x80 && is_utf8(enc) {
+        return Some(Value::Int(i64::from(b[0])));
+    }
+    state(enc, |st| st.mb_ord(b, enc)).map(|r| match r {
+        Some(cp) => Value::Int(cp),
+        None => Value::Bool(false),
+    })
 }
 
 /// `mb_convert_kana($string, $mode = "KV", $encoding = null)` of ASCII text

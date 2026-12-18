@@ -82,6 +82,6 @@ pub(super) fn timezone_name_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `date_get_last_errors()`.
-pub(super) fn date_get_last_errors(vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(crate) fn date_get_last_errors(vm: &Vm, args: &[&Value]) -> Option<Value> {
     date_in_place(vm, date_fn::GET_LAST_ERRORS, args)
 }
