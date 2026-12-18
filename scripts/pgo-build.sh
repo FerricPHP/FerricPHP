@@ -122,6 +122,10 @@ for oc in 1 0; do
         BUZZS_JIT=0 "$gen/php" -d memory_limit=1G -d opcache.enable_cli=$oc -d opcache.file_update_protection=0 "$script" > /dev/null 2>&1 || true
     done
 done
+# Exercise all ~408 testable stdlib functions briefly so PGO + hot-cold splitting
+# never demotes stdlib builtins (array_replace, wordwrap, date_diff, etc.) to
+# .text.unlikely / -Os, while WP + MediaWiki still dominate .text.hot layout.
+python3 "$root/perf/bench/timing_funcs.py" "$gen/php" --ref "$gen/php" > /dev/null 2>&1 || true
 
 if [ "${PGO_TRAIN_PHPT:-0}" = "1" ] && [ -f modules/php-src/Zend/bench.php ]; then
     cargo build --release -p phpt-runner || exit 2
