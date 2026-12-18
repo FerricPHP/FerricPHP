@@ -844,6 +844,23 @@ impl<T: 'static> Drop for NativeBlock<T> {
             release_store_slot(self.data.handle.get(), None);
             return;
         }
+        // `GC_REMOVE_FROM_BUFFER` + `zend_weakrefs_notify`: remove from the GC
+        // root buffer and purge WeakMap entries *before* dropping the inline
+        // native state (e.g. a Closure's `use` bindings), matching
+        // `free_object` and php-src's `zend_objects_store_del` order.
+        let handle = self.data.handle.get();
+        if flags & oflags::GC_BUFFERED != 0 {
+            self.data
+                .flags
+                .set(self.data.flags.get() & !oflags::GC_BUFFERED);
+            crate::gc::forget_root(cell, handle);
+        }
+        if flags & oflags::WEAKLY_REF != 0 {
+            self.data
+                .flags
+                .set(self.data.flags.get() & !oflags::WEAKLY_REF);
+            crate::weakref::object_freed(handle);
+        }
         if flags & oflags::NATIVE_NO_GC == 0 {
             if let Some(ref s) = state {
                 crate::gc::root_native_state(s);

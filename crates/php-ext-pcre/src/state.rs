@@ -348,11 +348,13 @@ mod tests {
         let subject = ZStr::from("xxabbbcyy");
         let mut slot = Value::UNDEF;
         // Not compiled yet: the framed call compiles it.
-        assert!(crate::functions::match_in_place(&pattern, &subject, false, &mut slot).is_none());
+        assert!(
+            crate::functions::match_in_place(&pattern, &subject, false, 0, 0, &mut slot).is_none()
+        );
         assert!(slot.is_undef());
         with(|p| p.compile(b"/a(b+)c/")).unwrap();
         slot = Value::Array(ZArray::from_list_sized(1, [Value::Int(1)]));
-        let r = crate::functions::match_in_place(&pattern, &subject, false, &mut slot);
+        let r = crate::functions::match_in_place(&pattern, &subject, false, 0, 0, &mut slot);
         assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
         let Kind::Array(m) = slot.kind() else {
             panic!("no array");
@@ -361,10 +363,17 @@ mod tests {
         assert!(
             matches!(m.get_int(1).map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"bbb")
         );
-        let r = crate::functions::match_in_place(&pattern, &ZStr::from("zzz"), false, &mut slot);
+        let r = crate::functions::match_in_place(
+            &pattern,
+            &ZStr::from("zzz"),
+            false,
+            0,
+            0,
+            &mut slot,
+        );
         assert!(r.as_ref().and_then(Value::as_int) == Some(0), "{r:?}");
         assert!(matches!(slot.kind(), Kind::Array(m) if m.is_empty()));
-        let r = crate::functions::match_in_place(&pattern, &subject, true, &mut slot);
+        let r = crate::functions::match_in_place(&pattern, &subject, true, 0, 0, &mut slot);
         assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
         let Kind::Array(m) = slot.kind() else {
             panic!("no array");
@@ -384,7 +393,7 @@ mod tests {
         let subject = ZStr::from("zab");
         with(|p| p.compile(b"/(?<x>a)(b)/")).unwrap();
         let mut slot = Value::UNDEF;
-        let r = crate::functions::match_in_place(&pattern, &subject, false, &mut slot);
+        let r = crate::functions::match_in_place(&pattern, &subject, false, 0, 0, &mut slot);
         assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
         let Kind::Array(m) = slot.kind() else {
             panic!("no array");

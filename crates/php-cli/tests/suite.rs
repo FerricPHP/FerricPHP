@@ -487,14 +487,6 @@ mod php_runtime_tests {
     mod unserialize_php;
 }
 
-#[path = "../../php-sapi-apache2/tests"]
-mod php_sapi_apache2_tests {
-    mod apache_e2e;
-    mod httpd;
-    mod interrupts;
-    mod lifecycle;
-}
-
 #[path = "../../php-session/tests"]
 mod php_session_tests {
     #[macro_use]

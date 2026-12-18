@@ -11,6 +11,10 @@ description = "apache2handler SAPI: phprust as an Apache 2.4 module (mod_php rep
 name = "phprust_apache2"
 crate-type = ["cdylib", "rlib"]
 
+[[test]]
+name = "apache2_suite"
+path = "tests/apache2_suite.rs"
+
 [dependencies]
 php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }

@@ -1431,6 +1431,12 @@ impl ArgPassed {
         self.total_len = 0;
         std::mem::take(&mut self.bits)
     }
+
+    /// Capacity of the backing `Vec<bool>` (for unit tests).
+    #[cfg(test)]
+    pub(crate) fn owned_capacity(&self) -> usize {
+        self.bits.capacity()
+    }
 }
 
 impl From<Vec<bool>> for ArgPassed {
@@ -1775,7 +1781,7 @@ impl Args {
 
 #[cfg(test)]
 mod name_str_tests {
-    use super::{Args, Builtin};
+    use super::{ArgPassed, ArgValues, Args, Builtin};
     use crate::{Vm, VmResult};
     use php_runtime::{Value, ZStr};
     use std::rc::Rc;

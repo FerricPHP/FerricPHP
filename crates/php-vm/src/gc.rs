@@ -349,11 +349,12 @@ impl RootBuffer {
     /// is buffered.
     #[cfg(test)]
     fn push(&mut self, o: &Obj) -> Option<usize> {
-        let handle = crate::object::data(o).handle.get();
+        let d = crate::object::data(o);
+        let handle = d.handle.get();
         if self.contains(handle, o.addr()) {
             return None;
         }
-        Some(self.insert_new(o, handle))
+        Some(self.insert_new_with_data(o, d))
     }
 
     /// Buffers `o`, the object with `handle`, which is not buffered;

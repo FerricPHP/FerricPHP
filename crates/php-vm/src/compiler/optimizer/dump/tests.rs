@@ -119,17 +119,17 @@ fn temporaries_are_compacted_like_php() {
 /// The loop of `array_map_foreach_optimization_001`.
 #[test]
 fn live_ranges_match_zend_calc_live_ranges() {
+    let mut fe_reset = ZLine::new("FE_RESET_R").t(11).a(Z::Cv(0)).b(Z::ZLabel(7));
+    fe_reset.res_var = true;
+    let mut fe_fetch = ZLine::new("FE_FETCH_R").t(13).a(Z::Tmp(11)).b(Z::Tmp(12));
+    fe_fetch.ext_jmp = Some(Z::ZLabel(7));
     let mut lines = vec![
         ZLine::new("INIT_ARRAY")
             .t(10)
             .x(" 0 (packed)")
             .b(Z::Text("NEXT".into())),
-        ZLine::new("FE_RESET_R").v(11).a(Z::Cv(0)).b(Z::ZLabel(7)),
-        ZLine::new("FE_FETCH_R")
-            .t(13)
-            .a(Z::Tmp(11))
-            .b(Z::Tmp(12))
-            .j(Z::ZLabel(7)),
+        fe_reset,
+        fe_fetch,
         ZLine::new("SEND_VAL").a(Z::Tmp(12)).b(Z::Num(1)),
         ZLine::new("DO_UCALL").t(14),
         ZLine::new("ADD_ARRAY_ELEMENT")

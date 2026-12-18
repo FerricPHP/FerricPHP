@@ -28,8 +28,6 @@ mod status;
 use config::Config;
 use getopt::{GetOpt, Opt, INVALID};
 use php_runtime::Kind;
-#[cfg(test)]
-use request::new_vm;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;

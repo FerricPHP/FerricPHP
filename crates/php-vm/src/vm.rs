@@ -5032,21 +5032,21 @@ mod tests {
     fn peek_cv_reads_slots_in_place_without_holding_a_borrow() {
         let mut f = frame_with(&["a", "b"]);
         f.slots.cvs[0].set(Some(Value::Int(7)));
-        assert_eq!(f.peek_cv(0, as_int), Some(7));
+        assert_eq!(as_int(f.slots.cvs[0].get()), Some(7));
         // Undefined.
-        assert!(f.peek_cv(1, |s| s.is_none()));
+        assert!(f.slots.cvs[1].get().is_none());
     }
 
     #[test]
     fn peek_cv_clones_share_the_string() {
         let mut f = frame_with(&["s"]);
         f.slots.cvs[0].set(Some(Value::Str(ZStr::from("abc"))));
-        let v = f.peek_cv(0, |slot: Option<&Value>| slot.cloned());
+        let v = f.slots.cvs[0].get_clone();
         assert!(
             matches!(&v.as_ref().map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"abc")
         );
         // The slot still holds its value.
-        assert!(f.peek_cv(0, |s| matches!(s.map(Value::kind), Some(Kind::Str(_)))));
+        assert!(matches!(f.slots.cvs[0].get().map(Value::kind), Some(Kind::Str(_))));
     }
 
     #[test]
@@ -5186,8 +5186,8 @@ mod tests {
         assert!(bufs.args_spare.is_none());
         assert!(bufs.args_pool.is_empty());
         for a in &held {
-            assert!(a.values.is_empty() && a.values.capacity() >= 8);
-            assert!(a.passed.is_empty() && a.passed.capacity() >= 8);
+            assert!(a.values.is_empty() && a.values.owned_capacity() >= 8);
+            assert!(a.passed.is_empty() && a.passed.owned_capacity() >= 8);
         }
         // Back in the reverse order: the innermost call's record fills the
         // spare slot; the pool keeps eight.

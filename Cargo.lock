@@ -646,7 +646,6 @@ dependencies = [
  "php-random",
  "php-runtime",
  "php-sapi",
- "php-sapi-apache2",
  "php-server",
  "php-session",
  "php-simplexml",
