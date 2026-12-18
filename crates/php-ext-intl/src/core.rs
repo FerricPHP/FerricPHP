@@ -304,7 +304,7 @@ pub(crate) fn active_function(vm: &Vm) -> Option<String> {
 }
 
 /// `intl.error_level` and `intl.use_exceptions`.
-fn settings(vm: &Vm) -> (i64, bool) {
+pub(crate) fn settings(vm: &Vm) -> (i64, bool) {
     if FORCE_THROW.with(Cell::get) > 0 {
         return (0, true);
     }

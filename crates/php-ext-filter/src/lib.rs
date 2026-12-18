@@ -449,6 +449,38 @@ fn filter_input_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     })
 }
 
+/// Direct hook for `filter_has_var(int $input_type, string $var_name)`.
+/// Answers directly when the requested storage is already materialized in
+/// `INPUTS`; returns `None` when JIT auto-global creation or error reporting is
+/// needed.
+fn direct_has_var(ty: i64, name: &[u8]) -> Option<bool> {
+    INPUTS.with(|i| {
+        let borrow = i.borrow();
+        let inputs = borrow.as_ref()?;
+        match ty {
+            php_filter::constants::INPUT_POST => {
+                Some(inputs.post.as_ref().is_some_and(|s| s.get_str(name).is_some()))
+            }
+            php_filter::constants::INPUT_GET => {
+                Some(inputs.get.as_ref().is_some_and(|s| s.get_str(name).is_some()))
+            }
+            php_filter::constants::INPUT_COOKIE => Some(
+                inputs
+                    .cookie
+                    .as_ref()
+                    .is_some_and(|s| s.get_str(name).is_some()),
+            ),
+            php_filter::constants::INPUT_SERVER => {
+                inputs.server.as_ref().map(|s| s.get_str(name).is_some())
+            }
+            php_filter::constants::INPUT_ENV => {
+                inputs.env.as_ref().map(|s| s.get_str(name).is_some())
+            }
+            _ => None,
+        }
+    })
+}
+
 fn filter_has_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let ty = match a.values.first().map(Value::kind) {
         Some(php_runtime::Kind::Int(i)) => *i,
@@ -462,23 +494,8 @@ fn filter_has_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             name_owned.as_bytes()
         }
     };
-    // GET, POST and COOKIE are the request's own: no auto-global to
-    // create or look for, and the stored arrays are read where they are.
-    if matches!(
-        ty,
-        php_filter::constants::INPUT_GET
-            | php_filter::constants::INPUT_POST
-            | php_filter::constants::INPUT_COOKIE
-    ) {
-        let found = INPUTS.with(|i| {
-            i.borrow()
-                .as_ref()
-                .map(|inputs| php_filter::filter_has_var(inputs, ty, name_bytes))
-        });
-        return match found {
-            Some(r) => r.map(Value::Bool).map_err(|e| rt_throw(vm, e)),
-            None => Ok(Value::Bool(false)),
-        };
+    if let Some(found) = direct_has_var(ty, name_bytes) {
+        return Ok(Value::Bool(found));
     }
     let inputs = inputs(vm, ty);
     run(vm, |_| {
@@ -511,6 +528,7 @@ impl Extension for Filter {
             };
         }
         m.on_request_startup(request_startup);
+        php_vm::ext::set_filter_has_var_hook(direct_has_var);
         m.ini(IniDirective::new(
             "filter.default",
             Some("unsafe_raw"),

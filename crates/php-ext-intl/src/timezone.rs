@@ -23,23 +23,20 @@ pub(crate) fn object(vm: &mut Vm, tz: TimeZone) -> VmResult<Value> {
     Ok(Value::Object(o))
 }
 
-/// Direct in-place hook for `intltz_get_gmt()`, `intltz_get_unknown()`, and
-/// `intltz_get_tz_data_version()`.
+/// Direct in-place hook for `intltz_get_gmt()`, `intltz_get_unknown()`,
+/// `intltz_get_tz_data_version()`, and `intltz_get_id_for_windows_id()`.
 pub(crate) fn direct_call(vm: &Vm, op: u8, args: &[&Value]) -> Option<Value> {
     use php_vm::ext::intl_fn;
-    if !args.is_empty() {
-        return None;
-    }
     match op {
-        intl_fn::TZ_GET_GMT => {
+        intl_fn::TZ_GET_GMT if args.is_empty() => {
             core::reset_global();
             core::new_timezone_object(vm, TimeZone::gmt()).map(Value::Object)
         }
-        intl_fn::TZ_GET_UNKNOWN => {
+        intl_fn::TZ_GET_UNKNOWN if args.is_empty() => {
             core::reset_global();
             core::new_timezone_object(vm, TimeZone::unknown()).map(Value::Object)
         }
-        intl_fn::TZ_GET_DATA_VERSION => {
+        intl_fn::TZ_GET_DATA_VERSION if args.is_empty() => {
             core::reset_global();
             if let Some(v) = TZ_DATA_VERSION.with(|c| c.borrow().clone()) {
                 return Some(Value::Str(v));
@@ -48,6 +45,32 @@ pub(crate) fn direct_call(vm: &Vm, op: u8, args: &[&Value]) -> Option<Value> {
             let z = ZStr::from(ver);
             TZ_DATA_VERSION.with(|c| *c.borrow_mut() = Some(z.clone()));
             Some(Value::Str(z))
+        }
+        intl_fn::TZ_GET_ID_FOR_WINDOWS_ID => {
+            let (win, reg) = match *php_runtime::Kinds::of(args).as_slice() {
+                [Kind::Str(w)] | [Kind::Str(w), Kind::Null] => (w.as_bytes(), None),
+                [Kind::Str(w), Kind::Str(r)] => (w.as_bytes(), Some(r.as_bytes())),
+                _ => return None,
+            };
+            core::reset_global();
+            let mut buf = [0u8; 128];
+            match lib::id_for_windows_id_ascii(win, reg, &mut buf) {
+                lib::WinIdAscii::Found(n) => Some(Value::Str(ZStr::from(&buf[..n]))),
+                lib::WinIdAscii::Unknown => {
+                    let (level, exc) = core::settings(vm);
+                    if level != 0 || exc {
+                        return None;
+                    }
+                    core::with_global(|g| {
+                        g.set_static(
+                            php_intl::UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                            "intltz_get_id_for_windows_id(): unknown windows timezone",
+                        );
+                    });
+                    Some(Value::Bool(false))
+                }
+                lib::WinIdAscii::Fallback => None,
+            }
         }
         _ => None,
     }
@@ -288,8 +311,24 @@ fn get_id_for_windows_id(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         if let Some(reg) = reg_bytes {
             let mut buf = [0u8; 128];
-            if let Some(n) = lib::id_for_windows_id_ascii(win.as_bytes(), reg, &mut buf) {
-                return Ok(Value::Str(php_runtime::ZStr::from(&buf[..n])));
+            match lib::id_for_windows_id_ascii(win.as_bytes(), reg, &mut buf) {
+                lib::WinIdAscii::Found(n) => {
+                    return Ok(Value::Str(php_runtime::ZStr::from(&buf[..n])));
+                }
+                lib::WinIdAscii::Unknown => {
+                    return core::fail_with(
+                        vm,
+                        a,
+                        None,
+                        php_intl::Error::global(
+                            php_intl::UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                            "unknown windows timezone",
+                        ),
+                        0,
+                        Value::Bool(false),
+                    );
+                }
+                lib::WinIdAscii::Fallback => {}
             }
         }
     }

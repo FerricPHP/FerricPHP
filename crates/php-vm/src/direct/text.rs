@@ -266,12 +266,24 @@ fn is_utf8_name(enc: &[u8]) -> bool {
     enc.eq_ignore_ascii_case(b"utf-8") || enc.eq_ignore_ascii_case(b"utf8")
 }
 
-/// `mb_strwidth($s, 'UTF-8')`.
+/// Whether `enc` (`None`: the current internal encoding) is UTF-8.
+#[inline]
+fn is_utf8_encoding(enc: Option<&[u8]>) -> bool {
+    match enc {
+        Some(e) => is_utf8_name(e),
+        None => php_mbstring::state::current_internal_encoding()
+            .is_some_and(php_mbstring::Encoding::is_utf8),
+    }
+}
+
+/// `mb_strwidth($s, ?string $encoding = null)` for UTF-8.
 fn mb_strwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let &[Kind::Str(s), Kind::Str(enc)] = php_runtime::Kinds::of(args).as_slice() else {
-        return None;
+    let (s, enc) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] | [Kind::Str(s), Kind::Null] => (s, None),
+        [Kind::Str(s), Kind::Str(enc)] => (s, Some(enc.as_bytes())),
+        _ => return None,
     };
-    if !is_utf8_name(enc.as_bytes()) {
+    if !is_utf8_encoding(enc) {
         return None;
     }
     let w = php_mbstring::strings::get_strwidth(s.as_bytes(), php_mbstring::encoding::utf8());
@@ -290,23 +302,30 @@ fn mb_preferred_mime_name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// The input size above which `memory_limit` reservations apply.
 const LARGE: usize = 64 * 1024;
 
-/// `mb_strcut($s, $start, $length, 'UTF-8')`.
+/// `mb_strcut($s, $start, ?int $length = null, ?string $encoding = null)` for UTF-8.
 fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let &[Kind::Str(s), Kind::Int(start), len @ (Kind::Int(_) | Kind::Null), Kind::Str(enc)] =
-        php_runtime::Kinds::of(args).as_slice()
-    else {
-        return None;
+    let (s, start, len, enc) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s), Kind::Int(start)] | [Kind::Str(s), Kind::Int(start), Kind::Null] => {
+            (s, *start, None, None)
+        }
+        [Kind::Str(s), Kind::Int(start), Kind::Int(l)] => (s, *start, Some(*l), None),
+        [Kind::Str(s), Kind::Int(start), Kind::Null, Kind::Null] => (s, *start, None, None),
+        [Kind::Str(s), Kind::Int(start), Kind::Int(l), Kind::Null] => (s, *start, Some(*l), None),
+        [Kind::Str(s), Kind::Int(start), Kind::Null, Kind::Str(enc)] => {
+            (s, *start, None, Some(enc.as_bytes()))
+        }
+        [Kind::Str(s), Kind::Int(start), Kind::Int(l), Kind::Str(enc)] => {
+            (s, *start, Some(*l), Some(enc.as_bytes()))
+        }
+        _ => return None,
     };
-    if !is_utf8_name(enc.as_bytes()) || s.len() > LARGE {
+    if !is_utf8_encoding(enc) || s.len() > LARGE {
         return None;
     }
     let sb = s.as_bytes();
     let slen = i64::try_from(sb.len()).ok()?;
-    let mut from = *start;
-    let mut length = match len {
-        Kind::Int(l) => *l,
-        _ => slen,
-    };
+    let mut from = start;
+    let mut length = len.unwrap_or(slen);
     if from < 0 {
         from = (slen + from).max(0);
     }

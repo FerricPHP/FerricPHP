@@ -597,6 +597,8 @@ pub mod intl_fn {
     pub const TZ_GET_UNKNOWN: u8 = 1;
     /// `intltz_get_tz_data_version()`.
     pub const TZ_GET_DATA_VERSION: u8 = 2;
+    /// `intltz_get_id_for_windows_id()`.
+    pub const TZ_GET_ID_FOR_WINDOWS_ID: u8 = 3;
 }
 
 /// A procedural intl function ([`intl_fn`]) run without a call frame,
@@ -606,6 +608,28 @@ pub type IntlInPlaceFn = fn(&Vm, u8, &[&Value]) -> Option<Value>;
 thread_local! {
     static INTL_HOOK: std::cell::Cell<Option<IntlInPlaceFn>> =
         const { std::cell::Cell::new(None) };
+    static FILTER_HAS_VAR_HOOK: std::cell::Cell<Option<FilterHasVarFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Hook installed by the filter extension for `filter_has_var(int $input_type, string $var_name)`.
+/// Returns `Some(bool)` when the requested storage is already materialized; `None` falls back to
+/// the framed handler (for auto-global JIT or invalid `input_type` ValueError).
+pub type FilterHasVarFn = fn(i64, &[u8]) -> Option<bool>;
+
+/// Installs the filter extension's [`FilterHasVarFn`].
+pub fn set_filter_has_var_hook(f: FilterHasVarFn) {
+    FILTER_HAS_VAR_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// Queries the installed [`FilterHasVarFn`].
+#[inline]
+pub(crate) fn filter_has_var_in_place(ty: i64, name: &[u8]) -> Option<bool> {
+    let f = FILTER_HAS_VAR_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    f(ty, name)
 }
 
 /// Installs the intl extension's [`IntlInPlaceFn`].

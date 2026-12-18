@@ -372,24 +372,35 @@ pub fn id_for_windows_id(winid: &[u16], region: Option<&str>) -> Result<Vec<u16>
     })
 }
 
+/// Result of [`id_for_windows_id_ascii`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinIdAscii {
+    /// Found an ASCII IANA ID of `n` bytes written into `out[..n]`.
+    Found(usize),
+    /// ICU succeeded with length 0 (unknown Windows timezone ID).
+    Unknown,
+    /// Non-ASCII input/output, buffer overflow, embedded NUL, or ICU error:
+    /// caller should fall back to the general allocating path.
+    Fallback,
+}
+
 /// Zero-allocation stack fast path for `ucal_getTimeZoneIDForWindowsID()`
-/// when `win` is short ASCII and the returned IANA timezone ID is ASCII.
-/// Returns `Some(Ok(n))` with `out[..n]` populated, or `None` to fall back
-/// to the general path (which handles non-ASCII, errors, and empty results).
+/// when `win` is short ASCII and the returned IANA timezone ID is ASCII (or
+/// unknown).
 pub fn id_for_windows_id_ascii(
     win: &[u8],
     region: Option<&[u8]>,
     out: &mut [u8; 128],
-) -> Option<usize> {
+) -> WinIdAscii {
     if win.len() > 128 || !win.is_ascii() {
-        return None;
+        return WinIdAscii::Fallback;
     }
     let mut reg_buf = [0u8; 64];
     let reg_ptr = match region {
         None => std::ptr::null(),
         Some(r) => {
             if r.len() >= reg_buf.len() || r.contains(&0) {
-                return None;
+                return WinIdAscii::Fallback;
             }
             reg_buf[..r.len()].copy_from_slice(r);
             reg_buf[r.len()] = 0;
@@ -414,17 +425,20 @@ pub fn id_for_windows_id_ascii(
             &mut status,
         )
     };
-    if status.is_failure() || len <= 0 || len > 128 {
-        return None;
+    if status.is_failure() || len < 0 || len > 128 {
+        return WinIdAscii::Fallback;
+    }
+    if len == 0 {
+        return WinIdAscii::Unknown;
     }
     let n = len as usize;
     for (&u, dst) in u_out[..n].iter().zip(out.iter_mut()) {
         if u >= 0x80 {
-            return None;
+            return WinIdAscii::Fallback;
         }
         *dst = u as u8;
     }
-    Some(n)
+    WinIdAscii::Found(n)
 }
 
 /// `ucal_getTZDataVersion()`.

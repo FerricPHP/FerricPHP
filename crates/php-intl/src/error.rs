@@ -384,7 +384,7 @@ pub struct ErrorState {
     /// Last error code.
     pub code: UErrorCode,
     /// Last custom message, already prefixed with the function name.
-    pub message: Option<String>,
+    pub message: Option<Cow<'static, str>>,
 }
 
 impl ErrorState {
@@ -402,7 +402,13 @@ impl ErrorState {
     /// `intl_error_set_custom_msg()` with the active function name
     /// (`None` when no function is executing).
     pub fn set_message(&mut self, function: Option<&str>, msg: &str) {
-        self.message = Some(prefix_message(function, msg));
+        self.message = Some(Cow::Owned(prefix_message(function, msg)));
+    }
+
+    /// Sets both code and a pre-prefixed static message without allocating.
+    pub fn set_static(&mut self, code: UErrorCode, message: &'static str) {
+        self.code = code;
+        self.message = Some(Cow::Borrowed(message));
     }
 
     /// Records an [`IntlError`] like `intl_error_set()`.

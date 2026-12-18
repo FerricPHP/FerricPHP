@@ -693,12 +693,14 @@ pub fn id_for_windows_id(win: &[u8], region: Option<&str>) -> Result<String> {
     ustr::from_u16(&r).map_err(|c| Error::global(c, "could not convert time zone id to UTF-8"))
 }
 
+pub use crate::sys::ucal::WinIdAscii;
+
 /// Zero-allocation stack fast path for `IntlTimeZone::getIDForWindowsID()`.
 pub fn id_for_windows_id_ascii(
     win: &[u8],
     region: Option<&[u8]>,
     out: &mut [u8; 128],
-) -> Option<usize> {
+) -> WinIdAscii {
     ucal::id_for_windows_id_ascii(win, region, out)
 }
 

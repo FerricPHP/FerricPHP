@@ -4,7 +4,7 @@
 //! `http_get_last_response_headers()`, date timezone/errors, and intl
 //! timezone factory functions.
 
-use crate::ext::{http_last_headers, intl_fn, intl_in_place};
+use crate::ext::{filter_has_var_in_place, http_last_headers, intl_fn, intl_in_place};
 use crate::func::flags;
 use crate::object;
 use crate::vm::Vm;
@@ -128,6 +128,22 @@ fn intltz_get_tz_data_version(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     intl_in_place(vm, intl_fn::TZ_GET_DATA_VERSION, args)
+}
+
+/// `intltz_get_id_for_windows_id(string $timezoneId, ?string $region = null)`.
+fn intltz_get_id_for_windows_id(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if !matches!(args.len(), 1 | 2) {
+        return None;
+    }
+    intl_in_place(vm, intl_fn::TZ_GET_ID_FOR_WINDOWS_ID, args)
+}
+
+/// `filter_has_var(int $input_type, string $var_name)` when storage is already materialized.
+fn filter_has_var(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let &[Kind::Int(ty), Kind::Str(name)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    filter_has_var_in_place(*ty, name.as_bytes()).map(Value::Bool)
 }
 
 /// `http_get_last_response_headers()`.
@@ -317,6 +333,8 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"intltz_get_gmt", intltz_get_gmt),
     (b"intltz_get_unknown", intltz_get_unknown),
     (b"intltz_get_tz_data_version", intltz_get_tz_data_version),
+    (b"intltz_get_id_for_windows_id", intltz_get_id_for_windows_id),
+    (b"filter_has_var", filter_has_var),
     (
         b"http_get_last_response_headers",
         http_get_last_response_headers,
