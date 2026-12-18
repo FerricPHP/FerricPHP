@@ -14,10 +14,12 @@ pub const USAGE: &str = "\
 usage: php-server [options]
 
   -l, --listen ADDR:PORT    address to listen on (default 127.0.0.1:8080, or
-                            127.0.0.1:443 with --secure)
-      --secure              serve HTTPS on 127.0.0.1:443 by default using
-                            cert.pem / key.pem (auto-generates self-signed
-                            certs via openssl if missing)
+                            127.0.0.1:443 as root / 127.0.0.1:8443 otherwise
+                            with --secure)
+      --secure              serve HTTPS on 127.0.0.1:443 (root/sudo) or
+                            127.0.0.1:8443 (non-root) using cert.pem / key.pem
+                            (auto-generates self-signed certs via openssl if
+                            missing)
   -t, --docroot DIR         document root (default: the current directory)
   -d NAME=VALUE             an INI setting (repeatable)
       --index-page F        script for paths that are no file (default index.php;
@@ -382,7 +384,7 @@ impl Config {
         }
         if cfg.secure {
             if !listen_explicit {
-                cfg.listen = SocketAddr::from(([127, 0, 0, 1], 443));
+                cfg.listen = SocketAddr::from(([127, 0, 0, 1], default_secure_port()));
             }
             if cfg.tls.cert.is_none() {
                 cfg.tls.cert = Some(PathBuf::from("cert.pem"));
@@ -419,6 +421,18 @@ impl Config {
                 |rel| format!("/{}", rel.to_string_lossy()),
             )
         })
+    }
+}
+
+/// Default HTTPS port for `--secure`: 443 when running as root (including
+/// under `sudo`), 8443 otherwise.
+fn default_secure_port() -> u16 {
+    // SAFETY: `geteuid` has no preconditions and always returns the caller's
+    // effective UID.
+    if unsafe { libc::geteuid() } == 0 {
+        443
+    } else {
+        8443
     }
 }
 
@@ -633,7 +647,10 @@ mod tests {
             panic!("not parsed");
         };
         assert!(cfg.secure);
-        assert_eq!(cfg.listen, SocketAddr::from(([127, 0, 0, 1], 443)));
+        assert_eq!(
+            cfg.listen,
+            SocketAddr::from(([127, 0, 0, 1], default_secure_port()))
+        );
         assert_eq!(cfg.tls.cert, Some(PathBuf::from("cert.pem")));
         assert_eq!(cfg.tls.key, Some(PathBuf::from("key.pem")));
 

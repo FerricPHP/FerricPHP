@@ -8,3 +8,5 @@ __pycache__/
 /scratchpad/
 /site/wasm/
 /site/bundles/
+/cert.pem
+/key.pem
