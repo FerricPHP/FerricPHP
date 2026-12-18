@@ -103,6 +103,13 @@ fn nginx_binary() -> Option<PathBuf> {
         .filter(|p| p.is_file())
 }
 
+fn caddy_binary() -> Option<PathBuf> {
+    std::env::var_os("CADDY")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("/usr/bin/caddy")))
+        .filter(|p| p.is_file())
+}
+
 fn have_curl() -> bool {
     Command::new("curl")
         .arg("--version")
@@ -586,6 +593,153 @@ fn nginx_runs_php_through_php_fpm() {
     eprintln!(
         "nginx {} -> FastCGI unix:{} -> php-fpm PHP {v} (fpm-fcgi), master {fpm_pid}: OK",
         r.header("Server"),
+        socket.display()
+    );
+}
+
+/// Caddy: `php_fastcgi` to FPM's Unix socket, plus `/fpm-ping` and static files.
+fn caddy_conf(root: &Path, port: u16, socket: &Path) -> String {
+    let r = root.display();
+    let s = socket.display();
+    format!(
+        "{{
+  admin off
+  auto_https off
+}}
+http://127.0.0.1:{port} {{
+  root * {r}/docroot
+  handle /fpm-ping {{
+    reverse_proxy unix/{s} {{
+      transport fastcgi {{
+        env SCRIPT_NAME /fpm-ping
+        env SCRIPT_FILENAME /fpm-ping
+      }}
+    }}
+  }}
+  php_fastcgi unix/{s} {{
+    env PHP_VALUE \"serialize_precision=5\"
+  }}
+  file_server
+}}
+"
+    )
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn caddy_runs_php_through_php_fpm() {
+    let Some(caddy) = caddy_binary() else {
+        eprintln!("SKIPPED caddy_runs_php_through_php_fpm: no /usr/bin/caddy (set CADDY)");
+        return;
+    };
+    if !have_curl() {
+        eprintln!("SKIPPED caddy_runs_php_through_php_fpm: curl is not installed");
+        return;
+    }
+    let dir = TempDir::new("caddy-fpm");
+    let root = dir.0.clone();
+    std::fs::create_dir_all(root.join("docroot")).unwrap();
+    std::fs::write(root.join("docroot/e2e.php"), SCRIPT).unwrap();
+    std::fs::write(root.join("docroot/static.txt"), "hello-from-caddy\n").unwrap();
+
+    let socket = root.join("fpm.sock");
+    let port = free_port();
+    let caddyfile = root.join("Caddyfile");
+    std::fs::write(&caddyfile, caddy_conf(&root, port, &socket)).unwrap();
+    let fpm_conf_path = root.join("php-fpm.conf");
+    std::fs::write(&fpm_conf_path, fpm_conf(&root, &socket)).unwrap();
+    let fpm_log = root.join("fpm.log");
+
+    // Start php-fpm on the Unix socket.
+    let mut fpm = php_fpm()
+        .args(["-n", "-F", "-y"])
+        .arg(&fpm_conf_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&mut fpm, "php-fpm", || UnixStream::connect(&socket).is_ok()).unwrap();
+    let fpm_pid = fpm.id();
+    let mut fpm = Proc(fpm);
+    let _ = wait_for_text(&fpm_log, "ready to handle connections");
+
+    // Start Caddy pointing php_fastcgi at FPM's Unix socket.
+    let mut web = Command::new(&caddy)
+        .args(["run", "--config"])
+        .arg(&caddyfile)
+        .args(["--adapter", "caddyfile"])
+        .env("XDG_DATA_HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("HOME", &root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let addr = format!("127.0.0.1:{port}");
+    wait_for(&mut web, "caddy", || TcpStream::connect(&addr).is_ok()).unwrap();
+    let _web = Proc(web);
+
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 1. GET with PATH_INFO + query string through Caddy php_fastcgi.
+    let r = curl(&format!("{base}/e2e.php/extra/path?name=world"), &[]);
+    assert_eq!(r.status, "HTTP/1.1 200 OK", "{r:?}");
+    assert_eq!(r.header("Server"), "Caddy", "{r:?}");
+    assert!(
+        r.header("X-Powered-By").starts_with("PHP/"),
+        "X-Powered-By header: {r:?}"
+    );
+    assert_eq!(r.header("X-E2E"), "fpm", "{r:?}");
+    let b = &r.body;
+    assert_eq!(field(b, "sapi"), "fpm-fcgi", "{b}");
+    assert_eq!(field(b, "script"), "/e2e.php", "{b}");
+    assert_eq!(field(b, "path_info"), "/extra/path", "{b}");
+    assert_eq!(field(b, "method"), "GET", "{b}");
+    assert_eq!(field(b, "name"), "world", "{b}");
+    assert_eq!(field(b, "admin"), "7", "{b}");
+    assert_eq!(field(b, "value"), "5", "{b}");
+    assert_eq!(field(b, "pool_env"), "e2e", "{b}");
+    assert_eq!(field(b, "sum"), "55", "{b}");
+
+    // 2. POST body arrives via FCGI_STDIN.
+    let r = curl(&format!("{base}/e2e.php"), &["--data", "a=1&b=two"]);
+    assert_eq!(r.status, "HTTP/1.1 200 OK", "{r:?}");
+    assert_eq!(field(&r.body, "method"), "POST", "{r:?}");
+    assert_eq!(field(&r.body, "post"), r#"{"a":"1","b":"two"}"#, "{r:?}");
+    assert_eq!(field(&r.body, "input"), "a=1&b=two", "{r:?}");
+
+    // 3. Static file served directly by Caddy's file_server.
+    let r = curl(&format!("{base}/static.txt"), &[]);
+    assert_eq!(r.status, "HTTP/1.1 200 OK", "{r:?}");
+    assert_eq!(r.body, "hello-from-caddy\n", "{r:?}");
+
+    // 4. FPM ping endpoint via Caddy FastCGI transport.
+    let r = curl(&format!("{base}/fpm-ping"), &[]);
+    assert_eq!(r.status, "HTTP/1.1 200 OK", "{r:?}");
+    assert_eq!(r.body, "e2e-pong", "{r:?}");
+
+    // 5. Missing PHP script returns 404.
+    let r = curl(&format!("{base}/missing.php"), &[]);
+    assert_eq!(r.status, "HTTP/1.1 404 Not Found", "{r:?}");
+
+    // 6. Graceful SIGQUIT stops FPM cleanly.
+    signal(fpm_pid, "QUIT");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut status = None;
+    while Instant::now() < deadline {
+        if let Ok(Some(st)) = fpm.0.try_wait() {
+            status = Some(st);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(status.is_some_and(|s| s.success()), "{status:?}");
+    assert!(!socket.exists(), "the socket is removed");
+    assert!(!root.join("fpm.pid").exists(), "the pid file is removed");
+    eprintln!(
+        "caddy -> FastCGI unix:{} -> php-fpm (fpm-fcgi), master {fpm_pid}: OK",
         socket.display()
     );
 }
