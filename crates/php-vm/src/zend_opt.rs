@@ -23,8 +23,46 @@
 
 use crate::compiler::optimizer::{PASS_1, PASS_16, PASS_3, PASS_4, PASS_5, PASS_6};
 use crate::zend_compile::ZendCompile;
-use crate::zend_op::{op, ZendOp, IS_CONST, IS_CV, IS_TMP_VAR, IS_UNUSED, IS_VAR};
+use crate::zend_op::{
+    op, ZendOp, IS_CONST, IS_CV, IS_SMART_BRANCH_JMPNZ, IS_SMART_BRANCH_JMPZ, IS_TMP_VAR,
+    IS_UNUSED, IS_VAR,
+};
 use php_runtime::{ty, HashTable, Kind, Value, ZArray, ZStr};
+
+/// Opcodes whose result is always `bool` and whose handler supports
+/// `IS_SMART_BRANCH_JMPZ` / `IS_SMART_BRANCH_JMPNZ` fusion (matches
+/// `zend_compile.rs::is_smart_branch`).
+#[inline]
+fn is_smart_branch_op(opcode: u8) -> bool {
+    matches!(
+        opcode,
+        op::IS_IDENTICAL
+            | op::IS_NOT_IDENTICAL
+            | op::IS_EQUAL
+            | op::IS_NOT_EQUAL
+            | op::IS_SMALLER
+            | op::IS_SMALLER_OR_EQUAL
+            | op::CASE
+            | op::CASE_STRICT
+            | op::ISSET_ISEMPTY_CV
+            | op::ISSET_ISEMPTY_VAR
+            | op::ISSET_ISEMPTY_DIM_OBJ
+            | op::ISSET_ISEMPTY_PROP_OBJ
+            | op::ISSET_ISEMPTY_STATIC_PROP
+            | op::INSTANCEOF
+            | op::TYPE_CHECK
+            | op::DEFINED
+            | op::IN_ARRAY
+            | op::ARRAY_KEY_EXISTS
+    )
+}
+
+/// Opcodes guaranteed to write a `bool` to `result` (no conversion needed if
+/// consumed by `op::BOOL`).
+#[inline]
+fn produces_bool(opcode: u8) -> bool {
+    is_smart_branch_op(opcode) || matches!(opcode, op::BOOL | op::BOOL_NOT | op::BOOL_XOR)
+}
 
 /// A top-level unconditional user function in the same script eligible for
 /// `zend_try_inline_call` (`PASS_4 | PASS_16`): does nothing but `RECV*` and
@@ -279,9 +317,27 @@ fn pass1(c: &mut ZendCompile) -> bool {
         if i + 1 < n && c.ops[i + 1].opcode == op::OP_DATA {
             continue;
         }
+        // Any op that already produces a `bool` followed immediately by
+        // `BOOL(T) -> R` can write straight into `R` (eliminates redundant
+        // `BOOL` on RHS of `&&` / `||` expressions).
+        if produces_bool(opcode)
+            && c.ops[i].result_type == IS_TMP_VAR
+            && single_tmp(c.ops[i].result)
+            && i + 1 < n
+            && !targets[i + 1]
+            && c.ops[i + 1].opcode == op::BOOL
+            && c.ops[i + 1].op1_type == IS_TMP_VAR
+            && c.ops[i + 1].op1 == c.ops[i].result
+        {
+            c.ops[i].result_type = c.ops[i + 1].result_type;
+            c.ops[i].result = c.ops[i + 1].result;
+            make_nop(&mut c.ops[i + 1]);
+            changed = true;
+        }
         match opcode {
             // `BOOL_NOT(T, X) + JMPZ(T, L)` -> `NOP + JMPNZ(X, L)` (and vice versa)
             // `BOOL(T, X) + JMPZ(T, L)` -> `NOP + JMPZ(X, L)`
+            // `BOOL(T, X) + JMPZ_EX/JMPNZ_EX(T, L, R)` -> `NOP + JMPZ_EX/JMPNZ_EX(X, L, R)`
             // `BOOL_NOT(T, X) + BOOL_NOT(R, T)` -> `NOP + BOOL(R, X)`
             op::BOOL_NOT | op::BOOL => {
                 // Constant fold `BOOL_NOT(CONST)` / `BOOL(CONST)`.
@@ -315,6 +371,18 @@ fn pass1(c: &mut ZendCompile) -> bool {
                                 op::JMPZ
                             };
                         }
+                        c.ops[i + 1].op1_type = c.ops[i].op1_type;
+                        c.ops[i + 1].op1 = c.ops[i].op1;
+                        if c.ops[i].op1_type == IS_CV {
+                            c.ops[i + 1].lineno = c.ops[i].lineno;
+                        }
+                        make_nop(&mut c.ops[i]);
+                        changed = true;
+                    } else if opcode == op::BOOL
+                        && (next_op == op::JMPZ_EX || next_op == op::JMPNZ_EX)
+                        && c.ops[i + 1].op1_type == IS_TMP_VAR
+                        && c.ops[i + 1].op1 == tmp
+                    {
                         c.ops[i + 1].op1_type = c.ops[i].op1_type;
                         c.ops[i + 1].op1 = c.ops[i].op1;
                         if c.ops[i].op1_type == IS_CV {
@@ -396,6 +464,19 @@ fn pass1(c: &mut ZendCompile) -> bool {
                             make_nop(&mut c.ops[i]);
                         }
                         changed = true;
+                    }
+                }
+            }
+            // Constant `JMPZ_EX` / `JMPNZ_EX` non-taking fold (`true && $x` / `false || $x`).
+            op::JMPZ_EX | op::JMPNZ_EX => {
+                if c.ops[i].op1_type == IS_CONST {
+                    if let Some(truth) = c.literals.get(c.ops[i].op1 as usize).and_then(const_truthy)
+                    {
+                        let jumps = if opcode == op::JMPZ_EX { !truth } else { truth };
+                        if !jumps {
+                            make_nop(&mut c.ops[i]);
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -505,6 +586,8 @@ fn pass1(c: &mut ZendCompile) -> bool {
                                 | op::ECHO
                                 | op::JMPZ
                                 | op::JMPNZ
+                                | op::JMPZ_EX
+                                | op::JMPNZ_EX
                                 | op::BOOL_NOT
                                 | op::BOOL
                                 | op::TYPE_CHECK
@@ -582,10 +665,11 @@ fn next_live(ops: &[ZendOp], i: usize) -> usize {
     k
 }
 
-/// Pass 3 (`Zend/Optimizer/pass3.c`): jump-to-jump threading and jump-to-next
-/// elimination.
+/// Pass 3 (`Zend/Optimizer/pass3.c`): jump-to-jump threading, `JMPZ_EX`/
+/// `JMPNZ_EX` short-circuit threading, and jump-to-next elimination.
 fn pass3(c: &mut ZendCompile) -> bool {
     let n = c.ops.len();
+    let tmp_uses = compute_tmp_uses(&c.ops, c.t);
     let mut changed = false;
     for i in 0..n {
         let opcode = c.ops[i].opcode;
@@ -601,10 +685,59 @@ fn pass3(c: &mut ZendCompile) -> bool {
                     changed = true;
                 }
             }
+            op::JMPZ_EX | op::JMPNZ_EX => {
+                let old = c.ops[i].op2;
+                let new = resolve_jmp_target(&c.ops, old);
+                if new != old {
+                    c.ops[i].op2 = new;
+                    changed = true;
+                }
+                if c.ops[i].result_type == IS_TMP_VAR {
+                    let r = c.ops[i].result;
+                    let t = new as usize;
+                    if t < n
+                        && t != i
+                        && tmp_uses.get(r as usize).copied() == Some(1)
+                        && c.ops[t].op1_type == IS_TMP_VAR
+                        && c.ops[t].op1 == r
+                    {
+                        let is_jmpz_ex = opcode == op::JMPZ_EX;
+                        match c.ops[t].opcode {
+                            op::JMPZ | op::JMPNZ => {
+                                let same_sense = (is_jmpz_ex && c.ops[t].opcode == op::JMPZ)
+                                    || (!is_jmpz_ex && c.ops[t].opcode == op::JMPNZ);
+                                let dest = if same_sense {
+                                    resolve_jmp_target(&c.ops, c.ops[t].op2)
+                                } else {
+                                    #[allow(clippy::cast_possible_truncation)]
+                                    let nl = next_live(&c.ops, t) as u32;
+                                    resolve_jmp_target(&c.ops, nl)
+                                };
+                                c.ops[i].opcode = if is_jmpz_ex { op::JMPZ } else { op::JMPNZ };
+                                c.ops[i].op2 = dest;
+                                c.ops[i].result = 0;
+                                c.ops[i].result_type = IS_UNUSED;
+                                changed = true;
+                            }
+                            op::JMPZ_EX if is_jmpz_ex => {
+                                c.ops[i].op2 = resolve_jmp_target(&c.ops, c.ops[t].op2);
+                                c.ops[i].result = c.ops[t].result;
+                                c.ops[i].result_type = c.ops[t].result_type;
+                                changed = true;
+                            }
+                            op::JMPNZ_EX if !is_jmpz_ex => {
+                                c.ops[i].op2 = resolve_jmp_target(&c.ops, c.ops[t].op2);
+                                c.ops[i].result = c.ops[t].result;
+                                c.ops[i].result_type = c.ops[t].result_type;
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             op::JMPZ
             | op::JMPNZ
-            | op::JMPZ_EX
-            | op::JMPNZ_EX
             | op::JMP_SET
             | op::COALESCE
             | op::FE_RESET_R
@@ -848,16 +981,77 @@ fn nop_removal(c: &mut ZendCompile) {
     }
 }
 
-/// Bitmask of pure non-collectable scalar types (overwriting a CV known to hold
-/// one of these can never invoke `__destruct`).
-const SCALAR_TYPE_MASK: u32 = (1 << ty::NULL)
+const BOOL_TYPE_MASK: u32 = (1 << ty::FALSE) | (1 << ty::TRUE);
+
+/// Bitmask of all runtime `ty::*` values (`UNDEF` through `REFERENCE`).
+const ALL_TYPES_MASK: u32 = (1 << ty::UNDEF)
+    | (1 << ty::NULL)
     | (1 << ty::FALSE)
     | (1 << ty::TRUE)
     | (1 << ty::LONG)
     | (1 << ty::DOUBLE)
-    | (1 << ty::STRING);
+    | (1 << ty::STRING)
+    | (1 << ty::ARRAY)
+    | (1 << ty::OBJECT)
+    | (1 << ty::RESOURCE);
 
-const BOOL_TYPE_MASK: u32 = (1 << ty::FALSE) | (1 << ty::TRUE);
+/// All initialized PHP value types (excludes `UNDEF`).
+const ALL_DEFINED_MASK: u32 = ALL_TYPES_MASK & !(1 << ty::UNDEF);
+
+/// `CvFact::lit` sentinel: no single known literal.
+const NO_LIT: u32 = u32::MAX;
+
+/// Abstract value for one non-escaping CV in CFG forward dataflow / SCCP.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CvFact {
+    /// Bitmask of possible `ty::*` tags (`0` = unreachable / TOP).
+    types: u32,
+    /// Literal index when all reaching paths agree on one scalar literal,
+    /// else `NO_LIT`.
+    lit: u32,
+}
+
+impl CvFact {
+    const TOP: Self = Self {
+        types: 0,
+        lit: NO_LIT,
+    };
+    const UNKNOWN: Self = Self {
+        types: ALL_TYPES_MASK,
+        lit: NO_LIT,
+    };
+    const DEFINED: Self = Self {
+        types: ALL_DEFINED_MASK,
+        lit: NO_LIT,
+    };
+
+    #[inline]
+    fn join(self, other: Self) -> Self {
+        if self.types == 0 {
+            return other;
+        }
+        if other.types == 0 {
+            return self;
+        }
+        Self {
+            types: self.types | other.types,
+            lit: if self.lit == other.lit {
+                self.lit
+            } else {
+                NO_LIT
+            },
+        }
+    }
+}
+
+/// Branch predicate recorded for a single-block `IS_TMP_VAR` so `JMPZ`/`JMPNZ`
+/// can narrow the tested CV along its true and false outgoing CFG edges.
+#[derive(Clone, Copy)]
+enum BranchCond {
+    TypeCheck { cv: u16, mask: u32 },
+    IssetCv { cv: u16 },
+    IdenticalConst { cv: u16, lit: u32, negated: bool },
+}
 
 /// Whether a literal value is a pure scalar that can safely be propagated into
 /// constant-accepting consumers without cloning arrays/objects.
@@ -868,26 +1062,109 @@ fn is_propagatable_scalar(v: &Value) -> bool {
     )
 }
 
-/// Pass 6 (`Zend/Optimizer/block_pass.c` / intra-block DFA): basic-block local
-/// constant and known-type propagation for non-escaping CVs.
+/// Applies `cond` to `state` along the branch edge where `cond` evaluated to
+/// `taken_true`. Returns `false` if the edge is statically impossible.
+fn narrow_edge(
+    state: &mut [CvFact],
+    cond: BranchCond,
+    taken_true: bool,
+    literals: &[Value],
+) -> bool {
+    match cond {
+        BranchCond::TypeCheck { cv, mask } => {
+            let f = &mut state[cv as usize];
+            if f.types == 0 {
+                return false;
+            }
+            if taken_true {
+                f.types &= mask;
+            } else {
+                f.types &= !mask;
+            }
+            if f.types == 0 {
+                return false;
+            }
+            if f.lit != NO_LIT {
+                if let Some(v) = literals.get(f.lit as usize) {
+                    if (f.types & (1 << v.ty())) == 0 {
+                        f.lit = NO_LIT;
+                    }
+                }
+            }
+            true
+        }
+        BranchCond::IssetCv { cv } => {
+            let f = &mut state[cv as usize];
+            if f.types == 0 {
+                return false;
+            }
+            let null_undef = (1 << ty::NULL) | (1 << ty::UNDEF);
+            if taken_true {
+                f.types &= !null_undef;
+                if f.lit != NO_LIT
+                    && literals
+                        .get(f.lit as usize)
+                        .is_some_and(|v| v.ty() == ty::NULL)
+                {
+                    f.lit = NO_LIT;
+                }
+            } else {
+                f.types &= null_undef;
+                f.lit = NO_LIT;
+            }
+            f.types != 0
+        }
+        BranchCond::IdenticalConst { cv, lit, negated } => {
+            let f = &mut state[cv as usize];
+            if f.types == 0 {
+                return false;
+            }
+            let Some(v) = literals.get(lit as usize) else {
+                return true;
+            };
+            let v_bit = 1u32 << v.ty();
+            let is_eq = taken_true != negated;
+            if is_eq {
+                f.types &= v_bit;
+                if f.types == 0 {
+                    return false;
+                }
+                if is_propagatable_scalar(v) {
+                    f.lit = lit;
+                }
+            } else {
+                if matches!(v.ty(), ty::NULL | ty::FALSE | ty::TRUE) {
+                    f.types &= !v_bit;
+                    if f.types == 0 {
+                        return false;
+                    }
+                }
+                if f.lit == lit {
+                    f.lit = NO_LIT;
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Pass 6 (`Zend/Optimizer/sccp.c` + `dfa_pass.c`): cross-block CFG forward
+/// dataflow / SCCP with path-sensitive branch narrowing for non-escaping CVs.
 ///
-/// Tracks CVs that never escape by reference across the function (and skips
-/// functions that access the dynamic symbol table). Within each basic block,
-/// propagates known scalar literals into pure consumers (`IS_IDENTICAL`,
-/// `IS_NOT_IDENTICAL`, `JMPZ`, `JMPNZ`, `BOOL`, `BOOL_NOT`, `TYPE_CHECK`,
-/// `STRLEN`, `ISSET_ISEMPTY_CV`) and folds redundant `TYPE_CHECK(CV)` using
-/// known runtime types (`INIT_ARRAY`, `NEW`, `CONCAT`, comparisons, typed
-/// literals).
-fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
+/// Preserves non-escaping CV facts across calls and property/array reads (in
+/// PHP without dynamic symbol table access or `extract()`, no callee or
+/// destructor can mutate a non-escaping local CV), joins facts across CFG
+/// merges, and narrows CV types/constants on `TYPE_CHECK`, `ISSET_ISEMPTY_CV`,
+/// and `IS_IDENTICAL`/`IS_NOT_IDENTICAL` conditional branches.
+fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
     let n = c.ops.len();
     let nvars = c.vars.len();
-    if n < 2 || nvars == 0 {
+    if n < 2 || nvars == 0 || nvars > 64 || !c.const_expr_ranges.is_empty() {
         return false;
     }
     // Single cheap pre-scan before allocating any vectors: skip functions
-    // that access the dynamic symbol table (`$$x`, `eval`, `include`, ...)
-    // or have neither an `ASSIGN` to a CV nor any pure consumer.
-    let mut has_assign = false;
+    // that access the dynamic symbol table (`$$x`, `eval`, `include`, `extract`)
+    // or have no pure consumer worth folding.
     let mut has_consumer = false;
     for o in &c.ops {
         match o.opcode {
@@ -899,11 +1176,12 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
             | op::FETCH_FUNC_ARG
             | op::FETCH_UNSET
             | op::UNSET_VAR => return false,
-            op::ASSIGN if o.op1_type == IS_CV => has_assign = true,
             op::TYPE_CHECK
             | op::ISSET_ISEMPTY_CV
             | op::JMPZ
             | op::JMPNZ
+            | op::JMPZ_EX
+            | op::JMPNZ_EX
             | op::BOOL
             | op::BOOL_NOT
             | op::STRLEN
@@ -919,11 +1197,20 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
             _ => {}
         }
     }
-    if !has_assign || !has_consumer {
+    if !has_consumer {
         return false;
     }
+    // Bail out if `extract()` might be called in this scope (it mutates local
+    // CVs without a reference opcode).
+    for lit in &c.literals {
+        if let Some(s) = lit.as_str() {
+            if s.as_bytes().eq_ignore_ascii_case(b"extract") {
+                return false;
+            }
+        }
+    }
 
-    let mut escaped = vec![false; nvars];
+    let mut escaped = [false; 64];
     for o in &c.ops {
         match o.opcode {
             op::ASSIGN_REF
@@ -936,6 +1223,8 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
             | op::SEND_VAR_EX
             | op::SEND_VAR_NO_REF
             | op::SEND_VAR_NO_REF_EX
+            | op::SEND_FUNC_ARG
+            | op::CHECK_FUNC_ARG
             | op::BIND_LEXICAL => {
                 if o.op1_type == IS_CV && (o.op1 as usize) < nvars {
                     escaped[o.op1 as usize] = true;
@@ -944,12 +1233,12 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
                     escaped[o.op2 as usize] = true;
                 }
             }
-            op::FETCH_DIM_W | op::FETCH_DIM_RW if o.extended_value == 1 => {
-                if o.op1_type == IS_CV && (o.op1 as usize) < nvars {
-                    escaped[o.op1 as usize] = true;
-                }
-            }
-            op::FETCH_OBJ_W | op::FETCH_OBJ_RW if o.extended_value & 3 == 1 => {
+            op::FETCH_DIM_W
+            | op::FETCH_DIM_RW
+            | op::FETCH_DIM_UNSET
+            | op::FETCH_OBJ_W
+            | op::FETCH_OBJ_RW
+            | op::FETCH_OBJ_UNSET => {
                 if o.op1_type == IS_CV && (o.op1 as usize) < nvars {
                     escaped[o.op1 as usize] = true;
                 }
@@ -958,80 +1247,718 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
         }
     }
 
+    // Build basic blocks.
     let targets = compute_targets(c);
-    let in_const_expr = if c.const_expr_ranges.is_empty() {
-        Vec::new()
-    } else {
-        let mut mask = vec![false; n];
-        for &(start, end) in &c.const_expr_ranges {
-            for idx in (start as usize)..(end as usize).min(n) {
-                mask[idx] = true;
-            }
+    let mut is_leader = targets;
+    is_leader[0] = true;
+    for (i, o) in c.ops.iter().enumerate() {
+        let ends_block = matches!(
+            o.opcode,
+            op::JMP
+                | op::JMPZ
+                | op::JMPNZ
+                | op::JMPZ_EX
+                | op::JMPNZ_EX
+                | op::JMP_SET
+                | op::COALESCE
+                | op::FE_RESET_R
+                | op::FE_RESET_RW
+                | op::FE_FETCH_R
+                | op::FE_FETCH_RW
+                | op::JMP_NULL
+                | op::BIND_INIT_STATIC_OR_JMP
+                | op::JMP_FRAMELESS
+                | op::ASSERT_CHECK
+                | op::SWITCH_LONG
+                | op::SWITCH_STRING
+                | op::MATCH
+                | op::RETURN
+                | op::RETURN_BY_REF
+                | op::GENERATOR_RETURN
+                | op::THROW
+                | op::FAST_CALL
+                | op::FAST_RET
+                | op::CATCH
+        );
+        if ends_block && i + 1 < n {
+            is_leader[i + 1] = true;
         }
-        mask
-    };
-
-    let mut known_const: Vec<Option<u32>> = vec![None; nvars];
-    let mut known_type: Vec<u32> = vec![0; nvars];
-    let mut tmp_type: Vec<u32> = vec![0; c.t as usize];
-    // Track only slots that currently hold facts so `clear_all` is O(dirty)
-    // instead of O(nvars + c.t) on every non-pure op.
-    let mut dirty_cvs: Vec<u32> = Vec::new();
-    let mut dirty_tmps: Vec<u32> = Vec::new();
-    let mut changed = false;
-
-    macro_rules! clear_all {
-        () => {
-            if !dirty_cvs.is_empty() {
-                for cv in dirty_cvs.drain(..) {
-                    known_const[cv as usize] = None;
-                    known_type[cv as usize] = 0;
-                }
-            }
-            if !dirty_tmps.is_empty() {
-                for t in dirty_tmps.drain(..) {
-                    tmp_type[t as usize] = 0;
-                }
-            }
-        };
     }
 
-    let mut i = 0;
-    while i < n {
-        let is_const_expr = !in_const_expr.is_empty() && in_const_expr[i];
-        if targets[i] || is_const_expr {
-            clear_all!();
+    let mut op_to_block = vec![0usize; n];
+    let mut blocks: Vec<(usize, usize)> = Vec::with_capacity(32);
+    let mut cur_start = 0usize;
+    for i in 0..n {
+        if i > 0 && is_leader[i] {
+            blocks.push((cur_start, i));
+            cur_start = i;
         }
-        if is_const_expr {
-            i += 1;
-            continue;
-        }
-        let opcode = c.ops[i].opcode;
-        if opcode == op::NOP {
-            i += 1;
-            continue;
-        }
-        let has_op_data = i + 1 < n && c.ops[i + 1].opcode == op::OP_DATA;
-        let step = if has_op_data { 2 } else { 1 };
+        op_to_block[i] = blocks.len();
+    }
+    blocks.push((cur_start, n));
+    let nb = blocks.len();
+    if nb > 256 {
+        return false;
+    }
 
-        // 1. Apply known facts to pure consumers.
-        match opcode {
+    // `in_state[b * nvars + cv]` holds the joined entry state for block `b`.
+    let mut in_state = vec![CvFact::TOP; nb * nvars];
+    let mut reachable = vec![false; nb];
+    reachable[0] = true;
+    for cv in 0..nvars {
+        in_state[cv] = CvFact::UNKNOWN;
+    }
+    // Exception handler entries conservatively start with UNKNOWN state.
+    for tc in &c.try_catch {
+        for &target in &[tc.catch_op, tc.finally_op, tc.finally_end] {
+            if target != 0 && (target as usize) < n {
+                let b = op_to_block[target as usize];
+                reachable[b] = true;
+                for cv in 0..nvars {
+                    in_state[b * nvars + cv] = CvFact::UNKNOWN;
+                }
+            }
+        }
+    }
+
+    // Iterative worklist forward dataflow (bounded iterations for fast compile).
+    let mut in_work = vec![false; nb];
+    let mut worklist: Vec<usize> = Vec::with_capacity(nb);
+    for b in 0..nb {
+        if reachable[b] {
+            in_work[b] = true;
+            worklist.push(b);
+        }
+    }
+
+    let nt = c.t as usize;
+    let mut cur = vec![CvFact::UNKNOWN; nvars];
+    let mut edge_buf = vec![CvFact::UNKNOWN; nvars];
+    let mut tmp_type = vec![0u32; nt];
+    let mut tmp_cond: Vec<Option<BranchCond>> = vec![None; nt];
+    let mut steps = 0usize;
+    let max_steps = nb.saturating_mul(8).max(64);
+
+    let step_op = |o: &ZendOp,
+                   literals: &[Value],
+                   state: &mut [CvFact],
+                   tmp_type: &mut [u32],
+                   tmp_cond: &mut [Option<BranchCond>]| {
+        fn kill_cv(
+            state: &mut [CvFact],
+            tmp_cond: &mut [Option<BranchCond>],
+            escaped: &[bool; 64],
+            nvars: usize,
+            cv: usize,
+            fact: CvFact,
+        ) {
+            if cv < nvars {
+                state[cv] = if escaped[cv] { CvFact::UNKNOWN } else { fact };
+                // Invalidate any pending branch condition referring to `cv`.
+                for slot in tmp_cond.iter_mut() {
+                    if let Some(bc) = *slot {
+                        let ref_cv = match bc {
+                            BranchCond::TypeCheck { cv: c, .. }
+                            | BranchCond::IssetCv { cv: c }
+                            | BranchCond::IdenticalConst { cv: c, .. } => c as usize,
+                        };
+                        if ref_cv == cv {
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+        }
+        let res_tmp = (o.result_type == IS_TMP_VAR).then_some(o.result as usize);
+        if let Some(rt) = res_tmp {
+            if rt < tmp_type.len() {
+                tmp_type[rt] = 0;
+                tmp_cond[rt] = None;
+            }
+        }
+        match o.opcode {
+            op::NOP | op::OP_DATA => {}
+            op::ASSIGN => {
+                if o.op1_type == IS_CV {
+                    let cv = o.op1 as usize;
+                    let fact = if cv < nvars && !escaped[cv] {
+                        match o.op2_type {
+                            IS_CONST => literals.get(o.op2 as usize).map_or(CvFact::DEFINED, |v| {
+                                CvFact {
+                                    types: 1 << v.ty(),
+                                    lit: if is_propagatable_scalar(v) {
+                                        o.op2
+                                    } else {
+                                        NO_LIT
+                                    },
+                                }
+                            }),
+                            IS_TMP_VAR => {
+                                let m = tmp_type.get(o.op2 as usize).copied().unwrap_or(0);
+                                CvFact {
+                                    types: if m != 0 { m } else { ALL_DEFINED_MASK },
+                                    lit: NO_LIT,
+                                }
+                            }
+                            IS_CV => {
+                                let src = o.op2 as usize;
+                                if src < nvars && !escaped[src] && state[src].types != 0 {
+                                    CvFact {
+                                        types: state[src].types & !(1 << ty::UNDEF),
+                                        lit: state[src].lit,
+                                    }
+                                } else {
+                                    CvFact::DEFINED
+                                }
+                            }
+                            _ => CvFact::DEFINED,
+                        }
+                    } else {
+                        CvFact::UNKNOWN
+                    };
+                    kill_cv(
+                        state,
+                        tmp_cond,
+                        &escaped,
+                        nvars,
+                        cv,
+                        if fact.types != 0 { fact } else { CvFact::DEFINED },
+                    );
+                }
+            }
+            op::RECV | op::RECV_INIT => {
+                if o.result_type == IS_CV {
+                    kill_cv(state, tmp_cond, &escaped, nvars, o.result as usize, CvFact::DEFINED);
+                }
+            }
+            op::RECV_VARIADIC => {
+                if o.result_type == IS_CV {
+                    kill_cv(
+                        state,
+                        tmp_cond,
+                        &escaped,
+                        nvars,
+                        o.result as usize,
+                        CvFact {
+                            types: 1 << ty::ARRAY,
+                            lit: NO_LIT,
+                        },
+                    );
+                }
+            }
+            op::UNSET_CV => {
+                if o.op1_type == IS_CV {
+                    kill_cv(state, tmp_cond, &escaped, nvars, o.op1 as usize, CvFact::UNKNOWN);
+                }
+            }
+            op::ASSIGN_OP
+            | op::PRE_INC
+            | op::PRE_DEC
+            | op::POST_INC
+            | op::POST_DEC
+            | op::ASSIGN_DIM
+            | op::ASSIGN_DIM_OP
+            | op::ASSIGN_OBJ
+            | op::ASSIGN_OBJ_OP
+            | op::UNSET_DIM
+            | op::UNSET_OBJ => {
+                if o.op1_type == IS_CV {
+                    kill_cv(state, tmp_cond, &escaped, nvars, o.op1 as usize, CvFact::UNKNOWN);
+                }
+            }
+            op::FE_FETCH_R | op::FE_FETCH_RW => {
+                if o.op2_type == IS_CV {
+                    kill_cv(state, tmp_cond, &escaped, nvars, o.op2 as usize, CvFact::DEFINED);
+                }
+                if o.result_type == IS_CV {
+                    kill_cv(state, tmp_cond, &escaped, nvars, o.result as usize, CvFact::DEFINED);
+                }
+            }
+            op::CATCH => {
+                if o.result_type == IS_CV {
+                    kill_cv(
+                        state,
+                        tmp_cond,
+                        &escaped,
+                        nvars,
+                        o.result as usize,
+                        CvFact {
+                            types: 1 << ty::OBJECT,
+                            lit: NO_LIT,
+                        },
+                    );
+                }
+            }
+            op::INIT_ARRAY | op::ADD_ARRAY_ELEMENT => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = 1 << ty::ARRAY;
+                    }
+                }
+            }
+            op::CONCAT | op::FAST_CONCAT | op::ROPE_END => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = 1 << ty::STRING;
+                    }
+                }
+            }
+            op::NEW => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = 1 << ty::OBJECT;
+                    }
+                }
+            }
+            op::QM_ASSIGN => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = match o.op1_type {
+                            IS_CONST => literals
+                                .get(o.op1 as usize)
+                                .map_or(0, |v| 1 << v.ty()),
+                            IS_CV => {
+                                let cv = o.op1 as usize;
+                                if cv < nvars && !escaped[cv] {
+                                    state[cv].types & !(1 << ty::UNDEF)
+                                } else {
+                                    0
+                                }
+                            }
+                            IS_TMP_VAR => tmp_type.get(o.op1 as usize).copied().unwrap_or(0),
+                            _ => 0,
+                        };
+                    }
+                }
+            }
             op::TYPE_CHECK => {
-                let mask = c.ops[i].extended_value;
-                if c.ops[i].op1_type == IS_CV && mask != (1 << ty::RESOURCE) {
-                    let cv = c.ops[i].op1 as usize;
-                    if cv < nvars && !escaped[cv] {
-                        if let Some(lit) = known_const[cv] {
-                            c.ops[i].op1_type = IS_CONST;
-                            c.ops[i].op1 = lit;
-                            changed = true;
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = BOOL_TYPE_MASK;
+                        if o.op1_type == IS_CV && o.extended_value != (1 << ty::RESOURCE) {
+                            let cv = o.op1 as usize;
+                            if cv < nvars && !escaped[cv] {
+                                #[allow(clippy::cast_possible_truncation)]
+                                {
+                                    tmp_cond[rt] = Some(BranchCond::TypeCheck {
+                                        cv: cv as u16,
+                                        mask: o.extended_value,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            op::ISSET_ISEMPTY_CV => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = BOOL_TYPE_MASK;
+                        if o.op1_type == IS_CV && (o.extended_value & 1 == 0) {
+                            let cv = o.op1 as usize;
+                            if cv < nvars && !escaped[cv] {
+                                #[allow(clippy::cast_possible_truncation)]
+                                {
+                                    tmp_cond[rt] = Some(BranchCond::IssetCv { cv: cv as u16 });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            op::IS_IDENTICAL | op::IS_NOT_IDENTICAL => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = BOOL_TYPE_MASK;
+                        let negated = o.opcode == op::IS_NOT_IDENTICAL;
+                        let pair = if o.op1_type == IS_CV && o.op2_type == IS_CONST {
+                            Some((o.op1 as usize, o.op2))
+                        } else if o.op1_type == IS_CONST && o.op2_type == IS_CV {
+                            Some((o.op2 as usize, o.op1))
                         } else {
-                            let kt = known_type[cv];
-                            if kt != 0 && (kt & (1 << ty::RESOURCE)) == 0 {
-                                let always_true = (kt & !mask) == 0;
-                                let always_false = (kt & mask) == 0;
-                                if always_true || always_false {
-                                    let lit = add_literal(&mut c.literals, Value::Bool(always_true));
+                            None
+                        };
+                        if let Some((cv, lit)) = pair {
+                            if cv < nvars && !escaped[cv] {
+                                #[allow(clippy::cast_possible_truncation)]
+                                {
+                                    tmp_cond[rt] = Some(BranchCond::IdenticalConst {
+                                        cv: cv as u16,
+                                        lit,
+                                        negated,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            op::IS_EQUAL
+            | op::IS_NOT_EQUAL
+            | op::IS_SMALLER
+            | op::IS_SMALLER_OR_EQUAL
+            | op::BOOL
+            | op::BOOL_NOT
+            | op::BOOL_XOR
+            | op::ISSET_ISEMPTY_VAR
+            | op::ISSET_ISEMPTY_DIM_OBJ
+            | op::ISSET_ISEMPTY_PROP_OBJ
+            | op::ISSET_ISEMPTY_STATIC_PROP
+            | op::INSTANCEOF
+            | op::DEFINED
+            | op::IN_ARRAY
+            | op::ARRAY_KEY_EXISTS => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = BOOL_TYPE_MASK;
+                    }
+                }
+            }
+            op::STRLEN => {
+                if let Some(rt) = res_tmp {
+                    if rt < tmp_type.len() {
+                        tmp_type[rt] = 1 << ty::LONG;
+                    }
+                }
+            }
+            _ => {
+                // Any other opcode whose result writes directly to a CV.
+                if o.result_type == IS_CV {
+                    kill_cv(state, tmp_cond, &escaped, nvars, o.result as usize, CvFact::UNKNOWN);
+                }
+            }
+        }
+    };
+
+    let propagate_edge = |dst_op: usize,
+                          src: &[CvFact],
+                          op_to_block: &[usize],
+                          in_state: &mut [CvFact],
+                          reachable: &mut [bool],
+                          in_work: &mut [bool],
+                          worklist: &mut Vec<usize>| {
+        if dst_op >= n {
+            return;
+        }
+        let dst = op_to_block[dst_op];
+        let base = dst * nvars;
+        let mut updated = !reachable[dst];
+        reachable[dst] = true;
+        for cv in 0..nvars {
+            let joined = in_state[base + cv].join(src[cv]);
+            if joined != in_state[base + cv] {
+                in_state[base + cv] = joined;
+                updated = true;
+            }
+        }
+        if updated && !in_work[dst] {
+            in_work[dst] = true;
+            worklist.push(dst);
+        }
+    };
+
+    while let Some(b) = worklist.pop() {
+        in_work[b] = false;
+        steps += 1;
+        if steps > max_steps {
+            return false;
+        }
+        let (start, end) = blocks[b];
+        cur.copy_from_slice(&in_state[b * nvars..(b + 1) * nvars]);
+        tmp_type.fill(0);
+        tmp_cond.fill(None);
+
+        for i in start..end {
+            step_op(&c.ops[i], &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond);
+        }
+
+        let last = &c.ops[end - 1];
+        match last.opcode {
+            op::JMP => {
+                propagate_edge(
+                    last.op1 as usize,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+            }
+            op::RETURN | op::RETURN_BY_REF | op::GENERATOR_RETURN | op::THROW | op::FAST_RET => {}
+            op::JMPZ | op::JMPNZ => {
+                let cond = if last.op1_type == IS_TMP_VAR {
+                    tmp_cond.get(last.op1 as usize).copied().flatten()
+                } else {
+                    None
+                };
+                let jmp_is_true = last.opcode == op::JMPNZ;
+                // Jump edge.
+                edge_buf.copy_from_slice(&cur);
+                let jmp_ok = cond.map_or(true, |bc| {
+                    narrow_edge(&mut edge_buf, bc, jmp_is_true, &c.literals)
+                });
+                if jmp_ok {
+                    propagate_edge(
+                        last.op2 as usize,
+                        &edge_buf,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+                // Fall-through edge.
+                edge_buf.copy_from_slice(&cur);
+                let fall_ok = cond.map_or(true, |bc| {
+                    narrow_edge(&mut edge_buf, bc, !jmp_is_true, &c.literals)
+                });
+                if fall_ok && end < n {
+                    propagate_edge(
+                        end,
+                        &edge_buf,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+            op::JMPZ_EX
+            | op::JMPNZ_EX
+            | op::JMP_SET
+            | op::COALESCE
+            | op::FE_RESET_R
+            | op::FE_RESET_RW
+            | op::JMP_NULL
+            | op::BIND_INIT_STATIC_OR_JMP
+            | op::JMP_FRAMELESS
+            | op::ASSERT_CHECK => {
+                propagate_edge(
+                    last.op2 as usize,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+                if end < n {
+                    propagate_edge(
+                        end,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+            op::FAST_CALL => {
+                propagate_edge(
+                    last.op1 as usize,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+                if end < n {
+                    propagate_edge(
+                        end,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+            op::CATCH => {
+                if last.extended_value & 1 == 0 {
+                    propagate_edge(
+                        last.op2 as usize,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+                if end < n {
+                    propagate_edge(
+                        end,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+            op::FE_FETCH_R | op::FE_FETCH_RW => {
+                propagate_edge(
+                    last.extended_value as usize,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+                if end < n {
+                    propagate_edge(
+                        end,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+            op::SWITCH_LONG | op::SWITCH_STRING | op::MATCH => {
+                propagate_edge(
+                    last.extended_value as usize,
+                    &cur,
+                    &op_to_block,
+                    &mut in_state,
+                    &mut reachable,
+                    &mut in_work,
+                    &mut worklist,
+                );
+                if let Some(arr) = c.literals.get(last.op2 as usize).and_then(Value::as_array) {
+                    for (_, v) in arr.iter() {
+                        if let Some(idx) = v.as_int() {
+                            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                            propagate_edge(
+                                idx as usize,
+                                &cur,
+                                &op_to_block,
+                                &mut in_state,
+                                &mut reachable,
+                                &mut in_work,
+                                &mut worklist,
+                            );
+                        }
+                    }
+                }
+                if end < n {
+                    propagate_edge(
+                        end,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+            _ => {
+                if end < n {
+                    propagate_edge(
+                        end,
+                        &cur,
+                        &op_to_block,
+                        &mut in_state,
+                        &mut reachable,
+                        &mut in_work,
+                        &mut worklist,
+                    );
+                }
+            }
+        }
+    }
+
+    // Rewrite ops using the converged cross-block facts.
+    let mut changed = false;
+    for b in 0..nb {
+        if !reachable[b] {
+            continue;
+        }
+        let (start, end) = blocks[b];
+        cur.copy_from_slice(&in_state[b * nvars..(b + 1) * nvars]);
+        tmp_type.fill(0);
+        tmp_cond.fill(None);
+
+        for i in start..end {
+            let opcode = c.ops[i].opcode;
+            if opcode == op::NOP || opcode == op::OP_DATA {
+                continue;
+            }
+            let has_op_data = i + 1 < end && c.ops[i + 1].opcode == op::OP_DATA;
+            if !has_op_data {
+                match opcode {
+                    op::TYPE_CHECK => {
+                        let mask = c.ops[i].extended_value;
+                        if c.ops[i].op1_type == IS_CV && mask != (1 << ty::RESOURCE) {
+                            let cv = c.ops[i].op1 as usize;
+                            if cv < nvars && !escaped[cv] {
+                                let f = cur[cv];
+                                let defined = f.types != 0 && (f.types & (1 << ty::UNDEF)) == 0;
+                                if defined && f.lit != NO_LIT {
+                                    c.ops[i].op1_type = IS_CONST;
+                                    c.ops[i].op1 = f.lit;
+                                    changed = true;
+                                } else if defined && (f.types & (1 << ty::RESOURCE)) == 0 {
+                                    let always_true = (f.types & !mask) == 0;
+                                    let always_false = (f.types & mask) == 0;
+                                    if always_true || always_false {
+                                        let lit =
+                                            add_literal(&mut c.literals, Value::Bool(always_true));
+                                        c.ops[i].opcode = op::QM_ASSIGN;
+                                        c.ops[i].op1_type = IS_CONST;
+                                        c.ops[i].op1 = lit;
+                                        c.ops[i].op2_type = IS_UNUSED;
+                                        c.ops[i].op2 = 0;
+                                        c.ops[i].extended_value = 0;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    op::ISSET_ISEMPTY_CV => {
+                        if c.ops[i].op1_type == IS_CV {
+                            let cv = c.ops[i].op1 as usize;
+                            if cv < nvars && !escaped[cv] {
+                                let f = cur[cv];
+                                let empty = c.ops[i].extended_value & 1 != 0;
+                                let null_undef = (1 << ty::NULL) | (1 << ty::UNDEF);
+                                let folded = if f.lit != NO_LIT
+                                    && (f.types & (1 << ty::UNDEF)) == 0
+                                {
+                                    c.literals.get(f.lit as usize).and_then(|v| {
+                                        if empty {
+                                            const_truthy(v).map(|t| !t)
+                                        } else {
+                                            Some(!v.is_null())
+                                        }
+                                    })
+                                } else if !empty && f.types != 0 {
+                                    if (f.types & null_undef) == 0 {
+                                        Some(true)
+                                    } else if (f.types & !null_undef) == 0 {
+                                        Some(false)
+                                    } else {
+                                        None
+                                    }
+                                } else if empty && f.types != 0 && (f.types & !null_undef) == 0 {
+                                    Some(true)
+                                } else {
+                                    None
+                                };
+                                if let Some(res) = folded {
+                                    let lit = add_literal(&mut c.literals, Value::Bool(res));
                                     c.ops[i].opcode = op::QM_ASSIGN;
                                     c.ops[i].op1_type = IS_CONST;
                                     c.ops[i].op1 = lit;
@@ -1043,256 +1970,98 @@ fn pass6_block_dfa(c: &mut ZendCompile) -> bool {
                             }
                         }
                     }
-                }
-            }
-            op::ISSET_ISEMPTY_CV => {
-                if c.ops[i].op1_type == IS_CV {
-                    let cv = c.ops[i].op1 as usize;
-                    if cv < nvars && !escaped[cv] {
-                        let empty = c.ops[i].extended_value & 1 != 0;
-                        let folded = if let Some(lit) = known_const[cv] {
-                            c.literals.get(lit as usize).and_then(|v| {
-                                if empty {
-                                    const_truthy(v).map(|t| !t)
-                                } else {
-                                    Some(!v.is_null())
-                                }
-                            })
-                        } else if !empty {
-                            let kt = known_type[cv];
-                            if kt != 0 && (kt & (1 << ty::NULL)) == 0 {
-                                Some(true)
-                            } else {
-                                None
+                    op::IS_IDENTICAL | op::IS_NOT_IDENTICAL => {
+                        if c.ops[i].op1_type == IS_CV {
+                            let cv = c.ops[i].op1 as usize;
+                            if cv < nvars
+                                && !escaped[cv]
+                                && cur[cv].lit != NO_LIT
+                                && (cur[cv].types & (1 << ty::UNDEF)) == 0
+                            {
+                                c.ops[i].op1_type = IS_CONST;
+                                c.ops[i].op1 = cur[cv].lit;
+                                changed = true;
                             }
+                        }
+                        if c.ops[i].op2_type == IS_CV {
+                            let cv = c.ops[i].op2 as usize;
+                            if cv < nvars
+                                && !escaped[cv]
+                                && cur[cv].lit != NO_LIT
+                                && (cur[cv].types & (1 << ty::UNDEF)) == 0
+                            {
+                                c.ops[i].op2_type = IS_CONST;
+                                c.ops[i].op2 = cur[cv].lit;
+                                changed = true;
+                            }
+                        }
+                        // Type-disjoint fold: e.g. `$x === null` when `$x` is known non-null.
+                        let cv_const = if c.ops[i].op1_type == IS_CV && c.ops[i].op2_type == IS_CONST
+                        {
+                            Some((c.ops[i].op1 as usize, c.ops[i].op2 as usize))
+                        } else if c.ops[i].op1_type == IS_CONST && c.ops[i].op2_type == IS_CV {
+                            Some((c.ops[i].op2 as usize, c.ops[i].op1 as usize))
                         } else {
                             None
                         };
-                        if let Some(res) = folded {
-                            let lit = add_literal(&mut c.literals, Value::Bool(res));
-                            c.ops[i].opcode = op::QM_ASSIGN;
-                            c.ops[i].op1_type = IS_CONST;
-                            c.ops[i].op1 = lit;
-                            c.ops[i].op2_type = IS_UNUSED;
-                            c.ops[i].op2 = 0;
-                            c.ops[i].extended_value = 0;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            op::IS_IDENTICAL | op::IS_NOT_IDENTICAL => {
-                if c.ops[i].op1_type == IS_CV {
-                    let cv = c.ops[i].op1 as usize;
-                    if cv < nvars && !escaped[cv] {
-                        if let Some(lit) = known_const[cv] {
-                            c.ops[i].op1_type = IS_CONST;
-                            c.ops[i].op1 = lit;
-                            changed = true;
-                        }
-                    }
-                }
-                if c.ops[i].op2_type == IS_CV {
-                    let cv = c.ops[i].op2 as usize;
-                    if cv < nvars && !escaped[cv] {
-                        if let Some(lit) = known_const[cv] {
-                            c.ops[i].op2_type = IS_CONST;
-                            c.ops[i].op2 = lit;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            op::JMPZ | op::JMPNZ | op::BOOL | op::BOOL_NOT | op::STRLEN => {
-                if c.ops[i].op1_type == IS_CV {
-                    let cv = c.ops[i].op1 as usize;
-                    if cv < nvars && !escaped[cv] {
-                        if let Some(lit) = known_const[cv] {
-                            c.ops[i].op1_type = IS_CONST;
-                            c.ops[i].op1 = lit;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        // 2. Update block-local facts after executing `c.ops[i]`.
-        let cur_op = c.ops[i].opcode;
-        let res_type = c.ops[i].result_type;
-        let res_slot = c.ops[i].result as usize;
-        macro_rules! set_tmp {
-            ($mask:expr) => {
-                let m = $mask;
-                if res_type == IS_TMP_VAR && res_slot < tmp_type.len() {
-                    if m != 0 && tmp_type[res_slot] == 0 {
-                        dirty_tmps.push(res_slot as u32);
-                    }
-                    tmp_type[res_slot] = m;
-                }
-            };
-        }
-
-        match cur_op {
-            op::ASSIGN => {
-                if c.ops[i].op1_type == IS_CV {
-                    let cv = c.ops[i].op1 as usize;
-                    if cv < nvars {
-                        let (rhs_type, rhs_const) = if escaped[cv] {
-                            (0, None)
-                        } else {
-                            match c.ops[i].op2_type {
-                                IS_CONST => {
-                                    let lit = c.ops[i].op2;
-                                    match c.literals.get(lit as usize) {
-                                        Some(v) => (
-                                            1 << v.ty(),
-                                            is_propagatable_scalar(v).then_some(lit),
-                                        ),
-                                        None => (0, None),
+                        if let Some((cv, lit_idx)) = cv_const {
+                            if cv < nvars && !escaped[cv] {
+                                let f = cur[cv];
+                                if f.types != 0 && (f.types & (1 << ty::UNDEF)) == 0 {
+                                    if let Some(v) = c.literals.get(lit_idx) {
+                                        let v_bit = 1u32 << v.ty();
+                                        let disjoint = (f.types & v_bit) == 0;
+                                        let singleton_match = matches!(
+                                            v.ty(),
+                                            ty::NULL | ty::FALSE | ty::TRUE
+                                        ) && f.types == v_bit;
+                                        if disjoint || singleton_match {
+                                            let is_eq = singleton_match;
+                                            let res = if opcode == op::IS_IDENTICAL {
+                                                is_eq
+                                            } else {
+                                                !is_eq
+                                            };
+                                            let lit =
+                                                add_literal(&mut c.literals, Value::Bool(res));
+                                            c.ops[i].opcode = op::QM_ASSIGN;
+                                            c.ops[i].op1_type = IS_CONST;
+                                            c.ops[i].op1 = lit;
+                                            c.ops[i].op2_type = IS_UNUSED;
+                                            c.ops[i].op2 = 0;
+                                            c.ops[i].extended_value = 0;
+                                            changed = true;
+                                        }
                                     }
                                 }
-                                IS_TMP_VAR => {
-                                    let t = c.ops[i].op2 as usize;
-                                    (tmp_type.get(t).copied().unwrap_or(0), None)
-                                }
-                                IS_CV => {
-                                    let src = c.ops[i].op2 as usize;
-                                    if src < nvars && !escaped[src] {
-                                        (known_type[src], known_const[src])
-                                    } else {
-                                        (0, None)
-                                    }
-                                }
-                                _ => (0, None),
                             }
-                        };
-                        // Overwriting a CV that might hold an object/array can
-                        // trigger `__destruct`, which may mutate other state.
-                        let safe_overwrite = !escaped[cv]
-                            && known_type[cv] != 0
-                            && (known_type[cv] & !SCALAR_TYPE_MASK) == 0;
-                        if !safe_overwrite {
-                            clear_all!();
                         }
-                        if !escaped[cv] {
-                            if (rhs_type != 0 || rhs_const.is_some())
-                                && known_type[cv] == 0
-                                && known_const[cv].is_none()
+                    }
+                    op::JMPZ
+                    | op::JMPNZ
+                    | op::JMPZ_EX
+                    | op::JMPNZ_EX
+                    | op::BOOL
+                    | op::BOOL_NOT
+                    | op::STRLEN => {
+                        if c.ops[i].op1_type == IS_CV {
+                            let cv = c.ops[i].op1 as usize;
+                            if cv < nvars
+                                && !escaped[cv]
+                                && cur[cv].lit != NO_LIT
+                                && (cur[cv].types & (1 << ty::UNDEF)) == 0
                             {
-                                dirty_cvs.push(cv as u32);
+                                c.ops[i].op1_type = IS_CONST;
+                                c.ops[i].op1 = cur[cv].lit;
+                                changed = true;
                             }
-                            known_type[cv] = rhs_type;
-                            known_const[cv] = rhs_const;
                         }
-                    } else {
-                        clear_all!();
                     }
-                } else {
-                    clear_all!();
+                    _ => {}
                 }
             }
-            op::UNSET_CV => {
-                if c.ops[i].op1_type == IS_CV {
-                    let cv = c.ops[i].op1 as usize;
-                    let safe = cv < nvars
-                        && !escaped[cv]
-                        && known_type[cv] != 0
-                        && (known_type[cv] & !SCALAR_TYPE_MASK) == 0;
-                    if !safe {
-                        clear_all!();
-                    } else {
-                        known_const[cv] = None;
-                        known_type[cv] = 0;
-                    }
-                } else {
-                    clear_all!();
-                }
-            }
-            op::INIT_ARRAY | op::ADD_ARRAY_ELEMENT => {
-                set_tmp!(1 << ty::ARRAY);
-            }
-            op::QM_ASSIGN => {
-                let mask = if c.ops[i].op1_type == IS_CONST {
-                    c.literals
-                        .get(c.ops[i].op1 as usize)
-                        .map_or(0, |v| 1 << v.ty())
-                } else if c.ops[i].op1_type == IS_CV {
-                    let cv = c.ops[i].op1 as usize;
-                    if cv < nvars && !escaped[cv] {
-                        known_type[cv]
-                    } else {
-                        0
-                    }
-                } else if c.ops[i].op1_type == IS_TMP_VAR {
-                    tmp_type.get(c.ops[i].op1 as usize).copied().unwrap_or(0)
-                } else {
-                    0
-                };
-                set_tmp!(mask);
-            }
-            op::IS_IDENTICAL
-            | op::IS_NOT_IDENTICAL
-            | op::TYPE_CHECK
-            | op::BOOL
-            | op::BOOL_NOT
-            | op::ISSET_ISEMPTY_CV
-            | op::INSTANCEOF => {
-                set_tmp!(BOOL_TYPE_MASK);
-            }
-            op::STRLEN => {
-                let known_str = match c.ops[i].op1_type {
-                    IS_CONST => c
-                        .literals
-                        .get(c.ops[i].op1 as usize)
-                        .is_some_and(|v| v.ty() == ty::STRING),
-                    IS_CV => {
-                        let cv = c.ops[i].op1 as usize;
-                        cv < nvars && !escaped[cv] && known_type[cv] == (1 << ty::STRING)
-                    }
-                    IS_TMP_VAR => {
-                        tmp_type.get(c.ops[i].op1 as usize).copied() == Some(1 << ty::STRING)
-                    }
-                    _ => false,
-                };
-                if known_str {
-                    set_tmp!(1 << ty::LONG);
-                } else {
-                    clear_all!();
-                }
-            }
-            op::RECV | op::RECV_INIT | op::RECV_VARIADIC => {
-                // Parameter receives at function entry do not invalidate
-                // anything already known; typed params stay conservative
-                // (coercion/strictness can vary).
-            }
-            op::JMP
-            | op::JMPZ
-            | op::JMPNZ
-            | op::JMPZ_EX
-            | op::JMPNZ_EX
-            | op::JMP_SET
-            | op::COALESCE
-            | op::JMP_NULL
-            | op::JMP_FRAMELESS
-            | op::SWITCH_LONG
-            | op::SWITCH_STRING
-            | op::MATCH
-            | op::RETURN
-            | op::RETURN_BY_REF
-            | op::GENERATOR_RETURN
-            | op::FAST_CALL
-            | op::FAST_RET => {
-                clear_all!();
-            }
-            _ => {
-                // Conservatively clear on any op that may invoke user code,
-                // throw, or mutate state indirectly.
-                clear_all!();
-            }
+            step_op(&c.ops[i], &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond);
         }
-        i += step;
     }
 
     changed
@@ -1439,11 +2208,57 @@ fn pass4_inline_literal_calls(c: &mut ZendCompile, inlines: &[InlineFunc]) -> bo
     changed
 }
 
+/// Recomputes `IS_SMART_BRANCH_JMPZ` / `IS_SMART_BRANCH_JMPNZ` on every
+/// smart-branch-capable op immediately followed by a single-use `JMPZ`/`JMPNZ`
+/// (capturing branches unlocked by `BOOL_NOT`/`BOOL` fusion and `JMPZ_EX`/
+/// `JMPNZ_EX` short-circuit threading, and never leaving stale smart-branch
+/// bits behind after constant-branch folding).
+fn apply_smart_branches(c: &mut ZendCompile) {
+    let n = c.ops.len();
+    if n < 2 {
+        return;
+    }
+    let targets = compute_targets(c);
+    let tmp_uses = compute_tmp_uses(&c.ops, c.t);
+    let tmp_defs = compute_tmp_defs(&c.ops, c.t);
+    for i in 0..(n - 1) {
+        let o = &c.ops[i];
+        if !is_smart_branch_op(o.opcode) || o.result_type != IS_TMP_VAR {
+            continue;
+        }
+        let tmp = o.result as usize;
+        if tmp_uses.get(tmp).copied() != Some(1) || tmp_defs.get(tmp).copied() != Some(1) {
+            continue;
+        }
+        if targets[i + 1] {
+            continue;
+        }
+        let next = &c.ops[i + 1];
+        if (next.opcode == op::JMPZ || next.opcode == op::JMPNZ)
+            && next.op1_type == IS_TMP_VAR
+            && next.op1 == o.result
+        {
+            c.ops[i].result_type = IS_TMP_VAR
+                | if next.opcode == op::JMPZ {
+                    IS_SMART_BRANCH_JMPZ
+                } else {
+                    IS_SMART_BRANCH_JMPNZ
+                };
+        }
+    }
+}
+
 /// Runs the enabled `opcache.optimization_level` passes on `c` before
 /// `pass_two`.
 pub(crate) fn optimize(c: &mut ZendCompile, level: u32, inlines: &[InlineFunc]) {
     if level == 0 || c.ops.is_empty() {
         return;
+    }
+    // Strip compiler-set smart-branch bits while optimizing so `result_type ==
+    // IS_TMP_VAR` checks work uniformly and folded jumps never leave stale
+    // smart-branch flags; `apply_smart_branches` re-attaches them at the end.
+    for o in &mut c.ops {
+        o.result_type &= !(IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ);
     }
     let do_inline = !inlines.is_empty() && level & PASS_4 != 0 && level & PASS_16 != 0;
     for _round in 0..4 {
@@ -1455,7 +2270,7 @@ pub(crate) fn optimize(c: &mut ZendCompile, level: u32, inlines: &[InlineFunc]) 
             changed |= pass1(c);
         }
         if level & PASS_6 != 0 {
-            changed |= pass6_block_dfa(c);
+            changed |= pass6_cfg_sccp(c);
         }
         if level & PASS_3 != 0 {
             changed |= pass3(c);
@@ -1468,6 +2283,7 @@ pub(crate) fn optimize(c: &mut ZendCompile, level: u32, inlines: &[InlineFunc]) 
             break;
         }
     }
+    apply_smart_branches(c);
     // Check one final `IS_VAR`? No — `IS_VAR` is untouched above.
     let _ = IS_VAR;
 }
