@@ -47,10 +47,8 @@ jobs:
         with:
           version: latest
 
-      - name: Setup Rust nightly + wasm32-unknown-emscripten
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          targets: wasm32-unknown-emscripten
+      - name: Setup Rust toolchain (from rust-toolchain.toml) + wasm32-unknown-emscripten
+        run: rustup target add wasm32-unknown-emscripten
 
       - name: Cache Cargo and WASM native deps (libxml2 + app downloads)
         uses: actions/cache@v4
