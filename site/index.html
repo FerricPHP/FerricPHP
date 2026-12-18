@@ -5,13 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>FerricPHP — Faster than C PHP 8.5, Built From Scratch in Rust</title>
   <meta name="description" content="FerricPHP: a from-scratch Rust PHP 8.5 engine — 22,161/22,161 php-src PHPTs passing (0 failures), 0.978x C PHP 8.5 on scripts without a JIT, real WordPress & MediaWiki, and live in your browser via WebAssembly." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="icon" href="favicon.ico" sizes="any" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="nav">
     <div class="wrap nav-inner">
       <a class="brand" href="index.html">
-        <span class="brand-dot"></span>
+        <img class="brand-logo" src="favicon.svg" width="56" height="56" alt="FerricPHP logo" />
         <span>FerricPHP</span>
       </a>
       <nav class="nav-links">
@@ -28,7 +30,7 @@
   <main>
     <section class="hero" style="border-top:none;">
       <div class="wrap">
-        <span class="eyebrow">FERRICPHP • PHP 8.5 ENGINE IN RUST • NO JIT • 0 PHPT FAILURES • LIVE IN WASM</span>
+        <span class="eyebrow">FERRICPHP • PHP 8.5 ENGINE IN RUST • NO JIT • 0 PHPT FAILURES • <a href="try.html" style="color:inherit;text-decoration:underline;">TRY THE DEMO LIVE NOW (wasm)</a></span>
         <h1>
           <span class="accent">FerricPHP: Faster than C PHP 8.5.</span><br />
           Rebuilt from scratch in Rust.
@@ -37,8 +39,7 @@
           Full PHP 8.5 parser, C-layout VM, opcache optimizer, 52+ extensions, and 6 SAPIs —
           beating upstream C PHP 8.5 on script runtime (<strong>0.978× C</strong>, no JIT), passing
           <strong>22,161 / 22,161</strong> official <code>php-src</code> conformance tests with zero failures,
-          and running real <strong>WordPress</strong> &amp; <strong>MediaWiki</strong> right inside your browser via
-          <code>buzz-rust-php.wasm</code>.
+          and running real <strong>WordPress</strong> &amp; <strong>MediaWiki</strong> right inside your browser. (wasm for live demo)
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="try.html">▶ Try WordPress &amp; MediaWiki in WASM</a>

@@ -332,6 +332,38 @@ async fn error_response_async(
     error_response(status, req, &state.cfg)
 }
 
+/// Built-in FerricPHP `/favicon.ico` served when the document root has none.
+const DEFAULT_FAVICON: &[u8] = include_bytes!("favicon.ico");
+
+/// Serves [`DEFAULT_FAVICON`] for `/favicon.ico` when no `favicon.ico` exists
+/// in the document root.
+fn default_favicon_response(req: &http::request::Parts, cfg: &Config) -> Response<Body> {
+    if matches!(req.method.as_str(), "DELETE" | "PUT" | "PATCH") {
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, req, cfg);
+    }
+    let body = if req.method == HttpMethod::HEAD {
+        Bytes::new()
+    } else {
+        Bytes::from_static(DEFAULT_FAVICON)
+    };
+    let mut r = Response::new(Full::new(body).boxed());
+    *r.status_mut() = StatusCode::OK;
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("image/x-icon"),
+    );
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(DEFAULT_FAVICON.len() as u64),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    r
+}
+
 /// The `Allow` of a 405 for a static file: static files allow GET, HEAD and
 /// POST, refusing DELETE, PUT and PATCH.
 const fn allow_header() -> &'static str {
@@ -440,10 +472,17 @@ async fn handle(
         let answer = serve_php(&state, &call, &parts, incoming).await;
         return Ok(match (answer, target) {
             (Some(response), _) => response,
-            // The router declined: `php -S` serves the file, or answers 404.
+            // The router declined: `php -S` serves the file, or answers 404
+            // (with the built-in FerricPHP favicon if `/favicon.ico` is missing).
             (None, Target::Static(file)) => serve_static(&state, &registry, &parts, &file).await,
+            (None, _) if path == "/favicon.ico" => default_favicon_response(&parts, &state.cfg),
             (None, _) => error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, None).await,
         });
+    }
+    // Serve the built-in FerricPHP favicon if `/favicon.ico` is not present in
+    // the document root (even when `--index-page` would otherwise catch it).
+    if path == "/favicon.ico" && !matches!(target, Target::Static(_)) {
+        return Ok(default_favicon_response(&parts, &state.cfg));
     }
     Ok(match target {
         Target::BadRequest => {
@@ -1089,6 +1128,24 @@ mod tests {
                 .contains("<title>404 Not Found</title>")
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn built_in_favicon_serves_ico_for_get_and_head() {
+        let cfg = Config::default();
+        let r = default_favicon_response(&parts("GET", "/favicon.ico"), &cfg);
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "image/x-icon");
+        let bytes = body_of(r);
+        assert!(bytes.starts_with(&[0, 0, 1, 0]), "valid ICO header");
+        assert_eq!(bytes.len(), DEFAULT_FAVICON.len());
+
+        let r = default_favicon_response(&parts("HEAD", "/favicon.ico"), &cfg);
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.body().size_hint().exact(), Some(0));
+
+        let r = default_favicon_response(&parts("DELETE", "/favicon.ico"), &cfg);
+        assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
     /// A router request is named as `php -S` names it (compared with

@@ -56,18 +56,24 @@ code, pre { font-family: var(--mono); }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  height: 62px;
+  height: 76px;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  font-size: 1.05rem;
+  gap: 12px;
+  font-weight: 800;
+  font-size: 1.25rem;
   color: var(--text);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 .brand:hover { text-decoration: none; }
+.brand-logo {
+  width: 56px;
+  height: 56px;
+  display: block;
+  flex-shrink: 0;
+}
 .brand-dot {
   width: 11px;
   height: 11px;
