@@ -1391,6 +1391,90 @@ impl ZStr {
         }
     }
 
+    /// First byte of the string, or `0` when empty (NUL-terminated block or
+    /// zero-filled inline word), without constructing a slice.
+    #[inline(always)]
+    pub(crate) fn first_byte_or_zero(&self) -> u8 {
+        let b = self.bits();
+        if INLINE_SHORT && b & TAG_INLINE != 0 {
+            (b >> 8) as u8
+        } else {
+            // SAFETY: every heap block is NUL-terminated at `HDR + len`, so `HDR` is readable.
+            unsafe { *self.0.as_ptr().add(HDR) }
+        }
+    }
+
+    /// Single-branch `(hash, bits, same)` lookup key for [`HashTable::get_str_fast`]:
+    /// splits inline vs heap once instead of separately in `hash_value_fast` and `identity`.
+    #[inline(always)]
+    pub(crate) fn str_key_fast(&self) -> Option<(u64, usize, usize)> {
+        let b = self.bits();
+        if INLINE_SHORT && b & TAG_INLINE != 0 {
+            return Some((hash_inline(b), b, !IN_FLAGS));
+        }
+        // SAFETY: a heap block; same invariants as `hash_value_fast`.
+        unsafe {
+            let p = self.0.as_ptr();
+            let h = rd64(p.add(OFF_HASH));
+            if (h as i64) < 0 {
+                return Some((h, b, usize::MAX));
+            }
+            if HASH_INLINE && INLINE_SHORT {
+                let len = len_of(p);
+                if len < 16 {
+                    let c = crc::word(
+                        crc::word(SEED ^ len as u32, rd64(p.add(HDR))),
+                        rd64(p.add(HDR + 8)),
+                    );
+                    let h = hash_finish(c);
+                    wr64(p.add(OFF_HASH), h);
+                    return Some((h, b, usize::MAX));
+                }
+            }
+            None
+        }
+    }
+
+    /// Single-branch non-numeric check + `(hash, bits, same)` for
+    /// [`HashTable::get_sym_fast`]: rejects strings starting with `'0'..='9'`
+    /// or `'-'` and splits inline vs heap once instead of three times.
+    #[inline(always)]
+    pub(crate) fn sym_key_fast(&self) -> Option<(u64, usize, usize)> {
+        let b = self.bits();
+        if INLINE_SHORT && b & TAG_INLINE != 0 {
+            let c = (b >> 8) as u8;
+            if c <= b'9' && (c >= b'0' || c == b'-') {
+                return None;
+            }
+            return Some((hash_inline(b), b, !IN_FLAGS));
+        }
+        // SAFETY: a heap block; `HDR` is readable (NUL-terminated) and `OFF_HASH` is in header.
+        unsafe {
+            let p = self.0.as_ptr();
+            let c = *p.add(HDR);
+            if c <= b'9' && (c >= b'0' || c == b'-') {
+                return None;
+            }
+            let h = rd64(p.add(OFF_HASH));
+            if (h as i64) < 0 {
+                return Some((h, b, usize::MAX));
+            }
+            if HASH_INLINE && INLINE_SHORT {
+                let len = len_of(p);
+                if len < 16 {
+                    let c = crc::word(
+                        crc::word(SEED ^ len as u32, rd64(p.add(HDR))),
+                        rd64(p.add(HDR + 8)),
+                    );
+                    let h = hash_finish(c);
+                    wr64(p.add(OFF_HASH), h);
+                    return Some((h, b, usize::MAX));
+                }
+            }
+            None
+        }
+    }
+
     /// For `perf/bench/string-bench`: `zend_string_forget_hash_val` on a
     /// counted string, so that the next [`hash_value`](Self::hash_value)
     /// computes it again.

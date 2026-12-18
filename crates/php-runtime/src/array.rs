@@ -1333,13 +1333,16 @@ impl HashTable {
         ptr::null_mut()
     }
 
-    /// Zero-call inline variant of [`find_str`](Self::find_str): returns
-    /// `Ok(bucket_or_null)` when resolved without an out-of-line content
-    /// comparison, or `Err(())` when two distinct `>= 32`-byte heap blocks
-    /// collide on hash and require [`find_str_by_content`](Self::find_str_by_content).
+    /// Zero-call inline variant of [`find_str`](Self::find_str) taking pre-split
+    /// `(h, bits, same)` from [`ZStr::str_key_fast`] / [`ZStr::sym_key_fast`].
     #[inline(always)]
-    fn find_str_fast(&self, s: &ZStr, h: u64) -> Result<*mut Bucket, ()> {
-        let (bits, same) = s.identity();
+    fn find_str_fast_with(
+        &self,
+        s: &ZStr,
+        h: u64,
+        bits: usize,
+        same: usize,
+    ) -> Result<*mut Bucket, ()> {
         // SAFETY: as in `find_int`.
         unsafe {
             let mut i = *self.head(h as u32);
@@ -1369,8 +1372,8 @@ impl HashTable {
     #[inline(always)]
     #[must_use]
     pub fn get_str_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
-        let h = s.hash_value_fast()?;
-        let b = self.find_str_fast(s, h).ok()?;
+        let (h, bits, same) = s.str_key_fast()?;
+        let b = self.find_str_fast_with(s, h, bits, same).ok()?;
         if b.is_null() {
             Some(None)
         } else {
@@ -1381,16 +1384,18 @@ impl HashTable {
 
     /// Zero-call inline variant of [`get_sym`](Self::get_sym) for a [`ZStr`]
     /// key: bails (`None`) if the key might be numeric (starts with `0`..=`9`
-    /// or `-`) or if [`get_str_fast`](Self::get_str_fast) bails.
+    /// or `-`) or if hashing / `>= 32`-byte content compare cannot stay inline.
     #[inline(always)]
     #[must_use]
     pub fn get_sym_fast(&self, s: &ZStr) -> Option<Option<&Value>> {
-        if let Some(&c) = s.as_bytes().first() {
-            if c <= b'9' && (c >= b'0' || c == b'-') {
-                return None;
-            }
+        let (h, bits, same) = s.sym_key_fast()?;
+        let b = self.find_str_fast_with(s, h, bits, same).ok()?;
+        if b.is_null() {
+            Some(None)
+        } else {
+            // SAFETY: a found bucket is live.
+            Some(Some(unsafe { chained_val(b) }))
         }
-        self.get_str_fast(s)
     }
 
     /// [`find_str`](Self::find_str) from bucket `i` on, whose key word is
@@ -1954,8 +1959,11 @@ impl HashTable {
         value: Value,
     ) -> Result<Option<Value>, Value> {
         if numeric_check {
-            if let Some(k) = numeric_key(s.as_bytes()) {
-                return self.insert_int_if_not_ref(k, value);
+            let c = s.first_byte_or_zero();
+            if unexpected(c <= b'9' && (c >= b'0' || c == b'-')) {
+                if let Some(k) = numeric_key(s.as_bytes()) {
+                    return self.insert_int_if_not_ref(k, value);
+                }
             }
         }
         let h = str_h(s);
@@ -6393,7 +6401,7 @@ impl ZArray {
     }
 
     #[inline(always)]
-    fn is_empty_handle(&self) -> bool {
+    pub fn is_empty_handle(&self) -> bool {
         self.0.as_ptr().addr() == EMPTY_HANDLE
     }
 

@@ -1985,18 +1985,26 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
                 free_op_leaf::<T1>(container);
                 return next(opline);
             }
-            let d_deref = zval_deref(dim);
-            if c_ty == ty::ARRAY && matches!((*d_deref).ty(), ty::LONG | ty::STRING) {
-                if let Some(a) = (*c_deref).as_array() {
-                    let lookup = match (*d_deref).kind() {
-                        php_runtime::Kind::Str(k) => {
-                            if T2 == IS_CONST {
-                                a.get_str_fast(k)
-                            } else {
-                                a.get_sym_fast(k)
-                            }
+            let d_deref = if T2 == IS_CONST {
+                dim
+            } else {
+                zval_deref(dim)
+            };
+            if c_ty == ty::ARRAY {
+                let d_ty = (*d_deref).ty();
+                if d_ty == ty::STRING || d_ty == ty::LONG {
+                    let a = &*c_deref.cast::<php_runtime::ZArray>();
+                    let lookup = if a.is_empty_handle() {
+                        Some(None)
+                    } else if d_ty == ty::STRING {
+                        let k = &*d_deref.cast::<php_runtime::ZStr>();
+                        if T2 == IS_CONST {
+                            a.get_str_fast(k)
+                        } else {
+                            a.get_sym_fast(k)
                         }
-                        _ => Some(a.get_int(ptr::read(d_deref.cast::<i64>()))),
+                    } else {
+                        Some(a.get_int(ptr::read(d_deref.cast::<i64>())))
                     };
                     if let Some(found) = lookup {
                         if let Some(v) = found {
@@ -4599,48 +4607,49 @@ unsafe fn zend_isset_isempty_dim_handler<
                 return smart_branch::<SB>(ex, opline, EMPTY);
             }
             if c_ty == ty::ARRAY {
-                let d_deref = zval_deref(dp);
-                if matches!((*d_deref).ty(), ty::LONG | ty::STRING) {
-                    if let Some(a) = (*c_deref).as_array() {
-                        let lookup = match (*d_deref).kind() {
-                            php_runtime::Kind::Int(i) => Some(a.get_int(*i)),
-                            php_runtime::Kind::Str(s) => {
-                                if T2 == IS_CONST {
-                                    a.get_str_fast(s)
-                                } else {
-                                    a.get_sym_fast(s)
+                let d_deref = if T2 == IS_CONST { dp } else { zval_deref(dp) };
+                let d_ty = (*d_deref).ty();
+                if d_ty == ty::STRING || d_ty == ty::LONG {
+                    let a = &*c_deref.cast::<php_runtime::ZArray>();
+                    let lookup = if a.is_empty_handle() {
+                        Some(None)
+                    } else if d_ty == ty::STRING {
+                        let s = &*d_deref.cast::<php_runtime::ZStr>();
+                        if T2 == IS_CONST {
+                            a.get_str_fast(s)
+                        } else {
+                            a.get_sym_fast(s)
+                        }
+                    } else {
+                        Some(a.get_int(ptr::read(d_deref.cast::<i64>())))
+                    };
+                    if let Some(v) = lookup {
+                        let r = if !EMPTY {
+                            // `isset($a[$k])`: present and not `null`.
+                            Some(match v {
+                                None => false,
+                                Some(v) => {
+                                    (*zval_deref(ptr::from_ref(v).cast_mut())).ty() != ty::NULL
                                 }
+                            })
+                        } else {
+                            match v.map(|v| (*zval_deref(ptr::from_ref(v).cast_mut())).kind()) {
+                                None | Some(php_runtime::Kind::Null) => Some(true),
+                                Some(php_runtime::Kind::Bool(b)) => Some(!*b),
+                                Some(php_runtime::Kind::Int(i)) => Some(*i == 0),
+                                Some(php_runtime::Kind::Float(f)) => Some(*f == 0.0),
+                                Some(php_runtime::Kind::Str(s)) => {
+                                    Some(s.is_empty() || s.as_bytes() == b"0")
+                                }
+                                Some(php_runtime::Kind::Array(inner)) => Some(inner.is_empty()),
+                                Some(php_runtime::Kind::Resource(_)) => Some(false),
+                                Some(_) => None,
                             }
-                            _ => None,
                         };
-                        if let Some(v) = lookup {
-                            let r = if !EMPTY {
-                                // `isset($a[$k])`: present and not `null`.
-                                Some(match v {
-                                    None => false,
-                                    Some(v) => {
-                                        (*zval_deref(ptr::from_ref(v).cast_mut())).ty() != ty::NULL
-                                    }
-                                })
-                            } else {
-                                match v.map(|v| (*zval_deref(ptr::from_ref(v).cast_mut())).kind()) {
-                                    None | Some(php_runtime::Kind::Null) => Some(true),
-                                    Some(php_runtime::Kind::Bool(b)) => Some(!*b),
-                                    Some(php_runtime::Kind::Int(i)) => Some(*i == 0),
-                                    Some(php_runtime::Kind::Float(f)) => Some(*f == 0.0),
-                                    Some(php_runtime::Kind::Str(s)) => {
-                                        Some(s.is_empty() || s.as_bytes() == b"0")
-                                    }
-                                    Some(php_runtime::Kind::Array(inner)) => Some(inner.is_empty()),
-                                    Some(php_runtime::Kind::Resource(_)) => Some(false),
-                                    Some(_) => None,
-                                }
-                            };
-                            if let Some(r) = r {
-                                free_op_leaf::<T2>(dp);
-                                free_op_leaf::<T1>(cp);
-                                return smart_branch::<SB>(ex, opline, r);
-                            }
+                        if let Some(r) = r {
+                            free_op_leaf::<T2>(dp);
+                            free_op_leaf::<T1>(cp);
+                            return smart_branch::<SB>(ex, opline, r);
                         }
                     }
                 }
@@ -16255,6 +16264,9 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                                     crate::object::data_unchecked(o).flags.get()
                                         & crate::object::oflags::GC_ROOTED
                                         != 0
+                                } else if t == ty::REFERENCE {
+                                    let r = &*cv.cast::<php_runtime::PhpRef>();
+                                    r.gc_mark() != 0 || !r.holds_collectable()
                                 } else {
                                     false
                                 }
