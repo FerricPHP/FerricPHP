@@ -623,6 +623,9 @@ const CREDITS_ALL: i64 = 0xFFFF_FFFF;
 /// `PHP_CREDITS_FULLPAGE`.
 const CREDITS_FULLPAGE: i64 = 32;
 
+/// Contributors collected from `git log` at build time (`build.rs`).
+const FERRICPHP_CONTRIBUTORS: &str = env!("FERRICPHP_CONTRIBUTORS");
+
 /// `php_print_credits()` in text mode or (`as_text` false) as HTML.
 fn credits_text(flag: i64, as_text: bool, php_version: &str) -> Vec<u8> {
     let mut p = InfoPrinter::new(as_text);
@@ -635,6 +638,12 @@ fn credits_text(flag: i64, as_text: bool, php_version: &str) -> Vec<u8> {
         "<h1>PHP Credits</h1>\n"
     });
     if flag & 1 != 0 {
+        if !as_text {
+            p.table_start();
+            p.colspan_header(1, "FerricPHP Port");
+            p.table_row(&[FERRICPHP_CONTRIBUTORS.as_bytes()]);
+            p.table_end();
+        }
         p.table_start();
         p.colspan_header(1, "PHP Group");
         p.table_row(&[b"Thies C. Arntzen, Stig Bakken, Shane Caraveo, Andi Gutmans, Rasmus Lerdorf, Sam Ruby, Sascha Schumann, Zeev Suraski, Jim Winstead, Andrei Zmievski"]);
