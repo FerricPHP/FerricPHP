@@ -76,11 +76,16 @@ pub struct Job {
     pub declined: Arc<AtomicBool>,
 }
 
-/// Output collected before it goes to the network thread: `php-fpm`'s
-/// `FastCGI` layer fills 8 KiB records the same way (`fcgi_write`), and a
-/// page of many small `echo`s would otherwise cost a handoff between
-/// threads for each one.
-const OUTPUT_RECORD: usize = 8 << 10;
+/// Initial capacity of a request's output buffer: kept at 8 KiB so small
+/// responses do not over-allocate memory, while larger responses grow lazily
+/// up to [`OUTPUT_RECORD`] before handing off a chunk to the network thread.
+const OUTPUT_INITIAL_CAP: usize = 8 << 10;
+
+/// Output collected before it goes to the network thread: 128 KiB lets
+/// medium-to-large responses (e.g. JSON payloads) travel in a single chunk
+/// instead of many 8 KiB handoffs, while [`OUTPUT_INITIAL_CAP`] keeps small
+/// responses lean.
+const OUTPUT_RECORD: usize = 128 << 10;
 
 /// The request's output channel as the SAPI layer writes to it. The PHP
 /// thread closes it when the request is done ([`Channel::close`]): the
@@ -107,7 +112,7 @@ impl Channel {
         Channel {
             tx: RefCell::new(Some(tx)),
             gone: Cell::new(false),
-            pending: RefCell::new(Vec::with_capacity(OUTPUT_RECORD)),
+            pending: RefCell::new(Vec::with_capacity(OUTPUT_INITIAL_CAP)),
             sent: Cell::new(false),
         }
     }
@@ -116,7 +121,7 @@ impl Channel {
     /// channel is bounded); fails once the network side dropped the
     /// response.
     fn send_pending(&self) -> bool {
-        self.send_pending_with(Vec::with_capacity(OUTPUT_RECORD))
+        self.send_pending_with(Vec::with_capacity(OUTPUT_INITIAL_CAP))
     }
 
     /// [`Channel::send_pending`], leaving `next` as the buffer the output
@@ -854,14 +859,33 @@ mod tests {
         assert!(ch.stdout(b"<p>"));
         assert!(ch.flush());
         assert!(
-            ch.pending.borrow().capacity() >= OUTPUT_RECORD,
+            ch.pending.borrow().capacity() >= OUTPUT_INITIAL_CAP,
             "a flush keeps a buffer for the output that follows"
+        );
+        assert!(
+            ch.pending.borrow().capacity() < OUTPUT_RECORD,
+            "small responses do not eagerly pre-allocate the full 128 KiB record"
         );
         assert!(ch.stdout(b"</p>"));
         ch.close();
         assert_eq!(&rx.try_recv().unwrap()[..], b"<p>");
         assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
         assert_eq!(ch.pending.borrow().capacity(), 0);
+    }
+
+    #[test]
+    fn medium_response_goes_in_a_single_chunk() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        let payload = vec![b'j'; 68 << 10];
+        assert!(ch.stdout(&payload));
+        assert!(
+            rx.try_recv().is_err(),
+            "68 KiB stays buffered under 128 KiB OUTPUT_RECORD until close"
+        );
+        ch.close();
+        assert_eq!(rx.try_recv().unwrap().len(), 68 << 10);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

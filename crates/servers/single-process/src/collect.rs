@@ -20,7 +20,9 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 /// The largest response sent with a length of its own making when the
 /// script has ended; bigger ones stream chunked (HTTP/1.1, HTTP/2).
-pub const SMALL_BODY: usize = 64 << 10;
+/// Matches `php::OUTPUT_RECORD` (128 KiB) so responses up to 128 KiB arrive
+/// in one record and go out with `Content-Length` without an extra copy.
+pub const SMALL_BODY: usize = 128 << 10;
 
 /// How long an empty, still open channel is polled for its sender to drop,
 /// before the script is taken to be running on.
