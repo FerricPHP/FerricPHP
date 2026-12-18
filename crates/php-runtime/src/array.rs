@@ -823,11 +823,11 @@ unsafe fn dup_packed_elements(
         ptr::copy_nonoverlapping(src, dst, n * 16);
         let end = src.add(n * 16);
         let mut s = src;
-        let mut d = dst;
         while s != end {
-            let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-            if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, source) {
+            if *s.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                if unexpected(*s.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
+                    && dup_value_ref(dst.add(s as usize - src as usize), source)
+                {
                     // Unwrapped lone reference already copied its target.
                 } else {
                     let rc = s.cast::<*mut u32>().read();
@@ -835,7 +835,6 @@ unsafe fn dup_packed_elements(
                 }
             }
             s = s.add(16);
-            d = d.add(16);
         }
     }
 }
@@ -854,12 +853,12 @@ unsafe fn dup_hash_counts<const STR_KEYS: bool>(
     unsafe {
         let end = src.add(n * 32);
         let mut s = src;
-        let mut d = dst;
         while s != end {
-            let ti = s.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-            if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
-                if unexpected((ti as u8) == ty::REFERENCE) && dup_value_ref(d, source) {
-                    // Unwrapped lone reference already copied its target into `d`.
+            if *s.add(crate::value::TYPE_FLAGS_OFFSET) != 0 {
+                if unexpected(*s.add(crate::value::TYPE_OFFSET) == ty::REFERENCE)
+                    && dup_value_ref(dst.add(s as usize - src as usize), source)
+                {
+                    // Unwrapped lone reference already copied its target into `dst`.
                 } else {
                     let rc = s.cast::<*mut u32>().read();
                     *rc = (*rc).wrapping_add(1);
@@ -873,7 +872,6 @@ unsafe fn dup_hash_counts<const STR_KEYS: bool>(
                 }
             }
             s = s.add(32);
-            d = d.add(32);
         }
     }
 }
@@ -7207,38 +7205,35 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
     // SAFETY: the caller's. Every refcounted handle's heap block starts with
     // its 32-bit refcount at offset 0.
     unsafe {
-        let ti = slot.add(crate::value::TYPE_OFFSET).cast::<u32>().read();
-        if ti & ((crate::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+        let flags = *slot.add(crate::value::TYPE_FLAGS_OFFSET);
+        if flags != 0 {
             let rc = slot.cast::<*mut u32>().read();
-            let c = *rc;
-            if c == 1 {
-                let t = ti as u8;
+            let n = (*rc).wrapping_sub(1);
+            *rc = n;
+            if n == 0 {
+                let t = *slot.add(crate::value::TYPE_OFFSET);
                 if t == ty::STRING {
                     crate::string::free_block(rc.cast());
                 } else if t == ty::ARRAY {
                     H::on_array_visit();
-                    let ptr = NonNull::new_unchecked(rc.cast::<ArrBox>());
-                    (*ptr.as_ptr()).count.set(0);
-                    free_array_with::<H>(ptr);
+                    free_array_with::<H>(NonNull::new_unchecked(rc.cast::<ArrBox>()));
                 } else {
-                    release_slot_last_other::<H>(slot);
+                    release_slot_last_other::<H>(slot, rc);
                 }
-            } else {
-                *rc = c - 1;
-                if ti & ((crate::value::IS_TYPE_COLLECTABLE as u32) << 8) != 0 {
-                    if (ti as u8) == ty::ARRAY {
-                        H::on_array_visit();
-                        if H::BUFFER_ARRAY_ROOTS {
-                            let arr = rc.cast::<ArrBox>();
-                            if (*arr).table.count != 0
-                                && unexpected((*arr).gc.get() & !WATCHED == 0)
-                            {
-                                release_slot_shared_array(NonNull::new_unchecked(arr));
-                            }
+            } else if flags & crate::value::IS_TYPE_COLLECTABLE != 0 {
+                if *slot.add(crate::value::TYPE_OFFSET) == ty::ARRAY {
+                    H::on_array_visit();
+                    if H::BUFFER_ARRAY_ROOTS {
+                        let arr = rc.cast::<ArrBox>();
+                        if (*arr).table.count != 0
+                            && ((*arr).table.flags & IMMUTABLE_LEAF) == 0
+                            && unexpected((*arr).gc.get() & !WATCHED == 0)
+                        {
+                            release_slot_shared_array(NonNull::new_unchecked(arr));
                         }
-                    } else {
-                        release_slot_shared_other::<H>(slot);
                     }
+                } else {
+                    release_slot_shared_other::<H>(slot);
                 }
             }
         }
@@ -7275,9 +7270,11 @@ unsafe fn release_slot_shared_other<H: ElementRelease>(slot: *mut u8) {
 /// handle went (object, reference, or resource).
 #[cold]
 #[inline(never)]
-unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8) {
-    // SAFETY: `slot` holds a refcounted value with refcount == 1.
+unsafe fn release_slot_last_other<H: ElementRelease>(slot: *mut u8, rc: *mut u32) {
+    // SAFETY: `slot` holds a refcounted value whose refcount just reached 0;
+    // restore to 1 so typed `Drop`/`release_*` observes the last handle.
     unsafe {
+        *rc = 1;
         match *slot.add(crate::value::TYPE_OFFSET) {
             ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
             ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
@@ -7341,15 +7338,12 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
                         while bk != end {
                             release_slot::<H>(bk);
                             let kw = *b_key(bk.cast());
-                            if kw & 3 == 0 {
-                                if kw != 0 {
-                                    let rc = kw as *mut u32;
-                                    let c = *rc;
-                                    if unexpected(c == 1) {
-                                        crate::string::free_block(rc.cast());
-                                    } else {
-                                        *rc = c - 1;
-                                    }
+                            if kw != 0 && (kw & 3) == 0 {
+                                let rc = kw as *mut u32;
+                                let c = (*rc).wrapping_sub(1);
+                                *rc = c;
+                                if unexpected(c == 0) {
+                                    crate::string::free_block(rc.cast());
                                 }
                             }
                             bk = bk.add(32);

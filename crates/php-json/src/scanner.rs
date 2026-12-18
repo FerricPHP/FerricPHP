@@ -73,8 +73,6 @@ pub(crate) struct Scanner<'a> {
     cursor: usize,
     /// Start of the current (last scanned) token.
     token: usize,
-    line: u64,
-    line_start: usize,
     options: i64,
     /// Whether string contents are discarded (`json_validate`).
     validate: bool,
@@ -148,9 +146,9 @@ impl StrOut for ZStrBuilder {
     }
     #[inline]
     fn code_point(&mut self, cp: u32) {
-        let mut buf = Vec::with_capacity(4);
-        push_utf8(&mut buf, cp);
-        self.push_bytes(&buf);
+        let mut buf = [0u8; 4];
+        let n = encode_utf8(cp, &mut buf);
+        self.push_bytes(&buf[..n]);
     }
 }
 
@@ -214,6 +212,29 @@ fn push_utf8(out: &mut Vec<u8>, cp: u32) {
     }
 }
 
+#[inline]
+fn encode_utf8(cp: u32, buf: &mut [u8; 4]) -> usize {
+    if cp < 0x80 {
+        buf[0] = cp as u8;
+        1
+    } else if cp < 0x800 {
+        buf[0] = (0xC0 | (cp >> 6)) as u8;
+        buf[1] = (0x80 | (cp & 0x3F)) as u8;
+        2
+    } else if cp < 0x10000 {
+        buf[0] = (0xE0 | (cp >> 12)) as u8;
+        buf[1] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
+        buf[2] = (0x80 | (cp & 0x3F)) as u8;
+        3
+    } else {
+        buf[0] = (0xF0 | (cp >> 18)) as u8;
+        buf[1] = (0x80 | ((cp >> 12) & 0x3F)) as u8;
+        buf[2] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
+        buf[3] = (0x80 | (cp & 0x3F)) as u8;
+        4
+    }
+}
+
 impl<'a> Scanner<'a> {
     /// `php_json_scanner_init`.
     pub(crate) fn new(input: &'a [u8], options: i64, validate: bool) -> Self {
@@ -221,24 +242,29 @@ impl<'a> Scanner<'a> {
             input,
             cursor: 0,
             token: 0,
-            line: 1,
-            line_start: 0,
             options,
             validate,
             pending: PendingStr::default(),
         }
     }
 
-    /// The current line (1-based).
+    /// The current line (1-based), computed lazily on error.
+    #[cold]
     pub(crate) fn line(&self) -> u64 {
-        self.line
+        1 + self.input[..self.token]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count() as u64
     }
 
     /// `php_json_compute_error_column`: the 1-based column of the last token,
-    /// counting UTF-8 characters (continuation bytes are folded).
+    /// counting UTF-8 characters (continuation bytes are folded), computed
+    /// lazily on error.
+    #[cold]
     pub(crate) fn column(&self) -> u64 {
-        let start = self.line_start.min(self.token);
-        let n = self.input[start..self.token]
+        let prefix = &self.input[..self.token];
+        let start = prefix.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let n = prefix[start..]
             .iter()
             .filter(|&&b| b & 0xC0 != 0x80)
             .count();
@@ -247,75 +273,72 @@ impl<'a> Scanner<'a> {
 
     /// `php_json_scan`: returns the next token.
     pub(crate) fn scan(&mut self) -> Token {
+        const WS_MASK: u64 =
+            (1u64 << b' ') | (1u64 << b'\t') | (1u64 << b'\r') | (1u64 << b'\n');
         let s = self.input;
         let len = s.len();
         let mut p = self.cursor;
-        loop {
-            // Fast-skip ASCII whitespace in a local register before dispatching.
-            while p < len {
-                match s[p] {
-                    b' ' | b'\t' | b'\r' => p += 1,
-                    b'\n' => {
-                        p += 1;
-                        self.line += 1;
-                        self.line_start = p;
-                    }
-                    _ => break,
-                }
+        // Fast-skip ASCII whitespace (` `, `\t`, `\r`, `\n`) without line tracking.
+        while p < len {
+            let b = s[p];
+            if b <= b' ' && (WS_MASK & (1u64 << b)) != 0 {
+                p += 1;
+            } else {
+                break;
             }
-            self.cursor = p;
-            self.token = p;
-            if p >= len {
-                // The terminating NUL of the zend_string, read past the limit.
-                return Token::Eoi;
+        }
+        self.cursor = p;
+        self.token = p;
+        if p >= len {
+            // The terminating NUL of the zend_string, read past the limit.
+            return Token::Eoi;
+        }
+        let c = s[p];
+        match c {
+            b'{' => self.single(Token::LBrace),
+            b'}' => self.single(Token::RBrace),
+            b'[' => self.single(Token::LBracket),
+            b']' => self.single(Token::RBracket),
+            b':' => self.single(Token::Colon),
+            b',' => self.single(Token::Comma),
+            b'n' if self.input[self.cursor..].starts_with(b"null") => {
+                self.cursor += 4;
+                Token::Null
             }
-            let c = s[p];
-            match c {
-                b'{' => return self.single(Token::LBrace),
-                b'}' => return self.single(Token::RBrace),
-                b'[' => return self.single(Token::LBracket),
-                b']' => return self.single(Token::RBracket),
-                b':' => return self.single(Token::Colon),
-                b',' => return self.single(Token::Comma),
-                b'n' if self.input[self.cursor..].starts_with(b"null") => {
-                    self.cursor += 4;
-                    return Token::Null;
+            b't' if self.input[self.cursor..].starts_with(b"true") => {
+                self.cursor += 4;
+                Token::True
+            }
+            b'f' if self.input[self.cursor..].starts_with(b"false") => {
+                self.cursor += 5;
+                Token::False
+            }
+            b'-' | b'0'..=b'9' => {
+                if let Some(tok) = self.number() {
+                    return tok;
                 }
-                b't' if self.input[self.cursor..].starts_with(b"true") => {
-                    self.cursor += 4;
-                    return Token::True;
-                }
-                b'f' if self.input[self.cursor..].starts_with(b"false") => {
-                    self.cursor += 5;
-                    return Token::False;
-                }
-                b'-' | b'0'..=b'9' => {
-                    if let Some(tok) = self.number() {
-                        return tok;
-                    }
-                    // A lone '-' is matched by the UTF8 rule.
+                // A lone '-' is matched by the UTF8 rule.
+                self.cursor += 1;
+                Token::Error(ErrorCode::Syntax)
+            }
+            b'"' => {
+                self.cursor += 1;
+                self.string()
+            }
+            0x00..=0x1F => {
+                // A NUL before the end of input or another control char.
+                self.cursor += 1;
+                Token::Error(ErrorCode::CtrlChar)
+            }
+            _ => {
+                // Any other valid UTF-8 character is a syntax error, an
+                // invalid byte a UTF-8 error.
+                if let Some(n) = utf8_sequence_len(&self.input[self.cursor..]) {
+                    self.cursor += n;
+                    Token::Error(ErrorCode::Syntax)
+                } else {
                     self.cursor += 1;
-                    return Token::Error(ErrorCode::Syntax);
-                }
-                b'"' => {
-                    self.cursor += 1;
-                    return self.string();
-                }
-                0x00..=0x1F => {
-                    // A NUL before the end of input or another control char.
-                    self.cursor += 1;
-                    return Token::Error(ErrorCode::CtrlChar);
-                }
-                _ => {
-                    // Any other valid UTF-8 character is a syntax error, an
-                    // invalid byte a UTF-8 error.
-                    return if let Some(n) = utf8_sequence_len(&self.input[self.cursor..]) {
-                        self.cursor += n;
-                        Token::Error(ErrorCode::Syntax)
-                    } else {
-                        self.cursor += 1;
-                        Token::Error(ErrorCode::Utf8)
-                    };
+                    Token::Error(ErrorCode::Utf8)
                 }
             }
         }
@@ -430,7 +453,12 @@ impl<'a> Scanner<'a> {
             let has_q = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
             let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
             let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
-            if (hi | ctrl | has_q | has_bs) != 0 {
+            let mask = hi | ctrl | has_q | has_bs;
+            if mask != 0 {
+                #[cfg(target_endian = "little")]
+                {
+                    p += (mask.trailing_zeros() >> 3) as usize;
+                }
                 break;
             }
             p += 8;

@@ -299,9 +299,13 @@ static CHUNK_MAP: [AtomicU64; MAP_WORDS] = [const { AtomicU64::new(0) }; MAP_WOR
 #[inline]
 pub fn is_heap_block(p: *const u8) -> bool {
     let chunk = p.addr() >> CHUNK_SHIFT;
-    CHUNK_MAP
-        .get(chunk >> 6)
-        .is_some_and(|w| w.load(Relaxed) & (1u64 << (chunk & 63)) != 0)
+    let word_idx = chunk >> 6;
+    if word_idx >= MAP_WORDS {
+        std::hint::cold_path();
+        return false;
+    }
+    // SAFETY: `word_idx < MAP_WORDS`.
+    unsafe { CHUNK_MAP.get_unchecked(word_idx) }.load(Relaxed) & (1u64 << (chunk & 63)) != 0
 }
 
 /// The allocator whose heap holds the heap block `p`, as its chunk's
