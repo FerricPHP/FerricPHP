@@ -220,13 +220,40 @@ async fn serve_io<I>(
     let _ = conn.await;
 }
 
-/// The error response for `status`: the HTML page `php -S` sends
+/// The error response for `status`: if `--error-page` names a static file
+/// under the document root that exists, serves that file with `status`;
+/// otherwise sends the HTML page `php -S` sends
 /// (`php_cli_server_send_error_page`), with its `Content-Type` and
-/// `X-Powered-By`, and `Allow` on a 405. A HEAD request gets the head only
-/// and a `Content-Length` of 0, as `php -S` sends it. `php -S` has no page
-/// for the statuses only this server sends (408, 412, 502, 503): they use
-/// the same page with a message of their own.
+/// `X-Powered-By`, and `Allow` on a 405. A HEAD request gets the head only.
 fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) -> Response<Body> {
+    if let Some(rel) = cfg.error_page.as_deref() {
+        if !route::is_php(rel) {
+            let file = cfg.document_root.join(rel);
+            if let Ok(bytes) = std::fs::read(&file) {
+                let len = bytes.len() as u64;
+                let body = if req.method == HttpMethod::HEAD {
+                    Bytes::new()
+                } else {
+                    Bytes::from(bytes)
+                };
+                let mut r = Response::new(Full::new(body).boxed());
+                *r.status_mut() = status;
+                let h = r.headers_mut();
+                h.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(crate::statics::mime_of(&file)),
+                );
+                h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+                if let Some(v) = powered_by() {
+                    h.insert(HeaderName::from_static("x-powered-by"), v);
+                }
+                if status == StatusCode::METHOD_NOT_ALLOWED {
+                    h.insert(header::ALLOW, HeaderValue::from_static(allow_header()));
+                }
+                return r;
+            }
+        }
+    }
     let body = if req.method == HttpMethod::HEAD {
         Bytes::new()
     } else {
@@ -251,20 +278,57 @@ fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) 
         h.insert(HeaderName::from_static("x-powered-by"), v);
     }
     if status == StatusCode::METHOD_NOT_ALLOWED {
-        h.insert(header::ALLOW, HeaderValue::from_static(allow_header(cfg)));
+        h.insert(header::ALLOW, HeaderValue::from_static(allow_header()));
     }
     r
 }
 
-/// The `Allow` of a 405 for a static file: `php -S`'s list with
-/// `--walk-paths`, which serves a file for every method but DELETE, PUT
-/// and PATCH; GET and HEAD without it.
-fn allow_header(cfg: &Config) -> &'static str {
-    if cfg.walk {
-        "GET, HEAD, POST"
-    } else {
-        "GET, HEAD"
+/// Async error helper that also executes a `.php` `--error-page` script when
+/// configured, preserving the error `status` unless PHP overrides it.
+async fn error_response_async(
+    state: &State,
+    conn: &ConnVars,
+    status: StatusCode,
+    req: &http::request::Parts,
+    incoming: Option<Incoming>,
+) -> Response<Body> {
+    if let (Some(rel), Some(incoming)) = (state.cfg.error_page.as_deref(), incoming) {
+        if route::is_php(rel) {
+            let file = state.cfg.document_root.join(rel);
+            if file.is_file() {
+                let target = Target::Script {
+                    filename: file,
+                    name: format!("/{rel}"),
+                    path_info: None,
+                };
+                let call = Call {
+                    conn,
+                    document_uri: req.uri.path(),
+                    target: &target,
+                    is_static: false,
+                };
+                if let Some(mut resp) = serve_php(state, &call, req, incoming).await {
+                    if resp.status() == StatusCode::OK {
+                        *resp.status_mut() = status;
+                    }
+                    if status == StatusCode::METHOD_NOT_ALLOWED
+                        && !resp.headers().contains_key(header::ALLOW)
+                    {
+                        resp.headers_mut()
+                            .insert(header::ALLOW, HeaderValue::from_static(allow_header()));
+                    }
+                    return resp;
+                }
+            }
+        }
     }
+    error_response(status, req, &state.cfg)
+}
+
+/// The `Allow` of a 405 for a static file: static files allow GET, HEAD and
+/// POST, refusing DELETE, PUT and PATCH.
+const fn allow_header() -> &'static str {
+    "GET, HEAD, POST"
 }
 
 /// What a request is dispatched with.
@@ -315,24 +379,30 @@ async fn handle(
         }
     }
     let Some(path) = route::percent_decode(parts.uri.path()) else {
-        return Ok(error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg));
+        return Ok(
+            error_response_async(&state, &conn, StatusCode::BAD_REQUEST, &parts, Some(incoming))
+                .await,
+        );
     };
-    // `php -S`'s mapping of the path (`--walk-paths`, and with a router).
+    // With `--router`, resolve as `php -S` does; otherwise resolve directly
+    // with the zero-stat static cache fast path and `--index-page` / `--index-files`.
     let walked = state
         .cfg
-        .walk
+        .router
+        .is_some()
         .then(|| route::walk(&state.cfg.document_root, parts.uri.path()));
     let target = match &walked {
         Some(w) => route::walked_target(w),
         None => route::resolve_with(
             &state.cfg.document_root,
             &path,
-            state.cfg.front_controller.as_deref(),
+            state.cfg.index_page.as_deref(),
+            &state.cfg.index_files,
             |file| state.statics.is_fresh_file(file),
         ),
     };
     let target = match target {
-        // In worker mode the worker is the front controller: a path that
+        // In worker mode the worker is the index script: a path that
         // is no file is the application's.
         Target::NotFound if state.cfg.worker.is_some() => Target::Script {
             filename: state.cfg.worker.clone().unwrap_or_default(),
@@ -344,7 +414,14 @@ async fn handle(
     if let (Some(router), Some(walked)) = (state.cfg.router_arg.as_ref(), &walked) {
         // The router runs for every request, whatever the path maps to.
         if target == Target::BadRequest {
-            return Ok(error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg));
+            return Ok(error_response_async(
+                &state,
+                &conn,
+                StatusCode::BAD_REQUEST,
+                &parts,
+                Some(incoming),
+            )
+            .await);
         }
         let script = router_target(&target, walked, router);
         let call = Call {
@@ -358,12 +435,18 @@ async fn handle(
             (Some(response), _) => response,
             // The router declined: `php -S` serves the file, or answers 404.
             (None, Target::Static(file)) => serve_static(&state, &registry, &parts, &file).await,
-            (None, _) => error_response(StatusCode::NOT_FOUND, &parts, &state.cfg),
+            (None, _) => error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, None).await,
         });
     }
     Ok(match target {
-        Target::BadRequest => error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg),
-        Target::NotFound => error_response(StatusCode::NOT_FOUND, &parts, &state.cfg),
+        Target::BadRequest => {
+            error_response_async(&state, &conn, StatusCode::BAD_REQUEST, &parts, Some(incoming))
+                .await
+        }
+        Target::NotFound => {
+            error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, Some(incoming))
+                .await
+        }
         Target::Static(file) => serve_static(&state, &registry, &parts, &file).await,
         Target::Script { .. } => {
             let call = Call {
@@ -441,13 +524,8 @@ async fn serve_static(
     file: &Path,
 ) -> Response<Body> {
     let get_like = req.method == HttpMethod::GET || req.method == HttpMethod::HEAD;
-    // `php -S` refuses DELETE, PUT and PATCH only, and serves the file for
-    // the rest; otherwise only GET and HEAD are static requests.
-    let allowed = if state.cfg.walk {
-        !matches!(req.method.as_str(), "DELETE" | "PUT" | "PATCH")
-    } else {
-        get_like
-    };
+    // Refuse DELETE, PUT and PATCH on static files; serve GET, HEAD, POST.
+    let allowed = !matches!(req.method.as_str(), "DELETE" | "PUT" | "PATCH");
     if !allowed {
         return error_response(StatusCode::METHOD_NOT_ALLOWED, req, &state.cfg);
     }
@@ -970,12 +1048,40 @@ mod tests {
 
     #[test]
     fn a_405_lists_what_is_allowed() {
-        let mut cfg = Config::default();
-        let r = error_response(StatusCode::METHOD_NOT_ALLOWED, &parts("DELETE", "/x"), &cfg);
-        assert_eq!(r.headers()[header::ALLOW], "GET, HEAD");
-        cfg.walk = true;
+        let cfg = Config::default();
         let r = error_response(StatusCode::METHOD_NOT_ALLOWED, &parts("DELETE", "/x"), &cfg);
         assert_eq!(r.headers()[header::ALLOW], "GET, HEAD, POST");
+    }
+
+    #[test]
+    fn custom_error_page_is_served_from_docroot() {
+        let root =
+            std::env::temp_dir().join(format!("php-server-errpage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("404.html"), "<h1>Custom 404</h1>").unwrap();
+        let mut cfg = Config {
+            document_root: root.clone(),
+            error_page: Some("404.html".to_string()),
+            ..Config::default()
+        };
+        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/missing"), &cfg);
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "text/html");
+        assert_eq!(
+            String::from_utf8(body_of(r)).unwrap_or_default(),
+            "<h1>Custom 404</h1>"
+        );
+        // Missing error page falls back to the built-in error page.
+        cfg.error_page = Some("no-such-error.html".to_string());
+        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/missing"), &cfg);
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert!(
+            String::from_utf8(body_of(r))
+                .unwrap_or_default()
+                .contains("<title>404 Not Found</title>")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A router request is named as `php -S` names it (compared with

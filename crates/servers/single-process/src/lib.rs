@@ -33,11 +33,9 @@
 //!   sockets, uploads beyond the body limit, `request_terminate_timeout`,
 //!   config reload, php.ini. SIGINT and SIGTERM shut down gracefully
 //!   (`--grace`).
-//! - `php -S` request handling (`--router SCRIPT`, `--walk-paths`): the
-//!   path is walked up to the nearest file or directory (its `index.php` or
-//!   `index.html`) as `php -S` does (`php_cli_server_request_translate_vpath`),
-//!   and a router script runs for every request; its `return false` serves
-//!   the static file, or runs the PHP script, as `php -S` does.
+//! - `php -S` router script handling (`--router SCRIPT`): runs the router
+//!   script for every request; its `return false` serves the static file, or
+//!   runs the PHP script, as `php -S` does.
 //! - Step 3 (static files): an in-memory cache validated by size and
 //!   modification time, `ETag`, `Last-Modified`, the preconditions of
 //!   RFC 9110 (`If-Match`, `If-Unmodified-Since`: 412; `If-None-Match`,

@@ -16,16 +16,16 @@ usage: php-server [options]
   -l, --listen ADDR:PORT    address to listen on (default 127.0.0.1:8080)
   -t, --docroot DIR         document root (default: the current directory)
   -d NAME=VALUE             an INI setting (repeatable)
-      --front-controller F  script for paths that are no file (default index.php;
+      --index-page F        script for paths that are no file (default index.php;
                             'none' answers 404 instead)
+      --index-files LIST    comma-separated directory index files tried in order
+                            (default index.php,index.html)
+      --error-page FILE     file under the document root to serve on error
+                            responses (e.g. 404.html or 404.php; default:
+                            built-in error page)
       --router SCRIPT       router script, run for every request as `php -S SCRIPT`
                             does; `return false` serves the static file (or runs
-                            the requested PHP script). Implies --walk-paths;
-                            not with --worker
-      --walk-paths          resolve paths as `php -S` does: a missing path walks
-                            up to the nearest file or directory (its index.php or
-                            index.html) with the rest as PATH_INFO; no front
-                            controller
+                            the requested PHP script); not with --worker
       --php-threads N       PHP threads, one VM each (default 8)
       --worker FILE         worker mode: FILE (under the document root, or
                             absolute) boots the application once per PHP
@@ -87,15 +87,16 @@ pub struct Config {
     pub document_root: PathBuf,
     /// The script, relative to the document root, for a path that is no
     /// file (`try_files $uri /index.php` in an nginx site); `None` for 404.
-    pub front_controller: Option<String>,
+    pub index_page: Option<String>,
+    /// Ordered directory index filenames (default `index.php`, `index.html`).
+    pub index_files: Vec<String>,
+    /// Custom error page relative to the document root (`--error-page`).
+    pub error_page: Option<String>,
     /// The router script, absolute (`--router`): runs for every request.
     pub router: Option<PathBuf>,
     /// The router as given on the command line: `php -S` reports it as
     /// `SCRIPT_FILENAME` for a request the router handles but no file maps to.
     pub router_arg: Option<PathBuf>,
-    /// Paths resolve as `php -S` resolves them (`--walk-paths`, and with a
-    /// router): the front controller is not used.
-    pub walk: bool,
     /// The PHP threads, each with its own VM and allocator.
     pub php_threads: usize,
     /// Worker mode's script, absolute (`--worker`).
@@ -174,10 +175,11 @@ impl Default for Config {
         Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             document_root: PathBuf::from("."),
-            front_controller: Some("index.php".to_string()),
+            index_page: Some("index.php".to_string()),
+            index_files: vec!["index.php".to_string(), "index.html".to_string()],
+            error_page: None,
             router: None,
             router_arg: None,
-            walk: false,
             php_threads: default_php_threads(),
             worker: None,
             max_requests: 0,
@@ -213,8 +215,22 @@ impl Config {
     pub fn from_args(args: &[OsString]) -> Result<Parsed, String> {
         let mut cfg = Config::default();
         let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
-        while let Some(arg) = it.next() {
-            let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+        while let Some(raw_arg) = it.next() {
+            let (arg, mut inline_val) = if raw_arg.starts_with("--") {
+                match raw_arg.split_once('=') {
+                    Some((k, v)) => (k.to_string(), Some(v.to_string())),
+                    None => (raw_arg, None),
+                }
+            } else {
+                (raw_arg, None)
+            };
+            let mut value = |name: &str| {
+                if let Some(v) = inline_val.take() {
+                    Ok(v)
+                } else {
+                    it.next().ok_or_else(|| format!("{name} needs a value"))
+                }
+            };
             match arg.as_str() {
                 "-h" | "--help" => return Ok(Parsed::Help),
                 "-l" | "--listen" => {
@@ -227,12 +243,34 @@ impl Config {
                     let (k, val) = v.split_once('=').unwrap_or((v.as_str(), "1"));
                     cfg.ini.push((k.to_string(), val.to_string()));
                 }
-                "--front-controller" => {
+                "--index-page" => {
                     let v = value(&arg)?;
-                    cfg.front_controller = (v != "none").then_some(v);
+                    cfg.index_page = (v != "none").then_some(v);
+                }
+                "--index-files" => {
+                    let v = value(&arg)?;
+                    let files: Vec<String> = v
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if files.is_empty() {
+                        return Err(format!("{arg} needs at least one filename"));
+                    }
+                    cfg.index_files = files;
+                }
+                "--error-page" => {
+                    let v = value(&arg)?;
+                    let trimmed = v.trim_start_matches('/');
+                    if trimmed.is_empty()
+                        || crate::route::clean_relative(trimmed).is_none()
+                    {
+                        return Err(format!("invalid {arg}: {v}"));
+                    }
+                    cfg.error_page = Some(trimmed.to_string());
                 }
                 "--router" => cfg.router = Some(PathBuf::from(value(&arg)?)),
-                "--walk-paths" => cfg.walk = true,
                 "--php-threads" => cfg.php_threads = count(&arg, &value(&arg)?)?,
                 "--worker" => cfg.worker = Some(PathBuf::from(value(&arg)?)),
                 "--max-requests" => {
@@ -298,6 +336,9 @@ impl Config {
                     }
                 }
             }
+            if let Some(extra) = inline_val {
+                return Err(format!("{arg} does not take a value (got {extra})"));
+            }
         }
         cfg.document_root = std::fs::canonicalize(&cfg.document_root)
             .map_err(|e| format!("document root {}: {e}", cfg.document_root.to_string_lossy()))?;
@@ -327,7 +368,6 @@ impl Config {
             }
             cfg.router = Some(canonical);
             cfg.router_arg = Some(r);
-            cfg.walk = true;
         }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
         cfg.tls.validate()?;
@@ -389,8 +429,10 @@ mod tests {
             "display_errors",
             "--queue",
             "8",
-            "--front-controller",
+            "--index-page",
             "none",
+            "--index-files=home.php,home.html",
+            "--error-page=404.html",
             "--static-cache",
             "1000",
         ])) else {
@@ -406,18 +448,19 @@ mod tests {
             ]
         );
         assert_eq!(cfg.queue, 8);
-        assert_eq!(cfg.front_controller, None);
+        assert_eq!(cfg.index_page, None);
+        assert_eq!(cfg.index_files, vec!["home.php", "home.html"]);
+        assert_eq!(cfg.error_page.as_deref(), Some("404.html"));
         assert_eq!(cfg.static_cache, 1000);
         assert_eq!(cfg.worker, None);
         assert_eq!(cfg.max_requests, 0);
         assert_eq!(cfg.static_max, 16 << 20);
         assert_eq!(cfg.router, None);
-        assert!(!cfg.walk);
         assert_eq!(cfg.body_timeout, 30);
     }
 
     #[test]
-    fn a_router_implies_php_s_path_walking() {
+    fn router_and_removed_flags_are_validated() {
         let script =
             std::env::temp_dir().join(format!("php-server-router-{}.php", std::process::id()));
         std::fs::write(&script, "<?php return false;").unwrap();
@@ -429,12 +472,11 @@ mod tests {
         };
         assert_eq!(cfg.router, std::fs::canonicalize(&script).ok());
         assert_eq!(cfg.router_arg.as_deref(), Some(script.as_path()));
-        assert!(cfg.walk);
         assert_eq!(cfg.body_timeout, 5);
-        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&["--walk-paths"])) else {
-            panic!("not parsed");
-        };
-        assert!(cfg.walk && cfg.router.is_none());
+        assert!(Config::from_args(&args(&["--walk-paths"])).is_err());
+        assert!(Config::from_args(&args(&["--front-controller", "index.php"])).is_err());
+        assert!(Config::from_args(&args(&["--error-page=../secret"])).is_err());
+        assert!(Config::from_args(&args(&["--index-files="])).is_err());
         assert!(
             Config::from_args(&args(&["--router", &script_arg, "--worker", &script_arg])).is_err()
         );

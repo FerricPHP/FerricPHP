@@ -137,6 +137,8 @@ check "static: Accept-Ranges" bytes "$(header accept-ranges "$BASE/a.txt")"
 check "static: HEAD 200" 200 "$(code -I "$BASE/a.txt")"
 check "static: HEAD Content-Length" 100 "$(header content-length -I "$BASE/a.txt")"
 check "static: empty file" 200 "$(code "$BASE/empty.txt")"
+check "static: POST 200" 200 "$(code -X POST -d x "$BASE/a.txt")"
+check "static: trailing path 404" 404 "$(code "$BASE/a.txt/foo")"
 ETAG=$(header etag "$BASE/a.txt")
 LASTMOD=$(header last-modified "$BASE/a.txt")
 if [ -n "$ETAG" ]; then pass "static: ETag sent ($ETAG)"; else fail "static: ETag sent"; fi

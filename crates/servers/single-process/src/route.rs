@@ -2,8 +2,8 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! What a request path is: a static file, a PHP script (with the
 //! `PATH_INFO` after it, as nginx's `fastcgi_split_path_info
-//! ^(.+\.php)(/.+)$` splits it), the front controller, or nothing; or, with
-//! `--walk-paths`, as `php -S` maps it ([`walk`]).
+//! ^(.+\.php)(/.+)$` splits it), the index page (`--index-page`), or nothing;
+//! or, with `--router`, as `php -S` maps it ([`walk`]).
 
 use php_cli_server::request::{normalize_vpath, Request};
 use std::ffi::OsString;
@@ -68,27 +68,48 @@ fn segments(path: &str) -> Option<Vec<&str>> {
     Some(out)
 }
 
+/// Normalises a relative path under the document root, returning `None` if it
+/// would escape above the root or is empty.
+#[must_use]
+pub fn clean_relative(path: &str) -> Option<PathBuf> {
+    let segs = segments(path)?;
+    if segs.is_empty() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for s in segs {
+        out.push(s);
+    }
+    Some(out)
+}
+
 /// Whether `name` is a PHP script by its extension.
-fn is_php(name: &str) -> bool {
+#[must_use]
+pub fn is_php(name: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("php"))
 }
 
+/// Default ordered directory index filenames (`index.php`, then `index.html`).
+pub const DEFAULT_INDEX_FILES: &[&str] = &["index.php", "index.html"];
+
 /// Resolves the decoded request path `path` under `root`. A directory
-/// takes its `index.php`, then its `index.html`; a path that is no file
-/// takes `front_controller` when that exists.
-pub fn resolve(root: &Path, path: &str, front_controller: Option<&str>) -> Target {
-    resolve_with(root, path, front_controller, |_| false)
+/// tries `index.php`, then `index.html`; a path that is no file
+/// takes `index_page` when that exists.
+pub fn resolve(root: &Path, path: &str, index_page: Option<&str>) -> Target {
+    resolve_with(root, path, index_page, DEFAULT_INDEX_FILES, |_| false)
 }
 
-/// [`resolve`], where `known_file` says a path is a regular file already
-/// (the static cache holds it, and its watcher vouches for it): such a
-/// path is `Static` without a `stat`.
-pub fn resolve_with(
+/// [`resolve`], where `index_files` lists the directory index filenames to try
+/// in order and `known_file` says a path is a regular file already (the static
+/// cache holds it, and its watcher vouches for it): such a path is `Static`
+/// without a `stat`.
+pub fn resolve_with<S: AsRef<str>>(
     root: &Path,
     path: &str,
-    front_controller: Option<&str>,
+    index_page: Option<&str>,
+    index_files: &[S],
     known_file: impl Fn(&Path) -> bool,
 ) -> Target {
     let Some(segs) = segments(path) else {
@@ -115,7 +136,8 @@ pub fn resolve_with(
         return Target::Static(fs);
     }
     if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
-        for index in ["index.php", "index.html"] {
+        for index in index_files {
+            let index = index.as_ref();
             let candidate = fs.join(index);
             if candidate.is_file() {
                 let mut name = format!("/{}", segs.join("/"));
@@ -135,7 +157,7 @@ pub fn resolve_with(
             }
         }
     }
-    match front_controller {
+    match index_page {
         Some(fc) if root.join(fc).is_file() => Target::Script {
             filename: root.join(fc),
             name: format!("/{}", fc.trim_start_matches('/')),
@@ -210,10 +232,10 @@ mod tests {
     fn a_known_file_is_static_without_a_stat() {
         let root = PathBuf::from("/nonexistent-php-server-root");
         let known = root.join("a/b.css");
-        let t = resolve_with(&root, "/a/b.css", None, |p| p == known);
+        let t = resolve_with(&root, "/a/b.css", None, DEFAULT_INDEX_FILES, |p| p == known);
         assert_eq!(t, Target::Static(known.clone()));
         assert_eq!(
-            resolve_with(&root, "/a/c.css", None, |p| p == known),
+            resolve_with(&root, "/a/c.css", None, DEFAULT_INDEX_FILES, |p| p == known),
             Target::NotFound
         );
     }
@@ -255,6 +277,12 @@ mod tests {
         assert_eq!(
             resolve(&root, "/blog/../info.php", None),
             script("/info.php", None)
+        );
+        // Custom --index-files list overrides the default index.php, index.html order.
+        std::fs::write(root.join("blog/home.html"), "home").unwrap();
+        assert_eq!(
+            resolve_with(&root, "/blog/", None, &["home.html", "index.html"], |_| false),
+            Target::Static(root.join("blog/home.html"))
         );
         let _ = std::fs::remove_dir_all(&root);
     }

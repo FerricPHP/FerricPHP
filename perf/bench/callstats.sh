@@ -95,7 +95,7 @@ fi
     -d memory_limit=1G -d opcache.enable_cli=1 -d zend.assertions=-1 \
     -d display_errors=0 -d log_errors=0 -d error_reporting=E_ALL \
     -d output_buffering=4096 -d date.timezone=UTC \
-    -l "127.0.0.1:$port" -t "$docroot" --walk-paths --php-threads 1) \
+    -l "127.0.0.1:$port" -t "$docroot" --php-threads 1) \
     >/dev/null 2>"$report" </dev/null &
 srv=$!
 stop() { kill -INT "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true; }

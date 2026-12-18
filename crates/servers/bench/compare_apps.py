@@ -175,7 +175,7 @@ class Server:
         if c.kind == "ours":
             nt = a.network_threads or (1 if c.n <= 2 else max(1, c.n // 4))
             p = self._spawn([a.server, "-l", f"127.0.0.1:{self.port}", "-t", self.site,
-                             "--walk-paths", "--php-threads", str(c.n), "--network-threads",
+                             "--php-threads", str(c.n), "--network-threads",
                              str(nt)] + ini)
             self._wait(self.port, p, "php-server")
         elif c.kind == "cli":

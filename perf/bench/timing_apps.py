@@ -263,7 +263,7 @@ def serve(binary, work, port, cores, log, jit=None, wrap=(), wait_s=10, ours_arg
         extra = extra + os.environ.get('APPS_OURS_SETTINGS', '').split() + list(ours_args)
     env = dict(os.environ, BUZZS_JIT='0') if (jit is False and is_ours) else None
     if is_ours:
-        flags = ['-l', f'127.0.0.1:{port}', '-t', work, '--walk-paths',
+        flags = ['-l', f'127.0.0.1:{port}', '-t', work,
                  '--php-threads', str(PHP_THREADS)]
     else:
         flags = ['-S', f'127.0.0.1:{port}']
