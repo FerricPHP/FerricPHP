@@ -269,14 +269,25 @@ pub fn not_modified_since(value: &str, modified: i64) -> bool {
 }
 
 /// Days since the epoch of a civil date (proleptic Gregorian).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
+fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
+    let y = if m <= 2 { y.checked_sub(1)? } else { y };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    era.checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)
+}
+
+/// Parses an unsigned ASCII-digit field whose length lies in `min_len..=max_len`.
+/// Rejects leading signs (`+`/`-`) and non-ASCII digits.
+fn ascii_digits(s: &str, min_len: usize, max_len: usize) -> Option<i64> {
+    if !(min_len..=max_len).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
 }
 
 /// The year of Unix time `t`.
@@ -307,22 +318,34 @@ fn month_number(name: &str) -> Option<i64> {
         .map(|i| i + 1)
 }
 
-/// `hh:mm:ss` as seconds into the day.
+/// `hh:mm:ss` as seconds into the day (RFC 9110 §5.6.7: strictly 2-digit
+/// non-negative ASCII fields).
 fn clock_seconds(s: &str) -> Option<i64> {
     let mut clock = s.split(':');
-    let hour: i64 = clock.next()?.parse().ok()?;
-    let minute: i64 = clock.next()?.parse().ok()?;
-    let second: i64 = clock.next()?.parse().ok()?;
+    let hour = ascii_digits(clock.next()?, 2, 2)?;
+    let minute = ascii_digits(clock.next()?, 2, 2)?;
+    let second = ascii_digits(clock.next()?, 2, 2)?;
     if clock.next().is_some() || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
-    Some(hour * 3600 + minute * 60 + second)
+    hour.checked_mul(3600)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)
 }
 
-/// The Unix time of a parsed date, when the day exists.
+/// The Unix time of a parsed date, when the date lies within RFC 9110's
+/// 4-digit year range (`0000..=9999`).
 fn civil_seconds(year: i64, month: i64, day: i64, clock: i64) -> Option<i64> {
-    (1..=31).contains(&day).then_some(())?;
-    Some(days_from_civil(year, month, day) * 86_400 + clock)
+    if !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=86_400).contains(&clock)
+    {
+        return None;
+    }
+    days_from_civil(year, month, day)?
+        .checked_mul(86_400)?
+        .checked_add(clock)
 }
 
 /// An HTTP date (RFC 9110 §5.6.7) as Unix seconds: the IMF-fixdate
@@ -353,9 +376,9 @@ fn parse_http_date_in(s: &str, current_year: i64) -> Option<i64> {
             return None;
         }
         let month = month_number(it.next()?)?;
-        let day: i64 = it.next()?.parse().ok()?;
+        let day = ascii_digits(it.next()?, 1, 2)?;
         let clock = clock_seconds(it.next()?)?;
-        let year: i64 = it.next()?.parse().ok()?;
+        let year = ascii_digits(it.next()?, 4, 4)?;
         if it.next().is_some() {
             return None;
         }
@@ -368,23 +391,22 @@ fn parse_http_date_in(s: &str, current_year: i64) -> Option<i64> {
     if let Some((day, rest)) = date.split_once('-') {
         // rfc850-date: `06-Nov-94 08:49:37 GMT`.
         let (month, yy) = rest.split_once('-')?;
-        if yy.len() != 2 {
-            return None;
-        }
+        let day = ascii_digits(day, 1, 2)?;
+        let yy = ascii_digits(yy, 2, 2)?;
         let clock = clock_seconds(it.next()?)?;
         if it.next()? != "GMT" || it.next().is_some() {
             return None;
         }
-        let mut year = current_year - current_year.rem_euclid(100) + yy.parse::<i64>().ok()?;
+        let mut year = current_year - current_year.rem_euclid(100) + yy;
         if year > current_year + 50 {
             year -= 100;
         }
-        return civil_seconds(year, month_number(month)?, day.parse().ok()?, clock);
+        return civil_seconds(year, month_number(month)?, day, clock);
     }
     // IMF-fixdate: `06 Nov 1994 08:49:37 GMT`.
-    let day: i64 = date.parse().ok()?;
+    let day = ascii_digits(date, 1, 2)?;
     let month = month_number(it.next()?)?;
-    let year: i64 = it.next()?.parse().ok()?;
+    let year = ascii_digits(it.next()?, 4, 4)?;
     let clock = clock_seconds(it.next()?)?;
     if it.next()? != "GMT" || it.next().is_some() {
         return None;
@@ -683,5 +705,57 @@ mod tests {
         assert!(!if_range_holds("\"a\" x", "\"a\"", t));
         assert!(if_range_holds(&date, "\"a\"", t));
         assert!(!if_range_holds(&date, "\"a\"", t + 1));
+    }
+
+    #[test]
+    fn hostile_http_dates_never_overflow_or_panic() {
+        // ARITHOFL-001: negative clock components & non-2-digit signs.
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 -99999999999999999:00:00 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 00:-99999999999999999:00 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 00:00:-99999999999999999 GMT"),
+            None
+        );
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 +8:49:37 GMT"), None);
+        // ARITHOFL-002 / ARITHOFL-003: extreme/negative/out-of-range years.
+        assert_eq!(
+            parse_http_date("Sun, 06 Jan -9223372036854775808 08:49:37 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 999999999999999999 08:49:37 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov -999999999999999999 08:49:37 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sun Jan 6 08:49:37 -9223372036854775808"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sun Nov 6 08:49:37 999999999999999999"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sunday, -6-Nov-94 08:49:37 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_http_date("Sunday, 06-Nov--1 08:49:37 GMT"),
+            None
+        );
+        // Direct helper calls on extreme values also return None safely.
+        assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
+        assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
+        assert_eq!(civil_seconds(292_277_026_596, 1, 1, 0), None);
+        assert_eq!(civil_seconds(-1, 1, 1, 0), None);
     }
 }

@@ -3,24 +3,28 @@
 //! `sendfile(2)` under hyper, for large static files on HTTP/1.x.
 //!
 //! hyper writes a response body from memory buffers only. To send a file
-//! with no copy into user space, as nginx's `sendfile on` does, the body
-//! is the file mapped into memory ([`mapped`]), registered with the
-//! connection, and the connection's stream ([`Stream`]) recognises a write
-//! from inside a registered mapping and calls `sendfile` on the file
-//! instead, from the same offset. Nobody reads the mapped memory on that
-//! path, so its pages are never faulted in, and a file truncated meanwhile
-//! makes `sendfile` stop short (the connection then closes, the length
-//! having been sent) rather than raise `SIGBUS`.
+//! with no copy into user space, as nginx's `sendfile on` does, [`SharedMap`]
+//! reserves a private, read-only anonymous virtual address range
+//! (`PROT_READ | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE`) paired with
+//! the open [`File`], registers that range with the connection, and the
+//! connection's stream ([`Stream`]) recognises a write from inside a
+//! registered range and calls `sendfile(2)` on the file instead, from the
+//! same offset.
+//!
+//! Because the virtual range is private anonymous memory (never `MAP_SHARED`
+//! backed by the file), concurrent writes or truncations to the file on disk
+//! can never mutate memory behind `&[u8]` or raise `SIGBUS` — `sendfile(2)`
+//! simply returns short (`UnexpectedEof`) and closes the connection cleanly.
 //!
 //! hyper keeps body buffers as they are, and writes them with
 //! `poll_write_vectored`, when the stream reports vectored writes (its
-//! "queue" strategy), which [`Stream`] does. Were some other path to copy
-//! the body, it would read the mapping and still send the file's bytes.
-//! The head before a mapped body is sent with `MSG_MORE`, so it leaves in
-//! the same packet as the file's start (nginx's `tcp_nopush`).
+//! "queue" strategy), which [`Stream`] does. The head before a mapped body is
+//! sent with `MSG_MORE`, so it leaves in the same packet as the file's start
+//! (nginx's `tcp_nopush`).
 //!
 //! HTTP/2 frames the body itself, and TLS would encrypt it, so neither uses
-//! this path.
+//! this path (and `StaticCache` / `http::file_body` never hand `Served::Mapped`
+//! to non-`zero_copy` callers).
 
 use bytes::Bytes;
 use std::fs::File;
@@ -81,10 +85,11 @@ impl Registry {
     }
 }
 
-/// A file mapped read-only: made once, kept for as long as a holder (the
-/// static cache's entry, a response in flight) has it, and unmapped by the
-/// last. Each response sends it through [`SharedMap::body`], which
-/// registers it with the response's connection.
+/// A virtual-address handle paired with an open file for `sendfile(2)`:
+/// created once, kept for as long as a holder (the static cache's entry, a
+/// response in flight) has it, and unmapped by the last owner. Each HTTP/1.x
+/// response sends it through [`SharedMap::body`], which registers the address
+/// range with the response's [`Stream`].
 #[derive(Debug)]
 pub struct SharedMap {
     ptr: *const u8,
@@ -92,27 +97,40 @@ pub struct SharedMap {
     file: Arc<File>,
 }
 
-// SAFETY: the mapping is read-only, shared by nothing that writes it, and
-// unmapped once, by the last owner's `drop`.
+// SAFETY: `ptr` points to a private, read-only, zero-initialized anonymous
+// mapping (`PROT_READ | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE`) of
+// `len` bytes (`0 < len <= isize::MAX`). No thread or process can ever mutate
+// or truncate this mapping, and it is unmapped exactly once in `Drop` when
+// the last `Arc<SharedMap>` is dropped. `file` is `Arc<File>` (Send + Sync).
 unsafe impl Send for SharedMap {}
-// SAFETY: as above; `&SharedMap` only gives out `&[u8]` reads.
+// SAFETY: as above; `&SharedMap` only exposes immutable `&[u8]` views over
+// immutable anonymous zero-pages and shared reads of `Arc<File>`.
 unsafe impl Sync for SharedMap {}
 
 impl SharedMap {
-    /// The first `size` bytes of `file` mapped. `None` when the file
-    /// cannot be mapped (or is empty).
+    /// Reserves a `sendfile` address range for the first `size` bytes of
+    /// `file`. Returns `None` when `size` is 0, exceeds `isize::MAX`,
+    /// exceeds the open file's `fstat` length, `file` is not a regular file,
+    /// or `mmap` fails.
     pub fn new(file: File, size: u64) -> Option<Arc<SharedMap>> {
-        let len = usize::try_from(size).ok().filter(|&l| l > 0)?;
-        // SAFETY: a fresh read-only shared mapping of an open file; the
-        // kernel checks the descriptor and length, and the result is
-        // checked below.
+        let len = usize::try_from(size)
+            .ok()
+            .filter(|&l| l > 0 && isize::try_from(l).is_ok())?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || size > meta.len() {
+            return None;
+        }
+        // SAFETY: reserves `len` bytes (`0 < len <= isize::MAX`) of private,
+        // read-only, zero-initialized anonymous virtual address space (no
+        // file backing, no writable pages, no physical RSS allocated until
+        // touched). The return value is checked against `MAP_FAILED` below.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 len,
                 libc::PROT_READ,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
                 0,
             )
         };
@@ -172,8 +190,10 @@ struct Lease {
 
 impl AsRef<[u8]> for Lease {
     fn as_ref(&self) -> &[u8] {
-        // SAFETY: `ptr` is a live `PROT_READ` mapping of `len` bytes while
-        // `map` is held.
+        // SAFETY: `self.map.ptr` is a non-null, page-aligned, read-only
+        // anonymous mapping of `self.map.len` zero-initialized bytes with
+        // `0 < len <= isize::MAX`, immutable for the entire lifetime of
+        // `self.map` (`Arc<SharedMap>`), which is kept alive by `self`.
         unsafe { std::slice::from_raw_parts(self.map.ptr, self.map.len) }
     }
 }
@@ -380,6 +400,32 @@ mod tests {
         let path = std::env::temp_dir().join(format!("php-server-empty-{}", std::process::id()));
         std::fs::write(&path, b"").unwrap();
         assert!(mapped(File::open(&path).unwrap(), 0, &registry).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn shared_map_rejects_oversized_length_and_survives_truncation_without_sigbus() {
+        // URAPI-001 / SHMRACE-001 / UNSAFESYNC-001:
+        // 1. size > file len or > isize::MAX is rejected via fstat + bounds check.
+        // 2. Truncating the file while a Lease/Bytes is held and reading the
+        //    Bytes slice in user space never raises SIGBUS or triggers UB.
+        let registry = Arc::new(Registry::default());
+        let path = std::env::temp_dir().join(format!("php-server-trunc-{}", std::process::id()));
+        std::fs::write(&path, vec![b'A'; 131_072]).unwrap();
+        assert!(SharedMap::new(File::open(&path).unwrap(), 131_073).is_none());
+        assert!(SharedMap::new(File::open(&path).unwrap(), u64::MAX).is_none());
+
+        let map = SharedMap::new(File::open(&path).unwrap(), 131_072).unwrap();
+        let body = map.body(&registry);
+        // Truncate the underlying file on disk to 0 bytes.
+        std::fs::write(&path, b"").unwrap();
+        // Touching every page of the returned Bytes slice must stay safe and
+        // never SIGBUS (private anonymous zero pages, not MAP_SHARED file).
+        assert_eq!(body.len(), 131_072);
+        assert_eq!(body[0], 0);
+        assert_eq!(body[body.len() - 1], 0);
+        drop(body);
+        drop(map);
         let _ = std::fs::remove_file(&path);
     }
 }

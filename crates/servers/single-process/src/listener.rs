@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::signal::unix::{signal, SignalKind};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 /// What `--help` says about these options.
 pub const USAGE: &str = "\
@@ -29,6 +29,7 @@ pub const USAGE: &str = "\
                             (default with more than one: a listener per thread,
                             sharing the port with SO_REUSEPORT)
       --backlog N           pending connections the kernel queues (default 1024)
+      --max-conns N         maximum concurrent client connections (default 4096)
 ";
 
 /// The listener options.
@@ -39,6 +40,8 @@ pub struct NetConfig {
     pub reuse_port: bool,
     /// The `listen(2)` backlog.
     pub backlog: u32,
+    /// Maximum concurrent client connections accepted across all listeners.
+    pub max_conns: usize,
 }
 
 impl Default for NetConfig {
@@ -46,6 +49,7 @@ impl Default for NetConfig {
         NetConfig {
             reuse_port: true,
             backlog: 1024,
+            max_conns: 4096,
         }
     }
 }
@@ -69,6 +73,14 @@ impl NetConfig {
                     .parse::<u32>()
                     .ok()
                     .filter(|&n| n > 0 && i32::try_from(n).is_ok())
+                    .ok_or_else(|| format!("{name} needs a positive number, got {v}"))?;
+            }
+            "--max-conns" => {
+                let v = value()?;
+                self.max_conns = v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
                     .ok_or_else(|| format!("{name} needs a positive number, got {v}"))?;
             }
             _ => return Ok(false),
@@ -124,6 +136,8 @@ pub struct Conn {
     pub stop: watch::Receiver<bool>,
     /// Held until the connection ends, so the server sees the last go.
     pub done: mpsc::Sender<()>,
+    /// Connection concurrency permit, released when the connection closes.
+    pub permit: OwnedSemaphorePermit,
 }
 
 /// What serves a connection: it runs inside the accepting thread's runtime
@@ -143,28 +157,39 @@ pub struct Plan {
     pub grace: Duration,
 }
 
-/// Accepts connections until `stop`, then waits up to `grace` for them to
-/// end.
+/// Accepts connections until `stop`, bounded by `limit`, then waits up to
+/// `grace` for them to end.
 async fn accept_loop(
     listener: TcpListener,
     addr: SocketAddr,
     on_conn: OnConn,
     mut stop: watch::Receiver<bool>,
     grace: Duration,
+    limit: Arc<Semaphore>,
 ) {
     let (done_tx, mut done_rx) = mpsc::channel::<()>(1);
     loop {
+        let permit = tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            permit = limit.clone().acquire_owned() => match permit {
+                Ok(p) => p,
+                Err(_) => break,
+            },
+        };
         let (stream, peer) = tokio::select! {
+            biased;
+            _ = stop.changed() => break,
             accepted = listener.accept() => match accepted {
                 Ok(a) => a,
                 Err(e) => {
+                    drop(permit);
                     eprintln!("php-server: accept: {e}");
                     // A descriptor shortage would otherwise spin.
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
             },
-            _ = stop.changed() => break,
         };
         let local = stream.local_addr().unwrap_or(addr);
         let _ = stream.set_nodelay(true);
@@ -174,6 +199,7 @@ async fn accept_loop(
             local,
             stop: stop.clone(),
             done: done_tx.clone(),
+            permit,
         });
     }
     drop(listener);
@@ -192,6 +218,7 @@ fn network_thread(
     on_conn: OnConn,
     stop: watch::Receiver<bool>,
     ready: &mpsc::UnboundedSender<Result<(), String>>,
+    limit: Arc<Semaphore>,
 ) {
     let built = if runtime_threads > 1 {
         tokio::runtime::Builder::new_multi_thread()
@@ -220,7 +247,7 @@ fn network_thread(
             }
         };
         let _ = ready.send(Ok(()));
-        accept_loop(listener, plan.addr, on_conn, stop, plan.grace).await;
+        accept_loop(listener, plan.addr, on_conn, stop, plan.grace, limit).await;
     });
     // The tasks still running (a client that never reads) must not hold the
     // process: the grace period is over.
@@ -249,16 +276,30 @@ pub fn serve(plan: &Plan, on_conn: &OnConn, banner: &str) -> i32 {
             return 1;
         };
         let (runtimes, runtime_threads) = layout(plan.threads, plan.net.reuse_port);
+        let limit = Arc::new(Semaphore::new(plan.net.max_conns.max(1)));
         let (stop_tx, stop_rx) = watch::channel(false);
         let (ready_tx, mut ready_rx) = mpsc::unbounded_channel::<Result<(), String>>();
         let (ended_tx, mut ended_rx) = mpsc::unbounded_channel::<()>();
         for i in 0..runtimes {
-            let (plan, on_conn, stop) = (plan.clone(), on_conn.clone(), stop_rx.clone());
+            let (plan, on_conn, stop, limit) = (
+                plan.clone(),
+                on_conn.clone(),
+                stop_rx.clone(),
+                limit.clone(),
+            );
             let (ready, ended) = (ready_tx.clone(), ended_tx.clone());
             let spawned = std::thread::Builder::new()
                 .name(format!("php-server-net-{i}"))
                 .spawn(move || {
-                    network_thread(&plan, runtime_threads, runtimes > 1, on_conn, stop, &ready);
+                    network_thread(
+                        &plan,
+                        runtime_threads,
+                        runtimes > 1,
+                        on_conn,
+                        stop,
+                        &ready,
+                        limit,
+                    );
                     let _ = ended.send(());
                 });
             if let Err(e) = spawned {
@@ -330,6 +371,13 @@ mod tests {
         assert_eq!(n.backlog, 4096);
         assert!(n.option("--backlog", &mut || Ok("0".to_string())).is_err());
         assert!(n.option("--backlog", &mut || Ok("x".to_string())).is_err());
+        assert_eq!(n.max_conns, 4096);
+        assert_eq!(
+            n.option("--max-conns", &mut || Ok("1024".to_string())),
+            Ok(true)
+        );
+        assert_eq!(n.max_conns, 1024);
+        assert!(n.option("--max-conns", &mut || Ok("0".to_string())).is_err());
         assert_eq!(n.option("--other", &mut || Err(String::new())), Ok(false));
     }
 
@@ -373,10 +421,11 @@ mod tests {
             let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<SocketAddr>();
             let on_conn: OnConn = Arc::new(move |conn: Conn| {
                 let _ = seen_tx.send(conn.local);
-                // The connection lives (holding `done`) until it is told to stop.
+                // The connection lives (holding `done` and `permit`) until it is told to stop.
                 tokio::spawn(async move {
                     let mut stop = conn.stop;
                     let _done = conn.done;
+                    let _permit = conn.permit;
                     let _ = stop.changed().await;
                 });
             });
@@ -386,6 +435,7 @@ mod tests {
                 on_conn,
                 stop_rx,
                 Duration::from_secs(5),
+                Arc::new(Semaphore::new(16)),
             ));
             let _client = TcpStream::connect(addr).await.unwrap();
             assert_eq!(seen_rx.recv().await, Some(addr));

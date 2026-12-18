@@ -219,6 +219,55 @@ impl Tuning {
         }
         builder
     }
+
+    /// Standalone HTTP/1.x connection builder used after timed protocol
+    /// detection (so slowloris clients cannot stall inside `auto::Builder`'s
+    /// untimed `ReadVersion`).
+    pub fn http1_builder(&self, header_timeout: Duration) -> hyper::server::conn::http1::Builder {
+        let mut h1 = hyper::server::conn::http1::Builder::new();
+        h1.timer(TokioTimer::new())
+            .header_read_timeout(header_timeout)
+            .writev(true)
+            .pipeline_flush(self.h1_pipeline_flush);
+        if let Some(n) = self.h1_max_buf {
+            h1.max_buf_size(n);
+        }
+        if let Some(n) = self.h1_max_headers {
+            h1.max_headers(n);
+        }
+        h1
+    }
+
+    /// Standalone HTTP/2 connection builder used after timed protocol
+    /// detection or ALPN `h2` negotiation.
+    pub fn http2_builder(&self) -> hyper::server::conn::http2::Builder<TokioExecutor> {
+        let mut h2 = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+        h2.timer(TokioTimer::new()).keep_alive_interval(
+            (self.h2_ping_secs > 0).then_some(Duration::from_secs(self.h2_ping_secs)),
+        );
+        if let Some(n) = self.h2_stream_window {
+            h2.initial_stream_window_size(n);
+        }
+        if let Some(n) = self.h2_conn_window {
+            h2.initial_connection_window_size(n);
+        }
+        if self.h2_adaptive_window {
+            h2.adaptive_window(true);
+        }
+        if let Some(n) = self.h2_max_streams {
+            h2.max_concurrent_streams(n);
+        }
+        if let Some(n) = self.h2_max_frame {
+            h2.max_frame_size(n);
+        }
+        if let Some(n) = self.h2_max_send_buf {
+            h2.max_send_buf_size(n);
+        }
+        if let Some(n) = self.h2_max_header_list {
+            h2.max_header_list_size(n);
+        }
+        h2
+    }
 }
 
 #[cfg(test)]

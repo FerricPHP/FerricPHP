@@ -474,8 +474,35 @@ fn simple(status: StatusCode, text: &str) -> Response<Body> {
     r
 }
 
+/// Whether the request's `Host` header (if present) is valid ASCII, unique,
+/// and consistent with any absolute-form request-target authority (RFC 9110
+/// §7.2 / RFC 9112 §3.2). Rejecting non-ASCII or mismatched `Host` values
+/// prevents cache-key / `HTTP_HOST` desynchronisation.
+pub fn valid_host(parts: &http::request::Parts) -> bool {
+    let mut hosts = parts.headers.get_all(header::HOST).iter();
+    let Some(first) = hosts.next() else {
+        return true;
+    };
+    if hosts.next().is_some() {
+        return false;
+    }
+    let Ok(host) = first.to_str() else {
+        return false;
+    };
+    if let Some(auth) = parts.uri.authority() {
+        if !host.eq_ignore_ascii_case(auth.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether a request may be answered from the cache or stored for.
-fn cacheable_request(cfg: &CacheConfig, h: &HeaderMap) -> bool {
+fn cacheable_request(cfg: &CacheConfig, parts: &http::request::Parts) -> bool {
+    if !valid_host(parts) {
+        return false;
+    }
+    let h = &parts.headers;
     if h.contains_key(header::AUTHORIZATION)
         || h.contains_key(header::RANGE)
         || h.contains_key(header::TRANSFER_ENCODING)
@@ -493,20 +520,32 @@ fn cacheable_request(cfg: &CacheConfig, h: &HeaderMap) -> bool {
 }
 
 /// The key of a request: scheme, host and request target.
+///
+/// When a `Host` header is present, its raw bytes are ALWAYS used (never
+/// falling back to `parts.uri.authority()` on non-ASCII bytes) so the cache
+/// key can never diverge from the `HTTP_HOST` forwarded to PHP.
 fn cache_key(parts: &http::request::Parts, secure: bool) -> String {
-    let host = parts
-        .headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| parts.uri.authority().map(http::uri::Authority::as_str))
-        .unwrap_or_default();
+    let host_bytes: &[u8] = if let Some(h) = parts.headers.get(header::HOST) {
+        h.as_bytes()
+    } else if let Some(auth) = parts.uri.authority() {
+        auth.as_str().as_bytes()
+    } else {
+        b""
+    };
     let target = parts
         .uri
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
-    let mut key = String::with_capacity(1 + host.len() + target.len());
+    let mut key = String::with_capacity(1 + host_bytes.len() + target.len());
     key.push(if secure { 's' } else { 'h' });
-    key.push_str(&host.to_ascii_lowercase());
+    for &b in host_bytes {
+        if b.is_ascii() && b != b'%' {
+            key.push(char::from(b.to_ascii_lowercase()));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(key, "%{b:02x}");
+        }
+    }
     key.push_str(target);
     key
 }
@@ -586,7 +625,7 @@ impl ResponseCache {
         }
         let head_only = parts.method == Method::HEAD;
         if !(head_only || parts.method == Method::GET)
-            || !cacheable_request(&self.cfg, &parts.headers)
+            || !cacheable_request(&self.cfg, parts)
         {
             return Begin::Bypass;
         }
@@ -1202,5 +1241,77 @@ mod tests {
         assert!(c.public_only);
         assert_eq!(c.skip_cookies, vec!["PHPSESSID", "SESS"]);
         assert!(c.option("--cache-max-ttl", &mut || Ok("x".into())).is_err());
+    }
+
+    #[test]
+    fn non_ascii_or_mismatched_host_cannot_poison_cache() {
+        // LOSSYSTR-001: absolute-form URI with non-ASCII obs-text Host must
+        // neither fall back to URI authority in cache_key nor be cacheable.
+        let cache = ResponseCache::new(&cfg());
+        let t0 = Instant::now();
+        let headers = [h("Cache-Control", "public, max-age=60")];
+        let victim = parts("GET", "/page", &[("host", "victim.example")]);
+        assert!(fill(&cache, &victim, &headers, "clean", t0));
+
+        let mut req = http::Request::builder()
+            .method("GET")
+            .uri("http://victim.example/page")
+            .body(())
+            .unwrap();
+        req.headers_mut().insert(
+            header::HOST,
+            HeaderValue::from_bytes(b"attacker\x80.example").unwrap(),
+        );
+        let (poison, ()) = req.into_parts();
+        assert!(!valid_host(&poison));
+        assert_ne!(cache_key(&poison, false), cache_key(&victim, false));
+        assert!(matches!(
+            cache.begin_at(&poison, peer(), false, t0),
+            Begin::Bypass
+        ));
+
+        // Mismatched ASCII Host vs absolute-form URI authority also bypasses.
+        let mismatch = parts(
+            "GET",
+            "http://victim.example/page",
+            &[("host", "attacker.example")],
+        );
+        assert!(!valid_host(&mismatch));
+        assert!(matches!(
+            cache.begin_at(&mismatch, peer(), false, t0),
+            Begin::Bypass
+        ));
+
+        // Matching absolute-form Host is valid and hits the same key.
+        let matching = parts(
+            "GET",
+            "http://victim.example/page",
+            &[("host", "VICTIM.EXAMPLE")],
+        );
+        assert!(valid_host(&matching));
+        assert_eq!(cache_key(&matching, false), cache_key(&victim, false));
+        assert!(matches!(
+            cache.begin_at(&matching, peer(), false, t0),
+            Begin::Answer(_)
+        ));
+
+        // Duplicate Host headers are invalid and bypass cache.
+        let mut dup_req = http::Request::builder()
+            .method("GET")
+            .uri("/page")
+            .body(())
+            .unwrap();
+        dup_req
+            .headers_mut()
+            .append(header::HOST, HeaderValue::from_static("victim.example"));
+        dup_req
+            .headers_mut()
+            .append(header::HOST, HeaderValue::from_static("attacker.example"));
+        let (dup, ()) = dup_req.into_parts();
+        assert!(!valid_host(&dup));
+        assert!(matches!(
+            cache.begin_at(&dup, peer(), false, t0),
+            Begin::Bypass
+        ));
     }
 }

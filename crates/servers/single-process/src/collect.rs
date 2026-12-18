@@ -9,12 +9,12 @@
 //! The output arrives in records on a bounded channel and the sender drops
 //! it when the request ends; a script that wrote less than one record sends
 //! it, and ends, back to back. [`collect`] therefore drains what is queued,
-//! and when the channel is empty but not yet closed it looks once more for a
-//! few microseconds ([`END_SPIN`]) before concluding that the script is
+//! and when the channel is empty but not yet closed it waits briefly
+//! ([`END_WAIT`]) asynchronously before concluding that the script is
 //! still running.
 
 use bytes::Bytes;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
@@ -24,9 +24,11 @@ use tokio::sync::mpsc::error::TryRecvError;
 /// in one record and go out with `Content-Length` without an extra copy.
 pub const SMALL_BODY: usize = 128 << 10;
 
-/// How long an empty, still open channel is polled for its sender to drop,
-/// before the script is taken to be running on.
-const END_SPIN: Duration = Duration::from_micros(15);
+/// Total async grace window an empty, still-open channel waits for its sender
+/// to finish before concluding that the script is streaming. Uses a single
+/// cooperative Tokio deadline rather than a synchronous CPU spin loop so the
+/// network reactor yields to other connections.
+const END_WAIT: Duration = Duration::from_micros(200);
 
 /// What [`collect`] found.
 #[derive(Debug)]
@@ -94,6 +96,7 @@ pub async fn collect(
     wait_for_end: bool,
 ) -> Collected {
     let mut acc = Acc::One(first);
+    let mut deadline: Option<tokio::time::Instant> = None;
     loop {
         if acc.len() > limit {
             return Collected::Streaming(acc.into_bytes(), rx);
@@ -113,23 +116,14 @@ pub async fn collect(
             }
             continue;
         }
-        // Open and empty: the sender is about to drop it, or the script is
-        // still running.
-        let until = Instant::now() + END_SPIN;
-        let mut more = false;
-        while Instant::now() < until {
-            match rx.try_recv() {
-                Ok(chunk) => {
-                    acc.push(&chunk);
-                    more = true;
-                    break;
-                }
-                Err(TryRecvError::Disconnected) => return Collected::Whole(acc.into_bytes()),
-                Err(TryRecvError::Empty) => std::hint::spin_loop(),
-            }
-        }
-        if !more {
-            return Collected::Streaming(acc.into_bytes(), rx);
+        // Open and empty: yield cooperatively to Tokio up to a single bounded
+        // cumulative deadline so streaming/flushing PHP endpoints can never
+        // pin the `current_thread` reactor in a busy-wait loop.
+        let until = *deadline.get_or_insert_with(|| tokio::time::Instant::now() + END_WAIT);
+        match tokio::time::timeout_at(until, rx.recv()).await {
+            Ok(Some(chunk)) => acc.push(&chunk),
+            Ok(None) => return Collected::Whole(acc.into_bytes()),
+            Err(_) => return Collected::Streaming(acc.into_bytes(), rx),
         }
     }
 }
@@ -230,5 +224,27 @@ mod tests {
         assert!(!allows_length(204));
         assert!(!allows_length(304));
         assert!(!allows_length(101));
+    }
+
+    #[test]
+    fn collect_yields_cooperatively_instead_of_busy_spinning() {
+        // ASYNCBLOCK-007: while `collect` waits on an open empty channel on a
+        // current_thread Tokio runtime, sibling tasks MUST be able to run.
+        rt().block_on(async {
+            let (tx, rx) = mpsc::channel(4);
+            let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ran_flag = ran.clone();
+            let sibling = tokio::spawn(async move {
+                ran_flag.store(true, std::sync::atomic::Ordering::Release);
+            });
+            let result = collect(rx, b("head"), 1024, false).await;
+            assert!(matches!(result, Collected::Streaming(..)));
+            assert!(
+                ran.load(std::sync::atomic::Ordering::Acquire),
+                "sibling task must run while collect awaits END_WAIT"
+            );
+            sibling.await.unwrap();
+            drop(tx);
+        });
     }
 }

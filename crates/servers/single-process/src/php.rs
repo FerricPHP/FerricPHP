@@ -17,6 +17,7 @@
 //! A thread that panics answers its request 500 and is replaced by a new
 //! one, so a bug reached from one script does not take the process down.
 
+use crate::body::BodyPermit;
 use crate::script::ScriptCache;
 use bytes::Bytes;
 use php_cli_server::headers::HeaderOp;
@@ -38,8 +39,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
 /// The SAPI's INI defaults: php-fpm's (the CGI SAPI's `main.c` defaults,
 /// as `php-cgi` and `php-fpm` apply them).
@@ -74,6 +76,9 @@ pub struct Job {
     pub is_static: bool,
     /// Set when the router declined a static request (see `is_static`).
     pub declined: Arc<AtomicBool>,
+    /// Global request-body byte budget permit, held until the PHP thread
+    /// consumes and finishes the job.
+    pub body_permit: Option<BodyPermit>,
 }
 
 /// Initial capacity of a request's output buffer: kept at 8 KiB so small
@@ -86,6 +91,12 @@ const OUTPUT_INITIAL_CAP: usize = 8 << 10;
 /// instead of many 8 KiB handoffs, while [`OUTPUT_INITIAL_CAP`] keeps small
 /// responses lean.
 const OUTPUT_RECORD: usize = 128 << 10;
+
+/// Maximum time a PHP thread waits on a full response channel before treating
+/// a stalled remote reader as gone. Must stay well below `max_execution_time`
+/// (default 30s) so a stalled client can never trigger ZTS `hard_timeout`
+/// (`libc::_exit(124)`) or permanently wedge the PHP worker pool.
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The request's output channel as the SAPI layer writes to it. The PHP
 /// thread closes it when the request is done ([`Channel::close`]): the
@@ -101,6 +112,8 @@ struct Channel {
     pending: RefCell<Vec<u8>>,
     /// Some output went to the network side: the response has begun.
     sent: Cell<bool>,
+    /// Maximum wait when the bounded output channel is full.
+    write_timeout: Duration,
 }
 
 /// What a client gets when its PHP thread panicked before any output.
@@ -109,17 +122,22 @@ Content-Type: text/plain; charset=UTF-8\r\n\r\nInternal Server Error\n";
 
 impl Channel {
     fn new(tx: mpsc::Sender<Bytes>) -> Self {
+        Self::with_timeout(tx, WRITE_STALL_TIMEOUT)
+    }
+
+    fn with_timeout(tx: mpsc::Sender<Bytes>, write_timeout: Duration) -> Self {
         Channel {
             tx: RefCell::new(Some(tx)),
             gone: Cell::new(false),
             pending: RefCell::new(Vec::with_capacity(OUTPUT_INITIAL_CAP)),
             sent: Cell::new(false),
+            write_timeout,
         }
     }
 
-    /// Sends what is pending. Waits while the client is behind (the
-    /// channel is bounded); fails once the network side dropped the
-    /// response.
+    /// Sends what is pending. Waits up to `self.write_timeout` while the
+    /// client is behind (and aborts immediately if the PHP execution timer
+    /// fired or the network side dropped the response).
     fn send_pending(&self) -> bool {
         self.send_pending_with(Vec::with_capacity(OUTPUT_INITIAL_CAP))
     }
@@ -137,13 +155,47 @@ impl Channel {
             pending.clear();
             return false;
         };
-        let chunk = Bytes::from(std::mem::replace(&mut *pending, next));
-        if tx.blocking_send(chunk).is_err() {
-            self.gone.set(true);
-            return false;
+        let mut chunk = Bytes::from(std::mem::replace(&mut *pending, next));
+        match tx.try_send(chunk) {
+            Ok(()) => {
+                self.sent.set(true);
+                return true;
+            }
+            Err(TrySendError::Closed(_)) => {
+                self.gone.set(true);
+                return false;
+            }
+            Err(TrySendError::Full(c)) => chunk = c,
         }
-        self.sent.set(true);
-        true
+        // Bounded wait under backpressure: poll with short backoff and honour
+        // PHP's timeout flag so a slow remote reader can never wedge a PHP
+        // thread or trigger ZTS `hard_timeout` `libc::_exit(124)`.
+        let deadline = Instant::now() + self.write_timeout;
+        let mut pause = Duration::from_millis(1);
+        loop {
+            if php_vm::interrupt::timeout_pending() {
+                self.gone.set(true);
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                self.gone.set(true);
+                return false;
+            }
+            std::thread::sleep(pause.min(deadline - now));
+            pause = (pause * 2).min(Duration::from_millis(10));
+            match tx.try_send(chunk) {
+                Ok(()) => {
+                    self.sent.set(true);
+                    return true;
+                }
+                Err(TrySendError::Closed(_)) => {
+                    self.gone.set(true);
+                    return false;
+                }
+                Err(TrySendError::Full(c)) => chunk = c,
+            }
+        }
     }
 
     /// Nothing was written: no output pending or sent.
@@ -331,6 +383,12 @@ impl Pool {
         self.threads
     }
 
+    /// Whether the PHP queue currently has free slots (used before buffering
+    /// large request bodies to fail fast with 503 when saturated).
+    pub fn has_capacity(&self) -> bool {
+        self.jobs.capacity() > 0
+    }
+
     /// Queues `job` without waiting.
     ///
     /// # Errors
@@ -422,7 +480,13 @@ fn new_vm(cfg: &ServerConfig) -> PreparedVm {
 fn job_ctx(
     job: Job,
     scripts: Option<&ScriptCache>,
-) -> (Rc<RequestCtx>, Rc<Channel>, bool, Arc<AtomicBool>) {
+) -> (
+    Rc<RequestCtx>,
+    Rc<Channel>,
+    bool,
+    Arc<AtomicBool>,
+    Option<BodyPermit>,
+) {
     let preread = scripts
         .filter(|_| !job.is_static)
         .zip(job.request.path_translated.as_deref())
@@ -436,7 +500,7 @@ fn job_ctx(
     let channel = Rc::new(Channel::new(job.out));
     let streams: Rc<dyn FastCgiStreams> = channel.clone();
     let ctx = Rc::new(RequestCtx::new_cgi(job.request, cgi).with_fastcgi(streams));
-    (ctx, channel, job.is_static, job.declined)
+    (ctx, channel, job.is_static, job.declined, job.body_permit)
 }
 
 /// The next job from the shared queue; `None` once the server shuts the
@@ -576,7 +640,7 @@ fn per_request(
 ) {
     let slot = prepared.slot.clone();
     while let Some(job) = next_job(&cfg.jobs) {
-        let (ctx, channel, is_static, declined) = job_ctx(job, Some(&cfg.scripts));
+        let (ctx, channel, is_static, declined, _body_permit) = job_ctx(job, Some(&cfg.scripts));
         let _answer = AnswerPanic(channel.clone());
         let (outcome, mut vm) = run_request(prepared, &ctx, &cfg.server, is_static);
         // `zend_deactivate()` restores the INI entries (what that reports
@@ -812,7 +876,7 @@ fn handle_request(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         w.closed.set(true);
         return Ok(Value::Bool(false));
     };
-    let (ctx, channel, _, _) = job_ctx(job, None);
+    let (ctx, channel, _, _, _body_permit) = job_ctx(job, None);
     let _answer = AnswerPanic(channel.clone());
     let started = worker_request_begin(vm, &w.slot, &ctx, &w.server);
     // `max_execution_time` counts each request.
@@ -940,5 +1004,24 @@ mod tests {
         assert!(!ch.flush());
         assert!(ch.peer_gone());
         assert!(!ch.stdout(b"b"));
+    }
+
+    #[test]
+    fn a_stalled_reader_times_out_instead_of_blocking_php_thread() {
+        // CHANSTARVE-001: when the bounded output channel is full and the
+        // receiver never drains, send_pending_with gives up after
+        // write_timeout instead of blocking indefinitely.
+        let (tx, _rx) = mpsc::channel::<Bytes>(1);
+        let ch = Channel::with_timeout(tx, Duration::from_millis(25));
+        assert!(ch.stdout(b"first"));
+        assert!(ch.flush());
+        let start = Instant::now();
+        assert!(ch.stdout(b"second"));
+        assert!(!ch.flush(), "stalled reader must abort send");
+        assert!(ch.peer_gone());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "must return promptly instead of hanging"
+        );
     }
 }

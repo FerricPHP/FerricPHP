@@ -94,6 +94,32 @@ pub fn is_php(name: &str) -> bool {
 /// Default ordered directory index filenames (`index.php`, then `index.html`).
 pub const DEFAULT_INDEX_FILES: &[&str] = &["index.php", "index.html"];
 
+/// Upper bound on path segments probed against the filesystem for `.php`
+/// `PATH_INFO` splits or `--router` directory walks.
+const MAX_FS_PROBES: usize = 64;
+
+/// Zero-syscall fast path for [`resolve_with`]: resolves a non-PHP path
+/// directly from `known_file` (or rejects `..` traversal as `BadRequest`)
+/// without touching the filesystem. Returns `None` when filesystem resolution
+/// is needed (which the caller can run on `spawn_blocking`).
+pub fn resolve_cached(
+    root: &Path,
+    path: &str,
+    known_file: impl Fn(&Path) -> bool,
+) -> Option<Target> {
+    let Some(segs) = segments(path) else {
+        return Some(Target::BadRequest);
+    };
+    if segs.iter().any(|s| is_php(s)) {
+        return None;
+    }
+    let mut fs = root.to_path_buf();
+    for seg in &segs {
+        fs.push(seg);
+    }
+    known_file(&fs).then_some(Target::Static(fs))
+}
+
 /// Resolves the decoded request path `path` under `root`. A directory
 /// tries `index.php`, then `index.html`; a path that is no file
 /// takes `index_page` when that exists.
@@ -115,24 +141,49 @@ pub fn resolve_with<S: AsRef<str>>(
     let Some(segs) = segments(path) else {
         return Target::BadRequest;
     };
+    let final_is_php = segs.last().is_some_and(|s| is_php(s));
     let mut fs = root.to_path_buf();
+    let mut prefix_missing = false;
+    let mut php_probes = 0usize;
     for (i, seg) in segs.iter().enumerate() {
         fs.push(seg);
-        if is_php(seg) && fs.is_file() {
-            let rest = &segs[i + 1..];
-            return Target::Script {
-                filename: fs,
-                name: format!("/{}", segs[..=i].join("/")),
-                path_info: (!rest.is_empty()).then(|| format!("/{}", rest.join("/"))),
-            };
+        if !prefix_missing && is_php(seg) && php_probes < MAX_FS_PROBES {
+            php_probes += 1;
+            match fs.metadata() {
+                Ok(m) if m.is_file() => {
+                    let rest = &segs[i + 1..];
+                    return Target::Script {
+                        filename: fs,
+                        name: format!("/{}", segs[..=i].join("/")),
+                        path_info: (!rest.is_empty()).then(|| format!("/{}", rest.join("/"))),
+                    };
+                }
+                Ok(m) if m.is_dir() => {}
+                // Once a prefix does not exist (or is not a directory), no
+                // deeper path under it can exist either: stop probing.
+                _ => prefix_missing = true,
+            }
         }
     }
-    if known_file(&fs) {
+    if !final_is_php && known_file(&fs) {
         return Target::Static(fs);
     }
     // One `stat` tells a file from a directory.
-    let meta = fs.metadata().ok();
+    let meta = if prefix_missing {
+        None
+    } else {
+        fs.metadata().ok()
+    };
     if meta.as_ref().is_some_and(std::fs::Metadata::is_file) {
+        // TOCTOU-001: never serve a `.php` file as static source even if it
+        // appeared on disk between the loop check and this `metadata()`.
+        if final_is_php {
+            return Target::Script {
+                filename: fs,
+                name: format!("/{}", segs.join("/")),
+                path_info: None,
+            };
+        }
         return Target::Static(fs);
     }
     if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
@@ -175,12 +226,18 @@ pub fn resolve_with<S: AsRef<str>>(
 /// request carries `vpath`, `path_info`, `path_translated` and `ext`
 /// (`php_cli_server_request_translate_vpath()`).
 pub fn walk(root: &Path, raw_path: &str) -> Request {
+    let vpath = normalize_vpath(raw_path.as_bytes());
+    let depth = vpath.split(|&b| b == b'/').filter(|s| !s.is_empty()).count();
     let mut request = Request {
-        vpath: Some(normalize_vpath(raw_path.as_bytes())),
+        vpath: Some(vpath),
         ..Request::default()
     };
-    request.translate_vpath(root.as_os_str().as_bytes());
-    request.compute_ext();
+    // Cap directory-walk depth so a hostile URI with thousands of segments
+    // cannot amplify into thousands of synchronous `stat(2)` calls.
+    if depth <= MAX_FS_PROBES {
+        request.translate_vpath(root.as_os_str().as_bytes());
+        request.compute_ext();
+    }
     request
 }
 
@@ -338,5 +395,37 @@ mod tests {
         assert_eq!(percent_decode("/a%zz"), None);
         assert_eq!(percent_decode("/a%2"), None);
         assert_eq!(percent_decode("/a%00b"), None);
+    }
+
+    #[test]
+    fn php_files_are_never_returned_as_static_and_deep_paths_are_bounded() {
+        // TOCTOU-001: even if `known_file` claims a `.php` path is cached,
+        // `resolve_cached` and `resolve_with` never return `Target::Static`
+        // for a `.php` file.
+        let root = tree("security");
+        let secret = root.join("info.php");
+        assert_eq!(resolve_cached(&root, "/info.php", |_| true), None);
+        assert_eq!(
+            resolve_with(&root, "/info.php", None, DEFAULT_INDEX_FILES, |_| true),
+            Target::Script {
+                filename: secret,
+                name: "/info.php".to_string(),
+                path_info: None,
+            }
+        );
+        // Non-PHP cached file still resolves with zero syscalls via resolve_cached.
+        let css = root.join("blog/assets/app.css");
+        assert_eq!(
+            resolve_cached(&root, "/blog/assets/app.css", |p| p == css),
+            Some(Target::Static(css))
+        );
+        // ASYNCBLOCK-003 / ASYNCBLOCK-004: deep nonexistent paths with many
+        // `.php` or slash segments terminate cleanly without walking thousands
+        // of segments.
+        let many_php = "/a.php".repeat(500);
+        assert_eq!(resolve(&root, &many_php, None), Target::NotFound);
+        let deep_walk = "/x".repeat(500);
+        assert_eq!(walked_target(&walk(&root, &deep_walk)), Target::NotFound);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

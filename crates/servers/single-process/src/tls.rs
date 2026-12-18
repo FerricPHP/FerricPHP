@@ -188,10 +188,10 @@ pub fn mark_https(vars: &mut Vec<(Vec<u8>, Vec<u8>)>) {
 }
 
 #[cfg(feature = "tls")]
-pub use enabled::{Acceptor, Stream};
+pub use enabled::{is_h2, Acceptor, Stream};
 
 #[cfg(not(feature = "tls"))]
-pub use disabled::{Acceptor, Stream};
+pub use disabled::{is_h2, Acceptor, Stream};
 
 #[cfg(feature = "tls")]
 mod enabled {
@@ -205,6 +205,11 @@ mod enabled {
 
     /// The TLS stream of an accepted connection.
     pub type Stream = tokio_rustls::server::TlsStream<TcpStream>;
+
+    /// Whether ALPN negotiated HTTP/2 (`h2`) on `stream`.
+    pub fn is_h2(stream: &Stream) -> bool {
+        stream.get_ref().1.alpn_protocol() == Some(b"h2")
+    }
 
     /// Performs the TLS handshake of accepted connections.
     #[derive(Clone)]
@@ -292,6 +297,11 @@ mod disabled {
     /// There is no TLS stream in this build.
     #[derive(Debug)]
     pub enum Stream {}
+
+    /// Never called: there is no TLS stream in this build.
+    pub fn is_h2(stream: &Stream) -> bool {
+        match *stream {}
+    }
 
     /// There is no TLS in this build: no acceptor exists.
     #[derive(Debug, Clone)]

@@ -657,9 +657,7 @@ fn gzip_worthwhile(mime: &str, size: u64, max_file: u64) -> bool {
 #[derive(Debug)]
 struct Large {
     path: PathBuf,
-    size: u64,
     modified: SystemTime,
-    etag: String,
     coding: Option<Coding>,
 }
 
@@ -770,29 +768,33 @@ impl StaticCache {
         } else {
             Accepts::NONE
         };
-        if let Some(found) = self.lookup(path, accepts) {
+        if let Some(found) = self.lookup(path, zero_copy, accepts) {
             return Some(found);
         }
         self.fill(path, zero_copy, accepts).await
     }
 
-    /// A fresh cached answer, with no system call.
-    fn lookup(&self, path: &Path, accepts: Accepts) -> Option<Found> {
+    /// A fresh cached answer, with no system call. Never returns
+    /// `Served::Mapped` when `zero_copy` is `false` (HTTP/2 or TLS).
+    fn lookup(&self, path: &Path, zero_copy: bool, accepts: Accepts) -> Option<Found> {
         let files = self.shared.files.read().ok()?;
         let fam = files.map.get(path)?;
         if !self.fresh(fam) {
             return None;
         }
-        fam.last_used.store(
-            self.clock.fetch_add(1, Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
         let entry = accepts
             .ranked()
             .into_iter()
             .flatten()
             .find_map(|c| fam.slots[c.slot()].as_ref())
             .or(fam.slots[0].as_ref())?;
+        if entry.map.is_some() && !zero_copy {
+            return None;
+        }
+        fam.last_used.store(
+            self.clock.fetch_add(1, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         Some(Found {
             served: served_entry(entry),
             coding: entry.coding,
@@ -829,27 +831,53 @@ impl StaticCache {
     }
 
     /// The slow path: compares the file (and its variants) with the disk,
-    /// reads what changed and keeps the result.
+    /// reads what changed and keeps the result. Synchronous filesystem calls
+    /// (`inotify_add_watch`, `stat`, `lstat`, `File::open`) run off the Tokio
+    /// network thread via `spawn_blocking` / `tokio::fs`.
     #[allow(clippy::too_many_lines)]
     async fn fill(&self, path: &Path, zero_copy: bool, accepts: Accepts) -> Option<Found> {
         // The watch comes first, and the change counter is read after it:
         // a change from here on is either seen by the file's `stat` or
         // counted, and a counted change keeps the result from being
         // trusted.
-        let watched = self.opts.watch
-            && self
-                .watcher
-                .as_ref()
-                .is_some_and(|w| path.parent().is_some_and(|dir| w.watch(dir)));
-        let epoch = self.shared.epoch.load(Ordering::SeqCst);
-        let Some((meta, link)) = stat(path, watched) else {
+        let watch_enabled = self.opts.watch;
+        let watcher = self.watcher.clone();
+        let shared = self.shared.clone();
+        let precompressed = self.opts.precompressed && self.opts.variants();
+        let path_owned = path.to_path_buf();
+        let (is_watched, epoch, main_stat, sibling_stats) =
+            tokio::task::spawn_blocking(move || {
+                let is_watched = watch_enabled
+                    && watcher
+                        .as_ref()
+                        .is_some_and(|w| path_owned.parent().is_some_and(|dir| w.watch(dir)));
+                let epoch = shared.epoch.load(Ordering::SeqCst);
+                let main_stat = stat(&path_owned, is_watched);
+                let mut sibling_stats: [Option<(PathBuf, Metadata, bool)>; 3] = [None, None, None];
+                if precompressed && main_stat.as_ref().is_some_and(|(m, _)| m.is_file()) {
+                    for (idx, coding) in Coding::ALL.into_iter().enumerate() {
+                        let mut name = path_owned.as_os_str().to_owned();
+                        name.push(coding.suffix());
+                        let sibling = PathBuf::from(name);
+                        if let Some((m, link)) =
+                            stat(&sibling, is_watched).filter(|(m, _)| m.is_file())
+                        {
+                            sibling_stats[idx] = Some((sibling, m, link));
+                        }
+                    }
+                }
+                (is_watched, epoch, main_stat, sibling_stats)
+            })
+            .await
+            .ok()?;
+        let Some((meta, link)) = main_stat else {
             self.forget(path);
             return None;
         };
         if !meta.is_file() {
             return None;
         }
-        let mut trusted = watched && !link;
+        let mut trusted = is_watched && !link;
         let old = self.old(path);
         let old_slots = old.as_ref().map(|(slots, _)| slots);
         let mime = mime_of(path);
@@ -868,20 +896,12 @@ impl StaticCache {
         if self.opts.variants() {
             let generate = self.opts.gzip && gzip_worthwhile(mime, meta.len(), self.opts.max_file);
             vary = generate;
-            for coding in Coding::ALL {
+            for (idx, coding) in Coding::ALL.into_iter().enumerate() {
                 let old_entry = old_slots.and_then(|s| s[coding.slot()].as_ref());
-                let mut name = path.as_os_str().to_owned();
-                name.push(coding.suffix());
-                let sibling = PathBuf::from(name);
-                let sibling_meta = if self.opts.precompressed {
-                    stat(&sibling, watched).filter(|(m, _)| m.is_file())
-                } else {
-                    None
-                };
-                let rep = match sibling_meta {
-                    Some((m, link)) => {
-                        trusted &= !link;
-                        self.load(&sibling, &m, old_entry, zero_copy, Some(coding), mime)
+                let rep = match &sibling_stats[idx] {
+                    Some((sibling, m, link)) => {
+                        trusted &= !*link;
+                        self.load(sibling, m, old_entry, zero_copy, Some(coding), mime)
                             .await
                             .unwrap_or(Loaded::Absent)
                     }
@@ -904,16 +924,26 @@ impl StaticCache {
             .unwrap_or(0);
         let (served, coding) = match &loaded[pick] {
             Loaded::Cached(entry) => (served_entry(entry), entry.coding),
-            Loaded::Large(large) => (
-                Served::Disk(DiskFile {
-                    file: File::open(&large.path).ok()?,
-                    size: large.size,
-                    mime,
-                    etag: large.etag.clone(),
-                    modified: large.modified,
-                }),
-                large.coding,
-            ),
+            Loaded::Large(large) => {
+                let file = tokio::fs::File::open(&large.path).await.ok()?;
+                let fmeta = file.metadata().await.ok()?;
+                if !fmeta.is_file() {
+                    return None;
+                }
+                let size = fmeta.len();
+                let modified = fmeta.modified().ok().unwrap_or(large.modified);
+                let tag = etag(size, modified, large.coding);
+                (
+                    Served::Disk(DiskFile {
+                        file: file.into_std().await,
+                        size,
+                        mime,
+                        etag: tag,
+                        modified,
+                    }),
+                    large.coding,
+                )
+            }
             Loaded::Absent => return None,
         };
         let found = Found {
@@ -953,9 +983,11 @@ impl StaticCache {
     }
 
     /// One representation read from the file at `path` (whose metadata is
-    /// `meta`): the entry `old` while it is unchanged, a mapping kept for
-    /// `sendfile`, the file read into memory, or its description when it
-    /// is too large to keep. `None` when it cannot be read.
+    /// `meta`): the entry `old` while it is unchanged (and compatible with
+    /// `zero_copy`), a mapping kept for `sendfile`, the file read into memory
+    /// (bounded by `max_file` and `budget` via `fstat` + `.take`), or its
+    /// description when it is too large to keep. `None` when it cannot be read.
+    #[allow(clippy::too_many_lines)]
     async fn load(
         &self,
         path: &Path,
@@ -968,6 +1000,7 @@ impl StaticCache {
         let (size, modified) = (meta.len(), meta.modified().ok()?);
         if let Some(e) = old {
             if !e.generated
+                && (zero_copy || e.map.is_none())
                 && e.coding == coding
                 && e.src_size == size
                 && e.src_modified == modified
@@ -975,56 +1008,97 @@ impl StaticCache {
                 return Some(Loaded::Cached(e.clone()));
             }
         }
-        let tag = etag(size, modified, coding);
         if zero_copy && size >= SENDFILE_MIN {
             if size <= MAP_FILE_MAX {
-                if let Some(map) = File::open(path).ok().and_then(|f| SharedMap::new(f, size)) {
+                let path_owned = path.to_path_buf();
+                let mapped = tokio::task::spawn_blocking(move || {
+                    let file = File::open(&path_owned).ok()?;
+                    let fmeta = file.metadata().ok()?;
+                    if !fmeta.is_file() {
+                        return None;
+                    }
+                    let actual_size = fmeta.len();
+                    if !(SENDFILE_MIN..=MAP_FILE_MAX).contains(&actual_size) {
+                        return None;
+                    }
+                    let actual_modified = fmeta.modified().ok()?;
+                    let map = SharedMap::new(file, actual_size)?;
+                    Some((map, actual_size, actual_modified))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((map, actual_size, actual_modified)) = mapped {
                     return Some(Loaded::Cached(Arc::new(Entry {
                         bytes: Bytes::new(),
                         map: Some(map),
                         mime,
-                        etag: tag,
-                        size,
-                        modified,
+                        etag: etag(actual_size, actual_modified, coding),
+                        size: actual_size,
+                        modified: actual_modified,
                         coding,
-                        src_size: size,
-                        src_modified: modified,
+                        src_size: actual_size,
+                        src_modified: actual_modified,
                         generated: false,
                     })));
                 }
             }
             return Some(Loaded::Large(Large {
                 path: path.to_path_buf(),
-                size,
                 modified,
-                etag: tag,
                 coding,
             }));
         }
-        if size > self.opts.max_file || size > self.opts.budget {
+        let cap = self.opts.max_file.min(self.opts.budget);
+        if size > cap {
             return Some(Loaded::Large(Large {
                 path: path.to_path_buf(),
-                size,
                 modified,
-                etag: tag,
                 coding,
             }));
         }
-        // A first request (or a changed file): read it off this thread.
-        let bytes = Bytes::from(tokio::fs::read(path).await.ok()?);
-        // What was read is what is kept: a file changed between the `stat`
-        // and the read has a newer time than `modified`, so the next
-        // check reads it again.
+        // Open once, fstat the open FD, and bound the read to `cap` so a file
+        // that grew between `stat` and `open` cannot bypass memory caps.
+        let file = tokio::fs::File::open(path).await.ok()?;
+        let fmeta = file.metadata().await.ok()?;
+        if !fmeta.is_file() {
+            return None;
+        }
+        let actual_size = fmeta.len();
+        let actual_modified = fmeta.modified().ok().unwrap_or(modified);
+        if actual_size > cap {
+            return Some(Loaded::Large(Large {
+                path: path.to_path_buf(),
+                modified: actual_modified,
+                coding,
+            }));
+        }
+        let mut buf = Vec::with_capacity(usize::try_from(actual_size).unwrap_or(0));
+        tokio::io::AsyncReadExt::read_to_end(
+            &mut tokio::io::AsyncReadExt::take(file, cap.saturating_add(1)),
+            &mut buf,
+        )
+        .await
+        .ok()?;
+        if (buf.len() as u64) > cap {
+            return Some(Loaded::Large(Large {
+                path: path.to_path_buf(),
+                modified: actual_modified,
+                coding,
+            }));
+        }
+        let read_size = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        let bytes = Bytes::from(buf);
         Some(Loaded::Cached(Arc::new(Entry {
-            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            size: read_size,
             bytes,
             map: None,
             mime,
-            etag: tag,
-            modified,
+            etag: etag(read_size, actual_modified, coding),
+            modified: actual_modified,
             coding,
-            src_size: size,
-            src_modified: modified,
+            src_size: actual_size,
+            src_modified: actual_modified,
             generated: false,
         })))
     }
@@ -1045,11 +1119,24 @@ impl StaticCache {
                 return Some(e.clone());
             }
         }
-        let data = tokio::fs::read(path).await.ok()?;
+        let cap = self.opts.max_file.min(self.opts.budget);
+        let file = tokio::fs::File::open(path).await.ok()?;
+        let fmeta = file.metadata().await.ok()?;
+        if !fmeta.is_file() || fmeta.len() > cap {
+            return None;
+        }
+        let mut data = Vec::with_capacity(usize::try_from(fmeta.len()).unwrap_or(0));
+        tokio::io::AsyncReadExt::read_to_end(&mut tokio::io::AsyncReadExt::take(file, cap.saturating_add(1)), &mut data)
+            .await
+            .ok()?;
+        if (data.len() as u64) > cap {
+            return None;
+        }
+        let actual_len = data.len() as u64;
         let packed = tokio::task::spawn_blocking(move || {
             php_zlib::codec::gzencode(&data, 6, php_zlib::constants::ZLIB_ENCODING_GZIP)
                 .ok()
-                .filter(|packed| (packed.len() as u64) < size)
+                .filter(|packed| (packed.len() as u64) < actual_len)
         })
         .await
         .ok()??;
@@ -1259,9 +1346,22 @@ mod tests {
             let registry = Arc::new(Registry::default());
             let body = first.mapped_body(&registry).unwrap();
             assert_eq!(body.len(), 70_000);
+            // URAPI-002: a non-zero-copy caller (HTTP/2 or TLS) MUST NEVER
+            // receive Served::Mapped, even after HTTP/1.1 primed the cache.
             assert!(matches!(
                 serve(&cache, &path, false).await,
+                Some(Served::Memory(_))
+            ));
+            // Same check when the file exceeds max_file (must fall back to
+            // Served::Disk rather than Served::Mapped).
+            let small_mem_cache = StaticCache::new(64, 1 << 20);
+            assert!(matches!(
+                serve(&small_mem_cache, &path, true).await,
                 Some(Served::Mapped(_))
+            ));
+            assert!(matches!(
+                serve(&small_mem_cache, &path, false).await,
+                Some(Served::Disk(_))
             ));
             // A changed file is mapped again.
             std::fs::write(&path, vec![1u8; 80_000]).unwrap();

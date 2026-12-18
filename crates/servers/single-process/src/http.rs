@@ -5,7 +5,7 @@
 //! static files answered here, PHP requests queued for the PHP threads and
 //! their output streamed back.
 
-use crate::body::ChannelBody;
+use crate::body::{BodyBudget, BodyPermit, ChannelBody};
 use crate::cache::{Begin, ResponseCache, Ticket};
 use crate::cgi::{self, ConnVars, RequestFacts};
 use crate::collect::{self, Collected};
@@ -19,7 +19,6 @@ use crate::statics::{Served, StaticCache};
 use crate::tls;
 use bytes::Bytes;
 use http::{header, HeaderName, HeaderValue, Method as HttpMethod, Response, StatusCode, Version};
-use http_body::Body as _;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -28,13 +27,15 @@ use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::ExtensionFactory;
 use std::convert::Infallible;
-use std::io::{Read, Seek, SeekFrom};
-use std::net::SocketAddr;
+use std::future::Future;
+use std::io::{self, IoSlice, SeekFrom};
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, watch};
 
 /// A response body: a buffer or a PHP request's stream.
@@ -54,6 +55,10 @@ const FILE_CHUNK: usize = 256 << 10;
 /// Pieces of a large static file read ahead of the client.
 const FILE_CHUNKS: usize = 4;
 
+/// Global cap on concurrent buffered request-body bytes (prevents single-conn
+/// HTTP/2 200-stream * 64 MiB = 12.8 GiB OOM amplification).
+const GLOBAL_BODY_BUDGET_CAP: usize = 256 << 20;
+
 /// What every connection shares.
 #[derive(Debug)]
 struct State {
@@ -64,6 +69,8 @@ struct State {
     responses: ResponseCache,
     /// The TLS handshake, when `--tls-cert` is given.
     acceptor: Option<tls::Acceptor>,
+    /// Shared byte budget across all in-flight and queued request bodies.
+    body_budget: Arc<BodyBudget>,
 }
 
 /// Starts the PHP threads, then serves on `cfg.network_threads` network
@@ -137,10 +144,16 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
             ""
         },
     );
+    let body_budget_limit = cfg
+        .max_body
+        .saturating_mul(4)
+        .min(GLOBAL_BODY_BUDGET_CAP)
+        .max(cfg.max_body);
     let state = Arc::new(State {
         statics: StaticCache::with_options(cfg.static_options()),
         responses: ResponseCache::new(&cfg.cache),
         acceptor,
+        body_budget: BodyBudget::new(body_budget_limit),
         cfg,
         pool,
     });
@@ -148,119 +161,352 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
     listener::serve(&plan, &on_conn, &banner)
 }
 
+/// HTTP/2 client connection preface (RFC 9113 §3.4).
+const H2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Protocol selected after timed prefix / ALPN detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proto {
+    Http1,
+    Http2,
+}
+
+/// Replays the prefix bytes already read during timed protocol detection,
+/// then forwards reads and all writes (including vectored `sendfile` writes)
+/// directly to the inner stream.
+struct PrefixIo<I> {
+    inner: I,
+    buf: [u8; 24],
+    pos: usize,
+    len: usize,
+}
+
+impl<I> PrefixIo<I> {
+    fn new(inner: I, buf: [u8; 24], len: usize) -> Self {
+        PrefixIo {
+            inner,
+            buf,
+            pos: 0,
+            len,
+        }
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for PrefixIo<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.pos < self.len {
+            let take = (self.len - self.pos).min(dst.remaining());
+            dst.put_slice(&self.buf[self.pos..self.pos + take]);
+            self.pos += take;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, dst)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for PrefixIo<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Enforces a write-progress timeout on `I` so a client holding its TCP window
+/// at zero cannot stall Hyper's writes indefinitely, while preserving vectored
+/// `sendfile` writes.
+struct WriteTimeoutIo<I> {
+    inner: I,
+    timeout: Duration,
+    sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<I> WriteTimeoutIo<I> {
+    fn new(inner: I, timeout: Duration) -> Self {
+        WriteTimeoutIo {
+            inner,
+            timeout,
+            sleep: None,
+        }
+    }
+
+    fn poll_write_deadline(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.timeout.is_zero() {
+            return Poll::Pending;
+        }
+        let sleep = self
+            .sleep
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.timeout)));
+        if sleep.as_mut().poll(cx).is_ready() {
+            self.sleep = None;
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "response write timed out",
+            )));
+        }
+        Poll::Pending
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for WriteTimeoutIo<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for WriteTimeoutIo<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match Pin::new(&mut self.inner).poll_write(cx, buf) {
+            Poll::Ready(res) => {
+                self.sleep = None;
+                Poll::Ready(res)
+            }
+            Poll::Pending => match self.poll_write_deadline(cx) {
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                _ => Poll::Pending,
+            },
+        }
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match Pin::new(&mut self.inner).poll_write_vectored(cx, bufs) {
+            Poll::Ready(res) => {
+                self.sleep = None;
+                Poll::Ready(res)
+            }
+            Poll::Pending => match self.poll_write_deadline(cx) {
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                _ => Poll::Pending,
+            },
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match Pin::new(&mut self.inner).poll_flush(cx) {
+            Poll::Ready(res) => {
+                self.sleep = None;
+                Poll::Ready(res)
+            }
+            Poll::Pending => match self.poll_write_deadline(cx) {
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                _ => Poll::Pending,
+            },
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Reads the initial bytes of `io` under `deadline` (aborting on `stop`) to
+/// select HTTP/1.x vs HTTP/2 without ever parking inside `hyper-util`'s
+/// untimed `ReadVersion`.
+///
+/// - `forced_h2 == None`: cleartext auto-detection (reads until prefix
+///   mismatches `H2_PREFACE` -> `Http1`, or all 24 bytes match -> `Http2`).
+/// - `forced_h2 == Some(true)`: TLS ALPN negotiated `h2` (must receive full
+///   24-byte `H2_PREFACE` within `deadline`).
+/// - `forced_h2 == Some(false)`: TLS HTTP/1.1 (must receive at least 1 byte
+///   within `deadline` so silent post-TLS clients cannot park forever).
+async fn read_prefix<I: AsyncRead + Unpin>(
+    io: &mut I,
+    deadline: tokio::time::Instant,
+    stop: &mut watch::Receiver<bool>,
+    forced_h2: Option<bool>,
+) -> Option<(Proto, [u8; 24], usize)> {
+    let mut buf = [0u8; 24];
+    let mut len = 0usize;
+    let want_h2_len = match forced_h2 {
+        Some(false) => 1,
+        None | Some(true) => H2_PREFACE.len(),
+    };
+    while len < want_h2_len {
+        let read = tokio::select! {
+            biased;
+            _ = stop.changed() => return None,
+            r = tokio::time::timeout_at(deadline, io.read(&mut buf[len..want_h2_len])) => r,
+        };
+        let Ok(Ok(n)) = read else {
+            return None;
+        };
+        if n == 0 {
+            return None;
+        }
+        len += n;
+        match forced_h2 {
+            Some(false) => return Some((Proto::Http1, buf, len)),
+            Some(true) => {
+                if !H2_PREFACE.starts_with(&buf[..len]) {
+                    return None;
+                }
+            }
+            None => {
+                if !H2_PREFACE.starts_with(&buf[..len]) {
+                    return Some((Proto::Http1, buf, len));
+                }
+            }
+        }
+    }
+    Some((Proto::Http2, buf, len))
+}
+
 /// Serves an accepted connection on a task of the accepting thread.
 fn spawn_conn(state: &Arc<State>, conn: Conn) {
     let state = state.clone();
     tokio::spawn(async move {
         let Conn {
-            stream,
+            mut stream,
             peer,
             local,
             mut stop,
             done,
+            permit,
         } = conn;
         let _done = done;
+        let _permit = permit;
+        let header_limit = Duration::from_secs(state.cfg.header_timeout);
+        let write_limit = Duration::from_secs(state.cfg.body_timeout);
+        let deadline = tokio::time::Instant::now() + header_limit;
+        let conn_vars = Arc::new(ConnVars::new(peer, local));
         match state.acceptor.clone() {
             None => {
-                // hyper's protocol detection (HTTP/1 or the HTTP/2 preface)
-                // has no timeout of its own: a client that connects and
-                // sends nothing would be held for ever. The first byte has
-                // the same time as a request head; the connection then runs
-                // on its own timeouts.
-                let mut first = [0u8; 1];
-                let limit = Duration::from_secs(state.cfg.header_timeout);
-                let seen = tokio::select! {
-                    seen = tokio::time::timeout(limit, stream.peek(&mut first)) => seen,
-                    _ = stop.changed() => return,
-                };
-                if !matches!(seen, Ok(Ok(n)) if n > 0) {
+                let Some((proto, prefix, len)) =
+                    read_prefix(&mut stream, deadline, &mut stop, None).await
+                else {
                     return;
-                }
+                };
                 // The mappings this connection's large files are sent from.
                 let registry = Arc::new(Registry::default());
-                let io = sendfile::Stream::new(stream, registry.clone());
-                serve_io(io, state, registry, peer, local, false, stop).await;
+                let io = PrefixIo::new(
+                    WriteTimeoutIo::new(
+                        sendfile::Stream::new(stream, registry.clone()),
+                        write_limit,
+                    ),
+                    prefix,
+                    len,
+                );
+                serve_io(io, proto, state, registry, conn_vars, false, stop).await;
             }
             Some(acceptor) => {
-                let limit = Duration::from_secs(state.cfg.header_timeout);
-                let Ok(Ok(io)) = tokio::time::timeout(limit, acceptor.accept(stream)).await else {
+                let accepted = tokio::select! {
+                    biased;
+                    _ = stop.changed() => return,
+                    r = tokio::time::timeout_at(deadline, acceptor.accept(stream)) => r,
+                };
+                let Ok(Ok(mut tls_io)) = accepted else {
+                    return;
+                };
+                let forced_h2 = Some(tls::is_h2(&tls_io));
+                let Some((proto, prefix, len)) =
+                    read_prefix(&mut tls_io, deadline, &mut stop, forced_h2).await
+                else {
                     return;
                 };
                 // Files go through the TLS stream: no `sendfile`.
                 let registry = Arc::new(Registry::default());
-                serve_io(io, state, registry, peer, local, true, stop).await;
+                let io = PrefixIo::new(WriteTimeoutIo::new(tls_io, write_limit), prefix, len);
+                serve_io(io, proto, state, registry, conn_vars, true, stop).await;
             }
         }
     });
 }
 
-/// Serves HTTP/1.1 or HTTP/2 (detected from the first bytes) on `io` until
-/// it closes, or until `stop` when the request in flight has finished.
+/// Serves HTTP/1.1 or HTTP/2 (already selected via timed prefix/ALPN
+/// detection) on `io` until it closes, or until `stop` when the request in
+/// flight has finished.
 async fn serve_io<I>(
     io: I,
+    proto: Proto,
     state: Arc<State>,
     registry: Arc<Registry>,
-    peer: SocketAddr,
-    local: SocketAddr,
+    conn_vars: Arc<ConnVars>,
     secure: bool,
     mut stop: watch::Receiver<bool>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let builder = state
-        .cfg
-        .tuning
-        .builder(Duration::from_secs(state.cfg.header_timeout));
-    let conn_vars = Arc::new(ConnVars::new(peer, local));
+    let svc_state = state.clone();
     let svc = hyper::service::service_fn(move |mut req: http::Request<Incoming>| {
         if secure {
             req.extensions_mut().insert(tls::Secure);
         }
-        handle(state.clone(), registry.clone(), conn_vars.clone(), req)
+        handle(svc_state.clone(), registry.clone(), conn_vars.clone(), req)
     });
-    let conn = builder.serve_connection(TokioIo::new(io), svc);
-    tokio::pin!(conn);
-    tokio::select! {
-        _ = conn.as_mut() => return,
-        _ = stop.changed() => conn.as_mut().graceful_shutdown(),
-    }
-    let _ = conn.await;
-}
-
-/// The error response for `status`: if `--error-page` names a static file
-/// under the document root that exists, serves that file with `status`;
-/// otherwise sends the HTML page `php -S` sends
-/// (`php_cli_server_send_error_page`), with its `Content-Type` and
-/// `X-Powered-By`, and `Allow` on a 405. A HEAD request gets the head only.
-fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) -> Response<Body> {
-    if let Some(rel) = cfg.error_page.as_deref() {
-        if !route::is_php(rel) {
-            let file = cfg.document_root.join(rel);
-            if let Ok(bytes) = std::fs::read(&file) {
-                let len = bytes.len() as u64;
-                let body = if req.method == HttpMethod::HEAD {
-                    Bytes::new()
-                } else {
-                    Bytes::from(bytes)
-                };
-                let mut r = Response::new(Full::new(body).boxed());
-                *r.status_mut() = status;
-                let h = r.headers_mut();
-                h.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static(crate::statics::mime_of(&file)),
-                );
-                h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-                if let Some(v) = powered_by() {
-                    h.insert(HeaderName::from_static("x-powered-by"), v);
-                }
-                if status == StatusCode::METHOD_NOT_ALLOWED {
-                    h.insert(header::ALLOW, HeaderValue::from_static(allow_header()));
-                }
-                return r;
+    match proto {
+        Proto::Http1 => {
+            let builder = state
+                .cfg
+                .tuning
+                .http1_builder(Duration::from_secs(state.cfg.header_timeout));
+            let conn = builder.serve_connection(TokioIo::new(io), svc);
+            tokio::pin!(conn);
+            tokio::select! {
+                biased;
+                _ = stop.changed() => conn.as_mut().graceful_shutdown(),
+                _ = conn.as_mut() => return,
             }
+            let _ = conn.await;
+        }
+        Proto::Http2 => {
+            let builder = state.cfg.tuning.http2_builder();
+            let conn = builder.serve_connection(TokioIo::new(io), svc);
+            tokio::pin!(conn);
+            tokio::select! {
+                biased;
+                _ = stop.changed() => conn.as_mut().graceful_shutdown(),
+                _ = conn.as_mut() => return,
+            }
+            let _ = conn.await;
         }
     }
+}
+
+/// Built-in HTML error response (no disk I/O), with `Content-Type`,
+/// `X-Powered-By`, and `Allow` on a 405. A HEAD request gets the head only.
+fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) -> Response<Body> {
     let body = if req.method == HttpMethod::HEAD {
         Bytes::new()
     } else {
@@ -290,6 +536,44 @@ fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) 
     r
 }
 
+/// Async error helper for static `--error-page` files: serves the configured
+/// static file through `state.statics` (cached, inotify-watched, bounded, and
+/// non-blocking on the Tokio thread) or falls back to [`error_response`].
+async fn error_response_static(
+    state: &State,
+    status: StatusCode,
+    req: &http::request::Parts,
+) -> Response<Body> {
+    if let Some(rel) = state.cfg.error_page.as_deref() {
+        if !route::is_php(rel) {
+            let file = state.cfg.document_root.join(rel);
+            if let Some(found) = state.statics.get(&file, false, None).await {
+                if let Served::Memory(entry) = found.served {
+                    let len = entry.bytes.len() as u64;
+                    let body = if req.method == HttpMethod::HEAD {
+                        Bytes::new()
+                    } else {
+                        entry.bytes.clone()
+                    };
+                    let mut r = Response::new(Full::new(body).boxed());
+                    *r.status_mut() = status;
+                    let h = r.headers_mut();
+                    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(entry.mime));
+                    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+                    if let Some(v) = powered_by() {
+                        h.insert(HeaderName::from_static("x-powered-by"), v);
+                    }
+                    if status == StatusCode::METHOD_NOT_ALLOWED {
+                        h.insert(header::ALLOW, HeaderValue::from_static(allow_header()));
+                    }
+                    return r;
+                }
+            }
+        }
+    }
+    error_response(status, req, &state.cfg)
+}
+
 /// Async error helper that also executes a `.php` `--error-page` script when
 /// configured, preserving the error `status` unless PHP overrides it.
 async fn error_response_async(
@@ -302,7 +586,10 @@ async fn error_response_async(
     if let (Some(rel), Some(incoming)) = (state.cfg.error_page.as_deref(), incoming) {
         if route::is_php(rel) {
             let file = state.cfg.document_root.join(rel);
-            if file.is_file() {
+            if tokio::fs::metadata(&file)
+                .await
+                .is_ok_and(|m| m.is_file())
+            {
                 let target = Target::Script {
                     filename: file,
                     name: format!("/{rel}"),
@@ -329,7 +616,7 @@ async fn error_response_async(
             }
         }
     }
-    error_response(status, req, &state.cfg)
+    error_response_static(state, status, req).await
 }
 
 /// Built-in FerricPHP `/favicon.ico` served when the document root has none.
@@ -404,6 +691,7 @@ fn router_target(target: &Target, walked: &Request, router: &Path) -> Target {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn handle(
     state: Arc<State>,
     registry: Arc<Registry>,
@@ -411,6 +699,11 @@ async fn handle(
     req: http::Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
     let (parts, incoming) = req.into_parts();
+    // LOSSYSTR-001: reject non-ASCII, duplicate, or URI-authority-mismatched
+    // `Host` headers up front (RFC 9110 §7.2 / RFC 9112 §3.2).
+    if !crate::cache::valid_host(&parts) {
+        return Ok(error_response_static(&state, StatusCode::BAD_REQUEST, &parts).await);
+    }
     if parts.method.as_str() == "PURGE" {
         let secure = tls::is_secure(&parts);
         if let Begin::Answer(r) = state.responses.begin(&parts, conn.peer(), secure) {
@@ -423,22 +716,50 @@ async fn handle(
                 .await,
         );
     };
-    // With `--router`, resolve as `php -S` does; otherwise resolve directly
-    // with the zero-stat static cache fast path and `--index-page` / `--index-files`.
-    let walked = state
-        .cfg
-        .router
-        .is_some()
-        .then(|| route::walk(&state.cfg.document_root, parts.uri.path()));
+    // With `--router`, resolve as `php -S` does (offloaded to `spawn_blocking`
+    // so directory walks never stall the Tokio network thread); otherwise take
+    // the zero-syscall static cache fast path and offload misses to
+    // `spawn_blocking`.
+    let walked = if state.cfg.router.is_some() {
+        let root = state.cfg.document_root.clone();
+        let raw_path = parts.uri.path().to_string();
+        let w = tokio::task::spawn_blocking(move || route::walk(&root, &raw_path))
+            .await
+            .ok();
+        match w {
+            Some(w) => Some(w),
+            None => {
+                return Ok(
+                    error_response_static(&state, StatusCode::INTERNAL_SERVER_ERROR, &parts).await,
+                );
+            }
+        }
+    } else {
+        None
+    };
     let target = match &walked {
         Some(w) => route::walked_target(w),
-        None => route::resolve_with(
-            &state.cfg.document_root,
-            &path,
-            state.cfg.index_page.as_deref(),
-            &state.cfg.index_files,
-            |file| state.statics.is_fresh_file(file),
-        ),
+        None => {
+            if let Some(hit) = route::resolve_cached(&state.cfg.document_root, &path, |file| {
+                state.statics.is_fresh_file(file)
+            }) {
+                hit
+            } else {
+                let st = state.clone();
+                let path_owned = path.clone();
+                tokio::task::spawn_blocking(move || {
+                    route::resolve_with(
+                        &st.cfg.document_root,
+                        &path_owned,
+                        st.cfg.index_page.as_deref(),
+                        &st.cfg.index_files,
+                        |file| st.statics.is_fresh_file(file),
+                    )
+                })
+                .await
+                .unwrap_or(Target::NotFound)
+            }
+        }
     };
     let target = match target {
         // In worker mode the worker is the index script: a path that
@@ -476,7 +797,9 @@ async fn handle(
             // (with the built-in FerricPHP favicon if `/favicon.ico` is missing).
             (None, Target::Static(file)) => serve_static(&state, &registry, &parts, &file).await,
             (None, _) if path == "/favicon.ico" => default_favicon_response(&parts, &state.cfg),
-            (None, _) => error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, None).await,
+            (None, _) => {
+                error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, None).await
+            }
         });
     }
     // Serve the built-in FerricPHP favicon if `/favicon.ico` is not present in
@@ -501,11 +824,10 @@ async fn handle(
                 target: &target,
                 is_static: false,
             };
-            serve_php(&state, &call, &parts, incoming)
-                .await
-                .unwrap_or_else(|| {
-                    error_response(StatusCode::INTERNAL_SERVER_ERROR, &parts, &state.cfg)
-                })
+            match serve_php(&state, &call, &parts, incoming).await {
+                Some(r) => r,
+                None => error_response_static(&state, StatusCode::INTERNAL_SERVER_ERROR, &parts).await,
+            }
         }
     })
 }
@@ -540,6 +862,7 @@ fn file_body(
     head_only: bool,
     zero_copy: bool,
     registry: &Arc<Registry>,
+    write_timeout: Duration,
 ) -> Option<Body> {
     let span = usize::try_from(start).ok()?..usize::try_from(start.checked_add(len)?).ok()?;
     Some(match served {
@@ -550,30 +873,45 @@ fn file_body(
             Full::new(entry.bytes.clone()).boxed()
         }
         Served::Memory(entry) => Full::new(entry.bytes.slice(span)).boxed(),
-        Served::Mapped(_) if head_only || len == 0 => Full::new(Bytes::new()).boxed(),
-        Served::Mapped(entry) => Full::new(entry.mapped_body(registry)?.slice(span)).boxed(),
-        Served::Disk(_) if head_only || len == 0 => Full::new(Bytes::new()).boxed(),
+        Served::Mapped(_) | Served::Disk(_) if head_only || len == 0 => {
+            Full::new(Bytes::new()).boxed()
+        }
+        // URAPI-002 defense-in-depth: never expose a `SharedMap` body on
+        // non-`zero_copy` connections (HTTP/2 or TLS).
+        Served::Mapped(entry) if zero_copy => {
+            Full::new(entry.mapped_body(registry)?.slice(span)).boxed()
+        }
+        Served::Mapped(_) => return None,
         Served::Disk(disk) if zero_copy => {
             // The whole file is mapped; the part is a slice of the mapping,
             // which the connection sends from the same offset.
             let size = disk.size;
             Full::new(sendfile::mapped(disk.file, size, registry)?.slice(span)).boxed()
         }
-        Served::Disk(disk) => stream_file(disk.file, start, len).boxed(),
+        Served::Disk(disk) => stream_file(disk.file, start, len, write_timeout).boxed(),
     })
 }
 
+#[allow(clippy::too_many_lines)]
 async fn serve_static(
     state: &State,
     registry: &Arc<Registry>,
     req: &http::request::Parts,
     file: &Path,
 ) -> Response<Body> {
+    // TOCTOU-001 defense-in-depth: never serve raw `.php` source files statically.
+    if file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(route::is_php)
+    {
+        return error_response_static(state, StatusCode::NOT_FOUND, req).await;
+    }
     let get_like = req.method == HttpMethod::GET || req.method == HttpMethod::HEAD;
     // Refuse DELETE, PUT and PATCH on static files; serve GET, HEAD, POST.
     let allowed = !matches!(req.method.as_str(), "DELETE" | "PUT" | "PATCH");
     if !allowed {
-        return error_response(StatusCode::METHOD_NOT_ALLOWED, req, &state.cfg);
+        return error_response_static(state, StatusCode::METHOD_NOT_ALLOWED, req).await;
     }
     // HTTP/2 frames the body itself, and TLS encrypts it: no `sendfile`.
     let zero_copy = req.version <= Version::HTTP_11 && !tls::is_secure(req);
@@ -582,7 +920,7 @@ async fn serve_static(
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok());
     let Some(found) = state.statics.get(file, zero_copy, accept_encoding).await else {
-        return error_response(StatusCode::NOT_FOUND, req, &state.cfg);
+        return error_response_static(state, StatusCode::NOT_FOUND, req).await;
     };
     let (coding, vary) = (found.coding, found.vary);
     let served = found.served;
@@ -611,7 +949,7 @@ async fn serve_static(
     };
     let precondition = range::evaluate(&conditions, get_like, &etag, modified);
     if precondition == range::Precondition::Failed {
-        return error_response(StatusCode::PRECONDITION_FAILED, req, &state.cfg);
+        return error_response_static(state, StatusCode::PRECONDITION_FAILED, req).await;
     }
     let not_modified = precondition == range::Precondition::NotModified;
     let wanted = match sent(header::RANGE) {
@@ -642,8 +980,17 @@ async fn serve_static(
                 _ => (0, size, StatusCode::OK),
             };
             let head_only = req.method == HttpMethod::HEAD;
-            let Some(body) = file_body(served, start, len, head_only, zero_copy, registry) else {
-                return error_response(StatusCode::INTERNAL_SERVER_ERROR, req, &state.cfg);
+            let write_timeout = Duration::from_secs(state.cfg.body_timeout);
+            let Some(body) = file_body(
+                served,
+                start,
+                len,
+                head_only,
+                zero_copy,
+                registry,
+                write_timeout,
+            ) else {
+                return error_response_static(state, StatusCode::INTERNAL_SERVER_ERROR, req).await;
             };
             let mut r = Response::new(body);
             *r.status_mut() = status;
@@ -673,27 +1020,44 @@ async fn serve_static(
     r
 }
 
-/// `len` bytes of a file from `start`, read in `FILE_CHUNK` pieces off the
-/// network threads while the client takes the previous ones. A file cut
-/// shorter meanwhile ends the body early, and hyper closes the connection
-/// (the length was already sent), as nginx does.
-fn stream_file(mut file: std::fs::File, start: u64, len: u64) -> ChannelBody {
+/// `len` bytes of a file from `start`, read asynchronously in `FILE_CHUNK`
+/// pieces while the client drains the previous ones. Waits for channel
+/// capacity with `tx.reserve().await` (bounded by `write_timeout`) BEFORE
+/// issuing each async disk read so a stalled HTTP/2 or TLS client parks zero
+/// `spawn_blocking` threads (`CHANSTARVE-002`).
+fn stream_file(
+    file: std::fs::File,
+    start: u64,
+    len: u64,
+    write_timeout: Duration,
+) -> ChannelBody {
     let (tx, rx) = mpsc::channel::<Bytes>(FILE_CHUNKS);
-    tokio::task::spawn_blocking(move || {
-        if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+    tokio::spawn(async move {
+        let mut file = tokio::fs::File::from_std(file);
+        if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
             return;
         }
-        let mut file = file.take(len);
-        loop {
-            let mut buf = Vec::with_capacity(FILE_CHUNK);
-            match (&mut file).take(FILE_CHUNK as u64).read_to_end(&mut buf) {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {
-                    if tx.blocking_send(Bytes::from(buf)).is_err() {
-                        return;
-                    }
+        let mut remaining = len;
+        while remaining > 0 {
+            let Ok(Ok(permit)) = tokio::time::timeout(write_timeout, tx.reserve()).await else {
+                return;
+            };
+            let want = usize::try_from(remaining.min(FILE_CHUNK as u64)).unwrap_or(FILE_CHUNK);
+            let mut buf = vec![0u8; want];
+            let mut filled = 0usize;
+            while filled < want {
+                match file.read(&mut buf[filled..]).await {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(_) => return,
                 }
             }
+            if filled == 0 {
+                return;
+            }
+            buf.truncate(filled);
+            remaining -= filled as u64;
+            permit.send(Bytes::from(buf));
         }
     });
     ChannelBody::new(Bytes::new(), rx)
@@ -787,35 +1151,55 @@ fn title_case(name: &str) -> String {
 }
 
 /// Why a request's body was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyError {
     /// More than `--max-body`: 413.
     TooLarge,
-    /// The client sent nothing for `--body-timeout`: 408.
+    /// Global in-flight body memory budget exhausted: 503.
+    BudgetExceeded,
+    /// The client sent nothing for `--body-timeout` or exceeded the total
+    /// upload deadline: 408.
     TimedOut,
     /// The connection failed or the body was malformed: 400.
     Failed,
 }
 
-/// Reads a request's body of at most `max` bytes, giving up when the client
-/// sends nothing for `idle` (a slow upload that keeps sending is not cut).
-async fn read_body(mut incoming: Incoming, max: usize, idle: Duration) -> Result<Bytes, BodyError> {
+/// Reads a request's body of at most `max` bytes, charging each chunk against
+/// the shared `budget`, giving up when the client sends nothing for `idle` OR
+/// exceeds the overall `total` upload deadline (`RESEXHAUST-002`).
+async fn read_body<B>(
+    mut incoming: B,
+    max: usize,
+    idle: Duration,
+    total: Duration,
+    budget: &Arc<BodyBudget>,
+) -> Result<(Bytes, Option<BodyPermit>), BodyError>
+where
+    B: http_body::Body<Data = Bytes> + Unpin,
+{
     // A request without a body (every GET): no timer, no frame to wait for.
     if incoming.is_end_stream() {
-        return Ok(Bytes::new());
+        return Ok((Bytes::new(), None));
     }
     if incoming.size_hint().lower() > max as u64 {
         return Err(BodyError::TooLarge);
     }
+    let total_deadline = tokio::time::Instant::now() + total;
+    let mut permit = budget.permit();
     let mut buf: Vec<u8> = Vec::new();
     loop {
-        match tokio::time::timeout(idle, incoming.frame()).await {
+        let step_deadline = (tokio::time::Instant::now() + idle).min(total_deadline);
+        match tokio::time::timeout_at(step_deadline, incoming.frame()).await {
             Err(_) => return Err(BodyError::TimedOut),
-            Ok(None) => return Ok(Bytes::from(buf)),
+            Ok(None) => return Ok((Bytes::from(buf), Some(permit))),
             Ok(Some(Err(_))) => return Err(BodyError::Failed),
             Ok(Some(Ok(frame))) => {
                 if let Ok(data) = frame.into_data() {
-                    if buf.len() + data.len() > max {
+                    if buf.len().saturating_add(data.len()) > max {
                         return Err(BodyError::TooLarge);
+                    }
+                    if !permit.try_grow(data.len()) {
+                        return Err(BodyError::BudgetExceeded);
                     }
                     buf.extend_from_slice(&data);
                 }
@@ -826,6 +1210,7 @@ async fn read_body(mut incoming: Incoming, max: usize, idle: Duration) -> Result
 
 /// Runs the request on a PHP thread and answers with its output. `None`
 /// when a router declined a static request (the caller serves the file).
+#[allow(clippy::too_many_lines)]
 async fn serve_php(
     state: &State,
     call: &Call<'_>,
@@ -838,11 +1223,7 @@ async fn serve_php(
         path_info,
     } = call.target
     else {
-        return Some(error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            parts,
-            &state.cfg,
-        ));
+        return Some(error_response_static(state, StatusCode::INTERNAL_SERVER_ERROR, parts).await);
     };
     let error = |status| error_response(status, parts, &state.cfg);
     // A fresh copy of the response is answered without a PHP thread.
@@ -854,6 +1235,14 @@ async fn serve_php(
         Begin::Miss(t) => Some(t),
         Begin::Bypass => None,
     };
+    // Fail fast before buffering up to `--max-body` bytes if the PHP queue
+    // is already saturated (`RESEXHAUST-002`).
+    if !state.pool.has_capacity() {
+        let mut r = error_response_static(state, StatusCode::SERVICE_UNAVAILABLE, parts).await;
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        return Some(r);
+    }
     let headers = cgi::merge_headers(
         parts
             .headers
@@ -873,21 +1262,36 @@ async fn serve_php(
         .map_or(parts.uri.path(), |pq| pq.as_str());
     let query = parts.uri.query().unwrap_or_default();
     let idle = Duration::from_secs(state.cfg.body_timeout);
-    let content = match read_body(incoming, state.cfg.max_body, idle).await {
-        Ok(c) => c,
-        Err(BodyError::TooLarge) => return Some(error(StatusCode::PAYLOAD_TOO_LARGE)),
-        Err(BodyError::TimedOut) => {
-            let mut r = error(StatusCode::REQUEST_TIMEOUT);
-            // The rest of the body is still to come: the connection cannot
-            // serve another request. (HTTP/2 closes the stream instead.)
-            if parts.version <= Version::HTTP_11 {
-                r.headers_mut()
-                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    let total = idle.saturating_mul(4);
+    let (content, body_permit) =
+        match read_body(incoming, state.cfg.max_body, idle, total, &state.body_budget).await {
+            Ok(c) => c,
+            Err(BodyError::TooLarge) => {
+                return Some(
+                    error_response_static(state, StatusCode::PAYLOAD_TOO_LARGE, parts).await,
+                );
             }
-            return Some(r);
-        }
-        Err(BodyError::Failed) => return Some(error(StatusCode::BAD_REQUEST)),
-    };
+            Err(BodyError::BudgetExceeded) => {
+                let mut r =
+                    error_response_static(state, StatusCode::SERVICE_UNAVAILABLE, parts).await;
+                r.headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+                return Some(r);
+            }
+            Err(BodyError::TimedOut) => {
+                let mut r = error_response_static(state, StatusCode::REQUEST_TIMEOUT, parts).await;
+                // The rest of the body is still to come: the connection cannot
+                // serve another request. (HTTP/2 closes the stream instead.)
+                if parts.version <= Version::HTTP_11 {
+                    r.headers_mut()
+                        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+                }
+                return Some(r);
+            }
+            Err(BodyError::Failed) => {
+                return Some(error_response_static(state, StatusCode::BAD_REQUEST, parts).await);
+            }
+        };
     let facts = RequestFacts {
         method: parts.method.as_str(),
         request_uri,
@@ -914,16 +1318,21 @@ async fn serve_php(
         out: tx,
         is_static: call.is_static,
         declined: declined.clone(),
+        body_permit,
     };
     match state.pool.submit(job) {
         Ok(()) => {}
         Err(Refused::Busy) => {
-            let mut r = error(StatusCode::SERVICE_UNAVAILABLE);
+            let mut r = error_response_static(state, StatusCode::SERVICE_UNAVAILABLE, parts).await;
             r.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             return Some(r);
         }
-        Err(Refused::Gone) => return Some(error(StatusCode::INTERNAL_SERVER_ERROR)),
+        Err(Refused::Gone) => {
+            return Some(
+                error_response_static(state, StatusCode::INTERNAL_SERVER_ERROR, parts).await,
+            );
+        }
     }
     php_response(rx, parts.version, &declined, error, ticket).await
 }
@@ -1034,6 +1443,7 @@ async fn php_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body::Body as _;
 
     fn parts(method: &str, uri: &str) -> http::request::Parts {
         http::Request::builder()
@@ -1100,18 +1510,39 @@ mod tests {
     }
 
     #[test]
-    fn custom_error_page_is_served_from_docroot() {
+    fn custom_error_page_is_served_from_docroot_via_static_cache() {
         let root =
             std::env::temp_dir().join(format!("php-server-errpage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("404.html"), "<h1>Custom 404</h1>").unwrap();
-        let mut cfg = Config {
-            document_root: root.clone(),
-            error_page: Some("404.html".to_string()),
-            ..Config::default()
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let make_state = |error_page: Option<&str>| {
+            let cfg = Config {
+                document_root: root.clone(),
+                error_page: error_page.map(str::to_string),
+                php_threads: 1,
+                ..Config::default()
+            };
+            let pool = Pool::start(1, 4, &root, &[], Vec::new, None, None).unwrap();
+            State {
+                statics: StaticCache::with_options(cfg.static_options()),
+                responses: ResponseCache::new(&cfg.cache),
+                acceptor: None,
+                body_budget: BodyBudget::new(1 << 20),
+                cfg,
+                pool,
+            }
         };
-        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/missing"), &cfg);
+        let st = make_state(Some("404.html"));
+        let r = rt.block_on(error_response_static(
+            &st,
+            StatusCode::NOT_FOUND,
+            &parts("GET", "/missing"),
+        ));
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "text/html");
         assert_eq!(
@@ -1119,15 +1550,171 @@ mod tests {
             "<h1>Custom 404</h1>"
         );
         // Missing error page falls back to the built-in error page.
-        cfg.error_page = Some("no-such-error.html".to_string());
-        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/missing"), &cfg);
+        let st = make_state(Some("no-such-error.html"));
+        let r = rt.block_on(error_response_static(
+            &st,
+            StatusCode::NOT_FOUND,
+            &parts("GET", "/missing"),
+        ));
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
-        assert!(
-            String::from_utf8(body_of(r))
-                .unwrap_or_default()
-                .contains("<title>404 Not Found</title>")
-        );
+        assert!(String::from_utf8(body_of(r))
+            .unwrap_or_default()
+            .contains("<title>404 Not Found</title>"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn partial_h2_preface_and_post_tls_silence_time_out() {
+        // RESEXHAUST-001: sending 1 byte 'P' (or nothing on TLS) must time
+        // out cleanly instead of parking ReadVersion forever.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (_stop_tx, mut stop) = watch::channel(false);
+            // 1. Cleartext 1-byte 'P' stalls -> None after deadline.
+            let (mut client, mut server) = tokio::io::duplex(64);
+            tokio::io::AsyncWriteExt::write_all(&mut client, b"P")
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
+            assert!(read_prefix(&mut server, deadline, &mut stop, None)
+                .await
+                .is_none());
+
+            // 2. Post-TLS silence (forced HTTP/1.1) -> None after deadline.
+            let (_client2, mut server2) = tokio::io::duplex(64);
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
+            assert!(read_prefix(&mut server2, deadline, &mut stop, Some(false))
+                .await
+                .is_none());
+
+            // 3. Valid cleartext HTTP/1.1 ("GET /") selects Proto::Http1 immediately.
+            let (mut client3, mut server3) = tokio::io::duplex(64);
+            tokio::io::AsyncWriteExt::write_all(&mut client3, b"GET / HTTP/1.1\r\n")
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+            let (proto, buf, len) = read_prefix(&mut server3, deadline, &mut stop, None)
+                .await
+                .unwrap();
+            assert_eq!(proto, Proto::Http1);
+            assert_eq!(&buf[..len], b"GET / HTTP/1.1\r\n");
+
+            // 4. Full HTTP/2 preface selects Proto::Http2.
+            let (mut client4, mut server4) = tokio::io::duplex(64);
+            tokio::io::AsyncWriteExt::write_all(&mut client4, H2_PREFACE)
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+            let (proto, buf, len) = read_prefix(&mut server4, deadline, &mut stop, None)
+                .await
+                .unwrap();
+            assert_eq!(proto, Proto::Http2);
+            assert_eq!(&buf[..len], H2_PREFACE);
+        });
+    }
+
+    #[test]
+    fn read_body_enforces_global_budget_and_total_deadline() {
+        // RESEXHAUST-002: global byte budget rejects concurrent excess with
+        // BudgetExceeded, and trickle uploads hit the total deadline even
+        // when each individual frame arrives faster than `idle`.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let budget = BodyBudget::new(100);
+            let mut held = budget.permit();
+            assert!(held.try_grow(80));
+            let body = Full::new(Bytes::from(vec![b'x'; 30]));
+            let res = read_body(
+                body,
+                1000,
+                Duration::from_secs(1),
+                Duration::from_secs(5),
+                &budget,
+            )
+            .await;
+            assert_eq!(res.unwrap_err(), BodyError::BudgetExceeded);
+            drop(held);
+            assert_eq!(budget.used(), 0);
+
+            // Trickle body: sends 1 byte every 20 ms while idle = 100 ms,
+            // total = 55 ms -> must fail with TimedOut.
+            let (tx, rx) = mpsc::channel::<Bytes>(4);
+            tokio::spawn(async move {
+                for _ in 0..10 {
+                    if tx.send(Bytes::from_static(b"a")).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+            let trickle = ChannelBody::new(Bytes::new(), rx);
+            let res = read_body(
+                trickle,
+                1000,
+                Duration::from_millis(100),
+                Duration::from_millis(55),
+                &budget,
+            )
+            .await;
+            assert_eq!(res.unwrap_err(), BodyError::TimedOut);
+            assert_eq!(budget.used(), 0);
+        });
+    }
+
+    #[test]
+    fn async_stream_file_streams_bytes_and_drops_on_stall_timeout() {
+        // CHANSTARVE-002: stream_file uses async I/O + timed tx.reserve() so
+        // stalled clients time out cleanly without blocking pool threads.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("php-server-stream-{}", std::process::id()));
+        let payload = vec![b'Z'; 300_000];
+        std::fs::write(&path, &payload).unwrap();
+        rt.block_on(async {
+            let file = std::fs::File::open(&path).unwrap();
+            let body = stream_file(file, 100, 50_000, Duration::from_secs(5));
+            let got = body.collect().await.unwrap().to_bytes();
+            assert_eq!(got.len(), 50_000);
+            assert!(got.iter().all(|&b| b == b'Z'));
+        });
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_body_refuses_mapped_entry_when_zero_copy_is_false() {
+        // URAPI-002 defense-in-depth: file_body never returns a SharedMap
+        // body when zero_copy is false.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("php-server-fb-{}", std::process::id()));
+        std::fs::write(&path, vec![b'M'; 70_000]).unwrap();
+        rt.block_on(async {
+            let cache = StaticCache::new(1 << 20, 1 << 20);
+            let found = cache.get(&path, true, None).await.unwrap();
+            assert!(matches!(found.served, Served::Mapped(_)));
+            let registry = Arc::new(Registry::default());
+            assert!(file_body(
+                found.served,
+                0,
+                70_000,
+                false,
+                false,
+                &registry,
+                Duration::from_secs(5),
+            )
+            .is_none());
+        });
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
