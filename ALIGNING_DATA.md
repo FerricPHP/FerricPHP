@@ -1,5 +1,7 @@
 # Aligning our data with C's
 
+The VM architecture specification, C-layout alignment reference, and WordPress/MediaWiki performance profiling log that tracks how we drive runtime performance past C PHP. Companion docs: **`TODO.md`** is the single priority-ordered work queue deciding what gets worked on next across the entire project (currently Track 1: exceed C on WordPress/MediaWiki & `timing.py`), and **`FEATURE_GAP.md`** is the factual per-area completion scorecard (`%` pass rates and status).
+
 > **EXACT, C-IDENTICAL, OR NOT AT ALL.**
 > Every structure in scope must be **bit-identical to C's**: the same
 > fields, in the same order, with the same sizes, offsets, values and
@@ -55,7 +57,7 @@ of "Where each structure stands".
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
 | Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. `opcache.opt_debug_level` (`0x20000`, `0x200000`, `0x400000`) lowers and optimizes C's `code.zend` ops directly (`lower_zend.rs` + `zopt.rs`, **162/162** `ext/opcache/tests/opt` and **5/5** `ext/opcache/tests/match`). Executed cached `OpArray`s run C's optimizer passes 1, 3, 5, 6 (basic-block local constant/type propagation), and 10 (`crates/php-vm/src/zend_opt.rs`, `172b4101d`, `16160aeff`: `BOOL`/`BOOL_NOT`+`JMPZ`/`JMPNZ` fusion enabling smart-branch fusion, comparison inversion, constant/type-check/strlen folding, single-use `QM_ASSIGN(CONST)` propagation, block-local CV constant/type propagation, jump threading, reachability DCE, and NOP removal) plus unused `static` DCE (`ZendCompile::dce_unused_statics`). | Full cross-block SSA/SCCP passes on executed cached op arrays; `0x10000` (before optimizer) dump is not wired. |
 | Builtins (2b, C and E) | Compile-time `const FLF_HANDLERS: [FlfHandler; 37]` direct pointer table (`ZEND_FLF_HANDLER`, `48fea16ed`, including `preg_match(2)`/`property_exists`/`class_exists`/`dirname`/`strtr`/`clamp`); self-patching `Builtin::zend_handler: Cell<ZendIcallFn>` dispatching `ZEND_DO_ICALL` directly on `ZEND_CALL_ARG` (including `PREG_MATCH_HOOK` for 3-arg `preg_match`/`preg_match_all`, `48fea16ed`); zero-drop `ManuallyDrop<Args>` borrowing `ExecuteData` slots + `named_default_absent` bitmask in `builtin_default` (`f6a8ef12e`); `ExecuteData`-native `call_prepared_builtin`, direct `InternalFunction` frames for `INIT_USER_CALL`/`INIT_DYNAMIC_CALL` standalone builtins, and zero-`PendingCall` `try_push_fast_callable` (`d6545ebd1`). | Per-builtin migration of the remaining ~1,500 extension handlers from `Args` ZPP to direct `ZEND_CALL_ARG` (`zend_internal_function` handler signature), internal-class method frames, and observer hooks on `ExecuteData` (2b, items 17, 19-21). |
-| The gate (2b, F) | The full PHPT suite on the release build of 43961afbb (`17-DEC-2026.full-test-run.log`): 22,154 pass, 5 fail, 0 warn (Faster, item 1); the 25 pages timed against C (1.323x uncached / 1.920x cached wall, C JIT on; scripts 1.124x). | The 4 `ext/opcache` failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh` has not been run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` remain failing. |
+| The gate (2b, F) | The full PHPT suite on `43961afbb` (`17-DEC-2026.full-test-run.log`): 22,154 pass, 5 fail, 0 warn (all 5 baseline regressions fixed in `e098719f1`); Wave 14 `timing.py` is **1.023x wall / 1.024x cpu** (`MET <= 1.10x`), WP home cached **328.4M Ir (1.39x)** / **283.0 Mcycles (1.66x)**. | Next full-suite archive run after `e098719f1`; `scripts/acceptance.sh` not yet run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` deferred to `TODO.md` §B. |
 
 ## TODO
 
@@ -75,20 +77,14 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
 
 ### Faster: WordPress and MediaWiki
 
-1. **The failures on the one interpreter.** The full PHPT suite on the
-   release build of 50554e10e (`15-DEC-2026.full-test-run.log`): 22,156
-   pass, **4 fail, 0 warn** (`Zend/tests` and `sapi/fpm` both have 0
-   failures — `partial_application/const_arg_opt`, `map_ptr_last`,
-   `gh17422/002`, `jit/closure_001` (`cb26e182b`), and
-   `sapi/fpm/tests/ghsa-g3vh-838c-65v7` all pass):
-   - `ext/opcache/tests/array_map_foreach_optimization_008` and `_013`:
-     the dump stops before `$_main`'s op array;
-   - `ext/opcache/tests/func_info`: the refusal of "What is
-     implemented" (`zend_test_forward_reference`);
-   - `ext/opcache/tests/jit/ignored_opcodes`: a user opcode handler sees
-     the call of `test()`, which C's optimizer removed.
-   php-vm's own `--lib` tests: 566 pass, 8 fail (pre-existing from
-   `69e916133`):
+1. **The failures on the one interpreter.** The full PHPT suite on
+   `43961afbb` (`17-DEC-2026.full-test-run.log`) had 22,154 pass, 5 fail, 0
+   warn; **all 5 baseline regressions** (including the 4 `ext/opcache` tests
+   `array_map_foreach_optimization_008`/`_013`, `func_info`, and
+   `jit/ignored_opcodes`) were **fixed in `e098719f1`** (`Baseline: 0 new
+   failure(s)` in targeted runs; awaiting next full-suite archive run).
+   The 8 pre-existing `php-vm --lib` unit test failures from `69e916133`
+   are tracked in `TODO.md` §B (re-check after Track 1 exceeds C):
    `gc::tests::closure_call_buffers_the_closure`,
    `gc::tests::returning_this_is_buffered_once_and_again_after_a_collection`,
    `gc::tests::this_method_call_buffers_no_root`,
@@ -700,6 +696,21 @@ however much faster its paths have become.
 | `zend_class_entry` | `Class`, held by `Rc`, with `RefCell`/`ResetCell` state | no | counted handles instead of pointers (step 5) |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | the borrow-state word (step 6) |
 | the run-time cache (one `void*` array per op array, slot offsets in the ops) | one array of words per `OpArray`, cleared once a request (`Code`'s legacy per-kind vectors and `rtcache.rs` deleted in `9b9bd7442`) | no | entries of our own shape (values, markers) where C caches pointers (step 7) |
+
+## Active vs Parked Open Items (Steering: Track 1, 18 Dec 2026)
+
+To avoid chasing low-ROI structural changes while user-experienced performance is still above C on cached WordPress/MediaWiki pages, the remaining open items in this spec are split into two buckets (scheduled in `TODO.md` §A):
+
+- **Active / High-ROI (Track 1 — exceed C on WordPress/MediaWiki & `timing.py`):**
+  - Top WordPress cached own-instruction bottlenecks (`5268a6ec4`): `free_array_with` (16.8M) + `ZArray::separate` (7.5M), call/return/dispatch (`LeaveFast` + `zend_leave_resume_cvs` 12.7M, `DoFcall` 5.6M, `DoIcall` 3.8M, `SendVarEx` 3.0M) + L1i misses (2.52× C), dim/foreach ops (`IssetIsemptyDim`/`FetchDim` 15.0M, `FeFetchR` 8.0M, `insert_sym_if_not_ref` 4.9M), and hot builtins (`in_array_identical` 3.6M, `Scanner::scan` 3.3M).
+  - Step 2b-B/C (`#17–21`) where deleting legacy `Frame`/`FrameStack` and migrating hot builtins directly onto `ExecuteData` reduces call cost or code size.
+  - Opcache cross-block CFG/SSA/SCCP passes (where they cut executed instructions on WordPress/MediaWiki).
+  - Slow `ops/*.php` loops (`269/408` dynamic ops `>= 1.10× C`, total `1.023× C`).
+- **Parked / Low-ROI (revisit only after Track 1 exceeds C):**
+  - **Step 5** (`zend_object`, `zend_class_entry` raw pointers): objects are 0.9% of the WP cached gap (`6.0M` Ir) and `ObjectData` is already shrunk to 64B.
+  - **Step 6** (`zend_reference` borrow-state word) & **Step 7** (pointer-only run-time cache entries) & **2b-E** (`OpArray` exact C fields): structural purity, not top WP bottlenecks.
+  - **`zend_array` (40B vs C's 56B)** and **Step 1 inline short-string refcount (`<= 7B`)**: our representation is smaller/faster than C's.
+  - **Remaining 10/212 rare opcodes** & **JIT (`ext/opcache/jit` port)**: deferred until interpreter + optimizer exceed C on app workloads.
 
 ## The steps: worst first
 

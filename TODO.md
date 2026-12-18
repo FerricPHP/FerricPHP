@@ -1,43 +1,32 @@
 # TODO — phprust (entire project)
 
-The action-ordered work queue, by impact. It lists only work that is not finished: a
-completed item is deleted, not ticked (finished work is in git history and
-`FEATURE_GAP.md`). `FEATURE_GAP.md` is the per-area table with % and priority; its %
-column is refreshed from a PHPT run by `scripts/update_feature_gap.py`. The work that
-makes the executor's data C's is planned in `ALIGNING_DATA.md`, not here.
+The single priority-ordered work queue for the entire project, listing only unfinished work (completed items are deleted rather than ticked; finished work lives in git history). Companion docs: **`FEATURE_GAP.md`** is the factual per-area completion scorecard (`%` pass rates and status, refreshed from PHPT runs by `scripts/update_feature_gap.py`), and **`ALIGNING_DATA.md`** is the VM architecture specification, C-layout reference, and WordPress/MediaWiki profiling log that feeds the performance work below.
 
 Status: [ ] open · [~] in progress · [-] blocked/awaiting.
-Last updated 17 Dec 2026.
+Last updated 18 Dec 2026.
 
-## A. Next
+## A. Current Steering Priority (Track 1: Exceed C on user-experienced performance)
 
-- [~] **FPM** (in scope since 22 Nov, owner): `php-fpm` is done (see FEATURE_GAP), with
-  the end-to-end test `crates/php-cli/tests/fpm_e2e.rs` (nginx -> php-fpm). Open:
-  - `get_browser()` is 30 times slower than C (1.1 s against 0.03 s on the test
-    browscap.ini in a release build, 14 s in a debug build), so `gh12621.phpt` times
-    out in debug runs (`php-stdmisc` browscap matching, not FPM).
-  - The slowlog trace is written by the worker at its next safe point, so a builtin
-    that blocks (`sleep()`) shows its caller, not itself (C reads the stopped worker
-    by ptrace).
-- [~] Re-derive the 8.3 data with 8.5.12 (owner, 22 Nov). Done: php-hash vectors, php-filter
-  HTML/Unicode tables, php-ctype/php-json/php-filter `oracle.txt` (only filter's differed;
-  its replay now matches 8.5 on every record). To do: the other oracle fixtures recorded
-  from 8.3 (php-sodium, php-fileinfo, php-support fmt/ini cases,
-  php-intl constants, php-mbstring and the php-stdstr/stdarr/stdmisc fixtures) with
-  `/usr/bin/php8.5`, re-check the "(8.3)" expected outputs in the php-vm tests, and fix
-  toward 8.5/master whatever then differs. About 60 lines under `crates/` still name 8.3
-  or 8.3.6.
+**Active rule (owner, 18 Dec):** Stay on Track 1 until user-experienced performance (WordPress / MediaWiki cached & uncached pages, plus `perf/bench/timing.py`) **exceeds C PHP** (`< 1.00× C`). Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
 
-## B. Performance beyond the benchmark inputs
+- [~] **WordPress & MediaWiki cached request gap** (`apps/wordpress/home` cached on `5268a6ec4`: **328.4M vs 235.8M Ir = 1.39× C**, `perf stat` **283.0 Mcycles = 1.66× C**, L1i misses **2.52× C**; uncached already **0.99× C**). Top measured own-instruction gaps to attack in order (full profile log in `ALIGNING_DATA.md`):
+  1. `free_array_with` (**16.8M Ir**, 5.1% of WP) + `ZArray::separate` (**7.5M Ir**) = **24.3M Ir**.
+  2. Call/return & dispatch (`LeaveFast` + `zend_leave_resume_cvs` **12.7M**, `DoFcall` **5.6M**, `DoIcall` **3.8M**, `SendVarEx` **3.0M**) + L1i cache footprint (`2.52× C` misses; hot `tc::` `260 KB`).
+  3. Dim & foreach ops (`IssetIsemptyDim` + `FetchDim` **15.0M**, `FeFetchR` **8.0M**, `insert_sym_if_not_ref` **4.9M**).
+  4. Hot app builtins (`in_array_identical` **3.6M**, `php_json::Scanner::scan` **3.3M**).
+  5. Cross-block opcache optimizer passes (CFG/SSA/SCCP) and deleting remaining legacy `Frame`/`FrameStack` (`ALIGNING_DATA.md` 2b-B/C) where they shrink hot-path code or call cost.
+- [~] **`perf/bench/timing.py` script & op loops** (`5268a6ec4`: **1.023× C wall / 1.024× cpu** over 298 scripts; `269/408` dynamic slow ops `>= 1.10× C`): drive total below `1.00× C` and push slow ops toward `0.5×–1.0× C` (Wave 15 in progress).
+- [ ] **Real-world builtin outliers** (non-benchmark slowdowns):
+  - `unserialize()` about **5.3× C** (25 Nov): two-pass node tree — rethink representation before micro-fixing.
+  - `get_browser()` about **30× C** (`1.1 s` vs `0.03 s` release on test `browscap.ini`, `php-stdmisc` browscap matching; causes `gh12621.phpt` timeout in debug runs).
 
-- [ ] Per-request state in long-running workers: `php -S`, php-cgi's FastCGI loop and
-  php-fpm keep one VM per worker and reset it (`Vm::request_reset`, as mod_php does)
-  instead of making a new VM per request. The check: every php-src test script run in
-  order on one `php -S` against a fresh server per script (scripts whose two fresh runs
-  agree); still to do: act on its differences, and the cost of an empty request
-  (`request_reset` rebuilds tables such as `CallBufs` and `ExtState`).
-- [ ] `unserialize()` about 5.3× C (25 Nov): the two-pass node tree; look at the
-  representation before micro-fixing it.
+## B. Deferred until Track 1 exceeds C (re-measure first)
+
+- [ ] **Re-check `php-vm --lib` unit tests** (8 pre-existing failures noted in `ALIGNING_DATA.md` from `69e916133`) and run a fresh full-suite PHPT archive (`e098719f1` resolved the 5 `17-DEC` baseline regressions).
+- [~] **FPM** (in scope since 22 Nov, owner): `php-fpm` is done (see `FEATURE_GAP.md`), with `crates/php-cli/tests/fpm_e2e.rs` (nginx -> php-fpm). Open (besides `get_browser()` in §A):
+  - The slowlog trace is written by the worker at its next safe point, so a builtin that blocks (`sleep()`) shows its caller, not itself (C reads the stopped worker by ptrace).
+- [~] Re-derive the 8.3 data with 8.5.12 (owner, 22 Nov). Done: php-hash vectors, php-filter HTML/Unicode tables, php-ctype/php-json/php-filter `oracle.txt` (only filter's differed; its replay now matches 8.5 on every record). To do: the other oracle fixtures recorded from 8.3 (php-sodium, php-fileinfo, php-support fmt/ini cases, php-intl constants, php-mbstring and the php-stdstr/stdarr/stdmisc fixtures) with `/usr/bin/php8.5`, re-check the "(8.3)" expected outputs in the php-vm tests, and fix toward 8.5/master whatever then differs. About 60 lines under `crates/` still name 8.3 or 8.3.6.
+- [ ] Per-request state in long-running workers: `php -S`, php-cgi's FastCGI loop and php-fpm keep one VM per worker and reset it (`Vm::request_reset`, as mod_php does) instead of making a new VM per request. The check: every php-src test script run in order on one `php -S` against a fresh server per script (scripts whose two fresh runs agree); still to do: act on its differences, and the cost of an empty request (`request_reset` rebuilds tables such as `CallBufs` and `ExtState`).
 
 ## C. Conformance and features
 
