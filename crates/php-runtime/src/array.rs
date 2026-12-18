@@ -7140,6 +7140,26 @@ impl ZArray {
         unsafe { (*self.0.as_ptr()).table.iterator_del(id) }
     }
 
+    /// Zero-call fast path for unique mutable access: if this handle is the
+    /// sole mutable owner (`!empty && !immutable && refcount == 1`), clears
+    /// `IMMUTABLE_LEAF` (since the caller may write a refcounted element) and
+    /// returns `&mut HashTable` without any separation call.
+    #[inline(always)]
+    pub fn table_mut_if_unique(&mut self) -> Option<&mut HashTable> {
+        if self.is_empty_handle() || self.is_immutable() {
+            return None;
+        }
+        // SAFETY: live non-empty mutable `ArrBox`.
+        unsafe {
+            let b = self.0.as_ptr();
+            if (*b).count.get() != 1 {
+                return None;
+            }
+            (*b).table.flags &= !IMMUTABLE_LEAF;
+            Some(&mut (*b).table)
+        }
+    }
+
     #[inline(never)]
     fn separate(&mut self) -> &mut HashTable {
         if unexpected(self.is_empty_handle()) {

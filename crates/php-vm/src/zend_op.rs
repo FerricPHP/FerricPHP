@@ -287,6 +287,10 @@ pub mod op {
     pub const TYPE_ASSERT: u8 = 211;
     pub const CALLABLE_CONVERT_PARTIAL: u8 = 212;
     pub const SEND_PLACEHOLDER: u8 = 213;
+    /// Internal optimizer superinstruction: fused `FETCH_DIM_IS(CV, k1) -> T0`
+    /// + `ISSET_ISEMPTY_DIM_OBJ(T0, k2)` with `k2` in the following `OP_DATA`.
+    /// Never emitted when `opcache.opt_debug_level != 0`.
+    pub const ISSET_ISEMPTY_DIM2: u8 = 214;
 }
 
 /// `ZEND_VM_LAST_OPCODE`.

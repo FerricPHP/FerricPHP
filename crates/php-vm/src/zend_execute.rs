@@ -5313,6 +5313,7 @@ fn is_smart_branch_op(opcode: u8) -> bool {
             | op::ISSET_ISEMPTY_CV
             | op::ISSET_ISEMPTY_VAR
             | op::ISSET_ISEMPTY_DIM_OBJ
+            | op::ISSET_ISEMPTY_DIM2
             | op::ISSET_ISEMPTY_PROP_OBJ
             | op::ISSET_ISEMPTY_STATIC_PROP
             | op::INSTANCEOF
@@ -12657,6 +12658,180 @@ unsafe fn binary_helper<const T1: u8, const T2: u8>(
 /// for the jump after the op (`SB` 1: its `ZEND_JMPZ`, 2: its `ZEND_JMPNZ`,
 /// which is skipped) or stored in the result slot.
 #[inline(always)]
+unsafe fn smart_branch_opdata<const SB: u8>(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    r: bool,
+) -> Body {
+    // SAFETY: `opline` is followed by `OP_DATA`, and for a smart branch `opline+2` is the jump.
+    unsafe {
+        if SB == 0 {
+            ptr::write(ex_var(ex, (*opline).result), Value::Bool(r));
+            return Ok(Flow::Next(opline.add(2)));
+        }
+        let jmp = opline.add(2);
+        if r == (SB == 1) {
+            Ok(Flow::Next(opline.add(3)))
+        } else {
+            Ok(Flow::Jump(op_jmp_addr(jmp, (*jmp).op2)))
+        }
+    }
+}
+
+/// Zero-call leaf fast path for fused `ISSET_ISEMPTY_DIM2` (`isset($a[$k1][$k2])`
+/// / `empty($a[$k1][$k2])` with `k2` in the following `OP_DATA`): borrows both
+/// outer and inner `ZArray`s directly with zero intermediate refcount traffic.
+#[inline(always)]
+unsafe fn zend_isset_isempty_dim2_handler<const EMPTY: bool, const SB: u8>(
+    _vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: `op1` is `IS_CV`, `op2` and `OP_DATA.op1` are `IS_CONST | IS_CV`.
+    unsafe {
+        let op_data = opline.add(1);
+        let cp = ex_var(ex, (*opline).op1);
+        let t2 = (*opline).op2_type;
+        let t3 = (*op_data).op1_type;
+        let dp1 = if t2 == IS_CONST {
+            rt_constant(opline, (*opline).op2)
+        } else {
+            ex_var(ex, (*opline).op2)
+        };
+        let dp2 = if t3 == IS_CONST {
+            rt_constant(op_data, (*op_data).op1)
+        } else {
+            ex_var(ex, (*op_data).op1)
+        };
+        if !(t2 == IS_CV && (*dp1).is_undef()) && !(t3 == IS_CV && (*dp2).is_undef()) {
+            let c_deref = zval_deref(cp);
+            let c_ty = (*c_deref).ty();
+            if c_ty <= ty::DOUBLE {
+                return smart_branch_opdata::<SB>(ex, opline, EMPTY);
+            }
+            if c_ty == ty::ARRAY {
+                let d1 = if t2 == IS_CONST {
+                    dp1
+                } else {
+                    zval_deref(dp1.cast_mut())
+                };
+                let d1_ty = (*d1).ty();
+                if d1_ty == ty::STRING || d1_ty == ty::LONG {
+                    let a1 = &*c_deref.cast::<php_runtime::ZArray>();
+                    let l1 = if a1.is_empty_handle() {
+                        Some(None)
+                    } else if d1_ty == ty::STRING {
+                        let s = &*d1.cast::<ZStr>();
+                        if t2 == IS_CONST {
+                            a1.get_str_fast(s)
+                        } else {
+                            a1.get_sym_fast(s)
+                        }
+                    } else {
+                        Some(a1.get_int(ptr::read(d1.cast::<i64>())))
+                    };
+                    if let Some(opt1) = l1 {
+                        let Some(v1) = opt1 else {
+                            return smart_branch_opdata::<SB>(ex, opline, EMPTY);
+                        };
+                        let v1_deref = zval_deref(ptr::from_ref(v1).cast_mut());
+                        let v1_ty = (*v1_deref).ty();
+                        if v1_ty <= ty::DOUBLE {
+                            return smart_branch_opdata::<SB>(ex, opline, EMPTY);
+                        }
+                        if v1_ty == ty::ARRAY {
+                            let d2 = if t3 == IS_CONST {
+                                dp2
+                            } else {
+                                zval_deref(dp2.cast_mut())
+                            };
+                            let d2_ty = (*d2).ty();
+                            if d2_ty == ty::STRING || d2_ty == ty::LONG {
+                                let a2 = &*v1_deref.cast::<php_runtime::ZArray>();
+                                let l2 = if a2.is_empty_handle() {
+                                    Some(None)
+                                } else if d2_ty == ty::STRING {
+                                    let s = &*d2.cast::<ZStr>();
+                                    if t3 == IS_CONST {
+                                        a2.get_str_fast(s)
+                                    } else {
+                                        a2.get_sym_fast(s)
+                                    }
+                                } else {
+                                    Some(a2.get_int(ptr::read(d2.cast::<i64>())))
+                                };
+                                if let Some(opt2) = l2 {
+                                    let r = if !EMPTY {
+                                        Some(match opt2 {
+                                            None => false,
+                                            Some(v) => {
+                                                (*zval_deref(ptr::from_ref(v).cast_mut())).ty()
+                                                    != ty::NULL
+                                            }
+                                        })
+                                    } else {
+                                        match opt2.map(|v| {
+                                            (*zval_deref(ptr::from_ref(v).cast_mut())).kind()
+                                        }) {
+                                            None | Some(php_runtime::Kind::Null) => Some(true),
+                                            Some(php_runtime::Kind::Bool(b)) => Some(!*b),
+                                            Some(php_runtime::Kind::Int(i)) => Some(*i == 0),
+                                            Some(php_runtime::Kind::Float(f)) => Some(*f == 0.0),
+                                            Some(php_runtime::Kind::Str(s)) => {
+                                                Some(s.is_empty() || s.as_bytes() == b"0")
+                                            }
+                                            Some(php_runtime::Kind::Array(inner)) => {
+                                                Some(inner.is_empty())
+                                            }
+                                            Some(php_runtime::Kind::Resource(_)) => Some(false),
+                                            Some(_) => None,
+                                        }
+                                    };
+                                    if let Some(r) = r {
+                                        return smart_branch_opdata::<SB>(ex, opline, r);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Flow::Tail(tc_cold::<IssetIsemptyDim2Full<EMPTY, SB>> as Handler))
+    }
+}
+
+/// Full slow-path handler for fused `ISSET_ISEMPTY_DIM2` (`ArrayAccess`, string
+/// offsets, undefined key CVs, uncached hashes, non-int/string keys).
+#[inline(always)]
+unsafe fn zend_isset_isempty_dim2_full_handler<const EMPTY: bool, const SB: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: `opline` is `ISSET_ISEMPTY_DIM2`, `opline + 1` is `OP_DATA`.
+    unsafe {
+        let op_data = opline.add(1);
+        let cp = ex_var(ex, (*opline).op1);
+        let t2 = (*opline).op2_type;
+        let t3 = (*op_data).op1_type;
+        let dp1 = operand_dyn(ex, opline, t2, (*opline).op2);
+        let dp2 = operand_dyn(ex, op_data, t3, (*op_data).op1);
+        (*ex).opline = opline.cast();
+        let mid = fetch_dim_slow::<DIM_IS>(vm, ex, opline, IS_CV, t2, cp, dp1)?;
+        (*ex).opline = op_data.cast();
+        let dim2 = if t3 == IS_CV && (*dp2).is_undef() {
+            zval_undefined_cv(vm, ex, op_data, (*op_data).op1)?;
+            Value::Null
+        } else {
+            (*object_dim_dyn(t3, dp2, &mid)).deref()
+        };
+        let r = isset_dim(vm, &mid, &dim2, EMPTY)?;
+        smart_branch_opdata::<SB>(ex, opline, r)
+    }
+}
+
+#[inline(always)]
 unsafe fn smart_branch<const SB: u8>(ex: *mut ExecuteData, opline: *const ZendOp, r: bool) -> Body {
     // SAFETY: the op, its result slot, and for a smart branch the jump after.
     unsafe {
@@ -13031,7 +13206,6 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             return next(opline);
         }
         if fbc.is_null() {
-            std::hint::cold_path();
             let mut lc = rt_constant(opline, (*opline).op2).add(1);
             // `ZEND_INIT_NS_FCALL_BY_NAME`: the namespaced name, else the
             // global one.
@@ -18856,6 +19030,9 @@ struct FetchDimWFast<const T1: u8, const T2: u8>;
 impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
     #[inline(always)]
     unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // Zero-call leaf fast path for `ZEND_FETCH_DIM_W` on an already-unique
+        // mutable array with an existing key (avoids `ZArray::separate`,
+        // `new_mutable`, and slow hash-insert inlining into hot `tc::` code).
         // SAFETY: the trait's contract (`RW == false`, `T2` in `IS_CONST | IS_CV`).
         unsafe {
             if (*opline).extended_value == 0 {
@@ -18867,41 +19044,40 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                 };
                 if let Some(container) = container {
                     let target = zval_deref(container);
-                    let tt = (*target).ty();
-                    let can_autoviv = tt == ty::NULL && (*container).ty() == ty::NULL;
-                    if tt == ty::ARRAY || can_autoviv {
-                        let dp = operand::<T2>(ex, opline, (*opline).op2);
-                        if !(T2 == IS_CV && (*dp).is_undef()) {
-                            let d = zval_deref(dp);
-                            match (*d).ty() {
-                                ty::LONG => {
-                                    if can_autoviv {
-                                        zval_arr_keep_u2(
-                                            target,
-                                            php_runtime::ZArray::new_mutable(8, false),
-                                        );
+                    if (*target).ty() == ty::ARRAY {
+                        if let Some(ht) = (*target.cast::<php_runtime::ZArray>()).table_mut_if_unique()
+                        {
+                            let dp = operand::<T2>(ex, opline, (*opline).op2);
+                            if !(T2 == IS_CV && (*dp).is_undef()) {
+                                let d = zval_deref(dp);
+                                match (*d).ty() {
+                                    ty::LONG => {
+                                        let i = ptr::read(d.cast::<i64>());
+                                        if let Some(v) = ht.get_int(i) {
+                                            ptr::write(
+                                                ex_var(ex, (*opline).result),
+                                                Value::indirect(ptr::from_ref(v).cast_mut()),
+                                            );
+                                            return next(opline);
+                                        }
                                     }
-                                    let i = ptr::read(d.cast::<i64>());
-                                    let elem =
-                                        (*target).as_array_mut().unwrap().entry_int_or_null(i);
-                                    ptr::write(ex_var(ex, (*opline).result), Value::indirect(elem));
-                                    return next(opline);
-                                }
-                                ty::STRING => {
-                                    if can_autoviv {
-                                        zval_arr_keep_u2(
-                                            target,
-                                            php_runtime::ZArray::new_mutable(8, true),
-                                        );
+                                    ty::STRING => {
+                                        let s = &*d.cast::<ZStr>();
+                                        let hit = if T2 == IS_CONST {
+                                            ht.get_str_fast(s)
+                                        } else {
+                                            ht.get_sym_fast(s)
+                                        };
+                                        if let Some(Some(v)) = hit {
+                                            ptr::write(
+                                                ex_var(ex, (*opline).result),
+                                                Value::indirect(ptr::from_ref(v).cast_mut()),
+                                            );
+                                            return next(opline);
+                                        }
                                     }
-                                    let elem = (*target)
-                                        .as_array_mut()
-                                        .unwrap()
-                                        .entry_str_or_null(&*d.cast::<ZStr>(), T2 != IS_CONST);
-                                    ptr::write(ex_var(ex, (*opline).result), Value::indirect(elem));
-                                    return next(opline);
+                                    _ => {}
                                 }
-                                _ => {}
                             }
                         }
                     }
@@ -19147,6 +19323,22 @@ impl<const EMPTY: bool, const SB: u8> OpBody for IssetIsemptyDimFull<EMPTY, SB> 
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_isset_isempty_dim_full_handler::<EMPTY, SB>(vm, ex, opline) }
+    }
+}
+struct IssetIsemptyDim2<const EMPTY: bool, const SB: u8>;
+impl<const EMPTY: bool, const SB: u8> OpBody for IssetIsemptyDim2<EMPTY, SB> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_isset_isempty_dim2_handler::<EMPTY, SB>(vm, ex, opline) }
+    }
+}
+struct IssetIsemptyDim2Full<const EMPTY: bool, const SB: u8>;
+impl<const EMPTY: bool, const SB: u8> OpBody for IssetIsemptyDim2Full<EMPTY, SB> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_isset_isempty_dim2_full_handler::<EMPTY, SB>(vm, ex, opline) }
     }
 }
 struct UnsetCv;
@@ -22333,6 +22525,18 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                     ) => Some(hc!(IssetIsemptyDimFull<true, 0>)),
                     _ => None,
                 },
+            }
+        }
+        op::ISSET_ISEMPTY_DIM2 => {
+            let empty = opline.extended_value & 1 != 0;
+            let sb = opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ);
+            match (empty, sb) {
+                (false, IS_SMART_BRANCH_JMPZ) => Some(h!(IssetIsemptyDim2<false, 1>)),
+                (false, IS_SMART_BRANCH_JMPNZ) => Some(h!(IssetIsemptyDim2<false, 2>)),
+                (false, _) => Some(h!(IssetIsemptyDim2<false, 0>)),
+                (true, IS_SMART_BRANCH_JMPZ) => Some(h!(IssetIsemptyDim2<true, 1>)),
+                (true, IS_SMART_BRANCH_JMPNZ) => Some(h!(IssetIsemptyDim2<true, 2>)),
+                (true, _) => Some(h!(IssetIsemptyDim2<true, 0>)),
             }
         }
         op::ASSIGN_DIM if opline.op1_type == IS_CV => {

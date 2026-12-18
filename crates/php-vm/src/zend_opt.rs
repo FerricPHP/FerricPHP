@@ -59,6 +59,7 @@ fn is_smart_branch_op(opcode: u8) -> bool {
             | op::ISSET_ISEMPTY_CV
             | op::ISSET_ISEMPTY_VAR
             | op::ISSET_ISEMPTY_DIM_OBJ
+            | op::ISSET_ISEMPTY_DIM2
             | op::ISSET_ISEMPTY_PROP_OBJ
             | op::ISSET_ISEMPTY_STATIC_PROP
             | op::INSTANCEOF
@@ -632,7 +633,48 @@ fn pass1(c: &mut ZendCompile) -> bool {
                     }
                 }
             }
-            // Fuse `FE_FETCH_R(T_fe, CV($v)) -> T_key` + `ASSIGN(CV($k), T_key) -> UNUSED`
+            // Fuse `FETCH_DIM_IS(CV($a), k1) -> T0` + `ISSET_ISEMPTY_DIM_OBJ(T0, k2) -> T1`
+            // into `ISSET_ISEMPTY_DIM2(CV($a), k1) -> T1` + `OP_DATA(k2)`, eliminating
+            // the intermediate `T0` refcount bump/drop on every chained `isset($a[$k1][$k2])`.
+            op::FETCH_DIM_IS => {
+                if i + 1 < n
+                    && !targets[i + 1]
+                    && c.ops[i].op1_type == IS_CV
+                    && matches!(c.ops[i].op2_type, IS_CV | IS_CONST)
+                    && matches!(c.ops[i].result_type, IS_TMP_VAR | IS_VAR)
+                    && single_tmp(c.ops[i].result)
+                    && c.ops[i + 1].opcode == op::ISSET_ISEMPTY_DIM_OBJ
+                    && c.ops[i + 1].op1_type == c.ops[i].result_type
+                    && c.ops[i + 1].op1 == c.ops[i].result
+                    && matches!(c.ops[i + 1].op2_type, IS_CV | IS_CONST)
+                    && c.ops[i + 1].result_type == IS_TMP_VAR
+                {
+                    let res = c.ops[i + 1].result;
+                    let res_type = c.ops[i + 1].result_type;
+                    let ext = c.ops[i + 1].extended_value;
+                    let k2 = c.ops[i + 1].op2;
+                    let k2_type = c.ops[i + 1].op2_type;
+                    let line2 = c.ops[i + 1].lineno;
+                    c.ops[i].opcode = op::ISSET_ISEMPTY_DIM2;
+                    c.ops[i].result = res;
+                    c.ops[i].result_type = res_type;
+                    c.ops[i].extended_value = ext;
+                    c.ops[i + 1] = ZendOp {
+                        handler: 0,
+                        op1: k2,
+                        op2: 0,
+                        result: 0,
+                        extended_value: 0,
+                        lineno: line2,
+                        opcode: op::OP_DATA,
+                        op1_type: k2_type,
+                        op2_type: IS_UNUSED,
+                        result_type: IS_UNUSED,
+                    };
+                    changed = true;
+                }
+            }
+        // Fuse `FE_FETCH_R(T_fe, CV($v)) -> T_key` + `ASSIGN(CV($k), T_key) -> UNUSED`
             // into `FE_FETCH_R(T_fe, CV($v)) -> CV($k)` when `$k != $v`, eliminating
             // the per-iteration `ASSIGN` dispatch in `foreach ($a as $k => $v)`.
             op::FE_FETCH_R => {
@@ -1725,6 +1767,7 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::BOOL_XOR
             | op::ISSET_ISEMPTY_VAR
             | op::ISSET_ISEMPTY_DIM_OBJ
+            | op::ISSET_ISEMPTY_DIM2
             | op::ISSET_ISEMPTY_PROP_OBJ
             | op::ISSET_ISEMPTY_STATIC_PROP
             | op::INSTANCEOF
@@ -2373,10 +2416,18 @@ fn apply_smart_branches(c: &mut ZendCompile) {
         if tmp_uses.get(tmp).copied() != Some(1) || tmp_defs.get(tmp).copied() != Some(1) {
             continue;
         }
-        if targets[i + 1] {
+        let jmp_idx = if o.opcode == op::ISSET_ISEMPTY_DIM2 {
+            if i + 2 >= n || targets[i + 1] || c.ops[i + 1].opcode != op::OP_DATA {
+                continue;
+            }
+            i + 2
+        } else {
+            i + 1
+        };
+        if targets[jmp_idx] {
             continue;
         }
-        let next = &c.ops[i + 1];
+        let next = &c.ops[jmp_idx];
         if (next.opcode == op::JMPZ || next.opcode == op::JMPNZ)
             && next.op1_type == IS_TMP_VAR
             && next.op1 == o.result
