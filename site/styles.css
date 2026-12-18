@@ -203,6 +203,18 @@ code, pre { font-family: var(--mono); }
 .kpi-note {
   font-size: 0.84rem;
   color: var(--muted);
+  line-height: 1.45;
+}
+.kpi-shout {
+  display: inline-block;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #6ee7b7;
+  letter-spacing: -0.01em;
+}
+.hero-shout {
+  color: #6ee7b7;
+  font-weight: 800;
 }
 
 /* --- Sections --- */

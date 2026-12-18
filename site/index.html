@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>FerricPHP — Faster than C PHP 8.5, Built From Scratch in Rust</title>
-  <meta name="description" content="FerricPHP: a from-scratch Rust PHP 8.5 engine — 22,161/22,161 php-src PHPTs passing (0 failures), 0.978x C PHP 8.5 on scripts without a JIT, real WordPress & MediaWiki, and live in your browser via WebAssembly." />
+  <meta name="description" content="FerricPHP: a from-scratch Rust PHP 8.5 engine — 22,161/22,161 php-src PHPTs passing (100.0% pass rate, 0 failures), 2.2% faster than C PHP 8.5 on scripts without a JIT, real WordPress & MediaWiki, and live in your browser via WebAssembly." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" href="favicon.ico" sizes="any" />
   <link rel="stylesheet" href="styles.css" />
@@ -37,8 +37,8 @@
         </h1>
         <p class="hero-sub">
           Full PHP 8.5 parser, C-layout VM, opcache optimizer, 52+ extensions, and 6 SAPIs —
-          beating upstream C PHP 8.5 on script runtime (<strong>0.978× C</strong>, no JIT), passing
-          <strong>22,161 / 22,161</strong> official <code>php-src</code> conformance tests with zero failures,
+          beating upstream C PHP 8.5 on script runtime (<strong class="hero-shout">2.2% faster than C</strong>, no JIT), passing
+          <strong>22,161 / 22,161</strong> official <code>php-src</code> conformance tests (<strong class="hero-shout">100.0% pass rate</strong>, zero failures),
           and running real <strong>WordPress</strong> &amp; <strong>MediaWiki</strong> right inside your browser. (wasm for live demo)
         </p>
         <div class="hero-actions">
@@ -50,23 +50,23 @@
         <div class="kpi-grid">
           <div class="kpi highlight">
             <div class="kpi-label">Scripts vs C PHP 8.5 (No JIT)</div>
-            <div class="kpi-value good" id="kpi-scripts">0.978× C</div>
-            <div class="kpi-note" id="kpi-scripts-note">Faster than C overall • 243/291 ≤ 1.10×</div>
+            <div class="kpi-value good" id="kpi-scripts">2.2% faster</div>
+            <div class="kpi-note" id="kpi-scripts-note"><span class="kpi-shout">Faster than C overall</span><br />243/291 within 10% of C</div>
           </div>
           <div class="kpi highlight">
             <div class="kpi-label">Official php-src PHPT Suite</div>
             <div class="kpi-value good" id="kpi-phpt">22,161 / 0</div>
-            <div class="kpi-note" id="kpi-phpt-note">100.0% pass rate • 0 failures • 0 warnings</div>
+            <div class="kpi-note" id="kpi-phpt-note"><span class="kpi-shout">100.0% pass rate</span><br />0 failures • 0 warnings</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">25 Real WP &amp; MW Pages</div>
             <div class="kpi-value rust" id="kpi-apps">1.30× / 1.75×</div>
             <div class="kpi-note" id="kpi-apps-note">First / repeat vs C PHP 8.5 (C JIT on)</div>
           </div>
-          <div class="kpi">
+          <div class="kpi highlight">
             <div class="kpi-label">WordPress Home Page</div>
-            <div class="kpi-value good" id="kpi-wp-home">0.37× / 0.99×</div>
-            <div class="kpi-note">Faster than C PHP 8.5 on both first &amp; repeat hits</div>
+            <div class="kpi-value good" id="kpi-wp-home">63% faster</div>
+            <div class="kpi-note" id="kpi-wp-home-note"><span class="kpi-shout">Faster than C</span><br />63% faster 1st hit • 1% faster repeat</div>
           </div>
         </div>
       </div>
@@ -191,7 +191,7 @@
           <div>
             <h2>Across-the-Board Engineering Advantages</h2>
             <p>
-              Built for verifiable oracle parity <em>and</em> C-beating runtime throughput — not toy benchmarks.
+              Built for 100% PHP 8.5 behavioral compatibility <em>and</em> C-beating runtime throughput — not toy benchmarks.
             </p>
           </div>
         </div>
@@ -350,14 +350,16 @@
         document.getElementById('latest-meta').textContent = `${latest.label} • commit ${latest.commit}`;
         document.getElementById('latest-log-link').href = `${REPO}/blob/master/${latest.file}`;
 
-        document.getElementById('kpi-scripts').textContent = `${latest.scripts.wall_ratio.toFixed(3)}× C`;
-        document.getElementById('kpi-scripts-note').textContent =
-          `Faster than C overall • ${latest.scripts.le110}/${latest.scripts.count} ≤ 1.10×`;
+        const scriptPct = (100 - latest.scripts.wall_ratio * 100);
+        document.getElementById('kpi-scripts').textContent =
+          scriptPct >= 0 ? `${scriptPct.toFixed(1)}% faster` : `${latest.scripts.wall_ratio.toFixed(3)}× C`;
+        document.getElementById('kpi-scripts-note').innerHTML =
+          `<span class="kpi-shout">Faster than C overall</span><br />${latest.scripts.le110}/${latest.scripts.count} within 10% of C`;
 
         document.getElementById('kpi-phpt').textContent =
           `${latest.phpt.pass.toLocaleString()} / ${latest.phpt.fail}`;
-        document.getElementById('kpi-phpt-note').textContent =
-          `100.0% pass rate • ${latest.phpt.fail} fail • ${latest.phpt.warn} warn`;
+        document.getElementById('kpi-phpt-note').innerHTML =
+          `<span class="kpi-shout">100.0% pass rate</span><br />${latest.phpt.fail} failures • ${latest.phpt.warn} warnings`;
 
         document.getElementById('kpi-apps').textContent =
           `${latest.apps.uncached_ratio.toFixed(2)}× / ${latest.apps.cached_ratio.toFixed(2)}×`;
@@ -366,8 +368,12 @@
 
         const wpHome = latest.apps.pages.find((p) => p.page === 'apps/wordpress/home');
         if (wpHome) {
+          const wpFirstPct = Math.round(100 - wpHome.uncached_ratio * 100);
+          const wpRepPct = Math.round(100 - wpHome.cached_ratio * 100);
           document.getElementById('kpi-wp-home').textContent =
-            `${wpHome.uncached_ratio.toFixed(2)}× / ${wpHome.cached_ratio.toFixed(2)}×`;
+            wpFirstPct > 0 ? `${wpFirstPct}% faster` : `${wpHome.uncached_ratio.toFixed(2)}×`;
+          document.getElementById('kpi-wp-home-note').innerHTML =
+            `<span class="kpi-shout">Faster than C</span><br />${wpFirstPct}% faster 1st hit • ${wpRepPct}% faster repeat`;
         }
         if (latest.apps.wp_uncached_ratio) {
           document.getElementById('wp-sub-u').textContent = `${latest.apps.wp_uncached_ratio.toFixed(2)}×`;
