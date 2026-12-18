@@ -1,22 +1,18 @@
-# buzzs-rust-php-project
+# FerricPHP
 
-David Buzz's Rust PHP project: an independent re-implementation of PHP in Rust whose goal is
-to pass the php-src `.phpt` test suite, 100%, and have runtime performance as-good-or-better
-than the classic C impl. Passing tests: 21,842 of the 21,843 in-scope tests that run
-(21,827 pass, 15 expected failures; the one failure, ext/openssl's
-`stream_server_reneg_limit`, failed in the parallel run because it and
-`stream_server_reneg_limit_trampoline` write and delete the same temporary certificate; since
-`125e811f` the runner keeps the two apart, `phpt-conflicts.txt`, and both pass). Recorded in
-[22-NOV-2026.full-test-run.log](22-NOV-2026.full-test-run.log) with the build, the Rust tests
-and the timing below.
+**FerricPHP** (formerly `buzzs-rust-php-project`) is an independent, from-scratch re-implementation of PHP 8.5+ in Rust whose goal is 100% `php-src` `.phpt` conformance and runtime performance matching or beating the classic C implementation.
 
-Speed: total runtime 0.49x the C implementation (PHP 8.5.12) on identical inputs, both at
-their defaults (`perf/bench/timing.py`), every input faster.
+- **Conformance:** **22,161 / 22,161** in-scope `php-src` `.phpt` tests passing (**0 failures, 0 warnings**), plus **5,629** Rust workspace unit/integration tests across 218 binaries — recorded in [18-DEC-2026.full-test-run.log](18-DEC-2026.full-test-run.log).
+- **Script speed (no JIT):** **0.978× C PHP 8.5.13** total wall & CPU time across 291 benchmarks (`perf/bench/timing.py`, 243/291 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
+- **Real applications (25 WordPress & MediaWiki pages):** **1.30× C** first request (**1.12×** vs C without JIT) and **1.75× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.37× / 0.99× C**).
+- **WebAssembly:** compiles to `site/wasm/buzz-rust-php.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
 
-|  | C PHP 8.5.12 (`/usr/bin/php8.5`) | Ours (release build of `725007d4`) | Ratio |
+| Benchmark suite (18 Dec 2026, `c52da1f6c`) | C PHP 8.5.13 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
 | --- | --- | --- | --- |
-| Total wall-clock | 3.330 s | 1.637 s | **0.49×** |
-| Total CPU (user + system) | 3.319 s | 1.628 s | 0.49× |
+| 291 scripts wall-clock (`perf/bench/timing.py`) | 19.65 s | 19.22 s | **0.978×** |
+| 291 scripts CPU (user + system) | 19.50 s | 19.07 s | **0.978×** |
+| 25 WP + MW pages, 1st request (C JIT on / off) | 4,095 ms / 4,743 ms | 5,317 ms | **1.30× / 1.12×** |
+| 25 WP + MW pages, repeat request (C JIT on) | 602 ms | 1,051 ms | **1.75×** |
 
 The original PHP is written in C. This project ports it to idiomatic, best-practice Rust
 (clippy-pedantic clean, `unsafe` only in audited FFI modules), matching PHP's observable
