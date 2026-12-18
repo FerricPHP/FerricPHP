@@ -69,6 +69,33 @@ pub fn url_encoded_len(s: &[u8], raw: bool) -> Option<usize> {
     changed.then_some(s.len() + escaped * 2)
 }
 
+/// Single-pass URL encoder into `dst` (which must have `dst.len() >= s.len() * 3`).
+/// Returns `None` if nothing in `s` needed escaping (so the caller can return `s` itself),
+/// or `Some(written)` with the encoded bytes in `dst[..written]`.
+pub fn url_encode_one_pass(s: &[u8], raw: bool, dst: &mut [u8]) -> Option<usize> {
+    let mask = if raw { 2 } else { 1 };
+    let mut at = 0usize;
+    let mut changed = false;
+    for &c in s {
+        if SAFE[usize::from(c)] & mask != 0 {
+            dst[at] = c;
+            at += 1;
+        } else {
+            changed = true;
+            if c == b' ' && !raw {
+                dst[at] = b'+';
+                at += 1;
+            } else {
+                dst[at] = b'%';
+                dst[at + 1] = HEXCHARS[usize::from(c >> 4)];
+                dst[at + 2] = HEXCHARS[usize::from(c & 15)];
+                at += 3;
+            }
+        }
+    }
+    changed.then_some(at)
+}
+
 /// Writes `urlencode(s)` / `rawurlencode(s)` into `dst`, which is exactly
 /// [`url_encoded_len`] bytes long.
 pub fn url_encode_to_slice(s: &[u8], raw: bool, dst: &mut [u8]) {

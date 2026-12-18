@@ -4,7 +4,10 @@
 //! `http_get_last_response_headers()`, date timezone/errors, and intl
 //! timezone factory functions.
 
-use crate::ext::{filter_has_var_in_place, http_last_headers, intl_fn, intl_in_place};
+use crate::ext::{
+    filter_has_var_in_place, http_last_headers, intl_fn, intl_in_place,
+    json_last_error_msg_in_place,
+};
 use crate::func::flags;
 use crate::object;
 use crate::vm::Vm;
@@ -144,6 +147,26 @@ fn filter_has_var(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     };
     filter_has_var_in_place(*ty, name.as_bytes()).map(Value::Bool)
+}
+
+/// `iptcparse(string $iptc_block)`: returns `false` directly when no `0x1C`
+/// IPTC tag marker appears in the input.
+fn iptcparse(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    if !s.as_bytes().contains(&0x1c) {
+        return Some(Value::Bool(false));
+    }
+    None
+}
+
+/// `json_last_error_msg()`.
+fn json_last_error_msg(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    json_last_error_msg_in_place()
 }
 
 /// `http_get_last_response_headers()`.
@@ -335,6 +358,8 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"intltz_get_tz_data_version", intltz_get_tz_data_version),
     (b"intltz_get_id_for_windows_id", intltz_get_id_for_windows_id),
     (b"filter_has_var", filter_has_var),
+    (b"iptcparse", iptcparse),
+    (b"json_last_error_msg", json_last_error_msg),
     (
         b"http_get_last_response_headers",
         http_get_last_response_headers,

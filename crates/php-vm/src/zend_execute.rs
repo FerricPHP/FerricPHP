@@ -13516,6 +13516,8 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_any" => zend_icall_array_find::<1>,
         b"array_find" => zend_icall_array_find::<2>,
         b"array_find_key" => zend_icall_array_find::<3>,
+        b"mt_rand" => zend_icall_mt_rand::<false>,
+        b"rand" => zend_icall_mt_rand::<true>,
         name => {
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
@@ -14810,6 +14812,45 @@ unsafe fn zend_icall_array_shift(
                         Vm::free_icall_slots(slots, 1);
                         return Some(vm.check_interrupt().map(|()| v));
                     }
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract (`slots[0..n]` are valid owned `Value`s).
+    unsafe {
+        if n == 0 {
+            let v = vm
+                .ext
+                .random
+                .get_or_insert_with(php_random::RandomGlobals::new)
+                .mt_rand();
+            return Some(vm.check_interrupt().map(|()| Value::Int(v)));
+        }
+        if n == 2 {
+            if let (php_runtime::Kind::Int(min), php_runtime::Kind::Int(max)) =
+                ((*slots).kind(), (*slots.add(1)).kind())
+            {
+                let (min, max) = (*min, *max);
+                if IS_RAND || min <= max {
+                    let g = vm
+                        .ext
+                        .random
+                        .get_or_insert_with(php_random::RandomGlobals::new);
+                    let v = if IS_RAND {
+                        g.rand_range(min, max)
+                    } else {
+                        g.mt_rand_common(min, max)
+                    };
+                    return Some(vm.check_interrupt().map(|()| Value::Int(v)));
                 }
             }
         }

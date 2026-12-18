@@ -1089,15 +1089,15 @@ pub fn hebrev(s: &[u8], max_chars: i64) -> Vec<u8> {
     out
 }
 
-/// `php_basename()` (POSIX, ASCII-compatible locale); backs
-/// `basename(string $path, string $suffix = "")`.
-pub fn basename(path: &[u8], suffix: &[u8]) -> Vec<u8> {
+/// Zero-allocation slice version of [`basename`].
+#[must_use]
+pub fn basename_slice<'a>(path: &'a [u8], suffix: &[u8]) -> &'a [u8] {
     let mut end = path.len();
     while end > 0 && path[end - 1] == b'/' {
         end -= 1;
     }
     if end == 0 {
-        return Vec::new();
+        return b"";
     }
     let mut start = end - 1;
     while start > 0 && path[start - 1] != b'/' {
@@ -1106,7 +1106,13 @@ pub fn basename(path: &[u8], suffix: &[u8]) -> Vec<u8> {
     if !suffix.is_empty() && suffix.len() < end - start && path[..end].ends_with(suffix) {
         end -= suffix.len();
     }
-    path[start..end].to_vec()
+    &path[start..end]
+}
+
+/// `php_basename()` (POSIX, ASCII-compatible locale); backs
+/// `basename(string $path, string $suffix = "")`.
+pub fn basename(path: &[u8], suffix: &[u8]) -> Vec<u8> {
+    basename_slice(path, suffix).to_vec()
 }
 
 /// `zend_dirname()` (POSIX): one level.

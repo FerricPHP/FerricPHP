@@ -27,6 +27,30 @@ use std::cell::RefCell;
 thread_local! {
     /// `JSON_G(error_details)` of the running request.
     static STATE: RefCell<JsonState> = RefCell::new(JsonState::new());
+    /// Cached static `ZStr` messages for the 12 `ErrorCode` variants (zero
+    /// allocation on repeated `json_last_error_msg()` calls without location).
+    static ERROR_MSGS: RefCell<[Option<ZStr>; 12]> = const { RefCell::new([const { None }; 12]) };
+}
+
+fn direct_last_error_msg() -> Value {
+    let err = STATE.with(|s| s.borrow().last_error);
+    if err.line == 0 || err.column == 0 {
+        let idx = err.code as usize;
+        if idx < 12 {
+            let z = ERROR_MSGS.with(|c| {
+                let mut arr = c.borrow_mut();
+                if let Some(s) = &arr[idx] {
+                    s.clone()
+                } else {
+                    let s = ZStr::from(err.code.message());
+                    arr[idx] = Some(s.clone());
+                    s
+                }
+            });
+            return Value::Str(z);
+        }
+    }
+    Value::from(err.msg())
 }
 
 /// Runs `f` with the request's [`JsonState`] taken out of the thread-local
@@ -191,9 +215,7 @@ fn json_last_error(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature
 fn json_last_error_msg(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(Value::from(with_state(|st| {
-        functions::json_last_error_msg(st)
-    })))
+    Ok(direct_last_error_msg())
 }
 
 impl Extension for Json {
@@ -202,6 +224,7 @@ impl Extension for Json {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
+        php_vm::ext::set_json_last_error_msg_hook(direct_last_error_msg);
         for (name, value) in php_json::flags::CONSTANTS {
             m.constant(name, Value::Int(*value));
         }

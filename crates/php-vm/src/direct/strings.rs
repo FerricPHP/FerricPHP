@@ -60,6 +60,13 @@ pub(super) fn with_default_charset<R>(vm: &Vm, f: impl FnOnce(Option<&[u8]>) -> 
 /// nothing is escaped.
 fn url_encode(s: &ZStr, raw: bool) -> Value {
     let src = s.as_bytes();
+    if src.len() <= 85 {
+        let mut buf = [0u8; 256];
+        return match php_stdstr::url::url_encode_one_pass(src, raw, &mut buf) {
+            None => Value::Str(s.clone()),
+            Some(n) => Value::Str(ZStr::from(&buf[..n])),
+        };
+    }
     match php_stdstr::url::url_encoded_len(src, raw) {
         None => Value::Str(s.clone()),
         Some(len) => Value::Str(ZStr::build(len, |out| {
@@ -230,7 +237,14 @@ fn basename(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Kind::Str(p), Kind::Str(suf)] => (p, suf.as_bytes()),
         _ => return None,
     };
-    Some(str_value(transform::basename(p.as_bytes(), suffix)))
+    let slice = transform::basename_slice(p.as_bytes(), suffix);
+    Some(Value::Str(if slice.len() == p.len() {
+        p.clone()
+    } else if slice.is_empty() {
+        ZStr::empty()
+    } else {
+        ZStr::from(slice)
+    }))
 }
 
 /// `str_word_count()` of format 0 or 1 without a character list (ref:

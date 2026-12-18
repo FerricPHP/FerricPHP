@@ -169,7 +169,26 @@ fn hebrev(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Kind::Str(s), Kind::Int(n)] => (s, *n),
         _ => return None,
     };
-    Some(str_value(php_stdstr::transform::hebrev(s.as_bytes(), max)))
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if max == 0 {
+        let first = b[0];
+        let last = b[b.len() - 1];
+        if first != b' '
+            && first != b'\t'
+            && last != b' '
+            && last != b'\t'
+            && !last.is_ascii_punctuation()
+            && !b
+                .iter()
+                .any(|&c| (224..=250).contains(&c) || c == b'\n' || c == b'\r')
+        {
+            return Some(Value::Str(s.clone()));
+        }
+    }
+    Some(str_value(php_stdstr::transform::hebrev(b, max)))
 }
 
 /// `_php_math_longtobase_pwr2`: the digits of `n` (as unsigned, so a

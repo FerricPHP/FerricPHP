@@ -610,6 +610,26 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     static FILTER_HAS_VAR_HOOK: std::cell::Cell<Option<FilterHasVarFn>> =
         const { std::cell::Cell::new(None) };
+    static JSON_LAST_ERROR_MSG_HOOK: std::cell::Cell<Option<JsonLastErrorMsgFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Hook installed by the json extension for `json_last_error_msg()`.
+pub type JsonLastErrorMsgFn = fn() -> Value;
+
+/// Installs the json extension's [`JsonLastErrorMsgFn`].
+pub fn set_json_last_error_msg_hook(f: JsonLastErrorMsgFn) {
+    JSON_LAST_ERROR_MSG_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// Queries the installed [`JsonLastErrorMsgFn`].
+#[inline]
+pub(crate) fn json_last_error_msg_in_place() -> Option<Value> {
+    let f = JSON_LAST_ERROR_MSG_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    Some(f())
 }
 
 /// Hook installed by the filter extension for `filter_has_var(int $input_type, string $var_name)`.
