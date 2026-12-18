@@ -508,17 +508,47 @@ are deleted (`aaa5bc290`, `312821104`, `9b9bd7442`).
      `zend_leave_resume_cvs` (4.37M -> 6.05M, +1.68M Ir) — restoring
      `ty::REFERENCE` after `ty::ARRAY`/`ty::OBJECT` in Wave 15 recovers ~1.7M Ir
      immediately.
-   - Current top own-instruction symbols on `wordpress/home` cached (`5268a6ec4`):
-     `free_array_with::<EngineRelease>` 8.41M + 4.28M, `ZArray::separate` 7.51M,
-     `__memcpy_avx_unaligned_erms` 6.77M, `LeaveFast` 6.62M,
-     `zend_leave_resume_cvs` 6.05M, `DoFcall<false>` 5.63M,
-     `insert_sym_if_not_ref` 4.90M, `FeFetchR<false>` 4.71M,
-     `IssetIsemptyDim<8,8>` 4.42M, `DoIcall` 3.84M, `in_array_identical` 3.58M,
-     `Assign<8,2>` 3.42M, `FetchDim<8,1,0>` 3.39M, `FetchDim<8,8,0>` 3.29M,
-     `FeFetchR<true>` 3.27M, `Scanner::scan` 3.27M, `SendVarEx<8>` 2.99M,
-     `Heap::gc` 2.65M, `drop_counted` 2.31M, `entry_str_or_null` 2.29M,
-     `__memset_avx2_unaligned_erms` 2.27M, `free_array_with::<PlainRelease>`
-     2.13M, `FetchObj<0,1,false>` 2.11M.
+   - `429bc7565` (Wave 15: single-branch `str_key_fast`/`sym_key_fast` +
+     empty-handle dim fast path + restored `LeaveFast` `ty::REFERENCE`
+     (`5bd9c36ab`); direct leaf `intltz_get_id_for_windows_id` with single ICU
+     call & static `ErrorState`, direct `filter_has_var` for all 5 `INPUT_*`
+     storages, and 2/3-arg UTF-8 `mb_strcut`/`mb_strwidth` (`e0c62e7be`); raw
+     strict `find_int_strict`/`find_str_strict` for `array_search` +
+     single-borrow move `zend_icall_array_push` (`bb5ad72a7`); zero-alloc /
+     single-pass `basename`, `hebrev`, `urlencode`/`rawurlencode`, `iptcparse`,
+     `json_last_error_msg`, and direct `zend_icall` `mt_rand`/`rand`
+     (`186705e48`); `subl $1` `release_slot` + `IMMUTABLE_LEAF` GC-root skip +
+     `cmpb` `dup_*`, smaller `is_heap_block`, and lazy-line `WS_MASK`/SWAR
+     `tzcnt` `php_json::scanner::Scanner::scan` (`429bc7565`)): **full
+     `perf/bench/timing.py` crossed BELOW `1.00x C` for the first time:
+     `0.998x C` wall / `0.998x C` cpu (`15.766s` ours vs `15.793s` C, `MET <=
+     1.10x C`)**; dynamic slow ops `>= 1.10x C` plunged by 17 from `269/408` to
+     **`252/408`** (`intltz_get_id_for_windows_id` 2.14x, `filter_has_var`
+     1.58x, `hebrev` 1.32x, `urlencode` 1.25x, `rawurlencode` 1.24x all
+     graduated off the slow list; `mt_rand` **0.74x**, `mb_strcut` **0.87x**,
+     `basename` **0.87x**, `json_last_error_msg` **0.89x**, `iptcparse`
+     **0.94x**, `array_search` 1.27x -> **1.13x**, `array_push` 1.28x ->
+     **1.17x**). `apps/wordpress/home` (JIT off both): uncached **1,962.5M
+     (0.98x C)**, cached **322.3M (1.37x C, -6.1M Ir vs Wave 14, gap down to
+     86.5M)**, **`perf stat` dropped 283.0 -> 275.1 Mcycles (1.62x C, IPC
+     1.14)**, L1i misses 14.55M -> **14.04M (2.44x C)**, iTLB misses 128.0k ->
+     **83.1k (-35%)**. Per-symbol drops: `zend_leave_resume_cvs` 6.05M ->
+     **4.37M**, `IssetIsemptyDim<8,8>` 4.42M -> **3.74M**, `FetchDim<8,1,0>`
+     3.39M -> **2.99M**, `FetchDim<8,8,0>` 3.29M -> **2.87M**, `Scanner::scan`
+     3.27M -> **2.78M**, `free_array_with::<EngineRelease>` 12.69M ->
+     **12.26M**, `ZArray::separate` 7.51M -> **7.20M**,
+     `insert_sym_if_not_ref` 4.90M -> **4.73M**.
+   - Current top own-instruction symbols on `wordpress/home` cached (`429bc7565`):
+     `free_array_with::<EngineRelease>` 8.14M + 4.12M, `LeaveFast` 7.37M,
+     `ZArray::separate` 7.20M, `__memcpy_avx_unaligned_erms` 6.81M,
+     `DoFcall<false>` 5.63M, `insert_sym_if_not_ref` 4.73M,
+     `FeFetchR<false>` 4.71M, `zend_leave_resume_cvs` 4.37M, `DoIcall` 3.84M,
+     `IssetIsemptyDim<8,8>` 3.74M, `in_array_identical` 3.58M,
+     `Assign<8,2>` 3.42M, `FeFetchR<true>` 3.27M, `SendVarEx<8>` 2.99M,
+     `FetchDim<8,1,0>` 2.99M, `FetchDim<8,8,0>` 2.87M, `Scanner::scan` 2.78M,
+     `Heap::gc` 2.65M, `entry_str_or_null` 2.29M, `__memset` 2.27M,
+     `FetchObj<0,1,false>` 2.11M, `InitFcallByName<false>` 2.11M,
+     `free_array_with::<PlainRelease>` 2.10M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):

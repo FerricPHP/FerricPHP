@@ -18,7 +18,7 @@ Last updated 18 Dec 2026.
 
 ### Secondary Track 1 outliers (after/alongside the 4 workpieces):
 
-- [~] **`perf/bench/timing.py` script & op loops** (`5268a6ec4`: **1.023× C wall / 1.024× cpu** over 298 scripts; Wave 15 benchmark running): keep total `< 1.00× C` and push slow ops toward `0.5×–1.0× C`.
+- [~] **`perf/bench/timing.py` script & op loops** (`429bc7565` Wave 15: **0.998× C wall / 0.998× C cpu**, faster than C overall; `252/408` dynamic slow ops `>= 1.10× C`): keep total `< 1.00× C` and push slow ops toward `0.5×–1.0× C`.
 - [ ] **Real-world builtin outliers** (non-benchmark slowdowns):
   - `unserialize()` about **5.3× C** (25 Nov): two-pass node tree — rethink representation before micro-fixing.
   - `get_browser()` about **30× C** (`1.1 s` vs `0.03 s` release on test `browscap.ini`, `php-stdmisc` browscap matching; causes `gh12621.phpt` timeout in debug runs).
