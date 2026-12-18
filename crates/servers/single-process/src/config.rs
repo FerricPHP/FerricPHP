@@ -32,15 +32,15 @@ usage: php-server [options]
       --router SCRIPT       router script, run for every request as `php -S SCRIPT`
                             does; `return false` serves the static file (or runs
                             the requested PHP script); not with --worker
-      --php-threads N       PHP threads, one VM each (default 8)
+      --php-threads N       PHP threads, one VM each (default: available CPUs)
       --worker FILE         worker mode: FILE (under the document root, or
                             absolute) boots the application once per PHP
                             thread and handles requests with
                             php_server_handle_request()
       --max-requests N      requests a worker handles before its VM is
                             replaced (default 0: no limit)
-      --network-threads N   network threads (default: available CPUs / 8, at least 1)
-      --queue N             requests waiting for a PHP thread before 503 (default 8)
+      --network-threads N   network threads (default: available CPUs)
+      --queue N             requests waiting for a PHP thread before 503 (default 512)
       --max-body BYTES      largest request body (default 64 MiB; 413 above it)
       --header-timeout SEC  seconds a client has to send a request's head
                             (default 30)
@@ -168,15 +168,11 @@ fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
-/// The PHP threads without `--php-threads` (11 Dec 2026, David's call:
-/// "default to something appropriate, eg 8"). Measured on WordPress's front
-/// page with the server pinned to 5 cores (4 Dec 2026, `ab -c 16`): 4 threads
-/// 19.0 / 18.3 req/s, 5 threads 21.3 / 21.5, 8 threads 20.9 / 20.1, 10 threads
-/// 20.9 / 20.3 — 8 is within noise of the best anywhere from 5 cores up, and
-/// a fixed count keeps the per-thread VM and heap memory predictable on a
-/// big box. `--php-threads N` still sets any count.
+/// The PHP threads without `--php-threads`: one per available CPU (honours
+/// CPU affinity and cgroup quotas, capped at `php_memlimit::MAX_THREADS`).
+/// `--php-threads N` still sets any count.
 fn default_php_threads() -> usize {
-    8
+    cpus().clamp(1, php_memlimit::MAX_THREADS)
 }
 
 impl Default for Config {
@@ -192,13 +188,13 @@ impl Default for Config {
             php_threads: default_php_threads(),
             worker: None,
             max_requests: 0,
-            network_threads: (cpus() / 8).max(1),
+            network_threads: cpus(),
             net: crate::listener::NetConfig::default(),
             tuning: crate::tuning::Tuning::default(),
             cache: crate::cache::CacheConfig::default(),
             tls: crate::tls::TlsConfig::default(),
             secure: false,
-            queue: 8,
+            queue: 512,
             max_body: 64 << 20,
             header_timeout: 30,
             body_timeout: 30,
@@ -596,7 +592,12 @@ mod tests {
             panic!("not parsed");
         };
         assert_eq!(cfg.php_threads, php_memlimit::MAX_THREADS);
-        assert!(default_php_threads() >= 1);
+        assert_eq!(
+            default_php_threads(),
+            cpus().clamp(1, php_memlimit::MAX_THREADS)
+        );
+        assert_eq!(Config::default().network_threads, cpus());
+        assert_eq!(Config::default().queue, 512);
     }
 
     #[test]
