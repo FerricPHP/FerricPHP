@@ -76,7 +76,8 @@ jobs:
         run: bash scripts/build-wasm-apps.sh site/bundles
 
       - name: Smoke test ferricphp.wasm in Node.js
-        run: "${EMSDK_NODE:-node}" scripts/test-wasm.mjs
+        run: |
+          "${EMSDK_NODE:-node}" scripts/test-wasm.mjs
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
