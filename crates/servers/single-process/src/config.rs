@@ -13,7 +13,11 @@ use crate::statics;
 pub const USAGE: &str = "\
 usage: php-server [options]
 
-  -l, --listen ADDR:PORT    address to listen on (default 127.0.0.1:8080)
+  -l, --listen ADDR:PORT    address to listen on (default 127.0.0.1:8080, or
+                            127.0.0.1:443 with --secure)
+      --secure              serve HTTPS on 127.0.0.1:443 by default using
+                            cert.pem / key.pem (auto-generates self-signed
+                            certs via openssl if missing)
   -t, --docroot DIR         document root (default: the current directory)
   -d NAME=VALUE             an INI setting (repeatable)
       --index-page F        script for paths that are no file (default index.php;
@@ -113,6 +117,9 @@ pub struct Config {
     pub cache: crate::cache::CacheConfig,
     /// TLS.
     pub tls: crate::tls::TlsConfig,
+    /// `--secure`: default to `https://127.0.0.1:443` with `cert.pem`/`key.pem`,
+    /// auto-generating self-signed certs via `openssl` if absent.
+    pub secure: bool,
     /// Requests that may wait for a PHP thread; one more is answered 503.
     pub queue: usize,
     /// The largest request body.
@@ -188,6 +195,7 @@ impl Default for Config {
             tuning: crate::tuning::Tuning::default(),
             cache: crate::cache::CacheConfig::default(),
             tls: crate::tls::TlsConfig::default(),
+            secure: false,
             queue: 8,
             max_body: 64 << 20,
             header_timeout: 30,
@@ -214,6 +222,7 @@ impl Config {
     /// document root that does not exist.
     pub fn from_args(args: &[OsString]) -> Result<Parsed, String> {
         let mut cfg = Config::default();
+        let mut listen_explicit = false;
         let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
         while let Some(raw_arg) = it.next() {
             let (arg, mut inline_val) = if raw_arg.starts_with("--") {
@@ -236,7 +245,9 @@ impl Config {
                 "-l" | "--listen" => {
                     let v = value(&arg)?;
                     cfg.listen = v.parse().map_err(|_| format!("invalid address: {v}"))?;
+                    listen_explicit = true;
                 }
+                "--secure" => cfg.secure = true,
                 "-t" | "--docroot" => cfg.document_root = PathBuf::from(value(&arg)?),
                 "-d" => {
                     let v = value(&arg)?;
@@ -368,6 +379,17 @@ impl Config {
             }
             cfg.router = Some(canonical);
             cfg.router_arg = Some(r);
+        }
+        if cfg.secure {
+            if !listen_explicit {
+                cfg.listen = SocketAddr::from(([127, 0, 0, 1], 443));
+            }
+            if cfg.tls.cert.is_none() {
+                cfg.tls.cert = Some(PathBuf::from("cert.pem"));
+                if cfg.tls.key.is_none() {
+                    cfg.tls.key = Some(PathBuf::from("key.pem"));
+                }
+            }
         }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
         cfg.tls.validate()?;
@@ -602,5 +624,33 @@ mod tests {
         assert!(Config::from_args(&args(&["--tls-key", "k.pem"])).is_err());
         assert!(usage().contains("--tls-cert"));
         assert!(usage().contains("--response-cache"));
+        assert!(usage().contains("--secure"));
+    }
+
+    #[test]
+    fn secure_flag_sets_https_defaults_and_respects_overrides() {
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&["--secure"])) else {
+            panic!("not parsed");
+        };
+        assert!(cfg.secure);
+        assert_eq!(cfg.listen, SocketAddr::from(([127, 0, 0, 1], 443)));
+        assert_eq!(cfg.tls.cert, Some(PathBuf::from("cert.pem")));
+        assert_eq!(cfg.tls.key, Some(PathBuf::from("key.pem")));
+
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[
+            "--secure",
+            "-l",
+            "127.0.0.1:8443",
+            "--tls-cert",
+            "my.crt",
+            "--tls-key",
+            "my.key",
+        ])) else {
+            panic!("not parsed");
+        };
+        assert!(cfg.secure);
+        assert_eq!(cfg.listen, SocketAddr::from(([127, 0, 0, 1], 8443)));
+        assert_eq!(cfg.tls.cert, Some(PathBuf::from("my.crt")));
+        assert_eq!(cfg.tls.key, Some(PathBuf::from("my.key")));
     }
 }

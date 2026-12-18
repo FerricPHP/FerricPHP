@@ -69,6 +69,13 @@ struct State {
 /// Starts the PHP threads, then serves on `cfg.network_threads` network
 /// threads (a listener each, with `SO_REUSEPORT`) until interrupted.
 pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
+    // With `--secure`, generate self-signed cert/key via `openssl` if absent.
+    if cfg.secure {
+        if let Err(e) = tls::ensure_self_signed(&cfg.tls) {
+            eprintln!("php-server: {e}");
+            return 1;
+        }
+    }
     // The certificate is read before the PHP threads start: a bad one is
     // refused at once.
     let acceptor = match tls::Acceptor::new(&cfg.tls) {

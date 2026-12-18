@@ -105,6 +105,67 @@ impl TlsConfig {
     }
 }
 
+/// Ensures the certificate and key files configured in `cfg` exist, generating
+/// a self-signed certificate via `openssl` (after printing the exact command)
+/// when either file is missing.
+///
+/// # Errors
+/// Returns an error if `openssl` cannot be executed or exits with a non-zero
+/// status.
+pub fn ensure_self_signed(cfg: &TlsConfig) -> Result<(), String> {
+    let Some(cert) = cfg.cert.as_deref() else {
+        return Ok(());
+    };
+    let key = cfg.key.as_deref().unwrap_or(cert);
+    if cert.is_file() && key.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = cert.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Some(parent) = key.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let cert_s = cert.to_string_lossy();
+    let key_s = key.to_string_lossy();
+    let args = [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "365",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        "-keyout",
+        key_s.as_ref(),
+        "-out",
+        cert_s.as_ref(),
+    ];
+    eprintln!(
+        "php-server: default TLS cert/key not found; generating self-signed certificate:\n  openssl {}",
+        args.join(" ")
+    );
+    let output = std::process::Command::new("openssl")
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run openssl: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "openssl failed ({}): {}",
+            output.status,
+            err.trim()
+        ));
+    }
+    Ok(())
+}
+
 /// A request extension marking a request that came in over TLS.
 #[derive(Debug, Clone, Copy)]
 pub struct Secure;
@@ -383,6 +444,30 @@ mod tests {
                 ..TlsConfig::default()
             };
             assert!(Acceptor::new(&c).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn ensure_self_signed_generates_when_missing_and_reuses_when_present() {
+        let dir =
+            std::env::temp_dir().join(format!("php-server-secure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        let c = TlsConfig {
+            cert: Some(cert.clone()),
+            key: Some(key.clone()),
+            ..TlsConfig::default()
+        };
+        if ensure_self_signed(&c).is_ok() {
+            assert!(cert.is_file() && key.is_file());
+            let first = std::fs::read(&cert).unwrap();
+            assert!(Acceptor::new(&c).unwrap().is_some());
+            // Second call sees the existing files and leaves them untouched.
+            ensure_self_signed(&c).unwrap();
+            assert_eq!(std::fs::read(&cert).unwrap(), first);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
