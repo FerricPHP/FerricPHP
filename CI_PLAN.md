@@ -2,7 +2,7 @@
 
 Status, 25 Nov 2026: upstream's layout is in place, but no run of it has happened yet.
 - **Workflows:** `.github/matrix.php`, `.github/workflows/{test,test-suite,unit-tests,nightly-results}.yml` and `.github/actions/{apt-x64,setup-x64,setup-caddy,build-linux,test-linux}`.
-- **Jobs:** `LINUX_X64` (on pull requests `RELEASE`; nightly `DEBUG`, `RELEASE`, `_REPEAT` and `_VARIATION`, each with all four test steps), `LINUX_ARM64`, `OPCACHE_VARIATION`, `COMMUNITY`, `BENCHMARKING` (pull requests), `LATEST_STABLE_RUST` (nightly), `UNIT_TESTS_LINUX_X64`, and the nightly failure issue.
+- **Jobs:** `LINUX_X64` (on pull requests `RELEASE`; nightly `DEBUG`, `RELEASE`, `_REPEAT` and `_VARIATION`, each with all three test steps), `LINUX_ARM64`, `OPCACHE_VARIATION`, `COMMUNITY`, `BENCHMARKING` (pull requests), `LATEST_STABLE_RUST` (nightly), `UNIT_TESTS_LINUX_X64`, and the nightly failure issue.
 - **The Rust compiler:** pinned at 1.95.0, except in `LATEST_STABLE_RUST`.
 - **Replaced:** the earlier `x86_64-linux.yml`, `aarch64-linux.yml` and `nightly.yml`.
 - **The runner** takes run-tests.php's options (`-P`, `-q`, `-g`, `-x`, `--no-progress`, `--offline`/`--online`, `--show-slow`, `--set-timeout`, `--file-cache-prime`/`--file-cache-use`), and `actions/test-linux` and `OPCACHE_VARIATION` pass them as upstream does.
@@ -69,7 +69,7 @@ The command line is upstream's, option for option: the runner takes run-tests.ph
 | └ step "Test" | always | same | Opcache off; we have no JIT. |
 | └ step "Test Tracing JIT" | nightly, ASAN | same | `opcache.enable_cli=1 opcache.jit=tracing`: upstream's INI settings; we have no JIT. |
 | └ step "Test OpCache" | nightly | same | `opcache.enable_cli=1`. |
-| └ step "Test Function JIT" | PR and nightly, not ASAN | renamed "Test (default JIT)" | We have no JIT. Its slot is the configuration users get: opcache off. |
+| └ step "Test Function JIT" | PR and nightly, not ASAN | left out | We have no JIT: "Test" already runs the configuration users get, opcache off. |
 | └ `_REPEAT` | nightly | same | `--repeat 2`: what a request leaves behind for the next one. |
 | └ `_VARIATION` | nightly | same | The same `-d zend_test.observer.enabled=1 -d zend_test.observer.show_output=0`. Upstream's C `-D` defines (`ZEND_RC_DEBUG`, type-inference checks) have no counterpart. |
 | └ `_ASAN` | PR and nightly | TODO, low priority | See "Interesting, low priority" below. |
@@ -103,7 +103,7 @@ The command line is upstream's, option for option: the runner takes run-tests.ph
 1. [x] The runner's upstream flags: the aliases, `--offline`, `-g`, `--show-slow`, `--file-cache-prime` and `--file-cache-use`, each with tests.
 2. [x] `test.yml`, `matrix.php` and `test-suite.yml` with `LINUX_X64` (PR configuration), `UNIT_TESTS_LINUX_X64`, and `LINUX_ARM64` moved in. PHPT steps informational.
 3. [ ] The CI environment list from the first runs; then the PHPT steps gate.
-4. [x] The nightly variations: `_REPEAT`, `_VARIATION`, `DEBUG`, the four test steps, and `OPCACHE_VARIATION`.
+4. [x] The nightly variations: `_REPEAT`, `_VARIATION`, `DEBUG`, the test steps, and `OPCACHE_VARIATION`.
 5. [x] `COMMUNITY`.
 6. [x] `BENCHMARKING`.
 7. Later: `LINUX_X32`, `MACOS`, `ALPINE`, `COVERAGE`, the upkeep workflows.
@@ -129,7 +129,7 @@ The command line is upstream's, option for option: the runner takes run-tests.ph
 
 A full PHPT run takes about 16 minutes on 3 cores of this machine. GitHub's standard runner has 4 cores.
 
-- **A PR:** a release build plus two full PHPT runs ("Test" and "Test (default JIT)"), the unit tests, and the AArch64 job. Upstream's PRs run similar steps. Expect about 45 minutes.
+- **A PR:** a release build plus one full PHPT run ("Test"), the unit tests, and the AArch64 job. Upstream's PRs run similar steps. Expect about 30 minutes.
 - **A night:** all variations, `OPCACHE_VARIATION` and `COMMUNITY`, a few hours spread over parallel jobs. This is within GitHub's 6-hour limit per job.
 
 GitHub's standard runners, ARM included, are free for public repositories.

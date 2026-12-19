@@ -8,8 +8,8 @@
 #   own, and keeps its JSON report;
 # - no ZTS, ASAN, MSAN, X32, Windows, macOS, FreeBSD, Solaris, PPC64 or libmysqlclient
 #   jobs; LINUX_ARM64 and LATEST_STABLE_RUST are ours;
-# - we have no JIT: the JIT steps run with upstream's INI settings, and the function
-#   JIT's slot runs the configuration users get (opcache off);
+# - we have no JIT: "Test Tracing JIT" runs with upstream's INI settings, and
+#   "Test Function JIT" is left out ("Test" runs what users get, opcache off);
 # - the databases out of scope (PostgreSQL, Firebird, MSSQL) and their setup are left out.
 name: Test suite
 on:
@@ -117,16 +117,6 @@ jobs:
           runTestsParameters: >-
             ${{ matrix.repeat && '--repeat 2' || '' }}
             ${{ matrix.variation && '-d zend_test.observer.enabled=1 -d zend_test.observer.show_output=0' || '' }}
-      # Upstream's "Test Function JIT" slot. We have no JIT: this is the
-      # configuration users get, opcache off.
-      - name: Test (default JIT)
-        continue-on-error: true
-        uses: ./.github/actions/test-linux
-        with:
-          name: default-jit
-          runTestsParameters: >-
-            ${{ matrix.repeat && '--repeat 2' || '' }}
-            ${{ matrix.variation && '-d zend_test.observer.enabled=1 -d zend_test.observer.show_output=0' || '' }}
       - name: Keep the reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -216,11 +206,6 @@ jobs:
         with:
           name: opcache
           enableOpcache: true
-      - name: Test (default JIT)
-        continue-on-error: true
-        uses: ./.github/actions/test-linux
-        with:
-          name: default-jit
       - name: Keep the reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -670,11 +655,11 @@ jobs:
         uses: ./.github/actions/setup-caddy
       - name: Setup
         uses: ./.github/actions/setup-x64
-      - name: Test (default JIT)
+      - name: Test
         continue-on-error: true
         uses: ./.github/actions/test-linux
         with:
-          name: default-jit
+          name: test
       - name: Keep the reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
