@@ -616,6 +616,7 @@ mod php_vm_tests {
     mod array_union;
     mod assert_bail;
     mod assign_ref_order;
+    mod attribute_lines;
     mod attribute_semantics;
     mod auto_globals;
     mod builtin_by_ref_args;
@@ -629,6 +630,8 @@ mod php_vm_tests {
     mod class_const_static_reads;
     mod class_tables;
     mod class_vars;
+    mod coalesce_targets;
+    mod compile_time_binding;
     mod compiler_notices;
     mod corpus;
     mod ct_constants;
@@ -673,6 +676,7 @@ mod php_vm_tests {
     mod module_versions;
     mod multiline_member_lines;
     mod multiline_place_lines;
+    mod multiline_write_lines;
     mod name_collisions;
     mod namespaced_constants;
     mod nan_array_key;
