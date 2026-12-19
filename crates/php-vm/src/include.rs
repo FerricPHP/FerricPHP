@@ -1688,6 +1688,30 @@ impl Vm {
             }))
         });
 
+        // The methods of the classes declared before the file
+        // (`zend_compile_static_call`): an internal class's unless a file
+        // cache may keep the script (`ZEND_COMPILE_IGNORE_INTERNAL_CLASSES`),
+        // another file's only outside the script cache
+        // (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
+        let internal_methods = !for_cache
+            || self
+                .ini
+                .get("opcache.file_cache")
+                .is_none_or(<[u8]>::is_empty);
+        let others = crate::zend_compile::OtherClassMethods(Rc::new(move |c: &[u8], m: &[u8]| {
+            // SAFETY: `self.classes` is unchanged for the lifetime of `env`.
+            let table = unsafe { &*classes_ptr };
+            let cls = table.get(c)?;
+            let allowed = if cls.decl.is_none() {
+                internal_methods
+            } else {
+                !for_cache
+            };
+            if !allowed {
+                return None;
+            }
+            crate::zend_compile::known_method(cls.find_method(m)?)
+        }));
         let internal = Some(self.zend_internal_lookup());
         let ct_constants = Some(self.ct_constants());
         compile_standalone_core(
@@ -1703,6 +1727,7 @@ impl Vm {
             ct_constants,
             Some(classes),
             class_const,
+            Some(others),
         )
     }
 }
@@ -1723,6 +1748,7 @@ pub(crate) fn compile_standalone_core(
     ct_constants: Option<crate::compiler::CtConstants>,
     classes: Option<crate::zend_compile::ClassLookup>,
     class_const: Option<crate::zend_compile::ClassConstLookup>,
+    others: Option<crate::zend_compile::OtherClassMethods>,
 ) -> Option<compiler::CResult<CompiledUnit>> {
     let attach_parse_warnings = |mut e: compiler::CompileError| -> compiler::CompileError {
         if !program.warnings.is_empty() {
@@ -1800,6 +1826,7 @@ pub(crate) fn compile_standalone_core(
         )))
     };
 
+    let class_table = classes.clone();
     let mut env = crate::zend_compile::ZendCompile::env(
         internal,
         ct_constants,
@@ -1839,9 +1866,20 @@ pub(crate) fn compile_standalone_core(
     // are never compiled by php-src).
     let mut pending_method_errors: Vec<(Option<u32>, Vec<u8>, u32, compiler::CompileError)> =
         Vec::new();
-    let mut on_zend: Vec<(Vec<u8>, Vec<u8>, Option<Vec<bool>>)> = Vec::new();
-    let mut not_public: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut parents: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+    // The static calls a method body, a function or the main script makes
+    // to a class named by a literal, bound where C's compile finds the class
+    // (`zend_compile_static_call`): the methods see it too.
+    env.method_on_zend = Some(crate::zend_compile::static_method_lookup(
+        crate::zend_compile::ct_bound_classes(
+            scanned
+                .file_classes
+                .iter()
+                .filter(|c| c.4)
+                .map(|(d, ns, ..)| (*d, ns)),
+            class_table.as_ref(),
+        ),
+        others,
+    ));
 
     {
         let mut fenv = env.method_env();
@@ -1851,48 +1889,39 @@ pub(crate) fn compile_standalone_core(
             crate::zend_compile::NsCtx,
             u32,
             Option<u32>,
-            bool,
         )> = Vec::with_capacity(
             scanned.file_classes.len() + scanned.inner_classes.len() + scanned.anon_classes.len(),
         );
-        for (d, ns, line, start, top) in scanned.file_classes {
-            work.push((d, ns, line, Some(start), top));
+        for (d, ns, line, start, _) in scanned.file_classes {
+            work.push((d, ns, line, Some(start)));
         }
         for (d, ns, line) in scanned.inner_classes {
-            work.push((d, ns, line, None, false));
+            work.push((d, ns, line, None));
         }
         for (d, ns) in scanned.anon_classes {
             let line = d.span.line;
             let start = d.span.start;
-            work.push((d, ns, line, Some(start), false));
+            work.push((d, ns, line, Some(start)));
         }
 
-        for (d, ns, line, join_start, top) in work {
+        for (d, ns, line, join_start) in work {
             if d.members.is_empty() && d.extends.is_none() {
                 continue;
             }
             let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
-            let (full, parent_lc) = if d.name.is_none() {
+            let full = if d.name.is_none() {
                 let start = d.span.start;
-                let Some((_, n, p)) = anon_table.iter().find(|(s, _, _)| *s == start) else {
+                let Some((_, n, _)) = anon_table.iter().find(|(s, _, _)| *s == start) else {
                     return None;
                 };
-                (n.clone(), p.clone())
+                n.clone()
             } else {
                 let Some(name) = d.name.as_ref() else {
                     continue;
                 };
-                let full = ns.prefix_with_ns(&name.name);
-                let parent_lc = d
-                    .extends
-                    .as_ref()
-                    .map(|p| ns.resolve_class_name(p).to_ascii_lowercase());
-                (full, parent_lc)
+                ns.prefix_with_ns(&name.name)
             };
             let lc = full.to_ascii_lowercase();
-            if !is_trait && top {
-                parents.push((lc.clone(), parent_lc));
-            }
 
             let mut menv = fenv.method_env();
             menv.ns = ns;
@@ -1968,14 +1997,6 @@ pub(crate) fn compile_standalone_core(
                         ),
                         on_zend: !call_notice,
                     });
-                if !is_trait && top {
-                    on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
-                    if md.modifiers.intersects(
-                        php_parser::ast::Modifiers::PRIVATE | php_parser::ast::Modifiers::PROTECTED,
-                    ) {
-                        not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
-                    }
-                }
                 if md.body.is_none() {
                     if let Some(e) = class_methods.borrow_mut().last_mut() {
                         e.on_zend = false;
@@ -1996,14 +2017,8 @@ pub(crate) fn compile_standalone_core(
                 };
                 fenv.merge_record(mc.take_record());
                 menv.anon_next = mc.anon_next;
-                let ref_params = mc.ref_params.clone();
                 let mut nested = Vec::new();
                 let oa = crate::zend_execute::build_op_array(mc, path, &mut nested)?;
-                if !is_trait && top && !call_notice {
-                    if let Some(e) = on_zend.last_mut() {
-                        e.2 = Some(ref_params);
-                    }
-                }
                 pending_methods.push((
                     join_start,
                     full.clone(),
@@ -2052,31 +2067,6 @@ pub(crate) fn compile_standalone_core(
         env.anon_next = fenv.anon_next;
     }
 
-    if !on_zend.is_empty() {
-        env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(
-            move |c: &[u8], m: &[u8]| {
-                let mut c = c.to_vec();
-                for _ in 0..=parents.len() {
-                    if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
-                        let t = (t.0.clone(), t.1.clone(), t.2.clone());
-                        if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
-                            return None;
-                        }
-                        return Some(t.2);
-                    }
-                    match parents
-                        .iter()
-                        .find(|(cl, _)| *cl == c)
-                        .and_then(|(_, p)| p.clone())
-                    {
-                        Some(p) => c = p,
-                        None => return None,
-                    }
-                }
-                None
-            },
-        )));
-    }
 
     crate::zend_compile::reset_unsupported();
     let mut c = match crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env)
@@ -2368,6 +2358,7 @@ impl Vm {
                     .map(|(_, i, u, n)| (*i, u.clone(), n.clone()))
             }))
         };
+        let env_classes = Some(classes.clone());
         let env = crate::zend_compile::ZendCompile::env(
             Some(self.zend_internal_lookup()),
             Some(self.ct_constants()),
@@ -2441,14 +2432,49 @@ impl Vm {
         env.is_eval = is_eval;
         env.halt_offset = p.halt_compiler_offset.and_then(|o| i64::try_from(o).ok());
         env.assertions = Some(self.ini.get_long("zend.assertions"));
-        // The methods of the file's classes first, on C's ops where they
-        // compile, attached to the old unit's methods (the main script then
-        // binds static calls to those).
-        let mut on_zend: Vec<(Vec<u8>, Vec<u8>, Option<Vec<bool>>)> = Vec::new();
-        // The file's classes' methods that are not public.
-        let mut not_public: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        // Each class of the file and its parent's name (lower case).
-        let mut parents: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+        // The static calls to a class named by a literal, bound where C's
+        // compile finds the class (`zend_compile_static_call`): the file's
+        // own top-level classes as their declarations bind them, and the
+        // classes declared before (this file's, bound by the old unit, left
+        // to the file's table).
+        {
+            let internal_methods = !for_cache
+                || self
+                    .ini
+                    .get("opcache.file_cache")
+                    .is_none_or(<[u8]>::is_empty);
+            let table = Rc::new(self.classes.clone());
+            let unit_decls: Vec<*const crate::class::ClassDecl> =
+                unit.decls.classes.borrow().iter().map(Rc::as_ptr).collect();
+            let others =
+                crate::zend_compile::OtherClassMethods(Rc::new(move |c: &[u8], m: &[u8]| {
+                    let cls = table.get(c)?;
+                    let allowed = match &cls.decl {
+                        None => internal_methods,
+                        Some(d) => !for_cache && !unit_decls.contains(&Rc::as_ptr(d)),
+                    };
+                    if !allowed {
+                        return None;
+                    }
+                    crate::zend_compile::known_method(cls.find_method(m)?)
+                }));
+            let top: Vec<(&php_parser::ast::ClassDecl, crate::zend_compile::NsCtx)> =
+                crate::zend_compile::file_classes(&p.statements)
+                    .into_iter()
+                    .filter(|(_, _, top)| *top)
+                    .filter_map(|(st, ns, _)| match &st.kind {
+                        php_parser::ast::StmtKind::Class(d) => Some((&**d, ns)),
+                        _ => None,
+                    })
+                    .collect();
+            env.method_on_zend = Some(crate::zend_compile::static_method_lookup(
+                crate::zend_compile::ct_bound_classes(
+                    top.iter().map(|(d, ns)| (*d, ns)),
+                    env_classes.as_ref(),
+                ),
+                Some(others),
+            ));
+        }
         {
             let mut fenv = env.method_env();
             fenv.declared = std::rc::Rc::new(crate::zend_compile::file_functions(&p.statements));
@@ -2477,7 +2503,7 @@ impl Vm {
             for (d, ns) in &anon {
                 classes.push((d, ns.clone(), false, Some(d.span.start), d.span.line));
             }
-            for (d, ns, top, anon_start, line) in classes {
+            for (d, ns, _, anon_start, line) in classes {
                 // A trait's methods are compiled with the scope not known
                 // (`self` is the using class): each class using the trait
                 // runs a copy of one with its own scope
@@ -2514,21 +2540,6 @@ impl Vm {
                     continue;
                 };
                 let lc = full.to_ascii_lowercase();
-                // A class declared at the top level is in the class table at
-                // compile time once bound early: a call to one of its
-                // methods may be bound then (`zend_compile_static_call`);
-                // one nested in a statement never is.
-                if !is_trait && top {
-                    parents.push((
-                        lc.clone(),
-                        decl.parent.as_ref().map(|p| {
-                            p.as_bytes()
-                                .strip_prefix(b"\\")
-                                .unwrap_or(p.as_bytes())
-                                .to_ascii_lowercase()
-                        }),
-                    ));
-                }
                 let mut menv = fenv.method_env();
                 menv.ns = ns;
                 menv.class_name = Some(ZStr::from(full));
@@ -2604,17 +2615,6 @@ impl Vm {
                             e.on_zend = false;
                         }
                     };
-                    // (A trait's method is not bound by a call at compile
-                    // time, nor a nested class's.)
-                    if !is_trait && top {
-                        on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
-                        if md.modifiers.intersects(
-                            php_parser::ast::Modifiers::PRIVATE
-                                | php_parser::ast::Modifiers::PROTECTED,
-                        ) {
-                            not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
-                        }
-                    }
                     crate::zend_compile::reset_unsupported();
                     let Ok(mut mc) = menv.compile_method(&lc, md) else {
                         mark_old();
@@ -2645,7 +2645,6 @@ impl Vm {
                     // consumed continue with the next method of the class
                     // (taken before `build_op_array` consumes `mc`).
                     menv.anon_next = mc.anon_next;
-                    let ref_params = mc.ref_params.clone();
                     let mut none = Vec::new();
                     let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
                     else {
@@ -2688,11 +2687,6 @@ impl Vm {
                         };
                         crate::zend_execute::attach_arg_info(&mut oa, &old.func.params, ret);
                         if old.func.code.zend.set(oa).is_ok() {
-                            if !is_trait && top && !call_notice {
-                                if let Some(e) = on_zend.last_mut() {
-                                    e.2 = Some(ref_params);
-                                }
-                            }
                             continue;
                         }
                     }
@@ -2848,36 +2842,6 @@ impl Vm {
                 },
             )))
         };
-        env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(
-            move |c: &[u8], m: &[u8]| {
-                // A class of the file: its own public method (`Some(None)` when that
-                // is not on C's ops: refused), else its parent's in the file
-                // (`zend_get_compatible_func_or_null` over the early-bound
-                // class); a method none of them declares: not known at compile
-                // time (`None`).
-                let mut c = c.to_vec();
-                for _ in 0..=parents.len() {
-                    if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
-                        let t = (t.0.clone(), t.1.clone(), t.2.clone());
-                        // `is_func_accessible` from outside the class: a method
-                        // that is not public is not bound at compile time.
-                        if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
-                            return None;
-                        }
-                        return Some(t.2);
-                    }
-                    match parents
-                        .iter()
-                        .find(|(cl, _)| *cl == c)
-                        .and_then(|(_, p)| p.clone())
-                    {
-                        Some(p) => c = p,
-                        None => return None,
-                    }
-                }
-                None
-            },
-        )));
         let compiled = crate::zend_compile::ZendCompile::compile_script_env(&p.statements, env);
         if let Some(log) = std::env::var_os("BUZZS_ZEND_OPS_LOG") {
             // One line per script: whether it compiled whole to C's ops, or

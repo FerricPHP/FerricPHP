@@ -2961,7 +2961,7 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             let rhs = if T3 == IS_TMP_VAR {
                 take_tmp(vp)
             } else if T3 == IS_CV && (*vp).is_undef() {
-                if let Err(first) = zval_undefined_cv(vm, ex, data, (*data).op1) {
+                if let Err(first) = zval_undefined_cv(vm, ex, opline, (*data).op1) {
                     // C goes on with null, the exception pending.
                     pending = Some((first, vm.diagnostics_lost_begin()));
                 }
@@ -4050,7 +4050,7 @@ unsafe fn assign_dim_append_undef(
                 }
             }
             php_runtime::Kind::Object(_) => {
-                zval_undefined_cv(vm, ex, data, (*data).op1)?;
+                zval_undefined_cv(vm, ex, opline, (*data).op1)?;
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -4062,7 +4062,7 @@ unsafe fn assign_dim_append_undef(
         let Some(held) = (*target).as_array().cloned() else {
             return Ok(None);
         };
-        let r = zval_undefined_cv(vm, ex, data, (*data).op1);
+        let r = zval_undefined_cv(vm, ex, opline, (*data).op1);
         if matches!(r, Err(ref t) if !matches!(t, Throw::Exception(_))) {
             return r.map(|()| None);
         }
@@ -6474,7 +6474,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 let v = if T3 == IS_TMP_VAR {
                     take_tmp(vp)
                 } else if T3 == IS_CV && (*vp).is_undef() {
-                    match zval_undefined_cv(vm, ex, data, (*data).op1) {
+                    match zval_undefined_cv(vm, ex, opline, (*data).op1) {
                         // `ASSIGN_STATIC_PROP_OP` goes on with null, the
                         // exception pending, as C's.
                         Err(first) if OP => pending.set(Some((first, vm.diagnostics_lost_begin()))),
@@ -8653,7 +8653,7 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
         let value = if T3 == IS_TMP_VAR {
             take_tmp(vp)
         } else if T3 == IS_CV && (*vp).is_undef() {
-            zval_undefined_cv(vm, ex, data, (*data).op1)?;
+            zval_undefined_cv(vm, ex, opline, (*data).op1)?;
             Value::Null
         } else {
             (*vp).deref()
