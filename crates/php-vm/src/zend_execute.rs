@@ -901,9 +901,7 @@ unsafe fn zval_undefined_cv(
     let name = oa
         .vars
         .get(ex_var_to_num(var) as usize)
-        .map_or(String::new(), |n| {
-            String::from_utf8_lossy(n.as_bytes()).into_owned()
-        });
+        .map_or(String::new(), |n| crate::errors::diag(n.as_bytes()));
     vm.raise(E_WARNING, &format!("Undefined variable ${name}"))
 }
 
@@ -2573,7 +2571,7 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
             if let Some(name) = pending {
                 if let Err(t) = vm.raise(
                     E_WARNING,
-                    &format!("Undefined variable ${}", name.to_string_lossy()),
+                    &format!("Undefined variable ${}", crate::errors::diag(name.as_bytes())),
                 ) {
                     ptr::write(ex_var(ex, (*opline).result), Value::Null);
                     if T1 == IS_VAR {
@@ -5878,7 +5876,7 @@ unsafe fn zend_fetch_class_handler<const T2: u8>(
                         }
                         None => Err(vm.throw_error(
                             "Error",
-                            &format!("Class \"{}\" not found", s.to_string_lossy()),
+                            &format!("Class \"{}\" not found", crate::errors::diag(s.as_bytes())),
                         )),
                     }
                 }
@@ -9585,7 +9583,7 @@ unsafe fn zend_fetch_constant_handler(
             None => {
                 let shown = (*rt_constant(opline, (*opline).op2))
                     .as_str()
-                    .map(|z| z.to_string_lossy())
+                    .map(|z| crate::errors::diag(z.as_bytes()))
                     .unwrap_or_default();
                 return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
             }
@@ -9827,9 +9825,9 @@ unsafe fn zend_unset_static_prop_handler(
     unsafe {
         (*ex).opline = opline.cast();
         let cls = static_prop_class(vm, ex, opline, false)?;
-        let name = static_prop_name(vm, ex, opline)?.to_string_lossy();
+        let name = crate::errors::diag(static_prop_name(vm, ex, opline)?.as_bytes());
         let class = cls.map_or_else(String::new, |c| {
-            crate::object::display_name(&c.name).to_string()
+            crate::errors::diag(crate::object::display_name(&c.name).as_bytes())
         });
         Err(vm.throw_error(
             "Error",
@@ -13405,7 +13403,7 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                         None => {
                             let shown = (*rt_constant(opline, (*opline).op2))
                                 .as_str()
-                                .map(|z| z.to_string_lossy())
+                                .map(|z| crate::errors::diag(z.as_bytes()))
                                 .unwrap_or_default();
                             return Err(vm.throw_error(
                                 "Error",
@@ -17509,7 +17507,10 @@ fn undefined_var_message(ext: u32, name: &ZStr) -> String {
     } else {
         ""
     };
-    format!("Undefined {global}variable ${}", name.to_string_lossy())
+    format!(
+        "Undefined {global}variable ${}",
+        crate::errors::diag(name.as_bytes())
+    )
 }
 
 /// `ZEND_SEPARATE`: a call's result about to be written through

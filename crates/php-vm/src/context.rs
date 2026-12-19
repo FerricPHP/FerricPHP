@@ -715,7 +715,7 @@ impl Vm {
                 None => {
                     return Err(self.make_throw(
                         "Error",
-                        &format!("Class \"{}\" not found", class.to_string_lossy()),
+                        &format!("Class \"{}\" not found", crate::errors::diag(class.as_bytes())),
                     ))
                 }
             }

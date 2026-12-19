@@ -746,7 +746,7 @@ fn scope_arg(vm: &mut Vm, a: &Args) -> VmResult<Option<Rc<Class>>> {
                 Some(c) => Ok(Some(c)),
                 None => Err(vm.make_throw(
                     "Error",
-                    &format!("Class \"{}\" not found", s.to_string_lossy()),
+                    &format!("Class \"{}\" not found", crate::errors::diag(s.as_bytes())),
                 )),
             }
         }

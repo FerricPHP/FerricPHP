@@ -125,7 +125,12 @@ impl Vm {
             .or_else(|| self.find_class(b"Error"))
             .expect("Error class");
         let o = self.instantiate_unchecked(&cls)?;
-        set_base_prop(&o, "message", Value::Str(ZStr::from(msg)));
+        // (A name in it formatted with `errors::diag`: its bytes again.)
+        set_base_prop(
+            &o,
+            "message",
+            Value::Str(ZStr::from(&*crate::errors::undiag(msg))),
+        );
         if code != 0 {
             set_base_prop(&o, "code", Value::Int(code));
         }

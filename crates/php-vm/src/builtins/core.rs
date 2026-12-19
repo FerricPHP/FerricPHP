@@ -362,7 +362,7 @@ fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let Some(c) = constant_class(vm, cb, false)? else {
             return Err(vm.make_throw(
                 "Error",
-                &format!("Class \"{}\" not found", String::from_utf8_lossy(cb)),
+                &format!("Class \"{}\" not found", crate::errors::diag(cb)),
             ));
         };
         // Trait constants are only reachable through a using class; the
@@ -397,7 +397,7 @@ fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         None => Err(vm.make_throw(
             "Error",
-            &format!("Undefined constant \"{}\"", String::from_utf8_lossy(n)),
+            &format!("Undefined constant \"{}\"", crate::errors::diag(n)),
         )),
     }
 }
@@ -1615,7 +1615,7 @@ fn class_alias(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         vm.find_class(orig.as_bytes())
     };
     let Some(c) = c else {
-        vm.warning(&format!("Class \"{}\" not found", orig.to_string_lossy()))?;
+        vm.warning(&format!("Class \"{}\" not found", crate::errors::diag(orig.as_bytes())))?;
         return Ok(Value::Bool(false));
     };
     let an = alias

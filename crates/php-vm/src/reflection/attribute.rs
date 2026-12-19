@@ -114,7 +114,7 @@ pub(crate) fn attributes_array_decl(
             None => {
                 return Err(vm.make_throw(
                     "Error",
-                    &format!("Class \"{}\" not found", n.to_string_lossy()),
+                    &format!("Class \"{}\" not found", crate::errors::diag(n.as_bytes())),
                 ))
             }
         }
@@ -590,7 +590,7 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             if let Some((n, _)) = named.first() {
                 return Err(vm.make_throw(
                     "Error",
-                    &format!("Unknown named parameter ${}", n.to_string_lossy()),
+                    &format!("Unknown named parameter ${}", crate::errors::diag(n.as_bytes())),
                 ));
             }
         }

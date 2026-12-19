@@ -247,8 +247,8 @@ impl Vm {
     pub(crate) fn undefined_property_warning(&mut self, o: &Obj, name: &ZStr) -> VmResult<()> {
         self.warning(&format!(
             "Undefined property: {}::${}",
-            object::display_name(&object::class_of(o).name),
-            name.to_string_lossy()
+            crate::errors::diag(object::display_name(&object::class_of(o).name).as_bytes()),
+            crate::errors::diag(name.as_bytes())
         ))
     }
 
@@ -1124,8 +1124,8 @@ impl Vm {
             if cls.flags & cflags::ALLOW_DYNAMIC == 0 {
                 self.deprecated(&format!(
                     "Creation of dynamic property {}::${} is deprecated",
-                    object::display_name(&cls.name),
-                    shown.to_string_lossy()
+                    crate::errors::diag(object::display_name(&cls.name).as_bytes()),
+                    crate::errors::diag(shown.as_bytes())
                 ))?;
             }
             let key = match k.kind() {
@@ -1594,8 +1594,8 @@ impl Vm {
             let rc_before = o.refcount();
             self.deprecated(&format!(
                 "Creation of dynamic property {}::${} is deprecated",
-                cls.name,
-                name.to_string_lossy()
+                crate::errors::diag(cls.name.as_bytes()),
+                crate::errors::diag(name.as_bytes())
             ))?;
             let rc_after = o.refcount();
             if temps > 0 && rc_after < rc_before && (rc_after as usize) <= temps {

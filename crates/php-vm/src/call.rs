@@ -204,7 +204,7 @@ impl Vm {
                     Some(f) => Ok(PendingCall::new(f)),
                     None => Err(self.make_throw(
                         "Error",
-                        &format!("Call to undefined function {}()", s.to_string_lossy()),
+                        &format!("Call to undefined function {}()", crate::errors::diag(s.as_bytes())),
                     )),
                 }
             }
@@ -427,8 +427,8 @@ impl Vm {
             "Error",
             &format!(
                 "Call to undefined method {}::{}()",
-                object::display_name(&cls.name),
-                name.to_string_lossy()
+                crate::errors::diag(object::display_name(&cls.name).as_bytes()),
+                crate::errors::diag(name.as_bytes())
             ),
         ))
     }
@@ -628,8 +628,8 @@ impl Vm {
                         "Error",
                         &format!(
                             "Call to undefined method {}::{}()",
-                            object::display_name(&cls.name),
-                            name.to_string_lossy()
+                            crate::errors::diag(object::display_name(&cls.name).as_bytes()),
+                            crate::errors::diag(name.as_bytes())
                         ),
                     ),
                 });
@@ -715,8 +715,8 @@ impl Vm {
                     "Error",
                     &format!(
                         "Call to undefined method {}::{}()",
-                        object::display_name(&cls.name),
-                        name.to_string_lossy()
+                        crate::errors::diag(object::display_name(&cls.name).as_bytes()),
+                        crate::errors::diag(name.as_bytes())
                     ),
                 ));
             }
@@ -5186,10 +5186,10 @@ pub(crate) fn unknown_named_param_message(
     match suggestion {
         Some(s) => format!(
             "Unknown named parameter ${}, the parameter ${} differs only in case",
-            arg_name.to_string_lossy(),
-            s.to_string_lossy(),
+            crate::errors::diag(arg_name.as_bytes()),
+            crate::errors::diag(s.as_bytes()),
         ),
-        None => format!("Unknown named parameter ${}", arg_name.to_string_lossy()),
+        None => format!("Unknown named parameter ${}", crate::errors::diag(arg_name.as_bytes())),
     }
 }
 

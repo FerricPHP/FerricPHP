@@ -31,8 +31,8 @@ impl Vm {
                 "Error",
                 &format!(
                     "Undefined constant {}::{}",
-                    cls.name,
-                    name.to_string_lossy()
+                    crate::errors::diag(cls.name.as_bytes()),
+                    crate::errors::diag(name.as_bytes())
                 ),
             ));
         };

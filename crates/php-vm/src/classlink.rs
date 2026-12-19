@@ -173,7 +173,7 @@ impl Vm {
             Some(c) => Ok(c),
             None => Err(self.make_throw(
                 "Error",
-                &format!("Class \"{}\" not found", name.to_string_lossy()),
+                &format!("Class \"{}\" not found", crate::errors::diag(name.as_bytes())),
             )),
         }
     }
@@ -337,8 +337,8 @@ impl Vm {
                 "Error",
                 &format!(
                     "Undefined constant {}::{}",
-                    shown_name(&cls.name),
-                    name.to_string_lossy()
+                    crate::errors::diag(shown_name(&cls.name).as_bytes()),
+                    crate::errors::diag(name.as_bytes())
                 ),
             ));
         };
@@ -510,7 +510,7 @@ impl Vm {
         }
         Err(self.make_throw(
             "Error",
-            &format!("Undefined constant \"{}\"", n.to_string_lossy()),
+            &format!("Undefined constant \"{}\"", crate::errors::diag(n.as_bytes())),
         ))
     }
 
@@ -567,8 +567,8 @@ impl Vm {
                 "Error",
                 &format!(
                     "Access to undeclared static property {}::${}",
-                    object::display_name(&cls.name),
-                    name.to_string_lossy()
+                    crate::errors::diag(object::display_name(&cls.name).as_bytes()),
+                    crate::errors::diag(name.as_bytes())
                 ),
             )
         })

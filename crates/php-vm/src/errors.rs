@@ -11,6 +11,58 @@ use php_runtime::{Obj, Value, ZStr};
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// The first of the characters [`diag`] stands a raw byte with: byte `b`
+/// is `DIAG_BASE + b` (`b` from 0x80, so U+10FF80 to U+10FFFF, private use).
+const DIAG_BASE: u32 = 0x0010_FF00;
+
+/// A name (a variable's, a property's, a class's: any bytes) to format into
+/// a diagnostic message, lossless where [`String::from_utf8_lossy`] is not:
+/// C prints a name's bytes as they are. A byte that is not part of valid
+/// UTF-8, and each byte of a character in the escape range itself, becomes
+/// one escape character; the error and exception sinks ([`Vm::error_at`],
+/// [`Vm::create_exception`]) turn the message back into its bytes
+/// ([`undiag`]).
+pub(crate) fn diag(b: &[u8]) -> String {
+    let escape = |out: &mut String, bytes: &[u8]| {
+        for &x in bytes {
+            out.push(char::from_u32(DIAG_BASE + u32::from(x)).unwrap_or('\u{FFFD}'));
+        }
+    };
+    let mut out = String::with_capacity(b.len());
+    for chunk in b.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if u32::from(c) >= DIAG_BASE + 0x80 {
+                let mut buf = [0u8; 4];
+                escape(&mut out, c.encode_utf8(&mut buf).as_bytes());
+            } else {
+                out.push(c);
+            }
+        }
+        escape(&mut out, chunk.invalid());
+    }
+    out
+}
+
+/// The bytes of a message [`diag`] formatted names into.
+pub(crate) fn undiag(s: &str) -> std::borrow::Cow<'_, [u8]> {
+    // (An escape character's UTF-8 starts with 0xF4.)
+    if !s.as_bytes().contains(&0xF4) {
+        return std::borrow::Cow::Borrowed(s.as_bytes());
+    }
+    let mut out = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        let u = u32::from(c);
+        if u >= DIAG_BASE + 0x80 {
+            #[allow(clippy::cast_possible_truncation)] // below 0x100
+            out.push((u - DIAG_BASE) as u8);
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 thread_local! {
     /// Counts reported errors, so a reader can tell that a diagnostic (and so
     /// a user handler) ran between two points.
@@ -214,7 +266,7 @@ impl Vm {
 
     /// Reports a docref-style error (`func(): msg`) from a builtin.
     pub(crate) fn docref(&mut self, level: i64, msg: &str) -> VmResult<()> {
-        self.docref_bytes(level, msg.as_bytes())
+        self.docref_bytes(level, &undiag(msg))
     }
 
     /// Returns the active `ExecuteData` frame when a builtin is running
@@ -563,7 +615,7 @@ impl Vm {
     /// Reports an error at a given location.
     #[cold]
     pub fn error_at(&mut self, level: i64, msg: &str, file: &ZStr, line: u32) -> VmResult<()> {
-        self.error_at_bytes(level, msg.as_bytes(), file, line)
+        self.error_at_bytes(level, &undiag(msg), file, line)
     }
 
     /// Reports an error with a binary message at the current location; an
@@ -1330,7 +1382,42 @@ fn html_escape(msg: &[u8], charset: Option<&[u8]>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{docref_page, level};
+    use super::{diag, docref_page, level, undiag};
+
+    /// A name's bytes come back out of a message as they went in: invalid
+    /// UTF-8, valid UTF-8, and characters in the escape range itself.
+    #[test]
+    fn diag_names_round_trip() {
+        for name in [
+            &b"plain"[..],
+            b"a\xff",
+            b"\xe9t\xe9",
+            "été".as_bytes(),
+            "\u{10FF80}x\u{10FFFF}".as_bytes(),
+            b"\xf4\x8f\xbe",
+            b"",
+        ] {
+            let msg = format!("Undefined variable ${}", diag(name));
+            let mut want = b"Undefined variable $".to_vec();
+            want.extend_from_slice(name);
+            assert_eq!(&*undiag(&msg), &want[..], "{name:?}");
+        }
+        // Text with no escape is borrowed.
+        assert!(matches!(undiag("ok"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    /// The warnings and errors with such a name carry its bytes (as
+    /// `/usr/bin/php8.5` prints them).
+    #[test]
+    fn non_utf8_names_in_diagnostics() {
+        let src = b"<?php\nset_error_handler(function ($n, $s) { echo bin2hex($s), \"\\n\"; return true; });\necho ${\"a\\xff\"};\ntry { new (\"K\\xfc\"); } catch (Error $e) { echo bin2hex($e->getMessage()), \"\\n\"; }\n";
+        let (mut vm, sink) = vm_with_sink();
+        vm.run_script(src, "t.php");
+        assert_eq!(
+            output(vm, &sink),
+            "556e646566696e6564207661726961626c65202461ff\n436c61737320224bfc22206e6f7420666f756e64\n"
+        );
+    }
     use crate::vm::Throw;
     use crate::{Vm, VmOptions};
     use php_runtime::{Value, ZStr};
