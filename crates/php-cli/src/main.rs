@@ -96,6 +96,15 @@ fn usage(argv0: &[u8]) -> Vec<u8> {
     .into_bytes()
 }
 
+/// `ZTS` or `NTS` in the version line (`php_get_version()`: `#ifdef ZTS`).
+pub(crate) fn thread_safety() -> &'static str {
+    if cfg!(feature = "zts") {
+        "ZTS"
+    } else {
+        "NTS"
+    }
+}
+
 /// `php_get_version()`: the PHP line, then `get_zend_version()`, the
 /// engine line followed by one `zend_append_version_info()` line per
 /// started `zend_extension`. opcache is always built in and its
@@ -103,8 +112,9 @@ fn usage(argv0: &[u8]) -> Vec<u8> {
 /// `opcache_extension_entry`), so its line is always there.
 fn version_banner() -> String {
     format!(
-        "PHP {} (cli) (built: {BUILD_DATE}) (NTS)\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v{}, Copyright \u{a9} Zend by Perforce\n    with Zend OPcache v{}, Copyright \u{a9}, by Zend by Perforce\n",
+        "PHP {} (cli) (built: {BUILD_DATE}) ({})\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v{}, Copyright \u{a9} Zend by Perforce\n    with Zend OPcache v{}, Copyright \u{a9}, by Zend by Perforce\n",
         php_vm::PHP_VERSION,
+        thread_safety(),
         php_vm::ZEND_VERSION,
         php_vm::PHP_VERSION
     )
@@ -1293,7 +1303,10 @@ mod tests {
         let v = version_banner();
         assert!(v.starts_with(&format!("PHP {} (cli) (built: ", php_vm::PHP_VERSION)));
         assert!(
-            v.contains(") (NTS)\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v")
+            v.contains(&format!(
+                ") ({})\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v",
+                if cfg!(feature = "zts") { "ZTS" } else { "NTS" }
+            ))
         );
         // zend_append_version_info(): "    with %s v%s, %s, by %s\n".
         assert!(v.ends_with(&format!(

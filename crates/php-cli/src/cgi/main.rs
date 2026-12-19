@@ -199,9 +199,11 @@ fn usage(argv0: &[u8]) -> Vec<u8> {
 /// `php_print_version()` for this SAPI.
 fn version_banner() -> String {
     format!(
-        "PHP {} (cgi-fcgi) (built: {BUILD_DATE}) (NTS)\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v{}, Copyright \u{a9} Zend by Perforce\n",
+        "PHP {} (cgi-fcgi) (built: {BUILD_DATE}) ({})\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v{}, Copyright \u{a9} Zend by Perforce\n    with Zend OPcache v{}, Copyright \u{a9}, by Zend by Perforce\n",
         php_vm::PHP_VERSION,
-        php_vm::ZEND_VERSION
+        crate::thread_safety(),
+        php_vm::ZEND_VERSION,
+        php_vm::PHP_VERSION
     )
 }
 
