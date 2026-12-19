@@ -15,15 +15,30 @@ pub(crate) fn limit_memory() {
         .and_then(|v| v.parse().ok());
     let meminfo = std::fs::read("/proc/meminfo").ok();
     let limit = address_space_cap(override_mb, meminfo.as_deref());
-    let rl = libc::rlimit {
-        rlim_cur: limit,
-        rlim_max: limit,
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
-    // SAFETY: setrlimit only reads the struct we pass; failure (a lower hard
-    // limit inherited from the parent) is harmless: the inherited limits
-    // stay in force.
+    // SAFETY: getrlimit writes the struct we pass, and setrlimit only reads
+    // it; failure is harmless: the inherited limits stay in force.
     unsafe {
+        if libc::getrlimit(libc::RLIMIT_AS, &raw mut rl) != 0 {
+            return;
+        }
+        rl = soft_cap(rl, limit);
         libc::setrlimit(libc::RLIMIT_AS, &raw const rl);
+    }
+}
+
+/// The limits [`limit_memory`] sets: the soft limit lowered to `cap` (never
+/// raised), the hard limit left as inherited. C PHP sets no cap, so a
+/// script that raises its own limit with `posix_setrlimit()` (as
+/// `Zend/tests/zend_mm_chunk_alloc_mmap_failure.phpt` does) must still be
+/// able to, and `posix_getrlimit()` must report the inherited hard limit.
+pub(crate) fn soft_cap(current: libc::rlimit, cap: u64) -> libc::rlimit {
+    libc::rlimit {
+        rlim_cur: current.rlim_cur.min(cap).min(current.rlim_max),
+        rlim_max: current.rlim_max,
     }
 }
 
@@ -60,4 +75,28 @@ pub(crate) fn meminfo_kb(meminfo: &[u8], key: &[u8]) -> u64 {
             field.parse().ok()
         })
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::soft_cap;
+
+    fn rl(cur: u64, max: u64) -> libc::rlimit {
+        libc::rlimit {
+            rlim_cur: cur,
+            rlim_max: max,
+        }
+    }
+
+    #[test]
+    fn soft_cap_keeps_the_hard_limit() {
+        let inf = libc::RLIM_INFINITY;
+        let r = soft_cap(rl(inf, inf), 4096 << 20);
+        assert_eq!((r.rlim_cur, r.rlim_max), (4096 << 20, inf));
+        // A lower inherited soft limit stays; never above the hard limit.
+        let r = soft_cap(rl(1 << 30, inf), 4096 << 20);
+        assert_eq!((r.rlim_cur, r.rlim_max), (1 << 30, inf));
+        let r = soft_cap(rl(inf, 2 << 30), 4096 << 20);
+        assert_eq!((r.rlim_cur, r.rlim_max), (2 << 30, 2 << 30));
+    }
 }

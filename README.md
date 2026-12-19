@@ -181,13 +181,26 @@ same cores, takes the fastest of 3 rounds per input and compares the totals. **M
 15.65 s against C's 15.66 s, **0.999x** wall-clock (1.000x CPU time) over 281 inputs, 222 of
 them within 1.10x.
 
-`scripts/acceptance.sh` is the per-workload guide: it builds a release binary and counts the
+`scripts/acceptance.sh` is the per-workload guide: it builds the release binary
+(profile-guided and non-PIE by default, see below; `ACCEPTANCE_BUILD=plain` for a quick one) and counts the
 user-space instructions of 83 workloads against the counts recorded for C in
 `perf/bench/goal.tsv` (each may cost at most 1.10x), recorded from `/usr/bin/php8.5`
 (PHP 8.5.12) on 22 Nov 2026 (`suite:page_render` on 3 Dec). It has not been run on the
 current interpreter (C's ops, no JIT). `perf/README.md` explains the instruction-count method.
 
 ### Profile-guided build
+
+The standard release build is profile-guided and non-PIE (`PGO_NOPIE=1 scripts/pgo-build.sh`,
+what `scripts/acceptance.sh` builds by default). Non-PIE (`-C relocation-model=static`) turns
+each `match` jump table into one indirect jump (the interpreter's dispatch and the value-tag
+matches are such tables) at the cost of ASLR for the executable's own image; shared libraries
+and the Apache module keep it. Together with the profile: Zend/bench.php -13.5%, WordPress
+-7.6%, MediaWiki -6.3% against the plain build (6 Dec 2026). When LLVM BOLT is installed
+(`apt install bolt-21`), a fourth step lays the executable out again from a run of the
+benchmarks and of MediaWiki pages (`scripts/bolt-build.sh`): the code requests run is packed
+together, which saves no instructions but about 4% of the CPU time of application pages
+(fewer instruction-cache misses). `scripts/nopie-build.sh` is the non-PIE build without a
+profile.
 
 `scripts/pgo-build.sh` builds the release binaries twice. The first build is instrumented and
 runs the benchmarks above and eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
@@ -198,7 +211,9 @@ the same results on these binaries as on the plain build.
 
 ```sh
 rustup component add llvm-tools     # once: the compiler's llvm-profdata
-scripts/pgo-build.sh                # target/release/php, php-cgi and php-fpm, profile-guided
+PGO_NOPIE=1 scripts/pgo-build.sh    # target/nopie/<host>/release/php: the standard build
+                                    # (+ BOLT layout when llvm-bolt is installed; PGO_BOLT=0: without)
+scripts/pgo-build.sh                # target/release/php, profile-guided, PIE
 ```
 
 `PGO_TRAIN=<command>` adds a training step of your own, run with `PGO_PHP`, `PGO_PHP_CGI` and
