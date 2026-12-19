@@ -45,6 +45,7 @@ mod php_cli_tests {
     mod dom_register_node_class;
     mod fast_value_builtins;
     mod fastcgi;
+    mod fiber_callable_cycles;
     mod filter_default_jit_globals;
     mod fork_threads;
     mod fpm_e2e;
@@ -79,6 +80,7 @@ mod php_cli_tests {
     mod superglobals;
     mod svg_probe_libxml_errors;
     mod typed_param_plain_calls;
+    mod user_stream_stat_warning;
     mod zts_threads;
 }
 
@@ -727,6 +729,7 @@ mod php_vm_tests {
     mod typed_prop_failed_assign_op;
     mod typed_ref_builtin_writes;
     mod ucalls;
+    mod deep_recursion;
     mod unit_lifetime;
     mod unpack_iterator_handles;
     mod unused_return_release;
