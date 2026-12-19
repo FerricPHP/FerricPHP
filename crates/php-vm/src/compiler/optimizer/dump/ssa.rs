@@ -24,7 +24,7 @@
 use super::lower_zend::{Lowered, Resolver};
 use super::model::{ZLine, Z};
 use super::passes;
-use super::{collect, stack_size, write_const, Entry};
+use super::{collect, write_const, Entry};
 use crate::class::ClassDecl;
 use crate::compiler::optimizer::{PASS_6, PASS_7};
 use crate::compiler::{CompiledUnit, FunctionTable};
@@ -3077,7 +3077,7 @@ fn write_line(
     out.extend_from_slice(l.ext.as_bytes());
     let mut n = 0usize;
     let op1 = match l.stack {
-        Some(s) => Z::Num(stack_size(s, &[])),
+        Some(s) => Z::Num(super::compiled_stack_size(s, &f.res.funcs)),
         None => l.op1.clone(),
     };
     for (i, (z, is_var, use_, def)) in [

@@ -617,6 +617,24 @@ fn stack_size(s: StackOf, done: &[Done]) -> u32 {
     }
 }
 
+/// `zend_vm_calc_used_stack` as the compiler stored it: a user callee's
+/// compiled CV and temporary counts (`last_var`, `T`). Until
+/// `zend_adjust_fcall_stack_size_graph` runs after the DFA pass, that is
+/// the size every `INIT_FCALL` holds.
+pub(super) fn compiled_stack_size(s: StackOf, funcs: &[Rc<UserFunction>]) -> u32 {
+    const FRAME_SLOTS: u32 = 5;
+    match s {
+        StackOf::Internal(n) => (FRAME_SLOTS + n) * 16,
+        StackOf::User(i, n) => funcs.get(i).map_or((FRAME_SLOTS + n) * 16, |f| {
+            let vars = u32::try_from(cv_names_of(f).len()).unwrap_or(0);
+            let tmps = f.code.zend.get().map_or(0, |oa| oa.t);
+            let num_args =
+                u32::try_from(f.params.iter().filter(|p| !p.variadic).count()).unwrap_or(0);
+            (FRAME_SLOTS + n + tmps + vars - num_args.min(n).min(vars)) * 16
+        }),
+    }
+}
+
 /// How [`write_entry`] prints an op array.
 #[derive(Clone, Copy)]
 struct Style<'a> {

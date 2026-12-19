@@ -562,6 +562,38 @@ fn functions_the_vm_optimizer_reduced_to_a_literal_are_not_inlined() {
     assert!(section_named(&out, "$_main").contains("DO_UCALL"), "{out}");
 }
 
+/// Before the DFA pass an `INIT_FCALL` to a user function still holds the
+/// frame size the compiler stored (the callee's compiled CVs and
+/// temporaries): `zend_adjust_fcall_stack_size_graph` only runs after it
+/// (`/usr/bin/php8.5`, `opcache.opt_debug_level=0x200000`).
+#[test]
+fn ssa_dump_keeps_the_compiled_frame_size() {
+    let src = "<?php\nfunction f($a, $b = 2) {\n    $c = $a + $b;\n    return $c . \"x\";\n}\necho f(1);\n";
+    let program =
+        php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
+    let opts = CompileOptions {
+        filename: "t.php".into(),
+        optimization_level: crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL,
+        ..CompileOptions::default()
+    };
+    let unit = compile(&program, Rc::from(src.as_bytes()), opts).expect("compile");
+    let table = |_: &[u8]| -> Option<FunctionInfo> { None };
+    let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
+    let out = super::dump_unit_dfa(
+        &unit,
+        &table,
+        &flags,
+        crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL,
+        main_line_end(src.as_bytes(), None),
+        super::DUMP_BEFORE_DFA_PASS,
+    );
+    let out = String::from_utf8(out).expect("utf-8");
+    assert!(
+        section_named(&out, "$_main").contains("0000 INIT_FCALL 1 176 string(\"f\")\n"),
+        "{out}"
+    );
+}
+
 /// `spaceship_range`: the SSA dump after the DFA pass (`opt_debug_level`
 /// `0x400000`): RECV of untyped parameters, the `SPACESHIP` range and the
 /// `ADD` range and type derived from it, the unused initial CVs (`NOVAL`)
