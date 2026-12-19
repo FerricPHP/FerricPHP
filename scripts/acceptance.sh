@@ -9,13 +9,13 @@
 #
 # Usage: scripts/acceptance.sh [acceptance.py options: --record | --filter RX]
 # Env:   PHP_BIN=<path>       skip the build and check this binary
-#        ACCEPTANCE_BUILD     which release build (default pgo-nopie):
-#                             pgo-nopie  profile-guided and non-PIE (`PGO_NOPIE=1
-#                                        scripts/pgo-build.sh`, about 35 minutes;
-#                                        BOLT-laid-out when llvm-bolt is installed;
+#        ACCEPTANCE_BUILD     which release build (default nopie):
+#                             nopie      the standard release build: non-PIE, BOLT-laid-out
+#                                        when llvm-bolt is installed (scripts/nopie-build.sh;
 #                                        target/nopie/<host>/release/php)
+#                             pgo-nopie  profile-guided and non-PIE (`PGO_NOPIE=1
+#                                        scripts/pgo-build.sh`, about 45 minutes)
 #                             pgo        profile-guided, PIE (target/release/php)
-#                             nopie      non-PIE without a profile (scripts/nopie-build.sh)
 #                             plain      `cargo build --release -p php-cli`, for quick loops
 #        CARGO_TARGET_DIR     build directory of the plain and pgo builds (default: the
 #                             workspace's target/, so the binary is target/release/php)
@@ -26,7 +26,7 @@ set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${PHP_BIN:-}" ]; then
     host=$(rustc -vV | sed -n 's/^host: //p')
-    case "${ACCEPTANCE_BUILD:-pgo-nopie}" in
+    case "${ACCEPTANCE_BUILD:-nopie}" in
     pgo-nopie)
         PGO_NOPIE=1 "$root/scripts/pgo-build.sh" || {
             echo "acceptance: the profile-guided non-PIE build failed" >&2
@@ -51,7 +51,7 @@ if [ -z "${PHP_BIN:-}" ]; then
         (cd "$root" && cargo build --release -p php-cli) || exit 2
         ;;
     *)
-        echo "acceptance: ACCEPTANCE_BUILD is pgo-nopie, pgo, nopie or plain" >&2
+        echo "acceptance: ACCEPTANCE_BUILD is nopie, pgo-nopie, pgo or plain" >&2
         exit 2
         ;;
     esac

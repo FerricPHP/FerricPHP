@@ -9,25 +9,26 @@
 # same: instruction counts (perf/bench/acceptance.py) do not show the gain; CPU time and
 # perf/bench/cycles.sh do.
 #
-# Measured 8 Dec 2026 (php-server, then its own executable), trained on eight rounds of WordPress pages, CPU time a
-# round (perf/bench/app-rounds.sh):
-#   non-PIE release build:        WordPress 350 -> 299 ms (-15%), MediaWiki 439 -> 378 (-14%)
-#   profile-guided non-PIE build: WordPress 341 -> 301 ms (-12%), MediaWiki 411 -> 368 (-10%)
-# (MediaWiki was not trained on.) First-level instruction-cache misses a WordPress round:
-# 77M -> 42M and 65M -> 41M; instructions -0.8%.
+# Measured 19 Dec 2026 (eeb64f97), the non-PIE build trained on the benchmarks (the
+# default training), WordPress pages (not trained on) through php-server: simulated
+# cycles (callgrind cache and branch simulation) 1627M -> 1596M (-1.9%), first-level
+# instruction-cache misses 23.4M -> 19.9M (-15%), CPU time a round 171 -> 165 ms.
 #
 #   1. an instrumented copy of the executable (counts every branch itself: no `perf`,
 #      no hardware counters needed)
-#   2. training: BOLT_TRAIN runs with BOLT_BIN set to that copy; every process of it
+#   2. training: BOLT_TRAIN (default: Zend/bench.php, Zend/micro_bench.php and
+#      perf/bench/suite, with the JIT on and off) runs with BOLT_BIN set to that copy,
+#      in the repository's root; every process of it
 #      writes its own counts when it ends, and the counts are added up
 #   3. the executable rewritten from the profile
 #
-# Usage: BOLT_TRAIN='<command using $BOLT_BIN>' scripts/bolt-build.sh IN OUT
-#   e.g. BOLT_TRAIN='perf/bench/app-rounds.sh $BOLT_BIN 8 wordpress' \
-#        scripts/bolt-build.sh target/nopie/<host>/release/php target/bolt/php
-# IN must be a non-PIE build linked with its relocations kept:
-#   RUSTFLAGS='-C link-arg=-Wl,--emit-relocs' scripts/nopie-build.sh
-# (with PGO: the same link argument in the last build of scripts/pgo-build.sh). A PIE
+# Usage: [BOLT_TRAIN='<command using $BOLT_BIN>'] scripts/bolt-build.sh IN OUT
+#   e.g. scripts/bolt-build.sh target/nopie/<host>/release/php.nobolt target/nopie/<host>/release/php
+# Train on the benchmarks, never on WordPress or MediaWiki: they are measurement
+# benchmarks, not training targets (owner's rule of 18 Dec 2026, TODO.md).
+# IN must be a non-PIE build linked with its relocations kept (-Wl,--emit-relocs), as
+# scripts/nopie-build.sh and `PGO_NOPIE=1 scripts/pgo-build.sh` make it (both run this
+# script themselves when llvm-bolt is installed). A PIE
 # build does not survive the rewrite (BOLT 21 fails to analyze its thread-local
 # relocations: a segmentation fault when the first thread starts).
 # A server in BOLT_TRAIN must end through its own exit path (SIGINT or SIGTERM, not
@@ -36,8 +37,11 @@
 #        BOLT_KEEP=1        keep the instrumented copy and the profile (beside OUT)
 # Exit:  0 built, 2 setup or tool error.
 set -u
-[ $# -eq 2 ] && [ -n "${BOLT_TRAIN:-}" ] || { sed -n '25,27p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '/^# Usage:/,/^#   e.g./p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 in=$(realpath "$1") out=$(realpath -m "$2")
+cd "$(dirname "$0")/.." || exit 2
+: "${BOLT_TRAIN:=for jit in 1 0; do for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do BUZZS_JIT=\$jit \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done; done}"
+[ -f modules/php-src/Zend/bench.php ] || { echo "bolt-build: no php-src tests: run scripts/fetch-phpt-tests.sh" >&2; exit 2; }
 bolt=${BOLT:-$(command -v llvm-bolt-21 || command -v llvm-bolt)}
 [ -x "$bolt" ] || { echo "bolt-build: no llvm-bolt (apt install bolt-21)" >&2; exit 2; }
 merge=$(command -v merge-fdata-21 || command -v merge-fdata || echo "$(dirname "$(realpath "$bolt")")/merge-fdata")
