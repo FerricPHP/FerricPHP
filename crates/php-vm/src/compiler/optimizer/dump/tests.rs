@@ -172,11 +172,14 @@ fn internal_calls_use_init_fcall_and_do_icall() {
     );
 }
 
+/// SCCP propagates a literal assigned to a local into its read; the
+/// variable goes (`RETURN int(1)`, no CV left, as `/usr/bin/php8.5` dumps).
 #[test]
-fn assignments_to_scalar_cvs_become_qm_assign() {
+fn literals_assigned_to_locals_propagate_into_their_reads() {
     let out = dump("<?php\nfunction f() {\n    $a = 1;\n    return $a;\n}\n");
+    let f = section_named(&out, "f");
     assert!(
-        out.contains("0000 CV0($a) = QM_ASSIGN int(1)\n0001 RETURN CV0($a)\n"),
+        f.contains("(lines=1, args=0, vars=0, tmps=0)") && f.contains("0000 RETURN int(1)\n"),
         "{out}"
     );
 }
@@ -1258,13 +1261,17 @@ fn partial_application_with_named_placeholders_dumps_their_positions() {
     assert!(
         s.contains("SEND_PLACEHOLDER string(\"a\")\n")
             && s.contains("SEND_PLACEHOLDER string(\"b\")\n")
-            && s.contains("= CALLABLE_CONVERT_PARTIAL 0 string(\"{closure:")
+            // `extended_value`, the cache slot compact_literals.c gives it:
+            // after INIT_FCALL_BY_NAME's one pointer and two for each named
+            // SEND_PLACEHOLDER, 8 + 16 + 16.
+            && s.contains("= CALLABLE_CONVERT_PARTIAL 40 string(\"{closure:")
             && s.contains("}\") array(...)\n"),
         "{s}"
     );
     let s = section(&out, "w:");
     assert!(
-        s.contains("= CALLABLE_CONVERT_PARTIAL 0 string(\"{closure:") && !s.contains("array(...)"),
+        // After INIT_FCALL_BY_NAME's slot; positional sends take none.
+        s.contains("= CALLABLE_CONVERT_PARTIAL 8 string(\"{closure:") && !s.contains("array(...)"),
         "{s}"
     );
 }
