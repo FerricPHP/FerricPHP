@@ -76,11 +76,10 @@ fn imagecreate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `_php_image_create_from_string()`.
 fn from_string(vm: &mut Vm, data: &[u8], t: ImageType, dec: Decoder) -> VmResult<Option<Image>> {
     let im = Image::decode(dec, data);
-    if t == ImageType::Gd2 {
-        let _ = php_gd::errors::take();
-    } else {
-        flush(vm)?;
-    }
+    // libgd's own messages first (`php_gd_error_method()` raises them as
+    // they happen), e.g. "GD2 image support has been disabled" from a libgd
+    // built without GD2.
+    flush(vm)?;
     if im.is_none() {
         warn(
             vm,

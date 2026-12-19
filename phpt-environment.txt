@@ -12,7 +12,7 @@
 
 # Ubuntu's system libgd 2.3.3 (2.3.3-9ubuntu5) is built without GD2 support (`gdImageCreateFromGd2Ptr`
 # emits `GD2 image support has been disabled` before returning NULL). `/usr/bin/php8.5 -d memory_limit=1G`
-# (8.5.12) fails this test identically by printing:
+# (8.5.13, checked 20 Dec 2026) fails this test, and ours identically, by printing:
 #   Warning: imagecreatefromstring(): GD2 image support has been disabled
 # before the two expected warnings (`Passed data is not in "GD2" format` and `Couldn't create GD Image
 # Stream out of Data`).
