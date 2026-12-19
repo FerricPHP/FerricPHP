@@ -389,11 +389,18 @@ fn build_fn_host_inner(
         }
         _ => None,
     };
+    // `CG(zend_lineno)` when `zend_compile_func_decl` compiles them: the
+    // declaration's first line, or the line of a closure's last `use`
+    // variable (`zend_compile_closure_binding`, which runs before).
+    let attr_line = match node {
+        FnAst::Closure(c) => c.uses.last().map_or(line_start, |u| u.name.span.line),
+        _ => line_start,
+    };
     let saved_owner = std::mem::replace(&mut compiler.attr_owner, owner);
-    let attributes = compiler.attributes_at(node.attributes(), Some(line_start));
+    let attributes = compiler.attributes_at(node.attributes(), Some(attr_line));
     compiler.attr_owner = saved_owner;
     let attributes = attributes?;
-    compiler.validate_attributes(&attributes, target::FUNCTION, 0, None, false)?;
+    compiler.validate_attributes(&attributes, target::FUNCTION, 0, None, false, attr_line)?;
     let has = |n: &[u8]| attributes.iter().any(|a| a.name.eq_ignore_ascii_case(n));
     // `#[\NoDiscard]` on a void/never declaration (the method/closure wording
     // follows the old compiler's `current_class()` check).
@@ -527,9 +534,9 @@ fn build_fn_host_inner(
         // `zend_compile_params` sets `CG(zend_lineno)` to the parameter's
         // line first: its AST node's, that of its first child (the type,
         // else the variable).
-        let param_line = p.ty.as_ref().map_or(p.name.span.line, |t| t.span.line);
+        let param_line = crate::compiler::attrs::param_line(p);
         let attrs = compiler.attributes_at(&p.attributes, Some(param_line))?;
-        compiler.validate_attributes(&attrs, target::PARAMETER, 0, None, false)?;
+        compiler.validate_attributes(&attrs, target::PARAMETER, 0, None, false, param_line)?;
         if p.default.is_some() && !forced && u32::try_from(i).is_ok_and(|idx| idx < required) {
             let later = (required as usize)
                 .checked_sub(1)
@@ -1209,7 +1216,10 @@ impl Visitor for DeclWalker<'_, '_> {
                             .err();
                         return;
                     }
-                    match self.compiler.attributes(attributes) {
+                    // (`CG(zend_lineno)` is the statement's line, the first
+                    // constant's name's.)
+                    let line = consts.first().map_or(s.span.line, |c| c.span.line);
+                    match self.compiler.attributes_at(attributes, Some(line)) {
                         Ok(list) => {
                             if let Err(e) = self.compiler.validate_attributes(
                                 &list,
@@ -1217,6 +1227,7 @@ impl Visitor for DeclWalker<'_, '_> {
                                 0,
                                 None,
                                 false,
+                                line,
                             ) {
                                 self.error = Some(e);
                                 return;

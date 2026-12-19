@@ -5,6 +5,7 @@
 
 use super::{CResult, DeclMeta};
 use crate::class::{cflags, AttributeInfo};
+use crate::ast;
 use php_runtime::ZStr;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -179,9 +180,33 @@ fn lc(name: &ZStr) -> Vec<u8> {
     n.strip_prefix(b"\\").unwrap_or(n).to_ascii_lowercase()
 }
 
+/// The line of a type declaration's AST node: its first name's (`?T` is
+/// `T`'s node with a flag, a union or intersection a list, on its first
+/// member's line).
+pub(crate) fn type_line(t: &ast::Type) -> u32 {
+    match &t.kind {
+        ast::TypeKind::Nullable(inner) => type_line(inner),
+        ast::TypeKind::Union(members) | ast::TypeKind::Intersection(members) => {
+            members.first().map_or(t.span.line, type_line)
+        }
+        _ => t.span.line,
+    }
+}
+
+/// The line of a parameter's AST node, which `zend_compile_params` makes
+/// `CG(zend_lineno)` before it compiles the parameter's attributes: that of
+/// its first child, the type, else the variable.
+pub(crate) fn param_line(p: &ast::Param) -> u32 {
+    p.ty.as_ref().map_or(p.name.span.line, type_line)
+}
+
 impl DeclMeta {
     /// Validates the internal attributes in `attrs` applied to `tgt`
     /// (`promoted`: the extra targets of a promoted constructor parameter).
+    /// `line` is `CG(zend_lineno)` when `zend_compile_attributes` runs, the
+    /// line its errors name: the declaration's, not the attribute's (a
+    /// class's `class` keyword, a function's `function`, a property's type
+    /// or first name, a constant's name).
     pub(crate) fn validate_attributes(
         &self,
         attrs: &[AttributeInfo],
@@ -189,6 +214,7 @@ impl DeclMeta {
         promoted: u32,
         class: Option<AttrClass<'_>>,
         in_hook: bool,
+        line: u32,
     ) -> CResult<()> {
         let delayed = attrs
             .iter()
@@ -212,7 +238,7 @@ impl DeclMeta {
                             target_names(tgt),
                             target_names(flags)
                         ),
-                        a.line,
+                        line,
                     );
                 }
                 run_validator = false;
@@ -223,7 +249,7 @@ impl DeclMeta {
                         "Attribute \"{}\" must not be repeated",
                         a.name.to_string_lossy()
                     ),
-                    a.line,
+                    line,
                 );
             }
             if !run_validator || delayed {
@@ -284,7 +310,7 @@ impl DeclMeta {
                 _ => None,
             };
             if let Some(m) = msg {
-                return self.err(m, a.line);
+                return self.err(m, line);
             }
         }
         Ok(())

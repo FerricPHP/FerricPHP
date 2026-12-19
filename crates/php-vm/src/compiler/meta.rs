@@ -555,13 +555,10 @@ impl DeclMeta {
         (!c.is_trait && !c.is_anon && self.closure_depth == 0).then(|| Value::Str(c.name.clone()))
     }
 
-    pub(crate) fn attributes(&mut self, groups: &ast::Attributes) -> CResult<Vec<AttributeInfo>> {
-        self.attributes_at(groups, None)
-    }
-
-    /// [`DeclMeta::attributes`] of a declaration starting on `decl_line`:
-    /// `zend_compile_attributes()` reports its own argument-list errors on
-    /// `CG(zend_lineno)`, the declaration's line rather than the attribute's.
+    /// The attributes of a declaration starting on `decl_line` (or, with
+    /// none, each on its own line): `zend_compile_attributes()` reports its
+    /// own argument-list errors on `CG(zend_lineno)`, the declaration's line
+    /// rather than the attribute's.
     pub(crate) fn attributes_at(
         &mut self,
         groups: &ast::Attributes,
@@ -632,6 +629,72 @@ impl DeclMeta {
                     line: a.span.line,
                     strict: self.strict_types,
                     source,
+                    class_cache: crate::class::AttrClassCache::default(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The attributes of `groups` by name only, with the argument-list
+    /// errors of [`DeclMeta::attributes_at`] and none of its compiling:
+    /// what [`DeclMeta::validate_attributes`] reads, for a declaration
+    /// whose attributes are compiled later than C validates them (a
+    /// constructor's parameters, which C compiles in order, each before
+    /// the property it promotes).
+    pub(crate) fn attribute_heads(
+        &self,
+        groups: &ast::Attributes,
+        decl_line: u32,
+    ) -> CResult<Vec<AttributeInfo>> {
+        let mut out = Vec::new();
+        for g in groups {
+            for a in &g.attributes {
+                if let Some(al) = &a.args {
+                    if al.is_partial() {
+                        return self.err("Cannot create Closure as attribute argument", decl_line);
+                    }
+                    let mut named: Vec<&[u8]> = Vec::new();
+                    for arg in &al.args {
+                        match &arg.kind {
+                            ast::ArgKind::Positional(e) => {
+                                if !named.is_empty() {
+                                    return self.err(
+                                        "Cannot use positional argument after named argument",
+                                        decl_line,
+                                    );
+                                }
+                                self.check_const_expr(e, true)?;
+                            }
+                            ast::ArgKind::Named { name, value } => {
+                                if named.contains(&&name.name[..]) {
+                                    return self.err(
+                                        format!(
+                                            "Duplicate named parameter ${}",
+                                            name.as_str_lossy()
+                                        ),
+                                        decl_line,
+                                    );
+                                }
+                                named.push(&name.name[..]);
+                                self.check_const_expr(value, true)?;
+                            }
+                            ast::ArgKind::Unpack(_) => {
+                                return self.err(
+                                    "Cannot use unpacking in attribute argument list",
+                                    decl_line,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                out.push(AttributeInfo {
+                    name: ZStr::from(self.resolve_class_name(&a.name)),
+                    args: Vec::new(),
+                    line: a.span.line,
+                    strict: self.strict_types,
+                    source: None,
                     class_cache: crate::class::AttrClassCache::default(),
                 });
             }
@@ -796,7 +859,7 @@ impl DeclMeta {
             super::attrs::target::FUNCTION
         };
         let in_hook = self.hook_prop.is_some();
-        self.validate_attributes(&attributes, tgt, 0, None, in_hook)?;
+        self.validate_attributes(&attributes, tgt, 0, None, in_hook, spec.line_start)?;
         let has = |n: &[u8]| attributes.iter().any(|a| a.name.eq_ignore_ascii_case(n));
         if has(b"NoDiscard") && !in_hook {
             let what = if self.current_class().is_some() {
@@ -998,7 +1061,7 @@ impl DeclMeta {
                 }
                 super::decl::modifiers_to_flags(p.modifiers)
             };
-            let param_line = p.ty.as_ref().map_or(p.name.span.line, |t| t.span.line);
+            let param_line = super::attrs::param_line(p);
             let mut attrs = self.attributes_at(&p.attributes, Some(param_line))?;
             let promoted_tgt = if promote == 0 {
                 0
@@ -1011,6 +1074,7 @@ impl DeclMeta {
                 promoted_tgt,
                 None,
                 false,
+                param_line,
             )?;
             if promoted_tgt != 0 {
                 super::attrs::retain_promoted(

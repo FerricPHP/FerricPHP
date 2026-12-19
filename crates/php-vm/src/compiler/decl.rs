@@ -756,6 +756,7 @@ impl DeclMeta {
                 flags: cflag,
             }),
             false,
+            cd.span.line,
         )?;
         if attributes
             .iter()
@@ -957,22 +958,14 @@ impl DeclMeta {
                         }
                         None => None,
                     };
-                    // `zend_compile_prop_decl` compiles the default and the
-                    // attributes with `active_property_info_name` set
-                    // (`__PROPERTY__`).
-                    let first = pg.props.first().map(|p| p.name.name.to_vec());
-                    let saved_prop = std::mem::replace(&mut self.hook_prop, first);
-                    let attrs = self.attributes(&pg.attributes);
-                    self.hook_prop = saved_prop;
-                    let attrs = attrs?;
-                    self.validate_attributes(
-                        &attrs,
-                        super::attrs::target::PROPERTY,
-                        0,
-                        None,
-                        false,
-                    )?;
-                    for (pi, p) in pg.props.iter().enumerate() {
+                    // The statement's line (`CG(zend_lineno)` while
+                    // `zend_compile_prop_decl` runs): its AST node's, that of
+                    // its first child, the type, else the first property.
+                    let group_line = pg.ty.as_ref().map_or_else(
+                        || pg.props.first().map_or(m.span.line, |p| p.name.span.line),
+                        super::attrs::type_line,
+                    );
+                    for p in &pg.props {
                         if props
                             .iter()
                             .any(|q| q.name.as_bytes() == p.name.name.as_ref())
@@ -1062,14 +1055,28 @@ impl DeclMeta {
                         } else {
                             default
                         };
-                        let attributes = if pi == 0 || pg.attributes.is_empty() {
-                            attrs.clone()
-                        } else {
-                            let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
-                            let a = self.attributes(&pg.attributes);
-                            self.hook_prop = saved_prop;
-                            a?
-                        };
+                        // `zend_compile_prop_decl` compiles a property's
+                        // attributes last, after its hooks, with
+                        // `active_property_info_name` set (`__PROPERTY__`).
+                        // Compiling a hook leaves `CG(zend_lineno)` on its
+                        // last line, which is the line the errors name then.
+                        let attr_line = p
+                            .hooks
+                            .as_ref()
+                            .and_then(|hs| hs.last())
+                            .map_or(group_line, |h| h.end_line);
+                        let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
+                        let attributes = self.attributes_at(&pg.attributes, Some(attr_line));
+                        self.hook_prop = saved_prop;
+                        let attributes = attributes?;
+                        self.validate_attributes(
+                            &attributes,
+                            super::attrs::target::PROPERTY,
+                            0,
+                            None,
+                            false,
+                            attr_line,
+                        )?;
                         props.push(PropDecl {
                             name: ZStr::from(p.name.name.as_ref()),
                             default,
@@ -1097,13 +1104,17 @@ impl DeclMeta {
                         Some(t) => Some(self.resolve_type(t)?),
                         None => None,
                     };
-                    let attrs = self.attributes(&cg.attributes)?;
+                    // (`CG(zend_lineno)`: the statement's line, its first
+                    // constant's name's.)
+                    let attr_line = cg.consts.first().map_or(m.span.line, |c| c.name.span.line);
+                    let attrs = self.attributes_at(&cg.attributes, Some(attr_line))?;
                     self.validate_attributes(
                         &attrs,
                         super::attrs::target::CLASS_CONST,
                         0,
                         None,
                         false,
+                        attr_line,
                     )?;
                     for c in &cg.consts {
                         if c.name.eq_ignore_case("class") {
@@ -1293,7 +1304,27 @@ impl DeclMeta {
                     }
                     if is_ctor {
                         for p in &md.params {
-                            if p.modifiers.is_empty() && p.hooks.is_none() {
+                            let promoted = !p.modifiers.is_empty() || p.hooks.is_some();
+                            // `zend_compile_params` compiles each parameter's
+                            // attributes, as a parameter's, before it
+                            // declares the property the parameter promotes.
+                            let param_line = super::attrs::param_line(p);
+                            if !p.attributes.is_empty() {
+                                let heads = self.attribute_heads(&p.attributes, param_line)?;
+                                self.validate_attributes(
+                                    &heads,
+                                    super::attrs::target::PARAMETER,
+                                    if promoted {
+                                        super::attrs::target::PROPERTY
+                                    } else {
+                                        0
+                                    },
+                                    None,
+                                    false,
+                                    param_line,
+                                )?;
+                            }
+                            if !promoted {
                                 continue;
                             }
                             if kind == ClassKind::Interface || fl & flags::ABSTRACT != 0 {
@@ -1344,13 +1375,15 @@ impl DeclMeta {
                                     );
                                 }
                             }
-                            let mut attrs = self.attributes(&p.attributes)?;
+                            let mut attrs =
+                                self.attributes_at(&p.attributes, Some(param_line))?;
                             self.validate_attributes(
                                 &attrs,
                                 super::attrs::target::PROPERTY,
                                 super::attrs::target::PARAMETER,
                                 None,
                                 false,
+                                param_line,
                             )?;
                             super::attrs::retain_promoted(
                                 &mut attrs,
@@ -1567,13 +1600,16 @@ impl DeclMeta {
                             m.span.line,
                         );
                     }
-                    let attrs = self.attributes(&ec.attributes)?;
+                    // (`CG(zend_lineno)`: the case's line, its name's.)
+                    let attr_line = ec.name.span.line;
+                    let attrs = self.attributes_at(&ec.attributes, Some(attr_line))?;
                     self.validate_attributes(
                         &attrs,
                         super::attrs::target::CLASS_CONST,
                         0,
                         None,
                         false,
+                        attr_line,
                     )?;
                     case_attrs.push(attrs);
                     case_docs.push(ec.doc_comment.as_ref().map(|d| ZStr::from(d.as_slice())));
