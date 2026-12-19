@@ -3,16 +3,14 @@
 //! `array_values()` and `iterator_to_array($array, false)` copy a
 //! reference only the array holds as its value, and keep one held
 //! elsewhere (ref: `zend_array_to_list`): a write to the new list never
-//! reaches the old array through a stale reference. With the trace JIT on
-//! and off.
+//! reaches the old array through a stale reference.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn run(source: &str, jit: &str) -> String {
+fn run(source: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_php"))
         .args(["-n", "-d", "memory_limit=1G", "-d", "display_errors=1"])
-        .env("BUZZS_JIT", jit)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -31,9 +29,7 @@ fn run(source: &str, jit: &str) -> String {
 /// Expected output: PHP 8.5.
 #[test]
 fn lists_copy_references_held_once_as_values() {
-    for jit in ["1", "0"] {
-        assert_eq!(run(SOURCE, jit), EXPECTED, "BUZZS_JIT={jit}");
-    }
+    assert_eq!(run(SOURCE), EXPECTED);
 }
 
 const SOURCE: &str = r#"<?php

@@ -5,10 +5,9 @@
 # perf/bench/callstats.sh [APP] [PATH ...]
 #
 # Runs requests of an installed timing app on our php-server with
-# BUZZS_CALL_STATS=1 and prints what the statistics counted: the ops that
-# left the tape (`ext:<Op>`, for `hot::step_ext`; `vmop:<Op>`, for
-# `run_vm_op`), the builtins called by name (`native:<name>`) and the
-# frames entered. Counts are totals over all the requests made.
+# BUZZS_CALL_STATS=1 and prints what the statistics counted: the builtins
+# called by name (`native:<name>`) and the frames entered. Counts are
+# totals over all the requests made.
 #
 #   APP   wordpress (default) or mediawiki; installed by
 #         `perf/bench/timing.py --apps` under target/timing-apps/APP
@@ -29,7 +28,7 @@
 #   COOKIE=...    a Cookie header for every request (admin pages need a
 #                 logged-in session)
 #   APPS_LOCK_HELD=1  the caller holds the apps run lock (timing.py)
-#   BUZZS_JIT=0 and other variables pass through to the server.
+#   Other variables in the environment pass through to the server.
 #
 # Examples:
 #   perf/bench/callstats.sh
@@ -135,8 +134,6 @@ section() {
         echo "   (none)"
     fi
 }
-section "ops that left the tape for hot::step_ext" "ext:"
-section "ops run with the VM (run_vm_op)" "vmop:"
 section "builtins called by name" "native:"
 section "frames entered" "(user|main|include|eval|builtin|constexpr)"
 [ -n "${OUT:-}" ] && echo && echo "full report: $report"

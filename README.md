@@ -165,8 +165,7 @@ and libmagic's database for fileinfo (without it everything is `text/plain`).
 The deliverable is one number: run the C implementation and this one side by side on
 identical inputs, each with its default configuration, and the total runtime of ours must be
 at most 1.10x the total runtime of C. C's CLI default has opcache loaded but disabled
-(`opcache.enable_cli=0`) and no JIT; ours runs with its own trace JIT on (`BUZZS_JIT=0` turns
-it off).
+(`opcache.enable_cli=0`) and no JIT; ours has no JIT.
 
 ```sh
 python3 perf/bench/timing.py     # builds the release php if needed, then compares it with /usr/bin/php8.5

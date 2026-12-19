@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Loops of float arithmetic (`+`, `-`, `*` with floats, ints and float
 //! literals, `$f op= 0.5`, `$f = 0.0`, a comparison against a float
-//! literal) run long enough for the trace JIT to compile them: int
+//! literal), each run for many iterations: int
 //! overflow into a float, `-0.0`, `INF`/`NAN`, ints mixing with floats, and
 //! operands that are no numbers. Expected output from
 //! `/usr/bin/php8.5 -d memory_limit=1G`.

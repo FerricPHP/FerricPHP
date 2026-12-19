@@ -10,7 +10,7 @@ The commands are in "How measured" at the end.
 
 | WordPress home, warm repeat request | C 8.5 | ours | ratio |
 |---|---:|---:|---:|
-| wall, JIT off on both (C `opcache.jit=disable`, ours `BUZZS_JIT=0`) | 43.4 ms | 162.6 ms | 3.7 |
+| wall, JIT off on both (C `opcache.jit=disable`, ours with its JIT switched off) | 43.4 ms | 162.6 ms | 3.7 |
 | wall, JIT on on both (C `opcache.jit=tracing`, 64M buffer) | 36.6 ms | 148.9 ms | 4.1 |
 | instructions, one request, JIT off | 234.6 M | 750.7 M | 3.2 |
 | instructions, one request, JIT on | 200.3 M | 753.2 M | 3.8 |
@@ -129,4 +129,4 @@ in the tables. The script is `measure.sh` of this session, steps:
 - CPU counters: `perf stat -e
   instructions:u,cycles:u,page-faults,L1-icache-load-misses,iTLB-load-misses
   -p <server>` over 20 warm requests.
-- Per call: `BUZZS_JIT=0 scripts/percall.sh`.
+- Per call: `scripts/percall.sh`.

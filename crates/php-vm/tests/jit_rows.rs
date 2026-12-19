@@ -4,8 +4,8 @@
 //! nested, over arrays holding every kind of value, an empty array and an
 //! object), `$a[$i][$j] = scalar` writes (also over elements that are
 //! objects) and string interpolation (parts that turn from strings into
-//! ints and floats mid-loop), run long enough for the trace JIT to compile
-//! them. Expected output from `/usr/bin/php8.5 -d memory_limit=1G`.
+//! ints and floats mid-loop), each run for many iterations. Expected
+//! output from `/usr/bin/php8.5 -d memory_limit=1G`.
 
 use super::common;
 

@@ -52,10 +52,8 @@ gen=$work/gen/release
 echo "pgo-build: 2/3 training"
 # %m: every process merges its counts into the one file of its binary.
 export LLVM_PROFILE_FILE="$raw/%m.profraw"
-for jit in 1 0; do
-    for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
-        BUZZS_JIT=$jit "$gen/php" -d memory_limit=1G "$script" > /dev/null 2>&1
-    done
+for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
+    "$gen/php" -d memory_limit=1G "$script" > /dev/null 2>&1
 done
 # The tests are run for the code they exercise, not for their verdicts (the profiling
 # runtime may write to a test's output).

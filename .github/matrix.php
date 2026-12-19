@@ -43,7 +43,7 @@ function select_jobs(string $trigger, bool $nightly, array $labels, bool $all_va
                 ['name' => '', 'debug' => false, 'repeat' => false, 'variation' => false],
             ]];
     }
-    // Ours alone: the AArch64 build (the trace JIT's AArch64 backend, the fibers there).
+    // Ours alone: the AArch64 build (the fibers' AArch64 stacks and context switch).
     if ($all_jobs || !$no_jobs || $test_linux_arm64) {
         $jobs['LINUX_ARM64']['matrix'] = $all_variations
             ? ['debug' => [true, false]]

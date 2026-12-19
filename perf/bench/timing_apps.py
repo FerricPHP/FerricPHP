@@ -242,7 +242,7 @@ def wordpress_login(client):
 # The four servers each page is timed on: (binary key, JIT on). C's JIT is
 # off by default (`opcache.jit=disable`); "with JIT" gives it the tracing
 # JIT and a buffer. Ours has no JIT: both of its columns run the same
-# binary (the BUZZS_JIT=0 it gets for "off" changes nothing).
+# binary with the same settings.
 C_JIT = ['-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M']
 CONFIGS = {'cj': ('c', True), 'oj': ('o', True), 'cn': ('c', False), 'on': ('o', False)}
 
@@ -261,7 +261,6 @@ def serve(binary, work, port, cores, log, jit=None, wrap=(), wait_s=10, ours_arg
     # `-d opcache.enable=0`, to run the pages on C's ops).
     if is_ours:
         extra = extra + os.environ.get('APPS_OURS_SETTINGS', '').split() + list(ours_args)
-    env = dict(os.environ, BUZZS_JIT='0') if (jit is False and is_ours) else None
     if is_ours:
         flags = ['-l', f'127.0.0.1:{port}', '-t', work,
                  '--php-threads', str(PHP_THREADS)]
@@ -281,7 +280,7 @@ def serve(binary, work, port, cores, log, jit=None, wrap=(), wait_s=10, ours_arg
            + flags)
     f = open(log, 'a')
     p = subprocess.Popen(cmd, cwd=work, stdout=f, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, env=env)
+                         stdin=subprocess.DEVNULL)
     for _ in range(int(wait_s / 0.05)):
         if p.poll() is not None:
             raise RuntimeError(f'the server ended at once (see {log})')

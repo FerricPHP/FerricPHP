@@ -18,14 +18,14 @@
 #   C_PHP=path  the C binary (default: /usr/bin/php8.5)
 #   KEEP=dir    keep the script and the callgrind files in dir
 #   TOP=n       how many of our functions to list (default 12; 0: none)
-#   BUZZS_JIT=0 and other variables pass through to our binary.
+#   Other variables in the environment pass through to our binary.
 #
 # Example:
-#   BUZZS_JIT=0 scripts/percall.sh ucall 'function g($x) { return $x; }' 'g(1)'
+#   scripts/percall.sh ucall 'function g($x) { return $x; }' 'g(1)'
 set -euo pipefail
 
 if [ $# -lt 3 ]; then
-    sed -n '4,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 name=$1 setup=$2 call=$3 n=${4:-20000}

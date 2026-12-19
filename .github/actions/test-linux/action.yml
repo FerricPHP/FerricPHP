@@ -5,8 +5,7 @@
 #   them; --php names the binary, and --srcdir the php-src root.
 # - the baseline (phpt-baseline.txt) and the environment and scope files apply, and each
 #   run keeps its JSON report and a summary on the run's page.
-# - `jit: off` turns our trace JIT off (BUZZS_JIT=0); upstream's `jitType: disable` does
-#   that for its JITs. `testPaths` lets OPCACHE_VARIATION leave out ext/opcache.
+# - `testPaths` lets OPCACHE_VARIATION leave out ext/opcache.
 # - the databases out of scope (PostgreSQL, Firebird, ODBC, DBLIB) are left out.
 name: Test
 inputs:
@@ -20,9 +19,6 @@ inputs:
     required: false
   jitType:
     default: 'disable'
-    required: false
-  jit:
-    default: 'default'
     required: false
   idleCpu:
     default: 'false'
@@ -52,10 +48,6 @@ runs:
         export SKIP_IO_CAPTURE_TESTS=1
         export STACK_LIMIT_DEFAULTS_CHECK=1
         export RUN_RESOURCE_HEAVY_TESTS=1
-        jit=()
-        if [[ "${{ inputs.jit }}" == off ]]; then
-          jit=(--env BUZZS_JIT=0)
-        fi
         mkdir -p reports
         report="reports/${{ inputs.name }}"
         # `shell: bash` runs with -e and pipefail: a failing run must still write its
@@ -66,7 +58,6 @@ runs:
           -d opcache.jit=${{ inputs.jitType }} \
           -d opcache.protect_memory=1 \
           -d opcache.jit_buffer_size=64M \
-          "${jit[@]}" \
           ${{ inputs.idleCpu == 'true' && '-j$(($(/usr/bin/nproc) - 1))' || '-j$(/usr/bin/nproc)' }} \
           -g FAIL,BORK,LEAK,XLEAK \
           --no-progress \

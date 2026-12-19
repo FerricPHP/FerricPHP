@@ -5,9 +5,9 @@
 //! `/usr/bin/php8.5 -n <name>.php` run in that directory.
 //!
 //! The scripts exercise what most php-src `.phpt` files do not: code inside
-//! functions and methods, each called several times, so that the tape, its
-//! call-site and property caches, the prepared calls, the quick builtin
-//! paths and the trace JIT take over from the second call on. Every script
+//! functions and methods, each called several times, so that the cache
+//! slots of calls and properties and the quick builtin paths take over
+//! from the second call on. Every script
 //! prints the returned values and the state a call may have changed.
 //! `tests/corpus/open/` holds reduced scripts of known differences; they
 //! are not run here.

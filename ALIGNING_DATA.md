@@ -1475,7 +1475,3 @@ APPS_OURS_SETTINGS='-d opcache.enable=0' BUZZS_ZEND_OPS_LOG=target/timing-apps/z
     python3 perf/bench/timing.py --profile-only target/release/php
 ```
 
-`timing.py`'s headers still describe our side as "trace JIT on" and the
-"nojit" columns as `BUZZS_JIT=0`, and `callstats.sh` still prints empty
-sections for the tape and `run_vm_op`: both run the one interpreter as it
-is.

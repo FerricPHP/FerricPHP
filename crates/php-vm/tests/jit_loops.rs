@@ -1,8 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Loops the trace JIT used to refuse, run long enough to compile them:
-//! nested `for` loops (the entry jump of the inner loop lands inside the
-//! fused increment-and-compare row), a `foreach` variable read in
+//! Loops run for many iterations: nested `for` loops, a `foreach` variable
+//! read in
 //! arithmetic (ints, floats, numeric strings, an int overflow into a
 //! float), and `isset()` / `empty()` of an array element (an int key, a
 //! string key, holes, `null` and `0` elements, a string as the container).

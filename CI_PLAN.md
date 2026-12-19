@@ -66,10 +66,10 @@ The command line is upstream's, option for option: the runner takes run-tests.ph
 | Upstream job | When upstream runs it | Ours | Variation |
 |---|---|---|---|
 | `LINUX_X64` | PR: `RELEASE_NTS` and `ASAN_DEBUG_ZTS`; nightly: `DEBUG`/`RELEASE` × `ZTS`/`NTS`, plus `_ASAN`, `_REPEAT`, `_VARIATION` | `LINUX_X64` | No `ZTS` axis: our VM is one per process, so one value. `DEBUG` is the dev profile (debug assertions, overflow checks), the counterpart of `--enable-debug`. Its services: `mysql:8.4` as upstream (root/root, database `test`). PostgreSQL, Firebird and MSSQL are left out (out of scope). |
-| └ step "Test" | always | same | Opcache off and no JIT: `--env BUZZS_JIT=0`. |
-| └ step "Test Tracing JIT" | nightly, ASAN | same | `opcache.enable_cli=1 opcache.jit=tracing`, with our trace JIT on. |
-| └ step "Test OpCache" | nightly | same | `opcache.enable_cli=1`, `BUZZS_JIT=0`. |
-| └ step "Test Function JIT" | PR and nightly, not ASAN | renamed "Test (default JIT)" | We have no function JIT. Its slot is the configuration users get: opcache off, our trace JIT on. |
+| └ step "Test" | always | same | Opcache off; we have no JIT. |
+| └ step "Test Tracing JIT" | nightly, ASAN | same | `opcache.enable_cli=1 opcache.jit=tracing`: upstream's INI settings; we have no JIT. |
+| └ step "Test OpCache" | nightly | same | `opcache.enable_cli=1`. |
+| └ step "Test Function JIT" | PR and nightly, not ASAN | renamed "Test (default JIT)" | We have no JIT. Its slot is the configuration users get: opcache off. |
 | └ `_REPEAT` | nightly | same | `--repeat 2`: what a request leaves behind for the next one. |
 | └ `_VARIATION` | nightly | same | The same `-d zend_test.observer.enabled=1 -d zend_test.observer.show_output=0`. Upstream's C `-D` defines (`ZEND_RC_DEBUG`, type-inference checks) have no counterpart. |
 | └ `_ASAN` | PR and nightly | TODO, low priority | See "Interesting, low priority" below. |

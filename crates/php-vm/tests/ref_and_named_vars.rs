@@ -520,8 +520,8 @@ array(18) {
     );
 }
 
-/// Reference assignments and `foreach` by reference in loops long enough
-/// to run on the tape and to be compiled by the trace JIT: the values,
+/// Reference assignments and `foreach` by reference in loops of many
+/// iterations: the values,
 /// the destructors of the values the bindings release, references kept
 /// in an array, the result of `$r = ($a = &$b)`.
 #[test]

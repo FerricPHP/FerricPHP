@@ -10,9 +10,10 @@ serves it: one fresh server, the same login, the pages in the same order, two
 requests per page - the first (uncached) and the one right after it (cached).
 Every request is dumped on its own (callgrind_control), so each page has the
 exact instructions each engine executed for it, all threads, and the
-functions they went to. Both run with the JIT off, as the apps table's nojit
-columns (C as installed, opcache.jit=disable; ours BUZZS_JIT=0): neither JIT
-changes these pages, and generated code would only blur the attribution.
+functions they went to. C runs with its JIT off, as in the apps table's nojit
+columns (as installed, opcache.jit=disable), and ours has none: C's JIT
+changes these pages little, and generated code would only blur the
+attribution.
 
 The CPU's view (perf stat, native). The same pages on servers not under
 callgrind: after each page's first request, its next CPU_REPEATS requests are

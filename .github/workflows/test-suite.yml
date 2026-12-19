@@ -8,8 +8,8 @@
 #   own, and keeps its JSON report;
 # - no ZTS, ASAN, MSAN, X32, Windows, macOS, FreeBSD, Solaris, PPC64 or libmysqlclient
 #   jobs; LINUX_ARM64 and LATEST_STABLE_RUST are ours;
-# - our trace JIT stands in for php-src's tracing JIT, and the configuration users get
-#   (opcache off, our JIT on) takes the function JIT's slot;
+# - we have no JIT: the JIT steps run with upstream's INI settings, and the function
+#   JIT's slot runs the configuration users get (opcache off);
 # - the databases out of scope (PostgreSQL, Firebird, MSSQL) and their setup are left out.
 name: Test suite
 on:
@@ -93,7 +93,6 @@ jobs:
         uses: ./.github/actions/test-linux
         with:
           name: test
-          jit: 'off'
           runTestsParameters: >-
             ${{ matrix.repeat && '--repeat 2' || '' }}
             ${{ matrix.variation && '-d zend_test.observer.enabled=1 -d zend_test.observer.show_output=0' || '' }}
@@ -115,12 +114,11 @@ jobs:
         with:
           name: opcache
           enableOpcache: true
-          jit: 'off'
           runTestsParameters: >-
             ${{ matrix.repeat && '--repeat 2' || '' }}
             ${{ matrix.variation && '-d zend_test.observer.enabled=1 -d zend_test.observer.show_output=0' || '' }}
-      # Upstream's "Test Function JIT" slot. We have no function JIT: this is the
-      # configuration users get, opcache off and our trace JIT on.
+      # Upstream's "Test Function JIT" slot. We have no JIT: this is the
+      # configuration users get, opcache off.
       - name: Test (default JIT)
         continue-on-error: true
         uses: ./.github/actions/test-linux
@@ -203,7 +201,6 @@ jobs:
         uses: ./.github/actions/test-linux
         with:
           name: test
-          jit: 'off'
       - name: Test Tracing JIT
         if: ${{ inputs.all_variations }}
         continue-on-error: true
@@ -219,7 +216,6 @@ jobs:
         with:
           name: opcache
           enableOpcache: true
-          jit: 'off'
       - name: Test (default JIT)
         continue-on-error: true
         uses: ./.github/actions/test-linux

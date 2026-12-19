@@ -97,8 +97,8 @@ def count(binary, args, timeout=None):
     timeout_cmd = ['timeout', '--kill-after=0.5s', f'{timeout:.1f}s']
     if BACKEND == 'perf':
         if SUDO:
-            # sudo resets the environment: BUZZS_JIT* (the JIT-off run, the hot
-            # threshold) are handed on by env(1), inside.
+            # sudo resets the environment: the BUZZS_* diagnostics (as
+            # BUZZS_CALL_STATS) are handed on by env(1), inside.
             keep = [f'{k}={v}' for k, v in os.environ.items() if k.startswith('BUZZS_')]
             full = PIN + ['sudo', '-n', 'perf', 'stat', '-x', ',', '-e', EVENT, '--',
                           'setpriv', f'--reuid={os.getuid()}', f'--regid={os.getgid()}',

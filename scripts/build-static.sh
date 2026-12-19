@@ -114,10 +114,8 @@ gen=$work/gen/$TARGET/release
 
 echo "build-static: 2/3 training"
 export LLVM_PROFILE_FILE="$raw/%m.profraw"
-for jit in 1 0; do
-    for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
-        BUZZS_JIT=$jit "$gen/php" -d memory_limit=1G "$script" >/dev/null 2>&1 || true
-    done
+for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
+    "$gen/php" -d memory_limit=1G "$script" >/dev/null 2>&1 || true
 done
 env -u LANGUAGE target/release/phpt-runner --php "$gen/php" -j "${PGO_JOBS:-3}" -q --no-artifacts \
     --env "LLVM_PROFILE_FILE=$raw/%m.profraw" \

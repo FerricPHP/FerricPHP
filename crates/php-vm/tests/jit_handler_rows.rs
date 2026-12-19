@@ -1,17 +1,15 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The trace JIT's handler rows for web-app loops: array literals built in
+//! Web-app loops: array literals built in
 //! a loop (`[..]` rows pushed onto a list), `(int)`/`(string)`/`(bool)`/
 //! `(float)`/`(array)` casts, and properties the inline rows leave (dynamic
 //! and typed ones, strings and arrays in them, `.=`, `++`, `isset`, a
 //! `__get`/`__set` class, a typed property taking a wrong value mid-loop),
-//! each loop long enough to compile. The expected output
+//! each run for many iterations. The expected output
 //! (`jit_handler_rows/loops.out`) is `/usr/bin/php8.5 -d memory_limit=1G`'s
-//! for `jit_handler_rows/loops.php`; a handler that declines leaves the
-//! trace for the interpreter's row, so the output must not change.
-//! `jit_handler_rows/exits.php` has loops whose cold (or every) iteration
-//! echoes or returns, a row the trace leaves at, and a `/` result added
-//! into a float.
+//! for `jit_handler_rows/loops.php`.
+//! `jit_handler_rows/exits.php` has loops whose rare (or every) iteration
+//! echoes or returns, and a `/` result added into a float.
 
 use super::common;
 
