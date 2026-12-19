@@ -18,49 +18,157 @@ use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
-/// Internal methods whose return type is tentative (`@tentative-return-type`
-/// in the stubs of the reflection classes).
+/// The internal methods whose return type is tentative: those the php-src
+/// stubs mark `@tentative-return-type` (`ZEND_ARG_TYPE_IS_TENTATIVE` of
+/// their return `arg_info`), by lower-case class name in byte order, each
+/// with its methods' lower-case names. The test
+/// `tentative_table_matches_the_stubs` derives it again from the stubs.
 const TENTATIVE: &[(&str, &str)] = &[
-    ("reflectionclassconstant", "getname getvalue ispublic isprivate isprotected getmodifiers getdeclaringclass getdoccomment"),
-    ("reflectionclass", "getname isinternal isuserdefined isanonymous isinstantiable iscloneable getfilename getstartline getendline getdoccomment getconstructor hasmethod getmethod getmethods hasproperty getproperty getproperties hasconstant getconstants getreflectionconstants getconstant getreflectionconstant getinterfaces getinterfacenames isinterface gettraits gettraitnames gettraitaliases istrait isabstract isfinal getmodifiers isinstance newinstance newinstancewithoutconstructor newinstanceargs getparentclass issubclassof getstaticproperties getstaticpropertyvalue setstaticpropertyvalue getdefaultproperties isiterable isiterateable implementsinterface getextension getextensionname innamespace getnamespacename getshortname"),
-    ("reflectionextension", "getname getversion getfunctions getconstants getinientries getclasses getclassnames getdependencies info ispersistent istemporary"),
-    ("reflectionfunctionabstract", "innamespace isclosure isdeprecated isinternal isuserdefined isgenerator isvariadic isstatic getclosurethis getclosurescopeclass getclosurecalledclass getdoccomment getendline getextension getextensionname getfilename getname getnamespacename getnumberofparameters getnumberofrequiredparameters getparameters getshortname getstartline getstaticvariables returnsreference hasreturntype getreturntype"),
-    ("reflectionfunction", "isdisabled invoke invokeargs getclosure"),
+    ("appenditerator", "append rewind valid current next getiteratorindex getarrayiterator"),
+    ("arrayaccess", "offsetexists offsetget offsetset offsetunset"),
+    ("arrayiterator", "offsetexists offsetget offsetset offsetunset append getarraycopy count getflags setflags asort ksort uasort uksort natsort natcasesort unserialize serialize __serialize __unserialize rewind current key next valid seek __debuginfo"),
+    ("arrayobject", "offsetexists offsetget offsetset offsetunset append getarraycopy count getflags setflags asort ksort uasort uksort natsort natcasesort unserialize serialize __serialize __unserialize getiterator exchangearray setiteratorclass getiteratorclass __debuginfo"),
+    ("cachingiterator", "rewind valid next hasnext getflags setflags offsetget offsetset offsetunset offsetexists getcache count"),
+    ("callbackfilteriterator", "accept"),
+    ("collator", "create compare sort sortwithsortkeys asort getattribute setattribute getstrength setstrength getlocale geterrorcode geterrormessage getsortkey"),
+    ("countable", "count"),
+    ("curlfile", "getfilename getmimetype getpostfilename setmimetype setpostfilename"),
+    ("dateinterval", "createfromdatestring format __wakeup __set_state"),
+    ("dateperiod", "getstartdate getenddate getdateinterval getrecurrences __wakeup __set_state"),
+    ("datetime", "__wakeup __set_state createfromimmutable createfrominterface createfromformat createfromtimestamp getlasterrors format modify add sub gettimezone settimezone getoffset settime setdate setisodate settimestamp gettimestamp diff"),
+    ("datetimeimmutable", "__wakeup __set_state createfromformat createfromtimestamp getlasterrors format gettimezone getoffset gettimestamp diff modify add sub settimezone settime setdate setisodate settimestamp createfrommutable createfrominterface"),
+    ("datetimeinterface", "format gettimezone getoffset gettimestamp diff __wakeup"),
+    ("datetimezone", "getname getoffset gettransitions getlocation listabbreviations listidentifiers __wakeup __set_state"),
+    ("directoryiterator", "getfilename getextension getbasename isdot rewind valid key current next seek"),
+    ("domattr", "isid"),
+    ("domcharacterdata", "appenddata insertdata deletedata replacedata"),
+    ("domdocument", "createcomment createdocumentfragment createtextnode getelementbyid getelementsbytagname getelementsbytagnamens load loadxml normalizedocument registernodeclass save loadhtml loadhtmlfile savehtml savehtmlfile savexml schemavalidate schemavalidatesource relaxngvalidate relaxngvalidatesource validate xinclude adoptnode"),
+    ("domdocumentfragment", "appendxml"),
+    ("domelement", "getattribute getattributens getelementsbytagname getelementsbytagnamens hasattribute hasattributens removeattribute removeattributens setattributens setidattribute setidattributens setidattributenode"),
+    ("domimplementation", "hasfeature createdocument"),
+    ("domnamednodemap", "getnameditem getnameditemns item count"),
+    ("domnode", "c14n c14nfile getlineno getnodepath hasattributes haschildnodes isdefaultnamespace issamenode issupported lookupnamespaceuri lookupprefix normalize"),
+    ("domnodelist", "count"),
+    ("domtext", "iswhitespaceinelementcontent iselementcontentwhitespace"),
+    ("domxpath", "evaluate query registernamespace registerphpfunctions"),
+    ("emptyiterator", "current next key valid rewind"),
+    ("error", "__wakeup"),
+    ("exception", "__wakeup"),
+    ("filesystemiterator", "rewind key current getflags setflags"),
+    ("filteriterator", "accept rewind next"),
+    ("finfo", "file buffer set_flags"),
+    ("globiterator", "count"),
+    ("infiniteiterator", "next"),
+    ("intlbreakiterator", "createcharacterinstance createcodepointinstance createlineinstance createsentenceinstance createtitleinstance createwordinstance current first following geterrorcode geterrormessage getlocale getpartsiterator gettext isboundary last next preceding previous settext"),
+    ("intlcalendar", "createinstance equals fielddifference add after before clear fromdatetime get getactualmaximum getactualminimum getavailablelocales getdayofweektype geterrorcode geterrormessage getfirstdayofweek getgreatestminimum getkeywordvaluesforlocale getleastmaximum getlocale getmaximum getminimaldaysinfirstweek setminimaldaysinfirstweek getminimum getnow getrepeatedwalltimeoption getskippedwalltimeoption gettime gettimezone gettype getweekendtransition indaylighttime isequivalentto islenient isweekend roll isset set setfirstdayofweek setlenient setrepeatedwalltimeoption setskippedwalltimeoption settime settimezone todatetime"),
+    ("intlchar", "hasbinaryproperty charage chardigitvalue chardirection charfromname charmirror charname chartype chr digit enumcharnames enumchartypes foldcase fordigit getbidipairedbracket getblockcode getcombiningclass getfc_nfkc_closure getintpropertymaxvalue getintpropertyminvalue getintpropertyvalue getnumericvalue getpropertyenum getpropertyname getpropertyvalueenum getpropertyvaluename getunicodeversion isalnum isalpha isbase isblank iscntrl isdefined isdigit isgraph isidignorable isidpart isidstart isisocontrol isjavaidpart isjavaidstart isjavaspacechar islower ismirrored isprint ispunct isspace istitle isualphabetic isulowercase isupper isuuppercase isuwhitespace iswhitespace isxdigit ord tolower totitle toupper"),
+    ("intlcodepointbreakiterator", "getlastcodepoint"),
+    ("intldateformatter", "create getdatetype gettimetype getcalendar setcalendar gettimezoneid getcalendarobject gettimezone settimezone setpattern getpattern getlocale setlenient islenient format formatobject parse localtime geterrorcode geterrormessage"),
+    ("intlgregoriancalendar", "setgregorianchange getgregorianchange isleapyear"),
+    ("intliterator", "current key next rewind valid"),
+    ("intlpartsiterator", "getbreakiterator getrulestatus"),
+    ("intlrulebasedbreakiterator", "getbinaryrules getrules getrulestatus getrulestatusvec"),
+    ("intltimezone", "countequivalentids createdefault createenumeration createtimezone createtimezoneidenumeration fromdatetimezone getcanonicalid getdisplayname getdstsavings getequivalentid geterrorcode geterrormessage getgmt getid getoffset getrawoffset getregion gettzdataversion getunknown getwindowsid getidforwindowsid hassamerules todatetimezone usedaylighttime"),
+    ("iterator", "current next key valid rewind"),
+    ("iteratoraggregate", "getiterator"),
+    ("iteratoriterator", "getinneriterator rewind valid key current next"),
+    ("jsonserializable", "jsonserialize"),
+    ("limititerator", "rewind valid next seek getposition"),
+    ("locale", "getdefault setdefault getprimarylanguage getscript getregion getkeywords getdisplayscript getdisplayregion getdisplayname getdisplaylanguage getdisplayvariant composelocale parselocale getallvariants filtermatches lookup canonicalize acceptfromhttp"),
+    ("messageformatter", "create format formatmessage parse parsemessage setpattern getpattern getlocale geterrorcode geterrormessage"),
+    ("multipleiterator", "getflags setflags attachiterator detachiterator containsiterator countiterators rewind valid key current next __debuginfo"),
+    ("mysqli", "autocommit begin_transaction change_user character_set_name close commit connect dump_debug_info debug get_charset get_client_info get_connection_stats get_server_info get_warnings kill multi_query more_results next_result ping poll prepare query real_connect real_escape_string reap_async_query escape_string real_query release_savepoint rollback savepoint select_db set_charset options set_opt ssl_set stat stmt_init store_result thread_safe use_result refresh"),
+    ("mysqli_result", "close free data_seek fetch_field fetch_fields fetch_field_direct fetch_all fetch_array fetch_assoc fetch_object fetch_row field_seek free_result"),
+    ("mysqli_stmt", "attr_get attr_set bind_param bind_result close data_seek execute fetch get_warnings result_metadata more_results next_result num_rows send_long_data free_result reset prepare store_result get_result"),
+    ("norewinditerator", "rewind valid key current next"),
+    ("normalizer", "normalize isnormalized getrawdecomposition"),
+    ("numberformatter", "create format parse formatcurrency parsecurrency setattribute getattribute settextattribute gettextattribute setsymbol getsymbol setpattern getpattern getlocale geterrorcode geterrormessage"),
+    ("outeriterator", "getinneriterator"),
+    ("parentiterator", "accept"),
+    ("pdo", "begintransaction commit errorcode errorinfo exec getattribute getavailabledrivers intransaction lastinsertid prepare query quote rollback setattribute"),
+    ("pdo_pgsql_ext", "pgsqlcopyfromarray pgsqlcopyfromfile pgsqlcopytoarray pgsqlcopytofile pgsqllobcreate pgsqllobunlink pgsqlgetnotify pgsqlgetpid"),
+    ("pdo_sqlite_ext", "sqlitecreatefunction sqlitecreateaggregate sqlitecreatecollation"),
+    ("pdostatement", "bindcolumn bindparam bindvalue closecursor columncount debugdumpparams errorcode errorinfo execute fetch fetchall fetchcolumn fetchobject getattribute getcolumnmeta nextrowset rowcount setattribute setfetchmode"),
+    ("phar", "addemptydir addfile addfromstring buildfromdirectory buildfromiterator compressfiles decompressfiles compress decompress converttoexecutable converttodata copy count delete delmetadata extractto getalias getpath getmetadata getmodified getsignature getstub getversion hasmetadata isbuffering iscompressed isfileformat iswritable offsetexists offsetget offsetset offsetunset setalias setdefaultstub setmetadata setsignaturealgorithm setstub startbuffering stopbuffering"),
+    ("phardata", "addemptydir addfile addfromstring buildfromdirectory buildfromiterator compressfiles decompressfiles compress decompress converttoexecutable converttodata copy count delete delmetadata extractto getalias getpath getmetadata getmodified getsignature getstub getversion hasmetadata isbuffering iscompressed isfileformat iswritable offsetexists offsetget offsetset offsetunset setalias setdefaultstub setmetadata setsignaturealgorithm startbuffering stopbuffering"),
+    ("pharfileinfo", "chmod compress decompress delmetadata getcompressedsize getcrc32 getcontent getmetadata getpharflags hasmetadata iscompressed iscrcchecked setmetadata"),
+    ("php_user_filter", "filter seek oncreate onclose"),
+    ("recursivearrayiterator", "haschildren getchildren"),
+    ("recursivecachingiterator", "haschildren getchildren"),
+    ("recursivecallbackfilteriterator", "haschildren getchildren"),
+    ("recursivedirectoryiterator", "haschildren getchildren getsubpath getsubpathname"),
+    ("recursivefilteriterator", "haschildren getchildren"),
+    ("recursiveiterator", "haschildren getchildren"),
+    ("recursiveiteratoriterator", "rewind valid key current next getdepth getsubiterator getinneriterator beginiteration enditeration callhaschildren callgetchildren beginchildren endchildren nextelement setmaxdepth getmaxdepth"),
+    ("recursiveregexiterator", "accept haschildren getchildren"),
+    ("recursivetreeiterator", "key current getprefix setpostfix setprefixpart getentry getpostfix"),
     ("reflection", "getmodifiernames"),
+    ("reflectionclass", "getname isinternal isuserdefined isanonymous isinstantiable iscloneable getfilename getstartline getendline getdoccomment getconstructor hasmethod getmethod getmethods hasproperty getproperty getproperties hasconstant getconstants getreflectionconstants getconstant getreflectionconstant getinterfaces getinterfacenames isinterface gettraits gettraitnames gettraitaliases istrait isabstract isfinal getmodifiers isinstance newinstance newinstancewithoutconstructor newinstanceargs getparentclass issubclassof getstaticproperties getstaticpropertyvalue setstaticpropertyvalue getdefaultproperties isiterable isiterateable implementsinterface getextension getextensionname innamespace getnamespacename getshortname"),
+    ("reflectionclassconstant", "getname getvalue ispublic isprivate isprotected getmodifiers getdeclaringclass getdoccomment"),
+    ("reflectionextension", "getname getversion getfunctions getconstants getinientries getclasses getclassnames getdependencies info ispersistent istemporary"),
+    ("reflectionfunction", "isdisabled invoke invokeargs getclosure"),
+    ("reflectionfunctionabstract", "innamespace isclosure isdeprecated isinternal isuserdefined isgenerator isvariadic isstatic getclosurethis getclosurescopeclass getclosurecalledclass getdoccomment getendline getextension getextensionname getfilename getname getnamespacename getnumberofparameters getnumberofrequiredparameters getparameters getshortname getstartline getstaticvariables returnsreference hasreturntype getreturntype"),
     ("reflectionmethod", "ispublic isprivate isprotected isabstract isfinal isconstructor isdestructor getclosure getmodifiers invoke invokeargs getdeclaringclass getprototype setaccessible"),
     ("reflectionnamedtype", "getname isbuiltin"),
     ("reflectionparameter", "getname ispassedbyreference canbepassedbyvalue getdeclaringfunction getdeclaringclass getclass hastype gettype isarray iscallable allowsnull getposition isoptional isdefaultvalueavailable getdefaultvalue isdefaultvalueconstant getdefaultvalueconstantname isvariadic"),
     ("reflectionproperty", "getname getvalue setvalue isinitialized ispublic isprivate isprotected isstatic isdefault getmodifiers getdeclaringclass getdoccomment setaccessible gettype hastype getdefaultvalue"),
     ("reflectiontype", "allowsnull"),
     ("reflectionzendextension", "getname getversion getauthor geturl getcopyright"),
+    ("regexiterator", "accept getmode setmode getflags setflags getregex getpregflags setpregflags"),
+    ("resourcebundle", "create get count getlocales geterrorcode geterrormessage"),
+    ("seekableiterator", "seek"),
+    ("sessionhandler", "open close read write destroy gc create_sid validateid"),
+    ("sessionhandlerinterface", "open close read write destroy gc"),
+    ("sessionidinterface", "create_sid"),
+    ("sessionupdatetimestamphandlerinterface", "validateid updatetimestamp"),
+    ("simplexmlelement", "xpath registerxpathnamespace asxml savexml getnamespaces getdocnamespaces children attributes addchild addattribute getname count rewind valid current key next haschildren getchildren"),
+    ("snmp", "close setsecurity setoidoutputformat setstringoutputformat get getnext walk set geterrno geterror"),
+    ("soapclient", "__call __soapcall __getfunctions __gettypes __getlastrequest __getlastresponse __getlastrequestheaders __getlastresponseheaders __dorequest __setcookie __getcookies __setsoapheaders __setlocation"),
+    ("soapserver", "fault addsoapheader setpersistence setclass setobject getfunctions addfunction handle"),
+    ("spldoublylinkedlist", "add pop shift push unshift top bottom __debuginfo count isempty setiteratormode getiteratormode offsetexists offsetget offsetset offsetunset rewind current key prev next valid unserialize serialize __serialize __unserialize"),
+    ("splfileinfo", "getpath getfilename getextension getbasename getpathname getperms getinode getsize getowner getgroup getatime getmtime getctime gettype iswritable isreadable isexecutable isfile isdir islink getlinktarget getrealpath getfileinfo getpathinfo openfile setfileclass setinfoclass __debuginfo"),
+    ("splfileobject", "rewind eof valid fgets fread fgetcsv fputcsv setcsvcontrol getcsvcontrol flock fflush ftell fseek fgetc fpassthru fscanf fwrite fstat ftruncate current key next setflags getflags setmaxlinelen getmaxlinelen haschildren getchildren seek getcurrentline"),
+    ("splfixedarray", "__wakeup count toarray fromarray getsize setsize offsetexists offsetget offsetset offsetunset"),
+    ("splheap", "extract insert top count isempty rewind current key next valid recoverfromcorruption compare iscorrupted __debuginfo __serialize __unserialize"),
+    ("splmaxheap", "compare"),
+    ("splminheap", "compare"),
+    ("splobjectstorage", "attach detach contains addall removeall removeallexcept getinfo setinfo count rewind valid key current next unserialize serialize offsetexists offsetget offsetset offsetunset gethash __serialize __unserialize __debuginfo"),
+    ("splobserver", "update"),
+    ("splpriorityqueue", "compare insert setextractflags top extract count isempty rewind current key next valid recoverfromcorruption iscorrupted getextractflags __debuginfo __serialize __unserialize"),
+    ("splqueue", "enqueue dequeue"),
+    ("splsubject", "attach detach notify"),
+    ("spoofchecker", "issuspicious areconfusable setallowedlocales setchecks setrestrictionlevel"),
+    ("sqlite3", "open close version lastinsertrowid lasterrorcode lastextendederrorcode lasterrormsg changes busytimeout loadextension backup escapestring prepare exec query querysingle createfunction createaggregate createcollation enableexceptions enableextendedresultcodes setauthorizer"),
+    ("sqlite3result", "numcolumns columnname columntype fetcharray reset finalize"),
+    ("sqlite3stmt", "bindparam bindvalue clear close execute getsql paramcount readonly reset"),
+    ("tidy", "getopt cleanrepair parsefile parsestring repairstring repairfile diagnose getrelease getconfig getstatus gethtmlver getoptdoc isxhtml isxml root head html body"),
+    ("transliterator", "create createfromrules createinverse listids transliterate geterrorcode geterrormessage"),
+    ("uconverter", "convert fromucallback getaliases getavailable getdestinationencoding getdestinationtype geterrorcode geterrormessage getsourceencoding getsourcetype getstandards getsubstchars reasontext setdestinationencoding setsourceencoding setsubstchars toucallback transcode"),
+    ("xmlreader", "close getattribute getattributeno getattributens getparserproperty isvalid lookupnamespace movetoattribute movetoattributeno movetoattributens movetoelement movetofirstattribute movetonextattribute read next readinnerxml readouterxml readstring setschema setparserproperty setrelaxngschema setrelaxngschemasource expand"),
+    ("xmlwriter", "openuri openmemory setindent setindentstring startcomment endcomment startattribute endattribute writeattribute startattributens writeattributens startelement endelement fullendelement startelementns writeelement writeelementns startpi endpi writepi startcdata endcdata writecdata text writeraw startdocument enddocument writecomment startdtd enddtd writedtd startdtdelement enddtdelement writedtdelement startdtdattlist enddtdattlist writedtdattlist startdtdentity enddtdentity writedtdentity outputmemory flush"),
+    ("xsltprocessor", "importstylesheet transformtodoc transformtouri transformtoxml setparameter getparameter removeparameter hasexsltsupport registerphpfunctions setprofiling setsecurityprefs getsecurityprefs"),
+    ("zendtestns\\foo", "method"),
+    ("ziparchive", "open setpassword close count getstatusstring addemptydir addfromstring addfile replacefile addglob addpattern renameindex renamename setarchivecomment getarchivecomment setcommentindex setcommentname setmtimeindex setmtimename getcommentindex getcommentname deleteindex deletename statname statindex locatename getnameindex unchangearchive unchangeall unchangeindex unchangename extractto getfromname getfromindex setexternalattributesname setexternalattributesindex getexternalattributesname getexternalattributesindex setcompressionname setcompressionindex setencryptionname setencryptionindex registerprogresscallback registercancelcallback"),
 ];
+
+/// Whether the return type of the internal method `name` declared by the
+/// class `scope_lc` (lower case) is tentative.
+pub(crate) fn builtin_return_is_tentative(scope_lc: &[u8], name: &[u8]) -> bool {
+    TENTATIVE
+        .binary_search_by(|(c, _)| c.as_bytes().cmp(scope_lc))
+        .is_ok_and(|i| {
+            TENTATIVE[i]
+                .1
+                .split(' ')
+                .any(|m| m.as_bytes().eq_ignore_ascii_case(name))
+        })
+}
 
 fn is_tentative(f: &FnRef) -> bool {
     let (Func::Builtin(_), Some(m)) = (&f.func, &f.method) else {
         return false;
     };
-    let scope = m.scope();
-    let lc = String::from_utf8_lossy(&m.name.to_ascii_lowercase()).into_owned();
-    if scope.lc_name.starts_with(b"reflect") {
-        return TENTATIVE.iter().any(|(c, ms)| {
-            scope.lc_name.as_bytes() == c.as_bytes() && ms.split(' ').any(|x| x == lc)
-        });
-    }
-    // Other internal classes: overridable (non-final, non-private) methods
-    // have tentative return types in the php-src stubs; constructors and
-    // `__toString` (Stringable) declare real ones, as do the enum
-    // interfaces.
-    scope.flags & cflags::INTERNAL != 0
-        && m.flags & (flags::FINAL | flags::PRIVATE) == 0
-        && scope.flags & cflags::FINAL == 0
-        && !matches!(
-            lc.as_str(),
-            "__construct" | "__destruct" | "__tostring" | "__invoke"
-        )
-        && !matches!(
-            scope.lc_name.as_bytes(),
-            b"unitenum" | b"backedenum" | b"stringable"
-        )
+    builtin_return_is_tentative(m.scope().lc_name.as_bytes(), m.name.as_bytes())
 }
 
 /// The return type and whether it is tentative.
@@ -1362,4 +1470,133 @@ pub(crate) fn register_method(vm: &mut Vm) {
             ("isfinal", rm_is_final_of),
         ],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{builtin_return_is_tentative, TENTATIVE};
+    use std::collections::BTreeMap;
+
+    /// The methods each `*.stub.php` under `dir` marks
+    /// `@tentative-return-type`, by lower-case class name in its namespace.
+    fn stub_tentative(dir: &std::path::Path, out: &mut BTreeMap<String, Vec<String>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if p.is_dir() {
+                stub_tentative(&p, out);
+                continue;
+            }
+            if !p.to_string_lossy().ends_with(".stub.php") {
+                continue;
+            }
+            let Ok(text) = std::fs::read(&p) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&text);
+            let (mut ns, mut class) = (String::new(), None::<String>);
+            let (mut doc, mut in_doc) = (None::<String>, false);
+            for line in text.lines() {
+                let t = line.trim();
+                if in_doc {
+                    doc.get_or_insert_with(String::new).push_str(t);
+                    in_doc = !t.contains("*/");
+                    continue;
+                }
+                if t.contains("/**") {
+                    doc = Some(t.to_owned());
+                    in_doc = !t.contains("*/");
+                    continue;
+                }
+                let words: Vec<&str> = t
+                    .split(|c: char| c.is_whitespace() || c == '(' || c == '{' || c == ';')
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                let mut i = 0;
+                if words.first() == Some(&"namespace") {
+                    ns = words
+                        .get(1)
+                        .filter(|w| !w.starts_with('{'))
+                        .map_or(String::new(), |w| (*w).to_owned());
+                    continue;
+                }
+                while matches!(
+                    words.get(i),
+                    Some(&("final" | "abstract" | "readonly" | "public" | "protected" | "private" | "static"))
+                ) {
+                    i += 1;
+                }
+                match words.get(i) {
+                    Some(&("class" | "interface" | "trait" | "enum")) => {
+                        if let Some(n) = words.get(i + 1) {
+                            let n = n.trim_end_matches(':');
+                            class = Some(if ns.is_empty() {
+                                n.to_ascii_lowercase()
+                            } else {
+                                format!("{ns}\\{n}").to_ascii_lowercase()
+                            });
+                        }
+                        doc = None;
+                    }
+                    Some(&"function") => {
+                        let name = words.get(i + 1).map(|w| w.trim_start_matches('&'));
+                        if let (Some(c), Some(n), Some(d)) = (&class, name, &doc) {
+                            if d.contains("@tentative-return-type") {
+                                out.entry(c.clone()).or_default().push(n.to_ascii_lowercase());
+                            }
+                        }
+                        doc = None;
+                    }
+                    _ if !t.is_empty()
+                        && !t.starts_with('#')
+                        && !t.starts_with("//")
+                        && !t.starts_with('}') =>
+                    {
+                        doc = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The table is the one the php-src stubs give (where the reference
+    /// clone is present); a mismatch prints the table to paste.
+    #[test]
+    fn tentative_table_matches_the_stubs() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src");
+        if !root.join("Zend").is_dir() {
+            return;
+        }
+        let mut want = BTreeMap::new();
+        stub_tentative(&root, &mut want);
+        let have: BTreeMap<String, Vec<String>> = TENTATIVE
+            .iter()
+            .map(|(c, ms)| ((*c).to_owned(), ms.split(' ').map(str::to_owned).collect()))
+            .collect();
+        if have != want {
+            for (c, ms) in &want {
+                println!("    (\"{}\", \"{}\"),", c.replace('\\', "\\\\"), ms.join(" "));
+            }
+            panic!("TENTATIVE differs from the stubs: the table to use is printed above");
+        }
+        // Sorted for the binary search.
+        assert!(TENTATIVE.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
+    }
+
+    #[test]
+    fn tentative_lookup() {
+        // (php 8.5: `hasTentativeReturnType()` of each.)
+        assert!(builtin_return_is_tentative(b"arrayiterator", b"current"));
+        assert!(builtin_return_is_tentative(b"iteratoraggregate", b"getIterator"));
+        assert!(builtin_return_is_tentative(b"jsonserializable", b"jsonserialize"));
+        assert!(builtin_return_is_tentative(b"zendtestns\\foo", b"method"));
+        assert!(!builtin_return_is_tentative(b"domnode", b"contains"));
+        assert!(!builtin_return_is_tentative(b"domelement", b"toggleattribute"));
+        assert!(!builtin_return_is_tentative(b"stringable", b"__tostring"));
+        assert!(!builtin_return_is_tentative(b"nosuchclass", b"current"));
+    }
 }

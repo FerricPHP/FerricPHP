@@ -497,7 +497,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `zend_do_perform_implementation_check`.
+    /// `zend_do_perform_implementation_check`; `proto_tentative` whether
+    /// the prototype's return type is tentative
+    /// (`ZEND_ARG_TYPE_IS_TENTATIVE`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn implementation_check(
         &mut self,
@@ -507,6 +509,7 @@ impl<'a> Checker<'a> {
         proto: &Func,
         proto_flags: u32,
         proto_scope: &Rc<Class>,
+        proto_tentative: bool,
     ) -> Status {
         if proto.required() < fe.required() {
             return Status::Error;
@@ -542,10 +545,10 @@ impl<'a> Checker<'a> {
                 return Status::Error;
             }
         }
-        // Return types are covariant; a tentative (internal) prototype
-        // return type only warns.
+        // Return types are covariant; a tentative prototype return type
+        // (an internal method's `@tentative-return-type`) only warns.
         if let Some(prt) = proto.return_type() {
-            let tentative = !proto.is_user();
+            let tentative = proto_tentative;
             let Some(frt) = fe.return_type() else {
                 if !tentative {
                     return Status::Error;
@@ -715,6 +718,14 @@ impl Obligation {
     /// `unresolved`.
     pub(crate) fn check(&self, vm: &Vm, linking: &Rc<Class>, unresolved: &mut Vec<ZStr>) -> Status {
         let mut c = Checker::new(vm, linking);
+        // (The prototype's own `arg_info`: its declaring class's stub.)
+        let tentative = !self.proto.func.is_user()
+            && self.proto.scope.upgrade().is_some_and(|s| {
+                crate::reflection::function::builtin_return_is_tentative(
+                    s.lc_name.as_bytes(),
+                    self.proto.name.as_bytes(),
+                )
+            });
         let st = c.implementation_check(
             &self.child.func,
             self.child.flags,
@@ -722,6 +733,7 @@ impl Obligation {
             &self.proto.func,
             self.proto.flags,
             &self.proto_scope,
+            tentative,
         );
         for n in c.unresolved {
             if !unresolved
