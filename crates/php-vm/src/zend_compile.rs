@@ -1999,7 +1999,7 @@ impl ZendCompile {
                     // `$obj::NAME` (`zend_compile_class_ref`: the class
                     // fetched, `ZEND_FETCH_CLASS`), the name a literal, two
                     // cache slots.
-                    let ClassNode::Var(v) = self.compile_class_ref(class)? else {
+                    let ClassNode::Var(class_var) = self.compile_class_ref(class)? else {
                         return Err(unsup());
                     };
                     self.line = cn.span.line;
@@ -2007,13 +2007,13 @@ impl ZendCompile {
                     let clit = self.add_literal(Value::Str(ZStr::from(&cn.name[..])));
                     let slot = self.alloc_cache_slot();
                     self.alloc_cache_slot();
-                    let r = self.get_temporary_variable();
+                    let result = self.get_temporary_variable();
                     let o = &mut self.ops[at];
-                    (o.op1_type, o.op1) = (crate::zend_op::IS_VAR, v);
+                    (o.op1_type, o.op1) = (crate::zend_op::IS_VAR, class_var);
                     (o.op2_type, o.op2) = (IS_CONST, clit);
-                    (o.result_type, o.result) = (IS_TMP_VAR, r);
+                    (o.result_type, o.result) = (IS_TMP_VAR, result);
                     o.extended_value = slot;
-                    return Ok(Znode::Tmp(r));
+                    return Ok(Znode::Tmp(result));
                 };
                 // The class's own constant, declared before (`self::`, its
                 // name): substituted (`zend_try_ct_eval_class_const`).
@@ -2178,20 +2178,16 @@ impl ZendCompile {
                     if matches!(obj, Znode::Const(_)) {
                         return Err(unsup());
                     }
-                    let op2 = match fetch_type {
-                        Some(ft) => {
-                            if self.class_lc.is_none() && !self.in_closure {
-                                return Err(unsup());
-                            }
-                            (IS_UNUSED, ft | FLAGS)
+                    let op2 = if let Some(ft) = fetch_type {
+                        if self.class_lc.is_none() && !self.in_closure {
+                            return Err(unsup());
                         }
-                        None => {
-                            let ClassNode::Var(v) = self.compile_class_ref_flags(class, FLAGS)?
-                            else {
-                                return Err(unsup());
-                            };
-                            (crate::zend_op::IS_VAR, v)
-                        }
+                        (IS_UNUSED, ft | FLAGS)
+                    } else {
+                        let ClassNode::Var(v) = self.compile_class_ref_flags(class, FLAGS)? else {
+                            return Err(unsup());
+                        };
+                        (crate::zend_op::IS_VAR, v)
                     };
                     // (On the line the class reference's compile left.)
                     let (at, r) = self.emit_op(op::INSTANCEOF, obj, Znode::Unused, true);
@@ -14185,6 +14181,76 @@ fn is_simple_cv(name: &[u8]) -> bool {
     )
 }
 
+/// `convert_to_string` on a compile-time constant, for the kinds whose
+/// conversion cannot fail or warn here (a string, an integer, `null`,
+/// a boolean); `None` for the rest.
+fn const_to_zstr(v: &Value) -> Option<ZStr> {
+    use php_runtime::Kind;
+    match v.kind() {
+        Kind::Str(s) => Some(s.clone()),
+        Kind::Int(n) => Some(ZStr::from(n.to_string().as_bytes())),
+        Kind::Null | Kind::Bool(false) => Some(ZStr::empty()),
+        Kind::Bool(true) => Some(ZStr::from(&b"1"[..])),
+        // The rest, an array among them: `convert_to_string` of an array
+        // emits a compile-time "Array to string conversion" warning.
+        _ => None,
+    }
+}
+
+/// `zend_ast_get_lineno` of a call's `ZEND_AST_ARG_LIST`: its first
+/// argument's line (a named argument's name's); the line being compiled for
+/// an empty list, which then sends nothing.
+fn arg_list_line(args: &php_parser::ast::ArgList) -> u32 {
+    use php_parser::ast::ArgKind;
+    args.args.first().map_or(args.span.line, |a| match &a.kind {
+        ArgKind::Positional(e) | ArgKind::Unpack(e) => e.span.line,
+        ArgKind::Named { name, .. } => name.span.line,
+        _ => a.span.line,
+    })
+}
+
+/// The line of an explicit `use` variable of a closure (`None` for an arrow
+/// function, whose bindings are implicit).
+fn lambda_use_line(ast: LambdaAst<'_>, i: usize) -> Option<u32> {
+    match ast {
+        LambdaAst::Closure(c) => c.uses.get(i).map(|u| u.name.span.line),
+        LambdaAst::Arrow(_) => None,
+    }
+}
+
+/// `decl->end_lineno` of a closure or an arrow function.
+fn lambda_end_line(ast: LambdaAst<'_>) -> u32 {
+    match ast {
+        LambdaAst::Closure(c) => c.end_line,
+        LambdaAst::Arrow(a) => a.body.span.line,
+    }
+}
+
+/// The declaration of a closure being compiled.
+#[derive(Clone, Copy)]
+enum LambdaAst<'a> {
+    /// `function () use (...) { ... }`.
+    Closure(&'a php_parser::ast::Closure),
+    /// `fn () => ...`.
+    Arrow(&'a php_parser::ast::ArrowFn),
+}
+
+/// The key under which a closure's compiled body is kept among a
+/// compiler's functions: its declaration's index (never a function's name).
+#[must_use]
+pub fn closure_key(idx: u32) -> ZStr {
+    ZStr::from(format!("\0closure#{idx}"))
+}
+
+/// The declaration index of a [`closure_key`], `None` for a function's
+/// name.
+#[must_use]
+pub fn closure_key_index(key: &ZStr) -> Option<u32> {
+    key.as_bytes()
+        .strip_prefix(b"\0closure#")
+        .and_then(|d| std::str::from_utf8(d).ok()?.parse().ok())
+}
+
 #[cfg(test)]
 #[path = "decl_oracle_tests.rs"]
 mod decl_oracle_tests;
@@ -14550,75 +14616,4 @@ mod tests {
         assert!(compile("<?php $f = $o?->m(?);").is_err());
         assert!(compile("<?php $f = $o?->p->m(?);").is_err());
     }
-}
-
-/// `convert_to_string` on a compile-time constant, for the kinds whose
-/// conversion cannot fail or warn here (a string, an integer, `null`,
-/// a boolean); `None` for the rest.
-fn const_to_zstr(v: &Value) -> Option<ZStr> {
-    use php_runtime::Kind;
-    match v.kind() {
-        Kind::Str(s) => Some(s.clone()),
-        Kind::Int(n) => Some(ZStr::from(n.to_string().as_bytes())),
-        Kind::Null | Kind::Bool(false) => Some(ZStr::empty()),
-        Kind::Bool(true) => Some(ZStr::from(&b"1"[..])),
-        // `convert_to_string` of an array emits a compile-time
-        // "Array to string conversion" warning: fall back to the old compiler.
-        Kind::Array(_) => None,
-        _ => None,
-    }
-}
-
-/// `zend_ast_get_lineno` of a call's `ZEND_AST_ARG_LIST`: its first
-/// argument's line (a named argument's name's); the line being compiled for
-/// an empty list, which then sends nothing.
-fn arg_list_line(args: &php_parser::ast::ArgList) -> u32 {
-    use php_parser::ast::ArgKind;
-    args.args.first().map_or(args.span.line, |a| match &a.kind {
-        ArgKind::Positional(e) | ArgKind::Unpack(e) => e.span.line,
-        ArgKind::Named { name, .. } => name.span.line,
-        _ => a.span.line,
-    })
-}
-
-/// The line of an explicit `use` variable of a closure (`None` for an arrow
-/// function, whose bindings are implicit).
-fn lambda_use_line(ast: LambdaAst<'_>, i: usize) -> Option<u32> {
-    match ast {
-        LambdaAst::Closure(c) => c.uses.get(i).map(|u| u.name.span.line),
-        LambdaAst::Arrow(_) => None,
-    }
-}
-
-/// `decl->end_lineno` of a closure or an arrow function.
-fn lambda_end_line(ast: LambdaAst<'_>) -> u32 {
-    match ast {
-        LambdaAst::Closure(c) => c.end_line,
-        LambdaAst::Arrow(a) => a.body.span.line,
-    }
-}
-
-/// The declaration of a closure being compiled.
-#[derive(Clone, Copy)]
-enum LambdaAst<'a> {
-    /// `function () use (...) { ... }`.
-    Closure(&'a php_parser::ast::Closure),
-    /// `fn () => ...`.
-    Arrow(&'a php_parser::ast::ArrowFn),
-}
-
-/// The key under which a closure's compiled body is kept among a
-/// compiler's functions: its declaration's index (never a function's name).
-#[must_use]
-pub fn closure_key(idx: u32) -> ZStr {
-    ZStr::from(format!("\0closure#{idx}"))
-}
-
-/// The declaration index of a [`closure_key`], `None` for a function's
-/// name.
-#[must_use]
-pub fn closure_key_index(key: &ZStr) -> Option<u32> {
-    key.as_bytes()
-        .strip_prefix(b"\0closure#")
-        .and_then(|d| std::str::from_utf8(d).ok()?.parse().ok())
 }

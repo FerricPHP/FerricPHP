@@ -9564,32 +9564,28 @@ unsafe fn zend_fetch_constant_handler(
         {
             name = (*key.add(1)).as_str().cloned().unwrap_or_else(ZStr::empty);
         }
-        let v = match vm.find_global_constant(name.as_bytes()) {
-            Some((k, _)) => {
-                let k = k.clone();
-                let v = vm.fetch_constant_named(&k)?;
-                // (A deprecated one is not cached: each fetch reports it.)
-                // On 32-bit targets, 64-bit Int/Float payloads do not fit in a
-                // single `usize` cache word, so only cache pointer/bool/null
-                // values there.
-                if !vm.constant_is_deprecated(&k)
-                    && !v.is_reference()
-                    && (cfg!(target_pointer_width = "64")
-                        || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
-                {
-                    *cache = ptr::read(std::ptr::from_ref(&v).cast::<u8>().add(8).cast::<u32>())
-                        as usize;
-                    *cache.add(1) = ptr::read(std::ptr::from_ref(&v).cast::<u64>()) as usize;
-                }
-                v
+        let v = if let Some((k, _)) = vm.find_global_constant(name.as_bytes()) {
+            let k = k.clone();
+            let v = vm.fetch_constant_named(&k)?;
+            // (A deprecated one is not cached: each fetch reports it.)
+            // On 32-bit targets, 64-bit Int/Float payloads do not fit in a
+            // single `usize` cache word, so only cache pointer/bool/null
+            // values there.
+            if !vm.constant_is_deprecated(&k)
+                && !v.is_reference()
+                && (cfg!(target_pointer_width = "64") || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
+            {
+                *cache =
+                    ptr::read(std::ptr::from_ref(&v).cast::<u8>().add(8).cast::<u32>()) as usize;
+                *cache.add(1) = ptr::read(std::ptr::from_ref(&v).cast::<u64>()) as usize;
             }
-            None => {
-                let shown = (*rt_constant(opline, (*opline).op2))
-                    .as_str()
-                    .map(|z| crate::errors::diag(z.as_bytes()))
-                    .unwrap_or_default();
-                return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
-            }
+            v
+        } else {
+            let shown = (*rt_constant(opline, (*opline).op2))
+                .as_str()
+                .map(|z| crate::errors::diag(z.as_bytes()))
+                .unwrap_or_default();
+            return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
         };
         ptr::write(ex_var(ex, (*opline).result), v);
         next(opline)
@@ -13372,60 +13368,58 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             let php_runtime::Kind::Str(name) = (*lc).kind() else {
                 unreachable!("INIT_FCALL_BY_NAME names its function");
             };
-            fbc = match user_function(vm, name.as_bytes()) {
-                Some(f) => f,
-                None => {
-                    // A function without C's ops, or an internal one: its
-                    // call begun as any other (not cached).
-                    (*ex).opline = opline.cast();
-                    let num_args = (*opline).extended_value;
-                    let rec: *const u8 = match vm.functions.get(name.as_bytes()).cloned() {
-                        // (Cached: `CACHE_PTR(opline->result.num, fbc)`, the
-                        // record lives as long as the function.)
-                        Some(crate::func::Func::Builtin(_)) => {
-                            let f = internal_function(vm, name);
-                            *slot = f as usize;
-                            f.cast()
-                        }
-                        Some(f @ crate::func::Func::User(_)) => {
-                            let display = f.name().clone();
-                            let pending = crate::vm::PendingCall::new(f);
-                            Box::into_raw(Box::new(PreparedCall {
-                                via_handler: false,
-                                ty: PREPARED_CALL,
-                                trampoline: false,
-                                params: pending.func.params().to_vec(),
-                                call: Some(pending),
-                                name: display,
-                                class: None,
-                                has_this: false,
-                            }))
-                            .cast_const()
-                            .cast()
-                        }
-                        None => {
-                            let shown = (*rt_constant(opline, (*opline).op2))
-                                .as_str()
-                                .map(|z| crate::errors::diag(z.as_bytes()))
-                                .unwrap_or_default();
-                            return Err(vm.throw_error(
-                                "Error",
-                                &format!("Call to undefined function {shown}()"),
-                            ));
-                        }
-                    };
-                    let call = (*vm.vm_stack).push_call_frame(
-                        CALL_FRAME_SLOT + num_args as usize,
-                        call_info::NESTED,
-                        rec,
-                        num_args,
-                        0,
-                    );
-                    (*call).prev_execute_data = (*ex).call;
-                    (*ex).call = call;
-                    return next(opline);
-                }
+            let Some(found) = user_function(vm, name.as_bytes()) else {
+                // A function without C's ops, or an internal one: its
+                // call begun as any other (not cached).
+                (*ex).opline = opline.cast();
+                let num_args = (*opline).extended_value;
+                let rec: *const u8 = match vm.functions.get(name.as_bytes()).cloned() {
+                    // (Cached: `CACHE_PTR(opline->result.num, fbc)`, the
+                    // record lives as long as the function.)
+                    Some(crate::func::Func::Builtin(_)) => {
+                        let f = internal_function(vm, name);
+                        *slot = f as usize;
+                        f.cast()
+                    }
+                    Some(f @ crate::func::Func::User(_)) => {
+                        let display = f.name().clone();
+                        let pending = crate::vm::PendingCall::new(f);
+                        Box::into_raw(Box::new(PreparedCall {
+                            via_handler: false,
+                            ty: PREPARED_CALL,
+                            trampoline: false,
+                            params: pending.func.params().to_vec(),
+                            call: Some(pending),
+                            name: display,
+                            class: None,
+                            has_this: false,
+                        }))
+                        .cast_const()
+                        .cast()
+                    }
+                    None => {
+                        let shown = (*rt_constant(opline, (*opline).op2))
+                            .as_str()
+                            .map(|z| crate::errors::diag(z.as_bytes()))
+                            .unwrap_or_default();
+                        return Err(vm.throw_error(
+                            "Error",
+                            &format!("Call to undefined function {shown}()"),
+                        ));
+                    }
+                };
+                let call = (*vm.vm_stack).push_call_frame(
+                    CALL_FRAME_SLOT + num_args as usize,
+                    call_info::NESTED,
+                    rec,
+                    num_args,
+                    0,
+                );
+                (*call).prev_execute_data = (*ex).call;
+                (*ex).call = call;
+                return next(opline);
             };
+            fbc = found;
             *slot = fbc as usize;
         }
         let f = &*fbc;

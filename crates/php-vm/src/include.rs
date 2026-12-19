@@ -1911,9 +1911,7 @@ pub(crate) fn compile_standalone_core(
             let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
             let full = if d.name.is_none() {
                 let start = d.span.start;
-                let Some((_, n, _)) = anon_table.iter().find(|(s, _, _)| *s == start) else {
-                    return None;
-                };
+                let (_, n, _) = anon_table.iter().find(|(s, _, _)| *s == start)?;
                 n.clone()
             } else {
                 let Some(name) = d.name.as_ref() else {

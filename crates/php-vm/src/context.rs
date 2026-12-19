@@ -716,30 +716,23 @@ impl Vm {
     }
 
     fn unserialize_create(&mut self, class: &ZStr) -> VmResult<Value> {
-        let cls = if let Some(c) = self.lookup_class(class)? {
-            c
-        } else {
-            let ic = self.find_class(b"__PHP_Incomplete_Class");
-            match ic {
-                Some(ic) => {
-                    let o = self.instantiate_unchecked(&ic)?;
-                    self.write_dynamic_prop(
-                        &o,
-                        ZStr::from("__PHP_Incomplete_Class_Name"),
-                        Value::Str(class.clone()),
-                    );
-                    return Ok(Value::Object(o));
-                }
-                None => {
-                    return Err(self.make_throw(
-                        "Error",
-                        &format!(
-                            "Class \"{}\" not found",
-                            crate::errors::diag(class.as_bytes())
-                        ),
-                    ))
-                }
-            }
+        let Some(cls) = self.lookup_class(class)? else {
+            let Some(ic) = self.find_class(b"__PHP_Incomplete_Class") else {
+                return Err(self.make_throw(
+                    "Error",
+                    &format!(
+                        "Class \"{}\" not found",
+                        crate::errors::diag(class.as_bytes())
+                    ),
+                ));
+            };
+            let o = self.instantiate_unchecked(&ic)?;
+            self.write_dynamic_prop(
+                &o,
+                ZStr::from("__PHP_Incomplete_Class_Name"),
+                Value::Str(class.clone()),
+            );
+            return Ok(Value::Object(o));
         };
         if cls.is_enum() {
             return Err(self.make_throw(
