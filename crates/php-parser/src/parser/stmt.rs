@@ -812,20 +812,20 @@ impl Parser<'_> {
                         line,
                     ));
                 }
-                if self.multibyte {
-                    let name = match &d.value.kind {
-                        ExprKind::Int(value) => value.to_string().into_bytes(),
-                        ExprKind::Float(value) => {
-                            let mut name =
-                                crate::export::format_double(*value, self.encoding_precision);
-                            if name.ends_with(".0") {
-                                name.truncate(name.len() - 2);
-                            }
-                            name.into_bytes()
+                let name = match &d.value.kind {
+                    ExprKind::Int(value) => value.to_string().into_bytes(),
+                    ExprKind::Float(value) => {
+                        let mut name =
+                            crate::export::format_double(*value, self.encoding_precision);
+                        if name.ends_with(".0") {
+                            name.truncate(name.len() - 2);
                         }
-                        ExprKind::String(value) => value.clone(),
-                        _ => unreachable!(),
-                    };
+                        name.into_bytes()
+                    }
+                    ExprKind::String(value) => value.clone(),
+                    _ => unreachable!(),
+                };
+                if self.multibyte {
                     if let Some(encoding) = php_mbstring::encoding::by_cname(&name) {
                         self.lexer.set_script_encoding(encoding);
                         self.plain_src = self.lexer.plain_source();
@@ -843,7 +843,7 @@ impl Parser<'_> {
                             line,
                         });
                     }
-                } else {
+                } else if !encoding_declaration_can_be_ignored_without_warning(&name) {
                     self.warnings.push(crate::ast::Diagnostic {
                         level: crate::ast::DiagnosticLevel::CompileWarning,
                         message: "declare(encoding=...) ignored because Zend multibyte feature is turned off by settings".to_owned(),
@@ -1151,4 +1151,11 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+fn encoding_declaration_can_be_ignored_without_warning(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b"UTF-8")
+        || name.eq_ignore_ascii_case(b"UTF8")
+        || name.eq_ignore_ascii_case(b"ASCII")
+        || name.eq_ignore_ascii_case(b"US-ASCII")
 }

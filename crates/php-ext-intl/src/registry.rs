@@ -162,6 +162,16 @@ fn sig_override(key: &str, sig: &'static str) -> &'static str {
     }
 }
 
+/// Whether php-src compiles the stub entry with handler key `key` for the ICU
+/// this build links (the `#if U_ICU_VERSION_MAJOR_NUM …` lines of the stub
+/// files); an entry it leaves out is not registered.
+fn available(key: &str) -> bool {
+    crate::stubs::MIN_ICU
+        .iter()
+        .find(|(k, _)| *k == key)
+        .is_none_or(|(_, major)| php_intl::common::ICU_MAJOR >= *major)
+}
+
 /// Registers everything.
 pub(crate) fn register(
     m: &mut ModuleBuilder<'_>,
@@ -226,7 +236,7 @@ pub(crate) fn register(
             }
             b = b.prop(p.name, f, Some(p.ty), None);
         }
-        for mt in c.methods {
+        for mt in c.methods.iter().filter(|mt| available(mt.key)) {
             let mut f = visibility(mt.visibility);
             if mt.is_static {
                 f |= acc::STATIC;
@@ -253,7 +263,7 @@ pub(crate) fn register(
         }
         b.register(m.vm());
     }
-    for f in crate::stubs::FUNCTIONS {
+    for f in crate::stubs::FUNCTIONS.iter().filter(|f| available(f.key)) {
         let h = handlers
             .get(f.key)
             .copied()

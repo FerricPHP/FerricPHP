@@ -388,7 +388,10 @@ impl UConverter {
             (self.dest.as_mut(), "Destination"),
         ] {
             if let Some(c) = cnv {
-                if let Err(e) = c.set_subst_chars(chars) {
+                if chars.len() > i8::MAX as usize {
+                    errs.push(ufailure(UErrorCode::ILLEGAL_ARGUMENT_ERROR));
+                    ok = false;
+                } else if let Err(e) = c.set_subst_chars(chars) {
                     errs.push(ufailure(e));
                     ok = false;
                 }
@@ -620,5 +623,18 @@ mod tests {
         let l = log.lock().unwrap().clone();
         assert!(l.contains(&"from:REASON_UNASSIGNED".to_owned()));
         assert_eq!(l.iter().filter(|s| s.ends_with("REASON_CLOSE")).count(), 4);
+    }
+
+    #[test]
+    fn overlong_subst_chars_rejected() {
+        let mut c = UConverter::new_empty(None);
+        c.construct(Some("US-ASCII"), Some("UTF-8")).unwrap();
+        assert!(c.set_subst_chars(b"?"));
+        assert!(!c.set_subst_chars(&vec![b'X'; 257]));
+        let errs = c.take_errors();
+        assert!(errs
+            .iter()
+            .all(|e| e.code == UErrorCode::ILLEGAL_ARGUMENT_ERROR));
+        assert_eq!(c.subst_chars().unwrap().unwrap(), b"?");
     }
 }

@@ -81,7 +81,8 @@ pub mod zend_opcode;
 pub mod zend_opt;
 
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
-pub use exec::{oom_pending, set_thread_stack_hint, try_reserve_memory};
+pub use errors::{ErrorCb, ErrorCbCall};
+pub use exec::{hard_memory_limit_exit, oom_pending, set_thread_stack_hint, try_reserve_memory};
 pub use persistence::{
     publish_shared_preload, set_shared_preload, PersistentDeclarations, PreloadInfo, SharedPreload,
 };
@@ -265,6 +266,8 @@ impl Vm {
             frames: vm::FrameStack::new(),
             main_stack_release: vm::MainStackRelease,
             current_execute_data: std::ptr::null_mut(),
+            error_cb: None,
+            display_errors_off: false,
             eg_exception: None,
             vm_stack: std::ptr::null_mut(),
             zend_internal_functions: std::collections::HashMap::new(),
@@ -360,6 +363,7 @@ impl Vm {
             request_time: current_epoch_secs(),
             bailouts: 0,
             startup_hooks: Vec::new(),
+            startup_bailout: false,
             module_startup_hooks: Vec::new(),
             ini_modify_hooks: std::collections::HashMap::new(),
             module_info: Vec::new(),
@@ -479,8 +483,12 @@ impl Vm {
             self.ini.get_bool("implicit_flush"),
         );
         self.activate();
+        self.startup_bailout = false;
         for hook in self.startup_hooks.clone() {
             hook(self);
+            if self.startup_bailout {
+                break;
+            }
         }
         // memory_limit accounting starts with the request.
         let limit = u64::try_from(self.ini.get_long("memory_limit")).unwrap_or(u64::MAX);
@@ -528,6 +536,11 @@ impl Vm {
     }
 
     /// Runs a script and performs request shutdown; returns the exit status.
+    ///
+    /// When the request's startup fails ([`Vm::startup_bailout`]) no script
+    /// runs and the status is 1; the request still shuts down, as `mod_php`'s
+    /// does (`php_apache_request_dtor` after a failed
+    /// `php_apache_request_ctor`).
     pub fn run_script(&mut self, src: &[u8], path: &str) -> i32 {
         // `zend_interned_strings_activate` .. `zend_interned_strings_deactivate`:
         // the request's script literals go into the request intern table
@@ -536,28 +549,31 @@ impl Vm {
         // they register (`ZStr::permanentize_literals`).
         let scope = InternScope::enter();
         self.request_startup();
-        self.script_timer();
-        let p = ZStr::from(path);
+        let started = !self.startup_bailout;
         let mut r = Ok(());
-        let prepend = self
-            .ini
-            .get("auto_prepend_file")
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
-        if !prepend.is_empty() {
-            r = self.include_file(&String::from_utf8_lossy(&prepend));
-        }
-        if r.is_ok() {
-            r = self.run_main(src, &p);
-        }
-        if r.is_ok() {
-            let append = self
+        if started {
+            self.script_timer();
+            let p = ZStr::from(path);
+            let prepend = self
                 .ini
-                .get("auto_append_file")
+                .get("auto_prepend_file")
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default();
-            if !append.is_empty() {
-                r = self.include_file(&String::from_utf8_lossy(&append));
+            if !prepend.is_empty() {
+                r = self.include_file(&String::from_utf8_lossy(&prepend));
+            }
+            if r.is_ok() {
+                r = self.run_main(src, &p);
+            }
+            if r.is_ok() {
+                let append = self
+                    .ini
+                    .get("auto_append_file")
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default();
+                if !append.is_empty() {
+                    r = self.include_file(&String::from_utf8_lossy(&append));
+                }
             }
         }
         let status = self.shutdown(r);
@@ -567,7 +583,12 @@ impl Vm {
         // every other holder of an interned handle treats it by its tag,
         // without reading the block, and drops it without dereferencing.
         unsafe { scope.leave() };
-        status
+        if started {
+            status
+        } else {
+            // `EG(exit_status) = 1` (sapi/cli `do_cli`, "Could not startup.").
+            1
+        }
     }
 
     /// Request shutdown: shutdown functions, destructors, output flush.

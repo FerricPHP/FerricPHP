@@ -41,6 +41,7 @@ mod php_vm_tests {
     mod lazy_memory;
     mod native_call_protocol;
     mod object_reuse;
+    mod oom_line;
     mod oom_output;
     mod serialize_memory;
 }

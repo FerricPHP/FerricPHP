@@ -116,10 +116,15 @@ fn parse_greeting_inner(buf: &[u8]) -> Option<Greeting> {
     p += 13;
     let mut scramble_len = SCRAMBLE_LENGTH;
     if p < size {
-        let end = (p + SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323).min(size);
-        scramble.extend_from_slice(&buf[p..end]);
-        scramble.resize(SCRAMBLE_LENGTH, 0);
-        p += SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323;
+        // GHSA-588p-2r25-9crr (CVE-2026-151083): require the full 12-byte
+        // second scramble part before reading past the first part.
+        let need = SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323;
+        if p + need > size {
+            premature(466);
+            return None;
+        }
+        scramble.extend_from_slice(&buf[p..p + need]);
+        p += need;
         p += 1;
     } else {
         g.pre41 = true;
@@ -132,7 +137,7 @@ fn parse_greeting_inner(buf: &[u8]) -> Option<Greeting> {
         if scramble_len > SCRAMBLE_LENGTH {
             let extra = scramble_len - SCRAMBLE_LENGTH;
             if p + extra > size {
-                premature(485);
+                premature(486);
                 return None;
             }
             scramble.extend_from_slice(&buf[p..p + extra]);
@@ -147,7 +152,7 @@ fn parse_greeting_inner(buf: &[u8]) -> Option<Greeting> {
     g.auth_plugin_data = scramble;
     if g.server_capabilities & CLIENT_PLUGIN_AUTH != 0 {
         if p >= size {
-            premature(502);
+            premature(503);
             return None;
         }
         let rest = &buf[p..];
@@ -376,18 +381,18 @@ pub fn parse_ok(buf: &[u8], session_track: bool) -> Option<Response> {
 
 fn parse_ok_inner(buf: &[u8], session_track: bool) -> Option<Response> {
     if buf.is_empty() {
-        premature(910);
+        premature(911);
         return None;
     }
     if buf.len() < 2 {
-        premature(915);
+        premature(916);
         return None;
     }
     if buf[0] == ERROR_MARKER {
         return Some(Response::Err(ServerError::parse(&buf[1..])));
     }
     let mut r = Reader::new(&buf[1..]);
-    parse_ok_body(&mut r, session_track, (929, 939, 950), false)
+    parse_ok_body(&mut r, session_track, (930, 940, 951), false)
         .ok()
         .map(Response::Ok)
 }
@@ -424,19 +429,19 @@ fn parse_auth_switch(rest: &[u8], line: u32) -> Option<Response> {
 
 fn parse_auth_response_inner(buf: &[u8], session_track: bool) -> Result<Response, OkFail> {
     if buf.is_empty() {
-        premature(736);
+        premature(737);
         return Err(OkFail::Premature);
     }
     if buf.len() < 2 {
-        premature(741);
+        premature(742);
         return Err(OkFail::Premature);
     }
     match buf[0] {
         ERROR_MARKER => Ok(Response::Err(ServerError::parse(&buf[1..]))),
-        0xFE => parse_auth_switch(&buf[1..], 756).ok_or(OkFail::Premature),
+        0xFE => parse_auth_switch(&buf[1..], 757).ok_or(OkFail::Premature),
         _ => {
             let mut r = Reader::new(&buf[1..]);
-            parse_ok_body(&mut r, session_track, (777, 787, 787), true).map(Response::Ok)
+            parse_ok_body(&mut r, session_track, (778, 788, 788), true).map(Response::Ok)
         }
     }
 }
@@ -471,7 +476,7 @@ pub fn parse_change_user_response(buf: &[u8], server_caps: u32) -> ChgUserRespon
         out
     };
     if buf.is_empty() {
-        return fail(out, 2004);
+        return fail(out, 2007);
     }
     out.code = buf[0];
     if buf.len() == 1 && buf[0] == EODATA_MARKER && server_caps & CLIENT_SECURE_CONNECTION != 0 {
@@ -482,10 +487,10 @@ pub fn parse_change_user_response(buf: &[u8], server_caps: u32) -> ChgUserRespon
         out.error = Some(ServerError::parse(&buf[1..]));
     }
     if buf.len() < 2 {
-        return fail(out, 2029);
+        return fail(out, 2032);
     }
     if buf[0] == 0xFE {
-        match parse_auth_switch(&buf[1..], 2034) {
+        match parse_auth_switch(&buf[1..], 2037) {
             Some(Response::AuthSwitch(n, d)) => out.switch = Some((n, d)),
             Some(_) => {}
             None => {
@@ -516,12 +521,12 @@ pub fn parse_sha2_result(buf: &[u8]) -> Option<Sha2Result> {
         None
     };
     if buf.len() < 2 {
-        premature(if buf.is_empty() { 2199 } else { 2203 });
+        premature(if buf.is_empty() { 2202 } else { 2206 });
         return fail();
     }
     match buf[0] {
         ERROR_MARKER => Some(Sha2Result::Err(ServerError::parse(&buf[1..]))),
-        0xFE => match parse_auth_switch(&buf[1..], 2218) {
+        0xFE => match parse_auth_switch(&buf[1..], 2221) {
             Some(Response::AuthSwitch(n, d)) => Some(Sha2Result::Switch(n, d)),
             Some(_) => Some(Sha2Result::Switch(String::new(), Vec::new())),
             None => fail(),
@@ -549,10 +554,10 @@ pub fn parse_eof(buf: &[u8]) -> Option<Result<EofPacket, ServerError>> {
         None
     };
     if buf.is_empty() {
-        return fail(1011);
+        return fail(1012);
     }
     if buf.len() < 2 && buf[0] == ERROR_MARKER {
-        return fail(1016);
+        return fail(1017);
     }
     if buf[0] == ERROR_MARKER {
         return Some(Err(ServerError::parse(&buf[1..])));
@@ -563,7 +568,7 @@ pub fn parse_eof(buf: &[u8]) -> Option<Result<EofPacket, ServerError>> {
     };
     if buf.len() > 1 {
         if buf.len() < 5 {
-            return fail(1032);
+            return fail(1033);
         }
         e.warning_count = u16::from_le_bytes([buf[1], buf[2]]);
         e.server_status = u16::from_le_bytes([buf[3], buf[4]]);
@@ -595,30 +600,30 @@ pub fn parse_rset_header(buf: &[u8], session_track: bool) -> Option<RsetHeader> 
         None
     };
     if buf.is_empty() {
-        return fail(Some(1138));
+        return fail(Some(1139));
     }
     if buf[0] == ERROR_MARKER {
         if buf.len() < 2 {
-            return fail(Some(1147));
+            return fail(Some(1148));
         }
         return Some(RsetHeader::Err(ServerError::parse(&buf[1..])));
     }
     let mut r = Reader::new(buf);
     match r.field_len() {
-        FieldLen::Invalid => fail(Some(1157)),
+        FieldLen::Invalid => fail(Some(1158)),
         FieldLen::Null => Some(RsetHeader::LocalInfile(buf[1..].to_vec())),
         FieldLen::Len(0) => {
             let mut ok = OkPacket::default();
             let Some(a) = lenenc_ll(&mut r) else {
-                return fail(Some(1182));
+                return fail(Some(1183));
             };
             let Some(i) = lenenc_ll(&mut r) else {
-                return fail(Some(1188));
+                return fail(Some(1189));
             };
             ok.affected_rows = a;
             ok.last_insert_id = i;
             if r.remaining() < 4 {
-                return fail(Some(1192));
+                return fail(Some(1193));
             }
             ok.server_status = r.u16().unwrap_or(0);
             ok.warning_count = r.u16().unwrap_or(0);
@@ -691,13 +696,13 @@ pub struct Field {
 /// `php_mysqlnd_rset_field_read`. `Err` carries a server error packet.
 pub fn parse_field(buf: &[u8]) -> Option<Result<Field, ServerError>> {
     if buf.is_empty() {
-        premature(1296);
+        premature(1297);
         diag::warn("Result set field packet shorter than expected");
         return None;
     }
     if buf[0] == ERROR_MARKER {
         if buf.len() < 2 {
-            premature(1300);
+            premature(1301);
             diag::warn("Result set field packet shorter than expected");
             return None;
         }
@@ -723,11 +728,18 @@ pub fn parse_field(buf: &[u8]) -> Option<Result<Field, ServerError>> {
             .to_vec();
     }
     let [catalog, db, table, org_table, name, org_name] = strs;
+    // GHSA-588p-2r25-9crr (CVE-2026-151083): check for the 1-byte length field
+    // before reading it, then require 1 + 12 bytes (length byte + fixed block).
+    if r.pos() >= buf.len() {
+        diag::warn("Premature end of data (mysqlnd_wireprotocol.c:1325)");
+        diag::warn("Result set field packet shorter than expected");
+        return None;
+    }
     if r.peek() != Some(12) {
         diag::warn("Protocol error. Server sent false length. Expected 12");
     }
-    if r.pos() + 12 > buf.len() {
-        diag::warn("Premature end of data (mysqlnd_wireprotocol.c:1330)");
+    if r.pos() + 1 + 12 > buf.len() {
+        diag::warn("Premature end of data (mysqlnd_wireprotocol.c:1333)");
         diag::warn("Result set field packet shorter than expected");
         return None;
     }
@@ -754,7 +766,7 @@ pub fn parse_field(buf: &[u8]) -> Option<Result<Field, ServerError>> {
         f.flags |= NUM_FLAG;
     }
     if let FieldLen::Len(_) | FieldLen::Null = r.field_len() {
-        diag::warn("Protocol error. Server sent default for unsupported field list (mysqlnd_wireprotocol.c:1369)");
+        diag::warn("Protocol error. Server sent default for unsupported field list (mysqlnd_wireprotocol.c:1373)");
         return None;
     }
     Some(Ok(f))
@@ -812,10 +824,10 @@ pub fn parse_prepare_response(buf: &[u8]) -> Option<Result<PrepareResponse, Serv
         None
     };
     if buf.is_empty() {
-        return fail(1925);
+        return fail(1928);
     }
     if buf.len() < 2 {
-        return fail(1930);
+        return fail(1933);
     }
     if buf[0] == ERROR_MARKER {
         return Some(Err(ServerError::parse(&buf[1..])));
@@ -1011,9 +1023,85 @@ mod tests {
         b.push(0);
         let _ = diag::take();
         assert!(parse_field(&b).is_none());
-        assert!(diag::take()[0]
-            .message
-            .starts_with("Protocol error. Server sent default"));
+        assert_eq!(
+            diag::take()[0].message,
+            "Protocol error. Server sent default for unsupported field list (mysqlnd_wireprotocol.c:1373)"
+        );
+    }
+
+    /// GHSA-588p-2r25-9crr: the length byte and the 12 bytes of
+    /// fixed-length fields after `org_name` are 13 bytes, and each part is
+    /// checked before it is read. The line numbers are php-src's.
+    #[test]
+    fn field_packet_that_ends_in_its_fixed_block_warns() {
+        let mut names = Vec::new();
+        for s in [&b"def"[..], b"test", b"t", b"t", b"id", b"id"] {
+            crate::wire::put_lenenc_str(&mut names, s);
+        }
+        let messages = |b: &[u8]| {
+            let _ = diag::take();
+            assert!(parse_field(b).is_none());
+            diag::take()
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+        };
+        // no length byte
+        assert_eq!(
+            messages(&names),
+            [
+                "Premature end of data (mysqlnd_wireprotocol.c:1325)",
+                "Result set field packet shorter than expected",
+            ]
+        );
+        // the length byte and 11 of the 12 bytes
+        let mut b = names.clone();
+        b.push(12);
+        b.extend_from_slice(&[0; 11]);
+        assert_eq!(
+            messages(&b),
+            [
+                "Premature end of data (mysqlnd_wireprotocol.c:1333)",
+                "Result set field packet shorter than expected",
+            ]
+        );
+        // all 13: the packet is read
+        b.push(0);
+        assert!(parse_field(&b).is_some_and(|f| f.is_ok()));
+    }
+
+    /// GHSA-588p-2r25-9crr: the second part of the scramble is 12 bytes;
+    /// a greeting with fewer left is refused, not read past its end.
+    #[test]
+    fn greeting_that_ends_in_the_second_scramble_part_warns() {
+        let mut b = b"\x0a5.5\0".to_vec();
+        b.extend_from_slice(&42u32.to_le_bytes());
+        b.extend_from_slice(b"abcdefgh\0");
+        b.extend_from_slice(&[0xff, 0xf7, 45, 2, 0]);
+        b.extend_from_slice(&[0; 13]);
+        let messages = |b: &[u8]| {
+            let _ = diag::take();
+            assert!(parse_greeting(b).is_none());
+            diag::take()
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+        };
+        for left in 1..12 {
+            let mut short = b.clone();
+            short.extend_from_slice(&b"ijklmnopqrst"[..left]);
+            assert_eq!(
+                messages(&short),
+                [
+                    "Premature end of data (mysqlnd_wireprotocol.c:466)",
+                    "GREET packet shorter than expected",
+                ],
+                "{left} bytes left"
+            );
+        }
+        // Nothing after the filler is the pre-4.1 greeting: no second part.
+        let _ = diag::take();
+        assert!(parse_greeting(&b).is_some_and(|g| g.pre41));
     }
 
     #[test]

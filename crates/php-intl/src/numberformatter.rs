@@ -35,6 +35,7 @@ pub enum FormatValue<'a> {
 #[derive(Debug)]
 pub struct IntlNumberFormatter {
     fmt: SkeletonFormatter,
+    skeleton: Vec<u16>,
 }
 
 /// php-src rejects `scale/<digits>e…` before ICU sees it.
@@ -81,7 +82,16 @@ impl IntlNumberFormatter {
         let canonical = canonicalize_locale_string(&locale).unwrap_or(locale);
         let fmt = SkeletonFormatter::open(&usk, &canonical)
             .map_err(|(c, _)| Error::global(c, "Number formatter creation failed"))?;
-        Ok(Self { fmt })
+        Ok(Self { fmt, skeleton: usk })
+    }
+
+    /// `toSkeleton()`.
+    pub fn to_skeleton(&self) -> Result<Vec<u8>> {
+        let out = SkeletonFormatter::to_skeleton(&self.skeleton)
+            .map_err(|c| Error::intl(c, "Failed to export number skeleton"))?;
+        ustr::from_u16(&out)
+            .map(String::into_bytes)
+            .map_err(|c| Error::intl(c, "Error converting skeleton to UTF-8"))
     }
 
     /// `format($value)`.
@@ -126,5 +136,29 @@ mod tests {
     fn formats() {
         let f = IntlNumberFormatter::create_from_skeleton(b"percent", "en_US").unwrap();
         assert_eq!(f.format(FormatValue::Int(25)).unwrap(), b"25%");
+    }
+
+    #[test]
+    fn to_skeleton_cases() {
+        let f1 =
+            IntlNumberFormatter::create_from_skeleton(b"precision-integer currency/USD", "en_US")
+                .unwrap();
+        let f2 =
+            IntlNumberFormatter::create_from_skeleton(b"currency/USD precision-integer", "de_DE")
+                .unwrap();
+        let sk1 = f1.to_skeleton().unwrap();
+        let sk2 = f2.to_skeleton().unwrap();
+        assert_eq!(sk1, sk2);
+        let restored = IntlNumberFormatter::create_from_skeleton(&sk1, "en_US").unwrap();
+        assert_eq!(
+            restored.format(FormatValue::Float(1234.75)).unwrap(),
+            f1.format(FormatValue::Float(1234.75)).unwrap()
+        );
+        let def = IntlNumberFormatter::create_from_skeleton(b"", "en_US").unwrap();
+        assert_eq!(def.to_skeleton().unwrap(), b"");
+        let big = vec![b'@'; 1000];
+        let f_big = IntlNumberFormatter::create_from_skeleton(&big, "en_US").unwrap();
+        let err = f_big.to_skeleton().unwrap_err();
+        assert_eq!(err.intl_code().name(), "U_NUMBER_ARG_OUTOFBOUNDS_ERROR");
     }
 }

@@ -1217,9 +1217,7 @@ impl ZStr {
         // SAFETY: non-inline `ZStr` word is already the exact block header
         // pointer (counted blocks are 4-byte aligned; uncounted/interned
         // blocks live at an odd `base + 1` address — never mask off bit 0).
-        unsafe {
-            rd64(hdr.add(OFF_LEN)) as usize == needle_len && rd64(hdr.add(HDR)) == needle_w0
-        }
+        unsafe { rd64(hdr.add(OFF_LEN)) as usize == needle_len && rd64(hdr.add(HDR)) == needle_w0 }
     }
 
     #[inline(always)]
@@ -1864,6 +1862,49 @@ impl ZStr {
         self.concat_owned_str(other)
     }
 
+    /// `$s . $t` into `$s`, a temporary nobody else sees (`ZEND_CONCAT` and
+    /// `ZEND_FAST_CONCAT` with a `TMP_VAR` left operand): a block this
+    /// handle alone holds is extended to the size a new string of the
+    /// result's length gets, and no further (`zend_string_extend`). The old
+    /// and the new string are never alive together, and the result takes
+    /// what [`concat_str`](Self::concat_str) would give it. Any other
+    /// string is replaced by a new one.
+    #[inline]
+    pub fn extend_exact(&mut self, other: &ZStr) {
+        // SAFETY: a counted block with refcount 1 is ours alone (`other`,
+        // another handle, is then another block). After the growth it has
+        // room for the new bytes and their NUL, and every byte behind the
+        // old length is zero. The hash field takes the capacity, which
+        // forgets a cached hash.
+        unsafe {
+            let mut p = self.0.as_ptr();
+            if self.is_counted() && rd32(p) == 1 {
+                let (add, keep) = (other.as_bytes(), other.content_flags());
+                let n = add.len();
+                if n == 0 {
+                    return;
+                }
+                let len = len_of(p);
+                if n > MAX_LEN - len {
+                    too_long();
+                }
+                let new_len = len + n;
+                let mut size = block_size(p);
+                if HDR + new_len + 1 > size {
+                    (p, size) = extend_block(p, size, new_len);
+                    self.0 = NonNull::new_unchecked(p);
+                }
+                copy_bytes(add.as_ptr(), p.add(HDR + len), n);
+                wr64(p.add(OFF_LEN), new_len as u64);
+                wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+                wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
+                return;
+            }
+        }
+        let s = ZStr::concat_str(self, other);
+        *self = s;
+    }
+
     /// `$s . $n` where the caller gives up `$s`.
     #[inline]
     #[must_use]
@@ -2331,6 +2372,37 @@ unsafe fn grow_block(p: *mut u8, size: usize, new_len: usize) -> *mut u8 {
             (flags_of(q) & ((1 << CAP_SHIFT) - 1)) | (k << CAP_SHIFT),
         );
         q
+    }
+}
+
+/// `zend_string_extend`: moves a block of `size` bytes to the size a new
+/// string of `new_len` bytes gets ([`new_block_bin`]: its allocator bin up
+/// to [`MAX_SMALL_SIZE`], the exact size above it), which is larger; the
+/// new tail is zeroed. Returns the block and its size, which
+/// [`block_size`] gives only once the new length is stored.
+#[inline(never)]
+unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usize) {
+    let exact = exact_size(new_len);
+    let (new_size, k) = if exact <= 32 || exact > MAX_SMALL_SIZE {
+        (exact, 0)
+    } else {
+        let k = class_for(exact);
+        let bin = class_size(k);
+        (bin, if bin == exact { 0 } else { k })
+    };
+    debug_assert!(new_size > size);
+    // SAFETY: `p` was allocated with `size`; the new block is `new_size`.
+    unsafe {
+        let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
+        if q.is_null() {
+            out_of_memory(new_size);
+        }
+        ptr::write_bytes(q.add(size), 0, new_size - size);
+        wr32(
+            q.add(OFF_FLAGS),
+            (flags_of(q) & ((1 << CAP_SHIFT) - 1)) | (k << CAP_SHIFT),
+        );
+        (q, new_size)
     }
 }
 
@@ -4928,6 +5000,83 @@ mod tests {
             let size = unsafe { block_size(s.0.as_ptr()) };
             assert_eq!(size, exact_size(n + 1), "{n}");
         }
+    }
+
+    /// What the allocator charges a block of `size` bytes: its bin, or its
+    /// pages above the bins (`php-memlimit`'s `heap::charge`).
+    fn charged(size: usize) -> usize {
+        if size <= 32 {
+            32
+        } else if size <= MAX_SMALL_SIZE {
+            class_size(class_for(size))
+        } else {
+            size.next_multiple_of(4096)
+        }
+    }
+
+    /// `ZEND_CONCAT` onto a temporary (`zend_string_extend`): the string
+    /// [`ZStr::concat_str`] makes, in a block charged the same.
+    #[test]
+    fn extend_exact_gives_what_a_new_concat_gives() {
+        let mut r = Rng(7);
+        for la in [8usize, 9, 15, 16, 17, 40, 100, 3000, 3100, 5000, 70_000] {
+            for lb in [0usize, 1, 7, 8, 100, 3072, 9000] {
+                let (a, b) = (r.bytes(la), r.bytes(lb));
+                let (za, zb) = (ZStr::new(&a), ZStr::new(&b));
+                let want = ZStr::concat_str(&za, &zb);
+                let mut s = ZStr::new(&a);
+                s.extend_exact(&zb);
+                check(&s);
+                assert_eq!(s, want, "{la}+{lb}");
+                assert_eq!(s.hash_value(), want.hash_value());
+                if lb > 0 && s.is_counted() && want.is_counted() {
+                    // SAFETY: the blocks of two counted strings.
+                    let (got, new) =
+                        unsafe { (block_size(s.0.as_ptr()), block_size(want.0.as_ptr())) };
+                    assert_eq!(charged(got), charged(new), "{la}+{lb}");
+                }
+                // And it can be appended to and extended again.
+                s.append(b"!");
+                s.extend_exact(&zb);
+                check(&s);
+                assert_eq!(s.as_bytes(), &[&a[..], &b[..], b"!", &b[..]].concat()[..]);
+            }
+        }
+    }
+
+    #[test]
+    fn extend_exact_copies_a_string_it_does_not_own() {
+        // Another holder keeps its bytes.
+        let mut s = ZStr::from("a shared string of some length");
+        let other = s.clone();
+        s.extend_exact(&ZStr::from("!"));
+        assert_eq!(s, "a shared string of some length!");
+        assert_eq!(other, "a shared string of some length");
+        // An interned string and one held in the handle are copied too.
+        let mut i = ZStr::intern(b"an interned string, long enough");
+        i.extend_exact(&ZStr::from("?"));
+        assert_eq!(i, "an interned string, long enough?");
+        assert_eq!(
+            ZStr::intern(b"an interned string, long enough"),
+            "an interned string, long enough"
+        );
+        let mut w = ZStr::from("abc");
+        w.extend_exact(&ZStr::from("defghij"));
+        assert_eq!(w, "abcdefghij");
+    }
+
+    /// A huge block gets the exact size (`zend_mm_realloc_huge` keeps the
+    /// block while its page count does not change).
+    #[test]
+    fn extend_exact_of_a_huge_string_takes_no_spare() {
+        let mut s = ZStr::from(&vec![b'a'; 3 << 20][..]);
+        s.extend_exact(&ZStr::from("b"));
+        check(&s);
+        // SAFETY: a counted string's block.
+        let size = unsafe { block_size(s.0.as_ptr()) };
+        assert_eq!(size, exact_size((3 << 20) + 1));
+        assert_eq!(s.len(), (3 << 20) + 1);
+        assert_eq!(s.as_bytes()[3 << 20], b'b');
     }
 
     #[test]

@@ -276,8 +276,9 @@ impl V6Printer {
 }
 
 /// `php_parserr()`: parses one resource record at `cp`. Returns the next
-/// position (`None` = stop parsing) and the record array, if any (it may
-/// be partially filled when the data is truncated, as in PHP).
+/// position (`None` = stop parsing) and the record array, if any. A record
+/// whose data is truncated or malformed is dropped, not returned partly
+/// built (`fail:`), and ends the parsing.
 #[allow(clippy::too_many_lines)]
 fn parse_rr(
     msg: &[u8],
@@ -320,7 +321,7 @@ fn parse_rr(
     macro_rules! check {
         ($n:expr) => {
             if cp + ($n) > end {
-                return (None, Some(rec));
+                return (None, None);
             }
         };
     }
@@ -331,14 +332,18 @@ fn parse_rr(
                     cp += n;
                     Value::Str(ZStr::new(nm))
                 }
-                None => return (None, Some(rec)),
+                None => return (None, None),
             }
         };
     }
     let str_at = |from: usize, n: usize| Value::Str(ZStr::new(&msg[from..from + n]));
     match typ {
         rtype::A => {
-            check!(4);
+            // The four bytes must be the record's own: with a shorter
+            // RDATA the rest would come from the record after it.
+            if dlen < 4 {
+                return (None, None);
+            }
             t.insert("type", Value::from("A"));
             let ip = format!(
                 "{}.{}.{}.{}",
@@ -395,7 +400,7 @@ fn parse_rr(
             rec.make_mut().insert("tag", str_at(cp, n));
             cp += n;
             if dlen < n + 2 {
-                return (None, Some(rec));
+                return (None, None);
             }
             let n = dlen - n - 2;
             check!(n);
@@ -474,7 +479,8 @@ fn parse_rr(
             if n % 16 > 8 {
                 // Partial short: PHP formats it without advancing its
                 // output pointer, so the digits are overwritten later.
-                let b = msg.get(cp).copied().unwrap_or(0);
+                check!(1);
+                let b = msg[cp];
                 if b != 0 {
                     if !p.buf.is_empty() {
                         p.in_break = false;
@@ -491,9 +497,7 @@ fn parse_rr(
             }
             let mut i = (n + 8) / 16;
             while i < 8 {
-                if cp + 2 > end {
-                    return (None, Some(rec));
-                }
+                check!(2);
                 p.group(get16(msg, cp));
                 cp += 2;
                 i += 1;
@@ -802,6 +806,9 @@ pub fn dns_get_mx(
             return Ok((false, hosts, weights));
         };
         cp += n;
+        if cp + 10 > end {
+            return Ok((false, hosts, weights));
+        }
         let typ = i32::from(get16(&ans, cp));
         cp += 2 + 2 + 4;
         let dlen = usize::from(get16(&ans, cp));
@@ -810,12 +817,18 @@ pub fn dns_get_mx(
             cp += dlen;
             continue;
         }
+        // The preference and the exchange are read from the record's own
+        // data only, and the next record starts where that data ends.
+        let rdend = cp + dlen;
+        if dlen < 2 || rdend > end {
+            return Ok((false, hosts, weights));
+        }
         let weight = get16(&ans, cp);
         cp += 2;
-        let Some((name, n)) = dn_expand(&ans, end, cp, 1023) else {
+        let Some((name, _)) = dn_expand(&ans, rdend, cp, 1023) else {
             return Ok((false, hosts, weights));
         };
-        cp += n;
+        cp = rdend;
         let _ = hosts.make_mut().push(Value::Str(ZStr::new(name)));
         let _ = weights.make_mut().push(Value::Int(i64::from(weight)));
     }
@@ -925,6 +938,162 @@ mod tests {
         assert!(
             dns_check_record(&mut Canned(msg), "checkdnsrr", b"example.com", Some(b"a")).unwrap()
         );
+    }
+
+    fn records(msg: Vec<u8>) -> String {
+        let mut ctx = CollectingContext::new();
+        let r = dns_get_record(
+            &mut Canned(msg),
+            b"example.com",
+            DNS_ANY,
+            false,
+            false,
+            false,
+            &mut ctx,
+        )
+        .unwrap();
+        dump(&r.value)
+    }
+
+    /// GH-25968: an A record with less than four bytes of data is
+    /// malformed. Its address is not made up from the bytes of the record
+    /// after it, the record is not returned partly built, and the parsing
+    /// of the answer stops there.
+    #[test]
+    fn a_short_a_record_is_dropped_and_ends_the_answer() {
+        let good = records(response(
+            "example.com",
+            &[(1, vec![9, 9, 9, 9]), (1, vec![1, 2, 3, 4])],
+        ));
+        assert!(good.contains("'ip' => '9.9.9.9'") && good.contains("'ip' => '1.2.3.4'"));
+
+        let s = records(response(
+            "example.com",
+            &[(1, vec![9, 9, 9, 9]), (1, vec![9]), (1, vec![1, 2, 3, 4])],
+        ));
+        assert_eq!(s.matches("'host' => 'example.com'").count(), 1, "{s}");
+        assert!(s.contains("'ip' => '9.9.9.9'"), "{s}");
+        assert!(!s.contains("'ip' => '9.192.12.0'"), "{s}");
+        assert!(!s.contains("1.2.3.4"), "{s}");
+    }
+
+    /// A record cut short is dropped whole (GH-25282): no entry with only
+    /// `host`, `class` and `ttl`, or with half of its fields.
+    #[test]
+    fn a_truncated_record_is_not_returned_partly_built() {
+        // SOA: both names, then only 8 of the 20 bytes of numbers. The
+        // record is the last one, so the numbers run past the message.
+        let mut soa = vec![2, b'n', b's', 0xc0, 12, 2, b'h', b'm', 0xc0, 12];
+        soa.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 2]);
+        let s = records(response("example.com", &[(1, vec![9, 9, 9, 9]), (6, soa)]));
+        assert_eq!(s.matches("'host' => 'example.com'").count(), 1, "{s}");
+        assert!(
+            !s.contains("'type' => 'SOA'") && !s.contains("mname"),
+            "{s}"
+        );
+
+        // HINFO whose second string claims more bytes than the message has.
+        let hinfo = vec![3, b'c', b'p', b'u', 9, b'o', b's'];
+        let s = records(response(
+            "example.com",
+            &[(1, vec![9, 9, 9, 9]), (13, hinfo)],
+        ));
+        assert_eq!(s.matches("'host' => 'example.com'").count(), 1, "{s}");
+        assert!(!s.contains("HINFO") && !s.contains("'cpu'"), "{s}");
+
+        // MX whose exchange is not a name.
+        let s = records(response(
+            "example.com",
+            &[(1, vec![9, 9, 9, 9]), (15, vec![0, 10, 0x40, 1])],
+        ));
+        assert_eq!(s.matches("'host' => 'example.com'").count(), 1, "{s}");
+        assert!(!s.contains("'pri'"), "{s}");
+    }
+
+    /// The partial short of an A6 prefix is read only when the message has
+    /// it (GH-22201).
+    #[test]
+    fn an_a6_record_cut_before_its_partial_short_is_dropped() {
+        // Prefix length 9: one partial short, then seven shorts.
+        let mut whole = vec![9, 0x12];
+        for g in 2..=8u16 {
+            whole.extend_from_slice(&g.to_be_bytes());
+        }
+        let s = records(response("example.com", &[(38, whole)]));
+        assert!(
+            s.contains("'type' => 'A6'") && s.contains("'masklen' => 9"),
+            "{s}"
+        );
+        assert!(s.contains("'ipv6' => '2:3:4:5:6:7:8'"), "{s}");
+
+        // Only the prefix length is left of the message.
+        let mut msg = response("example.com", &[(38, vec![9, 0x12])]);
+        msg.pop();
+        let at = msg.len() - 1 - 2;
+        msg[at..at + 2].copy_from_slice(&1u16.to_be_bytes());
+        let s = records(msg);
+        assert!(!s.contains("A6") && !s.contains("masklen"), "{s}");
+        assert_eq!(s, "array (\n)");
+    }
+
+    /// An MX exchange is read from the record's own data, and the next
+    /// record starts where that data ends.
+    #[test]
+    fn an_mx_exchange_does_not_run_past_its_record() {
+        let mx = |pri: u8, label: &[u8]| {
+            let mut v = vec![0, pri, u8::try_from(label.len()).unwrap()];
+            v.extend_from_slice(label);
+            v.extend_from_slice(&[0xc0, 12]);
+            v
+        };
+        // Two well-formed records, the first with a byte of padding after
+        // the name: the second one is still found.
+        let mut padded = mx(10, b"mx1");
+        padded.push(0xff);
+        let msg = response("example.com", &[(15, padded), (15, mx(20, b"mx2"))]);
+        let (ok, hosts, weights) = dns_get_mx(&mut Canned(msg), "getmxrr", b"example.com").unwrap();
+        assert!(ok);
+        assert_eq!(
+            dump(&Value::Array(hosts)),
+            "array (\n  0 => 'mx1.example.com',\n  1 => 'mx2.example.com',\n)"
+        );
+        assert_eq!(
+            dump(&Value::Array(weights)),
+            "array (\n  0 => 10,\n  1 => 20,\n)"
+        );
+
+        // The name goes on after the record's data: the call fails, with
+        // what the records before it gave.
+        let mut cut = mx(30, b"mx3");
+        cut.truncate(cut.len() - 2);
+        let msg = response(
+            "example.com",
+            &[(15, mx(10, b"mx1")), (15, cut), (15, mx(20, b"mx2"))],
+        );
+        let (ok, hosts, weights) = dns_get_mx(&mut Canned(msg), "getmxrr", b"example.com").unwrap();
+        assert!(!ok);
+        assert_eq!(
+            dump(&Value::Array(hosts)),
+            "array (\n  0 => 'mx1.example.com',\n)"
+        );
+        assert_eq!(dump(&Value::Array(weights)), "array (\n  0 => 10,\n)");
+
+        // A record without room for the preference, and one whose data
+        // ends after the message.
+        for rdata in [vec![0u8], Vec::new()] {
+            let msg = response("example.com", &[(15, rdata)]);
+            let (ok, hosts, _) = dns_get_mx(&mut Canned(msg), "getmxrr", b"example.com").unwrap();
+            assert!(!ok && hosts.is_empty());
+        }
+        let mut msg = response("example.com", &[(15, mx(10, b"mx1"))]);
+        msg.truncate(msg.len() - 1);
+        let (ok, hosts, _) = dns_get_mx(&mut Canned(msg), "getmxrr", b"example.com").unwrap();
+        assert!(!ok && hosts.is_empty());
+        // The fixed part of a record that the message does not hold.
+        let mut msg = response("example.com", &[(15, mx(10, b"mx1"))]);
+        msg.truncate(msg.len() - 9 - 4);
+        let (ok, hosts, _) = dns_get_mx(&mut Canned(msg), "getmxrr", b"example.com").unwrap();
+        assert!(!ok && hosts.is_empty());
     }
 
     #[test]

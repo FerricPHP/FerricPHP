@@ -1154,6 +1154,9 @@ impl Stream {
                 SEEK_CUR => {
                     offset = self.position.saturating_add(offset);
                     whence = SEEK_SET;
+                    if offset < 0 {
+                        return -1;
+                    }
                 }
                 SEEK_SET if offset < 0 => return -1,
                 _ => {}

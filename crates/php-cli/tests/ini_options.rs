@@ -28,7 +28,8 @@ fn ri_main_prints_core_configuration() {
     assert!(s.contains("display_errors => STDERR => STDERR\n"));
     assert!(s.contains("html_errors => Off => Off\n"));
     assert!(s.contains("memory_limit => 1G => 1G\n"));
-    assert!(!s.contains("default_socket_timeout"));
+    // main/main.c registers it on php-src master (PHP 8.5: ext/standard).
+    assert!(s.contains("default_socket_timeout => 60 => 60\n"));
     assert!(!s.contains("date.timezone"));
 }
 
@@ -119,9 +120,74 @@ fn ini_directives_belong_to_their_extensions() {
         String::from_utf8(output.stdout).unwrap(),
         "bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n\
          assert.active,assert.bail,assert.callback,assert.exception,assert.warning,\
-         auto_detect_line_endings,default_socket_timeout,from,session.trans_sid_hosts,\
+         from,session.trans_sid_hosts,\
          session.trans_sid_tags,unserialize_max_depth,url_rewriter.hosts,\
          url_rewriter.tags,user_agent\nbool(true)\nbool(true)\n"
+    );
+}
+
+#[test]
+fn zend_signals_are_gone() {
+    // php-src master removed Zend Signals (GH-25627): no `zend.signal_check`
+    // directive and no "Zend Signal Handling" row in `phpinfo()`. (PHP 8.5
+    // has both.)
+    let output = php(&[
+        "-r",
+        "var_dump(ini_get('zend.signal_check'), \
+         array_key_exists('zend.signal_check', ini_get_all())); \
+         ob_start(); phpinfo(INFO_GENERAL); $info = ob_get_clean(); \
+         var_dump(str_contains($info, 'Zend Signal Handling')); \
+         preg_match('/^Thread Safety => .*\\n(?:Thread API => .*\\n)?(.*) => /m', $info, $m); \
+         echo $m[1], \"\\n\";",
+    ]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "bool(false)\nbool(false)\nbool(false)\nZend Memory Manager\n"
+    );
+}
+
+#[test]
+fn phpinfo_api_numbers_are_masters() {
+    // main/php.h `PHP_API_VERSION`, Zend/zend_modules.h `ZEND_MODULE_API_NO`,
+    // Zend/zend_extensions.h `ZEND_EXTENSION_API_NO` and the two build ids
+    // (`"API" <number> ZEND_BUILD_TS ...`), as `php_print_info` prints them.
+    let output = php(&[
+        "-r",
+        "ob_start(); phpinfo(INFO_GENERAL); $info = ob_get_clean(); \
+         foreach (['PHP API', 'PHP Extension', 'Zend Extension', 'Zend Extension Build', \
+         'PHP Extension Build'] as $row) { \
+         preg_match('/^' . $row . ' => (.*)$/m', $info, $m); echo $row, ' => ', $m[1], \"\\n\"; }",
+    ]);
+    assert!(output.status.success());
+    let ts = if cfg!(feature = "zts") { "TS" } else { "NTS" };
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "PHP API => 20261113\nPHP Extension => 20261113\nZend Extension => 420261113\n\
+             Zend Extension Build => API420261113,{ts}\nPHP Extension Build => API20261113,{ts}\n"
+        )
+    );
+}
+
+#[test]
+fn stream_directives_of_main_belong_to_core() {
+    // php-src master registers default_socket_timeout and
+    // auto_detect_line_endings in main/main.c (PHP 8.5 has them in
+    // ext/standard/file.c, next to user_agent, which stays there).
+    let output = php(&[
+        "-r",
+        "$core = (new ReflectionExtension('Core'))->getINIEntries(); \
+         $std = (new ReflectionExtension('standard'))->getINIEntries(); \
+         foreach (['default_socket_timeout', 'auto_detect_line_endings', 'user_agent'] as $k) { \
+         echo $k, ':', (int) array_key_exists($k, $core), (int) array_key_exists($k, $std), \
+         (int) array_key_exists($k, ini_get_all('standard')), \
+         (int) array_key_exists($k, ini_get_all('core')), \"\\n\"; }",
+    ]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "default_socket_timeout:1001\nauto_detect_line_endings:1001\nuser_agent:0111\n"
     );
 }
 
@@ -143,8 +209,6 @@ fn ri_standard_lists_directives_in_registration_order() {
             "unserialize_max_depth",
             "user_agent",
             "from",
-            "default_socket_timeout",
-            "auto_detect_line_endings",
             "assert.active",
             "assert.bail",
             "assert.warning",

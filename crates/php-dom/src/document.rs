@@ -133,7 +133,10 @@ fn fixup_name_and_content_outer(src: *mut ffi::xmlDoc, dst: *mut ffi::xmlDoc, no
             }
         }
     }
-    if node.is_element() || node.t() == ffi::XML_ATTRIBUTE_NODE {
+    if node.is_element()
+        || node.t() == ffi::XML_ATTRIBUTE_NODE
+        || node.t() == ffi::XML_DOCUMENT_FRAG_NODE
+    {
         for c in node.child_iter() {
             fixup_name_and_content_outer(src, dst, c);
         }
@@ -160,7 +163,14 @@ pub(crate) fn adopt_node_raw(
             tree::unlink(nodep);
             crate::node::set_tree_doc(nodep, new_document);
             if let Some(pd) = new_doc_ref.and_then(|d| d.private_data()) {
-                crate::ns::reconcile_modern(&mut pd.mapper.borrow_mut(), nodep);
+                let mut mapper = pd.mapper.borrow_mut();
+                if nodep.t() == ffi::XML_DOCUMENT_FRAG_NODE {
+                    for c in nodep.child_iter() {
+                        crate::ns::reconcile_modern(&mut mapper, c);
+                    }
+                } else {
+                    crate::ns::reconcile_modern(&mut mapper, nodep);
+                }
             }
         } else {
             // SAFETY: live node and documents.
@@ -779,6 +789,9 @@ impl Node {
                 | ffi::XML_DOCUMENT_TYPE_NODE
                 | ffi::XML_DTD_NODE
                 | ffi::XML_ENTITY_NODE
+                | ffi::XML_ELEMENT_DECL
+                | ffi::XML_ATTRIBUTE_DECL
+                | ffi::XML_ENTITY_DECL
                 | ffi::XML_NOTATION_NODE
         ) {
             return Err(throw(
@@ -786,6 +799,7 @@ impl Node {
                 node.doc_ref().is_none_or(|d| d.strict()),
             ));
         }
+        node.check_writable()?;
         let docp = self.doc_node()?;
         if !adopt_node_raw(nodep, self.doc_ref().as_ref(), docp.as_doc()) {
             if self.is_modern() {
@@ -799,6 +813,7 @@ impl Node {
     /// `normalizeDocument()`.
     pub fn normalize_document(&self) -> DomResult<()> {
         let d = self.doc_node()?;
+        self.check_writable()?;
         let _scope = crate::stack::StackScope::enter();
         crate::node::normalize_legacy(d);
         crate::stack::take_error().map_or(Ok(()), Err)
@@ -969,6 +984,7 @@ impl Node {
             return Ok(None);
         }
         let docp = self.doc_node()?;
+        self.check_writable()?;
         strip_xinclude_fallback_references(docp);
         #[allow(clippy::cast_possible_truncation)]
         let flags = flags as i32 | ffi::XML_PARSE_NOXINCNODE;

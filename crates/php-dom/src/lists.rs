@@ -474,7 +474,7 @@ impl ObjMap {
                     item = i.next();
                     rel -= 1;
                 }
-                Ok(self.finish_item(item, index))
+                self.finish_item(item, index)
             }
             MapKind::ChildElements => {
                 if index < 0 {
@@ -510,7 +510,7 @@ impl ObjMap {
                     rel -= 1;
                 }
                 let item = item.filter(|i| i.is_element());
-                Ok(self.finish_item(item, index))
+                self.finish_item(item, index)
             }
             MapKind::ByTagName {
                 ns,
@@ -532,7 +532,7 @@ impl ObjMap {
                     &mut count,
                     rel,
                 );
-                Ok(self.finish_item(item, index))
+                self.finish_item(item, index)
             }
             MapKind::ByClassName { classes } => {
                 if index < 0 {
@@ -563,17 +563,19 @@ impl ObjMap {
                     item = c;
                     rel -= 1;
                 }
-                Ok(self.finish_item(item, index))
+                self.finish_item(item, index)
             }
             MapKind::NodeSet(_) | MapKind::Noop => Ok(None),
         }
     }
 
-    fn finish_item(&self, item: Option<N>, index: i64) -> Option<Node> {
-        let n = item?;
-        let obj = Node::wrap(n);
+    fn finish_item(&self, item: Option<N>, index: i64) -> DomResult<Option<Node>> {
+        let Some(n) = item else {
+            return Ok(None);
+        };
+        let obj = Node::try_wrap(n)?;
         self.cache_obj(&obj, n, index);
-        Some(obj)
+        Ok(Some(obj))
     }
 
     /// `handler->get_ns_named_item`.
@@ -935,7 +937,10 @@ impl CollectionIter {
             let legacy_linked = !cur.is_modern()
                 && matches!(self.map.kind, MapKind::Attributes | MapKind::ChildNodes);
             if legacy_linked {
-                self.current = n.next().map(Node::wrap);
+                self.current = match n.next() {
+                    Some(nx) => Some(Node::try_wrap(nx)?),
+                    None => None,
+                };
             } else {
                 self.current = self.map.item(self.index)?;
             }

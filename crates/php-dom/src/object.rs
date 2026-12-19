@@ -110,6 +110,8 @@ pub struct DocInner {
     /// XSL): the `xmlDoc` is then owned through this handle and freed when
     /// the last holder of either model is gone.
     pub(crate) shared: RefCell<Option<php_libxml::tree::SharedDocument>>,
+    /// Number of active `XPath` evaluations marking this document read-only.
+    pub(crate) read_only_depth: Cell<u32>,
 }
 
 impl std::fmt::Debug for DocInner {
@@ -169,6 +171,7 @@ impl DocInner {
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             handlers: Cell::new(Handlers::Default),
             shared: RefCell::new(None),
+            read_only_depth: Cell::new(0),
         });
         DOCS.with(|d| d.borrow_mut().insert(doc as usize, Rc::downgrade(&inner)));
         inner
@@ -348,6 +351,8 @@ pub struct NodeInner {
     pub(crate) ns_parent: RefCell<Option<Node>>,
     pub(crate) extra: RefCell<NodeExtra>,
     host: RefCell<Option<Box<dyn Any>>>,
+    /// Number of active `XPath` evaluations pinning this detached tree root.
+    pub(crate) read_only_depth: Cell<u32>,
 }
 
 impl std::fmt::Debug for NodeInner {
@@ -407,6 +412,23 @@ impl Node {
         Self::wrap_with_doc(n, doc)
     }
 
+    /// `php_dom_create_object` that rejects unsupported libxml2 node types
+    /// with `Error("Unsupported node type: <type>")`.
+    pub(crate) fn try_wrap(n: N) -> crate::error::DomResult<Node> {
+        if let Some(existing) = Node::existing(n) {
+            return Ok(existing);
+        }
+        let doc = DocInner::lookup(n.doc_ptr());
+        let modern = doc.as_ref().is_some_and(|d| d.is_modern());
+        if crate::classes::builtin_class(n, modern).is_none() {
+            return Err(crate::error::DomError::Error(format!(
+                "Unsupported node type: {}",
+                n.t()
+            )));
+        }
+        Ok(Self::wrap_with_doc(n, doc))
+    }
+
     /// Creates a handle with an explicit document reference
     /// (`php_dom_instantiate_object_helper`).
     pub(crate) fn wrap_with_doc(n: N, doc: Option<DocRef>) -> Node {
@@ -425,6 +447,7 @@ impl Node {
             ns_parent: RefCell::new(None),
             extra: RefCell::new(NodeExtra::default()),
             host: RefCell::new(None),
+            read_only_depth: Cell::new(0),
         });
         n.set_private(Rc::as_ptr(&inner).cast_mut().cast::<c_void>());
         Node(inner)
@@ -461,6 +484,7 @@ impl Node {
             ns_parent: RefCell::new(None),
             extra: RefCell::new(NodeExtra::default()),
             host: RefCell::new(None),
+            read_only_depth: Cell::new(0),
         }))
     }
 
@@ -581,6 +605,23 @@ impl Node {
     /// `DOM_GET_OBJ`: the node, or "Couldn't fetch".
     pub(crate) fn node(&self) -> crate::error::DomResult<N> {
         self.n().ok_or(crate::error::DomError::CouldntFetch)
+    }
+
+    /// Whether this node's tree is currently read-only due to an active `XPath`
+    /// evaluation (`php_libxml_is_node_read_only`).
+    pub fn is_read_only(&self) -> bool {
+        self.n()
+            .is_some_and(|n| is_node_read_only_raw(self.doc_ref().as_ref(), n))
+    }
+
+    /// `dom_throw_if_node_read_only`: fails with `NO_MODIFICATION_ALLOWED_ERR`
+    /// (or emits a warning and returns `DomError::Silent` when
+    /// `strictErrorChecking` is false) if this node's tree is read-only.
+    pub fn check_writable(&self) -> crate::error::DomResult<()> {
+        if let Some(n) = self.n() {
+            check_node_writable(self.doc_ref().as_ref(), n)?;
+        }
+        Ok(())
     }
 
     /// For a `DOMNameSpaceNode`: the element handle the declaration belongs
@@ -792,6 +833,11 @@ pub(crate) fn node_free(n: N) {
             }
             ffi::XML_DTD_NODE => {
                 let dtd = n.dtd();
+                if !dtd.doc.is_null() {
+                    if let Some(doc) = N::from_doc(dtd.doc) {
+                        sync_entity_references(doc);
+                    }
+                }
                 if dtd._private.is_null() {
                     if !dtd.entities.is_null() {
                         ffi::xmlHashScan(dtd.entities, Some(unlink_entity_scanner), dtd.entities);
@@ -821,6 +867,122 @@ pub(crate) fn node_free(n: N) {
                 ffi::xmlFreeNode(n.p());
             }
             _ => ffi::xmlFreeNode(n.p()),
+        }
+    }
+}
+
+/// Error message for modifying a node pinned by an active `XPath` evaluation or
+/// XSLT transformation (`php_dom_throw_read_only_node_error`).
+pub const READ_ONLY_NODE_MESSAGE: &str =
+    "Cannot modify a node while an XPath evaluation or XSLT transformation that uses it is in progress";
+
+/// `php_libxml_is_tree_read_only`.
+pub(crate) fn is_tree_read_only(doc: Option<&DocRef>, mut n: N) -> bool {
+    while let Some(p) = n.parent() {
+        n = p;
+    }
+    if n.is_doc() {
+        if let Some(d) = doc {
+            return d.read_only_depth.get() > 0;
+        }
+        return DocInner::lookup(n.as_doc()).is_some_and(|d| d.read_only_depth.get() > 0);
+    }
+    Node::existing(n).is_some_and(|root| root.0.read_only_depth.get() > 0)
+}
+
+/// `php_libxml_is_node_read_only`.
+pub(crate) fn is_node_read_only_raw(doc: Option<&DocRef>, n: N) -> bool {
+    if let Some(d) = doc {
+        if d.read_only_depth.get() == 0 {
+            return false;
+        }
+    }
+    is_tree_read_only(doc, n)
+}
+
+/// `dom_throw_if_node_read_only`.
+pub(crate) fn check_node_writable(doc: Option<&DocRef>, n: N) -> crate::error::DomResult<()> {
+    if is_node_read_only_raw(doc, n) {
+        let strict = doc.is_none_or(|d| d.strict());
+        return Err(crate::error::throw_msg(
+            crate::error::DomExceptionCode::NoModificationAllowed,
+            READ_ONLY_NODE_MESSAGE,
+            strict,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the raw libxml2 `xmlDoc*` is currently marked read-only by an
+/// active `XPath` evaluation. Exposed for cross-crate consumers (`php-ext-xsl`,
+/// `php-ext-simplexml`).
+pub fn is_raw_doc_read_only(doc: *mut c_void) -> bool {
+    DocInner::lookup(doc.cast()).is_some_and(|d| d.read_only_depth.get() > 0)
+}
+
+/// `php_libxml_is_node_read_only` for a node another extension's object
+/// refers to (`SimpleXMLElement`): `doc` is the raw `xmlDoc*` the object
+/// holds (`sxe->document`) and `node` its raw `xmlNode*`, NULL for none.
+///
+/// A document DOM never wrapped has no evaluation in progress: only DOM's
+/// `XPath` and XSLT mark a tree read-only.
+pub fn is_raw_node_read_only(doc: *mut c_void, node: *mut c_void) -> bool {
+    let (Some(n), Some(doc)) = (N::new(node.cast()), DocInner::lookup(doc.cast())) else {
+        return false;
+    };
+    is_node_read_only_raw(Some(&doc), n)
+}
+
+/// `php_libxml_sync_entity_reference`: refreshes one entity reference node
+/// against the document's remaining entity declarations.
+unsafe fn sync_entity_reference(doc: *mut ffi::xmlDoc, reference: N) {
+    // SAFETY: live document and entity reference node.
+    unsafe {
+        let entity = ffi::xmlGetDocEntity(doc, (*reference.p()).name);
+        let ep = entity.cast::<ffi::xmlNode>();
+        (*reference.p()).children = ep;
+        (*reference.p()).last = ep;
+        (*reference.p()).content = if entity.is_null() {
+            ptr::null_mut()
+        } else {
+            (*entity).content
+        };
+    }
+}
+
+/// `php_libxml_sync_entity_references`: refreshes all entity references in the
+/// document tree before freeing a detached DTD so they cannot dangle into it.
+unsafe fn sync_entity_references(doc: N) {
+    let docp = doc.as_doc();
+    let mut cur = doc.children();
+    while let Some(node) = cur {
+        if node.t() == ffi::XML_ENTITY_REF_NODE {
+            // SAFETY: live document and entity reference node.
+            unsafe { sync_entity_reference(docp, node) };
+        } else if node.t() == ffi::XML_ELEMENT_NODE {
+            for attr in node.attr_iter() {
+                for child in attr.child_iter() {
+                    if child.t() == ffi::XML_ENTITY_REF_NODE {
+                        // SAFETY: live document and entity reference node.
+                        unsafe { sync_entity_reference(docp, child) };
+                    }
+                }
+            }
+            if let Some(child) = node.children() {
+                cur = Some(child);
+                continue;
+            }
+        }
+        let mut n = node;
+        loop {
+            if let Some(next) = n.next() {
+                cur = Some(next);
+                break;
+            }
+            match n.parent() {
+                Some(p) if p != doc => n = p,
+                _ => return,
+            }
         }
     }
 }
@@ -918,6 +1080,13 @@ pub(crate) fn free_resource(n: N) {
                 return;
             }
             if n.parent().is_none() || t == ffi::XML_NAMESPACE_DECL {
+                if t == ffi::XML_ATTRIBUTE_NODE
+                    && !n.doc_ptr().is_null()
+                    && n.atype() == ffi::XML_ATTRIBUTE_ID
+                {
+                    // SAFETY: live attribute of a live document.
+                    unsafe { ffi::xmlRemoveID(n.doc_ptr(), n.attr()) };
+                }
                 free_list(n.children());
                 if t == ffi::XML_ELEMENT_NODE {
                     free_list(n.properties());

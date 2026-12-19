@@ -411,10 +411,8 @@ impl QprintEncode {
         let mut lb_ptr = self.lb_ptr;
         let mut lb_cnt = self.lb_cnt;
 
-        let Some(input) = input else {
-            return ConvErr::Success;
-        };
-        let s: &[u8] = input;
+        let flush = input.is_none();
+        let s: &[u8] = input.as_deref().copied().unwrap_or(&[]);
         let mut ps = 0usize;
         let mut icnt = s.len();
         let mut trail_ws: u32 = 0;
@@ -461,7 +459,7 @@ impl QprintEncode {
                 }
             }
 
-            if lb_ptr >= lb_cnt && icnt == 0 {
+            if icnt == 0 && (lb_ptr >= lb_cnt || !flush) {
                 break;
             }
 
@@ -487,8 +485,8 @@ impl QprintEncode {
                         let mut lb_cnt2 = 0usize;
                         let mut ps2 = ps;
                         trail_ws = 1;
-                        let mut j = icnt.wrapping_sub(1);
-                        while j > 0 && ps2 < s.len() {
+                        let mut j = icnt;
+                        while j > 1 && ps2 < s.len() {
                             let ch = s[ps2];
                             if ch == lb_at(lb_cnt2) {
                                 lb_cnt2 += 1;
@@ -549,7 +547,12 @@ impl QprintEncode {
             }
         }
 
-        *input = &s[ps..];
+        if let Some(input) = input {
+            *input = &s[ps..];
+        } else if err == ConvErr::Success {
+            lb_ptr = 0;
+            lb_cnt = 0;
+        }
         self.line_ccnt = line_ccnt;
         self.lb_ptr = lb_ptr;
         self.lb_cnt = lb_cnt;

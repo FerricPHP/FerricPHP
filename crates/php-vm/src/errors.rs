@@ -90,6 +90,42 @@ fn is_fatal(l: i64) -> bool {
     matches!(l, 1 | 4 | 16 | 64 | 256 | 4096)
 }
 
+/// Which of `php_error_cb`'s paths a report takes: C folds these into the
+/// `type` it passes (`E_DONT_BAIL`) and into who raised the error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ErrorCbKind {
+    /// `zend_error`: recorded and displayed; a fatal one bails out.
+    Report,
+    /// `E_DONT_BAIL` (`zend_exception_error`): recorded and displayed, and
+    /// the request goes on to its shutdown with its destructors.
+    DontBail,
+    /// A compile error (`zend_error_noreturn(E_COMPILE_ERROR, ...)`, or the
+    /// `E_PARSE` a `ParseError` stands for): recorded and displayed, the
+    /// bailout made by the code that was compiling.
+    Compile,
+}
+
+/// One call of `zend_error_cb`: what a handler installed in its place
+/// ([`Vm::error_cb`]) is given, and what it hands to [`Vm::php_error_cb`]
+/// to have the original handler run.
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorCbCall<'a> {
+    /// The error's `E_*` level.
+    pub level: i64,
+    /// Its message.
+    pub message: &'a [u8],
+    /// The file it is reported in.
+    pub file: &'a ZStr,
+    /// The line it is reported on.
+    pub line: u32,
+    kind: ErrorCbKind,
+}
+
+/// `zend_error_cb` as an extension replaces it at startup (ext/soap's
+/// `soap_error_handler`, which keeps `old_error_handler` to call:
+/// [`Vm::php_error_cb`] here).
+pub type ErrorCb = fn(&mut Vm, &ErrorCbCall<'_>) -> VmResult<()>;
+
 impl Vm {
     /// The file and line of the currently executing user code ("Unknown"
     /// on line 0 when none is: `php_error_cb`'s).
@@ -614,27 +650,104 @@ impl Vm {
                 }
             }
         }
-        // `php_error_cb`: a repeated error is neither stored nor shown.
-        if !self.is_repeated_error(msg, file, line) {
-            self.last_error = Some(LastError {
-                level,
-                message: msg.to_vec(),
-                file: file.clone(),
-                line,
-            });
-            if self.error_reporting & level != 0
-                || level & (level::CORE_ERROR | level::CORE_WARNING) != 0
-            {
-                self.error_msg_html_ready = html_ready;
-                self.display_error(level, msg, file, line);
-                self.error_msg_html_ready = false;
-            }
+        // `zend_error_cb(orig_type, error_filename, error_lineno, message)`.
+        self.error_msg_html_ready = html_ready;
+        self.zend_error_cb(&ErrorCbCall {
+            level,
+            message: msg,
+            file,
+            line,
+            kind: ErrorCbKind::Report,
+        })
+    }
+
+    /// `zend_error_cb`: the handler an extension installed in its place
+    /// ([`Vm::error_cb`]), else [`Vm::php_error_cb`].
+    fn zend_error_cb(&mut self, call: &ErrorCbCall<'_>) -> VmResult<()> {
+        match self.error_cb {
+            Some(cb) => cb(self, call),
+            None => self.php_error_cb(call),
         }
-        if is_fatal(level) {
-            self.exit_status = 255;
-            self.bailouts += 1;
-            object::set_destructors_enabled(false);
-            return Err(Throw::Fatal);
+    }
+
+    /// `php_error_cb` (`main/main.c`), the engine's own `zend_error_cb`:
+    /// the error is recorded for `error_get_last()` and displayed or
+    /// logged, and a fatal one bails out (`Err(Throw::Fatal)`, unless it
+    /// was raised with `E_DONT_BAIL` or by the compiler, whose callers end
+    /// the request themselves). What a handler installed as
+    /// [`Vm::error_cb`] calls for the original behaviour
+    /// (`old_error_handler` in ext/soap).
+    ///
+    /// # Errors
+    /// The bailout of a fatal error, or the throw an output handler left
+    /// pending while the error was displayed.
+    pub fn php_error_cb(&mut self, call: &ErrorCbCall<'_>) -> VmResult<()> {
+        let ErrorCbCall {
+            level,
+            message: msg,
+            file,
+            line,
+            kind,
+        } = *call;
+        // (A message composed as HTML applies to this report only.)
+        let html_ready = std::mem::take(&mut self.error_msg_html_ready);
+        match kind {
+            ErrorCbKind::Report => {
+                // A repeated error is neither stored nor shown.
+                if !self.is_repeated_error(msg, file, line) {
+                    self.last_error = Some(LastError {
+                        level,
+                        message: msg.to_vec(),
+                        file: file.clone(),
+                        line,
+                    });
+                    if self.error_reporting & level != 0
+                        || level & (level::CORE_ERROR | level::CORE_WARNING) != 0
+                    {
+                        self.error_msg_html_ready = html_ready;
+                        self.display_error(level, msg, file, line);
+                        self.error_msg_html_ready = false;
+                    }
+                }
+                if is_fatal(level) {
+                    self.exit_status = 255;
+                    self.bailouts += 1;
+                    object::set_destructors_enabled(false);
+                    return Err(Throw::Fatal);
+                }
+                if let Some(t) = self.pending_throw.take() {
+                    return Err(t);
+                }
+            }
+            ErrorCbKind::DontBail => {
+                self.last_error = Some(LastError {
+                    level,
+                    message: msg.to_vec(),
+                    file: file.clone(),
+                    line,
+                });
+                if self.error_reporting & level != 0 {
+                    self.display_error(level, msg, file, line);
+                }
+                if level == level::ERROR {
+                    self.exit_status = 255;
+                    self.bailouts += 1;
+                }
+            }
+            ErrorCbKind::Compile => {
+                self.last_error = Some(LastError {
+                    level,
+                    message: msg.to_vec(),
+                    file: file.clone(),
+                    line,
+                });
+                if self.error_reporting & level != 0 {
+                    self.display_error(level, msg, file, line);
+                }
+                self.exit_status = 255;
+                self.bailouts += 1;
+                object::set_destructors_enabled(false);
+            }
         }
         Ok(())
     }
@@ -785,7 +898,7 @@ impl Vm {
                 }
             }
         };
-        let Some(to_stderr) = display else {
+        let Some(to_stderr) = display.filter(|_| !self.display_errors_off) else {
             return;
         };
         if self.ini.get_bool("xmlrpc_errors") {
@@ -915,19 +1028,15 @@ impl Vm {
     /// destructors at shutdown after an uncaught exception. An `E_ERROR`
     /// sets the exit status.
     fn error_cb_dont_bail(&mut self, level: i64, msg: &[u8], file: &ZStr, line: u32) {
-        self.last_error = Some(LastError {
+        // (The bailout of a handler installed in `zend_error_cb`'s place
+        // ends nothing more here: the callers are ending the request.)
+        let _ = self.zend_error_cb(&ErrorCbCall {
             level,
-            message: msg.to_vec(),
-            file: file.clone(),
+            message: msg,
+            file,
             line,
+            kind: ErrorCbKind::DontBail,
         });
-        if self.error_reporting & level != 0 {
-            self.display_error(level, msg, file, line);
-        }
-        if level == level::ERROR {
-            self.exit_status = 255;
-            self.bailouts += 1;
-        }
     }
 
     /// Reports a compile error: an `E_COMPILE_ERROR` raised with
@@ -948,18 +1057,14 @@ impl Vm {
     /// Records and displays a compile error and bails out (destructors
     /// are disabled), without touching the fatal backtrace.
     fn show_compile_error(&mut self, lv: i64, msg: &str, file: &ZStr, line: u32) {
-        self.last_error = Some(LastError {
+        // (The callers bail out themselves.)
+        let _ = self.zend_error_cb(&ErrorCbCall {
             level: lv,
-            message: msg.as_bytes().to_vec(),
-            file: file.clone(),
+            message: msg.as_bytes(),
+            file,
             line,
+            kind: ErrorCbKind::Compile,
         });
-        if self.error_reporting & lv != 0 {
-            self.display_error(lv, msg.as_bytes(), file, line);
-        }
-        self.exit_status = 255;
-        self.bailouts += 1;
-        object::set_destructors_enabled(false);
     }
 
     /// `zend_exception_error` of a `ParseError` or `CompileError`: the

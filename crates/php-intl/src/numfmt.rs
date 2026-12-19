@@ -411,18 +411,30 @@ impl NumberFormatter {
 
     /// `NumberFormatter::getTextAttribute($attr)`.
     pub fn get_text_attribute(&self, attr: i64) -> Result<String> {
+        let attr = i32::try_from(attr).map_err(|_| {
+            Error::intl(
+                UErrorCode::UNSUPPORTED_ERROR,
+                "Error getting attribute value",
+            )
+        })?;
         let v = self
             .fmt
-            .text_attribute(attr_i32(attr))
+            .text_attribute(attr)
             .or_intl("Error getting attribute value")?;
         ustr::from_u16(&v).or_intl("Error converting value to UTF-8")
     }
 
     /// `NumberFormatter::setTextAttribute($attr, $value)`.
     pub fn set_text_attribute(&mut self, attr: i64, value: &[u8]) -> Result<()> {
+        let attr = i32::try_from(attr).map_err(|_| {
+            Error::intl(
+                UErrorCode::UNSUPPORTED_ERROR,
+                "Error setting text attribute",
+            )
+        })?;
         let v = ustr::to_u16(value).or_intl("Error converting attribute value to UTF-16")?;
         self.fmt
-            .set_text_attribute(attr_i32(attr), &v)
+            .set_text_attribute(attr, &v)
             .or_intl("Error setting text attribute")?;
         self.configuration_version += 1;
         Ok(())
@@ -565,5 +577,29 @@ mod tests {
         assert_eq!(dval_to_lval(1e19), -8_446_744_073_709_551_616);
         assert_eq!(dval_to_lval(f64::NAN), 0);
         assert_eq!(c_double_to_i64(1e30), i64::MIN);
+    }
+
+    #[test]
+    fn attribute_out_of_range() {
+        let mut f = nf("en_US", style::DECIMAL);
+        let attr = 1i64 << 32;
+        assert_eq!(
+            f.set_text_attribute(attr, b"X").unwrap_err().intl_code(),
+            UErrorCode::UNSUPPORTED_ERROR
+        );
+        assert_eq!(
+            f.get_text_attribute(attr).unwrap_err().intl_code(),
+            UErrorCode::UNSUPPORTED_ERROR
+        );
+        assert_eq!(
+            f.set_attribute(attr, Number::Int(1))
+                .unwrap_err()
+                .intl_code(),
+            UErrorCode::UNSUPPORTED_ERROR
+        );
+        assert_eq!(
+            f.set_symbol(attr, b";").unwrap_err().intl_code(),
+            UErrorCode::ILLEGAL_ARGUMENT_ERROR
+        );
     }
 }

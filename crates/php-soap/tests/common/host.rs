@@ -240,8 +240,10 @@ pub struct TestHost {
     pub include_override: HashMap<String, String>,
     /// User call depth (simulates the memory limit on runaway recursion).
     pub depth: usize,
-    /// Parameter names of user functions/methods (`func` or `class::method`, lower-case).
-    pub param_names: HashMap<String, Vec<String>>,
+    /// Parameter names and default values of user functions/methods (`func`
+    /// or `class::method`, lower-case), for named arguments; a parameter
+    /// without a default has `null`.
+    pub param_names: HashMap<String, Vec<(String, Value)>>,
     /// Builtin functions of the interpreter.
     pub builtin_hook: Option<fn(&mut TestHost, &str, &[Value]) -> Option<RtResult<Value>>>,
     /// Internal methods of the interpreter.
@@ -528,7 +530,7 @@ impl SoapHost for TestHost {
         let n = String::from_utf8_lossy(name);
         match self.canonical_class(&n) {
             Some(c) => Ok(Some(ZStr::from(c.as_str()))),
-            None => Err(RuntimeError::Error(format!("Class \"{n}\" not found"))),
+            None => Err(RuntimeError::Fatal(format!("Class \"{n}\" not found"))),
         }
     }
 

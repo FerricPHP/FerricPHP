@@ -626,6 +626,35 @@ fn gh19792(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
     Err(vm.throw("Error", "an exception"))
 }
 
+/// `zend_test_set_request_value(int $value): int`: the request-scoped
+/// value replaced, the old one returned (0 in a new request).
+fn set_request_value(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    Ok(Value::Int(crate::state::set_request_value(a.int(0))))
+}
+
+/// `E_FATAL_ERRORS` (`Zend/zend_errors.h`): `E_ERROR`, `E_PARSE`,
+/// `E_CORE_ERROR`, `E_COMPILE_ERROR`, `E_USER_ERROR` and
+/// `E_RECOVERABLE_ERROR`.
+const E_FATAL_ERRORS: i64 = 1 | 4 | 16 | 64 | 256 | 4096;
+
+/// `zend_test_error_unwind(int $error_type, string $error_msg): void` and
+/// its frameless twin: `zend_error_unwind(error_type, "%s", error_msg)`, a
+/// fatal error that ends the request by unwinding instead of by a
+/// `longjmp` (the VM's fatal errors all unwind). An `E_RECOVERABLE_ERROR`
+/// goes to the user error handler first, which may handle it.
+fn error_unwind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let error_type = a.int(0);
+    let msg = a.str(1);
+    if error_type == 0 || error_type & !E_FATAL_ERRORS != 0 {
+        return Err(a.value_error(vm, 1, "must a fatal error type"));
+    }
+    // (`"%s"` of `ZSTR_VAL(error_msg)`: up to its first NUL.)
+    let msg = msg.as_bytes();
+    let msg = &msg[..msg.iter().position(|&b| b == 0).unwrap_or(msg.len())];
+    vm.error_bytes(error_type, msg)?;
+    Ok(Value::Null)
+}
+
 /// `zend_new_singleton_array()`.
 fn singleton_array(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
     Ok(Value::Array(ZArray::new()))
@@ -883,6 +912,18 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     m.function_static("zend_test_opcache_preloading(): bool", opcache_preloading);
     m.function_static("zend_test_gh19792(): void", gh19792);
     m.function_static("zend_new_singleton_array(): array", singleton_array);
+    m.function_static(
+        "zend_test_set_request_value(int $value): int",
+        set_request_value,
+    );
+    m.function_static(
+        "zend_test_error_unwind(int $error_type, string $error_msg): void",
+        error_unwind,
+    );
+    m.function_static(
+        "zend_test_error_unwind_frameless(int $error_type, string $error_msg): void",
+        error_unwind,
+    );
     m.function_static(
         "zend_test_set_local_var(string $name, mixed $value): bool",
         set_local_var,

@@ -889,10 +889,12 @@ fn deserialize_parameters(
     function: Option<&Function>,
 ) -> SoapResult<Vec<Value>> {
     let sdl = ctx.sdl.clone();
+    let mut num = 0;
     if let Some(f) = function {
         let Some(req) = &f.request_params else {
             return Ok(Vec::new());
         };
+        num = req.len();
         let use_names = req.iter().any(|p| {
             p.name
                 .as_deref()
@@ -911,7 +913,6 @@ fn deserialize_parameters(
         }
     }
     let mut out = Vec::new();
-    let mut num = 0;
     if let Some(p) = params {
         num = doc
             .siblings_from(Some(p))

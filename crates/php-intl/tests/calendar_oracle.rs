@@ -280,7 +280,16 @@ fn calendar_matches_php() {
                     ),
                 };
                 let k = IntlCalendar::from_date_time(&dt, loc).expect("fromdt");
-                c.check(ctx, &f(k.get_time().expect("t")), &row[1].show());
+                // php-src master keeps the milliseconds of the DateTime
+                // (1a509e81bb5); the PHP 8.5 of the fixtures drops the .5 s
+                // of "fromdt".
+                let want = if row[0].s() == "fromdt" {
+                    assert_eq!(row[1].show(), "d:1330532055000.0", "fixture of PHP 8.5");
+                    "d:1330532055500.0".to_owned()
+                } else {
+                    row[1].show()
+                };
+                c.check(ctx, &f(k.get_time().expect("t")), &want);
                 c.check(
                     ctx,
                     &format!("s:{}", k.time_zone().expect("tz").id().expect("id")),

@@ -89,12 +89,16 @@ impl StreamOps for GzStreamOps {
         for chunk in buf.chunks(i32::MAX as usize) {
             let n = gz.write(chunk);
             if n == 0 && !chunk.is_empty() {
-                if st.flags & flags::SUPPRESS_ERRORS == 0 {
-                    if let Some(msg) = gz.io_error_report("Write", chunk.len()) {
-                        st.notice(StreamErrorCode::ReadFailed, msg);
+                let (error, _) = gz.error();
+                if error != Z_OK && total == 0 {
+                    if st.flags & flags::SUPPRESS_ERRORS == 0 {
+                        if let Some(msg) = gz.io_error_report("Write", chunk.len()) {
+                            st.notice(StreamErrorCode::ReadFailed, msg);
+                        }
                     }
+                    return Err(OpFailed);
                 }
-                break;
+                return Ok(total);
             }
             total += n;
         }

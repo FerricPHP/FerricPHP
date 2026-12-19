@@ -236,7 +236,9 @@ pub fn err_name(e: &php_intl::Error) -> String {
         Error::ArgumentType { .. } => "s:!TypeError".into(),
         Error::Thrown(_) => "s:!Error".into(),
         Error::ArgumentCount(_) => "s:!ArgumentCountError".into(),
-        Error::IntlException(_) | Error::IntlExceptionInFunction(_) => "s:!IntlException".into(),
+        Error::IntlException(_)
+        | Error::IntlExceptionWithCode(..)
+        | Error::IntlExceptionInFunction(_) => "s:!IntlException".into(),
     }
 }
 

@@ -137,6 +137,7 @@ impl Implementation {
             if !dn.doc_ptr().is_null() {
                 return Err(DomError::dom(C::WrongDocument));
             }
+            d.check_writable()?;
             dt = Some(dn);
         }
         let mut localname = None;
@@ -196,7 +197,11 @@ impl Implementation {
         doctype: Option<&Node>,
     ) -> DomResult<Node> {
         let dt = match doctype {
-            Some(d) => Some(d.node()?),
+            Some(d) => {
+                let dn = d.node()?;
+                d.check_writable()?;
+                Some(dn)
+            }
             None => None,
         };
         let pd = crate::ns::PrivateData::create();

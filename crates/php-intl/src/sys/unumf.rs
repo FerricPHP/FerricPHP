@@ -86,6 +86,15 @@ impl SkeletonFormatter {
             ffi::unumf_formatDecimal(self.0, v.as_ptr().cast(), len32(v), r, st);
         })
     }
+
+    /// `icu::number::NumberFormatter::forSkeleton(...).toSkeleton()` via the
+    /// C++ helper in `csrc/icu_cpp.cpp`.
+    pub fn to_skeleton(skeleton: &[u16]) -> Result<Vec<u16>, UErrorCode> {
+        ffi::fill_u16(|b, c, s| {
+            // SAFETY: skeleton is a live slice; b has `c` UChars.
+            unsafe { ffi::php_intl_number_to_skeleton(skeleton.as_ptr(), len32(skeleton), b, c, s) }
+        })
+    }
 }
 
 impl Drop for SkeletonFormatter {

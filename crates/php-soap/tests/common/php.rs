@@ -1928,11 +1928,27 @@ fn hoist(h: &mut TestHost, prog: &[S]) {
     }
 }
 
+/// The parameters of a user function with their default values: what a call
+/// with named arguments passes for a parameter it skips.
+fn param_defaults(h: &mut TestHost, params: &[Param]) -> Vec<(String, Value)> {
+    params
+        .iter()
+        .map(|p| {
+            let default = match &p.default {
+                Some(e) => {
+                    let mut fr = Frame::global(PathBuf::new());
+                    eval(h, &mut fr, e).unwrap_or_default()
+                }
+                None => Value::Null,
+            };
+            (p.name.clone(), default)
+        })
+        .collect()
+}
+
 fn declare_function(h: &mut TestHost, f: &Rc<Func>) {
-    h.param_names.insert(
-        f.name.to_ascii_lowercase(),
-        f.params.iter().map(|p| p.name.clone()).collect(),
-    );
+    let params = param_defaults(h, &f.params);
+    h.param_names.insert(f.name.to_ascii_lowercase(), params);
     let fr = Rc::clone(f);
     h.add_function(&f.name, move |h, args| {
         call_user(h, &fr, None, None, args, &mut Vec::new())
@@ -1959,13 +1975,14 @@ fn declare_class(h: &mut TestHost, c: &Rc<ClassDecl>) {
     }
     let mut methods: Vec<(String, MethodFn)> = Vec::new();
     for m in &c.methods {
+        let params = param_defaults(h, &m.params);
         h.param_names.insert(
             format!(
                 "{}::{}",
                 c.name.to_ascii_lowercase(),
                 m.name.to_ascii_lowercase()
             ),
-            m.params.iter().map(|p| p.name.clone()).collect(),
+            params,
         );
         // promoted constructor parameters are declared properties
         if m.name.eq_ignore_ascii_case("__construct") {
@@ -2411,7 +2428,7 @@ fn callee_params(h: &TestHost, class: Option<&str>, name: &str) -> Vec<(String, 
             .param_names
             .get(&format!("{}::{lc}", c.to_ascii_lowercase()))
         {
-            return p.iter().map(|n| (n.clone(), Value::Null)).collect();
+            return p.clone();
         }
         if let Some(def) = php_soap::classes::find_class(&c) {
             if let Some(m) = def
@@ -2445,7 +2462,7 @@ fn callee_params(h: &TestHost, class: Option<&str>, name: &str) -> Vec<(String, 
     }
     if class.is_none() {
         if let Some(p) = h.param_names.get(&lc) {
-            return p.iter().map(|n| (n.clone(), Value::Null)).collect();
+            return p.clone();
         }
     }
     Vec::new()
@@ -3806,6 +3823,15 @@ fn builtin(
         },
         "array_values" => match arg(0).into_owned() {
             Owned::Array(x) => Value::Array(ZArray::from_values(x.values().cloned())),
+            _ => Value::Array(ZArray::new()),
+        },
+        // (a list, as the tests pass: no key is preserved)
+        "array_reverse" => match arg(0).into_owned() {
+            Owned::Array(x) => {
+                let mut v: Vec<Value> = x.values().cloned().collect();
+                v.reverse();
+                Value::Array(ZArray::from_values(v))
+            }
             _ => Value::Array(ZArray::new()),
         },
         "array_map" => {

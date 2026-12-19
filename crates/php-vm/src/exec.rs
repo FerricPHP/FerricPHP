@@ -819,6 +819,97 @@ thread_local! {
     /// there even when it is raised at a later interrupt point.
     static OOM_SITE: std::cell::RefCell<Option<(ZStr, u32)>> =
         const { std::cell::RefCell::new(None) };
+
+    /// The VM running `execute_ex` on this thread, null when none is: how
+    /// the allocator's hooks, plain functions called from inside an
+    /// allocation, read `EG(current_execute_data)`.
+    static EXECUTING_VM: std::cell::Cell<*const Vm> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Makes `vm` the VM executing on this thread (see [`executing_location`]);
+/// returns the one it replaces, for [`leave_executor`].
+#[inline]
+pub(crate) fn enter_executor(vm: *const Vm) -> *const Vm {
+    EXECUTING_VM.with(|c| c.replace(vm))
+}
+
+/// Ends [`enter_executor`]: `outer` is what it returned.
+#[inline]
+pub(crate) fn leave_executor(outer: *const Vm) {
+    EXECUTING_VM.with(|c| c.set(outer));
+}
+
+/// `zend_get_executed_filename_ex()` and `zend_get_executed_lineno()` for
+/// code that has no `Vm` at hand (the allocator's hooks): the file of the
+/// innermost user frame on this thread and the line of its saved op, `None`
+/// when no user code executes here.
+///
+/// A frame's saved op is always one of its own ops (`i_init_func_execute_data`
+/// stores the first before the frame becomes current), so the line is the
+/// function's first when the running handler has not saved its op yet, as
+/// php-src's `zend_is_frame_opline` fallback makes it (GH-26073).
+fn executing_location() -> Option<(ZStr, u32)> {
+    let vm = EXECUTING_VM.with(std::cell::Cell::get);
+    if vm.is_null() {
+        return None;
+    }
+    // SAFETY: `execute_ex` keeps the pointer set only while it holds the
+    // VM, on this thread. One field is read through the raw pointer (no
+    // reference to the `Vm`, which the code that is allocating borrows),
+    // then the chain of live frames on C's ops, each a user frame's op
+    // array and saved op or an internal function's.
+    unsafe {
+        let mut ex = (&raw const (*vm).current_execute_data).read();
+        while !ex.is_null() && !crate::zend_execute::is_user_code((*ex).func) {
+            ex = (*ex).prev_execute_data;
+        }
+        (!ex.is_null()).then(|| crate::zend_execute::frame_location(ex))
+    }
+}
+
+/// `zend_mm_delayed_verror`'s `EG(delayed_oom).filename` and `lineno`: the
+/// executing location as a `memory_limit` violation is recorded, which is
+/// where the fatal error is reported however much later it is raised (a
+/// function may have returned by then). Called from `php-memlimit`'s pending
+/// hook, inside the allocation that crossed the limit and before any memory
+/// moved: it takes a reference to the file name and allocates nothing.
+/// With no user code executing the location is left to the raise
+/// (`php_error_cb`'s own, "Unknown" on line 0 when nothing runs).
+pub(crate) fn record_oom_site() {
+    let site = executing_location();
+    // (`try_with`: the hook may run while the thread's locals are torn down.)
+    let _ = OOM_SITE.try_with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            *s = site;
+        }
+    });
+}
+
+/// `zend_mm_unrecoverable_error` for an allocation over the hard limit
+/// (`zend_mm_hard_limit_error`): "Hard memory limit of N bytes exhausted
+/// (tried to allocate M bytes) in FILE on line L" on standard error, the
+/// location that of the user code executing ("Unknown" on line 0 when none
+/// is), the temporary files of the request removed (`zend_on_hard_exit`),
+/// then `_exit(137)`: no unwinding, no output flushed. What a SAPI installs
+/// as `php-memlimit`'s hard-limit handler.
+pub fn hard_memory_limit_exit(e: php_memlimit::HardLimitExceeded) -> ! {
+    use std::io::Write;
+    let msg = match executing_location() {
+        Some((file, line)) => {
+            let mut m = format!("{e} in ").into_bytes();
+            m.extend_from_slice(file.as_bytes());
+            m.extend_from_slice(format!(" on line {line}\n").as_bytes());
+            m
+        }
+        None => format!("{e} in Unknown on line 0\n").into_bytes(),
+    };
+    let mut err = std::io::stderr();
+    let _ = err.write_all(&msg);
+    let _ = err.flush();
+    // SAFETY: `_exit` ends the process at once; nothing here relies on
+    // destructors or atexit handlers (php-src does the same).
+    unsafe { libc::_exit(137) }
 }
 
 impl Vm {
@@ -849,13 +940,20 @@ impl Vm {
             // reported: the output buffers are discarded, unless a handler
             // is running, so the message reaches the SAPI and the buffered
             // output is neither printed nor copied again.
+            let locked = self.output.status() & php_support::output::status::LOCKED != 0;
             self.reporting_oom = true;
-            if self.output.status() & php_support::output::status::LOCKED == 0 {
+            if !locked {
                 php_support::output::discard_all(self);
             }
             let r = self.error_at(crate::errors::level::ERROR, &over.to_string(), &file, line);
             self.reporting_oom = false;
             self.trampoline_entry = None;
+            if locked && self.is_executing() {
+                // Unwind out of the active output handler (like `zend_handle_delayed_oom`
+                // throwing `UnwindExit`) so `handler_op` finishes, clears `running`, and
+                // forwards the buffered output + Fatal error to the SAPI (GH-25304).
+                return Err(Throw::Exit);
+            }
             r?;
         }
         Ok(())

@@ -2,6 +2,13 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Bundled stream filters checked against `/usr/bin/php8.5` output recorded in
 //! `tests/data/filters_oracle.txt` (generator: `tests/data/gen_filters.php`).
+//!
+//! Twenty `convert.quoted-printable-encode` lines are php-src master's
+//! instead, where it differs from PHP 8.5.13 (GH-25956: a line break split
+//! over two writes, and a lone CR at the end of the input, which 8.5.13
+//! drops): the output of master's `php_conv_qprint_encode_convert()` and
+//! `strfilter_convert_append_bucket()`, compiled on their own and run on
+//! the same pieces. A PHP with that fix regenerates them unchanged.
 
 use php_streams::diag;
 use php_streams::filter::standard::register_standard_filters;

@@ -133,9 +133,22 @@ fn take_errors(o: &Obj) -> Vec<IntlError> {
     core::with::<UConverter, _>(o, |c| c.take_errors()).unwrap_or_default()
 }
 
+fn is_converting(o: &Obj) -> bool {
+    DEFAULT_CB.with(|d| d.borrow().iter().any(|(x, _)| x == o))
+}
+
 fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = a.this_obj();
     core::reset_global();
+    if is_converting(&o) {
+        core::errors_set(
+            vm,
+            &o,
+            UErrorCode::INVALID_STATE_ERROR,
+            "Cannot reinitialize converter while conversion is in progress",
+        )?;
+        return Ok(Value::Null);
+    }
     let dest = a.opt(0).map(|v| {
         if let Owned::Str(z) = v.into_owned() {
             text(&z)
@@ -167,6 +180,15 @@ fn reset_obj(o: &Obj) {
 fn set_encoding(vm: &mut Vm, a: &Args, dest: bool) -> VmResult<Value> {
     let o = a.this_obj();
     reset_obj(&o);
+    if is_converting(&o) {
+        core::errors_set(
+            vm,
+            &o,
+            UErrorCode::INVALID_STATE_ERROR,
+            "Cannot change encoding while conversion is in progress",
+        )?;
+        return Ok(Value::Bool(false));
+    }
     let enc = text(&a.str(0));
     let ok = core::with::<UConverter, _>(&o, |c| {
         if dest {
@@ -276,15 +298,22 @@ fn default_callback(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let reason = a.int(0);
     let r = match core::with::<UConverter, _>(&o, |c| c.default_callback(reason)) {
         Some(r) => r,
-        None => DEFAULT_CB
-            .with(|d| {
-                d.borrow()
-                    .iter()
-                    .rev()
-                    .find(|(x, _)| x == &o)
-                    .map(|(_, r)| r.clone())
-            })
-            .unwrap_or((CallbackValue::Null, None)),
+        None if matches!(
+            reason,
+            lib::reason::UNASSIGNED | lib::reason::ILLEGAL | lib::reason::IRREGULAR
+        ) =>
+        {
+            DEFAULT_CB
+                .with(|d| {
+                    d.borrow()
+                        .iter()
+                        .rev()
+                        .find(|(x, _)| x == &o)
+                        .map(|(_, r)| r.clone())
+                })
+                .unwrap_or((CallbackValue::Null, None))
+        }
+        None => (CallbackValue::Null, None),
     };
     flush(vm, Some(&o), take_errors(&o))?;
     if let Some(e) = r.1 {

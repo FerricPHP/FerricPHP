@@ -236,6 +236,22 @@ pub trait DomAccess: Sync {
     fn transformation_finished(&self, vm: &mut Vm) {
         let _ = vm;
     }
+
+    /// Checks whether `obj`'s document/node is read-only (e.g., an active
+    /// XPath evaluation is using it) and throws `DOMException` (or emits a
+    /// warning when `strictErrorChecking` is false). Returns `Ok(true)` if
+    /// read-only without throwing so the caller can abort.
+    fn check_writable(&self, vm: &mut Vm, obj: &Obj) -> VmResult<bool> {
+        let _ = (vm, obj);
+        Ok(false)
+    }
+
+    /// Checks whether a raw `xmlDoc*` is read-only (for non-DOM inputs like
+    /// `SimpleXMLElement` sharing a DOM document).
+    fn check_raw_doc_writable(&self, vm: &mut Vm, doc: *mut std::ffi::c_void) -> VmResult<bool> {
+        let _ = (vm, doc);
+        Ok(false)
+    }
 }
 
 static PROVIDERS: RwLock<Vec<&'static dyn DomAccess>> = RwLock::new(Vec::new());

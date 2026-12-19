@@ -159,6 +159,55 @@ pub(crate) fn to_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
 }
 
+/// `E_FATAL_ERRORS` (`Zend/zend_errors.h`): `E_ERROR`, `E_PARSE`,
+/// `E_CORE_ERROR`, `E_COMPILE_ERROR`, `E_USER_ERROR` and
+/// `E_RECOVERABLE_ERROR`.
+const E_FATAL_ERRORS: i64 = 1 | 4 | 16 | 64 | 256 | 4096;
+
+thread_local! {
+    /// Set while [`soap_error_handler`] writes a fault response: an error
+    /// raised by the writing goes to the original handler.
+    static WRITING_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `soap_error_handler`, which ext/soap installs in `zend_error_cb`'s place
+/// at module startup.
+///
+/// With the SOAP error handler off, the original handler
+/// ([`Vm::php_error_cb`], `old_error_handler`) runs. While a `SoapClient`
+/// or `SoapServer` method runs, it does too: those branches of
+/// `soap_real_error_handler` are emulated where the method calls into the
+/// VM (see the module docs). What is handled here is the handler switched
+/// on by the script itself (`use_soap_error_handler(true)` with no SOAP
+/// object active), the branch without a `SoapClient`: no error is
+/// displayed (`PG(display_errors) = 0` around the original handler, which
+/// still logs it), and a fatal one answers the request with a fault whose
+/// string is the message and whose detail is the output buffered so far,
+/// then bails out.
+pub(crate) fn soap_error_handler(vm: &mut Vm, call: &php_vm::ErrorCbCall<'_>) -> Result<(), Throw> {
+    let script_level = globals::with(|g| g.use_soap_error_handler && g.error_object.is_none());
+    if !script_level || WRITING_FAULT.with(std::cell::Cell::get) {
+        return vm.php_error_cb(call);
+    }
+    // (C takes the buffered output and builds the fault before it calls
+    // the original handler; that handler displays nothing here, so the
+    // order does not show.)
+    let shown = std::mem::replace(&mut vm.display_errors_off, true);
+    let r = vm.php_error_cb(call);
+    vm.display_errors_off = shown;
+    if call.level & E_FATAL_ERRORS == 0 {
+        return r;
+    }
+    let message = String::from_utf8_lossy(call.message).into_owned();
+    WRITING_FAULT.with(|w| w.set(true));
+    // `soap_server_fault_ex(NULL, &fault_obj, NULL)`; what writing it
+    // raises ends with the bailout below.
+    let _ = php_soap::server::error_handler_fault(&mut VmHost::new(vm), &message);
+    WRITING_FAULT.with(|w| w.set(false));
+    // `zend_bailout()`.
+    Err(Throw::Fatal)
+}
+
 /// Whether a server error context is active: errors are not displayed
 /// (`PG(display_errors) = 0` around the original handler).
 fn server_context() -> bool {
@@ -392,7 +441,9 @@ impl SoapHost for VmHost<'_> {
     fn fetch_class(&mut self, name: &[u8]) -> RtResult<Option<ZStr>> {
         match self.vm.lookup_class(&ZStr::from(name)) {
             Ok(Some(c)) => Ok(Some(c.name.clone())),
-            Ok(None) => Err(RuntimeError::Error(format!(
+            // `zend_fetch_class(..., ZEND_FETCH_CLASS_AUTO)` omits
+            // `ZEND_FETCH_CLASS_EXCEPTION`, so a missing class raises `E_ERROR`.
+            Ok(None) => Err(RuntimeError::Fatal(format!(
                 "Class \"{}\" not found",
                 String::from_utf8_lossy(name)
             ))),

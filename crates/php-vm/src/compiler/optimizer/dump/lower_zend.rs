@@ -1074,7 +1074,7 @@ impl<'a> LowerZend<'a> {
             op::DECLARE_ANON_CLASS => {
                 line.res_var = true;
             }
-            op::IN_ARRAY | op::TICKS | op::TYPE_ASSERT => {
+            op::IN_ARRAY | op::TICKS | op::TYPE_ASSERT | op::DECLARE_ATTRIBUTED_CONST => {
                 line.ext = format!(" {}", o.extended_value);
             }
             _ => {}

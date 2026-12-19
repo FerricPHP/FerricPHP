@@ -420,6 +420,8 @@ pub(crate) fn set_body(n: &Node, value: Option<&Node>) -> DomResult<()> {
     let Some(newval) = v.n() else {
         return Err(fail());
     };
+    n.check_writable()?;
+    v.check_writable()?;
     if !accept_body(newval.name()) {
         return Err(fail());
     }
@@ -527,6 +529,7 @@ fn string_replace_all(doc: N, element: N, value: &[u8]) {
 /// `$title = $value`.
 pub(crate) fn set_title(n: &Node, value: &[u8]) -> DomResult<()> {
     let doc = n.prop_node()?;
+    n.check_writable()?;
     let Some(root) = document_element(doc) else {
         return Ok(());
     };

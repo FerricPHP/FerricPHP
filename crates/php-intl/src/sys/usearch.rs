@@ -7,11 +7,12 @@ use std::sync::Arc;
 use crate::error::UErrorCode;
 use crate::ffi::{self, len32, UStringSearch};
 use crate::sys::ubrk::BreakIterator;
+use crate::sys::ucol::Collator;
 
 /// `USEARCH_DONE`.
 pub const DONE: i32 = -1;
 
-/// An owned `UStringSearch*` borrowing a break iterator.
+/// An owned `UStringSearch*` borrowing a break iterator (and optional collator).
 #[derive(Debug)]
 pub struct StringSearch<'a> {
     s: *mut UStringSearch,
@@ -19,6 +20,7 @@ pub struct StringSearch<'a> {
     _pattern: Arc<[u16]>,
     _text: Arc<[u16]>,
     _bi: std::marker::PhantomData<&'a mut BreakIterator>,
+    _coll: std::marker::PhantomData<&'a Collator>,
 }
 
 impl<'a> StringSearch<'a> {
@@ -60,6 +62,48 @@ impl<'a> StringSearch<'a> {
             _pattern: pattern,
             _text: text,
             _bi: std::marker::PhantomData,
+            _coll: std::marker::PhantomData,
+        })
+    }
+
+    /// `usearch_openFromCollator(pattern, text, collator, breakiter)`.
+    pub fn open_from_collator(
+        pattern: Arc<[u16]>,
+        text: Arc<[u16]>,
+        coll: &'a Collator,
+        bi: &'a mut BreakIterator,
+    ) -> Result<Self, UErrorCode> {
+        let mut st = UErrorCode::ZERO;
+        // SAFETY: pattern/text are kept alive by self; coll and bi are borrowed for 'a.
+        let s = unsafe {
+            ffi::usearch_openFromCollator(
+                pattern.as_ptr(),
+                len32(&pattern),
+                text.as_ptr(),
+                len32(&text),
+                coll.as_ptr(),
+                bi.as_ptr(),
+                &mut st,
+            )
+        };
+        if st.is_failure() || s.is_null() {
+            if !s.is_null() {
+                // SAFETY: closed once.
+                unsafe { ffi::usearch_close(s) };
+            }
+            return Err(if st.is_failure() {
+                st
+            } else {
+                UErrorCode::MEMORY_ALLOCATION_ERROR
+            });
+        }
+        Ok(Self {
+            s,
+            bi: bi.as_ptr(),
+            _pattern: pattern,
+            _text: text,
+            _bi: std::marker::PhantomData,
+            _coll: std::marker::PhantomData,
         })
     }
 

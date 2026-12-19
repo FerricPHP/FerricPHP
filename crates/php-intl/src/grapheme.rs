@@ -98,6 +98,27 @@ fn contained_error() -> Error {
     Error::arg_value(3, "must be contained in argument #1 ($haystack)")
 }
 
+/// Find the next match that starts at or after `from`. When `from` falls inside
+/// a contraction (e.g. a Thai prevowel + consonant or Danish "aa"), ICU returns
+/// the match starting at the contraction before `from`; advance across following
+/// grapheme boundaries so overlapping matches are not missed.
+fn usearch_next_from(
+    src: &mut StringSearch<'_>,
+    from: i32,
+) -> std::result::Result<i32, UErrorCode> {
+    let mut pos = src.next_match()?;
+    let mut boundary = from;
+    while pos != usearch::DONE && pos < from {
+        boundary = src.following(boundary);
+        if boundary == ubrk::DONE {
+            return Ok(usearch::DONE);
+        }
+        src.set_offset(boundary)?;
+        pos = src.next_match()?;
+    }
+    Ok(pos)
+}
+
 /// `grapheme_strpos_utf16()` → `(grapheme position, code point position)`,
 /// `None` when not found.
 fn strpos_utf16(
@@ -132,6 +153,15 @@ fn strpos_utf16(
         };
         return Ok(Some((n, -1)));
     }
+    let (mut coll, _) =
+        Collator::open(locale).map_err(|c| global(c, "Error creating search object"))?;
+    // ICU string search does not support numeric collation (e.g. "en-u-kn-true").
+    coll.set_attribute(7, 16) // UCOL_NUMERIC_COLLATION = UCOL_OFF
+        .map_err(|c| global(c, "Error creating search object"))?;
+    if ignore_case {
+        coll.set_attribute(5, 1) // UCOL_STRENGTH = UCOL_SECONDARY
+            .map_err(|c| global(c, "Error setting collation strength"))?;
+    }
     let mut offset_pos = 0;
     if offset != 0 {
         offset_pos = haystack_offset(&mut bi, offset);
@@ -140,12 +170,8 @@ fn strpos_utf16(
         }
     }
     let char_pos = {
-        let mut src = StringSearch::open(un, uh.clone(), locale, &mut bi)
+        let mut src = StringSearch::open_from_collator(un, uh.clone(), &coll, &mut bi)
             .map_err(|c| global(c, "Error creating search object"))?;
-        if ignore_case {
-            src.set_secondary_strength()
-                .map_err(|c| global(c, "Error setting collation strength"))?;
-        }
         if offset != 0 {
             src.set_offset(if last { 0 } else { offset_pos })
                 .map_err(|c| global(c, "Invalid search offset"))?;
@@ -160,23 +186,24 @@ fn strpos_utf16(
                 }
             } else {
                 let mut prev = usearch::DONE;
+                let mut next_pos = 0;
                 loop {
-                    char_pos = src.next_match().map_err(lookup)?;
+                    char_pos = usearch_next_from(&mut src, next_pos).map_err(lookup)?;
                     if char_pos == usearch::DONE || char_pos > offset_pos {
                         char_pos = prev;
                         break;
                     }
                     prev = char_pos;
-                    let next = src.following(char_pos);
-                    if next == ubrk::DONE {
+                    next_pos = src.following(char_pos);
+                    if next_pos == ubrk::DONE {
                         break;
                     }
-                    src.set_offset(next)
+                    src.set_offset(next_pos)
                         .map_err(|c| global(c, "Invalid search offset"))?;
                 }
             }
         } else {
-            char_pos = src.next_match().map_err(lookup)?;
+            char_pos = usearch_next_from(&mut src, offset_pos).map_err(lookup)?;
         }
         if char_pos != usearch::DONE && src.is_boundary(char_pos) {
             Some(char_pos)
@@ -227,7 +254,7 @@ fn check_offset(offset: i64, len: usize) -> Result<i32> {
 /// `grapheme_strpos()` (`Ok(None)` → `false`).
 pub fn strpos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i64>> {
     let off = check_offset(offset, h.len())?;
-    if off >= 0 && ascii_check(h).is_some() {
+    if off >= 0 && locale.is_empty() && ascii_check(h).is_some() {
         let noff = usize::try_from(off).unwrap_or(0);
         if let Some(f) = memmem(h, n, noff) {
             return Ok(Some(i64::try_from(f).unwrap_or(0)));
@@ -242,7 +269,7 @@ pub fn strpos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i6
 /// `grapheme_stripos()`.
 pub fn stripos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i64>> {
     let off = check_offset(offset, h.len())?;
-    if ascii_check(h).is_some() {
+    if locale.is_empty() && ascii_check(h).is_some() {
         let noff = if off >= 0 {
             off
         } else {
@@ -285,7 +312,7 @@ fn strrpos_ascii(h: &[u8], n: &[u8], offset: i32) -> Option<i64> {
 /// `grapheme_strrpos()`.
 pub fn strrpos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i64>> {
     let off = check_offset(offset, h.len())?;
-    if ascii_check(h).is_some() {
+    if locale.is_empty() && ascii_check(h).is_some() {
         if let Some(p) = strrpos_ascii(h, n, off) {
             return Ok(Some(p));
         }
@@ -299,7 +326,7 @@ pub fn strrpos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i
 /// `grapheme_strripos()`.
 pub fn strripos(h: &[u8], n: &[u8], offset: i64, locale: &str) -> Result<Option<i64>> {
     let off = check_offset(offset, h.len())?;
-    if ascii_check(h).is_some() {
+    if locale.is_empty() && ascii_check(h).is_some() {
         if let Some(p) = strrpos_ascii(&h.to_ascii_lowercase(), &n.to_ascii_lowercase(), off) {
             return Ok(Some(p));
         }
@@ -429,7 +456,7 @@ pub fn strstr(
     ignore_case: bool,
     locale: &str,
 ) -> Result<Option<Vec<u8>>> {
-    if !ignore_case && ascii_check(h).is_some() && ascii_check(n).is_some() {
+    if !ignore_case && locale.is_empty() && ascii_check(h).is_some() && ascii_check(n).is_some() {
         let Some(f) = memmem(h, n, 0) else {
             return Ok(None);
         };
@@ -649,6 +676,232 @@ pub fn str_split(s: &[u8], split_len: i64) -> Result<Vec<Vec<u8>>> {
     Ok(out)
 }
 
+/// `STR_PAD_*` constants for [`str_pad`].
+pub mod pad_type {
+    /// `STR_PAD_LEFT`
+    pub const LEFT: i64 = 0;
+    /// `STR_PAD_RIGHT`
+    pub const RIGHT: i64 = 1;
+    /// `STR_PAD_BOTH`
+    pub const BOTH: i64 = 2;
+}
+
+/// Planned byte layout for `grapheme_str_pad()`, returned before allocating
+/// the output buffer so callers can enforce `memory_limit` first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrPadPlan {
+    /// Input does not need padding; return it unchanged.
+    Unchanged,
+    /// Allocate `total_bytes` and fill via [`str_pad_execute`].
+    Pad {
+        /// Total output length in bytes.
+        total_bytes: usize,
+        /// Full copies of the padding string on the left.
+        full_left_copies: usize,
+        /// Remaining prefix bytes of the padding string on the left.
+        left_remaining_bytes: usize,
+        /// Full copies of the padding string on the right.
+        full_right_copies: usize,
+        /// Remaining prefix bytes of the padding string on the right.
+        right_remaining_bytes: usize,
+    },
+}
+
+/// Returns the byte length in UTF-8 `s` of the first `upos` UTF-16 code units of `ustr`.
+fn str_pad_utf8_offset(s: &[u8], ustr: &[u16], upos: i32) -> usize {
+    let up = usize::try_from(upos).unwrap_or(0).min(ustr.len());
+    let code_points = ustr[..up]
+        .iter()
+        .filter(|&&c| !(0xDC00..=0xDFFF).contains(&c))
+        .count();
+    u8_fwd_n(s, i32::try_from(code_points).unwrap_or(i32::MAX))
+}
+
+/// Counts grapheme clusters of `s` up to `limit`, also returning the UTF-8 byte
+/// lengths of its first `prefix1` and `prefix2` clusters (0 if fewer).
+fn str_pad_measure(
+    s: &[u8],
+    limit: usize,
+    prefix1: usize,
+    prefix2: usize,
+) -> Result<(usize, usize, usize)> {
+    if ascii_check(s).is_some() {
+        let b1 = if prefix1 <= s.len() { prefix1 } else { 0 };
+        let b2 = if prefix2 <= s.len() { prefix2 } else { 0 };
+        return Ok((s.len(), b1, b2));
+    }
+    if s.len() > i32::MAX as usize {
+        return Err(global(
+            UErrorCode::INDEX_OUTOFBOUNDS_ERROR,
+            "String is too long",
+        ));
+    }
+    let u: Arc<[u16]> = Arc::from(ustr::to_u16(s).map_err(|c| global(c, "Invalid UTF-8 string"))?);
+    let mut bi = char_iter().map_err(|c| global(c, "Error creating grapheme break iterator"))?;
+    bi.set_text_u16(u.clone())
+        .map_err(|c| global(c, "Error setting up grapheme break iterator"))?;
+    let mut graphemes = 0usize;
+    let mut upos1 = 0i32;
+    let mut upos2 = 0i32;
+    while graphemes < limit {
+        let pos = bi.next_boundary();
+        if pos == ubrk::DONE {
+            break;
+        }
+        graphemes += 1;
+        if graphemes == prefix1 {
+            upos1 = pos;
+        }
+        if graphemes == prefix2 {
+            upos2 = pos;
+        }
+    }
+    let bytes1 = if upos1 != 0 {
+        str_pad_utf8_offset(s, &u, upos1)
+    } else {
+        0
+    };
+    let bytes2 = if upos2 != 0 {
+        str_pad_utf8_offset(s, &u, upos2)
+    } else {
+        0
+    };
+    Ok((graphemes, bytes1, bytes2))
+}
+
+/// Validates and computes the byte layout for `grapheme_str_pad()`.
+pub fn str_pad_plan(
+    input: &[u8],
+    pad_to_length: i64,
+    pad: &[u8],
+    pad_type: i64,
+) -> Result<StrPadPlan> {
+    // Matches `ZSTR_MAX_LEN` in Zend/zend_string.h (SIZE_MAX - ZSTR_MAX_OVERHEAD).
+    const ZSTR_MAX_LEN: usize = usize::MAX - 32;
+
+    let input_limit = if pad_to_length < 0 {
+        0
+    } else {
+        usize::try_from(pad_to_length)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+    };
+    let (input_length, _, _) = str_pad_measure(input, input_limit, 0, 0)?;
+
+    if pad_to_length < 0 || usize::try_from(pad_to_length).unwrap_or(usize::MAX) <= input_length {
+        return Ok(StrPadPlan::Unchanged);
+    }
+
+    if pad.is_empty() {
+        return Err(Error::arg_value(3, "must not be empty"));
+    }
+
+    if !(pad_type::LEFT..=pad_type::BOTH).contains(&pad_type) {
+        return Err(Error::arg_value(
+            4,
+            "must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH",
+        ));
+    }
+
+    let num_pad_graphemes = usize::try_from(pad_to_length).unwrap_or(usize::MAX) - input_length;
+    let (left_pad, right_pad) = match pad_type {
+        pad_type::RIGHT => (0, num_pad_graphemes),
+        pad_type::LEFT => (num_pad_graphemes, 0),
+        _ => {
+            let l = num_pad_graphemes / 2;
+            (l, num_pad_graphemes - l)
+        }
+    };
+
+    let max_pad = left_pad.max(right_pad);
+    let (pad_length, mut left_remaining_bytes, mut right_remaining_bytes) =
+        str_pad_measure(pad, max_pad, left_pad, right_pad)?;
+
+    let mut full_left_copies = 0usize;
+    let mut full_right_copies = 0usize;
+    if pad_length < max_pad && pad_length > 0 {
+        full_left_copies = left_pad / pad_length;
+        full_right_copies = right_pad / pad_length;
+        let (_, lrem, rrem) = str_pad_measure(
+            pad,
+            pad_length,
+            left_pad % pad_length,
+            right_pad % pad_length,
+        )?;
+        left_remaining_bytes = lrem;
+        right_remaining_bytes = rrem;
+    }
+
+    let overflow = || Error::Thrown("String size overflow".to_owned());
+    if full_left_copies > (ZSTR_MAX_LEN - left_remaining_bytes) / pad.len()
+        || full_right_copies > (ZSTR_MAX_LEN - right_remaining_bytes) / pad.len()
+    {
+        return Err(overflow());
+    }
+
+    let left_bytes = full_left_copies * pad.len() + left_remaining_bytes;
+    let right_bytes = full_right_copies * pad.len() + right_remaining_bytes;
+    if left_bytes > ZSTR_MAX_LEN - right_bytes
+        || input.len() > ZSTR_MAX_LEN - left_bytes - right_bytes
+    {
+        return Err(overflow());
+    }
+
+    Ok(StrPadPlan::Pad {
+        total_bytes: input.len() + left_bytes + right_bytes,
+        full_left_copies,
+        left_remaining_bytes,
+        full_right_copies,
+        right_remaining_bytes,
+    })
+}
+
+fn fill_pad(out: &mut Vec<u8>, pad: &[u8], full_copies: usize, remaining_bytes: usize) {
+    if full_copies > 0 {
+        let full_bytes = full_copies * pad.len();
+        if pad.len() == 1 {
+            out.resize(out.len() + full_bytes, pad[0]);
+        } else {
+            let start = out.len();
+            let target = start + full_bytes;
+            out.extend_from_slice(pad);
+            while out.len() < target {
+                let len = (out.len() - start).min(target - out.len());
+                out.extend_from_within(start..start + len);
+            }
+        }
+    }
+    if remaining_bytes > 0 {
+        out.extend_from_slice(&pad[..remaining_bytes]);
+    }
+}
+
+/// Executes a [`StrPadPlan`] produced by [`str_pad_plan`].
+pub fn str_pad_execute(input: &[u8], pad: &[u8], plan: StrPadPlan) -> Vec<u8> {
+    match plan {
+        StrPadPlan::Unchanged => input.to_vec(),
+        StrPadPlan::Pad {
+            total_bytes,
+            full_left_copies,
+            left_remaining_bytes,
+            full_right_copies,
+            right_remaining_bytes,
+        } => {
+            let mut out = Vec::with_capacity(total_bytes);
+            fill_pad(&mut out, pad, full_left_copies, left_remaining_bytes);
+            out.extend_from_slice(input);
+            fill_pad(&mut out, pad, full_right_copies, right_remaining_bytes);
+            out
+        }
+    }
+}
+
+/// `grapheme_str_pad($string, $length, $pad_string, $pad_type)`.
+pub fn str_pad(input: &[u8], pad_to_length: i64, pad: &[u8], pad_type: i64) -> Result<Vec<u8>> {
+    let plan = str_pad_plan(input, pad_to_length, pad, pad_type)?;
+    Ok(str_pad_execute(input, pad, plan))
+}
+
 /// `grapheme_strrev($string)`.
 pub fn strrev(s: &[u8]) -> Result<Vec<u8>> {
     if s.is_empty() {
@@ -792,5 +1045,73 @@ mod tests {
         assert_eq!(levenshtein(b"kitten", b"sitting", 1, 1, 1, "").unwrap(), 3);
         let (r, next) = extract("añb".as_bytes(), 2, 0, 0);
         assert_eq!((r.unwrap(), next), ("añ".as_bytes().to_vec(), Some(3)));
+    }
+
+    #[test]
+    fn ascii_locale_and_contractions() {
+        // Turkish: I != i
+        assert_eq!(stripos(b"TITLE", b"title", 0, "").unwrap(), Some(0));
+        assert_eq!(stripos(b"TITLE", b"title", 0, "tr").unwrap(), None);
+        assert_eq!(
+            stripos(b"TITLE", "tıtle".as_bytes(), 0, "tr").unwrap(),
+            Some(0)
+        );
+        // Primary strength
+        assert_eq!(
+            strpos(b"ABC", b"abc", 0, "en-u-ks-level1").unwrap(),
+            Some(0)
+        );
+        // Danish aa
+        assert_eq!(strpos(b"haaret", b"a", 0, "da").unwrap(), None);
+        assert_eq!(strpos(b"aa aa", b"aa", 1, "da").unwrap(), Some(3));
+        assert_eq!(strrpos(b"aaa", b"aa", -1, "da").unwrap(), Some(0));
+        // Numeric collation turned off
+        assert_eq!(strpos(b"abc", b"b", 0, "en-u-kn-true").unwrap(), Some(1));
+        assert_eq!(
+            strrpos(b"a10a10", b"10", 0, "en-u-kn-true").unwrap(),
+            Some(4)
+        );
+        // Thai contraction
+        assert_eq!(
+            strpos("เกเก".as_bytes(), "เก".as_bytes(), 1, "").unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            strrpos("เรา".as_bytes(), "เรา".as_bytes(), -1, "").unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            strpos("เกเกเก".as_bytes(), "เกเก".as_bytes(), 1, "").unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            strrpos("เกเกเก".as_bytes(), "เกเก".as_bytes(), -1, "").unwrap(),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn str_pad_cases() {
+        assert_eq!(str_pad(b"abc", 5, b"-", pad_type::RIGHT).unwrap(), b"abc--");
+        assert_eq!(str_pad(b"abc", 5, b"-", pad_type::LEFT).unwrap(), b"--abc");
+        assert_eq!(str_pad(b"abc", 6, b"-", pad_type::BOTH).unwrap(), b"-abc--");
+        assert_eq!(
+            str_pad("Müller".as_bytes(), 8, b".", pad_type::RIGHT).unwrap(),
+            "Müller..".as_bytes()
+        );
+        assert_eq!(str_pad(b"abc", 2, b"", pad_type::RIGHT).unwrap(), b"abc");
+        assert!(str_pad(b"a\xffb", 1, b".", pad_type::RIGHT).is_err());
+        assert!(matches!(
+            str_pad_plan(b"a", i64::MAX, "\u{1F600}".as_bytes(), pad_type::RIGHT),
+            Err(Error::Thrown(ref m)) if m == "String size overflow"
+        ));
+        assert!(matches!(
+            str_pad_plan(b"a", i64::MAX, "\u{00E9}".as_bytes(), pad_type::BOTH),
+            Err(Error::Thrown(ref m)) if m == "String size overflow"
+        ));
+        assert!(matches!(
+            str_pad_plan(b"a", i64::MAX, b"b", pad_type::RIGHT),
+            Ok(StrPadPlan::Pad { total_bytes, .. }) if total_bytes == usize::try_from(i64::MAX).unwrap()
+        ));
     }
 }

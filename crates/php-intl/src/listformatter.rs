@@ -69,7 +69,7 @@ impl IntlListFormatter {
         }
         #[allow(clippy::cast_possible_truncation)]
         let fmt = ListFormatter::open(&locale, kind as i32, width as i32)
-            .map_err(|_| Error::IntlException("Constructor failed".into()))?;
+            .map_err(|c| Error::IntlExceptionWithCode(c, "Constructor failed".into()))?;
         Ok(Self { fmt })
     }
 

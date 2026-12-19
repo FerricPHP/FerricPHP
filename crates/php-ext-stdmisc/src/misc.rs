@@ -432,18 +432,19 @@ const DEFAULT_FILTERS: &[&str] = &[
     "dechunk",
 ];
 
-/// The general rows of `phpinfo()` from "PHP API" to "`DTrace` Support".
+/// The general rows of `phpinfo()` from "PHP API" to "`DTrace` Support"
+/// (`php_print_info`). The API numbers are php-src master's
+/// `PHP_API_VERSION`, `ZEND_MODULE_API_NO` and `ZEND_EXTENSION_API_NO`.
 #[cfg(not(feature = "zts"))]
 const ENGINE_ROWS: &[(&str, &str)] = &[
-    ("PHP API", "20240925"),
-    ("PHP Extension", "20240925"),
-    ("Zend Extension", "420240925"),
-    ("Zend Extension Build", "API420240925,NTS"),
-    ("PHP Extension Build", "API20240925,NTS"),
+    ("PHP API", "20261113"),
+    ("PHP Extension", "20261113"),
+    ("Zend Extension", "420261113"),
+    ("Zend Extension Build", "API420261113,NTS"),
+    ("PHP Extension Build", "API20261113,NTS"),
     ("PHP Integer Size", "64 bits"),
     ("Debug Build", "no"),
     ("Thread Safety", "disabled"),
-    ("Zend Signal Handling", "enabled"),
     ("Zend Memory Manager", "enabled"),
     ("Zend Multibyte Support", "disabled"),
     ("Zend Max Execution Timers", "disabled"),
@@ -454,16 +455,15 @@ const ENGINE_ROWS: &[(&str, &str)] = &[
 /// The general rows of `phpinfo()` under ZTS (`--enable-zts`).
 #[cfg(feature = "zts")]
 const ENGINE_ROWS: &[(&str, &str)] = &[
-    ("PHP API", "20240925"),
-    ("PHP Extension", "20240925"),
-    ("Zend Extension", "420240925"),
-    ("Zend Extension Build", "API420240925,TS"),
-    ("PHP Extension Build", "API20240925,TS"),
+    ("PHP API", "20261113"),
+    ("PHP Extension", "20261113"),
+    ("Zend Extension", "420261113"),
+    ("Zend Extension Build", "API420261113,TS"),
+    ("PHP Extension Build", "API20261113,TS"),
     ("PHP Integer Size", "64 bits"),
     ("Debug Build", "no"),
     ("Thread Safety", "enabled"),
     ("Thread API", "POSIX Threads"),
-    ("Zend Signal Handling", "enabled"),
     ("Zend Memory Manager", "enabled"),
     ("Zend Multibyte Support", "disabled"),
     ("Zend Max Execution Timers", "enabled"),

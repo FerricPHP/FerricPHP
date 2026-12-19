@@ -605,6 +605,7 @@ impl PdoSqliteDbh {
                 stmt: Rc::new(raw),
                 pre_fetched: Cell::new(false),
                 done: Cell::new(false),
+                stepping: Cell::new(false),
             }),
             Err(_) => Err(self.h.error()),
         }
@@ -907,17 +908,44 @@ pub struct PdoSqliteStmt {
     stmt: Rc<RawStatement>,
     pre_fetched: Cell<bool>,
     done: Cell<bool>,
+    stepping: Cell<bool>,
 }
 
 impl PdoSqliteStmt {
+    /// Steps the underlying statement while marking `self.stepping` active.
+    fn step(&self, cx: &mut Cx<'_>) -> i32 {
+        struct Guard<'a>(&'a Cell<bool>);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        self.stepping.set(true);
+        let _guard = Guard(&self.stepping);
+        let stmt = Rc::clone(&self.stmt);
+        ffi::enter(cx, || stmt.step())
+    }
+
     /// `pdo_sqlite_stmt_execute()`. `executed` is `stmt->executed`.
-    pub fn execute(&self, cx: &mut Cx<'_>, executed: bool) -> Result<ExecuteInfo, SqlState> {
+    pub fn execute(
+        &self,
+        cx: &mut Cx<'_>,
+        executed: bool,
+    ) -> Result<ExecuteInfo, Option<SqlState>> {
+        if self.stepping.get() {
+            cx.throw_new(
+                ExceptionClass::Error,
+                "Cannot execute a PDOStatement while it is executing",
+                0,
+            );
+            return Err(None);
+        }
         if executed && !self.done.get() {
             self.stmt.reset();
         }
         self.done.set(false);
         let stmt = Rc::clone(&self.stmt);
-        match ffi::enter(cx, || stmt.step()) {
+        match self.step(cx) {
             SQLITE_ROW => {
                 self.pre_fetched.set(true);
                 Ok(ExecuteInfo {
@@ -936,15 +964,23 @@ impl PdoSqliteStmt {
             }
             _ => {
                 stmt.reset();
-                Err(self.h.error())
+                Err(Some(self.h.error()))
             }
         }
     }
 
     /// `pdo_sqlite_stmt_fetch()`: `Ok(false)` when there are no more rows.
-    pub fn fetch(&self, cx: &mut Cx<'_>) -> Result<bool, SqlState> {
+    pub fn fetch(&self, cx: &mut Cx<'_>) -> Result<bool, Option<SqlState>> {
         if self.stmt.is_null() {
             return Ok(false);
+        }
+        if self.stepping.get() {
+            cx.throw_new(
+                ExceptionClass::Error,
+                "Cannot fetch from a PDOStatement while it is executing",
+                0,
+            );
+            return Err(None);
         }
         if self.pre_fetched.get() {
             self.pre_fetched.set(false);
@@ -954,7 +990,7 @@ impl PdoSqliteStmt {
             return Ok(false);
         }
         let stmt = Rc::clone(&self.stmt);
-        match ffi::enter(cx, || stmt.step()) {
+        match self.step(cx) {
             SQLITE_ROW => Ok(true),
             SQLITE_DONE => {
                 self.done.set(true);
@@ -965,7 +1001,7 @@ impl PdoSqliteStmt {
                 if rc == SQLITE_ERROR {
                     stmt.reset();
                 }
-                Err(self.h.error())
+                Err(Some(self.h.error()))
             }
         }
     }
@@ -1017,6 +1053,14 @@ impl PdoSqliteStmt {
     ) -> Result<(), HookError> {
         if event != ParamEvent::ExecPre {
             return Ok(());
+        }
+        if self.stepping.get() {
+            cx.throw_new(
+                ExceptionClass::Error,
+                "Cannot execute a PDOStatement while it is executing",
+                0,
+            );
+            return Err(HookError::Silent);
         }
         if executed && !self.done.get() {
             self.stmt.reset();
@@ -1085,7 +1129,7 @@ impl PdoSqliteStmt {
                 if self.stmt.bind_blob(idx, &bytes) == SQLITE_OK {
                     Ok(())
                 } else {
-                    Err(HookError::Silent)
+                    driver_err(self)
                 }
             }
             _ => {
@@ -1154,8 +1198,17 @@ impl PdoSqliteStmt {
     }
 
     /// `pdo_sqlite_stmt_cursor_closer()`.
-    pub fn cursor_closer(&self) {
+    pub fn cursor_closer(&self, cx: &mut Cx<'_>) -> bool {
+        if self.stepping.get() {
+            cx.throw_new(
+                ExceptionClass::Error,
+                "Cannot close the cursor of a PDOStatement while it is executing",
+                0,
+            );
+            return false;
+        }
         self.stmt.reset();
+        true
     }
 
     /// `pdo_sqlite_stmt_get_attribute()`: `None` when unsupported.

@@ -292,6 +292,17 @@ fn warn_compression(msg: String) {
     diag::warning(msg);
 }
 
+fn check_level(tmp: i64) -> Option<i32> {
+    if (-1..=9).contains(&tmp) {
+        Some(i32::try_from(tmp).unwrap_or(-1))
+    } else {
+        warn_compression(format!(
+            "Compression level must be between -1 and 9, {tmp} given"
+        ));
+        None
+    }
+}
+
 impl FilterFactory for ZlibFilterFactory {
     fn create(
         &self,
@@ -299,74 +310,130 @@ impl FilterFactory for ZlibFilterFactory {
         params: Option<&Value>,
         _persistent: bool,
     ) -> Option<Box<dyn StreamFilter>> {
-        if let Some(Value::Object { .. }) = params {
-            diag::emit(Diagnostic::new(
-                Severity::Deprecated,
-                format!(
-                    "Passing an object for filter parameters for {name} is deprecated, call get_object_vars() first instead"
-                ),
-            ));
-        }
-        let write_seekable = parse_write_seek_mode(params)?;
         if name.eq_ignore_ascii_case("zlib.inflate") {
+            let mut write_seekable = Seekable::Always;
             let mut window_bits = -MAX_WBITS;
-            if let Some(p @ (Value::Array(_) | Value::Object { .. })) = params {
-                if let Some(v) = crate::conv::find(options_of(p), "window") {
-                    let tmp = v.to_long();
-                    if (-i64::from(MAX_WBITS)..=i64::from(MAX_WBITS) + 32).contains(&tmp) {
-                        window_bits = i32::try_from(tmp).unwrap_or(-MAX_WBITS);
-                    } else {
+            if let Some(p) = params {
+                match p {
+                    Value::Array(_) | Value::Object { .. } => {
+                        if matches!(p, Value::Object { .. }) {
+                            diag::emit(Diagnostic::new(
+                                Severity::Deprecated,
+                                "Passing an object for filter parameters for zlib.inflate is deprecated, call get_object_vars() first instead",
+                            ));
+                        }
+                        write_seekable = parse_write_seek_mode(params)?;
+                        if let Some(v) = crate::conv::find(options_of(p), "window") {
+                            let Some(tmp) = crate::conv::try_get_long(v) else {
+                                warn_compression(format!(
+                                    "Window size must be of type int, {} given",
+                                    crate::conv::type_name(v)
+                                ));
+                                return None;
+                            };
+                            if (-i64::from(MAX_WBITS)..=i64::from(MAX_WBITS) + 32).contains(&tmp) {
+                                window_bits = i32::try_from(tmp).unwrap_or(-MAX_WBITS);
+                            } else {
+                                warn_compression(format!(
+                                    "Window size must be between {} and {}, {tmp} given",
+                                    -MAX_WBITS,
+                                    MAX_WBITS + 32
+                                ));
+                                return None;
+                            }
+                        }
+                    }
+                    _ => {
                         warn_compression(format!(
-                            "Invalid parameter given for window size ({tmp})"
+                            "Filter parameters for zlib.inflate filter must be of type array, {} given",
+                            crate::conv::type_name(p)
                         ));
+                        return None;
                     }
                 }
             }
             InflateFilter::new(window_bits, write_seekable)
                 .map(|f| Box::new(f) as Box<dyn StreamFilter>)
         } else if name.eq_ignore_ascii_case("zlib.deflate") {
+            let mut write_seekable = Seekable::Always;
             let mut level = -1i32;
             let mut window_bits = -MAX_WBITS;
             let mut mem_level = MAX_MEM_LEVEL;
-            let mut set_level = |tmp: i64| {
-                if (-1..=9).contains(&tmp) {
-                    level = i32::try_from(tmp).unwrap_or(-1);
-                } else {
-                    warn_compression(format!("Invalid compression level specified. ({tmp})"));
-                }
-            };
             match params {
                 None => {}
                 Some(p @ (Value::Array(_) | Value::Object { .. })) => {
+                    if matches!(p, Value::Object { .. }) {
+                        diag::emit(Diagnostic::new(
+                            Severity::Deprecated,
+                            "Passing an object for filter parameters for zlib.deflate is deprecated, call get_object_vars() first instead",
+                        ));
+                    }
+                    write_seekable = parse_write_seek_mode(params)?;
                     let ht = options_of(p);
                     if let Some(v) = crate::conv::find(ht, "memory") {
-                        let tmp = v.to_long();
+                        let Some(tmp) = crate::conv::try_get_long(v) else {
+                            warn_compression(format!(
+                                "Memory level must be of type int, {} given",
+                                crate::conv::type_name(v)
+                            ));
+                            return None;
+                        };
                         if (1..=i64::from(MAX_MEM_LEVEL)).contains(&tmp) {
                             mem_level = i32::try_from(tmp).unwrap_or(MAX_MEM_LEVEL);
                         } else {
                             warn_compression(format!(
-                                "Invalid parameter given for memory level ({tmp})"
+                                "Memory level must be between 1 and {MAX_MEM_LEVEL}, {tmp} given"
                             ));
+                            return None;
                         }
                     }
                     if let Some(v) = crate::conv::find(ht, "window") {
-                        let tmp = v.to_long();
+                        let Some(tmp) = crate::conv::try_get_long(v) else {
+                            warn_compression(format!(
+                                "Window size must be of type int, {} given",
+                                crate::conv::type_name(v)
+                            ));
+                            return None;
+                        };
                         if (-i64::from(MAX_WBITS)..=i64::from(MAX_WBITS) + 16).contains(&tmp) {
                             window_bits = i32::try_from(tmp).unwrap_or(-MAX_WBITS);
                         } else {
                             warn_compression(format!(
-                                "Invalid parameter given for window size ({tmp})"
+                                "Window size must be between {} and {}, {tmp} given",
+                                -MAX_WBITS,
+                                MAX_WBITS + 16
                             ));
+                            return None;
                         }
                     }
                     if let Some(v) = crate::conv::find(ht, "level") {
-                        set_level(v.to_long());
+                        let Some(tmp) = crate::conv::try_get_long(v) else {
+                            warn_compression(format!(
+                                "Compression level must be of type int, {} given",
+                                crate::conv::type_name(v)
+                            ));
+                            return None;
+                        };
+                        level = check_level(tmp)?;
                     }
                 }
                 Some(v @ (Value::Str(_) | Value::Float(_) | Value::Int(_))) => {
-                    set_level(v.to_long());
+                    let Some(tmp) = crate::conv::try_get_long(v) else {
+                        warn_compression(format!(
+                            "Filter parameters for zlib.deflate filter must be of type array|int, {} given",
+                            crate::conv::type_name(v)
+                        ));
+                        return None;
+                    };
+                    level = check_level(tmp)?;
                 }
-                Some(_) => warn_compression("Invalid filter parameter, ignored".into()),
+                Some(v) => {
+                    warn_compression(format!(
+                        "Filter parameters for zlib.deflate filter must be of type array|int, {} given",
+                        crate::conv::type_name(v)
+                    ));
+                    return None;
+                }
             }
             DeflateFilter::new(level, window_bits, mem_level, write_seekable)
                 .map(|f| Box::new(f) as Box<dyn StreamFilter>)
@@ -453,26 +520,35 @@ mod tests {
     #[test]
     fn param_warnings() {
         let _ = diag::take();
-        assert!(create("zlib.deflate", Some(&Value::Int(10))).is_some());
-        assert!(create("zlib.deflate", Some(&Value::Bool(true))).is_some());
-        let p = Value::Array(vec![
-            (Key::str("memory"), Value::Int(0)),
-            (Key::str("window"), Value::Int(99)),
-            (Key::str("level"), Value::Int(-5)),
-        ]);
-        assert!(create("zlib.deflate", Some(&p)).is_some());
+        assert!(create("zlib.deflate", Some(&Value::Int(10))).is_none());
+        assert!(create("zlib.deflate", Some(&Value::Bool(true))).is_none());
+        assert!(create(
+            "zlib.deflate",
+            Some(&Value::Array(vec![(Key::str("memory"), Value::Int(0))]))
+        )
+        .is_none());
+        assert!(create(
+            "zlib.deflate",
+            Some(&Value::Array(vec![(Key::str("window"), Value::Int(99))]))
+        )
+        .is_none());
+        assert!(create(
+            "zlib.deflate",
+            Some(&Value::Array(vec![(Key::str("level"), Value::Int(-5))]))
+        )
+        .is_none());
         let p = Value::Array(vec![(Key::str("window"), Value::Int(48))]);
-        assert!(create("zlib.inflate", Some(&p)).is_some());
+        assert!(create("zlib.inflate", Some(&p)).is_none());
         let texts: Vec<String> = diag::take().iter().map(Diagnostic::text).collect();
         assert_eq!(
             texts,
             [
-                "Invalid compression level specified. (10)",
-                "Invalid filter parameter, ignored",
-                "Invalid parameter given for memory level (0)",
-                "Invalid parameter given for window size (99)",
-                "Invalid compression level specified. (-5)",
-                "Invalid parameter given for window size (48)",
+                "Compression level must be between -1 and 9, 10 given",
+                "Filter parameters for zlib.deflate filter must be of type array|int, bool given",
+                "Memory level must be between 1 and 9, 0 given",
+                "Window size must be between -15 and 31, 99 given",
+                "Compression level must be between -1 and 9, -5 given",
+                "Window size must be between -15 and 47, 48 given",
             ]
         );
         assert!(create("zlib.nope", None).is_none());

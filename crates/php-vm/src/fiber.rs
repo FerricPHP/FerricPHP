@@ -754,10 +754,11 @@ impl Vm {
                 call.args[p] = v;
             } else {
                 if !call.func.is_variadic() && call.magic_name().is_none() {
-                    return Err(self.make_throw(
-                        "Error",
-                        &format!("Unknown named parameter ${}", k.to_string_lossy()),
-                    ));
+                    let msg =
+                        crate::call::unknown_named_param_message(&k, call.func.params(), |i| {
+                            call.args.get(i).is_some_and(Value::is_def)
+                        });
+                    return Err(self.make_throw("Error", &msg));
                 }
                 call.named_mut().push((k, v));
             }

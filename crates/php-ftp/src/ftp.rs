@@ -16,7 +16,7 @@ use std::time::Duration;
 use openssl::ssl::{Ssl, SslContext, SslMethod, SslOptions, SslSession, SslSessionCacheMode};
 
 use crate::channel::{self, io_strerror, secs, Channel};
-use crate::list::{ascii_get_chunk, ascii_nb_chunk, split_listing};
+use crate::list::{ascii_get_chunk, split_listing};
 use crate::text::{cstr, parse_epsv, parse_mdtm, parse_pasv};
 
 /// `FTP_BUFSIZE`: the size of the reply buffer and of transfer chunks.
@@ -198,8 +198,8 @@ pub struct Ftp {
     data: Option<DataConn>,
     /// A non-blocking transfer is in progress.
     nb: bool,
-    /// Last character of the previous non-blocking chunk.
-    lastch: u8,
+    /// Pending trailing CR from the previous non-blocking ASCII chunk.
+    pending_cr: bool,
     /// Direction of the non-blocking transfer (`true` = upload).
     sending: bool,
     /// `ftp_ssl_connect`: negotiate TLS at login.
@@ -256,7 +256,7 @@ impl Ftp {
             usepasvaddress: true,
             data: None,
             nb: false,
-            lastch: 0,
+            pending_cr: false,
             sending: false,
             use_ssl: false,
             use_ssl_for_data: false,
@@ -1008,6 +1008,33 @@ impl Ftp {
         ok
     }
 
+    /// `ftp_write_failed`: closes the data socket, drains the server's
+    /// transfer reply, clears `inbuf`, and records the write-error warning.
+    fn write_failed(&mut self) {
+        self.data_close();
+        self.getresp();
+        self.inbuf[0] = 0;
+        self.warnings
+            .push(b"Failed to write to the output stream".to_vec());
+    }
+
+    fn write_ascii_chunk(
+        out: &mut dyn Sink,
+        chunk: &[u8],
+        pending_cr: &mut bool,
+        conv: &mut Vec<u8>,
+    ) -> bool {
+        if *pending_cr && chunk[0] != b'\n' {
+            if !out.write(b"\r") {
+                return false;
+            }
+            *pending_cr = false;
+        }
+        conv.clear();
+        ascii_get_chunk(chunk, pending_cr, conv);
+        conv.is_empty() || out.write(conv)
+    }
+
     fn get_inner(
         &mut self,
         out: &mut dyn Sink,
@@ -1031,17 +1058,18 @@ impl Ftp {
                 Some(n) => n,
             };
             if ty == TransferType::Ascii {
-                conv.clear();
-                ascii_get_chunk(&buf[..n], &mut pending_cr, &mut conv);
-                if !conv.is_empty() {
-                    out.write(&conv);
+                if !Self::write_ascii_chunk(out, &buf[..n], &mut pending_cr, &mut conv) {
+                    self.write_failed();
+                    return false;
                 }
             } else if !out.write(&buf[..n]) {
+                self.write_failed();
                 return false;
             }
         }
-        if pending_cr {
-            out.write(b"\r");
+        if pending_cr && !out.write(b"\r") {
+            self.write_failed();
+            return false;
         }
         self.data_close();
         self.getresp() && (self.resp == 226 || self.resp == 250)
@@ -1175,7 +1203,7 @@ impl Ftp {
             self.data_close();
             return NbStatus::Failed;
         }
-        self.lastch = 0;
+        self.pending_cr = false;
         self.nb = true;
         self.nb_continue_read(out)
     }
@@ -1190,13 +1218,13 @@ impl Ftp {
             return NbStatus::MoreData;
         }
         let ty = self.ty;
-        let mut lastch = self.lastch;
         let mut buf = vec![0u8; BUFSIZE];
         match self.data_recv(&mut buf) {
             None => self.nb_bail(),
             Some(0) => {
-                if ty == Some(TransferType::Ascii) && lastch == b'\r' {
-                    out.write(b"\r");
+                if ty == Some(TransferType::Ascii) && self.pending_cr && !out.write(b"\r") {
+                    self.write_failed();
+                    return self.nb_bail();
                 }
                 self.data_close();
                 if !self.getresp() || (self.resp != 226 && self.resp != 250) {
@@ -1208,14 +1236,17 @@ impl Ftp {
             Some(n) => {
                 if ty == Some(TransferType::Ascii) {
                     let mut conv = Vec::with_capacity(n);
-                    ascii_nb_chunk(&buf[..n], &mut lastch, &mut conv);
-                    if !conv.is_empty() {
-                        out.write(&conv);
+                    let mut pending_cr = self.pending_cr;
+                    if !Self::write_ascii_chunk(out, &buf[..n], &mut pending_cr, &mut conv) {
+                        self.pending_cr = pending_cr;
+                        self.write_failed();
+                        return self.nb_bail();
                     }
+                    self.pending_cr = pending_cr;
                 } else if !out.write(&buf[..n]) {
+                    self.write_failed();
                     return self.nb_bail();
                 }
-                self.lastch = lastch;
                 NbStatus::MoreData
             }
         }
@@ -1245,7 +1276,6 @@ impl Ftp {
             self.data_close();
             return NbStatus::Failed;
         }
-        self.lastch = 0;
         self.nb = true;
         self.nb_continue_write(src)
     }

@@ -81,10 +81,15 @@ fn convert_error(host: &mut dyn SoapHost, this: &Obj, e: SoapError) -> RuntimeEr
 fn client_scope<T>(
     host: &mut dyn SoapHost,
     this: &Obj,
+    active_function: &'static str,
     body: impl FnOnce(&mut dyn SoapHost) -> SoapResult<T>,
 ) -> RtResult<T> {
     let exceptions = exceptions_enabled(host, this);
-    let saved = globals::begin("Client", ErrorObject::Client(this.clone(), exceptions));
+    let saved = globals::begin_fn(
+        "Client",
+        ErrorObject::Client(this.clone(), exceptions),
+        active_function,
+    );
     let r = body(host);
     let r = r.map_err(|e| convert_error(host, this, e));
     globals::end(saved);
@@ -141,7 +146,7 @@ pub fn construct(
         }
     }
     let wsdl = wsdl.map(<[u8]>::to_vec);
-    client_scope(host, this, |host| {
+    client_scope(host, this, "SoapClient::__construct", |host| {
         let mut cache_wsdl = default_cache_mode(host);
         let mut soap_version = SOAP_1_1;
         let mut typemap_ht = None;
@@ -455,7 +460,6 @@ pub struct CallOptions {
 }
 
 /// `do_soap_call`; returns the result and the output headers.
-#[allow(clippy::too_many_lines)]
 pub fn do_soap_call(
     host: &mut dyn SoapHost,
     this: &Obj,
@@ -463,7 +467,19 @@ pub fn do_soap_call(
     args: &[Value],
     opts: &CallOptions,
 ) -> RtResult<(Value, ZArray)> {
-    client_scope(host, this, |host| {
+    do_soap_call_with_fn(host, this, function, args, opts, "SoapClient::__call")
+}
+
+#[allow(clippy::too_many_lines)]
+fn do_soap_call_with_fn(
+    host: &mut dyn SoapHost,
+    this: &Obj,
+    function: &[u8],
+    args: &[Value],
+    opts: &CallOptions,
+    active_function: &'static str,
+) -> RtResult<(Value, ZArray)> {
+    client_scope(host, this, active_function, |host| {
         if matches!(slot(host, this, "trace").into_owned(), Owned::Bool(true)) {
             host.write_slot(this, "__last_request", Value::Null);
             host.write_slot(this, "__last_response", Value::Null);
@@ -772,7 +788,7 @@ pub fn soap_call(
     opts.headers = with_default_headers(host, this, headers);
     opts.want_output_headers = out_slot.is_some();
     let args: Vec<Value> = args.values().map(Value::deref).collect();
-    let (v, h) = do_soap_call(host, this, name, &args, &opts)?;
+    let (v, h) = do_soap_call_with_fn(host, this, name, &args, &opts, "SoapClient::__soapCall")?;
     if let Some(o) = out_slot {
         *o = Value::Array(h);
     }

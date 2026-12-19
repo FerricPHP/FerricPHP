@@ -4638,6 +4638,14 @@ pub struct Vm {
     /// `EG(last_fatal_error_backtrace)`: the stack recorded for the last
     /// fatal error under `fatal_error_backtraces` (cleared by every error).
     pub last_fatal_error_backtrace: Option<php_runtime::ZArray>,
+    /// `zend_error_cb` when an extension replaced it at startup (ext/soap);
+    /// `None` is the engine's own, [`Vm::php_error_cb`].
+    pub error_cb: Option<crate::errors::ErrorCb>,
+    /// `PG(display_errors) = 0` as a handler in `zend_error_cb`'s place
+    /// sets it around the original one (`soap_real_error_handler`): the
+    /// error is logged, not displayed, whatever the `display_errors`
+    /// setting, which stays as it is for `ini_get()`.
+    pub display_errors_off: bool,
     /// `EG(active)`: false once the executor has shut down
     /// (`shutdown_executor()`, see [`Vm::ini_deactivate`]) and in a VM
     /// that only judges INI values between requests. A fatal error then
@@ -4784,6 +4792,11 @@ pub struct Vm {
     pub bailouts: u32,
     /// Request startup hooks of extensions (`RINIT`).
     pub startup_hooks: Vec<fn(&mut Vm)>,
+    /// Set by a request startup hook that bails out (`zend_bailout()`
+    /// inside `zend_activate_modules()`): the hooks after it do not run
+    /// and the request's startup has failed (`php_request_startup()`
+    /// returns `FAILURE`), so no script runs.
+    pub startup_bailout: bool,
     /// Module startup hooks of extensions, run after registration.
     pub module_startup_hooks: Vec<fn(&mut Vm)>,
     /// Extension `on_modify` handlers by INI name (`ZEND_INI_MH`).
@@ -5046,7 +5059,10 @@ mod tests {
             matches!(&v.as_ref().map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"abc")
         );
         // The slot still holds its value.
-        assert!(matches!(f.slots.cvs[0].get().map(Value::kind), Some(Kind::Str(_))));
+        assert!(matches!(
+            f.slots.cvs[0].get().map(Value::kind),
+            Some(Kind::Str(_))
+        ));
     }
 
     #[test]

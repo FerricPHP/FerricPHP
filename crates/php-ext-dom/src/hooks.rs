@@ -514,7 +514,9 @@ fn get_iterator(vm: &mut Vm, o: &Obj, by_ref: bool) -> VmResult<Box<dyn NativeIt
             "An iterator cannot be used with foreach by reference",
         ));
     }
-    Ok(Box::new(new_iter(dom_object(o), Some(o.clone()))))
+    let mut it = new_iter(dom_object(o), Some(o.clone()));
+    it.ensure(vm)?;
+    Ok(Box::new(it))
 }
 
 /// An iterator over a collection object (`php_dom_get_iterator`, or

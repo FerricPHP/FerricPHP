@@ -137,7 +137,16 @@ fn timezone_matches_php() {
                     Ok(t) => show_s(t.id()),
                     Err(_) => "s:!Error".into(),
                 };
-                c.check(ctx, &got, &row[2].show());
+                // php-src master takes the sign from the whole offset
+                // (957bca302be); the PHP 8.5 of the fixtures takes it from
+                // the hours, so it names -00:30 "GMT+00:30".
+                let want = if name == "-00:30" {
+                    assert_eq!(row[2].show(), "s:GMT+00:30", "fixture of PHP 8.5");
+                    "s:GMT-00:30".to_owned()
+                } else {
+                    row[2].show()
+                };
+                c.check(ctx, &got, &want);
             }
             "tzdata" => c.check(ctx, &show_s(timezone::tz_data_version()), &row[1].show()),
             other => panic!("unknown op {other}"),

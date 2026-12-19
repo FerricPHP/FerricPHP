@@ -704,6 +704,15 @@ pub(crate) fn initialize(h: &mut dyn SessionHost) -> bool {
         );
         return false;
     };
+    if h.session().serializer.is_none() {
+        h.session().status = SessionStatus::Disabled;
+        warn(
+            h,
+            ErrorLevel::Warning,
+            "No session serializer chosen - failed to initialize session",
+        );
+        return false;
+    }
     let (save_path, name) = {
         let c = &h.session().config;
         (c.save_path.clone(), c.session_name.clone())
@@ -723,20 +732,22 @@ pub(crate) fn initialize(h: &mut dyn SessionHost) -> bool {
         }
         return false;
     }
+    let mut is_new_id = false;
     let id = h.session().id.clone();
     match id {
         Some(id) if id.as_bytes().first().is_some_and(|&c| c != 0) => {
-            if h.session().config.use_strict_mode
-                && !mod_validate_sid(h, &m, id.as_bytes())
-                && !initialize_new_id(h, &m)
-            {
-                return false;
+            if h.session().config.use_strict_mode && !mod_validate_sid(h, &m, id.as_bytes()) {
+                if !initialize_new_id(h, &m) {
+                    return false;
+                }
+                is_new_id = true;
             }
         }
         _ => {
             if !initialize_new_id(h, &m) {
                 return false;
             }
+            is_new_id = true;
         }
     }
     if !reset_id(h) {
@@ -763,7 +774,11 @@ pub(crate) fn initialize(h: &mut dyn SessionHost) -> bool {
     };
     gc(h, false);
     let lazy = h.session().config.lazy_write;
-    h.session().session_vars = if lazy { Some(val.clone()) } else { None };
+    h.session().session_vars = if lazy && !is_new_id {
+        Some(val.clone())
+    } else {
+        None
+    };
     decode(h, &val);
     let loc = h.executing_location();
     h.session().started_at = loc;

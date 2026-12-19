@@ -191,6 +191,7 @@ impl TokenList {
                 "Value must not contain any null bytes".into(),
             ));
         }
+        self.0.element.check_writable()?;
         if let Some(d) = self.0.element.doc_ref() {
             d.invalidate();
         }
@@ -254,6 +255,7 @@ impl TokenList {
     /// `add(...$tokens)`.
     pub fn add(&self, tokens: &[DomValue]) -> DomResult<()> {
         let toks = Self::validate_varargs(tokens)?;
+        self.0.element.check_writable()?;
         self.ensure_up_to_date();
         for t in &toks {
             self.0.set.borrow_mut().add(t);
@@ -265,6 +267,7 @@ impl TokenList {
     /// `remove(...$tokens)`.
     pub fn remove(&self, tokens: &[DomValue]) -> DomResult<()> {
         let toks = Self::validate_varargs(tokens)?;
+        self.0.element.check_writable()?;
         self.ensure_up_to_date();
         for t in &toks {
             let mut set = self.0.set.borrow_mut();
@@ -279,6 +282,7 @@ impl TokenList {
     /// `toggle($token, $force)`.
     pub fn toggle(&self, token: &[u8], force: Option<bool>) -> DomResult<bool> {
         Self::validate_token(token)?;
+        self.0.element.check_writable()?;
         self.ensure_up_to_date();
         let found = self.0.set.borrow().find(token);
         if let Some(i) = found {
@@ -301,6 +305,7 @@ impl TokenList {
     pub fn replace(&self, token: &[u8], new_token: &[u8]) -> DomResult<bool> {
         Self::validate_token(token)?;
         Self::validate_token(new_token)?;
+        self.0.element.check_writable()?;
         self.ensure_up_to_date();
         let found = self.0.set.borrow().find(token);
         let Some(i) = found else { return Ok(false) };

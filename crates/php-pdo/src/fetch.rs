@@ -685,7 +685,10 @@ pub(crate) fn setup_fetch_mode(
                         Owned::Array(a) => {
                             if !a.is_empty() {
                                 if !info.has_constructor {
-                                    cx.throw(func.value_error(3, "must be empty when class provided in argument #2 ($class) does not have a constructor"));
+                                    cx.throw(func.value_error(
+                                        ctor_arg_num,
+                                        &format!("must be empty when class provided in argument #{first_arg_num} ($class) does not have a constructor"),
+                                    ));
                                     return false;
                                 }
                                 ctor_args = Some(a);

@@ -3,7 +3,9 @@
 //! `MessageFormatter` and the `msgfmt_*()` functions.
 
 use php_intl::calendar::{IntlCalendar, PhpDateTime};
-use php_intl::msgformat::{self as lib, MessageFormatter, MsgKey, MsgParsed, MsgValue};
+use php_intl::msgformat::{
+    self as lib, ArgKind, MessageFormatter, MsgKey, MsgParsed, MsgValue, PreparedArg,
+};
 use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
 #[allow(unused_imports)]
 use php_runtime::{KeyOwned, KeyRef, Kind, KindMut};
@@ -70,7 +72,7 @@ enum Owned {
     Other,
 }
 
-fn owned(vm: &mut Vm, v: &Value) -> VmResult<Owned> {
+fn owned_for_kind(vm: &mut Vm, v: &Value, kind: ArgKind) -> VmResult<Owned> {
     Ok(match v.deref().into_owned() {
         php_runtime::Owned::Undef | php_runtime::Owned::Null => Owned::Null,
         php_runtime::Owned::Bool(b) => Owned::Bool(b),
@@ -79,14 +81,22 @@ fn owned(vm: &mut Vm, v: &Value) -> VmResult<Owned> {
         php_runtime::Owned::Str(z) => Owned::Str(z),
         php_runtime::Owned::Array(arr) => Owned::Array(!arr.is_empty()),
         php_runtime::Owned::Object(o) => {
-            if dt::instance_of(&o, "DateTimeInterface") {
-                Owned::DateTime(dt::php_datetime(vm, &o)?)
-            } else if dt::instance_of(&o, "IntlCalendar") {
-                match crate::calendar::require(&o) {
-                    Some(c) => Owned::Calendar(c),
-                    None => Owned::Object("IntlCalendar".into(), None),
+            if kind == ArgKind::Date {
+                if dt::instance_of(&o, "DateTimeInterface") {
+                    match dt::php_datetime_checked(vm, &o)? {
+                        dt::DateTimeResult::Ok(p) => Owned::DateTime(p),
+                        dt::DateTimeResult::Uninitialized(cls) => Owned::Object(cls, None),
+                    }
+                } else if dt::instance_of(&o, "IntlCalendar") {
+                    match crate::calendar::require(&o) {
+                        Some(c) => Owned::Calendar(c),
+                        None => Owned::Object("IntlCalendar".into(), None),
+                    }
+                } else {
+                    let class = php_vm::object::class_of(&o).name.to_string_lossy();
+                    Owned::Object(class, None)
                 }
-            } else {
+            } else if matches!(kind, ArgKind::String | ArgKind::Object) {
                 let class = php_vm::object::class_of(&o).name.to_string_lossy();
                 let as_string = if crate::collator::has_to_string(&o) {
                     Some(vm.value_to_string(&Value::Object(o))?)
@@ -94,6 +104,9 @@ fn owned(vm: &mut Vm, v: &Value) -> VmResult<Owned> {
                     None
                 };
                 Owned::Object(class, as_string)
+            } else {
+                let class = php_vm::object::class_of(&o).name.to_string_lossy();
+                Owned::Object(class, None)
             }
         }
         _ => Owned::Other,
@@ -118,26 +131,11 @@ fn view(o: &Owned) -> MsgValue<'_> {
     }
 }
 
-fn owned_args(vm: &mut Vm, arr: &ZArray) -> VmResult<Vec<(ArrayKey, Owned)>> {
-    let mut out = Vec::with_capacity(arr.len());
-    for (k, v) in arr {
-        out.push((k.clone(), owned(vm, v)?));
+fn msg_key(k: &ArrayKey) -> MsgKey<'_> {
+    match k.kind() {
+        KeyRef::Int(i) => MsgKey::Index(*i),
+        KeyRef::Str(z) => MsgKey::Name(z.as_bytes()),
     }
-    Ok(out)
-}
-
-fn views(args: &[(ArrayKey, Owned)]) -> Vec<(MsgKey<'_>, MsgValue<'_>)> {
-    args.iter()
-        .map(|(k, v)| {
-            (
-                match k.kind() {
-                    KeyRef::Int(i) => MsgKey::Index(*i),
-                    KeyRef::Str(z) => MsgKey::Name(z.as_bytes()),
-                },
-                view(v),
-            )
-        })
-        .collect()
 }
 
 fn parsed_array(v: Vec<MsgParsed>) -> Value {
@@ -150,9 +148,31 @@ fn parsed_array(v: Vec<MsgParsed>) -> Value {
 
 fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, off) = fetch(vm, a)?;
-    let args = owned_args(vm, &a.array(off))?;
+    let arr = a.array(off);
+    let raw_args: Vec<(ArrayKey, Value)> =
+        arr.iter().map(|(k, v)| (k.clone(), v.deref())).collect();
+    match core::with::<MessageFormatter, _>(&o, MessageFormatter::prepare_types) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => return core::fail_with(vm, a, Some(&o), e, off, Value::Bool(false)),
+        None => return Ok(Value::Bool(false)),
+    }
+    let mut prepared: Vec<PreparedArg> = Vec::with_capacity(raw_args.len());
+    for (k, v) in &raw_args {
+        let (key_u, kind) = match core::with::<MessageFormatter, _>(&o, |f| {
+            f.lookup_arg_type(msg_key(k))
+        }) {
+            Some(Ok(x)) => x,
+            Some(Err(e)) => return core::fail_with(vm, a, Some(&o), e, off, Value::Bool(false)),
+            None => return Ok(Value::Bool(false)),
+        };
+        let owned_val = owned_for_kind(vm, v, kind)?;
+        match lib::convert_prepared_arg(kind, view(&owned_val), key_u) {
+            Ok(p) => prepared.push(p),
+            Err(e) => return core::fail_with(vm, a, Some(&o), e, off, Value::Bool(false)),
+        }
+    }
     let tz = dt::default_tz_name(vm)?;
-    let r = core::with::<MessageFormatter, _>(&o, |f| f.format(&views(&args), &tz));
+    let r = core::with::<MessageFormatter, _>(&o, |f| f.format_prepared(&prepared, &tz));
     match r {
         Some(Ok(v)) => Ok(s(v)),
         Some(Err(e)) => core::fail_with(vm, a, Some(&o), e, off, Value::Bool(false)),
@@ -162,10 +182,33 @@ fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn format_message(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let args = owned_args(vm, &a.array(2))?;
+    let loc = text(&a.str(0));
+    let pat = a.str(1);
+    let mut mf = match lib::build_for_format_message(&loc, pat.as_bytes()) {
+        Ok(f) => f,
+        Err(e) => return core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+    };
+    let rescope = |e| php_intl::timezone::rescope(e, php_intl::Scope::Global);
+    if let Err(e) = mf.prepare_types().map_err(rescope) {
+        return core::fail_with(vm, a, None, e, 0, Value::Bool(false));
+    }
+    let arr = a.array(2);
+    let raw_args: Vec<(ArrayKey, Value)> =
+        arr.iter().map(|(k, v)| (k.clone(), v.deref())).collect();
+    let mut prepared: Vec<PreparedArg> = Vec::with_capacity(raw_args.len());
+    for (k, v) in &raw_args {
+        let (key_u, kind) = match mf.lookup_arg_type(msg_key(k)).map_err(rescope) {
+            Ok(x) => x,
+            Err(e) => return core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+        };
+        let owned_val = owned_for_kind(vm, v, kind)?;
+        match lib::convert_prepared_arg(kind, view(&owned_val), key_u).map_err(rescope) {
+            Ok(p) => prepared.push(p),
+            Err(e) => return core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+        }
+    }
     let tz = dt::default_tz_name(vm)?;
-    let r = lib::format_message(&text(&a.str(0)), a.str(1).as_bytes(), &views(&args), &tz);
-    match r {
+    match mf.format_prepared(&prepared, &tz).map_err(rescope) {
         Ok(v) => Ok(s(v)),
         Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
     }
@@ -174,7 +217,8 @@ fn format_message(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn parse(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, off) = fetch(vm, a)?;
     let src = a.str(off);
-    match core::with::<MessageFormatter, _>(&o, |f| f.parse(src.as_bytes())) {
+    let tz = dt::default_tz_name(vm)?;
+    match core::with::<MessageFormatter, _>(&o, |f| f.parse(src.as_bytes(), &tz)) {
         Some(Ok(v)) => Ok(parsed_array(v)),
         Some(Err(e)) => core::fail_with(vm, a, Some(&o), e, off, Value::Bool(false)),
         None => Ok(Value::Bool(false)),
@@ -183,7 +227,13 @@ fn parse(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn parse_message(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    match lib::parse_message(&text(&a.str(0)), a.str(1).as_bytes(), a.str(2).as_bytes()) {
+    let tz = dt::default_tz_name(vm)?;
+    match lib::parse_message(
+        &text(&a.str(0)),
+        a.str(1).as_bytes(),
+        a.str(2).as_bytes(),
+        &tz,
+    ) {
         Ok(v) => Ok(parsed_array(v)),
         Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
     }

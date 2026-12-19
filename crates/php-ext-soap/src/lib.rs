@@ -98,6 +98,9 @@ impl Extension for Soap {
         .function_static("is_soap_fault(mixed $object): bool", methods::is_soap_fault);
 
         m.on_request_startup(|_| php_soap::globals::request_init());
+        // `PHP_MINIT_FUNCTION(soap)`: `old_error_handler = zend_error_cb;
+        // zend_error_cb = soap_error_handler;`.
+        m.vm().error_cb = Some(host::soap_error_handler);
 
         let state_hooks = ClassHooks {
             create: Some(methods::create_state),

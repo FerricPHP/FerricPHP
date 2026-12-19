@@ -973,14 +973,57 @@ pub(crate) fn dfa(lines: &mut [ZLine], types: &Types, shape: &FuncShape) {
             _ => {}
         }
     }
+    // `zend_redo_pass_two_ex`, after every rewrite above (which read the
+    // operands in the order they were compiled in).
+    for (i, l) in lines.iter_mut().enumerate() {
+        add_operand_order(l, types, i);
+    }
+}
+
+/// `zend_vm_set_opcode_handler_ex`'s `ZEND_ADD`: with both operands only
+/// longs, or both only doubles, the op takes a type-specialized handler,
+/// which is commutative, so its operands are put in the order of their
+/// kinds (`op1_type < op2_type` swaps them: a literal last, a compiled
+/// variable first). The generic `ZEND_ADD` keeps the compiled order.
+fn add_operand_order(l: &mut ZLine, types: &Types, i: usize) {
+    /// `IS_CONST`, `IS_TMP_VAR`, `IS_VAR` and `IS_CV`.
+    fn kind(z: &Z, var: bool) -> u8 {
+        match z {
+            Z::Const(_) => 1,
+            Z::Tmp(_) if var => 4,
+            Z::Tmp(_) => 2,
+            Z::Cv(_) => 8,
+            _ => 0,
+        }
+    }
+    const INFO: u32 = ty::ANY | ty::UNDEF | ty::REF;
+    if l.op != "ADD" {
+        return;
+    }
+    let (k1, k2) = (kind(&l.op1, l.op1_var), kind(&l.op2, l.op2_var));
+    if k1 == 0 || k2 == 0 || k1 >= k2 {
+        return;
+    }
+    let cv = &types.cv_in[i];
+    let t1 = z_type(&l.op1, cv, &types.tmp) & INFO;
+    let t2 = z_type(&l.op2, cv, &types.tmp) & INFO;
+    if (t1 == ty::LONG && t2 == ty::LONG) || (t1 == ty::DOUBLE && t2 == ty::DOUBLE) {
+        std::mem::swap(&mut l.op1, &mut l.op2);
+        std::mem::swap(&mut l.op1_var, &mut l.op2_var);
+    }
 }
 
 /// `zend_dfa_optimize_op_array`'s arithmetic rewrites of one operand
 /// against a literal: `ADD x, 0` (and `SUB x, 0`, `ADD 0, x`) of a value
-/// that is only a long (or only a double, against `0.0`) becomes
-/// `QM_ASSIGN x`, and `MUL x, 2` of a number becomes `ADD x, x`. A long
-/// literal against a value that is only a double (also of the
-/// comparisons) is made a double literal first.
+/// that is only a long becomes `QM_ASSIGN x`, as does the identity of a
+/// value that is only a double, and `MUL x, 2` of a number becomes
+/// `ADD x, x`. A long literal against a value that is only a double (also
+/// of the comparisons) is made a double literal first.
+///
+/// A double's identity depends on the zero's sign: `-0.0 + 0.0` and
+/// `-0.0 - -0.0` are `0.0`, so only `x + -0.0` (in either order) and
+/// `x - 0.0` give `x` back for every `x`. The literal is compared bitwise,
+/// as php-src compares it with `memcmp()`.
 #[allow(clippy::float_cmp, clippy::cast_precision_loss)]
 fn arith_identity(l: &mut ZLine, types: &Types, i: usize) {
     const NOT_NUM: u32 = (ty::ANY | ty::UNDEF) & !(ty::LONG | ty::DOUBLE);
@@ -1012,9 +1055,10 @@ fn arith_identity(l: &mut ZLine, types: &Types, i: usize) {
         }
         v => Value::from(v),
     };
+    let identity_zero = if l.op == "ADD" { -0.0_f64 } else { 0.0_f64 };
     let zero = match lit.kind() {
         Kind::Int(&0) => exact == ty::LONG,
-        Kind::Float(f) => *f == 0.0 && exact == ty::DOUBLE,
+        Kind::Float(f) => f.to_bits() == identity_zero.to_bits() && exact == ty::DOUBLE,
         _ => false,
     };
     let add_like = l.op == "ADD" || (l.op == "SUB" && !lit_first);

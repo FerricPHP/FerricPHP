@@ -1,3 +1,3 @@
 # phpt-runner baseline: tests known to FAIL or BORK. Regenerate with --update-baseline.
-# 16-Nov-2026: arginfo_zpp_mismatch and concat_003 removed (both now pass);
-# run recorded in 16-NOV-2026.full-test-run.log.
+# No entries: the full in-scope run of 19 Dec 2026 against php-src f94e9ce7460
+# (master of 18 Dec 2026) has no failures; recorded in 19-DEC-2026.full-test-run.log.

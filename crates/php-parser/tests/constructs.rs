@@ -524,7 +524,13 @@ fn encoding_declare_warning() {
         syntax_only: true,
         ..ParseOptions::default()
     };
-    let p = php_parser::parse(b"<?php declare(encoding='UTF-8'\n);", &opts).unwrap();
+    // GH-21538: UTF-8, UTF8, ASCII, US-ASCII suppress the warning when multibyte is off.
+    for enc in ["UTF-8", "utf8", "ASCII", "us-ascii"] {
+        let src = format!("<?php declare(encoding='{enc}');");
+        let p = php_parser::parse(src.as_bytes(), &opts).unwrap();
+        assert!(p.warnings.is_empty(), "unexpected warning for {enc}");
+    }
+    let p = php_parser::parse(b"<?php declare(encoding='ISO-8859-1'\n);", &opts).unwrap();
     assert_eq!(p.warnings.len(), 1);
     assert_eq!(
         p.warnings[0].message,

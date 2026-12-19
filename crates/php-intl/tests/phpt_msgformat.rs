@@ -222,9 +222,14 @@ fn msgfmt_static_creation_errors() {
     let v = [(MsgKey::Index(0), MsgValue::Int(4560))];
     let e = format_message("root", b"{0,whatever} would not work!", &v, "UTC").unwrap_err();
     assert_eq!(e.intl_message(), Some("Creating message formatter failed"));
-    assert_eq!(e.intl_code().name(), "U_ZERO_ERROR");
-    let e = php_intl::msgformat::parse_message("root", b"{0,whatever} would not work!", b"4,560")
-        .unwrap_err();
+    assert_eq!(e.intl_code().name(), "U_ILLEGAL_ARGUMENT_ERROR");
+    let e = php_intl::msgformat::parse_message(
+        "root",
+        b"{0,whatever} would not work!",
+        b"4,560",
+        "UTC",
+    )
+    .unwrap_err();
     assert_eq!(e.intl_message(), Some("Creating message formatter failed"));
     assert_eq!(e.intl_code().name(), "U_ILLEGAL_ARGUMENT_ERROR");
 }
@@ -232,7 +237,9 @@ fn msgfmt_static_creation_errors() {
 #[test]
 fn msgfmt_parse_int64_min() {
     let mut mf = MessageFormatter::new("en_US", b"{0,number,integer}").expect("ctor");
-    let r = mf.parse(b"-9,223,372,036,854,775,808").expect("parse");
+    let r = mf
+        .parse(b"-9,223,372,036,854,775,808", "UTC")
+        .expect("parse");
     assert_eq!(
         format!("{r:?}"),
         format!(
@@ -240,7 +247,8 @@ fn msgfmt_parse_int64_min() {
             php_intl::msgformat::parse_message(
                 "en_US",
                 b"{0,number,integer}",
-                b"-9,223,372,036,854,775,808"
+                b"-9,223,372,036,854,775,808",
+                "UTC"
             )
             .expect("parse")
         )

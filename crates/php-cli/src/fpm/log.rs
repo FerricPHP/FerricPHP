@@ -268,7 +268,7 @@ pub fn log(level: Level, function: &str, line: u32, msg: &str, errno: Option<i32
     if !truncated {
         if let Some(e) = errno {
             buf.extend_from_slice(format!(": {} ({e})", super::os::strerror(e)).as_bytes());
-            truncated = buf.len() >= limit();
+            truncated = buf.len() >= limit() || buf.len() >= MAX_BUF_LENGTH;
         }
     }
     if truncated {

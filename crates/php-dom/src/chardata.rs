@@ -132,6 +132,7 @@ impl Node {
     /// `appendData($data)`.
     pub fn append_data(&self, data: &[u8]) -> DomResult<()> {
         let n = self.node()?;
+        self.check_writable()?;
         // SAFETY: live node; data valid for its length.
         unsafe { ffi::xmlTextConcat(n.p(), data.as_ptr(), c_len(data.len())) };
         Ok(())
@@ -140,6 +141,7 @@ impl Node {
     /// `insertData($offset, $data)`.
     pub fn insert_data(&self, offset: i64, data: &[u8]) -> DomResult<()> {
         let n = self.node()?;
+        self.check_writable()?;
         let cur = Self::content_cstr(n);
         let length = utf8_strlen(&cur);
         if int_ovfl(offset) {
@@ -164,6 +166,7 @@ impl Node {
     /// `deleteData($offset, $count)`.
     pub fn delete_data(&self, offset: i64, count: i64) -> DomResult<()> {
         let n = self.node()?;
+        self.check_writable()?;
         let cur = Self::content_cstr(n);
         let length = utf8_strlen(&cur);
         if offset < 0 || int_ovfl(offset) || int_ovfl(count) || offset > i64::from(length) {
@@ -194,6 +197,7 @@ impl Node {
     /// `replaceData($offset, $count, $data)`.
     pub fn replace_data(&self, offset: i64, count: i64, data: &[u8]) -> DomResult<()> {
         let n = self.node()?;
+        self.check_writable()?;
         let cur = Self::content_cstr(n);
         let length = utf8_strlen(&cur);
         if offset < 0 || int_ovfl(offset) || int_ovfl(count) || offset > i64::from(length) {
@@ -228,6 +232,7 @@ impl Node {
 
     /// `new DOMText($data)`.
     pub fn construct_text(&self, value: Option<&[u8]>) -> DomResult<()> {
+        self.check_writable()?;
         let c = value.map(cs);
         // SAFETY: valid C string or NULL.
         let n = N::new(unsafe {
@@ -240,6 +245,7 @@ impl Node {
 
     /// `new DOMComment($data)`.
     pub fn construct_comment(&self, value: Option<&[u8]>) -> DomResult<()> {
+        self.check_writable()?;
         let c = value.map(cs);
         // SAFETY: valid C string or NULL.
         let n = N::new(unsafe {
@@ -252,6 +258,7 @@ impl Node {
 
     /// `new DOMCdataSection($data)`.
     pub fn construct_cdata(&self, value: &[u8]) -> DomResult<()> {
+        self.check_writable()?;
         // SAFETY: value valid for its length.
         let n = N::new(unsafe {
             ffi::xmlNewCDataBlock(ptr::null_mut(), value.as_ptr(), c_len(value.len()))
@@ -263,6 +270,7 @@ impl Node {
 
     /// `new DOMProcessingInstruction($name, $value)`.
     pub fn construct_pi(&self, name: &[u8], value: Option<&[u8]>) -> DomResult<()> {
+        self.check_writable()?;
         if !tree::valid_name(name) {
             return Err(DomError::dom(C::InvalidCharacter));
         }
@@ -282,6 +290,7 @@ impl Node {
 
     /// `new DOMEntityReference($name)`.
     pub fn construct_entity_reference(&self, name: &[u8]) -> DomResult<()> {
+        self.check_writable()?;
         if !tree::valid_name(name) {
             return Err(DomError::dom(C::InvalidCharacter));
         }
@@ -295,6 +304,7 @@ impl Node {
 
     /// `new DOMDocumentFragment()`.
     pub fn construct_fragment(&self) -> DomResult<()> {
+        self.check_writable()?;
         // SAFETY: plain allocation.
         let node = N::new(unsafe { ffi::xmlNewDocFragment(ptr::null_mut()) })
             .ok_or_else(|| DomError::dom(C::InvalidState))?;
@@ -304,6 +314,7 @@ impl Node {
 
     /// `new DOMAttr($name, $value)`.
     pub fn construct_attr(&self, name: &[u8], value: &[u8]) -> DomResult<()> {
+        self.check_writable()?;
         if !tree::valid_name(name) {
             return Err(DomError::dom(C::InvalidCharacter));
         }
@@ -336,6 +347,7 @@ impl Node {
     /// `splitText($offset)`; `Err(Silent)` = false.
     pub fn split_text(&self, offset: i64) -> DomResult<Node> {
         let n = self.node()?;
+        self.check_writable()?;
         if offset < 0 {
             return Err(DomError::arg_value(1, "must be greater than or equal to 0"));
         }
@@ -392,6 +404,7 @@ impl Node {
     /// `appendXML($data)` / `appendXml()`.
     pub fn append_xml(&self, data: &[u8]) -> DomResult<bool> {
         let nodep = self.node()?;
+        self.check_writable()?;
         if tree::is_read_only(nodep) {
             return Err(throw(C::NoModificationAllowed, self.strict_err()));
         }

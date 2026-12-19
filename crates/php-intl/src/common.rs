@@ -117,6 +117,18 @@ pub fn validate_locale_arg(locale: &str, arg: u32) -> crate::Result<()> {
     Ok(())
 }
 
+/// `icu::Locale::createFromName(name).isBogus()`: `uloc_getName()` fails or
+/// a subtag exceeds ICU's fixed field capacities (`ULOC_LANG_CAPACITY = 12`).
+pub fn is_bogus_locale(name: &str) -> bool {
+    match crate::sys::loc::name(name) {
+        Err(_) => true,
+        Ok(full) => full
+            .split(['_', '-', '@', '.'])
+            .next()
+            .is_some_and(|l| l.len() >= 12),
+    }
+}
+
 /// `uloc_getKeywordValue(locale, keyword)`; `None` when absent.
 pub fn locale_keyword_value(locale: &str, keyword: &str) -> Option<String> {
     crate::sys::loc::keyword_value(locale, keyword)

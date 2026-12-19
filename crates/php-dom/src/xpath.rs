@@ -104,6 +104,10 @@ struct Callbacks {
 }
 
 impl Callbacks {
+    fn is_registered(&self) -> bool {
+        self.php_ns.is_some() || !self.namespaces.is_empty()
+    }
+
     fn ensure_ns(&mut self, ns: Option<&[u8]>) -> &mut CallbackNs {
         match ns {
             None => self.php_ns.get_or_insert_with(CallbackNs::default),
@@ -165,10 +169,70 @@ struct XPathInner {
     callbacks: RefCell<Callbacks>,
     node_list: RefCell<Vec<Node>>,
     evaluation_depth: Cell<u32>,
+    read_only_depth: Cell<u32>,
+    read_only_documents: RefCell<Vec<DocRef>>,
+    read_only_trees: RefCell<Vec<Node>>,
+}
+
+impl XPathInner {
+    fn make_read_only(&self, doc: &DocRef) {
+        if self.read_only_depth.get() == 0 {
+            return;
+        }
+        let mut docs = self.read_only_documents.borrow_mut();
+        if docs.iter().any(|d| Rc::ptr_eq(d, doc)) {
+            return;
+        }
+        doc.read_only_depth.set(doc.read_only_depth.get() + 1);
+        docs.push(doc.clone());
+    }
+
+    fn pin_tree(&self, node: Option<N>) {
+        if self.read_only_depth.get() == 0 {
+            return;
+        }
+        let Some(mut root) = node else { return };
+        if root.t() == ffi::XML_NAMESPACE_DECL {
+            return;
+        }
+        while let Some(p) = root.parent() {
+            root = p;
+        }
+        if root.is_doc() {
+            return;
+        }
+        {
+            let trees = self.read_only_trees.borrow();
+            if trees.iter().any(|n| n.n() == Some(root)) {
+                return;
+            }
+        }
+        let root_node = Node::wrap(root);
+        root_node
+            .0
+            .read_only_depth
+            .set(root_node.0.read_only_depth.get() + 1);
+        self.read_only_trees.borrow_mut().push(root_node);
+    }
+
+    fn release_read_only(&self) {
+        let trees = std::mem::take(&mut *self.read_only_trees.borrow_mut());
+        for root in trees {
+            root.0
+                .read_only_depth
+                .set(root.0.read_only_depth.get().saturating_sub(1));
+        }
+        let docs = std::mem::take(&mut *self.read_only_documents.borrow_mut());
+        for doc in docs {
+            doc.read_only_depth
+                .set(doc.read_only_depth.get().saturating_sub(1));
+        }
+    }
 }
 
 impl Drop for XPathInner {
     fn drop(&mut self) {
+        self.release_read_only();
         let ctx = self.ctx.get();
         if !ctx.is_null() {
             // SAFETY: the context is owned by this object.
@@ -230,6 +294,55 @@ thread_local! {
     static EVAL: RefCell<Vec<*mut c_void>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Releases the trees an evaluation pinned once the outermost evaluation of
+/// its `XPath` object is over (on every way out of [`XPath::eval`]).
+struct ReleaseGuard<'a>(&'a XPathInner);
+
+impl Drop for ReleaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.evaluation_depth.get() == 0 {
+            self.0.release_read_only();
+        }
+    }
+}
+
+/// Ends one evaluation: the read-only and evaluation counts go down again,
+/// the evaluation leaves [`EVAL`], and the context gets back the node and
+/// the namespaces it had before.
+struct EvalGuard<'a> {
+    xpath: &'a XPathInner,
+    ctxp: *mut ffi::xmlXPathContext,
+    saved_node: *mut ffi::xmlNode,
+    saved_namespaces: *mut *mut ffi::xmlNs,
+    saved_count: c_int,
+    registered: bool,
+    ro_doc: Option<DocRef>,
+}
+
+impl Drop for EvalGuard<'_> {
+    fn drop(&mut self) {
+        if self.registered {
+            self.xpath
+                .read_only_depth
+                .set(self.xpath.read_only_depth.get().saturating_sub(1));
+            if let Some(d) = &self.ro_doc {
+                d.read_only_depth
+                    .set(d.read_only_depth.get().saturating_sub(1));
+            }
+        }
+        self.xpath
+            .evaluation_depth
+            .set(self.xpath.evaluation_depth.get().saturating_sub(1));
+        EVAL.with(|s| s.borrow_mut().pop());
+        // SAFETY: restoring context fields.
+        unsafe {
+            (*self.ctxp).node = self.saved_node;
+            (*self.ctxp).namespaces = self.saved_namespaces;
+            (*self.ctxp).nsNr = self.saved_count;
+        }
+    }
+}
+
 const PHP_XPATH_NS: &[u8] = b"http://php.net/xpath";
 
 impl XPath {
@@ -264,6 +377,9 @@ impl XPath {
             callbacks: RefCell::new(Callbacks::default()),
             node_list: RefCell::new(Vec::new()),
             evaluation_depth: Cell::new(0),
+            read_only_depth: Cell::new(0),
+            read_only_documents: RefCell::new(Vec::new()),
+            read_only_trees: RefCell::new(Vec::new()),
         })))
     }
 
@@ -389,40 +505,66 @@ impl XPath {
             }
         }
         let e = cs(expr);
+        let _release_guard = ReleaseGuard(&self.0);
+
         let mut eval_ctx = EvalCtx {
             xpath: self,
             host,
             error: None,
         };
-        EVAL.with(|s| s.borrow_mut().push((&raw mut eval_ctx).cast()));
-        self.0
-            .evaluation_depth
-            .set(self.0.evaluation_depth.get() + 1);
-        // SAFETY: live context; userData is only read by our callbacks
-        // during this call.
-        // A nested evaluation (from a PHP callback of an outer one on the
-        // same context) must leave the outer evaluation's state intact.
-        let obj = crate::parse::with_generic_errors(|| unsafe {
-            let saved_user = (*ctxp).userData;
-            let saved_size = (*ctxp).contextSize;
-            let saved_pos = (*ctxp).proximityPosition;
-            (*ctxp).userData = (&raw mut eval_ctx).cast();
-            let o = ffi::xmlXPathEvalExpression(e.as_ptr().cast(), ctxp);
-            (*ctxp).userData = saved_user;
-            (*ctxp).contextSize = saved_size;
-            (*ctxp).proximityPosition = saved_pos;
-            o
-        });
-        self.0
-            .evaluation_depth
-            .set(self.0.evaluation_depth.get() - 1);
-        EVAL.with(|s| s.borrow_mut().pop());
-        // SAFETY: restoring context fields.
-        unsafe {
-            (*ctxp).node = saved_node;
-            (*ctxp).namespaces = saved_namespaces;
-            (*ctxp).nsNr = saved_count;
-        }
+        let registered = self.0.callbacks.borrow().is_registered();
+        let ro_doc = if registered {
+            self.0.doc.borrow().clone()
+        } else {
+            None
+        };
+
+        let obj = {
+            EVAL.with(|s| s.borrow_mut().push((&raw mut eval_ctx).cast()));
+            self.0
+                .evaluation_depth
+                .set(self.0.evaluation_depth.get() + 1);
+            if registered {
+                if let Some(d) = &ro_doc {
+                    d.read_only_depth.set(d.read_only_depth.get() + 1);
+                }
+                self.0.read_only_depth.set(self.0.read_only_depth.get() + 1);
+                if context.is_some() {
+                    if let Some(n) = nodep {
+                        let pin = if n.t() == ffi::XML_NAMESPACE_DECL {
+                            n.parent()
+                        } else {
+                            Some(n)
+                        };
+                        self.0.pin_tree(pin);
+                    }
+                }
+            }
+            let _eval_guard = EvalGuard {
+                xpath: &self.0,
+                ctxp,
+                saved_node,
+                saved_namespaces,
+                saved_count,
+                registered,
+                ro_doc,
+            };
+            // SAFETY: live context; userData is only read by our callbacks
+            // during this call.
+            // A nested evaluation (from a PHP callback of an outer one on the
+            // same context) must leave the outer evaluation's state intact.
+            crate::parse::with_generic_errors(|| unsafe {
+                let saved_user = (*ctxp).userData;
+                let saved_size = (*ctxp).contextSize;
+                let saved_pos = (*ctxp).proximityPosition;
+                (*ctxp).userData = (&raw mut eval_ctx).cast();
+                let o = ffi::xmlXPathEvalExpression(e.as_ptr().cast(), ctxp);
+                (*ctxp).userData = saved_user;
+                (*ctxp).contextSize = saved_size;
+                (*ctxp).proximityPosition = saved_pos;
+                o
+            })
+        };
         drop(in_scope);
         crate::parse::resume_panic();
         if let Some(err) = eval_ctx.error.take() {
@@ -672,10 +814,14 @@ fn clean_argument_stack(ctxt: *mut ffi::xmlXPathParserContext, n: c_int) {
 }
 
 fn fetch_args(
+    xpath: &XPathInner,
     ctxt: *mut ffi::xmlXPathParserContext,
     count: usize,
     mode: NodesetMode,
 ) -> Vec<XPathArg> {
+    // SAFETY: ctxt is a live parser context with a live context.
+    let ctx_node = unsafe { N::new((*(*ctxt).context).node) };
+    xpath.pin_tree(ctx_node);
     let mut params = vec![XPathArg::Str(Vec::new()); count];
     for slot in params.iter_mut().rev() {
         // SAFETY: libxml2 pushed `count` values for this call.
@@ -700,6 +846,7 @@ fn fetch_args(
                         let set = (*obj).nodesetval;
                         let mut nodes = Vec::new();
                         if !set.is_null() {
+                            let mut previous: Option<N> = None;
                             for j in 0..usize::try_from((*set).nodeNr).unwrap_or(0) {
                                 let node = *(*set).nodeTab.add(j);
                                 let Some(n) = N::new(node) else { continue };
@@ -710,6 +857,14 @@ fn fetch_args(
                                     let fake = fake_ns_node_ptr(parent, original, ptr::null_mut());
                                     nodes.push(Node::wrap_namespace(fake, parent_obj));
                                 } else {
+                                    if previous.is_none()
+                                        || n.parent().is_none()
+                                        || (n.parent() != previous
+                                            && n.parent() != previous.and_then(N::parent))
+                                    {
+                                        xpath.pin_tree(Some(n));
+                                    }
+                                    previous = Some(n);
                                     nodes.push(Node::wrap(n));
                                 }
                             }
@@ -785,6 +940,12 @@ fn dispatch(
             XPathReturn::Undef => {}
             XPathReturn::Node(n) if ev.host.is_dom_node(&n, modern) => {
                 let p = crate::raw::raw(n.n());
+                if let Some(np) = n.n() {
+                    if let Some(doc) = n.doc_ref() {
+                        ev.xpath.0.make_read_only(&doc);
+                    }
+                    ev.xpath.0.pin_tree(Some(np));
+                }
                 ev.xpath.0.node_list.borrow_mut().push(n);
                 ffi::valuePush(ctxt, ffi::xmlXPathNewNodeSet(p));
             }
@@ -823,7 +984,7 @@ fn call_php_ns(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int, mode: Nodese
         return;
     }
     let count = usize::try_from(nargs - 1).unwrap_or(0);
-    let params = fetch_args(ctxt, count, mode);
+    let params = fetch_args(&ev.xpath.0, ctxt, count, mode);
     // SAFETY: the function name is the last value on the stack.
     let obj = unsafe { ffi::valuePop(ctxt) };
     // SAFETY: obj is NULL or a valid object owned by us.
@@ -866,7 +1027,7 @@ unsafe extern "C" fn ext_function_trampoline(ctxt: *mut ffi::xmlXPathParserConte
             return;
         };
         let count = usize::try_from(nargs).unwrap_or(0);
-        let params = fetch_args(ctxt, count, NodesetMode::ToNodeset);
+        let params = fetch_args(&ev.xpath.0, ctxt, count, NodesetMode::ToNodeset);
         if ev.error.is_some() {
             push_sentinel(ctxt);
             return;

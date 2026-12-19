@@ -352,6 +352,7 @@ pub fn parse(image: Rc<Vec<u8>>, fname: &[u8], require_hash: bool) -> Result<Par
 struct Pass {
     filefp: Vec<u8>,
     centralfp: Vec<u8>,
+    count: usize,
 }
 
 /// `phar_zip_changed_apply_int()` for one entry.
@@ -562,6 +563,7 @@ fn write_entry(
             *slot = updated;
         }
     }
+    pass.count += 1;
     Ok(())
 }
 
@@ -629,12 +631,11 @@ pub fn flush(
     let mut pass = Pass {
         filefp: Vec::new(),
         centralfp: Vec::new(),
+        count: 0,
     };
     if !ar.is_data && ar.sig_flags == 0 {
         ar.sig_flags = SIG_SHA256;
     }
-    let n = ar.manifest.len() + usize::from(ar.sig_flags != 0);
-    let count = u16::try_from(n).unwrap_or(u16::MAX);
     ar.virtual_dirs.clear();
     for key in ar.manifest.keys() {
         write_entry(&mut pass, ar, Some(&key), None)
@@ -666,6 +667,7 @@ pub fn flush(
         write_entry(&mut pass, ar, None, Some(&mut e))
             .map_err(|e| format!("phar zip flush of \"{f}\" failed: {e}"))?;
     }
+    let count = u16::try_from(pass.count).unwrap_or(u16::MAX);
     let cdir_size = to_u32(pass.centralfp.len());
     let cdir_offset = to_u32(pass.filefp.len());
     let mut out = pass.filefp;

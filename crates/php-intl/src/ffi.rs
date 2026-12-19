@@ -206,6 +206,21 @@ pub type UEnumCharNamesFn = Option<
 // its functions declared below and load it on the first call; libicuuc's
 // are linked normally.
 include!(concat!(env!("OUT_DIR"), "/lazy_icui18n.rs"));
+include!(concat!(env!("OUT_DIR"), "/lazy_icui18n_cpp.rs"));
+
+extern "C" {
+    pub(crate) fn php_intl_number_to_skeleton(
+        skeleton: *const UChar,
+        skeleton_len: i32,
+        dest: *mut UChar,
+        dest_cap: i32,
+        status: *mut UErrorCode,
+    ) -> i32;
+    pub(crate) fn php_intl_calendar_temporal_month_code(
+        cal: *const UCalendar,
+        status: *mut UErrorCode,
+    ) -> *const c_char;
+}
 
 /// Declares versioned ICU C functions.
 macro_rules! icu {

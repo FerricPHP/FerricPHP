@@ -65,6 +65,38 @@ fn lexer_options(vm: &Vm) -> LexerOptions {
     }
 }
 
+/// Applies the pending scanner line increment after `__halt_compiler()?>\n`
+/// (GH-25936): when the 3rd non-trivia token following `T_HALT_COMPILER` is a
+/// closing tag that consumed a trailing newline, the trailing `T_INLINE_HTML`
+/// data starts on the next line.
+fn fix_halt_compiler_trailing_line(infos: &[TokenInfo<'_>], toks: &mut [Tok<'_>]) {
+    let mut need_tokens: Option<u32> = None;
+    for (i, info) in infos.iter().enumerate() {
+        if let Some(n) = need_tokens.as_mut() {
+            if !info.kind.is_trivia() {
+                *n -= 1;
+                if *n == 0 {
+                    if info.kind == TokenKind::CloseTag
+                        && matches!(info.text.last(), Some(b'\n' | b'\r'))
+                    {
+                        if let Some(next) = toks.get_mut(i + 1) {
+                            if infos
+                                .get(i + 1)
+                                .is_some_and(|t| t.kind == TokenKind::InlineHtml)
+                            {
+                                next.line += 1;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        } else if info.kind == TokenKind::HaltCompiler {
+            need_tokens = Some(3);
+        }
+    }
+}
+
 /// Tokenizes `src` as `token_get_all()` does with `flags`. With
 /// `TOKEN_PARSE` the code is parsed first: diagnostics are raised, a parse
 /// error is thrown as `ParseError`, and keywords used as identifiers become
@@ -72,10 +104,10 @@ fn lexer_options(vm: &Vm) -> LexerOptions {
 fn tokenize_common<'a>(vm: &mut Vm, src: &'a [u8], flags: i64) -> VmResult<Vec<Tok<'a>>> {
     let opts = lexer_options(vm);
     if flags & TOKEN_PARSE == 0 {
-        return Ok(token_get_all_with(src, opts)
-            .iter()
-            .map(Tok::from)
-            .collect());
+        let infos = token_get_all_with(src, opts);
+        let mut toks: Vec<Tok<'a>> = infos.iter().map(Tok::from).collect();
+        fix_halt_compiler_trailing_line(&infos, &mut toks);
+        return Ok(toks);
     }
     let parse_opts = ParseOptions {
         short_open_tag: opts.short_tags,
@@ -106,6 +138,7 @@ fn tokenize_common<'a>(vm: &mut Vm, src: &'a [u8], flags: i64) -> VmResult<Vec<T
     let infos = token_get_all_with(src, opts);
     let kinds: Vec<TokenKind> = infos.iter().map(|t| t.kind).collect();
     let mut toks: Vec<Tok<'a>> = infos.iter().map(Tok::from).collect();
+    fix_halt_compiler_trailing_line(&infos, &mut toks);
     for i in feedback::identifier_positions(&kinds) {
         toks[i].id = TokenKind::String.id();
     }

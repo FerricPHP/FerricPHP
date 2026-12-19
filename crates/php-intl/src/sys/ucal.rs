@@ -230,6 +230,18 @@ impl Calendar {
         Ok(unsafe { ffi::cstr_to_string(p) }.unwrap_or_default())
     }
 
+    /// `Calendar::getTemporalMonthCode()` (ICU 73 and later). The API exists
+    /// in C++ only; the call goes through the helper in `csrc/icu_cpp.cpp`.
+    pub fn temporal_month_code(&self) -> Result<String, UErrorCode> {
+        let mut st = UErrorCode::ZERO;
+        // SAFETY: self.0 is live (the call may complete fields internally);
+        // the result is static.
+        let p = unsafe { ffi::php_intl_calendar_temporal_month_code(self.0, &mut st) };
+        st.check()?;
+        // SAFETY: p is NUL-terminated or null.
+        Ok(unsafe { ffi::cstr_to_string(p) }.unwrap_or_default())
+    }
+
     /// Whether `ucal_getType()` is `"gregorian"` (no allocation).
     pub fn is_gregorian(&self) -> bool {
         let mut st = UErrorCode::ZERO;

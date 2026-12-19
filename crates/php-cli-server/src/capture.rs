@@ -13,9 +13,9 @@
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 #[cfg(not(target_os = "emscripten"))]
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::fd::AsRawFd;
 
 /// An active capture.
 #[derive(Debug)]

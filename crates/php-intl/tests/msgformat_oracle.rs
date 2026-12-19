@@ -128,9 +128,23 @@ fn msgformat_matches_php() {
                 c.check(ctx, got, &row[2].show());
             }
             "parse" => {
-                let r =
-                    msgformat::parse_message("en_US", row[1].s().as_bytes(), row[2].s().as_bytes());
-                c.check(ctx, &show_parsed(&r), &row[3].show());
+                let r = msgformat::parse_message(
+                    "en_US",
+                    row[1].s().as_bytes(),
+                    row[2].s().as_bytes(),
+                    TZ,
+                );
+                // php-src master parses in PHP's default time zone
+                // (6094d0dd917): 4:00 AM in New York is 09:00 UTC. The
+                // PHP 8.5 of the fixtures parsed in ICU's default zone,
+                // the recording host's.
+                let want = if row[2].s() == "7/1/12 at 4:00 AM" {
+                    assert_eq!(row[3].show(), "a:[-21600.0]", "fixture of PHP 8.5");
+                    "a:[32400.0]".to_owned()
+                } else {
+                    row[3].show()
+                };
+                c.check(ctx, &show_parsed(&r), &want);
             }
             "obj" => {
                 let mut mf = MessageFormatter::new("de_DE", b"{0,number} {1}").expect("mf");
@@ -145,7 +159,11 @@ fn msgformat_matches_php() {
                     (MsgKey::Index(0), MsgValue::Int(0)),
                     (MsgKey::Index(1), MsgValue::Str(b"y")),
                 ];
-                c.check(ctx, &show(&mf.format(&a, TZ)), "s:y: 1970");
+                // php-src master applies PHP's time zone to the formats of
+                // a pattern set after the first format() too (cee309a9302):
+                // the epoch is still 1969 in New York. PHP 8.5 formats it in
+                // ICU's default zone here.
+                c.check(ctx, &show(&mf.format(&a, TZ)), "s:y: 1969");
                 let e = mf.set_pattern(b"{0,choice}").unwrap_err();
                 c.check(ctx, &e.intl_code().0.to_string(), "65799");
                 c.check(

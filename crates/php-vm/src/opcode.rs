@@ -425,7 +425,8 @@ pub struct DeclTable {
     pub functions: RefCell<Vec<Rc<crate::func::UserFunction>>>,
     /// Class declarations.
     pub classes: RefCell<Vec<Rc<crate::class::ClassDecl>>>,
-    /// Attributes of `const` statements (PHP 8.5).
+    /// Attributes of `const` statements (PHP 8.5): one list a statement
+    /// with attributes, in the file's order.
     pub const_attributes: RefCell<Vec<Rc<Vec<crate::class::AttributeInfo>>>>,
     /// The closures' source offsets: each closure's start byte and its
     /// index in `functions` (a file's table).
@@ -433,4 +434,25 @@ pub struct DeclTable {
     /// The anonymous classes' source offsets: each one's start byte and its
     /// index in `classes`.
     pub anon_class_starts: RefCell<Vec<(u32, u32)>>,
+}
+
+impl DeclTable {
+    /// The attributes of the `const` statement whose first attribute is
+    /// number `offset` among the attributes of the file's constants, counted
+    /// in the file's order: the `extended_value` of its
+    /// `ZEND_DECLARE_ATTRIBUTED_CONST`. (C keeps the attributes of every
+    /// constant of a file in the main `op_array`'s table and tells the
+    /// statements apart by that number, `zend_attribute.offset`; here each
+    /// statement has its own list.)
+    #[must_use]
+    pub fn const_attributes_at(&self, offset: u32) -> Option<Rc<Vec<crate::class::AttributeInfo>>> {
+        let mut first = 0usize;
+        for list in self.const_attributes.borrow().iter() {
+            if first == offset as usize {
+                return Some(Rc::clone(list));
+            }
+            first += list.len();
+        }
+        None
+    }
 }

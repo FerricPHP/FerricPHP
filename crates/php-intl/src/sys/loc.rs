@@ -147,6 +147,90 @@ pub fn iso3_country(locale: &str) -> String {
     unsafe { ffi::cstr_to_string(ffi::uloc_getISO3Country(c.as_ptr())) }.unwrap_or_default()
 }
 
+/// Drains a NULL-terminated static `const char *const *` table from ICU.
+unsafe fn read_cstr_table(mut ptr: *const *const c_char) -> Vec<String> {
+    let mut out = Vec::new();
+    if ptr.is_null() {
+        return out;
+    }
+    loop {
+        // SAFETY: caller guarantees NULL-terminated pointer array of static C strings.
+        let entry = unsafe { *ptr };
+        if entry.is_null() {
+            break;
+        }
+        if let Some(s) = unsafe { ffi::cstr_to_string(entry) } {
+            out.push(s);
+        }
+        ptr = unsafe { ptr.add(1) };
+    }
+    out
+}
+
+/// `uloc_getISOLanguages()`.
+pub fn iso_languages() -> Vec<String> {
+    // SAFETY: returns a static NULL-terminated array of static C strings.
+    unsafe { read_cstr_table(ffi::uloc_getISOLanguages()) }
+}
+
+/// `uloc_getISOCountries()`.
+pub fn iso_countries() -> Vec<String> {
+    // SAFETY: returns a static NULL-terminated array of static C strings.
+    unsafe { read_cstr_table(ffi::uloc_getISOCountries()) }
+}
+
+/// `uloc_toLegacyKey()`.
+pub fn to_legacy_key(keyword: &str) -> Option<String> {
+    let k = cstring(keyword);
+    // SAFETY: k is NUL-terminated; ICU returns a static C string or NULL.
+    unsafe { ffi::cstr_to_string(ffi::uloc_toLegacyKey(k.as_ptr())) }
+}
+
+/// `uloc_toLegacyType()`.
+pub fn to_legacy_type(legacy_key: &str, value: &str) -> Option<String> {
+    let k = cstring(legacy_key);
+    let v = cstring(value);
+    // SAFETY: k and v are NUL-terminated; ICU returns a static C string or NULL.
+    unsafe { ffi::cstr_to_string(ffi::uloc_toLegacyType(k.as_ptr(), v.as_ptr())) }
+}
+
+/// Applies `uloc_setKeywordValue()` for each `(key, value)` pair onto `base`.
+pub fn set_keywords(base: &str, keywords: &[(&str, &str)]) -> Result<String, UErrorCode> {
+    let mut cap = base
+        .len()
+        .checked_add(2)
+        .ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+    for (k, v) in keywords {
+        cap = cap
+            .checked_add(k.len())
+            .and_then(|c| c.checked_add(v.len()))
+            .and_then(|c| c.checked_add(2))
+            .ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+    }
+    let cap32 = i32::try_from(cap).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+    let mut buf = vec![0u8; cap];
+    buf[..base.len()].copy_from_slice(base.as_bytes());
+    let mut st = UErrorCode::ZERO;
+    let mut len = i32::try_from(base.len()).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+    for (k, v) in keywords {
+        let ck = cstring(k);
+        let cv = cstring(v);
+        // SAFETY: buf holds a NUL-terminated locale ID with `cap32` bytes capacity.
+        len = unsafe {
+            ffi::uloc_setKeywordValue(
+                ck.as_ptr(),
+                cv.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                cap32,
+                &mut st,
+            )
+        };
+        st.check()?;
+    }
+    let n = usize::try_from(len).unwrap_or(0).min(buf.len());
+    Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
 /// `uloc_getKeywordValue()`; `Ok("")` when absent.
 pub fn keyword_value(locale: &str, keyword: &str) -> Result<String, UErrorCode> {
     let l = cstring(locale);

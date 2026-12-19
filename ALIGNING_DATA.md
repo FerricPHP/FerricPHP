@@ -1080,10 +1080,12 @@ this list belongs to 2a.
      constant AST as the op's literal and evaluates it in the handler;
      the lines are C's (the declaration on the name's line, an error of
      the evaluation on its node's). With attributes it is
-     `ZEND_DECLARE_ATTRIBUTED_CONST` and a `ZEND_OP_DATA` naming them
-     (their number in the unit's table, which the declarations compiler fills; C's
-     literal is the attributes' table), and a constant the op registers
-     has them (`zend_constant_add_attributes`).
+     `ZEND_DECLARE_ATTRIBUTED_CONST`, its `extended_value` the offset of
+     the constant's attributes among those of the file's constants, as
+     in C (which keeps them all in the main op_array's attributes table;
+     here the unit's table has one list a statement, which the
+     declarations compiler fills), and a constant the op registers has
+     them (`zend_constant_add_attributes`).
   8. By-reference list elements (`ZEND_FETCH_LIST_W`,
      `zend_propagate_list_refs`), in `foreach` too.
   9. `=&` to a static property: `ZEND_ASSIGN_STATIC_PROP_REF`; `$x =&

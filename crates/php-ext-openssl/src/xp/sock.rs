@@ -327,6 +327,10 @@ impl TlsOps {
         // more, without retrying or blocking.
         let supplemental = is_read && st.has_buffered_data;
         let timeout = if began_blocked && !supplemental {
+            // timed_out describes the last read that could wait, as for plain sockets
+            if is_read {
+                self.timed_out = false;
+            }
             self.timeout
         } else {
             None

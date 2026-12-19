@@ -343,6 +343,60 @@ mod tests {
         assert!(extract.is_some_and(|s| s.contains("int $type = GRAPHEME_EXTR_COUNT")));
     }
 
+    /// `src/stubs.rs` is what `tools/gen_stubs.py` prints for the pinned
+    /// php-src, byte for byte: neither changes without the other. Skipped
+    /// where the php-src tree or `python3` is missing.
+    #[test]
+    fn stubs_match_the_generator() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let stub_dir = manifest.join("../../modules/php-src/ext/intl");
+        if !stub_dir.join("php_intl.stub.php").is_file() {
+            return;
+        }
+        let Ok(out) = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(manifest.join("tools/gen_stubs.py"))
+            .arg(&stub_dir)
+            .output()
+        else {
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout == include_bytes!("stubs.rs"),
+            "src/stubs.rs is not the output of tools/gen_stubs.py: regenerate it"
+        );
+    }
+
+    /// An entry the stubs declare for a newer ICU only is listed with the
+    /// version it needs (`#if U_ICU_VERSION_MAJOR_NUM >= N`), and every
+    /// listed key is a real entry.
+    #[test]
+    fn icu_conditional_entries_are_listed() {
+        let need = |key: &str| {
+            stubs::MIN_ICU
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, major)| *major)
+        };
+        assert_eq!(need("IntlCalendar::getTemporalMonthCode"), Some(73));
+        assert_eq!(need("IntlTimeZone::getIanaID"), Some(74));
+        assert_eq!(need("Spoofchecker::getBidiSkeleton"), Some(74));
+        assert_eq!(need("Spoofchecker::areBidiConfusable"), Some(74));
+        assert_eq!(need("IntlCalendar::get"), None);
+        for (key, _) in stubs::MIN_ICU {
+            let method = stubs::CLASSES
+                .iter()
+                .any(|c| c.methods.iter().any(|m| m.key == *key));
+            let function = stubs::FUNCTIONS.iter().any(|f| f.key == *key);
+            assert!(method || function, "{key} names no stub entry");
+        }
+    }
+
     #[test]
     fn parents_are_registered_first() {
         let pos = |n: &str| stubs::CLASSES.iter().position(|c| c.name == n);

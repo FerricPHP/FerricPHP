@@ -184,11 +184,15 @@ fn breakiterator_matches_php() {
 
 #[test]
 fn bad_rules() {
+    // php-src master gives the exception ICU's error code (87838d369a9,
+    // `getCode()` is `U_MALFORMED_SET`); PHP 8.5 throws it with code 0.
     let e = IntlBreakIterator::from_rules(b"[[", false).unwrap_err();
     assert_eq!(
         e,
-        php_intl::Error::IntlException(
+        php_intl::Error::IntlExceptionWithCode(
+            php_intl::UErrorCode(65538),
             "IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 1)".into()
         )
     );
+    assert_eq!(e.intl_code().name(), "U_MALFORMED_SET");
 }

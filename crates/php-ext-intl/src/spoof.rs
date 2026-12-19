@@ -106,6 +106,23 @@ fn set_allowed_locales(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Null)
 }
 
+fn get_allowed_locales(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let o = fetch(vm, a)?;
+    match core::with::<Spoofchecker, _>(&o, Spoofchecker::get_allowed_locales) {
+        Some(Ok(s)) => {
+            sync_status(&o);
+            Ok(core::s(s))
+        }
+        Some(Err(e)) => {
+            sync_status(&o);
+            let st = core::obj_error(&o).code;
+            core::with_global(|g| g.code = st);
+            core::fail_with(vm, a, Some(&o), e, 0, Value::Null)
+        }
+        None => Ok(core::s("")),
+    }
+}
+
 fn set_checks(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = fetch(vm, a)?;
     let n = a.int(0);
@@ -114,6 +131,23 @@ fn set_checks(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         report(vm, r)?;
     }
     Ok(Value::Null)
+}
+
+fn get_checks(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let o = fetch(vm, a)?;
+    match core::with::<Spoofchecker, _>(&o, Spoofchecker::get_checks) {
+        Some(Ok(n)) => {
+            sync_status(&o);
+            Ok(Value::Int(i64::from(n)))
+        }
+        Some(Err(e)) => {
+            sync_status(&o);
+            let st = core::obj_error(&o).code;
+            core::with_global(|g| g.code = st);
+            core::fail_with(vm, a, Some(&o), e, 0, Value::Null)
+        }
+        None => Ok(Value::Int(0)),
+    }
 }
 
 fn set_restriction_level(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -149,6 +183,23 @@ fn set_allowed_chars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         None => {}
     }
     Ok(Value::Null)
+}
+
+fn get_allowed_chars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let o = fetch(vm, a)?;
+    match core::with::<Spoofchecker, _>(&o, Spoofchecker::get_allowed_chars) {
+        Some(Ok(s)) => {
+            sync_status(&o);
+            Ok(core::s(s))
+        }
+        Some(Err(e)) => {
+            sync_status(&o);
+            let st = core::obj_error(&o).code;
+            core::with_global(|g| g.code = st);
+            core::fail_with(vm, a, Some(&o), e, 0, Value::Null)
+        }
+        None => Ok(core::s("")),
+    }
 }
 
 fn skeleton_result(
@@ -200,10 +251,13 @@ pub(crate) fn handlers() -> Vec<(&'static str, NativeFn)> {
         ("Spoofchecker::isSuspicious", is_suspicious),
         ("Spoofchecker::areConfusable", are_confusable),
         ("Spoofchecker::setAllowedLocales", set_allowed_locales),
+        ("Spoofchecker::getAllowedLocales", get_allowed_locales),
         ("Spoofchecker::setChecks", set_checks),
+        ("Spoofchecker::getChecks", get_checks),
         ("Spoofchecker::setRestrictionLevel", set_restriction_level),
         ("Spoofchecker::getRestrictionLevel", get_restriction_level),
         ("Spoofchecker::setAllowedChars", set_allowed_chars),
+        ("Spoofchecker::getAllowedChars", get_allowed_chars),
         ("Spoofchecker::getSkeleton", get_skeleton),
         ("Spoofchecker::getBidiSkeleton", get_bidi_skeleton),
         ("Spoofchecker::areBidiConfusable", are_bidi_confusable),

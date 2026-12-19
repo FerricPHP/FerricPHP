@@ -33,6 +33,11 @@ impl Collator {
         Ok((Self(p), st))
     }
 
+    /// Raw pointer for ICU APIs borrowing a `const UCollator*`.
+    pub fn as_ptr(&self) -> *const UCollator {
+        self.0
+    }
+
     /// `ucol_clone()`.
     pub fn try_clone(&self) -> Result<Self, UErrorCode> {
         let mut st = UErrorCode::ZERO;

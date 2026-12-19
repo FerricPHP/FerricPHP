@@ -263,10 +263,10 @@ pub fn end(h: &mut dyn SessionHost, mut p: UploadProgress, post_bytes_processed:
     if !enabled(h) {
         return;
     }
-    if p.tracking() {
+    if p.tracking() && p.started {
         if h.session().config.rfc1867_cleanup {
             cleanup(h, &p);
-        } else if p.started {
+        } else {
             p.done = true;
             p.bytes_processed = post_bytes_processed;
             update(h, &mut p, true);

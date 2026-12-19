@@ -28,6 +28,8 @@ use crate::stats::{inc_conn, Stat, Stats};
 pub const HEADER_SIZE: usize = 4;
 /// Size of the extra compressed-protocol header.
 pub const COMPRESSED_HEADER_SIZE: usize = 3;
+/// Packets smaller than this are sent uncompressed (`MYSQLND_MIN_COMPRESS_LENGTH`).
+pub const MIN_COMPRESS_LENGTH: usize = 100;
 
 /// TLS peer verification mode (`enum mysqlnd_ssl_peer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -596,9 +598,14 @@ impl Net {
             chunks.push(frame);
         }
         for c in chunks {
-            let z = inflate::compress(c);
-            let (payload, unc_len) = if z.len() <= c.len() {
-                (z.as_slice(), c.len())
+            let z;
+            let (payload, unc_len) = if c.len() >= MIN_COMPRESS_LENGTH {
+                z = inflate::compress(c);
+                if z.len() <= c.len() {
+                    (z.as_slice(), c.len())
+                } else {
+                    (c, 0)
+                }
             } else {
                 (c, 0)
             };

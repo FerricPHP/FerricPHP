@@ -17,6 +17,7 @@
 #include <lexbor/html/interfaces/element.h>
 #include <lexbor/html/interfaces/template_element.h>
 #include <lexbor/dom/dom.h>
+#include <lexbor/dom/interfaces/processing_instruction.h>
 #include <lexbor/encoding/encoding.h>
 #include <lexbor/core/array_obj.h>
 #include <lexbor/core/swar.h>
@@ -641,6 +642,10 @@ static bool dom_decode_encode_fast_path(phpdom_html_parser *p, const lxb_char_t 
 		lxb_char_t buf[4];
 		lxb_char_t *buf_ptr = buf;
 		lxb_codepoint_t codepoint = lxb_encoding_decode_utf_8_single(&ctx->decode, &buf_ref, buf_end);
+		if (codepoint == LXB_ENCODING_DECODE_CONTINUE) {
+			*buf_ref_ref = buf_ref;
+			return true;
+		}
 		if (lxb_encoding_encode_utf_8_single(&ctx->encode, &buf_ptr, buf + sizeof(buf), codepoint) > sizeof(buf)) {
 			memcpy(buf, LXB_ENCODING_REPLACEMENT_BYTES, LXB_ENCODING_REPLACEMENT_SIZE);
 			buf_ptr = buf + LXB_ENCODING_REPLACEMENT_SIZE;
@@ -1069,6 +1074,11 @@ const lxb_char_t *phpdom_lxb_chardata(lxb_dom_node_t *node, size_t *len)
 	lxb_dom_character_data_t *data = lxb_dom_interface_character_data(node);
 	*len = data->data.length;
 	return data->data.data;
+}
+
+const lxb_char_t *phpdom_lxb_pi_target(lxb_dom_node_t *node, size_t *len)
+{
+	return lxb_dom_processing_instruction_target(lxb_dom_interface_processing_instruction(node), len);
 }
 
 const lxb_char_t *phpdom_lxb_doctype_name(lxb_dom_node_t *node, size_t *len)

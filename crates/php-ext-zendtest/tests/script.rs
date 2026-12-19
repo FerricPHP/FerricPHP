@@ -552,3 +552,18 @@ echo "ok\n";
 "#);
     assert_eq!(out, "ok\n");
 }
+
+/// `zend_test_uri_parser()` reports a parser it does not know against its
+/// second argument, the parser's name
+/// (`zend_argument_value_error(2, "Unknown parser")`).
+#[test]
+fn uri_parser_unknown_is_reported_against_the_parser_argument() {
+    let out = run(
+        r#"try { zend_test_uri_parser("https://example.com/", "nope"); }
+        catch (ValueError $e) { echo $e->getMessage(); }"#,
+    );
+    assert_eq!(
+        out,
+        "zend_test_uri_parser(): Argument #2 ($parser) Unknown parser"
+    );
+}

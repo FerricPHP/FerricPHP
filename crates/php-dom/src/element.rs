@@ -332,6 +332,7 @@ impl Node {
         value: Option<&[u8]>,
         uri: &[u8],
     ) -> DomResult<()> {
+        self.check_writable()?;
         if !tree::valid_name(name) {
             return Err(DomError::dom(C::InvalidCharacter));
         }
@@ -544,6 +545,7 @@ impl Node {
             return Err(DomError::dom(C::InvalidCharacter));
         }
         let nodep = self.node()?;
+        self.check_writable()?;
         if self.is_modern() {
             let processed = if ns::is_html_and_document_is_html(nodep) {
                 name.to_ascii_lowercase()
@@ -599,6 +601,7 @@ impl Node {
     /// `removeAttribute($name)`.
     pub fn remove_attribute(&self, name: &[u8]) -> DomResult<bool> {
         let nodep = self.node()?;
+        self.check_writable()?;
         match self.get_attribute_or_nsdecl(nodep, name) {
             None => Ok(false),
             Some(a) => Ok(remove_attribute_raw(nodep, a, self.doc_ref().as_ref())),
@@ -622,6 +625,8 @@ impl Node {
         let modern = self.family_is_modern();
         let nodep = self.node()?;
         let attrp = attr.node()?;
+        self.check_writable()?;
+        attr.check_writable()?;
         if modern {
             if attrp.parent().is_some_and(|p| p != nodep) {
                 return Err(DomError::dom(C::InuseAttribute));
@@ -652,6 +657,15 @@ impl Node {
         }
         if attrp.parent().is_some() {
             tree::unlink(attrp);
+        }
+        if !use_ns {
+            if let Some(ns) = nsp {
+                if let Some(dup) = has_ns_prop(nodep, attrp.name(), Some(ns.href()))
+                    .filter(|a| a.t() != ffi::XML_ATTRIBUTE_DECL)
+                {
+                    remove_attribute_raw(nodep, AttrOrNs::Attr(dup), self.doc_ref().as_ref());
+                }
+            }
         }
         if attrp.doc_ptr().is_null() && !nodep.doc_ptr().is_null() {
             if let Some(doc) = self.doc_ref() {
@@ -685,6 +699,7 @@ impl Node {
     pub fn remove_attribute_node(&self, attr: &Node) -> DomResult<Node> {
         let nodep = self.node()?;
         let attrp = attr.node()?;
+        self.check_writable()?;
         if attrp.parent() != Some(nodep) {
             return Err(throw(
                 C::NotFound,
@@ -795,6 +810,7 @@ impl Node {
     /// `setAttributeNS($namespace, $qualifiedName, $value)`.
     pub fn set_attribute_ns(&self, uri: Option<&[u8]>, name: &[u8], value: &[u8]) -> DomResult<()> {
         let elemp = self.node()?;
+        self.check_writable()?;
         if self.is_modern() {
             let (local, prefix) = tree::validate_and_extract(uri, name).map_err(DomError::dom)?;
             let pd = self
@@ -835,7 +851,7 @@ impl Node {
                 }
                 if uri.is_empty() {
                     if tree::valid_name(&local) {
-                        if let Some(a) = has_prop(elemp, &local) {
+                        if let Some(a) = has_ns_prop(elemp, &local, None) {
                             if a.t() != ffi::XML_ATTRIBUTE_DECL {
                                 node_list_unlink(a.children());
                             }
@@ -951,6 +967,7 @@ impl Node {
     /// `removeAttributeNS($namespace, $localName)`.
     pub fn remove_attribute_ns(&self, uri: Option<&[u8]>, name: &[u8]) -> DomResult<()> {
         let nodep = self.node()?;
+        self.check_writable()?;
         let follow = self.is_modern();
         let uri = if follow && uri.is_some_and(<[u8]>::is_empty) {
             None
@@ -1025,6 +1042,7 @@ impl Node {
     /// `setIdAttribute($name, $isId)`.
     pub fn set_id_attribute(&self, name: &[u8], is_id: bool) -> DomResult<()> {
         let n = self.node()?;
+        self.check_writable()?;
         match has_ns_prop(n, name, None).filter(|a| a.t() != ffi::XML_ATTRIBUTE_DECL) {
             None => Err(throw(
                 C::NotFound,
@@ -1045,9 +1063,13 @@ impl Node {
         is_id: bool,
     ) -> DomResult<()> {
         let n = self.node()?;
-        match has_ns_prop(n, name, Some(uri.unwrap_or_default()))
-            .filter(|a| a.t() != ffi::XML_ATTRIBUTE_DECL)
-        {
+        self.check_writable()?;
+        let ns = if self.family_is_modern() {
+            uri.filter(|u| !u.is_empty())
+        } else {
+            Some(uri.unwrap_or_default())
+        };
+        match has_ns_prop(n, name, ns).filter(|a| a.t() != ffi::XML_ATTRIBUTE_DECL) {
             None => Err(throw(
                 C::NotFound,
                 self.doc_ref().is_none_or(|d| d.strict()),
@@ -1063,6 +1085,7 @@ impl Node {
     pub fn set_id_attribute_node(&self, attr: &Node, is_id: bool) -> DomResult<()> {
         let n = self.node()?;
         let a = attr.node()?;
+        self.check_writable()?;
         if a.parent() != Some(n) {
             return Err(throw(
                 C::NotFound,
@@ -1139,8 +1162,16 @@ impl Node {
                 (p, thisp.next())
             }
         };
-        if !adopt_node(otherp, self, thisp.doc_ptr()) {
-            return Err(DomError::Silent);
+        if otherp.doc_ptr() == thisp.doc_ptr() {
+            // php_dom_pre_insert() unlinks the node, but only after validating.
+            if let Some(d) = crate::object::DocInner::lookup(otherp.doc_ptr()) {
+                d.invalidate();
+            }
+        } else {
+            tree::pre_insert_valid_without_step_1(ctx, parent, otherp, before, otherp.doc_ptr())?;
+            if !adopt_node(otherp, self, thisp.doc_ptr()) {
+                return Err(DomError::Silent);
+            }
         }
         tree::pre_insert(ctx, otherp, parent, before)?;
         Ok(Some(otherp))
@@ -1159,6 +1190,8 @@ impl Node {
             return Err(throw(C::Syntax, self.doc_ref().is_none_or(|d| d.strict())));
         };
         let otherp = element.node()?;
+        self.check_writable()?;
+        element.check_writable()?;
         match self.insert_adjacent(where_, thisp, otherp)? {
             None => Ok(None),
             Some(o) => Ok(Some(Node::wrap(o))),
@@ -1175,6 +1208,7 @@ impl Node {
         let Ok(where_) = where_ else {
             return Err(throw(C::Syntax, self.doc_ref().is_none_or(|d| d.strict())));
         };
+        self.check_writable()?;
         if data.len() > i32::MAX as usize {
             return Err(DomError::arg_value(2, "is too long"));
         }
@@ -1196,6 +1230,7 @@ impl Node {
     /// `insertAdjacentHTML($where, $string)` (`Dom\Element`).
     pub fn insert_adjacent_html(&self, where_: AdjacentPosition, string: &[u8]) -> DomResult<()> {
         let thisp = self.node()?;
+        self.check_writable()?;
         let mut context = match where_ {
             AdjacentPosition::BeforeBegin | AdjacentPosition::AfterEnd => {
                 let c = thisp.parent();
@@ -1259,6 +1294,7 @@ impl Node {
     /// `toggleAttribute($qualifiedName, $force)`.
     pub fn toggle_attribute(&self, qname: &[u8], force: Option<bool>) -> DomResult<bool> {
         let thisp = self.node()?;
+        self.check_writable()?;
         if !tree::valid_name(qname) {
             return Err(DomError::dom(C::InvalidCharacter));
         }
@@ -1418,6 +1454,7 @@ impl Node {
     /// `rename($namespaceURI, $qualifiedName)` (`Dom\Element` and `Dom\Attr`).
     pub fn rename(&self, namespace_uri: Option<&[u8]>, qname: &[u8]) -> DomResult<()> {
         let nodep = self.node()?;
+        self.check_writable()?;
         let (local, prefix) =
             tree::validate_and_extract(namespace_uri, qname).map_err(DomError::dom)?;
         if nodep.t() == ffi::XML_ATTRIBUTE_NODE {

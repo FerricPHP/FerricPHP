@@ -1131,6 +1131,8 @@ unsafe fn zend_coalesce_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operands, as `pass_two` made them; the result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let value = operand::<T1>(ex, opline, (*opline).op1);
         if (*value).deref().ty() > ty::NULL {
             let v = if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
@@ -1200,6 +1202,8 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let value = operand::<T2>(ex, opline, (*opline).op2);
         // `add_function`/`sub_function`/`mul_function`'s first branch
         // (`add_function_fast`): two longs (a double on overflow), two
@@ -1460,6 +1464,10 @@ unsafe fn zend_rope_handler<const T2: u8, const KIND: u8>(
 ) -> Body {
     // SAFETY: the rope's slots, which the compiler sized for its parts.
     unsafe {
+        // `ZEND_ROPE_END`'s `SAVE_OPLINE()` (the other two save only to convert).
+        if KIND == 2 {
+            (*ex).opline = opline.cast();
+        }
         let rope = ex_var(
             ex,
             if KIND == 0 {
@@ -1518,6 +1526,11 @@ unsafe fn zend_fast_concat_handler<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        let op1 = operand::<T1>(ex, opline, (*opline).op1);
+        let op2 = operand::<T2>(ex, opline, (*opline).op2);
+        if let Some(done) = concat_strings::<T1, T2>(ex, opline, op1, op2) {
+            return done;
+        }
         let a = op_string::<T1>(vm, ex, opline, (*opline).op1);
         let a = match a {
             Ok(a) => a,
@@ -1555,6 +1568,8 @@ unsafe fn zend_init_array_handler<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let ext = (*opline).extended_value;
         let size = (ext >> 2) as usize;
         ptr::write(
@@ -1575,6 +1590,8 @@ unsafe fn zend_init_array_empty_handler(
 ) -> Body {
     // SAFETY: the op's result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let ext = (*opline).extended_value;
         let size = (ext >> 2) as usize;
         ptr::write(
@@ -1855,6 +1872,8 @@ unsafe fn zend_count_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operand and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let op1 = operand::<T1>(ex, opline, (*opline).op1);
         if let php_runtime::Kind::Array(a) = (*op1).kind() {
             let n = a.len() as i64;
@@ -1985,6 +2004,8 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let container = operand::<T1>(ex, opline, (*opline).op1);
         let dim = operand::<T2>(ex, opline, (*opline).op2);
         // Zero-call leaf fast path for `ZEND_FETCH_DIM_R` / `_IS`: avoids
@@ -1992,21 +2013,14 @@ unsafe fn zend_fetch_dim_handler<const T1: u8, const T2: u8, const M: u8>(
         // and null/scalar `DIM_IS` chains (`isset($a['x']['y'])`).
         let c_deref = zval_deref(container);
         let c_ty = (*c_deref).ty();
-        if M != DIM_LIST
-            && can_free_op_leaf::<T1>(container)
-            && can_free_op_leaf::<T2>(dim)
-        {
+        if M != DIM_LIST && can_free_op_leaf::<T1>(container) && can_free_op_leaf::<T2>(dim) {
             if M == DIM_IS && c_ty <= ty::DOUBLE && !(T2 == IS_CV && (*dim).is_undef()) {
                 ptr::write(ex_var(ex, (*opline).result), Value::Null);
                 free_op_leaf::<T2>(dim);
                 free_op_leaf::<T1>(container);
                 return next(opline);
             }
-            let d_deref = if T2 == IS_CONST {
-                dim
-            } else {
-                zval_deref(dim)
-            };
+            let d_deref = if T2 == IS_CONST { dim } else { zval_deref(dim) };
             if c_ty == ty::ARRAY {
                 let d_ty = (*d_deref).ty();
                 if d_ty == ty::STRING || d_ty == ty::LONG {
@@ -2055,6 +2069,8 @@ unsafe fn zend_fetch_dim_full_handler<const M: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
         let t2 = (*opline).op2_type;
         let container = operand_dyn(ex, opline, t1, (*opline).op1);
@@ -2387,7 +2403,9 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
                 && !is_arr
                 && matches!((*target).ty(), ty::UNDEF | ty::NULL)
                 && ((*c).ty() != ty::REFERENCE
-                    || (*c).as_php_ref().is_some_and(php_runtime::PhpRef::is_untyped));
+                    || (*c)
+                        .as_php_ref()
+                        .is_some_and(php_runtime::PhpRef::is_untyped));
             if is_arr || can_autoviv {
                 if T2 == IS_UNUSED {
                     if can_autoviv {
@@ -2441,7 +2459,10 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
                                 } else {
                                     if can_autoviv {
                                         php_runtime::Slot::from_mut(&mut *target).set(
-                                            Value::Array(php_runtime::ZArray::new_mutable(1, i != 0)),
+                                            Value::Array(php_runtime::ZArray::new_mutable(
+                                                1,
+                                                i != 0,
+                                            )),
                                         );
                                     }
                                     let elem =
@@ -2697,11 +2718,8 @@ unsafe fn zend_fetch_unset_handler<const T1: u8, const T2: u8, const OBJ: bool>(
                                 let present =
                                     (*target).as_array().is_some_and(|a| a.get_int(i).is_some());
                                 let out = if present {
-                                    let slot = (*target)
-                                        .as_array_mut()
-                                        .unwrap()
-                                        .get_int_mut(i)
-                                        .unwrap();
+                                    let slot =
+                                        (*target).as_array_mut().unwrap().get_int_mut(i).unwrap();
                                     Value::indirect(ptr::from_mut(slot).cast())
                                 } else {
                                     Value::Null
@@ -2824,6 +2842,8 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
 ) -> Body {
     // SAFETY: the op's operands, its `OP_DATA`'s, and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let op1 = ex_var(ex, (*opline).op1);
         let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
         // `zend_binary_assign_op_dim`'s array path: the array separated
@@ -3231,6 +3251,8 @@ unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let opcode = (*opline).opcode;
         let inc = matches!(opcode, op::PRE_INC_OBJ | op::POST_INC_OBJ);
         let post = matches!(opcode, op::POST_INC_OBJ | op::POST_DEC_OBJ);
@@ -3373,6 +3395,8 @@ unsafe fn zend_incdec_static_prop_handler(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let opcode = (*opline).opcode;
         let inc = matches!(opcode, op::PRE_INC_STATIC_PROP | op::POST_INC_STATIC_PROP);
         let post = matches!(opcode, op::POST_INC_STATIC_PROP | op::POST_DEC_STATIC_PROP);
@@ -3719,6 +3743,8 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
 ) -> Body {
     // SAFETY: the op's operands, its `OP_DATA`'s, and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let data = opline.add(1);
         // Direct C-style `ZEND_ASSIGN_DIM` fast path: an array (directly or
         // through a reference, or `null`/`undef` autovivifying) with an int,
@@ -3904,14 +3930,11 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
             crate::place::RSeg::Dim(d)
         };
         drop(held);
-        let pending_value = if undef_data && pending_dim.is_some() {
+        let pending_value = if undef_data && T2 != IS_UNUSED {
             Some(cv_name(ex, (*data).op1))
         } else {
             None
         };
-        if undef_data && T2 != IS_UNUSED && pending_value.is_none() {
-            zval_undefined_cv(vm, ex, data, (*data).op1)?;
-        }
         let slot = c;
         if T1 == IS_CV && (*slot).is_undef() {
             ptr::write(slot, Value::Null);
@@ -3930,7 +3953,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         let r = if let Some(src) = deferred {
             drop(value);
             vm.descend_slot_deref(slot, std::slice::from_ref(&seg), src)?
-        } else if pending_dim.is_some() {
+        } else if pending_dim.is_some() || pending_value.is_some() {
             vm.zend_walk_slot(
                 slot,
                 vec![seg],
@@ -4076,6 +4099,8 @@ unsafe fn zend_fe_reset_r_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operand and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let array_ptr = operand::<T1>(ex, opline, (*opline).op1);
         let result = ex_var(ex, (*opline).result);
         let inner = if T1 == IS_CV {
@@ -4158,6 +4183,8 @@ unsafe fn zend_fe_reset_rw_handler<const T1: u8>(
     // SAFETY: the op's operand and result slot; an `IS_VAR` operand is a
     // slot `ZEND_FETCH_*_W` left (`IS_INDIRECT`) or a value.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let result = ex_var(ex, (*opline).result);
         let slot = if T1 == IS_VAR {
             var_ptr(ex_var(ex, (*opline).op1))
@@ -4379,8 +4406,9 @@ unsafe fn zend_fe_fetch_r_handler<const WANT_KEY: bool>(
                 let rc = *variable_ptr.cast::<*mut u32>();
                 let mut done = false;
                 if php_runtime::hint::expected(*rc > 1) {
-                    let flags =
-                        *variable_ptr.cast::<u8>().add(php_runtime::value::TYPE_FLAGS_OFFSET);
+                    let flags = *variable_ptr
+                        .cast::<u8>()
+                        .add(php_runtime::value::TYPE_FLAGS_OFFSET);
                     if flags & php_runtime::value::IS_TYPE_COLLECTABLE == 0 {
                         // Shared string or resource (`GC_DELREF` only).
                         *rc -= 1;
@@ -4529,7 +4557,10 @@ unsafe fn fe_fetch_object(
         };
         let key_is_cv = want_key && (*opline).result_type == IS_CV;
         if want_key && !key_is_cv {
-            ptr::write(ex_var(ex, (*opline).result), key.take().unwrap_or(Value::Null));
+            ptr::write(
+                ex_var(ex, (*opline).result),
+                key.take().unwrap_or(Value::Null),
+            );
         }
         let variable_ptr = ex_var(ex, (*opline).op2);
         if !by_ref && (*opline).op2_type != IS_CV {
@@ -4659,6 +4690,8 @@ unsafe fn zend_isset_isempty_dim_handler<
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let cp = operand::<T1>(ex, opline, (*opline).op1);
         let dp = operand::<T2>(ex, opline, (*opline).op2);
         // Zero-call leaf fast path for `ZEND_ISSET_ISEMPTY_DIM_OBJ`: avoids
@@ -4740,6 +4773,8 @@ unsafe fn zend_isset_isempty_dim_full_handler<const EMPTY: bool, const SB: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
         let t2 = (*opline).op2_type;
         let cp = operand_dyn(ex, opline, t1, (*opline).op1);
@@ -4858,8 +4893,14 @@ fn isset_dim(vm: &mut Vm, container: &Value, dim: &Value, empty: bool) -> VmResu
 unsafe fn zend_unset_cv_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
     // SAFETY: the op's compiled variable.
     unsafe {
+        let var = ex_var(ex, (*opline).op1);
+        if !(*var).is_refcounted() {
+            // Nothing to release: C's handler does not `SAVE_OPLINE()` here.
+            ptr::write(var, Value::UNDEF);
+            return next(opline);
+        }
         (*ex).opline = opline.cast();
-        zval_ptr_dtor(ptr::replace(ex_var(ex, (*opline).op1), Value::UNDEF));
+        zval_ptr_dtor(ptr::replace(var, Value::UNDEF));
         poll_destructors(vm)?;
         next(opline)
     }
@@ -4876,6 +4917,8 @@ unsafe fn zend_unset_dim_handler<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's operands.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         if T1 == IS_VAR {
             // A fetch's result (`ZEND_FETCH_DIM_UNSET`), then
             // `FREE_OP1_VAR_PTR`.
@@ -5980,6 +6023,8 @@ unsafe fn zend_fetch_static_prop_handler<const IS: bool>(
 ) -> Body {
     // SAFETY: the op's operands, result slot and cache slots.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         if static_prop_cacheable(opline) {
             let cache = (*ex)
                 .run_time_cache
@@ -6215,6 +6260,8 @@ unsafe fn zend_isset_isempty_static_prop_handler<const SB: u8>(
 ) -> Body {
     // SAFETY: the op's operands, result slot and cache slots.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         if static_prop_cacheable(opline) {
             let cache = (*ex)
                 .run_time_cache
@@ -6307,6 +6354,8 @@ unsafe fn zend_assign_static_prop_handler<const T3: u8, const OP: bool>(
 ) -> Body {
     // SAFETY: the op's operands, its `OP_DATA`'s, and the cache slots.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         // The cached cell's common case: an uncounted value replaced by a
         // defined one that is not a reference, the result unused.
         if !OP
@@ -6721,10 +6770,7 @@ unsafe fn push_fast_user_call(
                 Some(())
             }
             crate::func::Func::Builtin(b) => {
-                if pending.this.is_some()
-                    || pending.scope.is_some()
-                    || pending.called.is_some()
-                {
+                if pending.this.is_some() || pending.scope.is_some() || pending.called.is_some() {
                     return None;
                 }
                 let f = internal_function_for_builtin(vm, b);
@@ -6754,12 +6800,7 @@ unsafe fn push_fast_user_call(
 /// # Safety
 /// `ex` is a live frame on C's ops; `v` is a dereferenced live `Value`.
 #[inline(always)]
-unsafe fn try_push_fast_callable(
-    vm: &mut Vm,
-    ex: *mut ExecuteData,
-    v: &Value,
-    argc: u32,
-) -> bool {
+unsafe fn try_push_fast_callable(vm: &mut Vm, ex: *mut ExecuteData, v: &Value, argc: u32) -> bool {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     // SAFETY: caller's contract.
     unsafe {
@@ -6824,7 +6865,10 @@ unsafe fn try_push_fast_callable(
                     }
                     crate::func::Func::Builtin(b) => {
                         let b_ptr = ptr::from_ref(b);
-                        let f = if let Some(cached) = vm.zend_internal_by_ptr.get(&(std::rc::Rc::as_ptr(&*b_ptr) as usize)) {
+                        let f = if let Some(cached) = vm
+                            .zend_internal_by_ptr
+                            .get(&(std::rc::Rc::as_ptr(&*b_ptr) as usize))
+                        {
                             ptr::from_ref::<InternalFunction>(&**cached)
                         } else {
                             let b_owned = (*b_ptr).clone();
@@ -6911,17 +6955,18 @@ unsafe fn try_push_fast_callable(
                     .saturating_sub(oa.num_args.min(argc) as usize);
                 let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
                 let (info, ocs) = if m.is_static() {
-                    (call_info::NESTED | call_info::DYNAMIC, called_scope_word(cls))
+                    (
+                        call_info::NESTED | call_info::DYNAMIC,
+                        called_scope_word(cls),
+                    )
                 } else {
-                    (call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS, 0)
+                    (
+                        call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS,
+                        0,
+                    )
                 };
-                let call = (*vm.vm_stack).push_call_frame(
-                    used,
-                    info,
-                    ptr::from_ref(oa).cast(),
-                    argc,
-                    ocs,
-                );
+                let call =
+                    (*vm.vm_stack).push_call_frame(used, info, ptr::from_ref(oa).cast(), argc, ocs);
                 if !m.is_static() {
                     set_frame_this(call, o.clone());
                 }
@@ -7234,6 +7279,8 @@ unsafe fn zend_send_user_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operand; the pending call's argument slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let call = (*ex).call;
         let p = operand::<T1>(ex, opline, (*opline).op1);
         // (A call the old frames' protocol makes warns about it itself,
@@ -8456,6 +8503,8 @@ unsafe fn zend_isset_isempty_prop_handler<
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         // `zend_std_has_property` of the cached declared slot
         // (`CACHED_PTR(cache_slot) == zobj->ce`), set: `isset` its value
         // not `null`, `empty` it not true. Unset (`__isset`) and the rest
@@ -9387,6 +9436,8 @@ unsafe fn zend_jmp_set_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operand, result slot and jump.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
         // `i_zend_is_true` of a value that is not a reference, with no
         // conversion to make: true, the value copied (`ZVAL_COPY`; a
@@ -9553,6 +9604,8 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
         let v = (*p).deref();
         let result = match v.as_object() {
@@ -10387,8 +10440,8 @@ unsafe fn zend_ticks_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
 /// in a temporary (C keeps the expression as a literal and evaluates it
 /// here, `zval_update_constant_ex`). `ATTR`:
 /// `ZEND_DECLARE_ATTRIBUTED_CONST`, which gives a constant it registered
-/// its attributes (`zend_constant_add_attributes`: the unit's, by the
-/// number in the `ZEND_OP_DATA` after it) and uses both ops.
+/// its attributes (`zend_constant_add_attributes`: those at the offset in
+/// its `extended_value`, among the attributes of the file's constants).
 #[inline(always)]
 unsafe fn zend_declare_const_handler<const T2: u8, const ATTR: bool>(
     vm: &mut Vm,
@@ -10420,11 +10473,10 @@ unsafe fn zend_declare_const_handler<const T2: u8, const ATTR: bool>(
         if ATTR {
             if vm.declare_constant(name.clone(), v)? {
                 let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-                let at = (*opline.add(1)).op1 as usize;
                 let attrs = oa
                     .decls
                     .as_ref()
-                    .and_then(|d| d.const_attributes.borrow().get(at).cloned());
+                    .and_then(|d| d.const_attributes_at((*opline).extended_value));
                 if let Some(attrs) = attrs {
                     // Keyed by the table's canonical name: the deprecation
                     // check runs on the key `find_global_constant` returns.
@@ -10432,7 +10484,7 @@ unsafe fn zend_declare_const_handler<const T2: u8, const ATTR: bool>(
                         .insert(crate::classlink::constant_table_key(&name), attrs);
                 }
             }
-            return Ok(Flow::Next(opline.add(2)));
+            return next(opline);
         }
         vm.declare_constant(name, v)?;
         next(opline)
@@ -10450,8 +10502,10 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operand and result slot; the frame's `This`.
     unsafe {
-        (*ex).opline = opline.cast();
         if T1 != IS_UNUSED {
+            // `SAVE_OPLINE()`: `self::class`, `parent::class` and
+            // `static::class` save only to throw.
+            (*ex).opline = opline.cast();
             let p = operand::<T1>(ex, opline, (*opline).op1);
             let v = if T1 == IS_CV && (*p).is_undef() {
                 zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
@@ -10476,6 +10530,7 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
         let fetch_type = (*opline).op1 & 0x0f;
         if fetch_type != ZEND_FETCH_CLASS_STATIC_RT {
             let Some(scope) = frame_scope(vm, ex) else {
+                (*ex).opline = opline.cast();
                 // In a constant expression (`zend_ast_evaluate`'s
                 // `ZEND_AST_CLASS_NAME`): one message for both.
                 if is_const_expr_frame(ex) || (*opline).extended_value & 1 != 0 {
@@ -10497,6 +10552,7 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
                 scope.name.clone()
             } else {
                 let Some(p) = scope.parent.as_ref() else {
+                    (*ex).opline = opline.cast();
                     return Err(vm.throw_error(
                         "Error",
                         "Cannot use \"parent\" when current class scope has no parent",
@@ -10512,6 +10568,7 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
             None => frame_called(vm, ex),
         };
         let Some(c) = called else {
+            (*ex).opline = opline.cast();
             return Err(vm.throw_error("Error", "Cannot use \"static\" in the global scope"));
         };
         ptr::write(ex_var(ex, (*opline).result), Value::Str(c.name.clone()));
@@ -10529,6 +10586,8 @@ unsafe fn zend_get_type_handler<const T1: u8>(
 ) -> Body {
     // SAFETY: the op's operand and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let p = operand::<T1>(ex, opline, (*opline).op1);
         if T1 == IS_CV && (*p).is_undef() {
             (*ex).opline = opline.cast();
@@ -10565,6 +10624,8 @@ unsafe fn zend_fetch_class_constant_handler(
 ) -> Body {
     // SAFETY: the op's literals, result slot and cache slots.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         // `CACHED_PTR(opline->extended_value + sizeof(void*))`: the
         // constant's value found once a request (its words: an evaluated
         // constant does not change), copied (`ZVAL_COPY_OR_DUP`).
@@ -10863,6 +10924,8 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     // SAFETY: the op's literals.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let argc = (*opline).extended_value;
         // `CACHED_PTR(opline->result.num)` (the class) and `+ 1` (the
         // function): a static method on C's ops resolved once a request.
@@ -11220,6 +11283,8 @@ unsafe fn zend_case_strict_handler<const T2: u8, const SB: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let op1 = ex_var(ex, (*opline).op1);
         let op2 = operand::<T2>(ex, opline, (*opline).op2);
         if T2 == IS_CV && (*op2).is_undef() {
@@ -11527,6 +11592,8 @@ unsafe fn zend_add_helper<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let null = Value::Null;
         let a: &Value = if (*op_1).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
@@ -11885,8 +11952,9 @@ unsafe fn incdec_at<const T1: u8, const INC: bool, const POST: bool, const RV: b
 unsafe fn zend_free_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
     // SAFETY: the op's operand, a temporary.
     unsafe {
-        drop(ptr::replace(ex_var(ex, (*opline).op1), Value::UNDEF));
+        // `SAVE_OPLINE()`.
         (*ex).opline = opline.cast();
+        drop(ptr::replace(ex_var(ex, (*opline).op1), Value::UNDEF));
         poll_destructors(vm)?;
         next(opline)
     }
@@ -11960,6 +12028,8 @@ unsafe fn zend_cast_handler<const T1: u8>(
     use crate::opcode::CastKind;
     // SAFETY: the op's operand and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let val = operand::<T1>(ex, opline, (*opline).op1);
         let raw = if T1 == IS_CV && (*val).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
@@ -11976,7 +12046,6 @@ unsafe fn zend_cast_handler<const T1: u8>(
             7 => CastKind::Array,
             _ => CastKind::Object,
         };
-        (*ex).opline = opline.cast();
         let r = vm.cast(kind, raw)?;
         ptr::write(ex_var(ex, (*opline).result), r);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
@@ -12033,11 +12102,15 @@ unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
                     }
                 }
             }
-        } else if T1 & (IS_CONST | IS_TMP_VAR) != 0 {
-            if T1 == IS_CONST {
-                ptr::write(return_value, (*retval_ptr).clone());
+        } else if T1 == IS_CONST {
+            ptr::write(return_value, (*retval_ptr).clone());
+        } else if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+            let v = ptr::replace(retval_ptr, Value::UNDEF);
+            if v.is_reference() {
+                ptr::write(return_value, v.deref());
+                drop(v);
             } else {
-                ptr::write(return_value, ptr::replace(retval_ptr, Value::UNDEF));
+                ptr::write(return_value, v);
             }
         } else if T1 == IS_CV
             && !(*retval_ptr).is_reference()
@@ -12228,6 +12301,8 @@ unsafe fn zend_assign_handler<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let src = operand::<T2>(ex, opline, (*opline).op2);
         // A `VAR` holding a reference (`$a = ($b = &$c)`): its value
         // (`zend_assign_to_variable`'s `ZVAL_DEREF`, the reference
@@ -12479,6 +12554,8 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let op1 = operand::<T1>(ex, opline, (*opline).op1);
         let op2 = operand::<T2>(ex, opline, (*opline).op2);
         // Zero-call leaf fast path for `===` / `!==`: handles all defined
@@ -12529,6 +12606,8 @@ unsafe fn zend_is_identical_slow_handler<const NOT: bool, const SB: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
         let t2 = (*opline).op2_type;
         let op1 = operand_dyn(ex, opline, t1, (*opline).op1);
@@ -12621,6 +12700,8 @@ unsafe fn binary_helper<const T1: u8, const T2: u8>(
 ) -> VmResult<Value> {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         // The operands held (a copy each): a warning's handler may change
         // or release the variables while the function runs (OSS-Fuzz
         // #427814456). (Released with the operands, before their
@@ -12712,6 +12793,8 @@ unsafe fn zend_isset_isempty_dim2_handler<const EMPTY: bool, const SB: u8>(
 ) -> Body {
     // SAFETY: `op1` is `IS_CV`, `op2` and `OP_DATA.op1` are `IS_CONST | IS_CV`.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let op_data = opline.add(1);
         let cp = ex_var(ex, (*opline).op1);
         let t2 = (*opline).op2_type;
@@ -12820,7 +12903,9 @@ unsafe fn zend_isset_isempty_dim2_handler<const EMPTY: bool, const SB: u8>(
                 }
             }
         }
-        Ok(Flow::Tail(tc_cold::<IssetIsemptyDim2Full<EMPTY, SB>> as Handler))
+        Ok(Flow::Tail(
+            tc_cold::<IssetIsemptyDim2Full<EMPTY, SB>> as Handler,
+        ))
     }
 }
 
@@ -13047,20 +13132,59 @@ unsafe fn zend_concat_handler<const T1: u8, const T2: u8>(
     unsafe {
         let op1 = operand::<T1>(ex, opline, (*opline).op1);
         let op2 = operand::<T2>(ex, opline, (*opline).op2);
-        if let (php_runtime::Kind::Str(a), php_runtime::Kind::Str(b)) =
-            ((*op1).kind(), (*op2).kind())
-        {
-            let r = Value::Str(ZStr::concat_str(a, b));
-            if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
-                drop(ptr::replace(op1, Value::UNDEF));
-            }
-            if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
-                drop(ptr::replace(op2, Value::UNDEF));
-            }
-            ptr::write(ex_var(ex, (*opline).result), r);
-            return next(opline);
+        if let Some(done) = concat_strings::<T1, T2>(ex, opline, op1, op2) {
+            return done;
         }
         concat_slow::<T1, T2>(vm, ex, opline, op1, op2)
+    }
+}
+
+/// `ZEND_CONCAT` and `ZEND_FAST_CONCAT` of two strings (`None` when an
+/// operand is not one, nothing done), the temporaries consumed:
+///
+/// * an empty operand that is not a literal gives the other string;
+/// * a temporary left operand is extended in place when it alone holds its
+///   string (`zend_string_extend`), so the old and the new string are never
+///   alive together: `memory_limit` and `memory_get_peak_usage()` see the
+///   difference for `'[' . $big . ']'`;
+/// * else the two are copied into a new string.
+///
+/// # Safety
+/// `op1` and `op2` are the op's operands of types `T1` and `T2`.
+#[inline(always)]
+unsafe fn concat_strings<const T1: u8, const T2: u8>(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    op1: *mut Value,
+    op2: *mut Value,
+) -> Option<Body> {
+    // SAFETY: the function's contract; the result slot is the op's.
+    unsafe {
+        let (Some(a), Some(b)) = ((*op1).as_str(), (*op2).as_str()) else {
+            return None;
+        };
+        let r = if T1 != IS_CONST && a.is_empty() {
+            Value::Str(b.clone())
+        } else if T2 != IS_CONST && b.is_empty() {
+            Value::Str(a.clone())
+        } else if T1 & (IS_TMP_VAR | IS_VAR) != 0 && a.is_counted() && a.refcount() == 1 {
+            // (`!ZSTR_IS_INTERNED(op1_str) && GC_REFCOUNT(op1_str) == 1`.)
+            // Extended inside the slot, whose value becomes the result.
+            if let php_runtime::KindMut::Str(mut s) = (*op1).kind_mut() {
+                s.extend_exact(b);
+            }
+            ptr::replace(op1, Value::UNDEF)
+        } else {
+            Value::Str(ZStr::concat_str(a, b))
+        };
+        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+            drop(ptr::replace(op1, Value::UNDEF));
+        }
+        if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+            drop(ptr::replace(op2, Value::UNDEF));
+        }
+        ptr::write(ex_var(ex, (*opline).result), r);
+        Some(next(opline))
     }
 }
 
@@ -13075,6 +13199,8 @@ unsafe fn concat_slow<const T1: u8, const T2: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot.
     unsafe {
+        // `SAVE_OPLINE()`: an operand that is no string is converted.
+        (*ex).opline = opline.cast();
         let digits = |p: *mut Value| {
             let mut buf = [0u8; 20];
             let mut i = buf.len();
@@ -14173,7 +14299,11 @@ unsafe fn zend_icall_first_case<const UPPER: bool>(
                         let dst = buf.as_mut_ptr().cast::<u8>();
                         dst.write(changed);
                         if bytes.len() > 1 {
-                            ptr::copy_nonoverlapping(bytes.as_ptr().add(1), dst.add(1), bytes.len() - 1);
+                            ptr::copy_nonoverlapping(
+                                bytes.as_ptr().add(1),
+                                dst.add(1),
+                                bytes.len() - 1,
+                            );
                         }
                         let out = ZStr::init_fast(std::slice::from_raw_parts(dst, bytes.len()));
                         if s.is_valid_utf8() && !out.is_valid_utf8() {
@@ -14865,9 +14995,8 @@ unsafe fn zend_icall_array_slice(
                             a.len().saturating_mul(256).saturating_add(1 << 16),
                         ))
                 {
-                    let res = Value::Array(php_stdarr::basic::array_slice(
-                        a, offset, length, preserve,
-                    ));
+                    let res =
+                        Value::Array(php_stdarr::basic::array_slice(a, offset, length, preserve));
                     Vm::free_icall_slots(slots, n);
                     return Some(icall_finish(vm, res));
                 }
@@ -14966,10 +15095,8 @@ unsafe fn zend_icall_array_replace(
                 if len == 0
                     || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
                 {
-                    let res = Value::Array(php_stdarr::merge::array_replace_tables(
-                        a0,
-                        &[a1.table()],
-                    ));
+                    let res =
+                        Value::Array(php_stdarr::merge::array_replace_tables(a0, &[a1.table()]));
                     Vm::free_icall_slots(slots, 2);
                     return Some(icall_finish(vm, res));
                 }
@@ -15059,7 +15186,9 @@ unsafe fn zend_icall_array_column(
             if (*p0).ty() == ty::ARRAY {
                 let col_key = match (*p1).ty() {
                     ty::STRING => Some(Some(php_runtime::ArrayKey::from_zstr(&*p1.cast::<ZStr>()))),
-                    ty::LONG => Some(Some(php_runtime::ArrayKey::Int(ptr::read(p1.cast::<i64>())))),
+                    ty::LONG => Some(Some(php_runtime::ArrayKey::Int(ptr::read(
+                        p1.cast::<i64>(),
+                    )))),
                     ty::NULL | ty::UNDEF => Some(None),
                     _ => None,
                 };
@@ -15179,8 +15308,8 @@ unsafe fn zend_icall_array_merge(
             let v0 = &*slots;
             let v1 = &*slots.add(1);
             if v0.ty() == ty::ARRAY && v1.ty() == ty::ARRAY {
-                let len = v0.as_array().map_or(0, |a| a.len())
-                    + v1.as_array().map_or(0, |a| a.len());
+                let len =
+                    v0.as_array().map_or(0, |a| a.len()) + v1.as_array().map_or(0, |a| a.len());
                 if len == 0
                     || php_memlimit::would_fit(len.saturating_mul(256).saturating_add(1 << 16))
                 {
@@ -15256,8 +15385,13 @@ unsafe fn zend_icall_preg_match(
             } else {
                 Some(0)
             };
-            if let (Some(pat), Some(subj), php_runtime::Kind::Reference(r), Some(flags), Some(offset)) =
-                (v0.as_str(), v1.as_str(), v2.kind(), flags, offset)
+            if let (
+                Some(pat),
+                Some(subj),
+                php_runtime::Kind::Reference(r),
+                Some(flags),
+                Some(offset),
+            ) = (v0.as_str(), v1.as_str(), v2.kind(), flags, offset)
             {
                 if r.is_untyped() {
                     if let Some(res) = r.with_mut(|slot| {
@@ -15461,7 +15595,12 @@ unsafe fn zend_icall_class_exists(
         let res = if n == 1 {
             flf_class_exists_1(vm, slots.cast_const(), ptr::null(), ptr::null())
         } else if n == 2 {
-            flf_class_exists_2(vm, slots.cast_const(), slots.add(1).cast_const(), ptr::null())
+            flf_class_exists_2(
+                vm,
+                slots.cast_const(),
+                slots.add(1).cast_const(),
+                ptr::null(),
+            )
         } else {
             None
         };
@@ -15510,9 +15649,12 @@ unsafe fn zend_icall_property_exists(
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
-            if let Some(v) =
-                flf_property_exists_2(vm, slots.cast_const(), slots.add(1).cast_const(), ptr::null())
-            {
+            if let Some(v) = flf_property_exists_2(
+                vm,
+                slots.cast_const(),
+                slots.add(1).cast_const(),
+                ptr::null(),
+            ) {
                 Vm::free_icall_slots(slots, 2);
                 return Some(vm.check_interrupt().map(|()| v));
             }
@@ -15762,9 +15904,7 @@ unsafe fn zend_icall_array_filter(
         }
         if n == 2 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) =
-                    resolve_fast_callable(vm, &*slots.add(1))
-                {
+                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
                     let input = input.clone();
                     if input.is_empty() {
                         Vm::free_icall_slots(slots, 2);
@@ -15821,9 +15961,7 @@ unsafe fn zend_icall_array_reduce(
     unsafe {
         if n == 2 || n == 3 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) =
-                    resolve_fast_callable(vm, &*slots.add(1))
-                {
+                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
                     let input = input.clone();
                     let mut acc = if n == 3 {
                         icall_clone_val(&*slots.add(2))
@@ -15878,9 +16016,7 @@ unsafe fn zend_icall_array_find<const MODE: u8>(
     unsafe {
         if n == 2 {
             if let php_runtime::Kind::Array(input) = (*slots).kind() {
-                if let Some((oa, this_word, has_this)) =
-                    resolve_fast_callable(vm, &*slots.add(1))
-                {
+                if let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots.add(1)) {
                     let input = input.clone();
                     let res: VmResult<Value> = (|| {
                         if input.is_packed() {
@@ -16108,11 +16244,19 @@ unsafe fn icall_usort_non_int(
             // SAFETY: caller validated `oa`, `this_word`, `has_this`.
             let ret2 = unsafe { call_plain_fast(vm, oa, this_word, has_this, &mut rev_args)? };
             let n = ret2.to_long(vm).map_err(|e| vm.rt_throw(e))?;
-            return Ok(if n > 0 { -1 } else if n < 0 { 1 } else { 0 });
+            return Ok(match n.cmp(&0) {
+                std::cmp::Ordering::Greater => -1,
+                std::cmp::Ordering::Less => 1,
+                std::cmp::Ordering::Equal => 0,
+            });
         }
     }
     let n = ret.to_long(vm).map_err(|e| vm.rt_throw(e))?;
-    Ok(if n > 0 { 1 } else if n < 0 { -1 } else { 0 })
+    Ok(match n.cmp(&0) {
+        std::cmp::Ordering::Greater => 1,
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+    })
 }
 
 /// Direct `ZEND_DO_ICALL` handler for `usort` (`KIND=0`), `uasort` (`KIND=1`),
@@ -16272,12 +16416,8 @@ unsafe fn zend_icall_array_splice(
                                         )
                                     });
                                 if safe_unused {
-                                    let removed = z.make_mut().splice(
-                                        *offset,
-                                        length,
-                                        repl,
-                                        used_ret,
-                                    );
+                                    let removed =
+                                        z.make_mut().splice(*offset, length, repl, used_ret);
                                     fast_result = Some(Value::Array(
                                         removed
                                             .map(php_runtime::ZArray::from_table)
@@ -16549,8 +16689,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
             == 0
             && !vm.observer.enabled
-            && fbc.builtin.flags
-                & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
+            && fbc.builtin.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
                 == 0
         {
             let handler = fbc.builtin.zend_handler.get();
@@ -17565,13 +17704,18 @@ unsafe fn zend_recv_variadic_handler(
     // SAFETY: the running frame: its extra arguments after its compiled
     // variables and temporaries; the op's result slot.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let mut arg_num = (*opline).op1;
         let arg_count = (*ex).num_args();
         let has_extra_named =
             (*ex).call_info() & crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS != 0;
         // Fast path: zero variadic arguments (no table allocation needed).
         if arg_num > arg_count && !has_extra_named {
-            ptr::write(ex_var(ex, (*opline).result), Value::Array(php_runtime::ZArray::new()));
+            ptr::write(
+                ex_var(ex, (*opline).result),
+                Value::Array(php_runtime::ZArray::new()),
+            );
             return next(opline);
         }
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
@@ -17825,7 +17969,10 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 let mut cv = ExecuteData::var_num(ex, 0);
                 let end = cv.add(last_var);
                 while cv != end {
-                    let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+                    let ti = *cv
+                        .cast::<u8>()
+                        .add(php_runtime::value::TYPE_OFFSET)
+                        .cast::<u32>();
                     if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                         let count = *cv.cast::<*mut u32>();
                         let c = *count;
@@ -17905,7 +18052,10 @@ unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
     // SAFETY: caller guarantees `[cv, end)` are live CV slots of a detached frame.
     unsafe {
         while cv != end {
-            let ti = *cv.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+            let ti = *cv
+                .cast::<u8>()
+                .add(php_runtime::value::TYPE_OFFSET)
+                .cast::<u32>();
             if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
                 let count = *cv.cast::<*mut u32>();
                 let c = *count;
@@ -17917,9 +18067,7 @@ unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
                         let a = &*cv.cast::<php_runtime::ZArray>();
                         *count = c - 1;
                         if php_runtime::hint::unexpected(
-                            a.gc_root_mark() == 0
-                                && !a.is_empty()
-                                && !a.is_immutable_leaf(),
+                            a.gc_root_mark() == 0 && !a.is_empty() && !a.is_immutable_leaf(),
                         ) {
                             php_runtime::ref_roots::array_released(a);
                         }
@@ -17972,8 +18120,7 @@ unsafe fn zend_leave_tail(
                 *count = c - 1;
                 let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
                 if php_runtime::hint::unexpected(
-                    crate::object::data_unchecked(o).flags.get()
-                        & crate::object::oflags::GC_ROOTED
+                    crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
                         == 0,
                 ) {
                     crate::gc::root_shared_obj(o);
@@ -18355,8 +18502,10 @@ impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
                         }
                     } else if T1 == IS_TMP_VAR {
                         let rv = ex_var(ex, (*opline).op1);
-                        ptr::write(ret, ptr::replace(rv, Value::UNDEF));
-                        return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                        if !(*rv).is_reference() {
+                            ptr::write(ret, ptr::replace(rv, Value::UNDEF));
+                            return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
+                        }
                     } else if T1 == IS_CONST {
                         let rv = rt_constant(opline, (*opline).op1);
                         if !(*rv).is_refcounted() {
@@ -18436,6 +18585,8 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
         // SAFETY: the op's operands; zero-call leaf fast path so `tc::<Assign>`
         // spills no registers in its `preserve_none` prologue.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             if T1 == IS_CV && (*opline).result_type == IS_UNUSED {
                 let variable_ptr = ex_var(ex, (*opline).op1);
                 let ti = *variable_ptr
@@ -18468,13 +18619,12 @@ impl<const T1: u8, const T2: u8> OpBody for Assign<T1, T2> {
                         && st != ty::REFERENCE
                         && can_overwrite_cv_leaf(variable_ptr, ti)
                     {
-                        let old_rc = if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8)
-                            != 0
-                        {
-                            *variable_ptr.cast::<*mut u32>()
-                        } else {
-                            ptr::null_mut()
-                        };
+                        let old_rc =
+                            if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                                *variable_ptr.cast::<*mut u32>()
+                            } else {
+                                ptr::null_mut()
+                            };
                         zval_copy(variable_ptr, src);
                         if !old_rc.is_null() {
                             *old_rc -= 1;
@@ -18716,7 +18866,10 @@ impl<const T1: u8, const SB: u8> OpBody for TypeCheck<T1, SB> {
         unsafe {
             let mask = (*opline).extended_value;
             let slot = operand::<T1>(ex, opline, (*opline).op1);
-            let ti = *slot.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+            let ti = *slot
+                .cast::<u8>()
+                .add(php_runtime::value::TYPE_OFFSET)
+                .cast::<u32>();
             let t = ti as u8;
             if php_runtime::hint::expected(
                 t != ty::UNDEF
@@ -18748,6 +18901,8 @@ impl<const T1: u8, const T2: u8> OpBody for Binary<T1, T2> {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             // `div_function_base`'s numeric cases with a divisor that is not
             // zero: two longs dividing exactly a long (not `ZEND_LONG_MIN /
             // -1`), anything else a double.
@@ -19013,6 +19168,8 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
 ) -> Body {
     // SAFETY: the caller's; `opline` is `ZEND_ASSIGN_DIM` followed by `OP_DATA`.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         if T3 != IS_VAR && (*opline).result_type == IS_UNUSED {
             let op1 = ex_var(ex, (*opline).op1);
             let container = if T1 == IS_VAR {
@@ -19126,6 +19283,8 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
         // `new_mutable`, and slow hash-insert inlining into hot `tc::` code).
         // SAFETY: the trait's contract (`RW == false`, `T2` in `IS_CONST | IS_CV`).
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             if (*opline).extended_value == 0 {
                 let op1 = ex_var(ex, (*opline).op1);
                 let container = if T1 == IS_VAR {
@@ -19136,7 +19295,8 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimWFast<T1, T2> {
                 if let Some(container) = container {
                     let target = zval_deref(container);
                     if (*target).ty() == ty::ARRAY {
-                        if let Some(ht) = (*target.cast::<php_runtime::ZArray>()).table_mut_if_unique()
+                        if let Some(ht) =
+                            (*target.cast::<php_runtime::ZArray>()).table_mut_if_unique()
                         {
                             let dp = operand::<T2>(ex, opline, (*opline).op2);
                             if !(T2 == IS_CV && (*dp).is_undef()) {
@@ -19307,7 +19467,8 @@ impl<const WANT_KEY: bool> OpBody for FeFetchR<WANT_KEY> {
                             .cast::<u8>()
                             .add(php_runtime::value::TYPE_OFFSET)
                             .cast::<u32>();
-                        cv_leaf_old_rc(key_out, key_ti).filter(|&krc| krc.is_null() || krc != val_rc)
+                        cv_leaf_old_rc(key_out, key_ti)
+                            .filter(|&krc| krc.is_null() || krc != val_rc)
                     } else {
                         Some(ptr::null_mut())
                     };
@@ -19371,7 +19532,10 @@ impl OpBody for FeFree {
         // SAFETY: the trait's contract.
         unsafe {
             let var = ex_var(ex, (*opline).op1);
-            let ti = *var.cast::<u8>().add(php_runtime::value::TYPE_OFFSET).cast::<u32>();
+            let ti = *var
+                .cast::<u8>()
+                .add(php_runtime::value::TYPE_OFFSET)
+                .cast::<u32>();
             if (ti as u8) == ty::ARRAY {
                 if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) == 0 {
                     var.cast::<u8>().add(8).cast::<u32>().write(0);
@@ -19491,6 +19655,8 @@ impl OpBody for New {
         // `vm.constructor_call`, and `PendingCall` construction/drop.
         // SAFETY: the trait's contract.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             if (*opline).op1_type == IS_CONST {
                 let cache = (*ex)
                     .run_time_cache
@@ -19571,6 +19737,8 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             // `CACHED_PTR(opline->result.num) == called_scope`: the object
             // borrowed where it is (or moved directly out of a temporary slot
             // with zero refcount traffic), the method on C's ops its class
@@ -19653,10 +19821,7 @@ impl<const OBS: bool> OpBody for DoFcall<OBS> {
                     == 0
                 {
                     let num_args = (*call).num_args();
-                    if !OBS
-                        && num_args <= fbc.num_args
-                        && fbc.cache_epoch.get() == vm.cache_epoch
-                    {
+                    if !OBS && num_args <= fbc.num_args && fbc.cache_epoch.get() == vm.cache_epoch {
                         (*ex).opline = opline.cast();
                         (*ex).call = (*call).prev_execute_data;
                         (*call).prev_execute_data = ex;
@@ -19846,6 +20011,8 @@ impl<const T1: u8, const T2: u8, const IS: bool> OpBody for FetchObj<T1, T2, IS>
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             // `ZEND_FETCH_OBJ_R`'s fast path: an object in the variable (or
             // `$this`), the cached class, the declared slot set: its value
             // copied (`ZVAL_COPY_DEREF` of a non-reference). Anything else
@@ -19881,7 +20048,8 @@ impl<const T1: u8, const T2: u8, const IS: bool> OpBody for FetchObj<T1, T2, IS>
                                         .cast::<u32>(),
                                     ti,
                                 );
-                                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0 {
+                                if ti & ((php_runtime::value::IS_TYPE_REFCOUNTED as u32) << 8) != 0
+                                {
                                     let rc = word as usize as *mut u32;
                                     *rc = (*rc).wrapping_add(1);
                                 }
@@ -19931,6 +20099,8 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObj<T1, T3> {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             // `ZEND_ASSIGN_OBJ`'s fast path: an object in the variable (or
             // `$this`), the cached class, the declared slot set and holding
             // nothing counted and no reference, a value its type takes as it
@@ -20387,7 +20557,9 @@ impl<const T1: u8> OpBody for FetchDimFuncArgAppend<T1> {
                 if T1 == IS_CONST || T1 == IS_TMP_VAR {
                     return zend_use_tmp_in_write_context::<T1, IS_UNUSED>(vm, ex, opline);
                 }
-                return Ok(Flow::Tail(tc_cold::<FetchDimW<T1, IS_UNUSED, false>> as Handler));
+                return Ok(Flow::Tail(
+                    tc_cold::<FetchDimW<T1, IS_UNUSED, false>> as Handler,
+                ));
             }
             (*ex).opline = opline.cast();
             let t = vm.throw_error("Error", "Cannot use [] for reading");
@@ -20496,6 +20668,8 @@ impl<const T1: u8> OpBody for SendRef<T1> {
         // SAFETY: the op's compiled variable or fetched `VAR`; the pending
         // call's argument slot.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             // `ZEND_SEND_REF`: the variable (`GET_OP1_ZVAL_PTR_PTR(BP_VAR_W)`:
             // a `VAR`'s through its `IS_INDIRECT`) made a reference (an
             // undefined one `null`), the reference sent; a `VAR` then
@@ -20564,6 +20738,11 @@ impl<const T1: u8> OpBody for FuncGetArgs<T1> {
             } else {
                 0
             };
+            if (*ex).num_args() as usize > skip {
+                // `SAVE_OPLINE()`: only with an array to build
+                // (`if (result_size)`).
+                (*ex).opline = opline.cast();
+            }
             ptr::write(ex_var(ex, (*opline).result), frame_args_from(ex, skip));
             next(opline)
         }
@@ -20935,12 +21114,11 @@ impl<const T1: u8, const T2: u8, const SB: u8> OpBody for ArrayKeyExists<T1, T2,
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the op's operands and result slot.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             let kp = operand::<T1>(ex, opline, (*opline).op1);
             let sp = operand::<T2>(ex, opline, (*opline).op2);
-            if (*sp).ty() == ty::ARRAY
-                && can_free_op_leaf::<T1>(kp)
-                && can_free_op_leaf::<T2>(sp)
-            {
+            if (*sp).ty() == ty::ARRAY && can_free_op_leaf::<T1>(kp) && can_free_op_leaf::<T2>(sp) {
                 if let Some(a) = (*sp).as_array() {
                     let fast = match (*kp).kind() {
                         php_runtime::Kind::Str(s) => a.get_sym_fast(s).map(|v| v.is_some()),
@@ -21067,6 +21245,8 @@ impl<const T1: u8> OpBody for FetchClassConstantScope<T1> {
         // operands are valid for this op; a cached constant belongs to the
         // cached class, alive for the request.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             let ce_ptr: usize = if T1 == IS_VAR {
                 ptr::read(ex_var(ex, (*opline).op1).cast::<usize>())
             } else if vm.fake_scope.is_none() {
@@ -21191,6 +21371,8 @@ impl OpBody for FetchClassConstant {
         // SAFETY: the op's result slot and run-time cache slots; an evaluated
         // non-deprecated class constant does not change during the request.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             let cache = (*ex)
                 .run_time_cache
                 .cast::<u8>()
@@ -21236,6 +21418,8 @@ impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
         // (`self::`/`parent::`/`static::`) static method calls.
         // SAFETY: the trait's contract.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             if (*opline).op2_type == IS_CONST {
                 let cache = (*ex)
                     .run_time_cache
@@ -21269,8 +21453,7 @@ impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
                             caller_oa.scope_ptr.get()
                         } else if spec == ZEND_FETCH_CLASS_STATIC_RT {
                             if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT) {
-                                let o =
-                                    &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
+                                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
                                 std::rc::Rc::as_ptr(crate::object::class_of(o)) as usize
                             } else if (*ex).this.word != 0 {
                                 (*ex).this.word as usize
@@ -21295,8 +21478,7 @@ impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
                             let called = if spec == ZEND_FETCH_CLASS_STATIC_RT {
                                 ce as u64
                             } else if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT) {
-                                let o =
-                                    &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
+                                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
                                 std::rc::Rc::as_ptr(crate::object::class_of(o)) as u64
                             } else if (*ex).this.word != 0 {
                                 (*ex).this.word
@@ -21323,7 +21505,9 @@ impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
                     }
                 }
             }
-            Ok(Flow::Tail(tc_cold::<InitStaticMethodCallFull<T1>> as Handler))
+            Ok(Flow::Tail(
+                tc_cold::<InitStaticMethodCallFull<T1>> as Handler,
+            ))
         }
     }
 }
@@ -21471,7 +21655,8 @@ impl<const NS: bool> OpBody for InitFcallByName<NS> {
                     CALL_FRAME_SLOT + num_args as usize
                 } else {
                     let f = &*fbc.cast::<OpArray>();
-                    CALL_FRAME_SLOT + (num_args + f.t + f.last_var - f.num_args.min(num_args)) as usize
+                    CALL_FRAME_SLOT
+                        + (num_args + f.t + f.last_var - f.num_args.min(num_args)) as usize
                 }) * size_of::<Value>();
                 if (*vm.vm_stack).has_room(used) {
                     let call = (*vm.vm_stack).push_call_frame_in_room(
@@ -21540,6 +21725,8 @@ impl OpBody for TypeAssert {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract; the op's operands.
         unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
             let o = &*opline;
             let value = (*get_zval_ptr(ex, opline, o.op2_type, o.op2)).deref();
             #[allow(clippy::cast_possible_truncation)]
@@ -23060,8 +23247,12 @@ pub unsafe fn execute_ex(vm: &mut Vm, ex: *mut ExecuteData) -> VmResult<()> {
     let prev = std::mem::replace(&mut vm.current_execute_data, ex);
     // `EG(vm_stack)` for the handlers, without the thread-local.
     vm.vm_stack = crate::vm_stack::current();
+    // The allocator's hooks read `EG(current_execute_data)` through this
+    // (a `memory_limit` violation is reported where it happened).
+    let outer = crate::exec::enter_executor(std::ptr::from_mut(vm));
     // SAFETY: the caller's.
     let r = unsafe { execute_loop(vm, ex) };
+    crate::exec::leave_executor(outer);
     vm.current_execute_data = prev;
     r
 }
@@ -23772,11 +23963,21 @@ fn flf_budget_ok(args: &[&Value]) -> bool {
     budget == 0 || php_memlimit::would_fit(budget.saturating_mul(4).saturating_add(1 << 16))
 }
 
-unsafe fn flf_decline(_: &mut Vm, _: *const Value, _: *const Value, _: *const Value) -> Option<Value> {
+unsafe fn flf_decline(
+    _: &mut Vm,
+    _: *const Value,
+    _: *const Value,
+    _: *const Value,
+) -> Option<Value> {
     None
 }
 
-unsafe fn flf_min_2(_: &mut Vm, p0: *const Value, p1: *const Value, _: *const Value) -> Option<Value> {
+unsafe fn flf_min_2(
+    _: &mut Vm,
+    p0: *const Value,
+    p1: *const Value,
+    _: *const Value,
+) -> Option<Value> {
     let (a, b) = unsafe { (&*p0, &*p1) };
     if let (Some(l), Some(r)) = (a.as_int(), b.as_int()) {
         return Some(Value::Int(if l < r { l } else { r }));
@@ -23785,7 +23986,12 @@ unsafe fn flf_min_2(_: &mut Vm, p0: *const Value, p1: *const Value, _: *const Va
     Some(Value::Float(if l < r { l } else { r }))
 }
 
-unsafe fn flf_max_2(_: &mut Vm, p0: *const Value, p1: *const Value, _: *const Value) -> Option<Value> {
+unsafe fn flf_max_2(
+    _: &mut Vm,
+    p0: *const Value,
+    p1: *const Value,
+    _: *const Value,
+) -> Option<Value> {
     let (a, b) = unsafe { (&*p0, &*p1) };
     if let (Some(l), Some(r)) = (a.as_int(), b.as_int()) {
         return Some(Value::Int(if l >= r { l } else { r }));
@@ -23845,7 +24051,12 @@ unsafe fn flf_in_array_3(
     Some(Value::Bool(hit))
 }
 
-unsafe fn flf_trim_1(_: &mut Vm, p0: *const Value, _: *const Value, _: *const Value) -> Option<Value> {
+unsafe fn flf_trim_1(
+    _: &mut Vm,
+    p0: *const Value,
+    _: *const Value,
+    _: *const Value,
+) -> Option<Value> {
     let s = unsafe { (&*p0).as_str()? };
     Some(Value::Str(crate::special::trim_default(
         s,
@@ -24191,11 +24402,7 @@ unsafe fn flf_property_exists_2(
             {
                 return Some(Value::Bool(true));
             }
-            if cls
-                .hooks
-                .as_ref()
-                .and_then(|h| h.has_property)
-                .is_some()
+            if cls.hooks.as_ref().and_then(|h| h.has_property).is_some()
                 || cls.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE != 0
             {
                 return None;
@@ -24300,43 +24507,43 @@ unsafe fn flf_preg_replace_3(
 /// Compile-time table of frameless handlers (`zend_flf_handlers[]`), matching
 /// [`FLF_FUNCTIONS`] 1-for-1 by index (`opline->extended_value`).
 const FLF_HANDLERS: [FlfHandler; 37] = [
-    flf_min_2,           // 0: min/2
-    flf_max_2,           // 1: max/2
-    flf_clamp_3,         // 2: clamp/3
-    flf_in_array_2,      // 3: in_array/2
-    flf_in_array_3,      // 4: in_array/3
-    flf_trim_1,          // 5: trim/1
-    flf_trim_2,          // 6: trim/2
-    flf_rtrim_1,         // 7: rtrim/1
-    flf_rtrim_2,         // 8: rtrim/2
-    flf_ltrim_1,         // 9: ltrim/1
-    flf_ltrim_2,         // 10: ltrim/2
-    flf_implode_1,       // 11: implode/1
-    flf_implode_2,       // 12: implode/2
-    flf_strtoupper_1,    // 13: strtoupper/1
-    flf_strtolower_1,    // 14: strtolower/1
-    flf_dirname_1,       // 15: dirname/1
-    flf_dirname_2,       // 16: dirname/2
-    flf_strstr_2,        // 17: strstr/2
-    flf_strstr_3,        // 18: strstr/3
-    flf_strpos_2,        // 19: strpos/2
-    flf_strpos_3,        // 20: strpos/3
-    flf_str_contains_2,  // 21: str_contains/2
+    flf_min_2,             // 0: min/2
+    flf_max_2,             // 1: max/2
+    flf_clamp_3,           // 2: clamp/3
+    flf_in_array_2,        // 3: in_array/2
+    flf_in_array_3,        // 4: in_array/3
+    flf_trim_1,            // 5: trim/1
+    flf_trim_2,            // 6: trim/2
+    flf_rtrim_1,           // 7: rtrim/1
+    flf_rtrim_2,           // 8: rtrim/2
+    flf_ltrim_1,           // 9: ltrim/1
+    flf_ltrim_2,           // 10: ltrim/2
+    flf_implode_1,         // 11: implode/1
+    flf_implode_2,         // 12: implode/2
+    flf_strtoupper_1,      // 13: strtoupper/1
+    flf_strtolower_1,      // 14: strtolower/1
+    flf_dirname_1,         // 15: dirname/1
+    flf_dirname_2,         // 16: dirname/2
+    flf_strstr_2,          // 17: strstr/2
+    flf_strstr_3,          // 18: strstr/3
+    flf_strpos_2,          // 19: strpos/2
+    flf_strpos_3,          // 20: strpos/3
+    flf_str_contains_2,    // 21: str_contains/2
     flf_str_starts_with_2, // 22: str_starts_with/2
-    flf_str_ends_with_2, // 23: str_ends_with/2
-    flf_substr_2,        // 24: substr/2
-    flf_substr_3,        // 25: substr/3
-    flf_decline,         // 26: strtr/2 (array pairs)
-    flf_strtr_3,         // 27: strtr/3
-    flf_str_replace_3,   // 28: str_replace/3
-    flf_dechex_1,        // 29: dechex/1
-    flf_is_numeric_1,    // 30: is_numeric/1
+    flf_str_ends_with_2,   // 23: str_ends_with/2
+    flf_substr_2,          // 24: substr/2
+    flf_substr_3,          // 25: substr/3
+    flf_decline,           // 26: strtr/2 (array pairs)
+    flf_strtr_3,           // 27: strtr/3
+    flf_str_replace_3,     // 28: str_replace/3
+    flf_dechex_1,          // 29: dechex/1
+    flf_is_numeric_1,      // 30: is_numeric/1
     flf_property_exists_2, // 31: property_exists/2
-    flf_class_exists_1,  // 32: class_exists/1
-    flf_class_exists_2,  // 33: class_exists/2
-    flf_preg_match_2,    // 34: preg_match/2
-    flf_preg_replace_3,  // 35: preg_replace/3
-    flf_decline,         // 36: dl_test_frameless/1
+    flf_class_exists_1,    // 32: class_exists/1
+    flf_class_exists_2,    // 33: class_exists/2
+    flf_preg_match_2,      // 34: preg_match/2
+    flf_preg_replace_3,    // 35: preg_replace/3
+    flf_decline,           // 36: dl_test_frameless/1
 ];
 
 const _: () = assert!(FLF_HANDLERS.len() == FLF_FUNCTIONS.len());
@@ -24502,7 +24709,12 @@ unsafe fn flf_copy_path<const N: u8>(
                 let n = N as usize;
                 let quick_res = if !vm.observer.enabled {
                     let handler = *FLF_HANDLERS.get_unchecked((*opline).extended_value as usize);
-                    handler(vm, &raw const args[0], &raw const args[1], &raw const args[2])
+                    handler(
+                        vm,
+                        &raw const args[0],
+                        &raw const args[1],
+                        &raw const args[2],
+                    )
                 } else {
                     None
                 };
@@ -24517,8 +24729,7 @@ unsafe fn flf_copy_path<const N: u8>(
                         // The arguments moved into the call (or released by it).
                         r = d;
                     } else {
-                        let vals: Vec<Value> =
-                            args[..n].iter_mut().map(std::mem::take).collect();
+                        let vals: Vec<Value> = args[..n].iter_mut().map(std::mem::take).collect();
                         let mut pending =
                             crate::vm::PendingCall::new(crate::func::Func::Builtin((*b).clone()));
                         pending.strict = frame_strict(ex);
@@ -25150,6 +25361,17 @@ pub unsafe fn call_function_named(
             release_this(ex);
         }
         (*stack).free_call_frame(ex);
+        // `zend_call_function`'s interrupt check after the call: a
+        // `memory_limit` violation the function left pending is raised
+        // here, with the caller current (an output handler still running,
+        // a builtin still on the stack), and the return value released
+        // (`zend_handle_delayed_oom(); zval_ptr_dtor(fci->retval)`). A
+        // bailout (a fatal error, `exit`) skipped the check in C.
+        if php_runtime::hint::unexpected(php_memlimit::is_pending())
+            && !matches!(r, Err(Throw::Fatal | Throw::Exit))
+        {
+            vm.raise_pending_oom()?;
+        }
         r.map(|()| ret)
     }
 }
@@ -25726,6 +25948,55 @@ pub(crate) unsafe fn run_code_in_table(
     oa: &OpArray,
     t: *mut php_runtime::HashTable,
 ) -> VmResult<Value> {
+    // SAFETY: the caller's; the includer is the frame running the include.
+    unsafe { run_code_in_table_of(vm, oa, t, vm.current_execute_data) }
+}
+
+/// `zend_execute()` of a file's op array for a caller that is not an
+/// `include` statement (`zend_execute_script(ZEND_INCLUDE)`: `mod_php`'s
+/// `php_handler()` running a sub-request of the request as an include,
+/// from `virtual()` or from the output the script writes): on the symbol
+/// table of the last called user function (`zend_rebuild_symbol_table`),
+/// with its `$this` or called scope; on the global table for file-scope
+/// code, and when no code executes (`EG(current_execute_data)` null: the
+/// output flushed at request shutdown). Its return value.
+pub(crate) fn run_code_nested(vm: &mut Vm, oa: &OpArray) -> VmResult<Value> {
+    // SAFETY: the chain of live frames on C's ops; the user frame found is
+    // suspended (in a call, or in the op writing output) while the file
+    // runs, as a frame is in its `ZEND_INCLUDE_OR_EVAL`.
+    unsafe {
+        // "Search for last called user function".
+        let mut user = vm.current_execute_data;
+        while !user.is_null() && !is_user_code((*user).func) {
+            user = (*user).prev_execute_data;
+        }
+        let t = if user.is_null() {
+            ptr::null_mut()
+        } else {
+            function_symbol_table(user)
+        };
+        if t.is_null() {
+            return run_code(vm, oa, true);
+        }
+        detach_symbol_table(&mut *t, user);
+        let r = run_code_in_table_of(vm, oa, t, user);
+        attach_symbol_table(&mut *t, user);
+        r
+    }
+}
+
+/// [`run_code_in_table`] with the frame whose `$this` or called scope the
+/// code runs with (`includer`; none when null).
+///
+/// # Safety
+/// `t` is the live table of a function frame suspended while the code
+/// runs; `includer` is null or a live frame.
+unsafe fn run_code_in_table_of(
+    vm: &mut Vm,
+    oa: &OpArray,
+    t: *mut php_runtime::HashTable,
+    includer: *mut ExecuteData,
+) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     let n = (oa.last_var + oa.t) as usize;
     let stack = crate::vm_stack::current();
@@ -25745,7 +26016,7 @@ pub(crate) unsafe fn run_code_in_table(
         (*ex).symbol_table = t.cast();
         // Its includer's `$this` or called scope (`Z_PTR(EX(This))`, its
         // type), held by the includer.
-        let caller = vm.current_execute_data;
+        let caller = includer;
         if !caller.is_null() {
             (*ex).this.word = (*caller).this.word;
             (*ex).this.type_info =
@@ -27253,10 +27524,14 @@ unsafe fn zend_handle_named_arg_at(
     unsafe {
         let mut call = *call_ptr;
         let Some(offset) = zend_get_arg_offset_by_name(call, name) else {
-            return Err(vm.throw_error(
-                "Error",
-                &format!("Unknown named parameter ${}", name.to_string_lossy()),
-            ));
+            let (params, _) = call_params(call);
+            let current = (*call).num_args();
+            let msg = crate::call::unknown_named_param_message(name, params, |i| {
+                #[allow(clippy::cast_possible_truncation)]
+                let idx = i as u32;
+                idx < current && !(*ExecuteData::var_num(call, i)).is_undef()
+            });
+            return Err(vm.throw_error("Error", &msg));
         };
         let (params, variadic) = call_params(call);
         #[allow(clippy::cast_possible_truncation)]

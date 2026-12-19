@@ -355,7 +355,7 @@ pub(crate) struct DomIter {
 
 impl DomIter {
     /// Creates the library iterator if needed.
-    fn ensure(&mut self, vm: &mut Vm) -> VmResult<()> {
+    pub(crate) fn ensure(&mut self, vm: &mut Vm) -> VmResult<()> {
         if self.handle.is_none() {
             if let Some(src) = self.source.clone() {
                 let h = crate::run::direct(vm, || php_dom::dispatch::iterate(&src))?;
@@ -451,12 +451,20 @@ impl NativeIterator for DomIter {
             return Ok(());
         };
         let r = crate::run::direct(vm, || h.0.borrow_mut().next())?;
-        crate::errors::check(vm, r, None)?;
+        if let Err(e) = crate::errors::check(vm, r, None) {
+            self.cur = None;
+            return Err(e);
+        }
         if !self.tokens {
             // `php_dom_iterator_move_forward`: the next element's object
             // exists before the previous one (`garbage`) is released.
-            let next = self.fetch_current(vm)?;
-            self.cur = Some(next);
+            match self.fetch_current(vm) {
+                Ok(next) => self.cur = Some(next),
+                Err(e) => {
+                    self.cur = None;
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }

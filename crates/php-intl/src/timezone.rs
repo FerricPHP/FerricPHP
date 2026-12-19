@@ -787,20 +787,22 @@ pub fn from_php_zone(zone: &PhpZone) -> Result<TimeZone> {
     let id = match zone {
         PhpZone::Id(s) | PhpZone::Abbr(s) => s.clone(),
         PhpZone::Offset(secs) => {
-            let offset_mins = secs / 60;
-            let hours = offset_mins / 60;
-            let mut minutes = offset_mins - hours * 60;
-            if minutes < 0 {
-                minutes = -minutes;
-            }
-            if offset_mins <= -24 * 60 || offset_mins >= 24 * 60 {
+            if *secs <= -24 * 3600 || *secs >= 24 * 3600 {
                 return Err(Error::intl(
                     UErrorCode::ILLEGAL_ARGUMENT_ERROR,
                     "object has a time zone offset that is too large",
                 ));
             }
-            let sign = if hours < 0 { '-' } else { '+' };
-            format!("GMT{sign}{:02}:{minutes:02}", hours.abs())
+            let sign = if *secs < 0 { '-' } else { '+' };
+            let abs_secs = secs.abs();
+            let hours = abs_secs / 3600;
+            let minutes = (abs_secs / 60) % 60;
+            let rem_secs = abs_secs % 60;
+            if rem_secs != 0 {
+                format!("GMT{sign}{hours:02}:{minutes:02}:{rem_secs:02}")
+            } else {
+                format!("GMT{sign}{hours:02}:{minutes:02}")
+            }
         }
     };
     let tz = TimeZone::create_str(&id);
@@ -819,7 +821,8 @@ pub fn from_date_time_zone(zone: &PhpZone) -> Result<TimeZone> {
 }
 
 /// Re-targets an intl error.
-pub(crate) fn rescope(e: Error, scope: Scope) -> Error {
+#[must_use]
+pub fn rescope(e: Error, scope: Scope) -> Error {
     match e {
         Error::Intl(i) => Error::Intl(i.with_scope(scope)),
         other => other,
@@ -931,5 +934,26 @@ mod tests {
                 .unwrap(),
             "Portugal Time"
         );
+    }
+
+    #[test]
+    fn php_offset_subhour_and_seconds() {
+        for (secs, expected_id, expected_ms) in [
+            (-60, "GMT-00:01", -60_000),
+            (-1800, "GMT-00:30", -1_800_000),
+            (-30, "GMT-00:00:30", -30_000),
+            (1, "GMT+00:00:01", 1_000),
+            (-90, "GMT-00:01:30", -90_000),
+            (3723, "GMT+01:02:03", 3_723_000),
+            (-86399, "GMT-23:59:59", -86_399_000),
+            (19800, "GMT+05:30", 19_800_000),
+            (0, "GMT", 0),
+        ] {
+            let tz = from_php_zone(&PhpZone::Offset(secs)).unwrap();
+            assert_eq!(tz.raw_offset(), expected_ms, "secs={secs}");
+            if secs != 0 {
+                assert_eq!(tz.id().unwrap(), expected_id, "secs={secs}");
+            }
+        }
     }
 }

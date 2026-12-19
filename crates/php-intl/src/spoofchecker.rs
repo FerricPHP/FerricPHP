@@ -166,7 +166,8 @@ impl Spoofchecker {
     pub fn new() -> Result<Self> {
         let mut status = UErrorCode::ZERO;
         let Some(mut raw) = Raw::open(&mut status).filter(|_| status.is_success()) else {
-            return Err(Error::IntlException(
+            return Err(Error::IntlExceptionWithCode(
+                status,
                 "Spoofchecker::__construct(): unable to open ICU Spoof Checker".into(),
             ));
         };
@@ -255,6 +256,19 @@ impl Spoofchecker {
         self.report()
     }
 
+    /// `getAllowedLocales()`.
+    pub fn get_allowed_locales(&mut self) -> Result<String> {
+        self.status = UErrorCode::ZERO;
+        let res = self.raw.allowed_locales(&mut self.status);
+        if self.status.is_failure() {
+            return Err(Error::IntlExceptionWithCode(
+                self.status,
+                "Failed to retrieve allowed locales".into(),
+            ));
+        }
+        Ok(res.unwrap_or_default())
+    }
+
     /// `setChecks($checks)` (`zend_long` truncated to `int32_t`).
     #[allow(clippy::cast_possible_truncation)]
     pub fn set_checks(&mut self, checks: i64) -> Report {
@@ -263,7 +277,20 @@ impl Spoofchecker {
         self.report()
     }
 
-    /// `uspoof_getChecks()` (not exposed to PHP; for tests/debugging).
+    /// `getChecks()`.
+    pub fn get_checks(&mut self) -> Result<i32> {
+        self.status = UErrorCode::ZERO;
+        let checks = self.raw.checks(&mut self.status);
+        if self.status.is_failure() {
+            return Err(Error::IntlExceptionWithCode(
+                self.status,
+                "Failed to retrieve enabled checks".into(),
+            ));
+        }
+        Ok(checks)
+    }
+
+    /// `uspoof_getChecks()` (for tests/debugging).
     pub fn checks(&mut self) -> i32 {
         let mut st = UErrorCode::ZERO;
         self.raw.checks(&mut st)
@@ -357,6 +384,21 @@ impl Spoofchecker {
         set.compact();
         self.raw.set_allowed_chars(&set, &mut self.status);
         Ok(self.report())
+    }
+
+    /// `getAllowedChars()`.
+    pub fn get_allowed_chars(&mut self) -> Result<String> {
+        self.status = UErrorCode::ZERO;
+        if let Some(u) = self.raw.allowed_chars_pattern(&mut self.status) {
+            match ustr::from_u16(&u) {
+                Ok(s) => return Ok(s),
+                Err(c) => self.status = c,
+            }
+        }
+        Err(Error::IntlExceptionWithCode(
+            self.status,
+            "Failed to export allowed characters".into(),
+        ))
     }
 
     fn skeleton_with(
@@ -453,5 +495,29 @@ mod tests {
             x.set_restriction_level(checks::SINGLE_SCRIPT),
             Err(Error::ArgumentValue { arg: 1, .. })
         ));
+    }
+
+    #[test]
+    fn getters_roundtrip() {
+        let mut c = Spoofchecker::new().unwrap();
+        assert_eq!(c.get_allowed_chars().unwrap(), r"[\u0000-\U0010FFFF]");
+        c.set_allowed_chars(b"[]", 0).unwrap();
+        assert_eq!(c.get_allowed_chars().unwrap(), "[]");
+        c.set_allowed_chars(b"[a-c{ch}]", 0).unwrap();
+        assert_eq!(c.get_allowed_chars().unwrap(), "[a-c{ch}]");
+        c.set_allowed_chars(br"[\uD800]", 0).unwrap();
+        assert_eq!(c.get_allowed_chars().unwrap(), r"[\uD800]");
+
+        c.set_checks(checks::INVISIBLE);
+        assert_eq!(i64::from(c.get_checks().unwrap()), checks::INVISIBLE);
+        c.set_allowed_locales(b"en");
+        assert_eq!(c.get_allowed_locales().unwrap(), "en");
+        assert_eq!(
+            i64::from(c.get_checks().unwrap()),
+            checks::INVISIBLE | checks::CHAR_LIMIT
+        );
+        c.set_allowed_locales(b"");
+        assert_eq!(c.get_allowed_locales().unwrap(), "");
+        assert_eq!(i64::from(c.get_checks().unwrap()), checks::INVISIBLE);
     }
 }

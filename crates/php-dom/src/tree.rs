@@ -943,11 +943,23 @@ fn is_node_in_list(nodes: &[NodeOrString], n: N) -> bool {
         .any(|x| matches!(x, NodeOrString::Node(o) if o.n() == Some(n)))
 }
 
+/// `dom_throw_if_nodes_read_only`.
+fn check_nodes_writable(this: &Node, nodes: &[NodeOrString]) -> DomResult<()> {
+    this.check_writable()?;
+    for item in nodes {
+        if let NodeOrString::Node(n) = item {
+            n.check_writable()?;
+        }
+    }
+    Ok(())
+}
+
 /// `dom_parent_node_append`.
 pub(crate) fn parent_node_append(this: &Node, nodes: &[NodeOrString]) -> DomResult<()> {
     let doc = this.doc_ref();
     let ctx = Ctx { doc: doc.as_ref() };
     sanity_check_node_list(nodes, this.family_is_modern())?;
+    check_nodes_writable(this, nodes)?;
     let parent = this.node()?;
     ctx.invalidate();
     let node = zvals_to_single_node(ctx, parent, nodes)?;
@@ -963,6 +975,7 @@ pub(crate) fn parent_node_prepend(this: &Node, nodes: &[NodeOrString]) -> DomRes
     let doc = this.doc_ref();
     let ctx = Ctx { doc: doc.as_ref() };
     sanity_check_node_list(nodes, this.family_is_modern())?;
+    check_nodes_writable(this, nodes)?;
     ctx.invalidate();
     let node = zvals_to_single_node(ctx, parent, nodes)?;
     pre_insert(ctx, node, parent, parent.children())
@@ -973,6 +986,7 @@ pub(crate) fn child_node_after(this: &Node, nodes: &[NodeOrString]) -> DomResult
     let doc = this.doc_ref();
     let ctx = Ctx { doc: doc.as_ref() };
     sanity_check_node_list(nodes, this.family_is_modern())?;
+    check_nodes_writable(this, nodes)?;
     let thisp = this.node()?;
     let Some(parent) = thisp.parent() else {
         return Ok(());
@@ -994,6 +1008,7 @@ pub(crate) fn child_node_before(this: &Node, nodes: &[NodeOrString]) -> DomResul
     let doc = this.doc_ref();
     let ctx = Ctx { doc: doc.as_ref() };
     sanity_check_node_list(nodes, this.family_is_modern())?;
+    check_nodes_writable(this, nodes)?;
     let thisp = this.node()?;
     let Some(parent) = thisp.parent() else {
         return Ok(());
@@ -1015,6 +1030,7 @@ pub(crate) fn child_node_before(this: &Node, nodes: &[NodeOrString]) -> DomResul
 }
 
 fn child_removal_preconditions(ctx: Ctx<'_>, child: N) -> DomResult<()> {
+    crate::object::check_node_writable(ctx.doc, child)?;
     if is_read_only(child) || child.parent().is_some_and(is_read_only) {
         return Err(throw(C::NoModificationAllowed, ctx.strict()));
     }
@@ -1040,6 +1056,7 @@ pub(crate) fn child_replace_with(this: &Node, nodes: &[NodeOrString]) -> DomResu
     let doc = this.doc_ref();
     let ctx = Ctx { doc: doc.as_ref() };
     sanity_check_node_list(nodes, this.family_is_modern())?;
+    check_nodes_writable(this, nodes)?;
     let child = this.node()?;
     let Some(parent) = child.parent() else {
         return Ok(());
@@ -1074,6 +1091,7 @@ pub(crate) fn parent_node_replace_children(this: &Node, nodes: &[NodeOrString]) 
     let doc = this.doc_ref();
     let ctx = Ctx { doc: doc.as_ref() };
     sanity_check_node_list(nodes, this.family_is_modern())?;
+    check_nodes_writable(this, nodes)?;
     let thisp = this.node()?;
     ctx.invalidate();
     let node = zvals_to_single_node(ctx, thisp, nodes)?;

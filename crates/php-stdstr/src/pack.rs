@@ -53,8 +53,16 @@ pub trait PackValue {
     /// `zval_get_long()`; a float that is not representable as an int
     /// warns (`zend_dval_to_lval`), pushed to `notices`.
     fn to_long(&self, notices: &mut Notices) -> i64;
+    /// Format-code-aware variant of [`Self::to_long`].
+    fn to_long_for(&self, _code: u8, notices: &mut Notices) -> i64 {
+        self.to_long(notices)
+    }
     /// `zval_get_double()`.
     fn to_double(&self) -> f64;
+    /// Format-code-aware variant of [`Self::to_double`].
+    fn to_double_for(&self, _code: u8) -> f64 {
+        self.to_double()
+    }
     /// `zval_get_string()`.
     fn to_bytes(&self) -> StdResult<Vec<u8>>;
 }
@@ -615,7 +623,7 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
                     _ => endian == Endian::Big,
                 };
                 for _ in 0..arg {
-                    let v = args[cur].to_long(notices);
+                    let v = args[cur].to_long_for(code, notices);
                     cur += 1;
                     put_int(&mut out, pos as usize, v, size, big);
                     pos += size as i64;
@@ -623,7 +631,7 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
             }
             b'f' | b'g' | b'G' => {
                 for _ in 0..arg {
-                    let v = args[cur].to_double() as f32;
+                    let v = args[cur].to_double_for(code) as f32;
                     cur += 1;
                     let big = code == b'G' || (code == b'f' && endian == Endian::Big);
                     let b = if big {
@@ -638,7 +646,7 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
             }
             b'd' | b'e' | b'E' => {
                 for _ in 0..arg {
-                    let v = args[cur].to_double();
+                    let v = args[cur].to_double_for(code);
                     cur += 1;
                     let big = code == b'E' || (code == b'd' && endian == Endian::Big);
                     let b = if big {

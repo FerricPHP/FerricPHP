@@ -812,12 +812,7 @@ unsafe fn dup_merge_val(vp: *const Value) -> Value {
 /// Copies `n` packed elements (16 bytes each) from `src` to `dst` in one
 /// pass while raising refcounts (`zend_array_dup_packed_elements`).
 #[inline(always)]
-unsafe fn dup_packed_elements(
-    src: *const u8,
-    dst: *mut u8,
-    n: usize,
-    source: *const HashTable,
-) {
+unsafe fn dup_packed_elements(src: *const u8, dst: *mut u8, n: usize, source: *const HashTable) {
     // SAFETY: `src` holds `n` initialised 16-byte slots; `dst` is non-overlapping.
     unsafe {
         ptr::copy_nonoverlapping(src, dst, n * 16);
@@ -3767,10 +3762,7 @@ impl HashTable {
     /// `cmp`, preserving keys (`natsort()`, `natcasesort()`, `asort(..., SORT_STRING)`).
     /// Returns `false` (leaving `self` untouched) if any value is not a string
     /// or the table has holes / `< 2` elements.
-    pub fn sort_strs_assoc_by(
-        &mut self,
-        cmp: impl Fn(&[u8], &[u8]) -> std::cmp::Ordering,
-    ) -> bool {
+    pub fn sort_strs_assoc_by(&mut self, cmp: impl Fn(&[u8], &[u8]) -> std::cmp::Ordering) -> bool {
         let n = self.used as usize;
         if n < 2 || self.used != self.count {
             return false;
@@ -3914,8 +3906,8 @@ impl HashTable {
                 (s0.as_bytes(), s1.as_bytes())
             };
             if reject_numeric
-                && (!s0.first().is_none_or(|&c| c > b'9')
-                    || !s1.first().is_none_or(|&c| c > b'9'))
+                && (s0.first().is_some_and(|&c| c <= b'9')
+                    || s1.first().is_some_and(|&c| c <= b'9'))
             {
                 return false;
             }
@@ -4591,7 +4583,9 @@ impl HashTable {
                             if (word ^ bits) & same == 0 {
                                 return Some(true);
                             }
-                        } else if unexpected(ty == ty::REFERENCE) && Self::contains_str_strict_ref(p, needle)? {
+                        } else if unexpected(ty == ty::REFERENCE)
+                            && Self::contains_str_strict_ref(p, needle)?
+                        {
                             return Some(true);
                         }
                         p = p.add(STRIDE);
@@ -6454,11 +6448,7 @@ impl HashTable {
                         flags,
                         next_free: self.next_free,
                     });
-                    ptr::copy_nonoverlapping(
-                        src.sub(heads),
-                        p,
-                        heads + self.used as usize * 32,
-                    );
+                    ptr::copy_nonoverlapping(src.sub(heads), p, heads + self.used as usize * 32);
                 }
                 return;
             }
@@ -7262,9 +7252,7 @@ impl ZArray {
     pub unsafe fn block_skip_gc_root(block: *const u32) -> bool {
         // SAFETY: `count` is at offset 0 of `ArrBox`.
         let b = unsafe { &*block.cast::<ArrBox>() };
-        (b.gc.get() & !WATCHED != 0)
-            || b.table.count == 0
-            || (b.table.flags & IMMUTABLE_LEAF != 0)
+        (b.gc.get() & !WATCHED != 0) || b.table.count == 0 || (b.table.flags & IMMUTABLE_LEAF != 0)
     }
 
     /// `GC_INFO`: the array's root-buffer slot + 1, 0 while it is not

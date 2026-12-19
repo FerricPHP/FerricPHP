@@ -52,10 +52,15 @@ impl std::error::Error for SoapError {}
 /// Result alias.
 pub type SoapResult<T> = Result<T, SoapError>;
 
-/// `soap_error(E_ERROR, fmt…)`: a fatal error prefixed with `SOAP-ERROR: `.
+/// `php_error_docref(NULL, E_ERROR, fmt…)`: a fatal error prefixed with the
+/// active SOAP method name (`SoapClient::__construct(): …`, etc.).
 #[must_use]
 pub fn soap_fatal(msg: impl std::fmt::Display) -> SoapError {
-    SoapError::Fatal(format!("SOAP-ERROR: {msg}"))
+    if let Some(func) = crate::globals::active_function() {
+        SoapError::Fatal(format!("{func}(): {msg}"))
+    } else {
+        SoapError::Fatal(format!("{msg}"))
+    }
 }
 
 /// `soap_error` returning `Err` directly.
@@ -71,4 +76,38 @@ macro_rules! bail {
 #[must_use]
 pub fn server_fault(code: &str, msg: &str) -> SoapError {
     SoapError::ServerFault(code.to_owned(), msg.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::globals::{self, ErrorObject};
+    use php_runtime::{PlainObject, ZArray};
+
+    #[test]
+    fn soap_fatal_uses_active_function_prefix() {
+        assert_eq!(soap_fatal("Encoding: test").to_string(), "Encoding: test");
+        let obj = PlainObject::create("SoapClient", ZArray::new());
+        let outer = globals::begin_fn(
+            "Client",
+            ErrorObject::Client(obj.clone(), true),
+            "SoapClient::__construct",
+        );
+        assert_eq!(
+            soap_fatal("Parsing WSDL: oops").to_string(),
+            "SoapClient::__construct(): Parsing WSDL: oops"
+        );
+        let inner = globals::begin_fn("Server", ErrorObject::Server(obj), "SoapServer::handle");
+        assert_eq!(
+            soap_fatal("Encoding: oops").to_string(),
+            "SoapServer::handle(): Encoding: oops"
+        );
+        globals::end(inner);
+        assert_eq!(
+            soap_fatal("Parsing Schema: oops").to_string(),
+            "SoapClient::__construct(): Parsing Schema: oops"
+        );
+        globals::end(outer);
+        assert_eq!(soap_fatal("Encoding: bare").to_string(), "Encoding: bare");
+    }
 }

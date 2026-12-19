@@ -325,6 +325,17 @@ pub(crate) fn throw_bytes(vm: &mut Vm, class: &str, msg: &[u8]) -> Throw {
     t
 }
 
+/// Throws `IntlException` with a binary-safe message and ICU error code.
+pub(crate) fn throw_intl(vm: &mut Vm, msg: &[u8], code: UErrorCode) -> Throw {
+    let t = throw_bytes(vm, "IntlException", msg);
+    if code.0 != 0 {
+        if let Throw::Exception(e) = &t {
+            vm.set_property_raw(e, "code", Value::Int(i64::from(code.0)));
+        }
+    }
+    t
+}
+
 /// `"func(): "` + `msg` as bytes.
 fn prefixed_bytes(func: Option<&str>, msg: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -342,13 +353,16 @@ pub(crate) fn global_message(vm: &mut Vm, msg: &[u8]) -> VmResult<()> {
     let func = active_function(vm);
     let text = String::from_utf8_lossy(msg).into_owned();
     with_global(|g| g.set_message(func.as_deref(), &text));
+    // Read the code before raising the warning: a user error handler may call
+    // an intl function and reset the global error slot.
+    let code = global_error().code;
     let (level, exc) = settings(vm);
     if level != 0 {
         vm.php_error_bytes(level, msg)?;
     }
     if exc {
         let prefixed = prefixed_bytes(func.as_deref(), msg);
-        return Err(throw_bytes(vm, "IntlException", &prefixed));
+        return Err(throw_intl(vm, &prefixed, code));
     }
     Ok(())
 }
@@ -367,7 +381,7 @@ pub(crate) fn record(vm: &mut Vm, o: Option<&Obj>, e: &IntlError) -> VmResult<()
         }
         let _ = text;
         let prefixed = prefixed_bytes(func.as_deref(), e.message_bytes().unwrap_or_default());
-        return Err(throw_bytes(vm, "IntlException", &prefixed));
+        return Err(throw_intl(vm, &prefixed, e.code));
     }
     match e.scope {
         Scope::Both => {
@@ -410,15 +424,16 @@ pub(crate) fn throw_engine(vm: &mut Vm, a: &Args, e: Error, shift: usize) -> Thr
         Error::Thrown(m) => vm.throw("Error", &m),
         Error::ArgumentCount(m) => vm.throw("ArgumentCountError", &m),
         Error::IntlException(m) => vm.throw("IntlException", &m),
+        Error::IntlExceptionWithCode(code, m) => {
+            with_global(|g| g.code = code);
+            throw_intl(vm, m.as_bytes(), code)
+        }
         Error::IntlExceptionInFunction(m) => {
             let func = active_function(vm);
             let msg = php_intl::error::prefix_message(func.as_deref(), &m);
             vm.throw("IntlException", &msg)
         }
-        Error::Intl(ie) => {
-            let msg = String::from_utf8_lossy(ie.message_bytes().unwrap_or_default()).into_owned();
-            vm.throw("IntlException", &msg)
-        }
+        Error::Intl(ie) => throw_intl(vm, ie.message_bytes().unwrap_or_default(), ie.code),
     }
 }
 

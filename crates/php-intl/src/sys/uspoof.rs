@@ -146,6 +146,17 @@ impl SpoofChecker {
         unsafe { ffi::uspoof_setAllowedLocales(self.sc, c.as_ptr(), st) }
     }
 
+    /// `uspoof_getAllowedLocales()`.
+    pub fn allowed_locales(&mut self, st: &mut UErrorCode) -> Option<String> {
+        // SAFETY: self.sc is live; ICU returns a pointer owned by the checker.
+        let p = unsafe { ffi::uspoof_getAllowedLocales(self.sc, st) };
+        if st.is_failure() {
+            return None;
+        }
+        // SAFETY: p is NUL-terminated (or null).
+        unsafe { ffi::cstr_to_string(p) }
+    }
+
     /// `uspoof_setChecks()`.
     pub fn set_checks(&mut self, checks: i32, st: &mut UErrorCode) {
         // SAFETY: self.sc is live.
@@ -174,6 +185,36 @@ impl SpoofChecker {
     pub fn set_allowed_chars(&mut self, set: &UnicodeSet, st: &mut UErrorCode) {
         // SAFETY: both handles are live; ICU copies the set.
         unsafe { ffi::uspoof_setAllowedChars(self.sc, set.0, st) }
+    }
+
+    /// Exports the allowed character set as an escaped UTF-16 `UnicodeSet`
+    /// pattern, rebuilding a fresh `USet` from the elements so ICU does not
+    /// return a cached pattern whose meaning depends on original options.
+    pub fn allowed_chars_pattern(&self, st: &mut UErrorCode) -> Option<Vec<u16>> {
+        // SAFETY: self.sc is live; returned USet* is owned by the checker.
+        let allowed = unsafe { ffi::uspoof_getAllowedChars(self.sc, st) };
+        if st.is_failure() || allowed.is_null() {
+            if !st.is_failure() {
+                *st = UErrorCode::MEMORY_ALLOCATION_ERROR;
+            }
+            return None;
+        }
+        let Ok(copy) = UnicodeSet::empty() else {
+            *st = UErrorCode::MEMORY_ALLOCATION_ERROR;
+            return None;
+        };
+        // SAFETY: both handles are live.
+        unsafe { ffi::uset_addAll(copy.0, allowed) };
+        match ffi::fill_u16(|b, cap, s| {
+            // SAFETY: copy.0 is live; b has `cap` UChars; escapeUnprintable = 1.
+            unsafe { ffi::uset_toPattern(copy.0, b, cap, 1, s) }
+        }) {
+            Ok(v) => Some(v),
+            Err(c) => {
+                *st = c;
+                None
+            }
+        }
     }
 
     /// `uspoof_getSkeletonUTF8(sc, 0, …)` into `dest` (null/0 to

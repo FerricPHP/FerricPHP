@@ -653,7 +653,18 @@ fn xml_get_error_code(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn xml_error_string_fn(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::from(error_string(a.int(0))))
+    let code = a.int(0);
+    // Upstream GH-25843: libxml2 error codes 1..=4 map to Internal error, No memory,
+    // Invalid document start, Empty document (codes >= 5 unchanged).
+    #[allow(clippy::cast_possible_truncation)]
+    let msg = match code as i32 {
+        1 => "Internal error",
+        2 => "No memory",
+        3 => "Invalid document start",
+        4 => "Empty document",
+        _ => error_string(code),
+    };
+    Ok(Value::from(msg))
 }
 
 fn xml_get_current_line_number(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -882,13 +893,10 @@ fn xml_set_element_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 (s, e)
             }
             _ => {
-                let n = if matches!(
-                    a.at(1).into_owned(),
-                    Owned::Undef | Owned::Null | Owned::Str(_)
-                ) {
-                    3
-                } else {
+                let n = if matches!(start, HandlerArg::Invalid) {
                     2
+                } else {
+                    3
                 };
                 return Err(a.type_error(vm, n, "must be of type callable|string|null"));
             }

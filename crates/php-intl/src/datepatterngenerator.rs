@@ -3,7 +3,7 @@
 //! `IntlDatePatternGenerator` (php-src `ext/intl/dateformat/datepatterngenerator_*`).
 
 use crate::common;
-use crate::error::{Error, Result, Scope, StatusExt};
+use crate::error::{Error, Result, Scope, StatusExt, UErrorCode};
 use crate::sys::udatpg::{self, PatternGenerator};
 use crate::ustr;
 
@@ -19,6 +19,12 @@ impl IntlDatePatternGenerator {
         let l = locale.unwrap_or("");
         common::check_locale_len(l).map_err(|e| crate::timezone::rescope(e, Scope::Global))?;
         let l = common::locale_or_default(l);
+        if common::is_bogus_locale(&l) {
+            return Err(Error::intl(
+                UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                "Invalid locale",
+            ));
+        }
         let gen = PatternGenerator::open(&l)
             .map_err(|c| Error::global(c, "Error creating DateTimePatternGenerator"))?;
         Ok(Self { gen })
@@ -75,5 +81,8 @@ mod tests {
         assert_eq!(skeleton(b"dd.MM.yyyy").unwrap(), "yyyyMMdd");
         assert_eq!(base_skeleton(b"dd.MM.yyyy").unwrap(), "yMd");
         assert!(g.best_pattern(b"\xff").is_err());
+        let err = IntlDatePatternGenerator::new(Some("aaaaaaaaaaaa")).unwrap_err();
+        assert_eq!(err.intl_code(), UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+        assert_eq!(err.intl_message(), Some("Invalid locale"));
     }
 }

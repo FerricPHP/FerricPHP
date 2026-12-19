@@ -269,9 +269,11 @@ fn calc_transition(psi: &TransInfo, year: i64) -> i64 {
         }
         TransDay::JulianFeb29(days) => days * 86400,
         TransDay::Mwd { month, week, dow } => {
-            // Zeller's congruence, with C's truncating arithmetic on `int`.
+            // Zeller's congruence, matching timelib's 32-bit `int` arithmetic
+            // (including 32-bit wrap of `year` near `PHP_INT_MAX`).
             let m1 = (month + 9) % 12 + 1;
-            let yy0 = if month <= 2 { year - 1 } else { year };
+            #[allow(clippy::cast_possible_truncation)]
+            let yy0 = i64::from((if month <= 2 { year - 1 } else { year }) as i32);
             let yy1 = yy0 / 100;
             let yy2 = yy0 % 100;
             let mut wd = ((26 * m1 - 2) / 10 + 1 + yy2 + yy2 / 4 + yy1 / 4 - 2 * yy1) % 7;

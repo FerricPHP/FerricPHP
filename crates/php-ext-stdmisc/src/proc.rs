@@ -57,11 +57,45 @@ fn live_processes(out: &mut Vec<(i64, &'static str, Value)>) {
     });
 }
 
+/// `proc_open_pipe_must_not_close`: whether `r` is an open pipe stream with
+/// `PHP_STREAM_FLAG_NO_FCLOSE` (e.g., currently running a user filter callback).
+fn pipe_must_not_close(r: &Resource) -> bool {
+    let Some(cell) = php_ext_streams::res::cell_of(r) else {
+        return false;
+    };
+    if cell.is_closed() {
+        return false;
+    }
+    let busy = cell.get().is_none();
+    (busy && php_streams::user::in_guarded_call(cell.id()))
+        || cell
+            .get()
+            .is_some_and(|s| s.has_flag(php_streams::stream::flags::NO_FCLOSE))
+}
+
 impl ProcRes {
-    /// Closes the parent ends of the pipes (`zend_list_close` of each).
-    fn close_pipes(&self) {
+    /// Whether any held pipe must not be manually closed right now.
+    fn has_unclosable_pipe(&self) -> bool {
+        self.pipes.borrow().iter().any(|v| {
+            if let Kind::Resource(r) = v.kind() {
+                pipe_must_not_close(r)
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Closes the parent ends of the pipes (`zend_list_close` of each),
+    /// skipping pipes marked `PHP_STREAM_FLAG_NO_FCLOSE` (dropping only the
+    /// process's reference to them). Returns `true` if any pipe was kept open.
+    fn close_pipes(&self) -> bool {
+        let mut pipe_kept_open = false;
         for v in std::mem::take(&mut *self.pipes.borrow_mut()) {
             if let Kind::Resource(r) = v.kind() {
+                if pipe_must_not_close(r) {
+                    pipe_kept_open = true;
+                    continue;
+                }
                 if let Some(cell) = php_ext_streams::res::cell_of(r) {
                     if let Some(mut s) = cell.take() {
                         s.close();
@@ -70,14 +104,15 @@ impl ProcRes {
                 r.close();
             }
         }
+        pipe_kept_open
     }
 }
 
 impl Drop for ProcRes {
     fn drop(&mut self) {
         // `proc_open_rsrc_dtor` without `proc_close()`: the pipes are
-        // closed and the child is not waited for.
-        self.close_pipes();
+        // closed (except those with NO_FCLOSE) and the child is not waited for.
+        let _ = self.close_pipes();
         self.process.borrow_mut().close(false);
     }
 }
@@ -318,10 +353,16 @@ fn with_proc<R>(r: &Resource, f: impl FnOnce(&ProcRes) -> R) -> Option<R> {
 
 fn proc_close(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = process_arg(vm, a)?;
-    with_proc(&r, ProcRes::close_pipes);
+    if with_proc(&r, ProcRes::has_unclosable_pipe).unwrap_or(false) {
+        vm.php_warning(
+            "Cannot close the process, as one of its pipes must not be manually closed",
+        )?;
+        return Ok(Value::Int(-1));
+    }
+    let pipe_kept_open = with_proc(&r, ProcRes::close_pipes).unwrap_or(false);
     vm.flush_stdout();
     let code = with_proc(&r, |p| {
-        let code = p.process.borrow_mut().close(true);
+        let code = p.process.borrow_mut().close(!pipe_kept_open);
         p.closed.set(true);
         code
     })

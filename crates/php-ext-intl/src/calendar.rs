@@ -267,6 +267,11 @@ simple!(
     Value::Int
 );
 simple!(
+    get_temporal_month_code,
+    |c, a, off| c.temporal_month_code(),
+    s
+);
+simple!(
     set_repeated_wall_time_option,
     |c, a, off| c.set_repeated_wall_time_option(a.int(off)),
     |()| Value::Bool(true)
@@ -540,7 +545,8 @@ fn gregorian_body(
             }
         }
         let Some(tz) = crate::timezone::process_arg(vm, a, 0, None)? else {
-            return Ok(None);
+            let code = core::global_error().code;
+            return Err(core::throw_intl(vm, b"Constructor failed", code));
         };
         let loc = opt_string(a, 1);
         return match IntlCalendar::gregorian(&tz, loc.as_deref()) {
@@ -766,6 +772,10 @@ pub(crate) fn handlers() -> Vec<(&'static str, NativeFn)> {
         (
             "IntlCalendar::getSkippedWallTimeOption",
             get_skipped_wall_time_option,
+        ),
+        (
+            "IntlCalendar::getTemporalMonthCode",
+            get_temporal_month_code,
         ),
         ("IntlCalendar::getTime", get_time),
         ("IntlCalendar::getTimeZone", get_time_zone),

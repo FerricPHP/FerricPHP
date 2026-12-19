@@ -153,3 +153,26 @@ fn attribute_constructor_errors_name_the_attribute_site() {
         "A::__construct(): Argument #1 ($v) must be of type int, string given, called in t.php on line 4\nToo few arguments to function A::__construct(), 0 passed in t.php on line 7 and exactly 1 expected\n"
     );
 }
+
+/// Each `const` statement has its own attributes, whichever statements
+/// around it have some (`ZEND_DECLARE_ATTRIBUTED_CONST` finds them by their
+/// offset among the attributes of the file's constants). Expected output:
+/// PHP 8.5.13.
+#[test]
+fn attributed_constants_each_have_their_own_attributes() {
+    let out = run(
+        "<?php\n#[A]\nconst X = 1;\nconst P = 2;\n#[B, C(1)]\nconst Y = 2;\n#[D]\n\
+         #[\\Deprecated(\"use X\")]\nconst Z = 3;\n#[F]\nconst W = 4;\n\
+         foreach (['X', 'P', 'Y', 'Z', 'W'] as $n) {\n\
+         \x20   $names = array_map(fn($a) => $a->getName(), (new ReflectionConstant($n))->getAttributes());\n\
+         \x20   echo $n, ': ', implode(', ', $names), \"\\n\";\n}\n\
+         echo Z, \"\\n\";\necho W, \"\\n\";\n\
+         var_dump((new ReflectionConstant('Z'))->isDeprecated(), (new ReflectionConstant('W'))->isDeprecated());\n",
+    );
+    assert_eq!(
+        out,
+        "X: A\nP: \nY: B, C\nZ: D, Deprecated\nW: F\n\
+         \nDeprecated: Constant Z is deprecated, use X in t.php on line 16\n3\n4\n\
+         bool(true)\nbool(false)\n"
+    );
+}

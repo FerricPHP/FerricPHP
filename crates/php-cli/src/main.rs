@@ -144,15 +144,6 @@ extern "C" {
 
 php_memlimit::install_global_allocator!();
 
-/// An allocation crossed the hard ceiling above `memory_limit`: PHP's
-/// message on stderr, then exit 137 without unwinding.
-fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
-    let _ = std::io::stderr().write_all(format!("{e} in Unknown on line 0\n").as_bytes());
-    // SAFETY: `_exit` terminates the process immediately; nothing here
-    // relies on destructors or atexit handlers (PHP does the same).
-    unsafe { libc::_exit(137) }
-}
-
 fn is_multicall_mode(base: &[u8], prefix: &[u8]) -> bool {
     base.strip_prefix(prefix).is_some_and(|rest| {
         rest.is_empty() || rest[0].is_ascii_digit() || rest[0] == b'-' || rest[0] == b'.'
@@ -201,7 +192,9 @@ fn main() {
     ));
     let on_main_thread = main_stack::ensure(&argv);
     memcap::limit_memory();
-    php_memlimit::set_hard_limit_handler(hard_limit);
+    // An allocation over the hard ceiling above `memory_limit`: PHP's
+    // message on stderr, then exit 137 without unwinding.
+    php_memlimit::set_hard_limit_handler(php_vm::hard_memory_limit_exit);
     php_memlimit::set_tracked(php_memlimit::tracked_from_env(
         std::env::var_os("USE_ZEND_ALLOC")
             .as_deref()
@@ -781,6 +774,12 @@ fn release(vm: Vm, how: Release) {
 /// `memory_limit` accounting.
 fn request_startup(vm: &mut Vm) {
     vm.request_startup();
+    if vm.startup_bailout {
+        // php_cli.c: `php_request_startup()==FAILURE`.
+        vm.echo(b"Could not startup.\n");
+        vm.flush_stdout();
+        std::process::exit(1);
+    }
 }
 
 /// Runs PHP code for an informational mode (`-i`, `-m`, `--r*`); `args`
@@ -1402,7 +1401,11 @@ mod tests {
         assert!(s.contains("output_handler => no value => no value\n"));
         assert!(s.contains("precision => 17 => 17\n"));
         assert!(!s.contains("date.timezone"));
-        assert!(!s.contains("default_socket_timeout"));
+        // main/main.c's entries since php-src master moved them out of
+        // ext/standard/file.c, whose `user_agent` is not one.
+        assert!(s.contains("default_socket_timeout => 60 => 60\n"));
+        assert!(s.contains("auto_detect_line_endings => Off => Off\n"));
+        assert!(!s.contains("user_agent"));
     }
 
     #[test]

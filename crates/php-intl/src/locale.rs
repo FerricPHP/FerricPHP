@@ -302,9 +302,32 @@ pub fn get_script(locale: &str) -> Result<Option<String>> {
     get_value(locale, tags::SCRIPT)
 }
 
+/// `Locale::COMPOSE_ADD_KEYWORDS`.
+pub const COMPOSE_ADD_KEYWORDS: i64 = 1;
+
 /// `Locale::getRegion()`.
 pub fn get_region(locale: &str) -> Result<Option<String>> {
     get_value(locale, tags::REGION)
+}
+
+/// `Locale::getISO3Language($locale)`.
+pub fn get_iso3_language(locale: &str) -> String {
+    loc::iso3_language(locale)
+}
+
+/// `Locale::getISO3Country($locale)`.
+pub fn get_iso3_country(locale: &str) -> String {
+    loc::iso3_country(locale)
+}
+
+/// `Locale::getISOLanguages()`.
+pub fn get_iso_languages() -> Vec<String> {
+    loc::iso_languages()
+}
+
+/// `Locale::getISOCountries()`.
+pub fn get_iso_countries() -> Vec<String> {
+    loc::iso_countries()
 }
 
 /// `Locale::canonicalize()`.
@@ -427,6 +450,253 @@ pub enum Subtag<'a> {
     List(Vec<Option<&'a str>>),
     /// Any other type.
     Other,
+}
+
+fn is_numbered_tag_key(key: &str, tag: &str, ignore_case: bool) -> bool {
+    if key.len() < tag.len() {
+        return false;
+    }
+    let (prefix, rest) = key.split_at(tag.len());
+    let matches_prefix = if ignore_case {
+        prefix.eq_ignore_ascii_case(tag)
+    } else {
+        prefix == tag
+    };
+    matches_prefix && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_compose_subtag_key(key: &str, ignore_case: bool) -> bool {
+    const SINGLE: [&str; 4] = [tags::LANG, tags::SCRIPT, tags::REGION, tags::GRANDFATHERED];
+    const MULTIPLE: [&str; 3] = [tags::VARIANT, tags::EXTLANG, tags::PRIVATE];
+    for tag in SINGLE {
+        if if ignore_case {
+            key.eq_ignore_ascii_case(tag)
+        } else {
+            key == tag
+        } {
+            return true;
+        }
+    }
+    for tag in MULTIPLE {
+        if is_numbered_tag_key(key, tag, ignore_case) {
+            return true;
+        }
+    }
+    false
+}
+
+fn append_private_use_keyword(out: &mut String, value: &str) -> Result<()> {
+    let invalid = || {
+        Error::global(
+            UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+            "parameter array contains an invalid keyword or keyword value",
+        )
+    };
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
+        return Err(invalid());
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        let is_sep = b == b'-' || b == b'_';
+        if !is_sep && !b.is_ascii_alphanumeric() {
+            return Err(invalid());
+        }
+        if is_sep
+            && (i == 0 || i + 1 == bytes.len() || bytes[i + 1] == b'-' || bytes[i + 1] == b'_')
+        {
+            return Err(invalid());
+        }
+    }
+    out.push_str("_x");
+    for subtag in value.split(['-', '_']) {
+        out.push('_');
+        out.push_str(subtag);
+    }
+    Ok(())
+}
+
+/// `Locale::composeLocale($subtags, $flags)`.
+#[allow(clippy::too_many_lines)]
+pub fn compose_with_flags<'a>(
+    len: usize,
+    entries: &[(&'a str, Subtag<'a>)],
+    flags: i64,
+) -> Result<String> {
+    if (flags & !COMPOSE_ADD_KEYWORDS) != 0 {
+        return Err(Error::arg_value(
+            2,
+            "must be 0 or Locale::COMPOSE_ADD_KEYWORDS",
+        ));
+    }
+    let add_keywords = (flags & COMPOSE_ADD_KEYWORDS) != 0;
+    let get = |key: &str| -> Option<Subtag<'a>> {
+        entries
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    };
+    if len == 0 {
+        return Err(Error::code(UErrorCode::ZERO));
+    }
+    let not_string = || {
+        Error::global(
+            UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+            "parameter array element is not a string",
+        )
+    };
+    let mut out = String::new();
+    // grandfathered
+    match get(tags::GRANDFATHERED) {
+        Some(Subtag::Str(s)) => {
+            if add_keywords
+                && entries
+                    .iter()
+                    .any(|(k, _)| !is_compose_subtag_key(k, false))
+            {
+                return Err(Error::global(
+                    UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                    "parameter array contains keywords for a grandfathered tag",
+                ));
+            }
+            return Ok(s.to_owned());
+        }
+        Some(_) => return Err(not_string()),
+        None => {}
+    }
+    match get(tags::LANG) {
+        None => return Err(Error::arg_value(1, "must contain a \"language\" key")),
+        Some(Subtag::Str(s)) => out.push_str(s),
+        Some(_) => return Err(not_string()),
+    }
+    let multiple = |out: &mut String, key: &str, max: usize| -> Result<()> {
+        let prefix = |out: &mut String, k: &str| {
+            if k.starts_with(tags::PRIVATE) {
+                out.push_str("_x");
+            }
+        };
+        match get(key) {
+            Some(Subtag::Str(s)) => {
+                prefix(out, key);
+                out.push('_');
+                out.push_str(s);
+            }
+            Some(Subtag::List(items)) => {
+                for (n, it) in items.iter().enumerate() {
+                    let Some(s) = it else {
+                        return Err(not_string());
+                    };
+                    if n == 0 {
+                        prefix(out, key);
+                    }
+                    out.push('_');
+                    out.push_str(s);
+                }
+            }
+            Some(Subtag::Other) => return Err(not_string()),
+            None => {
+                let mut first = true;
+                for i in 0..max {
+                    let k = format!("{key}{i}");
+                    match get(&k) {
+                        Some(Subtag::Str(s)) => {
+                            if first {
+                                prefix(out, &k);
+                                first = false;
+                            }
+                            out.push('_');
+                            out.push_str(s);
+                        }
+                        Some(_) => return Err(not_string()),
+                        None => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    multiple(&mut out, tags::EXTLANG, 3)?;
+    for key in [tags::SCRIPT, tags::REGION] {
+        match get(key) {
+            Some(Subtag::Str(s)) => {
+                out.push('_');
+                out.push_str(s);
+            }
+            Some(_) => return Err(not_string()),
+            None => {}
+        }
+    }
+    multiple(&mut out, tags::VARIANT, 15)?;
+    let has_private_use = add_keywords && entries.iter().any(|(k, _)| k.eq_ignore_ascii_case("x"));
+    if !has_private_use {
+        multiple(&mut out, tags::PRIVATE, 15)?;
+    }
+    if add_keywords {
+        let invalid_kw = || {
+            Error::global(
+                UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                "parameter array contains an invalid keyword or keyword value",
+            )
+        };
+        let mut keywords: Vec<(String, String)> = Vec::new();
+        let mut private_use: Option<&str> = None;
+        for (key, val) in entries {
+            if is_compose_subtag_key(key, false) {
+                continue;
+            }
+            if is_compose_subtag_key(key, true) {
+                return Err(Error::global(
+                    UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                    "parameter array contains a key that differs from a subtag key only in case",
+                ));
+            }
+            let Subtag::Str(val_str) = val else {
+                return Err(not_string());
+            };
+            if key.as_bytes().contains(&0) || val_str.as_bytes().contains(&0) {
+                return Err(invalid_kw());
+            }
+            if key.eq_ignore_ascii_case("x") {
+                if private_use.is_some() {
+                    return Err(Error::global(
+                        UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                        "parameter array contains two keys for the same keyword",
+                    ));
+                }
+                private_use = Some(val_str);
+                continue;
+            }
+            let Some(legacy_key) = loc::to_legacy_key(key) else {
+                return Err(invalid_kw());
+            };
+            let Some(mut legacy_type) = loc::to_legacy_type(&legacy_key, val_str) else {
+                return Err(invalid_kw());
+            };
+            if legacy_type.eq_ignore_ascii_case(val_str) {
+                (*val_str).clone_into(&mut legacy_type);
+            }
+            if keywords
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(&legacy_key))
+            {
+                return Err(Error::global(
+                    UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                    "parameter array contains two keys for the same keyword",
+                ));
+            }
+            keywords.push((legacy_key, legacy_type));
+        }
+        if let Some(priv_val) = private_use {
+            append_private_use_keyword(&mut out, priv_val)?;
+        }
+        if !keywords.is_empty() {
+            let pairs: Vec<(&str, &str)> = keywords
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            out = loc::set_keywords(&out, &pairs).map_err(|_| invalid_kw())?;
+        }
+    }
+    Ok(out)
 }
 
 /// `Locale::composeLocale($subtags)`.  `get` looks a key up in the PHP
@@ -877,6 +1147,49 @@ mod tests {
             }
         };
         assert_eq!(compose(3, &get).unwrap(), "en_US_a_b");
+    }
+
+    #[test]
+    fn iso_and_compose_keywords() {
+        assert_eq!(get_iso3_language("zh-Hant-TW"), "zho");
+        assert_eq!(get_iso3_country("zh-Hant-TW"), "TWN");
+        assert_eq!(get_iso3_language(""), "");
+        assert_eq!(get_iso3_country(""), "");
+        let langs = get_iso_languages();
+        assert!(langs.iter().any(|l| l == "en"));
+        assert!(langs.iter().any(|l| l == "fil"));
+        let countries = get_iso_countries();
+        assert!(countries.iter().any(|c| c == "TW"));
+        assert!(!countries.iter().any(|c| c == "TWN"));
+
+        let entries = [
+            ("language", Subtag::Str("en")),
+            ("region", Subtag::Str("US")),
+            ("tz", Subtag::Str("nlams")),
+        ];
+        assert_eq!(
+            compose_with_flags(3, &entries, COMPOSE_ADD_KEYWORDS).unwrap(),
+            "en_US@timezone=Europe/Amsterdam"
+        );
+        let entries_case = [
+            ("language", Subtag::Str("en")),
+            ("calendar", Subtag::Str("Buddhist")),
+            ("currency", Subtag::Str("EUR")),
+        ];
+        assert_eq!(
+            compose_with_flags(3, &entries_case, COMPOSE_ADD_KEYWORDS).unwrap(),
+            "en@calendar=Buddhist;currency=EUR"
+        );
+        let entries_priv = [
+            ("language", Subtag::Str("en")),
+            ("private0", Subtag::Str("a")),
+            ("x", Subtag::Str("a-b")),
+        ];
+        assert_eq!(
+            compose_with_flags(3, &entries_priv, COMPOSE_ADD_KEYWORDS).unwrap(),
+            "en_x_a_b"
+        );
+        assert!(compose_with_flags(1, &[("language", Subtag::Str("en"))], 2).is_err());
     }
 
     #[test]

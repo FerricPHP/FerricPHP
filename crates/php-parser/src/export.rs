@@ -59,6 +59,70 @@ pub fn assert_message(arg: &Arg) -> Vec<u8> {
     out
 }
 
+/// Formats a float using the shortest round-trip representation
+/// (`smart_str_append_double(.., -1, true)`), as `zend_ast_export_zval()` does.
+pub fn format_double_shortest(value: f64) -> String {
+    if value.is_nan() {
+        return "NAN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-INF" } else { "INF" }.to_owned();
+    }
+    let mut out = String::new();
+    if value.is_sign_negative() {
+        out.push('-');
+    }
+    let v = value.abs();
+    let (digits, decpt) = if v == 0.0 {
+        ("0".to_owned(), 1i32)
+    } else {
+        let s = format!("{v:e}");
+        let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
+        let exp: i32 = exp.parse().unwrap_or(0);
+        let mut digits: String = mant.chars().filter(char::is_ascii_digit).collect();
+        while digits.len() > 1 && digits.ends_with('0') {
+            digits.pop();
+        }
+        (digits, exp + 1)
+    };
+    let ndigit = 17i32;
+    if decpt < -3 || decpt > ndigit {
+        let e = decpt - 1;
+        let bytes = digits.as_bytes();
+        out.push(bytes[0] as char);
+        out.push('.');
+        if bytes.len() == 1 {
+            out.push('0');
+        } else {
+            out.push_str(&digits[1..]);
+        }
+        out.push('E');
+        out.push(if e < 0 { '-' } else { '+' });
+        out.push_str(&e.abs().to_string());
+    } else if decpt <= 0 {
+        out.push_str("0.");
+        for _ in decpt..0 {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else {
+        #[allow(clippy::cast_sign_loss)]
+        let decpt = decpt as usize;
+        if digits.len() <= decpt {
+            out.push_str(&digits);
+            for _ in digits.len()..decpt {
+                out.push('0');
+            }
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..decpt]);
+            out.push('.');
+            out.push_str(&digits[decpt..]);
+        }
+    }
+    out
+}
+
 /// Formats a float like `smart_str_append_double(.., precision, true)`
 /// (`zend_gcvt` with `%G`-style output and a `.0` for integral values).
 pub fn format_double(value: f64, precision: usize) -> String {
@@ -184,7 +248,7 @@ fn valid_var_name(s: &[u8]) -> bool {
     let Some(&c) = s.first() else {
         return false;
     };
-    let ok_start = |c: u8| c == b'_' || c >= 127 || c.is_ascii_alphabetic();
+    let ok_start = |c: u8| c == b'_' || c >= 128 || c.is_ascii_alphabetic();
     if !ok_start(c) {
         return false;
     }
@@ -457,7 +521,7 @@ impl Exporter {
     fn expr(&mut self, e: &Expr, prio: i32, indent: usize) {
         match &e.kind {
             ExprKind::Int(i) => self.s(&i.to_string()),
-            ExprKind::Float(f) => self.s(&format_double(*f, 14)),
+            ExprKind::Float(f) => self.s(&format_double_shortest(*f)),
             ExprKind::String(s) => self.quoted_str(s),
             ExprKind::Interpolated(parts) => {
                 self.c(b'"');

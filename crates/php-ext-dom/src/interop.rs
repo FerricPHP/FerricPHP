@@ -147,6 +147,15 @@ pub unsafe fn shared_node_object(
     }
 }
 
+/// `php_libxml_is_node_read_only` for a node of a tree shared with DOM:
+/// whether an `XPath` evaluation or XSLT transformation that uses the tree
+/// is in progress. `doc` is the `xmlDoc*` the other object holds, `node`
+/// its `xmlNode*` (NULL for none).
+#[must_use]
+pub fn is_node_read_only(doc: *mut c_void, node: *mut c_void) -> bool {
+    php_dom::is_raw_node_read_only(doc, node)
+}
+
 /// The API family (`Some(true)` for `Dom\`) of the DOM objects of a shared
 /// tree, when DOM already has objects for it.
 pub fn shared_family(shared: &SharedDocument) -> Option<bool> {

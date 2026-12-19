@@ -383,6 +383,10 @@ impl Doc {
     /// (the in-scope default namespace for unprefixed elements) is `ns`.
     #[must_use]
     pub fn node_is(&self, n: NodeId, name: Option<&str>, ns: Option<&str>) -> bool {
+        // A DTD node can carry the same name as an element (e.g. `<!DOCTYPE Envelope>`).
+        if self.nodes[n].kind != Kind::Element {
+            return false;
+        }
         if let Some(name) = name {
             if self.nodes[n].name != name.as_bytes() {
                 return false;
@@ -446,7 +450,7 @@ impl Doc {
         let mut node = start?;
         let mut depth = 0usize;
         loop {
-            if self.attr_value(node, attribute, attr_ns) == Some(value) {
+            if self.is_element(node) && self.attr_value(node, attribute, attr_ns) == Some(value) {
                 return Some(node);
             }
             if let Some(child) = self.first_child(node) {
@@ -1595,6 +1599,27 @@ mod tests {
         }
         let d = Doc::parse(b"<!DOCTYPE a><a/>").unwrap();
         assert!(d.has_dtd());
+    }
+
+    #[test]
+    fn dtd_not_matched_as_element() {
+        let src = b"<!DOCTYPE Envelope [<!ENTITY x \"y\">]><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\"><env:Body/></env:Envelope>";
+        let d = Doc::parse(src).unwrap();
+        assert!(d.has_dtd());
+        let first = d.first_top().unwrap();
+        assert_eq!(d.kind(first), Kind::Dtd);
+        assert!(!d.node_is(first, Some("Envelope"), None));
+        let env = d.get_node(d.first_top(), "Envelope", None).unwrap();
+        assert_eq!(d.kind(env), Kind::Element);
+        assert_eq!(
+            d.ns_href(env),
+            Some(b"http://www.w3.org/2003/05/soap-envelope".as_slice())
+        );
+
+        let pi_doc = Doc::parse(b"<?pi data?><book><a>foo</a></book>").unwrap();
+        let root = pi_doc.root().unwrap();
+        assert_eq!(pi_doc.kind(root), Kind::Element);
+        assert_eq!(pi_doc.name(root), b"book");
     }
 
     #[test]

@@ -39,6 +39,21 @@ pub trait SxeHost: RuntimeContext {
     /// The `SimpleXML` state of an object, or `None` when it is not a
     /// `SimpleXMLElement`.
     fn sxe_unwrap(&mut self, obj: &Obj) -> Option<SxeRef>;
+
+    /// `php_libxml_is_node_read_only`: whether an `XPath` evaluation or XSLT
+    /// transformation that uses the tree of `node` (an `xmlNode *` of the
+    /// document `doc`, an `xmlDoc *`) is in progress, so that the tree must
+    /// not be changed. Trees are marked so by the DOM extension, which
+    /// shares documents with `SimpleXML` (`simplexml_import_dom()`); a host
+    /// without it has nothing to report.
+    fn is_node_read_only(
+        &mut self,
+        doc: *mut std::ffi::c_void,
+        node: *mut std::ffi::c_void,
+    ) -> bool {
+        let _ = (doc, node);
+        false
+    }
 }
 
 /// `SXE_ITER_*`: what an object stands for.
@@ -331,6 +346,20 @@ impl Sxe {
     /// `GET_NODE`.
     fn get_node(&self) -> RtResult<XNode> {
         self.node().ok_or_else(not_initialized)
+    }
+
+    /// `sxe_throw_if_document_read_only`.
+    fn throw_if_document_read_only(&self, host: &mut dyn SxeHost) -> RtResult<()> {
+        let Some(node) = self.node() else {
+            return Ok(());
+        };
+        if host.is_node_read_only(node.document().as_ptr().cast(), node.ptr().cast()) {
+            return Err(RuntimeError::Error(
+                "Cannot modify a node while an XPath evaluation or XSLT transformation that uses it is in progress"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// `php_sxe_reset_iterator_no_clear_iter_data(sxe, 0)`.
@@ -657,6 +686,8 @@ impl Sxe {
         offset: Option<&Value>,
         value: &Value,
     ) -> RtResult<bool> {
+        // `sxe_prop_dim_write` checks this before it converts the offset.
+        this.throw_if_document_read_only(host)?;
         let member = match offset {
             None => None,
             Some(v) => Some(Self::member_for_write(host, v)?),
@@ -709,6 +740,7 @@ impl Sxe {
         value: Option<&Value>,
         mut access: Access,
     ) -> RtResult<(bool, Option<XNode>)> {
+        this.throw_if_document_read_only(host)?;
         let iter = this.iter_state();
         match member {
             None => {
@@ -1085,17 +1117,25 @@ impl Sxe {
 
     /// `unset_property`.
     pub fn unset_property(this: &SxeRef, host: &mut dyn SxeHost, name: &[u8]) -> RtResult<()> {
-        let _ = host;
-        Self::prop_dim_delete(this, &Member::Str(name.to_vec()), Access::Elements)
+        Self::prop_dim_delete(this, host, &Member::Str(name.to_vec()), Access::Elements)
     }
 
     /// `unset_dimension`.
     pub fn unset_dimension(this: &SxeRef, host: &mut dyn SxeHost, offset: &Value) -> RtResult<()> {
+        // `sxe_prop_dim_delete` checks this before it converts the offset.
+        this.throw_if_document_read_only(host)?;
         let member = member_for_read(host, offset)?;
-        Self::prop_dim_delete(this, &member, Access::Attribs)
+        Self::prop_dim_delete(this, host, &member, Access::Attribs)
     }
 
-    fn prop_dim_delete(this: &SxeRef, member: &Member, mut access: Access) -> RtResult<()> {
+    /// `sxe_prop_dim_delete`.
+    fn prop_dim_delete(
+        this: &SxeRef,
+        host: &mut dyn SxeHost,
+        member: &Member,
+        mut access: Access,
+    ) -> RtResult<()> {
+        this.throw_if_document_read_only(host)?;
         let iter = this.iter_state();
         let mut node = Some(this.get_node()?);
         if matches!(member, Member::Long(_)) && iter.kind != IterType::AttrList {
@@ -2006,6 +2046,7 @@ impl Sxe {
             ));
         }
         let node = this.get_node()?;
+        this.throw_if_document_read_only(host)?;
         if this.iter_type() == IterType::AttrList {
             warn(host, "Cannot add element to attributes")?;
             return Ok(Value::Null);
@@ -2064,6 +2105,7 @@ impl Sxe {
             ));
         }
         let node = this.get_node()?;
+        this.throw_if_document_read_only(host)?;
         let mut node = this.first_node(Some(node))?;
         if let Some(n) = &node {
             if !n.is_element() {

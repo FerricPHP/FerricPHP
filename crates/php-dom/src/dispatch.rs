@@ -878,33 +878,34 @@ pub fn construct(
     let a = Args::new(class, "__construct", args);
     match obj {
         DomObject::Node(n) => {
-            match class {
-                "DOMDocument" => n.construct_document(&a.str_or(0, b"1.0")?, &a.str_or(1, b"")?)?,
+            let r: DomResult<()> = match class {
+                "DOMDocument" => n.construct_document(&a.str_or(0, b"1.0")?, &a.str_or(1, b"")?),
                 "DOMElement" => {
                     let name = a.str(0)?;
                     let v = a.opt_str(1)?;
                     let ns = a.str_or(2, b"")?;
-                    n.construct_element(&name, v.as_deref(), &ns)?;
+                    n.construct_element(&name, v.as_deref(), &ns)
                 }
-                "DOMAttr" => n.construct_attr(&a.str(0)?, &a.str_or(1, b"")?)?,
-                "DOMText" => n.construct_text(a.opt_str(0)?.as_deref())?,
-                "DOMComment" => n.construct_comment(a.opt_str(0)?.as_deref())?,
-                "DOMCdataSection" => n.construct_cdata(&a.str(0)?)?,
+                "DOMAttr" => n.construct_attr(&a.str(0)?, &a.str_or(1, b"")?),
+                "DOMText" => n.construct_text(a.opt_str(0)?.as_deref()),
+                "DOMComment" => n.construct_comment(a.opt_str(0)?.as_deref()),
+                "DOMCdataSection" => n.construct_cdata(&a.str(0)?),
                 "DOMProcessingInstruction" => {
                     let name = a.str(0)?;
                     let v = a.opt_str(1)?;
-                    n.construct_pi(&name, v.as_deref())?;
+                    n.construct_pi(&name, v.as_deref())
                 }
-                "DOMEntityReference" => n.construct_entity_reference(&a.str(0)?)?,
-                "DOMDocumentFragment" => n.construct_fragment()?,
+                "DOMEntityReference" => n.construct_entity_reference(&a.str(0)?),
+                "DOMDocumentFragment" => n.construct_fragment(),
                 c if c.starts_with("Dom\\") => {
                     return Err(DomError::Error(format!(
                         "Cannot directly construct {}, use document methods instead",
                         n.class_name()
                     )))
                 }
-                _ => {}
-            }
+                _ => Ok(()),
+            };
+            silent_void(r)?;
             Ok(None)
         }
         DomObject::XPath(x) => {
@@ -971,10 +972,7 @@ fn call_node(
         }
         "haschildnodes" => DomValue::Bool(n.has_child_nodes()?),
         "clonenode" => silent_false(n.clone_node(a.bool_or(0, false)?))?,
-        "normalize" => {
-            n.normalize()?;
-            DomValue::Null
-        }
+        "normalize" => silent_void(n.normalize())?,
         "issupported" => DomValue::Bool(Node::is_supported(&a.str(0)?, &a.str(1)?)),
         "hasattributes" => DomValue::Bool(n.has_attributes()?),
         "issamenode" => {
@@ -1076,11 +1074,11 @@ fn call_node(
         "closest" => DomValue::opt_node(crate::css::closest(n, &a.str(0)?)?),
         // ---- CharacterData ----
         "appenddata" => {
-            n.append_data(&a.str(0)?)?;
+            let r = n.append_data(&a.str(0)?);
             if modern {
-                DomValue::Null
+                silent_void(r)?
             } else {
-                DomValue::Bool(true)
+                silent_bool(r)?
             }
         }
         "substringdata" => match n.substring_data(a.int(0)?, a.int(1)?) {
@@ -1195,18 +1193,26 @@ fn call_node_2(
             let ns = a.opt_str(0)?;
             DomValue::Bool(n.has_attribute_ns(ns.as_deref(), &a.str(1)?)?)
         }
-        "removeattribute" => {
-            let r = n.remove_attribute(&a.str(0)?)?;
-            if modern {
-                DomValue::Null
-            } else {
-                DomValue::Bool(r)
+        "removeattribute" => match n.remove_attribute(&a.str(0)?) {
+            Ok(r) => {
+                if modern {
+                    DomValue::Null
+                } else {
+                    DomValue::Bool(r)
+                }
             }
-        }
+            Err(DomError::Silent) => {
+                if modern {
+                    DomValue::Null
+                } else {
+                    DomValue::Bool(false)
+                }
+            }
+            Err(e) => return Err(e),
+        },
         "removeattributens" => {
             let ns = a.opt_str(0)?;
-            n.remove_attribute_ns(ns.as_deref(), &a.str(1)?)?;
-            DomValue::Null
+            silent_void(n.remove_attribute_ns(ns.as_deref(), &a.str(1)?))?
         }
         "removeattributenode" => {
             let at = a.node(0)?;
@@ -1248,7 +1254,11 @@ fn call_node_2(
         "setidattributenode" => {
             silent_void(n.set_id_attribute_node(&a.node(0)?, a.bool_or(1, false)?))?
         }
-        "toggleattribute" => DomValue::Bool(n.toggle_attribute(&a.str(0)?, a.opt_bool(1)?)?),
+        "toggleattribute" => match n.toggle_attribute(&a.str(0)?, a.opt_bool(1)?) {
+            Ok(b) => DomValue::Bool(b),
+            Err(DomError::Silent) => DomValue::Bool(false),
+            Err(e) => return Err(e),
+        },
         "insertadjacentelement" => {
             let legacy = if modern { Vec::new() } else { a.str(0)? };
             let pos = adjacent(a.get(0), &legacy);
@@ -1352,10 +1362,7 @@ fn call_document(
             silent_false(n.import_node(&src, a.bool_or(1, false)?))?
         }
         "adoptnode" => silent_false(n.adopt_node(&a.node(0)?))?,
-        "normalizedocument" => {
-            n.normalize_document()?;
-            DomValue::Null
-        }
+        "normalizedocument" => silent_void(n.normalize_document())?,
         "load" => DomValue::Bool(n.load(&a.str(0)?, a.int_or(1, 0)?)?),
         "loadxml" => DomValue::Bool(n.load_xml(&a.str(0)?, a.int_or(1, 0)?)?),
         "loadhtml" => DomValue::Bool(n.load_html(&a.str(0)?, a.int_or(1, 0)?, false)?),
@@ -1394,10 +1401,11 @@ fn call_document(
         }
         "relaxngvalidate" => DomValue::Bool(n.relaxng_validate(&a.str(0)?, true)?),
         "relaxngvalidatesource" => DomValue::Bool(n.relaxng_validate(&a.str(0)?, false)?),
-        "xinclude" => {
-            let r = n.xinclude(a.int_or(0, 0)?)?;
-            false_on_none(r, DomValue::Int)
-        }
+        "xinclude" => match n.xinclude(a.int_or(0, 0)?) {
+            Ok(r) => false_on_none(r, DomValue::Int),
+            Err(DomError::Silent) => DomValue::Bool(false),
+            Err(e) => return Err(e),
+        },
         "registernodeclass" => {
             let base = class_arg(a, 0)?;
             let ext = match a.get(1) {
@@ -1474,7 +1482,7 @@ fn read_node_property(n: &Node, name: &str) -> DomResult<PropRead> {
         builtin == "DOMDocument" || builtin.starts_with("Dom\\") && builtin.ends_with("Document");
     let is_attr = builtin == "DOMAttr" || builtin == "Dom\\Attr";
     let is_entity = builtin == "DOMEntity" || builtin == "Dom\\Entity";
-    let is_notation = builtin == "DOMNotation";
+    let is_notation = builtin == "DOMNotation" || builtin == "Dom\\Notation";
     let is_doctype = builtin == "DOMDocumentType" || builtin == "Dom\\DocumentType";
     let is_pi = builtin == "DOMProcessingInstruction" || builtin == "Dom\\ProcessingInstruction";
     let v = match name {
@@ -1690,6 +1698,26 @@ fn write_node_property(n: &Node, name: &str, value: &DomValue) -> DomResult<bool
             "Cannot modify readonly property {}::${name}",
             n.class_name()
         )));
+    }
+    let is_writable_node_prop = matches!(
+        name,
+        "nodeValue"
+            | "textContent"
+            | "prefix"
+            | "className"
+            | "id"
+            | "data"
+            | "innerHTML"
+            | "outerHTML"
+            | "substitutedNodeValue"
+    ) || (name == "value" && is_attr);
+    if is_writable_node_prop && n.n().is_some_and(|np| !np.is_doc()) {
+        if let Err(e) = n.check_writable() {
+            return match e {
+                DomError::Silent => Ok(true),
+                other => Err(other),
+            };
+        }
     }
     match name {
         "nodeValue" => n.set_node_value(want_opt_str(name, value)?.as_deref())?,

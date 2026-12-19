@@ -1120,6 +1120,12 @@ impl ExpatSink for Adapter<'_, '_, '_> {
         if p.has_handler(HandlerKind::EndElement) {
             self.handlers.end_element(&p.stripped(&tag_name));
         }
+        // An element opened by an earlier `xml_parse()` call, before
+        // `xml_parse_into_struct()` reset the level: it has no entry to
+        // complete and no level to leave (`parser->level <= 0`).
+        if p.level.get() <= 0 {
+            return;
+        }
         if self.values.is_some() && !self.handlers.aborted() {
             if p.last_was_open.get() {
                 if let Some(values) = self.values.as_mut() {

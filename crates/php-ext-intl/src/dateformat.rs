@@ -300,6 +300,7 @@ enum OwnedDate {
     Float(f64),
     Str(ZStr),
     DateTime(PhpDateTime),
+    UninitializedDateTime(String),
     Calendar(IntlCalendar),
     Array(TmArray),
     OtherObject,
@@ -315,7 +316,7 @@ impl OwnedDate {
             Self::DateTime(d) => DateArg::DateTime(d),
             Self::Calendar(c) => DateArg::Calendar(c),
             Self::Array(t) => DateArg::Array(t),
-            Self::OtherObject => DateArg::OtherObject,
+            Self::UninitializedDateTime(_) | Self::OtherObject => DateArg::OtherObject,
             Self::Other => DateArg::Other,
         }
     }
@@ -349,7 +350,10 @@ fn owned_date(vm: &mut Vm, v: Value) -> VmResult<OwnedDate> {
         }),
         Owned::Object(o) => {
             if dt::instance_of(&o, "DateTimeInterface") {
-                OwnedDate::DateTime(dt::php_datetime(vm, &o)?)
+                match dt::php_datetime_checked(vm, &o)? {
+                    dt::DateTimeResult::Ok(p) => OwnedDate::DateTime(p),
+                    dt::DateTimeResult::Uninitialized(cls) => OwnedDate::UninitializedDateTime(cls),
+                }
             } else if dt::instance_of(&o, "IntlCalendar") {
                 match crate::calendar::require(&o) {
                     Some(c) => OwnedDate::Calendar(c),
@@ -366,6 +370,15 @@ fn owned_date(vm: &mut Vm, v: Value) -> VmResult<OwnedDate> {
 fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, off) = fetch(vm, a)?;
     let d = owned_date(vm, a.at(off))?;
+    if let OwnedDate::UninitializedDateTime(cls) = d {
+        core::errors_set(
+            vm,
+            &o,
+            UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+            &format!("the {cls} object is not properly initialized"),
+        )?;
+        return Ok(Value::Bool(false));
+    }
     run(vm, a, &o, off, |f| f.format(d.view()), s)
 }
 
@@ -394,7 +407,17 @@ fn format_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         Some(OwnedDate::Calendar(c))
     } else if dt::instance_of(&obj, "DateTimeInterface") {
-        Some(OwnedDate::DateTime(dt::php_datetime(vm, &obj)?))
+        match dt::php_datetime_checked(vm, &obj)? {
+            dt::DateTimeResult::Ok(p) => Some(OwnedDate::DateTime(p)),
+            dt::DateTimeResult::Uninitialized(cls) => {
+                core::global_error_set(
+                    vm,
+                    UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                    &format!("the {cls} object is not properly initialized"),
+                )?;
+                return Ok(Value::Bool(false));
+            }
+        }
     } else {
         None
     };

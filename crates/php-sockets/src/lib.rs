@@ -464,17 +464,20 @@ impl Sockets {
     }
 
     /// `socket_accept(Socket $socket)`.
-    pub fn accept(&mut self, socket: &Socket) -> SocketResult<Socket> {
+    pub fn accept(&mut self, socket: &mut Socket) -> SocketResult<Socket> {
         ensure_open("socket_accept", socket)?;
         let mut flags = libc::SOCK_CLOEXEC;
         if !socket.blocking {
             flags |= libc::SOCK_NONBLOCK;
         }
         match sys::accept4(socket.fd, flags) {
-            Ok((fd, addr)) => Ok(Socket::new(fd, addr.family())),
+            Ok((fd, addr)) => {
+                let mut out = Socket::new(fd, addr.family());
+                out.blocking = socket.blocking;
+                Ok(out)
+            }
             Err(e) => {
-                let mut out = Socket::new(-1, 0);
-                self.sock_error(&mut out, "unable to accept incoming connection", e);
+                self.sock_error(socket, "unable to accept incoming connection", e);
                 Err(SocketError::Failed)
             }
         }
@@ -719,6 +722,14 @@ impl Sockets {
                         "cannot be null when the socket type is AF_INET6",
                     )
                 })?;
+                if address.contains(&0) {
+                    return Err(arg_value_error(
+                        F,
+                        2,
+                        "address",
+                        "must not contain any null bytes",
+                    ));
+                }
                 let Some((ip, scope)) = self.inet6_addr(socket, address) else {
                     return Err(SocketError::Failed);
                 };
@@ -733,6 +744,14 @@ impl Sockets {
                         "cannot be null when the socket type is AF_INET",
                     )
                 })?;
+                if address.contains(&0) {
+                    return Err(arg_value_error(
+                        F,
+                        2,
+                        "address",
+                        "must not contain any null bytes",
+                    ));
+                }
                 let Some(ip) = self.inet_addr(socket, address) else {
                     return Err(SocketError::Failed);
                 };
@@ -763,12 +782,28 @@ impl Sockets {
         let addr = match socket.family {
             libc::AF_UNIX => Self::unix_addr(F, 2, address)?,
             libc::AF_INET => {
+                if address.contains(&0) {
+                    return Err(arg_value_error(
+                        F,
+                        2,
+                        "address",
+                        "must not contain any null bytes",
+                    ));
+                }
                 let Some(ip) = self.inet_addr(socket, address) else {
                     return Err(SocketError::Failed);
                 };
                 sys::SockAddr::inet(ip, port)
             }
             libc::AF_INET6 => {
+                if address.contains(&0) {
+                    return Err(arg_value_error(
+                        F,
+                        2,
+                        "address",
+                        "must not contain any null bytes",
+                    ));
+                }
                 let Some((ip, scope)) = self.inet6_addr(socket, address) else {
                     return Err(SocketError::Failed);
                 };
@@ -1157,6 +1192,14 @@ impl Sockets {
                         "cannot be null when the socket type is AF_INET",
                     )
                 })?;
+                if address.contains(&0) {
+                    return Err(arg_value_error(
+                        F,
+                        5,
+                        "address",
+                        "must not contain any null bytes",
+                    ));
+                }
                 let Some(ip) = self.inet_addr(socket, address) else {
                     return Err(SocketError::Failed);
                 };
@@ -1171,6 +1214,14 @@ impl Sockets {
                         "cannot be null when the socket type is AF_INET6",
                     )
                 })?;
+                if address.contains(&0) {
+                    return Err(arg_value_error(
+                        F,
+                        5,
+                        "address",
+                        "must not contain any null bytes",
+                    ));
+                }
                 let Some((ip, scope)) = self.inet6_addr(socket, address) else {
                     return Err(SocketError::Failed);
                 };
@@ -1308,6 +1359,22 @@ impl Sockets {
         hints: Option<&Value>,
     ) -> SocketResult<Result<Vec<AddressInfo>, i64>> {
         const F: &str = "socket_addrinfo_lookup";
+        if host.contains(&0) {
+            return Err(arg_value_error(
+                F,
+                1,
+                "host",
+                "must not contain any null bytes",
+            ));
+        }
+        if service.is_some_and(|s| s.contains(&0)) {
+            return Err(arg_value_error(
+                F,
+                2,
+                "service",
+                "must not contain any null bytes",
+            ));
+        }
         let keys_err = || {
             arg_value_error(F, 3, "hints", "must only contain array keys \"ai_flags\", \"ai_socktype\", \"ai_protocol\", or \"ai_family\"")
         };

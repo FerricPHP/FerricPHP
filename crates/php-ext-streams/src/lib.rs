@@ -101,9 +101,10 @@ fn register_std_streams(m: &mut ModuleBuilder<'_>) {
 }
 
 fn shutdown(vm: &mut Vm) {
-    // `PHP_RSHUTDOWN(basic)` (user_filter_map) runs before
+    // `PHP_RSHUTDOWN(basic)` (user_filter_map, BG(last_http_headers)) runs before
     // `zend_close_rsrc_list()` closes the remaining streams.
     userfilter::shutdown();
+    http::shutdown();
     // Streams whose last reference went in an `RSHUTDOWN` that ran before
     // this one (the session's data at its shutdown): C closes each right
     // then, inside that `RSHUTDOWN`, where a fatal error ends the process

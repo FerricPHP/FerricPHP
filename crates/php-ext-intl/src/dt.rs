@@ -48,29 +48,64 @@ fn zone_from_name(name: String) -> PhpZone {
     }
 }
 
-/// Decomposes a `DateTimeInterface`.
-pub(crate) fn php_datetime(vm: &mut Vm, dt: &Obj) -> VmResult<PhpDateTime> {
+/// Result of decomposing a `DateTimeInterface` object.
+pub(crate) enum DateTimeResult {
+    /// Initialized date/time parts.
+    Ok(PhpDateTime),
+    /// Uninitialized subclass whose `getTimestamp()` succeeded while the
+    /// underlying `DateTime` object is uninitialized.
+    Uninitialized(String),
+}
+
+/// Decomposes a `DateTimeInterface`, distinguishing an uninitialized subclass
+/// whose `getTimestamp()` was overridden from a `getTimestamp()` failure.
+pub(crate) fn php_datetime_checked(vm: &mut Vm, dt: &Obj) -> VmResult<DateTimeResult> {
     if let Some(parts) = php_ext_date::date_parts(dt) {
-        return Ok(PhpDateTime {
+        return Ok(DateTimeResult::Ok(PhpDateTime {
             timestamp: parts.timestamp,
             microseconds: parts.microseconds,
             zone: parts.zone_name.map(zone_from_name),
-        });
+        }));
     }
     let ts = vm.call_method_by_name(dt, "getTimestamp", Vec::new())?;
     let timestamp = vm.value_to_int(&ts)?;
-    let us = vm.call_method_by_name(dt, "format", vec![Value::Str(ZStr::from("u"))])?;
+    let us = match vm.call_method_by_name(dt, "format", vec![Value::Str(ZStr::from("u"))]) {
+        Ok(v) => v,
+        Err(Throw::Exception(e)) if instance_of(&e, "DateObjectError") => {
+            let cls = php_vm::object::class_of(dt).name.to_string_lossy();
+            return Ok(DateTimeResult::Uninitialized(cls));
+        }
+        Err(e) => return Err(e),
+    };
     let microseconds = vm.value_to_int(&us)?;
-    let tz = vm.call_method_by_name(dt, "getTimezone", Vec::new())?;
+    let tz = match vm.call_method_by_name(dt, "getTimezone", Vec::new()) {
+        Ok(v) => v,
+        Err(Throw::Exception(e)) if instance_of(&e, "DateObjectError") => {
+            let cls = php_vm::object::class_of(dt).name.to_string_lossy();
+            return Ok(DateTimeResult::Uninitialized(cls));
+        }
+        Err(e) => return Err(e),
+    };
     let zone = match tz.into_owned() {
         Owned::Object(o) => Some(php_zone(vm, &o)?),
         _ => None,
     };
-    Ok(PhpDateTime {
+    Ok(DateTimeResult::Ok(PhpDateTime {
         timestamp,
         microseconds,
         zone,
-    })
+    }))
+}
+
+/// Decomposes a `DateTimeInterface`.
+pub(crate) fn php_datetime(vm: &mut Vm, dt: &Obj) -> VmResult<PhpDateTime> {
+    match php_datetime_checked(vm, dt)? {
+        DateTimeResult::Ok(p) => Ok(p),
+        DateTimeResult::Uninitialized(cls) => Err(vm.throw(
+            "Error",
+            &format!("the {cls} object is not properly initialized"),
+        )),
+    }
 }
 
 /// `date_default_timezone_get()`.

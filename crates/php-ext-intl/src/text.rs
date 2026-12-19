@@ -148,6 +148,33 @@ fn strrev(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     finish(vm, a, r, bytes, Value::Bool(false))
 }
 
+fn str_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
+    let input = a.str(0);
+    let pad_to_length = a.int(1);
+    let pad = a.str(2);
+    // `STR_PAD_RIGHT` is a standard constant the stub parser does not resolve.
+    let pad_type = if a.has(3) {
+        a.int(3)
+    } else {
+        grapheme::pad_type::RIGHT
+    };
+    match grapheme::str_pad_plan(input.as_bytes(), pad_to_length, pad.as_bytes(), pad_type) {
+        Ok(grapheme::StrPadPlan::Unchanged) => Ok(Value::Str(input)),
+        Ok(plan @ grapheme::StrPadPlan::Pad { total_bytes, .. }) => {
+            if !core::reserve(total_bytes) {
+                return Ok(Value::Bool(false));
+            }
+            Ok(bytes(grapheme::str_pad_execute(
+                input.as_bytes(),
+                pad.as_bytes(),
+                plan,
+            )))
+        }
+        Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+    }
+}
+
 fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let (r, next) = grapheme::extract(a.str(0).as_bytes(), a.int(1), a.int(2), a.int(3));
@@ -247,6 +274,7 @@ pub(crate) fn handlers() -> Vec<(&'static str, NativeFn)> {
         ("grapheme_str_split", str_split),
         ("grapheme_levenshtein", levenshtein),
         ("grapheme_strrev", strrev),
+        ("grapheme_str_pad", str_pad),
         ("grapheme_extract", extract),
         ("idn_to_ascii", idn_to_ascii),
         ("idn_to_utf8", idn_to_utf8),

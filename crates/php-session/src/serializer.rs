@@ -274,7 +274,13 @@ pub fn decode_with(
         // `php_var_unserialize()`: no offset / extra-data warnings.
         let result = unserialize_partial(data, 0, opts, &mut quiet)?;
         return Ok(match result {
-            Ok((v, _)) => Decoded::Replace { value: v, ok: true },
+            Ok((v, _)) if matches!(v.deref().kind(), php_runtime::Kind::Array(_)) => {
+                Decoded::Replace { value: v, ok: true }
+            }
+            Ok(_) => Decoded::Replace {
+                value: Value::empty_array(),
+                ok: false,
+            },
             Err(_) => Decoded::Replace {
                 value: Value::empty_array(),
                 ok: data.is_empty(),
@@ -401,7 +407,13 @@ pub fn decode_nested(
 ) -> Option<RtResult<Decoded>> {
     if ser == Serializer::PhpSerialize {
         return Some(nested.unserialize_at(data, 0)?.map(|r| match r {
-            Ok((value, _)) => Decoded::Replace { value, ok: true },
+            Ok((value, _)) if matches!(value.deref().kind(), php_runtime::Kind::Array(_)) => {
+                Decoded::Replace { value, ok: true }
+            }
+            Ok(_) => Decoded::Replace {
+                value: Value::empty_array(),
+                ok: false,
+            },
             Err(_) => Decoded::Replace {
                 value: Value::empty_array(),
                 ok: data.is_empty(),
@@ -1136,18 +1148,28 @@ m|O:7:\"Missing\":1:{s:1:\"x\";i:3;}";
 
     #[test]
     fn decode_nested_php_serialize_and_decline() {
+        let mut rec = recorder(|_: &[u8], _: usize| Some(Ok(Ok((Value::empty_array(), 6)))));
+        let r = decode_nested(Serializer::PhpSerialize, b"a:0:{}", &mut rec);
+        assert!(matches!(
+            r,
+            Some(Ok(Decoded::Replace {
+                ref value,
+                ok: true
+            })) if matches!(value.kind(), Kind::Array(_))
+        ));
+        assert!(rec.stored.is_empty());
+        // `php_serialize` unserializes `$_SESSION` as a whole: no cells.
+        assert_eq!((rec.cells, rec.normalized), (0, 0));
+        // Non-array session data is rejected (GH-25950).
         let mut rec = recorder(|_: &[u8], _: usize| Some(Ok(Ok((Value::Int(7), 4)))));
         let r = decode_nested(Serializer::PhpSerialize, b"r:2;", &mut rec);
         assert!(matches!(
             r,
             Some(Ok(Decoded::Replace {
                 ref value,
-                ok: true
-            })) if matches!(value.kind(), Kind::Int(7))
+                ok: false
+            })) if matches!(value.kind(), Kind::Array(_))
         ));
-        assert!(rec.stored.is_empty());
-        // `php_serialize` unserializes `$_SESSION` as a whole: no cells.
-        assert_eq!((rec.cells, rec.normalized), (0, 0));
         let mut rec = recorder(|_: &[u8], _: usize| Some(Ok(Err(0))));
         let r = decode_nested(Serializer::PhpSerialize, b"x", &mut rec);
         assert!(matches!(r, Some(Ok(Decoded::Replace { ok: false, .. }))));

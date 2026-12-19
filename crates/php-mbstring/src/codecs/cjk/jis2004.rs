@@ -1052,15 +1052,15 @@ pub fn filt_wchar_jis2004(c: i32, filter: &mut Filter, out: &mut dyn Sink) {
     wchar_jis2004(c, filter, out, Variant::Iso2022Jp2004);
 }
 
-/// Emit an `ESC $ ( <f>` designation unless already in a JIS X 0213 plane.
-fn designate_x0213(filter: &mut Filter, out: &mut dyn Sink, f: u8) {
-    if filter.status & 0xFF00 != 0x200 {
+/// Emit an `ESC $ ( <f>` designation unless already in that JIS X 0213 plane.
+fn designate_x0213(filter: &mut Filter, out: &mut dyn Sink, f: u8, state: i32) {
+    if filter.status & 0xFF00 != state {
         out.put(0x1B);
         out.put(i32::from(b'$'));
         out.put(i32::from(b'('));
         out.put(i32::from(f));
     }
-    filter.status = 0x200;
+    filter.status = state;
 }
 
 /// Convert a JIS X 0213 plane 1 code (`0x2121..0x7EFF`) to the two output
@@ -1070,7 +1070,7 @@ fn plane1_out(s: i32, filter: &mut Filter, out: &mut dyn Sink, to: Variant) -> (
         Variant::Sjis2004 => sjis_encode((s >> 8) & 0xFF, s & 0xFF),
         Variant::EucJp2004 => (((s >> 8) & 0xFF) + 0x80, (s & 0xFF) + 0x80),
         Variant::Iso2022Jp2004 => {
-            designate_x0213(filter, out, b'Q');
+            designate_x0213(filter, out, b'Q', 0x200);
             ((s >> 8) & 0xFF, s & 0xFF)
         }
     }
@@ -1185,7 +1185,7 @@ fn wchar_jis2004(c: i32, filter: &mut Filter, out: &mut dyn Sink, to: Variant) {
                         b1 |= 0x80;
                         out.put(0x8F);
                     } else {
-                        designate_x0213(filter, out, b'P');
+                        designate_x0213(filter, out, b'P', 0x300);
                     }
                     (b1, b2)
                 };
@@ -1209,16 +1209,14 @@ fn wchar_jis2004_flush(filter: &mut Filter, out: &mut dyn Sink, to: Variant) {
     let k = filter.cache;
     filter.cache = 0;
 
-    // Note: like libmbfl, this only fires when no charset switch has been
-    // emitted yet (`status == 1` exactly), and its bound is `<=`.
-    if filter.status == 1 && k >= 0 && (k as usize) <= U2_LEN {
+    if (filter.status & 0xF) == 1 && k >= 0 && (k as usize) < U2_LEN {
         let s = i32::from(t::JISX0213_U2_FB_TBL[k as usize]);
         let (b1, b2) = match to {
             Variant::Sjis2004 => sjis_encode((s >> 8) & 0xFF, s & 0xFF),
             Variant::EucJp2004 => (((s >> 8) & 0xFF) | 0x80, (s & 0xFF) | 0x80),
             Variant::Iso2022Jp2004 => {
                 let b = ((s >> 8) & 0x7F, s & 0x7F);
-                designate_x0213(filter, out, b'Q');
+                designate_x0213(filter, out, b'Q', 0x200);
                 b
             }
         };
@@ -1630,22 +1628,20 @@ mod tests {
         assert_eq!(legacy_decode(e, b"\x1B"), vec![BAD_INPUT]);
         // Unencodable characters
         assert_eq!(legacy_encode(e, &[0xFF95, 0x41]), b"?A");
-        // A pending base character is flushed as its fallback...
+        // A pending base character is flushed as its fallback, including after a charset switch (GH-25868)
         assert_eq!(legacy_encode(e, &[0x304B]), b"\x1B$(Q\x24\x2B\x1B(B");
-        // ...but, as in libmbfl, dropped if a charset switch preceded it
         assert_eq!(
             legacy_encode(e, &[0x3000, 0x304B]),
-            b"\x1B$(Q\x21\x21\x1B(B"
+            b"\x1B$(Q\x21\x21\x24\x2B\x1B(B"
         );
-        // Switching between planes 1 and 2: libmbfl's legacy filter does not
-        // re-designate (it uses the same state for both)
+        // Switching between planes 1 and 2 re-designates the plane (GH-25871)
         assert_eq!(
             legacy_encode(e, &[0x3000, 0x4E02]),
-            b"\x1B$(Q\x21\x21\x21\x22\x1B(B"
+            b"\x1B$(Q\x21\x21\x1B$(P\x21\x22\x1B(B"
         );
         assert_eq!(
             legacy_encode(e, &[0x4E02, 0x3000]),
-            b"\x1B$(P\x21\x22\x21\x21\x1B(B"
+            b"\x1B$(P\x21\x22\x1B$(Q\x21\x21\x1B(B"
         );
     }
 

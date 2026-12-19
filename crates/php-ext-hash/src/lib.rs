@@ -281,9 +281,10 @@ fn hash_update_stream(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     php_ext_streams::res::stream_arg(vm, a, 1)?;
     context::with_live(vm, a, 0, |_| ())?;
     let length = if a.has(2) { a.int(2) } else { -1 };
-    let data = files::read_stream(vm, a, 1, length)?;
-    context::with_live(vm, a, 0, |c| c.update(&data))?.map_err(|e| fail(vm, a, &e))?;
-    Ok(Value::Int(i64::try_from(data.len()).unwrap_or(i64::MAX)))
+    let didread = files::read_stream(vm, a, 1, length, |vm, chunk| {
+        context::with_live(vm, a, 0, |c| c.update(chunk))?.map_err(|e| fail(vm, a, &e))
+    })?;
+    Ok(Value::Int(didread))
 }
 
 fn hash_update_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -304,14 +305,12 @@ fn hash_update_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Some(c) => Some(c),
         None => files::default_context(),
     };
-    let mut data = Vec::new();
-    let read = files::read_path(vm, path.as_bytes(), stream_context.as_ref(), |chunk| {
-        data.extend_from_slice(chunk);
+    let read = files::read_path_vm(vm, path.as_bytes(), stream_context.as_ref(), |vm, chunk| {
+        context::with_live(vm, a, 0, |c| c.update(chunk))?.map_err(|e| fail(vm, a, &e))
     })?;
     let Some(end) = read else {
         return Ok(Value::Bool(false));
     };
-    context::with_live(vm, a, 0, |c| c.update(&data))?.map_err(|e| fail(vm, a, &e))?;
     Ok(Value::Bool(!end.error))
 }
 

@@ -90,6 +90,7 @@ fn match_from(p: &[u8], t: &[u8]) -> bool {
             b'%' => return t.first() == Some(&b'%') && match_from(rest, &t[1..]),
             b'e' => return t.first() == Some(&b'/') && match_from(rest, &t[1..]),
             b'c' => return !t.is_empty() && match_from(rest, &t[1..]),
+            b'0' => return t.first() == Some(&0) && match_from(rest, &t[1..]),
             b's' | b'S' | b'a' | b'A' | b'w' | b'd' | b'i' | b'x' | b'f' => {
                 let min = usize::from(matches!(class, b's' | b'a' | b'd' | b'i' | b'x' | b'f'));
                 let mut n = 0;

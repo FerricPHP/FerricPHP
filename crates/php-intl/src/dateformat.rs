@@ -689,6 +689,7 @@ fn valid_object_style(v: i64) -> bool {
 
 /// `IntlDateFormatter::formatObject($datetime, $format, $locale)`; all
 /// errors are global.
+#[allow(clippy::too_many_lines)]
 pub fn format_object(
     obj: ObjectArg<'_>,
     format: ObjectFormat<'_>,
@@ -742,6 +743,9 @@ pub fn format_object(
     if time_style != style::NONE {
         time_style &= !style::RELATIVE;
     }
+    if common::is_bogus_locale(&locale) {
+        return Err(ill("invalid locale"));
+    }
     let (date, zone, cal) =
         match obj {
             ObjectArg::Calendar(c) => {
@@ -768,7 +772,7 @@ pub fn format_object(
                 (dt.millis(), tz.id_u16().to_vec(), cal)
             }
             ObjectArg::Other => return Err(Error::global(
-                UErrorCode::ZERO,
+                UErrorCode::ILLEGAL_ARGUMENT_ERROR,
                 "the passed object must be an instance of either IntlCalendar or DateTimeInterface",
             )),
         };

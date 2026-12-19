@@ -253,6 +253,9 @@ pub enum Error {
     /// `zend_throw_exception(IntlException, message)` (thrown directly,
     /// independent of `intl.use_exceptions`).
     IntlException(String),
+    /// `zend_throw_exception(IntlException, message, code)` after recording
+    /// `code` globally (`intl_error_set_code(nullptr, code)`).
+    IntlExceptionWithCode(UErrorCode, String),
     /// `IntlException` whose message the VM prefixes with the active
     /// function name: `"func(): message"`.
     IntlExceptionInFunction(String),
@@ -299,6 +302,7 @@ impl Error {
     pub fn intl_code(&self) -> UErrorCode {
         match self {
             Self::Intl(e) => e.code,
+            Self::IntlExceptionWithCode(c, _) => *c,
             _ => UErrorCode::ZERO,
         }
     }
@@ -357,6 +361,7 @@ impl fmt::Display for Error {
             | Self::Thrown(m)
             | Self::ArgumentCount(m)
             | Self::IntlException(m)
+            | Self::IntlExceptionWithCode(_, m)
             | Self::IntlExceptionInFunction(m) => f.write_str(m),
         }
     }

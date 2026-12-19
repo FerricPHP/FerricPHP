@@ -172,13 +172,6 @@ fn version_banner() -> String {
     )
 }
 
-fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
-    let _ = std::io::stderr().write_all(format!("{e} in Unknown on line 0\n").as_bytes());
-    // SAFETY: `_exit` ends the process at once; nothing relies on
-    // destructors or atexit handlers (PHP does the same).
-    unsafe { libc::_exit(137) }
-}
-
 pub(crate) fn main() {
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     // php-src's huge pages: only with USE_ZEND_ALLOC_HUGE_PAGES set (first,
@@ -192,7 +185,9 @@ pub(crate) fn main() {
     // `memory_limit` accounting and the address-space cap, as in the
     // `php` and `php-cgi` binaries.
     memcap::limit_memory();
-    php_memlimit::set_hard_limit_handler(hard_limit);
+    // An allocation over the hard ceiling above `memory_limit`: PHP's
+    // message on stderr, then exit 137 without unwinding.
+    php_memlimit::set_hard_limit_handler(php_vm::hard_memory_limit_exit);
     php_memlimit::set_tracked(php_memlimit::tracked_from_env(
         std::env::var_os("USE_ZEND_ALLOC")
             .as_deref()
@@ -1498,12 +1493,15 @@ fn log_fastcgi(_level: log::Level, msg: &[u8]) {
     REQUEST.with(|r| {
         if let Some((c, started)) = r.borrow_mut().as_mut() {
             use php_cli_server::sapi::FastCgiStreams;
+            let mut ok = true;
             if *started {
-                c.stderr(b"; ");
+                ok = c.stderr(b"; ");
             } else {
                 *started = true;
             }
-            c.stderr(msg);
+            if !c.stderr(msg) || !ok {
+                php_vm::connection::note_abort(None);
+            }
         }
     });
 }

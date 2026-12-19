@@ -187,14 +187,14 @@ fn closed_socket_errors() {
 #[test]
 fn tcp_loopback_roundtrip() {
     let mut st = Sockets::new();
-    let (l, port) = listener(&mut st);
+    let (mut l, port) = listener(&mut st);
     let mut c = st.create(AF_INET, STREAM, 0).unwrap();
     assert_eq!(
         st.connect(&mut c, b"127.0.0.1", None).unwrap_err(),
         ve("socket_connect(): Argument #3 ($port) cannot be null when the socket type is AF_INET")
     );
     st.connect(&mut c, b"127.0.0.1", Some(port)).unwrap();
-    let mut a = st.accept(&l).unwrap();
+    let mut a = st.accept(&mut l).unwrap();
     assert_eq!(a.family(), libc::AF_INET);
     let peer = st.getpeername(&mut a).unwrap();
     assert_eq!(peer.address, b"127.0.0.1");
@@ -332,7 +332,7 @@ fn tcp_errors_match_php() {
         st.take_warnings(),
         ["unable to listen on socket [95]: Operation not supported"]
     );
-    assert_eq!(st.accept(&d).unwrap_err(), SocketError::Failed);
+    assert_eq!(st.accept(&mut d).unwrap_err(), SocketError::Failed);
     assert_eq!(
         st.take_warnings(),
         ["unable to accept incoming connection [95]: Operation not supported"]
@@ -357,7 +357,7 @@ fn ipv6_loopback() {
         ve("socket_connect(): Argument #3 ($port) cannot be null when the socket type is AF_INET6")
     );
     st.connect(&mut c, b"::1", name.port).unwrap();
-    let mut a = st.accept(&l).unwrap();
+    let mut a = st.accept(&mut l).unwrap();
     assert_eq!(st.getpeername(&mut a).unwrap().address, b"::1");
     // UDP over IPv6 with recvfrom.
     let mut u1 = st.create(AF_INET6, DGRAM, 0).unwrap();
@@ -472,7 +472,7 @@ fn unix_sockets() {
     st.listen(&mut a, 1).unwrap();
     let mut b = st.create(AF_UNIX, STREAM, 0).unwrap();
     st.connect(&mut b, &abs, None).unwrap();
-    let mut conn = st.accept(&a).unwrap();
+    let mut conn = st.accept(&mut a).unwrap();
     assert_eq!(st.write(&mut b, b"abs", None).unwrap(), 3);
     assert_eq!(st.read(&mut conn, 10, PHP_BINARY_READ).unwrap(), b"abs");
     // C-string view of the abstract name is empty.
@@ -1365,11 +1365,14 @@ fn sendmsg_conversion_errors() {
         SocketError::Failed
     );
     assert!(st.take_warnings()[0].starts_with("Error in sendmsg ["));
+    let mut tcp = st
+        .create(AF_INET, STREAM, i64::from(libc::IPPROTO_TCP))
+        .unwrap();
     assert_eq!(
         st.recvmsg(
-            &mut u,
+            &mut tcp,
             &Value::assoc(vec![("controllen", Value::Int(1))]),
-            -1
+            0
         )
         .unwrap_err(),
         SocketError::Failed

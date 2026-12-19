@@ -197,6 +197,14 @@ impl SxeHost for VmHost<'_> {
     fn sxe_unwrap(&mut self, obj: &Obj) -> Option<SxeRef> {
         sxe_of(obj)
     }
+
+    fn is_node_read_only(
+        &mut self,
+        doc: *mut std::ffi::c_void,
+        node: *mut std::ffi::c_void,
+    ) -> bool {
+        php_ext_dom::interop::is_node_read_only(doc, node)
+    }
 }
 
 /// The VM lent by [`php_ext_xml::libxml::run`].
@@ -264,5 +272,13 @@ impl SxeHost for LentHost {
 
     fn sxe_unwrap(&mut self, obj: &Obj) -> Option<SxeRef> {
         sxe_of(obj)
+    }
+
+    fn is_node_read_only(
+        &mut self,
+        doc: *mut std::ffi::c_void,
+        node: *mut std::ffi::c_void,
+    ) -> bool {
+        php_ext_dom::interop::is_node_read_only(doc, node)
     }
 }

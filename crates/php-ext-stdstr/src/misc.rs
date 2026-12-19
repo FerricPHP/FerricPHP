@@ -3,7 +3,7 @@
 //! `pack.c`, `scanf.c`, `uuencode.c`, `quot_print.c`, `versioning.c`,
 //! `soundex.c`, `metaphone.c` and `levenshtein.c`.
 
-use php_runtime::{Value, ZArray, ZStr};
+use php_runtime::{CastTarget, Kind, RuntimeContext, Value, ZArray, ZStr};
 use std::cell::RefCell;
 
 use php_stdstr::error::{Notices, StdResult};
@@ -28,21 +28,158 @@ enum Conv {
 /// conversions may warn or call `__toString()`).
 struct PackRecorder<'a> {
     idx: usize,
-    log: &'a RefCell<Vec<(usize, Conv)>>,
+    log: &'a RefCell<Vec<(usize, Conv, u8)>>,
 }
 
 impl PackValue for PackRecorder<'_> {
     fn to_long(&self, _notices: &mut Notices) -> i64 {
-        self.log.borrow_mut().push((self.idx, Conv::Long));
+        self.log.borrow_mut().push((self.idx, Conv::Long, 0));
+        0
+    }
+    fn to_long_for(&self, code: u8, _notices: &mut Notices) -> i64 {
+        self.log.borrow_mut().push((self.idx, Conv::Long, code));
         0
     }
     fn to_double(&self) -> f64 {
-        self.log.borrow_mut().push((self.idx, Conv::Double));
+        self.log.borrow_mut().push((self.idx, Conv::Double, 0));
+        0.0
+    }
+    fn to_double_for(&self, code: u8) -> f64 {
+        self.log.borrow_mut().push((self.idx, Conv::Double, code));
         0.0
     }
     fn to_bytes(&self) -> StdResult<Vec<u8>> {
-        self.log.borrow_mut().push((self.idx, Conv::Bytes));
+        self.log.borrow_mut().push((self.idx, Conv::Bytes, 0));
         Ok(Vec::new())
+    }
+}
+
+/// `pack()`'s `zend_argument_type_error` for a value that is not a number
+/// of the kind (`int` or `float`) format code `code` takes (php-src #23590).
+fn pack_type_error(vm: &mut Vm, arg_num: usize, kind: &str, code: u8, v: &Value) -> php_vm::Throw {
+    vm.throw(
+        "TypeError",
+        &format!(
+            "pack(): Argument #{arg_num} must be of type {kind} for format code '{}', {} given",
+            code as char,
+            v.value_name()
+        ),
+    )
+}
+
+/// `zval_try_get_long()` with `pack()`'s format-code `TypeError` (php-src #23590).
+fn pack_try_long(vm: &mut Vm, arg_num: usize, code: u8, v: &Value) -> VmResult<i64> {
+    match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(false) => Ok(0),
+        Kind::Bool(true) => Ok(1),
+        Kind::Int(i) => Ok(*i),
+        Kind::Float(d) => {
+            let l = php_runtime::convert::dval_to_lval_silent(*d);
+            if !php_runtime::convert::double_fits_long(*d) {
+                vm.raise(
+                    crate::E_WARNING,
+                    &format!(
+                        "The float {} is not representable as an int, cast occurred",
+                        php_runtime::float::format_double_h(*d, -1)
+                    ),
+                )?;
+            } else if !php_runtime::convert::is_long_compatible(*d, l) {
+                vm.raise(
+                    crate::E_DEPRECATED,
+                    &format!(
+                        "Implicit conversion from float {} to int loses precision",
+                        php_runtime::float::format_double_h(*d, -1)
+                    ),
+                )?;
+            }
+            Ok(l)
+        }
+        Kind::Str(s) => {
+            let Some(n) = php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), true) else {
+                return Err(pack_type_error(vm, arg_num, "int", code, v));
+            };
+            if n.trailing_data {
+                vm.raise(crate::E_WARNING, "A non-numeric value encountered")?;
+            }
+            match n.value {
+                php_runtime::numeric::Number::Int(i) => Ok(i),
+                php_runtime::numeric::Number::Float(d) => {
+                    let l = php_runtime::convert::dval_to_lval_cap(d);
+                    if !php_runtime::convert::is_long_compatible(d, l) {
+                        vm.raise(
+                            crate::E_DEPRECATED,
+                            &format!(
+                                "Implicit conversion from float-string \"{s}\" to int loses precision"
+                            ),
+                        )?;
+                    }
+                    Ok(l)
+                }
+            }
+        }
+        Kind::Reference(r) => {
+            let inner = r.get();
+            pack_try_long(vm, arg_num, code, &inner)
+        }
+        // `Z_OBJ_HT_P(op)->cast_object(obj, &dst, IS_LONG)`: an object that
+        // casts to a number (GMP) is taken; any other fails without a
+        // message of its own.
+        Kind::Object(o) => {
+            let o = o.clone();
+            match RuntimeContext::cast_object(vm, &o, CastTarget::Int) {
+                Ok(Some(n)) => match n.kind() {
+                    Kind::Int(i) => Ok(*i),
+                    _ => Err(pack_type_error(vm, arg_num, "int", code, v)),
+                },
+                Ok(None) => Err(pack_type_error(vm, arg_num, "int", code, v)),
+                Err(e) => Err(vm.throw_runtime_error(e)),
+            }
+        }
+        Kind::Array(_) | Kind::Resource(_) => Err(pack_type_error(vm, arg_num, "int", code, v)),
+    }
+}
+
+/// `zval_try_get_double()` with `pack()`'s format-code `TypeError` (php-src #23590).
+#[allow(clippy::cast_precision_loss)]
+fn pack_try_double(vm: &mut Vm, arg_num: usize, code: u8, v: &Value) -> VmResult<f64> {
+    match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(false) => Ok(0.0),
+        Kind::Bool(true) => Ok(1.0),
+        Kind::Int(i) => Ok(*i as f64),
+        Kind::Float(d) => Ok(*d),
+        Kind::Str(s) => {
+            let Some(n) = php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), true) else {
+                return Err(pack_type_error(vm, arg_num, "float", code, v));
+            };
+            let result = match n.value {
+                php_runtime::numeric::Number::Float(d) => d,
+                php_runtime::numeric::Number::Int(0) => {
+                    php_runtime::numeric::str_to_f64(s.as_bytes())
+                }
+                php_runtime::numeric::Number::Int(i) => i as f64,
+            };
+            if n.trailing_data {
+                vm.raise(crate::E_WARNING, "A non-numeric value encountered")?;
+            }
+            Ok(result)
+        }
+        Kind::Reference(r) => {
+            let inner = r.get();
+            pack_try_double(vm, arg_num, code, &inner)
+        }
+        // `Z_OBJ_HT_P(op)->cast_object(obj, &dst, IS_DOUBLE)`.
+        Kind::Object(o) => {
+            let o = o.clone();
+            match RuntimeContext::cast_object(vm, &o, CastTarget::Float) {
+                Ok(Some(n)) => match n.kind() {
+                    Kind::Float(d) => Ok(*d),
+                    _ => Err(pack_type_error(vm, arg_num, "float", code, v)),
+                },
+                Ok(None) => Err(pack_type_error(vm, arg_num, "float", code, v)),
+                Err(e) => Err(vm.throw_runtime_error(e)),
+            }
+        }
+        Kind::Array(_) | Kind::Resource(_) => Err(pack_type_error(vm, arg_num, "float", code, v)),
     }
 }
 
@@ -72,58 +209,59 @@ fn pack_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let fmt = format.as_bytes();
     if fmt.len() == 1 && a.values.len() == 2 {
         let v = a.values[1].deref();
-        match fmt[0] {
+        let c = fmt[0];
+        match c {
             b'c' | b'C' => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let b = [vm.value_to_int(&v)? as u8];
+                let b = [pack_try_long(vm, 2, c, &v)? as u8];
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'n' => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let b = (vm.value_to_int(&v)? as u16).to_be_bytes();
+                let b = (pack_try_long(vm, 2, c, &v)? as u16).to_be_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b's' | b'S' | b'v' => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let b = (vm.value_to_int(&v)? as u16).to_le_bytes();
+                let b = (pack_try_long(vm, 2, c, &v)? as u16).to_le_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'N' => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let b = (vm.value_to_int(&v)? as u32).to_be_bytes();
+                let b = (pack_try_long(vm, 2, c, &v)? as u32).to_be_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'i' | b'I' | b'l' | b'L' | b'V' => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let b = (vm.value_to_int(&v)? as u32).to_le_bytes();
+                let b = (pack_try_long(vm, 2, c, &v)? as u32).to_le_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'J' => {
                 #[allow(clippy::cast_sign_loss)]
-                let b = (vm.value_to_int(&v)? as u64).to_be_bytes();
+                let b = (pack_try_long(vm, 2, c, &v)? as u64).to_be_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'q' | b'Q' | b'P' => {
                 #[allow(clippy::cast_sign_loss)]
-                let b = (vm.value_to_int(&v)? as u64).to_le_bytes();
+                let b = (pack_try_long(vm, 2, c, &v)? as u64).to_le_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'G' => {
                 #[allow(clippy::cast_possible_truncation)]
-                let b = (vm.value_to_float(&v)? as f32).to_be_bytes();
+                let b = (pack_try_double(vm, 2, c, &v)? as f32).to_be_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'f' | b'g' => {
                 #[allow(clippy::cast_possible_truncation)]
-                let b = (vm.value_to_float(&v)? as f32).to_le_bytes();
+                let b = (pack_try_double(vm, 2, c, &v)? as f32).to_le_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'E' => {
-                let b = vm.value_to_float(&v)?.to_be_bytes();
+                let b = pack_try_double(vm, 2, c, &v)?.to_be_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             b'd' | b'e' => {
-                let b = vm.value_to_float(&v)?.to_le_bytes();
+                let b = pack_try_double(vm, 2, c, &v)?.to_le_bytes();
                 return Ok(Value::Str(ZStr::from(&b[..])));
             }
             _ => {}
@@ -140,11 +278,12 @@ fn pack_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let _ = pack::pack(fmt, &rec, &mut sink);
     }
     let mut conv: Vec<PackConverted> = values.iter().map(|_| PackConverted::default()).collect();
-    for (idx, kind) in log.into_inner() {
+    for (idx, kind, code) in log.into_inner() {
         let v = &values[idx];
+        let arg_num = idx + 2;
         match kind {
-            Conv::Long => conv[idx].long = vm.value_to_int(v)?,
-            Conv::Double => conv[idx].double = vm.value_to_float(v)?,
+            Conv::Long => conv[idx].long = pack_try_long(vm, arg_num, code, v)?,
+            Conv::Double => conv[idx].double = pack_try_double(vm, arg_num, code, v)?,
             Conv::Bytes => conv[idx].bytes = to_str(vm, v)?.as_bytes().to_vec(),
         }
     }
@@ -309,12 +448,6 @@ fn quoted_printable_encode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn version_compare(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (v1, v2) = (a.str(0), a.str(1));
-    // `Z_PARAM_PATH` (php-src master).
-    for (i, v) in [&v1, &v2].into_iter().enumerate() {
-        if v.as_bytes().contains(&0) {
-            return Err(a.value_error(vm, i + 1, "must not contain any null bytes"));
-        }
-    }
     match a.opt(2) {
         None => Ok(Value::Int(i64::from(versioning::version_compare(
             v1.as_bytes(),

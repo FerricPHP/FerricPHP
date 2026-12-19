@@ -1258,6 +1258,14 @@ pub fn core_directives() -> Vec<IniDirective> {
         c("syslog.facility", Some("LOG_USER"), A::SYSTEM, H::None),
         c("syslog.ident", Some("php"), A::SYSTEM, H::String),
         c("syslog.filter", Some("no-ctrl"), A::ALL, H::LogFilter),
+        // The stream globals main/ took over from ext/standard/file.c.
+        c("default_socket_timeout", Some("60"), A::ALL, H::Long),
+        c(
+            "auto_detect_line_endings",
+            Some("0"),
+            A::ALL,
+            H::AutoDetectLineEndings,
+        ),
         // Zend/zend.c
         c("error_reporting", None, A::ALL, H::ErrorReporting),
         c("fatal_error_backtraces", Some("1"), A::ALL, H::Bool),
@@ -1266,7 +1274,6 @@ pub fn core_directives() -> Vec<IniDirective> {
         c("zend.multibyte", Some("0"), A::PERDIR, H::Bool),
         c("zend.script_encoding", None, A::ALL, H::None),
         c("zend.detect_unicode", Some("1"), A::ALL, H::Bool),
-        c("zend.signal_check", Some("0"), A::SYSTEM, H::Bool),
         c("zend.exception_ignore_args", Some("0"), A::ALL, H::Bool),
         c(
             "zend.exception_string_param_max_len",
@@ -1282,13 +1289,6 @@ pub fn core_directives() -> Vec<IniDirective> {
         s("unserialize_max_depth", Some("4096"), A::ALL, H::Long),
         s("user_agent", None, A::ALL, H::String),
         s("from", None, A::ALL, H::String),
-        s("default_socket_timeout", Some("60"), A::ALL, H::Long),
-        s(
-            "auto_detect_line_endings",
-            Some("0"),
-            A::ALL,
-            H::AutoDetectLineEndings,
-        ),
         s("assert.active", Some("1"), A::ALL, H::Bool),
         s("assert.bail", Some("0"), A::ALL, H::Bool),
         s("assert.warning", Some("1"), A::ALL, H::Bool),
@@ -1604,6 +1604,31 @@ mod tests {
             .all(|e| ["user_agent", "from"].contains(&e.name.as_str())
                 || e.name.contains('_')
                 || e.name.contains('.')));
+    }
+
+    #[test]
+    fn the_stream_directives_of_main_belong_to_core() {
+        // php-src master registers `default_socket_timeout` and
+        // `auto_detect_line_endings` in main/main.c; ext/standard/file.c
+        // keeps `user_agent` and `from`. PHP 8.5 still has all four in
+        // `ini_get_all('standard')`.
+        let r = core();
+        let names = |module: &str| -> Vec<String> {
+            r.ini_entries_registered(Some(module))
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        };
+        let (core_names, standard) = (names("Core"), names("standard"));
+        for name in ["default_socket_timeout", "auto_detect_line_endings"] {
+            assert!(core_names.iter().any(|n| n == name), "{name}");
+            assert!(!standard.iter().any(|n| n == name), "{name}");
+        }
+        for name in ["user_agent", "from"] {
+            assert!(standard.iter().any(|n| n == name), "{name}");
+            assert!(!core_names.iter().any(|n| n == name), "{name}");
+        }
     }
 
     #[test]

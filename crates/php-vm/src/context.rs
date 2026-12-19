@@ -926,7 +926,7 @@ impl OutputHost for Vm {
         // shutdown) bails out like a fatal.
         match self.pending_throw {
             Some(Throw::Fatal) => true,
-            Some(Throw::Exit) => self.frames.is_empty(),
+            Some(Throw::Exit) => !self.is_executing(),
             _ => false,
         }
     }

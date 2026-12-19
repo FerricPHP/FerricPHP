@@ -163,6 +163,26 @@ impl DomAccess for DomXslAccess {
         let old = RETURNED.with(|r| std::mem::take(&mut *r.borrow_mut()));
         drop(old);
     }
+
+    fn check_writable(&self, vm: &mut Vm, obj: &Obj) -> VmResult<bool> {
+        let Some(n) = node_of(obj) else {
+            return Ok(false);
+        };
+        let r = crate::run::direct(vm, || n.check_writable())?;
+        Ok(crate::errors::check(vm, r, None)?.is_none())
+    }
+
+    fn check_raw_doc_writable(&self, vm: &mut Vm, doc: *mut c_void) -> VmResult<bool> {
+        if php_dom::is_raw_doc_read_only(doc) {
+            let err = php_dom::DomError::dom_msg(
+                php_dom::DomExceptionCode::NoModificationAllowed,
+                php_dom::READ_ONLY_NODE_MESSAGE,
+            );
+            crate::errors::check(vm, Err::<(), _>(err), None)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 /// `dom_import_simplexml()` / `Dom\import_simplexml()`: the element or

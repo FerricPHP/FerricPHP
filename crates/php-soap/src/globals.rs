@@ -38,6 +38,9 @@ pub struct SoapGlobals {
     pub error_object: Option<ErrorObject>,
     /// `soap_version`.
     pub soap_version: i64,
+    /// Active SOAP method name for `php_error_docref` (`"SoapClient::__construct"`,
+    /// `"SoapServer::handle"`, …).
+    pub active_function: Option<&'static str>,
     /// The in-memory WSDL cache: `uri → (time, sdl)`.
     pub mem_cache: HashMap<String, (i64, Rc<Sdl>)>,
     /// `SOAP_GLOBAL(features)` of the active call.
@@ -51,6 +54,7 @@ impl Default for SoapGlobals {
             error_code: None,
             error_object: None,
             soap_version: SOAP_1_1,
+            active_function: None,
             mem_cache: HashMap::new(),
             features: 0,
         }
@@ -85,6 +89,7 @@ pub fn request_init() {
         g.error_code = None;
         g.error_object = None;
         g.soap_version = SOAP_1_1;
+        g.active_function = None;
     });
 }
 
@@ -100,20 +105,40 @@ pub struct SavedContext {
     code: Option<&'static str>,
     object: Option<ErrorObject>,
     version: i64,
+    active_function: Option<&'static str>,
 }
 
 /// Enters a client/server method: installs the handler state.
 pub fn begin(code: &'static str, object: ErrorObject) -> SavedContext {
+    begin_inner(code, object, None)
+}
+
+/// Enters a named client/server method (`php_error_docref` prefix).
+pub fn begin_fn(
+    code: &'static str,
+    object: ErrorObject,
+    active_function: &'static str,
+) -> SavedContext {
+    begin_inner(code, object, Some(active_function))
+}
+
+fn begin_inner(
+    code: &'static str,
+    object: ErrorObject,
+    active_function: Option<&'static str>,
+) -> SavedContext {
     with(|g| {
         let saved = SavedContext {
             use_handler: g.use_soap_error_handler,
             code: g.error_code,
             object: g.error_object.clone(),
             version: g.soap_version,
+            active_function: g.active_function,
         };
         g.use_soap_error_handler = true;
         g.error_code = Some(code);
         g.error_object = Some(object);
+        g.active_function = active_function;
         saved
     })
 }
@@ -125,7 +150,14 @@ pub fn end(saved: SavedContext) {
         g.error_code = saved.code;
         g.error_object = saved.object;
         g.soap_version = saved.version;
+        g.active_function = saved.active_function;
     });
+}
+
+/// The active SOAP method name (`php_error_docref` prefix).
+#[must_use]
+pub fn active_function() -> Option<&'static str> {
+    with(|g| g.active_function)
 }
 
 /// What the engine should do with a diagnostic raised while a SOAP

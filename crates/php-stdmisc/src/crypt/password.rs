@@ -163,14 +163,47 @@ fn bcrypt_get_cost(h: &[u8]) -> Option<i64> {
         || h[1] != b'2'
         || h[2] != b'y'
         || h[3] != b'$'
-        || !h[4].is_ascii_digit()
+        || !(b'0'..=b'3').contains(&h[4])
         || !h[5].is_ascii_digit()
         || h[6] != b'$'
     {
         return None;
     }
     let cost = i64::from(h[4] - b'0') * 10 + i64::from(h[5] - b'0');
-    (4..=31).contains(&cost).then_some(cost)
+    if !(4..=31).contains(&cost) {
+        return None;
+    }
+    for (i, &b) in h.iter().enumerate().skip(7) {
+        if !matches!(b, b'.'..=b'9' | b'A'..=b'Z' | b'a'..=b'z') {
+            return None;
+        }
+        if i == 28 && !matches!(b, b'.' | b'O' | b'e' | b'u') {
+            return None;
+        }
+        if i == 59
+            && !matches!(
+                b,
+                b'.' | b'C'
+                    | b'G'
+                    | b'K'
+                    | b'O'
+                    | b'S'
+                    | b'W'
+                    | b'a'
+                    | b'e'
+                    | b'i'
+                    | b'm'
+                    | b'q'
+                    | b'u'
+                    | b'y'
+                    | b'2'
+                    | b'6'
+            )
+        {
+            return None;
+        }
+    }
+    Some(cost)
 }
 
 /// `extract_argon2_parameters()` (an `sscanf` that stops at the first

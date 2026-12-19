@@ -54,6 +54,49 @@ fn hex(c: u8) -> Option<u8> {
     }
 }
 
+/// Maps offsets in the decoded/lowercased `domain` buffer back to offsets in
+/// the original input buffer `data` for validation error contexts
+/// (`lxb_url_host_pos_t` / `lxb_url_host_log_append`).
+struct HostPos<'a> {
+    data: &'a SharedBuf,
+    begin: usize,
+    p: usize,
+    decoded: usize,
+    opt: HostOpt,
+}
+
+impl<'a> HostPos<'a> {
+    fn new(data: &'a SharedBuf, begin: usize, opt: HostOpt) -> Self {
+        Self {
+            data,
+            begin,
+            p: begin,
+            decoded: 0,
+            opt,
+        }
+    }
+
+    fn push(&mut self, log: &mut Log, offset: usize, err: E) {
+        if self.opt.idna {
+            log.push(self.data, self.begin, err);
+            return;
+        }
+        if !self.opt.decode {
+            log.push(self.data, self.begin + offset, err);
+            return;
+        }
+        if offset < self.decoded {
+            self.p = self.begin;
+            self.decoded = 0;
+        }
+        while self.decoded < offset {
+            self.p += if self.data[self.p] == b'%' { 3 } else { 1 };
+            self.decoded += 1;
+        }
+        log.push(self.data, self.p, err);
+    }
+}
+
 /// `lxb_url_host_parse`: parses `data[begin..end]`.
 pub(crate) fn parse_host(
     log: &mut Log,
@@ -73,10 +116,12 @@ pub(crate) fn parse_host(
         return parse_opaque_host(log, data, begin, end);
     }
     let input = &data[begin..end];
+    let mut forbidden: Option<usize> = None;
     let mut domain: Vec<u8> = if opt.decode {
         let mut out = Vec::with_capacity(input.len());
         let mut i = 0;
         while i < input.len() {
+            let start = i;
             let c = input[i];
             i += 1;
             if c == b'%' {
@@ -88,10 +133,15 @@ pub(crate) fn parse_host(
                     i += 2;
                     if v >= 0x80 {
                         opt.idna = true;
+                    } else if forbidden.is_none() && is_forbidden_domain(v) {
+                        forbidden = Some(begin + start);
                     }
                     out.push(v);
                     continue;
                 }
+            }
+            if forbidden.is_none() && c < 128 && is_forbidden_domain(c) {
+                forbidden = Some(begin + start);
             }
             out.push(c);
         }
@@ -99,23 +149,29 @@ pub(crate) fn parse_host(
     } else if opt.idna {
         input.to_vec()
     } else {
+        forbidden = input
+            .iter()
+            .position(|&c| c < 128 && is_forbidden_domain(c))
+            .map(|i| begin + i);
         input.to_ascii_lowercase()
     };
     if opt.idna {
         domain = idna::to_ascii(&domain).map_err(|_| Fail)?;
+        forbidden = domain
+            .iter()
+            .any(|&c| c < 128 && is_forbidden_domain(c))
+            .then_some(begin);
     }
     if domain.is_empty() {
         return Err(Fail);
     }
-    if let Some(i) = domain
-        .iter()
-        .position(|&c| c < 128 && is_forbidden_domain(c))
-    {
-        log.push(&SharedBuf::new(&domain), i, E::DomainInvalidCodePoint);
+    if let Some(pos) = forbidden {
+        log.push(data, pos, E::DomainInvalidCodePoint);
         return Err(Fail);
     }
     if is_ipv4(&domain) {
-        return parse_ipv4(log, &SharedBuf::new(&domain)).map(Host::Ipv4);
+        let mut hp = HostPos::new(data, begin, opt);
+        return parse_ipv4(log, &domain, &mut hp).map(Host::Ipv4);
     }
     Ok(Host::Domain(domain))
 }
@@ -239,7 +295,7 @@ fn is_ipv4(data: &[u8]) -> bool {
 }
 
 /// `lxb_url_ipv4_parse` on a domain string.
-fn parse_ipv4(log: &mut Log, data: &SharedBuf) -> Result<u32, Fail> {
+fn parse_ipv4(log: &mut Log, data: &[u8], hp: &mut HostPos<'_>) -> Result<u32, Fail> {
     /// Multipliers for the last part, indexed by `5 - parts`.
     const ST: [u64; 6] = [0, 256, 65_536, 16_777_216, 4_294_967_296, 0];
     if data.is_empty() {
@@ -248,44 +304,49 @@ fn parse_ipv4(log: &mut Log, data: &SharedBuf) -> Result<u32, Fail> {
     let mut parts = [0u64; 5];
     let mut i = 0usize;
     let mut begin = 0usize;
-    let mut append = |log: &mut Log, begin: usize, end: usize, i: usize| -> Result<(), Fail> {
+    let mut append = |log: &mut Log,
+                      hp: &mut HostPos<'_>,
+                      begin: usize,
+                      end: usize,
+                      i: usize|
+     -> Result<(), Fail> {
         let v = match parse_ipv4_number(&data[begin..end]) {
             Number::Invalid => {
-                log.push(data, begin, E::Ipv4NonNumericPart);
+                hp.push(log, begin, E::Ipv4NonNumericPart);
                 return Err(Fail);
             }
             Number::NonDecimal(v) => {
-                log.push(data, begin, E::Ipv4NonDecimalPart);
+                hp.push(log, begin, E::Ipv4NonDecimalPart);
                 v
             }
             Number::Decimal(v) => v,
         };
         parts[i] = v;
         if v > 255 {
-            log.push(data, begin, E::Ipv4OutOfRangePart);
+            hp.push(log, begin, E::Ipv4OutOfRangePart);
         }
         Ok(())
     };
-    for p in 0..data.len() {
-        if data[p] == b'.' {
+    for (p, &c) in data.iter().enumerate() {
+        if c == b'.' {
             if i == 4 {
-                log.push(data, begin, E::Ipv4TooManyParts);
+                hp.push(log, begin, E::Ipv4TooManyParts);
                 return Err(Fail);
             }
             i += 1;
-            append(log, begin, p, i)?;
+            append(log, hp, begin, p, i)?;
             begin = p + 1;
         }
     }
     if begin < data.len() {
         if i == 4 {
-            log.push(data, begin, E::Ipv4TooManyParts);
+            hp.push(log, begin, E::Ipv4TooManyParts);
             return Err(Fail);
         }
         i += 1;
-        append(log, begin, data.len(), i)?;
+        append(log, hp, begin, data.len(), i)?;
     } else if data[data.len() - 1] == b'.' {
-        log.push(data, begin, E::Ipv4EmptyPart);
+        hp.push(log, begin, E::Ipv4EmptyPart);
     }
     if parts[i] >= ST[5 - i] {
         return Err(Fail);

@@ -372,6 +372,18 @@ fn filter_post_values(
     Ok(ZArray::from_table(out))
 }
 
+thread_local! {
+    static IN_REQUEST_PARSE_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ParseBodyGuard;
+
+impl Drop for ParseBodyGuard {
+    fn drop(&mut self) {
+        IN_REQUEST_PARSE_BODY.with(|c| c.set(false));
+    }
+}
+
 /// `PHP_FUNCTION(request_parse_body)` (`ext/standard/http.c`): validates
 /// `$options` like `cache_request_parse_body_options()`, then has the web
 /// SAPI read and parse the request body ([`Vm::parse_body_hook`]: its
@@ -379,6 +391,11 @@ fn filter_post_values(
 /// what are warnings at request startup) and returns `[$post, $files]`.
 /// The CLI request has no content type (`SG(request_info).content_type`).
 fn request_parse_body(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    if IN_REQUEST_PARSE_BODY.with(std::cell::Cell::get) {
+        return Err(vm.throw("Error", "Cannot call request_parse_body() recursively"));
+    }
+    IN_REQUEST_PARSE_BODY.with(|c| c.set(true));
+    let _guard = ParseBodyGuard;
     let options = match a.opt(0).map(Value::into_owned) {
         Some(Owned::Array(options)) => parse_body_options(vm, &options)?,
         _ => ParseBodyOptions::default(),

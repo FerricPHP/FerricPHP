@@ -679,7 +679,11 @@ fn handle_multipart(
         let registered = query::register_variable_ex(&registration.name, v, track, &opts, vm)
             .map_err(|e| vm.throw_runtime_error(e));
         pend_err(vm, &mut pending, registered)?;
-        if php_memlimit::is_pending() {
+        if php_memlimit::is_pending()
+            || (phase == Phase::Startup
+                && php_sapi::connection::aborted()
+                && !vm.ini_bool("ignore_user_abort"))
+        {
             break;
         }
     }

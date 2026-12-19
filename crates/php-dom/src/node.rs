@@ -621,6 +621,8 @@ impl Node {
     pub fn insert_before(&self, node: &Node, child: Option<&Node>) -> DomResult<Node> {
         let parentp = self.node()?;
         let childp = node.node()?;
+        self.check_writable()?;
+        node.check_writable()?;
         if self.family_is_modern() {
             if tree::pre_insert_parent_invalid(parentp) {
                 return Err(DomError::dom(C::HierarchyRequest));
@@ -795,6 +797,8 @@ impl Node {
         let nodep = self.node()?;
         let mut newchild = node.node()?;
         let oldchild = child.node()?;
+        self.check_writable()?;
+        node.check_writable()?;
         let modern = self.family_is_modern();
         let strict = self.strict();
         if newchild.doc_ptr() != nodep.doc_ptr() && !newchild.doc_ptr().is_null() {
@@ -842,9 +846,15 @@ impl Node {
             if !modern {
                 tree::reconcile_ns(nodep.doc_ptr(), newchild);
             }
-            if replacedoctype {
+            if newchild.t() == ffi::XML_DTD_NODE {
                 if let Some(doc) = nodep.doc() {
-                    doc.d().intSubset = newchild.as_dtd();
+                    if replacedoctype || (nodep == doc && doc.d().intSubset.is_null()) {
+                        doc.d().intSubset = newchild.as_dtd();
+                    }
+                }
+            } else if replacedoctype {
+                if let Some(doc) = nodep.doc() {
+                    doc.d().intSubset = ptr::null_mut();
                 }
             }
         }
@@ -856,6 +866,7 @@ impl Node {
     pub fn remove_child(&self, child: &Node) -> DomResult<Node> {
         let nodep = self.node()?;
         let childp = child.node()?;
+        self.check_writable()?;
         let strict = self.strict();
         if nodep.children().is_none() || childp.parent() != Some(nodep) {
             return Err(throw(C::NotFound, strict));
@@ -872,6 +883,8 @@ impl Node {
     pub fn append_child(&self, node: &Node) -> DomResult<Node> {
         let nodep = self.node()?;
         let child = node.node()?;
+        self.check_writable()?;
+        node.check_writable()?;
         if self.family_is_modern() {
             if tree::pre_insert_parent_invalid(nodep) {
                 return Err(DomError::dom(C::HierarchyRequest));
@@ -1008,6 +1021,7 @@ impl Node {
     /// `normalize()`.
     pub fn normalize(&self) -> DomResult<()> {
         let n = self.node()?;
+        self.check_writable()?;
         let _scope = crate::stack::StackScope::enter();
         if self.is_modern() {
             normalize_modern(n);
@@ -1638,6 +1652,9 @@ pub(crate) fn is_equal_node(a: N, b: N, spec: bool) -> bool {
 
 /// `dom_locate_a_namespace_prefix`.
 fn locate_a_namespace_prefix(mut elem: N, uri: &[u8]) -> Option<&'static [u8]> {
+    if !elem.is_element() {
+        return None;
+    }
     loop {
         if let Some(ns) = elem.ns() {
             if let Some(p) = ns.prefix() {

@@ -130,11 +130,11 @@ impl Core {
         h: &mut TestHost,
         input: Option<Vec<(Result<i64, &str>, Value)>>,
     ) -> Result<(), CoreError> {
+        let mut cx = Cx::new(h);
         if self.executed {
-            self.stmt.cursor_closer();
+            self.stmt.cursor_closer(&mut cx);
         }
         self.incomplete = true;
-        let mut cx = Cx::new(h);
         if let Some(input) = input {
             self.params.clear();
             for (k, v) in input {
@@ -167,7 +167,8 @@ impl Core {
         if let Some(x) = cx.take_exception() {
             return Err(CoreError::Throw(x));
         }
-        let info = r.map_err(CoreError::Sql)?;
+        // `None` is the error of a thrown exception, taken just above.
+        let info = r.map_err(|e| CoreError::Sql(e.expect("an error with an SQLSTATE")))?;
         self.columns = info.column_count;
         self.executed = true;
         self.incomplete = false;
@@ -184,7 +185,7 @@ impl Core {
         if let Some(x) = cx.take_exception() {
             return Err(CoreError::Throw(x));
         }
-        if !r.map_err(CoreError::Sql)? {
+        if !r.map_err(|e| CoreError::Sql(e.expect("an error with an SQLSTATE")))? {
             return Ok(None);
         }
         let row = (0..self.columns)

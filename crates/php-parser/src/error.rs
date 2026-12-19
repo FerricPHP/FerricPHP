@@ -301,7 +301,11 @@ pub(crate) fn describe_unexpected(kind: TokenKind, text: &[u8]) -> String {
         TokenKind::DoubleQuote => return "double-quote mark".to_owned(),
         _ => {}
     }
-    let alias = kind.grammar_alias();
+    let alias = if kind == TokenKind::InlineHtml {
+        "\"inline HTML\""
+    } else {
+        kind.grammar_alias()
+    };
     let toktype = alias
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
@@ -359,7 +363,11 @@ pub(crate) fn syntax_error_message(kind: TokenKind, text: &[u8], expected: &[Tok
             if i > 0 {
                 msg.push_str(" or ");
             }
-            msg.push_str(&k.expected_name());
+            if *k == TokenKind::InlineHtml {
+                msg.push_str("inline HTML");
+            } else {
+                msg.push_str(&k.expected_name());
+            }
         }
     }
     msg

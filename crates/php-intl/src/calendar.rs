@@ -268,8 +268,7 @@ impl IntlCalendar {
         };
         let mut cal = open_traditional_cached(&tz, locale)
             .map_err(|c| Error::global(c, "error creating ICU Calendar object"))?;
-        #[allow(clippy::cast_precision_loss)]
-        cal.set_millis(dt.timestamp as f64 * 1000.0)
+        cal.set_millis(dt.millis())
             .map_err(|c| Error::global(c, "error creating ICU Calendar::setTime()"))?;
         Ok(Self { cal })
     }
@@ -306,6 +305,12 @@ impl IntlCalendar {
 
     /// `IntlCalendar::setTime($timestamp)`.
     pub fn set_time(&mut self, t: f64) -> Result<()> {
+        if !t.is_finite() {
+            return Err(Error::intl(
+                UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                "Timestamp must be finite",
+            ));
+        }
         self.cal
             .set_millis(t)
             .or_intl("Call to underlying method failed")
@@ -601,6 +606,15 @@ impl IntlCalendar {
         i64::from(self.cal.attribute(attr::SKIPPED_WALL_TIME))
     }
 
+    /// `IntlCalendar::getTemporalMonthCode()`: the month of the calendar's
+    /// date as ECMAScript Temporal names it (`"M02"`; `"M05L"` for a leap
+    /// month). php-src has it with ICU 73 and later ([`common::ICU_MAJOR`]).
+    pub fn temporal_month_code(&self) -> Result<String> {
+        self.cal
+            .temporal_month_code()
+            .or_intl("error calling ICU Calendar::getTemporalMonthCode")
+    }
+
     /// `IntlCalendar::setRepeatedWallTimeOption($option)`.
     pub fn set_repeated_wall_time_option(&mut self, o: i64) -> Result<()> {
         if o != walltime::FIRST && o != walltime::LAST {
@@ -809,6 +823,35 @@ mod tests {
         assert_eq!(jp.cal_type(), "japanese");
     }
 
+    /// Expected values: php-src `ext/intl/tests/calendar_getTemporalMonthCode.phpt`
+    /// (the method is new in master; PHP 8.5 does not have it).
+    #[test]
+    fn temporal_month_code() {
+        if common::ICU_MAJOR < 73 {
+            return;
+        }
+        let mut gregorian =
+            IntlCalendar::create_instance(&utc(), Some("en@calendar=gregorian")).unwrap();
+        gregorian.set_date(2024, 1, 29).unwrap();
+        assert_eq!(gregorian.temporal_month_code().unwrap(), "M02");
+
+        let mut hebrew = IntlCalendar::create_instance(&utc(), Some("en@calendar=hebrew")).unwrap();
+        hebrew.set_date(5784, 5, 1).unwrap(); // Adar I
+        assert_eq!(hebrew.temporal_month_code().unwrap(), "M05L");
+        hebrew.set_date(5784, 6, 1).unwrap(); // Adar II
+        assert_eq!(hebrew.temporal_month_code().unwrap(), "M06");
+
+        gregorian.set_lenient(false);
+        gregorian.set_date(2023, 1, 29).unwrap();
+        assert_eq!(
+            gregorian.temporal_month_code(),
+            Err(Error::intl(
+                UErrorCode::ILLEGAL_ARGUMENT_ERROR,
+                "error calling ICU Calendar::getTemporalMonthCode"
+            ))
+        );
+    }
+
     #[test]
     fn from_date_time_reuses_prototype() {
         let at = |timestamp| PhpDateTime {
@@ -825,6 +868,42 @@ mod tests {
         assert_eq!(again.get(15).unwrap(), 0);
         assert_eq!(second.get(16).unwrap(), 3_600_000);
         assert_eq!(second.time_zone().unwrap().id().unwrap(), "Europe/Lisbon");
+    }
+
+    #[test]
+    fn from_date_time_ms_and_non_finite_set_time() {
+        let pos = PhpDateTime {
+            timestamp: 0,
+            microseconds: 123_456,
+            zone: Some(PhpZone::Id("UTC".into())),
+        };
+        assert_eq!(
+            IntlCalendar::from_date_time(&pos, None)
+                .unwrap()
+                .get_time()
+                .unwrap(),
+            123.0
+        );
+        let neg = PhpDateTime {
+            timestamp: -1,
+            microseconds: 999_000,
+            zone: Some(PhpZone::Id("UTC".into())),
+        };
+        assert_eq!(
+            IntlCalendar::from_date_time(&neg, None)
+                .unwrap()
+                .get_time()
+                .unwrap(),
+            -1.0
+        );
+
+        let mut c = IntlCalendar::create_instance(&utc(), None).unwrap();
+        c.set_time(1234.0).unwrap();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let e = c.set_time(bad).unwrap_err();
+            assert_eq!(e.intl_code(), UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+            assert_eq!(c.get_time().unwrap(), 1234.0);
+        }
     }
 
     #[test]

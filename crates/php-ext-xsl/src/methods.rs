@@ -23,7 +23,13 @@ use crate::host::{throw_xsl, BridgeHost};
 type Processor = XsltProcessor<Value>;
 
 /// Native state of an `XSLTProcessor` object.
-struct State(Rc<Processor>);
+struct State {
+    processor: Rc<Processor>,
+    /// Whether the imported stylesheet clones the source document (`hasKeys`
+    /// in php-src: either `$cloneDocument` was true at import time or the
+    /// stylesheet declares `<xsl:key>`).
+    has_keys: Cell<bool>,
+}
 
 /// An error raised either by the library or by the VM (conversions that
 /// may call user code).
@@ -51,10 +57,76 @@ impl Fail {
 /// object without state cannot exist (the `create` hook always runs).
 fn processor(vm: &mut Vm, a: &Args) -> VmResult<(Obj, Rc<Processor>)> {
     let this = a.this_obj();
-    match object::internal::<State, _>(&this, |s| s.0.clone()) {
+    match object::internal::<State, _>(&this, |s| s.processor.clone()) {
         Some(p) => Ok((this, p)),
         None => Err(vm.throw("Error", "Invalid XSLTProcessor object")),
     }
+}
+
+fn has_keys(this: &Obj) -> bool {
+    object::internal::<State, _>(this, |s| s.has_keys.get()).unwrap_or(false)
+}
+
+fn set_has_keys(this: &Obj, v: bool) {
+    let _ = object::internal::<State, _>(this, |s| s.has_keys.set(v));
+}
+
+/// Checks whether the stylesheet XML declares `<xsl:key>` at top-level.
+fn stylesheet_declares_keys(source: &XmlSource) -> bool {
+    use php_xsl::XmlDocument;
+    // SAFETY: `source.xml_doc()` is a live `xmlDoc`.
+    unsafe {
+        let doc = source.xml_doc().as_ptr().cast::<php_libxml::ffi::xmlDoc>();
+        let root = php_libxml::ffi::xmlDocGetRootElement(doc);
+        if root.is_null() {
+            return false;
+        }
+        let mut cur = (*root).children;
+        while !cur.is_null() {
+            if (*cur).type_ == php_libxml::ffi::XML_ELEMENT_NODE
+                && !(*cur).name.is_null()
+                && !(*cur).ns.is_null()
+                && !(*(*cur).ns).href.is_null()
+            {
+                let name = std::ffi::CStr::from_ptr((*cur).name.cast()).to_bytes();
+                let href = std::ffi::CStr::from_ptr((*(*cur).ns).href.cast()).to_bytes();
+                if name == b"key" && href == b"http://www.w3.org/1999/XSL/Transform" {
+                    return true;
+                }
+            }
+            cur = (*cur).next;
+        }
+        false
+    }
+}
+
+/// Refuses to transform a read-only source document in place (when `hasKeys`
+/// is false, libxslt strips whitespace text nodes from the source tree).
+/// Returns `Ok(true)` if the source is read-only and non-strict warning was
+/// emitted (caller should abort and return `false`).
+fn check_source_writable(
+    vm: &mut Vm,
+    this: &Obj,
+    p: &Processor,
+    input: &Obj,
+    provider: &'static dyn DomAccess,
+    source: &XmlSource,
+) -> VmResult<bool> {
+    use php_xsl::XmlDocument;
+    if !p.has_stylesheet() || has_keys(this) {
+        return Ok(false);
+    }
+    if provider.check_writable(vm, input)? {
+        return Ok(true);
+    }
+    if provider.name() != "dom" {
+        if let Some(dom) = access::provider("dom") {
+            if dom.check_raw_doc_writable(vm, source.xml_doc().as_ptr().cast())? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn xsl<T>(vm: &mut Vm, r: Result<T, XslError>) -> VmResult<T> {
@@ -202,7 +274,13 @@ fn create(vm: &mut Vm, o: &Obj) -> VmResult<()> {
     let props = p.properties();
     vm.set_property_raw(o, MAX_TEMPLATE_DEPTH, Value::Int(props.max_template_depth));
     vm.set_property_raw(o, MAX_TEMPLATE_VARS, Value::Int(props.max_template_vars));
-    object::set_internal(o, State(Rc::new(p)));
+    object::set_internal(
+        o,
+        State {
+            processor: Rc::new(p),
+            has_keys: Cell::new(false),
+        },
+    );
     Ok(())
 }
 
@@ -323,9 +401,14 @@ fn import_stylesheet(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         source
     };
     sync_properties(vm, &this, &p)?;
+    let clones =
+        p.properties().clone_document.unwrap_or(false) || stylesheet_declares_keys(&source);
     let r = libxml::run(vm, a, || p.import_stylesheet(&source))?;
     drop(source);
     let ok = xsl(vm, r)?;
+    if ok && clones {
+        set_has_keys(&this, true);
+    }
     Ok(Value::Bool(ok))
 }
 
@@ -365,6 +448,9 @@ fn transform_to_doc(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         None => None,
     };
     let (input, provider, source) = input_document(vm, a, M)?;
+    if check_source_writable(vm, &this, &p, &input, provider, &source)? {
+        return Ok(Value::Bool(false));
+    }
     let result = run(vm, a, &this, &p, &source, |p, h| {
         p.transform_to_doc(&source, h)
     })?;
@@ -408,7 +494,10 @@ fn transform_to_uri(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if uri.as_bytes().contains(&0) {
         return Err(a.value_error(vm, 2, "must not contain any null bytes"));
     }
-    let (_input, _provider, source) = input_document(vm, a, M)?;
+    let (input, provider, source) = input_document(vm, a, M)?;
+    if check_source_writable(vm, &this, &p, &input, provider, &source)? {
+        return Ok(Value::Bool(false));
+    }
     let n = run(vm, a, &this, &p, &source, |p, h| {
         p.transform_to_uri(&source, uri.as_bytes(), h)
     })?;
@@ -418,7 +507,10 @@ fn transform_to_uri(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn transform_to_xml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     const M: &str = "transformToXml";
     let (this, p) = processor(vm, a)?;
-    let (_input, _provider, source) = input_document(vm, a, M)?;
+    let (input, provider, source) = input_document(vm, a, M)?;
+    if check_source_writable(vm, &this, &p, &input, provider, &source)? {
+        return Ok(Value::Bool(false));
+    }
     let out = run(vm, a, &this, &p, &source, |p, h| {
         p.transform_to_xml(&source, h)
     })?;

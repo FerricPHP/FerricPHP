@@ -1422,7 +1422,7 @@ impl Vm {
         }
     }
 
-/// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) on C's ops of builtin
+    /// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) on C's ops of builtin
     /// `b` with the `sent` arguments its frame holds: the handler called on
     /// its copies of them, as C's handler reads them in the frame, without a
     /// pending call. The arguments move to the builtin frame, the slots
@@ -1450,8 +1450,7 @@ impl Vm {
     ) -> Option<VmResult<Value>> {
         // SAFETY: the caller's.
         let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
-        if bare
-            && (self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0)
+        if bare && (self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0)
         {
             std::hint::cold_path();
             return None;
@@ -1561,9 +1560,8 @@ impl Vm {
             // directly from `ExecuteData` (`ZEND_CALL_ARG`): no `call_bufs`,
             // no `Frame`, no `Rc::clone(b)`, no `drop_glue::<Args>`.
             // SAFETY: `slots[0..n]` and `b` stay live for the call and `n <= 16`.
-            let mut args = unsafe {
-                crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b)
-            };
+            let mut args =
+                unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b) };
             let res = if bare {
                 let saved = std::mem::replace(
                     &mut self.zend_bare_icall,
@@ -1662,8 +1660,10 @@ impl Vm {
                     self.zend_bare_icall = saved;
                     res
                 } else {
-                    let saved_direct =
-                        std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+                    let saved_direct = std::mem::replace(
+                        &mut self.zend_direct_icall_ex,
+                        self.current_execute_data,
+                    );
                     let res = (b.handler)(self, &mut args);
                     self.zend_direct_icall_ex = saved_direct;
                     res
@@ -1677,7 +1677,16 @@ impl Vm {
                 res
             }
         } else {
-            self.zend_icall_direct_pooled(b, slots, sent, n, upto, meta.required as usize, bare, first_default)
+            self.zend_icall_direct_pooled(
+                b,
+                slots,
+                sent,
+                n,
+                upto,
+                meta.required as usize,
+                bare,
+                first_default,
+            )
         };
         if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
             r = self.oom_after_builtin(r);
@@ -3585,6 +3594,12 @@ impl Vm {
         from_internal: bool,
         cached_oa: Option<*const crate::zend_execute::OpArray>,
     ) -> VmResult<Value> {
+        // `zend_call_function`: a `memory_limit` violation already pending
+        // is raised before anything is called (`ZEND_HAS_OOM()`:
+        // `zend_handle_delayed_oom()`).
+        if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+            self.raise_pending_oom()?;
+        }
         // `zend_call_function` services pending interrupts (async signals)
         // before entering user code from internal code.
         self.check_interrupt()?;
@@ -4051,10 +4066,7 @@ impl Vm {
         // (`zend_call_known_function`): avoids per-element `closure_call_is_own`,
         // triple `zend_closure_call`, `Obj::clone`/`drop` + GC root buffering,
         // `PendingCall`, and `Vec` allocations in `array_*`/`u*sort`.
-        if CLOSURES_FROM_RUST_ON_ZEND
-            && self.fake_scope.is_none()
-            && !call.fast_oa.is_null()
-        {
+        if CLOSURES_FROM_RUST_ON_ZEND && self.fake_scope.is_none() && !call.fast_oa.is_null() {
             // SAFETY: `call.fast_oa` lives for the call while `call` is borrowed.
             return unsafe {
                 crate::zend_execute::call_plain_fast(
@@ -4313,10 +4325,10 @@ impl Vm {
             } else {
                 if !call.func.is_variadic() && !call.is_magic_trampoline() {
                     std::hint::cold_path();
-                    return Err(self.make_throw(
-                        "Error",
-                        &format!("Unknown named parameter ${}", k.to_string_lossy()),
-                    ));
+                    let msg = unknown_named_param_message(&k, call.func.params(), |i| {
+                        call.args.get(i).is_some_and(Value::is_def)
+                    });
+                    return Err(self.make_throw("Error", &msg));
                 }
                 call.named_mut().push((k, v));
             }
@@ -5096,6 +5108,39 @@ fn builtin_param_type_name(ty: &crate::types::TypeDecl) -> String {
         return if ty.allows_null() { "?array" } else { "array" }.to_owned();
     }
     ty.to_php_string()
+}
+
+/// `zend_unknown_named_arg`: suggests the declared parameter name when an
+/// unknown named argument differs only in ASCII case from a single declared
+/// parameter that has not yet received an argument (GH-25891).
+#[cold]
+pub(crate) fn unknown_named_param_message(
+    arg_name: &ZStr,
+    params: &[crate::opcode::ParamInfo],
+    is_set: impl Fn(usize) -> bool,
+) -> String {
+    let mut suggestion: Option<&ZStr> = None;
+    for (i, p) in params.iter().enumerate() {
+        if p.variadic {
+            continue;
+        }
+        if !arg_name.as_bytes().eq_ignore_ascii_case(p.name.as_bytes()) {
+            continue;
+        }
+        if suggestion.is_some() || is_set(i) {
+            suggestion = None;
+            break;
+        }
+        suggestion = Some(&p.name);
+    }
+    match suggestion {
+        Some(s) => format!(
+            "Unknown named parameter ${}, the parameter ${} differs only in case",
+            arg_name.to_string_lossy(),
+            s.to_string_lossy(),
+        ),
+        None => format!("Unknown named parameter ${}", arg_name.to_string_lossy()),
+    }
 }
 
 #[cfg(test)]

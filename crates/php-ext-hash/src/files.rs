@@ -79,31 +79,82 @@ pub(crate) fn read_path(
     })
 }
 
-/// `hash_update_stream()`'s loop: reads up to `length` bytes (negative:
-/// until EOF) from the stream resource argument `n` in 1 KiB requests.
-pub(crate) fn read_stream(vm: &mut Vm, a: &Args, n: usize, length: i64) -> VmResult<Vec<u8>> {
-    let cell = res::stream_arg(vm, a, n)?;
-    let data = res::with_stream(vm, &cell, |s| {
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; CHUNK];
-        let mut left = length;
-        while left != 0 {
-            let want = if left > 0 {
-                usize::try_from(left).map_or(CHUNK, |l| l.min(CHUNK))
-            } else {
-                CHUNK
-            };
-            match s.read(&mut buf[..want]) {
-                Ok(got) if got > 0 => {
-                    out.extend_from_slice(&buf[..got]);
-                    if left > 0 {
-                        left -= i64::try_from(got).unwrap_or(left);
-                    }
-                }
-                _ => break,
+/// Opens `path` read-only and feeds its contents to `sink` in 1 KiB chunks,
+/// giving `sink` mutable VM access after each read. If `sink` returns `Err`,
+/// the stream is closed before propagating the error.
+pub(crate) fn read_path_vm(
+    vm: &mut Vm,
+    path: &[u8],
+    context: Option<&ContextRef>,
+    mut sink: impl FnMut(&mut Vm, &[u8]) -> VmResult<()>,
+) -> VmResult<Option<ReadEnd>> {
+    if path.is_empty() {
+        return Err(vm.throw("ValueError", php_streams::open::EMPTY_PATH_ERROR));
+    }
+    let Some(mut stream) = bridge::run(vm, || {
+        let mut opened = None;
+        php_streams::open::open_wrapper(path, "rb", REPORT_ERRORS, &mut opened, context)
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut buf = vec![0u8; CHUNK];
+    let error = loop {
+        let read = match bridge::run(vm, || stream.read(&mut buf)) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = bridge::run(vm, || stream.close());
+                return Err(e);
             }
+        };
+        match read {
+            Ok(0) => break false,
+            Ok(n) => {
+                if let Err(e) = sink(vm, &buf[..n]) {
+                    let _ = bridge::run(vm, || stream.close());
+                    return Err(e);
+                }
+            }
+            Err(_) => break true,
         }
-        out
-    })?;
-    Ok(data.unwrap_or_default())
+    };
+    let eof = stream.eof();
+    bridge::run(vm, || stream.close())?;
+    Ok(Some(ReadEnd { error, eof }))
+}
+
+/// `hash_update_stream()`'s loop: reads up to `length` bytes (negative:
+/// until EOF) from the stream resource argument `n` in 1 KiB requests,
+/// feeding each chunk to `sink` with VM access so finalized contexts are
+/// detected immediately after each read.
+pub(crate) fn read_stream(
+    vm: &mut Vm,
+    a: &Args,
+    n: usize,
+    length: i64,
+    mut sink: impl FnMut(&mut Vm, &[u8]) -> VmResult<()>,
+) -> VmResult<i64> {
+    let cell = res::stream_arg(vm, a, n)?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut left = length;
+    let mut didread: i64 = 0;
+    while left != 0 {
+        let want = if left > 0 {
+            usize::try_from(left).map_or(CHUNK, |l| l.min(CHUNK))
+        } else {
+            CHUNK
+        };
+        let got = res::with_stream(vm, &cell, |s| s.read(&mut buf[..want]))?;
+        let n = match got {
+            Some(Ok(n)) if n > 0 => n,
+            _ => break,
+        };
+        sink(vm, &buf[..n])?;
+        let n_i64 = i64::try_from(n).unwrap_or(i64::MAX);
+        if left > 0 {
+            left -= n_i64;
+        }
+        didread = didread.saturating_add(n_i64);
+    }
+    Ok(didread)
 }

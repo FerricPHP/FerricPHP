@@ -90,15 +90,17 @@ fn html_fragment_parsing_algorithm(
     let Some(root) = fragment.root() else {
         return Err(DomError::dom(C::InvalidState));
     };
-    convert_fragment(
-        root.last_child(),
-        context.doc_ptr(),
-        true,
-        true,
-        is_template,
-        &private,
-    )
-    .map_err(|_| DomError::dom(C::InvalidState))
+    let docp = context.doc_ptr();
+    // SAFETY: live document; ensure it has a dictionary (cloned HTMLDocuments
+    // may have dict == NULL, which breaks xmlDictLookup in convert_fragment).
+    unsafe {
+        if (*docp).dict.is_null() {
+            (*docp).dict = ffi::xmlDictCreate();
+            php_libxml::ffi::xmlDictSetLimit((*docp).dict.cast(), 10_000_000);
+        }
+    }
+    convert_fragment(root.last_child(), docp, true, true, is_template, &private)
+        .map_err(|_| DomError::dom(C::InvalidState))
 }
 
 /// <https://html.spec.whatwg.org/#xml-fragment-parsing-algorithm>.

@@ -52,9 +52,14 @@ fn run_traced(source: &str, memory_limit: &str, backtraces: bool) -> String {
 #[test]
 fn delayed_oom_is_raised_at_interrupt_points() {
     let _memlimit_guard = crate::lock();
-    // oom_after_main_script.phpt: the plain instructions after the
-    // allocation that crossed the limit still run; the fatal names the
-    // line of the allocation and shutdown functions run afterwards.
+    // oom_after_main_script.phpt, with a statement after the call: the
+    // instructions after the allocation that crossed the limit still run,
+    // the main script's too (a function's return checks nothing), and the
+    // fatal is raised where the script ends, before the shutdown
+    // functions. It names the line of the op that last saved its own
+    // before the allocation: the loop's `.=` on line 4, since joining two
+    // strings (`$a . $a` on line 5) allocates without `SAVE_OPLINE()`.
+    // (What PHP 8.5.13 prints for this script.)
     let out = run(
         r#"<?php
 register_shutdown_function(function () { echo "Shutdown\n"; });
@@ -64,14 +69,14 @@ function test() {
     echo "Done\n";
 }
 test();
-echo "not reached\n";
+echo "after\n";
 "#,
         "8M",
     );
-    assert!(out.starts_with("Done\n\nFatal error: Allowed memory size of 8388608 bytes exhausted (tried to allocate "), "{out}");
-    assert!(
-        out.ends_with(" bytes) in t.php on line 5\nShutdown\n"),
-        "{out}"
+    assert_eq!(
+        out,
+        "Done\nafter\n\nFatal error: Allowed memory size of 8388608 bytes exhausted \
+         (tried to allocate 4198400 bytes) in t.php on line 4\nShutdown\n"
     );
 
     // oom_unserialize_*.phpt: unserialize() stops at the element that

@@ -536,17 +536,17 @@ fn handle_jpc<R: Read + Seek>(
     if (channels == 0 && s.eof()) || channels > 256 {
         return None;
     }
-    let mut highest = 0i32;
+    let mut highest = 0u32;
     for _ in 0..channels {
-        let depth = getc_int(s) + 1;
+        // GH-25960: require all 3 bytes (Ssiz[i], XRsiz[i], YRsiz[i]).
+        let component = read_n::<R, 3>(s)?;
+        let depth = u32::from(component[0]) + 1;
         highest = highest.max(depth);
-        getc_int(s);
-        getc_int(s);
     }
     Some(GfxInfo {
         width,
         height,
-        bits: highest as u32,
+        bits: highest,
         channels,
         ..GfxInfo::default()
     })
@@ -853,11 +853,23 @@ fn handle_webp<R: Read + Seek>(s: &mut PhpStream<R>) -> Option<GfxInfo> {
     }
     let b = b.map(u32::from);
     let (width, height) = match b[3] {
-        0x20 => (b[14] + ((b[15] & 0x3F) << 8), b[16] + ((b[17] & 0x3F) << 8)),
-        0x4C => (
-            b[9] + ((b[10] & 0x3F) << 8) + 1,
-            (b[10] >> 6) + (b[11] << 2) + ((b[12] & 0xF) << 10) + 1,
-        ),
+        0x20 => {
+            // GH-25964: check VP8 frame start code before reading dimensions.
+            if b[11] != 0x9D || b[12] != 0x01 || b[13] != 0x2A {
+                return None;
+            }
+            (b[14] + ((b[15] & 0x3F) << 8), b[16] + ((b[17] & 0x3F) << 8))
+        }
+        0x4C => {
+            // GH-25964: check VP8L signature byte before reading dimensions.
+            if b[8] != 0x2F {
+                return None;
+            }
+            (
+                b[9] + ((b[10] & 0x3F) << 8) + 1,
+                (b[10] >> 6) + (b[11] << 2) + ((b[12] & 0xF) << 10) + 1,
+            )
+        }
         0x58 => (
             b[12] + (b[13] << 8) + (b[14] << 16) + 1,
             b[15] + (b[16] << 8) + (b[17] << 16) + 1,

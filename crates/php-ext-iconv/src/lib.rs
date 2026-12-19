@@ -483,9 +483,17 @@ impl Extension for IconvExt {
             "iconv_set_encoding(string $type, string $encoding): bool",
             iconv_set_encoding,
         )
+        .deprecated(
+            "8.7",
+            "use internal_encoding, input_encoding, and output_encoding INI settings instead",
+        )
         .function_static(
             "iconv_get_encoding(string $type = \"all\"): array|string|false",
             iconv_get_encoding,
+        )
+        .deprecated(
+            "8.7",
+            "use internal_encoding, input_encoding, and output_encoding INI settings instead",
         )
         .function_static(
             "ob_iconv_handler(string $contents, int $status): string|false",

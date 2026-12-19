@@ -1,33 +1,27 @@
 #!/usr/bin/env python3
+# buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+# Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 """Generates src/stubs.rs from php-src's ext/intl *.stub.php files.
 
-Usage: python3 -I tools/gen_stubs.py <php-src>/ext/intl <php-intl constants.rs> > src/stubs.rs
+Usage: python3 -I tools/gen_stubs.py <php-src>/ext/intl > src/stubs.rs
 
 Every class (methods with their exact stub signatures, flags, the
 procedural alias each one implements), enum and procedural function is
-emitted as static tables; `Class::CONST` default values are resolved to
-literals from the php-intl constants table so the VM fills them in.
+emitted as static tables. A default that names a constant keeps the stub's
+text, which is what reflection prints; the VM looks the constant up where it
+needs the value. A function or method the stubs declare under
+`#if U_ICU_VERSION_MAJOR_NUM >= N` is listed in `MIN_ICU` with that N, and
+the registry leaves it out when the ICU the crate is built against is older.
+
+The output is what `cargo fmt` leaves unchanged, and `src/stubs.rs` equals it
+byte for byte: `tests::stubs_match_the_generator` in `src/lib.rs` runs this
+script against the pinned php-src and compares.
 """
 import os
 import re
 import sys
 
-root, consts_path = sys.argv[1], sys.argv[2]
-
-# ----------------------------------------------------------- constants
-consts = {}
-cur = "__global__"
-in_classes = False
-for line in open(consts_path, encoding="utf-8"):
-    if line.startswith("pub const CLASSES"):
-        in_classes = True
-    m = re.match(r'^        "(\w+)",$', line)
-    if m and in_classes:
-        cur = m.group(1)
-        continue
-    m = re.match(r'^\s+\("(\w+)", ConstValue::(Int|Str|Float)\((.*)\)\),$', line)
-    if m and cur:
-        consts[(cur, m.group(1))] = m.group(3)
+root = sys.argv[1]
 
 files = []
 for d in sorted(os.listdir(root)):
@@ -39,36 +33,34 @@ for d in sorted(os.listdir(root)):
 files.append(os.path.join(root, "php_intl.stub.php"))
 
 
-def resolve_defaults(sig):
-    def rep(m):
-        cls, name = m.group(1), m.group(2)
-        v = consts.get((cls, name))
-        if v is None:
-            return m.group(0)
-        return v
-    # `= Foo::BAR` and `= Foo::BAR | Foo::BAZ` (only simple forms occur)
-    def rep_default(m):
-        expr = m.group(1)
-        parts = [p.strip() for p in expr.split("|")]
-        vals = []
-        for p in parts:
-            mm = re.fullmatch(r"(\w+)::(\w+)", p)
-            if not mm:
-                return m.group(0)
-            v = consts.get((mm.group(1), mm.group(2)))
-            if v is None:
-                return m.group(0)
-            vals.append(int(v))
-        r = 0
-        for v in vals:
-            r |= v
-        return "= " + str(r)
-    sig = re.sub(r"= ((?:\w+::\w+)(?:\s*\|\s*\w+::\w+)*)", rep_default, sig)
-
-    def rep_global(m):
-        v = consts.get(("__global__", m.group(1)))
-        return m.group(0) if v is None else "= " + v
-    return re.sub(r"= ([A-Z][A-Z0-9_]+)(?=[,)])", rep_global, sig)
+def min_icu_of(path):
+    """`(class or None, function name)` -> the N of the enclosing
+    `#if U_ICU_VERSION_MAJOR_NUM >= N`, for the declarations under one."""
+    out = {}
+    stack = []
+    cls = None
+    for line in open(path, encoding="utf-8"):
+        s = line.strip()
+        if re.match(r"#(if|ifdef|ifndef)\b", s):
+            m = re.match(r"#if\s+U_ICU_VERSION_MAJOR_NUM\s*>=\s*(\d+)", s)
+            stack.append(int(m.group(1)) if m else None)
+            continue
+        if s.startswith("#else"):
+            stack[-1] = None
+            continue
+        if s.startswith("#endif"):
+            stack.pop()
+            continue
+        m = re.match(r"(?:final\s+|abstract\s+)*(?:class|interface|enum)\s+(\w+)", s)
+        if m:
+            cls = m.group(1)
+        elif s == "}":
+            cls = None
+        m = re.search(r"function\s+(\w+)\s*\(", s)
+        need = max((n for n in stack if n is not None), default=None)
+        if m and need is not None:
+            out[(cls, m.group(1))] = need
+    return out
 
 
 def norm(s):
@@ -82,8 +74,11 @@ classes = []   # dicts
 deprecated_consts = []  # (class or None, name, since, message)
 functions = []  # dicts
 
+min_icu = {}  # handler key -> ICU major
+
 for path in files:
     src = open(path, encoding="utf-8").read()
+    needs = min_icu_of(path)
     # strip `#if`/`#endif` lines
     src = "\n".join(l for l in src.splitlines() if not re.match(r"#(if|endif|else|ifdef|ifndef)", l))
     i = 0
@@ -135,10 +130,13 @@ for path in files:
         if m.group(9):
             decl = norm(m.group(9))
             mods, _, sig = decl.partition("function ")
-            sig = resolve_defaults(norm(sig))
+            sig = norm(sig)
             # ZPP parses these with Z_PARAM_OBJ_OR_STR_OR_NULL: its TypeError
-            # names "object|string|null".
-            sig = sig.replace("IntlTimeZone|DateTimeZone|string|null $timezone", "object|string|null $timezone")
+            # names "object|string|null", while reflection shows the declared
+            # type. The marker tells the registry to do both.
+            sig = sig.replace("IntlTimeZone|DateTimeZone|string|null $timezone",
+                              "@zpp-object IntlTimeZone|DateTimeZone|string|null $timezone")
+            need = needs.get((cls["name"] if cls is not None else None, sig.split("(")[0]))
             alias = re.search(r"@alias\s+(\w+)", doc)
             impl_alias = re.search(r"@implementation-alias\s+(\w+)", doc)
             dep = None
@@ -153,9 +151,10 @@ for path in files:
                     "alias": alias.group(1) if alias else None,
                     "impl_alias": impl_alias.group(1) if impl_alias else None,
                     "deprecated": dep,
+                    "min_icu": need,
                 })
             else:
-                functions.append({"sig": sig, "deprecated": dep})
+                functions.append({"sig": sig, "deprecated": dep, "min_icu": need})
             doc = ""
             attr = ""
             continue
@@ -210,6 +209,9 @@ for c in classes:
             mt["key"] = f'{c["name"]}::{name}'
 for f in functions:
     f["key"] = fn_key(f["sig"].split("(")[0])
+for item in [mt for c in classes for mt in c["methods"]] + functions:
+    if item["min_icu"] is not None:
+        min_icu[item["key"]] = max(item["min_icu"], min_icu.get(item["key"], 0))
 
 # Topological order (parents/interfaces of this extension first).
 names = {c["name"] for c in classes}
@@ -240,6 +242,8 @@ def opt(s):
 
 
 out = []
+out.append("// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>")
+out.append("// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.")
 out.append("//! The ext/intl stub declarations (php-src master `*.stub.php`).")
 out.append("//! Generated by `tools/gen_stubs.py`; do not edit by hand.")
 out.append("")
@@ -283,7 +287,20 @@ out.append("")
 out.append("/// `#[\\Deprecated]` constants: `(class, name, since, message)`.")
 out.append("pub(crate) const DEPRECATED_CONSTANTS: &[(Option<&str>, &str, &str, &str)] = &[")
 for (c, n, si, me) in deprecated_consts:
-    out.append(f"    ({opt(c)}, {rs(n)}, {rs(si)}, {rs(me)}),")
+    items = (opt(c), rs(n), rs(si), rs(me))
+    if len(", ".join(items)) <= 60:  # rustfmt's width for a tuple's items on one line
+        out.append(f"    ({', '.join(items)}),")
+    else:
+        out.append("    (")
+        out.extend(f"        {x}," for x in items)
+        out.append("    ),")
+out.append("];")
+out.append("")
+out.append("/// The ICU major version a handler key needs, for the functions and methods the")
+out.append("/// stubs declare under `#if U_ICU_VERSION_MAJOR_NUM >= N`.")
+out.append("pub(crate) const MIN_ICU: &[(&str, u32)] = &[")
+for key in sorted(min_icu):
+    out.append(f"    ({rs(key)}, {min_icu[key]}),")
 out.append("];")
 out.append("")
 out.append("/// Every procedural function.")

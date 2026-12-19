@@ -65,10 +65,12 @@ fn finish(
 }
 
 fn get_default(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
     Ok(s(lib::get_default()))
 }
 
 fn set_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
     let z = a.str(0);
     if z.as_bytes().contains(&0) {
         return Err(core::value_error(
@@ -100,6 +102,32 @@ fn script(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn region(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     getter(vm, a, lib::get_region)
+}
+
+fn iso3_language(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
+    let loc = path(vm, a, 0)?;
+    Ok(s(lib::get_iso3_language(&loc)))
+}
+
+fn iso3_country(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
+    let loc = path(vm, a, 0)?;
+    Ok(s(lib::get_iso3_country(&loc)))
+}
+
+fn iso_languages(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
+    Ok(Value::Array(ZArray::from_values(
+        lib::get_iso_languages().into_iter().map(s),
+    )))
+}
+
+fn iso_countries(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
+    Ok(Value::Array(ZArray::from_values(
+        lib::get_iso_countries().into_iter().map(s),
+    )))
 }
 
 fn canonicalize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -175,13 +203,14 @@ type ComposeEntry = (String, Option<Vec<Option<String>>>, Option<String>);
 fn compose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let arr = a.array(0);
-    // Materialise the string views first (the closure borrows them).
+    let flags = a.int(1);
+    // Materialise the string views first (only string-keyed entries, matching php-src).
     let mut entries: Vec<ComposeEntry> = Vec::new();
     for (k, v) in &arr {
-        let key = match k.kind() {
-            KeyRef::Int(i) => i.to_string(),
-            KeyRef::Str(z) => text(z),
+        let KeyRef::Str(z) = k.kind() else {
+            continue;
         };
+        let key = text(z);
         match v.deref().into_owned() {
             Owned::Str(z) => entries.push((key, None, Some(text(&z)))),
             Owned::Array(items) => {
@@ -197,15 +226,18 @@ fn compose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             _ => entries.push((key, None, None)),
         }
     }
-    let get = |key: &str| -> Option<Subtag<'_>> {
-        let (_, list, st) = entries.iter().find(|e| e.0 == key)?;
-        Some(match (list, st) {
-            (_, Some(s)) => Subtag::Str(s.as_str()),
-            (Some(l), None) => Subtag::List(l.iter().map(Option::as_deref).collect()),
-            (None, None) => Subtag::Other,
+    let borrowed: Vec<(&str, Subtag<'_>)> = entries
+        .iter()
+        .map(|(k, list, st)| {
+            let subtag = match (list, st) {
+                (_, Some(s)) => Subtag::Str(s.as_str()),
+                (Some(l), None) => Subtag::List(l.iter().map(Option::as_deref).collect()),
+                (None, None) => Subtag::Other,
+            };
+            (k.as_str(), subtag)
         })
-    };
-    let r = lib::compose(arr.len(), &get).map(Some);
+        .collect();
+    let r = lib::compose_with_flags(arr.len(), &borrowed, flags).map(Some);
     finish(vm, a, r, Value::Bool(false), Value::Bool(false))
 }
 
@@ -325,6 +357,7 @@ fn accept_from_http(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn is_rtl(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    core::reset_global();
     let loc = path(vm, a, 0)?;
     Ok(Value::Bool(lib::is_right_to_left(&loc)))
 }
@@ -352,6 +385,10 @@ pub(crate) fn handlers() -> Vec<(&'static str, NativeFn)> {
         ("Locale::getPrimaryLanguage", primary_language),
         ("Locale::getScript", script),
         ("Locale::getRegion", region),
+        ("Locale::getISO3Language", iso3_language),
+        ("Locale::getISO3Country", iso3_country),
+        ("Locale::getISOLanguages", iso_languages),
+        ("Locale::getISOCountries", iso_countries),
         ("Locale::getKeywords", keywords),
         ("Locale::getDisplayScript", display_script),
         ("Locale::getDisplayRegion", display_region),

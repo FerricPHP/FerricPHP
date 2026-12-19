@@ -2,8 +2,8 @@
 #
 # Fetch the php-src `.phpt` test tree that the conformance suite runs.
 #
-# The full php-src clone is 237 MB; the test directories alone are 25,437 files and 46 MB
-# (127 MB on disk: mostly small files). This script fetches only those, into the same paths
+# The full php-src clone is 237 MB; the test directories alone are 26,076 files and 49 MB
+# (132 MB on disk: mostly small files). This script fetches only those, into the same paths
 # upstream uses (`tests/`, `Zend/tests/`, `ext/**/tests/`, `sapi/**/tests/`), so
 # `phpt-scope.txt` and `phpt-baseline.txt`, which are written relative to `modules/php-src/`,
 # line up as-is.
@@ -21,18 +21,20 @@ set -euo pipefail
 
 PHP_SRC_URL='https://github.com/php/php-src'
 # The revision the conformance numbers and `phpt-baseline.txt` are measured against: php-src
-# master of 22 Nov 2026 (moved up from 0c7255dc521, 2 Nov, on 22 Nov 2026 at the owner's
-# request: 716 commits, 207 more `.phpt` files; the last 3, after 6e4c78a1723 of 21 Nov,
-# change no test).
-PHP_SRC_SHA='cb90f9a237757209ecd2e67a7e0c950f36ba6ea1'  # "streams: voidify parse_unix_address", 22 Nov 2026
-PHP_SRC_DESC='php-src master of 22 Nov 2026'
+# master of 18 Dec 2026 (moved up from cb90f9a2377, 22 Nov, on 19 Dec 2026 at the owner's
+# request: 1,175 commits, +383 net `.phpt` files (24,382 in the tree), including the
+# 17 Dec 2026 security release batch (8.6.1 / 8.5.14 / 8.4.29 / 8.3.38 / 8.2.37)).
+PHP_SRC_SHA='f94e9ce7460a08aed8e3902c366a824f57fe90d2'  # "Merge branch 'PHP-8.6'", 18 Dec 2026
+PHP_SRC_DESC='php-src master of 18 Dec 2026'
 
-# Every .phpt in the tree we run lives under a directory named `tests`, and the
-# support files they include (`skipif_root.inc`, `helper.inc`, locale data) live in
-# those directories too, so these four prefixes are the complete payload. Checked
-# against a full clone at this revision: the 23,999 `.phpt` files match one for one,
-# none missing and none extra. `**` is needed for `ext/intl/uchar/tests/`, which sits
-# two levels below `ext/`.
+# Every .phpt in the tree we run but one lives under a directory named `tests`, and
+# the support files they include (`skipif_root.inc`, `helper.inc`, locale data) live
+# in those directories too; the one, `ext/zend_test/request_globals_are_reset.phpt`
+# (php-src #25610), sits in its extension's directory and includes nothing, hence the
+# `*.phpt` pattern under `ext/`. So these five patterns are the complete payload.
+# Checked against a full clone at this revision: the 24,382 `.phpt` files match one
+# for one, none missing and none extra. `**` is needed for `ext/intl/uchar/tests/`,
+# which sits two levels below `ext/`.
 # Plus php-src's two benchmark scripts, inputs of `perf/bench/timing.py` and
 # `scripts/acceptance.sh`, and `run-tests.php`: phpt-runner finds the php-src root by it
 # (without it the runner fell back to the current directory, and the scope, baseline,
@@ -41,6 +43,7 @@ SPARSE_PATHS=(
     '/tests/'
     '/Zend/tests/'
     '/ext/**/tests/'
+    '/ext/**/*.phpt'
     '/sapi/**/tests/'
     '/Zend/bench.php'
     '/Zend/micro_bench.php'
