@@ -2,17 +2,17 @@
 
 **FerricPHP** (formerly `buzzs-rust-php-project`) is an independent, from-scratch re-implementation of PHP 8.5+ in Rust whose goal is 100% `php-src` `.phpt` conformance and runtime performance matching or beating the classic C implementation.
 
-- **Conformance:** **22,493 / 22,493** in-scope `php-src` `.phpt` tests passing (**0 failures, 0 warnings**), plus **5,727** Rust workspace unit/integration tests across 219 binaries — recorded in [19-DEC-2026.full-test-run.log](19-DEC-2026.full-test-run.log).
-- **Script speed (no JIT):** **0.978× C PHP 8.5.13** total wall & CPU time across 291 benchmarks (`perf/bench/timing.py`, 243/291 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
-- **Real applications (25 WordPress & MediaWiki pages):** **1.30× C** first request (**1.12×** vs C without JIT) and **1.75× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.37× / 0.99× C**).
+- **Conformance:** **22,491 / 22,492** in-scope `php-src` `.phpt` tests passing (**1 failure**, `Zend/tests/bug43128.phpt` over its memory limit; **0 warnings**), plus **5,767 of 5,835** Rust workspace unit/integration tests passing (68 failing, across 219 binaries) — recorded in [20-DEC-2026.full-test-run.log](20-DEC-2026.full-test-run.log).
+- **Script speed (no JIT):** **0.999× C PHP 8.5.13** total wall time (1.000× CPU time) across 281 benchmarks (`perf/bench/timing.py`, 222/281 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
+- **Real applications (25 WordPress & MediaWiki pages):** **1.29× C** first request (**1.58×** vs C without JIT) and **1.58× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.36× / 1.09× C**).
 - **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
 
-| Benchmark suite (18 Dec 2026, `c52da1f6c`) | C PHP 8.5.13 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
+| Benchmark suite (20 Dec 2026, `e61829e3b`) | C PHP 8.5.13 (`/usr/bin/php8.5`) | FerricPHP (release, no JIT) | Ratio |
 | --- | --- | --- | --- |
-| 291 scripts wall-clock (`perf/bench/timing.py`) | 19.65 s | 19.22 s | **0.978×** |
-| 291 scripts CPU (user + system) | 19.50 s | 19.07 s | **0.978×** |
-| 25 WP + MW pages, 1st request (C JIT on / off) | 4,095 ms / 4,743 ms | 5,317 ms | **1.30× / 1.12×** |
-| 25 WP + MW pages, repeat request (C JIT on) | 602 ms | 1,051 ms | **1.75×** |
+| 281 scripts wall-clock (`perf/bench/timing.py`) | 15.66 s | 15.65 s | **0.999×** |
+| 281 scripts CPU (user + system) | 15.59 s | 15.58 s | **1.000×** |
+| 25 WP + MW pages, 1st request (C JIT on / off) | 2,036 ms / 1,658 ms | 2,622 ms | **1.29× / 1.58×** |
+| 25 WP + MW pages, repeat request (C JIT on) | 1,131 ms | 1,789 ms | **1.58×** |
 
 The original PHP is written in C. This project ports it to idiomatic, best-practice Rust
 (clippy-pedantic clean, `unsafe` only in audited FFI modules), matching PHP's observable
@@ -108,8 +108,7 @@ full in-scope PHPT suite on the release `php` (every PASS/FAIL line, a diff for 
 checked against `phpt-baseline.txt`) and `perf/bench/timing.py` against `/usr/bin/php8.5`. All of
 the output goes to `<DD-MON-YYYY>.full-test-run.log` in the repository root, ending in a summary
 of the four phases, and the script commits that file locally (it never pushes).
-The latest is `22-NOV-2026.full-test-run.log`; `16-NOV-2026.full-test-run.log` is an earlier
-run in the same layout, without the timing phase.
+The latest is `20-DEC-2026.full-test-run.log`.
 
 Use these incremental dev-profile builds for correctness checks and scoped PHPT
 runs. Reserve `--release` for performance measurements: the release profile uses
@@ -176,18 +175,18 @@ python3 perf/bench/timing.py     # builds the release php if needed, then compar
 `perf/bench/timing.py` builds the release `php` of the checkout (`cargo build --release -p php-cli`,
 so `target/release/php`, the binary `scripts/acceptance.sh` measures too; give a binary as the
 argument to measure that one instead), then runs Zend/bench.php, Zend/micro_bench.php, `perf/bench/suite/*.php`
-and the `perf/bench/<op>.php` loops under both binaries, alternately on the same cores, takes
-the fastest of 5 rounds per input and compares the totals. **Met** (release build of
-`725007d4` against PHP 8.5.12, 22 Nov 2026, PHASE 4 of `22-NOV-2026.full-test-run.log`): ours
-1.637 s against C's 3.330 s, **0.49x** wall-clock (0.49x CPU time). Every one of the 31 inputs
-is faster, from 0.33x (`suite/calls.php`) to 0.95x (`suite/builtins.php`).
+and the `perf/bench/<op>.php` loops, plus a generated loop for each PHP function a first probe
+finds slower than C (so the set varies between runs), under both binaries, alternately on the
+same cores, takes the fastest of 3 rounds per input and compares the totals. **Met** (release build of
+`e61829e3b` against PHP 8.5.13, 20 Dec 2026, PHASE 4 of `20-DEC-2026.full-test-run.log`): ours
+15.65 s against C's 15.66 s, **0.999x** wall-clock (1.000x CPU time) over 281 inputs, 222 of
+them within 1.10x.
 
 `scripts/acceptance.sh` is the per-workload guide: it builds a release binary and counts the
-user-space instructions of 82 workloads against the counts recorded for C in
+user-space instructions of 83 workloads against the counts recorded for C in
 `perf/bench/goal.tsv` (each may cost at most 1.10x), recorded from `/usr/bin/php8.5`
-(PHP 8.5.12) on 22 Nov 2026. 80 of the 82 are within it with the JIT on; `suite:builtins`
-(1.15x) and `zend:hash1` (1.12x) are over, where 8.5 is 9% and 3% cheaper than the 8.3
-the earlier goal came from. `perf/README.md` explains the instruction-count method.
+(PHP 8.5.12) on 22 Nov 2026 (`suite:page_render` on 3 Dec). It has not been run on the
+current interpreter (C's ops, no JIT). `perf/README.md` explains the instruction-count method.
 
 ### Profile-guided build
 

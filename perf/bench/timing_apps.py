@@ -241,8 +241,8 @@ def wordpress_login(client):
 
 # The four servers each page is timed on: (binary key, JIT on). C's JIT is
 # off by default (`opcache.jit=disable`); "with JIT" gives it the tracing
-# JIT and a buffer. Ours has its trace JIT on by default; BUZZS_JIT=0
-# turns it off.
+# JIT and a buffer. Ours has no JIT: both of its columns run the same
+# binary (the BUZZS_JIT=0 it gets for "off" changes nothing).
 C_JIT = ['-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M']
 CONFIGS = {'cj': ('c', True), 'oj': ('o', True), 'cn': ('c', False), 'on': ('o', False)}
 

@@ -316,8 +316,8 @@ def time_apps(cand, ref, cores, rounds, filt):
     print(f"\n# apps: two requests per page on a fresh server each round: the first (uncached)\n"
           f"# and the one right after it (cached); fastest of {rounds} rounds per column\n"
           f"# servers: C {ref} -S, ours {ours_server}; withjit: C with "
-          f"{' '.join(timing_apps.C_JIT)}, ours as built (trace JIT on);\n"
-          f"# nojit: C as installed (opcache.jit=disable), ours with BUZZS_JIT=0\n")
+          f"{' '.join(timing_apps.C_JIT)}, ours as built (it has no JIT);\n"
+          f"# nojit: C as installed (opcache.jit=disable), ours as built\n")
     cols = ['uncached-C-withjit', 'uncached-ours-withjit', 'uncached-C-nojit',
             'uncached-ours-nojit', 'cached-C-withjit', 'cached-ours-withjit',
             'ratio-uncached-withjit', 'ratio-cached-withjit']
