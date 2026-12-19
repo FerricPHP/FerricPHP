@@ -8419,7 +8419,8 @@ impl ZendCompile {
                 let Some(name) = &d.name else {
                     return Err(unsup());
                 };
-                let lc = self.ns.prefix_with_ns(&name.name).to_ascii_lowercase();
+                let mut lc = self.ns.prefix_with_ns(&name.name);
+                lc.make_ascii_lowercase();
                 let idx = match self.class_decl.as_ref() {
                     Some(f) => (f.0)(&lc, s.span.line).ok_or_else(|| unsup())?,
                     None => u32::try_from(self.class_idx_base + self.record.classes.len())
@@ -8431,7 +8432,7 @@ impl ZendCompile {
                 };
                 let (at, _) = self.emit_op(
                     op::DECLARE_CLASS,
-                    Znode::Const(Value::Str(ZStr::from(lc.clone()))),
+                    Znode::Const(Value::Str(ZStr::from(lc))),
                     parent,
                     false,
                 );
@@ -12085,7 +12086,8 @@ impl ZendCompile {
             // early-bound class). Any other is `ZEND_DECLARE_CLASS`.
             StmtKind::Class(d)
                 if d.name.as_ref().is_some_and(|n| {
-                    let lc = self.ns.prefix_with_ns(&n.name).to_ascii_lowercase();
+                    let mut lc = self.ns.prefix_with_ns(&n.name);
+                    lc.make_ascii_lowercase();
                     self.early_bound
                         .as_ref()
                         .is_some_and(|f| (f.0)(&lc, s.span.line).is_some())

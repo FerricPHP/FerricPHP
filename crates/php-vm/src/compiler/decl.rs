@@ -656,13 +656,15 @@ impl DeclMeta {
                 }
             }
         } else {
-            let n = cd.name.as_ref().map(|n| n.name.clone()).unwrap_or_default();
+            // (Borrowed, and lower-cased once: a class name can be
+            // megabytes long, bug43128.phpt.)
+            let n: &[u8] = cd.name.as_ref().map_or(&[], |n| &n.name);
             let lc = n.to_ascii_lowercase();
             if is_reserved_class_name(&lc) {
                 return self.err(
                     format!(
                         "Cannot use '{}' as class name as it is reserved",
-                        String::from_utf8_lossy(&n)
+                        String::from_utf8_lossy(n)
                     ),
                     cd.span.line,
                 );
@@ -674,7 +676,7 @@ impl DeclMeta {
                 ClassKind::Enum => "an enum name",
                 ClassKind::Class => "a class name",
             };
-            if n.as_ref() == b"_" {
+            if n == b"_" {
                 self.warnings.push((
                     8192,
                     format!("Using \"_\" as {ty} is deprecated since 8.4"),
@@ -693,7 +695,7 @@ impl DeclMeta {
                     cd.span.line,
                 ));
             }
-            let full = self.ns_prefixed_pub(&n);
+            let full = self.ns_prefixed_pub(n);
             // `zend_compile_class_decl`: the unqualified name must not
             // name a different class imported by `use`.
             if self
@@ -709,7 +711,13 @@ impl DeclMeta {
                     cd.span.line,
                 );
             }
-            self.register_seen_symbol(full.to_ascii_lowercase(), super::SYMBOL_CLASS);
+            // Outside a namespace the full name is `n`, lower-cased as `lc`.
+            let full_lc = if full.len() == n.len() {
+                lc
+            } else {
+                full.to_ascii_lowercase()
+            };
+            self.register_seen_symbol(full_lc, super::SYMBOL_CLASS);
             ZStr::from(full)
         };
         let mut cflag = 0u32;

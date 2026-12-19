@@ -60,6 +60,7 @@ mod php_cli_tests {
     mod isset_globals_free_shared;
     mod json_memory_limit;
     mod leaf_builtins;
+    mod long_class_name_memory;
     mod memory_size_classes;
     mod multibyte;
     mod object_numbers_after_destructors;
