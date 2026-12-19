@@ -702,7 +702,9 @@ pub(crate) fn ct_bound_classes<'a>(
         let Some(name) = &d.name else {
             continue;
         };
-        let lc = ns.prefix_with_ns(&name.name).to_ascii_lowercase();
+        // (Lower-cased in place: a name can be megabytes long, bug43128.phpt.)
+        let mut lc = ns.prefix_with_ns(&name.name);
+        lc.make_ascii_lowercase();
         let parent = d.extends.as_ref().map(|p| {
             let r = ns.resolve_class_name(p);
             r.strip_prefix(b"\\").unwrap_or(&r).to_ascii_lowercase()
@@ -3757,6 +3759,9 @@ impl ZendCompile {
         if let Some(v) = self.try_ct_eval_array(items) {
             return Ok(Znode::Const(v));
         }
+        if let Some(key_line) = self.const_array_illegal_key(items) {
+            return Err(cerr("Illegal offset type", key_line));
+        }
         // `zend_try_ct_eval_array`: if every item is constant and an unpacked
         // item is not an array, PHP reports a compile-time fatal error rather
         // than a runtime `Error` — fall back to the old compiler for the error.
@@ -3906,6 +3911,41 @@ impl ZendCompile {
             self.ops[init].extended_value |= ZEND_ARRAY_NOT_PACKED;
         }
         Ok(Znode::Tmp(result))
+    }
+
+    /// `zend_try_ct_eval_array`'s "Illegal offset type": every item is
+    /// constant and, building in order, a key is an array before a `null`
+    /// or inexact float key leaves the array to run time. The key's line.
+    fn const_array_illegal_key(&self, items: &[Option<php_parser::ast::ArrayItem>]) -> Option<u32> {
+        use php_runtime::Kind;
+        let all_const = items.iter().all(|it| {
+            it.as_ref().is_some_and(|i| {
+                !i.by_ref
+                    && !i.unpack
+                    && self.eval_const_expr(&i.value).is_some()
+                    && i.key
+                        .as_ref()
+                        .is_none_or(|k| self.eval_const_expr(k).is_some())
+            })
+        });
+        if !all_const {
+            return None;
+        }
+        for k in items.iter().flatten().filter_map(|i| i.key.as_ref()) {
+            match self.eval_const_expr(k)?.kind() {
+                Kind::Int(_) | Kind::Str(_) | Kind::Bool(_) => {}
+                Kind::Float(f) =>
+                {
+                    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+                    if php_runtime::convert::dval_to_lval_silent(*f) as f64 != *f {
+                        return None;
+                    }
+                }
+                Kind::Array(_) => return Some(k.span.line),
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// `zend_try_ct_eval_array`: an array whose elements and keys are all
@@ -6951,7 +6991,15 @@ impl ZendCompile {
                 if args.args.len() != 1 {
                     return None;
                 }
-                let name = self.eval_const_expr(e)?.as_str()?.clone();
+                // `zval_get_string` of an int or float literal too
+                // (`defined(1)` names "1", with no parameter check even
+                // under `strict_types`); `null`/`true`/`false` are constant
+                // names, no `ZEND_AST_ZVAL`: an ordinary call.
+                let name = match &e.kind {
+                    ExprKind::Int(i) => ZStr::from(i.to_string().as_bytes()),
+                    ExprKind::Float(f) => php_runtime::float::format_double_zstr(*f, 14, false),
+                    _ => self.eval_const_expr(e)?.as_str()?.clone(),
+                };
                 if name.as_bytes().iter().any(|&b| b == b'\\' || b == b':') {
                     return None;
                 }
@@ -9427,27 +9475,18 @@ impl ZendCompile {
                 // `zend_compile_static_call`: a constant expression that folds
                 // to a string (`A::{'foo' . 'bar'}()`, `A::{__FUNCTION__}()`)
                 // compiles as a literal method name (with its lowercase copy
-                // and 2 cache slots); a non-string constant (`A::{123}()`) goes
-                // through a temporary so the runtime reports the dynamic call
-                // error.
-                if let Some(s) = val.as_str().map(|s| s.as_bytes().to_vec()) {
-                    if s.eq_ignore_ascii_case(b"__construct") {
-                        (IS_UNUSED, 0)
-                    } else {
-                        let mlit = self.add_literal(Value::Str(ZStr::from(&s[..])));
-                        self.add_literal(Value::Str(ZStr::from(s.to_ascii_lowercase())));
-                        const_method_str = true;
-                        (IS_CONST, mlit)
-                    }
+                // and 2 cache slots); a non-string constant (`A::{123}()`,
+                // `A::{null}()`) is a compile error.
+                let Some(s) = val.as_str().map(|s| s.as_bytes().to_vec()) else {
+                    return Err(cerr("Method name must be a string", method.span.line));
+                };
+                if s.eq_ignore_ascii_case(b"__construct") {
+                    (IS_UNUSED, 0)
                 } else {
-                    let lit = self.add_literal(val);
-                    self.line = line;
-                    let qm = self.get_next_op(op::QM_ASSIGN);
-                    let t = self.get_temporary_variable();
-                    let o = &mut self.ops[qm];
-                    (o.op1_type, o.op1) = (IS_CONST, lit);
-                    (o.result_type, o.result) = (IS_TMP_VAR, t);
-                    (IS_TMP_VAR, t)
+                    let mlit = self.add_literal(Value::Str(ZStr::from(&s[..])));
+                    self.add_literal(Value::Str(ZStr::from(s.to_ascii_lowercase())));
+                    const_method_str = true;
+                    (IS_CONST, mlit)
                 }
             }
             _ => return Err(unsup()),
@@ -10572,13 +10611,20 @@ impl ZendCompile {
             .iter()
             .any(|k| name.eq_ignore_ascii_case(k))
         {
-            return Err(cerr(
+            // `zend_get_class_fetch_type_ast`: a fully qualified name is no
+            // fetch keyword, and `zend_resolve_class_name` refuses it.
+            let msg = if n.kind == php_parser::ast::NameKind::FullyQualified {
+                format!(
+                    "'\\{}' is an invalid class name",
+                    String::from_utf8_lossy(name)
+                )
+            } else {
                 format!(
                     "Cannot use \"{}\" as class name, as it is reserved",
                     String::from_utf8_lossy(name)
-                ),
-                n.span.line,
-            ));
+                )
+            };
+            return Err(cerr(msg, n.span.line));
         }
         Ok(self.ns.resolve_class_name(n))
     }
