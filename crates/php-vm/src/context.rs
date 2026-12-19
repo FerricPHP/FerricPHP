@@ -29,11 +29,29 @@ impl Vm {
     }
 
     /// Writes output through the output buffering layer.
+    ///
+    /// A SAPI write that found the client gone runs the rest of
+    /// `php_handle_aborted_connection()` here, in the write, as C's
+    /// `ub_write` does: its bailout is left in `pending_throw`, which the
+    /// op or function that wrote raises, so the script stops in the
+    /// statement that wrote and not at the VM's next safe point.
     pub fn echo(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
         }
         php_support::output::write(self, data);
+        if php_runtime::hint::unexpected(php_sapi::connection::aborted()) {
+            self.finish_abort_in_write();
+        }
+    }
+
+    #[cold]
+    fn finish_abort_in_write(&mut self) {
+        if let Err(t) = crate::connection::finish_pending_abort(self) {
+            if self.pending_throw.is_none() {
+                self.pending_throw = Some(t);
+            }
+        }
     }
 
     fn release_output_destructors(&mut self) {
@@ -715,7 +733,10 @@ impl Vm {
                 None => {
                     return Err(self.make_throw(
                         "Error",
-                        &format!("Class \"{}\" not found", crate::errors::diag(class.as_bytes())),
+                        &format!(
+                            "Class \"{}\" not found",
+                            crate::errors::diag(class.as_bytes())
+                        ),
                     ))
                 }
             }
