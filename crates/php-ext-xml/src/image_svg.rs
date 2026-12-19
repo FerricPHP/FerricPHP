@@ -58,8 +58,17 @@ fn parse_dimension(input: &[u8]) -> Option<(u32, Option<String>)> {
 }
 
 /// `php_libxml_svg_image_handle`: reads up to the first element with
-/// libxml's pull parser.
+/// libxml's pull parser. `XML_PARSE_NOERROR | XML_PARSE_NOWARNING` keep
+/// its parse errors from being displayed: what the probe queued for
+/// display is dropped, so a later libxml call does not print it.
 fn handle(stream: &mut dyn ImageInput) -> Option<GfxInfo> {
+    let info = handle_probe(stream);
+    drop(php_libxml::error::take_diagnostics());
+    info
+}
+
+/// [`handle`]'s parse.
+fn handle_probe(stream: &mut dyn ImageInput) -> Option<GfxInfo> {
     // Early check before doing more expensive work.
     if !stream.rewind() || stream.getc() != Some(b'<') || !stream.rewind() {
         return None;
