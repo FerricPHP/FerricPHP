@@ -1375,8 +1375,7 @@ impl DeclMeta {
                                     );
                                 }
                             }
-                            let mut attrs =
-                                self.attributes_at(&p.attributes, Some(param_line))?;
+                            let mut attrs = self.attributes_at(&p.attributes, Some(param_line))?;
                             self.validate_attributes(
                                 &attrs,
                                 super::attrs::target::PROPERTY,

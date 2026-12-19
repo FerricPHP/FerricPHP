@@ -590,7 +590,10 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             if let Some((n, _)) = named.first() {
                 return Err(vm.make_throw(
                     "Error",
-                    &format!("Unknown named parameter ${}", crate::errors::diag(n.as_bytes())),
+                    &format!(
+                        "Unknown named parameter ${}",
+                        crate::errors::diag(n.as_bytes())
+                    ),
                 ));
             }
         }

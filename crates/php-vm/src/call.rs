@@ -204,7 +204,10 @@ impl Vm {
                     Some(f) => Ok(PendingCall::new(f)),
                     None => Err(self.make_throw(
                         "Error",
-                        &format!("Call to undefined function {}()", crate::errors::diag(s.as_bytes())),
+                        &format!(
+                            "Call to undefined function {}()",
+                            crate::errors::diag(s.as_bytes())
+                        ),
                     )),
                 }
             }
@@ -5189,7 +5192,10 @@ pub(crate) fn unknown_named_param_message(
             crate::errors::diag(arg_name.as_bytes()),
             crate::errors::diag(s.as_bytes()),
         ),
-        None => format!("Unknown named parameter ${}", crate::errors::diag(arg_name.as_bytes())),
+        None => format!(
+            "Unknown named parameter ${}",
+            crate::errors::diag(arg_name.as_bytes())
+        ),
     }
 }
 

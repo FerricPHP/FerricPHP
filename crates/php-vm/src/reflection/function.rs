@@ -1525,7 +1525,15 @@ mod tests {
                 }
                 while matches!(
                     words.get(i),
-                    Some(&("final" | "abstract" | "readonly" | "public" | "protected" | "private" | "static"))
+                    Some(
+                        &("final"
+                            | "abstract"
+                            | "readonly"
+                            | "public"
+                            | "protected"
+                            | "private"
+                            | "static")
+                    )
                 ) {
                     i += 1;
                 }
@@ -1545,7 +1553,9 @@ mod tests {
                         let name = words.get(i + 1).map(|w| w.trim_start_matches('&'));
                         if let (Some(c), Some(n), Some(d)) = (&class, name, &doc) {
                             if d.contains("@tentative-return-type") {
-                                out.entry(c.clone()).or_default().push(n.to_ascii_lowercase());
+                                out.entry(c.clone())
+                                    .or_default()
+                                    .push(n.to_ascii_lowercase());
                             }
                         }
                         doc = None;
@@ -1579,23 +1589,38 @@ mod tests {
             .collect();
         if have != want {
             for (c, ms) in &want {
-                println!("    (\"{}\", \"{}\"),", c.replace('\\', "\\\\"), ms.join(" "));
+                println!(
+                    "    (\"{}\", \"{}\"),",
+                    c.replace('\\', "\\\\"),
+                    ms.join(" ")
+                );
             }
             panic!("TENTATIVE differs from the stubs: the table to use is printed above");
         }
         // Sorted for the binary search.
-        assert!(TENTATIVE.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
+        assert!(TENTATIVE
+            .windows(2)
+            .all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
     }
 
     #[test]
     fn tentative_lookup() {
         // (php 8.5: `hasTentativeReturnType()` of each.)
         assert!(builtin_return_is_tentative(b"arrayiterator", b"current"));
-        assert!(builtin_return_is_tentative(b"iteratoraggregate", b"getIterator"));
-        assert!(builtin_return_is_tentative(b"jsonserializable", b"jsonserialize"));
+        assert!(builtin_return_is_tentative(
+            b"iteratoraggregate",
+            b"getIterator"
+        ));
+        assert!(builtin_return_is_tentative(
+            b"jsonserializable",
+            b"jsonserialize"
+        ));
         assert!(builtin_return_is_tentative(b"zendtestns\\foo", b"method"));
         assert!(!builtin_return_is_tentative(b"domnode", b"contains"));
-        assert!(!builtin_return_is_tentative(b"domelement", b"toggleattribute"));
+        assert!(!builtin_return_is_tentative(
+            b"domelement",
+            b"toggleattribute"
+        ));
         assert!(!builtin_return_is_tentative(b"stringable", b"__tostring"));
         assert!(!builtin_return_is_tentative(b"nosuchclass", b"current"));
     }

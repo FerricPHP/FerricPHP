@@ -924,7 +924,10 @@ impl Vm {
             _ => {
                 let s = self.to_zstr(new_scope)?;
                 let Some(c) = self.lookup_class(&s)? else {
-                    self.warning(&format!("Class \"{}\" not found", crate::errors::diag(s.as_bytes())))?;
+                    self.warning(&format!(
+                        "Class \"{}\" not found",
+                        crate::errors::diag(s.as_bytes())
+                    ))?;
                     return Ok(Value::Null);
                 };
                 Some(c)

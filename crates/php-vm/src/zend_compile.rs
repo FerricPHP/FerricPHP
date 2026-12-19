@@ -757,9 +757,7 @@ pub(crate) fn ct_bound_classes<'a>(
             out.iter().any(|c| c.bound && c.lc == n)
                 || matches!(kind_of(n), k if k == CLASS_INTERNAL || k == CLASS_USER + 1)
         };
-        let bound = eligible
-            && !held(&lc, &out)
-            && parent.as_deref().is_none_or(|p| held(p, &out));
+        let bound = eligible && !held(&lc, &out) && parent.as_deref().is_none_or(|p| held(p, &out));
         out.push(CtClass {
             lc,
             end: d.span.end,
@@ -1866,8 +1864,11 @@ impl ZendCompile {
                 if let php_parser::ast::ClassRef::Expr(x) = &**class {
                     if let Some(s) = parse_folded_string(x) {
                         use php_parser::ast::NameKind;
-                        let special =
-                            |n: &[u8]| [&b"self"[..], b"parent", b"static"].iter().any(|k| n.eq_ignore_ascii_case(k));
+                        let special = |n: &[u8]| {
+                            [&b"self"[..], b"parent", b"static"]
+                                .iter()
+                                .any(|k| n.eq_ignore_ascii_case(k))
+                        };
                         let (kind, name) = if special(&s) {
                             (NameKind::Unqualified, s)
                         } else if let Some(rest) = s.strip_prefix(b"\\") {
@@ -2185,8 +2186,7 @@ impl ZendCompile {
                             (IS_UNUSED, ft | FLAGS)
                         }
                         None => {
-                            let ClassNode::Var(v) =
-                                self.compile_class_ref_flags(class, FLAGS)?
+                            let ClassNode::Var(v) = self.compile_class_ref_flags(class, FLAGS)?
                             else {
                                 return Err(unsup());
                             };
@@ -2862,8 +2862,7 @@ impl ZendCompile {
             }
             ExprKind::StaticProp { class, name, .. } => {
                 // `zend_compile_static_prop` for `BP_VAR_R`.
-                let at =
-                    self.compile_static_prop(class, name, op::FETCH_STATIC_PROP_R)?;
+                let at = self.compile_static_prop(class, name, op::FETCH_STATIC_PROP_R)?;
                 let r = self.get_temporary_variable();
                 (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
                 Ok(Znode::Tmp(r))

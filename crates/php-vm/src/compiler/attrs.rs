@@ -4,8 +4,8 @@
 //! attribute targets, repetition and validators.
 
 use super::{CResult, DeclMeta};
-use crate::class::{cflags, AttributeInfo};
 use crate::ast;
+use crate::class::{cflags, AttributeInfo};
 use php_runtime::ZStr;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};

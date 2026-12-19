@@ -476,7 +476,10 @@ pub(crate) fn key_of(v: &Value, diags: &mut Diags, ctx: KeyCtx) -> Result<ArrayK
 fn undefined_key_msg(k: &ArrayKey) -> String {
     match k.kind() {
         KeyRef::Int(i) => format!("Undefined array key {i}"),
-        KeyRef::Str(s) => format!("Undefined array key \"{}\"", crate::errors::diag(s.as_bytes())),
+        KeyRef::Str(s) => format!(
+            "Undefined array key \"{}\"",
+            crate::errors::diag(s.as_bytes())
+        ),
     }
 }
 

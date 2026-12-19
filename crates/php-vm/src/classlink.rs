@@ -173,7 +173,10 @@ impl Vm {
             Some(c) => Ok(c),
             None => Err(self.make_throw(
                 "Error",
-                &format!("Class \"{}\" not found", crate::errors::diag(name.as_bytes())),
+                &format!(
+                    "Class \"{}\" not found",
+                    crate::errors::diag(name.as_bytes())
+                ),
             )),
         }
     }
@@ -510,7 +513,10 @@ impl Vm {
         }
         Err(self.make_throw(
             "Error",
-            &format!("Undefined constant \"{}\"", crate::errors::diag(n.as_bytes())),
+            &format!(
+                "Undefined constant \"{}\"",
+                crate::errors::diag(n.as_bytes())
+            ),
         ))
     }
 

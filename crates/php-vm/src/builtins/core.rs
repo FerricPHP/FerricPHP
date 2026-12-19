@@ -1615,7 +1615,10 @@ fn class_alias(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         vm.find_class(orig.as_bytes())
     };
     let Some(c) = c else {
-        vm.warning(&format!("Class \"{}\" not found", crate::errors::diag(orig.as_bytes())))?;
+        vm.warning(&format!(
+            "Class \"{}\" not found",
+            crate::errors::diag(orig.as_bytes())
+        ))?;
         return Ok(Value::Bool(false));
     };
     let an = alias

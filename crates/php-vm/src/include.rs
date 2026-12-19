@@ -2067,7 +2067,6 @@ pub(crate) fn compile_standalone_core(
         env.anon_next = fenv.anon_next;
     }
 
-
     crate::zend_compile::reset_unsupported();
     let mut c = match crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env)
     {

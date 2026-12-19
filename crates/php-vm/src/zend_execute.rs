@@ -2571,7 +2571,10 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
             if let Some(name) = pending {
                 if let Err(t) = vm.raise(
                     E_WARNING,
-                    &format!("Undefined variable ${}", crate::errors::diag(name.as_bytes())),
+                    &format!(
+                        "Undefined variable ${}",
+                        crate::errors::diag(name.as_bytes())
+                    ),
                 ) {
                     ptr::write(ex_var(ex, (*opline).result), Value::Null);
                     if T1 == IS_VAR {
