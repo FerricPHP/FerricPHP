@@ -1,0 +1,70 @@
+#!/bin/bash
+# buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+# Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+#
+# Post-link layout optimisation of one built executable with LLVM BOLT: the code a
+# workload runs is packed together (functions ordered by who calls whom, the common path
+# of each function in a straight line, rarely run parts moved away), so far fewer
+# instruction fetches miss the processor's caches. The instructions executed stay the
+# same: instruction counts (perf/bench/acceptance.py) do not show the gain; CPU time and
+# perf/bench/cycles.sh do.
+#
+# Measured 19 Dec 2026 (eeb64f97), the non-PIE build trained on the benchmarks (the
+# default training), WordPress pages (not trained on) through php-server: simulated
+# cycles (callgrind cache and branch simulation) 1627M -> 1596M (-1.9%), first-level
+# instruction-cache misses 23.4M -> 19.9M (-15%), CPU time a round 171 -> 165 ms.
+#
+#   1. an instrumented copy of the executable (counts every branch itself: no `perf`,
+#      no hardware counters needed)
+#   2. training: BOLT_TRAIN (default: Zend/bench.php, Zend/micro_bench.php and
+#      perf/bench/suite, with the JIT on and off) runs with BOLT_BIN set to that copy,
+#      in the repository's root; every process of it
+#      writes its own counts when it ends, and the counts are added up
+#   3. the executable rewritten from the profile
+#
+# Usage: [BOLT_TRAIN='<command using $BOLT_BIN>'] scripts/bolt-build.sh IN OUT
+#   e.g. scripts/bolt-build.sh target/nopie/<host>/release/php.nobolt target/nopie/<host>/release/php
+# Train on the benchmarks, never on WordPress or MediaWiki: they are measurement
+# benchmarks, not training targets (owner's rule of 18 Dec 2026, TODO.md).
+# IN must be a non-PIE build linked with its relocations kept (-Wl,--emit-relocs), as
+# scripts/nopie-build.sh and `PGO_NOPIE=1 scripts/pgo-build.sh` make it (both run this
+# script themselves when llvm-bolt is installed). A PIE
+# build does not survive the rewrite (BOLT 21 fails to analyze its thread-local
+# relocations: a segmentation fault when the first thread starts).
+# A server in BOLT_TRAIN must end through its own exit path (SIGINT or SIGTERM, not
+# SIGKILL): the profile is written then.
+# Env:   BOLT=<llvm-bolt>   the tool (default llvm-bolt-21, then llvm-bolt; apt: bolt-21)
+#        BOLT_KEEP=1        keep the instrumented copy and the profile (beside OUT)
+# Exit:  0 built, 2 setup or tool error.
+set -u
+[ $# -eq 2 ] || { sed -n '/^# Usage:/,/^#   e.g./p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+in=$(realpath "$1") out=$(realpath -m "$2")
+cd "$(dirname "$0")/.." || exit 2
+: "${BOLT_TRAIN:=for jit in 1 0; do for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do BUZZS_JIT=\$jit \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done; done}"
+[ -f modules/php-src/Zend/bench.php ] || { echo "bolt-build: no php-src tests: run scripts/fetch-phpt-tests.sh" >&2; exit 2; }
+bolt=${BOLT:-$(command -v llvm-bolt-21 || command -v llvm-bolt)}
+[ -x "$bolt" ] || { echo "bolt-build: no llvm-bolt (apt install bolt-21)" >&2; exit 2; }
+merge=$(command -v merge-fdata-21 || command -v merge-fdata || echo "$(dirname "$(realpath "$bolt")")/merge-fdata")
+[ -x "$merge" ] || { echo "bolt-build: no merge-fdata beside $bolt" >&2; exit 2; }
+readelf -S "$in" | grep -q '\.rela\.text' || { echo "bolt-build: $in has no relocations: link it with -Wl,--emit-relocs" >&2; exit 2; }
+readelf -h "$in" | grep -q 'Type: *EXEC' || { echo "bolt-build: $in is position-independent: build it with scripts/nopie-build.sh" >&2; exit 2; }
+mkdir -p "$(dirname "$out")" || exit 2
+inst=$out.bolt-inst prof=$out.fdata
+rm -f "$prof" "$prof".*
+echo "bolt-build: 1/3 instrumented copy"
+"$bolt" "$in" -instrument -o "$inst" --instrumentation-file="$prof" --instrumentation-file-append-pid \
+    > "$out.bolt-inst.log" 2>&1 ||
+    { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
+echo "bolt-build: 2/3 training"
+BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profile ($prof.<pid>)" >&2; exit 2; }
+# One file per process (`<prof>.<pid>.fdata`): the same branch's counts added up.
+"$merge" -o "$prof" "$prof".* > /dev/null 2>&1 || { echo "bolt-build: merging the profiles failed" >&2; exit 2; }
+echo "bolt-build: profile of $(ls "$prof".* | wc -l) process(es), $(wc -l < "$prof") branches"
+rm -f "$prof".*
+echo "bolt-build: 3/3 rewrite"
+"$bolt" "$in" -o "$out" -data="$prof" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
+    -split-functions -split-all-cold -split-eh -dyno-stats > "$out.bolt.log" 2>&1 ||
+    { echo "bolt-build: rewrite failed, see $out.bolt.log" >&2; exit 2; }
+[ -n "${BOLT_KEEP:-}" ] || rm -f "$inst" "$prof" "$out.bolt-inst.log"
+echo "bolt-build: done: $out (log: $out.bolt.log)"

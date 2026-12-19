@@ -182,7 +182,8 @@ the fastest of 5 rounds per input and compares the totals. **Met** (release buil
 1.637 s against C's 3.330 s, **0.49x** wall-clock (0.49x CPU time). Every one of the 31 inputs
 is faster, from 0.33x (`suite/calls.php`) to 0.95x (`suite/builtins.php`).
 
-`scripts/acceptance.sh` is the per-workload guide: it builds a release binary and counts the
+`scripts/acceptance.sh` is the per-workload guide: it builds the release binary
+(non-PIE and BOLT-laid-out by default, see below; `ACCEPTANCE_BUILD=plain` for a quick one) and counts the
 user-space instructions of 82 workloads against the counts recorded for C in
 `perf/bench/goal.tsv` (each may cost at most 1.10x), recorded from `/usr/bin/php8.5`
 (PHP 8.5.12) on 22 Nov 2026. 80 of the 82 are within it with the JIT on; `suite:builtins`
@@ -190,6 +191,20 @@ user-space instructions of 82 workloads against the counts recorded for C in
 the earlier goal came from. `perf/README.md` explains the instruction-count method.
 
 ### Profile-guided build
+
+The standard release build is `scripts/nopie-build.sh`, what `scripts/acceptance.sh` builds by
+default: `php` non-PIE (`-C relocation-model=static`, at the cost of ASLR for the executable's
+own image; shared libraries and the Apache module keep it), then laid out by LLVM BOLT
+(`scripts/bolt-build.sh`, when `apt install bolt-21` has installed it) from a run of the
+benchmarks: the code requests run is packed together, which saves few instructions but
+instruction-cache misses. Measured on 19 Dec 2026 (`eeb64f97`) on WordPress pages, which
+neither step is trained on, against the plain build: simulated cycles (callgrind's cache and
+branch simulation) 1633M -> 1596M (-2.3%), first-level instruction-cache misses -15%, CPU time
+a round 172 -> 165 ms. Non-PIE alone is -0.4%; it is there because BOLT cannot rewrite the PIE
+build. The profile-guided build below is opt-in: trained on the benchmarks and php-src tests,
+it speeds up what it was trained on (Zend/bench.php -7.5% CPU) but made WordPress +3.7%
+simulated cycles (+4.4% instructions), with or without BOLT. WordPress and MediaWiki are
+measurement benchmarks, never training targets.
 
 `scripts/pgo-build.sh` builds the release binaries twice. The first build is instrumented and
 runs the benchmarks above and eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
@@ -200,7 +215,9 @@ the same results on these binaries as on the plain build.
 
 ```sh
 rustup component add llvm-tools     # once: the compiler's llvm-profdata
-scripts/pgo-build.sh                # target/release/php, php-cgi and php-fpm, profile-guided
+scripts/pgo-build.sh                # target/release/php, profile-guided, PIE
+PGO_NOPIE=1 scripts/pgo-build.sh    # target/nopie/<host>/release/php: profile-guided, non-PIE
+                                    # (+ BOLT layout when llvm-bolt is installed; PGO_BOLT=0: without)
 ```
 
 `PGO_TRAIN=<command>` adds a training step of your own, run with `PGO_PHP`, `PGO_PHP_CGI` and

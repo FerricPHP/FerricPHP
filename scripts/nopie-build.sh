@@ -1,0 +1,65 @@
+#!/bin/bash
+# buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# The standard release build: `php` (the multicall binary that is also php-cgi, php-fpm
+# and php-server) and the php-shims beside it as non-PIE executables
+# (`-C relocation-model=static`), then laid out by LLVM BOLT (scripts/bolt-build.sh,
+# trained on the benchmarks) when llvm-bolt is installed.
+#
+# Why non-PIE: BOLT does not rewrite the PIE build correctly (thread-local relocations);
+# by itself it saves little now (19 Dec 2026, eeb64f97: WordPress -0.7% instructions).
+# Why BOLT: the code requests run is packed together, so far fewer instruction fetches
+# miss the caches. Measured 19 Dec 2026 against the plain PIE build, WordPress pages (not
+# trained on): simulated cycles 1633M -> 1596M (-2.3%), first-level instruction-cache
+# misses -15%, CPU time a round 172 -> 165 ms. A profile-guided build (scripts/pgo-build.sh)
+# trained on the benchmarks made WordPress slower (+3.7% simulated cycles, +4.4%
+# instructions) and is opt-in.
+# Cost: the executable's image is not randomised (no ASLR for it).
+#
+# `--target` keeps RUSTFLAGS off build scripts and proc-macros, which must stay
+# position-independent; php-sapi-apache2 (a shared module) is not built here.
+#
+# Usage: scripts/nopie-build.sh [cargo build options, e.g. --profile profiling]
+# Env:   NOPIE_BOLT=0|1  the BOLT step (default: 1 when llvm-bolt is installed; asked for
+#                        with 1, a failed rewrite fails the build, otherwise the binary is
+#                        kept as built). The build before the rewrite is kept as php.nobolt.
+# Output: $CARGO_TARGET_DIR (default target/nopie)/x86_64-unknown-linux-gnu/<profile>/php
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+host=$(rustc -vV | sed -n 's/^host: //p')
+case "$host" in
+    x86_64-*-linux-gnu) ;;
+    *) echo "nopie-build: measured on x86_64 Linux only (host $host)" >&2; exit 2 ;;
+esac
+cd "$root"
+bolt=${NOPIE_BOLT-auto}
+if [ "$bolt" = auto ]; then
+    if [ -n "${BOLT:-}" ] || command -v llvm-bolt-21 >/dev/null || command -v llvm-bolt >/dev/null; then
+        bolt=auto
+    else
+        echo "nopie-build: no llvm-bolt: building without the BOLT step (apt install bolt-21; NOPIE_BOLT=0 silences this)" >&2
+        bolt=0
+    fi
+fi
+relocs=""
+# The relocations kept in the executable, for the rewrite (no code changes).
+[ "$bolt" = 0 ] || relocs=" -C link-arg=-Wl,--emit-relocs"
+dir=${CARGO_TARGET_DIR:-$root/target/nopie}
+RUSTFLAGS="${RUSTFLAGS:-} -C relocation-model=static$relocs" CARGO_TARGET_DIR="$dir" \
+    cargo build --release -p php-cli --target "$host" "$@"
+RUSTFLAGS="-C relocation-model=static" CARGO_TARGET_DIR="$dir" \
+    cargo build --release -p php-shims --target "$host" "$@"
+[ "$bolt" != 0 ] || exit 0
+# The profile directory of the build (`--profile NAME` puts it in <host>/NAME).
+prof=release
+for a in "$@"; do case $a in --profile=*) prof=${a#--profile=} ;; esac; done
+prev=""
+for a in "$@"; do [ "$prev" = --profile ] && prof=$a; prev=$a; done
+out=$dir/$host/$prof
+mv "$out/php" "$out/php.nobolt"
+if ! scripts/bolt-build.sh "$out/php.nobolt" "$out/php"; then
+    mv "$out/php.nobolt" "$out/php"
+    [ "$bolt" = auto ] || exit 2
+    echo "nopie-build: BOLT failed: php kept as built (bolt-build's messages above)" >&2
+fi
