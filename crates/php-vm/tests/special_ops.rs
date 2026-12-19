@@ -694,11 +694,14 @@ bool(false)
 
 #[test]
 fn chr_and_ord_literals_fold_to_constants() {
-    // Only `chr(0..=255)` and one-byte `ord()` literals fold; the rest are
-    // calls, with the range and length deprecations (8.5 and master) and
-    // their strict-mode TypeErrors. A folded argument is sent by
-    // value even after a call argument (`h(g(), chr(65))`), and in write
-    // context the constant behaves like the call's temporary.
+    // Only `chr(0..=255)` and one-byte `ord()` literals fold, and only
+    // where the result is read (`BP_VAR_R`); the rest are calls, with the
+    // range and length deprecations (8.5 and master) and their strict-mode
+    // TypeErrors. Passed to a by-reference parameter the call is compiled
+    // for `BP_VAR_FUNC_ARG` (master, GH-20628) and is not folded: its
+    // result is sent with "Only variables should be passed by reference",
+    // where 8.5 folds it and throws that it "could not be passed by
+    // reference". Expected output from master's zend_compile.c.
     assert_eq!(
         run(
             r#"<?php
@@ -737,9 +740,12 @@ int(65)
 int(0)
 chr(): Argument #1 ($codepoint) must be of type int, string given
 ord(): Argument #1 ($character) must be of type string, int given
-f(): Argument #1 ($x) could not be passed by reference
-h(): Argument #2 ($b) could not be passed by reference
-h(): Argument #2 ($b) could not be passed by reference
+
+Notice: Only variables should be passed by reference in co.php on line 9
+
+Notice: Only variables should be passed by reference in co.php on line 10
+
+Notice: Only variables should be passed by reference in co.php on line 11
 
 Notice: Only variables should be assigned by reference in co.php on line 12
 string(1) "A"
