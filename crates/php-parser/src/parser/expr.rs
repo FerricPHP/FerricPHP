@@ -763,16 +763,16 @@ impl Parser<'_> {
         }
     }
 
-    /// The name `${expr}` gives a variable. A literal is the name itself:
-    /// the grammar's `'$' '{' expr '}'` is the expression, so `${'a'}` is
-    /// the node of `$a` (`ZEND_AST_VAR` of a `ZEND_AST_ZVAL`), a compiled
-    /// variable that `zend_try_compile_cv` names with the literal's string
-    /// value. (A float's needs `precision`, known when the script runs: its
-    /// name stays computed.)
+    /// The name `${expr}` gives a variable. A string literal is the name
+    /// itself: the grammar's `'$' '{' expr '}'` is the expression, so
+    /// `${'a'}` is the node of `$a` (`ZEND_AST_VAR` of a `ZEND_AST_ZVAL`),
+    /// a compiled variable that `zend_try_compile_cv` names with the
+    /// literal. Any other literal's name stays computed: an arrow function
+    /// captures only string names (`find_implicit_binds_recursively`), so
+    /// `fn() => ${5}` reads an unbound `$5`.
     fn braced_var_name(e: Expr) -> VarName {
         match e.kind {
             ExprKind::String(s) => VarName::Name(Ident::new(s, e.span)),
-            ExprKind::Int(i) => VarName::Name(Ident::new(i.to_string().into_bytes(), e.span)),
             _ => VarName::Expr(Box::new(e)),
         }
     }
