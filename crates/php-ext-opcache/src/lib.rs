@@ -1684,6 +1684,17 @@ fn opcache_resolve_hook(vm: &mut Vm, filename: &ZStr) -> Option<ZStr> {
     None
 }
 
+/// `persistent_compile_file`'s key of the primary script: the name the SAPI
+/// opened it by (`file_handle->filename`), when that is not its full path
+/// (`php a.php`). Nothing executes yet, so the key has no parent directory.
+fn primary_script_key(vm: &mut Vm, filename: &ZStr) -> Option<Vec<u8>> {
+    if filename.as_bytes() != vm.script_path.as_bytes() || vm.is_executing() {
+        return None;
+    }
+    let given = vm.primary_script_name.clone()?;
+    accel_make_persistent_key(vm, given.as_bytes()).filter(|k| k.as_slice() != filename.as_bytes())
+}
+
 /// Tries to serve `filename` from SHM (by key or resolved path) or file cache.
 /// Returns `Ok(Some(unit))` on hit, or `Ok(None)` on miss (or hydrate-hit).
 fn lookup_shm_or_file_cache(
@@ -1706,7 +1717,19 @@ fn lookup_shm_or_file_cache(
                     if let Some(key) = accel_make_persistent_key(vm, filename.as_bytes()) {
                         if let Some(script) = shm.find(&key, root_hash) {
                             if !script.corrupted() {
-                                found = Some((script, None));
+                                // An include by a relative name the resolve
+                                // hook did not find, served by its full path:
+                                // that name's key is linked to the entry too
+                                // (`zend_accel_add_key` in
+                                // `persistent_compile_file`).
+                                let pending = ZCG.with(|g| {
+                                    g.borrow_mut()
+                                        .pending_key
+                                        .take()
+                                        .map(|(_, k)| k)
+                                        .filter(|k| *k != key)
+                                });
+                                found = Some((script, pending));
                             }
                         }
                     }
@@ -2019,7 +2042,9 @@ fn opcache_compile_hook(
         }
     }
 
-    let pending_key = ZCG.with(|g| g.borrow_mut().pending_key.take().map(|(_, k)| k));
+    let pending_key = ZCG
+        .with(|g| g.borrow_mut().pending_key.take().map(|(_, k)| k))
+        .or_else(|| primary_script_key(vm, filename));
     let realpath = script_key_path(filename);
     let real_bytes = realpath.as_os_str().as_bytes();
 

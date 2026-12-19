@@ -957,6 +957,9 @@ fn run_request(argv: &[Vec<u8>], optind: usize, req: &Request, cfg: &Config, how
                     } else {
                         php_self.clone()
                     };
+                    if req.script_file.is_some() && php_self != path {
+                        vm.primary_script_name = Some(ZStr::from(php_self.as_slice()));
+                    }
                     execute_script(&mut vm, &src, &path)
                 }
                 Mode::CliDirect => {
@@ -1302,12 +1305,10 @@ mod tests {
     fn version_banner_format() {
         let v = version_banner();
         assert!(v.starts_with(&format!("PHP {} (cli) (built: ", php_vm::PHP_VERSION)));
-        assert!(
-            v.contains(&format!(
-                ") ({})\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v",
-                if cfg!(feature = "zts") { "ZTS" } else { "NTS" }
-            ))
-        );
+        assert!(v.contains(&format!(
+            ") ({})\nCopyright \u{a9} The PHP Group and Contributors\nZend Engine v",
+            if cfg!(feature = "zts") { "ZTS" } else { "NTS" }
+        )));
         // zend_append_version_info(): "    with %s v%s, %s, by %s\n".
         assert!(v.ends_with(&format!(
             ", Copyright \u{a9} Zend by Perforce\n    with Zend OPcache v{}, Copyright \u{a9}, by Zend by Perforce\n",

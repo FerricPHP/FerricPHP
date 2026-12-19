@@ -4683,6 +4683,11 @@ pub struct Vm {
     pub(crate) output_handler_threw: bool,
     /// The main script path.
     pub script_path: ZStr,
+    /// The name the SAPI opened the main script by
+    /// (`primary_file->filename`: the CLI's script argument as typed), when
+    /// it is not [`Self::script_path`] itself; opcache keys the script by
+    /// it too.
+    pub primary_script_name: Option<ZStr>,
     /// `SG(request_info)`: the request as the SAPI describes it.
     pub request_info: php_sapi::RequestInfo,
     /// Command line arguments.

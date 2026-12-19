@@ -314,6 +314,49 @@ echo "s3: sc={$s3['num_cached_scripts']} k={$s3['num_cached_keys']} h={$s3['hits
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A script reached by a relative name is keyed by that name too
+/// (`accel_make_persistent_key`: the name, the cwd, `include_path` and the
+/// including script's directory): the main script run as `php a.php`
+/// (`persistent_compile_file`), a new include (`cache_script_in_shared_memory`),
+/// and a cached script included again by another relative name
+/// (`zend_accel_add_key`). Counts from `/usr/bin/php8.5 -d memory_limit=1G`.
+#[test]
+fn relative_names_add_cache_keys() {
+    let d = temp_dir("keys");
+    std::fs::write(d.join("b.php"), "<?php return 1;").unwrap();
+    std::fs::write(d.join("c.php"), "<?php return 2;").unwrap();
+    std::fs::write(
+        d.join("a.php"),
+        r#"<?php
+function st($l) { $s = opcache_get_status(false)['opcache_statistics']; echo $l, ': keys=', $s['num_cached_keys'], ' scripts=', $s['num_cached_scripts'], "\n"; }
+st('start');
+include './b.php'; st('./b');
+include 'b.php'; st('b');
+include __DIR__ . '/c.php'; st('abs c');
+include 'c.php'; st('c');
+"#,
+    )
+    .unwrap();
+    let out = php_in(
+        &d,
+        &[
+            "-d",
+            "opcache.enable_cli=1",
+            "-d",
+            "opcache.file_update_protection=0",
+            "a.php",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "start: keys=2 scripts=1\n./b: keys=4 scripts=2\nb: keys=5 scripts=2\n\
+         abs c: keys=6 scripts=3\nc: keys=7 scripts=3\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 fn http_get(port: u16, path: &str) -> String {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
