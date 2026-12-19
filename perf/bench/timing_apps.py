@@ -3,10 +3,15 @@ application is requested.
 
 WordPress and MediaWiki, as app-tests/run-all-app-tests.sh fetches them
 (app-tests/apps/), are installed once per run with the reference binary into
-a fresh database. Both then serve the same install with their built-in web
-server (`php -S`, pinned to the same cores as the other inputs); the
-candidate is `php -S` from the same build as the CLI inputs, so the two
-sides differ only in the engine. The pages below are requested one after
+a fresh database. Both then serve the same install, pinned to the same
+cores as the other inputs: C with its built-in web server (`php -S`), ours
+with the `php-server` of the same build as the CLI inputs (`php -S` when
+there is none). `php-server` registers as the FPM SAPI (`fpm-fcgi`, as for
+a script behind nginx and php-fpm), `php -S` as `cli-server`, and an
+application may act on the SAPI: MediaWiki turns path-info URLs off under
+a CGI SAPI, so its links are `/index.php?title=X` on ours and
+`/index.php/X` on C, and load.php's module versions (from its config)
+differ with them. The pages below are requested one after
 another, as one user would. A page's time is the wall-clock time from
 sending the request to the last byte of the answer, the fastest of the
 rounds; the binaries take turns round by round.
@@ -27,8 +32,11 @@ application's object and parser caches, and what `php-server`'s response
 and static-file caches hold - are what separate a page's two timed
 requests: the first request is made before any of them exists for that
 page (first-hit, uncached), the second right after it (second-hit,
-cached). Whatever C answers from a cache, ours answers from its caches too,
-and what re-runs PHP for C re-runs it for ours.
+cached). `php -S` has no response cache: a page whose answer PHP marks
+cacheable (`Cache-Control` public, s-maxage or max-age, as MediaWiki's
+load.php answers are) runs PHP again on C's second request, and on ours
+is answered from the response cache without running PHP (apps/mediawiki/
+load-startup).
 
 Needs app-tests/apps/{wordpress,mediawiki} and wp-cli (fetch them with
 `app-tests/run-all-app-tests.sh --fetch-only wordpress mediawiki`) and a

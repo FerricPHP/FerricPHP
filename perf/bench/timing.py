@@ -20,8 +20,8 @@ wait4) are reported; the verdict is on wall-clock.
 
 Apps (timing_apps.py): what a user waits for. WordPress and MediaWiki pages
 (home, a post, search, feed, REST, the admin screens; an article, its
-history and edit form, special pages, the API, load.php) served by `php -S`
-under each binary, opcache on and production settings for both. Each page is
+history and edit form, special pages, the API, load.php) served by C's
+`php -S` and our php-server, opcache on and production settings for both. Each page is
 requested twice on a freshly started server, and both times are reported:
 the first request (uncached, nothing compiled yet) and the one right after it
 (cached, everything warm), fastest of the rounds per column. Their table has
