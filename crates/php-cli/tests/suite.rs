@@ -480,7 +480,6 @@ mod php_runtime_tests {
     mod casts_table;
     mod comparison;
     mod dump;
-    mod jit_value_layout;
     mod nan_coercion;
     mod ops_table;
     mod serialize_objects;

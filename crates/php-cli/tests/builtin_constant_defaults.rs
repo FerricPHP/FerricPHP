@@ -83,29 +83,15 @@ obj
     );
 }
 
-/// intl functions and methods (`Normalizer::FORM_C`, `IntlDateFormatter::FULL`, `ULOC_ACTUAL_LOCALE`, ...). Expected output: PHP 8.5 (ICU 78).
+/// intl functions and methods (`Normalizer::FORM_C`, `IntlDateFormatter::FULL`, `ULOC_ACTUAL_LOCALE`, ...). Expected output: PHP 8.5 (ICU 78; with ICU 74.2 `IDNA_DEFAULT` is 0, as `idna_default` shows).
 #[test]
 fn intl() {
-    assert_eq!(
-        run(r#"<?php
-$fs = ['normalizer_normalize', 'normalizer_is_normalized', 'normalizer_get_raw_decomposition', 'collator_sort', 'collator_asort', 'datefmt_create', 'datefmt_get_locale', 'numfmt_format', 'numfmt_parse', 'numfmt_get_locale', 'grapheme_extract', 'idn_to_ascii', 'idn_to_utf8', 'intltz_get_display_name', 'transliterator_create', 'transliterator_create_from_rules'];
-$ms = [['Normalizer', 'normalize'], ['Collator', 'sort'], ['IntlChar', 'charName'], ['IntlChar', 'foldCase'], ['IntlChar', 'getPropertyValueName'], ['IntlDateFormatter', '__construct'], ['IntlListFormatter', '__construct'], ['NumberFormatter', 'parse'], ['Transliterator', 'create'], ['IntlTimeZone', 'getDisplayName']];
-$show = function (ReflectionParameter $p, string $w) {
-    if ($p->getName() === "timezone") return;
-    echo "$w ", $p;
-    if ($p->isDefaultValueAvailable()) { echo ' => ', var_export($p->getDefaultValue(), true), ' const=', var_export($p->isDefaultValueConstant(), true); if ($p->isDefaultValueConstant()) echo ' ', $p->getDefaultValueConstantName(); }
-    echo "\n";
-};
-foreach ($fs as $f) foreach ((new ReflectionFunction($f))->getParameters() as $p) $show($p, $f);
-foreach ($ms as [$c, $m]) foreach ((new ReflectionMethod($c, $m))->getParameters() as $p) $show($p, "$c::$m");
-var_dump(Normalizer::normalize("e\u{301}"), normalizer_normalize("e\u{301}", form: Normalizer::FORM_C) === Normalizer::normalize("e\u{301}"));
-var_dump(IntlChar::charName('A'), IntlChar::foldCase('A'), idn_to_ascii('bücher.de'), idn_to_utf8('xn--bcher-kva.de', variant: INTL_IDNA_VARIANT_UTS46));
-$f = new NumberFormatter('en_US', NumberFormatter::DECIMAL); var_dump($f->parse('1,234.5'), $f->format(12.5), $f->getLocale());
-$c = new Collator('en_US'); $a = ['b', 'a', 'C']; $c->sort($a); echo implode(',', $a), "\n";
-$t = Transliterator::create('Latin-ASCII'); var_dump($t->transliterate('ÄÖü'));
-var_dump(grapheme_extract('abcdef', 3), (new IntlDateFormatter('en_US', timezone: 'UTC', pattern: 'yyyy'))->format(0));
-"#),
-        r#"normalizer_normalize Parameter #0 [ <required> string $string ]
+    // `IDNA_DEFAULT` is 0x30 from ICU 76, 0 before (ICU 74.2 here).
+    let icu_major: u32 = run("<?php echo (int) INTL_ICU_VERSION;")
+        .parse()
+        .expect("ICU version");
+    let idna_default = if icu_major < 76 { "0" } else { "48" };
+    let expected = r#"normalizer_normalize Parameter #0 [ <required> string $string ]
 normalizer_normalize Parameter #1 [ <optional> int $form = Normalizer::FORM_C ] => 16 const=true Normalizer::FORM_C
 normalizer_is_normalized Parameter #0 [ <required> string $string ]
 normalizer_is_normalized Parameter #1 [ <optional> int $form = Normalizer::FORM_C ] => 16 const=true Normalizer::FORM_C
@@ -194,17 +180,69 @@ string(3) "AOu"
 string(3) "abc"
 string(4) "1970"
 "#
+        .replace("=> 48 const=true IDNA_DEFAULT", &format!("=> {idna_default} const=true IDNA_DEFAULT"));
+    assert_eq!(
+        run(r#"<?php
+$fs = ['normalizer_normalize', 'normalizer_is_normalized', 'normalizer_get_raw_decomposition', 'collator_sort', 'collator_asort', 'datefmt_create', 'datefmt_get_locale', 'numfmt_format', 'numfmt_parse', 'numfmt_get_locale', 'grapheme_extract', 'idn_to_ascii', 'idn_to_utf8', 'intltz_get_display_name', 'transliterator_create', 'transliterator_create_from_rules'];
+$ms = [['Normalizer', 'normalize'], ['Collator', 'sort'], ['IntlChar', 'charName'], ['IntlChar', 'foldCase'], ['IntlChar', 'getPropertyValueName'], ['IntlDateFormatter', '__construct'], ['IntlListFormatter', '__construct'], ['NumberFormatter', 'parse'], ['Transliterator', 'create'], ['IntlTimeZone', 'getDisplayName']];
+$show = function (ReflectionParameter $p, string $w) {
+    if ($p->getName() === "timezone") return;
+    echo "$w ", $p;
+    if ($p->isDefaultValueAvailable()) { echo ' => ', var_export($p->getDefaultValue(), true), ' const=', var_export($p->isDefaultValueConstant(), true); if ($p->isDefaultValueConstant()) echo ' ', $p->getDefaultValueConstantName(); }
+    echo "\n";
+};
+foreach ($fs as $f) foreach ((new ReflectionFunction($f))->getParameters() as $p) $show($p, $f);
+foreach ($ms as [$c, $m]) foreach ((new ReflectionMethod($c, $m))->getParameters() as $p) $show($p, "$c::$m");
+var_dump(Normalizer::normalize("e\u{301}"), normalizer_normalize("e\u{301}", form: Normalizer::FORM_C) === Normalizer::normalize("e\u{301}"));
+var_dump(IntlChar::charName('A'), IntlChar::foldCase('A'), idn_to_ascii('bücher.de'), idn_to_utf8('xn--bcher-kva.de', variant: INTL_IDNA_VARIANT_UTS46));
+$f = new NumberFormatter('en_US', NumberFormatter::DECIMAL); var_dump($f->parse('1,234.5'), $f->format(12.5), $f->getLocale());
+$c = new Collator('en_US'); $a = ['b', 'a', 'C']; $c->sort($a); echo implode(',', $a), "\n";
+$t = Transliterator::create('Latin-ASCII'); var_dump($t->transliterate('ÄÖü'));
+var_dump(grapheme_extract('abcdef', 3), (new IntlDateFormatter('en_US', timezone: 'UTC', pattern: 'yyyy'))->format(0));
+"#),
+        expected
     );
 }
 
-/// `IDNA_DEFAULT` (ICU's `UIDNA_DEFAULT`, 0x30 since ICU 76) and the omitted `$flags` of `idn_to_ascii()`/`idn_to_utf8()`. Expected output: PHP 8.5 (ICU 78).
-#[test]
-fn idna_default() {
-    assert_eq!(
-        run(r#"<?php
+/// The script of [`idna_default`].
+const IDNA_DEFAULT_SRC: &str = r#"<?php
 var_dump(IDNA_DEFAULT, idn_to_ascii("faß.de"), idn_to_ascii("faß.de", IDNA_DEFAULT), idn_to_ascii("faß.de", 0), idn_to_ascii("faß.de", variant: INTL_IDNA_VARIANT_UTS46), idn_to_utf8("xn--fa-hia.de"), idn_to_ascii("βόλος.com"), idn_to_ascii("a\u{200C}b.de"), idn_to_ascii("a\u{200C}b.de", 0));
 var_dump(idn_to_ascii("faß.de", IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46, $info), $info);
-"#),
+"#;
+
+/// `IDNA_DEFAULT` (ICU's `UIDNA_DEFAULT`, 0x30 since ICU 76) and the omitted `$flags` of `idn_to_ascii()`/`idn_to_utf8()`. Expected output: PHP 8.5 with ICU 78, and with ICU 74.2 (whose `UIDNA_DEFAULT` is 0: transitional processing).
+#[test]
+fn idna_default() {
+    let icu_major: u32 = run("<?php echo (int) INTL_ICU_VERSION;")
+        .parse()
+        .expect("ICU version");
+    if icu_major < 76 {
+        assert_eq!(
+            run(IDNA_DEFAULT_SRC),
+            r#"int(0)
+string(7) "fass.de"
+string(7) "fass.de"
+string(7) "fass.de"
+string(7) "fass.de"
+string(7) "faß.de"
+string(16) "xn--nxasmq6b.com"
+string(5) "ab.de"
+string(5) "ab.de"
+string(7) "fass.de"
+array(3) {
+  ["result"]=>
+  string(7) "fass.de"
+  ["isTransitionalDifferent"]=>
+  bool(true)
+  ["errors"]=>
+  int(0)
+}
+"#
+        );
+        return;
+    }
+    assert_eq!(
+        run(IDNA_DEFAULT_SRC),
         r#"int(48)
 string(13) "xn--fa-hia.de"
 string(13) "xn--fa-hia.de"

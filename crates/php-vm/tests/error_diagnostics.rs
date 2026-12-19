@@ -214,7 +214,9 @@ fn builtin_opcode_result_in_write_context_is_a_compile_error() {
 /// `zend_try_compile_cv` / `zend_compile_simple_var_no_cv`
 /// (`Zend/zend_compile.c`): reading `$http_response_header` is deprecated at
 /// compile time unless the op array assigned it first or took it as a
-/// parameter; a constant variable-variable name always warns.
+/// parameter. A literal `${'http_response_header'}` is the compiled
+/// variable, so writing it silences the read after it, as in C (8.5 and
+/// master print lines 2 and 4 only).
 #[test]
 fn http_response_header_read_is_deprecated_per_op_array() {
     let out = run(r#"<?php
@@ -225,7 +227,7 @@ function e() { ${'http_response_header'} = 1; var_dump(${'http_response_header'}
 echo "done\n";
 "#);
     let msg = "Deprecated: The predefined locally scoped $http_response_header variable is deprecated, call http_get_last_response_headers() instead in t.php on line";
-    assert_eq!(out, format!("\n{msg} 2\n\n{msg} 4\n\n{msg} 5\ndone\n"));
+    assert_eq!(out, format!("\n{msg} 2\n\n{msg} 4\ndone\n"));
 }
 
 /// `SPEC(COMMUTATIVE)` opcodes (`ZEND_MUL`, `ZEND_BW_OR`/`AND`/`XOR`) get
