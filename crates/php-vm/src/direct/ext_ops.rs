@@ -406,7 +406,10 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"intltz_get_gmt", intltz_get_gmt),
     (b"intltz_get_unknown", intltz_get_unknown),
     (b"intltz_get_tz_data_version", intltz_get_tz_data_version),
-    (b"intltz_get_id_for_windows_id", intltz_get_id_for_windows_id),
+    (
+        b"intltz_get_id_for_windows_id",
+        intltz_get_id_for_windows_id,
+    ),
     (b"filter_has_var", filter_has_var),
     (b"iptcparse", iptcparse),
     (b"json_last_error_msg", json_last_error_msg),
@@ -418,7 +421,10 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"addcslashes", super::strings::addcslashes),
     (b"convert_uuencode", super::strings::convert_uuencode),
     (b"unpack", super::text::unpack),
-    (b"array_merge_recursive", super::arrays::array_merge_recursive),
+    (
+        b"array_merge_recursive",
+        super::arrays::array_merge_recursive,
+    ),
     (b"vsprintf", vsprintf),
     (b"sprintf", sprintf),
     (b"get_object_vars", get_object_vars),

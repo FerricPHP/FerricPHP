@@ -624,9 +624,7 @@ impl ResponseCache {
             return Begin::Answer(self.purge(parts, peer, secure));
         }
         let head_only = parts.method == Method::HEAD;
-        if !(head_only || parts.method == Method::GET)
-            || !cacheable_request(&self.cfg, parts)
-        {
+        if !(head_only || parts.method == Method::GET) || !cacheable_request(&self.cfg, parts) {
             return Begin::Bypass;
         }
         let key = cache_key(parts, secure);

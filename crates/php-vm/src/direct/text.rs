@@ -386,9 +386,7 @@ pub(crate) fn unpack(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         b'I' | b'L' | b'V' if s.len() >= 4 => {
             Value::Int(i64::from(u32::from_le_bytes([s[0], s[1], s[2], s[3]])))
         }
-        b'N' if s.len() >= 4 => {
-            Value::Int(i64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]])))
-        }
+        b'N' if s.len() >= 4 => Value::Int(i64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))),
         b'q' | b'Q' | b'P' if s.len() >= 8 => {
             let b = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
             #[allow(clippy::cast_possible_wrap)]

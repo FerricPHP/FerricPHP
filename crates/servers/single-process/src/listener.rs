@@ -377,7 +377,9 @@ mod tests {
             Ok(true)
         );
         assert_eq!(n.max_conns, 1024);
-        assert!(n.option("--max-conns", &mut || Ok("0".to_string())).is_err());
+        assert!(n
+            .option("--max-conns", &mut || Ok("0".to_string()))
+            .is_err());
         assert_eq!(n.option("--other", &mut || Err(String::new())), Ok(false));
     }
 

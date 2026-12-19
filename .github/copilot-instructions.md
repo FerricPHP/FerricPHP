@@ -9,7 +9,7 @@ implementation must be as fast as the C implementation (`/usr/bin/php8.5`) or fa
 
 - `modules/php-src/` is a **READ-ONLY** reference clone of php-src (gitignored; the
   specification this port is written against and the source of the `.phpt` tests). Never edit it.
-- `/usr/bin/php8.5` (PHP 8.5.12) is an oracle for expected behaviour. **Every** invocation of it
+- `/usr/bin/php8.5` (PHP 8.5.13) is an oracle for expected behaviour. **Every** invocation of it
   MUST pass `-d memory_limit=1G` (the system php.ini sets `memory_limit=-1` and an unbounded
   script has OOM-crashed the machine). Where 8.5 and php-src master differ, follow master.
 - Track progress in `FEATURE_GAP.md`: update the `%` column for rows you advance; keep rows at
@@ -140,4 +140,6 @@ Git worktree and branch:
 - MariaDB 10.11 for ext/mysqli tests: db `test`, user `phptest`/`phptest` on 127.0.0.1:3306.
   Set `MYSQL_TEST_HOST=127.0.0.1 MYSQL_TEST_USER=phptest MYSQL_TEST_PASSWD=phptest
   MYSQL_TEST_DB=test`. Start/stop: `sudo systemctl start|stop mariadb`.
-- Apache 2.4 + `apxs` for the mod_php SAPI; keep `apache2` stopped unless testing it.
+- Apache 2.4 + `apxs` for the mod_php SAPI; keep `apache2` stopped unless testing it. php-src's
+  `sapi/apache2handler/tests` skip unless `TEST_APACHE_MODULE=$PWD/target/release/libferricphp_apache2.so`
+  and `TEST_APACHE_MPM=prefork` are set (`run-all-tests.sh` sets both).

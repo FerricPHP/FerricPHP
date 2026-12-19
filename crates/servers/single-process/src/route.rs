@@ -227,7 +227,10 @@ pub fn resolve_with<S: AsRef<str>>(
 /// (`php_cli_server_request_translate_vpath()`).
 pub fn walk(root: &Path, raw_path: &str) -> Request {
     let vpath = normalize_vpath(raw_path.as_bytes());
-    let depth = vpath.split(|&b| b == b'/').filter(|s| !s.is_empty()).count();
+    let depth = vpath
+        .split(|&b| b == b'/')
+        .filter(|s| !s.is_empty())
+        .count();
     let mut request = Request {
         vpath: Some(vpath),
         ..Request::default()
@@ -338,7 +341,9 @@ mod tests {
         // Custom --index-files list overrides the default index.php, index.html order.
         std::fs::write(root.join("blog/home.html"), "home").unwrap();
         assert_eq!(
-            resolve_with(&root, "/blog/", None, &["home.html", "index.html"], |_| false),
+            resolve_with(&root, "/blog/", None, &["home.html", "index.html"], |_| {
+                false
+            }),
             Target::Static(root.join("blog/home.html"))
         );
         let _ = std::fs::remove_dir_all(&root);

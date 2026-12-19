@@ -147,7 +147,9 @@ fn sniff_mime(bytes: &[u8], path_hint: Option<&str>) -> &'static str {
 
 #[allow(clippy::unnecessary_wraps)]
 fn mime_content_type_shim(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let path = a.str_bytes(0).map(|b| String::from_utf8_lossy(b).into_owned());
+    let path = a
+        .str_bytes(0)
+        .map(|b| String::from_utf8_lossy(b).into_owned());
     let Some(path) = path else {
         return Ok(Value::Bool(false));
     };
@@ -163,7 +165,9 @@ fn finfo_ctor_shim(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 #[allow(clippy::unnecessary_wraps)]
 fn finfo_file_shim(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let path = a.str_bytes(0).map(|b| String::from_utf8_lossy(b).into_owned());
+    let path = a
+        .str_bytes(0)
+        .map(|b| String::from_utf8_lossy(b).into_owned());
     let Some(path) = path else {
         return Ok(Value::Bool(false));
     };
@@ -247,7 +251,11 @@ fn nf_set_true_shim(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 #[allow(clippy::unnecessary_wraps)]
 fn nf_get_symbol_shim(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Str(ZStr::from(if a.int(0) == 0 { "." } else { "," })))
+    Ok(Value::Str(ZStr::from(if a.int(0) == 0 {
+        "."
+    } else {
+        ","
+    })))
 }
 
 #[allow(clippy::unnecessary_wraps)]
@@ -385,9 +393,15 @@ impl Extension for WasmIntlCompat {
         m.constant("INTL_IDNA_VARIANT_UTS46", Value::Int(1));
         m.constant("INTL_ICU_VERSION", Value::Str(ZStr::from("74.2-wasm")));
         m.constant("INTL_ICU_DATA_VERSION", Value::Str(ZStr::from("74.2-wasm")));
-        m.function_static("intl_is_failure(int $errorCode): bool", intl_is_failure_shim);
+        m.function_static(
+            "intl_is_failure(int $errorCode): bool",
+            intl_is_failure_shim,
+        );
         m.function_static("intl_get_error_code(): int", intl_get_error_code_shim);
-        m.function_static("intl_get_error_message(): string", intl_get_error_message_shim);
+        m.function_static(
+            "intl_get_error_message(): string",
+            intl_get_error_message_shim,
+        );
         m.function_static(
             "normalizer_normalize(string $string, int $form = 4): string|false",
             normalizer_normalize_shim,

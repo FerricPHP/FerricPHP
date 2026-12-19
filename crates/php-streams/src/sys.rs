@@ -126,7 +126,11 @@ pub fn dtablesize() -> i64 {
     {
         #[allow(clippy::useless_conversion)]
         let n = i64::from(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) });
-        if n > 0 { n } else { 1024 }
+        if n > 0 {
+            n
+        } else {
+            1024
+        }
     }
 }
 

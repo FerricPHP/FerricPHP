@@ -3,7 +3,7 @@
 # non-CLI SAPIs except apache2handler, php-cgi and (owner, 22 Nov 2026) FPM, server-backed
 # DB/protocol clients except
 # mysqli and pdo_mysql (sqlite3/pdo_sqlite are in scope too), ffi,
-# readline, tidy/enchant/com_dotnet/imap, and php-src's internal test-helper extensions.
+# readline, tidy/enchant/com_dotnet, and php-src's internal test-helper extensions.
 # NOTE: opcache IS in scope (previously out of scope; the optimizer/JIT parts are tracked
 # via the baseline instead).
 #
@@ -48,7 +48,6 @@ ext/pdo_firebird
 ext/dba
 ext/ldap
 ext/snmp
-ext/imap
 
 # Niche libraries / Windows-only / interactive
 ext/readline
@@ -66,7 +65,3 @@ sapi/phpdbg
 sapi/embed
 sapi/litespeed
 sapi/fuzzer
-
-
-# we skip windows as we build/test on linux
-tests/output/sapi_windows_

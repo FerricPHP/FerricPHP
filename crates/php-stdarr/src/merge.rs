@@ -5,9 +5,7 @@
 
 use crate::util::{cannot_add_element, copy_elem, deref, not_array_error, Guard};
 use crate::HT_MAX_SIZE;
-use php_runtime::{
-    ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
-};
+use php_runtime::{ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray};
 use php_runtime::{KeyRef, Kind, Owned};
 
 /// Checks that every argument is an array; `first_name` is the declared

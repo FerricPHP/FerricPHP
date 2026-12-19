@@ -1393,11 +1393,7 @@ pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Value]) -> Obj {
 
 /// [`new_object_from_defaults`] with a precomputed `all_plain` flag (true when
 /// every default value is non-refcounted, skipping the per-slot clone loop).
-pub fn new_object_from_defaults_fast(
-    class: Rc<Class>,
-    defaults: &[Value],
-    all_plain: bool,
-) -> Obj {
+pub fn new_object_from_defaults_fast(class: Rc<Class>, defaults: &[Value], all_plain: bool) -> Obj {
     // The exact size classes of `create`, each with its own function.
     macro_rules! exact {
         ($($n:literal)*) => {
@@ -2051,14 +2047,11 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
 /// Like [`new_native_object`], for an unregistered object (handle 0,
 /// [`oflags::UNREGISTERED`]): C PHP's `Closure::call` temporary closure.
 #[must_use]
-pub fn new_unregistered_native_object<T: 'static>(
-    class: Rc<Class>,
-    state: T,
-    has_gc: bool,
-) -> Obj {
+pub fn new_unregistered_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -> Obj {
     debug_assert!(class.props.is_empty());
-    let flags =
-        oflags::UNREGISTERED | oflags::INLINE_NATIVE | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
+    let flags = oflags::UNREGISTERED
+        | oflags::INLINE_NATIVE
+        | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
     let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
         .cast::<Value>()
         .cast_mut();

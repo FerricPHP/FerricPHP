@@ -586,10 +586,7 @@ async fn error_response_async(
     if let (Some(rel), Some(incoming)) = (state.cfg.error_page.as_deref(), incoming) {
         if route::is_php(rel) {
             let file = state.cfg.document_root.join(rel);
-            if tokio::fs::metadata(&file)
-                .await
-                .is_ok_and(|m| m.is_file())
-            {
+            if tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file()) {
                 let target = Target::Script {
                     filename: file,
                     name: format!("/{rel}"),
@@ -711,10 +708,14 @@ async fn handle(
         }
     }
     let Some(path) = route::percent_decode(parts.uri.path()) else {
-        return Ok(
-            error_response_async(&state, &conn, StatusCode::BAD_REQUEST, &parts, Some(incoming))
-                .await,
-        );
+        return Ok(error_response_async(
+            &state,
+            &conn,
+            StatusCode::BAD_REQUEST,
+            &parts,
+            Some(incoming),
+        )
+        .await);
     };
     // With `--router`, resolve as `php -S` does (offloaded to `spawn_blocking`
     // so directory walks never stall the Tokio network thread); otherwise take
@@ -729,9 +730,12 @@ async fn handle(
         match w {
             Some(w) => Some(w),
             None => {
-                return Ok(
-                    error_response_static(&state, StatusCode::INTERNAL_SERVER_ERROR, &parts).await,
-                );
+                return Ok(error_response_static(
+                    &state,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &parts,
+                )
+                .await);
             }
         }
     } else {
@@ -809,12 +813,17 @@ async fn handle(
     }
     Ok(match target {
         Target::BadRequest => {
-            error_response_async(&state, &conn, StatusCode::BAD_REQUEST, &parts, Some(incoming))
-                .await
+            error_response_async(
+                &state,
+                &conn,
+                StatusCode::BAD_REQUEST,
+                &parts,
+                Some(incoming),
+            )
+            .await
         }
         Target::NotFound => {
-            error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, Some(incoming))
-                .await
+            error_response_async(&state, &conn, StatusCode::NOT_FOUND, &parts, Some(incoming)).await
         }
         Target::Static(file) => serve_static(&state, &registry, &parts, &file).await,
         Target::Script { .. } => {
@@ -826,7 +835,9 @@ async fn handle(
             };
             match serve_php(&state, &call, &parts, incoming).await {
                 Some(r) => r,
-                None => error_response_static(&state, StatusCode::INTERNAL_SERVER_ERROR, &parts).await,
+                None => {
+                    error_response_static(&state, StatusCode::INTERNAL_SERVER_ERROR, &parts).await
+                }
             }
         }
     })
@@ -1025,12 +1036,7 @@ async fn serve_static(
 /// capacity with `tx.reserve().await` (bounded by `write_timeout`) BEFORE
 /// issuing each async disk read so a stalled HTTP/2 or TLS client parks zero
 /// `spawn_blocking` threads (`CHANSTARVE-002`).
-fn stream_file(
-    file: std::fs::File,
-    start: u64,
-    len: u64,
-    write_timeout: Duration,
-) -> ChannelBody {
+fn stream_file(file: std::fs::File, start: u64, len: u64, write_timeout: Duration) -> ChannelBody {
     let (tx, rx) = mpsc::channel::<Bytes>(FILE_CHUNKS);
     tokio::spawn(async move {
         let mut file = tokio::fs::File::from_std(file);
@@ -1263,35 +1269,39 @@ async fn serve_php(
     let query = parts.uri.query().unwrap_or_default();
     let idle = Duration::from_secs(state.cfg.body_timeout);
     let total = idle.saturating_mul(4);
-    let (content, body_permit) =
-        match read_body(incoming, state.cfg.max_body, idle, total, &state.body_budget).await {
-            Ok(c) => c,
-            Err(BodyError::TooLarge) => {
-                return Some(
-                    error_response_static(state, StatusCode::PAYLOAD_TOO_LARGE, parts).await,
-                );
-            }
-            Err(BodyError::BudgetExceeded) => {
-                let mut r =
-                    error_response_static(state, StatusCode::SERVICE_UNAVAILABLE, parts).await;
+    let (content, body_permit) = match read_body(
+        incoming,
+        state.cfg.max_body,
+        idle,
+        total,
+        &state.body_budget,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(BodyError::TooLarge) => {
+            return Some(error_response_static(state, StatusCode::PAYLOAD_TOO_LARGE, parts).await);
+        }
+        Err(BodyError::BudgetExceeded) => {
+            let mut r = error_response_static(state, StatusCode::SERVICE_UNAVAILABLE, parts).await;
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            return Some(r);
+        }
+        Err(BodyError::TimedOut) => {
+            let mut r = error_response_static(state, StatusCode::REQUEST_TIMEOUT, parts).await;
+            // The rest of the body is still to come: the connection cannot
+            // serve another request. (HTTP/2 closes the stream instead.)
+            if parts.version <= Version::HTTP_11 {
                 r.headers_mut()
-                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-                return Some(r);
+                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
             }
-            Err(BodyError::TimedOut) => {
-                let mut r = error_response_static(state, StatusCode::REQUEST_TIMEOUT, parts).await;
-                // The rest of the body is still to come: the connection cannot
-                // serve another request. (HTTP/2 closes the stream instead.)
-                if parts.version <= Version::HTTP_11 {
-                    r.headers_mut()
-                        .insert(header::CONNECTION, HeaderValue::from_static("close"));
-                }
-                return Some(r);
-            }
-            Err(BodyError::Failed) => {
-                return Some(error_response_static(state, StatusCode::BAD_REQUEST, parts).await);
-            }
-        };
+            return Some(r);
+        }
+        Err(BodyError::Failed) => {
+            return Some(error_response_static(state, StatusCode::BAD_REQUEST, parts).await);
+        }
+    };
     let facts = RequestFacts {
         method: parts.method.as_str(),
         request_uri,
@@ -1511,8 +1521,7 @@ mod tests {
 
     #[test]
     fn custom_error_page_is_served_from_docroot_via_static_cache() {
-        let root =
-            std::env::temp_dir().join(format!("php-server-errpage-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("php-server-errpage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("404.html"), "<h1>Custom 404</h1>").unwrap();

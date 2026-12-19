@@ -8,7 +8,7 @@ A Rust re-implementation of PHP whose goal is to pass the php-src `.phpt` test s
 and to run as fast as the C implementation or faster (see "Performance").
 `modules/php-src/` is a READ-ONLY reference clone of https://github.com/php/php-src (never edit it; it is gitignored).
 `modules/php-rust/` is a READ-ONLY clone of https://github.com/francescotinti/php-rust — the competing project (phprust.com); for study/comparison only, never edit it, never copy code from it (its license must be respected; use it for measured comparisons and ideas, not code).
-`/usr/bin/php8.5` (the C implementation, PHP 8.5.12) is installed and may be used as an oracle to check expected behaviour. Where 8.5 and php-src master differ, follow master. (The unversioned `/usr/bin/php` is whichever version the system's alternatives select; do not use it as the reference.)
+`/usr/bin/php8.5` (the C implementation, PHP 8.5.13) is installed and may be used as an oracle to check expected behaviour. Where 8.5 and php-src master differ, follow master. (The unversioned `/usr/bin/php` is whichever version the system's alternatives select; do not use it as the reference.)
 
 ## Commands
 
@@ -162,4 +162,4 @@ When coordinating subagents on a large task:
 
 ## Test services
 - MariaDB 10.11 is installed for ext/mysqli tests: database `test`, user `phptest` / password `phptest` on 127.0.0.1:3306 (set `MYSQL_TEST_HOST=127.0.0.1 MYSQL_TEST_USER=phptest MYSQL_TEST_PASSWD=phptest MYSQL_TEST_DB=test` when running those tests, e.g. via the runner's `--env`). Start/stop with `sudo systemctl start|stop mariadb`.
-- Apache 2.4 + apache2-dev (`apxs`) are installed for the mod_php SAPI; keep `apache2` stopped unless testing it.
+- Apache 2.4 + apache2-dev (`apxs`) are installed for the mod_php SAPI; keep `apache2` stopped unless testing it. php-src's `sapi/apache2handler/tests` start a private httpd each and skip unless they find the module: set `TEST_APACHE_MODULE=$PWD/target/release/libferricphp_apache2.so` (or the `target/debug` one) and `TEST_APACHE_MPM=prefork` (through the runner's `--env`, or exported); `run-all-tests.sh` sets both.

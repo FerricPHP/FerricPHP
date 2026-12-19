@@ -461,8 +461,7 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn ensure_self_signed_generates_when_missing_and_reuses_when_present() {
-        let dir =
-            std::env::temp_dir().join(format!("php-server-secure-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("php-server-secure-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));

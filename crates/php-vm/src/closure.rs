@@ -125,7 +125,9 @@ pub(crate) fn closure_call_is_own(o: &Obj, this: Option<&Obj>, scope: Option<&Rc
 ///
 /// The caller must keep `o` alive for as long as the returned `*const OpArray`
 /// is dereferenced.
-pub(crate) fn closure_fast_call(o: &Obj) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
+pub(crate) fn closure_fast_call(
+    o: &Obj,
+) -> Option<(*const crate::zend_execute::OpArray, u64, bool)> {
     let data = object::data(o);
     if data.class.internal != crate::class::InternalKind::Closure {
         return None;
@@ -1134,7 +1136,11 @@ fn closure_invoke(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut args = Vec::with_capacity(a.values.len());
     let mut named = std::mem::take(&mut a.named);
-    for (i, v) in std::mem::take(&mut a.values).into_vec().into_iter().enumerate() {
+    for (i, v) in std::mem::take(&mut a.values)
+        .into_vec()
+        .into_iter()
+        .enumerate()
+    {
         if !a.passed.get(i).copied().unwrap_or(true) {
             continue;
         }

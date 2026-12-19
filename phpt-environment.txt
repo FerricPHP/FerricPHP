@@ -1,6 +1,6 @@
 # Host-environment PHPT failures (paths relative to modules/php-src).
 # Owner decision of 6 Nov 2026: PHPT failures caused only by the host environment (where C PHP
-# `/usr/bin/php8.5` 8.5.12 fails them identically on this machine for
+# `/usr/bin/php8.5` 8.5.13 fails them identically on this machine for
 # host library or service reasons) count as PASS in our pass rates and reports, not as failures
 # or baseline entries.
 #
@@ -21,12 +21,12 @@ ext/gd/tests/createfromstring-overflow.phpt
 # The local test database service is MariaDB 10.11 (127.0.0.1:3306), where `JSON` is an alias for
 # `LONGTEXT` rather than a native MySQL JSON column type. The server's column metadata reports field
 # type 252 (`MYSQLI_TYPE_BLOB`) instead of 245 (`MYSQLI_TYPE_JSON`), so `/usr/bin/php8.5 -d memory_limit=1G`
-# (8.5.12) fails this test identically with:
+# (8.5.13, checked 19 Dec 2026) fails this test identically with:
 #   [006] Expecting 245 for JSON got code 252 for BLOB
 ext/mysqli/tests/mysqli_fetch_field_types.phpt
 
-# MariaDB 10.11 differs from MySQL here; C PHP 8.5 fails these identically
-# against this server (checked 10 Nov 2026):
+# MariaDB 10.11 differs from MySQL here; C PHP 8.5.13 fails these identically
+# against this server (checked 19 Dec 2026):
 # - JSON is a LONGTEXT alias, sent as BLOB (no JSON native type in getColumnMeta)
 ext/pdo_mysql/tests/gh20122.phpt
 # - a nonexistent user gets error 1698 instead of 1045
@@ -35,10 +35,3 @@ ext/pdo_mysql/tests/pdo_mysql___construct.phpt
 ext/pdo_mysql/tests/pdo_mysql_prepare_native_clear_error.phpt
 # - the 33-character MariaDB version string overflows the test's VARCHAR(25)
 ext/pdo_mysql/tests/pdo_mysql_stmt_nextrowset.phpt
-# MariaDB 11 on this host (6 Dec 2026): `/usr/bin/php8.5 -d memory_limit=1G` (8.5.12) fails these
-# identically:
-# - utf8mb4's connection collation after mysqli_change_user() is utf8mb4_general_ci, not the
-#   server's utf8mb4_uca1400_ai_ci the test expects ("[015] Expecting collation ...")
-ext/mysqli/tests/mysqli_change_user_set_names.phpt
-# - mysqli_info($link) and $mysqli->info differ right after connecting (AssertionError at line 198)
-ext/mysqli/tests/mysqli_class_mysqli_interface.phpt

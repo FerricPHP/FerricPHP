@@ -225,7 +225,10 @@ fn pack_response(
     body: &[u8],
 ) -> *mut u8 {
     let mut meta = HashTable::with_capacity(6);
-    meta.insert(ArrayKey::Str(ZStr::from("status")), Value::Int(i64::from(status)));
+    meta.insert(
+        ArrayKey::Str(ZStr::from("status")),
+        Value::Int(i64::from(status)),
+    );
     let mut hdr_rows = Vec::with_capacity(headers.len());
     for (k, v) in headers {
         let pair = ZArray::from_list_sized(
@@ -343,7 +346,10 @@ fn run_http_request(req_json: &[u8], body: &[u8]) -> *mut u8 {
         env_vars.push((b"PATH_INFO".to_vec(), path_info.as_bytes().to_vec()));
     }
     if !body.is_empty() {
-        env_vars.push((b"CONTENT_LENGTH".to_vec(), body.len().to_string().into_bytes()));
+        env_vars.push((
+            b"CONTENT_LENGTH".to_vec(),
+            body.len().to_string().into_bytes(),
+        ));
     }
 
     let mut req = Request {

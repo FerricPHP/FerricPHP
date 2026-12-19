@@ -269,7 +269,9 @@ impl Vm {
                                     e.lazy.borrow().as_ref().is_some_and(|i| {
                                         i.proxy
                                             && i.initialized
-                                            && i.instance.as_ref().is_some_and(|x| Obj::ptr_eq(x, o))
+                                            && i.instance
+                                                .as_ref()
+                                                .is_some_and(|x| Obj::ptr_eq(x, o))
                                     })
                                 })
                         })
@@ -522,7 +524,8 @@ impl Vm {
         let scope_ref = scope_ptr.map(|p| unsafe { &*p });
         let found = if cls.prop_map.is_empty()
             && (cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
-                || scope_ref.is_none_or(|s| std::ptr::eq(s, Rc::as_ptr(cls)) || s.prop_map.is_empty()))
+                || scope_ref
+                    .is_none_or(|s| std::ptr::eq(s, Rc::as_ptr(cls)) || s.prop_map.is_empty()))
         {
             PropLookup::NotFound
         } else {
@@ -1343,7 +1346,8 @@ impl Vm {
         let scope_ref = scope_ptr.map(|p| unsafe { &*p });
         let found = if cls.prop_map.is_empty()
             && (cls.flags & cflags::HAS_ANCESTOR_PRIVATE == 0
-                || scope_ref.is_none_or(|s| std::ptr::eq(s, Rc::as_ptr(cls)) || s.prop_map.is_empty()))
+                || scope_ref
+                    .is_none_or(|s| std::ptr::eq(s, Rc::as_ptr(cls)) || s.prop_map.is_empty()))
         {
             PropLookup::NotFound
         } else {

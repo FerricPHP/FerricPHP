@@ -48,7 +48,11 @@ static ESC_PLAIN: [bool; 256] = {
     let mut t = [false; 256];
     let mut i = 0;
     while i < 256 {
-        t[i] = i < 0x20 || i >= 0x80 || i == b'"' as usize || i == b'\\' as usize || i == b'/' as usize;
+        t[i] = i < 0x20
+            || i >= 0x80
+            || i == b'"' as usize
+            || i == b'\\' as usize
+            || i == b'/' as usize;
         i += 1;
     }
     t
@@ -87,7 +91,11 @@ static ESC_UTF8_SLASH: [bool; 256] = {
     let mut t = [false; 256];
     let mut i = 0;
     while i < 256 {
-        t[i] = i < 0x20 || i == b'"' as usize || i == b'\\' as usize || i == b'/' as usize || i == 0xE2;
+        t[i] = i < 0x20
+            || i == b'"' as usize
+            || i == b'\\' as usize
+            || i == b'/' as usize
+            || i == 0xE2;
         i += 1;
     }
     t

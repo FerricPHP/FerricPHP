@@ -458,12 +458,18 @@ fn direct_has_var(ty: i64, name: &[u8]) -> Option<bool> {
         let borrow = i.borrow();
         let inputs = borrow.as_ref()?;
         match ty {
-            php_filter::constants::INPUT_POST => {
-                Some(inputs.post.as_ref().is_some_and(|s| s.get_str(name).is_some()))
-            }
-            php_filter::constants::INPUT_GET => {
-                Some(inputs.get.as_ref().is_some_and(|s| s.get_str(name).is_some()))
-            }
+            php_filter::constants::INPUT_POST => Some(
+                inputs
+                    .post
+                    .as_ref()
+                    .is_some_and(|s| s.get_str(name).is_some()),
+            ),
+            php_filter::constants::INPUT_GET => Some(
+                inputs
+                    .get
+                    .as_ref()
+                    .is_some_and(|s| s.get_str(name).is_some()),
+            ),
             php_filter::constants::INPUT_COOKIE => Some(
                 inputs
                     .cookie

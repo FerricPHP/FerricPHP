@@ -272,9 +272,7 @@ impl Config {
                 "--error-page" => {
                     let v = value(&arg)?;
                     let trimmed = v.trim_start_matches('/');
-                    if trimmed.is_empty()
-                        || crate::route::clean_relative(trimmed).is_none()
-                    {
+                    if trimmed.is_empty() || crate::route::clean_relative(trimmed).is_none() {
                         return Err(format!("invalid {arg}: {v}"));
                     }
                     cfg.error_page = Some(trimmed.to_string());

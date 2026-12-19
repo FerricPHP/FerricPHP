@@ -2,7 +2,7 @@
 
 **FerricPHP** (formerly `buzzs-rust-php-project`) is an independent, from-scratch re-implementation of PHP 8.5+ in Rust whose goal is 100% `php-src` `.phpt` conformance and runtime performance matching or beating the classic C implementation.
 
-- **Conformance:** **22,161 / 22,161** in-scope `php-src` `.phpt` tests passing (**0 failures, 0 warnings**), plus **5,629** Rust workspace unit/integration tests across 218 binaries — recorded in [18-DEC-2026.full-test-run.log](18-DEC-2026.full-test-run.log).
+- **Conformance:** **22,493 / 22,493** in-scope `php-src` `.phpt` tests passing (**0 failures, 0 warnings**), plus **5,727** Rust workspace unit/integration tests across 219 binaries — recorded in [19-DEC-2026.full-test-run.log](19-DEC-2026.full-test-run.log).
 - **Script speed (no JIT):** **0.978× C PHP 8.5.13** total wall & CPU time across 291 benchmarks (`perf/bench/timing.py`, 243/291 within `1.10×` C) using a pure C-layout bytecode interpreter with zero JIT.
 - **Real applications (25 WordPress & MediaWiki pages):** **1.30× C** first request (**1.12×** vs C without JIT) and **1.75× C** cached repeat against C PHP 8.5.13 with JIT enabled (`apps/wordpress/home` at **0.37× / 0.99× C**).
 - **WebAssembly:** compiles to `site/wasm/ferricphp.wasm` (with bundled SQLite3, PCRE2, libxml2/DOM/HTML5, Oniguruma, zlib, and OPcache) powering live client-side WordPress, MediaWiki, `phpinfo()`, and a PHP Playground in `site/try.html`.
@@ -218,21 +218,21 @@ the profile again.
 
 `modules/php-src/` is a READ-ONLY copy of https://github.com/php/php-src — the specification
 this port is written against, and the source of the `.phpt` tests. Only the test directories
-are kept (`tests/`, `Zend/tests/`, `ext/**/tests/`, `sapi/**/tests/`: 23,792 `.phpt` files,
-against 237 MB for a full clone), and it is gitignored. Fetch it with
+are kept (`tests/`, `Zend/tests/`, `ext/**/tests/`, `sapi/**/tests/`, and the one `.phpt` that
+sits beside its extension's sources, `ext/**/*.phpt`: 24,382 `.phpt` files, against 237 MB for
+a full clone), and it is gitignored. Fetch it with
 
 ```sh
 scripts/fetch-phpt-tests.sh
 ```
 
 The tests are under the PHP License 3.01. The script pins the revision the conformance numbers
-are measured against — `cb90f9a2377` (php-src master of 22 Nov 2026; until 22 Nov
-`0c7255dc521` of 2 Nov, against which the numbers below were measured) — because
+are measured against — `f94e9ce7460` (php-src master of 18 Dec 2026) — because
 `phpt-baseline.txt` and the pass rate are only meaningful for one php-src revision;
 `scripts/fetch-phpt-tests.sh --verify` checks an existing checkout against that pin. Moving to
 a newer php-src means editing the pin and re-baselining.
 
-`/usr/bin/php8.5` (PHP 8.5.12) is used as an oracle by the library test suites. Where 8.5 and php-src master differ, the port follows master.
+`/usr/bin/php8.5` (PHP 8.5.13) is used as an oracle by the library test suites. Where 8.5 and php-src master differ, the port follows master.
 
 ## License
 

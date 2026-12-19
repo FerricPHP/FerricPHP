@@ -598,8 +598,8 @@ fn strtr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 if !fits(zstr_size(grown)) {
                     return None;
                 }
-                let out_cap = grown
-                    .saturating_sub(count.saturating_mul(key.len().saturating_sub(val.len())));
+                let out_cap =
+                    grown.saturating_sub(count.saturating_mul(key.len().saturating_sub(val.len())));
                 let mut out = Vec::with_capacity(out_cap);
                 let mut p = 0;
                 while let Some(r) = search::memnstr(&hay[p..], key) {
@@ -971,7 +971,11 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if limit == i64::MAX && hay.len() <= 4096 {
         // Conservative upper bound: at most `hay.len() + 1` empty elements.
         let max_pieces = hay.len() + 1;
-        if fits(max_pieces.saturating_mul(ELEM_EMPTY).saturating_add(hay.len())) {
+        if fits(
+            max_pieces
+                .saturating_mul(ELEM_EMPTY)
+                .saturating_add(hay.len()),
+        ) {
             let mut out = php_runtime::HashTable::with_capacity_packed(8);
             let mut all_leaf = true;
             if sb.len() == 1 {

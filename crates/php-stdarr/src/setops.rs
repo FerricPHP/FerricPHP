@@ -937,7 +937,8 @@ pub fn array_intersect_plain(args: &[&Value]) -> Option<ZArray> {
                         let Kind::Array(a) = o.kind() else {
                             return false;
                         };
-                        a.values().any(|ov| matches!(ov.kind(), Kind::Int(oi) if oi == i))
+                        a.values()
+                            .any(|ov| matches!(ov.kind(), Kind::Int(oi) if oi == i))
                     });
                     if !keep {
                         match k.kind() {
@@ -973,7 +974,8 @@ pub fn array_intersect_plain(args: &[&Value]) -> Option<ZArray> {
                         let Kind::Array(a) = o.kind() else {
                             return false;
                         };
-                        a.values().any(|ov| matches!(ov.kind(), Kind::Str(os) if os == s))
+                        a.values()
+                            .any(|ov| matches!(ov.kind(), Kind::Str(os) if os == s))
                     });
                     if !keep {
                         match k.kind() {

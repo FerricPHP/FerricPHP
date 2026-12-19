@@ -1126,9 +1126,12 @@ impl StaticCache {
             return None;
         }
         let mut data = Vec::with_capacity(usize::try_from(fmeta.len()).unwrap_or(0));
-        tokio::io::AsyncReadExt::read_to_end(&mut tokio::io::AsyncReadExt::take(file, cap.saturating_add(1)), &mut data)
-            .await
-            .ok()?;
+        tokio::io::AsyncReadExt::read_to_end(
+            &mut tokio::io::AsyncReadExt::take(file, cap.saturating_add(1)),
+            &mut data,
+        )
+        .await
+        .ok()?;
         if (data.len() as u64) > cap {
             return None;
         }

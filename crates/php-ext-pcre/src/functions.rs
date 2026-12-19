@@ -1182,9 +1182,7 @@ fn preg_quote(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let delim = a.values.get(1).and_then(Value::as_str).map(ZStr::as_bytes);
         return Ok(Value::Str(
             match php_pcre::quoted_len(s.as_bytes(), delim) {
-                Some(len) => {
-                    ZStr::build(len, |out| php_pcre::quote_into(s.as_bytes(), delim, out))
-                }
+                Some(len) => ZStr::build(len, |out| php_pcre::quote_into(s.as_bytes(), delim, out)),
                 None => s,
             },
         ));

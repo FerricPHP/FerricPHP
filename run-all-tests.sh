@@ -117,6 +117,10 @@ main() {
     export MYSQL_TEST_HOST=127.0.0.1 MYSQL_TEST_USER=phptest MYSQL_TEST_PASSWD=phptest MYSQL_TEST_DB=test
     export PDO_MYSQL_TEST_DSN='mysql:host=127.0.0.1;dbname=test' PDO_MYSQL_TEST_USER=phptest \
         PDO_MYSQL_TEST_PASS=phptest PDO_MYSQL_TEST_HOST=127.0.0.1 PDO_MYSQL_TEST_DB=test
+    # Names read by sapi/apache2handler (tests/tester.inc): the module PHASE 1
+    # builds, loaded into a private httpd per test. Without them those tests
+    # skip. prefork, because the module refuses a threaded MPM by default.
+    export TEST_APACHE_MODULE="$PWD/target/release/libferricphp_apache2.so" TEST_APACHE_MPM=prefork
     # LANGUAGE overrides LC_ALL in gettext and fails ext/gettext under any PHP.
     unset LANGUAGE
 

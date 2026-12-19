@@ -744,14 +744,8 @@ mod tests {
             parse_http_date("Sun Nov 6 08:49:37 999999999999999999"),
             None
         );
-        assert_eq!(
-            parse_http_date("Sunday, -6-Nov-94 08:49:37 GMT"),
-            None
-        );
-        assert_eq!(
-            parse_http_date("Sunday, 06-Nov--1 08:49:37 GMT"),
-            None
-        );
+        assert_eq!(parse_http_date("Sunday, -6-Nov-94 08:49:37 GMT"), None);
+        assert_eq!(parse_http_date("Sunday, 06-Nov--1 08:49:37 GMT"), None);
         // Direct helper calls on extreme values also return None safely.
         assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
         assert_eq!(days_from_civil(i64::MAX, 12, 31), None);

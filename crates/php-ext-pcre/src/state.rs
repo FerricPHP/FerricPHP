@@ -363,14 +363,8 @@ mod tests {
         assert!(
             matches!(m.get_int(1).map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"bbb")
         );
-        let r = crate::functions::match_in_place(
-            &pattern,
-            &ZStr::from("zzz"),
-            false,
-            0,
-            0,
-            &mut slot,
-        );
+        let r =
+            crate::functions::match_in_place(&pattern, &ZStr::from("zzz"), false, 0, 0, &mut slot);
         assert!(r.as_ref().and_then(Value::as_int) == Some(0), "{r:?}");
         assert!(matches!(slot.kind(), Kind::Array(m) if m.is_empty()));
         let r = crate::functions::match_in_place(&pattern, &subject, true, 0, 0, &mut slot);

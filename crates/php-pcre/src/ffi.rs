@@ -457,7 +457,8 @@ impl MatchData {
         let wanted = pairs.max(MIN_POOLED_PAIRS);
         let req = u32::try_from(wanted).unwrap_or(u32::MAX);
         // SAFETY: NULL general context → malloc.
-        let ptr = NonNull::new(unsafe { sys::pcre2_match_data_create_8(req, std::ptr::null_mut()) })?;
+        let ptr =
+            NonNull::new(unsafe { sys::pcre2_match_data_create_8(req, std::ptr::null_mut()) })?;
         // SAFETY: ptr is valid match data.
         let capacity = unsafe { sys::pcre2_get_ovector_count_8(ptr.as_ptr()) } as usize;
         if capacity < pairs {

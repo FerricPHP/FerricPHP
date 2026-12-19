@@ -263,7 +263,10 @@ impl<'a> Scanner<'a> {
     #[cold]
     pub(crate) fn column(&self) -> u64 {
         let prefix = &self.input[..self.token];
-        let start = prefix.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let start = prefix
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1);
         let n = prefix[start..]
             .iter()
             .filter(|&&b| b & 0xC0 != 0x80)
@@ -273,8 +276,7 @@ impl<'a> Scanner<'a> {
 
     /// `php_json_scan`: returns the next token.
     pub(crate) fn scan(&mut self) -> Token {
-        const WS_MASK: u64 =
-            (1u64 << b' ') | (1u64 << b'\t') | (1u64 << b'\r') | (1u64 << b'\n');
+        const WS_MASK: u64 = (1u64 << b' ') | (1u64 << b'\t') | (1u64 << b'\r') | (1u64 << b'\n');
         let s = self.input;
         let len = s.len();
         let mut p = self.cursor;
@@ -444,9 +446,8 @@ impl<'a> Scanner<'a> {
         // Fast path: pure ASCII unescaped string (`0x20..=0x7F`, no `"` or `\`).
         while p + 8 <= len {
             // SAFETY: `p + 8 <= len`, unaligned load from input slice.
-            let w = u64::from_ne_bytes(unsafe {
-                s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned()
-            });
+            let w =
+                u64::from_ne_bytes(unsafe { s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned() });
             let hi = w & 0x8080_8080_8080_8080;
             let ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & 0x8080_8080_8080_8080;
             let q = w ^ 0x2222_2222_2222_2222;

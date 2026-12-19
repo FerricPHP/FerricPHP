@@ -369,7 +369,9 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
             let keep = match cb.as_deref_mut() {
                 Some(cb) => {
                     let r = match mode {
-                        ARRAY_FILTER_USE_KEY => cb.call_slice(ctx, &mut [Value::Int(i64::from(pos))])?,
+                        ARRAY_FILTER_USE_KEY => {
+                            cb.call_slice(ctx, &mut [Value::Int(i64::from(pos))])?
+                        }
                         ARRAY_FILTER_USE_BOTH => {
                             cb.call_slice(ctx, &mut [clone_val(v), Value::Int(i64::from(pos))])?
                         }
