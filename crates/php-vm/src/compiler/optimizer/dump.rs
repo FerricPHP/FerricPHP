@@ -36,6 +36,9 @@ use std::rc::Rc;
 pub const DUMP_BEFORE_OPTIMIZER: i64 = 1 << 16;
 /// `ZEND_DUMP_AFTER_OPTIMIZER`.
 pub const DUMP_AFTER_OPTIMIZER: i64 = 1 << 17;
+/// `ZEND_DUMP_LINE_NUMBERS_PASSTHRU`: the "before optimizer" dump starts
+/// each opline with its line (`ZEND_DUMP_LINE_NUMBERS`).
+pub const DUMP_LINE_NUMBERS_PASSTHRU: i64 = 1 << 30;
 
 /// One op array to dump.
 struct Entry {
@@ -337,6 +340,94 @@ fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
     }
 }
 
+/// The op array as `zend_compile` left it, which `zend_optimize` dumps
+/// "before optimizer": every opline with the temporaries `zend_compile`
+/// numbered, and the live ranges and exception table of `pass_two`.
+fn finish_raw(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
+    let lower_zend::Lowered { mut lines, first_z } =
+        lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res);
+    passes::resolve_labels(&mut lines, &first_z);
+    let ncv = u32::try_from(cv_names_of(&e.func).len()).unwrap_or(0);
+    let at = |l: u32| -> u32 {
+        first_z
+            .get(l as usize)
+            .or_else(|| first_z.last())
+            .copied()
+            .unwrap_or(0)
+    };
+    let oa = e.func.code.zend.get();
+    if let Some(oa) = oa {
+        // `INIT_FCALL`'s `op1.num` is the frame size `zend_compile` gave it
+        // (`zend_vm_calc_used_stack`), not the adjusted one.
+        for (i, o) in oa.block.ops().iter().enumerate() {
+            if o.opcode != crate::zend_op::op::INIT_FCALL {
+                continue;
+            }
+            let zi = first_z.get(i).copied().unwrap_or(u32::MAX) as usize;
+            if let Some(l) = lines.get_mut(zi).filter(|l| l.op == "INIT_FCALL") {
+                l.stack = None;
+                l.op1 = Z::Num(o.op1);
+            }
+        }
+    }
+    // A temporary prints as its result does (`IS_VAR` or `IS_TMP_VAR`).
+    let mut is_var: HashMap<u32, bool> = HashMap::new();
+    for l in &lines {
+        if let Some(t) = l.res.tmp() {
+            is_var.insert(t, l.res_var);
+        }
+    }
+    for l in &mut lines {
+        if let Some(&v) = l.op1.tmp().and_then(|t| is_var.get(&t)) {
+            l.op1_var = v;
+        }
+        if let Some(&v) = l.op2.tmp().and_then(|t| is_var.get(&t)) {
+            l.op2_var = v;
+        }
+    }
+    let live = oa.map_or_else(Vec::new, |oa| {
+        oa.live_range
+            .iter()
+            .map(|r| passes::LiveRange {
+                var: crate::zend_op::ex_var_to_num(r.var & !crate::zend_opcode::ZEND_LIVE_MASK)
+                    .saturating_sub(oa.last_var),
+                kind: match r.var & crate::zend_opcode::ZEND_LIVE_MASK {
+                    crate::zend_opcode::ZEND_LIVE_LOOP => "loop",
+                    crate::zend_opcode::ZEND_LIVE_SILENCE => "silence",
+                    crate::zend_opcode::ZEND_LIVE_ROPE => "rope",
+                    crate::zend_opcode::ZEND_LIVE_NEW => "new",
+                    _ => "tmp/var",
+                },
+                start: at(r.start),
+                end: at(r.end),
+            })
+            .collect()
+    });
+    let exc = oa.map_or_else(Vec::new, |oa| {
+        oa.try_catch
+            .iter()
+            .map(|tc| {
+                let opt = |op: u32| (op != 0).then(|| at(op));
+                [
+                    Some(at(tc.try_op)),
+                    opt(tc.catch_op),
+                    opt(tc.finally_op),
+                    opt(tc.finally_end),
+                ]
+            })
+            .collect()
+    });
+    let num_args = u32::try_from(e.func.params.iter().filter(|p| !p.variadic).count()).unwrap_or(0);
+    Done {
+        lines,
+        kept: (0..ncv).collect(),
+        tmps: oa.map_or(0, |oa| oa.t),
+        live,
+        num_args,
+        exc,
+    }
+}
+
 /// `%g` of C's printf.
 fn fmt_g(f: f64) -> String {
     if f.is_nan() {
@@ -467,6 +558,53 @@ fn write_cv(out: &mut Vec<u8>, c: u32, d: &Done, names: &[php_runtime::ZStr]) {
     out.push(b')');
 }
 
+/// `zend_get_opcode_flags` of the opcode `name` (without its `ZEND_`).
+fn opcode_flags(name: &str) -> u32 {
+    crate::zend_op::OPCODE_NAMES
+        .iter()
+        .position(|n| n.and_then(|n| n.strip_prefix("ZEND_")) == Some(name))
+        .and_then(|i| crate::zend_op::OPCODE_FLAGS.get(i).copied())
+        .unwrap_or(0)
+}
+
+/// What `zend_dump_unused_op` prints for an unused operand whatever number
+/// it holds, given the operand's `ZEND_VM_OP_*` flags.
+fn write_unused(out: &mut Vec<u8>, op_flags: u32) {
+    use crate::zend_op::{
+        ZEND_VM_OP_CONSTRUCTOR, ZEND_VM_OP_MASK, ZEND_VM_OP_NEXT, ZEND_VM_OP_THIS,
+    };
+    match op_flags & ZEND_VM_OP_MASK {
+        ZEND_VM_OP_THIS => out.extend_from_slice(b" THIS"),
+        ZEND_VM_OP_NEXT => out.extend_from_slice(b" NEXT"),
+        ZEND_VM_OP_CONSTRUCTOR => out.extend_from_slice(b" CONSTRUCTOR"),
+        _ => {}
+    }
+}
+
+/// `zend_dump_op`'s text of a `ZEND_VM_EXT_TYPE_MASK` `extended_value`
+/// (`TYPE_CHECK`'s `MAY_BE_*` mask).
+fn write_type_mask(out: &mut Vec<u8>, mask: u32) {
+    use passes::ty;
+    let text: &[u8] = match mask {
+        ty::NULL => b" (null)",
+        ty::FALSE => b" (false)",
+        ty::TRUE => b" (true)",
+        ty::LONG => b" (long)",
+        ty::DOUBLE => b" (double)",
+        ty::STRING => b" (string)",
+        ty::ARRAY => b" (array)",
+        ty::OBJECT => b" (object)",
+        ty::RESOURCE => b" (resource)",
+        ty::BOOL => b" (bool)",
+        _ => {
+            out.extend_from_slice(b" TYPE");
+            ssa::write_type(out, mask, None);
+            return;
+        }
+    };
+    out.extend_from_slice(text);
+}
+
 /// `zend_vm_calc_used_stack` after `zend_adjust_fcall_stack_size`.
 fn stack_size(s: StackOf, done: &[Done]) -> u32 {
     const FRAME_SLOTS: u32 = 5;
@@ -479,7 +617,32 @@ fn stack_size(s: StackOf, done: &[Done]) -> u32 {
     }
 }
 
-fn write_entry(out: &mut Vec<u8>, e: &Entry, d: &Done, done: &[Done], msg: &str, line_end: u32) {
+/// How [`write_entry`] prints an op array.
+#[derive(Clone, Copy)]
+struct Style<'a> {
+    /// The pass the dump precedes or follows (`"after optimizer"`).
+    msg: &'a str,
+    /// `ZEND_DUMP_LINE_NUMBERS`: each opline starts with its line.
+    line_numbers: bool,
+    /// The op array has a `zend_func_info`, the call graph's, with nothing
+    /// inferred yet: `zend_dump_op_array` prints its return type and
+    /// range.
+    return_info: bool,
+}
+
+/// `; return` of a `zend_func_info` nothing was inferred for
+/// (`zend_dump_type_info` of no type, `zend_dump_range` of a zeroed range).
+const NO_RETURN_INFO: &[u8] = b"     ; return  [] RANGE[0..0]\n";
+
+fn write_entry(
+    out: &mut Vec<u8>,
+    e: &Entry,
+    d: &Done,
+    done: &[Done],
+    style: Style<'_>,
+    line_end: u32,
+) {
+    let msg = style.msg;
     let names = cv_names_of(&e.func);
     out.push(b'\n');
     out.extend_from_slice(&e.name);
@@ -501,8 +664,14 @@ fn write_entry(out: &mut Vec<u8>, e: &Entry, d: &Done, done: &[Done], msg: &str,
         (e.func.line_start, e.func.line_end)
     };
     out.extend_from_slice(format!(":{start}-{end}\n").as_bytes());
+    if style.return_info {
+        out.extend_from_slice(NO_RETURN_INFO);
+    }
     let last_var = u32::try_from(d.kept.len()).unwrap_or(0);
     for (i, l) in d.lines.iter().enumerate() {
+        if style.line_numbers {
+            out.extend_from_slice(format!("L{:04} ", l.lineno).as_bytes());
+        }
         out.extend_from_slice(format!("{i:04} ").as_bytes());
         match &l.res {
             Z::Cv(c) => {
@@ -515,18 +684,31 @@ fn write_entry(out: &mut Vec<u8>, e: &Entry, d: &Done, done: &[Done], msg: &str,
             }
             _ => {}
         }
+        let vm_flags = opcode_flags(l.op);
         out.extend_from_slice(l.op.as_bytes());
         out.extend_from_slice(l.suffix.as_bytes());
-        out.extend_from_slice(l.ext.as_bytes());
+        if l.op == "TYPE_CHECK" {
+            write_type_mask(out, zopt::parse_type_mask(&l.ext));
+        } else {
+            out.extend_from_slice(l.ext.as_bytes());
+        }
         let op1 = match l.stack {
             Some(s) => Z::Num(stack_size(s, done)),
             None => l.op1.clone(),
         };
-        write_z(out, &op1, l.op1_var, d, names);
+        if matches!(op1, Z::Unused) {
+            write_unused(out, crate::zend_op::zend_vm_op1_flags(vm_flags));
+        } else {
+            write_z(out, &op1, l.op1_var, d, names);
+        }
         if let Some(jt) = &l.jt {
             write_jump_table(out, jt);
         }
-        write_z(out, &l.op2, l.op2_var, d, names);
+        if matches!(l.op2, Z::Unused) && l.jt.is_none() {
+            write_unused(out, crate::zend_op::zend_vm_op2_flags(vm_flags));
+        } else {
+            write_z(out, &l.op2, l.op2_var, d, names);
+        }
         if let Some(j) = &l.ext_jmp {
             write_z(out, j, false, d, names);
         }
@@ -558,126 +740,201 @@ fn write_entry(out: &mut Vec<u8>, e: &Entry, d: &Done, done: &[Done], msg: &str,
     }
 }
 
-/// Dumps every op array of `unit` as `zend_dump_op_array` with the
-/// message `msg` (`"after optimizer"`). `functions` is the function table
+/// What the dump knows of an internal function: its flags and return type.
+pub type InternalInfo<'a> = dyn Fn(&[u8]) -> (u32, Option<crate::types::TypeDecl>) + 'a;
+
+/// The dumps of one op array.
+#[derive(Debug, Default)]
+pub struct EntryDump {
+    /// `zend_optimize`'s "before optimizer" dump (empty unless
+    /// `ZEND_DUMP_BEFORE_OPTIMIZER` asks for it).
+    pub before: Vec<u8>,
+    /// The "after optimizer" dump (empty unless
+    /// `ZEND_DUMP_AFTER_OPTIMIZER` asks for it).
+    pub after: Vec<u8>,
+}
+
+/// The dumps of a script's op arrays, in `zend_foreach_op_array` order.
+#[derive(Debug, Default)]
+pub struct UnitDumps {
+    /// The main code's.
+    pub main: EntryDump,
+    /// Those of its functions, methods and property hooks.
+    pub rest: Vec<EntryDump>,
+}
+
+impl UnitDumps {
+    /// The dumps in the order `zend_optimize_script` prints them, `dfa`
+    /// being the DFA pass's own. With pass 7 `zend_optimize` dumps every op
+    /// array "before optimizer", and when all are optimized
+    /// `step_dump_after_optimizer` dumps each one again; without it
+    /// `zend_optimize` dumps one op array before and after, then the next.
+    #[must_use]
+    pub fn join(&self, dfa: &[u8], level: u32) -> Vec<u8> {
+        let all = || std::iter::once(&self.main).chain(&self.rest);
+        let mut out = Vec::new();
+        if level & super::PASS_7 == 0 {
+            for d in all() {
+                out.extend_from_slice(&d.before);
+                out.extend_from_slice(&d.after);
+            }
+            out.extend_from_slice(dfa);
+        } else {
+            for d in all() {
+                out.extend_from_slice(&d.before);
+            }
+            out.extend_from_slice(dfa);
+            for d in all() {
+                out.extend_from_slice(&d.after);
+            }
+        }
+        out
+    }
+}
+
+/// Whether `zend_optimize_script` optimizes with the call graph, which
+/// gives every op array a `zend_func_info` before `zend_optimize` runs.
+const fn uses_call_graph(level: u32) -> bool {
+    level & (super::PASS_6 | super::PASS_7) == (super::PASS_6 | super::PASS_7)
+}
+
+/// Dumps every op array of `unit` as `zend_dump_op_array` does for the
+/// `ZEND_DUMP_BEFORE_OPTIMIZER` and `ZEND_DUMP_AFTER_OPTIMIZER` bits of
+/// `debug` (`opcache.opt_debug_level`). `functions` is the function table
 /// the unit was compiled against and `internal` gives the [`flags`] and
 /// return type of its internal functions; `level` is
 /// `opcache.optimization_level`; `main_line_end` the last line of the
 /// file (`op_array->line_end` of the main code).
 #[must_use]
+pub fn dump_unit_entries(
+    unit: &CompiledUnit,
+    functions: &dyn FunctionTable,
+    internal: &InternalInfo<'_>,
+    level: u32,
+    main_line_end: u32,
+    debug: i64,
+) -> UnitDumps {
+    let entries = collect(unit);
+    let res = ssa::resolver(unit, &entries, functions, internal, level);
+    let mut dumps: Vec<EntryDump> = entries.iter().map(|_| EntryDump::default()).collect();
+    if debug & DUMP_BEFORE_OPTIMIZER != 0 {
+        let done: Vec<Done> = entries.iter().map(|e| finish_raw(e, &res)).collect();
+        let style = Style {
+            msg: "before optimizer",
+            line_numbers: debug & DUMP_LINE_NUMBERS_PASSTHRU != 0,
+            return_info: uses_call_graph(level),
+        };
+        for ((e, d), out) in entries.iter().zip(&done).zip(&mut dumps) {
+            write_entry(&mut out.before, e, d, &done, style, main_line_end);
+        }
+    }
+    if debug & DUMP_AFTER_OPTIMIZER != 0 {
+        let done: Vec<Done> = entries.iter().map(|e| finish(e, &res)).collect();
+        let style = Style {
+            msg: "after optimizer",
+            line_numbers: false,
+            return_info: false,
+        };
+        for ((e, d), out) in entries.iter().zip(&done).zip(&mut dumps) {
+            write_entry(&mut out.after, e, d, &done, style, main_line_end);
+        }
+    }
+    let mut dumps = dumps.into_iter();
+    UnitDumps {
+        main: dumps.next().unwrap_or_default(),
+        rest: dumps.collect(),
+    }
+}
+
+/// The "after optimizer" dump of every op array of `unit` (the arguments
+/// are those of [`dump_unit_entries`]).
+#[must_use]
 pub fn dump_unit(
     unit: &CompiledUnit,
     functions: &dyn FunctionTable,
-    internal: &dyn Fn(&[u8]) -> (u32, Option<crate::types::TypeDecl>),
+    internal: &InternalInfo<'_>,
     level: u32,
     main_line_end: u32,
-    msg: &str,
 ) -> Vec<u8> {
-    let (main, rest) = dump_unit_parts(unit, functions, internal, level, main_line_end, msg);
-    let mut out = main;
-    out.extend(rest);
+    let dumps = dump_unit_entries(
+        unit,
+        functions,
+        internal,
+        level,
+        main_line_end,
+        DUMP_AFTER_OPTIMIZER,
+    );
+    let mut out = dumps.main.after;
+    for d in dumps.rest {
+        out.extend(d.after);
+    }
     out
 }
 
-/// [`dump_unit`] in two parts: the main code's dump, and those of the other
-/// op arrays.
-fn dump_unit_parts(
-    unit: &CompiledUnit,
-    functions: &dyn FunctionTable,
-    internal: &InternalInfo<'_>,
-    level: u32,
-    main_line_end: u32,
-    msg: &str,
-) -> (Vec<u8>, Vec<u8>) {
-    let entries = collect(unit);
-    let mut fn_index: HashMap<Vec<u8>, (usize, Rc<UserFunction>)> = HashMap::new();
-    {
-        let table = unit.decls.functions.borrow();
-        for &i in &unit.hoisted_functions {
-            if let Some(f) = table.get(i as usize) {
-                if let Some(pos) = entries.iter().position(|e| Rc::ptr_eq(&e.func, f)) {
-                    fn_index.insert(f.name.as_bytes().to_ascii_lowercase(), (pos, f.clone()));
-                }
-            }
-        }
-    }
-    let mut classes: HashMap<Vec<u8>, _> = HashMap::new();
-    let mut ambiguous = Vec::new();
-    for c in unit.decls.classes.borrow().iter() {
-        let mut methods = HashMap::new();
-        for m in &c.methods {
-            if let Some(pos) = entries.iter().position(|e| Rc::ptr_eq(&e.func, &m.func)) {
-                methods.insert(m.name.as_bytes().to_ascii_lowercase(), pos);
-            }
-        }
-        let lc = c.name.as_bytes().to_ascii_lowercase();
-        if classes.contains_key(&lc) {
-            ambiguous.push(lc.clone());
-        }
-        classes.entry(lc).or_insert_with(|| (c.clone(), methods));
-    }
-    let res = lower_zend::Resolver {
-        table: functions,
-        functions: fn_index,
-        classes,
-        internal,
-        level,
-        bound: lower_zend::early_bound_classes_zend(&unit.main),
-        ambiguous,
-        funcs: entries.iter().map(|e| e.func.clone()).collect(),
-    };
-    let done: Vec<Done> = entries.iter().map(|e| finish(e, &res)).collect();
-    let (mut main, mut rest) = (Vec::new(), Vec::new());
-    for (e, d) in entries.iter().zip(&done) {
-        let out = if e.is_main { &mut main } else { &mut rest };
-        write_entry(out, e, d, &done, msg, main_line_end);
-    }
-    (main, rest)
-}
-
-/// What the dump knows of an internal function: its flags and return type.
-pub type InternalInfo<'a> = dyn Fn(&[u8]) -> (u32, Option<crate::types::TypeDecl>) + 'a;
-
 thread_local! {
-    /// The dumps of the files compiled while preloading: each file's main
-    /// code and its other op arrays apart ([`keep_preload_dump`]).
-    static PRELOAD_DUMPS: std::cell::RefCell<Vec<(Vec<u8>, Vec<u8>)>> =
+    /// The dumps of the files compiled while preloading
+    /// ([`keep_preload_dump`]).
+    static PRELOAD_DUMPS: std::cell::RefCell<Vec<UnitDumps>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// [`dump_unit`] of a file compiled while preloading, kept for
+/// Keeps the dumps of a file compiled while preloading for
 /// [`flush_preload_dumps`].
-pub fn keep_preload_dump(
-    unit: &CompiledUnit,
-    functions: &dyn FunctionTable,
-    internal: &InternalInfo<'_>,
-    level: u32,
-    main_line_end: u32,
-    msg: &str,
-) {
-    let parts = dump_unit_parts(unit, functions, internal, level, main_line_end, msg);
-    PRELOAD_DUMPS.with(|d| d.borrow_mut().push(parts));
+pub fn keep_preload_dump(dumps: UnitDumps) {
+    PRELOAD_DUMPS.with(|d| d.borrow_mut().push(dumps));
 }
 
-/// The dumps [`keep_preload_dump`] kept, in the order `accel_preload()`
-/// optimizes them: the `$PRELOAD$` script (an empty main and the preloaded
-/// functions and methods), then each preloaded file's main code. Empty when
-/// none was kept.
+/// The dumps [`keep_preload_dump`] kept, in the order `preload_optimize()`
+/// optimizes the scripts: the `$PRELOAD$` script (an empty main and the
+/// preloaded functions and methods), then each preloaded file, of which
+/// only the main code is left. `level` and `debug` are
+/// `opcache.optimization_level` and `opcache.opt_debug_level`. Empty when
+/// no dump was kept.
 #[must_use]
-pub fn flush_preload_dumps(msg: &str) -> Vec<u8> {
+pub fn flush_preload_dumps(level: u32, debug: i64) -> Vec<u8> {
     let kept = PRELOAD_DUMPS.with(|d| std::mem::take(&mut *d.borrow_mut()));
-    if kept.is_empty() {
+    if kept.is_empty() || debug & (DUMP_BEFORE_OPTIMIZER | DUMP_AFTER_OPTIMIZER) == 0 {
         return Vec::new();
     }
-    let mut out = format!(
-        "\n$_main:\n     ; (lines=1, args=0, vars=0, tmps=0)\n     ; ({msg})\n     ; $PRELOAD$:0-0\n0000 RETURN null\n"
-    )
-    .into_bytes();
-    for (_, rest) in &kept {
-        out.extend_from_slice(rest);
+    // `accel_preload()` builds the `$PRELOAD$` main code itself: one
+    // zeroed `RETURN null`.
+    let empty_main = |msg: &str, return_info: bool, line_numbers: bool| -> Vec<u8> {
+        let mut s = format!(
+            "\n$_main:\n     ; (lines=1, args=0, vars=0, tmps=0)\n     ; ({msg})\n     ; $PRELOAD$:0-0\n"
+        )
+        .into_bytes();
+        if return_info {
+            s.extend_from_slice(NO_RETURN_INFO);
+        }
+        if line_numbers {
+            s.extend_from_slice(b"L0000 ");
+        }
+        s.extend_from_slice(b"0000 RETURN null\n");
+        s
+    };
+    let mut script = UnitDumps::default();
+    if debug & DUMP_BEFORE_OPTIMIZER != 0 {
+        script.main.before = empty_main(
+            "before optimizer",
+            uses_call_graph(level),
+            debug & DUMP_LINE_NUMBERS_PASSTHRU != 0,
+        );
     }
-    for (main, _) in &kept {
-        out.extend_from_slice(main);
+    if debug & DUMP_AFTER_OPTIMIZER != 0 {
+        script.main.after = empty_main("after optimizer", false, false);
+    }
+    let mut mains = Vec::with_capacity(kept.len());
+    for unit in kept {
+        script.rest.extend(unit.rest);
+        mains.push(unit.main);
+    }
+    let mut out = script.join(&[], level);
+    for main in mains {
+        let file = UnitDumps {
+            main,
+            rest: Vec::new(),
+        };
+        out.extend(file.join(&[], level));
     }
     out
 }

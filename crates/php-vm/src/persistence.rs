@@ -680,7 +680,11 @@ impl Vm {
         // `opcache.opt_debug_level`: the `$PRELOAD$` script and the
         // preloaded files, as `accel_preload()` optimizes them.
         if !failed && status == 0 {
-            let out = crate::compiler::optimizer::dump::flush_preload_dumps("after optimizer");
+            let level =
+                u32::try_from(self.ini.get_long("opcache.optimization_level") & 0xFFFF_FFFF)
+                    .unwrap_or(0);
+            let debug = self.ini.get_long("opcache.opt_debug_level");
+            let out = crate::compiler::optimizer::dump::flush_preload_dumps(level, debug);
             if !out.is_empty() {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &out);
             }

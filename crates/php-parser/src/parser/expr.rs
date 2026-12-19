@@ -736,7 +736,7 @@ impl Parser<'_> {
                         let e = self.parse_expr()?;
                         self.expect_close_brace()?;
                         let span = self.span_from(start);
-                        Ok(Expr::new(ExprKind::Var(VarName::Expr(Box::new(e))), span))
+                        Ok(Expr::new(ExprKind::Var(Self::braced_var_name(e)), span))
                     }
                     T::Variable | T::Dollar => {
                         let inner = self.parse_simple_variable()?;
@@ -760,6 +760,20 @@ impl Parser<'_> {
             Ok(())
         } else {
             Err(self.unexpected(&[]))
+        }
+    }
+
+    /// The name `${expr}` gives a variable. A literal is the name itself:
+    /// the grammar's `'$' '{' expr '}'` is the expression, so `${'a'}` is
+    /// the node of `$a` (`ZEND_AST_VAR` of a `ZEND_AST_ZVAL`), a compiled
+    /// variable that `zend_try_compile_cv` names with the literal's string
+    /// value. (A float's needs `precision`, known when the script runs: its
+    /// name stays computed.)
+    fn braced_var_name(e: Expr) -> VarName {
+        match e.kind {
+            ExprKind::String(s) => VarName::Name(Ident::new(s, e.span)),
+            ExprKind::Int(i) => VarName::Name(Ident::new(i.to_string().into_bytes(), e.span)),
+            _ => VarName::Expr(Box::new(e)),
         }
     }
 
@@ -1939,7 +1953,7 @@ impl Parser<'_> {
                 self.expect_close_brace()?;
                 let span = self.span_from(start);
                 Ok(InterpPart::Expr {
-                    expr: Expr::new(ExprKind::Var(VarName::Expr(Box::new(e))), span),
+                    expr: Expr::new(ExprKind::Var(Self::braced_var_name(e)), span),
                     syntax: InterpSyntax::DollarCurlyExpr,
                 })
             }

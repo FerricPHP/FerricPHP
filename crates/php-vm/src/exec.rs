@@ -934,6 +934,7 @@ impl Vm {
     /// (`zend_handle_delayed_oom`), at the location it was first seen.
     #[cold]
     pub(crate) fn raise_pending_oom(&mut self) -> VmResult<()> {
+        self.oom_returned = false;
         let site = OOM_SITE.with(|s| s.borrow_mut().take());
         if let Some(over) = php_memlimit::take() {
             let (file, line) = site.unwrap_or_else(|| self.current_location());
@@ -960,24 +961,32 @@ impl Vm {
         Ok(())
     }
 
-    /// Raises the `memory_limit` violation a builtin's reservation
-    /// (`php_memlimit::try_reserve`) just recorded, as the VM raises one it
-    /// polls (`zend_handle_delayed_oom` at the call's interrupt check): the
-    /// trace stops after the innermost frame, the builtin's. Always an
-    /// error; a plain fatal error with `message` if nothing was pending.
+    /// `RETURN_OOM()`: the error a builtin returns with after its
+    /// reservation (`php_memlimit::try_reserve`) recorded a `memory_limit`
+    /// violation. The violation stays pending for the check after the
+    /// handler, which reports it (`zend_handle_delayed_oom`): the VM's with
+    /// the builtin's frame still current (`ZEND_VM_FCALL_INTERRUPT_CHECK`,
+    /// the trace stopping after that frame), `zend_call_function`'s for a
+    /// builtin called back from internal code, once its frame is popped
+    /// ([`Vm::oom_after_call`]). Always an error; a plain fatal error with
+    /// `message`, reported here, if nothing was pending or no script runs.
     pub fn raise_memory_limit(&mut self, message: &str) -> Throw {
-        if !self.executor_active || self.frames.len() < 2 || !php_memlimit::is_pending() {
+        if !self.executor_active || !self.has_calling_frame() || !php_memlimit::is_pending() {
             // Outside a script (no frame below the native's): reported
             // here, not again.
             let _ = php_memlimit::take();
             return self.fatal(message);
         }
-        // Reported; with no script running (request parsing) the error
-        // returns, and the request still ends here.
-        match self.raise_pending_oom() {
-            Err(e) => e,
-            Ok(()) => Throw::Fatal,
-        }
+        self.oom_returned = true;
+        Throw::Fatal
+    }
+
+    /// Whether the running native has a frame below its own
+    /// (`EG(current_execute_data)` set, or a native called by a native):
+    /// a script is executing, as opposed to request start-up parsing the
+    /// input through natives.
+    pub(crate) fn has_calling_frame(&self) -> bool {
+        !self.current_execute_data.is_null() || self.frames.len() >= 2
     }
 
     /// Forgets a pending violation and its location (start of request

@@ -90,6 +90,8 @@ impl Vm {
         let mut call = PendingCall::new(Func::Builtin(b.clone()));
         call.args.push(v);
         call.direct = true;
+        // (The opcode's own call: a violation is reported in it.)
+        call.vm_fcall = true;
         let strict = self.frame().code().strict_types;
         if php_runtime::hint::unexpected(self.observer.enabled) {
             self.observer.quiet_builtin = true;
@@ -590,6 +592,7 @@ impl Vm {
         if self.magic_call_name.is_some() {
             self.magic_call_name = None;
         }
+        let vm_fcall = call.vm_fcall;
         // (The rest of the call, a `plain_call` with no cold part to speak
         // of, goes with `call`.)
         let PendingCall {
@@ -630,6 +633,9 @@ impl Vm {
         };
         let mut r = (b.handler)(self, &mut args);
         // `ZEND_VM_FCALL_INTERRUPT_CHECK`, after the call.
+        if php_memlimit::is_pending() {
+            r = self.oom_after_builtin(r, vm_fcall);
+        }
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
                 r = Err(e);

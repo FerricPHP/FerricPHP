@@ -1379,7 +1379,8 @@ impl Vm {
         if let Some(buf) = spare.filter(|v| v.capacity() > 0) {
             self.put_arg_vec(buf);
         }
-        Some(self.run_pooled_builtin(b, args, live, dst))
+        let vm_fcall = call.vm_fcall;
+        Some(self.run_pooled_builtin(b, args, live, dst, vm_fcall))
     }
 
     /// `zend_vm_stack_free_args` for `zend_icall_direct_ex`: releases `n` owned
@@ -1689,7 +1690,7 @@ impl Vm {
             )
         };
         if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
-            r = self.oom_after_builtin(r);
+            r = self.oom_after_builtin(r, true);
         }
         if r.is_ok() && php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             if let Err(e) = self.check_interrupt() {
@@ -1930,6 +1931,7 @@ impl Vm {
         mut args: Box<crate::func::Args>,
         live: usize,
         dst: Option<u32>,
+        vm_fcall: bool,
     ) -> VmResult<Value> {
         let sig = b.signature();
         let nparams = sig.params.len();
@@ -1968,7 +1970,7 @@ impl Vm {
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
         if php_memlimit::is_pending() {
-            r = self.oom_after_builtin(r);
+            r = self.oom_after_builtin(r, vm_fcall);
         }
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
@@ -2125,7 +2127,8 @@ impl Vm {
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut hargs);
         if php_memlimit::is_pending() {
-            r = self.oom_after_builtin(r);
+            // (A method called from internal code: `zend_call_function`.)
+            r = self.oom_after_builtin(r, false);
         }
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
@@ -2669,6 +2672,7 @@ impl Vm {
         strict: bool,
         quiet: bool,
     ) -> VmResult<Value> {
+        let vm_fcall = call.vm_fcall;
         // A native `__call`/`__callStatic` gets the called name through
         // `vm.magic_call_name()`.
         self.magic_call_name = call.take_magic_name();
@@ -2967,7 +2971,7 @@ impl Vm {
         r = self.flush_typed_arg_writes(r);
         self.observer_internal(depth - 1, Some(&r));
         if php_memlimit::is_pending() {
-            r = self.oom_after_builtin(r);
+            r = self.oom_after_builtin(r, vm_fcall);
         }
         // Blocking builtins (sleep, stream reads) return to a pending
         // interrupt.
@@ -3023,20 +3027,43 @@ impl Vm {
     /// after the handler (`zend_fcall_interrupt` ->
     /// `zend_handle_delayed_oom`), so the fatal error's trace starts with
     /// the builtin and its arguments (`#0 t.php(2): str_repeat('x', 100)`).
+    /// That check is the VM's (`vm_fcall`: `ZEND_DO_ICALL`, `ZEND_DO_FCALL`);
+    /// a builtin called from internal code (`zend_call_function`: a
+    /// callback) leaves the violation pending for [`Vm::oom_after_call`],
+    /// once its frame is popped.
     #[cold]
     #[inline(never)]
-    pub(crate) fn oom_after_builtin(&mut self, r: VmResult<Value>) -> VmResult<Value> {
+    pub(crate) fn oom_after_builtin(
+        &mut self,
+        r: VmResult<Value>,
+        vm_fcall: bool,
+    ) -> VmResult<Value> {
+        if !vm_fcall {
+            return r;
+        }
+        self.oom_after_call(r)
+    }
+
+    /// `zend_call_function`'s interrupt check after the call (and the
+    /// VM's after an internal function's handler): the pending
+    /// `memory_limit` violation raised with the frame now current on top
+    /// of the trace, the call's result released.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn oom_after_call(&mut self, r: VmResult<Value>) -> VmResult<Value> {
         // Outside a script (request start-up parses the input through
         // natives, with no frame below theirs), the violation stays
         // pending for the VM to raise where the request fails.
-        if !self.executor_active || self.frames.len() < 2 {
+        if !self.executor_active || !self.has_calling_frame() {
             return r;
         }
         // A builtin that ended in a fatal error (or `exit`) bailed out in
         // C, so `ZEND_VM_FCALL_INTERRUPT_CHECK` never ran: the violation
         // is not reported a second time (ext/uri's memory model reports
-        // its own, `oom_whatwg_idna_host`).
-        if matches!(r, Err(Throw::Fatal | Throw::Exit)) {
+        // its own, `oom_whatwg_idna_host`). One that returned through
+        // `RETURN_OOM()` (`raise_memory_limit`) did not bail out: its
+        // error is the violation this check reports.
+        if matches!(r, Err(Throw::Fatal | Throw::Exit)) && !self.oom_returned {
             let _ = php_memlimit::take();
             return r;
         }
@@ -3792,7 +3819,16 @@ impl Vm {
             Func::Builtin(b) => {
                 let b = b.clone();
                 let strict = call.strict;
-                self.call_builtin(&b, call, strict)
+                let vm_fcall = call.vm_fcall;
+                let r = self.call_builtin(&b, call, strict);
+                // `zend_call_function`'s interrupt check after the call: the
+                // violation the function left pending, raised with its
+                // caller current.
+                if !vm_fcall && php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+                    self.oom_after_call(r)
+                } else {
+                    r
+                }
             }
         };
         match r {
@@ -4236,8 +4272,14 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        // `zend_call_function` services pending interrupts first, as
+        // `zend_call_function` raises a `memory_limit` violation already
+        // pending and services pending interrupts first, as
         // `call_pending_ex` does.
+        if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+            if let Err(e) = self.raise_pending_oom() {
+                return Some(Err(e));
+            }
+        }
         if let Err(e) = self.check_interrupt() {
             return Some(Err(e));
         }
@@ -4251,6 +4293,10 @@ impl Vm {
         }
         if let Some(r) = self.call_builtin_pooled(b, &mut call, None, false) {
             release_spent_call(call);
+            // `zend_call_function`'s interrupt check after the call.
+            if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+                return Some(self.oom_after_call(r));
+            }
             return Some(r);
         }
         // Declined: the arguments go back where the caller keeps them, and
@@ -4347,6 +4393,10 @@ impl Vm {
         if let Func::Builtin(b) = &m.func {
             let b = Rc::clone(b);
             match self.call_builtin_method_native(o, m, &b, args) {
+                // `zend_call_function`'s interrupt check after the call.
+                Ok(r) if php_runtime::hint::unexpected(php_memlimit::is_pending()) => {
+                    return self.oom_after_call(r);
+                }
                 Ok(r) => return r,
                 Err(back) => args = back,
             }

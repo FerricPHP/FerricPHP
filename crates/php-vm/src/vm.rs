@@ -164,12 +164,18 @@ pub struct PendingCall {
     pub strict: bool,
     /// Made by `ZEND_INIT_DYNAMIC_CALL` (`$f()`): `ZEND_CALL_DYNAMIC`.
     pub dynamic: bool,
+    /// Made by the VM's own call op of an internal function
+    /// (`ZEND_DO_ICALL`, `ZEND_DO_FCALL`): a pending `memory_limit` fatal is
+    /// raised after its handler with the function's frame still current
+    /// (`ZEND_VM_FCALL_INTERRUPT_CHECK(call)`), where `zend_call_function`
+    /// raises it once the frame is popped.
+    pub vm_fcall: bool,
 }
 
 // The record the call protocol builds, reads in place and (on the
 // general paths) moves: 16 (function) + 3 x 8 (`$this`, scopes) + 24
 // (spilled arguments) + 96 (inline arguments) + 8 (cold part) + 8
-// (closure) + 6 flag bytes, padded.
+// (closure) + 7 flag bytes, padded.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<PendingCall>() <= 192);
 
@@ -729,6 +735,7 @@ impl PendingCall {
             is_ctor: false,
             strict: false,
             dynamic: false,
+            vm_fcall: false,
         }
     }
 
@@ -4710,6 +4717,11 @@ pub struct Vm {
     /// (`zend_handle_delayed_oom`, heap `overflow` set): user output
     /// handlers do not run while its buffers are discarded.
     pub(crate) reporting_oom: bool,
+    /// A builtin returned through `RETURN_OOM()`
+    /// ([`Vm::raise_memory_limit`]): its `Err(Throw::Fatal)` is the
+    /// `memory_limit` violation still pending, for the check after its
+    /// handler to report, not a fatal error already reported.
+    pub(crate) oom_returned: bool,
     /// Builtin-specific state.
     pub ext: crate::builtins::ExtState,
     /// Anonymous class counter.

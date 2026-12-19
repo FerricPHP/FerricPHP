@@ -730,3 +730,308 @@ pub fn zend_get_opcode_id(name: &[u8]) -> Option<u8> {
         .position(|n| n.is_some_and(|n| n.as_bytes().starts_with(name)))
         .and_then(|i| u8::try_from(i).ok())
 }
+
+/// `zend_vm_opcodes_flags`: what each opcode's operands and
+/// `extended_value` hold (`ZEND_VM_OP_*`, `ZEND_VM_EXT_*` below).
+pub const OPCODE_FLAGS: [u32; 214] = [
+    0x0000_0000,
+    0x0000_0b0b,
+    0x0000_0b0b,
+    0x8000_0b0b,
+    0x0000_0303,
+    0x0000_0b0b,
+    0x0000_0b0b,
+    0x0000_0b0b,
+    0x4000_0303,
+    0x8000_0b0b,
+    0x8000_0b0b,
+    0x8000_0b0b,
+    0x0000_0303,
+    0x0000_000b,
+    0x0000_0003,
+    0x8000_0303,
+    0x8000_0303,
+    0x8000_0303,
+    0x8000_0303,
+    0x8000_0303,
+    0x0000_0b0b,
+    0x0000_0b0b,
+    0x0000_0301,
+    0x0000_6301,
+    0x0004_0351,
+    0x0004_0000,
+    0x0400_0301,
+    0x0400_6301,
+    0x0400_0351,
+    0x0400_0000,
+    0x0b00_0101,
+    0x0000_0003,
+    0x0b04_0351,
+    0x0b04_0000,
+    0x0000_0001,
+    0x0000_0001,
+    0x0000_0001,
+    0x0000_0001,
+    0x0004_0000,
+    0x0004_0000,
+    0x0004_0000,
+    0x0004_0000,
+    0x0000_0020,
+    0x0000_2003,
+    0x0000_2003,
+    0x0000_0000,
+    0x0000_2003,
+    0x0000_2003,
+    0x0000_0301,
+    0x0000_0101,
+    0x0000_1301,
+    0x0700_0003,
+    0x0000_0003,
+    0x0000_0303,
+    0x0100_0301,
+    0x0100_0301,
+    0x0100_0301,
+    0x0000_0000,
+    0x0000_0001,
+    0x0104_0300,
+    0x0000_0000,
+    0x0104_0310,
+    0x0000_0003,
+    0x0000_0110,
+    0x0000_0310,
+    0x0000_1307,
+    0x0000_1301,
+    0x0000_1301,
+    0x0100_a173,
+    0x0104_0300,
+    0x0000_4005,
+    0x0018_6303,
+    0x0010_6303,
+    0x0800_0003,
+    0x0001_0107,
+    0x0000_0301,
+    0x0004_0351,
+    0x0000_2003,
+    0x0300_0001,
+    0x0000_0000,
+    0x0001_0103,
+    0x0000_0307,
+    0x0004_0357,
+    0x0001_0103,
+    0x0000_6301,
+    0x0064_0351,
+    0x0001_0103,
+    0x0000_6301,
+    0x0004_0351,
+    0x0001_0103,
+    0x0000_0307,
+    0x0004_0357,
+    0x0001_0103,
+    0x0000_6303,
+    0x0024_0353,
+    0x0001_0103,
+    0x0000_0301,
+    0x0004_0351,
+    0x0000_030b,
+    0x0004_0391,
+    0x0000_1301,
+    0x0000_0000,
+    0x0000_0000,
+    0x0000_0000,
+    0x0000_0000,
+    0x0100_0000,
+    0x0000_1301,
+    0x0204_2003,
+    0x0000_0003,
+    0x0004_0371,
+    0x0000_0053,
+    0x0b00_0003,
+    0x0104_0353,
+    0x0104_8373,
+    0x0003_0103,
+    0x0002_0303,
+    0x0000_1303,
+    0x0000_1301,
+    0x0100_0303,
+    0x0100_0000,
+    0x0000_1003,
+    0x0000_0003,
+    0x0004_0003,
+    0x0900_0003,
+    0x0000_0103,
+    0x0000_2003,
+    0x0300_0001,
+    0x0000_4005,
+    0x0100_0300,
+    0x0000_0000,
+    0x0000_0000,
+    0x0000_0000,
+    0x0004_0351,
+    0x0004_0351,
+    0x0004_0351,
+    0x0004_0351,
+    0x0000_0003,
+    0x0000_0000,
+    0x0004_7301,
+    0x0000_0000,
+    0x0000_0101,
+    0x0000_1000,
+    0x0104_1001,
+    0x0000_0303,
+    0x0000_0003,
+    0x0000_0303,
+    0x0004_0000,
+    0x0000_0000,
+    0x0006_0353,
+    0x0000_0000,
+    0x0000_0000,
+    0x0000_2000,
+    0x0000_2003,
+    0x0000_0101,
+    0x0002_0101,
+    0x0000_0301,
+    0x0000_0101,
+    0x0000_0071,
+    0x0000_0000,
+    0x0000_0000,
+    0x0b00_0303,
+    0x0000_0003,
+    0x0000_0020,
+    0x0000_3000,
+    0x0000_0110,
+    0x0000_0000,
+    0x0000_0003,
+    0x0000_0105,
+    0x0004_0301,
+    0x0000_2003,
+    0x0000_0303,
+    0x0000_0101,
+    0x0000_0103,
+    0x0004_7000,
+    0x0064_7000,
+    0x0004_7000,
+    0x0004_7000,
+    0x0024_7000,
+    0x0004_7000,
+    0x0004_0000,
+    0x0006_7000,
+    0x0004_0b73,
+    0x0010_0101,
+    0x0010_0001,
+    0x0000_0101,
+    0x0000_1301,
+    0x0000_0101,
+    0x0300_030b,
+    0x0300_030b,
+    0x0100_0303,
+    0x0000_0103,
+    0x0000_0103,
+    0x0000_0101,
+    0x0000_0103,
+    0x0000_0303,
+    0x0300_030b,
+    0x0000_0301,
+    0x0000_010b,
+    0x0000_2003,
+    0x0000_0101,
+    0x0000_0101,
+    0x0000_0101,
+    0x0104_0101,
+    0x0000_2001,
+    0x0000_0101,
+    0x0000_0100,
+    0x0000_0000,
+    0x0000_0000,
+    0x0104_2003,
+    0x0100_1103,
+    0x0100_0303,
+    0x0100_0003,
+    0x0100_0303,
+    0x0000_1301,
+];
+
+/// `zend_get_opcode_flags` (0 past `ZEND_VM_LAST_OPCODE`, where C
+/// answers for `ZEND_NOP`).
+#[must_use]
+pub fn zend_get_opcode_flags(opcode: u8) -> u32 {
+    OPCODE_FLAGS.get(usize::from(opcode)).copied().unwrap_or(0)
+}
+
+/// `ZEND_VM_OP_SPEC`.
+pub const ZEND_VM_OP_SPEC: u32 = 0x0000_0001;
+/// `ZEND_VM_OP_CONST`.
+pub const ZEND_VM_OP_CONST: u32 = 0x0000_0002;
+/// `ZEND_VM_OP_TMPVAR`.
+pub const ZEND_VM_OP_TMPVAR: u32 = 0x0000_0004;
+/// `ZEND_VM_OP_TMPVARCV`.
+pub const ZEND_VM_OP_TMPVARCV: u32 = 0x0000_0008;
+/// `ZEND_VM_OP_MASK`.
+pub const ZEND_VM_OP_MASK: u32 = 0x0000_00f0;
+/// `ZEND_VM_OP_NUM`.
+pub const ZEND_VM_OP_NUM: u32 = 0x0000_0010;
+/// `ZEND_VM_OP_JMP_ADDR`.
+pub const ZEND_VM_OP_JMP_ADDR: u32 = 0x0000_0020;
+/// `ZEND_VM_OP_TRY_CATCH`.
+pub const ZEND_VM_OP_TRY_CATCH: u32 = 0x0000_0030;
+/// `ZEND_VM_OP_LOOP_END`.
+pub const ZEND_VM_OP_LOOP_END: u32 = 0x0000_0040;
+/// `ZEND_VM_OP_THIS`.
+pub const ZEND_VM_OP_THIS: u32 = 0x0000_0050;
+/// `ZEND_VM_OP_NEXT`.
+pub const ZEND_VM_OP_NEXT: u32 = 0x0000_0060;
+/// `ZEND_VM_OP_CLASS_FETCH`.
+pub const ZEND_VM_OP_CLASS_FETCH: u32 = 0x0000_0070;
+/// `ZEND_VM_OP_CONSTRUCTOR`.
+pub const ZEND_VM_OP_CONSTRUCTOR: u32 = 0x0000_0080;
+/// `ZEND_VM_OP_CONST_FETCH`.
+pub const ZEND_VM_OP_CONST_FETCH: u32 = 0x0000_0090;
+/// `ZEND_VM_OP_CACHE_SLOT`.
+pub const ZEND_VM_OP_CACHE_SLOT: u32 = 0x0000_00a0;
+/// `ZEND_VM_EXT_VAR_FETCH`.
+pub const ZEND_VM_EXT_VAR_FETCH: u32 = 0x0001_0000;
+/// `ZEND_VM_EXT_ISSET`.
+pub const ZEND_VM_EXT_ISSET: u32 = 0x0002_0000;
+/// `ZEND_VM_EXT_CACHE_SLOT`.
+pub const ZEND_VM_EXT_CACHE_SLOT: u32 = 0x0004_0000;
+/// `ZEND_VM_EXT_ARRAY_INIT`.
+pub const ZEND_VM_EXT_ARRAY_INIT: u32 = 0x0008_0000;
+/// `ZEND_VM_EXT_REF`.
+pub const ZEND_VM_EXT_REF: u32 = 0x0010_0000;
+/// `ZEND_VM_EXT_FETCH_REF`.
+pub const ZEND_VM_EXT_FETCH_REF: u32 = 0x0020_0000;
+/// `ZEND_VM_EXT_DIM_WRITE`.
+pub const ZEND_VM_EXT_DIM_WRITE: u32 = 0x0040_0000;
+/// `ZEND_VM_EXT_MASK`.
+pub const ZEND_VM_EXT_MASK: u32 = 0x0f00_0000;
+/// `ZEND_VM_EXT_NUM`.
+pub const ZEND_VM_EXT_NUM: u32 = 0x0100_0000;
+/// `ZEND_VM_EXT_LAST_CATCH`.
+pub const ZEND_VM_EXT_LAST_CATCH: u32 = 0x0200_0000;
+/// `ZEND_VM_EXT_JMP_ADDR`.
+pub const ZEND_VM_EXT_JMP_ADDR: u32 = 0x0300_0000;
+/// `ZEND_VM_EXT_OP`.
+pub const ZEND_VM_EXT_OP: u32 = 0x0400_0000;
+/// `ZEND_VM_EXT_TYPE`.
+pub const ZEND_VM_EXT_TYPE: u32 = 0x0700_0000;
+/// `ZEND_VM_EXT_EVAL`.
+pub const ZEND_VM_EXT_EVAL: u32 = 0x0800_0000;
+/// `ZEND_VM_EXT_TYPE_MASK`.
+pub const ZEND_VM_EXT_TYPE_MASK: u32 = 0x0900_0000;
+/// `ZEND_VM_EXT_SRC`.
+pub const ZEND_VM_EXT_SRC: u32 = 0x0b00_0000;
+/// `ZEND_VM_NO_CONST_CONST`.
+pub const ZEND_VM_NO_CONST_CONST: u32 = 0x4000_0000;
+/// `ZEND_VM_COMMUTATIVE`.
+pub const ZEND_VM_COMMUTATIVE: u32 = 0x8000_0000;
+
+/// `ZEND_VM_OP1_FLAGS`.
+#[must_use]
+pub const fn zend_vm_op1_flags(flags: u32) -> u32 {
+    flags & 0xff
+}
+
+/// `ZEND_VM_OP2_FLAGS`.
+#[must_use]
+pub const fn zend_vm_op2_flags(flags: u32) -> u32 {
+    (flags >> 8) & 0xff
+}

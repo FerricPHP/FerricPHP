@@ -2241,15 +2241,42 @@ impl ZendCompile {
             } => {
                 // `zend_compile_coalesce` (the left side read for
                 // `BP_VAR_IS`: an undefined variable is not warned about).
-                let expr = if matches!(left.kind, ExprKind::Dim { .. } | ExprKind::Prop { .. }) {
-                    // (`zend_compile_var`: a nullsafe chain's
-                    // `ZEND_JMP_NULL`s land on the `ZEND_COALESCE`.)
-                    let checkpoint = self.sc_jumps.len();
-                    let n = self.compile_dim(left, op::FETCH_DIM_IS)?;
-                    self.short_circuiting_commit(checkpoint, &n, 0);
-                    n
-                } else {
-                    self.compile_expr(left)?
+                let expr = match &left.kind {
+                    ExprKind::Dim { .. } | ExprKind::Prop { .. } => {
+                        // (`zend_compile_var`: a nullsafe chain's
+                        // `ZEND_JMP_NULL`s land on the `ZEND_COALESCE`.)
+                        let checkpoint = self.sc_jumps.len();
+                        let n = self.compile_dim(left, op::FETCH_DIM_IS)?;
+                        self.short_circuiting_commit(checkpoint, &n, 0);
+                        n
+                    }
+                    // `zend_compile_static_prop` for `BP_VAR_IS`: an
+                    // undeclared or uninitialized property reads as null.
+                    ExprKind::StaticProp { class, name, .. } => {
+                        let at = self.compile_static_prop(
+                            class,
+                            name,
+                            op::FETCH_STATIC_PROP_IS,
+                            left.span.line,
+                        )?;
+                        let r = self.get_temporary_variable();
+                        (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
+                        Znode::Tmp(r)
+                    }
+                    // `zend_compile_simple_var_no_cv` for `BP_VAR_IS`:
+                    // `ZEND_FETCH_IS`, of `$$name` and of an auto global
+                    // (`$_SESSION` before a session starts is undefined).
+                    ExprKind::Var(VarName::Expr(name)) => {
+                        let (n, ext) = self.compile_var_name(name)?;
+                        self.compile_var_fetch(n, ext, true, left.span.line)
+                    }
+                    ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => self
+                        .compile_global_fetch(
+                            Znode::Const(Value::Str(ZStr::from(&n.name[..]))),
+                            true,
+                            left.span.line,
+                        ),
+                    _ => self.compile_expr(left)?,
                 };
                 let opnum = self.ops.len();
                 self.line = e.span.line;
@@ -4595,18 +4622,17 @@ impl ZendCompile {
         let global = is_global_var_fetch(target) || is_var_by_name(target);
         let simple = match &target.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => true,
-            ExprKind::Var(VarName::Name(_)) if global => false,
+            // An auto global, or `$$name` (`zend_compile_simple_var_no_cv`:
+            // the name is memoized, so it is evaluated once).
+            ExprKind::Var(_) if global => false,
             ExprKind::Dim { .. }
             | ExprKind::Prop {
                 nullsafe: false, ..
             } => false,
-            // A static property of a named class (`self::$p ??= ...`): its
-            // class reference compiles to no op.
-            ExprKind::StaticProp { class, .. }
-                if matches!(&**class, php_parser::ast::ClassRef::Name(_)) =>
-            {
-                false
-            }
+            // A static property (`zend_compile_static_prop`): a class or a
+            // name given by an expression is memoized, so it is evaluated
+            // once; the `ZEND_FETCH_CLASS` of it is emitted for each fetch.
+            ExprKind::StaticProp { .. } => false,
             ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
                 return Err(cerr("Cannot re-assign $this", target.span.line));
             }
@@ -4622,6 +4648,11 @@ impl ZendCompile {
                     true,
                     target.span.line,
                 ),
+                // `$$name`: `ZEND_FETCH_IS` by the memoized name.
+                ExprKind::Var(VarName::Expr(name)) => {
+                    let (n, ext) = self.compile_var_name(name)?;
+                    self.compile_var_fetch(n, ext, true, target.span.line)
+                }
                 // `zend_compile_static_prop(BP_VAR_IS)`.
                 ExprKind::StaticProp { class, name, .. } => {
                     let at = self.compile_static_prop(
@@ -10105,10 +10136,13 @@ impl ZendCompile {
         // (A nullsafe property is short-circuited
         // (`zend_ast_is_short_circuited`): compiled as an expression,
         // below.)
-        // A call compiled for `BP_VAR_FUNC_ARG`.
+        // A call (`zend_is_call`) compiled for `BP_VAR_FUNC_ARG`.
         self.func_arg = matches!(
             e.kind,
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Pipe { .. }
+            ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::StaticCall { .. }
+                | ExprKind::Pipe { .. }
         );
         let n = self.compile_expr(e)?;
         self.func_arg = false;

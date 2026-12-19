@@ -35,15 +35,7 @@ fn dump(src: &str) -> String {
     let end = main_line_end(src.as_bytes(), None);
     let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
     let level = crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
-    String::from_utf8(dump_unit(
-        &unit,
-        &table,
-        &flags,
-        level,
-        end,
-        "after optimizer",
-    ))
-    .expect("utf-8")
+    String::from_utf8(dump_unit(&unit, &table, &flags, level, end)).expect("utf-8")
 }
 
 /// [`dump`] of `src` compiled at the level it is dumped at, as `include.rs`
@@ -61,15 +53,7 @@ fn dump_optimized(src: &str) -> String {
     let table = |_: &[u8]| -> Option<FunctionInfo> { None };
     let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
     let end = main_line_end(src.as_bytes(), None);
-    String::from_utf8(dump_unit(
-        &unit,
-        &table,
-        &flags,
-        level,
-        end,
-        "after optimizer",
-    ))
-    .expect("utf-8")
+    String::from_utf8(dump_unit(&unit, &table, &flags, level, end)).expect("utf-8")
 }
 
 #[test]
@@ -262,6 +246,38 @@ fn dfa_rewrites_arithmetic_with_literals() {
     // Adding zero to a long is a copy.
     let out = dump("<?php\nfunction f(int $a) {\n    return $a + 0;\n}\n");
     assert!(!out.contains(" ADD "), "{out}");
+    // A double's identity is `x + -0.0` (either way round) and `x - 0.0`:
+    // `-0.0 + 0.0` and `-0.0 - -0.0` are `0.0`
+    // (add_sub_zero_signed_zero_opt.phpt).
+    for (expr, kept) in [
+        ("$a + 0", Some("T1 = ADD CV0($a) float(0)\n")),
+        ("0 + $a", Some("T1 = ADD CV0($a) float(0)\n")),
+        ("$a + 0.0", Some("T1 = ADD CV0($a) float(0)\n")),
+        ("0.0 + $a", Some("T1 = ADD CV0($a) float(0)\n")),
+        ("$a - -0.0", Some("T1 = SUB CV0($a) float(-0)\n")),
+        ("0.0 - $a", Some("T1 = SUB float(0) CV0($a)\n")),
+        ("$a - 0.0", None),
+        ("$a - 0", None),
+        ("$a + -0.0", None),
+        ("-0.0 + $a", None),
+    ] {
+        let out = dump(&format!(
+            "<?php\nfunction f(float $a) {{\n    return {expr};\n}}\n"
+        ));
+        match kept {
+            Some(line) => assert!(out.contains(line), "{expr}: {out}"),
+            None => assert!(out.contains("T1 = QM_ASSIGN CV0($a)\n"), "{expr}: {out}"),
+        }
+    }
+    // The handler specialized for two longs or two doubles is commutative:
+    // its literal goes last (`zend_vm_set_opcode_handler_ex`). The generic
+    // `ADD` keeps the order it was compiled in.
+    let out = dump("<?php\nfunction f(int $a) {\n    return 2 + $a;\n}\n");
+    assert!(out.contains("T1 = ADD CV0($a) int(2)\n"), "{out}");
+    let out = dump("<?php\nfunction f(float $a) {\n    return 1.5 + $a;\n}\n");
+    assert!(out.contains("T1 = ADD CV0($a) float(1.5)\n"), "{out}");
+    let out = dump("<?php\nfunction f($a) {\n    return 2 + $a;\n}\n");
+    assert!(out.contains("T1 = ADD int(2) CV0($a)\n"), "{out}");
     // Untyped operands are left alone.
     let out = dump("<?php\nfunction f($a) {\n    return $a * 2;\n}\n");
     assert!(out.contains("T1 = MUL CV0($a) int(2)\n"), "{out}");
@@ -542,15 +558,7 @@ fn functions_the_vm_optimizer_reduced_to_a_literal_are_not_inlined() {
     let table = |_: &[u8]| -> Option<FunctionInfo> { None };
     let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
     let end = main_line_end(src.as_bytes(), None);
-    let out = String::from_utf8(dump_unit(
-        &unit,
-        &table,
-        &flags,
-        level,
-        end,
-        "after optimizer",
-    ))
-    .expect("utf-8");
+    let out = String::from_utf8(dump_unit(&unit, &table, &flags, level, end)).expect("utf-8");
     assert!(section_named(&out, "$_main").contains("DO_UCALL"), "{out}");
 }
 
@@ -1117,15 +1125,7 @@ fn block_pass_keeps_only_live_blocks() {
     let table = |_: &[u8]| -> Option<FunctionInfo> { None };
     let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
     let end = main_line_end(src.as_bytes(), None);
-    let out = String::from_utf8(dump_unit(
-        &unit,
-        &table,
-        &flags,
-        level,
-        end,
-        "after optimizer",
-    ))
-    .expect("utf-8");
+    let out = String::from_utf8(dump_unit(&unit, &table, &flags, level, end)).expect("utf-8");
     assert!(out.contains("0001 JMPNZ T1 0006\n0002 T3 = NEW 1"), "{out}");
     assert!(out.contains("0006 JMP 0006\n0007 T6 = NEW 1"), "{out}");
     assert!(out.contains("0011 FAST_RET T5\nEXCEPTION TABLE:"), "{out}");
@@ -1167,15 +1167,7 @@ fn type_checks_narrow_on_their_edges() {
             .expect("compile");
     let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
     let end = main_line_end(src.as_bytes(), None);
-    let out = String::from_utf8(dump_unit(
-        &unit,
-        &table,
-        &flags,
-        level,
-        end,
-        "after optimizer",
-    ))
-    .expect("utf-8");
+    let out = String::from_utf8(dump_unit(&unit, &table, &flags, level, end)).expect("utf-8");
     let s = section(&out, "t:");
     assert!(
         s.contains(
@@ -1242,5 +1234,40 @@ fn partial_application_with_named_placeholders_dumps_their_positions() {
     assert!(
         s.contains("= CALLABLE_CONVERT_PARTIAL 0 string(\"{closure:") && !s.contains("array(...)"),
         "{s}"
+    );
+}
+
+/// `ZEND_DECLARE_ATTRIBUTED_CONST` is one op, with no `OP_DATA` after it;
+/// the number after its name (`extended_value`, `ZEND_VM_EXT_NUM` in
+/// `zend_dump_op`) is the offset of the constant's attributes in the main
+/// `op_array`'s attributes table, where `zend_compile_const_decl` puts the
+/// attributes of every constant of the file: the count of those before
+/// it. (php-src master; PHP 8.5 names them in an `OP_DATA`.)
+#[test]
+fn attributed_constants_are_one_op_carrying_their_attribute_offset() {
+    let out = dump(
+        "<?php\n#[A]\nconst X = 1;\nconst P = 2;\n#[B, C(1)]\nconst Y = 2;\n\
+         #[D]\n#[E]\nconst Z = 3;\n#[F]\nconst W = 4;\n",
+    );
+    assert!(
+        out.starts_with(
+            "\n$_main:\n     ; (lines=6, args=0, vars=0, tmps=0)\n     ; (after optimizer)\n     ; t.php:1-12\n\
+             0000 DECLARE_ATTRIBUTED_CONST 0 string(\"X\") int(1)\n\
+             0001 DECLARE_CONST string(\"P\") int(2)\n\
+             0002 DECLARE_ATTRIBUTED_CONST 1 string(\"Y\") int(2)\n\
+             0003 DECLARE_ATTRIBUTED_CONST 3 string(\"Z\") int(3)\n\
+             0004 DECLARE_ATTRIBUTED_CONST 5 string(\"W\") int(4)\n\
+             0005 RETURN int(1)\n"
+        ),
+        "{out}"
+    );
+    // A value that stays a constant expression takes the other way through
+    // the compiler; its declaration carries the offset as well.
+    let out = dump("<?php\n#[A]\nconst M = 1;\n#[B]\nconst N = M + 1;\n");
+    assert!(
+        out.contains("DECLARE_ATTRIBUTED_CONST 0 string(\"M\") int(1)\n")
+            && out.contains("DECLARE_ATTRIBUTED_CONST 1 string(\"N\") ")
+            && !out.contains("OP_DATA"),
+        "{out}"
     );
 }

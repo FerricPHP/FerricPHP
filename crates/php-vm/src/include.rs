@@ -713,6 +713,18 @@ impl Vm {
                 compiled,
             );
         }
+        // `opcache.opt_debug_level`: the op arrays as the optimizer finds
+        // and leaves them. php-src dumps from the optimizer, which runs
+        // when the script is cached, and only then emits the diagnostics
+        // it recorded while the file compiled (`persistent_compile_file`:
+        // `cache_script_in_shared_memory()`, then
+        // `zend_emit_recorded_errors()`). A file that redeclares a function
+        // fails to compile there, so nothing is dumped.
+        if let Some(src) = dump_src {
+            if !self.hoisted_function_conflict(&unit) {
+                self.opcache_dump(&unit, &src, halt_compiler_offset, filename);
+            }
+        }
         if is_eval {
             for (level, msg, line) in &unit.warnings {
                 self.error_at(*level, msg, filename, *line)?;
@@ -740,12 +752,6 @@ impl Vm {
             }
             return Err(t);
         }
-        // `opcache.opt_debug_level`: the optimized op arrays, after the
-        // compile warnings (php-src dumps from the optimizer, which runs
-        // when the script is cached).
-        if let Some(src) = dump_src {
-            self.opcache_dump(&unit, &src, halt_compiler_offset, filename);
-        }
         Ok(CompileOutcome::Ok(unit))
     }
 
@@ -767,12 +773,14 @@ impl Vm {
     }
 
     /// `opcache.opt_debug_level` asks for the op arrays of the scripts
-    /// opcache optimizes (`ZEND_DUMP_AFTER_OPTIMIZER` and the DFA bits).
+    /// opcache optimizes (`ZEND_DUMP_BEFORE_OPTIMIZER`,
+    /// `ZEND_DUMP_AFTER_OPTIMIZER` and the DFA bits).
     pub(crate) fn opcache_dumps(&self) -> bool {
         self.opcache_optimizes()
             && !UNOPTIMIZED.with(std::cell::Cell::get)
             && self.ini.get_long("opcache.opt_debug_level")
-                & (compiler::optimizer::dump::DUMP_AFTER_OPTIMIZER
+                & (compiler::optimizer::dump::DUMP_BEFORE_OPTIMIZER
+                    | compiler::optimizer::dump::DUMP_AFTER_OPTIMIZER
                     | compiler::optimizer::dump::DUMP_BEFORE_DFA_PASS
                     | compiler::optimizer::dump::DUMP_AFTER_DFA_PASS)
                 != 0
@@ -802,33 +810,22 @@ impl Vm {
         };
         let end = compiler::optimizer::dump::main_line_end(src, halt_compiler_offset);
         let debug = self.ini.get_long("opcache.opt_debug_level");
-        // The DFA pass dumps each op array while it optimizes them,
-        // before `zend_optimize_script` dumps the result.
-        let mut out =
+        // `zend_optimize` dumps the op arrays it is about to optimize, the
+        // DFA pass each one while it optimizes them, and
+        // `zend_optimize_script` the result.
+        let dfa =
             compiler::optimizer::dump::dump_unit_dfa(unit, &table, &internal, level, end, debug);
-        if debug & compiler::optimizer::dump::DUMP_AFTER_OPTIMIZER != 0 {
-            if Vm::is_preloading() {
-                // Written with the `$PRELOAD$` script when the preload
-                // ends (`Vm::finish_preload`).
-                compiler::optimizer::dump::keep_preload_dump(
-                    unit,
-                    &table,
-                    &internal,
-                    level,
-                    end,
-                    "after optimizer",
-                );
-            } else {
-                out.extend(compiler::optimizer::dump::dump_unit(
-                    unit,
-                    &table,
-                    &internal,
-                    level,
-                    end,
-                    "after optimizer",
-                ));
-            }
-        }
+        let dumps = compiler::optimizer::dump::dump_unit_entries(
+            unit, &table, &internal, level, end, debug,
+        );
+        let out = if Vm::is_preloading() {
+            // Written with the `$PRELOAD$` script when the preload ends
+            // (`Vm::finish_preload`).
+            compiler::optimizer::dump::keep_preload_dump(dumps);
+            dfa
+        } else {
+            dumps.join(&dfa, level)
+        };
         self.flush_stdout();
         let _ = std::io::Write::write_all(&mut std::io::stderr(), &out);
     }
@@ -1544,15 +1541,20 @@ impl Vm {
             built.main_num_statics,
         );
         let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
-        // `zend_emit_recorded_errors()` after the compile.
-        for (level, msg, line) in &unit.warnings {
-            self.error_at(*level, msg, filename, *line)?;
-        }
         if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
+            // `zend_emit_recorded_errors()` of a compile that failed.
+            for (level, msg, line) in &unit.warnings {
+                self.error_at(*level, msg, filename, *line)?;
+            }
             return Ok(None);
         }
         if self.opcache_dumps() {
             self.opcache_dump(&unit, &src, None, filename);
+        }
+        // `zend_emit_recorded_errors()`, once the script is cached (and
+        // the optimizer has dumped it).
+        for (level, msg, line) in &unit.warnings {
+            self.error_at(*level, msg, filename, *line)?;
         }
         let f = unit.decls.functions.borrow().first().cloned();
         Ok(f.filter(|f| f.code.zend.get().is_some()))

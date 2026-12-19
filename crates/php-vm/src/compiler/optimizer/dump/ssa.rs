@@ -107,7 +107,7 @@ impl Range {
 
 /// A class an SSA variable holds an object of (`ce`, `is_instanceof`).
 #[derive(Clone, PartialEq, Eq, Debug)]
-struct Ce {
+pub(super) struct Ce {
     /// The declared name.
     name: Vec<u8>,
     instanceof: bool,
@@ -317,7 +317,7 @@ pub fn dump_unit_dfa(
 }
 
 /// The [`Resolver`] of [`super::dump_unit`] for `entries`.
-fn resolver<'a>(
+pub(super) fn resolver<'a>(
     unit: &CompiledUnit,
     entries: &[Entry],
     functions: &'a dyn FunctionTable,
@@ -2804,7 +2804,7 @@ fn return_info(
 }
 
 /// `zend_dump_type_info` (without reference counting).
-fn write_type(out: &mut Vec<u8>, info: u32, ce: Option<&Ce>) {
+pub(super) fn write_type(out: &mut Vec<u8>, info: u32, ce: Option<&Ce>) {
     let ce_text = |ce: Option<&Ce>| -> Vec<u8> {
         let Some(c) = ce else {
             return Vec::new();

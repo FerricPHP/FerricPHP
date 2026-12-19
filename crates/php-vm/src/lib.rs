@@ -335,6 +335,7 @@ impl Vm {
             eg_exception_pending: None,
             error_msg_html_ready: false,
             reporting_oom: false,
+            oom_returned: false,
             ext: builtins::ExtState::default(),
             anon_counter: 0,
             depth: 0,
@@ -596,8 +597,9 @@ impl Vm {
         self.request_ending = true;
         let fatal = matches!(r, Err(Throw::Fatal));
         // `oom_after_main_script`: a violation recorded by the last
-        // statement is still reported.
-        if !fatal && php_memlimit::is_pending() {
+        // statement is still reported (also one a builtin returned with
+        // that no check after its handler has reported).
+        if (!fatal || self.oom_returned) && php_memlimit::is_pending() {
             let _ = self.raise_pending_oom();
         }
         // "Call any open observer end handlers that are still open after a

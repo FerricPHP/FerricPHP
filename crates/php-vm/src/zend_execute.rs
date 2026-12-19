@@ -8044,6 +8044,9 @@ unsafe fn zend_do_fcall_prepared(
                     (*call).set_num_args(2);
                 }
                 vm.fill_call_args(&mut pending, args);
+                // `ZEND_VM_FCALL_INTERRUPT_CHECK(call)` after an internal
+                // function's handler.
+                pending.vm_fcall = internal;
                 let r = vm.call_pending(pending);
                 vm.current_execute_data = ex;
                 if internal && !packed {
@@ -13989,7 +13992,7 @@ unsafe fn zend_icall_zero_arg(
             vm.zend_direct_icall_ex = saved_direct;
             crate::func::Args::finish_borrowed(&mut args);
             if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
-                r = vm.oom_after_builtin(r);
+                r = vm.oom_after_builtin(r, true);
             }
             if r.is_ok() && php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                 if let Err(e) = vm.check_interrupt() {
@@ -16739,6 +16742,8 @@ unsafe fn zend_do_icall_slow(
         // `ZEND_ARG_USES_STRICT_TYPES()` of the caller.
         pending.strict = frame_strict(ex);
         pending.dynamic = (*call).call_info() & crate::vm_stack::call_info::DYNAMIC != 0;
+        // `ZEND_VM_FCALL_INTERRUPT_CHECK(call)` after the handler.
+        pending.vm_fcall = true;
         // `ZEND_DO_FCALL_BY_NAME` of a `#[\NoDiscard]` function with its
         // result unused: `zend_nodiscard_function` first.
         let nodiscard = (*opline).result_type == IS_UNUSED
@@ -23475,7 +23480,11 @@ pub fn fetch_debug_backtrace_from(
             if prev.is_null() && (*call).call_info() & crate::vm_stack::call_info::TOP == 0 {
                 break;
             }
-            if is_user_code((*call).func) {
+            // (Not while the delayed `memory_limit` fatal is reported:
+            // `zend_handle_delayed_oom` throws the unwind exit first, so
+            // the frame's op is `ZEND_HANDLE_EXCEPTION`, not the frameless
+            // call's.)
+            if is_user_code((*call).func) && !vm.reporting_oom {
                 let opline = (*call).opline.cast::<ZendOp>();
                 if let Some(entry) = frameless_frame(vm, call, opline, last_call, ignore_args) {
                     if let Some(t) = prev_stack_frame.and_then(|i| out.get_mut(i)) {
@@ -25166,6 +25175,11 @@ pub unsafe fn call_plain_fast(
 ) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        // `zend_call_function`: `if (ZEND_HAS_OOM()) zend_handle_delayed_oom()`,
+        // the caller (the builtin calling back) still the current frame.
+        if php_memlimit::is_pending() {
+            vm.raise_pending_oom()?;
+        }
         vm.check_interrupt()?;
     }
     if php_runtime::hint::unexpected(vm.native_stack_exhausted() || vm.past_stack_overflow_mark()) {
@@ -25231,6 +25245,14 @@ pub unsafe fn call_plain_fast(
             }
         }
         (*stack).free_call_frame(ex);
+        // `zend_call_function`'s interrupt check after the call, as
+        // [`call_function_named`]'s.
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
+            && php_memlimit::is_pending()
+            && !matches!(r, Err(Throw::Fatal | Throw::Exit))
+        {
+            vm.raise_pending_oom()?;
+        }
         r.map(|()| ret)
     }
 }
@@ -25257,6 +25279,11 @@ pub unsafe fn call_function_named(
     closure: Option<php_runtime::Obj>,
 ) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // `zend_call_function`: `if (ZEND_HAS_OOM()) zend_handle_delayed_oom()`,
+    // the caller still the current frame.
+    if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+        vm.raise_pending_oom()?;
+    }
     // `zend_call_function`: `zend_call_stack_overflowed()` before user
     // code runs on the native stack again.
     if vm.native_stack_exhausted() || vm.past_stack_overflow_mark() {

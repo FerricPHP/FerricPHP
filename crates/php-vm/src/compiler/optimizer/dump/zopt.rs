@@ -390,7 +390,8 @@ fn fold_unary_zop(op: &str, ext: &str, a: &Value) -> Option<Value> {
     }
 }
 
-fn parse_type_mask(ext: &str) -> u32 {
+/// The `MAY_BE_*` mask a `TYPE_CHECK` line's `ext` lists.
+pub(super) fn parse_type_mask(ext: &str) -> u32 {
     let s = ext.trim().trim_start_matches('(').trim_end_matches(')');
     let mut m = 0u32;
     for part in s.split(',') {

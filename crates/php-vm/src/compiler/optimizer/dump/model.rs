@@ -125,6 +125,9 @@ pub(crate) struct ZLine {
     /// numbering counts here: one a pass dropped, the `finally` call
     /// variable of a `try` starting here.
     pub pre: Vec<u32>,
+    /// `lineno` of the compiled op this line was lowered from (0 for a
+    /// line a pass made).
+    pub lineno: u32,
 }
 
 impl ZLine {
@@ -147,6 +150,7 @@ impl ZLine {
             stack: None,
             ret: None,
             pre: Vec::new(),
+            lineno: 0,
         }
     }
 

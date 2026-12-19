@@ -304,6 +304,12 @@ const ZEND_RETURNS_FUNCTION: u32 = 1;
 const ZEND_RETURNS_VALUE: u32 = 2;
 /// `ZEND_FETCH_REF`.
 const ZEND_FETCH_REF: u32 = 1;
+/// `ZEND_FETCH_DIM_WRITE`.
+const ZEND_FETCH_DIM_WRITE: u32 = 2;
+/// `ZEND_FETCH_OBJ_FLAGS`.
+const ZEND_FETCH_OBJ_FLAGS: u32 = 3;
+/// `IS_CONSTANT_UNQUALIFIED_IN_NAMESPACE`.
+const IS_CONSTANT_UNQUALIFIED_IN_NAMESPACE: u32 = 0x800;
 /// `ZEND_FETCH_GLOBAL` / `ZEND_FETCH_LOCAL` / `ZEND_FETCH_GLOBAL_LOCK`.
 const ZEND_FETCH_GLOBAL: u32 = 1 << 1;
 const ZEND_FETCH_LOCAL: u32 = 1 << 2;
@@ -312,6 +318,9 @@ const ZEND_FETCH_GLOBAL_LOCK: u32 = 1 << 3;
 const ZEND_FETCH_CLASS_SELF: u32 = 1;
 const ZEND_FETCH_CLASS_PARENT: u32 = 2;
 const ZEND_FETCH_CLASS_STATIC: u32 = 3;
+const ZEND_FETCH_CLASS_AUTO: u32 = 4;
+const ZEND_FETCH_CLASS_INTERFACE: u32 = 5;
+const ZEND_FETCH_CLASS_TRAIT: u32 = 6;
 const ZEND_FETCH_CLASS_MASK: u32 = 0x0f;
 const ZEND_FETCH_CLASS_NO_AUTOLOAD: u32 = 0x80;
 const ZEND_FETCH_CLASS_SILENT: u32 = 0x0100;
@@ -458,6 +467,9 @@ fn class_fetch_flags(xv: u32) -> String {
         ZEND_FETCH_CLASS_SELF => s.push_str(" (self)"),
         ZEND_FETCH_CLASS_PARENT => s.push_str(" (parent)"),
         ZEND_FETCH_CLASS_STATIC => s.push_str(" (static)"),
+        ZEND_FETCH_CLASS_AUTO => s.push_str(" (auto)"),
+        ZEND_FETCH_CLASS_INTERFACE => s.push_str(" (interface)"),
+        ZEND_FETCH_CLASS_TRAIT => s.push_str(" (trait)"),
         _ => {}
     }
     if xv & ZEND_FETCH_CLASS_NO_AUTOLOAD != 0 {
@@ -472,17 +484,30 @@ fn class_fetch_flags(xv: u32) -> String {
     s
 }
 
-/// Formats `ZEND_CAST`'s `extended_value` (`IS_*` type code).
+/// Formats `ZEND_CAST`'s `extended_value` (`IS_*` type code,
+/// `ZEND_VM_EXT_TYPE`).
 fn cast_type_text(xv: u32) -> &'static str {
     use php_runtime::value::ty;
-    match xv as u8 {
-        ty::NULL => " (null)",
-        ty::LONG => " (long)",
-        ty::DOUBLE => " (double)",
-        ty::STRING => " (string)",
-        ty::ARRAY => " (array)",
-        ty::OBJECT => " (object)",
-        _ => "",
+    /// `IS_CALLABLE`, `IS_VOID`, `IS_NEVER` and `_IS_BOOL` (`zend_types.h`).
+    const IS_CALLABLE: u32 = 12;
+    const IS_VOID: u32 = 14;
+    const IS_NEVER: u32 = 17;
+    const IS_BOOL: u32 = 18;
+    match xv {
+        x if x == u32::from(ty::NULL) => " (null)",
+        x if x == u32::from(ty::FALSE) => " (false)",
+        x if x == u32::from(ty::TRUE) => " (true)",
+        x if x == u32::from(ty::LONG) => " (long)",
+        x if x == u32::from(ty::DOUBLE) => " (double)",
+        x if x == u32::from(ty::STRING) => " (string)",
+        x if x == u32::from(ty::ARRAY) => " (array)",
+        x if x == u32::from(ty::OBJECT) => " (object)",
+        x if x == u32::from(ty::RESOURCE) => " (resource)",
+        IS_BOOL => " (bool)",
+        IS_CALLABLE => " (callable)",
+        IS_VOID => " (void)",
+        IS_NEVER => " (never)",
+        _ => " (???)",
     }
 }
 
@@ -535,14 +560,35 @@ fn include_kind_text(xv: u32) -> &'static str {
 
 /// Formats `ZEND_FETCH_*` / `ZEND_UNSET_VAR`'s scope flags.
 fn fetch_scope_text(xv: u32) -> &'static str {
-    if xv & ZEND_FETCH_GLOBAL_LOCK != 0 {
-        " (global lock)"
-    } else if xv & ZEND_FETCH_GLOBAL != 0 {
+    if xv & ZEND_FETCH_GLOBAL != 0 {
         " (global)"
     } else if xv & ZEND_FETCH_LOCAL != 0 {
         " (local)"
+    } else if xv & ZEND_FETCH_GLOBAL_LOCK != 0 {
+        " (global+lock)"
     } else {
         ""
+    }
+}
+
+/// Formats a `ZEND_VM_EXT_SRC` `extended_value` (`ZEND_RETURNS_*`).
+fn returns_text(xv: u32) -> &'static str {
+    if xv == ZEND_RETURNS_VALUE {
+        " (value)"
+    } else if xv & ZEND_RETURNS_FUNCTION != 0 {
+        " (function)"
+    } else {
+        ""
+    }
+}
+
+/// Formats the `ZEND_FETCH_OBJ_FLAGS` of a `ZEND_VM_EXT_DIM_WRITE` or
+/// `ZEND_VM_EXT_FETCH_REF` `extended_value`.
+fn fetch_obj_flags_text(xv: u32) -> &'static str {
+    match xv & ZEND_FETCH_OBJ_FLAGS {
+        ZEND_FETCH_REF => " (ref)",
+        ZEND_FETCH_DIM_WRITE => " (dim write)",
+        _ => "",
     }
 }
 
@@ -686,6 +732,7 @@ impl<'a> LowerZend<'a> {
         let (res, res_var) = self.decode_operand(o, o.result_type, o.result);
 
         let mut line = ZLine::new(op_name);
+        line.lineno = o.lineno;
         line.op1 = op1;
         line.op1_var = op1_var;
         line.op2 = op2;
@@ -723,6 +770,7 @@ impl<'a> LowerZend<'a> {
                 line.op2 = Z::Unused;
             }
             op::JMP_FRAMELESS => {
+                line.ext = format!(" {}", o.extended_value);
                 line.op2 = Z::Label(decode_jmp(i, o.op2));
             }
             op::CATCH => {
@@ -831,11 +879,24 @@ impl<'a> LowerZend<'a> {
                     line.ext = " (ref)".to_string();
                 }
             }
-            op::RETURN_BY_REF => {
-                if o.extended_value == ZEND_RETURNS_FUNCTION {
-                    line.ext = " (function)".to_string();
-                } else if o.extended_value == ZEND_RETURNS_VALUE {
-                    line.ext = " (value)".to_string();
+            op::RETURN_BY_REF
+            | op::ASSIGN_REF
+            | op::ASSIGN_OBJ_REF
+            | op::ASSIGN_STATIC_PROP_REF
+            | op::YIELD => {
+                line.ext = returns_text(o.extended_value).to_string();
+                if o.opcode == op::ASSIGN_OBJ_REF && o.op1_type == IS_UNUSED {
+                    line.op1 = Z::Text("THIS".to_string());
+                }
+            }
+            op::FETCH_CONSTANT => {
+                if o.op1_type == IS_UNUSED && o.op1 & IS_CONSTANT_UNQUALIFIED_IN_NAMESPACE != 0 {
+                    line.op1 = Z::Text("(unqualified-in-namespace)".to_string());
+                }
+            }
+            op::FAST_RET => {
+                if o.op2_type == IS_UNUSED && o.op2 != u32::MAX {
+                    line.op2 = Z::Text(format!("try-catch({})", o.op2));
                 }
             }
             op::FREE | op::FE_FREE => {
@@ -860,9 +921,7 @@ impl<'a> LowerZend<'a> {
                 }
             }
             op::SEND_ARRAY => {
-                if o.op2_type != IS_UNUSED {
-                    line.ext = format!(" {}", o.extended_value);
-                }
+                line.ext = format!(" {}", o.extended_value);
             }
             op::INIT_FCALL => {
                 let n = o.extended_value;
@@ -1003,7 +1062,6 @@ impl<'a> LowerZend<'a> {
             | op::FETCH_OBJ_FUNC_ARG
             | op::FETCH_OBJ_UNSET
             | op::ASSIGN_OBJ
-            | op::ASSIGN_OBJ_REF
             | op::UNSET_OBJ
             | op::PRE_INC_OBJ
             | op::PRE_DEC_OBJ
@@ -1012,34 +1070,27 @@ impl<'a> LowerZend<'a> {
                 if o.op1_type == IS_UNUSED {
                     line.op1 = Z::Text("THIS".to_string());
                 }
-                if matches!(o.opcode, op::FETCH_OBJ_W | op::FETCH_OBJ_FUNC_ARG)
-                    && o.extended_value & ZEND_FETCH_REF != 0
-                {
-                    line.ext = " (ref)".to_string();
+                if matches!(o.opcode, op::FETCH_OBJ_W | op::FETCH_OBJ_FUNC_ARG) {
+                    line.ext = fetch_obj_flags_text(o.extended_value).to_string();
                 }
             }
+            // Only the fetches' unused class operand is a
+            // `ZEND_VM_OP_CLASS_FETCH`: `zend_dump_op` prints nothing for
+            // that of an assignment, an increment or an unset.
             op::FETCH_STATIC_PROP_R
             | op::FETCH_STATIC_PROP_W
             | op::FETCH_STATIC_PROP_RW
             | op::FETCH_STATIC_PROP_IS
             | op::FETCH_STATIC_PROP_FUNC_ARG
-            | op::FETCH_STATIC_PROP_UNSET
-            | op::ASSIGN_STATIC_PROP
-            | op::ASSIGN_STATIC_PROP_REF
-            | op::UNSET_STATIC_PROP
-            | op::PRE_INC_STATIC_PROP
-            | op::PRE_DEC_STATIC_PROP
-            | op::POST_INC_STATIC_PROP
-            | op::POST_DEC_STATIC_PROP => {
+            | op::FETCH_STATIC_PROP_UNSET => {
                 if o.op2_type == IS_UNUSED {
                     line.op2 = Z::Text(class_fetch_flags(o.op2).trim().to_string());
                 }
                 if matches!(
                     o.opcode,
                     op::FETCH_STATIC_PROP_W | op::FETCH_STATIC_PROP_FUNC_ARG
-                ) && o.extended_value & ZEND_FETCH_REF != 0
-                {
-                    line.ext = " (ref)".to_string();
+                ) {
+                    line.ext = fetch_obj_flags_text(o.extended_value).to_string();
                 }
             }
             op::DECLARE_FUNCTION => {
