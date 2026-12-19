@@ -3,9 +3,9 @@
 # Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 #
 # Serves ROUNDS rounds of an application's pages with our php-server, then ends it by
-# SIGINT (so a profiling build writes its profile): the training step of
-# scripts/bolt-build.sh and scripts/pgo-build.sh. Prints the CPU time of the rounds after
-# two warm-up rounds. SERVER is php-server or the multicall php itself (any name: it is run
+# SIGINT (so a profiling build writes its profile). Prints the CPU time of the rounds after
+# two warm-up rounds: a measurement, for changes to code layout (BOLT, PGO) that
+# instruction counts do not show. SERVER is php-server or the multicall php itself (any name: it is run
 # as php-server through PHP_MULTICALL_MODE, as the php-server shim runs it).
 #
 # Usage: perf/bench/app-rounds.sh SERVER ROUNDS [wordpress|mediawiki]

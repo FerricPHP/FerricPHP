@@ -183,7 +183,7 @@ the fastest of 5 rounds per input and compares the totals. **Met** (release buil
 is faster, from 0.33x (`suite/calls.php`) to 0.95x (`suite/builtins.php`).
 
 `scripts/acceptance.sh` is the per-workload guide: it builds the release binary
-(profile-guided and non-PIE by default, see below; `ACCEPTANCE_BUILD=plain` for a quick one) and counts the
+(non-PIE and BOLT-laid-out by default, see below; `ACCEPTANCE_BUILD=plain` for a quick one) and counts the
 user-space instructions of 82 workloads against the counts recorded for C in
 `perf/bench/goal.tsv` (each may cost at most 1.10x), recorded from `/usr/bin/php8.5`
 (PHP 8.5.12) on 22 Nov 2026. 80 of the 82 are within it with the JIT on; `suite:builtins`
@@ -192,17 +192,19 @@ the earlier goal came from. `perf/README.md` explains the instruction-count meth
 
 ### Profile-guided build
 
-The standard release build is profile-guided and non-PIE (`PGO_NOPIE=1 scripts/pgo-build.sh`,
-what `scripts/acceptance.sh` builds by default). Non-PIE (`-C relocation-model=static`) turns
-each `match` jump table into one indirect jump (the interpreter's dispatch and the value-tag
-matches are such tables) at the cost of ASLR for the executable's own image; shared libraries
-and the Apache module keep it. Together with the profile: Zend/bench.php -13.5%, WordPress
--7.6%, MediaWiki -6.3% against the plain build (6 Dec 2026). When LLVM BOLT is installed
-(`apt install bolt-21`), a fourth step lays the executable out again from a run of the
-benchmarks and of MediaWiki pages (`scripts/bolt-build.sh`): the code requests run is packed
-together, which saves no instructions but about 4% of the CPU time of application pages
-(fewer instruction-cache misses). `scripts/nopie-build.sh` is the non-PIE build without a
-profile.
+The standard release build is `scripts/nopie-build.sh`, what `scripts/acceptance.sh` builds by
+default: `php` non-PIE (`-C relocation-model=static`, at the cost of ASLR for the executable's
+own image; shared libraries and the Apache module keep it), then laid out by LLVM BOLT
+(`scripts/bolt-build.sh`, when `apt install bolt-21` has installed it) from a run of the
+benchmarks: the code requests run is packed together, which saves few instructions but
+instruction-cache misses. Measured on 19 Dec 2026 (`eeb64f97`) on WordPress pages, which
+neither step is trained on, against the plain build: simulated cycles (callgrind's cache and
+branch simulation) 1633M -> 1596M (-2.3%), first-level instruction-cache misses -15%, CPU time
+a round 172 -> 165 ms. Non-PIE alone is -0.4%; it is there because BOLT cannot rewrite the PIE
+build. The profile-guided build below is opt-in: trained on the benchmarks and php-src tests,
+it speeds up what it was trained on (Zend/bench.php -7.5% CPU) but made WordPress +3.7%
+simulated cycles (+4.4% instructions), with or without BOLT. WordPress and MediaWiki are
+measurement benchmarks, never training targets.
 
 `scripts/pgo-build.sh` builds the release binaries twice. The first build is instrumented and
 runs the benchmarks above and eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
@@ -213,9 +215,9 @@ the same results on these binaries as on the plain build.
 
 ```sh
 rustup component add llvm-tools     # once: the compiler's llvm-profdata
-PGO_NOPIE=1 scripts/pgo-build.sh    # target/nopie/<host>/release/php: the standard build
-                                    # (+ BOLT layout when llvm-bolt is installed; PGO_BOLT=0: without)
 scripts/pgo-build.sh                # target/release/php, profile-guided, PIE
+PGO_NOPIE=1 scripts/pgo-build.sh    # target/nopie/<host>/release/php: profile-guided, non-PIE
+                                    # (+ BOLT layout when llvm-bolt is installed; PGO_BOLT=0: without)
 ```
 
 `PGO_TRAIN=<command>` adds a training step of your own, run with `PGO_PHP`, `PGO_PHP_CGI` and
