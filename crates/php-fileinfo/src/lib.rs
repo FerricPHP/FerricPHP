@@ -50,8 +50,8 @@
 //! (`libonig`, behind `mb_ereg*`) exports the POSIX names `regcomp`,
 //! `regexec`, `regerror` and `regfree` unversioned, so a `php` binary that
 //! lists it before libc makes libmagic compile every pattern with
-//! Oniguruma: a text database fails to load ("regex error 8 for
-//! `…require\(', (imbalanced ( and ))" is Oniguruma's `REG_EPAREN` text;
+//! Oniguruma: a text database fails to load (``regex error 8 for
+//! `…require\(', (imbalanced ( and ))`` is Oniguruma's `REG_EPAREN` text;
 //! the entry is then left without a description and its `!:mime` line warns
 //! "Current entry does not yet have a description for adding a MIME type"),
 //! and the default database misdescribes text (`ASCII text` for a PHP
@@ -127,7 +127,7 @@ const MAGIC_NO_CHECK_SIMH: i32 = 0x0080_0000;
 /// `BUILTIN_ELF` (`readelf.c` is not in `config.m4`), so an ELF file is
 /// described by the magic entries alone ("ELF 64-bit LSB pie executable,
 /// x86-64, version 1 (SYSV)"), without the system library's "dynamically
-/// linked, interpreter …, BuildID[sha1]=…, stripped" details.
+/// linked, interpreter …, `BuildID[sha1]=…`, stripped" details.
 const MAGIC_NO_CHECK_ELF: i32 = 0x0001_0000;
 /// The first word of a compiled (`.mgc`) database, `MAGICNO`.
 const MAGICNO: u32 = 0xF11E_041C;

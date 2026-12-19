@@ -4,7 +4,7 @@
 //! libc that this crate uses.  Everything here is `unsafe` to call; the
 //! safe wrappers live in [`crate::magic`] and [`crate::capture`].
 
-#![allow(non_camel_case_types, unsafe_code)]
+#![allow(non_camel_case_types, clippy::upper_case_acronyms, unsafe_code)]
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -44,8 +44,48 @@ unsafe extern "C" {
     pub fn magic_setparam(ms: magic_t, param: c_int, value: *const c_void) -> c_int;
 }
 
+#[cfg(not(target_env = "gnu"))]
 unsafe extern "C" {
     pub fn dup(fd: c_int) -> c_int;
     pub fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
     pub fn close(fd: c_int) -> c_int;
+}
+
+/// Opaque stdio `FILE`.
+#[cfg(target_env = "gnu")]
+#[repr(C)]
+pub struct FILE {
+    _private: [u8; 0],
+}
+
+/// glibc's `cookie_write_function_t`.
+#[cfg(target_env = "gnu")]
+pub type cookie_write_t = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> isize;
+
+/// glibc's `cookie_io_functions_t` (`<stdio.h>`, `_GNU_SOURCE`).
+#[cfg(target_env = "gnu")]
+#[repr(C)]
+pub struct cookie_io_functions_t {
+    pub read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> isize>,
+    pub write: Option<cookie_write_t>,
+    pub seek: Option<unsafe extern "C" fn(*mut c_void, *mut i64, c_int) -> c_int>,
+    pub close: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+}
+
+/// `_IONBF`.
+#[cfg(target_env = "gnu")]
+pub const IONBF: c_int = 2;
+
+#[cfg(target_env = "gnu")]
+unsafe extern "C" {
+    /// glibc's `stderr` stream pointer (assignable there, unlike musl's).
+    pub static mut stderr: *mut FILE;
+    pub fn fopencookie(
+        cookie: *mut c_void,
+        mode: *const c_char,
+        funcs: cookie_io_functions_t,
+    ) -> *mut FILE;
+    pub fn setvbuf(stream: *mut FILE, buf: *mut c_char, mode: c_int, size: usize) -> c_int;
+    #[cfg(test)]
+    pub fn fputs(s: *const c_char, stream: *mut FILE) -> c_int;
 }

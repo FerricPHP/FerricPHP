@@ -32,7 +32,7 @@ fn bytes(p: &std::path::Path) -> &[u8] {
 
 fn default_finfo(flags: i64) -> Finfo {
     let (f, w) = warnings(|warn| Finfo::open(flags, None, warn));
-    assert!(w.is_empty());
+    assert_eq!(messages(&w), Vec::<String>::new());
     f.unwrap()
 }
 
@@ -48,7 +48,7 @@ fn constants() {
 fn buffer_basics() {
     let mut f = default_finfo(FILEINFO_NONE);
     let (r, w) = warnings(|warn| f.buffer(b"Regular string here", 0, warn));
-    assert!(w.is_empty());
+    assert_eq!(messages(&w), Vec::<String>::new());
     assert_eq!(r.unwrap(), b"ASCII text, with no line terminators");
     let (r, _) = warnings(|warn| f.buffer(b"", 0, warn));
     assert_eq!(r.unwrap(), b"empty");
@@ -72,7 +72,7 @@ fn default_database_overlay() {
     let php = b"<?php\n\nclass Foo\n{\n    public function bar()\n    {\n        $this->baz(function () {});\n    }\n}\n";
     let (r, w) = warnings(|warn| f.buffer(php, 0, warn));
     assert_eq!(r.unwrap(), b"text/x-php");
-    assert!(w.is_empty());
+    assert_eq!(messages(&w), Vec::<String>::new());
     // `FILEINFO_NONE` (0) sets no per-call options (`_php_finfo_get_type`:
     // `if (options)`), so the finfo's own MIME_TYPE flags stay in force.
     let (r, _) = warnings(|warn| f.buffer(php, FILEINFO_NONE, warn));
@@ -157,7 +157,7 @@ fn file_directory_and_missing() {
     // finfo_file_001.phpt
     let (r, w) = warnings(|warn| f.file(b".", 0, warn));
     assert_eq!(r.unwrap(), b"directory");
-    assert!(w.is_empty());
+    assert_eq!(messages(&w), Vec::<String>::new());
     let (r, w) = warnings(|warn| f.file(b"&", 0, warn));
     assert!(r.is_none());
     assert_eq!(
@@ -238,7 +238,7 @@ fn open_text_database_with_check_flag() {
         [format!("using regular magic file `{}'", magic.display())]
     );
     let (r, w) = warnings(|warn| Finfo::open(FILEINFO_MIME, Some(bytes(&magic)), warn));
-    assert!(w.is_empty());
+    assert_eq!(messages(&w), Vec::<String>::new());
     let mut f = r.unwrap();
     // finfo_set_flags_basic.phpt
     f.set_flags(FILEINFO_NONE);
@@ -426,9 +426,17 @@ fn base64(s: &str) -> Vec<u8> {
 /// sfnt header with one table directory entry, in every mode the test uses.
 #[test]
 fn sfnt_fonts() {
+    // (sfnt version, table tag, MIME type, extension, description)
+    type Case = (
+        &'static [u8; 4],
+        &'static [u8; 4],
+        &'static str,
+        &'static str,
+        &'static str,
+    );
     let mut mime = default_finfo(FILEINFO_MIME_TYPE);
     let mut desc = default_finfo(FILEINFO_NONE);
-    let cases: [(&[u8; 4], &[u8; 4], &str, &str, &str); 5] = [
+    let cases: [Case; 5] = [
         (
             b"\x00\x01\x00\x00",
             b"head",
@@ -484,9 +492,9 @@ fn sfnt_fonts() {
     }
 }
 
-/// hwpx_mime.phpt (php-src cf2bc030211, magicdata.patch `msooxml`): an
-/// HWPX archive whose later members end in .png/.md is not OOXML, and a
-/// NuGet package whose first member is icon.png or readme.md is found.
+/// `hwpx_mime.phpt` (php-src cf2bc030211, magicdata.patch `msooxml`): an
+/// HWPX archive whose later members end in `.png`/`.md` is not OOXML, and a
+/// `NuGet` package whose first member is `icon.png` or `readme.md` is found.
 #[test]
 fn hwpx_and_nuget_are_not_ooxml() {
     let mut data = base64(
