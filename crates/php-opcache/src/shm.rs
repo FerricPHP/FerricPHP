@@ -19,9 +19,11 @@
 //! when the last one exits. A restart empties it in place.
 //!
 //! Changes take the lock file's write lock on byte 0
-//! (`zend_shared_alloc_lock`); a request that uses the segment holds a read
-//! lock on byte 1 (`accel_activate_add`), so a restart waits until no
-//! process is inside (`accel_is_inactive`). The lock file is a memfd, else
+//! (`zend_shared_alloc_lock`). A request becomes a reader of the segment
+//! only at its startup, holding a read lock on byte 1 until its shutdown
+//! (`accel_reader_enter`); a restart takes the write lock on that byte
+//! (`accel_restart_begin`), so it waits for the readers, and requests wait
+//! at their startup while it runs. The lock file is a memfd, else
 //! an `O_TMPFILE` or an unlinked `.ZendSem.XXXXXX` in
 //! `opcache.lockfile_path` (`zend_shared_alloc_create_lock`).
 //!
@@ -33,7 +35,7 @@
 //! * at startup, the shared globals (`SHARED_GLOBALS_SIZE`), the interned
 //!   strings buffer (`opcache.interned_strings_buffer` MiB, or one table
 //!   slot without one) and the script hash table (`HASH_SLOT_SIZE` bytes a
-//!   slot: an 8-byte bucket pointer and a 40-byte `zend_accel_hash_entry`);
+//!   slot: an 8-byte bucket pointer and a 32-byte `zend_accel_hash_entry`);
 //! * each cached script, the size its persisted copy takes.
 //!
 //! The records this module keeps for those objects are smaller than
@@ -63,7 +65,7 @@
 //! `accel_is_inactive`, `zend_reset_cache_vars`, `zend_accel_discard_script`)
 
 use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
 };
 use std::sync::Mutex;
 
@@ -77,17 +79,23 @@ const F_WRLCK: libc::c_int = 1;
 const F_UNLCK: libc::c_int = 2;
 
 /// What php-src charges at startup besides the interned strings buffer and
-/// the hash table: `sizeof(zend_smm_shared_globals)`, the segment list and
-/// `sizeof(zend_accel_shared_globals)`, each rounded up to 8 bytes. With
-/// `opcache.interned_strings_buffer=8` and a 16229-slot hash table
-/// `/usr/bin/php8.5` reports 9167944 bytes used by an empty cache:
-/// 8388608 + 48 × 16229 + 344.
-pub const SHARED_GLOBALS_SIZE: usize = 344;
+/// the hash table, each allocation rounded up to 8 bytes:
+/// `sizeof(zend_smm_shared_globals)` (80), the segment list (a 32-byte
+/// `zend_shared_segment` and the pointer to it), the saved position of the
+/// one segment (8) and `sizeof(zend_accel_shared_globals)` (224). With
+/// `opcache.interned_strings_buffer=8` and a 16229-slot hash table an empty
+/// cache uses 8388608 + 40 × 16229 + 352 = 9038120 bytes.
+///
+/// PHP 8.5.12 reports 9167944 for the same settings, 8388608 + 48 × 16229 +
+/// 344: its shared globals have no `jit_dirty_func_infos` yet, and its hash
+/// entry still has the `indirect` member (see [`HASH_SLOT_SIZE`]).
+pub const SHARED_GLOBALS_SIZE: usize = 352;
 
-/// The bytes one hash table slot takes: `zend_accel_hash_entry *` and a
-/// `zend_accel_hash_entry` (`hash_value`, `key`, `next`, `data`,
-/// `indirect`, padded to 40).
-pub const HASH_SLOT_SIZE: usize = 48;
+/// The bytes one hash table slot takes: the bucket head (an
+/// `atomic_uintptr_t`) and a `zend_accel_hash_entry` (`hash_value`, `key`,
+/// `next` and the tagged `data`: 32 bytes since GH-24319 merged `indirect`
+/// into `data`).
+pub const HASH_SLOT_SIZE: usize = 40;
 
 /// `sizeof(zend_string_table_pos_t)` rounded up to 8: the one interned
 /// strings slot `zend_accel_init_shm` allocates without a buffer.
@@ -263,18 +271,82 @@ impl SharedScript {
     }
 }
 
+/// `ZEND_ACCEL_HASH_INDIRECT`: bit 0 of an entry's data marks an indirect
+/// entry. A script record is 8-aligned, so the bit is clear in its address.
+const INDIRECT: usize = 1;
+
+/// The data of an indirect entry that stands for entry `target`.
+const fn indirect_data(target: u32) -> usize {
+    ((target as usize) << 1) | INDIRECT
+}
+
+/// `zend_accel_hash_indirect_target`: the entry an indirect entry's `data`
+/// names.
+const fn indirect_target(data: usize) -> u32 {
+    // The data of an indirect entry is `indirect_data` of a `u32`.
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        (data >> 1) as u32
+    }
+}
+
 /// `zend_accel_hash_entry`, with links as indexes into the entry array
 /// (1-based; 0 ends a chain).
+///
+/// Everything but `data` is immutable once the entry is published, until a
+/// restart reuses all entries (when no reader is left).
 #[repr(C)]
 struct Entry {
     hash_value: u64,
     key: *const u8,
-    key_len: usize,
+    key_len: u32,
     next: u32,
-    /// The script (a direct entry), or the 1-based index of the entry this
-    /// key stands for (an indirect one).
+    /// The script's address (a direct entry) or, with [`INDIRECT`] set, the
+    /// entry this key stands for (an indirect one). The kind and the value
+    /// are one word, published by one store: a reader, which does not take
+    /// the lock, never sees one without the other (GH-24319).
     data: AtomicUsize,
-    indirect: bool,
+}
+
+// The segment charges php-src's 40 bytes a slot; a 4-byte head and this
+// record must fit in them.
+const _: () = assert!(std::mem::size_of::<Entry>() + 4 <= HASH_SLOT_SIZE);
+
+impl Entry {
+    /// `zend_accel_hash_load_data`.
+    fn load_data(&self) -> usize {
+        self.data.load(Ordering::Acquire)
+    }
+
+    /// `zend_accel_hash_store_data`.
+    fn store_data(&self, data: usize) {
+        self.data.store(data, Ordering::Release);
+    }
+
+    fn key(&self) -> &[u8] {
+        // SAFETY: an entry's key was copied into the segment before the
+        // entry was linked, and stays there until a restart.
+        unsafe { std::slice::from_raw_parts(self.key, self.key_len as usize) }
+    }
+}
+
+/// What [`Shm::hash_update`] makes a key stand for.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    /// A script record: the key's entry is, or leads to, a direct one.
+    Script(*const SharedScript),
+    /// The entry with this index: the key's entry becomes an indirect one.
+    Entry(u32),
+}
+
+/// Why [`Shm::hash_update`] could not add a new key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateRefused {
+    /// No more entries (`zend_accel_hash_update` returns `NULL`).
+    Full,
+    /// No room for the key's bytes (`accel_new_interned_key` returns
+    /// `NULL`).
+    NoMemory,
 }
 
 /// Header placed directly before each uncounted `ZStr` block inside the
@@ -366,11 +438,16 @@ pub struct Shm {
     /// The threads of one process take the file lock one at a time
     /// (`zts_lock`): `fcntl` locks belong to the process.
     thread_lock: Mutex<()>,
-    /// In-process active reader count (`accel_zts_readers`): `fcntl` byte-1
-    /// read locks are per-process, so we take `F_RDLCK` on 0 → 1 and drop it
-    /// on 1 → 0, and restarts require both `local_readers == 0` and
-    /// `F_GETLK == F_UNLCK`.
-    local_readers: Mutex<usize>,
+    /// The threads of this process that use the segment
+    /// (`accel_zts_readers`): the process holds the reader lock (byte 1)
+    /// whenever the count is not zero.
+    readers: AtomicI32,
+    /// `accel_zts_readers_mutex`: serializes the count's 0 <-> 1
+    /// transitions and a restart.
+    readers_lock: Mutex<()>,
+    /// `accel_zts_next_warning`: when the next "Restart delayed" warning
+    /// is due.
+    next_warning: AtomicI64,
 }
 
 // SAFETY: the segment is shared memory meant to be used by every thread
@@ -428,6 +505,73 @@ impl Drop for Locked<'_> {
     fn drop(&mut self) {
         self.shm.fcntl(libc::F_SETLK, F_UNLCK, 0);
     }
+}
+
+/// Holds what `accel_restart_begin` took until dropped
+/// (`accel_restart_end`): the write lock on the reader byte, then the
+/// readers mutex.
+struct RestartGuard<'a> {
+    shm: &'a Shm,
+    _serial: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for RestartGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.shm.fcntl_once(libc::F_SETLK, F_UNLCK, 1);
+        self.shm.next_warning.store(0, Ordering::Relaxed);
+    }
+}
+
+/// An error php-src reports with `ACCEL_LOG_ERROR`: once logged
+/// ([`LogEvent::Error`]) it leaves the request's startup (`zend_bailout()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bailout;
+
+/// A `struct flock` for lock type `kind` on byte `start` of the lock file.
+fn flock_byte(kind: i32, start: i64) -> libc::flock {
+    // SAFETY: `struct flock` is plain integers, for which all zeroes is a
+    // value.
+    let mut fl: libc::flock = unsafe { std::mem::zeroed() };
+    // The lock types and `SEEK_SET` are 0, 1 and 2.
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        fl.l_type = kind as libc::c_short;
+        fl.l_whence = libc::SEEK_SET as libc::c_short;
+    }
+    fl.l_start = start;
+    fl.l_len = 1;
+    fl
+}
+
+/// `errno` after a failed system call.
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// `strerror(errno)`.
+fn strerror(errno: i32) -> String {
+    // SAFETY: `strerror` returns a NUL-terminated string for any number.
+    unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `tsrm_thread_id()`: the calling thread, as the "Stuck count" warning
+/// of a thread-safe build names it.
+#[must_use]
+pub fn thread_id() -> u64 {
+    // SAFETY: `pthread_self` has no preconditions.
+    let id = unsafe { libc::pthread_self() };
+    id as u64
+}
+
+/// `time(NULL)`.
+fn wall_clock() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 impl std::fmt::Debug for Locked<'_> {
@@ -493,7 +637,9 @@ impl Shm {
             lock_fd,
             memory_consumption: size,
             thread_lock: Mutex::new(()),
-            local_readers: Mutex::new(0),
+            readers: AtomicI32::new(0),
+            readers_lock: Mutex::new(()),
+            next_warning: AtomicI64::new(0),
         };
         shm.init(config, now)?;
         Ok(shm)
@@ -637,21 +783,39 @@ impl Shm {
     }
 
     fn fcntl(&self, cmd: i32, kind: i32, start: i64) -> bool {
-        // SAFETY: a plain `struct flock` on the lock file descriptor.
-        unsafe {
-            let mut fl: libc::flock = std::mem::zeroed();
-            fl.l_type = kind as libc::c_short;
-            fl.l_whence = libc::SEEK_SET as libc::c_short;
-            fl.l_start = start;
-            fl.l_len = 1;
-            loop {
-                if libc::fcntl(self.lock_fd, cmd, &raw mut fl) == 0 {
-                    return true;
-                }
-                if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    return false;
-                }
+        loop {
+            match self.fcntl_once(cmd, kind, start) {
+                Ok(()) => return true,
+                Err(libc::EINTR) => {}
+                Err(_) => return false,
             }
+        }
+    }
+
+    /// One `fcntl` lock operation on byte `start` of the lock file, not
+    /// repeated when a signal interrupts it; the error number when it
+    /// fails.
+    fn fcntl_once(&self, cmd: i32, kind: i32, start: i64) -> Result<(), i32> {
+        let mut fl = flock_byte(kind, start);
+        // SAFETY: a plain `struct flock` on the lock file descriptor.
+        if unsafe { libc::fcntl(self.lock_fd, cmd, &raw mut fl) } == -1 {
+            Err(last_errno())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `F_GETLK` for a write lock on byte `start`: the lock that would
+    /// stop it (`l_type` is `F_UNLCK` when none would), or the error
+    /// number. A process's own locks are never reported.
+    fn conflicting_lock(&self, start: i64) -> Result<libc::flock, i32> {
+        let mut fl = flock_byte(F_WRLCK, start);
+        fl.l_pid = -1;
+        // SAFETY: a plain `struct flock` query on the lock file descriptor.
+        if unsafe { libc::fcntl(self.lock_fd, libc::F_GETLK, &raw mut fl) } == -1 {
+            Err(last_errno())
+        } else {
+            Ok(fl)
         }
     }
 
@@ -668,114 +832,284 @@ impl Shm {
         }
     }
 
-    /// `accel_activate_add` / `accel_zts_readers_add`: this thread/process
-    /// uses the segment until [`Shm::deactivate`].
+    /// `accel_reader_enter`: makes the calling thread a reader of the
+    /// segment until [`Shm::reader_leave`]. Only a request's startup calls
+    /// it: a request that was not admitted there does not start to use the
+    /// segment later (`accel_activate_add` fails). The first reader of a
+    /// process takes the read lock on byte 1, and waits for it while
+    /// another process restarts the cache (it holds the write lock).
     #[must_use]
-    pub fn activate(&self) -> bool {
-        let mut readers = self
-            .local_readers
+    pub fn reader_enter(&self, log: &mut dyn FnMut(LogEvent<'_>)) -> bool {
+        self.readers_add(1, log)
+    }
+
+    /// `accel_deactivate_sub`: releases the reference
+    /// [`Shm::reader_enter`] took.
+    pub fn reader_leave(&self) {
+        self.readers_add(-1, &mut |_| {});
+    }
+
+    /// `accel_zts_readers_add`: adds (+1) or releases (-1) a reference of
+    /// the calling thread. `fcntl` locks belong to the process, so they
+    /// cannot tell which of its threads use the segment (GH-8739): the
+    /// threads are counted, and the process holds the reader lock (byte 1)
+    /// whenever the count is not zero. The 0 <-> 1 transitions and a
+    /// restart are serialized by `readers_lock`; other changes of the count
+    /// are lock-free.
+    fn readers_add(&self, delta: i32, log: &mut dyn FnMut(LogEvent<'_>)) -> bool {
+        let mut count = self.readers.load(Ordering::SeqCst);
+        while count > 0 && count + delta > 0 {
+            match self.readers.compare_exchange(
+                count,
+                count + delta,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(current) => count = current,
+            }
+        }
+        let _serial = self
+            .readers_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *readers == 0 && !self.fcntl(libc::F_SETLK, F_RDLCK, 1) {
-            return false;
+        count = self.readers.load(Ordering::SeqCst);
+        if count == 0 {
+            if delta < 0 {
+                // Nothing to release: php-src's callers hold `ZCG(counted)`.
+                return true;
+            }
+            // Waits while another process restarts the cache.
+            if let Err(errno) = self.fcntl_once(libc::F_SETLKW, F_RDLCK, 1) {
+                log(LogEvent::Debug(&format!(
+                    "UpdateC(+1):  {} ({errno})",
+                    strerror(errno)
+                )));
+                return false;
+            }
         }
-        *readers += 1;
+        while let Err(current) =
+            self.readers
+                .compare_exchange(count, count + delta, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            count = current;
+        }
+        if count + delta == 0 {
+            // The last reader of this process: unlock before another
+            // thread may lock again.
+            let _ = self.fcntl_once(libc::F_SETLK, F_UNLCK, 1);
+        }
         true
     }
 
-    /// `accel_deactivate_sub` / `accel_zts_readers_sub`.
-    pub fn deactivate(&self) {
-        let mut readers = self
-            .local_readers
+    /// `accel_restart_begin`: called under the segment lock. On success
+    /// the write lock on byte 1 and `readers_lock` are held until the guard
+    /// is dropped (`accel_restart_end`): no process can hold the reader
+    /// lock or take it, and no thread of this process can become a reader
+    /// (the count is zero and may only grow from zero under the mutex).
+    fn restart_begin(
+        &self,
+        now: i64,
+        force_restart_timeout: i64,
+        log: &mut dyn FnMut(LogEvent<'_>),
+    ) -> Result<Option<RestartGuard<'_>>, Bailout> {
+        let serial = self
+            .readers_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *readers == 0 {
-            return;
+        let readers = self.readers.load(Ordering::SeqCst);
+        if readers == 0 && self.fcntl_once(libc::F_SETLK, F_WRLCK, 1).is_ok() {
+            return Ok(Some(RestartGuard {
+                shm: self,
+                _serial: serial,
+            }));
         }
-        *readers -= 1;
-        if *readers == 0 {
-            self.fcntl(libc::F_SETLK, F_UNLCK, 1);
+        drop(serial);
+        if readers == 0 {
+            // Readers in other processes: `opcache.force_restart_timeout`
+            // kills them, with all their threads.
+            self.is_inactive(now, force_restart_timeout, log)?;
+        } else {
+            let force_at = self.g().force_restart_time.load(Ordering::Relaxed);
+            if force_restart_timeout != 0
+                && force_at != 0
+                && now >= force_at
+                && now >= self.next_warning.load(Ordering::Relaxed)
+            {
+                // Threads cannot be killed and this process must not kill
+                // itself: the restart waits for the running requests, new
+                // ones run uncached meanwhile.
+                log(LogEvent::Warning(&format!(
+                    "Restart delayed for {} seconds by {readers} threads of process {} still using the cache",
+                    now - force_at + force_restart_timeout,
+                    std::process::id()
+                )));
+                self.next_warning
+                    .store(now + force_restart_timeout, Ordering::Relaxed);
+            }
         }
+        Ok(None)
     }
 
-    /// `accel_is_inactive`: whether no other thread or process uses the
-    /// segment (`F_GETLK` does not report this process's own read lock).
-    pub fn is_inactive(
+    /// `accel_is_inactive`: whether no other process holds the reader lock.
+    /// Past `opcache.force_restart_timeout` the processes that do are
+    /// killed; the next request should then be able to restart the cache.
+    fn is_inactive(
         &self,
-        force_restart_timeout: i64,
         now: i64,
-        log: &mut dyn FnMut(&str),
-    ) -> bool {
-        let readers = self
-            .local_readers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.is_inactive_with_readers(&readers, force_restart_timeout, now, log)
-    }
-
-    fn is_inactive_with_readers(
-        &self,
-        readers: &usize,
         force_restart_timeout: i64,
-        now: i64,
-        log: &mut dyn FnMut(&str),
-    ) -> bool {
-        if *readers > 0 {
-            return false;
-        }
-        // SAFETY: a plain `struct flock` query on the lock file.
-        let mut fl: libc::flock = unsafe { std::mem::zeroed() };
-        fl.l_type = F_WRLCK as libc::c_short;
-        fl.l_whence = libc::SEEK_SET as libc::c_short;
-        fl.l_start = 1;
-        fl.l_len = 1;
-        fl.l_pid = -1;
-        // SAFETY: as above.
-        if unsafe { libc::fcntl(self.lock_fd, libc::F_GETLK, &raw mut fl) } == -1 {
-            return false;
-        }
+        log: &mut dyn FnMut(LogEvent<'_>),
+    ) -> Result<bool, Bailout> {
+        let mut fl = match self.conflicting_lock(1) {
+            Ok(fl) => fl,
+            Err(errno) => {
+                log(LogEvent::Debug(&format!(
+                    "UpdateC:  {} ({errno})",
+                    strerror(errno)
+                )));
+                return Ok(false);
+            }
+        };
         if i32::from(fl.l_type) == F_UNLCK {
-            return true;
+            return Ok(true);
         }
         let force_at = self.g().force_restart_time.load(Ordering::Relaxed);
-        if force_restart_timeout > 0 && force_at > 0 && now >= force_at {
-            log(&format!(
+        if force_restart_timeout != 0 && force_at != 0 && now >= force_at {
+            log(LogEvent::Warning(&format!(
                 "Forced restart at {now} (after {force_restart_timeout} seconds), locked by {}",
                 fl.l_pid
-            ));
-            self.kill_all_lockers(fl);
+            )));
+            self.kill_all_lockers(&mut fl, log)?;
         }
-        false
+        Ok(false)
     }
 
-    /// `kill_all_lockers`: kills each process holding the read lock, then
-    /// checks the lock again, until none is left (or a kill fails).
-    fn kill_all_lockers(&self, mut fl: libc::flock) {
-        while i32::from(fl.l_type) != F_UNLCK && fl.l_pid > 0 {
+    /// `kill_all_lockers`: ends each process that holds the reader lock,
+    /// with `SIGTERM` first and `SIGKILL` if that was not enough, until
+    /// none is left. A process that cannot be ended is an error that leaves
+    /// the request's startup.
+    fn kill_all_lockers(
+        &self,
+        fl: &mut libc::flock,
+        log: &mut dyn FnMut(LogEvent<'_>),
+    ) -> Result<(), Bailout> {
+        let g = self.g();
+        // So that other processes won't try to force while this one is
+        // busy cleaning up.
+        g.force_restart_time.store(0, Ordering::Relaxed);
+        while fl.l_pid > 0 {
             let pid = fl.l_pid;
-            // SAFETY: plain signal sends to the reported lock holder.
-            unsafe {
-                if libc::kill(pid, libc::SIGKILL) != 0 {
-                    return;
-                }
-            }
-            // Wait for it to go (php-src: up to 20 tries of 20 ms).
-            for _ in 0..20 {
-                // SAFETY: signal 0 only checks that the process exists.
-                if unsafe { libc::kill(pid, 0) } != 0 {
+            let mut signal = libc::SIGTERM;
+            let mut success = false;
+            for _ in 0..10 {
+                log(LogEvent::Warning(&format!(
+                    "Attempting to kill locker {pid}"
+                )));
+                // SAFETY: a plain signal send to the reported lock holder.
+                if unsafe { libc::kill(pid, signal) } != 0 {
+                    let errno = last_errno();
+                    if errno == libc::ESRCH {
+                        // The process died before the signal was sent.
+                        success = true;
+                        log(LogEvent::Warning(&format!(
+                            "Process {pid} died before SIGKILL was sent"
+                        )));
+                    } else if errno != 0 {
+                        log(LogEvent::Warning(&format!(
+                            "Failed to send SIGKILL to locker {pid}: {}",
+                            strerror(errno)
+                        )));
+                    }
                     break;
                 }
+                // Give it a chance to die.
                 std::thread::sleep(std::time::Duration::from_millis(20));
+                // SAFETY: signal 0 only checks that the process exists.
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    let errno = last_errno();
+                    if errno == libc::ESRCH {
+                        // The locker no longer exists.
+                        success = true;
+                        log(LogEvent::Warning(&format!("Killed locker {pid}")));
+                    } else if errno != 0 {
+                        log(LogEvent::Warning(&format!(
+                            "Failed to check locker {pid}: {}",
+                            strerror(errno)
+                        )));
+                    }
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(10_000));
+                // `SIGTERM` was not enough.
+                signal = libc::SIGKILL;
             }
-            fl.l_type = F_WRLCK as libc::c_short;
-            fl.l_whence = libc::SEEK_SET as libc::c_short;
-            fl.l_start = 1;
-            fl.l_len = 1;
-            fl.l_pid = -1;
-            // SAFETY: as in `is_inactive`.
-            if unsafe { libc::fcntl(self.lock_fd, libc::F_GETLK, &raw mut fl) } == -1 {
-                return;
+            if !success {
+                // Restore the forced restart request.
+                g.force_restart_time.store(wall_clock(), Ordering::Relaxed);
+                log(LogEvent::Error(&format!("Cannot kill process {pid}!")));
+                return Err(Bailout);
             }
+            match self.conflicting_lock(1) {
+                Ok(next) => *fl = next,
+                Err(errno) => {
+                    log(LogEvent::Debug(&format!(
+                        "KLockers:  {} ({errno})",
+                        strerror(errno)
+                    )));
+                    break;
+                }
+            }
+            if i32::from(fl.l_type) == F_UNLCK || fl.l_pid <= 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// `accel_restart_enter`: takes the restart lock (byte 2) and marks
+    /// the restart as running.
+    fn restart_enter(&self, log: &mut dyn FnMut(LogEvent<'_>)) {
+        if let Err(errno) = self.fcntl_once(libc::F_SETLK, F_WRLCK, 2) {
+            log(LogEvent::Debug(&format!(
+                "RestartC(+1):  {} ({errno})",
+                strerror(errno)
+            )));
+        }
+        self.g().restart_in_progress.store(true, Ordering::Release);
+    }
+
+    /// `accel_restart_leave`.
+    fn restart_leave(&self, log: &mut dyn FnMut(LogEvent<'_>)) {
+        self.g().restart_in_progress.store(false, Ordering::Release);
+        if let Err(errno) = self.fcntl_once(libc::F_SETLK, F_UNLCK, 2) {
+            log(LogEvent::Debug(&format!(
+                "RestartC(-1):  {} ({errno})",
+                strerror(errno)
+            )));
+        }
+    }
+
+    /// `ZCSG(restart_in_progress) && accel_restart_is_active()`: whether a
+    /// restart is running. A process killed inside one leaves the mark set
+    /// with the restart lock (byte 2) free; the mark is removed then.
+    pub fn restart_is_active(&self, log: &mut dyn FnMut(LogEvent<'_>)) -> bool {
+        let g = self.g();
+        if !g.restart_in_progress.load(Ordering::Acquire) {
+            return false;
+        }
+        match self.conflicting_lock(2) {
+            Err(errno) => {
+                log(LogEvent::Debug(&format!(
+                    "RestartC:  {} ({errno})",
+                    strerror(errno)
+                )));
+                true
+            }
+            Ok(fl) if i32::from(fl.l_type) == F_UNLCK => {
+                g.restart_in_progress.store(false, Ordering::Release);
+                false
+            }
+            Ok(_) => true,
         }
     }
 
@@ -1057,7 +1391,7 @@ impl Shm {
 
     /// `accel_interned_strings_restore_state`: wipes strings added after
     /// startup and rehashes only the permanent startup strings. Caller holds
-    /// the segment lock and `local_readers == 0`.
+    /// the segment lock and the restart's write lock on the reader byte.
     fn restore_interned_strings_state(&self) {
         let g = self.g();
         if g.istr_buckets == 0 {
@@ -1100,46 +1434,36 @@ impl Shm {
 
     // ---- the hash table ----
 
-    /// `zend_accel_hash_find`: the script under `key` (following an
-    /// indirect key to its script).
+    /// `zend_accel_hash_find`: the script under `key`, following an
+    /// indirect key, through every key it leads to, to its script.
     #[must_use]
     pub fn find(&self, key: &[u8], root_hash: u64) -> Option<&SharedScript> {
-        let idx = self.find_entry(key, root_hash)?;
-        let e = self.entry(idx);
-        let script = if e.indirect {
-            let target = e.data.load(Ordering::Acquire) as u32;
-            self.entry(target).data.load(Ordering::Acquire)
-        } else {
-            e.data.load(Ordering::Acquire)
-        };
+        let (_, data) = self.find_entry(key, root_hash)?;
         // SAFETY: a direct entry's data is a script record in the segment,
         // published before the entry was linked.
-        Some(unsafe { &*(script as *const SharedScript) })
+        Some(unsafe { &*(data as *const SharedScript) })
     }
 
     /// Whether `key` is an extra key standing for another one's script.
     #[must_use]
     pub fn is_indirect(&self, key: &[u8], root_hash: u64) -> bool {
-        self.find_entry(key, root_hash)
-            .is_some_and(|idx| self.entry(idx).indirect)
+        self.find_key(key, root_hash)
+            .is_some_and(|idx| self.entry(idx).load_data() & INDIRECT != 0)
     }
 
     fn hash(key: &[u8], root_hash: u64) -> u64 {
         php_runtime::string::zend_hash_bytes(key) ^ root_hash
     }
 
-    fn find_entry(&self, key: &[u8], root_hash: u64) -> Option<u32> {
+    /// The entry `key` itself has, direct or not.
+    fn find_key(&self, key: &[u8], root_hash: u64) -> Option<u32> {
         let hash = Self::hash(key, root_hash);
         let heads = self.heads();
         let mut idx =
             heads[(hash % u64::from(self.max_num_entries())) as usize].load(Ordering::Acquire);
         while idx != 0 {
             let e = self.entry(idx);
-            // SAFETY: an entry's key was copied into the segment before
-            // the entry was linked.
-            if e.hash_value == hash
-                && unsafe { std::slice::from_raw_parts(e.key, e.key_len) } == key
-            {
+            if e.hash_value == hash && e.key() == key {
                 return Some(idx);
             }
             idx = e.next;
@@ -1147,17 +1471,45 @@ impl Shm {
         None
     }
 
-    /// Every script, in php-src's order (`accelerator_get_scripts`): by
-    /// bucket, newest first within one.
-    pub fn scripts(&self) -> Vec<&SharedScript> {
+    /// `zend_accel_hash_find_entry`: the direct entry `key` leads to, and
+    /// the data loaded from it (the script's address).
+    fn find_entry(&self, key: &[u8], root_hash: u64) -> Option<(u32, usize)> {
+        self.find_key(key, root_hash).map(|idx| self.resolve(idx))
+    }
+
+    /// `zend_accel_hash_entry_data`: follows entry `idx` to the direct
+    /// entry it leads to. Each step uses one load of the data, so a chain
+    /// formed meanwhile is followed too. No chain has a cycle:
+    /// [`Shm::hash_update`] only ever points an entry at a direct one, and
+    /// never at itself.
+    fn resolve(&self, mut idx: u32) -> (u32, usize) {
+        loop {
+            let data = self.entry(idx).load_data();
+            if data & INDIRECT == 0 {
+                return (idx, data);
+            }
+            idx = indirect_target(data);
+        }
+    }
+
+    /// Every script with the key of its entry, in php-src's order
+    /// (`accelerator_get_scripts`): by bucket, newest first within one.
+    /// Indirect entries are left out; the kind and the script come from one
+    /// load of the data (`zend_accel_hash_direct_data`).
+    ///
+    /// The key is not always the script's own path: a path that was an
+    /// extra key when its script was stored keeps its entry, and the script
+    /// is put in the entry the key led to.
+    pub fn scripts(&self) -> Vec<(&[u8], &SharedScript)> {
         let mut out = Vec::new();
         for head in self.heads() {
             let mut idx = head.load(Ordering::Acquire);
             while idx != 0 {
                 let e = self.entry(idx);
-                if !e.indirect {
+                let data = e.load_data();
+                if data & INDIRECT == 0 {
                     // SAFETY: as in `find`.
-                    out.push(unsafe { &*(e.data.load(Ordering::Acquire) as *const SharedScript) });
+                    out.push((e.key(), unsafe { &*(data as *const SharedScript) }));
                 }
                 idx = e.next;
             }
@@ -1294,22 +1646,52 @@ impl Shm {
         (g.payload_top.load(Ordering::Relaxed) - g.payload_start) as usize
     }
 
-    /// `zend_accel_hash_update` for a new key; `None` when the table is
-    /// full.
-    fn hash_insert(
+    /// `zend_accel_hash_update`: makes `key` stand for `target`, and
+    /// returns the index of the key's own entry.
+    ///
+    /// An entry the key already has is changed in place. Given a script,
+    /// the script takes the place of the one at the end of the entry's
+    /// chain, so every key that leads there follows. Given another entry,
+    /// the key's entry becomes an indirect one that names the direct entry
+    /// the target leads to; when that is the key's own entry nothing is
+    /// changed, as an alias that leads back to an entry must not make the
+    /// entry refer to itself.
+    ///
+    /// # Errors
+    /// For a new key only: why it was not added.
+    fn hash_update(
         &self,
         lock: &Locked<'_>,
         key: &[u8],
         root_hash: u64,
-        data: usize,
-        indirect: bool,
-    ) -> Option<u32> {
+        target: Target,
+    ) -> Result<u32, UpdateRefused> {
         let g = self.g();
+        // The target is resolved under the writer lock.
+        let data = match target {
+            Target::Script(script) => script as usize,
+            Target::Entry(idx) => indirect_data(self.resolve(idx).0),
+        };
+        debug_assert!(data != 0 && (matches!(target, Target::Entry(_)) || data & INDIRECT == 0));
+        if let Some(idx) = self.find_key(key, root_hash) {
+            if data & INDIRECT == 0 {
+                let (direct, _) = self.resolve(idx);
+                self.entry(direct).store_data(data);
+            } else if indirect_target(data) != idx {
+                let entry = self.entry(idx);
+                if entry.load_data() & INDIRECT == 0 {
+                    g.num_direct_entries.fetch_sub(1, Ordering::Relaxed);
+                }
+                entry.store_data(data);
+            }
+            return Ok(idx);
+        }
         let n = g.num_entries.load(Ordering::Relaxed);
         if n >= g.max_num_entries {
-            return None;
+            return Err(UpdateRefused::Full);
         }
-        let key_ptr = self.copy_in(lock, key)?;
+        let key_len = u32::try_from(key.len()).map_err(|_| UpdateRefused::NoMemory)?;
+        let key_ptr = self.copy_in(lock, key).ok_or(UpdateRefused::NoMemory)?;
         let hash = Self::hash(key, root_hash);
         let bucket = &self.heads()[(hash % u64::from(g.max_num_entries)) as usize];
         let idx = n + 1;
@@ -1318,19 +1700,19 @@ impl Shm {
             self.entry_mut(idx).write(Entry {
                 hash_value: hash,
                 key: key_ptr,
-                key_len: key.len(),
+                key_len,
                 next: bucket.load(Ordering::Relaxed),
                 data: AtomicUsize::new(data),
-                indirect,
             });
         }
         g.num_entries.store(idx, Ordering::Relaxed);
-        if !indirect {
+        if data & INDIRECT == 0 {
             g.num_direct_entries.fetch_add(1, Ordering::Relaxed);
         }
-        // Published last: readers follow the head without the lock.
+        // Published last, once the entry and what it names are complete:
+        // readers follow the head without the lock.
         bucket.store(idx, Ordering::Release);
-        Some(idx)
+        Ok(idx)
     }
 
     /// `cache_script_in_shared_memory`'s storing, under the lock: a script
@@ -1361,32 +1743,28 @@ impl Shm {
         log: &mut dyn FnMut(LogEvent<'_>),
     ) -> Result<Added<'_>, AddRefused> {
         let lock = self.lock();
-        if let Some(idx) = self.find_entry(path, root_hash) {
-            let e = self.entry(idx);
-            if !e.indirect {
-                // SAFETY: direct entry points to a published `SharedScript`.
-                let existing = unsafe { &*(e.data.load(Ordering::Acquire) as *const SharedScript) };
-                if !existing.corrupted() {
-                    if let Some(key) = key {
-                        if !key.starts_with(b"phar://")
-                            && key != path
-                            && (!validate_timestamps || timestamp == existing.timestamp())
-                            && self.find_entry(key, root_hash).is_none()
-                        {
-                            self.insert_indirect_locked(
-                                &lock,
-                                key,
-                                idx as usize,
-                                root_hash,
-                                max_wasted_percentage,
-                                force_restart_timeout,
-                                now,
-                                log,
-                            );
-                        }
+        if let Some((bucket, data)) = self.find_entry(path, root_hash) {
+            // SAFETY: a direct entry's data is a published `SharedScript`.
+            let existing = unsafe { &*(data as *const SharedScript) };
+            if !existing.corrupted() {
+                if let Some(key) = key {
+                    if !key.starts_with(b"phar://")
+                        && key != path
+                        && (!validate_timestamps || timestamp == existing.timestamp())
+                    {
+                        self.add_key_locked(
+                            &lock,
+                            key,
+                            bucket,
+                            root_hash,
+                            max_wasted_percentage,
+                            force_restart_timeout,
+                            now,
+                            log,
+                        );
                     }
-                    return Ok(Added::Existing(existing));
                 }
+                return Ok(Added::Existing(existing));
             }
         }
         if self.hash_is_full() {
@@ -1446,51 +1824,65 @@ impl Shm {
                 payload_len: AtomicUsize::new(0),
             });
         }
-        // An entry under the path already exists when the script was
-        // discarded: it now stands for the new record.
-        let target_idx = if let Some(idx) = self.find_entry(path, root_hash) {
-            self.entry(idx).data.store(rec as usize, Ordering::Release);
-            idx
-        } else {
-            let Some(idx) = self.hash_insert(&lock, path, root_hash, rec as usize, false) else {
-                return Err(AddRefused::HashFull);
-            };
-            idx
+        // The path may have an entry already: its script was discarded, or
+        // the path was an extra key of another script. The record is put
+        // where that entry leads, so every key that got there follows.
+        let Ok(bucket) = self.hash_update(&lock, path, root_hash, Target::Script(rec)) else {
+            return Err(AddRefused::HashFull);
         };
         log(LogEvent::Cached(path));
         if let Some(key) = key {
-            if !key.starts_with(b"phar://")
-                && key != path
-                && self.find_entry(key, root_hash).is_none()
-            {
-                self.insert_indirect_locked(
-                    &lock,
-                    key,
-                    target_idx as usize,
-                    root_hash,
-                    max_wasted_percentage,
-                    force_restart_timeout,
-                    now,
-                    log,
-                );
+            // "key may contain non-persistent PHAR aliases (see issues #115
+            // and #149)"
+            if !key.starts_with(b"phar://") && key != path {
+                // The key is linked to the script whatever it stood for
+                // before: a key of a discarded script becomes an alias.
+                match self.hash_update(&lock, key, root_hash, Target::Entry(bucket)) {
+                    Ok(_) => log(LogEvent::AddedKey(key)),
+                    Err(UpdateRefused::Full) => {
+                        log(LogEvent::HashFull);
+                        self.g().memory_exhausted.store(true, Ordering::Relaxed);
+                        self.schedule_restart_if_necessary(
+                            &lock,
+                            RestartReason::Hash,
+                            max_wasted_percentage,
+                            force_restart_timeout,
+                            now,
+                            log,
+                        );
+                    }
+                    Err(UpdateRefused::NoMemory) => self.schedule_restart_if_necessary(
+                        &lock,
+                        RestartReason::Oom,
+                        max_wasted_percentage,
+                        force_restart_timeout,
+                        now,
+                        log,
+                    ),
+                }
             }
         }
         // SAFETY: the record was just written.
         Ok(Added::Stored(unsafe { &*rec }))
     }
 
+    /// `zend_accel_add_key` under the lock: makes `key` one more key of the
+    /// script entry `bucket` leads to, unless it is a key already.
     #[allow(clippy::too_many_arguments)]
-    fn insert_indirect_locked(
+    fn add_key_locked(
         &self,
         lock: &Locked<'_>,
         key: &[u8],
-        target: usize,
+        bucket: u32,
         root_hash: u64,
         max_wasted_percentage: f64,
         force_restart_timeout: i64,
         now: i64,
         log: &mut dyn FnMut(LogEvent<'_>),
     ) {
+        if self.find_key(key, root_hash).is_some() {
+            return;
+        }
         if self.hash_is_full() {
             log(LogEvent::HashFull);
             self.g().memory_exhausted.store(true, Ordering::Relaxed);
@@ -1502,11 +1894,18 @@ impl Shm {
                 now,
                 log,
             );
-        } else if self
-            .hash_insert(lock, key, root_hash, target, true)
-            .is_some()
-        {
-            log(LogEvent::AddedKey(key));
+            return;
+        }
+        match self.hash_update(lock, key, root_hash, Target::Entry(bucket)) {
+            Ok(_) => log(LogEvent::AddedKey(key)),
+            Err(_) => self.schedule_restart_if_necessary(
+                lock,
+                RestartReason::Oom,
+                max_wasted_percentage,
+                force_restart_timeout,
+                now,
+                log,
+            ),
         }
     }
 
@@ -1527,16 +1926,13 @@ impl Shm {
             return;
         }
         let lock = self.lock();
-        if self.find_entry(key, root_hash).is_some() {
-            return;
-        }
-        let Some(target) = self.find_entry(path, root_hash) else {
+        let Some((bucket, _)) = self.find_entry(path, root_hash) else {
             return;
         };
-        self.insert_indirect_locked(
+        self.add_key_locked(
             &lock,
             key,
-            target as usize,
+            bucket,
             root_hash,
             max_wasted_percentage,
             force_restart_timeout,
@@ -1632,58 +2028,60 @@ impl Shm {
             g.accelerator_enabled.load(Ordering::Relaxed),
             Ordering::Relaxed,
         );
-        g.accelerator_enabled.store(false, Ordering::Release);
         g.force_restart_time.store(
-            if force_restart_timeout > 0 {
-                now + force_restart_timeout
-            } else {
+            if force_restart_timeout == 0 {
                 0
+            } else {
+                now + force_restart_timeout
             },
             Ordering::Relaxed,
         );
+        // Pending only once the state the restart restores is saved: a
+        // process killed before this line scheduled nothing, and one
+        // killed after it leaves a restart the next request performs
+        // (requests do not use the cache while one is pending, even with
+        // the cache still marked enabled).
         g.restart_pending.store(true, Ordering::Release);
+        g.accelerator_enabled.store(false, Ordering::Release);
     }
 
     /// The restart `accel_activate` performs at a request's start when one
-    /// is pending and no other process uses the segment: the counters are
-    /// reset (`zend_reset_cache_vars`), the hash table and the memory
-    /// emptied, the reason counted, and `last_restart_time` set to the
-    /// request time (one more than before when that is not later).
-    /// Returns the reason when it restarted.
+    /// is pending and no other thread or process uses the segment: the
+    /// counters are reset (`zend_reset_cache_vars`), the hash table and the
+    /// memory emptied, `last_restart_time` set to the request time (one
+    /// more than before when that is not later) and the reason counted.
+    /// `now` is the time `opcache.force_restart_timeout` is measured
+    /// against. Returns the reason when it restarted.
+    ///
+    /// `restart_pending` is cleared last, so the next request redoes a
+    /// restart whose process was killed midway: every step can run again
+    /// on a partially reset cache.
+    ///
+    /// # Errors
+    ///
+    /// [`Bailout`] when a process that holds the reader lock past
+    /// `opcache.force_restart_timeout` could not be ended.
     pub fn restart_if_pending(
         &self,
         request_time: i64,
+        now: i64,
         force_restart_timeout: i64,
         log: &mut dyn FnMut(LogEvent<'_>),
-    ) -> Option<RestartReason> {
+    ) -> Result<Option<RestartReason>, Bailout> {
         let g = self.g();
         if !g.restart_pending.load(Ordering::Acquire) {
-            return None;
+            return Ok(None);
         }
         let _lock = self.lock();
+        // Checked again: another process may have cleaned the cache.
         if !g.restart_pending.load(Ordering::Acquire) {
-            return None;
+            return Ok(None);
         }
-        // Hold `local_readers` across the inactivity check and restart so no
-        // sibling thread in this process can enter `activate()` mid-restart
-        // (`accel_zts_restart_begin` / `accel_zts_restart_end`).
-        let readers = self
-            .local_readers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut msg = |m: &str| log(LogEvent::Warning(m));
-        if !self.is_inactive_with_readers(&readers, force_restart_timeout, request_time, &mut msg) {
-            return None;
-        }
-        log(LogEvent::Restarting);
-        g.restart_pending.store(false, Ordering::Relaxed);
-        let reason = RestartReason::from_u8(g.restart_reason.load(Ordering::Relaxed));
-        match reason {
-            RestartReason::Oom => g.oom_restarts.fetch_add(1, Ordering::Relaxed),
-            RestartReason::Hash => g.hash_restarts.fetch_add(1, Ordering::Relaxed),
-            RestartReason::User => g.manual_restarts.fetch_add(1, Ordering::Relaxed),
+        let Some(_restart) = self.restart_begin(now, force_restart_timeout, log)? else {
+            return Ok(None);
         };
-        g.restart_in_progress.store(true, Ordering::Release);
+        log(LogEvent::Restarting);
+        self.restart_enter(log);
         // `zend_reset_cache_vars`.
         g.memory_exhausted.store(false, Ordering::Relaxed);
         g.hits.store(0, Ordering::Relaxed);
@@ -1716,8 +2114,17 @@ impl Shm {
             },
             Ordering::Relaxed,
         );
-        g.restart_in_progress.store(false, Ordering::Release);
-        Some(reason)
+        // Counted right before the restart stops being pending: a redone
+        // restart is counted again only if the kill falls between the two.
+        let reason = RestartReason::from_u8(g.restart_reason.load(Ordering::Relaxed));
+        match reason {
+            RestartReason::Oom => g.oom_restarts.fetch_add(1, Ordering::Relaxed),
+            RestartReason::Hash => g.hash_restarts.fetch_add(1, Ordering::Relaxed),
+            RestartReason::User => g.manual_restarts.fetch_add(1, Ordering::Relaxed),
+        };
+        g.restart_pending.store(false, Ordering::Release);
+        self.restart_leave(log);
+        Ok(Some(reason))
     }
 }
 
@@ -1755,6 +2162,11 @@ pub enum LogEvent<'a> {
     Restarting,
     /// Warning: a message as is.
     Warning(&'a str),
+    /// Debug: a message as is.
+    Debug(&'a str),
+    /// Error: a message as is. php-src leaves the request's startup after
+    /// it ([`Bailout`]).
+    Error(&'a str),
 }
 
 /// `zend_shared_alloc_create_lock`.
@@ -1814,18 +2226,23 @@ mod tests {
         |_| {}
     }
 
-    /// The empty cache's figures `/usr/bin/php8.5 -d opcache.enable_cli=1`
-    /// reports for these settings.
+    /// The empty cache's figures for these settings: what
+    /// `/usr/bin/php8.5 -d opcache.enable_cli=1` (8.5.12) reports, less the 8
+    /// bytes a hash slot that php-src master's `zend_accel_hash_entry` no
+    /// longer takes (GH-24319), plus the 8 of master's
+    /// `ZCSG(jit_dirty_func_infos)`.
     #[test]
     fn startup_charges_what_php_src_reports() {
-        for (interned, files, used) in [
-            (8, 10000, 9_167_944),
-            (8, 4000, 8_771_176),
-            (16, 4000, 17_159_784),
-            (0, 4000, 382_576),
-            (0, 10000, 779_344),
+        for (interned, files, slots, php85) in [
+            (8, 10000, 16229, 9_167_944),
+            (8, 4000, 7963, 8_771_176),
+            (16, 4000, 7963, 17_159_784),
+            (0, 4000, 7963, 382_576),
+            (0, 10000, 16229, 779_344),
         ] {
+            let used = php85 - 8 * slots + 8;
             let shm = Shm::startup(&config(128, interned, files), 1).unwrap();
+            assert_eq!(shm.max_num_entries() as usize, slots);
             assert_eq!(shm.used_memory(), used, "interned={interned} files={files}");
             assert_eq!(shm.free_memory(), 128 * 1024 * 1024 - used);
             assert_eq!(shm.wasted_memory(), 0);
@@ -1874,6 +2291,162 @@ mod tests {
         assert!(matches!(again, Added::Existing(e) if e.id == s.id));
         assert_eq!(shm.num_entries(), 3);
         assert_eq!(shm.find(b"b.php:/other", 0).map(|s| s.id), Some(s.id));
+    }
+
+    /// Stores a script that is not cached yet.
+    fn store<'a>(shm: &'a Shm, path: &[u8], key: Option<&[u8]>) -> &'a SharedScript {
+        let mut log = quiet();
+        match shm
+            .add_script(path, key, 1, false, 64, 1, 0, 0.05, 180, &mut log)
+            .unwrap()
+        {
+            Added::Stored(s) => s,
+            Added::Existing(_) => panic!("{} is cached", String::from_utf8_lossy(path)),
+        }
+    }
+
+    /// The scripts `opcache_get_status()` lists: entry key and script path.
+    fn listed(shm: &Shm) -> Vec<(String, String)> {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let mut all: Vec<_> = shm
+            .scripts()
+            .iter()
+            .map(|(key, script)| (text(key), text(script.path())))
+            .collect();
+        all.sort();
+        all
+    }
+
+    fn found(shm: &Shm, key: &str) -> Option<u64> {
+        shm.find(key.as_bytes(), 0).map(|s| s.id)
+    }
+
+    /// GH-24319 (`ext/opcache/tests/gh24319_002.phpt`): the key of a
+    /// discarded script becomes an alias when the script it now names is
+    /// stored with it, and the keys that led to it follow the chain.
+    #[test]
+    fn keys_follow_a_chain_of_aliases() {
+        let shm = Shm::startup(&config(32, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        let a = store(&shm, b"/a", None);
+        shm.add_key(b"/alias", b"/a", 0, 0.05, 180, 1, &mut log);
+        assert_eq!(found(&shm, "/alias"), Some(a.id));
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 2));
+
+        // "/a" now names "/b": its entry stops being a direct one.
+        shm.discard(a, 0.05, 180, 1, &mut log);
+        let b = store(&shm, b"/b", Some(b"/a"));
+        assert!(shm.is_indirect(b"/a", 0));
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 3));
+        for key in ["/a", "/alias", "/b"] {
+            assert_eq!(found(&shm, key), Some(b.id), "{key}");
+        }
+
+        // "/b" now names "/c": "/alias" -> "/a" -> "/b" -> "/c".
+        shm.discard(b, 0.05, 180, 1, &mut log);
+        let c = store(&shm, b"/c", Some(b"/b"));
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 4));
+        for key in ["/a", "/alias", "/b", "/c"] {
+            assert_eq!(found(&shm, key), Some(c.id), "{key}");
+        }
+        assert_eq!(listed(&shm), [("/c".to_string(), "/c".to_string())]);
+
+        // A new copy of the last script is seen through every key.
+        shm.discard(c, 0.05, 180, 1, &mut log);
+        let c2 = store(&shm, b"/c", Some(b"/alias"));
+        assert_ne!(c2.id, c.id);
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 4));
+        for key in ["/a", "/alias", "/b", "/c"] {
+            assert_eq!(found(&shm, key), Some(c2.id), "{key}");
+        }
+        assert_eq!(listed(&shm), [("/c".to_string(), "/c".to_string())]);
+    }
+
+    /// GH-24319: "/y" is an extra key of "/x"; then "/y" becomes a script of
+    /// its own, stored with "/x" as its key. The script is put in the entry
+    /// "/y" leads to, that of "/x", and "/x" is not made to stand for
+    /// itself.
+    #[test]
+    fn an_alias_that_leads_back_to_an_entry_does_not_make_it_name_itself() {
+        let shm = Shm::startup(&config(32, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        let x = store(&shm, b"/x", None);
+        shm.add_key(b"/y", b"/x", 0, 0.05, 180, 1, &mut log);
+        shm.discard(x, 0.05, 180, 1, &mut log);
+        let y = store(&shm, b"/y", Some(b"/x"));
+        assert_eq!(y.path(), b"/y");
+        assert_eq!(found(&shm, "/x"), Some(y.id));
+        assert_eq!(found(&shm, "/y"), Some(y.id));
+        assert!(!shm.is_indirect(b"/x", 0));
+        assert!(shm.is_indirect(b"/y", 0));
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (1, 2));
+        // The one direct entry is that of "/x", and it has the script of "/y".
+        assert_eq!(listed(&shm), [("/x".to_string(), "/y".to_string())]);
+    }
+
+    /// `zend_accel_hash_update` resolves the entry a new key is to stand
+    /// for at once: a key added through another key names the script's own
+    /// entry, and stays with the script when the other key moves on. A key
+    /// that exists is left as it is (`zend_accel_add_key`).
+    #[test]
+    fn an_extra_key_names_the_direct_entry_and_is_added_once() {
+        let shm = Shm::startup(&config(32, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        let a = store(&shm, b"/a", Some(b"k1"));
+        shm.add_key(b"k2", b"k1", 0, 0.05, 180, 1, &mut log);
+        assert_eq!(shm.num_entries(), 3);
+        let b = store(&shm, b"/b", Some(b"k1"));
+        assert_eq!(found(&shm, "k1"), Some(b.id));
+        assert_eq!(found(&shm, "k2"), Some(a.id));
+        assert_eq!(found(&shm, "/a"), Some(a.id));
+        // "k2" is a key of "/a" already: it is not moved to "/b".
+        shm.add_key(b"k2", b"/b", 0, 0.05, 180, 1, &mut log);
+        assert_eq!(found(&shm, "k2"), Some(a.id));
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (2, 4));
+        assert_eq!(
+            listed(&shm),
+            [
+                ("/a".to_string(), "/a".to_string()),
+                ("/b".to_string(), "/b".to_string())
+            ]
+        );
+    }
+
+    /// The script takes the table's last entry: its extra key is refused
+    /// ("No more entries in hash table!") and the memory marked exhausted,
+    /// while the script stays cached under its path.
+    #[test]
+    fn a_key_that_does_not_fit_leaves_the_script_cached() {
+        let shm = Shm::startup(&config(8, 0, 5), 1).unwrap();
+        for i in 0..4 {
+            store(&shm, format!("/{i}.php").as_bytes(), None);
+        }
+        let mut full = 0;
+        let mut log = |ev: LogEvent<'_>| {
+            if matches!(ev, LogEvent::HashFull) {
+                full += 1;
+            }
+        };
+        let stored = shm
+            .add_script(
+                b"/4.php",
+                Some(b"key"),
+                1,
+                false,
+                64,
+                1,
+                0,
+                0.05,
+                180,
+                &mut log,
+            )
+            .unwrap();
+        let Added::Stored(s) = stored else { panic!() };
+        assert_eq!(full, 1);
+        assert!(shm.memory_exhausted());
+        assert_eq!(found(&shm, "/4.php"), Some(s.id));
+        assert_eq!(found(&shm, "key"), None);
+        assert_eq!((shm.num_direct_entries(), shm.num_entries()), (5, 5));
     }
 
     #[test]
@@ -1953,7 +2526,7 @@ mod tests {
         assert!(!shm.set_payload(b, &vec![0u8; 9 * 1024 * 1024]));
         assert!(b.payload().is_none());
         shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
-        shm.restart_if_pending(11, 180, &mut log);
+        shm.restart_if_pending(11, 11, 180, &mut log).unwrap();
         assert_eq!(shm.payload_used(), 0);
     }
 
@@ -2001,7 +2574,7 @@ mod tests {
         assert!(shm.set_payload(t, b"later"));
         let kept = shm.payload_used();
         shm.schedule_restart(RestartReason::User, 20, 180, &mut log);
-        shm.restart_if_pending(21, 180, &mut log);
+        shm.restart_if_pending(21, 21, 180, &mut log).unwrap();
         assert_eq!(shm.preload(), Some(&b"preloaded declarations"[..]));
         assert_eq!(shm.payload_used(), with_image);
         assert!(kept > with_image);
@@ -2042,14 +2615,14 @@ mod tests {
             .unwrap();
         shm.count_hit();
         shm.count_miss();
-        assert_eq!(shm.restart_if_pending(10, 180, &mut log), None);
+        assert_eq!(shm.restart_if_pending(10, 10, 180, &mut log), Ok(None));
         shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
         assert!(shm.restart_pending());
         assert!(!shm.accelerator_enabled());
         assert_eq!(shm.force_restart_time(), 190);
         assert_eq!(
-            shm.restart_if_pending(11, 180, &mut log),
-            Some(RestartReason::User)
+            shm.restart_if_pending(11, 11, 180, &mut log),
+            Ok(Some(RestartReason::User))
         );
         assert!(!shm.restart_pending());
         assert!(shm.accelerator_enabled());
@@ -2061,7 +2634,7 @@ mod tests {
         // A second restart in the same second still moves the time on.
         shm.schedule_restart(RestartReason::User, 11, 0, &mut log);
         assert_eq!(shm.force_restart_time(), 0);
-        shm.restart_if_pending(11, 0, &mut log);
+        shm.restart_if_pending(11, 11, 0, &mut log).unwrap();
         assert_eq!(shm.last_restart_time(), 12);
     }
 
@@ -2136,9 +2709,11 @@ mod tests {
             })
             .collect();
         expected.sort_unstable();
-        let got: Vec<&[u8]> = shm.scripts().iter().map(|s| s.path()).collect();
+        let got: Vec<&[u8]> = shm.scripts().iter().map(|(_, s)| s.path()).collect();
         let want: Vec<&[u8]> = expected.iter().map(|e| e.2.as_bytes()).collect();
         assert_eq!(got, want);
+        let keys: Vec<&[u8]> = shm.scripts().iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, want);
     }
 
     #[test]
@@ -2168,24 +2743,24 @@ mod tests {
     }
 
     #[test]
-    fn active_reader_thread_blocks_restart_until_deactivate() {
+    fn a_reader_of_this_process_blocks_a_restart_until_it_leaves() {
         let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
         let mut log = quiet();
         shm.add_script(b"/a.php", None, 1, true, 64, 1, 0, 0.05, 180, &mut log)
             .unwrap();
-        assert!(shm.activate());
-        assert!(shm.activate());
+        assert!(shm.reader_enter(&mut log));
+        assert!(shm.reader_enter(&mut log));
         shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
         // Two active readers block restart.
-        assert_eq!(shm.restart_if_pending(11, 180, &mut log), None);
+        assert_eq!(shm.restart_if_pending(11, 11, 180, &mut log), Ok(None));
         // First reader leaves: one reader still blocks restart.
-        shm.deactivate();
-        assert_eq!(shm.restart_if_pending(11, 180, &mut log), None);
+        shm.reader_leave();
+        assert_eq!(shm.restart_if_pending(11, 11, 180, &mut log), Ok(None));
         // Last reader leaves: restart now completes.
-        shm.deactivate();
+        shm.reader_leave();
         assert_eq!(
-            shm.restart_if_pending(11, 180, &mut log),
-            Some(RestartReason::User)
+            shm.restart_if_pending(11, 11, 180, &mut log),
+            Ok(Some(RestartReason::User))
         );
         assert_eq!(shm.manual_restarts(), 1);
     }
@@ -2232,11 +2807,403 @@ mod tests {
         // Restart wipes post-startup string but keeps permanent string.
         shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
         assert_eq!(
-            shm.restart_if_pending(11, 180, &mut log),
-            Some(RestartReason::User)
+            shm.restart_if_pending(11, 11, 180, &mut log),
+            Ok(Some(RestartReason::User))
         );
         assert_eq!(shm.interned_string_count(), 1);
         assert_eq!(shm.find_interned(perm_hash, perm_bytes), Some(p_perm));
         assert!(shm.find_interned(dyn_hash, dyn_bytes).is_none());
+    }
+
+    /// The lines a segment asked to log, with their levels.
+    fn collect(lines: &mut Vec<String>) -> impl FnMut(LogEvent<'_>) + '_ {
+        |ev| {
+            lines.push(match ev {
+                LogEvent::Warning(m) => format!("W {m}"),
+                LogEvent::Debug(m) => format!("D {m}"),
+                LogEvent::Error(m) => format!("E {m}"),
+                LogEvent::RestartScheduled(r) => {
+                    format!("D Restart Scheduled! Reason: {}", r.text())
+                }
+                LogEvent::Restarting => "D Restarting!".to_owned(),
+                other => format!("{other:?}"),
+            });
+        }
+    }
+
+    /// Runs `child` in a forked process and returns the pid; the child
+    /// leaves with what `child` returns.
+    fn fork_child(child: impl FnOnce() -> i32) -> libc::pid_t {
+        // SAFETY: the child only uses the segment and system calls, and
+        // leaves through `_exit`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let status = child();
+            // SAFETY: leaves the forked test process at once.
+            unsafe { libc::_exit(status) };
+        }
+        pid
+    }
+
+    fn wait_for(pid: libc::pid_t) -> i32 {
+        let mut status = 0;
+        // SAFETY: waits for a child forked by this test.
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        status
+    }
+
+    /// A pipe: (read end, write end).
+    fn pipe() -> (i32, i32) {
+        let mut fds = [0; 2];
+        // SAFETY: a plain pipe for the test's own processes.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        (fds[0], fds[1])
+    }
+
+    fn read_byte(fd: i32) -> Option<u8> {
+        let mut b = 0u8;
+        // SAFETY: reads one byte into a local.
+        let n = unsafe { libc::read(fd, (&raw mut b).cast(), 1) };
+        (n == 1).then_some(b)
+    }
+
+    fn write_byte(fd: i32, b: u8) {
+        // SAFETY: writes one byte from a local.
+        unsafe { libc::write(fd, (&raw const b).cast(), 1) };
+    }
+
+    fn close(fd: i32) {
+        // SAFETY: closes a descriptor this test opened.
+        unsafe { libc::close(fd) };
+    }
+
+    #[test]
+    fn scheduling_a_restart_saves_the_state_before_it_is_pending() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        // `opcache.force_restart_timeout` is used as C uses it: any value
+        // but 0 sets the time.
+        shm.schedule_restart(RestartReason::Hash, 100, -5, &mut log);
+        assert_eq!(shm.force_restart_time(), 95);
+        assert!(shm.restart_pending());
+        assert!(!shm.accelerator_enabled());
+        // Not scheduled twice: the first reason and time stay.
+        shm.schedule_restart(RestartReason::User, 200, 30, &mut log);
+        assert_eq!(shm.force_restart_time(), 95);
+        assert_eq!(
+            shm.restart_if_pending(201, 201, 30, &mut log),
+            Ok(Some(RestartReason::Hash))
+        );
+        assert_eq!((shm.hash_restarts(), shm.manual_restarts()), (1, 0));
+        assert!(shm.accelerator_enabled());
+    }
+
+    /// What a process killed inside a restart leaves (GH-25785): the
+    /// restart still pending, the cache disabled, the restart marked as
+    /// running, the tables partly reset. The next request redoes it.
+    #[test]
+    fn a_restart_killed_midway_is_redone_by_the_next_request() {
+        let shm = Shm::startup(&config(32, 4, 200), 1).unwrap();
+        let mut log = quiet();
+        shm.add_script(b"/x.php", None, 7, true, 4096, 5, 0, 0.05, 180, &mut log)
+            .unwrap();
+        shm.add_script(b"/y.php", None, 7, true, 4096, 5, 0, 0.05, 180, &mut log)
+            .unwrap();
+        shm.count_hit();
+        shm.schedule_restart(RestartReason::Oom, 10, 0, &mut log);
+        // The killed process got as far as emptying the hash table.
+        let g = shm.g();
+        g.restart_in_progress.store(true, Ordering::Release);
+        g.hits.store(0, Ordering::Relaxed);
+        for head in shm.heads() {
+            head.store(0, Ordering::Relaxed);
+        }
+        assert!(shm.restart_pending());
+        assert!(!shm.accelerator_enabled());
+        assert_eq!(shm.oom_restarts(), 0);
+
+        // The mark of a running restart is not believed without its lock.
+        let mut lines = Vec::new();
+        assert!(!shm.restart_is_active(&mut collect(&mut lines)));
+        assert!(!shm.restart_in_progress());
+        assert_eq!(lines, Vec::<String>::new());
+
+        assert_eq!(
+            shm.restart_if_pending(11, 11, 0, &mut log),
+            Ok(Some(RestartReason::Oom))
+        );
+        assert!(!shm.restart_pending());
+        assert!(!shm.restart_in_progress());
+        assert!(shm.accelerator_enabled());
+        assert_eq!(shm.oom_restarts(), 1);
+        assert_eq!(shm.num_entries(), 0);
+        assert_eq!(shm.num_direct_entries(), 0);
+        assert!(shm.find(b"/x.php", 0).is_none());
+        assert_eq!(shm.last_restart_time(), 11);
+        // The cache works again.
+        assert!(matches!(
+            shm.add_script(b"/x.php", None, 7, true, 4096, 12, 0, 0.05, 180, &mut log),
+            Ok(Added::Stored(_))
+        ));
+    }
+
+    /// A process killed while scheduling leaves the restart pending with
+    /// the cache still marked enabled: the saved status is the right one,
+    /// and the restart brings the cache back enabled.
+    #[test]
+    fn a_restart_left_pending_with_the_cache_enabled_restores_it_enabled() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        shm.schedule_restart(RestartReason::User, 10, 0, &mut log);
+        shm.g().accelerator_enabled.store(true, Ordering::Release);
+        assert!(shm.restart_pending() && shm.accelerator_enabled());
+        assert_eq!(
+            shm.restart_if_pending(11, 11, 0, &mut log),
+            Ok(Some(RestartReason::User))
+        );
+        assert!(shm.accelerator_enabled());
+        assert!(!shm.restart_pending());
+        assert_eq!(shm.manual_restarts(), 1);
+    }
+
+    #[test]
+    fn a_running_restart_is_seen_by_another_process_while_it_holds_the_lock() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        assert!(!shm.restart_is_active(&mut log));
+        // This process "restarts": the mark and the restart lock.
+        shm.restart_enter(&mut log);
+        assert!(shm.restart_in_progress());
+        let pid = fork_child(|| {
+            let mut log = quiet();
+            // Another process sees the lock holder and keeps the mark.
+            i32::from(!(shm.restart_is_active(&mut log) && shm.restart_in_progress()))
+        });
+        assert_eq!(wait_for(pid), 0);
+        shm.restart_leave(&mut log);
+        assert!(!shm.restart_in_progress());
+        assert!(!shm.restart_is_active(&mut log));
+    }
+
+    /// A reader in another process stops a restart, without a timeout and
+    /// before the timeout is due; once it has left, the restart runs.
+    #[test]
+    fn a_reader_in_another_process_blocks_a_restart_until_it_leaves() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let (entered_r, entered_w) = pipe();
+        let (leave_r, leave_w) = pipe();
+        let pid = fork_child(|| {
+            let mut log = quiet();
+            if !shm.reader_enter(&mut log) {
+                return 1;
+            }
+            write_byte(entered_w, 1);
+            let _ = read_byte(leave_r);
+            shm.reader_leave();
+            write_byte(entered_w, 2);
+            let _ = read_byte(leave_r);
+            0
+        });
+        assert_eq!(read_byte(entered_r), Some(1));
+        let mut lines = Vec::new();
+        {
+            let mut log = collect(&mut lines);
+            shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
+            assert_eq!(shm.restart_if_pending(11, 11, 180, &mut log), Ok(None));
+            assert_eq!(shm.restart_if_pending(189, 189, 180, &mut log), Ok(None));
+        }
+        assert_eq!(lines, ["D Restart Scheduled! Reason: user"]);
+        assert!(shm.restart_pending());
+        // The reader leaves (its process stays): the restart runs.
+        write_byte(leave_w, 1);
+        assert_eq!(read_byte(entered_r), Some(2));
+        let mut log = quiet();
+        assert_eq!(
+            shm.restart_if_pending(12, 12, 180, &mut log),
+            Ok(Some(RestartReason::User))
+        );
+        write_byte(leave_w, 1);
+        assert_eq!(wait_for(pid), 0);
+        for fd in [entered_r, entered_w, leave_r, leave_w] {
+            close(fd);
+        }
+    }
+
+    /// Past `opcache.force_restart_timeout` the readers of other processes
+    /// are ended, with `SIGTERM` first; the next request then restarts.
+    #[test]
+    fn a_forced_restart_ends_the_readers_of_other_processes() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let (entered_r, entered_w) = pipe();
+        // The reader is not a child of the process that forces the
+        // restart: this test reaps it, as a process manager would.
+        let reader = fork_child(|| {
+            let mut log = quiet();
+            if !shm.reader_enter(&mut log) {
+                return 1;
+            }
+            write_byte(entered_w, 1);
+            loop {
+                // SAFETY: waits for the signal that ends this child.
+                unsafe { libc::pause() };
+            }
+        });
+        assert_eq!(read_byte(entered_r), Some(1));
+        let mut log = quiet();
+        shm.schedule_restart(RestartReason::User, 10, 5, &mut log);
+        assert_eq!(shm.force_restart_time(), 15);
+        let (lines_r, lines_w) = pipe();
+        let forcer = fork_child(|| {
+            let mut lines = Vec::new();
+            let result = shm.restart_if_pending(15, 15, 5, &mut collect(&mut lines));
+            // One attempt, unless the parent test was slow to reap the
+            // reader: the next attempt then finds it gone.
+            let attempt = format!("W Attempting to kill locker {reader}");
+            let gone = [
+                format!("W Killed locker {reader}"),
+                format!("W Process {reader} died before SIGKILL was sent"),
+            ];
+            let said = lines.len() >= 3
+                && lines[0]
+                    == format!("W Forced restart at 15 (after 5 seconds), locked by {reader}")
+                && lines[1..lines.len() - 1].iter().all(|l| *l == attempt)
+                && gone.contains(&lines[lines.len() - 1]);
+            let ok = result == Ok(None) && said && shm.force_restart_time() == 0;
+            if !ok {
+                let text = format!("{result:?} {lines:?} {}\n", shm.force_restart_time());
+                // SAFETY: reports the mismatch to the parent test.
+                unsafe { libc::write(lines_w, text.as_ptr().cast(), text.len()) };
+            }
+            i32::from(!ok)
+        });
+        // Reaps the reader as soon as the signal ends it.
+        let status = wait_for(reader);
+        assert!(libc::WIFSIGNALED(status));
+        assert_eq!(libc::WTERMSIG(status), libc::SIGTERM);
+        let forcer_status = wait_for(forcer);
+        close(lines_w);
+        let mut report = Vec::new();
+        while let Some(b) = read_byte(lines_r) {
+            report.push(b);
+        }
+        assert_eq!(
+            (forcer_status, String::from_utf8_lossy(&report).as_ref()),
+            (0, "")
+        );
+        // Nobody is left: the restart runs.
+        assert_eq!(
+            shm.restart_if_pending(16, 16, 5, &mut log),
+            Ok(Some(RestartReason::User))
+        );
+        for fd in [entered_r, entered_w, lines_r] {
+            close(fd);
+        }
+    }
+
+    /// Threads cannot be killed: past the timeout a restart that this
+    /// process's own readers hold up is reported, once a timeout.
+    #[test]
+    fn a_restart_delayed_by_this_process_is_reported_once_a_timeout() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut lines = Vec::new();
+        {
+            let mut log = collect(&mut lines);
+            assert!(shm.reader_enter(&mut log));
+            assert!(shm.reader_enter(&mut log));
+            shm.schedule_restart(RestartReason::User, 100, 30, &mut log);
+            assert_eq!(shm.restart_if_pending(129, 129, 30, &mut log), Ok(None));
+            assert_eq!(shm.restart_if_pending(131, 131, 30, &mut log), Ok(None));
+            assert_eq!(shm.restart_if_pending(140, 140, 30, &mut log), Ok(None));
+            assert_eq!(shm.restart_if_pending(161, 161, 30, &mut log), Ok(None));
+            shm.reader_leave();
+            shm.reader_leave();
+            assert_eq!(
+                shm.restart_if_pending(162, 162, 30, &mut log),
+                Ok(Some(RestartReason::User))
+            );
+        }
+        let pid = std::process::id();
+        assert_eq!(
+            lines,
+            [
+                "D Restart Scheduled! Reason: user".to_owned(),
+                format!("W Restart delayed for 31 seconds by 2 threads of process {pid} still using the cache"),
+                format!("W Restart delayed for 61 seconds by 2 threads of process {pid} still using the cache"),
+                "D Restarting!".to_owned(),
+            ]
+        );
+    }
+
+    /// While a restart runs in another process a request waits at its
+    /// startup for the reader lock, instead of running on the cache that
+    /// is being emptied.
+    #[test]
+    fn a_request_waits_at_its_startup_while_another_process_restarts() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        let (held_r, held_w) = pipe();
+        let (release_r, release_w) = pipe();
+        // The other process holds what a restart holds: the write lock on
+        // the reader byte.
+        let restarter = fork_child(|| {
+            if shm.fcntl_once(libc::F_SETLK, F_WRLCK, 1).is_err() {
+                return 1;
+            }
+            write_byte(held_w, 1);
+            let _ = read_byte(release_r);
+            0
+        });
+        assert_eq!(read_byte(held_r), Some(1));
+        let entered = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut log = quiet();
+                assert!(shm.reader_enter(&mut log));
+                entered.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert!(!entered.load(Ordering::SeqCst));
+            // The restart ends (its process leaves): the request goes on.
+            write_byte(release_w, 1);
+            assert_eq!(wait_for(restarter), 0);
+        });
+        assert!(entered.load(Ordering::SeqCst));
+        // It is a reader now: it holds up a restart of its own process.
+        shm.schedule_restart(RestartReason::User, 10, 0, &mut log);
+        assert_eq!(shm.restart_if_pending(11, 11, 0, &mut log), Ok(None));
+        shm.reader_leave();
+        assert_eq!(
+            shm.restart_if_pending(11, 11, 0, &mut log),
+            Ok(Some(RestartReason::User))
+        );
+        for fd in [held_r, held_w, release_r, release_w] {
+            close(fd);
+        }
+    }
+
+    /// A string is linked into its bucket last, once it is written and the
+    /// top has moved past it (GH-25785): a process killed in between only
+    /// loses the string's space.
+    #[test]
+    fn a_string_a_killed_process_left_unlinked_only_takes_its_space() {
+        let shm = Shm::startup(&config(8, 1, 200), 1).unwrap();
+        let mut log = quiet();
+        let hash = 0x1234_5678_9abc_def0_u64;
+        let first = shm.intern_string(hash, b"first", &mut log).unwrap();
+        // What the killed process leaves: the top moved, nothing linked.
+        let g = shm.g();
+        let top = g.istr_top.load(Ordering::Relaxed);
+        g.istr_top.store(top + 64, Ordering::Release);
+        // The bucket still ends at the first string, so lookups in it end,
+        // and its next string is written past the lost one.
+        let other = hash ^ (1 << 63);
+        assert!(shm.find_interned(other, b"second").is_none());
+        let second = shm.intern_string(other, b"second", &mut log).unwrap();
+        let top = usize::try_from(top).unwrap();
+        assert!(second as usize >= shm.base as usize + top + 64);
+        assert_eq!(shm.intern_string(hash, b"first", &mut log), Some(first));
+        assert_eq!(shm.intern_string(other, b"second", &mut log), Some(second));
+        assert!(shm.find_interned(hash ^ (1 << 62), b"third").is_none());
     }
 }

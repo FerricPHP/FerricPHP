@@ -577,6 +577,7 @@ fn move_uploaded_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         false
     };
     if moved {
+        php_streams::temp::untrack_temp_file(&from);
         vm.rfc1867_uploaded_files
             .retain(|f| f.as_os_str().as_bytes() != from.as_slice());
     } else {

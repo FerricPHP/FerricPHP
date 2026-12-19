@@ -497,6 +497,7 @@ fn open_temporary(dirs: &[PathBuf]) -> Option<(std::fs::File, PathBuf)> {
             continue;
         }
         template.pop();
+        php_memlimit::track_temp_file(&template);
         // SAFETY: mkstemp returned a fresh descriptor we exclusively own.
         let file = unsafe { std::fs::File::from_raw_fd(fd) };
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(&template));
@@ -931,6 +932,7 @@ pub fn parse_with_events(
 pub fn cleanup(files: &[PathBuf]) {
     for f in files {
         let _ = std::fs::remove_file(Path::new(f));
+        php_memlimit::untrack_temp_file(f.as_os_str().as_bytes());
     }
 }
 

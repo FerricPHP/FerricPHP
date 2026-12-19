@@ -67,6 +67,15 @@ enum phprs_table_op {
     PHPRS_OP_CLEAR = 3
 };
 
+/* The state of the active PHP request (phprs_api.request_state):
+ * PHP_APACHE_STARTING and PHP_APACHE_RUNNING of sapi_apache2.c, and the
+ * executor's end (its `!EG(active)`). */
+enum phprs_request_state {
+    PHPRS_STATE_STARTING = 0,
+    PHPRS_STATE_RUNNING = 1,
+    PHPRS_STATE_ENDED = 2
+};
+
 typedef struct phprs_api {
     size_t size;
     const char *(*r_str)(void *r, int field);
@@ -82,7 +91,8 @@ typedef struct phprs_api {
     void (*set_content_length)(void *r, long long len);
     int (*write)(void *r, const char *buf, size_t len);
     int (*flush)(void *r);
-    int (*body_setup)(void *r);
+    /* php_apache_sapi_read_post(): bytes read, -1 for a failed read, -2 for
+     * a brigade that could not be flattened. */
     long (*body_read)(void *r, char *buf, size_t len);
     void (*log_request)(void *r, int level, const char *msg);
     void (*log_server)(int level, const char *msg);
@@ -97,6 +107,14 @@ typedef struct phprs_api {
     void (*set_last_modified)(void *r);
     void *(*top_request)(void *r);
     void *(*main_request)(void *r);
+    /* The active PHP request (php_struct): `r` is the request it starts on. */
+    void (*request_begin)(void *r);
+    void (*request_state)(void *r, int state);
+    int (*request_interrupted)(void *r);
+    void (*set_bailout)(void *r);
+    int (*take_bailout)(void *r);
+    /* ap_rflush(rr->main): -1 when it failed. */
+    int (*sub_flush)(void *rr);
 } phprs_api;
 
 #endif

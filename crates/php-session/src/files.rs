@@ -190,7 +190,9 @@ impl FilesHandler {
             .len()
             .checked_add(self.dirdepth.checked_mul(2)?)?
             .checked_add(key.len() + 5 + FILE_PREFIX.len() + 1)?;
-        if key.len() <= self.dirdepth || MAXPATHLEN < needed {
+        // GHSA-8mvj-9vcm-2r68 (CVE-2026-150728): validate session ID before
+        // building any filesystem path (including strict-mode validate_sid).
+        if key.len() <= self.dirdepth || !valid_key(key) || MAXPATHLEN < needed {
             return None;
         }
         let mut buf = self.basedir.clone();
@@ -374,10 +376,10 @@ fn cleanup_dir(host: &mut dyn SessionHost, dirname: &[u8], maxlifetime: i64, dep
         let mut full = dirname.to_vec();
         full.push(b'/');
         full.extend_from_slice(&name);
-        let Ok(meta) = std::fs::metadata(to_path(&full)) else {
-            continue;
-        };
         if depth == 0 {
+            let Ok(meta) = std::fs::metadata(to_path(&full)) else {
+                continue;
+            };
             if !name.starts_with(FILE_PREFIX.as_bytes()) {
                 continue;
             }
@@ -391,10 +393,16 @@ fn cleanup_dir(host: &mut dyn SessionHost, dirname: &[u8], maxlifetime: i64, dep
                 let _ = std::fs::remove_file(to_path(&full));
                 nrdels += 1;
             }
-        } else if meta.is_dir() {
-            let n = cleanup_dir(host, &full, maxlifetime, depth - 1);
-            if n >= 0 {
-                nrdels += n;
+        } else {
+            // intermediate depth: recurse into subdirectories, never through symlinks
+            let Ok(meta) = std::fs::symlink_metadata(to_path(&full)) else {
+                continue;
+            };
+            if meta.is_dir() {
+                let n = cleanup_dir(host, &full, maxlifetime, depth - 1);
+                if n >= 0 {
+                    nrdels += n;
+                }
             }
         }
     }

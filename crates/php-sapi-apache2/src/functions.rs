@@ -10,7 +10,9 @@ use crate::backend::{Backend, LookupValue, Table, TableOp};
 use crate::cookie::{Cookie, CookieError};
 use crate::headers::{HeaderError, HeaderOp};
 use crate::multipart::upload_err;
-use crate::request::{php_header, sapi_flush, with_ctx, RequestCtx};
+use crate::request::{
+    handle_aborted_connection, php_header, resumed_bailout, sapi_flush, with_ctx, RequestCtx,
+};
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Owned};
 use php_support::ini::{Access, Stage};
@@ -536,9 +538,26 @@ fn apache_lookup_uri(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Object(o))
 }
 
+/// `virtual()`: an Apache sub-request. One for a PHP script runs in this
+/// request while the server runs the sub-request, as an include
+/// (`php_handler()` with a parent request, [`crate::request::run_include`]);
+/// if that include bails out, the bailout is resumed once the server has
+/// returned (`php_apache_resume_bailout()`). A request the server
+/// interrupted makes no sub-request.
 fn virtual_(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let uri = a.str(0);
-    let Some(rr) = with_ctx(|c| c.backend.lookup_uri(uri.as_bytes())).flatten() else {
+    let Some(ctx) = crate::request::current() else {
+        lookup_warning(vm, "URI lookup failed", &uri)?;
+        return Ok(Value::Bool(false));
+    };
+    let r = &*ctx.backend;
+    if r.take_bailout() {
+        return Err(resumed_bailout());
+    }
+    if r.request_interrupted() {
+        return Ok(Value::Bool(false));
+    }
+    let Some(rr) = r.lookup_uri(uri.as_bytes()) else {
         lookup_warning(vm, "URI lookup failed", &uri)?;
         return Ok(Value::Bool(false));
     };
@@ -547,33 +566,54 @@ fn virtual_(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         lookup_warning(vm, "error finding URI", &uri)?;
         return Ok(Value::Bool(false));
     }
-    // php_output_end_all(); php_header();
+    // Flush everything.
     php_support::output::end_all(vm);
     php_header(vm);
-    let _ = crate::request::take_subrequest();
-    if rr.run() != 0 {
+    // Ensure that the ap_r* layer for the main request is flushed, to
+    // work around https://bz.apache.org/bugzilla/show_bug.cgi?id=17629
+    let flushed = r.request_interrupted() || rr.flush_main();
+    let bailout = r.take_bailout();
+    if bailout || r.request_interrupted() {
         drop(rr);
-        lookup_warning(vm, "request execution failed", &uri)?;
+        if bailout {
+            return Err(resumed_bailout());
+        }
+        if !flushed {
+            handle_aborted_connection(vm)?;
+        }
         return Ok(Value::Bool(false));
     }
-    // A PHP script's sub-request runs here, in this request, as an
-    // include (`zend_execute_script(ZEND_INCLUDE)` in `php_handler()`).
-    if let Some((file, highlight)) = crate::request::take_subrequest() {
-        let path = String::from_utf8_lossy(&file).into_owned();
-        if highlight {
-            vm.call_function(
-                "highlight_file",
-                vec![Value::Str(ZStr::from(file.as_slice()))],
-            )?;
-        } else {
-            vm.include_file(&path)?;
+    if !flushed {
+        if !vm.ini_bool("ignore_user_abort") {
+            drop(rr);
+            handle_aborted_connection(vm)?;
+            return Ok(Value::Bool(false));
         }
+        handle_aborted_connection(vm)?;
+    }
+    let status = rr.run();
+    drop(rr);
+    if r.take_bailout() {
+        return Err(resumed_bailout());
+    }
+    // What an include left pending (`EG(exception)`).
+    if let Some(t) = vm.pending_throw.take() {
+        return Err(t);
+    }
+    if status != 0 {
+        lookup_warning(vm, "request execution failed", &uri)?;
+        return Ok(Value::Bool(false));
     }
     Ok(Value::Bool(true))
 }
 
+/// The request's first shutdown function: what `php_handler()` and
+/// `php_error_cb()` do between the script's end and the shutdown
+/// functions — the `mod_php_memory_usage` note, and the 500 status of a
+/// fatal error that is not displayed.
 #[allow(clippy::unnecessary_wraps)]
 fn fatal_status(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    crate::request::note_memory_usage();
     crate::request::apply_fatal_status(vm);
     Ok(Value::Null)
 }
@@ -715,6 +755,7 @@ impl Extension for Apache2Handler {
             .function_static("apache_get_version(): string|false", apache_get_version)
             .function_static("apache_get_modules(): array", apache_get_modules)
             .function(&format!("{FATAL_CHECK}(): void"), fatal_status)
+            .on_request_startup(crate::request::request_started)
             .on_request_shutdown(shutdown_hook);
     }
 }

@@ -696,6 +696,7 @@ fn timer_tick(t: &TimerCells, timed_out: &AtomicBool, now: i64) -> Tick {
 /// line from the stuck thread; this thread cannot read the executor's
 /// state, so it reports them as php-src does when nothing executes.
 fn hard_timeout_exit(secs: i64, hard: i64) -> ! {
+    php_memlimit::cleanup_tracked_temp_files();
     let msg = format!(
         "\nFatal error: Maximum execution time of {secs}+{hard} seconds exceeded (terminated) in Unknown on line 0\n"
     );

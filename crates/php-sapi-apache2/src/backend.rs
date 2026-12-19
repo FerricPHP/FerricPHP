@@ -136,6 +136,25 @@ pub enum LogLevel {
     Debug = 7,
 }
 
+/// The state of the active PHP request (`enum phprs_request_state`): what
+/// `php_handler()` reads to decide whether a handler call made while the
+/// request runs can be an include of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum RequestState {
+    /// `PHP_APACHE_STARTING`: the request's startup is not over.
+    Starting = 0,
+    /// `PHP_APACHE_RUNNING`.
+    Running = 1,
+    /// The executor is shut down (`!EG(active)`).
+    Ended = 2,
+}
+
+/// [`Backend::body_read`]: `ap_get_brigade` failed.
+pub const BODY_READ_FAILED: isize = -1;
+/// [`Backend::body_read`]: `apr_brigade_flatten` failed.
+pub const BODY_FLATTEN_FAILED: isize = -2;
+
 /// The INI access level of a per-directory entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirStatus {
@@ -181,6 +200,11 @@ pub trait SubRequest {
     fn info(&self) -> LookupInfo;
     /// `ap_run_sub_req()`; returns its result (0 = OK).
     fn run(&self) -> i32;
+    /// `ap_rflush(rr->main)` before the sub-request runs (the work-around
+    /// of Apache's bug 17629); `false` when it failed.
+    fn flush_main(&self) -> bool {
+        true
+    }
 }
 
 /// The web-server side of one request.
@@ -210,10 +234,14 @@ pub trait Backend {
     fn write(&self, data: &[u8]) -> bool;
     /// `ap_rflush`; `false` when the client is gone.
     fn flush(&self) -> bool;
-    /// `ap_setup_client_block` + `ap_should_client_block`: `Ok(true)` when a
-    /// body follows, `Err(status)` on a protocol error.
+    /// Whether a request body may follow (`Err(status)`: a protocol error
+    /// rules it out). `mod_php` does not ask the server, so the module's own
+    /// backend always answers `Ok(true)` and the read finds the body's end.
     fn body_setup(&self) -> Result<bool, i32>;
-    /// `ap_get_client_block`: bytes read, 0 at the end, negative on error.
+    /// The reads of `php_apache_sapi_read_post()` (`ap_get_brigade` until
+    /// `buf` is full or the body ends): the bytes read, 0 at the end;
+    /// [`BODY_READ_FAILED`] or [`BODY_FLATTEN_FAILED`] for a failure, which
+    /// loses what the call had read before it.
     fn body_read(&self, buf: &mut [u8]) -> isize;
     /// `ap_log_rerror(APLOG_MARK, level, 0, r, "%s", msg)`.
     fn log(&self, level: LogLevel, msg: &[u8]);
@@ -237,6 +265,27 @@ pub trait Backend {
     /// different from this one.
     fn top_request(&self) -> Option<Box<dyn Backend>> {
         None
+    }
+    /// `php_handler()` up to `php_apache_request_ctor()`: this request
+    /// becomes the server's active PHP request (`php_apache_active_request`)
+    /// in state [`RequestState::Starting`], behind the output filters that
+    /// keep the server's own error handling out of the running request.
+    fn request_begin(&self) {}
+    /// Sets the active request's state.
+    fn request_state(&self, _state: RequestState) {}
+    /// `php_apache_request_interrupted()`: the server deferred an error or
+    /// another request until this one has shut down, or ended the
+    /// response. Nothing the request does from then on reaches the client.
+    fn request_interrupted(&self) -> bool {
+        false
+    }
+    /// `ctx->bailout = true`: an include of the request bailed out while it
+    /// ran; the request cannot continue once the server returns to it.
+    fn set_bailout(&self) {}
+    /// The test of `php_apache_resume_bailout()`: whether such a bailout is
+    /// due, which this call clears.
+    fn take_bailout(&self) -> bool {
+        false
     }
 }
 
@@ -305,6 +354,21 @@ impl<T: Backend + ?Sized> Backend for std::rc::Rc<T> {
     fn top_request(&self) -> Option<Box<dyn Backend>> {
         (**self).top_request()
     }
+    fn request_begin(&self) {
+        (**self).request_begin();
+    }
+    fn request_state(&self, state: RequestState) {
+        (**self).request_state(state);
+    }
+    fn request_interrupted(&self) -> bool {
+        (**self).request_interrupted()
+    }
+    fn set_bailout(&self) {
+        (**self).set_bailout();
+    }
+    fn take_bailout(&self) -> bool {
+        (**self).take_bailout()
+    }
 }
 
 /// The entries of a table.
@@ -342,6 +406,15 @@ pub struct MockBackend {
     pub dir: RefCell<Vec<DirEntry>>,
     /// Simulate a client that went away.
     pub disconnected: RefCell<bool>,
+    /// The state of the active request, once [`Backend::request_begin`] ran.
+    pub state: RefCell<Option<RequestState>>,
+    /// Simulate a request the server interrupted
+    /// ([`Backend::request_interrupted`]).
+    pub interrupted: RefCell<bool>,
+    /// A bailout of an include waits to be resumed.
+    pub bailout: RefCell<bool>,
+    /// Simulate a request body that cannot be read.
+    pub body_error: RefCell<bool>,
 }
 
 impl MockBackend {
@@ -457,10 +530,13 @@ impl Backend for MockBackend {
     }
 
     fn body_setup(&self) -> Result<bool, i32> {
-        Ok(!self.body_in.borrow().is_empty())
+        Ok(!self.body_in.borrow().is_empty() || *self.body_error.borrow())
     }
 
     fn body_read(&self, buf: &mut [u8]) -> isize {
+        if *self.body_error.borrow() {
+            return BODY_READ_FAILED;
+        }
         let mut body = self.body_in.borrow_mut();
         let n = buf.len().min(body.len());
         buf[..n].copy_from_slice(&body[..n]);
@@ -475,11 +551,44 @@ impl Backend for MockBackend {
     fn dir_config(&self) -> Vec<DirEntry> {
         self.dir.borrow().clone()
     }
+
+    fn request_begin(&self) {
+        *self.state.borrow_mut() = Some(RequestState::Starting);
+    }
+
+    fn request_state(&self, state: RequestState) {
+        *self.state.borrow_mut() = Some(state);
+    }
+
+    fn request_interrupted(&self) -> bool {
+        *self.interrupted.borrow()
+    }
+
+    fn set_bailout(&self) {
+        *self.bailout.borrow_mut() = true;
+    }
+
+    fn take_bailout(&self) -> bool {
+        self.bailout.replace(false)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mock_bailout_is_taken_once() {
+        let m = MockBackend::default();
+        assert!(!m.take_bailout());
+        m.set_bailout();
+        assert!(m.take_bailout());
+        assert!(!m.take_bailout(), "php_apache_resume_bailout() clears it");
+        m.request_begin();
+        assert_eq!(*m.state.borrow(), Some(RequestState::Starting));
+        m.request_state(RequestState::Running);
+        assert_eq!(*m.state.borrow(), Some(RequestState::Running));
+    }
 
     #[test]
     fn mock_tables_are_case_insensitive() {

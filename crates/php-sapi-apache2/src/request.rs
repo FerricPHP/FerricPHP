@@ -9,6 +9,15 @@
 //! extension crates, and a large stack); the context is reachable from
 //! native functions through a thread-local ([`with_ctx`]).
 //!
+//! While it runs it is the server's active PHP request: a sub-request the
+//! server makes for it (`virtual()`, an SSI `include` in its output) runs
+//! in it as an include ([`run_include`]), and any other request made
+//! meanwhile — an `ErrorDocument` for a request body that cannot be read,
+//! a module's internal redirect — is deferred by the shim until it has shut
+//! down. From then on the request is interrupted
+//! ([`Backend::request_interrupted`]): nothing it writes or sets reaches
+//! the client.
+//!
 //! The parts of `main/SAPI.c` / `main/main.c` that need the VM —
 //! `sapi_send_headers()` with its `header_register_callback()` callable
 //! ([`php_header`]), `sapi_flush()` ([`sapi_flush`]),
@@ -16,11 +25,13 @@
 //! `zend_set_timeout()` ([`arm_timer`]) — are installed into the VM as its
 //! SAPI hooks by [`crate::functions::Apache2Handler`].
 
-use crate::backend::{Backend, IntField, StrField, Table, TableOp};
+use crate::backend::{
+    Backend, DirEntry, IntField, RequestState, StrField, Table, TableOp, BODY_FLATTEN_FAILED,
+};
 use crate::config::ProcessConfig;
 use crate::headers::{HeaderFacts, HeaderOp, SapiHeaders};
 use php_runtime::{Value, ZStr};
-use php_vm::{Vm, VmOptions, VmResult};
+use php_vm::{Throw, Vm, VmOptions, VmResult};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -211,6 +222,14 @@ pub struct RequestCtx {
     pub timer: Arc<Timer>,
     /// `header_register_callback()` callable (`SG(send_header_fcc)`).
     pub header_callback: RefCell<Option<Value>>,
+    /// `application/x-httpd-php-source`: the request highlights its file.
+    highlight: Cell<bool>,
+    /// The request's script was started, so its peak memory is noted once
+    /// the script is over ([`note_memory_usage`]).
+    memory_note: Cell<bool>,
+    /// A bailout was resumed with no VM at hand and waits in
+    /// [`Vm::pending_throw`] ([`RequestCtx::resume_bailout`]).
+    resumed: Cell<bool>,
 }
 
 impl std::fmt::Debug for RequestCtx {
@@ -226,30 +245,6 @@ thread_local! {
     static CURRENT: RefCell<Option<Rc<RequestCtx>>> = const { RefCell::new(None) };
     static PERSISTENT_VM: RefCell<Option<Vm>> = const { RefCell::new(None) };
     static ACTIVE_VM: Cell<*mut Vm> = const { Cell::new(std::ptr::null_mut()) };
-    /// The script of a sub-request (`virtual()`) made while a PHP script
-    /// runs, and whether to highlight it: [`run`] records it for
-    /// `virtual()` to run.
-    static SUBREQUEST: RefCell<Option<(Vec<u8>, bool)>> = const { RefCell::new(None) };
-}
-
-/// `php_handler()` with a parent request: while this thread runs a PHP
-/// script, a sub-request (`virtual()`) for a PHP script does not start a
-/// request of its own. php-src runs the script in the current request as
-/// an include (`zend_execute_script(ZEND_INCLUDE)`, the current
-/// superglobals, output in order); the script is recorded here and
-/// `virtual()`, which holds the VM, runs it when the sub-request returns.
-fn defer_subrequest(backend: &dyn Backend, params: &RunParams) -> bool {
-    if ACTIVE_VM.with(|c| c.get().is_null()) {
-        return false;
-    }
-    let filename = backend.str_field(StrField::Filename).unwrap_or_default();
-    SUBREQUEST.with(|s| *s.borrow_mut() = Some((filename, params.highlight)));
-    true
-}
-
-/// The sub-request script [`defer_subrequest`] recorded, if any.
-pub(crate) fn take_subrequest() -> Option<(Vec<u8>, bool)> {
-    SUBREQUEST.with(|s| s.borrow_mut().take())
 }
 
 pub(crate) fn with_active_vm<R>(f: impl FnOnce(&mut Vm) -> R) -> Option<R> {
@@ -295,6 +290,9 @@ impl RequestCtx {
             read_post_bytes: Cell::new(0),
             timer,
             header_callback: RefCell::new(None),
+            highlight: Cell::new(false),
+            memory_note: Cell::new(false),
+            resumed: Cell::new(false),
         }
     }
 
@@ -364,6 +362,10 @@ impl RequestCtx {
     /// warnings) finds them unsent: php-src's layer is already active then
     /// and its `php_header()` would refuse a HEAD request's output for the
     /// rest of the request, which this does in its place.
+    ///
+    /// Output of a request the server interrupted is dropped — after the
+    /// headers count as sent, as the output layer's `php_header()` runs
+    /// before `ub_write` in php-src too.
     pub fn write(&self, data: &[u8]) {
         if data.is_empty() {
             return;
@@ -386,7 +388,14 @@ impl RequestCtx {
         if self.output_disabled.get() || php_sapi::connection::aborted() {
             return;
         }
-        if self.client_gone() || !self.backend.write(data) {
+        if self.backend.request_interrupted() {
+            return;
+        }
+        // (The server may run an include of the request while it takes
+        // the output: an SSI `include` in what the script writes.)
+        let written = !self.client_gone() && self.backend.write(data);
+        self.resume_bailout();
+        if !written {
             php_vm::connection::note_abort(None);
         } else if self.implicit_flush.get() && ACTIVE_VM.with(|p| p.get().is_null()) {
             self.flush();
@@ -395,9 +404,21 @@ impl RequestCtx {
 
     /// `php_apache_sapi_flush()` without the VM: sends the headers, then
     /// `ap_rflush`.  `false` when the client is gone (the caller runs
-    /// `php_handle_aborted_connection()`).
+    /// `php_handle_aborted_connection()`). Nothing is done for a request
+    /// the server interrupted.
     pub fn flush(&self) -> bool {
+        if self.backend.request_interrupted() {
+            return true;
+        }
         self.send_headers();
+        let flushed = self.rflush();
+        self.resume_bailout();
+        flushed
+    }
+
+    /// `ap_rflush()` as `php_apache_sapi_flush()` calls it, once the
+    /// headers are sent; `false` when the client is gone.
+    fn rflush(&self) -> bool {
         if php_sapi::connection::aborted() || self.client_gone() {
             php_vm::connection::note_abort(None);
             return false;
@@ -407,6 +428,20 @@ impl RequestCtx {
         }
         php_vm::connection::note_abort(None);
         false
+    }
+
+    /// `php_apache_resume_bailout()` where no VM is at hand (the output
+    /// writer, the body reader): an include of the request that ran while
+    /// the server was called bailed out, so the request ends here. The
+    /// code that called raises it — `ZEND_ECHO` and the output functions
+    /// test [`Vm::pending_throw`] after a write — or else the VM does at
+    /// its next safe point ([`abort_interrupt`]).
+    fn resume_bailout(&self) {
+        if self.backend.take_bailout() {
+            self.resumed.set(true);
+            let _ = with_active_vm(|vm| vm.pending_throw = Some(resumed_bailout()));
+            php_vm::interrupt::request_interrupt();
+        }
     }
 
     /// Prepares reading the request body; `false` when there is none.
@@ -419,32 +454,23 @@ impl RequestCtx {
         ok
     }
 
-    /// `sapi_module.read_post()`: fills `buf` as far as possible; returns
-    /// the number of bytes read (0 at the end).
+    /// `sapi_module.read_post()` (`php_apache_sapi_read_post()`): fills
+    /// `buf` as far as the body goes; returns the number of bytes read (0
+    /// at the end). A read that fails returns 0 for the whole call and
+    /// leaves the connection status alone: what the server makes of the
+    /// failure (an error response, deferred until the request has shut
+    /// down) interrupts the request instead.
     pub fn read_post(&self, buf: &mut [u8]) -> usize {
-        if php_sapi::connection::aborted() || self.client_gone() {
-            php_vm::connection::note_abort(None);
+        if buf.is_empty() || !self.body_available() {
             return 0;
         }
-        if !self.body_available() {
-            return 0;
+        let n = self.backend.body_read(buf);
+        // (`php_apache_sapi_read_post()` returns before it for a brigade
+        // it could not flatten.)
+        if n != BODY_FLATTEN_FAILED {
+            self.resume_bailout();
         }
-        let mut total = 0;
-        while total < buf.len() {
-            if self.backend.int_field(IntField::Aborted) != 0 {
-                php_vm::connection::note_abort(None);
-                break;
-            }
-            let n = self.backend.body_read(&mut buf[total..]);
-            let Ok(n) = usize::try_from(n) else {
-                php_vm::connection::note_abort(None);
-                break;
-            };
-            if n == 0 {
-                break;
-            }
-            total += n;
-        }
+        let total = usize::try_from(n).unwrap_or(0);
         self.read_post_bytes
             .set(self.read_post_bytes.get() + i64::try_from(total).unwrap_or(0));
         total
@@ -522,14 +548,43 @@ pub fn php_header(vm: &mut Vm) -> bool {
     !ctx.headers_only()
 }
 
+/// What `php_apache_resume_bailout()` raises in this VM: the bailout of a
+/// fatal error, or the one of `php_handle_aborted_connection()`, which
+/// unwinds as an exit here.
+pub(crate) fn resumed_bailout() -> Throw {
+    if php_sapi::connection::bailed_out() {
+        Throw::Exit
+    } else {
+        Throw::Fatal
+    }
+}
+
 /// `sapi_flush()`: `php_apache_sapi_flush()` — the headers, then
 /// `ap_rflush`; a lost client is `php_handle_aborted_connection()`.
+/// Nothing is done for a request the server interrupted. The server may
+/// run an include of the request while it flushes (an SSI `include` in
+/// the output): its bailout is resumed here, and what it left pending is
+/// thrown.
 pub fn sapi_flush(vm: &mut Vm) -> VmResult<()> {
-    php_header(vm);
-    if with_ctx(RequestCtx::flush).unwrap_or(true) {
+    let Some(ctx) = current() else {
+        return Ok(());
+    };
+    if ctx.backend.request_interrupted() {
         return Ok(());
     }
-    handle_aborted_connection(vm)
+    php_header(vm);
+    let flushed = ctx.rflush();
+    // php_apache_resume_bailout()
+    if ctx.backend.take_bailout() {
+        return Err(resumed_bailout());
+    }
+    if !flushed {
+        handle_aborted_connection(vm)?;
+    }
+    match vm.pending_throw.take() {
+        Some(t) => Err(t),
+        None => Ok(()),
+    }
 }
 
 /// The VM's `sapi_flush_hook`: the output layer's implicit flush
@@ -554,8 +609,59 @@ pub fn handle_aborted_connection(vm: &mut Vm) -> VmResult<()> {
 /// `php_handle_aborted_connection()` finishes once as for one `ap_rwrite`
 /// noticed ([`php_vm::connection::finish_pending_abort`]).
 pub fn abort_interrupt(vm: &mut Vm) -> VmResult<()> {
+    // The bailout of an include that a write or a read resumed
+    // ([`RequestCtx::resume_bailout`]), when the code that called the
+    // server did not raise it itself.
+    if with_ctx(|c| c.resumed.replace(false)) == Some(true)
+        && matches!(vm.pending_throw, Some(Throw::Fatal | Throw::Exit))
+    {
+        if let Some(t) = vm.pending_throw.take() {
+            return Err(t);
+        }
+    }
     with_ctx(RequestCtx::record_if_gone);
     php_vm::connection::finish_pending_abort(vm)
+}
+
+/// The last step of `php_apache_request_ctor()` in `php_handler()`, as the
+/// module's request-startup hook (the last one: its extension registers
+/// last): a request the server interrupted while it started — its body
+/// could not be read — does not run its script (`zend_bailout()`); any
+/// other is running from here on, so a sub-request of it is an include.
+pub fn request_started(vm: &mut Vm) {
+    let Some(ctx) = current() else {
+        return;
+    };
+    if ctx.backend.request_interrupted() {
+        vm.startup_bailout = true;
+        return;
+    }
+    ctx.backend.request_state(RequestState::Running);
+    ctx.memory_note.set(!ctx.highlight.get());
+}
+
+/// `php_handler()` once `php_execute_script()` returned, before
+/// `php_request_shutdown()`: the peak memory of the script in the
+/// request's `mod_php_memory_usage` note (for the server's log formats).
+/// Called by the request's first shutdown function; not for a highlighted
+/// source or a request whose startup failed.
+pub fn note_memory_usage() {
+    with_ctx(|ctx| {
+        if ctx.memory_note.replace(false) {
+            set_memory_note(&*ctx.backend);
+        }
+    });
+}
+
+/// `apr_table_set(r->notes, "mod_php_memory_usage", zend_memory_peak_usage(1))`.
+fn set_memory_note(r: &dyn Backend) {
+    let peak = php_memlimit::memory_get_peak_usage(true).to_string();
+    r.table_op(
+        Table::Notes,
+        TableOp::Set,
+        b"mod_php_memory_usage",
+        peak.as_bytes(),
+    );
 }
 
 /// The VM's `timer_hook` (`zend_set_timeout()`): (re)arms the request's
@@ -667,6 +773,104 @@ pub fn sync_cached_ini(vm: &mut Vm) {
     vm.serialize_precision = vm.ini.get_long("serialize_precision");
 }
 
+/// `apply_config()` of `php_handler()` for an include of the running
+/// request: the include's per-directory configuration, applied to the
+/// request (and left applied once the include ran, as in php-src). The
+/// live `xbithack` and `engine`, which decide whether the include runs;
+/// `None` when no script runs on this thread.
+pub(crate) fn apply_include_config(entries: &[DirEntry]) -> Option<(bool, bool)> {
+    with_active_vm(|vm| {
+        apply_dir_config(vm, entries);
+        // `OnUpdateTimeout` restarts the timer with a new limit.
+        if entries.iter().any(|e| e.name == "max_execution_time") {
+            let limit = vm.ini_long("max_execution_time");
+            vm.set_time_limit(limit);
+        }
+        with_ctx(|c| c.refresh_facts(vm));
+        (vm.ini_bool("xbithack"), vm.ini_bool("engine"))
+    })
+}
+
+/// `php_apache_ini_dtor()` for an include `php_handler()` refuses after it
+/// applied the include's configuration: `zend_restore_ini_entry(name,
+/// ZEND_INI_STAGE_SHUTDOWN)` for each of its entries — back to the value
+/// the entry had before the request, not the one before the include.
+pub(crate) fn restore_include_config(entries: &[DirEntry]) {
+    use php_support::ini::Stage;
+    let _ = with_active_vm(|vm| {
+        let mut sink: Vec<php_support::Diagnostic> = Vec::new();
+        for e in entries {
+            if !vm.ini.is_modified(&e.name) || !vm.ini.restore(&e.name, Stage::Shutdown, &mut sink)
+            {
+                continue;
+            }
+            vm.sync_ini(&e.name);
+            let value = vm.ini.get(&e.name).map(<[u8]>::to_vec).unwrap_or_default();
+            let _ = vm.run_ini_modify_hook(&e.name, &value, php_vm::ext::IniStage::Restore);
+        }
+        with_ctx(|c| c.refresh_facts(vm));
+    });
+}
+
+/// `php_handler()` for an include of the running request, once its checks
+/// passed (`parent_req` set): the file of sub-request `r` runs in the
+/// request — its superglobals, its output in order — as an include of the
+/// code executing now (`zend_execute_script(ZEND_INCLUDE)`), or is
+/// highlighted.
+///
+/// A fatal error (or a lost client) while the file runs ends the request
+/// too, but only once the server has returned to it: the bailout is
+/// recorded (`ctx->bailout`) and resumed by whoever called the server
+/// (`php_apache_resume_bailout()`). One raised before any of the file's
+/// code ran — its compile — leaves the including script running. What
+/// the file leaves pending (`EG(exception)`: a `ParseError`) is thrown in
+/// the including script.
+pub(crate) fn run_include(r: &dyn Backend, highlight: bool) {
+    use php_vm::include::ScriptEnd;
+    let filename = r.str_field(StrField::Filename).unwrap_or_default();
+    let bailout = with_active_vm(|vm| {
+        if vm.ini_bool("last_modified") {
+            r.set_last_modified();
+        }
+        if highlight {
+            let file = Value::Str(ZStr::from(filename.as_slice()));
+            return match vm.call_function("highlight_file", vec![file]) {
+                Ok(_) => false,
+                // No frame of the file was pushed (`EG(vm_stack_top)` is
+                // where it was): the including script continues.
+                Err(Throw::Fatal | Throw::Exit) => {
+                    vm.survive_bailout();
+                    false
+                }
+                Err(t) => {
+                    if vm.pending_throw.is_none() {
+                        vm.pending_throw = Some(t);
+                    }
+                    false
+                }
+            };
+        }
+        let path = String::from_utf8_lossy(&filename).into_owned();
+        match vm.execute_script_as_include(&path) {
+            ScriptEnd::BailoutRunning | ScriptEnd::Aborted => true,
+            ScriptEnd::BailoutBeforeRun => false,
+            end @ (ScriptEnd::Returned | ScriptEnd::Thrown(_)) => {
+                set_memory_note(r);
+                if let ScriptEnd::Thrown(t) = end {
+                    if vm.pending_throw.is_none() {
+                        vm.pending_throw = Some(t);
+                    }
+                }
+                false
+            }
+        }
+    });
+    if bailout == Some(true) {
+        // The request cannot continue after a bailout in a running include.
+        with_ctx(|c| c.backend.set_bailout());
+    }
+}
+
 /// Parameters of [`run`].
 #[derive(Debug, Clone)]
 pub struct RunParams {
@@ -726,13 +930,14 @@ fn php_single_quoted(s: &[u8]) -> Vec<u8> {
 /// a persistent VM per worker thread and resetting state between requests.
 #[allow(clippy::too_many_lines)]
 pub fn run(backend: Box<dyn Backend>, params: &RunParams) {
-    if defer_subrequest(&*backend, params) {
-        return;
-    }
     let _ = php_memlimit::bind_to_current_thread();
     let ctx = Rc::new(RequestCtx::new(backend, params.timer.clone()));
+    ctx.highlight.set(params.highlight);
     CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     let _cleanup = RequestScopeGuard;
+    // `php_apache_active_request = ctx`: from here on the shim defers what
+    // the server would run inside this request, and tells its includes.
+    ctx.backend.request_begin();
 
     PERSISTENT_VM.with(|cell| {
         let mut borrow = cell.borrow_mut();
@@ -847,6 +1052,8 @@ pub fn run(backend: Box<dyn Backend>, params: &RunParams) {
             let src = std::fs::read(&path).unwrap_or_default();
             vm.run_script(&src, &script);
         }
+        // The executor is shut down (`!EG(active)`): no include from here.
+        ctx.backend.request_state(RequestState::Ended);
         finish(vm, &ctx);
         if let Some(cwd) = saved_cwd {
             let _ = php_support::vcwd::set_current_dir(&cwd);
@@ -1025,6 +1232,111 @@ mod tests {
         assert_eq!(ctx.input(), b"abc");
         assert_eq!(ctx.input(), b"abc");
         assert_eq!(ctx.read_post_bytes.get(), 3);
+    }
+
+    #[test]
+    fn an_interrupted_request_reaches_the_client_no_more() {
+        let m = Rc::new(MockBackend::default());
+        let ctx = RequestCtx::new(Box::new(m.clone()), Arc::new(Timer::default()));
+        ctx.write(b"shown");
+        *m.interrupted.borrow_mut() = true;
+        ctx.write(b"dropped");
+        assert!(ctx.flush(), "php_apache_sapi_flush() returns at once");
+        assert_eq!(*m.flushes.borrow(), 0);
+        assert_eq!(*m.body_out.borrow(), b"shown");
+        assert!(!php_sapi::connection::aborted());
+    }
+
+    #[test]
+    fn headers_of_an_interrupted_request_only_count_as_sent() {
+        let m = Rc::new(MockBackend::default());
+        *m.interrupted.borrow_mut() = true;
+        let ctx = RequestCtx::new(Box::new(m.clone()), Arc::new(Timer::default()));
+        assert_eq!(ctx.header_op(HeaderOp::Replace(b"X-A: 1", 0)), Ok(true));
+        ctx.write(b"x");
+        assert!(ctx.headers_sent(), "SG(headers_sent)");
+        assert!(
+            ctx.headers.borrow().headers.is_empty(),
+            "php_apache_sapi_header_handler() returned 0"
+        );
+        assert_eq!(*m.status.borrow(), None);
+        assert_eq!(*m.content_type.borrow(), None);
+        assert_eq!(m.table_entries(Table::HeadersOut), Vec::new());
+        assert!(m.body_out.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_body_read_returns_nothing_and_aborts_nothing() {
+        let m = MockBackend::default();
+        m.body_in.borrow_mut().extend_from_slice(b"abc");
+        *m.body_error.borrow_mut() = true;
+        let ctx = RequestCtx::new(Box::new(m), Arc::new(Timer::default()));
+        let mut buf = [0u8; 8];
+        assert_eq!(ctx.read_post(&mut buf), 0);
+        assert_eq!(ctx.read_post_bytes.get(), 0);
+        assert!(
+            !php_sapi::connection::aborted(),
+            "php_apache_sapi_read_post() leaves PG(connection_status) alone"
+        );
+        assert_eq!(ctx.input(), b"", "php://input is empty");
+    }
+
+    #[test]
+    fn a_body_read_fills_the_buffer_in_one_call() {
+        let m = MockBackend::default();
+        m.body_in.borrow_mut().extend_from_slice(b"abcdef");
+        let ctx = RequestCtx::new(Box::new(m), Arc::new(Timer::default()));
+        let mut buf = [0u8; 4];
+        assert_eq!(ctx.read_post(&mut buf), 4);
+        assert_eq!(&buf, b"abcd");
+        assert_eq!(ctx.read_post(&mut buf), 2);
+        assert_eq!(ctx.read_post(&mut []), 0);
+        assert_eq!(ctx.read_post_bytes.get(), 6);
+    }
+
+    #[test]
+    fn a_bailout_resumed_by_a_write_waits_for_the_vm() {
+        let m = Rc::new(MockBackend::default());
+        let ctx = RequestCtx::new(Box::new(m.clone()), Arc::new(Timer::default()));
+        // An include ran inside the write and bailed out.
+        m.set_bailout();
+        ctx.write(b"x");
+        assert!(!m.take_bailout(), "php_apache_resume_bailout() cleared it");
+        assert!(ctx.resumed.get());
+        assert_eq!(*m.body_out.borrow(), b"x");
+        assert!(matches!(resumed_bailout(), Throw::Fatal));
+    }
+
+    #[test]
+    fn the_request_becomes_the_active_one() {
+        let m = Rc::new(MockBackend::default());
+        let ctx = Rc::new(RequestCtx::new(
+            Box::new(m.clone()),
+            Arc::new(Timer::default()),
+        ));
+        CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(ApacheOutput));
+        ctx.backend.request_begin();
+        assert_eq!(*m.state.borrow(), Some(RequestState::Starting));
+        // php_apache_request_ctor() of a request the server interrupted
+        // (its body could not be read): zend_bailout().
+        *m.interrupted.borrow_mut() = true;
+        request_started(&mut vm);
+        assert!(vm.startup_bailout);
+        assert_eq!(*m.state.borrow(), Some(RequestState::Starting));
+        note_memory_usage();
+        assert_eq!(m.table_get(Table::Notes, b"mod_php_memory_usage"), None);
+        // Any other is running from here on.
+        *m.interrupted.borrow_mut() = false;
+        vm.startup_bailout = false;
+        request_started(&mut vm);
+        assert!(!vm.startup_bailout);
+        assert_eq!(*m.state.borrow(), Some(RequestState::Running));
+        note_memory_usage();
+        let note = m.table_get(Table::Notes, b"mod_php_memory_usage");
+        let note = String::from_utf8(note.expect("the note is set")).unwrap();
+        assert!(note.parse::<u64>().is_ok(), "{note}");
+        CURRENT.with(|c| *c.borrow_mut() = None);
     }
 
     #[test]

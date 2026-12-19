@@ -2836,17 +2836,14 @@ pub fn mb_charlen(kind: CharLen, c: u32) -> u32 {
                 0
             }
         }
+        // GHSA-2pc2-jj6q-5rph (CVE-2026-151070): a gb18030 lead byte starts a
+        // 2- or 4-byte character; returning 2 ensures an invalid lead byte is
+        // escaped so it cannot swallow a following backslash.
         CharLen::Gb18030 => {
-            if c <= 0xFF {
-                u32::from(!is_gb18030_odd(b))
-            } else if c > 0xFFFF || !is_gb18030_odd(((c >> 8) & 0xFF) as u8) {
-                0
-            } else if is_gb18030_even_2(b) {
+            if is_gb18030_odd(b) {
                 2
-            } else if is_gb18030_even_4(b) {
-                4
             } else {
-                0
+                1
             }
         }
     }
@@ -2974,6 +2971,17 @@ mod tests {
         assert_eq!(escape_slashes(c, b"\xbf'"), b"\\\xbf\\'".to_vec());
         // valid pair 0xbf 0x5c passes through untouched
         assert_eq!(escape_slashes(c, b"\xbf\x5c"), b"\xbf\x5c".to_vec());
+    }
+
+    #[test]
+    fn escape_gb18030_broken_lead_byte_is_escaped() {
+        // GHSA-2pc2-jj6q-5rph (CVE-2026-151070): an invalid gb18030 lead byte
+        // before a quote must be escaped so MySQL cannot pair it with the
+        // backslash added before the quote.
+        let c = find_by_name(b"gb18030").unwrap();
+        assert_eq!(escape_slashes(c, b"\x81'"), b"\\\x81\\'".to_vec());
+        // valid 2-byte pair 0x81 0x5c passes through untouched
+        assert_eq!(escape_slashes(c, b"\x81\x5c"), b"\x81\x5c".to_vec());
     }
 
     #[test]

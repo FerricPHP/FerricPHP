@@ -39,6 +39,7 @@ mod php_cli_tests {
     mod closure_constructor;
     mod closure_static_variables;
     mod concat_empty_literal;
+    mod concat_peak_memory;
     mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
@@ -707,7 +708,9 @@ mod php_vm_tests {
     mod reference_op_paths;
     mod reflection_semantics;
     mod repeated_errors;
+    mod request_startup;
     mod return_types;
+    mod script_as_include;
     mod script_cache_zend_ops;
     mod send_place_args;
     mod serialize_output;

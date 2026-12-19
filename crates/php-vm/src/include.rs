@@ -3542,10 +3542,21 @@ impl Vm {
     /// `auto_prepend_file`, `spl_autoload()`), compiled under its opened
     /// path like an included file.
     pub fn include_file(&mut self, path: &str) -> Result<(), Throw> {
+        match self.run_file(path, false) {
+            FileRun::Done => Ok(()),
+            FileRun::Before(t) => Err(t),
+            FileRun::Parse(e) => self.handle_top_throw(Throw::Exception(e)),
+            FileRun::Ran(t) => self.handle_top_throw(t),
+        }
+    }
+
+    /// Compiles and runs the file at `path` for [`Vm::include_file`], or
+    /// (`nested`) for [`Vm::execute_script_as_include`]: how far it got.
+    fn run_file(&mut self, path: &str, nested: bool) -> FileRun {
         use std::os::unix::ffi::OsStrExt;
         let src = match std::fs::read(path) {
             Ok(s) => s,
-            Err(_) => return Ok(()),
+            Err(_) => return FileRun::Done,
         };
         let p = ZStr::from(
             opened_path(std::path::Path::new(path))
@@ -3553,22 +3564,30 @@ impl Vm {
                 .as_bytes(),
         );
         let zend_src = src.clone();
-        let unit = match self.compile_read_file(Rc::from(src), &p)? {
-            CompileOutcome::Ok(u) => u,
-            CompileOutcome::ParseError(e) => return self.handle_top_throw(Throw::Exception(e)),
-            CompileOutcome::Fatal => return Err(Throw::Fatal),
+        let unit = match self.compile_read_file(Rc::from(src), &p) {
+            Ok(CompileOutcome::Ok(u)) => u,
+            Ok(CompileOutcome::ParseError(e)) => return FileRun::Parse(e),
+            Ok(CompileOutcome::Fatal) => return FileRun::Before(Throw::Fatal),
+            Err(t) => return FileRun::Before(t),
         };
-        self.declare_hoisted(&unit)?;
+        if let Err(t) = self.declare_hoisted(&unit) {
+            return FileRun::Before(t);
+        }
         let f = Frame::new(unit.main_code_to_run(), FrameKind::Main);
         self.frames.push(f);
         let base = self.frames.len() - 1;
         // On C's ops when the file compiles whole, as the main script.
         {
-            if let Some(r) = self.try_zend_main(&zend_src, &p, &unit, false) {
+            let ran = if nested {
+                self.try_zend_nested(&zend_src, &p, &unit)
+            } else {
+                self.try_zend_main(&zend_src, &p, &unit, false)
+            };
+            if let Some(r) = ran {
                 self.frames.truncate(base);
                 return match r {
-                    Ok(_) => Ok(()),
-                    Err(t) => self.handle_top_throw(t),
+                    Ok(_) => FileRun::Done,
+                    Err(t) => FileRun::Ran(t),
                 };
             }
         }
@@ -3576,10 +3595,168 @@ impl Vm {
         let r = self.execute(base);
         self.frames.truncate(base);
         match r {
-            Ok(_) => Ok(()),
-            Err(t) => self.handle_top_throw(t),
+            Ok(_) => FileRun::Done,
+            Err(t) => FileRun::Ran(t),
         }
     }
+
+    /// [`Vm::try_zend_main`] for a file run while code executes
+    /// ([`crate::zend_execute::run_code_nested`]).
+    fn try_zend_nested(
+        &mut self,
+        src: &[u8],
+        path: &ZStr,
+        unit: &CompiledUnit,
+    ) -> Option<VmResult<Value>> {
+        if let Some(oa) = unit.main.code.zend.get() {
+            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+            // SAFETY: the unit (the caller's) holds the op array while it runs.
+            return Some(crate::zend_execute::run_code_nested(self, unsafe { &*oa }));
+        }
+        let c = self.zend_compile_file(src, path, unit, false, None, false)?;
+        let oa = crate::zend_execute::build_unit_op_array(self, c, path, Some(unit))?;
+        Some(crate::zend_execute::run_code_nested(self, &oa))
+    }
+
+    /// `zend_execute_script(ZEND_INCLUDE, NULL, &file)` as a SAPI calls it
+    /// while the request's script runs: `mod_php`'s `php_handler()` for a
+    /// sub-request of the request, made by `virtual()` or by the server as
+    /// it processes the output the script writes (an SSI `include`). The
+    /// file runs as an include of the code executing now
+    /// ([`crate::zend_execute::run_code_nested`]), and its end is what
+    /// `php_handler()` tells apart ([`ScriptEnd`]):
+    ///
+    /// * `exit` ends the file only (`zend_exception_error()` clears the
+    ///   unwind exit), as does an exception nothing in it caught, which
+    ///   goes to the user exception handler, else is reported as the
+    ///   "Uncaught" fatal error without a bailout (`E_DONT_BAIL`);
+    /// * the bailout of `php_handle_aborted_connection()` (the client is
+    ///   gone, `ignore_user_abort` is off), which unwinds as an exit in
+    ///   this VM, ends the calling code too;
+    /// * a `ParseError` of the file's compile stays pending in the caller
+    ///   (no op array: nothing handles it in `zend_execute_script()`);
+    /// * a fatal error is a bailout: one raised before any of the file's
+    ///   code ran (its compile) leaves the caller able to continue, one
+    ///   raised in the running file does not.
+    ///
+    /// Nothing runs under a throw already pending (`zend_execute()`
+    /// returns at once under `EG(exception)`).
+    pub fn execute_script_as_include(&mut self, path: &str) -> ScriptEnd {
+        if self.pending_throw.is_some() {
+            return ScriptEnd::Returned;
+        }
+        match self.run_file(path, true) {
+            FileRun::Done => ScriptEnd::Returned,
+            // (An unwind exit left by the compile is cleared the same way.)
+            FileRun::Before(Throw::Exit) | FileRun::Ran(Throw::Exit) => Self::exit_end(),
+            FileRun::Parse(e) => ScriptEnd::Thrown(Throw::Exception(e)),
+            FileRun::Before(Throw::Fatal) => {
+                self.survive_bailout();
+                ScriptEnd::BailoutBeforeRun
+            }
+            FileRun::Ran(Throw::Fatal) => ScriptEnd::BailoutRunning,
+            // An exception of the compile (a throwing error handler) finds
+            // an op array too: `zend_execute()` returns at once and the
+            // exception is handled as the file's own.
+            FileRun::Before(Throw::Exception(e)) | FileRun::Ran(Throw::Exception(e)) => {
+                self.include_uncaught(e)
+            }
+            FileRun::Before(t @ Throw::FiberSuspend) | FileRun::Ran(t @ Throw::FiberSuspend) => {
+                ScriptEnd::Thrown(t)
+            }
+        }
+    }
+
+    /// The tail of `zend_execute_script()` for an exception that escaped
+    /// the file, while the caller's code executes:
+    /// `zend_user_exception_handler()` — whatever the handler throws is
+    /// released (`EG(exception)` after `call_user_function()`), an `exit`
+    /// of its too — else `zend_exception_error(EG(exception), E_ERROR)`,
+    /// which reports and does not bail out.
+    fn include_uncaught(&mut self, e: php_runtime::Obj) -> ScriptEnd {
+        if let Some(h) = self.exception_handlers.last().cloned() {
+            if !h.is_null() {
+                self.exception_handlers.push(Value::Null);
+                let r = self.call_user_function(&h, vec![Value::Object(e)]);
+                if self.exception_handlers.last().is_some_and(Value::is_null) {
+                    self.exception_handlers.pop();
+                }
+                return match r {
+                    Ok(_) | Err(Throw::Exception(_)) => ScriptEnd::Returned,
+                    Err(Throw::Exit) => Self::exit_end(),
+                    Err(Throw::Fatal) => ScriptEnd::BailoutRunning,
+                    Err(t @ Throw::FiberSuspend) => ScriptEnd::Thrown(t),
+                };
+            }
+        }
+        // (What the exception's `__toString()` threw stays pending.)
+        match self.exception_error(&e, crate::errors::level::ERROR) {
+            Some(inner) => ScriptEnd::Thrown(Throw::Exception(inner)),
+            None => ScriptEnd::Returned,
+        }
+    }
+
+    /// How code that ended with [`Throw::Exit`] ended: this VM unwinds
+    /// with it for `exit`, which ends the file only, and for the bailout
+    /// of `php_handle_aborted_connection()`, which ends the request.
+    fn exit_end() -> ScriptEnd {
+        if php_sapi::connection::bailed_out() {
+            ScriptEnd::Aborted
+        } else {
+            ScriptEnd::Returned
+        }
+    }
+
+    /// A bailout the executing code survives (`mod_php`: a fatal error of an
+    /// include's compile, `EG(vm_stack_top)` unchanged): the error marked
+    /// every object destructed before it bailed out
+    /// (`zend_objects_store_mark_destructed()` in `php_error_cb()`), so
+    /// the objects alive then never run their destructors, while the ones
+    /// made from here on do. For a SAPI that runs code in the request
+    /// itself and catches its bailout the same way.
+    pub fn survive_bailout(&mut self) {
+        use crate::object;
+        if object::destructors_enabled() {
+            return;
+        }
+        for o in object::live_objects() {
+            let d = object::data(&o);
+            d.flags.set(d.flags.get() | object::oflags::DESTRUCTED);
+        }
+        object::set_destructors_enabled(true);
+    }
+}
+
+/// How far [`Vm::run_file`] got.
+enum FileRun {
+    /// The file ran to its end (or could not be read).
+    Done,
+    /// The compile, or binding what the file declares, failed: none of its
+    /// code ran.
+    Before(Throw),
+    /// The compile raised a `ParseError`.
+    Parse(php_runtime::Obj),
+    /// The file's code ended with this.
+    Ran(Throw),
+}
+
+/// How a file run by [`Vm::execute_script_as_include`] ended.
+#[derive(Debug)]
+pub enum ScriptEnd {
+    /// It returned, exited, or its uncaught exception was handled or
+    /// reported: the calling code continues.
+    Returned,
+    /// It left this pending in the calling code (`EG(exception)`).
+    Thrown(Throw),
+    /// A fatal error before any of its code ran: the calling code
+    /// continues.
+    BailoutBeforeRun,
+    /// A fatal error while it ran: the calling code cannot continue.
+    BailoutRunning,
+    /// The client is gone and `ignore_user_abort` is off (the bailout of
+    /// `php_handle_aborted_connection()`): the calling code cannot
+    /// continue either, and ends as that bailout ends it.
+    Aborted,
 }
 
 /// Whether `name` is an absolute path without empty, `.` or `..`

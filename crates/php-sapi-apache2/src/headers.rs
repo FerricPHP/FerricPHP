@@ -9,6 +9,12 @@
 //! own list backs `headers_list()`.  `Content-Type` and `Content-Length`
 //! are routed to `ap_set_content_type` / `ap_set_content_length` instead
 //! of the table.
+//!
+//! Once the server has interrupted the request
+//! ([`Backend::request_interrupted`]: an error or another request waits
+//! for it to shut down, or its response is over) the header handler
+//! refuses every header: the server's tables are left alone, added headers
+//! are not kept, and sending the headers only marks them sent.
 
 use crate::backend::{Backend, Table, TableOp};
 
@@ -136,7 +142,9 @@ impl SapiHeaders {
                 return Ok(true);
             }
             HeaderOp::DeleteAll => {
-                backend.table_op(Table::HeadersOut, TableOp::Clear, b"", b"");
+                if !backend.request_interrupted() {
+                    backend.table_op(Table::HeadersOut, TableOp::Clear, b"", b"");
+                }
                 self.headers.clear();
                 return Ok(true);
             }
@@ -156,7 +164,9 @@ impl SapiHeaders {
                 return Err(HeaderError::DeleteColon);
             }
             let key = c_str(&line);
-            backend.table_op(Table::HeadersOut, TableOp::Unset, key, b"");
+            if !backend.request_interrupted() {
+                backend.table_op(Table::HeadersOut, TableOp::Unset, key, b"");
+            }
             remove_header(&mut self.headers, &line);
             return Ok(true);
         }
@@ -236,6 +246,9 @@ impl SapiHeaders {
         header: &[u8],
         backend: &dyn Backend,
     ) -> bool {
+        if backend.request_interrupted() {
+            return false;
+        }
         let Some(colon) = header.iter().position(|&c| c == b':') else {
             return false;
         };
@@ -283,6 +296,10 @@ impl SapiHeaders {
         }
         self.add_default_content_type(facts, backend);
         self.sent = true;
+        if backend.request_interrupted() {
+            self.content_type = None;
+            return true;
+        }
         let (status_line, proto_num) = match &self.status_line {
             Some(s) if s.len() > 12 && s.starts_with(b"HTTP/1.") && s[8] == b' ' => (
                 Some(s[9..].to_vec()),
@@ -308,6 +325,10 @@ impl SapiHeaders {
     /// replacing a `Content-Type` the script had set, as in php-src.
     pub fn resend(&mut self, facts: &HeaderFacts, backend: &dyn Backend) {
         if !self.sent {
+            return;
+        }
+        if backend.request_interrupted() {
+            self.content_type = None;
             return;
         }
         backend.set_status(self.response_code, None, 0);
@@ -535,6 +556,41 @@ mod tests {
             vec![b"Content-type: text/plain;charset=UTF-8".to_vec()],
             "the SAPI list (headers_list()) is unchanged"
         );
+    }
+
+    #[test]
+    fn an_interrupted_request_keeps_its_headers_from_the_server() {
+        let (mut h, f, b) = setup();
+        h.op(HeaderOp::Add(b"X-A: 1", 0), &f, &b).unwrap();
+        *b.interrupted.borrow_mut() = true;
+        // php_apache_sapi_header_handler() returns 0: not kept, not passed on.
+        h.op(HeaderOp::Replace(b"X-B: 2", 0), &f, &b).unwrap();
+        h.op(HeaderOp::Replace(b"Content-Type: text/plain", 0), &f, &b)
+            .unwrap();
+        h.op(HeaderOp::Replace(b"Content-Length: 42", 0), &f, &b)
+            .unwrap();
+        assert_eq!(h.headers, vec![b"X-A: 1".to_vec()]);
+        assert_eq!(h.content_type, None);
+        assert_eq!(*b.content_length.borrow(), None);
+        assert_eq!(
+            h.mimetype.as_deref(),
+            Some(&b"text/plain;charset=UTF-8"[..]),
+            "sapi_header_op() itself still ran"
+        );
+        // Deleting cleans the SAPI's list and leaves the server's table.
+        h.op(HeaderOp::Delete(b"X-A"), &f, &b).unwrap();
+        assert_eq!(h.headers, Vec::<Vec<u8>>::new());
+        assert_eq!(b.table_entries(Table::HeadersOut).len(), 1);
+        h.op(HeaderOp::DeleteAll, &f, &b).unwrap();
+        assert_eq!(b.table_entries(Table::HeadersOut).len(), 1);
+        // php_apache_sapi_send_headers(): sent, as far as PHP can tell.
+        assert!(h.send(&f, &b));
+        assert!(h.sent);
+        assert_eq!(*b.status.borrow(), None);
+        assert_eq!(*b.content_type.borrow(), None);
+        h.resend(&f, &b);
+        assert_eq!(*b.status.borrow(), None);
+        assert_eq!(*b.content_type.borrow(), None);
     }
 
     #[test]

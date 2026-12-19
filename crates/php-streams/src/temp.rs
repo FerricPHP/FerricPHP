@@ -132,6 +132,9 @@ pub fn open_temporary_file(
     open_temporary_fd(dir, Some(pfx), 0)
 }
 
+/// Unregisters a tracked temporary file (re-exported for `move_uploaded_file`).
+pub use php_memlimit::untrack_temp_file;
+
 /// `tempnam($dir, $prefix)`: returns the created file name.
 pub fn tempnam(dir: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
     let mut p = crate::pathname::basename(prefix, b"");

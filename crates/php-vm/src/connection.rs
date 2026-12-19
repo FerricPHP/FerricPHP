@@ -45,6 +45,9 @@ fn stop(vm: &mut Vm) -> VmResult<()> {
     if vm.ini_bool("ignore_user_abort") {
         Ok(())
     } else {
+        // `zend_bailout()`, which unwinds as an exit here: recorded, for
+        // the code that has to tell it from one.
+        connection::note_bailout();
         Err(Throw::Exit)
     }
 }

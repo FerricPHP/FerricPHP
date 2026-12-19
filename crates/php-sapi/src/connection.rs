@@ -26,6 +26,9 @@ thread_local! {
     /// The `EG(exit_status)` the SAPI sets when its write fails (the CLI's
     /// 255 in `sapi_cli_ub_write()`); `None` leaves it.
     static EXIT_STATUS: Cell<Option<i32>> = const { Cell::new(None) };
+    /// `php_handle_aborted_connection()` bailed out (`ignore_user_abort`
+    /// was off): the request's code is being left, not continued.
+    static BAILED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `PG(connection_status)`.
@@ -45,6 +48,7 @@ pub fn request_startup() {
     STATUS.with(|s| s.set(NORMAL));
     HANDLED.with(|h| h.set(false));
     EXIT_STATUS.with(|e| e.set(None));
+    BAILED.with(|b| b.set(false));
 }
 
 /// `php_on_timeout()`: `PG(connection_status) |= PHP_CONNECTION_TIMEOUT`.
@@ -92,6 +96,21 @@ pub fn abort_now() {
     HANDLED.with(|h| h.set(true));
 }
 
+/// `php_handle_aborted_connection()` bails out (`zend_bailout()`, with
+/// `ignore_user_abort` off).
+pub fn note_bailout() {
+    BAILED.with(|b| b.set(true));
+}
+
+/// Whether `php_handle_aborted_connection()` bailed out in this request.
+/// A VM that unwinds the bailout as it unwinds `exit` tells the two apart
+/// by it where they end differently (`mod_php`: an `exit` ends an included
+/// sub-request only, the bailout ends the request).
+#[must_use]
+pub fn bailed_out() -> bool {
+    BAILED.with(Cell::get)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +138,18 @@ mod tests {
         assert_eq!(status(), ABORTED, "PG(connection_status) = ABORTED");
         timed_out();
         assert_eq!(status(), ABORTED | TIMEOUT);
+    }
+
+    #[test]
+    fn a_bailout_is_remembered_for_the_request() {
+        request_startup();
+        assert!(!bailed_out());
+        abort_now();
+        assert!(!bailed_out(), "ignore_user_abort: no bailout");
+        note_bailout();
+        assert!(bailed_out());
+        request_startup();
+        assert!(!bailed_out(), "the next request starts without one");
     }
 
     #[test]

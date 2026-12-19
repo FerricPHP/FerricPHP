@@ -43,9 +43,11 @@ const STACK_SIZE: usize = 256 << 20;
 
 static REQUEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// What `php_apache_defer_request()` logs for a request it cannot defer.
+const NESTED_REQUEST: &[u8] = b"Nested PHP request cannot run inside the active PHP request";
+
 thread_local! {
-    /// Set on request threads: a handler invocation there is a
-    /// sub-request issued by `virtual()`.
+    /// Set on a thread while it runs a PHP request.
     static IN_REQUEST: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -79,11 +81,23 @@ pub fn execute_header_callback(vm: &mut php_vm::Vm) {
 /// A factory creating the request's backend on the request thread.
 pub type BackendFactory = Box<dyn FnOnce() -> Option<Box<dyn Backend>> + Send>;
 
-/// `php_handler()`.
-pub fn handle(r: &dyn Backend, make: BackendFactory) -> i32 {
+/// `php_apache_is_php_handler()`.
+fn is_php_handler(handler: &[u8]) -> bool {
+    handler == PHP_MAGIC_TYPE || handler == PHP_SOURCE_MAGIC_TYPE || handler == PHP_SCRIPT
+}
+
+/// `php_handler()`. With `include`, `r` is a sub-request of the PHP
+/// request this thread runs that the shim found to be an include of it
+/// (`php_apache_is_include()`: `virtual()`, an SSI `include` in the
+/// output): the running request serves it ([`handle_include`]). Every
+/// other request made while one runs is deferred by the shim until that
+/// one has shut down, and arrives here afterwards.
+pub fn handle(r: &dyn Backend, make: BackendFactory, include: bool) -> i32 {
+    if include {
+        return handle_include(r);
+    }
     let handler = r.str_field(StrField::Handler).unwrap_or_default();
-    let is_php =
-        handler == PHP_MAGIC_TYPE || handler == PHP_SOURCE_MAGIC_TYPE || handler == PHP_SCRIPT;
+    let is_php = is_php_handler(&handler);
     let cfg = crate::config::current();
     let dir = r.dir_config();
     let xbithack = cfg.effective_bool("xbithack", &dir, false)
@@ -119,8 +133,9 @@ pub fn handle(r: &dyn Backend, make: BackendFactory) -> i32 {
         highlight: handler.starts_with(PHP_SOURCE_MAGIC_TYPE),
     };
     if IN_REQUEST.with(Cell::get) {
-        // virtual(): a nested request on the parent's request thread.
-        return run_thread(make, params, None);
+        // Nothing but an include runs inside the active request.
+        r.log(LogLevel::Err, NESTED_REQUEST);
+        return 500;
     }
     let _guard = REQUEST_LOCK
         .lock()
@@ -131,6 +146,55 @@ pub fn handle(r: &dyn Backend, make: BackendFactory) -> i32 {
         forward_log(r, &c.finish());
     }
     status
+}
+
+/// `php_handler()` for an include of the running request (`parent_req`
+/// set). The include's per-directory configuration is applied to the
+/// running request first, then the checks of [`handle`] decide, on the
+/// live `xbithack` and `engine`; an include they refuse has its entries
+/// restored (`PHPAP_INI_OFF`), one that runs leaves them applied, as in
+/// php-src. The request's lock, timer and log capture stay the running
+/// request's.
+fn handle_include(r: &dyn Backend) -> i32 {
+    let handler = r.str_field(StrField::Handler).unwrap_or_default();
+    let dir = r.dir_config();
+    let Some((xbithack, engine)) = crate::request::apply_include_config(&dir) else {
+        // No script runs on this thread: nothing to include into.
+        r.log(LogLevel::Err, NESTED_REQUEST);
+        return 500;
+    };
+    let refuse = |status: i32| {
+        crate::request::restore_include_config(&dir);
+        status
+    };
+    if !(is_php_handler(&handler)
+        || (xbithack && handler == b"text/html" && r.int_field(IntField::UserExec) != 0))
+    {
+        return refuse(DECLINED);
+    }
+    if r.int_field(IntField::PathInfoRejected) != 0 {
+        return refuse(404);
+    }
+    if !engine {
+        return refuse(DECLINED);
+    }
+    let filename = r.str_field(StrField::Filename).unwrap_or_default();
+    match r.int_field(IntField::FileType) {
+        0 => {
+            log_with_file(r, "script '", &filename, "' not found or unable to stat");
+            return refuse(404);
+        }
+        2 => {
+            log_with_file(r, "attempt to invoke directory '", &filename, "' as script");
+            return refuse(403);
+        }
+        _ => {}
+    }
+    if r.int_field(IntField::IsMain) != 0 || r.int_field(IntField::EnvDiffers) != 0 {
+        r.add_cgi_vars();
+    }
+    crate::request::run_include(r, handler.starts_with(PHP_SOURCE_MAGIC_TYPE));
+    OK
 }
 
 fn log_with_file(r: &dyn Backend, pre: &str, file: &[u8], post: &str) {
@@ -326,6 +390,7 @@ fn clock_ns(clock: libc::clockid_t) -> i64 {
 /// reported as `Unknown` / 0, as php-src does when nothing executes.
 fn hard_timeout(r: &dyn Backend, capture: Option<&StderrCapture>, secs: i64, hard: i64) -> ! {
     use std::io::Write;
+    php_memlimit::cleanup_tracked_temp_files();
     if let Some(c) = capture {
         c.restore();
         forward_log(r, &c.snapshot());
@@ -496,7 +561,7 @@ mod tests {
     #[test]
     fn declines_foreign_handlers() {
         let m = MockBackend::default().with_str(StrField::Handler, b"text/plain");
-        assert_eq!(handle(&m, Box::new(|| None)), DECLINED);
+        assert_eq!(handle(&m, Box::new(|| None), false), DECLINED);
     }
 
     #[test]
@@ -504,7 +569,7 @@ mod tests {
         let m = MockBackend::default()
             .with_str(StrField::Handler, b"application/x-httpd-php")
             .with_str(StrField::Filename, b"/nope.php");
-        assert_eq!(handle(&m, Box::new(|| None)), 404);
+        assert_eq!(handle(&m, Box::new(|| None), false), 404);
         assert_eq!(
             m.logs.borrow()[0].1,
             b"script '/nope.php' not found or unable to stat"
@@ -513,11 +578,11 @@ mod tests {
             .with_str(StrField::Handler, b"php-script")
             .with_str(StrField::Filename, b"/dir")
             .with_int(IntField::FileType, 2);
-        assert_eq!(handle(&m, Box::new(|| None)), 403);
+        assert_eq!(handle(&m, Box::new(|| None), false), 403);
         let m = MockBackend::default()
             .with_str(StrField::Handler, b"php-script")
             .with_int(IntField::PathInfoRejected, 1);
-        assert_eq!(handle(&m, Box::new(|| None)), 404);
+        assert_eq!(handle(&m, Box::new(|| None), false), 404);
     }
 
     #[test]
@@ -531,7 +596,19 @@ mod tests {
             status: crate::backend::DirStatus::PerDir,
             htaccess: true,
         });
-        assert_eq!(handle(&m, Box::new(|| None)), DECLINED);
+        assert_eq!(handle(&m, Box::new(|| None), false), DECLINED);
+    }
+
+    #[test]
+    fn an_include_needs_a_running_request() {
+        let m = MockBackend::default()
+            .with_str(StrField::Handler, b"php-script")
+            .with_int(IntField::FileType, 1);
+        assert_eq!(handle(&m, Box::new(|| None), true), 500);
+        assert_eq!(
+            m.logs.borrow()[0].1,
+            b"Nested PHP request cannot run inside the active PHP request"
+        );
     }
 
     #[test]

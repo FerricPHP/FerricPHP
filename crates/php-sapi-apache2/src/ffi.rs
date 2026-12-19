@@ -17,8 +17,8 @@
 //! `mkstemp`/`umask`/fd redirection documented at their call sites).
 
 use crate::backend::{
-    Backend, DirEntry, DirStatus, IntField, LogLevel, LookupInfo, LookupValue, StrField,
-    SubRequest, Table, TableOp,
+    Backend, DirEntry, DirStatus, IntField, LogLevel, LookupInfo, LookupValue, RequestState,
+    StrField, SubRequest, Table, TableOp,
 };
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_int, c_long, c_longlong, c_void, CStr, CString};
@@ -45,7 +45,6 @@ pub struct ApiTable {
     set_content_length: unsafe extern "C" fn(*mut c_void, c_longlong),
     write: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> c_int,
     flush: unsafe extern "C" fn(*mut c_void) -> c_int,
-    body_setup: unsafe extern "C" fn(*mut c_void) -> c_int,
     body_read: unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> c_long,
     log_request: unsafe extern "C" fn(*mut c_void, c_int, *const c_char),
     log_server: unsafe extern "C" fn(c_int, *const c_char),
@@ -67,6 +66,12 @@ pub struct ApiTable {
     set_last_modified: unsafe extern "C" fn(*mut c_void),
     top_request: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     main_request: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    request_begin: unsafe extern "C" fn(*mut c_void),
+    request_state: unsafe extern "C" fn(*mut c_void, c_int),
+    request_interrupted: unsafe extern "C" fn(*mut c_void) -> c_int,
+    set_bailout: unsafe extern "C" fn(*mut c_void),
+    take_bailout: unsafe extern "C" fn(*mut c_void) -> c_int,
+    sub_flush: unsafe extern "C" fn(*mut c_void) -> c_int,
 }
 
 static API: AtomicPtr<ApiTable> = AtomicPtr::new(std::ptr::null_mut());
@@ -257,13 +262,8 @@ impl Backend for ApacheRequest {
     }
 
     fn body_setup(&self) -> Result<bool, i32> {
-        // SAFETY: `r` is live.
-        let rc = unsafe { (self.api.body_setup)(self.r) };
-        if rc < 0 {
-            Err(-rc)
-        } else {
-            Ok(rc > 0)
-        }
+        // mod_php does not ask the server: the read finds the body's end.
+        Ok(true)
     }
 
     fn body_read(&self, buf: &mut [u8]) -> isize {
@@ -363,6 +363,31 @@ impl Backend for ApacheRequest {
             api: self.api,
         }))
     }
+
+    fn request_begin(&self) {
+        // SAFETY: `r` is live; the shim allocates the context in its pool.
+        unsafe { (self.api.request_begin)(self.r) }
+    }
+
+    fn request_state(&self, state: RequestState) {
+        // SAFETY: `r` is live.
+        unsafe { (self.api.request_state)(self.r, state as c_int) }
+    }
+
+    fn request_interrupted(&self) -> bool {
+        // SAFETY: `r` is live.
+        unsafe { (self.api.request_interrupted)(self.r) != 0 }
+    }
+
+    fn set_bailout(&self) {
+        // SAFETY: `r` is live.
+        unsafe { (self.api.set_bailout)(self.r) }
+    }
+
+    fn take_bailout(&self) -> bool {
+        // SAFETY: `r` is live.
+        unsafe { (self.api.take_bailout)(self.r) != 0 }
+    }
 }
 
 /// A sub-request created by `ap_sub_req_lookup_uri`.
@@ -417,6 +442,12 @@ impl SubRequest for ApacheSubRequest {
     fn run(&self) -> i32 {
         // SAFETY: the sub-request is live until drop.
         unsafe { (self.req.api.sub_run)(self.req.r) }
+    }
+
+    fn flush_main(&self) -> bool {
+        // SAFETY: the sub-request is live until drop, its main request
+        // longer.
+        unsafe { (self.req.api.sub_flush)(self.req.r) == 0 }
     }
 }
 
@@ -490,28 +521,22 @@ pub extern "C" fn phprust_version_component() -> *const c_char {
 /// `child_init`.
 #[no_mangle]
 pub extern "C" fn phprust_child_init() {
-    php_memlimit::set_hard_limit_handler(hard_limit);
+    // An allocation over the hard ceiling above `memory_limit`: PHP's
+    // message goes to the error log (the child's standard error), then
+    // the child exits without unwinding (Apache starts another).
+    php_memlimit::set_hard_limit_handler(php_vm::hard_memory_limit_exit);
     crate::handler::child_init();
 }
 
-/// An allocation crossed the hard ceiling above `memory_limit`: PHP's
-/// message goes to the error log (the child's standard error), then the
-/// child exits without unwinding, as the `php` binaries do.
-fn hard_limit(e: php_memlimit::HardLimitExceeded) -> ! {
-    use std::io::Write;
-    let _ = std::io::stderr().write_all(format!("{e} in Unknown on line 0\n").as_bytes());
-    // SAFETY: `_exit` ends the process at once; nothing relies on
-    // destructors or atexit handlers (Apache starts another child).
-    unsafe { libc::_exit(137) }
-}
-
 /// The content handler; returns `OK` (0), `DECLINED` (-1) or an HTTP
-/// status.
+/// status. With `include` non-zero, `r` is a sub-request the shim's
+/// `php_handler()` found to be an include of the PHP request running on
+/// this thread, which serves it.
 ///
 /// # Safety
 /// `r` must be the live `request_rec *` passed to the httpd handler hook.
 #[no_mangle]
-pub unsafe extern "C" fn phprust_handler(r: *mut c_void) -> c_int {
+pub unsafe extern "C" fn phprust_handler(r: *mut c_void, include: c_int) -> c_int {
     // SAFETY: guaranteed by the caller for the duration of this call.
     let Some(req) = (unsafe { ApacheRequest::new(r) }) else {
         return -1;
@@ -521,6 +546,7 @@ pub unsafe extern "C" fn phprust_handler(r: *mut c_void) -> c_int {
         crate::handler::handle(
             &req,
             Box::new(move || send.into_request().map(|r| Box::new(r) as Box<dyn Backend>)),
+            include != 0,
         )
     }));
     r.unwrap_or(500)

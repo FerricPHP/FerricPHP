@@ -387,6 +387,9 @@ fn log_shm_event(vm: &mut Vm, event: LogEvent<'_>) {
         ),
         LogEvent::Restarting => vm_accel_log(vm, AccelLog::Debug, "Restarting!"),
         LogEvent::Warning(msg) => accel_log_warning(vm, msg),
+        LogEvent::Debug(msg) => vm_accel_log(vm, AccelLog::Debug, msg),
+        // The caller leaves the request's startup (`shm::Bailout`).
+        LogEvent::Error(msg) => vm_accel_log(vm, AccelLog::Error, msg),
     }
 }
 
@@ -623,8 +626,10 @@ fn init_startup_shm(vm: &Vm) {
 
 /// `ZEND_RINIT_FUNCTION(zend_accelerator)` (`ZendAccelerator.c:3024`):
 /// captures `ZCG(request_time)`, performs any pending SHM restart when no
-/// other process holds the read lock, sets `ZCG(accelerator_enabled)` from
-/// `ZCSG(accelerator_enabled)`, and cleans local caches after a restart.
+/// other thread or process is a reader, makes the request a reader of the
+/// segment (the only place where one starts to use it) unless the cache is
+/// disabled or a restart is pending, and cleans local caches after a
+/// restart.
 fn opcache_request_startup(vm: &mut Vm) {
     let request_time = vm.request_time();
     ZCG.with(|g| {
@@ -659,23 +664,41 @@ fn opcache_request_startup(vm: &mut Vm) {
         std::mem::replace(&mut g.counted, false)
     });
     if stuck {
-        accel_log_warning(vm, &format!("Stuck count for pid {}", std::process::id()));
-        shm.deactivate();
+        accel_log_warning(vm, &stuck_count_message());
+        shm.reader_leave();
     }
 
     let force_timeout = vm.ini_long("opcache.force_restart_timeout");
-    let _ = shm.restart_if_pending(request_time, force_timeout, &mut |ev| {
+    let restarted = shm.restart_if_pending(request_time, now_secs(), force_timeout, &mut |ev| {
         log_shm_event(vm, ev);
     });
+    if restarted.is_err() {
+        // `ACCEL_LOG_ERROR` (a reader past `opcache.force_restart_timeout`
+        // that could not be ended): `zend_bailout()` out of the request's
+        // startup.
+        ZCG.with(|g| g.borrow_mut().accelerator_enabled = false);
+        vm.startup_bailout = true;
+        return;
+    }
 
-    #[cfg_attr(not(feature = "zts"), allow(unused_mut))]
-    let mut accel_enabled = shm.accelerator_enabled();
-    #[cfg(feature = "zts")]
+    // Readers drain for a pending restart, even one that a killed process
+    // left with the cache enabled.
+    let mut accel_enabled = shm.accelerator_enabled() && !shm.restart_pending();
     if accel_enabled {
-        if ensure_counted(shm) {
-            ZCG.with(|g| g.borrow_mut().pcre_reseted = false);
-        } else {
+        if !shm.reader_enter(&mut |ev| log_shm_event(vm, ev)) {
             accel_enabled = false;
+        } else if shm.restart_pending() {
+            // A restart may have been killed while this request waited for
+            // the reader lock.
+            shm.reader_leave();
+            accel_enabled = false;
+        } else {
+            ZCG.with(|g| {
+                let mut g = g.borrow_mut();
+                g.counted = true;
+                // SHM-backed keys may be added to the PCRE cache again.
+                g.pcre_reseted = false;
+            });
         }
     }
     let shm_last_restart = shm.last_restart_time();
@@ -713,59 +736,30 @@ fn opcache_request_shutdown(_vm: &mut Vm) {
     });
     if was_counted {
         if let Some(shm) = SHM.get() {
-            shm.deactivate();
+            shm.reader_leave();
         }
     }
 }
 
-/// Acquires the request's byte-1 read lock once (`accel_activate_add`),
-/// held until `opcache_request_shutdown`.
-fn ensure_counted(shm: &Shm) -> bool {
-    let already = ZCG.with(|g| g.borrow().counted);
-    if already {
-        return true;
-    }
-    if shm.activate() {
-        ZCG.with(|g| g.borrow_mut().counted = true);
-        true
-    } else {
-        false
-    }
+/// `ZCG(counted)`: whether this request is a reader of the segment. A
+/// request becomes one only at its startup (`accel_reader_enter`), so this
+/// is also what `accelerator_shm_read_lock()` answers: a request that was
+/// not admitted there does not start to use the segment later
+/// (`accel_activate_add()` fails).
+fn counted() -> bool {
+    ZCG.with(|g| g.borrow().counted)
 }
 
-/// RAII guard for `accelerator_shm_read_lock` / `accelerator_shm_read_unlock`:
-/// only acquires and releases the byte-1 lock if the request does not
-/// already hold it (`ZCG(counted)`).
-struct ShmReadGuard<'a> {
-    shm: &'a Shm,
-    acquired: bool,
-}
-
-impl<'a> ShmReadGuard<'a> {
-    fn lock(shm: &'a Shm) -> Option<Self> {
-        let already = ZCG.with(|g| g.borrow().counted);
-        if already {
-            return Some(Self {
-                shm,
-                acquired: false,
-            });
-        }
-        if shm.activate() {
-            Some(Self {
-                shm,
-                acquired: true,
-            })
-        } else {
-            None
-        }
+/// The warning for a request that starts while its thread still counts as
+/// a reader of the segment.
+fn stuck_count_message() -> String {
+    #[cfg(feature = "zts")]
+    {
+        format!("Stuck count for thread id {}", shm::thread_id())
     }
-}
-
-impl Drop for ShmReadGuard<'_> {
-    fn drop(&mut self) {
-        if self.acquired {
-            self.shm.deactivate();
-        }
+    #[cfg(not(feature = "zts"))]
+    {
+        format!("Stuck count for pid {}", std::process::id())
     }
 }
 
@@ -1706,7 +1700,7 @@ fn lookup_shm_or_file_cache(
     // 1. SHM lookup
     if accel_enabled && !file_cache_only {
         if let Some(shm) = SHM.get() {
-            if !shm.restart_in_progress() {
+            if !shm.restart_is_active(&mut |ev| log_shm_event(vm, ev)) {
                 let mut found: Option<(&SharedScript, Option<Vec<u8>>)> = None;
                 if !dirs.revalidate_path {
                     if let Some(key) = accel_make_persistent_key(vm, filename.as_bytes()) {
@@ -1735,7 +1729,7 @@ fn lookup_shm_or_file_cache(
                 }
 
                 if let Some((script, extra_key)) = found {
-                    if ensure_counted(shm) {
+                    if counted() {
                         if let Some(key) = extra_key {
                             shm.add_key(
                                 &key,
@@ -1855,8 +1849,7 @@ fn lookup_shm_or_file_cache(
                 }
                 if accel_enabled && !file_cache_only {
                     if let Some(shm) = SHM.get() {
-                        if ensure_counted(shm) && !shm.memory_exhausted() && !shm.restart_pending()
-                        {
+                        if counted() && !shm.memory_exhausted() && !shm.restart_pending() {
                             let pending =
                                 ZCG.with(|g| g.borrow_mut().pending_key.take().map(|(_, k)| k));
                             if let Ok(added) = shm.add_script(
@@ -2034,7 +2027,7 @@ fn opcache_compile_hook(
     // request, or file_cache_only), only use file cache if configured.
     let use_shm = if accel_enabled && !file_cache_only {
         if let Some(shm) = SHM.get() {
-            if shm.restart_in_progress() || !ensure_counted(shm) {
+            if shm.restart_is_active(&mut |ev| log_shm_event(vm, ev)) || !counted() {
                 false
             } else {
                 shm.count_miss();
@@ -2382,7 +2375,7 @@ fn opcache_cached_include(vm: &mut Vm, name: &[u8]) -> VmResult<Option<(ZStr, Rc
     let Some(script) = found else {
         return Ok(None);
     };
-    if !ensure_counted(shm) {
+    if !counted() {
         return Ok(None);
     }
     let filename = ZStr::from(script.path());
@@ -2647,7 +2640,7 @@ fn opcache_get_status(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
 
     if include_scripts && accel_enabled {
-        if let Some(_guard) = ShmReadGuard::lock(shm) {
+        if counted() {
             let validate_timestamps = vm.ini_bool("opcache.validate_timestamps");
             let mut scripts_arr = ZArray::new();
             if let Some(ref pstats) = preload_stats {
@@ -2673,12 +2666,15 @@ fn opcache_get_status(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     .make_mut()
                     .insert(ZStr::from("$PRELOAD$"), Value::Array(p));
             }
-            for script in shm.scripts() {
-                let path = ZStr::from(script.path());
+            // Keyed by the entry's key (`cache_entry->key`), which is not
+            // the script's path when the path was an alias before.
+            for (key, script) in shm.scripts() {
                 let last_used = script.last_used();
                 let mut s = ZArray::new();
-                s.make_mut()
-                    .insert(ZStr::from("full_path"), Value::Str(path.clone()));
+                s.make_mut().insert(
+                    ZStr::from("full_path"),
+                    Value::Str(ZStr::from(script.path())),
+                );
                 s.make_mut()
                     .insert(ZStr::from("hits"), Value::Int(script.hits() as i64));
                 s.make_mut().insert(
@@ -2697,7 +2693,9 @@ fn opcache_get_status(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 }
                 s.make_mut()
                     .insert(ZStr::from("revalidate"), Value::Int(script.revalidate()));
-                scripts_arr.make_mut().insert(path, Value::Array(s));
+                scripts_arr
+                    .make_mut()
+                    .insert(ZStr::from(key), Value::Array(s));
             }
             status
                 .make_mut()
@@ -2892,9 +2890,9 @@ fn opcache_invalidate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(shm) = SHM.get() else {
         return Ok(Value::Bool(false));
     };
-    let Some(_guard) = ShmReadGuard::lock(shm) else {
+    if !counted() {
         return Ok(Value::Bool(false));
-    };
+    }
 
     let path = php_support::vcwd::resolve(std::path::Path::new(std::ffi::OsStr::from_bytes(
         filename_z.as_bytes(),
@@ -3219,9 +3217,9 @@ fn opcache_is_script_cached(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(shm) = SHM.get() else {
         return Ok(Value::Bool(false));
     };
-    let Some(_guard) = ShmReadGuard::lock(shm) else {
+    if !counted() {
         return Ok(Value::Bool(false));
-    };
+    }
 
     let validate_timestamps = vm.ini_bool("opcache.validate_timestamps");
     let revalidate_freq = vm.ini_long("opcache.revalidate_freq");

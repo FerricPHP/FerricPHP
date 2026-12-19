@@ -191,7 +191,7 @@ fn transitions_array(tz: &TzInfo, begin: i64, end: i64) -> ZArray {
     let mut list = HashTable::new();
     let mut abbrs: Vec<ZStr> = Vec::new();
     TRANSITION_TEMPLATE.with(|template| {
-        tz.transitions_with(begin, end, |tr| {
+        tz.transitions_with_stop(begin, end, |tr| {
             let abbr = if let Some(s) = abbrs.iter().find(|s| s.as_bytes() == tr.abbr.as_bytes()) {
                 s.clone()
             } else {
@@ -212,6 +212,7 @@ fn transitions_array(tz: &TzInfo, begin: i64, end: i64) -> ZArray {
             }
             // Sequential keys: the next index is never taken.
             let _ = list.push(Value::Array(ZArray::from_table(el)));
+            !php_memlimit::is_pending()
         });
     });
     ZArray::from_table(list)

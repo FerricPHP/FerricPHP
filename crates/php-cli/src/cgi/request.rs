@@ -139,6 +139,9 @@ pub(crate) struct RequestDone {
     pub info: env::RequestInfo,
     /// The response's header lines (`SG(sapi_headers).headers`).
     pub headers: Vec<Vec<u8>>,
+    /// Whether request startup aborted (`php_request_startup() == FAILURE`).
+    #[allow(dead_code)] // read by php-fpm; shared module with php-cgi
+    pub startup_failed: bool,
 }
 
 /// One `FastCGI` request: `init_request_info()` on its environment, the
@@ -249,7 +252,13 @@ pub(crate) fn fastcgi_request(
         env: environment.vars().to_vec(),
         info,
         headers: ctx.headers.borrow().headers.clone(),
+        startup_failed: ctx.startup_failed.get(),
     };
+    if done.startup_failed {
+        conn.finish_request(true);
+        drop(ctx);
+        return done;
+    }
     // FPM's `fpm_request_end()` and `fpm_log_write()` come before
     // `php_request_shutdown()` ends the request: a client that has its
     // response finds the access log written.

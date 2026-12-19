@@ -225,6 +225,7 @@ impl StreamOps for StdioOps {
         drop(file);
         if let Some(name) = self.temp_name.take() {
             let _ = std::fs::remove_file(os_path(&name));
+            php_memlimit::untrack_temp_file(&name);
         }
         0
     }
@@ -516,6 +517,7 @@ pub fn open_with_flags(path: &[u8], fl: FopenFlags) -> io::Result<File> {
 /// the file is unlinked when the stream closes.
 pub fn temporary_stream(dir: Option<&[u8]>, prefix: &[u8]) -> Option<Stream> {
     let (file, path) = crate::temp::open_temporary_file(dir, prefix, true)?;
+    php_memlimit::track_temp_file(&path);
     let mut s = stream_from_file(file, "r+b", true);
     s.set_wrapper(wrapper_info());
     s.orig_path = Some(path.clone());

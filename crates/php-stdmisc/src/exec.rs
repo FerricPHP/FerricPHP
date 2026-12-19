@@ -44,6 +44,40 @@ pub fn escapeshellcmd(cmd: &[u8]) -> RtResult<Vec<u8>> {
     escape_cmd_with(cmd, cmd_max_len(), sys::mblen)
 }
 
+/// Check whether a multibyte character contains a byte the shell can read as syntax.
+/// (GHSA-8w5p-3fr7-83xp / CVE-2026-128988).
+fn mb_has_syntax(s: &[u8]) -> bool {
+    s.iter().any(|&b| b < 0x80 && !b.is_ascii_digit())
+}
+
+/// No multibyte encoding has trail bytes below `0x30`, and characters longer
+/// than 2 bytes have no ASCII bytes other than digits.
+fn mb_is_bogus(s: &[u8]) -> bool {
+    s.iter()
+        .skip(1)
+        .any(|&c| c < 0x30 || (s.len() > 2 && c < 0x80 && !c.is_ascii_digit()))
+}
+
+/// Split a digit from a preceding high-bit lead byte, as they can start a
+/// GB18030 character that consumes the following quote/escape.
+fn split_digit(out: &mut Vec<u8>, quote: u8) {
+    let y = out.len();
+    if y > 1 && out[y - 1].is_ascii_digit() && out[y - 2] >= 0x80 {
+        let d = out[y - 1];
+        out[y - 1] = quote;
+        out.push(quote);
+        out.push(d);
+    }
+}
+
+/// Keep a preceding high-bit lead byte from swallowing the next byte.
+fn cmd_sync(out: &mut Vec<u8>, quote: u8) {
+    if out.last().is_some_and(|&b| b >= 0x80) {
+        out.push(quote);
+        out.push(quote);
+    }
+}
+
 /// [`escapeshellcmd`] with an explicit length limit and `mblen` function.
 #[allow(clippy::many_single_char_names, clippy::similar_names)]
 pub fn escape_cmd_with(
@@ -60,9 +94,10 @@ pub fn escape_cmd_with(
     let mut out = Vec::with_capacity(2 * l);
     // Index of the matching closing quote (the `p` pointer of the C code).
     let mut p: Option<usize> = None;
+    let mut mb_end = 0usize;
     let mut x = 0;
     while x < l {
-        let mb_len = mblen(&s[x..]);
+        let mut mb_len = if x < mb_end { 1 } else { mblen(&s[x..]) };
         if mb_len < 0 {
             x += 1;
             continue;
@@ -70,27 +105,54 @@ pub fn escape_cmd_with(
         if mb_len > 1 {
             #[allow(clippy::cast_sign_loss)]
             let n = (mb_len as usize).min(l - x);
-            out.extend_from_slice(&s[x..x + n]);
-            x += n;
-            continue;
+            if mb_is_bogus(&s[x..x + n]) {
+                x += 1;
+                continue;
+            }
+            mb_end = x + n;
+            if mb_has_syntax(&s[x..x + n]) {
+                mb_len = 1;
+            } else {
+                out.extend_from_slice(&s[x..x + n]);
+                x += n;
+                continue;
+            }
         }
         let c = s[x];
+        let quote = p.map_or(b'\'', |q| s[q]);
+        if c.is_ascii_digit() {
+            cmd_sync(&mut out, quote);
+        }
         match c {
             b'"' | b'\'' => {
                 if p.is_none() {
                     p = s[x + 1..].iter().position(|&d| d == c).map(|i| x + 1 + i);
                     if p.is_none() {
+                        cmd_sync(&mut out, b'\'');
                         out.push(b'\\');
                     }
                 } else if p.is_some_and(|q| s[q] == c) {
                     p = None;
                 } else {
+                    cmd_sync(&mut out, quote);
                     out.push(b'\\');
                 }
                 out.push(c);
             }
             b'#' | b'&' | b';' | b'`' | b'|' | b'*' | b'?' | b'~' | b'<' | b'>' | b'^' | b'('
             | b')' | b'[' | b']' | b'{' | b'}' | b'$' | b'\\' | b'\n' | 0xff => {
+                if let Some(q) = p {
+                    if x < mb_end {
+                        let qc = s[q];
+                        out.push(qc);
+                        out.push(b'\\');
+                        out.push(c);
+                        out.push(qc);
+                        x += 1;
+                        continue;
+                    }
+                }
+                cmd_sync(&mut out, quote);
                 out.push(b'\\');
                 out.push(c);
             }
@@ -129,9 +191,11 @@ pub fn escape_arg_with(
     }
     let mut out = Vec::with_capacity(l + 2);
     out.push(b'\'');
+    let mut mb_end = 0usize;
+    let mut mb_out = 0usize;
     let mut x = 0;
     while x < l {
-        let mb_len = mblen(&s[x..]);
+        let mut mb_len = if x < mb_end { 1 } else { mblen(&s[x..]) };
         if mb_len < 0 {
             x += 1;
             continue;
@@ -139,15 +203,32 @@ pub fn escape_arg_with(
         if mb_len > 1 {
             #[allow(clippy::cast_sign_loss)]
             let n = (mb_len as usize).min(l - x);
-            out.extend_from_slice(&s[x..x + n]);
-            x += n;
-            continue;
+            if mb_is_bogus(&s[x..x + n]) {
+                x += 1;
+                continue;
+            }
+            mb_end = x + n;
+            if mb_has_syntax(&s[x..x + n]) {
+                mb_len = 1;
+            } else {
+                out.extend_from_slice(&s[x..x + n]);
+                x += n;
+                mb_out = out.len();
+                continue;
+            }
         }
         if s[x] == b'\'' {
-            out.extend_from_slice(b"'\\'");
+            if out.len() != mb_out {
+                split_digit(&mut out, b'\'');
+            }
+            out.extend_from_slice(b"'\\''");
+        } else {
+            out.push(s[x]);
         }
-        out.push(s[x]);
         x += 1;
+    }
+    if out.len() != mb_out {
+        split_digit(&mut out, b'\'');
     }
     out.push(b'\'');
     if out.len() > max_len + 1 {
@@ -428,6 +509,100 @@ mod tests {
         assert_eq!(e(b"echo 'a' \"b"), b"echo 'a' \\\"b");
         assert_eq!(e(b"a;b|c"), b"a\\;b\\|c");
         assert_eq!(e(b"'a\"b'c'"), b"'a\\\"b'c\\'");
+    }
+
+    /// `mbrlen()` in a GBK locale, as glibc decodes it: a lead byte
+    /// 0x81..=0xFE with a trail byte 0x40..=0xFE other than 0x7F.
+    fn gbk_mblen(s: &[u8]) -> isize {
+        match s[0] {
+            0 => 0,
+            0x01..=0x80 => 1,
+            0x81..=0xfe => match s.get(1) {
+                None => -2,
+                Some(0x40..=0x7e | 0x80..=0xfe) => 2,
+                Some(_) => -1,
+            },
+            0xff => -1,
+        }
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// GHSA-8w5p-3fr7-83xp: shell syntax that is the trail byte of a GBK
+    /// character is escaped, with an empty quoted string between the lead
+    /// byte and the backslash so that the shell does not read the two as
+    /// one character. The inputs and outputs are those of php-src's
+    /// ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.phpt.
+    #[test]
+    fn escape_cmd_neutralizes_shell_syntax_inside_a_gbk_character() {
+        let e = |s: &str| escape_cmd_with(&unhex(s), 4096, gbk_mblen).unwrap();
+        for (input, escaped) in [
+            (
+                "61817c7072696e746620494e4a4543544544",
+                "618127275c7c7072696e746620494e4a4543544544",
+            ),
+            (
+                "6181607072696e746620494e4a454354454460",
+                "618127275c607072696e746620494e4a45435445445c60",
+            ),
+            (
+                "61955c3b7072696e746620494e4a4543544544",
+                "619527275c5c5c3b7072696e746620494e4a4543544544",
+            ),
+            ("61955cb57c", "619527275c5cb527275c7c"),
+            // The same inside quoted strings: the quoted string is left
+            // for the backslash, which it would keep.
+            (
+                "2761817c7072696e746620494e4a454354454427",
+                "276181275c7c277072696e746620494e4a454354454427",
+            ),
+            (
+                "226181607072696e746620494e4a454354454460955c22",
+                "226181225c60227072696e746620494e4a45435445445c6095225c5c2222",
+            ),
+        ] {
+            assert_eq!(e(input), unhex(escaped), "{input}");
+        }
+        // Characters without shell syntax are copied as they are.
+        assert_eq!(e("8141814281618162"), unhex("8141814281618162"));
+    }
+
+    /// The quote of `escapeshellarg()` as the trail byte of a GBK
+    /// character (ghsa-wxf2-5vpc-9r32-output.phpt: "arg delimiter: safe").
+    #[test]
+    fn escape_arg_escapes_a_quote_that_is_a_gbk_trail_byte() {
+        let e = |s: &[u8]| escape_arg_with(s, 4096, gbk_mblen).unwrap();
+        // 0x27 is below every trail byte, so the sequence is invalid: the
+        // lead byte is skipped and the quote escaped.
+        assert_eq!(e(b"\x81'"), b"''\\'''");
+        // After a whole character the quote is escaped as anywhere else.
+        assert_eq!(e(b"\x81A'"), b"'\x81A'\\'''");
+    }
+
+    /// A digit after a multibyte character can start a GB18030 character
+    /// with it that takes the next byte (the shell may decode the command
+    /// as GB18030): an empty quoted string splits them. The cases are
+    /// those of ghsa-wxf2-5vpc-9r32-reverse-gb18030.phpt, escaped under a
+    /// UTF-8 locale.
+    #[test]
+    fn a_digit_after_a_multibyte_character_is_split_from_it() {
+        let cmd = |s: &str| escape_cmd_with(s.as_bytes(), 4096, utf8_mblen).unwrap();
+        let arg = |s: &str| escape_arg_with(s.as_bytes(), 4096, utf8_mblen).unwrap();
+        assert_eq!(
+            cmd("a丁0&printf INJECTED"),
+            "a丁''0\\&printf INJECTED".as_bytes()
+        );
+        assert_eq!(arg("a本1"), "'a本''1'".as_bytes());
+        assert_eq!(cmd("功9 *"), "功''9 \\*".as_bytes());
+        assert_eq!(cmd("本0'x' y"), "本''0'x' y".as_bytes());
+        // Not after an ASCII byte, nor in the middle of an argument.
+        assert_eq!(cmd("a0&b"), b"a0\\&b");
+        assert_eq!(arg("本1x"), "'本1x'".as_bytes());
     }
 
     #[test]

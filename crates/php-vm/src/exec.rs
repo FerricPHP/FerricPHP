@@ -907,6 +907,7 @@ pub fn hard_memory_limit_exit(e: php_memlimit::HardLimitExceeded) -> ! {
     let mut err = std::io::stderr();
     let _ = err.write_all(&msg);
     let _ = err.flush();
+    php_memlimit::cleanup_tracked_temp_files();
     // SAFETY: `_exit` ends the process at once; nothing here relies on
     // destructors or atexit handlers (php-src does the same).
     unsafe { libc::_exit(137) }

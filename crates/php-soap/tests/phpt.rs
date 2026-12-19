@@ -19,7 +19,8 @@ use common::{output_matches, phpt_sections, soap_tests_dir, with_big_stack, Test
 
 /// Tests whose scripts need engine features the test interpreter lacks
 /// (sessions, references, `__get`/`__set`, Reflection, `unserialize`,
-/// visibility-mangled dumps, pcntl, process spawning, generators, …).
+/// visibility-mangled dumps, pcntl, process spawning, generators, the
+/// response headers and output buffers of a request, …).
 /// They are exercised by the phpt runner once the extension is wired into
 /// the VM.
 const ENGINE_DEPENDENT: &[&str] = &[
@@ -56,6 +57,7 @@ const ENGINE_DEPENDENT: &[&str] = &[
     "bugs/segfault_assertion_props.phpt",
     "classmap004.phpt",
     "classmap_private_property_packed_array.phpt",
+    "error_handler_keeps_status_line.phpt",
     "gh25303.phpt",
     "gh15711.phpt",
     "gh16318.phpt",
@@ -68,6 +70,8 @@ const ENGINE_DEPENDENT: &[&str] = &[
     "server009.phpt",
     "server030.phpt",
     "server031.phpt",
+    "unwind_error_handler_001.phpt",
+    "unwind_error_handler_002.phpt",
 ];
 
 /// Outcome of one test.

@@ -704,12 +704,36 @@ impl TzInfo {
         timestamp_end: i64,
         mut emit: impl FnMut(TransitionRef<'_>),
     ) {
-        let emit = &mut emit;
+        self.transitions_with_stop(timestamp_begin, timestamp_end, |tr| {
+            emit(tr);
+            true
+        });
+    }
+
+    /// Like [`transitions_with`](Self::transitions_with), stopping early when
+    /// `emit` returns `false` (e.g. on pending OOM; GHSA-2cjx-4p9f-p5vq /
+    /// CVE-2026-150739).
+    pub fn transitions_with_stop(
+        &self,
+        timestamp_begin: i64,
+        timestamp_end: i64,
+        mut emit: impl FnMut(TransitionRef<'_>) -> bool,
+    ) {
+        let stopped = std::cell::Cell::new(false);
+        let mut emit_checked = |tr: TransitionRef<'_>| {
+            if !stopped.get() && !emit(tr) {
+                stopped.set(true);
+            }
+        };
+        let emit = &mut emit_checked;
         let timecnt = self.trans.len();
         let mut begin = 0usize;
         let found;
         if timestamp_begin == i64::MIN {
             self.emit_for_type(0, timestamp_begin, emit);
+            if stopped.get() {
+                return;
+            }
             found = true;
         } else {
             let mut f = false;
@@ -724,6 +748,9 @@ impl TzInfo {
                     } else {
                         self.emit_for_type(0, timestamp_begin, emit);
                     }
+                    if stopped.get() {
+                        return;
+                    }
                     f = true;
                     break;
                 }
@@ -736,7 +763,15 @@ impl TzInfo {
         if found {
             for i in begin..timecnt {
                 if self.trans[i] < timestamp_end {
-                    self.emit_for_type(usize::from(self.trans_idx[i]), self.trans[i], emit);
+                    // (GH-26032: a transition at or before the begin is
+                    // not listed; with the 64-bit timestamps here that is
+                    // only one at the minimum itself.)
+                    if self.trans[i] > timestamp_begin {
+                        self.emit_for_type(usize::from(self.trans_idx[i]), self.trans[i], emit);
+                        if stopped.get() {
+                            return;
+                        }
+                    }
                 } else {
                     return;
                 }
@@ -752,13 +787,23 @@ impl TzInfo {
                     emit,
                 );
             }
+            if stopped.get() {
+                return;
+            }
         } else {
             self.emit_for_type(0, timestamp_begin, emit);
+            if stopped.get() {
+                return;
+            }
         }
 
         if let (true, Some(ps)) = (has_dst_rule, self.posix.as_ref()) {
             let last_transition_ts = self.trans.last().copied().unwrap_or(0);
-            let (start_y, _, _) = unixtime2date(last_transition_ts);
+            let (begin_y, _, _) = unixtime2date(timestamp_begin);
+            let (mut start_y, _, _) = unixtime2date(last_transition_ts);
+            if begin_y > start_y {
+                start_y = begin_y;
+            }
             let (end_y, _, _) = unixtime2date(timestamp_end);
             let mut y = start_y;
             while y <= end_y {
@@ -770,8 +815,14 @@ impl TzInfo {
                         return;
                     }
                     self.emit_for_type(ty, t, emit);
+                    if stopped.get() {
+                        return;
+                    }
                 }
-                y += 1;
+                let Some(next_y) = y.checked_add(1) else {
+                    break;
+                };
+                y = next_y;
             }
         }
     }

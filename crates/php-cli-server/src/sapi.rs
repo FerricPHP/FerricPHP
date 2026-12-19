@@ -109,6 +109,9 @@ pub struct RequestCtx {
     pub fcgi: Option<Rc<dyn FastCgiStreams>>,
     /// The exit status of the request's `Vm::shutdown`.
     pub exit_status: Cell<i32>,
+    /// Set when `php_request_startup()` aborted (e.g. client disconnect while
+    /// writing a startup diagnostic).
+    pub startup_failed: Cell<bool>,
 }
 
 /// What the CGI SAPI (`sapi/cgi/cgi_main.c`, used by `php-cgi`) changes in
@@ -243,6 +246,7 @@ impl RequestCtx {
             cgi: None,
             fcgi: None,
             exit_status: Cell::new(0),
+            startup_failed: Cell::new(false),
         }
     }
 
@@ -269,6 +273,7 @@ impl RequestCtx {
             cgi: Some(cgi),
             fcgi: None,
             exit_status: Cell::new(0),
+            startup_failed: Cell::new(false),
         }
     }
 
@@ -429,6 +434,25 @@ impl Write for ServerOutput {
 /// `E_FATAL_ERRORS`.
 pub fn is_fatal_level(level: i64) -> bool {
     level & (1 | 4 | 16 | 64 | 256 | 4096) != 0
+}
+
+/// Whether `php_request_startup()` has failed, and how the request ends
+/// if so: with the fatal error already reported (`php_error_cb()` bailed
+/// out of the startup), or with a `memory_limit` violation still to be
+/// reported (`zend_handle_delayed_oom()`, which request shutdown does
+/// here). `None` while the startup goes on.
+fn startup_failure(vm: &Vm) -> Option<Result<(), Throw>> {
+    let reported = vm
+        .last_error
+        .as_ref()
+        .is_some_and(|e| is_fatal_level(e.level));
+    if reported {
+        Some(Err(Throw::Fatal))
+    } else if php_memlimit::is_pending() {
+        Some(Ok(()))
+    } else {
+        None
+    }
 }
 
 /// The 500 status `php_error_cb` sets for a fatal error with
@@ -1629,19 +1653,50 @@ fn run_request_inner(
     // php_hash_environment() (which parses the body, reporting uploads to
     // the rfc1867 observer) precedes zend_activate_modules() (RINIT).
     crate::vars::populate(vm, ctx, &facts, &auth);
-    // The hooks are plain function pointers: no copy of the list is needed.
-    let mut i = 0;
-    while let Some(hook) = vm.startup_hooks.get(i).copied() {
-        hook(vm);
-        i += 1;
+    // Client abort while reporting a startup diagnostic bails out of
+    // `php_request_startup()`: clean up uploaded temp files and stop.
+    if php_sapi::connection::aborted() && !vm.ini_bool("ignore_user_abort") {
+        ctx.startup_failed.set(true);
+        cleanup_uploads(vm);
+        crate::vars::drop_armed();
+        return Outcome::Done;
     }
-    install_input_hook(ctx);
     vm.script_path = ZStr::from("Unknown");
     // `sapi_handle_post()`: a `memory_limit` violation recorded while the
     // body was parsed is reported right away ("in Unknown on line 0"),
-    // and the request startup fails: no script runs.
-    if php_memlimit::is_pending() {
-        finish(vm, ctx, Ok(()));
+    // and the request startup fails there (`zend_handle_delayed_oom()`
+    // bails out of `php_request_startup()`): `zend_activate_modules()` is
+    // not reached, so no extension's request startup runs, and no script.
+    // So does a fatal error already reported (a violation raised from
+    // inside a call made while the variables were built is one):
+    // `php_error_cb()` bails out of the request startup the same way.
+    // An extension's request startup that fails ends it too, before the
+    // ones after it run (`zend_activate_modules()` inside the same
+    // `zend_try`); `filter.default` is applied to the request variables in
+    // one of them here, where php-src applies it as they are registered.
+    let mut failure = startup_failure(vm);
+    // The hooks are plain function pointers: no copy of the list is needed.
+    let mut i = 0;
+    vm.startup_bailout = false;
+    while failure.is_none() {
+        let Some(hook) = vm.startup_hooks.get(i).copied() else {
+            break;
+        };
+        hook(vm);
+        // A hook that bailed out without an error of the script's (an
+        // `ACCEL_LOG_ERROR` of opcache): `php_request_startup()` fails.
+        if vm.startup_bailout {
+            ctx.startup_failed.set(true);
+            cleanup_uploads(vm);
+            crate::vars::drop_armed();
+            return Outcome::Done;
+        }
+        failure = startup_failure(vm);
+        i += 1;
+    }
+    install_input_hook(ctx);
+    if let Some(r) = failure {
+        finish(vm, ctx, r);
         return Outcome::Done;
     }
 

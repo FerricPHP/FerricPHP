@@ -27,8 +27,12 @@
  *     php_admin_flag / PHPINIDir / PhpRustAllowThreads directives with
  *     apache_config.c's merge semantics,
  *   - registers the pre_config / post_config / child_init / handler hooks,
+ *   - keeps the active PHP request (php_struct), its output filters and
+ *     what php_handler() decides about a handler call made while a PHP
+ *     request runs: an include of that request, or a request deferred
+ *     until it has shut down (sapi_apache2.c),
  *   - and exposes request_rec accessors to Rust through a function table
- *     (phprs_api.h).  All request logic lives in Rust (src/).
+ *     (phprs_api.h).  All other request logic lives in Rust (src/).
  */
 
 #include <string.h>
@@ -41,8 +45,10 @@
 #include "http_main.h"
 #include "http_protocol.h"
 #include "http_request.h"
+#include "util_filter.h"
 #include "util_script.h"
 #include "ap_mpm.h"
+#include "apr_buckets.h"
 #include "apr_strings.h"
 #include "apr_tables.h"
 
@@ -65,7 +71,7 @@ extern void phprust_set_api(const phprs_api *api);
 extern int phprust_post_config(const char *ini_dir);
 extern const char *phprust_version_component(void);
 extern void phprust_child_init(void);
-extern int phprust_handler(request_rec *r);
+extern int phprust_handler(request_rec *r, int include);
 
 /* ---- per-directory configuration (apache_config.c) ---- */
 
@@ -216,11 +222,307 @@ static const command_rec php_dir_cmds[] = {
     {NULL}
 };
 
+/* ---- the active PHP request (php_apache.h, sapi_apache2.c) ---- */
+
+#define PHP_MAGIC_TYPE "application/x-httpd-php"
+#define PHP_SOURCE_MAGIC_TYPE "application/x-httpd-php-source"
+#define PHP_SCRIPT "php-script"
+
+static ap_filter_rec_t *php_request_error_filter_handle;
+static ap_filter_rec_t *php_response_filter_handle;
+static ap_filter_rec_t *php_deferred_request_filter_handle;
+
+typedef struct php_struct {
+    /* PHPRS_STATE_* */
+    int state;
+    /* The request PHP serves now: an include's while the include runs. */
+    request_rec *r;
+    /* The request body is read through it. */
+    apr_bucket_brigade *brigade;
+    /* Defer Apache errors until request shutdown. */
+    ap_filter_t *request_error_filter;
+    ap_filter_t *response_filter;
+    int request_error;
+    int response_started;
+    int response_finished;
+    /* The request that started PHP. */
+    request_rec *request;
+    request_rec *deferred_request;
+    const char *deferred_handler;
+    ap_filter_t *deferred_filter;
+    int deferred_keepalive;
+    /* Defer the bailout of an include until Apache returns. */
+    int bailout;
+} php_struct;
+
+/* The request PHP runs on this thread, from php_apache_request_ctor() to
+ * the end of php_apache_request_dtor(). */
+static __thread php_struct *php_apache_active_request;
+
+static int php_apache_request_interrupted(php_struct *ctx)
+{
+    return ctx->request_error || ctx->deferred_request || ctx->response_finished;
+}
+
+/* The request_rec the accessors work on: PHP's own request is the one it
+ * serves now (ctx->r), which is an include's while the include runs. */
+static request_rec *phprs_r(void *rp)
+{
+    php_struct *ctx = php_apache_active_request;
+    return (ctx && ctx->request == rp) ? ctx->r : (request_rec *)rp;
+}
+
+/* The active request, when `rp` is the request it started on. */
+static php_struct *phprs_ctx(void *rp)
+{
+    php_struct *ctx = php_apache_active_request;
+    return (ctx && ctx->request == rp) ? ctx : NULL;
+}
+
+static apr_status_t php_apache_request_error_filter(ap_filter_t *f, apr_bucket_brigade *brigade)
+{
+    php_struct *ctx = f->ctx;
+    apr_bucket *bucket;
+
+    if (!ctx) {
+        ap_remove_output_filter(f);
+        return ap_pass_brigade(f->next, brigade);
+    }
+    if (php_apache_request_interrupted(ctx)) {
+        /* Discard output from the failed request. */
+        apr_brigade_cleanup(brigade);
+        return APR_SUCCESS;
+    }
+
+    for (bucket = APR_BRIGADE_FIRST(brigade);
+            bucket != APR_BRIGADE_SENTINEL(brigade);
+            bucket = APR_BUCKET_NEXT(bucket)) {
+        if (AP_BUCKET_IS_ERROR(bucket) && !ctx->response_started) {
+            /* Defer Apache error handling. */
+            ctx->request_error = ((ap_bucket_error *) bucket->data)->status;
+            apr_brigade_cleanup(brigade);
+            return AP_FILTER_ERROR;
+        }
+        if (APR_BUCKET_IS_EOS(bucket) && !f->r->main) {
+            /* Apache ended the response of the main request, discard later output. */
+            ctx->response_finished = 1;
+            break;
+        }
+    }
+
+    return ap_pass_brigade(f->next, brigade);
+}
+
+static apr_status_t php_apache_response_filter(ap_filter_t *f, apr_bucket_brigade *brigade)
+{
+    php_struct *ctx = f->ctx;
+
+    if (!ctx) {
+        ap_remove_output_filter(f);
+    } else if (!APR_BRIGADE_EMPTY(brigade)) {
+        ctx->response_started = 1;
+    }
+    return ap_pass_brigade(f->next, brigade);
+}
+
+static apr_status_t php_deferred_request_filter(ap_filter_t *f, apr_bucket_brigade *brigade)
+{
+    php_struct *ctx = f->ctx;
+    apr_bucket *bucket;
+
+    if (!ctx) {
+        ap_remove_output_filter(f);
+        return ap_pass_brigade(f->next, brigade);
+    }
+    for (bucket = APR_BRIGADE_FIRST(brigade);
+            bucket != APR_BRIGADE_SENTINEL(brigade);
+            bucket = APR_BUCKET_NEXT(bucket)) {
+        if (AP_BUCKET_IS_ERROR(bucket)) {
+            /* A failed body read must keep the connection closed. */
+            ctx->deferred_keepalive = AP_CONN_CLOSE;
+            break;
+        }
+    }
+    apr_brigade_cleanup(brigade);
+    return APR_SUCCESS;
+}
+
+static int php_apache_is_php_handler(request_rec *r)
+{
+    return r->handler && (!strcmp(r->handler, PHP_MAGIC_TYPE)
+        || !strcmp(r->handler, PHP_SOURCE_MAGIC_TYPE) || !strcmp(r->handler, PHP_SCRIPT));
+}
+
+/* Subrequests of the active request are includes, even through SSI or internal redirects. */
+static int php_apache_is_include(request_rec *r, php_struct *ctx)
+{
+    request_rec *main;
+
+    if (strcmp(r->protocol, "INCLUDED")) {
+        return 0;
+    }
+    for (main = r->main; main; main = main->main) {
+        if (main == ctx->r || main == ctx->request) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int php_apache_defer_request(request_rec *r, php_struct *ctx)
+{
+    ap_filter_t *filter;
+
+    if (r->pool != ctx->request->pool || !r->prev) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+            "Nested PHP request cannot run inside the active PHP request");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+    /* Input errors follow the latest internal redirect. */
+    filter = ap_add_output_filter_handle(
+        php_deferred_request_filter_handle, ctx, r, r->connection);
+    if (!ctx->deferred_request) {
+        ctx->deferred_request = r;
+        ctx->deferred_handler = r->handler;
+        ctx->deferred_filter = filter;
+        ctx->deferred_keepalive = r->connection->keepalive;
+    }
+    /* Apache must not finalize this response or discard the request body yet. */
+    r->connection->keepalive = AP_CONN_CLOSE;
+    r->eos_sent = 1;
+    return DONE;
+}
+
+/* The pool of the request that started PHP goes away: so does its context. */
+static apr_status_t php_server_context_cleanup(void *data)
+{
+    if (php_apache_active_request == data) {
+        php_apache_active_request = NULL;
+    }
+    return APR_SUCCESS;
+}
+
+/* php_handler() for a request no PHP request runs yet, up to
+ * php_apache_request_ctor(): the context, its filters, the active request. */
+static void api_request_begin(void *rp)
+{
+    request_rec *r = rp;
+    request_rec *response = r;
+    php_struct *ctx;
+
+    if (php_apache_active_request) {
+        return;
+    }
+    ctx = apr_pcalloc(r->pool, sizeof(*ctx));
+    apr_pool_cleanup_register(r->pool, ctx, php_server_context_cleanup, apr_pool_cleanup_null);
+    ctx->r = r;
+    ctx->request = r;
+    while (response->main) {
+        response = response->main;
+    }
+    ctx->brigade = apr_brigade_create(r->pool, r->connection->bucket_alloc);
+    ctx->response_started = response->sent_bodyct || response->eos_sent;
+    ctx->response_filter = ap_add_output_filter_handle(
+        php_response_filter_handle, ctx, response, response->connection);
+    ctx->request_error_filter = ap_add_output_filter_handle(
+        php_request_error_filter_handle, ctx, r, r->connection);
+    ctx->state = PHPRS_STATE_STARTING;
+    php_apache_active_request = ctx;
+}
+
+static void api_request_state(void *rp, int state)
+{
+    php_struct *ctx = phprs_ctx(rp);
+    if (ctx) {
+        ctx->state = state;
+    }
+}
+
+static int api_request_interrupted(void *rp)
+{
+    php_struct *ctx = phprs_ctx(rp);
+    return ctx && php_apache_request_interrupted(ctx);
+}
+
+static void api_set_bailout(void *rp)
+{
+    php_struct *ctx = phprs_ctx(rp);
+    if (ctx) {
+        ctx->bailout = 1;
+    }
+}
+
+/* php_apache_resume_bailout()'s test: the flag, cleared. */
+static int api_take_bailout(void *rp)
+{
+    php_struct *ctx = phprs_ctx(rp);
+    if (ctx && ctx->bailout) {
+        ctx->bailout = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* php_handler() once php_apache_request_dtor() is done: what Apache is to do
+ * with the request, and the request PHP deferred while it ran. */
+static int php_apache_request_end(request_rec *r, php_struct *ctx, int status)
+{
+    apr_bucket *bucket;
+
+    php_apache_active_request = NULL;
+    apr_pool_cleanup_kill(r->pool, ctx, php_server_context_cleanup);
+    ap_remove_output_filter(ctx->request_error_filter);
+    ap_remove_output_filter(ctx->response_filter);
+    apr_brigade_cleanup(ctx->brigade);
+    if (ctx->deferred_request) {
+        request_rec *deferred = ctx->deferred_request;
+        request_rec *prev;
+        const char *handler = deferred->handler;
+
+        ap_remove_output_filter(ctx->deferred_filter);
+        deferred->connection->keepalive = ctx->deferred_keepalive;
+        for (prev = deferred; prev; prev = prev->prev) {
+            prev->eos_sent = 0;
+        }
+        /* Its filters were already inserted and initialized. */
+        deferred->handler = ctx->deferred_handler;
+        status = ap_run_handler(deferred);
+        deferred->handler = handler;
+        /* ap_die() finalizes the request for OK only since Apache 2.4.16. */
+        if (status == OK || status == DONE) {
+            ap_finalize_request_protocol(deferred);
+        } else {
+            ap_die(status == DECLINED ? HTTP_INTERNAL_SERVER_ERROR : status, deferred);
+        }
+        return DONE;
+    }
+    if (ctx->request_error) {
+        /* Run Apache error handling after PHP shutdown. */
+        return ctx->request_error;
+    }
+    if (ctx->response_finished) {
+        return status;
+    }
+    /* The end of the response is PHP's to pass. Apache sends none for a
+     * request it counts as ended (r->eos_sent), and a subrequest is one
+     * once a subrequest of its own ran: that one shares its filters, the
+     * one that removes the end of a subrequest's output included, so its
+     * end went through them. What ap_rwrite() holds for `r` since then
+     * leaves with this bucket only. (php-src runs
+     * php_handle_aborted_connection() when the pass fails; after the
+     * request shutdown, nothing can tell.) */
+    bucket = apr_bucket_eos_create(r->connection->bucket_alloc);
+    APR_BRIGADE_INSERT_TAIL(ctx->brigade, bucket);
+    (void)ap_pass_brigade(r->output_filters, ctx->brigade);
+    apr_brigade_cleanup(ctx->brigade);
+    return status;
+}
+
 /* ---- request_rec accessors for Rust ---- */
 
 static const char *api_r_str(void *rp, int field)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     switch (field) {
     case PHPRS_R_HANDLER: return r->handler;
     case PHPRS_R_FILENAME: return r->filename;
@@ -241,7 +543,7 @@ static const char *api_r_str(void *rp, int field)
 
 static long long api_r_int(void *rp, int field)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     switch (field) {
     case PHPRS_R_PROTO_NUM: return r->proto_num;
     case PHPRS_R_REQUEST_TIME: return (long long)r->request_time;
@@ -274,13 +576,13 @@ static long long api_r_int(void *rp, int field)
 
 static void api_set_user(void *rp, const char *user)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     r->user = user ? apr_pstrdup(r->pool, user) : NULL;
 }
 
 static void api_add_cgi_vars(void *rp)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     ap_add_common_vars(r);
     ap_add_cgi_vars(r);
 }
@@ -299,13 +601,13 @@ static apr_table_t *table_of(request_rec *r, int which)
 
 static int api_table_count(void *rp, int which)
 {
-    apr_table_t *t = table_of(rp, which);
+    apr_table_t *t = table_of(phprs_r(rp), which);
     return t ? apr_table_elts(t)->nelts : 0;
 }
 
 static void api_table_entry(void *rp, int which, int idx, const char **key, const char **val)
 {
-    apr_table_t *t = table_of(rp, which);
+    apr_table_t *t = table_of(phprs_r(rp), which);
     const apr_array_header_t *arr;
     const apr_table_entry_t *elts;
 
@@ -325,13 +627,13 @@ static void api_table_entry(void *rp, int which, int idx, const char **key, cons
 
 static const char *api_table_get(void *rp, int which, const char *key)
 {
-    apr_table_t *t = table_of(rp, which);
+    apr_table_t *t = table_of(phprs_r(rp), which);
     return t ? apr_table_get(t, key) : NULL;
 }
 
 static void api_table_op(void *rp, int which, int op, const char *key, const char *val)
 {
-    apr_table_t *t = table_of(rp, which);
+    apr_table_t *t = table_of(phprs_r(rp), which);
     if (!t) {
         return;
     }
@@ -347,7 +649,7 @@ static void api_table_op(void *rp, int which, int op, const char *key, const cha
 /* php_apache_sapi_send_headers(): status, status line, protocol. */
 static void api_set_status(void *rp, int status, const char *status_line, int proto_num)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     r->status = status;
     if (status_line) {
         r->status_line = apr_pstrdup(r->pool, status_line);
@@ -362,18 +664,18 @@ static void api_set_status(void *rp, int status, const char *status_line, int pr
 
 static void api_set_content_type(void *rp, const char *ct)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     ap_set_content_type(r, apr_pstrdup(r->pool, ct));
 }
 
 static void api_set_content_length(void *rp, long long len)
 {
-    ap_set_content_length((request_rec *)rp, (apr_off_t)len);
+    ap_set_content_length(phprs_r(rp), (apr_off_t)len);
 }
 
 static int api_write(void *rp, const char *buf, size_t len)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     while (len > 0) {
         int chunk = len > (size_t)INT_MAX ? INT_MAX : (int)len;
         if (ap_rwrite(buf, chunk, r) < 0) {
@@ -387,33 +689,68 @@ static int api_write(void *rp, const char *buf, size_t len)
 
 static int api_flush(void *rp)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     if (ap_rflush(r) < 0 || r->connection->aborted) {
         return -1;
     }
     return 0;
 }
 
-/* Returns -status on error, 0 when there is no body, 1 when there is one. */
-static int api_body_setup(void *rp)
+/* php_apache_sapi_read_post(): `buf` filled as far as the body goes. Returns
+ * the bytes read; where php_apache_sapi_read_post() returns 0 for a failure,
+ * whatever it had read, -1 for a read that failed and -2 for a brigade that
+ * could not be flattened. */
+static long api_body_read(void *rp, char *buf, size_t count_bytes)
 {
-    request_rec *r = rp;
-    int rc = ap_setup_client_block(r, REQUEST_CHUNKED_DECHUNK);
-    if (rc != OK) {
-        return -rc;
-    }
-    return ap_should_client_block(r) ? 1 : 0;
-}
+    request_rec *r = phprs_r(rp);
+    php_struct *ctx = phprs_ctx(rp);
+    apr_bucket_brigade *brigade;
+    apr_size_t len, tlen = 0;
+    apr_status_t status;
+    long result = 0;
 
-static long api_body_read(void *rp, char *buf, size_t len)
-{
-    apr_size_t n = len > (size_t)LONG_MAX ? (apr_size_t)LONG_MAX : (apr_size_t)len;
-    return ap_get_client_block((request_rec *)rp, buf, n);
+    if (count_bytes > (size_t)LONG_MAX) {
+        count_bytes = (size_t)LONG_MAX;
+    }
+    brigade = ctx ? ctx->brigade
+        : apr_brigade_create(r->pool, r->connection->bucket_alloc);
+    len = count_bytes;
+
+    /*
+     * This loop is needed because ap_get_brigade() can return us partial data
+     * which would cause premature termination of request read. Therefore we
+     * need to make sure that if data is available we fill the buffer completely.
+     */
+    while ((status = ap_get_brigade(r->input_filters, brigade, AP_MODE_READBYTES,
+                                    APR_BLOCK_READ, len)) == APR_SUCCESS) {
+        status = apr_brigade_flatten(brigade, buf, &len);
+        apr_brigade_cleanup(brigade);
+
+        if (status != APR_SUCCESS) {
+            result = -2;
+            break;
+        }
+
+        tlen += len;
+        if (tlen == count_bytes || !len) {
+            break;
+        }
+        buf += len;
+        len = count_bytes - tlen;
+    }
+    if (result == 0) {
+        result = status != APR_SUCCESS ? -1 : (long)tlen;
+    }
+    apr_brigade_cleanup(brigade);
+    if (!ctx) {
+        apr_brigade_destroy(brigade);
+    }
+    return result;
 }
 
 static void api_log_request(void *rp, int level, const char *msg)
 {
-    ap_log_rerror(APLOG_MARK, level, 0, (request_rec *)rp, "%s", msg);
+    ap_log_rerror(APLOG_MARK, level, 0, phprs_r(rp), "%s", msg);
 }
 
 static void api_log_server(int level, const char *msg)
@@ -442,14 +779,14 @@ static const char *api_module_name(int idx)
 
 static int api_dir_count(void *rp)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     phprs_dir_conf *c = ap_get_module_config(r->per_dir_config, &php_module);
     return c ? c->entries->nelts : 0;
 }
 
 static void api_dir_entry(void *rp, int idx, const char **name, const char **value, int *status, int *htaccess)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     phprs_dir_conf *c = ap_get_module_config(r->per_dir_config, &php_module);
     phprs_dir_entry *e = (phprs_dir_entry *)c->entries->elts;
     *name = e[idx].name;
@@ -460,16 +797,20 @@ static void api_dir_entry(void *rp, int idx, const char **name, const char **val
 
 static void *api_sub_lookup(void *rp, const char *uri)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     return ap_sub_req_lookup_uri(uri, r, r->output_filters);
+}
+
+/* Ensure that the ap_r* layer for the main request is flushed, to work
+ * around https://bz.apache.org/bugzilla/show_bug.cgi?id=17629 */
+static int api_sub_flush(void *rr)
+{
+    return ap_rflush(((request_rec *)rr)->main) < 0 ? -1 : 0;
 }
 
 static int api_sub_run(void *rr)
 {
-    request_rec *sub = rr;
-    /* Work around https://bz.apache.org/bugzilla/show_bug.cgi?id=17629 */
-    ap_rflush(sub->main);
-    return ap_run_sub_req(sub);
+    return ap_run_sub_req((request_rec *)rr);
 }
 
 static void api_sub_destroy(void *rr)
@@ -479,14 +820,14 @@ static void api_sub_destroy(void *rr)
 
 static void api_set_last_modified(void *rp)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     ap_update_mtime(r, r->finfo.mtime);
     ap_set_last_modified(r);
 }
 
 static void *api_top_request(void *rp)
 {
-    request_rec *r = rp;
+    request_rec *r = phprs_r(rp);
     while (r->prev) {
         r = r->prev;
     }
@@ -495,7 +836,7 @@ static void *api_top_request(void *rp)
 
 static void *api_main_request(void *rp)
 {
-    return ((request_rec *)rp)->main;
+    return phprs_r(rp)->main;
 }
 
 static const phprs_api phprs_api_table = {
@@ -513,7 +854,6 @@ static const phprs_api phprs_api_table = {
     api_set_content_length,
     api_write,
     api_flush,
-    api_body_setup,
     api_body_read,
     api_log_request,
     api_log_server,
@@ -528,6 +868,12 @@ static const phprs_api phprs_api_table = {
     api_set_last_modified,
     api_top_request,
     api_main_request,
+    api_request_begin,
+    api_request_state,
+    api_request_interrupted,
+    api_set_bailout,
+    api_take_bailout,
+    api_sub_flush,
 };
 
 /* ---- hooks ---- */
@@ -578,16 +924,53 @@ static void php_child_init(apr_pool_t *pchild, server_rec *s)
 
 static int php_handler(request_rec *r)
 {
+    php_struct *ctx = php_apache_active_request;
+    int status;
+
+    if (ctx) {
+        request_rec *parent_req;
+
+        if (!php_apache_is_php_handler(r)
+                && (!r->handler || strcmp(r->handler, "text/html")
+                    || !(r->finfo.protection & APR_UEXECUTE))) {
+            return DECLINED;
+        }
+        /* (The state is PHPRS_STATE_ENDED once the executor is not active.) */
+        if (php_apache_request_interrupted(ctx) || ctx->bailout
+                || ctx->state != PHPRS_STATE_RUNNING
+                || !php_apache_is_include(r, ctx)) {
+            return php_apache_defer_request(r, ctx);
+        }
+        /* An include of the running script: PHP serves `r` until it is done. */
+        parent_req = ctx->r;
+        ctx->r = r;
+        status = phprust_handler(r, 1);
+        ctx->r = parent_req;
+        return status;
+    }
+
     if (!r->handler) {
         return DECLINED;
     }
-    return phprust_handler(r);
+    status = phprust_handler(r, 0);
+    ctx = php_apache_active_request;
+    if (ctx) {
+        /* A PHP request ran on `r` (api_request_begin). */
+        return php_apache_request_end(r, ctx, status);
+    }
+    return status;
 }
 
 static void php_register_hooks(apr_pool_t *p)
 {
     (void)p;
     phprust_set_api(&phprs_api_table);
+    php_response_filter_handle = ap_register_output_filter(
+        "PHP_RESPONSE", php_apache_response_filter, NULL, AP_FTYPE_PROTOCOL + 1);
+    php_deferred_request_filter_handle = ap_register_output_filter(
+        "PHP_DEFERRED_REQUEST", php_deferred_request_filter, NULL, AP_FTYPE_RESOURCE - 1);
+    php_request_error_filter_handle = ap_register_output_filter(
+        "PHP_REQUEST_ERROR", php_apache_request_error_filter, NULL, AP_FTYPE_RESOURCE - 1);
     ap_hook_pre_config(php_pre_config, NULL, NULL, APR_HOOK_MIDDLE);
     ap_hook_post_config(php_post_config, NULL, NULL, APR_HOOK_MIDDLE);
     ap_hook_child_init(php_child_init, NULL, NULL, APR_HOOK_MIDDLE);

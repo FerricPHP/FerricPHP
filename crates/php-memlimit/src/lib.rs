@@ -305,5 +305,44 @@ pub fn collect_at_request_end() {
     current().collect_at_request_end();
 }
 
+// ---- Hard-exit temporary file tracking (GHSA-626f-5vcj-8h2p / CVE-2024-8928) ----
+
+static TRACKED_TEMP_FILES: std::sync::Mutex<Vec<std::ffi::CString>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Registers a temporary file (uploaded file or `php://temp` spill file) so it
+/// is unlinked before `_exit()` on a hard memory limit or hard timeout
+/// (`PHP_TMP_FILE_TRACK` / `zend_on_hard_exit`).
+pub fn track_temp_file(path: &[u8]) {
+    if let Ok(cstr) = std::ffi::CString::new(path) {
+        if let Ok(mut list) = TRACKED_TEMP_FILES.lock() {
+            list.push(cstr);
+        }
+    }
+}
+
+/// Unregisters a temporary file once it has been unlinked or moved (e.g. via
+/// `move_uploaded_file()` or normal stream close).
+pub fn untrack_temp_file(path: &[u8]) {
+    if let Ok(mut list) = TRACKED_TEMP_FILES.lock() {
+        if let Some(pos) = list.iter().rposition(|p| p.as_bytes() == path) {
+            list.swap_remove(pos);
+        }
+    }
+}
+
+/// Unlinks every tracked temporary file without allocating. Safe to call right
+/// before `libc::_exit()` on hard memory limit or hard timeout.
+pub fn cleanup_tracked_temp_files() {
+    if let Ok(list) = TRACKED_TEMP_FILES.try_lock() {
+        for p in list.iter() {
+            // SAFETY: `p` is a NUL-terminated path registered by `track_temp_file`.
+            unsafe {
+                libc::unlink(p.as_ptr());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

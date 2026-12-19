@@ -9,6 +9,7 @@
 //! [`SdlType`]s, encoders, elements, groups and attributes, then resolves
 //! references in a second pass (`schema_pass2`).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use php_runtime::numeric::{is_numeric_string_ex, Number};
@@ -1549,12 +1550,16 @@ impl LoadCtx<'_> {
 
     /// `schema_pass2`.
     pub fn schema_pass2(&mut self) -> SoapResult<()> {
+        self.fixup_in_progress.clear();
+        self.type_depths.clear();
+        self.fixup_depth = 0;
         if let Some(mut attrs) = self.attributes.take() {
             // The fixup of a global attribute reads the other global
             // attributes: run it against a snapshot.
             let snapshot = attrs.clone();
             for a in attrs.values_mut() {
-                Self::attribute_fixup_with(&snapshot, a);
+                let mut seen = HashSet::new();
+                Self::attribute_fixup_with(&snapshot, a, &mut seen)?;
             }
             self.attributes = Some(attrs);
         }
@@ -1593,14 +1598,35 @@ impl LoadCtx<'_> {
         Ok(())
     }
 
+    fn check_fixup_depth(depth: usize) -> SoapResult<()> {
+        if depth > SOAP_MAX_XML_DEPTH {
+            bail!("Parsing Schema: nesting level too deep");
+        }
+        Ok(())
+    }
+
     /// `schema_attribute_fixup` against the global attribute table.
-    fn attribute_fixup_with(globals: &ZHash<SdlAttribute>, attr: &mut SdlAttribute) {
+    /// Rejects self-referential / cyclic `ref` chains (GHSA-m3cq-rxj5-32q9,
+    /// CVE-2026-151055).
+    fn attribute_fixup_with(
+        globals: &ZHash<SdlAttribute>,
+        attr: &mut SdlAttribute,
+        in_progress: &mut HashSet<String>,
+    ) -> SoapResult<()> {
         let Some(r) = attr.ref_.clone() else {
-            return;
+            return Ok(());
         };
-        if let Some(tmp) = find_by_ref(globals, &r) {
+        if let Some((found_key, tmp)) = find_by_ref_key(globals, &r) {
+            if in_progress.contains(found_key) {
+                bail!("Parsing Schema: recursive attribute 'ref' attribute '{r}'");
+            }
+            Self::check_fixup_depth(in_progress.len() + 1)?;
+            let found_key = found_key.to_owned();
+            in_progress.insert(found_key.clone());
             let mut tmp = tmp.clone();
-            Self::attribute_fixup_with(globals, &mut tmp);
+            let res = Self::attribute_fixup_with(globals, &mut tmp, in_progress);
+            in_progress.remove(&found_key);
+            res?;
             if attr.name.is_none() {
                 attr.name.clone_from(&tmp.name);
             }
@@ -1631,6 +1657,7 @@ impl LoadCtx<'_> {
             });
         }
         attr.ref_ = None;
+        Ok(())
     }
 
     fn global_attributes(&self) -> ZHash<SdlAttribute> {
@@ -1638,147 +1665,31 @@ impl LoadCtx<'_> {
     }
 
     /// `schema_attributegroup_fixup`: copies the attributes of the referenced
-    /// group into `out`.
+    /// group into `out` (with depth cap for GHSA-2j6r-mvv5-p6pf /
+    /// CVE-2026-151056).
     fn attribute_group_fixup(
         &mut self,
         ref_: &str,
         out: &mut Vec<(String, SdlAttribute)>,
     ) -> SoapResult<()> {
-        let Some(groups) = self.attribute_groups.as_ref() else {
-            return Ok(());
-        };
-        let Some(&tmp) = find_by_ref(groups, ref_) else {
-            return Ok(());
-        };
-        if self.fixup_in_progress.contains(&tmp) {
-            bail!("Parsing Schema: recursive attributeGroup 'ref' attribute '{ref_}'");
-        }
-        self.fixup_in_progress.insert(tmp);
-        let globals = self.global_attributes();
-        let mut pos = 0;
-        loop {
-            let entry = self.sdl.ty(tmp).attributes.as_ref().and_then(|a| {
-                // next live slot at or after pos
-                (pos..a.slots()).find_map(|p| a.slot(p).map(|(k, v)| (p, k.clone(), v.clone())))
-            });
-            let Some((p, key, mut a)) = entry else {
-                break;
+        self.fixup_depth += 1;
+        let res = (|| -> SoapResult<()> {
+            Self::check_fixup_depth(self.fixup_depth)?;
+            let Some(groups) = self.attribute_groups.as_ref() else {
+                return Ok(());
             };
-            pos = p + 1;
-            match key {
-                ZKey::Str(k) => {
-                    Self::attribute_fixup_with(&globals, &mut a);
-                    if let Some(slot) = self
-                        .sdl
-                        .ty_mut(tmp)
-                        .attributes
-                        .as_mut()
-                        .and_then(|t| t.get_mut(&k))
-                    {
-                        slot.clone_from(&a);
-                    }
-                    out.push((k, a));
-                }
-                ZKey::Int(i) => {
-                    if let Some(r) = a.ref_.clone() {
-                        self.attribute_group_fixup(&r, out)?;
-                    }
-                    if let Some(t) = self.sdl.ty_mut(tmp).attributes.as_mut() {
-                        t.remove(&ZKey::Int(i));
-                    }
-                }
+            let Some(&tmp) = find_by_ref(groups, ref_) else {
+                return Ok(());
+            };
+            if self.fixup_in_progress.contains(&tmp) {
+                bail!("Parsing Schema: recursive attributeGroup 'ref' attribute '{ref_}'");
             }
-        }
-        self.fixup_in_progress.remove(&tmp);
-        Ok(())
-    }
-
-    /// `schema_content_model_fixup`.
-    fn model_fixup(&mut self, model: &mut Model) -> SoapResult<()> {
-        match &mut model.kind {
-            ModelKind::GroupRef(r) => {
-                let r = r.clone();
-                let Some(tmp) = self.sdl.groups.as_ref().and_then(|g| g.get(&r)).copied() else {
-                    bail!("Parsing Schema: unresolved group 'ref' attribute '{r}'");
-                };
-                if self.fixup_in_progress.contains(&tmp) {
-                    bail!("Parsing Schema: recursive group 'ref' attribute '{r}'");
-                }
-                self.type_fixup(tmp)?;
-                model.kind = ModelKind::Group(tmp);
-            }
-            ModelKind::Choice(_) | ModelKind::Sequence(_) | ModelKind::All(_) => {
-                if let ModelKind::Choice(content) = &mut model.kind {
-                    if model.max_occurs != 1 {
-                        for m in content.iter_mut() {
-                            m.min_occurs = 0;
-                            m.max_occurs = model.max_occurs;
-                        }
-                        let content = std::mem::take(content);
-                        model.kind = ModelKind::All(content);
-                        model.min_occurs = 1;
-                        model.max_occurs = 1;
-                    }
-                }
-                if let Some(content) = model.content_mut() {
-                    for m in content.iter_mut() {
-                        self.model_fixup(m)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    /// `schema_type_fixup`.
-    fn type_fixup(&mut self, t: TypeId) -> SoapResult<()> {
-        self.fixup_in_progress.insert(t);
-        if let Some(r) = self.sdl.ty(t).ref_.clone() {
-            if let Some(elements) = self.sdl.elements.as_ref() {
-                if let Some(&tmp) = find_by_ref(elements, &r) {
-                    let src = self.sdl.ty(tmp).clone();
-                    let ty = self.sdl.ty_mut(t);
-                    ty.kind = src.kind;
-                    ty.encode = src.encode;
-                    if src.nillable {
-                        ty.nillable = true;
-                    }
-                    if src.fixed.is_some() {
-                        ty.fixed = src.fixed;
-                    }
-                    if src.def.is_some() {
-                        ty.def = src.def;
-                    }
-                    ty.form = src.form;
-                } else if r == format!("{XSD_NAMESPACE}:schema") {
-                    self.sdl.ty_mut(t).encode = Some(conv(XSD_ANYXML));
-                } else {
-                    bail!("Parsing Schema: unresolved element 'ref' attribute '{r}'");
-                }
-            }
-            self.sdl.ty_mut(t).ref_ = None;
-        }
-        let elements: Vec<TypeId> = self
-            .sdl
-            .ty(t)
-            .elements
-            .as_ref()
-            .map(|e| e.values().copied().collect())
-            .unwrap_or_default();
-        for e in elements {
-            self.type_fixup(e)?;
-        }
-        if let Some(mut model) = self.sdl.ty_mut(t).model.take() {
-            let r = self.model_fixup(&mut model);
-            self.sdl.ty_mut(t).model = Some(model);
-            r?;
-        }
-        if self.sdl.ty(t).attributes.is_some() {
+            self.fixup_in_progress.insert(tmp);
             let globals = self.global_attributes();
             let mut pos = 0;
             loop {
-                let entry = self.sdl.ty(t).attributes.as_ref().and_then(|a| {
+                let entry = self.sdl.ty(tmp).attributes.as_ref().and_then(|a| {
+                    // next live slot at or after pos
                     (pos..a.slots()).find_map(|p| a.slot(p).map(|(k, v)| (p, k.clone(), v.clone())))
                 });
                 let Some((p, key, mut a)) = entry else {
@@ -1787,41 +1698,202 @@ impl LoadCtx<'_> {
                 pos = p + 1;
                 match key {
                     ZKey::Str(k) => {
-                        Self::attribute_fixup_with(&globals, &mut a);
+                        let mut seen = HashSet::new();
+                        Self::attribute_fixup_with(&globals, &mut a, &mut seen)?;
                         if let Some(slot) = self
                             .sdl
-                            .ty_mut(t)
+                            .ty_mut(tmp)
                             .attributes
                             .as_mut()
-                            .and_then(|tb| tb.get_mut(&k))
+                            .and_then(|t| t.get_mut(&k))
                         {
-                            *slot = a;
+                            slot.clone_from(&a);
                         }
+                        out.push((k, a));
                     }
                     ZKey::Int(i) => {
-                        let mut copied = Vec::new();
                         if let Some(r) = a.ref_.clone() {
-                            self.attribute_group_fixup(&r, &mut copied)?;
+                            self.attribute_group_fixup(&r, out)?;
                         }
-                        if let Some(tb) = self.sdl.ty_mut(t).attributes.as_mut() {
-                            for (k, v) in copied {
-                                tb.add(&k, v);
-                            }
-                            tb.remove(&ZKey::Int(i));
+                        if let Some(t) = self.sdl.ty_mut(tmp).attributes.as_mut() {
+                            t.remove(&ZKey::Int(i));
                         }
                     }
                 }
             }
-        }
-        self.fixup_in_progress.remove(&t);
-        Ok(())
+            self.fixup_in_progress.remove(&tmp);
+            Ok(())
+        })();
+        self.fixup_depth -= 1;
+        res
+    }
+
+    /// `schema_content_model_fixup` (returns model nesting depth for
+    /// GHSA-2j6r-mvv5-p6pf / CVE-2026-151056).
+    fn model_fixup(&mut self, model: &mut Model) -> SoapResult<usize> {
+        self.fixup_depth += 1;
+        let res = (|| -> SoapResult<usize> {
+            Self::check_fixup_depth(self.fixup_depth)?;
+            let mut depth = 0usize;
+            match &mut model.kind {
+                ModelKind::GroupRef(r) => {
+                    let r = r.clone();
+                    let Some(tmp) = self.sdl.groups.as_ref().and_then(|g| g.get(&r)).copied()
+                    else {
+                        bail!("Parsing Schema: unresolved group 'ref' attribute '{r}'");
+                    };
+                    if self.fixup_in_progress.contains(&tmp) {
+                        bail!("Parsing Schema: recursive group 'ref' attribute '{r}'");
+                    }
+                    self.type_fixup(tmp)?;
+                    model.kind = ModelKind::Group(tmp);
+                    depth = self.type_depths.get(&tmp).copied().unwrap_or(0);
+                }
+                ModelKind::Group(tmp) => {
+                    depth = self.type_depths.get(tmp).copied().unwrap_or(0);
+                }
+                ModelKind::Choice(_) | ModelKind::Sequence(_) | ModelKind::All(_) => {
+                    if let ModelKind::Choice(content) = &mut model.kind {
+                        if model.max_occurs != 1 {
+                            for m in content.iter_mut() {
+                                m.min_occurs = 0;
+                                m.max_occurs = model.max_occurs;
+                            }
+                            let content = std::mem::take(content);
+                            model.kind = ModelKind::All(content);
+                            model.min_occurs = 1;
+                            model.max_occurs = 1;
+                        }
+                    }
+                    if let Some(content) = model.content_mut() {
+                        for m in content.iter_mut() {
+                            let tmp_depth = self.model_fixup(m)?;
+                            depth = depth.max(tmp_depth);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            depth += 1;
+            Self::check_fixup_depth(depth)?;
+            Ok(depth)
+        })();
+        self.fixup_depth -= 1;
+        res
+    }
+
+    /// `schema_type_fixup`.
+    fn type_fixup(&mut self, t: TypeId) -> SoapResult<()> {
+        self.fixup_depth += 1;
+        let res = (|| -> SoapResult<()> {
+            Self::check_fixup_depth(self.fixup_depth)?;
+            self.fixup_in_progress.insert(t);
+            if let Some(r) = self.sdl.ty(t).ref_.clone() {
+                if let Some(elements) = self.sdl.elements.as_ref() {
+                    if let Some(&tmp) = find_by_ref(elements, &r) {
+                        let src = self.sdl.ty(tmp).clone();
+                        let ty = self.sdl.ty_mut(t);
+                        ty.kind = src.kind;
+                        ty.encode = src.encode;
+                        if src.nillable {
+                            ty.nillable = true;
+                        }
+                        if src.fixed.is_some() {
+                            ty.fixed = src.fixed;
+                        }
+                        if src.def.is_some() {
+                            ty.def = src.def;
+                        }
+                        ty.form = src.form;
+                    } else if r == format!("{XSD_NAMESPACE}:schema") {
+                        self.sdl.ty_mut(t).encode = Some(conv(XSD_ANYXML));
+                    } else {
+                        bail!("Parsing Schema: unresolved element 'ref' attribute '{r}'");
+                    }
+                }
+                self.sdl.ty_mut(t).ref_ = None;
+            }
+            let elements: Vec<TypeId> = self
+                .sdl
+                .ty(t)
+                .elements
+                .as_ref()
+                .map(|e| e.values().copied().collect())
+                .unwrap_or_default();
+            for e in elements {
+                self.type_fixup(e)?;
+            }
+            if let Some(mut model) = self.sdl.ty_mut(t).model.take() {
+                let r = self.model_fixup(&mut model);
+                self.sdl.ty_mut(t).model = Some(model);
+                let d = r?;
+                self.type_depths.insert(t, d);
+            }
+            if self.sdl.ty(t).attributes.is_some() {
+                let globals = self.global_attributes();
+                let mut pos = 0;
+                loop {
+                    let entry = self.sdl.ty(t).attributes.as_ref().and_then(|a| {
+                        (pos..a.slots())
+                            .find_map(|p| a.slot(p).map(|(k, v)| (p, k.clone(), v.clone())))
+                    });
+                    let Some((p, key, mut a)) = entry else {
+                        break;
+                    };
+                    pos = p + 1;
+                    match key {
+                        ZKey::Str(k) => {
+                            let mut seen = HashSet::new();
+                            Self::attribute_fixup_with(&globals, &mut a, &mut seen)?;
+                            if let Some(slot) = self
+                                .sdl
+                                .ty_mut(t)
+                                .attributes
+                                .as_mut()
+                                .and_then(|tb| tb.get_mut(&k))
+                            {
+                                *slot = a;
+                            }
+                        }
+                        ZKey::Int(i) => {
+                            let mut copied = Vec::new();
+                            if let Some(r) = a.ref_.clone() {
+                                self.attribute_group_fixup(&r, &mut copied)?;
+                            }
+                            if let Some(tb) = self.sdl.ty_mut(t).attributes.as_mut() {
+                                for (k, v) in copied {
+                                    tb.add(&k, v);
+                                }
+                                tb.remove(&ZKey::Int(i));
+                            }
+                        }
+                    }
+                }
+            }
+            self.fixup_in_progress.remove(&t);
+            Ok(())
+        })();
+        self.fixup_depth -= 1;
+        res
     }
 }
 
 /// `schema_find_by_ref`: exact key, then the `:local` suffix.
 fn find_by_ref<'a, V>(ht: &'a ZHash<V>, r: &str) -> Option<&'a V> {
-    ht.get(r)
-        .or_else(|| r.rfind(':').and_then(|p| ht.get(&r[p..])))
+    find_by_ref_key(ht, r).map(|(_, v)| v)
+}
+
+fn find_by_ref_key<'a, 'b, V>(ht: &'a ZHash<V>, r: &'b str) -> Option<(&'b str, &'a V)> {
+    if let Some(v) = ht.get(r) {
+        return Some((r, v));
+    }
+    if let Some(p) = r.rfind(':') {
+        let suffix = &r[p..];
+        if let Some(v) = ht.get(suffix) {
+            return Some((suffix, v));
+        }
+    }
+    None
 }
 
 /// `schema_restriction_var_int`.

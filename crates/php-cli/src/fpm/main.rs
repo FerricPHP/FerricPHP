@@ -1458,11 +1458,14 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
             locked: ini.locked.clone(),
             log: Some(log_message),
         };
-        let _ = request::fastcgi_request(&ini.cfg, &settings, logging, params, &c, &hooks);
+        let done = request::fastcgi_request(&ini.cfg, &settings, logging, params, &c, &hooks);
         REQUEST.with(|r| *r.borrow_mut() = None);
         SLOW.with(|s| *s.borrow_mut() = None);
         // `fpm_stdio_flush_child()`: the master ends the line it relays.
         os::write_all(libc::STDERR_FILENO, b"\0fscf\0");
+        if done.startup_failed {
+            return master::EXIT_SOFTWARE;
+        }
         requests += 1;
         // `EG_FLAGS_IN_SHUTDOWN` stays set until the next request starts.
         ini.probe.in_shutdown = true;
