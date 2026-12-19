@@ -1,5 +1,19 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/standard/crypt_sha256.c. Similarity metric to original: 46%
+//   SHA256-based Unix crypt implementation.
+//   Released into the Public Domain by Ulrich Drepper <drepper@redhat.com>.
+//   (ext/standard/crypt_sha512.c)
+//   SHA512-based Unix crypt implementation.
+//   Released into the Public Domain by Ulrich Drepper <drepper@redhat.com>.
+//   (ext/standard/php_crypt_r.c)
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Pierre Alain Joye  <pajoye@php.net
+//   License for the Unix md5crypt implementation (md5_crypt):
+//   "THE BEER-WARE LICENSE" (Revision 42):
+//   <phk@login.dknet.dk> wrote this file.  As long as you retain this notice you
+//   can do whatever you want with this stuff. If we meet some day, and you think
+//   this stuff is worth it, you can buy me a beer in return.   Poul-Henning Kamp
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause AND Beerware
 //! Ulrich Drepper's SHA-256/SHA-512 crypt (`$5$`, `$6$`), ported from
 //! `ext/standard/crypt_sha256.c` / `crypt_sha512.c`, and the FreeBSD MD5
 //! crypt (`$1$`) of `ext/standard/php_crypt_r.c`.

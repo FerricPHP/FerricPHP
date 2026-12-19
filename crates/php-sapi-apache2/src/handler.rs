@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src sapi/apache2handler/sapi_apache2.c. Similarity metric to original: 12%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Sascha Schumann <sascha@schumann.cx>
+//            Parts based on Apache 1.3 SAPI module by
+//            Rasmus Lerdorf and Zeev Suraski
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The content handler on the httpd side (`php_handler()`): request
 //! filtering, the per-process request lock, the request thread, the
 //! `max_execution_time` watchdog and the error-log capture.

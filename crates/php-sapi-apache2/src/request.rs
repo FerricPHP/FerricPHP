@@ -1,5 +1,14 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src sapi/apache2handler/sapi_apache2.c, main/SAPI.c, main/main.c.
+//   Copyright © The PHP Group and Contributors.
+//   (sapi/apache2handler/sapi_apache2.c) Authors: Sascha Schumann <sascha@schumann.cx>
+//            Parts based on Apache 1.3 SAPI module by
+//            Rasmus Lerdorf and Zeev Suraski
+//   (main/SAPI.c) Original design: Shane Caraveo <shane@caraveo.com>
+//            Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>
+//   (main/main.c) Authors: Andi Gutmans <andi@php.net>, Rasmus Lerdorf <rasmus@lerdorf.on.ca>,
+//            Zeev Suraski <zeev@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! One PHP request: the state shared between the VM, the SAPI functions and
 //! the output writer ([`RequestCtx`]), and the request lifecycle
 //! ([`run`]) — `php_apache_request_ctor()`, `php_request_startup()`,

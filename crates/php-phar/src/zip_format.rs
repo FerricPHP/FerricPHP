@@ -1,5 +1,13 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/phar/zip.c. Similarity metric to original: 40%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Gregory Beaver <cellog@php.net>
+//   phar_zip_d2u_time() there (d2u_time() here; BSD-3-Clause, text in
+//   LICENSES/php-src-README.REDIST.BINS.txt, 15) is
+//   extracted from libzip
+//   zip_dirent.c -- read directory entry (local or central), clean dirent
+//   Copyright (C) 1999, 2003, 2004, 2005 Dieter Baron and Thomas Klausner
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Zip-based archives (`zip.c`): PHP's own zip reader (end of central
 //! directory search, central directory, local header checks, extra fields,
 //! the `.phar/*` magic files) and writer.

@@ -1,4 +1,4 @@
-// Derived from php-src ext/standard/file.c. Similarity metric to original: 16%
+// Derived from php-src ext/standard/file.c. Similarity metric to original: 15%
 //   Copyright © The PHP Group and Contributors.
 //   Authors: Rasmus Lerdorf <rasmus@php.net>
 //            Stig Bakken <ssb@php.net>

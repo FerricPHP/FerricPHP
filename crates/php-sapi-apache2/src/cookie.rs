@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/standard/head.c. Similarity metric to original: 13%
+//   Copyright © The PHP Group and Contributors.
+//   Author: Rasmus Lerdorf <rasmus@lerdorf.on.ca>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `setcookie()` / `setrawcookie()` header formatting (`php_setcookie()`
 //! in `ext/standard/head.c`).
 

@@ -4,6 +4,9 @@ buzzs-rust-php-project ports php-src to Rust. Its files are derived from
 php-src and from libraries that php-src bundles. This file lists where each
 part comes from, who holds the copyright, and which license covers it. The
 license texts are in [LICENSES/](LICENSES/), copied unchanged from php-src.
+Two of them are the header comment of the C file that carries the text in
+php-src: `php_glob-BSD-3-Clause.txt` (`main/php_glob.c`) and
+`sdncal-Scott-E-Lee.txt` (`ext/calendar/gregor.c`).
 
 The repository's own [LICENSE](LICENSE) (BSD-3-Clause) covers the port
 **only where the upstream license allows it**. Code derived from the
@@ -48,12 +51,24 @@ ports are listed here.
 | uuencode (`ext/standard/uuencode.c`) | © 1983, 1993 The Regents of the University of California | BSD-4-Clause (UC) | README.REDIST.BINS §9 | `php-stdstr` |
 | snprintf / spprintf (`main/snprintf.c`, `main/spprintf.c`) | © 2002, 2006 Todd C. Miller; © 1995–1998 The Apache Group | ISC; Apache-1.0 | README.REDIST.BINS §10 | `php-support` |
 | phar tar code (`ext/phar/tar.c`) | © 2003–2009 Tim Kientzle | BSD-2-Clause | README.REDIST.BINS §14 | `php-phar` |
+| phar zip code (`phar_zip_d2u_time()` in `ext/phar/zip.c`, from libzip) | © 1999, 2003–2005 Dieter Baron and Thomas Klausner | BSD-3-Clause | README.REDIST.BINS §15 | `php-phar` |
+| FPM (`sapi/fpm`) | © 2004–2009 Andrei Nigmatulin | BSD-2-Clause | [fpm-BSD-2-Clause.txt](LICENSES/fpm-BSD-2-Clause.txt) | `php-cli` (`src/fpm`) |
+| sdncal calendar conversions (`ext/calendar/{gregor,julian,jewish,french,dow}.c`) | © 1993–1995 Scott E. Lee | its own permission notice (`LicenseRef-sdncal`) | [sdncal-Scott-E-Lee.txt](LICENSES/sdncal-Scott-E-Lee.txt) | `php-calendar` |
+| glob (`main/php_glob.c`) | © 1989, 1993 The Regents of the University of California | BSD-3-Clause | [php_glob-BSD-3-Clause.txt](LICENSES/php_glob-BSD-3-Clause.txt) | `php-streams` |
+| ucdata (in `ext/mbstring/php_unicode.c`) | © 2001 Computing Research Labs, New Mexico State University | MIT | the notice in `crates/php-mbstring/src/unicode.rs` | `php-mbstring` |
+| SHA-crypt (`ext/standard/crypt_sha256.c`, `crypt_sha512.c`) | Ulrich Drepper | public domain | — | `php-stdmisc` |
+| md5crypt (in `ext/standard/php_crypt_r.c`) | Poul-Henning Kamp | Beerware | the notice in `crates/php-stdmisc/src/crypt/shacrypt.rs` | `php-stdmisc` |
 
 Notes:
 
 - **LGPL-2.1 (libmbfl, libbcmath).** Code derived from LGPL-2.1 code can
   only be distributed under the LGPL-2.1 (or the GPL). The BSD-3-Clause
   grant in [LICENSE](LICENSE) does not cover those crates.
+- **Notices that must stay in the source (sdncal, md5crypt, ucdata).** Their
+  terms are a permission notice to keep, so the ported Rust files carry the
+  notice itself in their header. `LicenseRef-sdncal` is the SPDX name those
+  headers give Scott E. Lee's notice, which has no identifier on the SPDX
+  list.
 - **zlib (strnatcmp).** Altered versions must be marked plainly as altered.
   The Rust port is one, and it is not the original software.
 - **BSD-4-Clause (uuencode) and Apache-1.0 (spprintf)** come with

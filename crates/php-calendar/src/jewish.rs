@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/calendar/jewish.c. Similarity metric to original: 47%
+//   Copyright 1993-1995, Scott E. Lee, all rights reserved.
+//   Permission granted to use, copy, modify, distribute and sell so long as
+//   the above copyright and this permission statement are retained in all
+//   copies.  THERE IS NO WARRANTY - USE AT YOUR OWN RISK.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: LicenseRef-sdncal
 //! Jewish calendar conversions (port of `jewish.c`).
 //!
 //! The C implementation mixes `int` and `zend_long` arithmetic; where an `int`

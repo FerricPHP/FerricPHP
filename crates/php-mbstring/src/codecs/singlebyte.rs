@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/mbstring/libmbfl/filters/mbfilter_singlebyte.c. Similarity metric to original: 60%
+//   Copyright © The PHP Group and Contributors.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! ASCII, ISO-8859-*, Windows-125x, CP866, CP850, KOI8-*, ArmSCII-8.
 //!
 //! Ref: `libmbfl/filters/mbfilter_singlebyte.c`.

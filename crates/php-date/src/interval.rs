@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/date/lib/interval.c. Similarity metric to original: 53%
+//   Copyright (c) 2015-2019 Derick Rethans
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: MIT
 //! Date arithmetic with intervals: `DateTime::diff()`, `add()` and `sub()`
 //! (port of timelib's `interval.c`).
 

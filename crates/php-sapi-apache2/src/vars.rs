@@ -1,5 +1,13 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src main/php_variables.c, main/SAPI.c, sapi/apache2handler/sapi_apache2.c.
+//   Copyright © The PHP Group and Contributors.
+//   (main/php_variables.c) Authors: Rasmus Lerdorf <rasmus@lerdorf.on.ca>, Zeev Suraski <zeev@php.net>
+//   (main/SAPI.c) Original design: Shane Caraveo <shane@caraveo.com>
+//            Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>
+//   (sapi/apache2handler/sapi_apache2.c) Authors: Sascha Schumann <sascha@schumann.cx>
+//            Parts based on Apache 1.3 SAPI module by
+//            Rasmus Lerdorf and Zeev Suraski
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Request variables: `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`,
 //! `$_SERVER`, `$_ENV` and `$_REQUEST` (`php_hash_environment()`,
 //! `php_apache_sapi_register_variables()`, `sapi_read_post_data()` and the

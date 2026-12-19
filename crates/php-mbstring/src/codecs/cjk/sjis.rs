@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/mbstring/libmbfl/filters/mbfilter_cjk.c. Similarity metric to original: 38%
+//   "streamable kanji code filter and converter"
+//   Copyright (c) 1998-2002 HappySize, Inc. All rights reserved.
+//   (libmbfl's notice: mbfilter_cjk.c has none of its own. mbfilter_sjis.c carried this one
+//   before php-src merged the CJK filters into mbfilter_cjk.c.)
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: LGPL-2.1-only
 //! Shift-JIS family: `SJIS`, `SJIS-mac`, `SJIS-Mobile#*`, `CP932`, `SJIS-win`.
 //!
 //! Ref: `libmbfl/filters/mbfilter_cjk.c` ("SJIS variants").

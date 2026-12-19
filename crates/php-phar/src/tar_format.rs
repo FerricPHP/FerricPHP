@@ -1,5 +1,14 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/phar/tar.c. Similarity metric to original: 46%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Dmitry Stogov <dmitry@php.net>
+//            Gregory Beaver <cellog@php.net>
+//   phar_tar_octal() there (tar_octal() here; BSD-2-Clause, text in
+//   LICENSES/php-src-README.REDIST.BINS.txt, 14) is
+//   adapted from format_octal() in libarchive
+//   Copyright (c) 2003-2009 Tim Kientzle
+//   All rights reserved.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! Tar-based archives (`tar.c`): ustar/old-style reading with pax header
 //! skipping, `././@LongLink` names, magic `.phar/*` files, and PHP's own
 //! ustar writer.

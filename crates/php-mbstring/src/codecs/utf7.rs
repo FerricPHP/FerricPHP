@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/mbstring/libmbfl/filters/mbfilter_utf7.c. Similarity metric to original: 49%
+//   "streamable kanji code filter and converter"
+//   Copyright (c) 1998-2002 HappySize, Inc. All rights reserved.
+//   The source code included in this file was separated from mbfilter.c
+//   by moriyoshi koizumi <moriyoshi@php.net> on 4 dec 2002.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: LGPL-2.1-only
 //! `UTF-7` (RFC 2152).
 //!
 //! Ref: `libmbfl/filters/mbfilter_utf7.c`, `libmbfl/filters/utf7_helper.h`.

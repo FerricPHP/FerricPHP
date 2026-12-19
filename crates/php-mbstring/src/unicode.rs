@@ -1,5 +1,18 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/mbstring/php_unicode.c. Similarity metric to original: 46%
+//   Copyright © The PHP Group and Contributors.
+//   Author: Wez Furlong (wez@thebrainroom.com)
+//   Based on code from ucdata-2.5, which has the following Copyright:
+//   Copyright 2001 Computing Research Labs, New Mexico State University
+//   Permission is hereby granted, free of charge, to any person obtaining a
+//   copy of this software and associated documentation files (the "Software"),
+//   to deal in the Software without restriction, including without limitation
+//   the rights to use, copy, modify, merge, publish, distribute, sublicense,
+//   and/or sell copies of the Software, and to permit persons to whom the
+//   Software is furnished to do so, subject to the following conditions:
+//   The above copyright notice and this permission notice shall be included in
+//   all copies or substantial portions of the Software.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause AND MIT
 //! Unicode character properties and case conversion.
 //!
 //! Ref: `ext/mbstring/php_unicode.c`, `php_unicode.h`, `unicode_data.h`.

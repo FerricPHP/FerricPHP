@@ -1,4 +1,4 @@
-// Derived from php-src ext/standard/string.c. Similarity metric to original: 17%
+// Derived from php-src ext/standard/string.c. Similarity metric to original: 16%
 //   Copyright © The PHP Group and Contributors.
 //   Authors: Rasmus Lerdorf <rasmus@php.net>
 //            Stig Sæther Bakken <ssb@php.net>

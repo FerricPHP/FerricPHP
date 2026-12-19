@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src sapi/fpm/fpm/zlog.c. Similarity metric to original: 37%
+//   (c) 2004-2007 Andrei Nigmatulin
+//   License: LICENSES/fpm-BSD-2-Clause.txt (php-src sapi/fpm/LICENSE).
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-2-Clause
 //! FPM's error log (ref: `sapi/fpm/fpm/zlog.c`): lines such as
 //! `[22-Nov-2026 13:00:00] NOTICE: fpm is running, pid 123` on standard
 //! error, the `error_log` file or syslog, cut at `log_limit` bytes.

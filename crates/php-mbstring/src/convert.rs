@@ -1,5 +1,11 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/mbstring/libmbfl/mbfl/mbfl_convert.c. Similarity metric to original: 30%
+//   "streamable kanji code filter and converter"
+//   Copyright (c) 1998-2002 HappySize, Inc. All rights reserved.
+//   The source code included in this files was separated from mbfilter.c
+//   by Moriyoshi Koizumi <moriyoshi@php.net> on 20 Dec 2002. The file
+//   mbfilter.c is included in this package .
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: LGPL-2.1-only
 //! The "fast" conversion machinery of libmbfl (`mb_convert_buf`,
 //! `mb_illegal_output`, `mb_fast_convert`).
 //!

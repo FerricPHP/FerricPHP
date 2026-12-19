@@ -6,6 +6,9 @@ and every integer scalar constant (including `sizeof`-based lengths, which are
 evaluated here) found in the listed C files is emitted as a Rust `pub static`
 (arrays) or `pub const` (scalars, as `i32`), with the C name upper-cased.
 
+Each module starts with the notice of the libmbfl file it is extracted from (libmbfl is
+LGPL-2.1; see THIRD_PARTY.md), taken from that file's own header.
+
 Usage: python3 tools/gen_cjk_tables.py [path/to/php-src]
 """
 import re
@@ -17,23 +20,64 @@ SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parents[2] / "modules" / 
 FILTERS = SRC / "ext/mbstring/libmbfl/filters"
 OUT_DIR = HERE.parent / "src/tables/cjk"
 
-# (output module, source file, doc)
+# (output module, source file, doc, similarity figure). The figure is what
+# `scripts/similarity.py pair crates/php-mbstring/src/tables/cjk/<module>.rs
+# ext/mbstring/libmbfl/filters/<source file>` prints; it counts names, not the tables' values, so
+# it only moves when a table is added, removed or renamed.
 MODULES = [
-    ("jis", "unicode_table_jis.h", "JIS X 0208 / JIS X 0212 tables"),
-    ("jis2004", "unicode_table_jis2004.h", "JIS X 0213:2004 tables"),
-    ("cp932_ext", "unicode_table_cp932_ext.h", "CP932 extension tables (NEC/IBM)"),
-    ("cp932", "cp932_table.h", "CP932 extension to EUC-JP mapping"),
-    ("big5", "unicode_table_big5.h", "Big5 tables"),
-    ("cns11643", "unicode_table_cns11643.h", "CNS 11643 tables (EUC-TW)"),
-    ("cp936", "unicode_table_cp936.h", "CP936 (GBK) tables"),
-    ("gb18030", "unicode_table_gb18030.h", "GB18030 tables"),
-    ("gb2312", "unicode_table_gb2312.h", "GB2312 tables"),
-    ("uhc", "unicode_table_uhc.h", "UHC (CP949) tables"),
-    ("emoji", "emoji2uni.h", "Japanese mobile carrier emoji tables"),
-    ("sjis_mac", "sjis_mac2uni.h", "`MacJapanese` tables"),
-    ("misc", "mbfilter_cjk.c", "Small tables defined in `mbfilter_cjk.c`"),
-    ("utf8_mobile", "mbfilter_utf8.c", "Tables for the mobile UTF-8 variants (`mbfilter_utf8.c`)"),
+    ("jis", "unicode_table_jis.h", "JIS X 0208 / JIS X 0212 tables", 97),
+    ("jis2004", "unicode_table_jis2004.h", "JIS X 0213:2004 tables", 99),
+    ("cp932_ext", "unicode_table_cp932_ext.h", "CP932 extension tables (NEC/IBM)", 95),
+    ("cp932", "cp932_table.h", "CP932 extension to EUC-JP mapping", 80),
+    ("big5", "unicode_table_big5.h", "Big5 tables", 97),
+    ("cns11643", "unicode_table_cns11643.h", "CNS 11643 tables (EUC-TW)", 97),
+    ("cp936", "unicode_table_cp936.h", "CP936 (GBK) tables", 98),
+    ("gb18030", "unicode_table_gb18030.h", "GB18030 tables", 96),
+    ("gb2312", "unicode_table_gb2312.h", "GB2312 tables", 100),
+    ("uhc", "unicode_table_uhc.h", "UHC (CP949) tables", 98),
+    ("emoji", "emoji2uni.h", "Japanese mobile carrier emoji tables", 100),
+    ("sjis_mac", "sjis_mac2uni.h", "`MacJapanese` tables", 100),
+    ("misc", "mbfilter_cjk.c", "Small tables defined in `mbfilter_cjk.c`", 19),
+    ("utf8_mobile", "mbfilter_utf8.c", "Tables for the mobile UTF-8 variants (`mbfilter_utf8.c`)", 21),
 ]
+
+# libmbfl's notice, for the files of it that carry none of their own.
+LIBMBFL_NOTICE = [
+    '"streamable kanji code filter and converter"',
+    "Copyright (c) 1998-2002 HappySize, Inc. All rights reserved.",
+]
+PLAIN_HEADER = (
+    "// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>\n"
+    "// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.\n"
+)
+
+
+def upstream_notice(fname):
+    """What the header of a libmbfl file says about where it comes from: its copyright line,
+    who wrote it, what it was separated from. The license text between them is not repeated
+    (LICENSES/LGPL-2.1.txt has it)."""
+    raw = (FILTERS / fname).read_bytes().decode("utf-8", errors="replace")
+    lead = re.match(r"\s*(?:/\*.*?\*/\s*)+", raw, re.S)
+    lines = []
+    for line in (lead.group(0) if lead else "").split("\n"):
+        lines.append(re.sub(r"^\s*(/\*+|\*+/|\*)\s?", "", line).strip())
+    notice = [l for l in lines if l.startswith(('"streamable kanji', "Copyright "))]
+    if not notice:
+        return LIBMBFL_NOTICE + [f"(libmbfl's notice: {fname} has none of its own.)"]
+    authors = next((i for i, l in enumerate(lines) if l.startswith("The author")), None)
+    if authors is not None:
+        rest = [l for l in lines[authors:] if l]
+        # "The author of this file:" with no name after it says nothing.
+        notice += [l for l in rest if not re.fullmatch(r"The authors? of this file:", l)]
+    return notice
+
+
+def upstream_header(fname, figure):
+    out = [f"// Derived from php-src ext/mbstring/libmbfl/filters/{fname}. Similarity metric to original: {figure}%\n"]
+    out += [f"//   {line}\n" for line in upstream_notice(fname)]
+    out.append("// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>\n")
+    out.append("// SPDX-License-Identifier: LGPL-2.1-only\n")
+    return out
 
 # Arrays not to emit for a module (already provided elsewhere).
 EXCLUDE = {
@@ -84,9 +128,9 @@ def fmt_val(v, rtype):
     return f"0x{v:0{width}X}"
 
 
-def gen_module(mod, fname, doc):
+def gen_module(mod, fname, doc, figure):
     text = strip_comments((FILTERS / fname).read_text(encoding="latin-1"))
-    out = [
+    out = upstream_header(fname, figure) + [
         f"//! {doc}.\n",
         f"//! GENERATED by `tools/gen_cjk_tables.py` from `libmbfl/filters/{fname}`; do not edit.\n\n",
         "#![allow(clippy::unreadable_literal, missing_docs)]\n\n",
@@ -175,13 +219,14 @@ def gen_module(mod, fname, doc):
 
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for mod, fname, doc in MODULES:
-        gen_module(mod, fname, doc)
+    for mod, fname, doc, figure in MODULES:
+        gen_module(mod, fname, doc, figure)
     lines = [
+        PLAIN_HEADER,
         "//! CJK conversion tables.\n",
         "//! GENERATED by `tools/gen_cjk_tables.py` from libmbfl's sources; do not edit.\n\n",
     ]
-    for mod in sorted(m for m, _, _ in MODULES):
+    for mod in sorted(m[0] for m in MODULES):
         lines.append(f"pub mod {mod};\n")
     (OUT_DIR / "mod.rs").write_text("".join(lines))
 

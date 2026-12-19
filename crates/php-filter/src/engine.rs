@@ -1,4 +1,4 @@
-// Derived from php-src ext/filter/filter.c. Similarity metric to original: 38%
+// Derived from php-src ext/filter/filter.c. Similarity metric to original: 37%
 //   Copyright © The PHP Group and Contributors.
 //   Authors: Rasmus Lerdorf <rasmus@php.net>
 //            Derick Rethans <derick@php.net>

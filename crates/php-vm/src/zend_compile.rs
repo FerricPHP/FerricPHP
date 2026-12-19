@@ -1,4 +1,4 @@
-// Derived from php-src Zend/zend_compile.c. Similarity metric to original: 13%
+// Derived from php-src Zend/zend_compile.c. Similarity metric to original: 40%
 //   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
 //   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Nikita Popov <nikic@php.net>
 //   (Zend/zend_partial.h) Authors: Arnaud Le Blanc <arnaud.lb@gmail.com>

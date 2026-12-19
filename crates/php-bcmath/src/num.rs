@@ -1,5 +1,13 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/bcmath/libbcmath/src/str2num.c. Similarity metric to original: 33%
+//   Copyright (C) 1991, 1992, 1993, 1994, 1997 Free Software Foundation, Inc.
+//   Copyright (C) 2000 Philip A. Nelson
+//   Also from libbcmath's init.c, num2str.c, compare.c, zero.c, nearzero.c, rmzero.c,
+//   doaddsub.c, add.c, sub.c, num2long.c and int2num.c (the same notice), and from
+//   long2num.c (BSD-3-Clause):
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Saki Takamachi <saki@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: LGPL-2.0-or-later AND BSD-3-Clause
 //! The `bc_num` representation and its basic operations.
 //!
 //! Ports of `libbcmath/src/{init,str2num,num2str,compare,zero,nearzero,rmzero,

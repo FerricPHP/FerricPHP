@@ -1,5 +1,14 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src main/php_glob.c. Similarity metric to original: 55%
+//   Copyright (c) 1989, 1993
+//   The Regents of the University of California.  All rights reserved.
+//   This code is derived from software contributed to Berkeley by
+//   Guido van Rossum.
+//   License: LICENSES/php_glob-BSD-3-Clause.txt.
+//   (ext/standard/dir.c)
+//   Copyright © The PHP Group and Contributors.
+//   Author: Thies C. Arntzen <thies@thieso.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `glob()` — a port of PHP's bundled OpenBSD glob (`main/php_glob.c`) and
 //! the filesystem-independent parts of `PHP_FUNCTION(glob)`
 //! (`ext/standard/dir.c`).

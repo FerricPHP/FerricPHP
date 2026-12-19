@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/date/lib/parse_posix.c. Similarity metric to original: 47%
+//   Copyright (c) 2021 MongoDB, Inc.
+//   calc_transition() there is adapted from 'transtime' in the public-domain tzcode
+//   'localtime.c' from IANA.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: MIT
 //! POSIX TZ footer strings (`EST5EDT,M3.2.0,M11.1.0`), port of timelib's
 //! `parse_posix.c`.
 //!

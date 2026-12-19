@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/standard/libavifinfo/avifinfo.c. Similarity metric to original: 38%
+//   Copyright (c) 2021, Alliance for Open Media. All rights reserved
+//   License: LICENSES/libavifinfo-BSD-2-Clause.txt.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-2-Clause
 //! Port of libavifinfo's streamed API (`ext/standard/libavifinfo`), as used
 //! by `php_is_image_avif()` and `php_handle_avif()`.
 //!

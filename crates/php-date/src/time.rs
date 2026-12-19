@@ -1,5 +1,13 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/date/lib/tm2unixtime.c. Similarity metric to original: 64%
+//   Copyright (c) 2015-2019 Derick Rethans
+//   (ext/date/lib/unixtime2tm.c)
+//   Copyright (c) 2015-2021 Derick Rethans
+//   Copyright (c) 2021 MongoDB
+//   (ext/date/lib/timelib.c)
+//   Copyright (c) 2015-2019 Derick Rethans
+//   Portions copyright (c) 1998-2017 Zend Technologies Ltd.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: MIT
 //! The broken-down time structure (`timelib_time`), relative times, and the
 //! conversions between broken-down time and Unix timestamps (ports of
 //! timelib's `tm2unixtime.c`, `unixtime2tm.c` and parts of `timelib.c`).

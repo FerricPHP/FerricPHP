@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/date/lib/parse_date.re. Similarity metric to original: 33%
+//   Copyright (c) 2015-2026 Derick Rethans
+//   Copyright (c) 2018 MongoDB, Inc.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: MIT
 //! The `strtotime()` grammar: a faithful port of timelib's `parse_date.re`
 //! scanner and its actions.
 

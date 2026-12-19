@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/calendar/gregor.c. Similarity metric to original: 46%
+//   Copyright 1993-1995, Scott E. Lee, all rights reserved.
+//   Permission granted to use, copy, modify, distribute and sell so long as
+//   the above copyright and this permission statement are retained in all
+//   copies.  THERE IS NO WARRANTY - USE AT YOUR OWN RISK.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: LicenseRef-sdncal
 //! Gregorian calendar <-> serial day number conversions (port of `gregor.c`).
 
 use crate::Ymd;

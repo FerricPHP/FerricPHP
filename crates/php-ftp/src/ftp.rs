@@ -1,4 +1,4 @@
-// Derived from php-src ext/ftp/ftp.c. Similarity metric to original: 31%
+// Derived from php-src ext/ftp/ftp.c. Similarity metric to original: 28%
 //   Copyright © The PHP Group and Contributors.
 //   Authors: Andrew Skalski <askalski@chek.com>
 //            Stefan Esser <sesser@php.net> (resume functions)

@@ -1,5 +1,15 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend.c, Zend/zend_execute.c, main/main.c, main/fopen_wrappers.c.
+//   (Zend/zend.c, Zend/zend_execute.c) Copyright © Zend Technologies Ltd., a subsidiary company of
+//            Perforce Software, Inc., and Contributors.
+//   (Zend/zend.c) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>
+//   (Zend/zend_execute.c) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>,
+//            Dmitry Stogov <dmitry@php.net>
+//   (main/main.c, main/fopen_wrappers.c) Copyright © The PHP Group and Contributors.
+//   (main/main.c) Authors: Andi Gutmans <andi@php.net>, Rasmus Lerdorf <rasmus@lerdorf.on.ca>,
+//            Zeev Suraski <zeev@php.net>
+//   (main/fopen_wrappers.c) Authors: Rasmus Lerdorf <rasmus@lerdorf.on.ca>, Jim Winstead <jimw@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Compiling and running files: the main script, `include`/`require`
 //! and `eval`.
 

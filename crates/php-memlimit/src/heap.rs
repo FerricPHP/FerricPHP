@@ -1,4 +1,4 @@
-// Derived from php-src Zend/zend_alloc.c. Similarity metric to original: 9%
+// Derived from php-src Zend/zend_alloc.c. Similarity metric to original: 8%
 //   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
 //   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>

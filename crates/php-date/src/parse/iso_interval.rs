@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/date/lib/parse_iso_intervals.re. Similarity metric to original: 37%
+//   Copyright (c) 2015-2026 Derick Rethans
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: MIT
 //! ISO 8601 durations, recurrences and start/end dates (port of timelib's
 //! `parse_iso_intervals.re`), used by `new DateInterval()` and
 //! `new DatePeriod($isostr)`.

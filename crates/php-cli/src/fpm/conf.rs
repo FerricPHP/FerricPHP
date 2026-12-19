@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src sapi/fpm/fpm/fpm_conf.c. Similarity metric to original: 53%
+//   (c) 2007,2008 Andrei Nigmatulin
+//   License: LICENSES/fpm-BSD-2-Clause.txt (php-src sapi/fpm/LICENSE).
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-2-Clause
 //! `php-fpm.conf` and pool files (ref: `sapi/fpm/fpm/fpm_conf.c`): the
 //! `[global]` section and one section per pool, read line by line through
 //! the INI parser (`include=` globs, `${ENV}`, constants, `$pool`), then

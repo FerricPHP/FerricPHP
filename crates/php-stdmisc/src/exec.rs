@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/standard/exec.c. Similarity metric to original: 27%
+//   Copyright © The PHP Group and Contributors.
+//   Author: Rasmus Lerdorf <rasmus@php.net>
+//           Ilia Alshanetsky <iliaa@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Program execution (`ext/standard/exec.c`): `escapeshellarg`,
 //! `escapeshellcmd`, `exec`, `system`, `passthru`, `shell_exec`,
 //! `proc_nice`.

@@ -1,5 +1,16 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/standard/crypt_freesec.c. Similarity metric to original: 86%
+//   This version is derived from the original implementation of FreeSec
+//   (release 1.1) by David Burren.  I've reviewed the changes made in
+//   OpenBSD (as of 2.7) and modified the original code in a similar way
+//   where applicable.  I've also made it reentrant and made a number of
+//   other changes.
+//   - Solar Designer <solar at openwall.com>
+//   FreeSec: libcrypt for NetBSD
+//   Copyright (c) 1994 David Burren
+//   All rights reserved.
+//   License: LICENSES/php-src-README.REDIST.BINS.txt, 4.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Traditional and `BSDi`-extended DES-based `crypt()`, ported from
 //! `ext/standard/crypt_freesec.c` (`FreeSec` by David Burren, with Solar
 //! Designer's fixes).

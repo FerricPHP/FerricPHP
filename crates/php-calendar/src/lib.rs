@@ -4,8 +4,13 @@
 //            Colin Viebrock <colin@easydns.com>
 //            Hartmut Holzgraefe <hholzgra@php.net>
 //            Wez Furlong <wez@thebrainroom.com>
+//   (ext/calendar/dow.c: DayOfWeek() and the day names)
+//   Copyright 1993-1995, Scott E. Lee, all rights reserved.
+//   Permission granted to use, copy, modify, distribute and sell so long as
+//   the above copyright and this permission statement are retained in all
+//   copies.  THERE IS NO WARRANTY - USE AT YOUR OWN RISK.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-sdncal
 //! Port of PHP's `ext/calendar`.
 //!
 //! The low-level modules ([`gregor`], [`julian`], [`jewish`], [`french`]) are

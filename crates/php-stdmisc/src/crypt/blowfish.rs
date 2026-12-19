@@ -1,5 +1,15 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/standard/crypt_blowfish.c. Similarity metric to original: 54%
+//   Written by Solar Designer <solar at openwall.com> in 1998-2015.
+//   No copyright is claimed, and the software is hereby placed in the public
+//   domain. In case this attempt to disclaim copyright and place the software
+//   in the public domain is deemed null and void, then the software is
+//   Copyright (c) 1998-2015 Solar Designer and it is hereby released to the
+//   general public under the following terms:
+//   Redistribution and use in source and binary forms, with or without
+//   modification, are permitted.
+//   There's ABSOLUTELY NO WARRANTY, express or implied.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! bcrypt (`$2a$`, `$2b$`, `$2x$`, `$2y$`), ported from
 //! `ext/standard/crypt_blowfish.c` (Solar Designer's `crypt_blowfish` 1.3),
 //! including the `$2x$` sign-extension bug emulation and the `$2a$`

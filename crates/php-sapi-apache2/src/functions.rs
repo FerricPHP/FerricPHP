@@ -1,5 +1,11 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src sapi/apache2handler/php_functions.c, ext/standard/head.c,
+// ext/standard/basic_functions.c.
+//   Copyright © The PHP Group and Contributors.
+//   (sapi/apache2handler/php_functions.c) Author: Sascha Schumann <sascha@schumann.cx>
+//   (ext/standard/head.c) Author: Rasmus Lerdorf <rasmus@lerdorf.on.ca>
+//   (ext/standard/basic_functions.c) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The SAPI's PHP functions: `ext/standard/head.c` (header, cookies,
 //! response code) and the SAPI-dependent parts of `basic_functions.c`
 //! (flush, connection status, uploads, time limit) bound to the Apache

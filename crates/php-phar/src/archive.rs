@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/phar/phar_internal.h. Similarity metric to original: 30%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Gregory Beaver <cellog@php.net>
+//            Marcus Boerger <helly@php.net>
+//   Also from ext/phar/util.c (the same notice).
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The in-memory archive model (`phar_archive_data` / `phar_entry_info`)
 //! and entry content access (`phar_open_entry_fp()`, `phar_get_efp()`,
 //! `phar_postprocess_file()`).

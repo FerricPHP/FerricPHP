@@ -1,5 +1,12 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/hash/murmur/PMurHash128.c. Similarity metric to original: 42%
+//   MurmurHash3 was written by Austin Appleby, and is placed in the public
+//   domain.
+//   This is a c++ implementation of MurmurHash3_128 with support for progressive
+//   processing based on PMurHash implementation written by Shane Day.
+//   (ext/hash/murmur/PMurHash.c)
+//   This implementation was written by Shane Day, and is also public domain.
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `MurmurHash3` x86-32 ("murmur3a"), x86-128 ("murmur3c") and x64-128
 //! ("murmur3f"), as incremental `PMurHash` ports (ref: ext/hash/murmur/).
 //!

@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/date/lib/astro.c. Similarity metric to original: 73%
+//   Copyright (c) 2015-2019 Derick Rethans
+//   Algorithms are taken from a public domain source by Paul
+//   Schlyter, who wrote this in December 1992
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: MIT
 //! Sunrise, sunset and twilight times (port of timelib's `astro.c`, after
 //! Paul Schlyter's public-domain `sunriset.c`).
 

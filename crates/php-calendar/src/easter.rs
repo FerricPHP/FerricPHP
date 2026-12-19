@@ -1,5 +1,12 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src ext/calendar/easter.c. Similarity metric to original: 0%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Shane Caraveo <shane@caraveo.com>
+//            Colin Viebrock <colin@easydns.com>
+//            Hartmut Holzgraefe <hholzgra@php.net>
+//            Arne Perschke <a.perschke@hctec.net>
+//   based on code by Simon Kershaw, <webmaster@ely.anglican.org>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! `easter_date()` / `easter_days()` (port of `easter.c`).
 
 use crate::{CalError, CAL_EASTER_ALWAYS_GREGORIAN, CAL_EASTER_ALWAYS_JULIAN, CAL_EASTER_ROMAN};

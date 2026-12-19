@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src main/php_ini.c, sapi/apache2handler/php_functions.c.
+//   Copyright © The PHP Group and Contributors.
+//   (main/php_ini.c) Author: Zeev Suraski <zeev@php.net>
+//   (sapi/apache2handler/php_functions.c) Author: Sascha Schumann <sascha@schumann.cx>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Process-wide configuration: the apache2handler INI defaults, `php.ini`
 //! loading (`PHPINIDir`, `$PHPRC`, `$PHP_INI_SCAN_DIR`) and the evaluation
 //! of the directives the handler itself consults before a VM exists

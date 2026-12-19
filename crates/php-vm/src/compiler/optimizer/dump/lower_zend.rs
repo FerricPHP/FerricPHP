@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/Optimizer/zend_dump.c. Similarity metric to original: 14%
+//   Copyright © The PHP Group and Contributors.
+//   Authors: Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Lowering of a [`crate::zend_execute::OpArray`] (C's `zend_op` array) directly
 //! to [`ZLine`] for `opcache.opt_debug_level` dumps (`zend_dump_op_array`),
 //! with zero dependency on the legacy `opcode::Op` instruction set.
