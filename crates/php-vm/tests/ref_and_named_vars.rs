@@ -691,3 +691,61 @@ array(0) {
 "#
     );
 }
+
+/// The container of `$a[$a] = v`, `$a[$a] op= v`, `$a[$a][] = v`,
+/// `&$a[$a]`, `$a[$a]++` and `$a[$a]->p = v` (or of `$a[$b]`, `$b` a
+/// reference to `$a`) is fetched for writing first: an undefined, `null` or
+/// `false` variable is made an array, which is then the offset. An
+/// exception the handler of `false`'s deprecation, or of an undefined
+/// variable's warning, throws is the error's previous; a handler that
+/// releases the array leaves nothing more to do.
+#[test]
+fn a_container_made_an_array_is_its_own_offset() {
+    assert_eq!(
+        run(r#"<?php
+function t($label, $f) { try { $f(); } catch (Throwable $e) { echo $label, ": ", get_class($e), ": ", $e->getMessage(), $e->getPrevious() ? " (previous: " . $e->getPrevious()->getMessage() . ")" : "", "\n"; } }
+t('null', function () { $a = null; $a[$a] = 1; var_dump($a); });
+t('false', function () { $a = false; $a[$a] = 1; var_dump($a); });
+t('ref', function () { $a = null; $b = &$a; $a[$b] = 1; var_dump($a); });
+t('op', function () { $a[$a] .= 1; var_dump($a); });
+t('w', function () { $a[$a][] = 1; var_dump($a); });
+t('mkref', function () { $r = &$a[$a]; var_dump($a); });
+t('inc', function () { $a = null; $a[$a]++; var_dump($a); });
+t('prop', function () { $a = null; $a[$a]->x = 1; var_dump($a); });
+t('used', function () { $a = null; var_dump($a[$a] = 1); });
+set_error_handler(function ($n, $m) { throw new Exception("handler: $m"); });
+t('false-threw', function () { $a = false; try { $a[$a] = 1; } finally { var_dump($a); } });
+t('op-threw', function () { try { $a[$a] .= 1; } finally { var_dump($a); } });
+t('rw-threw', function () { try { $a[$a]++; } finally { var_dump($a); } });
+restore_error_handler();
+$g = false;
+set_error_handler(function ($n, $m) { echo "handler: $m\n"; $GLOBALS['g'] = 5; return true; });
+$g[$g] = 1; var_dump($g);
+"#),
+        r#"null: TypeError: Cannot access offset of type array on array
+
+Deprecated: Automatic conversion of false to array is deprecated in t.php on line 4
+false: TypeError: Cannot access offset of type array on array
+ref: TypeError: Cannot access offset of type array on array
+
+Warning: Undefined variable $a in t.php on line 6
+op: TypeError: Cannot access offset of type array on array
+w: TypeError: Cannot access offset of type array on array
+mkref: TypeError: Cannot access offset of type array on array
+inc: TypeError: Cannot access offset of type array on array
+prop: TypeError: Cannot access offset of type array on array
+used: TypeError: Cannot access offset of type array on array
+array(0) {
+}
+false-threw: TypeError: Cannot access offset of type array on array (previous: handler: Automatic conversion of false to array is deprecated)
+array(0) {
+}
+op-threw: TypeError: Cannot access offset of type array on array (previous: handler: Undefined variable $a)
+array(0) {
+}
+rw-threw: TypeError: Cannot access offset of type array on array (previous: handler: Undefined variable $a)
+handler: Automatic conversion of false to array is deprecated
+int(5)
+"#
+    );
+}

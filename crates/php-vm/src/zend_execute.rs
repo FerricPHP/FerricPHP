@@ -2546,6 +2546,18 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
                 }
             }
         }
+        if dim_is_its_container::<T2>(ex, opline, c) {
+            match dim_of_its_container(vm, c) {
+                Ok(false) => {}
+                r => {
+                    ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                    if T1 == IS_VAR {
+                        free_var_ptr(op1);
+                    }
+                    return r.map(|_| Flow::Next(opline.add(1)));
+                }
+            }
+        }
         let (seg, pending) = write_dim::<T2>(ex, opline, c);
         // `ZEND_FETCH_DIM_REF`: the element is then bound by reference.
         // The target of the `ZEND_ASSIGN_REF` that follows (a source is
@@ -2897,6 +2909,18 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
             }
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
+            if dim_is_its_container::<T2>(ex, opline, c) {
+                match dim_of_its_container(vm, c) {
+                    Ok(false) => {}
+                    // `assign_dim_op_ret_null`: `FREE_OP_DATA()`.
+                    r => {
+                        if T3 == IS_TMP_VAR {
+                            drop(take_tmp(vp));
+                        }
+                        return r.map(|_| Value::Null);
+                    }
+                }
+            }
             let (rhs, pending_value) = if T3 == IS_TMP_VAR {
                 (take_tmp(vp), None)
             } else if T3 == IS_CV && (*vp).is_undef() {
@@ -3848,6 +3872,21 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         }
         (*ex).opline = opline.cast();
         let vp = operand::<T3>(ex, data, (*data).op1);
+        if dim_is_its_container::<T2>(ex, opline, c) {
+            match dim_of_its_container(vm, c) {
+                Ok(false) => {}
+                r => {
+                    // `assign_dim_error`: `FREE_OP_DATA()`, the result null.
+                    if T3 == IS_TMP_VAR {
+                        drop(take_tmp(vp));
+                    }
+                    if (*opline).result_type != IS_UNUSED {
+                        ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                    }
+                    return r.map(|_| Flow::Next(opline.add(2)));
+                }
+            }
+        }
         // The dimension is read before the value (an undefined variable
         // in it warned about first), except for `[]`; a temporary value is
         // taken first, so an error between frees it.
@@ -3979,6 +4018,82 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         // release runs it (`poll_oom` ends with the destructor poll).
         poll_oom(vm)?;
         Ok(Flow::Next(opline.add(2)))
+    }
+}
+
+/// Whether the offset of a write to a dimension of container `c` is the
+/// container itself (`$a[$a]`: the same compiled variable, or a reference
+/// to the container's value) while that is undefined, `null` or `false`,
+/// for [`dim_of_its_container`].
+///
+/// # Safety
+/// `c` is the op's live container slot; `opline`'s `op2` a `T2` operand.
+#[inline(always)]
+unsafe fn dim_is_its_container<const T2: u8>(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    c: *mut Value,
+) -> bool {
+    if T2 != IS_CV {
+        return false;
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        let t = zval_deref(c);
+        matches!((*t).ty(), ty::UNDEF | ty::NULL | ty::FALSE)
+            && ptr::eq(zval_deref(ex_var(ex, (*opline).op2)), t)
+    }
+}
+
+/// `$a[$a] = v`, `$a[$a] op= v`, `$a[$a][...]`, `&$a[$a]`
+/// ([`dim_is_its_container`]): C fetches the container for writing before
+/// it reads the offset, so the container is made an array (`ZVAL_ARR`;
+/// `false`'s deprecation raised with the array held) and that array is
+/// the offset: "Cannot access offset of type array on array"
+/// (`zend_illegal_array_offset_access`), chained onto an exception the
+/// deprecation's handler threw. `Ok(true)` when the handler released the
+/// array (`assign_dim_error`: nothing more); `Ok(false)`, nothing done, for
+/// a typed reference that cannot hold an array (the write walk's error).
+///
+/// # Safety
+/// `c` is the op's live container slot.
+#[cold]
+#[inline(never)]
+unsafe fn dim_of_its_container(vm: &mut Vm, c: *mut Value) -> VmResult<bool> {
+    // SAFETY: the caller's.
+    unsafe {
+        if let Some(r) = (*c).as_php_ref() {
+            if crate::typed_refs::walk_auto_init_error(r).is_some() {
+                return Ok(false);
+            }
+        }
+        let target = zval_deref(c);
+        let was_false = (*target).ty() == ty::FALSE;
+        // `zend_new_array(8)`: a table of its own.
+        let mut a = php_runtime::ZArray::new();
+        a.make_mut();
+        *target = Value::Array(a);
+        let mut prev = None;
+        if was_false {
+            let held = (*target).as_array().cloned();
+            let r = vm.raise(
+                crate::errors::level::DEPRECATED,
+                "Automatic conversion of false to array is deprecated",
+            );
+            let alone = held.as_ref().is_some_and(|h| h.refcount() == 1);
+            drop(held);
+            match r {
+                Ok(()) if alone => return Ok(true),
+                Ok(()) => {}
+                Err(Throw::Exception(o)) if !alone => prev = Some(o),
+                Err(t) => return Err(t),
+            }
+        }
+        let t = vm.throw_error("TypeError", "Cannot access offset of type array on array");
+        if let (Some(p), Throw::Exception(n)) = (&prev, &t) {
+            crate::exceptions::chain_previous(n, p);
+        }
+        Err(t)
     }
 }
 
