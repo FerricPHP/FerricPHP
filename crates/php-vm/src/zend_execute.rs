@@ -534,6 +534,8 @@ pub struct InternalFunction {
     /// pushes for a method it cached ([`method_rec`]); `None` for a
     /// function.
     pub scope: Option<std::rc::Rc<crate::class::Class>>,
+    /// The method's [`crate::ext::QuickMethodFn`], if its module gave one.
+    pub quick: Option<crate::ext::QuickMethodFn>,
 }
 
 const _: () = {
@@ -6771,6 +6773,27 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+thread_local! {
+    /// The modules' [`crate::ext::QuickMethodResolverFn`]s.
+    static QUICK_RESOLVERS: std::cell::RefCell<Vec<crate::ext::QuickMethodResolverFn>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Adds a module's quick method resolver (once).
+pub(crate) fn add_quick_method_resolver(f: crate::ext::QuickMethodResolverFn) {
+    QUICK_RESOLVERS.with(|r| {
+        let mut r = r.borrow_mut();
+        if !r.iter().any(|&g| std::ptr::fn_addr_eq(g, f)) {
+            r.push(f);
+        }
+    });
+}
+
+/// The [`crate::ext::QuickMethodFn`] of method `method` of `class`.
+fn quick_method(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickMethodFn> {
+    QUICK_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method)))
+}
+
 /// Drops the builtin method call records (request end).
 pub(crate) fn clear_method_recs() {
     let old = METHOD_RECS.with(|m| std::mem::take(&mut *m.borrow_mut()));
@@ -6795,6 +6818,14 @@ fn method_rec(
                         ref_args: builtin_ref_args(b),
                         builtin: std::rc::Rc::clone(b),
                         scope: Some(m.scope()),
+                        quick: if b.flags
+                            & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
+                            == 0
+                        {
+                            quick_method(m.scope().name.as_bytes(), b.name.as_bytes())
+                        } else {
+                            None
+                        },
                     }),
                 )
             });
@@ -6875,6 +6906,28 @@ unsafe fn zend_do_fcall_method(
         if let (false, Some(o)) = (named, frame_this(call)) {
             // The handler on the frame itself (no old `Frame`).
             let n = (*call).num_args() as usize;
+            // A read the module answers from the object (`top()`,
+            // `count()`, `current()` & co.): no arguments, no handler.
+            if let Some(q) = f.quick {
+                if n == 0 && !vm.observer.enabled {
+                    if let Some(mut v) = q(o) {
+                        (*ex).opline = opline.cast();
+                        (*ex).call = (*call).prev_execute_data;
+                        release_this(call);
+                        (*vm.vm_stack).free_call_frame(call);
+                        if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+                            v = icall_run_pending_destructors(vm, Ok(v))?;
+                        }
+                        vm.check_interrupt()?;
+                        if (*opline).result_type != IS_UNUSED {
+                            ptr::write(ex_var(ex, (*opline).result), v);
+                        } else {
+                            drop(v);
+                        }
+                        return next(opline);
+                    }
+                }
+            }
             (*ex).opline = opline.cast();
             (*ex).call = (*call).prev_execute_data;
             (*call).prev_execute_data = ex;
@@ -13938,6 +13991,7 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
     php_memlimit::persistent(|| {
         let f = Box::new(InternalFunction {
             scope: None,
+            quick: None,
             ty: ZEND_INTERNAL_FUNCTION,
             ref_args: builtin_ref_args(&b),
             builtin: b,
@@ -13962,6 +14016,7 @@ pub(crate) fn internal_function_for_builtin(
     php_memlimit::persistent(|| {
         let f = Box::new(InternalFunction {
             scope: None,
+            quick: None,
             ty: ZEND_INTERNAL_FUNCTION,
             ref_args: builtin_ref_args(b),
             builtin: b.clone(),
@@ -14047,6 +14102,7 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
         ));
         let f = Box::new(InternalFunction {
             scope: None,
+            quick: None,
             ty: ZEND_INTERNAL_FUNCTION,
             ref_args: builtin_ref_args(&b),
             builtin: b,

@@ -139,6 +139,16 @@ pub enum IncludeOpen {
     NotHandled,
 }
 
+/// A builtin method's result read straight from its object, for a call
+/// that passes no argument; `None` where the method would do more (throw,
+/// call back, look at another object), and the call then runs its handler.
+/// It must not raise, call back into the VM or change the object.
+pub type QuickMethodFn = fn(&php_runtime::Obj) -> Option<php_runtime::Value>;
+
+/// The [`QuickMethodFn`] of method `method` (as declared) of class `class`
+/// (the declaring one), if it has one.
+pub type QuickMethodResolverFn = fn(class: &[u8], method: &[u8]) -> Option<QuickMethodFn>;
+
 /// `zend_stream_open_function`: opens `include`/`require` targets
 /// (receives the name as written and "`include"/"require_once`"/...).
 pub type IncludeOpenerFn = fn(&mut Vm, &[u8], &str) -> VmResult<IncludeOpen>;
@@ -864,6 +874,12 @@ impl std::fmt::Debug for ModuleBuilder<'_> {
 }
 
 impl<'a> ModuleBuilder<'a> {
+    /// Adds a [`QuickMethodResolverFn`]: call sites that cached one of
+    /// the module's methods then ask its [`QuickMethodFn`] first.
+    pub fn quick_methods(&mut self, f: QuickMethodResolverFn) {
+        crate::zend_execute::add_quick_method_resolver(f);
+    }
+
     pub(crate) fn new(vm: &'a mut Vm, name: &'static str) -> Self {
         ModuleBuilder {
             vm,
