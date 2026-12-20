@@ -15301,12 +15301,123 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
 /// function, `leaf` its leaf id.
 /// Inline fast interrupt check for `zend_icall_*` handlers: avoids an
 /// out-of-line `Vm::check_interrupt` call when no safe point is pending.
+use crate::func::IcallRet;
+
 #[inline(always)]
 fn icall_finish(vm: &mut Vm, res: Value) -> VmResult<Value> {
     if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
         vm.check_interrupt()?;
     }
     Ok(res)
+}
+
+/// [`icall_finish`] for a [`crate::func::ZendIcallFn`]: `res` written to
+/// `ret` unless the interrupt check throws (then dropped, `ret` untouched).
+///
+/// # Safety
+/// `ret` is writable and holds nothing to release.
+#[inline(always)]
+unsafe fn icall_done(vm: &mut Vm, res: Value, ret: *mut Value) -> IcallRet {
+    // Stored first: the value is not kept across the check's call.
+    // SAFETY: the caller's.
+    unsafe { ptr::write(ret, res) };
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        // SAFETY: `ret` was just written.
+        return unsafe { icall_interrupt_after(vm, ret) };
+    }
+    IcallRet::Done
+}
+
+/// [`icall_done`]'s due interrupt: the result written to `ret` released
+/// (and `ret` left undefined) if the check throws.
+///
+/// # Safety
+/// `ret` holds the call's result.
+#[cold]
+#[inline(never)]
+unsafe fn icall_interrupt_after(vm: &mut Vm, ret: *mut Value) -> IcallRet {
+    match vm.check_interrupt() {
+        Ok(()) => IcallRet::Done,
+        Err(t) => {
+            // SAFETY: the caller's.
+            unsafe {
+                ptr::drop_in_place(ret);
+                ptr::write(ret, Value::UNDEF);
+            }
+            icall_threw(vm, t)
+        }
+    }
+}
+
+/// The generic builtin protocol ([`Vm::zend_icall_direct_ex`]) as a
+/// [`crate::func::ZendIcallFn`]: the fallback of the specialised entries,
+/// out of line so that their own paths need no frame for it.
+///
+/// # Safety
+/// A [`crate::func::ZendIcallFn`]'s.
+#[inline(never)]
+unsafe fn icall_direct(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        let r = vm.zend_icall_direct_ex(b, slots, n, false);
+        icall_store(vm, r, ret)
+    }
+}
+
+/// A call entry's throw: kept for its caller ([`IcallRet::Threw`]).
+#[cold]
+#[inline(never)]
+fn icall_threw(vm: &mut Vm, t: crate::vm::Throw) -> IcallRet {
+    vm.icall_thrown = Some(t);
+    IcallRet::Threw
+}
+
+/// The throw a call entry answered [`IcallRet::Threw`] with.
+#[cold]
+#[inline(never)]
+fn icall_take_throw(vm: &mut Vm) -> crate::vm::Throw {
+    debug_assert!(vm.icall_thrown.is_some());
+    vm.icall_thrown.take().unwrap_or(crate::vm::Throw::Fatal)
+}
+
+/// An answer of the value-returning protocol (`None`: declined) as a
+/// [`crate::func::ZendIcallFn`]'s.
+///
+/// # Safety
+/// As [`icall_done`].
+#[inline(always)]
+unsafe fn icall_store(vm: &mut Vm, r: Option<VmResult<Value>>, ret: *mut Value) -> IcallRet {
+    match r {
+        None => IcallRet::Declined,
+        Some(Ok(v)) => {
+            // SAFETY: the caller's.
+            unsafe { ptr::write(ret, v) };
+            IcallRet::Done
+        }
+        Some(Err(t)) => icall_threw(vm, t),
+    }
+}
+
+/// An entry of the value-returning protocol (`fn(vm, b, slots, n) ->
+/// Option<VmResult<Value>>`) as a [`crate::func::ZendIcallFn`]: the
+/// specialised builtins not yet written for the result slot.
+macro_rules! legacy_icall {
+    ($f:expr) => {{
+        let h: crate::func::ZendIcallFn = |vm, b, slots, n, ret| {
+            // SAFETY: forwarded contract.
+            unsafe {
+                let r = $f(vm, b, slots, n);
+                icall_store(vm, r, ret)
+            }
+        };
+        h
+    }};
 }
 
 /// Self-patching resolver for `Builtin::zend_handler` (`ZEND_DO_ICALL`):
@@ -15320,91 +15431,92 @@ pub(crate) unsafe fn zend_icall_resolve(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     let h: crate::func::ZendIcallFn = match b.name.as_bytes() {
-        b"preg_match" => zend_icall_preg_match,
-        b"preg_match_all" => zend_icall_preg_match_all,
-        b"array_keys" => zend_icall_array_keys,
-        b"array_values" => zend_icall_array_values,
-        b"array_merge" => zend_icall_array_merge,
-        b"array_is_list" => zend_icall_array_is_list,
-        b"array_first" => zend_icall_array_edge::<0>,
-        b"array_last" => zend_icall_array_edge::<1>,
-        b"array_key_first" => zend_icall_array_edge::<2>,
-        b"array_key_last" => zend_icall_array_edge::<3>,
-        b"array_slice" => zend_icall_array_slice,
-        b"array_pad" => zend_icall_array_pad,
-        b"array_reverse" => zend_icall_array_reverse,
-        b"array_replace" => zend_icall_array_replace,
-        b"array_flip" => zend_icall_array_flip,
-        b"array_column" => zend_icall_array_column,
-        b"array_diff_key" => zend_icall_array_setop::<0>,
-        b"array_intersect_key" => zend_icall_array_setop::<1>,
-        b"array_diff_assoc" => zend_icall_array_setop::<2>,
-        b"array_intersect_assoc" => zend_icall_array_setop::<3>,
-        b"key_exists" | b"array_key_exists" => zend_icall_key_exists,
-        b"strcmp" => zend_icall_strcmp,
-        b"strcasecmp" => zend_icall_strcasecmp,
-        b"strncmp" => zend_icall_strncmp::<false>,
-        b"strncasecmp" => zend_icall_strncmp::<true>,
-        b"stripos" => zend_icall_strsearch::<0>,
-        b"strrpos" => zend_icall_strsearch::<1>,
-        b"strripos" => zend_icall_strsearch::<2>,
-        b"strspn" => zend_icall_strspn::<false>,
-        b"strcspn" => zend_icall_strspn::<true>,
-        b"substr_compare" => zend_icall_substr_compare,
-        b"lcfirst" => zend_icall_first_case::<false>,
-        b"ucfirst" => zend_icall_first_case::<true>,
-        b"levenshtein" => zend_icall_levenshtein,
-        b"soundex" => zend_icall_soundex,
-        b"unpack" => zend_icall_unpack,
-        b"urldecode" => zend_icall_urldecode::<true>,
-        b"rawurldecode" => zend_icall_urldecode::<false>,
-        b"explode" => zend_icall_explode,
-        b"implode" | b"join" => zend_icall_implode,
-        b"hrtime" => zend_icall_hrtime,
-        b"get_cfg_var" => zend_icall_get_cfg_var,
-        b"mb_list_encodings" => zend_icall_mb_list_encodings,
-        b"mb_encoding_aliases" => zend_icall_mb_encoding_aliases,
-        b"mb_ord" => zend_icall_mb_ord,
-        b"ip2long" => zend_icall_ip2long,
-        b"date_get_last_errors" => zend_icall_date_get_last_errors,
-        b"get_mangled_object_vars" => zend_icall_get_mangled_object_vars,
-        b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => zend_icall_float2,
-        b"defined" => zend_icall_defined,
-        b"function_exists" => zend_icall_function_exists,
-        b"class_exists" => zend_icall_class_exists,
-        b"method_exists" => zend_icall_method_exists,
-        b"property_exists" => zend_icall_property_exists,
-        b"array_pop" => zend_icall_array_pop,
-        b"array_shift" => zend_icall_array_shift,
-        b"array_push" => zend_icall_array_push,
-        b"max" => zend_icall_minmax::<true>,
-        b"min" => zend_icall_minmax::<false>,
-        b"array_unshift" => zend_icall_array_unshift,
-        b"array_splice" => zend_icall_array_splice,
-        b"next" | b"prev" | b"reset" | b"end" => zend_icall_array_ptr,
-        b"sort" => zend_icall_sort::<0>,
-        b"rsort" => zend_icall_sort::<1>,
-        b"asort" => zend_icall_sort::<2>,
-        b"arsort" => zend_icall_sort::<3>,
-        b"ksort" => zend_icall_sort::<4>,
-        b"krsort" => zend_icall_sort::<5>,
-        b"natsort" => zend_icall_natsort::<false>,
-        b"natcasesort" => zend_icall_natsort::<true>,
-        b"usort" => zend_icall_usort::<0>,
-        b"uasort" => zend_icall_usort::<1>,
-        b"uksort" => zend_icall_usort::<2>,
-        b"array_map" => zend_icall_array_map,
-        b"array_filter" => zend_icall_array_filter,
-        b"array_reduce" => zend_icall_array_reduce,
-        b"array_all" => zend_icall_array_find::<0>,
-        b"array_any" => zend_icall_array_find::<1>,
-        b"array_find" => zend_icall_array_find::<2>,
-        b"array_find_key" => zend_icall_array_find::<3>,
-        b"mt_rand" => zend_icall_mt_rand::<false>,
-        b"rand" => zend_icall_mt_rand::<true>,
-        b"json_decode" => zend_icall_json_decode,
+        b"preg_match" => legacy_icall!(zend_icall_preg_match),
+        b"preg_match_all" => legacy_icall!(zend_icall_preg_match_all),
+        b"array_keys" => legacy_icall!(zend_icall_array_keys),
+        b"array_values" => legacy_icall!(zend_icall_array_values),
+        b"array_merge" => legacy_icall!(zend_icall_array_merge),
+        b"array_is_list" => legacy_icall!(zend_icall_array_is_list),
+        b"array_first" => legacy_icall!(zend_icall_array_edge::<0>),
+        b"array_last" => legacy_icall!(zend_icall_array_edge::<1>),
+        b"array_key_first" => legacy_icall!(zend_icall_array_edge::<2>),
+        b"array_key_last" => legacy_icall!(zend_icall_array_edge::<3>),
+        b"array_slice" => legacy_icall!(zend_icall_array_slice),
+        b"array_pad" => legacy_icall!(zend_icall_array_pad),
+        b"array_reverse" => legacy_icall!(zend_icall_array_reverse),
+        b"array_replace" => legacy_icall!(zend_icall_array_replace),
+        b"array_flip" => legacy_icall!(zend_icall_array_flip),
+        b"array_column" => legacy_icall!(zend_icall_array_column),
+        b"array_diff_key" => legacy_icall!(zend_icall_array_setop::<0>),
+        b"array_intersect_key" => legacy_icall!(zend_icall_array_setop::<1>),
+        b"array_diff_assoc" => legacy_icall!(zend_icall_array_setop::<2>),
+        b"array_intersect_assoc" => legacy_icall!(zend_icall_array_setop::<3>),
+        b"key_exists" | b"array_key_exists" => legacy_icall!(zend_icall_key_exists),
+        b"strcmp" => legacy_icall!(zend_icall_strcmp),
+        b"strcasecmp" => legacy_icall!(zend_icall_strcasecmp),
+        b"strncmp" => legacy_icall!(zend_icall_strncmp::<false>),
+        b"strncasecmp" => legacy_icall!(zend_icall_strncmp::<true>),
+        b"stripos" => legacy_icall!(zend_icall_strsearch::<0>),
+        b"strrpos" => legacy_icall!(zend_icall_strsearch::<1>),
+        b"strripos" => legacy_icall!(zend_icall_strsearch::<2>),
+        b"strspn" => legacy_icall!(zend_icall_strspn::<false>),
+        b"strcspn" => legacy_icall!(zend_icall_strspn::<true>),
+        b"substr_compare" => legacy_icall!(zend_icall_substr_compare),
+        b"lcfirst" => legacy_icall!(zend_icall_first_case::<false>),
+        b"ucfirst" => legacy_icall!(zend_icall_first_case::<true>),
+        b"levenshtein" => legacy_icall!(zend_icall_levenshtein),
+        b"soundex" => legacy_icall!(zend_icall_soundex),
+        b"unpack" => legacy_icall!(zend_icall_unpack),
+        b"urldecode" => legacy_icall!(zend_icall_urldecode::<true>),
+        b"rawurldecode" => legacy_icall!(zend_icall_urldecode::<false>),
+        b"explode" => legacy_icall!(zend_icall_explode),
+        b"implode" | b"join" => legacy_icall!(zend_icall_implode),
+        b"hrtime" => legacy_icall!(zend_icall_hrtime),
+        b"get_cfg_var" => legacy_icall!(zend_icall_get_cfg_var),
+        b"mb_list_encodings" => legacy_icall!(zend_icall_mb_list_encodings),
+        b"mb_encoding_aliases" => legacy_icall!(zend_icall_mb_encoding_aliases),
+        b"mb_ord" => legacy_icall!(zend_icall_mb_ord),
+        b"ip2long" => legacy_icall!(zend_icall_ip2long),
+        b"date_get_last_errors" => legacy_icall!(zend_icall_date_get_last_errors),
+        b"get_mangled_object_vars" => legacy_icall!(zend_icall_get_mangled_object_vars),
+        b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => legacy_icall!(zend_icall_float2),
+        b"defined" => legacy_icall!(zend_icall_defined),
+        b"function_exists" => legacy_icall!(zend_icall_function_exists),
+        b"class_exists" => legacy_icall!(zend_icall_class_exists),
+        b"method_exists" => legacy_icall!(zend_icall_method_exists),
+        b"property_exists" => legacy_icall!(zend_icall_property_exists),
+        b"array_pop" => legacy_icall!(zend_icall_array_pop),
+        b"array_shift" => legacy_icall!(zend_icall_array_shift),
+        b"array_push" => legacy_icall!(zend_icall_array_push),
+        b"max" => legacy_icall!(zend_icall_minmax::<true>),
+        b"min" => legacy_icall!(zend_icall_minmax::<false>),
+        b"array_unshift" => legacy_icall!(zend_icall_array_unshift),
+        b"array_splice" => legacy_icall!(zend_icall_array_splice),
+        b"next" | b"prev" | b"reset" | b"end" => legacy_icall!(zend_icall_array_ptr),
+        b"sort" => legacy_icall!(zend_icall_sort::<0>),
+        b"rsort" => legacy_icall!(zend_icall_sort::<1>),
+        b"asort" => legacy_icall!(zend_icall_sort::<2>),
+        b"arsort" => legacy_icall!(zend_icall_sort::<3>),
+        b"ksort" => legacy_icall!(zend_icall_sort::<4>),
+        b"krsort" => legacy_icall!(zend_icall_sort::<5>),
+        b"natsort" => legacy_icall!(zend_icall_natsort::<false>),
+        b"natcasesort" => legacy_icall!(zend_icall_natsort::<true>),
+        b"usort" => legacy_icall!(zend_icall_usort::<0>),
+        b"uasort" => legacy_icall!(zend_icall_usort::<1>),
+        b"uksort" => legacy_icall!(zend_icall_usort::<2>),
+        b"array_map" => legacy_icall!(zend_icall_array_map),
+        b"array_filter" => legacy_icall!(zend_icall_array_filter),
+        b"array_reduce" => legacy_icall!(zend_icall_array_reduce),
+        b"array_all" => legacy_icall!(zend_icall_array_find::<0>),
+        b"array_any" => legacy_icall!(zend_icall_array_find::<1>),
+        b"array_find" => legacy_icall!(zend_icall_array_find::<2>),
+        b"array_find_key" => legacy_icall!(zend_icall_array_find::<3>),
+        b"mt_rand" => legacy_icall!(zend_icall_mt_rand::<false>),
+        b"rand" => legacy_icall!(zend_icall_mt_rand::<true>),
+        b"json_decode" => legacy_icall!(zend_icall_json_decode),
         b"sqrt" if float1(b, ff::SQRT) => zend_icall_float1::<{ ff::SQRT }>,
         b"sin" if float1(b, ff::SIN) => zend_icall_float1::<{ ff::SIN }>,
         b"cos" if float1(b, ff::COS) => zend_icall_float1::<{ ff::COS }>,
@@ -15414,13 +15526,13 @@ pub(crate) unsafe fn zend_icall_resolve(
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
                 let _ = b.direct_meta();
-                zend_icall_direct_fn
+                legacy_icall!(zend_icall_direct_fn)
             } else if b.fast_eval_id() != crate::call::fe::NONE {
                 zend_icall_fe_handler(b.fast_eval_id())
             } else {
                 let meta = b.direct_meta();
                 if meta.state == 1 && meta.required == 0 && meta.max_args == 0 && meta.upto == 0 {
-                    zend_icall_zero_arg
+                    legacy_icall!(zend_icall_zero_arg)
                 } else {
                     zend_icall_generic
                 }
@@ -15429,7 +15541,7 @@ pub(crate) unsafe fn zend_icall_resolve(
     };
     b.zend_handler.set(h);
     // SAFETY: forwarded contract.
-    unsafe { h(vm, b, slots, n) }
+    unsafe { h(vm, b, slots, n, ret) }
 }
 
 /// Whether builtin `b` is the one-argument float function `f` of
@@ -15446,7 +15558,8 @@ unsafe fn zend_icall_float1<const F: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -15462,10 +15575,10 @@ unsafe fn zend_icall_float1<const F: u8>(
                     _ => num.ln(),
                 };
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, Value::Float(res)));
+                return icall_done(vm, Value::Float(res), ret);
             }
         }
-        zend_icall_fast_eval(vm, b, slots, n)
+        zend_icall_fast_eval(vm, b, slots, n, ret)
     }
 }
 
@@ -16341,9 +16454,10 @@ unsafe fn zend_icall_generic(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
-    unsafe { vm.zend_icall_direct_ex(b, slots, n, false) }
+    unsafe { icall_direct(vm, b, slots, n, ret) }
 }
 
 /// The `DO_ICALL` handler of the builtin with [`crate::call::fe`] id `id`:
@@ -16400,7 +16514,8 @@ unsafe fn zend_icall_fe<const ID: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         // (No call on this path, so it saves no registers: an argument
@@ -16410,10 +16525,11 @@ unsafe fn zend_icall_fe<const ID: u8>(
             n == 1 && !(*slots).is_refcounted() && !crate::interrupt::safe_point_due(),
         ) {
             if let Some(res) = crate::call::fast_eval_with(ID, &*slots) {
-                return Some(Ok(res));
+                ptr::write(ret, res);
+                return IcallRet::Done;
             }
         }
-        zend_icall_fe_full::<ID>(vm, b, slots, n)
+        zend_icall_fe_full::<ID>(vm, b, slots, n, ret)
     }
 }
 
@@ -16428,16 +16544,17 @@ unsafe fn zend_icall_fe_full<const ID: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
             if let Some(res) = crate::call::fast_eval_with(ID, &*zval_deref(slots)) {
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16446,14 +16563,15 @@ unsafe fn zend_icall_fast_eval(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
             let arg_deref = zval_deref(slots);
             if let Some(res) = crate::call::fast_eval(b.fast_eval_id(), &*arg_deref) {
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         } else if n == 2 && b.fast_eval_id() == crate::call::fe::FLOAT_BASE + crate::call::ff::ROUND
         {
@@ -16461,10 +16579,10 @@ unsafe fn zend_icall_fast_eval(
                 crate::call::round_places_eval(&*zval_deref(slots), &*zval_deref(slots.add(1)))
             {
                 Vm::free_icall_slots(slots, 2);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -18365,30 +18483,52 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         vm.current_execute_data = call;
         let n = (*call).num_args() as usize;
         let handler = fbc.builtin.zend_handler.get();
-        let Some(r) = handler(vm, &fbc.builtin, ExecuteData::var_num(call, 0), n) else {
-            // The handler declined, having changed nothing: the call made
-            // pending again, for the general call to make.
-            (*call).prev_execute_data = (*ex).call;
-            (*ex).call = call;
-            vm.current_execute_data = ex;
-            return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
+        // The result goes straight to its slot (C's `ret`), or to a
+        // scratch slot released after the call when unused.
+        let used = (*opline).result_type != IS_UNUSED;
+        let mut scratch = std::mem::MaybeUninit::<Value>::uninit();
+        let ret = if used {
+            ex_var(ex, (*opline).result)
+        } else {
+            scratch.as_mut_ptr()
         };
-        vm.current_execute_data = ex;
-        (*vm.vm_stack).free_call_frame(call);
-        match r {
-            Ok(v) if php_runtime::hint::expected(!crate::object::has_pending_destructors()) => {
-                icall_store_result(ex, opline, v);
+        match handler(vm, &fbc.builtin, ExecuteData::var_num(call, 0), n, ret) {
+            IcallRet::Done => {
+                vm.current_execute_data = ex;
+                (*vm.vm_stack).free_call_frame(call);
+                if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+                    // A destructor the call queued runs inside it, as C's
+                    // synchronous release runs it; its throw discards the
+                    // result.
+                    if let Err(t) = icall_run_pending_destructors(vm, Ok(Value::UNDEF)) {
+                        ptr::drop_in_place(ret);
+                        if used {
+                            ptr::write(ret, Value::UNDEF);
+                        }
+                        return Err(t);
+                    }
+                }
+                if !used && (*ret).is_refcounted() {
+                    ptr::drop_in_place(ret);
+                }
             }
-            r => {
-                // A destructor the call queued runs inside it, as C's
-                // synchronous release runs it: before the result is stored.
-                std::hint::cold_path();
-                let r = if crate::object::has_pending_destructors() {
-                    icall_run_pending_destructors(vm, r)
-                } else {
-                    r
-                };
-                icall_store_result(ex, opline, r?);
+            IcallRet::Threw => {
+                let t = icall_take_throw(vm);
+                vm.current_execute_data = ex;
+                (*vm.vm_stack).free_call_frame(call);
+                if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+                    // (Always an error: the call's, or one chained to it.)
+                    return icall_run_pending_destructors(vm, Err(t)).and_then(|_| next(opline));
+                }
+                return Err(t);
+            }
+            IcallRet::Declined => {
+                // The handler declined, having changed nothing: the call made
+                // pending again, for the general call to make.
+                (*call).prev_execute_data = (*ex).call;
+                (*ex).call = call;
+                vm.current_execute_data = ex;
+                return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
             }
         }
         poll_oom(vm)?;

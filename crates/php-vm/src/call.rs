@@ -2038,7 +2038,15 @@ impl Vm {
             self.current_execute_data = call;
             let saved_stack = std::mem::replace(&mut self.vm_stack, stack);
             let handler = b.zend_handler.get();
-            let res = handler(self, b, slots, n);
+            let mut out = std::mem::MaybeUninit::<Value>::uninit();
+            let res = match handler(self, b, slots, n, out.as_mut_ptr()) {
+                crate::func::IcallRet::Done => Some(Ok(out.assume_init())),
+                crate::func::IcallRet::Declined => None,
+                crate::func::IcallRet::Threw => Some(Err(self
+                    .icall_thrown
+                    .take()
+                    .unwrap_or(Throw::Fatal))),
+            };
             self.vm_stack = saved_stack;
             self.current_execute_data = (*call).prev_execute_data;
             if let Some(mut r) = res {

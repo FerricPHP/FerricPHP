@@ -401,6 +401,7 @@ impl Vm {
             including: None,
             trampoline_entry: None,
             checked_callable: None,
+            icall_thrown: None,
             source_filter: None,
             source_filter_probe: None,
             script_encoding_provider: None,
