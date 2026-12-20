@@ -24896,11 +24896,12 @@ unsafe fn flf_strtr_3(
     if !flf_budget_ok(&[unsafe { &*p0 }]) {
         return None;
     }
-    Some(Value::Str(ZStr::from(php_stdstr::transform::strtr(
-        s.as_bytes(),
+    // `php_strtr_ex()`: the subject itself when no byte changes.
+    Some(Value::Str(crate::direct::strings::strtr_chars(
+        s,
         from.as_bytes(),
         to.as_bytes(),
-    ))))
+    )))
 }
 
 unsafe fn flf_str_replace_3(

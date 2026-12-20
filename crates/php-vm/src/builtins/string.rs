@@ -469,8 +469,8 @@ fn nl2br(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = s(a, 0);
     if a.has(2) {
-        return Ok(bytes(transform::strtr(
-            st.as_bytes(),
+        return Ok(Value::Str(crate::direct::strings::strtr_chars(
+            &st,
             s(a, 1).as_bytes(),
             s(a, 2).as_bytes(),
         )));

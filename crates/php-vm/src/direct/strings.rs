@@ -538,25 +538,33 @@ fn htmlentities(vm: &Vm, args: &[&Value]) -> Option<Value> {
     n.is_empty().then(|| str_value(r))
 }
 
+/// `strtr($string, $from, $to)` of strings (`PHP_FUNCTION(strtr)` and
+/// `ZEND_FRAMELESS_FUNCTION(strtr, 3)`): the empty string for an empty
+/// subject, else `php_strtr_ex()`, which returns the subject itself
+/// (`zend_string_copy`) when no byte changes (no `$from` byte occurs, for
+/// one byte; no byte translates to another, for more) and a new string
+/// otherwise, even an identical one.
+pub(crate) fn strtr_chars(s: &ZStr, from: &[u8], to: &[u8]) -> ZStr {
+    if s.is_empty() {
+        return ZStr::empty();
+    }
+    let n = from.len().min(to.len());
+    if n == 0 || (n == 1 && !s.as_bytes().contains(&from[0])) {
+        return s.clone();
+    }
+    let r = transform::strtr(s.as_bytes(), from, to);
+    if n > 1 && r == s.as_bytes() {
+        return s.clone();
+    }
+    ZStr::from(r)
+}
+
 /// `strtr($string, $from, $to)` and `strtr($string, $replace_pairs)`
 /// (ref: `ext/standard/string.c`).
 fn strtr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     match *php_runtime::Kinds::of(args).as_slice() {
         [Kind::Str(s), Kind::Str(from), Kind::Str(to)] => {
-            if s.is_empty() {
-                return Some(Value::Str(ZStr::empty()));
-            }
-            let fb = from.as_bytes();
-            let tb = to.as_bytes();
-            let n = fb.len().min(tb.len());
-            if n == 0 || (n == 1 && !s.as_bytes().contains(&fb[0])) {
-                return Some(Value::Str(s.clone()));
-            }
-            let r = transform::strtr(s.as_bytes(), fb, tb);
-            if n > 1 && r == s.as_bytes() {
-                return Some(Value::Str(s.clone()));
-            }
-            Some(Value::Str(ZStr::from(r)))
+            Some(Value::Str(strtr_chars(s, from.as_bytes(), to.as_bytes())))
         }
         [Kind::Str(s), Kind::Array(pairs)] => {
             if s.is_empty() {
