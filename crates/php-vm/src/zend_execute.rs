@@ -2902,11 +2902,26 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
             }
         }
         (*ex).opline = opline.cast();
-        let r = (|| {
-            if T1 == IS_CV && (*c).is_undef() {
-                ptr::write(c, Value::Null);
-                zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+        // An undefined container's warning (`ZVAL_UNDEFINED_OP1()`): an
+        // exception its handler throws stays pending (`EG(exception)`)
+        // while the op goes on, an exception of the op's own chained to it.
+        let mut prev = None;
+        if T1 == IS_CV && (*c).is_undef() {
+            ptr::write(c, Value::Null);
+            if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op1) {
+                let Throw::Exception(p) = t else {
+                    if T1 == IS_VAR {
+                        free_var_ptr(op1);
+                    }
+                    return Err(t);
+                };
+                prev = Some(p);
             }
+        }
+        let saved = prev
+            .as_ref()
+            .map(|p| vm.eg_exception_pending.replace(p.clone()));
+        let r = (|| {
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
             if dim_is_its_container::<T2>(ex, opline, c) {
@@ -2938,9 +2953,28 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
                 crate::place::WOp::AssignOp(bop, rhs),
             )
         })();
+        if let Some(saved) = saved {
+            vm.eg_exception_pending = saved;
+        }
         if T1 == IS_VAR {
             free_var_ptr(op1);
         }
+        let r = match prev {
+            None => r,
+            Some(p) => match r {
+                Err(Throw::Exception(n)) => {
+                    crate::exceptions::chain_previous(&n, &p);
+                    Err(Throw::Exception(n))
+                }
+                Err(t) => Err(t),
+                Ok(v) => {
+                    if (*opline).result_type != IS_UNUSED {
+                        ptr::write(ex_var(ex, (*opline).result), v);
+                    }
+                    Err(Throw::Exception(p))
+                }
+            },
+        };
         let v = r?;
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), v);
