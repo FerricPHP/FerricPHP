@@ -428,7 +428,26 @@ impl Vm {
                 *started = true;
                 native.0.fetch(self, advance, want_key)
             }
-            ForeachIter::ArrayRef { .. } | ForeachIter::Empty => Ok(None),
+            // By reference over a table of an object's own (its frozen
+            // properties table): `ZEND_FE_FETCH_RW`'s hash iterator, each
+            // element made a reference in the table (`ZVAL_MAKE_REF_EX`),
+            // so writes through the loop variable land there.
+            ForeachIter::ArrayRef { r, id } => {
+                let mut b = r.borrow_mut();
+                let KindMut::Array(mut a) = b.kind_mut() else {
+                    return Ok(None);
+                };
+                let t = a.make_mut();
+                Ok(t.iterator_fetch(*id).and_then(|pos| {
+                    let k = if want_key {
+                        Some(t.key_value_at(pos)?)
+                    } else {
+                        None
+                    };
+                    Some((Value::Reference(t.at_mut(pos)?.make_ref()), k))
+                }))
+            }
+            ForeachIter::Empty => Ok(None),
         }
     }
 
