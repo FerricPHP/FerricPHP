@@ -4202,8 +4202,10 @@ impl Vm {
     /// `$this` and scope (fixed for the closure's lifetime), or the
     /// `zend_is_callable_ex` port in the calling frame's scope.
     pub fn prepare_call_value(&mut self, callable: &Value) -> VmResult<Option<PendingCall>> {
+        // A Closure's call, as `zend_is_callable` makes it first (a
+        // closure of a builtin too: `array_map(intval(...), $a)`).
         if let Owned::Object(o) = callable.deref().into_owned() {
-            if let Some(call) = self.closure_user_call(&o) {
+            if let Some(call) = self.closure_call(&o) {
                 return Ok(Some(call));
             }
         }

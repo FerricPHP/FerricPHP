@@ -1855,3 +1855,156 @@ int(2)
 "#####
     );
 }
+
+/// A closure of a builtin (`$f = intval(...)`) as an array callback is
+/// resolved as `zend_is_callable` resolves it, once: the same results,
+/// errors and deprecations as php 8.5.
+#[test]
+fn builtin_closure_callbacks_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+var_dump(array_map(intval(...), ["1", "2x", "3.5", "abc", null, true, 1.9]));
+var_dump(array_map(strtoupper(...), ["a" => "x", 5 => "y"]));
+var_dump(array_map(trim(...), [" a ", "b\n"]));
+var_dump(array_filter([1, "2", null, 3.0], is_int(...)));
+var_dump(array_filter([1, "2", null, 3.0], is_numeric(...)));
+var_dump(array_map(Closure::fromCallable('strlen'), ["ab", "cde"]));
+"#####),
+        r#####"array(7) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(0)
+  [4]=>
+  int(0)
+  [5]=>
+  int(1)
+  [6]=>
+  int(1)
+}
+array(2) {
+  ["a"]=>
+  string(1) "X"
+  [5]=>
+  string(1) "Y"
+}
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "2"
+  [3]=>
+  float(3)
+}
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+}
+"#####
+    );
+    assert_eq!(
+        run(r#####"<?php
+try { var_dump(array_map(strlen(...), [[1]])); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(array_map(str_repeat(...), ["a", "b"], [2, 3]));
+var_dump(array_map(intdiv(...), [7], [2]));
+try { var_dump(array_map(intdiv(...), [7], [0])); } catch (DivisionByZeroError $e) { echo $e->getMessage(), "\n"; }
+var_dump(array_map(htmlspecialchars(...), ["<a>"]));
+var_dump(array_map(str_contains(...), ["abc"], ["b"]));
+var_dump(array_map(abs(...), [-1, -2.5, "-3"]));
+var_dump(array_map(chr(...), [65, 321]));
+var_dump(array_map(implode(...), [","], [[1, 2]]));
+$o = new ArrayObject([1, 2]);
+try { var_dump(array_map($o->count(...), [1])); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+var_dump(array_map(fn($x) => $o->count(), [1]));
+var_dump(array_map(array_sum(...), [[1, 2], [3]]));
+var_dump(array_map(json_encode(...), [[1], "x"]));
+$c = Closure::bind(strlen(...), null, null);
+var_dump(array_map($c, ["xyz"]));
+var_dump(usort($arr, strcmp(...)) ?? 0);
+"#####),
+        r#####"strlen(): Argument #1 ($string) must be of type string, array given
+array(2) {
+  [0]=>
+  string(2) "aa"
+  [1]=>
+  string(3) "bbb"
+}
+array(1) {
+  [0]=>
+  int(3)
+}
+Division by zero
+array(1) {
+  [0]=>
+  string(9) "&lt;a&gt;"
+}
+array(1) {
+  [0]=>
+  bool(true)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  float(2.5)
+  [2]=>
+  int(3)
+}
+
+Deprecated: chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in the [0, 255] interval. The value used will be constrained using % 256 in Standard input code on line 9
+array(2) {
+  [0]=>
+  string(1) "A"
+  [1]=>
+  string(1) "A"
+}
+array(1) {
+  [0]=>
+  string(3) "1,2"
+}
+ArrayObject::count() expects exactly 0 arguments, 1 given
+array(1) {
+  [0]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  string(3) "[1]"
+  [1]=>
+  string(3) ""x""
+}
+array(1) {
+  [0]=>
+  int(3)
+}
+
+Fatal error: Uncaught TypeError: usort(): Argument #1 ($array) must be of type array, null given in Standard input code:18
+Stack trace:
+#0 Standard input code(18): usort(NULL, Object(Closure))
+#1 {main}
+  thrown in Standard input code on line 18
+"#####
+    );
+}
