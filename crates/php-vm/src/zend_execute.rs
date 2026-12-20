@@ -12405,7 +12405,9 @@ unsafe fn zend_add_handler<const T1: u8, const T2: u8>(
 /// `p` is a slot holding nothing that needs releasing.
 #[inline(always)]
 unsafe fn zval_long(p: *mut Value, n: i64) {
-    // SAFETY: the caller's; a `zval` is the word then `type_info`.
+    // SAFETY: the caller's; a `zval` is the word then `type_info` (at
+    // offset 8 of an 8-aligned slot, so the `u32` write is aligned).
+    #[allow(clippy::cast_ptr_alignment)]
     unsafe {
         ptr::write(p.cast::<i64>(), n);
         ptr::write(p.cast::<u8>().add(8).cast::<u32>(), u32::from(ty::LONG));
@@ -12419,7 +12421,9 @@ unsafe fn zval_long(p: *mut Value, n: i64) {
 /// `dst` and `src` are valid slots.
 #[inline(always)]
 unsafe fn zval_copy_value(dst: *mut Value, src: *const Value) {
-    // SAFETY: the caller's.
+    // SAFETY: the caller's; a `Value` is 8-aligned and its type word sits
+    // at offset 8, so the `u32` accesses are aligned.
+    #[allow(clippy::cast_ptr_alignment)]
     unsafe {
         ptr::write(dst.cast::<u64>(), ptr::read(src.cast::<u64>()));
         ptr::write(
@@ -12437,7 +12441,9 @@ unsafe fn zval_copy_value(dst: *mut Value, src: *const Value) {
 #[inline(always)]
 unsafe fn zval_copy(dst: *mut Value, src: *const Value) {
     // SAFETY: the caller's; a refcounted value's word points at its
-    // `zend_refcounted` header, the count first.
+    // `zend_refcounted` header, the count first; `type_info` is at offset 8
+    // of an 8-aligned slot, so the `u32` accesses are aligned.
+    #[allow(clippy::cast_ptr_alignment)]
     unsafe {
         let w = ptr::read(src.cast::<u64>());
         let ti = ptr::read(src.cast::<u8>().add(8).cast::<u32>());
@@ -17661,10 +17667,10 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
 unsafe fn icall_store_result(ex: *mut ExecuteData, opline: *const ZendOp, v: Value) {
     // SAFETY: the caller's.
     unsafe {
-        if (*opline).result_type != IS_UNUSED {
-            ptr::write(ex_var(ex, (*opline).result), v);
-        } else {
+        if (*opline).result_type == IS_UNUSED {
             drop(v);
+        } else {
+            ptr::write(ex_var(ex, (*opline).result), v);
         }
     }
 }
@@ -20119,6 +20125,8 @@ impl<const T2: u8> OpBody for AssignOpFast<T2> {
             let var = ex_var(ex, (*opline).op1);
             let value = operand::<T2>(ex, opline, (*opline).op2);
             let (ta, tb) = ((*var).ty(), (*value).ty());
+            // `extended_value` holds the binary opcode (below 256).
+            #[allow(clippy::cast_possible_truncation)]
             let opc = (*opline).extended_value as u8;
             let r = if ta == ty::LONG && tb == ty::LONG {
                 let (a, b) = (ptr::read(var.cast::<i64>()), ptr::read(value.cast::<i64>()));

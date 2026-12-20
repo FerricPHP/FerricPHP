@@ -184,6 +184,7 @@ pub(crate) fn closure_fast_call(
 }
 
 #[inline(always)]
+#[allow(clippy::inline_always)] // INIT_DYNAMIC_CALL's fast path: a kind test and three loads
 pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     let data = object::data(o);
     if data.class.internal != crate::class::InternalKind::Closure {
@@ -196,7 +197,7 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     match d.zend.0.get() {
         Some(copy) => Some(ZendClosureCall {
             oa: &raw const *copy.oa,
-            this: d.this.as_ref().map(|t| crate::zend_execute::obj_word(t)),
+            this: d.this.as_ref().map(crate::zend_execute::obj_word),
             called: d
                 .called
                 .as_ref()

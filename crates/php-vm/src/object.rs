@@ -2137,6 +2137,7 @@ pub fn new_unregistered_native_object<T: 'static>(class: Rc<Class>, state: T, ha
 /// No mutable borrow of the object's state may start while the returned
 /// reference is in use (as [`RefCell::try_borrow_unguarded`]).
 #[inline(always)]
+#[allow(clippy::inline_always)] // a flag test and a load, on the closure call's fast path
 pub(crate) unsafe fn internal_ref_unguarded<T: 'static>(d: &ObjectData) -> Option<&T> {
     if d.flags.get() & oflags::INLINE_NATIVE != 0 {
         // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds

@@ -2373,6 +2373,7 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
 /// `DO_ICALL` handler of one function, `zend_icall_fe`), only that
 /// function's arm is left.
 #[inline(always)]
+#[allow(clippy::inline_always, clippy::too_many_lines)] // one arm per function; a constant `id` leaves one
 pub(crate) fn fast_eval_with(id: u8, val: &Value) -> Option<Value> {
     match id {
         fe::INTVAL => crate::exec::plain_cast(crate::opcode::CastKind::Int, val),
