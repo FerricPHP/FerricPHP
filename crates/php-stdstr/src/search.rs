@@ -16,6 +16,8 @@ mod libc_memchr {
     // The C library every std binary on this target already links.
     extern "C" {
         pub fn memchr(s: *const u8, c: i32, n: usize) -> *const u8;
+        #[cfg(target_os = "linux")]
+        pub fn memrchr(s: *const u8, c: i32, n: usize) -> *const u8;
     }
 }
 
@@ -33,6 +35,28 @@ pub fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
         None
     } else {
         Some(p as usize - hay.as_ptr() as usize)
+    }
+}
+
+/// `memrchr()`: offset of the last `b` in `hay`, as the C engine's
+/// `zend_memrchr()` finds it (a byte loop took ~7 instructions a byte).
+#[must_use]
+#[inline]
+pub fn rfind_byte(hay: &[u8], b: u8) -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: as in `find_byte`: `memrchr` reads only the `hay.len()`
+        // bytes of the slice and returns null or a pointer into it.
+        let p = unsafe { libc_memchr::memrchr(hay.as_ptr(), i32::from(b), hay.len()) };
+        if p.is_null() {
+            None
+        } else {
+            Some(p as usize - hay.as_ptr() as usize)
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        hay.iter().rposition(|&c| c == b)
     }
 }
 
@@ -116,6 +140,31 @@ pub fn count_byte(hay: &[u8], b: u8) -> usize {
     n + tail
 }
 
+/// Calls `f` with the offset of each byte `b` in `hay`, in order, eight
+/// bytes a step: in each word, after an exclusive or with `b` repeated,
+/// bit 7 of `!((x & 0x7f) + 0x7f | x)` is set exactly in the zero bytes.
+/// One pass however dense the hits are (memchr pays a call a hit).
+pub fn for_each_byte(hay: &[u8], b: u8, mut f: impl FnMut(usize)) {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let pat = LO * u64::from(b);
+    let (words, rest) = hay.as_chunks::<8>();
+    for (k, w) in words.iter().enumerate() {
+        let x = u64::from_le_bytes(*w) ^ pat;
+        let mut z = !(((x & LOW7) + LOW7) | x | LOW7);
+        while z != 0 {
+            f(k * 8 + (z.trailing_zeros() / 8) as usize);
+            z &= z - 1;
+        }
+    }
+    let base = words.len() * 8;
+    for (i, &c) in rest.iter().enumerate() {
+        if c == b {
+            f(base + i);
+        }
+    }
+}
+
 /// `zend_memnstr()`: offset of the first occurrence of `needle` in
 /// `haystack` (an empty needle matches at 0).
 pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -133,7 +182,9 @@ pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
                 i += find_byte(&haystack[i..=end], first)?;
                 // (The first and last bytes matched: only the bytes between
                 // are left to compare, none for a two-byte needle.)
-                if haystack[i + n - 1] == last && haystack[i + 1..i + n - 1] == needle[1..n - 1] {
+                if haystack[i + n - 1] == last
+                    && (n == 2 || haystack[i + 1..i + n - 1] == needle[1..n - 1])
+                {
                     return Some(i);
                 }
                 i += 1;
@@ -174,7 +225,7 @@ pub fn memnistr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 pub fn memnrstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     match needle.len() {
         0 => Some(haystack.len()),
-        1 => haystack.iter().rposition(|&c| c == needle[0]),
+        1 => rfind_byte(haystack, needle[0]),
         n if n > haystack.len() => None,
         n => {
             // Scan back for the needle's last byte (memrchr), then compare
@@ -182,7 +233,7 @@ pub fn memnrstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
             let (first, last) = (needle[0], needle[n - 1]);
             let mut end = haystack.len();
             while end >= n {
-                let at = haystack[n - 1..end].iter().rposition(|&c| c == last)?;
+                let at = rfind_byte(&haystack[n - 1..end], last)?;
                 let start = at;
                 if haystack[start] == first && &haystack[start..start + n] == needle {
                     return Some(start);
@@ -875,6 +926,46 @@ mod tests {
             if len > 0 {
                 assert_eq!(memnstr(&h, &h[len - 1..]), naive(&h, &h[len - 1..]));
                 assert_eq!(memnstr(&h, &h), Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn for_each_byte_finds_every_byte() {
+        let h: Vec<u8> = (0u8..=255)
+            .chain([0, 0x80, 0x7f, 0xff, 1, 0x81])
+            .cycle()
+            .take(1037)
+            .collect();
+        for b in [0u8, 1, 0x7f, 0x80, 0x81, 0xfe, 0xff, b'e'] {
+            for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 1037] {
+                let mut got = Vec::new();
+                for_each_byte(&h[..len], b, |i| got.push(i));
+                let want: Vec<usize> = (0..len).filter(|&i| h[i] == b).collect();
+                assert_eq!(got, want, "{b} {len}");
+            }
+        }
+        let mut got = Vec::new();
+        for_each_byte(b"eeeeeeeeeee", b'e', |i| got.push(i));
+        assert_eq!(got, (0..11).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn memnrstr_matches_a_naive_scan() {
+        fn naive(h: &[u8], n: &[u8]) -> Option<usize> {
+            if n.is_empty() {
+                return Some(h.len());
+            }
+            h.windows(n.len()).rposition(|w| w == n)
+        }
+        let needles: [&[u8]; 8] = [b"", b"a", b"b", b"ab", b"ba", b"aab", b"abcab", b"zz"];
+        for len in [0usize, 1, 2, 3, 7, 8, 31, 32, 33, 40, 100] {
+            let h: Vec<u8> = b"aabcabcaba".iter().copied().cycle().take(len).collect();
+            for n in needles {
+                assert_eq!(memnrstr(&h, n), naive(&h, n), "{len} {n:?}");
+            }
+            for b in [b'a', b'c', b'z', 0] {
+                assert_eq!(rfind_byte(&h, b), h.iter().rposition(|&c| c == b));
             }
         }
     }

@@ -3017,3 +3017,503 @@ substr_count(): Argument #2 ($needle) must not be empty
 "#####
     );
 }
+
+#[test]
+fn str_replace_of_one_byte_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$subs = ["", "a", "e", "ee", "abcdefghij", str_repeat("abcdefghij", 30), str_repeat("e", 600), str_repeat("xy", 300) . "e", "e" . str_repeat("q", 700) . "e", "\0e\xffe\x80"];
+$pairs = [["e", "E"], ["e", ""], ["e", "EEE"], ["\xff", "\0"], ["e", "e"], ["ef", "F"], ["q", "QQ"], ["ee", "e"], ["\0", "N"]];
+foreach ($subs as $s) {
+    foreach ($pairs as [$f, $t]) {
+        $r = str_replace($f, $t, $s, $c);
+        echo strlen($s), " ", bin2hex($f), ">", bin2hex($t), " ", $c, " ", md5($r), " ", strlen($r), "\n";
+        $r2 = str_replace($f, $t, $s);
+        echo $r2 === $r ? "=" : "!", ($s === "abcdefghij" ? " $r2" : ""), "\n";
+    }
+}
+$s = str_repeat("abc", 5);
+$t = str_replace("a", "A", $s);
+echo $s, " ", $t, "\n";
+echo str_replace(["a", "b"], ["b", "c"], "aabb"), "\n";
+echo str_ireplace("E", "x", "eEe"), "\n";
+var_dump(str_replace("x", "y", "x"));
+"#####),
+        r#####"0 65>45 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 65> 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 65>454545 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 ff>00 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 65>65 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 6566>46 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 71>5151 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 6565>65 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+0 00>4e 0 d41d8cd98f00b204e9800998ecf8427e 0
+=
+1 65>45 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 65> 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 65>454545 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 ff>00 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 65>65 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 6566>46 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 71>5151 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 6565>65 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 00>4e 0 0cc175b9c0f1b6a831c399e269772661 1
+=
+1 65>45 1 3a3ea00cfc35332cedf6e5e9a32e94da 1
+=
+1 65> 1 d41d8cd98f00b204e9800998ecf8427e 0
+=
+1 65>454545 1 e8d920ed9dcdfa798d5ddd0d2340e1ca 3
+=
+1 ff>00 0 e1671797c52e15f763380b45e841ec32 1
+=
+1 65>65 1 e1671797c52e15f763380b45e841ec32 1
+=
+1 6566>46 0 e1671797c52e15f763380b45e841ec32 1
+=
+1 71>5151 0 e1671797c52e15f763380b45e841ec32 1
+=
+1 6565>65 0 e1671797c52e15f763380b45e841ec32 1
+=
+1 00>4e 0 e1671797c52e15f763380b45e841ec32 1
+=
+2 65>45 2 a57b8491d1d8fc1014dd54bcf83b130a 2
+=
+2 65> 2 d41d8cd98f00b204e9800998ecf8427e 0
+=
+2 65>454545 2 a5b951eda78a94063f224a0fa853eee4 6
+=
+2 ff>00 0 08a4415e9d594ff960030b921d42b91e 2
+=
+2 65>65 2 08a4415e9d594ff960030b921d42b91e 2
+=
+2 6566>46 0 08a4415e9d594ff960030b921d42b91e 2
+=
+2 71>5151 0 08a4415e9d594ff960030b921d42b91e 2
+=
+2 6565>65 1 e1671797c52e15f763380b45e841ec32 1
+=
+2 00>4e 0 08a4415e9d594ff960030b921d42b91e 2
+=
+10 65>45 1 84613a7a1fe19d021352bbc36deff327 10
+= abcdEfghij
+10 65> 1 2a915568c7aa2c00cdc05aedcaafeaf7 9
+= abcdfghij
+10 65>454545 1 83a1dc953fa7b816af9ef7c25b3dc464 12
+= abcdEEEfghij
+10 ff>00 0 a925576942e94b2ef57a066101b48876 10
+= abcdefghij
+10 65>65 1 a925576942e94b2ef57a066101b48876 10
+= abcdefghij
+10 6566>46 1 f5a49d2d2d3c409834587ecea2bbcff8 9
+= abcdFghij
+10 71>5151 0 a925576942e94b2ef57a066101b48876 10
+= abcdefghij
+10 6565>65 0 a925576942e94b2ef57a066101b48876 10
+= abcdefghij
+10 00>4e 0 a925576942e94b2ef57a066101b48876 10
+= abcdefghij
+300 65>45 30 1a75702df47767672b59ebe85f49b284 300
+=
+300 65> 30 6704b722099ab66bbdbf401837c4068b 270
+=
+300 65>454545 30 3b8c5e0bf65d6c5f5693f719b2cd99f6 360
+=
+300 ff>00 0 4718ed95150a65426f23841cac8528f6 300
+=
+300 65>65 30 4718ed95150a65426f23841cac8528f6 300
+=
+300 6566>46 30 2e16619ee28cbab0eec1dc9d5c0d90d1 270
+=
+300 71>5151 0 4718ed95150a65426f23841cac8528f6 300
+=
+300 6565>65 0 4718ed95150a65426f23841cac8528f6 300
+=
+300 00>4e 0 4718ed95150a65426f23841cac8528f6 300
+=
+600 65>45 600 3462858ef1392325769a863bde4a8993 600
+=
+600 65> 600 d41d8cd98f00b204e9800998ecf8427e 0
+=
+600 65>454545 600 2d70c0eec4a859b2a80408257774b80d 1800
+=
+600 ff>00 0 371f88702c918895b0f85374968ecc2b 600
+=
+600 65>65 600 371f88702c918895b0f85374968ecc2b 600
+=
+600 6566>46 0 371f88702c918895b0f85374968ecc2b 600
+=
+600 71>5151 0 371f88702c918895b0f85374968ecc2b 600
+=
+600 6565>65 300 1157756af07b4319156729150b9422bc 300
+=
+600 00>4e 0 371f88702c918895b0f85374968ecc2b 600
+=
+601 65>45 1 dd29656f3e2843a784bbf4b91d3dbe87 601
+=
+601 65> 1 7e29979a8565fc730b08c42eabdef776 600
+=
+601 65>454545 1 05c8ed2de8654984329630c915fe5180 603
+=
+601 ff>00 0 be5025496bf1d499026d7e485ba85403 601
+=
+601 65>65 1 be5025496bf1d499026d7e485ba85403 601
+=
+601 6566>46 0 be5025496bf1d499026d7e485ba85403 601
+=
+601 71>5151 0 be5025496bf1d499026d7e485ba85403 601
+=
+601 6565>65 0 be5025496bf1d499026d7e485ba85403 601
+=
+601 00>4e 0 be5025496bf1d499026d7e485ba85403 601
+=
+702 65>45 2 82342bb52f1ee7e6ea3857a1c0c2db84 702
+=
+702 65> 2 1f9d25982611efae1b289457b78d0e5f 700
+=
+702 65>454545 2 3626144f9459bbeb00e0676a13b68b35 706
+=
+702 ff>00 0 b155c2897ed25f978bfdc8cbc35f84f1 702
+=
+702 65>65 2 b155c2897ed25f978bfdc8cbc35f84f1 702
+=
+702 6566>46 0 b155c2897ed25f978bfdc8cbc35f84f1 702
+=
+702 71>5151 700 dded2c65d889d1d7b92a624b5b87dd92 1402
+=
+702 6565>65 0 b155c2897ed25f978bfdc8cbc35f84f1 702
+=
+702 00>4e 0 b155c2897ed25f978bfdc8cbc35f84f1 702
+=
+5 65>45 2 f5fa360ef5b0eb5c2df646f53eb67c9a 5
+=
+5 65> 2 4fd64cb80c3f86e1e9d0f559af8b370f 3
+=
+5 65>454545 2 db3ecd050eabb1f734a1d2da5ad02dbe 9
+=
+5 ff>00 1 87119d326d788344f76b9a6d018d252f 5
+=
+5 65>65 2 87c25f8f7d426dc0db911aba5df008fa 5
+=
+5 6566>46 0 87c25f8f7d426dc0db911aba5df008fa 5
+=
+5 71>5151 0 87c25f8f7d426dc0db911aba5df008fa 5
+=
+5 6565>65 0 87c25f8f7d426dc0db911aba5df008fa 5
+=
+5 00>4e 1 b5b7c91b069da4c3d76e11b669a7bfd9 5
+=
+abcabcabcabcabc AbcAbcAbcAbcAbc
+cccc
+xxx
+string(1) "y"
+"#####
+    );
+}
+
+#[test]
+fn strrpos_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$subs = ["", "a", "abcabc", str_repeat("abcdefghij", 30), "\0x\xff" . str_repeat("q", 100)];
+foreach ($subs as $s) {
+    foreach (["a", "j", "z", "\0", "\xff", "ab", "ja", "q", "qq"] as $n) {
+        foreach ([0, 1, 5, -1, -3, -100] as $o) {
+            try {
+                var_dump(strrpos($s, $n, $o));
+            } catch (ValueError $e) {
+                echo $e->getMessage(), "\n";
+            }
+        }
+    }
+}
+"#####),
+        r#####"bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+int(0)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+int(0)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+int(3)
+int(3)
+bool(false)
+int(3)
+int(3)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+int(3)
+int(3)
+bool(false)
+int(3)
+int(3)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+int(290)
+int(290)
+int(290)
+int(290)
+int(290)
+int(200)
+int(299)
+int(299)
+int(299)
+int(299)
+int(289)
+int(199)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+int(290)
+int(290)
+int(290)
+int(290)
+int(290)
+int(200)
+int(289)
+int(289)
+int(289)
+int(289)
+int(289)
+int(199)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+int(0)
+bool(false)
+bool(false)
+int(0)
+int(0)
+int(0)
+int(2)
+int(2)
+bool(false)
+int(2)
+int(2)
+int(2)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+int(102)
+int(102)
+int(102)
+int(102)
+int(100)
+int(3)
+int(101)
+int(101)
+int(101)
+int(101)
+int(100)
+int(3)
+"#####
+    );
+}

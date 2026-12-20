@@ -452,6 +452,8 @@ pub(super) fn replace_values(args: &[&Value], ci: bool) -> Option<Value> {
 /// one exactly sized result; `None` when the result would not fit the
 /// memory limit.
 fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
+    // The first matches' offsets are kept, so the copy does not search again.
+    const KEPT: usize = 32;
     let find: fn(&[u8], &[u8]) -> Option<usize> = if ci {
         search::memnistr
     } else {
@@ -461,18 +463,38 @@ fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
     let Some(first) = find(hay, sb) else {
         return Some(subject.clone());
     };
-    // The first matches' offsets are kept, so the copy does not search again.
-    const KEPT: usize = 8;
+    if let (&[from], &[to], false) = (sb, rb, ci) {
+        // One byte for another (`php_char_to_str_ex()`): the subject
+        // copied, and the bytes from the first hit on swapped in one pass.
+        return Some(ZStr::build(hay.len(), |dst| {
+            dst.copy_from_slice(hay);
+            for c in &mut dst[first + 1..] {
+                if *c == from {
+                    *c = to;
+                }
+            }
+            dst[first] = to;
+        }));
+    }
     let mut at = [0usize; KEPT];
     at[0] = first;
     let mut count = 1usize;
-    let mut p = first + sb.len();
-    while let Some(r) = find(&hay[p..], sb) {
-        if count < KEPT {
-            at[count] = p + r;
+    // How many of `at` hold offsets.
+    let mut kept = KEPT;
+    if let (&[b], false, true) = (sb, ci, hay.len() <= 512) {
+        // One byte in a short subject: the hits after the first counted
+        // eight bytes a step (the copy finds those past `KEPT` again).
+        count += search::count_byte(&hay[first + 1..], b);
+        kept = 1;
+    } else {
+        let mut p = first + sb.len();
+        while let Some(r) = find(&hay[p..], sb) {
+            if count < KEPT {
+                at[count] = p + r;
+            }
+            count += 1;
+            p += r + sb.len();
         }
-        count += 1;
-        p += r + sb.len();
     }
     let size = if rb.len() > sb.len() {
         let grown = hay
@@ -486,10 +508,27 @@ fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
     } else {
         hay.len() - count * (sb.len() - rb.len())
     };
+    if let (&[from], false, true) = (sb, ci, count * 16 >= hay.len()) {
+        // One byte, hits closer than 16 bytes apart on average: the hits
+        // found in one pass, eight bytes a step, rather than a search each.
+        return Some(ZStr::build(size, |dst| {
+            let (mut src, mut w) = (0, 0);
+            search::for_each_byte(&hay[first..], from, |r| {
+                let m = first + r;
+                let n = m - src;
+                dst[w..w + n].copy_from_slice(&hay[src..m]);
+                w += n;
+                dst[w..w + rb.len()].copy_from_slice(rb);
+                w += rb.len();
+                src = m + 1;
+            });
+            dst[w..].copy_from_slice(&hay[src..]);
+        }));
+    }
     Some(ZStr::build(size, |dst| {
         let (mut src, mut w) = (0, 0);
         for i in 0..count {
-            let m = if i < KEPT {
+            let m = if i < kept {
                 at[i]
             } else {
                 src + find(&hay[src..], sb).unwrap_or(0)
