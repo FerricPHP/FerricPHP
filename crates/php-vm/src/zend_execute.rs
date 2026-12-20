@@ -23587,10 +23587,23 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 arr!(AddArrayElement)
             }
         }
+        // `+=`/`-=` try [`AssignOpFast`] first; the others (`.=`) go
+        // straight to the full handler.
+        op::ASSIGN_OP
+            if opline.op1_type == IS_CV
+                && matches!(u8::try_from(opline.extended_value), Ok(op::ADD | op::SUB)) =>
+        {
+            match opline.op2_type {
+                IS_CONST => Some(h!(AssignOpFast<IS_CONST>)),
+                IS_TMP_VAR | IS_VAR => Some(h!(AssignOpFast<IS_TMP_VAR>)),
+                IS_CV => Some(h!(AssignOpFast<IS_CV>)),
+                _ => None,
+            }
+        }
         op::ASSIGN_OP if opline.op1_type == IS_CV => match opline.op2_type {
-            IS_CONST => Some(h!(AssignOpFast<IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(AssignOpFast<IS_TMP_VAR>)),
-            IS_CV => Some(h!(AssignOpFast<IS_CV>)),
+            IS_CONST => Some(hc!(AssignOp<IS_CV, IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(hc!(AssignOp<IS_CV, IS_TMP_VAR>)),
+            IS_CV => Some(hc!(AssignOp<IS_CV, IS_CV>)),
             _ => None,
         },
         op::ASSIGN_OP if opline.op1_type == IS_VAR => match opline.op2_type {
