@@ -987,6 +987,11 @@ fn compare_inner(
 
 /// `zend_compare_arrays`: compares element counts, then each key of `a`
 /// looked up in `b` (missing keys make the arrays uncomparable: 1).
+///
+/// `zend_compare_symbol_tables` holds a count on both tables while it
+/// compares them and drops it with `GC_TRY_DTOR_NO_REF`, which makes each
+/// one (unless immutable or buffered already) a possible cycle root, the
+/// first table first, whatever the comparison's outcome.
 pub fn compare_arrays(
     a: &ZArray,
     b: &ZArray,
@@ -995,7 +1000,13 @@ pub fn compare_arrays(
     if ZArray::ptr_eq(a, b) {
         return Ok(0);
     }
-    compare_tables(a, b, ctx)
+    let r = compare_tables(a, b, ctx);
+    for t in [a, b] {
+        if t.gc_root_mark() == 0 {
+            crate::ref_roots::array_released(t);
+        }
+    }
+    r
 }
 
 thread_local! {

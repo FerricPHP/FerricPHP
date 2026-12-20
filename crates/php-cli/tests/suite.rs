@@ -75,6 +75,7 @@ mod php_cli_tests {
     mod preload_declared_classes;
     mod property_table_sharing;
     mod release;
+    mod release_roots;
     mod server_client_abort;
     mod single_file_app;
     mod socket_peek;

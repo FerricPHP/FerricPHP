@@ -1025,6 +1025,16 @@ fn root_obj(o: &Obj) {
     }
 }
 
+/// `OBJ_RELEASE` of a count a handler took on an object it was handed
+/// (`GC_ADDREF` ... `OBJ_RELEASE`, as `zend_std_compare_objects` does
+/// around its comparison): the object stays referenced, so it becomes a
+/// possible root unless it is buffered already.
+pub(crate) fn released_held_obj(o: &Obj) {
+    if !is_rooted(o) {
+        root_shared_obj(o);
+    }
+}
+
 /// [`root_obj`] for an object that stays referenced and is not in the
 /// current buffer: the object's data is looked up once for the check and
 /// the buffering.

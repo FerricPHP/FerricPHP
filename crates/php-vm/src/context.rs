@@ -218,20 +218,50 @@ impl Vm {
             !crate::lazy::props_built(d) && !crate::lazy::is_lazy(d)
         };
         if plain(lhs) && plain(rhs) {
-            return self.compare_slots(lhs, rhs);
+            if cls.props.is_empty() {
+                return Ok(0);
+            }
+            let r = self.compare_slots(lhs, rhs);
+            // `OBJ_RELEASE` of the counts held on both objects while their
+            // slots were compared: each one becomes a possible root.
+            crate::gc::released_held_obj(lhs);
+            crate::gc::released_held_obj(rhs);
+            return r;
         }
-        // Either object has a properties table or is lazy:
-        // `zend_std_get_properties_ex` initializes a lazy object (an
-        // initialized proxy stands for its instance), builds the tables and
-        // `zend_compare_symbol_tables` compares them.
+        let r = self.compare_property_tables_of(lhs, rhs);
+        crate::gc::released_held_obj(lhs);
+        crate::gc::released_held_obj(rhs);
+        r
+    }
+
+    /// Either object has a properties table or is lazy:
+    /// `zend_std_get_properties_ex` initializes a lazy object (an
+    /// initialized proxy stands for its instance), builds the tables and
+    /// `zend_compare_symbol_tables` compares them. One table shared by
+    /// both (a clone's "fast copy") is equal to itself; otherwise each
+    /// table compared becomes a possible root (`GC_TRY_DTOR_NO_REF`).
+    fn compare_property_tables_of(&mut self, lhs: &Obj, rhs: &Obj) -> VmResult<i32> {
         let lhs = self.lazy_object_for(lhs, None)?;
         let rhs = self.lazy_object_for(rhs, None)?;
         if Obj::ptr_eq(&lhs, &rhs) {
             return Ok(0);
         }
+        let lt = compared_table(&lhs);
+        let rt = compared_table(&rhs);
+        if let (Some(a), Some(b)) = (&lt, &rt) {
+            if ZArray::ptr_eq(a, b) {
+                return Ok(0);
+            }
+        }
         let left = crate::lazy::property_table(&lhs, false);
         let right = crate::lazy::property_table(&rhs, false);
-        self.compare_property_tables(&lhs, &left, &right)
+        let r = self.compare_property_tables(&lhs, &left, &right);
+        for t in [lt, rt].into_iter().flatten() {
+            if t.gc_root_mark() == 0 {
+                php_runtime::ref_roots::array_released(&t);
+            }
+        }
+        r
     }
 
     /// Protects `o` against recursive comparison (`Z_PROTECT_RECURSION_P`
@@ -973,6 +1003,20 @@ impl OutputHost for Vm {
             }
         }
     }
+}
+
+/// The properties table `zend_compare_symbol_tables` is handed for `o`,
+/// held while it is compared: an object of a class without declared
+/// properties has its dynamic table as its whole table
+/// (`rebuild_object_properties` makes an empty one); one with declared
+/// properties keeps only its dynamic ones in a table of its own.
+fn compared_table(o: &Obj) -> Option<ZArray> {
+    let d = object::data(o);
+    let mut t = d.dynamic.try_borrow_mut().ok()?;
+    if t.is_none() && d.class.props.is_empty() {
+        *t = Some(ZArray::init());
+    }
+    t.clone()
 }
 
 #[cfg(test)]
