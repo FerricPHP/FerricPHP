@@ -980,9 +980,13 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     let (sb, hay) = (sep.as_bytes(), s.as_bytes());
-    // Fast single-pass path for unbounded 2-arg `explode($sep, $s)`: avoids
-    // scanning `hay` twice (once for `occurrences` and once for `split_all`).
-    if limit == i64::MAX && hay.len() <= 4096 {
+    // Fast single-pass path for `explode($sep, $s)` and a positive limit
+    // (`php_explode`'s loop: at most `limit - 1` splits, then the rest):
+    // avoids scanning `hay` twice (once for `occurrences` and once for
+    // `split_all`).
+    if limit > 1 && hay.len() <= 4096 {
+        let max_splits = usize::try_from(limit - 1).unwrap_or(usize::MAX);
+        let mut splits = 0usize;
         // Conservative upper bound: at most `hay.len() + 1` empty elements.
         let max_pieces = hay.len() + 1;
         if fits(max_pieces.saturating_mul(ELEM_EMPTY).saturating_add(hay.len())) {
@@ -997,6 +1001,10 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                         all_leaf &= !piece.is_refcounted();
                         let _ = out.push(piece);
                         start = i + 1;
+                        splits += 1;
+                        if splits == max_splits {
+                            break;
+                        }
                     }
                 }
                 if start == 0 {
@@ -1011,11 +1019,15 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 }
             } else {
                 let mut start = 0usize;
-                while let Some(at) = search::memnstr(&hay[start..], sb) {
+                while splits < max_splits {
+                    let Some(at) = search::memnstr(&hay[start..], sb) else {
+                        break;
+                    };
                     let piece = Value::Str(ZStr::init_fast(&hay[start..start + at]));
                     all_leaf &= !piece.is_refcounted();
                     let _ = out.push(piece);
                     start += at + sb.len();
+                    splits += 1;
                 }
                 if start == 0 {
                     let piece = Value::Str(s.clone());
