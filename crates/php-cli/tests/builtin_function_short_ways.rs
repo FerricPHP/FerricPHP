@@ -6272,3 +6272,75 @@ string(2) "bc"
 "#####
     );
 }
+
+#[test]
+fn closure_calls_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class A {
+    public $v = 'a';
+    function get() { return function ($x) { return $this->v . $x; }; }
+    static function st() { return static function () { return static::class; }; }
+    function __destruct() { echo "dtor A\n"; }
+}
+class B extends A { public $v = 'b'; }
+$f = fn($x) => $x * 2;
+for ($i = 0; $i < 3; $i++) { echo $f($i), " "; } echo "\n";
+$o = new B; $g = $o->get(); echo $g(1), $g(2), "\n";
+$s = B::st(); echo $s(), "\n";
+$h = Closure::bind(function () { return $this->v; }, new A, A::class); echo $h(), "\n";
+$k = $g->bindTo(new A); echo $k(3), "\n"; unset($k); echo "after unbind\n";
+$n = 5; $u = function ($x) use ($n, &$total) { $total += $x + $n; return $total; }; $u(1); echo $u(2), " ", $total, "\n";
+$fc = strlen(...); echo $fc("abcd"), "\n";
+$fm = $o->get(...); echo $fm()("z"), "\n";
+$fromc = Closure::fromCallable([$o, 'get']); echo get_class($fromc()), "\n";
+$fact = function ($n) use (&$fact) { return $n <= 1 ? 1 : $n * $fact($n - 1); }; echo $fact(6), "\n";
+$self = function () use (&$self) { $self = null; return "dropped self"; }; echo $self(), "\n"; var_dump($self);
+$gen = function () { yield 1; yield 2; }; foreach ($gen() as $y) echo $y; echo "\n";
+$byref = function (&$a) { $a++; }; $z = 1; $byref($z); $byref($z); echo $z, "\n";
+$def = function ($a, $b = 10, ...$rest) { return $a + $b + count($rest); }; echo $def(1), " ", $def(1, 2, 3, 4), "\n";
+$named = fn($a, $b) => "$a-$b"; echo $named(b: 2, a: 1), "\n";
+$st = function () { static $c = 0; return ++$c; }; $st(); $st(); echo $st(), "\n";
+$st2 = $st->bindTo(null); echo $st2(), "\n";
+try { $thr = function () { throw new Exception("boom"); }; $thr(); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+$typed = function (int $x): string { return "i$x"; }; echo $typed("5"), "\n";
+try { $typed("x"); } catch (TypeError $e) { echo get_class($e), "\n"; }
+$arr = [fn() => 'in array']; echo $arr[0](), "\n";
+$obj = new class { public $cb; }; $obj->cb = fn() => 'prop'; echo ($obj->cb)(), "\n";
+unset($g, $o, $fm, $fromc); echo "unset o\n";
+$o2 = new A; $c2 = $o2->get(); unset($o2); echo $c2('!'), "\n"; unset($c2); echo "end\n";
+"#####),
+        r#####"0 2 4 
+b1b2
+B
+a
+a3
+dtor A
+after unbind
+13 13
+4
+bz
+Closure
+720
+dropped self
+NULL
+12
+3
+11 5
+1-2
+3
+4
+boom
+i5
+TypeError
+in array
+prop
+dtor A
+unset o
+a!
+dtor A
+end
+dtor A
+"#####
+    );
+}

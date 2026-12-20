@@ -20051,15 +20051,11 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 }
                 *count = c - 1;
             } else if ci & call_info::CLOSURE != 0 {
+                // The call's hold on its closure ([`release_closure`]: the
+                // count down, the last handle's release out of line).
                 let count = f.closure_obj as *mut u32;
                 let c = *count;
                 if c <= 1 {
-                    return Flow::Tail(tc_cold::<LeaveAfterCvs> as Handler);
-                }
-                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
-                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
-                    == 0
-                {
                     return Flow::Tail(tc_cold::<LeaveAfterCvs> as Handler);
                 }
                 *count = c - 1;
@@ -24162,6 +24158,46 @@ impl OpBody for Recv {
         unsafe { zend_recv_handler(vm, ex, opline) }
     }
 }
+/// `ZEND_INIT_DYNAMIC_CALL` of a compiled variable holding a closure that
+/// was called on C's ops before (`zend_init_dynamic_call_object` with its
+/// `get_closure` answered from the closure's record); anything else
+/// [`InitDynamicCall`].
+struct InitDynamicClosure;
+impl OpBody for InitDynamicClosure {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+        // SAFETY: the trait's contract; the record is read before anything
+        // runs that could release the closure.
+        unsafe {
+            let p = ex_var(ex, (*opline).op2);
+            if (*p).ty() == ty::OBJECT && (*opline.add(1)).opcode != op::CALLABLE_CONVERT {
+                let o = &*p.cast::<php_runtime::Obj>();
+                if let Some(c) = crate::closure::zend_closure_cached(o) {
+                    let oa = c.op_array();
+                    let argc = (*opline).extended_value;
+                    let room = argc + oa.t + oa.last_var - oa.num_args.min(argc);
+                    let used = CALL_FRAME_SLOT + room as usize;
+                    let (word, is_obj) = c.this_word();
+                    // The call holds the closure (`GC_ADDREF`, `ZEND_CALL_CLOSURE`).
+                    std::mem::forget(o.clone());
+                    let info = call_info::NESTED | call_info::DYNAMIC | call_info::CLOSURE;
+                    (*ex).opline = opline.cast();
+                    let func = ptr::from_ref(oa).cast();
+                    let frame = (*vm.vm_stack).push_call_frame(used, info, func, argc, word);
+                    if is_obj {
+                        (*frame).this.type_info =
+                            ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
+                    }
+                    (*frame).prev_execute_data = (*ex).call;
+                    (*ex).call = frame;
+                    return next(opline);
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<InitDynamicCall<IS_CV>> as Handler))
+        }
+    }
+}
 struct InitDynamicCall<const T2: u8>;
 impl<const T2: u8> OpBody for InitDynamicCall<T2> {
     #[inline(always)]
@@ -25623,7 +25659,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::INIT_FCALL_BY_NAME => Some(h!(InitFcallByName<false>)),
         op::INIT_DYNAMIC_CALL => match opline.op2_type {
             IS_CONST => Some(hc!(InitDynamicCall<IS_CONST>)),
-            IS_CV => Some(hc!(InitDynamicCall<IS_CV>)),
+            IS_CV => Some(h!(InitDynamicClosure)),
             IS_TMP_VAR => Some(hc!(InitDynamicCall<IS_TMP_VAR>)),
             IS_VAR => Some(hc!(InitDynamicCall<IS_VAR>)),
             _ => None,

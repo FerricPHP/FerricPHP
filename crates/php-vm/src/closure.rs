@@ -88,6 +88,42 @@ pub struct ClosureOpArray {
     own_scope: bool,
     /// The copy's `cache` is its own.
     own_cache: bool,
+    /// `EX(This)` of the closure's calls: its bound `$this`'s bits, or 0.
+    this_word: u64,
+    /// Its called scope's, when no `$this`.
+    called_word: u64,
+}
+
+impl ClosureOpArray {
+    /// The op array the closure's calls run.
+    #[inline]
+    pub(crate) fn op_array(&self) -> &crate::zend_execute::OpArray {
+        &self.oa
+    }
+
+    /// `EX(This)` of a call: the bound object's bits, else the called
+    /// scope's; and whether it is an object.
+    #[inline]
+    pub(crate) fn this_word(&self) -> (u64, bool) {
+        if self.this_word != 0 {
+            (self.this_word, true)
+        } else {
+            (self.called_word, false)
+        }
+    }
+}
+
+/// The call record of closure `o` on C's ops, once its first call there
+/// made it (`None` before, and for any other object): no borrow count, no
+/// callback; the record never changes once made.
+///
+/// # Safety
+/// As [`object::internal_peek`].
+#[inline]
+pub(crate) unsafe fn zend_closure_cached(o: &Obj) -> Option<&ClosureOpArray> {
+    // SAFETY: the caller's.
+    let d = unsafe { object::internal_peek::<ClosureData>(o)? };
+    d.zend.0.get().map(|b| &**b)
 }
 
 impl Drop for ClosureOpArray {
@@ -268,6 +304,8 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
             oa,
             own_scope: !same_scope,
             own_cache: !same_scope,
+            this_word: d.this.as_ref().map_or(0, crate::zend_execute::obj_word),
+            called_word: d.called.as_ref().map_or(0, crate::zend_execute::called_scope_word),
         });
         let _ = d.zend.0.set(made);
         let copy = d.zend.0.get()?;
