@@ -490,6 +490,29 @@ fn parse_blob(name: &str, data: &[u8]) -> Result<TzInfo, TzError> {
     Ok(tz)
 }
 
+/// What [`TzInfo::fetch_posix_offset`]'s transitions of three years are
+/// computed from (`transitions_for_year` reads these fields of the POSIX
+/// string and nothing else).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PosixYearsKey {
+    year: i64,
+    begin: Option<posix::TransInfo>,
+    end: Option<posix::TransInfo>,
+    std_offset: i64,
+    dst_offset: i64,
+    type_index_std: usize,
+    type_index_dst: usize,
+}
+
+/// Six transitions (start, type index), from the year before to the year
+/// after, and what they were computed from.
+type PosixYears = (PosixYearsKey, [(i64, usize); 6]);
+
+thread_local! {
+    /// The last transitions [`TzInfo::fetch_posix_offset`] computed.
+    static POSIX_YEARS: std::cell::Cell<Option<PosixYears>> = const { std::cell::Cell::new(None) };
+}
+
 impl TzInfo {
     /// Abbreviation string stored at `idx` in the character table.
     pub fn abbr_at(&self, idx: usize) -> &str {
@@ -544,15 +567,33 @@ impl TzInfo {
             return Some((ps.type_index_std, self.trans.last().copied()));
         }
         let (year, _, _) = unixtime2date(ts);
-        let mut times = [(0i64, 0usize); 6];
-        for (k, y) in [year.wrapping_sub(1), year, year.wrapping_add(1)]
-            .into_iter()
-            .enumerate()
-        {
-            let [a, b] = transitions_for_year(ps, y);
-            times[2 * k] = a;
-            times[2 * k + 1] = b;
-        }
+        let key = PosixYearsKey {
+            year,
+            begin: ps.dst_begin,
+            end: ps.dst_end,
+            std_offset: ps.std_offset,
+            dst_offset: ps.dst_offset,
+            type_index_std: ps.type_index_std,
+            type_index_dst: ps.type_index_dst,
+        };
+        // The transitions of the years around `year` depend on nothing but
+        // `key`: computed once for a run of times in one year.
+        let times = match POSIX_YEARS.get() {
+            Some((k, times)) if k == key => times,
+            _ => {
+                let mut times = [(0i64, 0usize); 6];
+                for (k, y) in [year.wrapping_sub(1), year, year.wrapping_add(1)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let [a, b] = transitions_for_year(ps, y);
+                    times[2 * k] = a;
+                    times[2 * k + 1] = b;
+                }
+                POSIX_YEARS.set(Some((key, times)));
+                times
+            }
+        };
         for i in 1..times.len() {
             if ts < times[i].0 {
                 return Some((times[i - 1].1, Some(times[i - 1].0)));
