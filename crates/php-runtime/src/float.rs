@@ -360,10 +360,67 @@ const DIGIT_PAIRS: &[u8; 200] = b"\
 6061626364656667686970717273747576777879\
 8081828384858687888990919293949596979899";
 
+/// `10^k` as floats, all exact (`k <= 22`).
+const F_POW10: [f64; 23] = {
+    let mut t = [1.0f64; 23];
+    let mut k = 1;
+    while k < 23 {
+        t[k] = t[k - 1] * 10.0;
+        k += 1;
+    }
+    t
+};
+
+/// The value as `m * 10^e` with `m` of at most 15 digits, when it is the
+/// float nearest such a decimal: the shortest round-trip digits are then
+/// `m`'s (trailing zeros aside), as two decimals of at most 15 digits
+/// (`DBL_DIG`) never round to one float, so no shorter or nearer one
+/// exists. `abs * 10^k` scaled to 15 digits, rounded, and checked with one
+/// correctly rounded division; `None` (Ryu's turn) when that check fails.
+fn fifteen_digits(abs: f64) -> Option<(u64, i32)> {
+    /// 2^52.
+    const ROUND: f64 = 4_503_599_627_370_496.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    let e2 = ((abs.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    // floor(log10(2^e2)): the value's decimal exponent or one less.
+    let est = (e2 * 78_913) >> 18;
+    let mut k = 14 - est;
+    if !(1..=22).contains(&k) {
+        return None;
+    }
+    #[allow(clippy::cast_sign_loss)]
+    let mut y = abs * F_POW10[k as usize];
+    if y >= 1e15 {
+        k -= 1;
+        if k < 1 {
+            return None;
+        }
+        #[allow(clippy::cast_sign_loss)]
+        {
+            y = abs * F_POW10[k as usize];
+        }
+    }
+    // `y < 1e15 < 2^52`: adding and taking away 2^52 rounds it to an
+    // integer without a conversion; the cast runs only for a hit.
+    let m = (y + ROUND) - ROUND;
+    #[allow(clippy::cast_sign_loss)]
+    let back = m / F_POW10[k as usize];
+    #[allow(clippy::float_cmp)]
+    if m == 0.0 || back != abs {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((m as i64 as u64, -k))
+}
+
 /// The shortest round-trip digits of a finite, positive, non-zero float
 /// (`zend_dtoa` mode 0), trailing zeros removed.
 fn shortest_digits(abs: f64) -> SmallDigits {
-    let (mut output, mut exp) = ryu_shortest(abs);
+    let (mut output, mut exp) = fifteen_digits(abs).unwrap_or_else(|| ryu_shortest(abs));
+    while output >= 10_000 && output % 10_000 == 0 {
+        output /= 10_000;
+        exp += 4;
+    }
     while output >= 10 && output % 10 == 0 {
         output /= 10;
         exp += 1;
@@ -1100,6 +1157,38 @@ mod tests {
     /// shortest candidates, which Rust rounds up and PHP (and Ryu) to even.
     fn std_shortest(abs: f64) -> SmallDigits {
         parse_exp_format(format!("{abs:e}").as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn fifteen_digit_values_take_ryus_digits() {
+        let strip = |(mut m, mut e): (u64, i32)| {
+            while m >= 10 && m % 10 == 0 {
+                m /= 10;
+                e += 1;
+            }
+            (m, e)
+        };
+        let mut hits = 0;
+        let mut vals = Vec::new();
+        for i in 1..200_000u32 {
+            for d in [10.0, 100.0, 1000.0, 1e6, 1e9] {
+                vals.push(f64::from(i) / d);
+                vals.push(f64::from(i) * d);
+            }
+            vals.push(f64::from(i) * 0.1 + 0.2);
+        }
+        for e in -30..30 {
+            vals.push(10f64.powi(e));
+            vals.push(1.5 * 10f64.powi(e));
+            vals.push(999_999_999_999_999.0 * 10f64.powi(e));
+        }
+        for v in vals {
+            if let Some(f) = fifteen_digits(v) {
+                hits += 1;
+                assert_eq!(strip(f), strip(ryu_shortest(v)), "{v:e}");
+            }
+        }
+        assert!(hits > 1_000_000, "{hits}");
     }
 
     #[test]
