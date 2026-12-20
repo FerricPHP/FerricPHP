@@ -6559,9 +6559,14 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         let ce = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(
             crate::object::class_of(&o),
         );
+        // A public builtin method resolved at this site last time: the word
+        // is its `Method` (tagged with bit 1; a method record is 8-aligned).
+        let mut cached_builtin: *const crate::func::Method = ptr::null();
         if literal && *cache == ce {
             let w1 = *cache.add(1);
-            if w1 & 1 != 0 {
+            if w1 & 2 != 0 {
+                cached_builtin = (w1 & !3) as *const crate::func::Method;
+            } else if w1 & 1 != 0 {
                 // A `__call` trampoline was resolved at this site last time:
                 // the word is the magic method's op array, tagged (bit 0 —
                 // an op array is 8-aligned, so a plain method's never has
@@ -6580,7 +6585,23 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                 return init_method_frame(vm, ex, opline, o, oa, argc);
             }
         }
-        let pending = vm.method_call(&o, name)?;
+        let pending = if cached_builtin.is_null() {
+            vm.method_call(&o, name)?
+        } else {
+            // What `method_call` gives for it: a public instance method of
+            // the object's class (no `get_method` hook), its scope the
+            // declaring class, called on the object's class.
+            let m = &*cached_builtin;
+            crate::vm::PendingCall {
+                this: Some(o.clone()),
+                scope: Some(m.scope()),
+                called: Some(std::rc::Rc::clone(crate::object::class_of(&o))),
+                ..crate::vm::PendingCall::new(m.func.clone())
+            }
+        };
+        if literal && cached_builtin.is_null() {
+            cache_builtin_method(&o, name, &pending, cache, ce);
+        }
         // A `__call` trampoline on C's ops: the called name and the sent
         // arguments go in one frame, `ZEND_DO_FCALL` packing them into the
         // magic method's two (`ZEND_CALL_TRAMPOLINE`). A literal site
@@ -6650,6 +6671,62 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         (*frame).prev_execute_data = (*ex).call;
         (*ex).call = frame;
         next(opline)
+    }
+}
+
+/// Remembers in the site's cache (`cache[0..2]`) the builtin method
+/// `pending` calls on `o` by `name`, when its resolution cannot differ at
+/// the next call on an object of the same class: a public, non-static
+/// method found in the class's table, no `get_method` hook to run, no
+/// magic name.
+///
+/// # Safety
+/// `cache` points at the site's two run-time cache words.
+#[cold]
+#[inline(never)]
+unsafe fn cache_builtin_method(
+    o: &php_runtime::Obj,
+    name: &ZStr,
+    pending: &crate::vm::PendingCall,
+    cache: *mut usize,
+    ce: usize,
+) {
+    let crate::func::Func::Builtin(b) = &pending.func else {
+        return;
+    };
+    let cls = crate::object::class_of(o);
+    if pending.magic_name().is_some()
+        || pending.extra.is_some()
+        || pending.closure.is_some()
+        || !pending
+            .this
+            .as_ref()
+            .is_some_and(|t| php_runtime::Obj::ptr_eq(t, o))
+        || cls.hooks.as_ref().is_some_and(|h| h.get_method.is_some())
+    {
+        return;
+    }
+    let lc = name.to_ascii_lowercase();
+    let Some(m) = cls.methods.get(lc.as_bytes()) else {
+        return;
+    };
+    let same = matches!(&m.func, crate::func::Func::Builtin(mb) if std::rc::Rc::ptr_eq(mb, b));
+    if !same
+        || m.visibility() != crate::func::flags::PUBLIC
+        || m.is_static()
+        || m.is_abstract()
+        || pending.scope.as_ref().is_none_or(|s| !m.is_scope(s))
+    {
+        return;
+    }
+    let p = std::rc::Rc::as_ptr(m) as usize;
+    if p & 3 != 0 {
+        return;
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        *cache = ce;
+        *cache.add(1) = p | 2;
     }
 }
 
@@ -19679,9 +19756,9 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         let w1 = *cache.add(1);
                         // An untagged word: a plain method, its op array the
                         // call's block pushed with the object held. A tagged
-                        // one (bit 0 — a `__call` trampoline): the full
-                        // handler pushes it.
-                        if w1 & 1 == 0 {
+                        // one (bit 0 — a `__call` trampoline; bit 1 — a
+                        // builtin method): the full handler pushes it.
+                        if w1 & 3 == 0 {
                             let oa = w1 as *const OpArray;
                             let obj = if T1 == IS_TMP_VAR || T1 == IS_VAR {
                                 // Move the `Obj` directly out of the temporary
