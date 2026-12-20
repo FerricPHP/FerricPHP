@@ -2886,7 +2886,19 @@ pub const LONG_MAX_LEN: usize = 20;
 #[must_use]
 pub fn long_str_len(n: i64) -> usize {
     let u = n.unsigned_abs();
-    (u | 1).ilog10() as usize + 1 + usize::from(n < 0)
+    // Small numbers, the common ones, by comparison.
+    let digits = if u < 10 {
+        1
+    } else if u < 100 {
+        2
+    } else if u < 1000 {
+        3
+    } else if u < 10_000 {
+        4
+    } else {
+        u.ilog10() as usize + 1
+    };
+    digits + usize::from(n < 0)
 }
 
 static DIGIT_PAIRS: [u8; 200] = {
