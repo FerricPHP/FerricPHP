@@ -355,8 +355,24 @@ fn search_pos<C: RuntimeContext + ?Sized>(
 
 /// One step of [`search_pos`]: whether `v` equals (`==`, or `===` with
 /// `strict`) `needle`.
-#[inline]
+#[inline(always)]
+#[allow(clippy::inline_always)] // the per-element test of a loop
 fn value_matches<C: RuntimeContext + ?Sized>(
+    ctx: &mut C,
+    needle: &Value,
+    v: &Value,
+    strict: bool,
+) -> RtResult<bool> {
+    match (needle.kind(), v.kind()) {
+        (Kind::Int(a), Kind::Int(b)) => Ok(a == b),
+        (Kind::Str(a), Kind::Str(b)) if strict => Ok(a == b),
+        _ => value_matches_slow(ctx, needle, v, strict),
+    }
+}
+
+/// [`value_matches`] for the pairs it does not take inline.
+#[inline(never)]
+fn value_matches_slow<C: RuntimeContext + ?Sized>(
     ctx: &mut C,
     needle: &Value,
     v: &Value,
@@ -474,9 +490,19 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
         HashTable::with_capacity_mixed(array.len())
     };
     for v in array.values() {
-        let key = match deref(v).into_owned() {
-            Owned::Int(i) => ArrayKey::Int(i),
-            Owned::Str(s) => ArrayKey::from_zstr(&s),
+        // Integers and strings are looked up where they are, without a
+        // copy; only a reference is read out first.
+        let held;
+        let v = match v.kind() {
+            Kind::Reference(r) => {
+                held = r.get();
+                &held
+            }
+            _ => v,
+        };
+        let slot = match v.kind() {
+            Kind::Int(i) => out.index_lookup_ex(*i).0,
+            Kind::Str(s) => out.sym_lookup_ex(s).0,
             _ => {
                 warn(
                     ctx,
@@ -486,7 +512,6 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
                 continue;
             }
         };
-        let slot = out.lookup(key);
         let n = match slot.kind() {
             Kind::Int(n) => *n + 1,
             _ => 1,
@@ -918,7 +943,13 @@ pub fn array_slice(
         }
         return ZArray::from_list_sized(take, array.values().skip(skip).take(take).map(copy_elem));
     }
-    let mut out = HashTable::with_capacity(take);
+    // A hash's slice is a hash (`array_init_size`, then its first string
+    // key makes it one at that size): built as one, not converted.
+    let mut out = if packed {
+        HashTable::with_capacity(take)
+    } else {
+        HashTable::with_capacity_mixed(take.min(array.len()))
+    };
     for (k, v) in array.iter().skip(skip).take(take) {
         match k.kind() {
             KeyRef::Str(_) => add_new(&mut out, k, copy_elem(v)),

@@ -5,6 +5,7 @@
 //! URL encoding and `parse_url()` — a port of `ext/standard/url.c`.
 
 use crate::error::{StdError, StdResult};
+use core::ops::Range;
 
 const HEXCHARS: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -197,6 +198,61 @@ pub struct ParsedUrl {
     pub query: Option<Vec<u8>>,
     /// `fragment` (after `#`)
     pub fragment: Option<Vec<u8>>,
+}
+
+/// Where the components of a URL lie in it: [`ParsedUrl`] before its
+/// strings are copied out (and their control characters replaced).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UrlSpans {
+    /// `scheme`
+    pub scheme: Option<Range<usize>>,
+    /// `host`
+    pub host: Option<Range<usize>>,
+    /// `port` (only present when a port was parsed)
+    pub port: Option<u16>,
+    /// `user`
+    pub user: Option<Range<usize>>,
+    /// `pass`
+    pub pass: Option<Range<usize>>,
+    /// `path`
+    pub path: Option<Range<usize>>,
+    /// `query` (after `?`)
+    pub query: Option<Range<usize>>,
+    /// `fragment` (after `#`)
+    pub fragment: Option<Range<usize>>,
+}
+
+impl UrlSpans {
+    /// Where string component `c` lies; `None` for an absent one and for
+    /// the port.
+    #[must_use]
+    pub fn range(&self, c: UrlComponent) -> Option<Range<usize>> {
+        match c {
+            UrlComponent::Scheme => self.scheme.clone(),
+            UrlComponent::Host => self.host.clone(),
+            UrlComponent::Port => None,
+            UrlComponent::User => self.user.clone(),
+            UrlComponent::Pass => self.pass.clone(),
+            UrlComponent::Path => self.path.clone(),
+            UrlComponent::Query => self.query.clone(),
+            UrlComponent::Fragment => self.fragment.clone(),
+        }
+    }
+}
+
+/// Whether `php_replace_controlchars()` changes `s`.
+#[must_use]
+pub fn has_controlchars(s: &[u8]) -> bool {
+    s.iter().any(|&c| c < 0x20 || c == 0x7f)
+}
+
+/// `php_replace_controlchars()` in place.
+pub fn replace_controlchars_in(s: &mut [u8]) {
+    for c in s {
+        if *c < 0x20 || *c == 0x7f {
+            *c = b'_';
+        }
+    }
 }
 
 /// A single `parse_url()` component value.
@@ -404,7 +460,7 @@ enum Step {
 
 /// The scheme-detection prologue of `php_url_parse_ex2()`.  May fill in
 /// `ret.scheme` and advance `s`; `Err(())` means "return `ret` now".
-fn parse_scheme(str: &[u8], s: &mut usize, ret: &mut ParsedUrl) -> Result<Step, ()> {
+fn parse_scheme(str: &[u8], s: &mut usize, ret: &mut UrlSpans) -> Result<Step, ()> {
     let ue = str.len();
     let Some(e) = memchr(str, 0, ue, b':') else {
         if is_rel_scheme(str, *s) {
@@ -432,7 +488,7 @@ fn parse_scheme(str: &[u8], s: &mut usize, ret: &mut ParsedUrl) -> Result<Step, 
     }
     if e + 1 == ue {
         // only the scheme is available
-        ret.scheme = Some(replace_controlchars(&str[*s..e]));
+        ret.scheme = Some(*s..e);
         return Err(());
     }
     if str[e + 1] != b'/' {
@@ -444,11 +500,11 @@ fn parse_scheme(str: &[u8], s: &mut usize, ret: &mut ParsedUrl) -> Result<Step, 
         if (p == ue || str[p] == b'/') && (p - e) < 7 {
             return Ok(Step::ParsePort(e));
         }
-        ret.scheme = Some(replace_controlchars(&str[*s..e]));
+        ret.scheme = Some(*s..e);
         *s = e + 1;
         return Ok(Step::JustPath);
     }
-    ret.scheme = Some(replace_controlchars(&str[*s..e]));
+    ret.scheme = Some(*s..e);
     if e + 2 < ue && str[e + 2] == b'/' {
         *s = e + 3;
         if str[..e].eq_ignore_ascii_case(b"file") && e + 3 < ue && str[e + 3] == b'/' {
@@ -470,7 +526,24 @@ fn parse_scheme(str: &[u8], s: &mut usize, ret: &mut ParsedUrl) -> Result<Step, 
 /// Returns `None` where PHP's parser fails (`parse_url()` returns `false`).
 /// Control characters in every component are replaced by `_`.
 pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
-    let mut ret = ParsedUrl::default();
+    let sp = parse_url_spans(str)?;
+    let text = |r: Option<Range<usize>>| r.map(|r| replace_controlchars(&str[r]));
+    Some(ParsedUrl {
+        scheme: text(sp.scheme),
+        host: text(sp.host),
+        port: sp.port,
+        user: text(sp.user),
+        pass: text(sp.pass),
+        path: text(sp.path),
+        query: text(sp.query),
+        fragment: text(sp.fragment),
+    })
+}
+
+/// [`parse_url_ex`] giving where each component lies in `str` (before
+/// `php_replace_controlchars()`), without copying any.
+pub fn parse_url_spans(str: &[u8]) -> Option<UrlSpans> {
+    let mut ret = UrlSpans::default();
     let ue = str.len();
     let mut s = 0usize;
 
@@ -506,10 +579,10 @@ pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
         // login and password
         if let Some(p) = memrchr(str, s, e, b'@') {
             if let Some(pp) = memchr(str, s, p, b':') {
-                ret.user = Some(replace_controlchars(&str[s..pp]));
-                ret.pass = Some(replace_controlchars(&str[pp + 1..p]));
+                ret.user = Some(s..pp);
+                ret.pass = Some(pp + 1..p);
             } else {
-                ret.user = Some(replace_controlchars(&str[s..p]));
+                ret.user = Some(s..p);
             }
             s = p + 1;
         }
@@ -538,7 +611,7 @@ pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
         if host_end <= s {
             return None;
         }
-        ret.host = Some(replace_controlchars(&str[s..host_end]));
+        ret.host = Some(s..host_end);
         if e == ue {
             return Some(ret);
         }
@@ -548,15 +621,15 @@ pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
     // just_path
     let mut e = ue;
     if let Some(p) = memchr(str, s, e, b'#') {
-        ret.fragment = Some(replace_controlchars(&str[p + 1..e]));
+        ret.fragment = Some(p + 1..e);
         e = p;
     }
     if let Some(p) = memchr(str, s, e, b'?') {
-        ret.query = Some(replace_controlchars(&str[p + 1..e]));
+        ret.query = Some(p + 1..e);
         e = p;
     }
     if s < e || s == ue {
-        ret.path = Some(replace_controlchars(&str[s..e]));
+        ret.path = Some(s..e);
     }
     Some(ret)
 }

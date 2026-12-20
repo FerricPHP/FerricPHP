@@ -169,6 +169,16 @@ pub fn trim<'a>(
     match what {
         None => trim_by(s, mode, is_trim_whitespace),
         Some(&[c]) => trim_by(s, mode, |x| x == c),
+        Some(&[a, b]) if a != b'.' && b != b'.' => trim_by(s, mode, |x| x == a || x == b),
+        // Without a `..` range the set is its bytes: a 32-byte bit mask
+        // instead of `php_charmask()`'s 256 flags.
+        Some(w) if !w.contains(&b'.') => {
+            let mut m = [0u64; 4];
+            for &c in w {
+                m[usize::from(c >> 6)] |= 1 << (c & 63);
+            }
+            trim_by(s, mode, |x| m[usize::from(x >> 6)] >> (x & 63) & 1 != 0)
+        }
         Some(w) => {
             let m = charmask(w, mode.func_name(), notices);
             trim_by(s, mode, |x| m[usize::from(x)])
@@ -273,27 +283,64 @@ pub fn str_pad(input: &[u8], pad_length: i64, pad: &[u8], pad_type: i64) -> StdR
     }
 }
 
+/// The position of the first byte of `hay` that is `a` or `b`, eight bytes
+/// at a time (`memchr2`).
+#[inline]
+fn find2(hay: &[u8], one: u8, two: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let (w1, w2) = (LO * u64::from(one), LO * u64::from(two));
+    let (chunks, rest) = hay.as_chunks::<8>();
+    let mut at = 0;
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
+        let (x1, x2) = (word ^ w1, word ^ w2);
+        // A zero byte of x1 or x2 is a match; the lowest flag is exact.
+        let zeros = (x1.wrapping_sub(LO) & !x1 | x2.wrapping_sub(LO) & !x2) & HI;
+        if zeros != 0 {
+            return Some(at + (zeros.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    rest.iter()
+        .position(|&c| c == one || c == two)
+        .map(|i| at + i)
+}
+
 /// The one-byte-break, no-cut case of [`wordwrap`]: `buf` holds the text and
 /// spaces are replaced by `b` in place.
+///
+/// php-src tests every byte; only breaks and spaces change the state, and
+/// in a run of other bytes only the first one at or past the line's end
+/// acts (the ones after it would repeat its write), so the loop goes from
+/// break or space to the next.
 pub fn wordwrap_single_break(buf: &mut [u8], b: u8, width: i64) {
     // A line is never negative in length, so a negative width acts as 0.
     let width = usize::try_from(width).unwrap_or(0);
+    let len = buf.len();
     let (mut laststart, mut lastspace) = (0usize, 0usize);
-    for current in 0..buf.len() {
-        let c = buf[current];
-        if c == b {
-            laststart = current + 1;
-            lastspace = current + 1;
-        } else if c == b' ' {
-            if current - laststart >= width {
-                buf[current] = b;
-                laststart = current + 1;
-            }
-            lastspace = current;
-        } else if current - laststart >= width && laststart != lastspace {
+    let mut current = 0;
+    while current < len {
+        let p = find2(&buf[current..], b, b' ').map_or(len, |i| current + i);
+        // The bytes current..p are neither.
+        if laststart != lastspace && current.max(laststart.saturating_add(width)) < p {
             buf[lastspace] = b;
             laststart = lastspace + 1;
         }
+        if p == len {
+            break;
+        }
+        if buf[p] == b {
+            laststart = p + 1;
+            lastspace = p + 1;
+        } else {
+            if p - laststart >= width {
+                buf[p] = b;
+                laststart = p + 1;
+            }
+            lastspace = p;
+        }
+        current = p + 1;
     }
 }
 
@@ -334,6 +381,35 @@ pub fn wordwrap(text: &[u8], width: i64, brk: &[u8], cut: bool) -> StdResult<Vec
     let (mut laststart, mut lastspace) = (0i64, 0i64);
     let mut current = 0i64;
     while current < len {
+        // php-src's loop, byte by byte, taken from one byte that starts
+        // the break or is a space to the next: in between only the line
+        // ends act, at the first byte at or past one.
+        let p =
+            find2(&text[to_usize(current)..], brk[0], b' ').map_or(len, |i| current + len_i64(i));
+        loop {
+            let t = current.max(laststart.saturating_add(width));
+            if t >= p {
+                break;
+            }
+            if cut && laststart >= lastspace {
+                copy(&mut out, laststart, t);
+                out.extend_from_slice(brk);
+                laststart = t;
+                lastspace = t;
+            } else if laststart < lastspace {
+                copy(&mut out, laststart, lastspace);
+                out.extend_from_slice(brk);
+                lastspace += 1;
+                laststart = lastspace;
+            } else {
+                break;
+            }
+            current = t + 1;
+        }
+        current = p;
+        if current >= len {
+            break;
+        }
         if at(current) == brk[0]
             && current + blen <= len
             && text[to_usize(current)..].starts_with(brk)
@@ -362,6 +438,8 @@ pub fn wordwrap(text: &[u8], width: i64, brk: &[u8], cut: bool) -> StdResult<Vec
         }
         current += 1;
     }
+    // php-src's loop ends with `current` at the length.
+    let current = len;
     if laststart != current {
         copy(&mut out, laststart, current);
     }
@@ -1385,5 +1463,128 @@ mod tests {
         let mut text = b"The quick brown fox sat over the lazy dog".to_vec();
         wordwrap_single_break(&mut text, b'/', 15);
         assert_eq!(text, b"The quick brown/fox sat over/the lazy dog");
+    }
+
+    /// php-src's `wordwrap()` loop as it is, byte by byte: the reference
+    /// the skipping loops are checked against.
+    fn wordwrap_bytewise(text: &[u8], width: i64, brk: &[u8], cut: bool) -> Vec<u8> {
+        let (len, blen) = (len_i64(text.len()), len_i64(brk.len()));
+        let mut out = Vec::new();
+        let copy = |out: &mut Vec<u8>, from: i64, to: i64| {
+            out.extend_from_slice(&text[to_usize(from)..to_usize(to)]);
+        };
+        let (mut laststart, mut lastspace, mut current) = (0i64, 0i64, 0i64);
+        if brk.len() == 1 && !cut {
+            let mut buf = text.to_vec();
+            while current < len {
+                let c = text[to_usize(current)];
+                if c == brk[0] {
+                    laststart = current + 1;
+                    lastspace = current + 1;
+                } else if c == b' ' {
+                    if current - laststart >= width {
+                        buf[to_usize(current)] = brk[0];
+                        laststart = current + 1;
+                    }
+                    lastspace = current;
+                } else if current - laststart >= width && laststart != lastspace {
+                    buf[to_usize(lastspace)] = brk[0];
+                    laststart = lastspace + 1;
+                }
+                current += 1;
+            }
+            return buf;
+        }
+        while current < len {
+            let c = text[to_usize(current)];
+            if c == brk[0] && current + blen <= len && text[to_usize(current)..].starts_with(brk) {
+                copy(&mut out, laststart, current + blen);
+                current += blen - 1;
+                laststart = current + 1;
+                lastspace = current + 1;
+            } else if c == b' ' {
+                if current - laststart >= width {
+                    copy(&mut out, laststart, current);
+                    out.extend_from_slice(brk);
+                    laststart = current + 1;
+                }
+                lastspace = current;
+            } else if current - laststart >= width && cut && laststart >= lastspace {
+                copy(&mut out, laststart, current);
+                out.extend_from_slice(brk);
+                laststart = current;
+                lastspace = current;
+            } else if current - laststart >= width && laststart < lastspace {
+                copy(&mut out, laststart, lastspace);
+                out.extend_from_slice(brk);
+                lastspace += 1;
+                laststart = lastspace;
+            }
+            current += 1;
+        }
+        if laststart != current {
+            copy(&mut out, laststart, current);
+        }
+        out
+    }
+
+    #[test]
+    fn wordwrap_skipping_matches_bytewise_loop() {
+        // A small xorshift generator: texts of letters, spaces and break
+        // bytes, every width from -1 to 12, one- and two-byte breaks.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let alphabet = b"ab   x-\n|<>";
+        let breaks: [&[u8]; 5] = [b"\n", b"-", b" ", b"<>", b"\n\n"];
+        for _ in 0..4000 {
+            let n = usize::try_from(next() % 40).unwrap();
+            let text: Vec<u8> = (0..n)
+                .map(|_| alphabet[usize::try_from(next() % 11).unwrap()])
+                .collect();
+            for brk in breaks {
+                for width in -1..12 {
+                    for cut in [false, true] {
+                        if text.is_empty() || (width == 0 && cut) {
+                            continue;
+                        }
+                        let want = wordwrap_bytewise(&text, width, brk, cut);
+                        let got = wordwrap(&text, width, brk, cut).unwrap();
+                        assert_eq!(
+                            got,
+                            want,
+                            "wordwrap({:?}, {width}, {:?}, {cut})",
+                            String::from_utf8_lossy(&text),
+                            String::from_utf8_lossy(brk)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn find2_finds_the_first_of_either_byte() {
+        let hay = b"abcdefghijklmnopqrstuvwxyz ABCDEFG";
+        for (i, &c) in hay.iter().enumerate() {
+            assert_eq!(find2(hay, c, 0xff), hay.iter().position(|&x| x == c));
+            assert_eq!(
+                find2(&hay[i..], b' ', b'G'),
+                hay[i..].iter().position(|&x| x == b' ' || x == b'G')
+            );
+        }
+        assert_eq!(find2(b"", b'a', b'b'), None);
+        assert_eq!(
+            find2(
+                &[0x80, 0x7f, 0x01, 0x00, 0xff, 0x80, 0x81, 0x20, 0x21],
+                0x81,
+                0x00
+            ),
+            Some(3)
+        );
     }
 }
