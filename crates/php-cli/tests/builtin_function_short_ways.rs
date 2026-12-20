@@ -1248,3 +1248,94 @@ int(3)
 "#####
     );
 }
+
+/// `foreach` over SPL's array iterators (own arrays, wrapped objects, by
+/// reference, changed while iterated, subclasses, `IteratorAggregate`s
+/// returning SPL, generator and DOM iterators): the one-borrow step and the
+/// SPL hook that skips the foreign-iterator check behave as before.
+#[test]
+fn spl_array_iteration_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function show($it) { $o = []; foreach ($it as $k => $v) { $o[] = "$k=" . json_encode($v); } echo implode(',', $o), "\n"; }
+$ai = new ArrayIterator(['a' => 1, 'b' => [2], 3, null]);
+show($ai); show($ai);
+foreach ($ai as $v) { foreach ($ai as $w) {} } var_dump($ai->valid(), $ai->key());
+$ai2 = new ArrayIterator([1, 2, 3]);
+foreach ($ai2 as &$r) { $r *= 10; } unset($r); show($ai2);
+foreach ($ai2 as $k => $v) { if ($k == 0) { $ai2[5] = 99; unset($ai2[1]); } echo "$k:$v "; } echo "\n";
+$ao = new ArrayObject(['x' => 1, 'y' => 2]); show($ao);
+foreach ($ao as $k => &$v) { $v = "$k!"; } unset($v); show($ao);
+class P { public $p1 = 1; protected $p2 = 2; private $p3 = 3; public $p4 = [4]; }
+$w = new ArrayObject(new P); show($w); show($w->getIterator());
+$wi = new ArrayIterator(new P); show($wi);
+$self = new ArrayObject([], ArrayObject::STD_PROP_LIST); $self->dyn = 5; show($self);
+$ap = new ArrayObject(['q' => 1], ArrayObject::ARRAY_AS_PROPS); show($ap);
+$nested = new ArrayObject(new ArrayObject(['n' => 7])); show($nested);
+class MyIt extends ArrayIterator { function current(): mixed { return parent::current() * 2; } }
+show(new MyIt([1, 2]));
+class MyIt2 extends ArrayIterator {} show(new MyIt2(['z' => 1]));
+class MyAo extends ArrayObject {} show(new MyAo([5, 6]));
+class MyAo2 extends ArrayObject { function getIterator(): Iterator { return new ArrayIterator([9]); } } show(new MyAo2([5, 6]));
+$aoc = new ArrayObject([1, 2], 0, 'MyIt'); show($aoc);
+class Agg implements IteratorAggregate { function getIterator(): Iterator { return new ArrayIterator(['g' => 1, 'h' => 2]); } }
+show(new Agg); foreach (new Agg as $v) { foreach (new Agg as $u) { echo $v, $u, ' '; } } echo "\n";
+class AggGen implements IteratorAggregate { function getIterator(): Generator { yield 'k' => 'gen'; } } show(new AggGen);
+$d = new DOMDocument; $d->loadXML('<r><a>1</a><b>2</b></r>');
+class AggDom implements IteratorAggregate { function __construct(private $l) {} function getIterator(): Traversable { return $this->l; } }
+foreach (new AggDom($d->documentElement->childNodes) as $k => $n) { echo $k, $n->nodeName, ' '; } echo "\n";
+show(new IteratorIterator(new ArrayIterator([1, 2])));
+show(new LimitIterator(new ArrayIterator(range(1, 6)), 2, 2));
+$e = new ArrayIterator([]); show($e); foreach ($e as $v) { echo "never"; }
+$ai3 = new ArrayIterator([1, 2, 3]); $ai3->seek(1); foreach ($ai3 as $v) { echo $v; } echo "\n";
+$t = 0; $big = new ArrayIterator(range(1, 2000)); for ($i = 0; $i < 3; $i++) { foreach ($big as $k => $v) { $t += $k * $v; } } var_dump($t);
+var_dump(iterator_to_array(new ArrayIterator(['a' => 1, 2])), iterator_count(new ArrayObject([1, 2, 3])));
+try { foreach (new ArrayIterator(1) as $v) {} } catch (TypeError $x) { echo get_class($x), ': ', $x->getMessage(), "\n"; }
+"#####),
+        r#####"a=1,b=[2],0=3,1=null
+a=1,b=[2],0=3,1=null
+bool(false)
+NULL
+0=10,1=20,2=30
+0:10 2:30 5:99 
+x=1,y=2
+x="x!",y="y!"
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in Standard input code on line 12
+p1=1,p4=[4]
+p1=1,p4=[4]
+
+Deprecated: ArrayIterator::__construct(): Using an object as a backing array for ArrayIterator is deprecated, as it allows violating class constraints and invariants in Standard input code on line 13
+p1=1,p4=[4]
+
+Deprecated: Creation of dynamic property ArrayObject::$dyn is deprecated in Standard input code on line 14
+
+q=1
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in Standard input code on line 16
+n=7
+0=2,1=4
+z=1
+0=5,1=6
+0=9
+0=2,1=4
+g=1,h=2
+11 12 21 22 
+k="gen"
+0a 1b 
+0=1,1=2
+2=3,3=4
+
+123
+int(7999998000)
+array(2) {
+  ["a"]=>
+  int(1)
+  [0]=>
+  int(2)
+}
+int(3)
+TypeError: ArrayIterator::__construct(): Argument #1 ($array) must be of type array, int given
+"#####
+    );
+}

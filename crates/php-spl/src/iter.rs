@@ -55,6 +55,19 @@ pub fn get_iterator_unhandled(
     if let Some(it) = host.foreign_iterator(obj) {
         return it;
     }
+    get_own_iterator_unhandled(host, obj, by_ref)
+}
+
+/// [`get_iterator_unhandled`] of an object whose class iterates through
+/// php-spl's own handler (an SPL class or a subclass of one): another
+/// extension's iterator is never asked for (the host's
+/// [`SplHost::foreign_iterator`] would decline it), which saves its checks
+/// on every `foreach` over an `ArrayIterator`.
+pub fn get_own_iterator_unhandled(
+    host: &mut dyn SplHost,
+    obj: &Obj,
+    by_ref: bool,
+) -> RtResult<Box<dyn ObjectIterator>> {
     if let Some(it) = crate::handlers::native_iterator(host, obj, by_ref)? {
         return Ok(it);
     }
