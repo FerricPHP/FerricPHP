@@ -4993,3 +4993,83 @@ Warning: Undefined variable $q in Standard input code on line 25
 int(1)
 "#####);
 }
+
+#[test]
+fn compound_assignment_matches_php() {
+    assert_eq!(run(r#####"<?php
+function f() {
+    $n = 0;
+    for ($i = 0; $i < 5; $i++) { $n += $i; $n -= 1; $n += strlen("ab"); }
+    var_dump($n);
+    $m = PHP_INT_MAX; $m += 1; var_dump($m);
+    $m = PHP_INT_MIN; $m -= 1; var_dump($m);
+    $m = PHP_INT_MAX; $k = 1; $m += $k; var_dump($m);
+    $f = 1.5; $f += 2.25; $f -= 0.5; var_dump($f);
+    $f = 1.5; $f += 2; var_dump($f);
+    $g = 2; $g += 0.5; var_dump($g);
+    $g = 2; $g *= 3; $g -= 1; var_dump($g);
+    $x = 10; $r = &$x; $x += 5; $r -= 2; var_dump($x, $r);
+    $s = "5"; $s += 3; var_dump($s);
+    $t = 5; $t += "3"; var_dump($t);
+    $a = [1]; $a += [5, 6]; var_dump($a);
+    $nul = null; $nul += 2; var_dump($nul);
+    $b = true; $b += 1; var_dump($b);
+    $e = 1; $e += $e; $e -= $e; var_dump($e);
+    $y = 3; $z = ($y += 4); var_dump($y, $z);
+    $nan = NAN; $nan -= 1.0; var_dump($nan);
+    $inf = INF; $inf += INF; var_dump($inf);
+    $q = 0.1; $q += 0.2; var_dump($q);
+    $p = 7; $p += 1.0; var_dump($p);
+    $big = 1; $big -= -PHP_INT_MAX; var_dump($big);
+    try { $o = new stdClass; $o += 1; } catch (TypeError $ex) { echo $ex->getMessage(), "\n"; }
+    $u += 1; var_dump($u);
+    $w -= 1.5; var_dump($w);
+}
+f();
+$gl = 1; $gl += 2; $gl -= 0.5; var_dump($gl);
+class C { public int $i = 1; public float $fl = 1.0; }
+$c = new C; $ri = &$c->i; $ri += 2; var_dump($c->i);
+$ri = PHP_INT_MAX;
+try { $ri += 1; } catch (TypeError $ex) { echo $ex->getMessage(), "\n"; }
+$rf = &$c->fl; $rf += 1; var_dump($c->fl);
+"#####), r#####"int(15)
+float(9.223372036854776E+18)
+float(-9.223372036854776E+18)
+float(9.223372036854776E+18)
+float(3.25)
+float(3.5)
+float(2.5)
+int(5)
+int(13)
+int(13)
+int(8)
+int(8)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(6)
+}
+int(2)
+int(2)
+int(0)
+int(7)
+int(7)
+float(NAN)
+float(INF)
+float(0.30000000000000004)
+float(8)
+float(9.223372036854776E+18)
+Unsupported operand types: stdClass + int
+
+Warning: Undefined variable $u in Standard input code on line 27
+int(1)
+
+Warning: Undefined variable $w in Standard input code on line 28
+float(-1.5)
+float(2.5)
+int(3)
+Cannot assign float to reference held by property C::$i of type int
+float(2)
+"#####);
+}
