@@ -15328,6 +15328,57 @@ unsafe fn icall_done(vm: &mut Vm, res: Value, ret: *mut Value) -> IcallRet {
     IcallRet::Done
 }
 
+/// [`Vm::free_icall_slots`] of the one argument `slot`, then
+/// [`icall_done`]: the result stored first, so that the release of the
+/// argument's last reference can be the call's last act (out of line):
+/// the common path then keeps nothing across a call.
+///
+/// # Safety
+/// As [`icall_done`]; `slot` holds the call's owned argument.
+#[inline(always)]
+unsafe fn icall_done_free1(
+    vm: &mut Vm,
+    res: Value,
+    ret: *mut Value,
+    slot: *mut Value,
+) -> IcallRet {
+    // SAFETY: the caller's.
+    unsafe {
+        ptr::write(ret, res);
+        if (*slot).is_refcounted() {
+            // The count is the block's first word.
+            let rc = *slot.cast::<*mut u32>();
+            let c = *rc;
+            if php_runtime::hint::expected(c > 1) {
+                *rc = c - 1;
+            } else {
+                return icall_free1_finish(vm, slot, ret);
+            }
+        }
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            return icall_interrupt_after(vm, ret);
+        }
+        IcallRet::Done
+    }
+}
+
+/// [`icall_done_free1`] when the argument's last reference goes.
+///
+/// # Safety
+/// As [`icall_done_free1`]; `ret` written.
+#[cold]
+#[inline(never)]
+unsafe fn icall_free1_finish(vm: &mut Vm, slot: *mut Value, ret: *mut Value) -> IcallRet {
+    // SAFETY: the caller's.
+    unsafe {
+        Vm::free_icall_slots(slot, 1);
+        if crate::interrupt::safe_point_due() {
+            return icall_interrupt_after(vm, ret);
+        }
+    }
+    IcallRet::Done
+}
+
 /// [`icall_done`]'s due interrupt: the result written to `ret` released
 /// (and `ret` left undefined) if the check throws.
 ///
@@ -15574,8 +15625,7 @@ unsafe fn zend_icall_float1<const F: u8>(
                     ff::EXP => num.exp(),
                     _ => num.ln(),
                 };
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, Value::Float(res), ret);
+                return icall_done_free1(vm, Value::Float(res), ret, slots);
             }
         }
         zend_icall_fast_eval(vm, b, slots, n, ret)
@@ -15957,8 +16007,7 @@ unsafe fn zend_icall_first_case<const UPPER: bool>(
                 } else {
                     Value::Str(ZStr::empty())
                 };
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, res, ret);
+                return icall_done_free1(vm, res, ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16023,8 +16072,7 @@ unsafe fn zend_icall_soundex(
             if (*p0).ty() == ty::STRING {
                 let s0 = (&*p0.cast::<ZStr>()).as_bytes();
                 let out = php_stdstr::analysis::soundex_bytes(s0);
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, Value::Str(ZStr::init_fast(&out)), ret);
+                return icall_done_free1(vm, Value::Str(ZStr::init_fast(&out)), ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16079,8 +16127,7 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                 let s = &*p0.cast::<ZStr>();
                 let bytes = s.as_bytes();
                 if bytes.is_empty() {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Str(ZStr::empty()), ret);
+                    return icall_done_free1(vm, Value::Str(ZStr::empty()), ret, slots);
                 }
                 if bytes.len() <= 256 {
                     let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
@@ -16088,8 +16135,7 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                         std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes.len());
                     let len = php_stdstr::url::url_decode_to_slice(bytes, PLUS_IS_SPACE, slice);
                     let out = Value::Str(ZStr::init_fast(&slice[..len]));
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, out, ret);
+                    return icall_done_free1(vm, out, ret, slots);
                 }
                 if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
                     let decoded = if PLUS_IS_SPACE {
@@ -16097,8 +16143,7 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                     } else {
                         php_stdstr::url::rawurldecode(bytes)
                     };
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Str(ZStr::from(decoded)), ret);
+                    return icall_done_free1(vm, Value::Str(ZStr::from(decoded)), ret, slots);
                 }
             }
         }
@@ -16165,8 +16210,7 @@ unsafe fn zend_icall_implode(
                 let empty = ZStr::empty();
                 let a = &*p0.cast::<php_runtime::ZArray>();
                 if let Some(res) = crate::direct::strings::implode_direct(&empty, a) {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, res, ret);
+                    return icall_done_free1(vm, res, ret, slots);
                 }
             }
         }
@@ -16236,8 +16280,7 @@ unsafe fn zend_icall_get_cfg_var(
                 let res = vm
                     .configuration_value(s.as_bytes())
                     .unwrap_or(Value::Bool(false));
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, res, ret);
+                return icall_done_free1(vm, res, ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16274,8 +16317,7 @@ unsafe fn zend_icall_mb_encoding_aliases(
             if (*p0).ty() == ty::STRING {
                 let s = &*p0.cast::<ZStr>();
                 if let Some(arr) = crate::direct::mbstring::mb_encoding_aliases_cached(s) {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Array(arr), ret);
+                    return icall_done_free1(vm, Value::Array(arr), ret, slots);
                 }
             }
         }
@@ -16377,8 +16419,7 @@ unsafe fn zend_icall_ip2long(
             if (*p0).ty() == ty::STRING {
                 let s = &*p0.cast::<ZStr>();
                 if let Some(ip) = parse_ipv4_canonical(s.as_bytes()) {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Int(ip), ret);
+                    return icall_done_free1(vm, Value::Int(ip), ret, slots);
                 }
             }
         }
@@ -16418,8 +16459,7 @@ unsafe fn zend_icall_get_mangled_object_vars(
             if (*p0).ty() == ty::OBJECT {
                 let o = &*p0.cast::<php_runtime::Obj>();
                 let res = crate::builtins::core::get_mangled_object_vars_fast(vm, o);
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, res, ret);
+                return icall_done_free1(vm, res, ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16570,8 +16610,7 @@ unsafe fn zend_icall_fe_full<const ID: u8>(
     unsafe {
         if n == 1 {
             if let Some(res) = crate::call::fast_eval_with(ID, &*zval_deref(slots)) {
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, res, ret);
+                return icall_done_free1(vm, res, ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16590,8 +16629,7 @@ unsafe fn zend_icall_fast_eval(
         if n == 1 {
             let arg_deref = zval_deref(slots);
             if let Some(res) = crate::call::fast_eval(b.fast_eval_id(), &*arg_deref) {
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, res, ret);
+                return icall_done_free1(vm, res, ret, slots);
             }
         } else if n == 2 && b.fast_eval_id() == crate::call::fe::FLOAT_BASE + crate::call::ff::ROUND
         {
@@ -16618,13 +16656,11 @@ unsafe fn zend_icall_array_keys(
         if n == 1 {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 if a.is_empty() {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::empty_array(), ret);
+                    return icall_done_free1(vm, Value::empty_array(), ret, slots);
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(a.table().keys_to_packed());
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, res, ret);
+                    return icall_done_free1(vm, res, ret, slots);
                 }
             }
         } else if n == 2 || n == 3 {
@@ -16669,13 +16705,11 @@ unsafe fn zend_icall_array_values(
         if n == 1 {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 if a.is_empty() {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::empty_array(), ret);
+                    return icall_done_free1(vm, Value::empty_array(), ret, slots);
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::basic::array_values(a));
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, res, ret);
+                    return icall_done_free1(vm, res, ret, slots);
                 }
             }
         }
@@ -16695,8 +16729,7 @@ unsafe fn zend_icall_array_is_list(
         if php_runtime::hint::expected(n == 1) {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 let res = php_stdarr::basic::array_is_list(a);
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, Value::Bool(res), ret);
+                return icall_done_free1(vm, Value::Bool(res), ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16722,8 +16755,7 @@ unsafe fn zend_icall_array_edge<const WHICH: u8>(
                     2 => php_stdarr::basic::array_key_first(a),
                     _ => php_stdarr::basic::array_key_last(a),
                 };
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, res, ret);
+                return icall_done_free1(vm, res, ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -16894,13 +16926,11 @@ unsafe fn zend_icall_array_replace(
                 // `zend_array_dup` of the one array: a new array, even of
                 // nothing or of values that are not counted.
                 if a0.is_empty() {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Array(php_runtime::ZArray::init()), ret);
+                    return icall_done_free1(vm, Value::Array(php_runtime::ZArray::init()), ret, slots);
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, res, ret);
+                    return icall_done_free1(vm, res, ret, slots);
                 }
             }
         } else if n == 3 {
@@ -16942,13 +16972,11 @@ unsafe fn zend_icall_array_flip(
                 // A new array even when there is nothing to flip
                 // (`array_init_size`).
                 if a.is_empty() {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Array(php_runtime::ZArray::init()), ret);
+                    return icall_done_free1(vm, Value::Array(php_runtime::ZArray::init()), ret, slots);
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     if let Some(arr) = php_stdarr::basic::array_flip_plain(a) {
-                        Vm::free_icall_slots(slots, 1);
-                        return icall_done(vm, Value::Array(arr), ret);
+                        return icall_done_free1(vm, Value::Array(arr), ret, slots);
                     }
                 }
             }
@@ -17038,8 +17066,7 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                 // `array_init` and every element copied in: a new array,
                 // even of nothing or of values that are not counted.
                 if a0.is_empty() {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Array(php_runtime::ZArray::init()), ret);
+                    return icall_done_free1(vm, Value::Array(php_runtime::ZArray::init()), ret, slots);
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let v0 = &*p0;
@@ -17050,8 +17077,7 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                         _ => php_stdarr::setops::assoc_set_plain(&[v0], true),
                     };
                     if let Some(arr) = res {
-                        Vm::free_icall_slots(slots, 1);
-                        return icall_done(vm, Value::Array(arr), ret);
+                        return icall_done_free1(vm, Value::Array(arr), ret, slots);
                     }
                 }
             }
@@ -17340,8 +17366,7 @@ unsafe fn zend_icall_defined(
                 if crate::call::find_double_colon(bytes).is_none() {
                     let name = bytes.strip_prefix(b"\\").unwrap_or(bytes);
                     let found = vm.find_global_constant(name).is_some();
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Bool(found), ret);
+                    return icall_done_free1(vm, Value::Bool(found), ret, slots);
                 }
             }
         }
@@ -17367,8 +17392,7 @@ unsafe fn zend_icall_function_exists(
                 } else {
                     crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc))
                 };
-                Vm::free_icall_slots(slots, 1);
-                return icall_done(vm, Value::Bool(found), ret);
+                return icall_done_free1(vm, Value::Bool(found), ret, slots);
             }
         }
         icall_direct(vm, b, slots, n, ret)
@@ -17999,8 +18023,7 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
                     }
                 }
                 if handled {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Bool(true), ret);
+                    return icall_done_free1(vm, Value::Bool(true), ret, slots);
                 }
             }
         }
@@ -18249,8 +18272,7 @@ unsafe fn zend_icall_array_pop(
             if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
                 if r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
                     if let Ok(v) = php_stdarr::stack::array_pop(r0) {
-                        Vm::free_icall_slots(slots, 1);
-                        return icall_done(vm, v, ret);
+                        return icall_done_free1(vm, v, ret, slots);
                     }
                 }
             }
@@ -18272,8 +18294,7 @@ unsafe fn zend_icall_array_shift(
             if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
                 if r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
                     if let Ok(v) = php_stdarr::stack::array_shift(r0) {
-                        Vm::free_icall_slots(slots, 1);
-                        return icall_done(vm, v, ret);
+                        return icall_done_free1(vm, v, ret, slots);
                     }
                 }
             }
@@ -18398,8 +18419,7 @@ unsafe fn zend_icall_array_push(
                     None
                 };
                 if let Some(len) = pushed_len {
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, Value::Int(len), ret);
+                    return icall_done_free1(vm, Value::Int(len), ret, slots);
                 }
             }
         }
@@ -18484,8 +18504,7 @@ unsafe fn zend_icall_array_ptr(
                         Ok(r) => r.get(),
                         Err(v) => v,
                     };
-                    Vm::free_icall_slots(slots, 1);
-                    return icall_done(vm, v, ret);
+                    return icall_done_free1(vm, v, ret, slots);
                 }
             }
         }
