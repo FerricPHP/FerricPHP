@@ -389,10 +389,11 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if input.is_empty() || times == 0 {
         return Ok(Value::Str(ZStr::empty()));
     }
-    // No `times == 1` shortcut: php 8.5 builds a new string there too (its
-    // `RETURN_STR_COPY` for `mult == 1` post-dates 8.5), and handing the
-    // input back would keep an interned one interned — `debug_zval_dump`
-    // would show `interned` where php8.5 shows `refcount(1)`.
+    // One repetition is the input itself (`RETURN_STR_COPY`, php-src
+    // master; 8.5 builds a new string).
+    if times == 1 {
+        return Ok(Value::Str(input));
+    }
     // C's `str_repeat` asks the allocator for the whole result up front,
     // fallibly: `zend_string_safe_falloc` -> `safe_fpemalloc` reserves the
     // zstr (`len * times + 32`, aligned to 8), and over `memory_limit` the

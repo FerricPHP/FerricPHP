@@ -6,9 +6,9 @@
 //! or interned is copied into a new string (`zend_string_alloc` + `memcpy`),
 //! and one nobody else holds is extended by nothing and stays itself. Code
 //! separates a value with `$row['k'] . ''` and relies on it
-//! (ext/mysqli/tests/mysqli_result_references.phpt). `str_repeat($s, 1)` is
-//! a new string too (`zend_string_safe_alloc`), never its argument.
-//! `debug_zval_dump()` shows which is which. Run through the `php` binary,
+//! (ext/mysqli/tests/mysqli_result_references.phpt). The one-byte strings
+//! come from `strrev()`, a new string even of one byte
+//! (`zend_string_alloc`). `debug_zval_dump()` shows which is which. Run through the `php` binary,
 //! in a function (the tape's rows) and at the top level (the frame-level
 //! helper). Expected output from `/usr/bin/php8.5 -n`.
 
@@ -31,7 +31,7 @@ fn an_empty_literal_operand_copies_a_shared_string() {
 const SCRIPT: &str = r###"<?php
 function sep($row) { $o = []; foreach ($row as $k => $v) { $o[$k] = $row[$k] . ''; } return $o; }
 function f() {
-    $row = ['a' => str_repeat('x', 1), 'b' => str_repeat('yz', 2), 'c' => 'lit'];
+    $row = ['a' => strrev('x'), 'b' => str_repeat('yz', 2), 'c' => 'lit'];
     $copy = sep($row);
     debug_zval_dump($row, $copy);
     $t = str_repeat('q', 3) . '';      // nobody else holds the temporary
@@ -40,7 +40,7 @@ function f() {
     debug_zval_dump($t, $u, $e);
 }
 f(); f();
-$g = ['k' => str_repeat('g', 1)]; $h = $g['k'] . ''; debug_zval_dump($g, $h);
+$g = ['k' => strrev('g')]; $h = $g['k'] . ''; debug_zval_dump($g, $h);
 "###;
 
 const EXPECTED: &str = r###"array(3) refcount(2){
@@ -88,24 +88,28 @@ array(1) refcount(2){
 string(1) "g" refcount(2)
 "###;
 
-/// `str_repeat($s, 1)` takes exactly the room its argument does: php-src
-/// allocates the result once (`zend_string_safe_alloc`), and a result
-/// built as a vector and wrapped cost a second small allocation that
+/// A copy of a string takes exactly the room its argument does: php-src
+/// allocates the result once (`zend_string_alloc`), and a result built as
+/// a vector and wrapped cost a second small allocation that
 /// `memory_get_usage()` showed (ext/pcre/tests/bug81243.phpt, whose shape
 /// this is; php8.5: 3072 and 28672 bytes for the two copies below, then
-/// no change when the copy replaces the original).
+/// no change when the copy replaces the original). `str_repeat($s, 1)` is
+/// `$s` itself in php-src master (`RETURN_STR_COPY`) and takes no room
+/// (8.5 copies: 28672).
 #[test]
-fn str_repeat_once_takes_the_room_of_its_argument() {
+fn a_copy_takes_the_room_of_its_argument_and_str_repeat_once_none() {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("str_repeat_room.php");
     std::fs::write(
         &path,
         r"<?php
-$s = str_repeat('x', 3000); $m = memory_get_usage(); $t = str_repeat($s, 1);
+$s = str_repeat('x', 3000); $m = memory_get_usage(); $t = strrev($s);
 echo memory_get_usage() - $m, PHP_EOL;
-$long = str_repeat('Eins-zwei-drei', 2000); $m = memory_get_usage(); $copy = str_repeat($long, 1);
+$long = str_repeat('Eins-zwei-drei', 2000); $m = memory_get_usage(); $copy = strrev($long);
 echo memory_get_usage() - $m, PHP_EOL;
-$m = memory_get_usage(); $copy = str_repeat($copy, 1);
+$m = memory_get_usage(); $copy = strrev($copy);
 var_dump(memory_get_usage() === $m);
+$m = memory_get_usage(); $same = str_repeat($long, 1);
+echo memory_get_usage() - $m, PHP_EOL;
 ",
     )
     .expect("write script");
@@ -117,6 +121,6 @@ var_dump(memory_get_usage() === $m);
     let _ = std::fs::remove_file(&path);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "3072\n28672\nbool(true)\n"
+        "3072\n28672\nbool(true)\n0\n"
     );
 }

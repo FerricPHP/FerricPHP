@@ -55,7 +55,7 @@ debug_zval_dump('literal');
 }
 
 #[test]
-fn bare_str_repeat_rebuilds_and_htmlspecialchars_shares_unchanged_input() {
+fn str_repeat_once_and_unchanged_htmlspecialchars_share_their_input() {
     let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
     for input in [
         ZStr::new(b"binary\0\xff".to_vec()),
@@ -70,11 +70,10 @@ fn bare_str_repeat_rebuilds_and_htmlspecialchars_shares_unchanged_input() {
         let Owned::Str(repeated) = repeated.into_owned() else {
             panic!("string result");
         };
-        assert_eq!(input.as_bytes(), repeated.as_bytes());
-        // `PHP_FUNCTION(str_repeat)` always allocates (`zend_string_safe_alloc`),
-        // so even `times == 1` hands back a new block, never the input.
-        assert!(!ZStr::ptr_eq(&input, &repeated));
-        assert!(!repeated.is_interned());
+        // `PHP_FUNCTION(str_repeat)` gives one repetition back as the
+        // input itself (`RETURN_STR_COPY`, php-src master; 8.5 allocates).
+        assert!(ZStr::ptr_eq(&input, &repeated));
+        assert_eq!(input.is_interned(), repeated.is_interned());
         let escaped = vm
             .call_function(
                 "htmlspecialchars",
@@ -96,13 +95,13 @@ fn bare_str_repeat_rebuilds_and_htmlspecialchars_shares_unchanged_input() {
 }
 
 #[test]
-fn repeat_one_is_a_new_string_and_zero_and_empty_are_interned_but_negative_counts_fail() {
+fn repeat_one_is_the_input_and_zero_and_empty_are_interned_but_negative_counts_fail() {
     assert_eq!(
         run(r#"<?php
 debug_zval_dump(str_repeat('abc', 1), str_repeat('abc', 0), str_repeat('', 2));
 try { str_repeat('', -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
 "#),
-        "string(3) \"abc\" refcount(1)\nstring(0) \"\" interned\nstring(0) \"\" interned\n\
+        "string(3) \"abc\" interned\nstring(0) \"\" interned\nstring(0) \"\" interned\n\
          str_repeat(): Argument #2 ($times) must be greater than or equal to 0\n"
     );
 }

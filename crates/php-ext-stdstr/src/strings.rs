@@ -1122,6 +1122,11 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if times >= 0 && (s.is_empty() || times == 0) {
         return Ok(Value::Str(ZStr::empty()));
     }
+    // One repetition is the input itself (`RETURN_STR_COPY`, php-src
+    // master; 8.5 builds a new string).
+    if times == 1 {
+        return Ok(Value::Str(s));
+    }
     if times > 0 {
         let total = s
             .len()

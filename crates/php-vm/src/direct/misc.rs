@@ -148,10 +148,11 @@ fn str_repeat(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if s.is_empty() || times == 0 {
         return Some(Value::Str(ZStr::empty()));
     }
-    // No `times == 1` shortcut: the framed handler builds a new string
-    // there (php 8.5), and handing the input back would keep an interned
-    // one interned — `debug_zval_dump` would show `interned` where
-    // php8.5 shows `refcount(1)`.
+    // One repetition is the input itself (`RETURN_STR_COPY`, php-src
+    // master; 8.5 builds a new string).
+    if times == 1 {
+        return Some(Value::Str(s.clone()));
+    }
     let total = s.len().checked_mul(usize::try_from(times).ok()?)?;
     if total > STR_REPEAT_MAX {
         return None;

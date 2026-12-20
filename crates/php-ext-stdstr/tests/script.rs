@@ -331,14 +331,13 @@ fn unchanged_htmlspecialchars_preserves_literal_and_dynamic_identity() {
     );
 }
 
-/// `str_repeat($s, 1)` is a string of its own, as in php-src, which always
-/// allocates the result (`zend_string_safe_alloc`): `debug_zval_dump()`
-/// shows refcount 1 where the argument itself would show `interned`.
-/// (That the copy takes exactly the room of the original is tested with
-/// the `php` binary, which has the counting allocator: php-cli's
-/// `concat_empty_literal.rs`.) Expected output from `/usr/bin/php8.5 -n`.
+/// `str_repeat($s, 1)` is `$s` itself, as in php-src master
+/// (`RETURN_STR_COPY`; 8.5 allocates a new string): `debug_zval_dump()`
+/// shows an interned argument as `interned`. Other counts build the result
+/// (`zend_string_safe_alloc`). Expected output from `/usr/bin/php8.5 -n`,
+/// but for that first string.
 #[test]
-fn str_repeat_one_is_a_new_string_of_the_same_size() {
+fn str_repeat_one_is_its_argument() {
     use php_runtime::{Value, ZStr};
 
     let ext = php_ext_stdstr::StdStr;
@@ -357,9 +356,8 @@ fn str_repeat_one_is_a_new_string_of_the_same_size() {
         let Owned::Str(repeated) = repeated.into_owned() else {
             panic!("string result");
         };
-        assert_eq!(input.as_bytes(), repeated.as_bytes());
-        assert!(!ZStr::ptr_eq(&input, &repeated));
-        assert!(!repeated.is_interned());
+        assert!(ZStr::ptr_eq(&input, &repeated));
+        assert_eq!(input.is_interned(), repeated.is_interned());
     }
     assert_eq!(
         run(r#"
@@ -370,7 +368,7 @@ fn str_repeat_one_is_a_new_string_of_the_same_size() {
             for ($i = 0; $i < 9000; $i += 3) { $ok = $ok && $r[$i] === 'a' && $r[$i + 1] === 'b' && $r[$i + 2] === 'c'; }
             echo strlen(str_repeat('ab', 5000)), ' ', $ok ? 'same' : 'differs', "\n";
         "#),
-        "string(3) \"abc\" refcount(1)\nstring(0) \"\" interned\nstring(0) \"\" interned\n\
+        "string(3) \"abc\" interned\nstring(0) \"\" interned\nstring(0) \"\" interned\n\
          str_repeat(): Argument #2 ($times) must be greater than or equal to 0\n\
          10000 same\n"
     );

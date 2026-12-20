@@ -78,6 +78,7 @@ mod php_cli_tests {
     mod static_property_writes;
     mod std_stream_descriptors;
     mod stream_read_all_stats;
+    mod string_result_sharing;
     mod superglobals;
     mod svg_probe_libxml_errors;
     mod typed_param_plain_calls;
