@@ -203,7 +203,12 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
             FilterKind::Url => Some(sv(sanitize::filter_url(b))),
             FilterKind::NumberInt => Some(sv(sanitize::filter_number_int(b))),
             FilterKind::NumberFloat => Some(sv(sanitize::filter_number_float(b, flags))),
-            FilterKind::AddSlashes => Some(sv(sanitize::add_slashes(b))),
+            // `php_addslashes`: the string itself when nothing is escaped
+            // (escaping only adds bytes).
+            FilterKind::AddSlashes => Some(match sanitize::add_slashes(b) {
+                out if out.as_slice() == b => Value::Str(s.clone()),
+                out => sv(out),
+            }),
             FilterKind::Callback => {
                 let callable = options.cloned().unwrap_or(Value::Null);
                 if options.is_none() || !self.host.is_callable(&callable) {
