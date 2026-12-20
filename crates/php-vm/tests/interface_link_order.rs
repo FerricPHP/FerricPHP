@@ -214,3 +214,31 @@ E: NC,JC
 "#
     );
 }
+
+/// A child's constructor is checked against the parent constructor's
+/// prototype only: the last interface in the parent's own order that
+/// declares one (`do_inheritance_check_on_method` overwrites `prototype`
+/// for each). The child lists the inherited interfaces the other way
+/// round, which must not change it. With `implements A, B` the stricter
+/// `A` goes unchecked (php-src's interface_constructor_prototype_002, an
+/// XFAIL there); with `implements B, A` it is the one checked.
+#[test]
+fn a_constructor_is_checked_against_the_parents_last_interface_prototype() {
+    let decl = "interface A { public function __construct(int|float $param); }\n\
+                interface B { public function __construct(int $param); }\n";
+    let out = run(&format!(
+        "<?php\n{decl}class X implements A, B {{ public function __construct(int|float $param) {{}} }}\n\
+         class Y extends X {{ public function __construct(int $param) {{}} }}\necho \"Y ok\\n\";\n"
+    ));
+    assert_eq!(out, "Y ok\n");
+    let out = run(&format!(
+        "<?php\n{decl}class X implements B, A {{ public function __construct(int|float $param) {{}} }}\n\
+         class Y extends X {{ public function __construct(int $param) {{}} }}\necho \"Y ok\\n\";\n"
+    ));
+    assert!(
+        out.starts_with(
+            "\nFatal error: Declaration of Y::__construct(int $param) must be compatible with A::__construct(int|float $param) in t.php on line 5\n"
+        ),
+        "{out}"
+    );
+}

@@ -1351,15 +1351,18 @@ fn method_checks(vm: &Vm, cls: &Rc<Class>) -> Vec<MethodCheck> {
         };
         // Of the parent's interfaces, a constructor is checked against the
         // parent constructor's prototype only: the last of them declaring a
-        // constructor, as each `do_inheritance_check_on_method` of the
-        // parent's interfaces overwrote `prototype` (so a stricter earlier
-        // one goes unchecked: interface_constructor_prototype_002, an XFAIL
-        // in php-src).
+        // constructor in the parent's own interface order (a child lists
+        // the inherited ones the other way round), as each
+        // `do_inheritance_check_on_method` of the parent's interfaces
+        // overwrote `prototype` (so a stricter earlier one goes unchecked:
+        // interface_constructor_prototype_002, an XFAIL in php-src).
         let ctor_proto = if lc.as_bytes() == b"__construct" {
-            cls.interfaces
-                .iter()
-                .rev()
-                .find(|i| by_parent(i) && i.methods.contains_key(lc))
+            cls.parent.as_ref().and_then(|p| {
+                p.interfaces
+                    .iter()
+                    .rev()
+                    .find(|i| i.methods.contains_key(lc))
+            })
         } else {
             None
         };
