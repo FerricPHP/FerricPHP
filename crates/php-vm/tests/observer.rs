@@ -399,13 +399,18 @@ fn deprecated_builtins_construct_their_attribute() {
     assert!(ctor < call, "{log:?}");
 }
 
+/// ext/zend_test/tests/gh24081.phpt. `zend_set_user_opcode_handler()`
+/// accepts every opcode but `ZEND_USER_OPCODE` (`ZEND_NOP` included, whose
+/// handler here logs nothing), and `zend_get_opcode_id()` finds no opcode
+/// for a name that is none.
 #[test]
 fn user_opcode_handlers_run_before_each_hooked_opcode() {
-    // ext/zend_test/tests/gh24081.phpt
     LOG.with(|l| l.borrow_mut().clear());
     let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
     assert!(vm.set_user_opcode_handler("ZEND_ADD", |_, op| log(format!("hook {op}"))));
-    assert!(!vm.set_user_opcode_handler("ZEND_NOP", |_, _| {}));
+    assert!(vm.set_user_opcode_handler("ZEND_NOP", |_, _| {}));
+    assert!(!vm.set_user_opcode_handler("ZEND_USER_OPCODE", |_, _| {}));
+    assert!(!vm.set_user_opcode_handler("NOT_AN_OPCODE", |_, _| {}));
     vm.run_script(
         b"<?php function f($a, $b) { $r = $a + $b; return strlen('x') + $r; } f(1, 2); $c = 1 + 2;",
         "add.php",

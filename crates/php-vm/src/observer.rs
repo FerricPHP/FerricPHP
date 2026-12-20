@@ -199,14 +199,18 @@ impl ObservedFrame {
 impl Vm {
     /// `zend_set_user_opcode_handler()` (Zend/zend_execute.c): code compiled
     /// from now on runs `handler` before each `opcode` (a Zend opcode name
-    /// such as `ZEND_ADD`). Returns false, installing nothing, for opcodes
-    /// the compiler cannot hook.
+    /// such as `ZEND_ADD`). Returns false (`FAILURE`), installing nothing,
+    /// for `ZEND_USER_OPCODE` itself, the one opcode C refuses, and for a
+    /// name that is no opcode.
     pub fn set_user_opcode_handler(&mut self, opcode: &str, handler: UserOpcodeHandler) -> bool {
         // `zend_get_opcode_id`, as `observer_set_user_opcode_handler`
         // finds the opcode of a name.
         let Some(id) = crate::zend_op::zend_get_opcode_id(opcode.as_bytes()) else {
             return false;
         };
+        if id == crate::zend_op::op::USER_OPCODE {
+            return false;
+        }
         let Some(name) = crate::zend_op::zend_get_opcode_name(id) else {
             return false;
         };
