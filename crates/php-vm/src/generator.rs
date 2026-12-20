@@ -1145,6 +1145,25 @@ impl Vm {
         self.gen_current(g).map(Some)
     }
 
+    /// `zend_generator_iterator_get_data` for `ZEND_FE_FETCH_RW`, whose
+    /// `ZVAL_MAKE_REF_EX` makes the zval it returns a reference in place:
+    /// the current value of the generator running for `g`, now a reference
+    /// the loop variable and `current()` share.
+    pub(crate) fn gen_current_ref(&mut self, g: &Obj) -> VmResult<Value> {
+        let root = self.gen_get_current(g)?;
+        Ok(with(&root, |d| {
+            d.value.as_mut().map(|v| {
+                if !v.is_reference() {
+                    let inner = std::mem::take(v);
+                    *v = Value::Reference(php_runtime::PhpRef::new(inner));
+                }
+                v.clone()
+            })
+        })
+        .flatten()
+        .unwrap_or_default())
+    }
+
     /// Whether a generator has a current element (starting it if needed).
     pub(crate) fn gen_valid(&mut self, g: &Obj) -> VmResult<bool> {
         self.gen_ensure_initialized(g)?;

@@ -4544,11 +4544,17 @@ unsafe fn fe_fetch_object(
             ));
         };
         let want_key = (*opline).result_type != IS_UNUSED;
+        // (By reference over a generator: its own value, made a reference,
+        // `gen_current_ref`.)
+        let generator = match &it {
+            crate::vm::ForeachIter::Generator { obj, .. } if by_ref => Some(obj.clone()),
+            _ => None,
+        };
         let r = vm.fe_fetch_iter(&mut it, want_key);
         if let Some(slot) = vm.zend_fe_iters.get_mut(idx) {
             *slot = Some(it);
         }
-        let Some((value, mut key)) = r? else {
+        let Some((mut value, mut key)) = r? else {
             return Ok(Flow::Jump(
                 opline
                     .cast::<u8>()
@@ -4556,6 +4562,9 @@ unsafe fn fe_fetch_object(
                     .cast(),
             ));
         };
+        if let Some(g) = generator {
+            value = vm.gen_current_ref(&g)?;
+        }
         let key_is_cv = want_key && (*opline).result_type == IS_CV;
         if want_key && !key_is_cv {
             ptr::write(

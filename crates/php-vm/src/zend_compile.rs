@@ -365,6 +365,10 @@ pub struct ZendCompile {
     /// `ZEND_SHORT_CIRCUITING_INNER` for the expression compiled next: an
     /// inner part of a chain, which its outermost node commits.
     sc_inner: bool,
+    /// The `ZEND_AST_ASSIGN_REF` compiled next is a statement's
+    /// (`zend_compile_assign_ref(NULL, ast, BP_VAR_R)`): its result is not
+    /// read, so it is not dereferenced into a TMP.
+    assign_ref_stmt: bool,
     /// `CG(memoized_exprs)`: each expression compiled under
     /// [`MEMOIZE_COMPILE`] and its node (a copy of a temporary).
     memoized: Vec<(*const Expr, Znode)>,
@@ -1831,7 +1835,16 @@ impl ZendCompile {
                 self.compile_assign_to(target, AssignSrc::Expr(value), e.span.line)
             }
             ExprKind::AssignRef { target, value } => {
-                self.compile_assign_ref(target, RefSrc::Expr(value), e.span.line)
+                let stmt = std::mem::take(&mut self.assign_ref_stmt);
+                let r = self.compile_assign_ref(target, RefSrc::Expr(value), e.span.line)?;
+                // `zend_compile_assign_ref` for `BP_VAR_R`: the result is
+                // read through `ZEND_QM_ASSIGN`, a TMP holding the
+                // dereferenced value (GH-20628).
+                if stmt || matches!(r, Znode::Unused) {
+                    Ok(r)
+                } else {
+                    Ok(self.emit_op(op::QM_ASSIGN, r, Znode::Unused, true).1)
+                }
             }
             ExprKind::Binary {
                 op: bop @ (BinaryOp::BoolAnd | BinaryOp::BoolOr),
@@ -8131,6 +8144,18 @@ impl ZendCompile {
                 self.compile_list_assign_expr(items, *syntax, value, true)
                     .map(drop)
             }
+            StmtKind::Expr(
+                e @ Expr {
+                    kind: ExprKind::AssignRef { .. },
+                    ..
+                },
+            ) => {
+                // `zend_compile_assign_ref(NULL, ast, BP_VAR_R)`.
+                self.assign_ref_stmt = true;
+                let n = self.compile_expr(e);
+                self.assign_ref_stmt = false;
+                self.do_free(&n?)
+            }
             StmtKind::Expr(e) => {
                 let n = self.compile_expr(e)?;
                 self.do_free(&n)
@@ -10301,9 +10326,10 @@ impl ZendCompile {
     /// for `ZEND_SEND_REF`: a compiled variable as it is; an auto global or
     /// `$GLOBALS[name]` fetched by name; an element or a property fetched
     /// for writing, the last fetch marked by reference; `$this` its
-    /// `ZEND_FETCH_THIS`, an `IS_VAR` (`zend_compile_simple_var`). `None`,
-    /// nothing emitted, for anything else (a call's result, an expression,
-    /// a static property).
+    /// `ZEND_FETCH_THIS`, an `IS_VAR` (`zend_compile_simple_var`); an
+    /// assignment by reference its `VAR`, not dereferenced. `None`, nothing
+    /// emitted, for anything else (a call's result, an expression, a static
+    /// property).
     fn compile_send_ref_var(&mut self, e: &Expr) -> R<Option<Znode>> {
         match &e.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
@@ -10338,6 +10364,12 @@ impl ZendCompile {
                 class,
                 name,
                 op::FETCH_STATIC_PROP_W,
+            )?)),
+            // `zend_compile_assign_ref` for `BP_VAR_W`.
+            ExprKind::AssignRef { target, value } => Ok(Some(self.compile_assign_ref(
+                target,
+                RefSrc::Expr(value),
+                e.span.line,
             )?)),
             _ => Ok(None),
         }
@@ -10502,6 +10534,17 @@ impl ZendCompile {
             self.set_send_target(at, name, i, false);
             self.line = e.span.line;
             let n = self.compile_static_prop_ref(class, pname, op::FETCH_STATIC_PROP_FUNC_ARG)?;
+            let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
+            self.set_send_target(at, name, i, true);
+            return Ok(());
+        }
+        // An assignment by reference (`zend_is_passable_by_ref`):
+        // `ZEND_CHECK_FUNC_ARG`, its `VAR` (`zend_compile_assign_ref` for
+        // `BP_VAR_FUNC_ARG`, not dereferenced), `ZEND_SEND_FUNC_ARG`.
+        if let ExprKind::AssignRef { target, value } = &e.kind {
+            let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
+            self.set_send_target(at, name, i, false);
+            let n = self.compile_assign_ref(target, RefSrc::Expr(value), e.span.line)?;
             let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
             self.set_send_target(at, name, i, true);
             return Ok(());
