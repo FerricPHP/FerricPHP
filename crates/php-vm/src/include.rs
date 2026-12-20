@@ -223,6 +223,26 @@ impl compiler::FunctionTable for DumpTable<'_> {
     }
 }
 
+/// The user function `f` as a call bound at compile time knows it
+/// (`zend_compile_call`'s `fbc`): nothing for an internal function, or a
+/// user one not on C's ops.
+fn known_user(f: &crate::func::Func) -> Option<crate::zend_compile::KnownUser> {
+    use crate::func::flags;
+    let crate::func::Func::User(u) = f else {
+        return None;
+    };
+    let oa = u.code.zend.get()?;
+    Some(crate::zend_compile::KnownUser {
+        num_args: oa.num_args,
+        last_var: oa.last_var,
+        t: oa.t,
+        ref_params: u.params.iter().map(|p| p.by_ref).collect(),
+        variadic: u.params.last().is_some_and(|p| p.variadic),
+        call_notice: u.flags & (flags::DEPRECATED | flags::NODISCARD) != 0,
+        names: u.params.iter().map(|p| p.name.clone()).collect(),
+    })
+}
+
 impl Vm {
     /// Installs a compile hook (`zend_compile_file` override point) for files.
     pub fn set_compile_hook(f: CompileHookFn) {
@@ -1713,6 +1733,17 @@ impl Vm {
             crate::zend_compile::known_method(cls.find_method(m)?)
         }));
         let internal = Some(self.zend_internal_lookup());
+        // The user functions declared before: those of code run before an
+        // `eval()`, and other files' unless opcache compiles this one
+        // (`ZEND_COMPILE_IGNORE_OTHER_FILES`, `zend_compile_ignore_function`).
+        let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
+            std::ptr::from_ref(&self.functions);
+        let user_fns = (!for_cache).then(|| {
+            crate::zend_compile::UserLookup(Rc::new(move |lc: &[u8]| {
+                // SAFETY: `self.functions` is unchanged for the lifetime of `env`.
+                known_user(unsafe { &*functions_ptr }.get(lc)?)
+            }))
+        });
         let ct_constants = Some(self.ct_constants());
         compile_standalone_core(
             program,
@@ -1724,6 +1755,7 @@ impl Vm {
             self.anon_counter,
             self.ini.get_long("zend.assertions"),
             internal,
+            user_fns,
             ct_constants,
             Some(classes),
             class_const,
@@ -1745,6 +1777,7 @@ pub(crate) fn compile_standalone_core(
     anon_base: u32,
     assertions: i64,
     internal: Option<crate::zend_compile::InternalLookup>,
+    user_fns: Option<crate::zend_compile::UserLookup>,
     ct_constants: Option<crate::compiler::CtConstants>,
     classes: Option<crate::zend_compile::ClassLookup>,
     class_const: Option<crate::zend_compile::ClassConstLookup>,
@@ -1835,6 +1868,7 @@ pub(crate) fn compile_standalone_core(
         None,
         class_const,
     );
+    env.user_fns = user_fns;
     env.anon_base = anon_base;
     env.anon_next = anon_counter;
     env.anon_class = anon_lookup;
@@ -2356,6 +2390,11 @@ impl Vm {
             }))
         };
         let env_classes = Some(classes.clone());
+        // The user functions declared before, as for the class table above.
+        let user_fns = (!for_cache).then(|| {
+            let table = Rc::new(self.functions.clone());
+            crate::zend_compile::UserLookup(Rc::new(move |lc: &[u8]| known_user(table.get(lc)?)))
+        });
         let env = crate::zend_compile::ZendCompile::env(
             Some(self.zend_internal_lookup()),
             Some(self.ct_constants()),
@@ -2365,6 +2404,7 @@ impl Vm {
             class_const,
         );
         let mut env = env;
+        env.user_fns = user_fns;
         // The request-wide anonymous-class counter: this file's passes
         // start from the VM's current value (the old compiler has written
         // its own final value back by here; a merged pass reads the same

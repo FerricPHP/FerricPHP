@@ -194,6 +194,84 @@ fn append_for_a_known_by_value_parameter_is_a_compile_error() {
     assert!(!out.contains("started") && !out.contains("after"), "{out}");
 }
 
+/// Without opcache an included file is compiled with the functions other
+/// files declared in `CG(function_table)` (no
+/// `ZEND_COMPILE_IGNORE_OTHER_FILES`): `g($a[][0])` for a by-value `g` is
+/// the compile error, before the file runs.
+#[test]
+fn another_files_function_is_known_to_an_include() {
+    let dir = std::env::temp_dir().join(format!(
+        "phprust-compiler-notices-include-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = std::fs::canonicalize(&dir).expect("real temp dir");
+    let lib = dir.join("lib.php");
+    let user = dir.join("use.php");
+    std::fs::write(&lib, "<?php\nfunction g($v) {}\n").expect("lib.php");
+    std::fs::write(&user, "<?php\necho \"use runs\\n\";\ng($a[][0]);\n").expect("use.php");
+    let (status, out) = run_status(&format!(
+        "<?php\nrequire '{}';\ninclude '{}';\necho \"after\\n\";\n",
+        lib.display(),
+        user.display()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(status, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "Fatal error: Cannot use [] for reading in {} on line 3",
+            user.display()
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("use runs") && !out.contains("after"), "{out}");
+}
+
+/// `eval()`'d code calls a function declared before it as a known `fbc`
+/// (`ZEND_INIT_FCALL`, its frame sized from the callee's variables and
+/// temporaries): the calls behave as by name, from every kind of code the
+/// eval declares (expected output from php 8.5).
+#[test]
+fn eval_calls_functions_declared_before_it() {
+    let out = run(r#"<?php
+#[\Deprecated("old")]
+function d() { return 1; }
+#[\NoDiscard]
+function nd() { return 2; }
+function big($a, $b = 10) { $x1 = 1; $x2 = 2; $x3 = 3; $x4 = 4; $x5 = $x1 + $x2 + $x3 + $x4; return $a + $b + $x5; }
+function v(&...$xs) { foreach ($xs as &$x) { $x++; } }
+function inc(&$x) { $x++; }
+eval('
+echo d(), "\n";
+nd();
+echo big(5), " ", big(5, 1), " ", big(b: 2, a: 1), "\n";
+$a = 1; $b = 2; v($a, $b); echo $a, $b, "\n";
+$arr = [1]; inc($arr[0]); inc($arr[]); var_dump($arr);
+echo call_user_func("big", 7), "\n";
+$f = function () { return big(100); }; echo $f(), "\n";
+class K { function m() { return big(1000); } }
+echo (new K)->m(), "\n";
+function inner() { return big(3) + 1; }
+echo inner(), "\n";
+$fc = big(...); echo $fc(4), "\n";
+');
+function late() { return "late"; }
+eval('echo late(), "\n";');
+"#);
+    assert_eq!(
+        out,
+        "\nDeprecated: Function d() is deprecated, old in t.php(9) : eval()'d code on line 2\n\
+         1\n\
+         \nWarning: The return value of function nd() should either be used or intentionally \
+         ignored by casting it as (void) in t.php(9) : eval()'d code on line 3\n\
+         25 16 13\n\
+         23\n\
+         array(2) {\n  [0]=>\n  int(2)\n  [1]=>\n  int(1)\n}\n\
+         27\n120\n1020\n24\n24\nlate\n"
+    );
+}
+
 /// A by-reference parameter of a known function fetches `[]` for writing
 /// (the element is appended), and an unknown callee decides at run time
 /// (`BP_VAR_FUNC_ARG`): `f($b[]->c)` throws before appending when `f`

@@ -580,6 +580,7 @@ pub fn compile_with_functions(
         anon_base,
         assertions,
         Some(lookup),
+        None,
         ct_constants,
         None,
         None,

@@ -242,6 +242,11 @@ pub struct ZendCompile {
     /// The internal functions by lower-case name (`CG(function_table)`'s
     /// entries for them), for the calls bound at compile time.
     internal: Option<InternalLookup>,
+    /// The user functions declared before this compile
+    /// (`CG(function_table)`'s entries for them), for the calls bound at
+    /// compile time: none where opcache compiles the file
+    /// (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
+    pub user_fns: Option<UserLookup>,
     /// The constants substituted at compile time (`zend_try_ct_eval_const`).
     ct_constants: Option<crate::compiler::CtConstants>,
     /// The next call compiles for `BP_VAR_FUNC_ARG` (an argument of an
@@ -587,6 +592,42 @@ pub struct InternalLookup(pub std::rc::Rc<dyn Fn(&[u8]) -> Option<Internal>>);
 impl std::fmt::Debug for InternalLookup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("InternalLookup")
+    }
+}
+
+/// A user function `CG(function_table)` holds when a compile starts,
+/// finalized (`fbc_is_finalized`) on C's ops: the `fbc` of a call by name
+/// to a function code run before declared (`zend_compile_call`).
+#[derive(Debug, Clone)]
+pub struct KnownUser {
+    /// `num_args`: the parameters before a variadic one.
+    pub num_args: u32,
+    /// `last_var` and `T`, for `zend_vm_calc_used_stack`.
+    pub last_var: u32,
+    /// See [`KnownUser::last_var`].
+    pub t: u32,
+    /// Each parameter taken by reference, a variadic one last.
+    pub ref_params: Vec<bool>,
+    /// `ZEND_ACC_VARIADIC`.
+    pub variadic: bool,
+    /// `ZEND_ACC_DEPRECATED` or `ZEND_ACC_NODISCARD`: called by
+    /// `ZEND_DO_FCALL_BY_NAME` (`zend_get_call_op`).
+    pub call_notice: bool,
+    /// The parameters' names (`arg_info[i].name`).
+    pub names: Vec<ZStr>,
+}
+
+/// The lookup of a [`KnownUser`] by lower-case name: nothing for a
+/// function `zend_compile_ignore_function` hides.
+#[derive(Clone)]
+pub struct UserLookup(pub std::rc::Rc<UserLookupFn>);
+
+/// See [`UserLookup`].
+pub type UserLookupFn = dyn Fn(&[u8]) -> Option<KnownUser>;
+
+impl std::fmt::Debug for UserLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UserLookup")
     }
 }
 
@@ -1097,6 +1138,20 @@ impl Fbc {
                 .collect(),
             variadic: Some(f.variadic),
             user: Some((f.t, f.vars.len() as u32, f.num_args)),
+        }
+    }
+
+    /// A user function declared before the compile ([`KnownUser`]).
+    fn of_known_user(u: &KnownUser) -> Fbc {
+        Fbc {
+            params: u
+                .ref_params
+                .iter()
+                .enumerate()
+                .map(|(i, &by_ref)| (u.names.get(i).cloned(), by_ref, false))
+                .collect(),
+            variadic: Some(u.variadic),
+            user: Some((u.t, u.last_var, u.num_args)),
         }
     }
 
@@ -3031,41 +3086,57 @@ impl ZendCompile {
         }
         let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
         let num_args = args.args.len() as u32;
-        let Some(finalized) = self
+        // `ARG_SHOULD_BE_SENT_BY_REF` past the declared parameters: the
+        // variadic one's.
+        let sends = |mut r: Vec<bool>, variadic: bool| {
+            if variadic && r.last() == Some(&true) {
+                r.resize(r.len().max(num_args as usize), true);
+            }
+            r
+        };
+        let in_file = self
             .functions
             .iter()
             .find(|(n, _)| n.as_bytes() == lc.as_bytes())
             .map(|(_, f)| {
-                // `ARG_SHOULD_BE_SENT_BY_REF` past the declared parameters:
-                // the variadic one's.
-                let mut r = f.ref_params.clone();
-                if f.variadic && r.last() == Some(&true) {
-                    r.resize(r.len().max(num_args as usize), true);
-                }
                 let pfa_fbc = partial.then(|| Fbc::of_user(f));
                 (
                     f.num_args,
                     f.vars.len() as u32,
                     f.t,
-                    r,
+                    sends(f.ref_params.clone(), f.variadic),
                     f.call_notice,
                     pfa_fbc,
                 )
-            })
-        else {
+            });
+        let finalized = match in_file {
+            Some(f) => Some(f),
             // Declared in the file but not compiled yet (a recursive or
             // forward call): by name (`zend_compile_ns_call` /
             // `INIT_FCALL_BY_NAME`).
-            if !self
+            None if self
                 .declared
                 .iter()
-                .any(|(n, _)| n.as_bytes() == lc.as_bytes())
+                .any(|(n, _)| n.as_bytes() == lc.as_bytes()) =>
             {
-                self.call_fa = fa;
-                self.fcc = fcc;
-                return self.compile_internal_call(&resolved, lc, args);
+                return self.compile_call_by_name(&resolved, lc, None, args);
             }
-            return self.compile_call_by_name(&resolved, lc, None, args);
+            // Declared before this compile: by code run before an `eval()`,
+            // or by another file (not when opcache compiles this one).
+            None => self
+                .user_fns
+                .as_ref()
+                .and_then(|l| (l.0)(lc.as_bytes()))
+                .map(|u| {
+                    let pfa_fbc = partial.then(|| Fbc::of_known_user(&u));
+                    let refs = sends(u.ref_params, u.variadic);
+                    (u.num_args, u.last_var, u.t, refs, u.call_notice, pfa_fbc)
+                }),
+        };
+        let Some(finalized) = finalized else {
+            self.call_fa = fa;
+            self.fcc = fcc;
+            return self.compile_internal_call(&resolved, lc, args);
         };
         let (fn_num_args, fn_last_var, fn_t, ref_params, call_notice, pfa_fbc) = finalized;
         let line = self.line;
@@ -3318,20 +3389,28 @@ impl ZendCompile {
             return Ok(false);
         };
         let lc = s.to_ascii_lowercase();
-        let user = self
+        let in_file = self
             .functions
             .iter()
             .find(|(n, _)| n.as_bytes() == lc.as_slice())
             .map(|(_, f)| (f.num_args, f.vars.len() as u32, f.t));
-        let used = if let Some((fn_num_args, fn_last_var, fn_t)) = user {
+        let declared = || {
+            self.declared
+                .iter()
+                .any(|(n, _)| n.as_bytes() == lc.as_slice())
+        };
+        // One declared before this compile ([`KnownUser`]).
+        let callee = in_file.or_else(|| {
+            (!declared())
+                .then(|| self.user_fns.as_ref().and_then(|l| (l.0)(&lc)))
+                .flatten()
+                .map(|u| (u.num_args, u.last_var, u.t))
+        });
+        let used = if let Some((fn_num_args, fn_last_var, fn_t)) = callee {
             crate::vm_stack::CALL_FRAME_SLOT as u32 + num_args + fn_t + fn_last_var
                 - fn_num_args.min(num_args)
         } else {
-            if self
-                .declared
-                .iter()
-                .any(|(n, _)| n.as_bytes() == lc.as_slice())
-            {
+            if declared() {
                 return Ok(false);
             }
             match self.internal.as_ref().and_then(|f| (f.0)(&lc)) {
@@ -5904,6 +5983,7 @@ impl ZendCompile {
             function_name: name.clone(),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
+            user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
             class_decl: self.class_decl.clone(),
@@ -7469,6 +7549,7 @@ impl ZendCompile {
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
+            user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
             class_decl: self.class_decl.clone(),
@@ -7571,6 +7652,7 @@ impl ZendCompile {
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
+            user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
             class_decl: self.class_decl.clone(),
@@ -7752,6 +7834,7 @@ impl ZendCompile {
         ZendCompile {
             ns: self.ns.clone(),
             internal: self.internal.clone(),
+            user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
             class_decl: self.class_decl.clone(),
@@ -7820,6 +7903,7 @@ impl ZendCompile {
             return_type,
             function_name: ZStr::from(&m.name.name[..]),
             internal: self.internal.clone(),
+            user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
             class_decl: self.class_decl.clone(),
