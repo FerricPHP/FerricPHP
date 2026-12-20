@@ -20781,6 +20781,50 @@ impl<const T1: u8, const T2: u8> OpBody for AssignOp<T1, T2> {
         unsafe { zend_assign_op_handler::<T1, T2>(vm, ex, opline) }
     }
 }
+/// `ZEND_ASSIGN_OP` of a compiled variable, inline: `+=`, `-=` of two
+/// ints that do not overflow or of two floats, the result unused; anything
+/// else [`AssignOp`] (`add_function_fast`'s first branches).
+struct AssignOpFast<const T2: u8>;
+impl<const T2: u8> OpBody for AssignOpFast<T2> {
+    #[inline(always)]
+    unsafe fn body(_: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract: the op's operands.
+        unsafe {
+            if (*opline).result_type == IS_UNUSED {
+                let var = ex_var(ex, (*opline).op1);
+                let b = operand::<T2>(ex, opline, (*opline).op2);
+                // The binary opcode, a byte.
+                #[allow(clippy::cast_possible_truncation)]
+                let opc = (*opline).extended_value as u8;
+                let (ta, tb) = ((*var).ty(), (*b).ty());
+                if ta == ty::LONG && tb == ty::LONG {
+                    let (x, y) = (ptr::read(var.cast::<i64>()), ptr::read(b.cast::<i64>()));
+                    let r = match opc {
+                        op::ADD => x.checked_add(y),
+                        op::SUB => x.checked_sub(y),
+                        _ => None,
+                    };
+                    if let Some(r) = r {
+                        ptr::write(var.cast::<i64>(), r);
+                        return next(opline);
+                    }
+                } else if ta == ty::DOUBLE && tb == ty::DOUBLE {
+                    let (x, y) = (ptr::read(var.cast::<f64>()), ptr::read(b.cast::<f64>()));
+                    let r = match opc {
+                        op::ADD => Some(x + y),
+                        op::SUB => Some(x - y),
+                        _ => None,
+                    };
+                    if let Some(r) = r {
+                        ptr::write(var.cast::<f64>(), r);
+                        return next(opline);
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<AssignOp<IS_CV, T2>> as Handler))
+        }
+    }
+}
 struct Rope<const T2: u8, const KIND: u8>;
 impl<const T2: u8, const KIND: u8> OpBody for Rope<T2, KIND> {
     #[inline(always)]
