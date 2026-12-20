@@ -111,7 +111,9 @@ pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
             let mut i = 0;
             while i <= end {
                 i += find_byte(&haystack[i..=end], first)?;
-                if haystack[i + n - 1] == last && &haystack[i..i + n] == needle {
+                // (The first and last bytes matched: only the bytes between
+                // are left to compare, none for a two-byte needle.)
+                if haystack[i + n - 1] == last && haystack[i + 1..i + n - 1] == needle[1..n - 1] {
                     return Some(i);
                 }
                 i += 1;
@@ -793,6 +795,41 @@ impl Strtok {
 
 #[cfg(test)]
 mod tests {
+
+    /// `memnstr` finds the first occurrence, as a naive scan does, for
+    /// needles of every length from none to past the haystack's (two-byte
+    /// ones compare only their first and last bytes).
+    #[test]
+    fn memnstr_matches_a_naive_scan() {
+        fn naive(h: &[u8], n: &[u8]) -> Option<usize> {
+            if n.is_empty() {
+                return Some(0);
+            }
+            h.windows(n.len()).position(|w| w == n)
+        }
+        let needles: [&[u8]; 10] = [
+            b"",
+            b"a",
+            b"ab",
+            b"ba",
+            b"ca",
+            b"aab",
+            b"abca",
+            b"cab",
+            b"abcabcab",
+            b"zz",
+        ];
+        for len in [0usize, 1, 2, 3, 7, 8, 31, 32, 33, 40] {
+            let h: Vec<u8> = b"aabcabcaba".iter().copied().cycle().take(len).collect();
+            for n in needles {
+                assert_eq!(memnstr(&h, n), naive(&h, n), "{len} {n:?}");
+            }
+            if len > 0 {
+                assert_eq!(memnstr(&h, &h[len - 1..]), naive(&h, &h[len - 1..]));
+                assert_eq!(memnstr(&h, &h), Some(0));
+            }
+        }
+    }
 
     /// The in-place scan of a short subject counts as `memnstr` does
     /// (non-overlapping, left to right) at every length around the limit.
