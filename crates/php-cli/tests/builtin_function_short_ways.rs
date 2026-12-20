@@ -5439,3 +5439,181 @@ string(5) "undef"
 string(15) "global scope012"
 "#####);
 }
+
+#[test]
+fn one_argument_builtins_match_php() {
+    assert_eq!(run(r#####"<?php
+$fh = fopen('php://memory', 'r'); $closed = fopen('php://memory', 'r'); fclose($closed);
+$vals = [0, -5, PHP_INT_MIN, 2.5, -0.0, NAN, '12', ' 7', '1e3', 'abc', '', true, false, null, [1, 2], [], ['a' => 1], new ArrayObject([1]), new stdClass, $fh, $closed, (function () { yield 1; })()];
+$fns = ['is_int', 'is_string', 'is_array', 'is_bool', 'is_null', 'is_float', 'is_object', 'is_resource', 'is_scalar', 'is_numeric', 'is_iterable', 'is_countable', 'gettype', 'intval', 'floatval', 'boolval'];
+foreach ($vals as $k => $v) {
+    $row = [];
+    foreach ($fns as $f) { $row[] = json_encode(@$f($v), JSON_PARTIAL_OUTPUT_ON_ERROR); }
+    echo $k, ': ', implode(' ', $row), "\n";
+}
+foreach ([0, -5, 2.5, -3.5, PHP_INT_MIN, '-4', '2.5', true, null, 'x', []] as $v) {
+    try { var_dump(abs($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+foreach (['', 'abc', 'é', 65, 3.9, null, true] as $v) {
+    try { var_dump(strlen($v), ord($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+foreach ([65, 256 + 66, -1, '67', 3.7, null, true] as $v) {
+    try { var_dump(bin2hex(chr($v))); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+foreach ([[1, 2], [], new ArrayObject([1, 2, 3]), 'x', null] as $v) {
+    try { var_dump(count($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$o = new ArrayObject; var_dump(get_class($o), spl_object_id($o) > 0, array_is_list([1, 2]), array_is_list([1 => 1]));
+$arr = ['x' => 1, 'y' => 2]; next($arr); var_dump(current($arr), key($arr));
+var_dump(array_map('abs', [-1, 2.5, -3]), array_map('is_int', [1, '1']), array_map('strlen', ['a', 'bb']));
+var_dump(call_user_func('gettype', 1.5), call_user_func_array('is_numeric', ['5']));
+try { is_int(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+try { is_int(1, 2); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+try { abs(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+$fn = 'abs'; var_dump($fn(-9), $fn(value: -8));
+"#####), r#####"0: true false false false false false false false true true false false "integer" 0 0 false
+1: true false false false false false false false true true false false "integer" -5 -5 true
+2: true false false false false false false false true true false false "integer" -9223372036854775808 -9.223372036854776e+18 true
+3: false false false false false true false false true true false false "double" 2 2.5 true
+4: false false false false false true false false true true false false "double" 0 -0 false
+5: false false false false false true false false true true false false "double" 0 0 true
+6: false true false false false false false false true true false false "string" 12 12 true
+7: false true false false false false false false true true false false "string" 7 7 true
+8: false true false false false false false false true true false false "string" 1000 1000 true
+9: false true false false false false false false true false false false "string" 0 0 true
+10: false true false false false false false false true false false false "string" 0 0 false
+11: false false false true false false false false true false false false "boolean" 1 1 true
+12: false false false true false false false false true false false false "boolean" 0 0 false
+13: false false false false true false false false false false false false "NULL" 0 0 false
+14: false false true false false false false false false false true true "array" 1 1 true
+15: false false true false false false false false false false true true "array" 0 0 false
+16: false false true false false false false false false false true true "array" 1 1 true
+17: false false false false false false true false false false true true "object" 1 1 true
+18: false false false false false false true false false false false false "object" 1 1 true
+19: false false false false false false false true false false false false "resource" 5 5 true
+20: false false false false false false false false false false false false "resource (closed)" 6 6 true
+21: false false false false false false true false false false true false "object" 1 1 true
+int(0)
+int(5)
+float(2.5)
+float(3.5)
+float(9.223372036854776E+18)
+int(4)
+float(2.5)
+int(1)
+
+Deprecated: abs(): Passing null to parameter #1 ($num) of type int|float is deprecated in Standard input code on line 11
+int(0)
+abs(): Argument #1 ($num) must be of type int|float, string given
+abs(): Argument #1 ($num) must be of type int|float, array given
+
+Deprecated: ord(): Providing an empty string is deprecated in Standard input code on line 14
+int(0)
+int(0)
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in Standard input code on line 14
+int(3)
+int(97)
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in Standard input code on line 14
+int(2)
+int(195)
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in Standard input code on line 14
+int(2)
+int(54)
+
+Deprecated: ord(): Providing a string that is not one byte long is deprecated. Use ord($str[0]) instead in Standard input code on line 14
+int(3)
+int(51)
+
+Deprecated: strlen(): Passing null to parameter #1 ($string) of type string is deprecated in Standard input code on line 14
+
+Deprecated: ord(): Passing null to parameter #1 ($character) of type string is deprecated in Standard input code on line 14
+
+Deprecated: ord(): Providing an empty string is deprecated in Standard input code on line 14
+int(0)
+int(0)
+int(1)
+int(49)
+string(2) "41"
+
+Deprecated: chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in the [0, 255] interval. The value used will be constrained using % 256 in Standard input code on line 17
+string(2) "42"
+
+Deprecated: chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in the [0, 255] interval. The value used will be constrained using % 256 in Standard input code on line 17
+string(2) "ff"
+string(2) "43"
+
+Deprecated: Implicit conversion from float 3.7 to int loses precision in Standard input code on line 17
+string(2) "03"
+
+Deprecated: chr(): Passing null to parameter #1 ($codepoint) of type int is deprecated in Standard input code on line 17
+string(2) "00"
+string(2) "01"
+int(2)
+int(0)
+int(3)
+count(): Argument #1 ($value) must be of type Countable|array, string given
+count(): Argument #1 ($value) must be of type Countable|array, null given
+string(11) "ArrayObject"
+bool(true)
+bool(true)
+bool(false)
+int(2)
+string(1) "y"
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  float(2.5)
+  [2]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(false)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(6) "double"
+bool(true)
+is_int() expects exactly 1 argument, 0 given
+is_int() expects exactly 1 argument, 2 given
+abs() expects exactly 1 argument, 0 given
+
+Fatal error: Uncaught Error: Unknown named parameter $value in Standard input code:29
+Stack trace:
+#0 {main}
+  thrown in Standard input code on line 29
+"#####);
+}
+
+#[test]
+fn one_argument_builtins_under_strict_types_match_php() {
+    assert_eq!(run(r#####"<?php
+declare(strict_types=1);
+foreach (['5', 5.0, true, null] as $v) { try { var_dump(abs($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+foreach ([5, 5.5, null] as $v) { try { var_dump(strlen($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+foreach (['A', 1.5] as $v) { try { var_dump(chr($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+var_dump(is_int('5'), intval('12abc'), gettype(1));
+"#####), r#####"abs(): Argument #1 ($num) must be of type int|float, string given
+float(5)
+abs(): Argument #1 ($num) must be of type int|float, true given
+abs(): Argument #1 ($num) must be of type int|float, null given
+strlen(): Argument #1 ($string) must be of type string, int given
+strlen(): Argument #1 ($string) must be of type string, float given
+strlen(): Argument #1 ($string) must be of type string, null given
+chr(): Argument #1 ($codepoint) must be of type int, string given
+chr(): Argument #1 ($codepoint) must be of type int, float given
+bool(false)
+int(12)
+string(7) "integer"
+"#####);
+}
