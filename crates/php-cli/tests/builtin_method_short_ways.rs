@@ -6,6 +6,10 @@
 //! copy, references, object storage, a subclass, clone, serialization the
 //! general way runs), and frameless method calls whose trailing defaults
 //! go on the VM stack (`SplObjectStorage::count()`, `DateTime::setTime()`).
+//! SPL's reads the call answers from the object without the handler
+//! (`ext::QuickMethodFn`): a destructor the released object runs, an
+//! unused result, a subclass's override, an empty list's exception,
+//! arguments passed, callables.
 //! Loops repeat the calls so the later rounds take the short way.
 //! Expected output: PHP 8.5.
 
@@ -134,6 +138,144 @@ TypeError: SplObjectStorage::count(): Argument #1 ($mode) must be of type int, s
 2020-01-02T05:06:00+00:00 2020-01-02T05:06:07+00:00 000008
 2020-01-02T05:06:00+00:00 2020-01-02T05:06:07+00:00 000008
 2020-01-02T05:06:00+00:00 2020-01-02T05:06:07+00:00 000008
+"#####
+    );
+}
+
+#[test]
+fn quick_method_reads_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D extends SplStack { public $n; function __destruct() { echo "dtor {$this->n}\n"; } }
+function mk($n) { $d = new D; $d->n = $n; $d->push($n); return $d; }
+for ($i = 0; $i < 3; $i++) { echo mk($i)->top(), "\n"; echo mk($i)->count(), "\n"; }
+for ($i = 0; $i < 3; $i++) { mk("u$i")->count(); }
+$s = new SplStack;
+for ($i = 0; $i < 3; $i++) { try { $s->top(); } catch (RuntimeException $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+$s->push(1); $s->push([1,2]);
+for ($i = 0; $i < 3; $i++) { var_dump($s->top(), $s->bottom(), $s->count()); }
+$o = new SplObjectStorage; for ($i = 0; $i < 3; $i++) { var_dump($o->count(), $o->count(COUNT_RECURSIVE)); }
+try { $o->count(1, 2); } catch (Throwable $t) { echo get_class($t), ': ', $t->getMessage(), "\n"; }
+$f = new SplFixedArray(3); for ($i = 0; $i < 3; $i++) { var_dump($f->getSize(), $f->count(), count($f)); }
+class C extends ArrayObject { function count(): int { return 42; } }
+$c = new C([1]); for ($i = 0; $i < 3; $i++) { var_dump($c->count(), count($c)); }
+$a = new ArrayObject([1, 2, 3]); for ($i = 0; $i < 3; $i++) { var_dump($a->count()); $a[] = $i; }
+$self = new ArrayObject([], ArrayObject::STD_PROP_LIST); for ($i = 0; $i < 3; $i++) var_dump($self->count());
+$it = new ArrayIterator([1, 2]); $r = &$it; for ($i = 0; $i < 3; $i++) { var_dump($r->current()); }
+$fn = [$s, 'top']; for ($i = 0; $i < 3; $i++) var_dump($fn());
+$cl = $s->top(...); for ($i = 0; $i < 3; $i++) var_dump($cl());
+function t() { $q = new SplQueue; $q->enqueue(1); $x = 0; for ($i = 0; $i < 5000; $i++) $x += $q->count() + $q->top(); return $x; } var_dump(t());
+"#####),
+        r#####"dtor 0
+0
+dtor 0
+1
+dtor 1
+1
+dtor 1
+1
+dtor 2
+2
+dtor 2
+1
+dtor u0
+dtor u1
+dtor u2
+RuntimeException: Can't peek at an empty datastructure
+RuntimeException: Can't peek at an empty datastructure
+RuntimeException: Can't peek at an empty datastructure
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(1)
+int(2)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(1)
+int(2)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(1)
+int(2)
+int(0)
+int(0)
+int(0)
+int(0)
+int(0)
+int(0)
+ArgumentCountError: SplObjectStorage::count() expects at most 1 argument, 2 given
+int(3)
+int(3)
+int(3)
+int(3)
+int(3)
+int(3)
+int(3)
+int(3)
+int(3)
+int(42)
+int(42)
+int(42)
+int(42)
+int(42)
+int(42)
+int(3)
+int(4)
+int(5)
+int(0)
+int(0)
+int(0)
+int(1)
+int(1)
+int(1)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(10000)
 "#####
     );
 }

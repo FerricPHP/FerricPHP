@@ -631,6 +631,42 @@ fn quick_read(t: Target, a: &Args) -> Option<Value> {
     php_spl::quick_read(&st, q)
 }
 
+/// SPL's [`php_vm::ext::QuickMethodResolverFn`]: the
+/// [`php_spl::QuickRead`] methods, read from the object's state as
+/// [`quick_read`] does in the handler.
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::QuickMethodFn> {
+    let q = php_spl::quick_reader(
+        std::str::from_utf8(class).ok()?,
+        std::str::from_utf8(method).ok()?,
+    )?;
+    macro_rules! readers {
+        ($($v:ident),* $(,)?) => {
+            match q {
+                $(php_spl::QuickRead::$v => {
+                    fn read(o: &php_runtime::Obj) -> Option<Value> {
+                        php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| {
+                            php_spl::quick_read(st, php_spl::QuickRead::$v)
+                        })
+                        .flatten()
+                    }
+                    read
+                })*
+            }
+        };
+    }
+    Some(readers!(
+        ListTop,
+        ListBottom,
+        ListCount,
+        FixedSize,
+        StorageCount,
+        ArrayCount,
+        ArrayCurrent,
+        ArrayKey,
+        ArrayValid,
+    ))
+}
+
 fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(key) = a.func.as_ref().map(|f| Rc::as_ptr(f) as usize) else {
         return Err(vm.throw("Error", "SPL method called without a function"));
