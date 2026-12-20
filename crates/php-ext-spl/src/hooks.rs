@@ -407,7 +407,8 @@ fn get_iterator(vm: &mut Vm, o: &Obj, by_ref: bool) -> VmResult<Box<dyn NativeIt
     }
     // The VM's `foreach` reserves the iterator's object handle itself.
     let it = with_host(vm, |host| {
-        php_spl::iter::get_iterator_unhandled(host, o, by_ref)
+        // (Only SPL classes and their subclasses carry these hooks.)
+        php_spl::iter::get_own_iterator_unhandled(host, o, by_ref)
     })?;
     Ok(Box::new(SplNativeIter::new(it)))
 }

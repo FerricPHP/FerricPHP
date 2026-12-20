@@ -124,22 +124,29 @@ fn target(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtResult<(T
     let mut obj = this.clone();
     let mut st = st.clone();
     for _ in 0..64 {
-        let (flags, array) = st.array(|a| (a.flags, a.array.clone()))?;
+        // (The wrapped object only: the array itself is not cloned.)
+        let (flags, inner) = st.array(|a| {
+            let inner = match a.array.kind() {
+                Kind::Object(o) => Some(o.clone()),
+                _ => None,
+            };
+            (a.flags, inner)
+        })?;
         if flags & IS_SELF != 0 {
             return Ok((Target::Props(obj), true));
         }
-        match array.into_owned() {
-            Owned::Object(o) if flags & USE_OTHER != 0 => {
+        match inner {
+            Some(o) if flags & USE_OTHER != 0 => {
                 st = state_of(host, &o)?;
                 obj = o;
             }
-            Owned::Object(o) => {
+            Some(o) => {
                 // Reading the property table directly initializes a lazy
                 // object (`spl_array_get_hash_table_ptr`).
                 let o = host.init_lazy_object(&o)?;
                 return Ok((Target::Props(o), true));
             }
-            _ => return Ok((Target::Own(st), false)),
+            None => return Ok((Target::Own(st), false)),
         }
     }
     Err(error("ArrayObject storage nesting is too deep"))
@@ -930,32 +937,66 @@ impl ObjectIterator for ArrayIter {
         advance: bool,
         want_key: bool,
     ) -> RtResult<Option<(Option<Value>, Option<Value>)>> {
-        let (tgt, is_obj) = target(host, &self.obj, &self.st)?;
         let by_ref = self.by_ref;
+        // The common case in one borrow of the state: the iterator's own
+        // array (not an object's properties), its position registered by
+        // an earlier step. What `target` and `with_pos` do, without their
+        // three borrows.
+        let fast = self.st.array(|a| {
+            let id = a.ht_iter?;
+            if a.flags & IS_SELF != 0 || !matches!(a.array.kind(), Kind::Array(_)) {
+                return None;
+            }
+            let ht = a.array.as_array_mut()?;
+            let pos = ht.iterator_pos(id);
+            let (np, r) = fetch_step(ht, pos, advance, want_key, by_ref, false);
+            ht.iterator_set_pos(id, np);
+            Some(r)
+        })?;
+        if let Some(r) = fast {
+            return Ok(r);
+        }
+        let (tgt, is_obj) = target(host, &self.obj, &self.st)?;
         with_pos(host, &self.st, &tgt, is_obj, |ht, pos| {
-            let pos = if advance {
-                let np = ht.pos_forward(pos);
-                if is_obj {
-                    skip_protected(ht, np)
-                } else {
-                    np
-                }
-            } else {
-                pos
-            };
-            let p = ht.valid_pos(pos);
-            let Some((k, _)) = ht.at(p) else {
-                return (pos, None);
-            };
-            let k = want_key.then(|| k.to_value());
-            let v = if by_ref {
-                ht.at_mut(p).map(|slot| Value::Reference(slot.make_ref()))
-            } else {
-                ht.at(p).map(|(_, v)| v.clone())
-            };
-            (pos, Some((v, k)))
+            fetch_step(ht, pos, advance, want_key, by_ref, is_obj)
         })
     }
+}
+
+/// One `foreach` step of an `ArrayIterator` over `ht` from `pos`: moved on
+/// first when `advance`, then the element there (none at the end), and the
+/// position to store.
+// (The flags are `ObjectIterator::fetch`'s and the iterator's own.)
+#[allow(clippy::type_complexity, clippy::fn_params_excessive_bools)]
+fn fetch_step(
+    ht: &mut HashTable,
+    pos: u32,
+    advance: bool,
+    want_key: bool,
+    by_ref: bool,
+    is_obj: bool,
+) -> (u32, Option<(Option<Value>, Option<Value>)>) {
+    let pos = if advance {
+        let np = ht.pos_forward(pos);
+        if is_obj {
+            skip_protected(ht, np)
+        } else {
+            np
+        }
+    } else {
+        pos
+    };
+    let p = ht.valid_pos(pos);
+    let Some((k, v)) = ht.at(p) else {
+        return (pos, None);
+    };
+    let k = want_key.then(|| k.to_value());
+    let v = if by_ref {
+        ht.at_mut(p).map(|slot| Value::Reference(slot.make_ref()))
+    } else {
+        Some(v.clone())
+    };
+    (pos, Some((v, k)))
 }
 
 fn rewind(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtResult<()> {

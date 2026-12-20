@@ -708,8 +708,8 @@ impl SplHost for VmHost<'_> {
     }
 
     fn instance_of(&mut self, obj: &Obj, class: &str) -> bool {
-        let lc = class.trim_start_matches('\\').to_ascii_lowercase();
-        class_of(obj).instance_of_name(lc.as_bytes())
+        // (Compared in any case in place: no lower-cased copy per call.)
+        class_of(obj).instance_of_name_ci(class.as_bytes())
     }
 
     fn create_object(&mut self, class: &ZStr) -> RtResult<Obj> {
@@ -1097,8 +1097,8 @@ impl SplHost for BridgedHost {
         class_of(obj).find_method(lc.as_bytes()).is_some()
     }
     fn instance_of(&mut self, obj: &Obj, class: &str) -> bool {
-        let lc = class.trim_start_matches('\\').to_ascii_lowercase();
-        class_of(obj).instance_of_name(lc.as_bytes())
+        // (Compared in any case in place: no lower-cased copy per call.)
+        class_of(obj).instance_of_name_ci(class.as_bytes())
     }
     fn create_object(&mut self, class: &ZStr) -> RtResult<Obj> {
         lent_rt(|h| h.create_object(class))
