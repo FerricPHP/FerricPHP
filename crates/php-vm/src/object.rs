@@ -1312,27 +1312,6 @@ fn release_store_slot(handle: u32, anchor: Option<u32>) {
     });
 }
 
-#[cfg(debug_assertions)]
-thread_local! {
-    /// How many objects [`reuse_for_new`] made in a block at hand.
-    static REUSES: Cell<u64> = const { Cell::new(0) };
-}
-
-/// How many objects `new` made in a block at hand on this thread
-/// ([`reuse_for_new`]): nothing a script can tell, so the tests of it ask
-/// here. Counted in debug builds only; 0 otherwise.
-#[must_use]
-pub fn reuse_count() -> u64 {
-    #[cfg(debug_assertions)]
-    {
-        REUSES.with(Cell::get)
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        0
-    }
-}
-
 /// `object_properties_init`: the slots of a new object, copied from its
 /// class's evaluated default properties (`ce->default_properties_table`).
 #[inline]

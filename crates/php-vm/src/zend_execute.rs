@@ -26187,6 +26187,10 @@ fn build_op_array_with_decls(
         crate::zend_opt::optimize(&mut c, opt_level, &inlines);
     }
     let last_var = u32::try_from(c.vars.len()).ok()?;
+    // `pass_two`: `op_array->vars` is reallocated to `last_var` entries
+    // (`lookup_cv` grows it 16 at a time while compiling).
+    let mut vars = c.vars;
+    vars.shrink_to_fit();
     let block = crate::zend_opcode::pass_two(
         c.ops,
         c.literals,
@@ -26223,7 +26227,7 @@ fn build_op_array_with_decls(
         scope_ptr: std::cell::Cell::new(0),
         closure_obj: 0,
         block,
-        vars: c.vars,
+        vars,
         last_var,
         t: c.t,
         filename: filename.clone(),
