@@ -5391,3 +5391,51 @@ object(stdClass)#8 (1) {
 string(2) "1z"
 "#####);
 }
+
+#[test]
+fn concat_assignment_of_variables_matches_php() {
+    assert_eq!(run(r#####"<?php
+function f() {
+    $s = ''; for ($i = 0; $i < 30; $i++) { $s .= chr(65 + $i % 26); $s .= 'x'; $s .= $i; } var_dump($s);
+    $a = 'lit'; $b = $a; $a .= '!'; var_dump($a, $b);
+    $c = 'z'; $c .= $c; $c .= $c; var_dump($c);
+    $n = 5; $n .= 'k'; var_dump($n);
+    $f = 1.5; $f .= ''; var_dump($f);
+    $u = null; $u .= 'q'; var_dump($u);
+    $t = true; $t .= 'r'; var_dump($t);
+    $r = 'base'; $ref = &$r; $r .= '+'; $ref .= '-'; var_dump($r);
+    $x = 'a'; $y = ($x .= 'b'); var_dump($x, $y);
+    $p = 'p'; $p .= 7; $p .= 1.25; $p .= null; $p .= false; var_dump($p);
+    $big = str_repeat('a', 100); for ($i = 0; $i < 1000; $i++) { $big .= 'bc'; } var_dump(strlen($big), substr($big, -5));
+    $arr = 'arr'; try { $arr .= []; } catch (Throwable $e) { echo get_class($e), "\n"; } var_dump($arr);
+    $o = 'o'; $o .= new class { function __toString(): string { return 'TS'; } }; var_dump($o);
+    $k = 'k'; $k .= sprintf('%d', 42) . strtoupper('ab'); var_dump($k);
+    $q .= 'undef'; var_dump($q);
+}
+f();
+$g = 'global'; $g .= ' scope'; for ($i = 0; $i < 3; $i++) { $g .= $i; } var_dump($g);
+"#####), r#####"string(110) "Ax0Bx1Cx2Dx3Ex4Fx5Gx6Hx7Ix8Jx9Kx10Lx11Mx12Nx13Ox14Px15Qx16Rx17Sx18Tx19Ux20Vx21Wx22Xx23Yx24Zx25Ax26Bx27Cx28Dx29"
+string(4) "lit!"
+string(3) "lit"
+string(4) "zzzz"
+string(2) "5k"
+string(3) "1.5"
+string(1) "q"
+string(2) "1r"
+string(6) "base+-"
+string(2) "ab"
+string(2) "ab"
+string(6) "p71.25"
+int(2100)
+string(5) "cbcbc"
+
+Warning: Array to string conversion in Standard input code on line 14
+string(8) "arrArray"
+string(3) "oTS"
+string(5) "k42AB"
+
+Warning: Undefined variable $q in Standard input code on line 17
+string(5) "undef"
+string(15) "global scope012"
+"#####);
+}
