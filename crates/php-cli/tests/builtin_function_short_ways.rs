@@ -5073,3 +5073,89 @@ Cannot assign float to reference held by property C::$i of type int
 float(2)
 "#####);
 }
+
+#[test]
+fn float_functions_of_one_argument_match_php() {
+    assert_eq!(run(r#####"<?php
+declare(strict_types=0);
+foreach ([4, 2.25, -1, 0, -0.0, 1e308, INF, -INF, NAN, PHP_INT_MAX, "9", "2.5", true, null] as $v) {
+    echo var_export($v, true), ": ";
+    foreach (['sqrt', 'sin', 'cos', 'exp', 'log'] as $f) {
+        try { echo json_encode(@$f($v), JSON_PRESERVE_ZERO_FRACTION|JSON_PARTIAL_OUTPUT_ON_ERROR), " "; }
+        catch (TypeError $e) { echo "TE "; }
+    }
+    echo sqrt($v === null ? 0 : (is_string($v) ? (float)$v : $v)) <=> 1, "\n";
+}
+var_dump(sqrt(16), sin(0), cos(0), exp(1), log(M_E), log(8, 2), log(100, 10));
+var_dump(sqrt(num: 9));
+try { sqrt("abc"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { sqrt([]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { sqrt(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+try { sqrt(1, 2); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+var_dump(sqrt(null));
+var_dump(log(0), log(-1));
+$f = 0.0;
+for ($i = 1; $i <= 1000; $i++) { $f += sqrt($i) * sin($i) / ($i + 1.5) + cos($i) - exp(-$i) + log($i); }
+printf("%.10f\n", $f);
+var_dump(array_map('sqrt', [1, 4, 9]));
+function strict_call() { return sqrt(2); }
+var_dump(strict_call());
+"#####), r#####"4: 2.0 -0.7568024953079282 -0.6536436208636119 54.598150033144236 1.3862943611198906 1
+2.25: 1.5 0.7780731968879212 -0.6281736227227391 9.487735836358526 0.8109302162163288 1
+-1: 0 -0.8414709848078965 0.5403023058681398 0.36787944117144233 0 1
+0: 0.0 0.0 1.0 1.0 0 -1
+-0.0: -0.0 -0.0 1.0 1.0 0 -1
+1.0E+308: 1.0e+154 0.4533964905016491 -0.8913089376870335 0 709.1962086421661 1
+INF: 0 0 0 0 0 1
+-INF: 0 0 0 0.0 0 1
+NAN: 0 0 0 0 0 1
+9223372036854775807: 3037000499.97605 0.9999303766734422 0.011800076512800236 0 43.66827237527655 1
+'9': 3.0 0.4121184852417566 -0.9111302618846769 8103.083927575384 2.1972245773362196 1
+'2.5': 1.5811388300841898 0.5984721441039565 -0.8011436155469337 12.182493960703473 0.9162907318741551 1
+true: 1.0 0.8414709848078965 0.5403023058681398 2.718281828459045 0.0 0
+NULL: 0.0 0.0 1.0 1.0 0 -1
+float(4)
+float(0)
+float(1)
+float(2.718281828459045)
+float(1)
+float(3)
+float(2)
+float(3)
+sqrt(): Argument #1 ($num) must be of type float, string given
+sqrt(): Argument #1 ($num) must be of type float, array given
+sqrt() expects exactly 1 argument, 0 given
+sqrt() expects exactly 1 argument, 2 given
+
+Deprecated: sqrt(): Passing null to parameter #1 ($num) of type float is deprecated in Standard input code on line 17
+float(0)
+float(-INF)
+float(NAN)
+5912.4687429744
+array(3) {
+  [0]=>
+  float(1)
+  [1]=>
+  float(2)
+  [2]=>
+  float(3)
+}
+float(1.4142135623730951)
+"#####);
+}
+
+#[test]
+fn float_functions_under_strict_types_match_php() {
+    assert_eq!(run(r#####"<?php
+declare(strict_types=1);
+var_dump(sqrt(4), sin(1));
+try { sqrt("4"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { log(true); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { exp(null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####), r#####"float(2)
+float(0.8414709848078965)
+sqrt(): Argument #1 ($num) must be of type float, string given
+log(): Argument #1 ($num) must be of type float, true given
+exp(): Argument #1 ($num) must be of type float, null given
+"#####);
+}
