@@ -650,6 +650,30 @@ pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
     .flatten()
 }
 
+/// `current()`/`key()`/`valid()` of an `ArrayIterator` without a host:
+/// `f` gets the storage table and the iterator's valid position, where
+/// [`current_value`] would only read (own array storage held by this
+/// object alone, its iterator attached to that table); `None` otherwise.
+pub(crate) fn quick_at<R>(st: &SplObject, f: impl FnOnce(&HashTable, u32) -> R) -> Option<R> {
+    st.array(|a| {
+        if a.flags & IS_SELF != 0 {
+            return None;
+        }
+        let id = a.ht_iter?;
+        let Kind::Array(z) = a.array.kind() else {
+            return None;
+        };
+        if z.refcount() != 1 {
+            return None;
+        }
+        let ht = a.array.as_array()?;
+        let pos = ht.iterator_pos_here(id)?;
+        Some(f(ht, ht.valid_pos(pos)))
+    })
+    .ok()
+    .flatten()
+}
+
 /// `count_elements` handler.
 pub fn count_elements(host: &mut dyn SplHost, obj: &Obj, st: &Rc<SplObject>) -> RtResult<i64> {
     if host.has_user_method(obj, "count") {

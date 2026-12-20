@@ -4363,6 +4363,20 @@ impl HashTable {
         pos
     }
 
+    /// The position of iterator `id` when it is attached to this table;
+    /// `None` where [`Self::iterator_pos`] would look for a copy's position
+    /// or attach it.
+    #[must_use]
+    pub fn iterator_pos_here(&self, id: IterId) -> Option<u32> {
+        let ht = self.ident();
+        with_iters(|t| {
+            t.get(id.0 as usize)
+                .filter(|it| it.ht == ht)
+                .map(|it| it.pos)
+        })
+        .flatten()
+    }
+
     /// Sets the position of iterator `id` (`EG(ht_iterators)[idx].pos`).
     pub fn iterator_set_pos(&mut self, id: IterId, pos: u32) {
         with_iters(|t| {
