@@ -2008,3 +2008,80 @@ Stack trace:
 "#####
     );
 }
+
+/// A named send keeps the parameter's position in its cache slots; one
+/// call site reaching different functions, variadics, by-reference
+/// parameters, methods, builtins and the errors stay as php 8.5 has them.
+#[test]
+fn named_sends_follow_the_callee() {
+    assert_eq!(
+        run(r#####"<?php
+function na($a, $b = 2) { return "$a/$b"; }
+function nb($b, $a = 9) { return "$b|$a"; }
+function v($a, ...$rest) { var_dump($rest); return $a; }
+function r(&$x, $y = 0) { $x++; return $y; }
+class M { function m($p, $q = 1) { return $p + $q; } static function s($q, $p = 5) { return $p - $q; } }
+// One call site, different functions (the cache must follow the callee).
+foreach (['na', 'nb', 'na', 'nb'] as $f) { echo $f(b: 3, a: 1), "\n"; }
+for ($i = 0; $i < 3; $i++) { echo na(b: $i, a: 1), " ", na(a: $i), "\n"; }
+echo v(a: 1, x: 2, y: 3), "\n";
+foreach ([1, 2] as $k) { echo v(1, z: $k), "\n"; }
+$n = 0; for ($i = 0; $i < 3; $i++) { echo r(y: $i, x: $n), " $n\n"; }
+$o = new M; for ($i = 0; $i < 3; $i++) { echo $o->m(q: $i, p: 10), " ", M::s(p: 1, q: $i), "\n"; }
+try { na(c: 1); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { na(1, a: 2); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { na(a: 1, a: 2); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { na(b: 1); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+echo str_pad(string: "x", length: 4, pad_type: STR_PAD_LEFT, pad_string: "-"), "\n";
+for ($i = 0; $i < 2; $i++) echo json_encode(value: [1], flags: JSON_PRETTY_PRINT), "\n";
+$f = fn($a, $b = 0) => $a * 10 + $b; for ($i = 0; $i < 2; $i++) echo $f(b: $i, a: 2), "\n";
+function g() { static $c = 0; $c++; return $c; }
+echo na(b: g(), a: g()), "\n";
+"#####),
+        r#####"1/3
+3|1
+1/3
+3|1
+1/0 0/2
+1/1 1/2
+1/2 2/2
+array(2) {
+  ["x"]=>
+  int(2)
+  ["y"]=>
+  int(3)
+}
+1
+array(1) {
+  ["z"]=>
+  int(1)
+}
+1
+array(1) {
+  ["z"]=>
+  int(2)
+}
+1
+0 1
+1 2
+2 3
+10 1
+11 0
+12 -1
+Unknown named parameter $c
+Named parameter $a overwrites previous argument
+Error: Named parameter $a overwrites previous argument
+na(): Argument #1 ($a) not passed
+---x
+[
+    1
+]
+[
+    1
+]
+20
+21
+2/1
+"#####
+    );
+}
