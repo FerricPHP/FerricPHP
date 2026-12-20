@@ -75,8 +75,21 @@ pub fn ip2long(ip: &[u8]) -> RtResult<Value> {
 pub fn long2ip(ip: i64) -> String {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let v = ip as u32;
-    let b = v.to_be_bytes();
-    format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
+    // The digits written out (`inet_ntop`), not through `format!`.
+    let mut out = String::with_capacity(15);
+    for (i, b) in v.to_be_bytes().into_iter().enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        if b >= 100 {
+            out.push(char::from(b'0' + b / 100));
+        }
+        if b >= 10 {
+            out.push(char::from(b'0' + b / 10 % 10));
+        }
+        out.push(char::from(b'0' + b % 10));
+    }
+    out
 }
 
 /// `gethostname()`.
@@ -389,6 +402,38 @@ impl SyslogState {
     pub fn request_shutdown(&mut self) {
         if self.have_called_openlog {
             self.closelog();
+        }
+    }
+}
+
+#[cfg(test)]
+mod long2ip_tests {
+    use super::long2ip;
+
+    /// Oracle: `/usr/bin/php8.5 -r 'echo long2ip($v);'`.
+    #[test]
+    fn dotted_quads_match_php() {
+        for (v, want) in [
+            (0, "0.0.0.0"),
+            (1, "0.0.0.1"),
+            (9, "0.0.0.9"),
+            (10, "0.0.0.10"),
+            (99, "0.0.0.99"),
+            (100, "0.0.0.100"),
+            (255, "0.0.0.255"),
+            (256, "0.0.1.0"),
+            (65535, "0.0.255.255"),
+            (2_130_706_433, "127.0.0.1"),
+            (-1, "255.255.255.255"),
+            (4_294_967_296, "0.0.0.0"),
+            (i64::MAX, "255.255.255.255"),
+            (i64::MIN, "0.0.0.0"),
+            (167_772_161, "10.0.0.1"),
+            (3_232_235_777, "192.168.1.1"),
+            (-2_147_483_648, "128.0.0.0"),
+            (1_684_300_900, "100.100.100.100"),
+        ] {
+            assert_eq!(long2ip(v), want, "{v}");
         }
     }
 }
