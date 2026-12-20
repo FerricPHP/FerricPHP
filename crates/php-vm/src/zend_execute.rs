@@ -11643,25 +11643,47 @@ fn zval_ptr_dtor(v: Value) {
 /// (`rc_dtor_func`: a destroyed array's elements, `zend_array_destroy`,
 /// and a destroyed reference's value that stay referenced are possible
 /// roots).
+///
+/// As `Value`'s drop: the `Z_REFCOUNTED_P` test inline, the rest out of
+/// line ([`zval_ptr_dtor_nogc_counted`]).
 #[inline(always)]
 fn zval_ptr_dtor_nogc(v: Value) {
+    if v.is_refcounted() {
+        zval_ptr_dtor_nogc_counted(v);
+    } else {
+        std::mem::forget(v);
+    }
+}
+
+/// [`zval_ptr_dtor_nogc`] of a counted value: `Z_DELREF_P`, and the last
+/// holder's release (`rc_dtor_func`) when the count was 1.
+#[inline(never)]
+fn zval_ptr_dtor_nogc_counted(v: Value) {
+    let v = std::mem::ManuallyDrop::new(v);
+    // SAFETY: `v` is counted: its first word points at the value's
+    // header, whose first word is the count (`GC_REFCOUNT`), as
+    // `free_op_leaf` reads it. A value held elsewhere only loses a count.
+    unsafe {
+        let count = ptr::read(ptr::from_ref::<Value>(&v).cast::<*mut u32>());
+        if *count > 1 {
+            *count -= 1;
+            return;
+        }
+    }
+    let v = std::mem::ManuallyDrop::into_inner(v);
     match v.ty() {
         ty::ARRAY => {
             if let php_runtime::Owned::Array(a) = v.into_owned() {
-                if a.refcount() == 1 {
-                    crate::gc::release_array(a);
-                } else {
-                    drop(a);
-                }
+                crate::gc::release_array(a);
             }
         }
-        ty::REFERENCE if v.as_php_ref().is_some_and(|r| r.refcount() == 1) => {
+        ty::REFERENCE => {
             if let Some(r) = v.as_php_ref() {
                 crate::gc::possible_root_ref(r);
             }
             drop(v);
         }
-        _ => v.drop_nogc(),
+        _ => drop(v),
     }
 }
 
