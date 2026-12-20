@@ -2918,8 +2918,9 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
         let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
         // `zend_binary_assign_op_dim`'s array path: the array separated
         // (`SEPARATE_ARRAY`), the element found for an int key
-        // (`zend_fetch_dimension_address_inner_RW`), a long with a long
-        // added or subtracted in place (anything else the general path).
+        // (`zend_fetch_dimension_address_inner_RW`), changed in place when
+        // the result keeps the element's type (anything else the general
+        // path).
         let ca = zval_deref(c);
         if T2 != IS_UNUSED && (*ca).ty() == ty::ARRAY {
             let c = ca;
@@ -2927,35 +2928,57 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
             let dp = operand::<T2>(ex, opline, (*opline).op2);
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
-            if matches!(opc, op::ADD | op::SUB)
+            if matches!(opc, op::ADD | op::SUB | op::MUL | op::CONCAT)
                 && matches!((*dp).ty(), ty::LONG | ty::STRING)
-                && (*vp).ty() == ty::LONG
             {
                 // (A string key as `ZEND_HANDLE_NUMERIC_STR` makes it.)
                 let key = match (*dp).kind() {
                     php_runtime::Kind::Str(k) => php_runtime::ArrayKey::from_zstr(k),
                     _ => php_runtime::ArrayKey::Int(ptr::read(dp.cast::<i64>())),
                 };
-                let b = ptr::read(vp.cast::<i64>());
                 if let Some(t) = (*c).as_array_mut() {
                     if let Some(slot) = t.get_mut(&key) {
                         let cur = std::ptr::from_mut(slot).cast::<Value>();
-                        if (*cur).ty() == ty::LONG {
-                            let a = ptr::read(cur.cast::<i64>());
-                            if let Some(n) = if opc == op::ADD {
-                                a.checked_add(b)
-                            } else {
-                                a.checked_sub(b)
-                            } {
+                        // The element changed in place when the result
+                        // keeps its type (see `zend_assign_obj_op_handler`).
+                        let done = if (*cur).ty() == ty::LONG && (*vp).ty() == ty::LONG {
+                            let (x, y) =
+                                (ptr::read(cur.cast::<i64>()), ptr::read(vp.cast::<i64>()));
+                            let n = match opc {
+                                op::ADD => x.checked_add(y),
+                                op::SUB => x.checked_sub(y),
+                                op::MUL => x.checked_mul(y),
+                                _ => None,
+                            };
+                            n.map(|n| {
                                 zval_long(cur, n);
-                                if (*opline).result_type != IS_UNUSED {
-                                    ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                                Value::Int(n)
+                            })
+                        } else {
+                            match assign_op_same_type(vm, ex, opline, cur, vp) {
+                                Some(Err(t)) => {
+                                    // `FREE_OP_DATA()`, `FREE_OP2()`, `FREE_OP1_VAR_PTR()`.
+                                    free_op::<T2>(dp);
+                                    free_op::<T3>(vp);
+                                    if T1 == IS_VAR {
+                                        free_var_ptr(op1);
+                                    }
+                                    return Err(t);
                                 }
-                                if T1 == IS_VAR {
-                                    free_var_ptr(op1);
-                                }
-                                return Ok(Flow::Next(opline.add(2)));
+                                Some(Ok(v)) => Some(v),
+                                None => None,
                             }
+                        };
+                        if let Some(v) = done {
+                            free_op::<T2>(dp);
+                            free_op::<T3>(vp);
+                            if (*opline).result_type != IS_UNUSED {
+                                ptr::write(ex_var(ex, (*opline).result), v);
+                            }
+                            if T1 == IS_VAR {
+                                free_var_ptr(op1);
+                            }
+                            return Ok(Flow::Next(opline.add(2)));
                         }
                     }
                 }
@@ -3125,14 +3148,16 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                 (*vp).deref()
             };
             // `zend_binary_assign_op_obj_dim`'s `get_property_ptr_ptr` of the
-            // cached declared slot: a long with a long added or subtracted
-            // in place, a string with a string or long appended in place
-            // (`concat_function` with `result == op1`; anything else the
-            // slow path).
+            // cached declared slot, changed in place when the result keeps
+            // the slot's type (so any property type still holds): a long
+            // with a long added, subtracted or multiplied without overflow,
+            // a double with a double, a string with a string or long
+            // appended (`concat_function` with `result == op1`; anything
+            // else the slow path).
             let opc = (*opline).extended_value as u8;
             let concat = opc == op::CONCAT
                 && rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG);
-            if !DYN && (concat || matches!(opc, op::ADD | op::SUB) && rhs.ty() == ty::LONG) {
+            if !DYN && (concat || matches!(opc, op::ADD | op::SUB | op::MUL)) {
                 // (A fetched container, `$a->b->c .= ...`, is the slot its
                 // `IS_VAR` points to; a reference's value is the object.)
                 let obj = if T1 == IS_UNUSED {
@@ -3171,19 +3196,23 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                                     Value::Str(s.clone())
                                 });
                             }
-                        } else if (*cur).ty() == ty::LONG {
-                            let (a, b) = (
+                        } else if (*cur).ty() == ty::LONG && rhs.ty() == ty::LONG {
+                            let (x, y) = (
                                 ptr::read(cur.cast::<i64>()),
                                 ptr::read(std::ptr::from_ref(&rhs).cast::<i64>()),
                             );
-                            if let Some(n) = if opc == op::ADD {
-                                a.checked_add(b)
-                            } else {
-                                a.checked_sub(b)
-                            } {
+                            let n = match opc {
+                                op::ADD => x.checked_add(y),
+                                op::SUB => x.checked_sub(y),
+                                op::MUL => x.checked_mul(y),
+                                _ => None,
+                            };
+                            if let Some(n) = n {
                                 zval_long(cur, n);
                                 return Ok(Value::Int(n));
                             }
+                        } else if let Some(r) = assign_op_same_type(vm, ex, opline, cur, &raw const rhs) {
+                            return r;
                         }
                     } else if concat {
                         // Not a declared slot (no cache fill, or a dynamic
@@ -3253,6 +3282,53 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
         }
         poll_destructors(vm)?;
         Ok(Flow::Next(opline.add(2)))
+    }
+}
+
+/// A compound assignment's double with a double (`+=`, `-=`, `*=`) or
+/// string with a string (`.=`) done in place in `cur` (an array element or
+/// a declared property's slot): the result keeps the slot's type, so a
+/// property type still holds. `None` for any other case. Out of line: the
+/// callers' long path stays free of its error handling.
+///
+/// # Safety
+/// `cur` and `rhs` are live values; `opline` is the op.
+#[inline(never)]
+unsafe fn assign_op_same_type(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cur: *mut Value,
+    rhs: *const Value,
+) -> Option<VmResult<Value>> {
+    // SAFETY: the caller's.
+    unsafe {
+        let opc = (*opline).extended_value;
+        match ((*cur).ty(), (*rhs).ty()) {
+            (ty::DOUBLE, ty::DOUBLE) => {
+                let (lhs, rv) = (ptr::read(cur.cast::<f64>()), ptr::read(rhs.cast::<f64>()));
+                let res = match u8::try_from(opc) {
+                    Ok(op::ADD) => lhs + rv,
+                    Ok(op::SUB) => lhs - rv,
+                    Ok(op::MUL) => lhs * rv,
+                    _ => return None,
+                };
+                ptr::write(cur.cast::<f64>(), res);
+                Some(Ok(Value::Float(res)))
+            }
+            (ty::STRING, ty::STRING) if opc == u32::from(op::CONCAT) => {
+                (*ex).opline = opline.cast();
+                if let Err(e) = ops::concat_assign(&mut *cur, &*rhs, vm) {
+                    return Some(Err(vm.rt_throw(e)));
+                }
+                Some(Ok(if (*opline).result_type == IS_UNUSED {
+                    Value::Null
+                } else {
+                    (*cur).clone()
+                }))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -21187,6 +21263,141 @@ impl<const T1: u8, const T3: u8, const DYN: bool> OpBody for AssignObjOp<T1, T3,
         unsafe { zend_assign_obj_op_handler::<T1, T3, DYN>(vm, ex, opline) }
     }
 }
+/// A compound assignment's long with a long (`+=`, `-=`, `*=`, no
+/// overflow) or double with a double, done in place in `cur`: the result,
+/// of the slot's own type (so a property type still holds); `None` for
+/// any other case.
+///
+/// # Safety
+/// `cur` and `b` are live values.
+#[inline(always)]
+unsafe fn arith_in_place(cur: *mut Value, rhs: *const Value, opc: u32) -> Option<Value> {
+    // SAFETY: the caller's.
+    unsafe {
+        let kind = (*cur).ty();
+        if kind != (*rhs).ty() {
+            return None;
+        }
+        if kind == ty::LONG {
+            let (lhs, rv) = (ptr::read(cur.cast::<i64>()), ptr::read(rhs.cast::<i64>()));
+            let res = match u8::try_from(opc) {
+                Ok(op::ADD) => lhs.checked_add(rv),
+                Ok(op::SUB) => lhs.checked_sub(rv),
+                Ok(op::MUL) => lhs.checked_mul(rv),
+                _ => None,
+            }?;
+            zval_long(cur, res);
+            Some(Value::Int(res))
+        } else if kind == ty::DOUBLE {
+            let (lhs, rv) = (ptr::read(cur.cast::<f64>()), ptr::read(rhs.cast::<f64>()));
+            let res = match u8::try_from(opc) {
+                Ok(op::ADD) => lhs + rv,
+                Ok(op::SUB) => lhs - rv,
+                Ok(op::MUL) => lhs * rv,
+                _ => return None,
+            };
+            ptr::write(cur.cast::<f64>(), res);
+            Some(Value::Float(res))
+        } else {
+            None
+        }
+    }
+}
+
+/// `ZEND_ASSIGN_DIM_OP` on a compiled variable's array, inline: an existing
+/// element of an int key (or a non-temporary string key) changed by
+/// [`arith_in_place`]; anything else [`AssignDimOp`].
+struct AssignDimOpFast<const T2: u8, const T3: u8>;
+impl<const T2: u8, const T3: u8> OpBody for AssignDimOpFast<T2, T3> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract: the op's operands and its `OP_DATA`'s.
+        unsafe {
+            let c = zval_deref(ex_var(ex, (*opline).op1));
+            if (*c).ty() == ty::ARRAY {
+                let dp = operand::<T2>(ex, opline, (*opline).op2);
+                let key = match (*dp).kind() {
+                    php_runtime::Kind::Int(k) => Some(php_runtime::ArrayKey::Int(*k)),
+                    // (A temporary string key would need its release.)
+                    php_runtime::Kind::Str(k) if T2 != IS_TMP_VAR => {
+                        Some(php_runtime::ArrayKey::from_zstr(k))
+                    }
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    let data = opline.add(1);
+                    let vp = operand::<T3>(ex, data, (*data).op1);
+                    if let Some(t) = (*c).as_array_mut() {
+                        if let Some(slot) = t.get_mut(&key) {
+                            let cur = std::ptr::from_mut(slot).cast::<Value>();
+                            let v = if (*cur).ty() == ty::STRING {
+                                // `.=`: out of line, fallible.
+                                assign_op_same_type(vm, ex, opline, cur, vp).transpose()?
+                            } else {
+                                arith_in_place(cur, vp, (*opline).extended_value)
+                            };
+                            if let Some(v) = v {
+                                if (*opline).result_type != IS_UNUSED {
+                                    ptr::write(ex_var(ex, (*opline).result), v);
+                                }
+                                return Ok(Flow::Next(opline.add(2)));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<AssignDimOp<IS_CV, T2, T3>> as Handler))
+        }
+    }
+}
+
+/// `ZEND_ASSIGN_OBJ_OP` of a literal property name on a compiled
+/// variable's object or `$this` (`T1`), inline: the declared slot the
+/// cache names changed by [`arith_in_place`]; anything else (a cache miss
+/// too) [`AssignObjOp`].
+struct AssignObjOpFast<const T1: u8, const T3: u8>;
+impl<const T1: u8, const T3: u8> OpBody for AssignObjOpFast<T1, T3> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract: the op's operands, its `OP_DATA`'s
+        // and cache slot.
+        unsafe {
+            let obj = if T1 == IS_UNUSED {
+                frame_this(ex)
+            } else {
+                match (*ex_var(ex, (*opline).op1)).kind() {
+                    php_runtime::Kind::Object(o) => Some(o),
+                    _ => None,
+                }
+            };
+            if let Some(o) = obj {
+                let pair = prop_cache_pair(ex, opline.add(1));
+                let d = crate::object::data_unchecked(o);
+                if *pair
+                    == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&d.class)
+                {
+                    if let Some(cur) = d.slots.slot_for_write(*pair.add(1)) {
+                        let data = opline.add(1);
+                        let vp = operand::<T3>(ex, data, (*data).op1);
+                        let v = if (*cur).ty() == ty::STRING {
+                            // `.=`: out of line, fallible.
+                            assign_op_same_type(vm, ex, opline, cur, vp).transpose()?
+                        } else {
+                            arith_in_place(cur, vp, (*opline).extended_value)
+                        };
+                            if let Some(v) = v {
+                            if (*opline).result_type != IS_UNUSED {
+                                ptr::write(ex_var(ex, (*opline).result), v);
+                            }
+                            return Ok(Flow::Next(opline.add(2)));
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<AssignObjOp<T1, T3, false>> as Handler))
+        }
+    }
+}
 struct AssignDimVar<const T2: u8, const T3: u8>;
 impl<const T2: u8, const T3: u8> OpBody for AssignDimVar<T2, T3> {
     #[inline(always)]
@@ -24547,10 +24758,22 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                     }
                 };
             }
-            if opline.op1_type == IS_CV {
-                ado2!(IS_CV)
-            } else {
-                ado2!(IS_VAR)
+            macro_rules! ado_hot {
+                ($t2:tt) => {
+                    match data.op1_type {
+                        IS_CONST => Some(h!(AssignDimOpFast<$t2, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(h!(AssignDimOpFast<$t2, IS_TMP_VAR>)),
+                        IS_CV => Some(h!(AssignDimOpFast<$t2, IS_CV>)),
+                        _ => None,
+                    }
+                };
+            }
+            match (opline.op1_type, opline.op2_type) {
+                (IS_CV, IS_CONST) => ado_hot!(IS_CONST),
+                (IS_CV, IS_TMP_VAR | IS_VAR) => ado_hot!(IS_TMP_VAR),
+                (IS_CV, IS_CV) => ado_hot!(IS_CV),
+                (IS_CV, _) => ado2!(IS_CV),
+                _ => ado2!(IS_VAR),
             }
         }
         op::ASSIGN_OBJ_OP => {
@@ -24567,10 +24790,21 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                     }
                 };
             }
+            // A literal name on a variable or `$this`: the hot body first.
+            macro_rules! aoo_hot {
+                ($t1:tt) => {
+                    match data.op1_type {
+                        IS_CONST => Some(h!(AssignObjOpFast<$t1, IS_CONST>)),
+                        IS_TMP_VAR | IS_VAR => Some(h!(AssignObjOpFast<$t1, IS_TMP_VAR>)),
+                        IS_CV => Some(h!(AssignObjOpFast<$t1, IS_CV>)),
+                        _ => None,
+                    }
+                };
+            }
             match (opline.op1_type, opline.op2_type == IS_CONST) {
-                (IS_CV, true) => aoo!(IS_CV, false),
+                (IS_CV, true) => aoo_hot!(IS_CV),
                 (IS_VAR, true) => aoo!(IS_VAR, false),
-                (IS_UNUSED, true) => aoo!(IS_UNUSED, false),
+                (IS_UNUSED, true) => aoo_hot!(IS_UNUSED),
                 (IS_CV, false) => aoo!(IS_CV, true),
                 (IS_VAR, false) => aoo!(IS_VAR, true),
                 (IS_UNUSED, false) => aoo!(IS_UNUSED, true),
