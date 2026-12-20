@@ -12,7 +12,6 @@
 #![allow(clippy::unnecessary_wraps)]
 
 use std::cell::RefCell;
-use std::ffi::OsString;
 use std::sync::{Arc, OnceLock};
 
 use php_calendar::{self as cal, CalError, DayOfWeek};
@@ -58,39 +57,47 @@ fn os_default_tz() -> Option<&'static Arc<TzInfo>> {
 }
 
 thread_local! {
-    /// Cached resolution of `$TZ` so repeated `unixtojd()` / `easter_*()`
-    /// calls do not re-query the timezone database unless `$TZ` changes.
-    static ENV_TZ_CACHE: RefCell<Option<(OsString, Option<Arc<TzInfo>>)>> = const { RefCell::new(None) };
+    /// The zone [`with_system_tz`] resolved, and the count of environment
+    /// changes ([`php_stdmisc::sys::env_generation`]) it was resolved at.
+    static ENV_TZ_CACHE: RefCell<Option<(u64, Option<Arc<TzInfo>>)>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` with the C library's local time zone (`$TZ`, else
-/// `/etc/timezone` or `/etc/localtime`, else UTC), avoiding per-call
-/// filesystem I/O, tzdb lookups, and `Arc` refcount traffic.
-fn with_system_tz<R>(f: impl FnOnce(Option<&Arc<TzInfo>>) -> R) -> R {
-    let Some(raw) = std::env::var_os("TZ") else {
-        return f(os_default_tz());
+/// The zone `$TZ` names, else the system's (`/etc/timezone` or
+/// `/etc/localtime`), else UTC.
+fn resolve_system_tz() -> Option<Arc<TzInfo>> {
+    let raw = std::env::var_os("TZ").filter(|raw| !raw.is_empty());
+    let Some(raw) = raw else {
+        return os_default_tz().cloned();
     };
-    if raw.is_empty() {
-        return f(os_default_tz());
+    match raw
+        .to_str()
+        .map(|s| s.trim_start_matches(':'))
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => php_date::tz::get(name).or_else(|| php_date::tz::get("UTC")),
+        None => os_default_tz().cloned(),
     }
+}
+
+/// Runs `f` with the C library's local time zone ([`resolve_system_tz`]).
+///
+/// C reads `$TZ` when `tzset()` runs (at startup, and from `putenv()` of
+/// `TZ`), not on every `localtime_r()`: the zone is resolved again only
+/// after the environment changed, so a call reads no environment, file or
+/// zone database.
+fn with_system_tz<R>(f: impl FnOnce(Option<&Arc<TzInfo>>) -> R) -> R {
+    let generation = php_stdmisc::sys::env_generation();
     ENV_TZ_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if let Some((cached_raw, tz)) = cache.as_ref() {
-            if cached_raw == &raw {
-                return f(tz.as_ref());
+        match &*cache {
+            Some((g, tz)) if *g == generation => f(tz.as_ref()),
+            _ => {
+                let tz = resolve_system_tz();
+                let out = f(tz.as_ref());
+                *cache = Some((generation, tz));
+                out
             }
         }
-        let tz = match raw
-            .to_str()
-            .map(|s| s.trim_start_matches(':'))
-            .filter(|s| !s.is_empty())
-        {
-            Some(name) => php_date::tz::get(name).or_else(|| php_date::tz::get("UTC")),
-            None => os_default_tz().cloned(),
-        };
-        let out = f(tz.as_ref());
-        *cache = Some((raw, tz));
-        out
     })
 }
 
@@ -101,12 +108,23 @@ fn now() -> i64 {
 }
 
 /// `localtime_r(ts)` as `(year, month, day)`.
+///
+/// Only the date is wanted: the zone's offset at `ts` and the civil date of
+/// the shifted time (`timelib_unixtime2local` without the rest of a `Time`:
+/// its abbreviation, clock fields and zone handle).
 fn local_ymd(ts: i64) -> (i64, i64, i64) {
-    let t = with_system_tz(|tz| match tz {
-        Some(tz) => php_date::time::Time::from_timestamp_in(ts, tz),
-        None => php_date::time::Time::from_gmt(ts),
-    });
-    (t.y, t.m, t.d)
+    with_system_tz(|tz| match tz {
+        Some(tz) => {
+            if let Some((offset, _, _)) = tz.local_info(ts) {
+                php_date::time::unixtime2date(ts.wrapping_add(i64::from(offset)))
+            } else {
+                // What `Time::from_timestamp_in` leaves: the unset fields.
+                let t = php_date::time::Time::default();
+                (t.y, t.m, t.d)
+            }
+        }
+        None => php_date::time::unixtime2date(ts),
+    })
 }
 
 fn cal_days_in_month(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

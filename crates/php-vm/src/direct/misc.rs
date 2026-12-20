@@ -529,6 +529,35 @@ fn url_text(u: &ZStr, r: Range<usize>) -> Value {
     })
 }
 
+/// `long2ip(int $ip)`: the low 32 bits as a dotted quad (ref:
+/// `ext/standard/basic_functions.c` `PHP_FUNCTION(long2ip)`, `inet_ntop`).
+fn long2ip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let &[Kind::Int(ip)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let v = *ip as u32;
+    let mut buf = [0u8; 15];
+    let mut n = 0;
+    for (i, b) in v.to_be_bytes().into_iter().enumerate() {
+        if i > 0 {
+            buf[n] = b'.';
+            n += 1;
+        }
+        if b >= 100 {
+            buf[n] = b'0' + b / 100;
+            n += 1;
+        }
+        if b >= 10 {
+            buf[n] = b'0' + b / 10 % 10;
+            n += 1;
+        }
+        buf[n] = b'0' + b % 10;
+        n += 1;
+    }
+    Some(Value::Str(ZStr::from(&buf[..n])))
+}
+
 /// `parse_url(string $url, int $component = -1)`
 /// (ref: `ext/standard/url.c` `PHP_FUNCTION(parse_url)`); an unknown
 /// component is the framed call's `ValueError`.
@@ -837,6 +866,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"is_a", is_a),
     (b"is_subclass_of", is_subclass_of),
     (b"date_default_timezone_get", date_default_timezone_get),
+    (b"long2ip", long2ip),
     (b"date", date),
     (b"gmdate", gmdate),
     (b"idate", idate),

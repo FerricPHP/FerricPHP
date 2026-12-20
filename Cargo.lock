@@ -749,6 +749,7 @@ dependencies = [
  "php-calendar",
  "php-date",
  "php-runtime",
+ "php-stdmisc",
  "php-vm",
 ]
 
