@@ -164,29 +164,41 @@ impl Mpz {
     pub fn import(data: &[u8], size: usize, order: WordOrder, endian: Endian) -> Self {
         assert!(size > 0 && data.len() % size == 0, "invalid import size");
         let big = endian.is_big();
-        let count = data.len() / size;
-        // Collect bytes least significant first.
-        let mut bytes = Vec::with_capacity(data.len());
-        for w in 0..count {
-            let word_index = match order {
-                WordOrder::LeastSignificantFirst => w,
-                WordOrder::MostSignificantFirst => count - 1 - w,
-            };
-            let word = &data[word_index * size..(word_index + 1) * size];
-            if big {
-                bytes.extend(word.iter().rev());
-            } else {
-                bytes.extend_from_slice(word);
+        let msw = matches!(order, WordOrder::MostSignificantFirst);
+        // The whole buffer is one big- or little-endian number when word
+        // and byte order agree (or the words are single bytes): read it
+        // straight into limbs, eight bytes at a time.
+        let limbs: Vec<u64> = if msw && (big || size == 1) {
+            data.rchunks(8)
+                .map(|c| {
+                    let mut b = [0u8; 8];
+                    b[8 - c.len()..].copy_from_slice(c);
+                    u64::from_be_bytes(b)
+                })
+                .collect()
+        } else if !msw && (!big || size == 1) {
+            data.chunks(8)
+                .map(|c| {
+                    let mut b = [0u8; 8];
+                    b[..c.len()].copy_from_slice(c);
+                    u64::from_le_bytes(b)
+                })
+                .collect()
+        } else {
+            let count = data.len() / size;
+            let mut limbs = vec![0u64; data.len().div_ceil(8)];
+            let mut k = 0usize;
+            for w in 0..count {
+                let word_index = if msw { count - 1 - w } else { w };
+                let word = &data[word_index * size..(word_index + 1) * size];
+                for i in 0..size {
+                    let byte = if big { word[size - 1 - i] } else { word[i] };
+                    limbs[k / 8] |= u64::from(byte) << (8 * (k % 8));
+                    k += 1;
+                }
             }
-        }
-        let limbs = bytes
-            .chunks(8)
-            .map(|c| {
-                let mut b = [0u8; 8];
-                b[..c.len()].copy_from_slice(c);
-                u64::from_le_bytes(b)
-            })
-            .collect();
+            limbs
+        };
         Self::from_parts(false, limbs)
     }
 
@@ -385,6 +397,65 @@ mod tests {
         assert_eq!(s.len(), v.size_in_base(10));
         let s3 = v.to_str_radix(3);
         assert_eq!(Mpz::parse(s3.as_bytes(), 3).unwrap(), v);
+    }
+
+    /// `mpz_import` the slow way: the bytes gathered least significant
+    /// first, then packed into limbs.
+    fn import_bytewise(data: &[u8], size: usize, order: WordOrder, endian: Endian) -> Mpz {
+        let count = data.len() / size;
+        let mut bytes = Vec::new();
+        for w in 0..count {
+            let wi = match order {
+                WordOrder::LeastSignificantFirst => w,
+                WordOrder::MostSignificantFirst => count - 1 - w,
+            };
+            let word = &data[wi * size..(wi + 1) * size];
+            if endian.is_big() {
+                bytes.extend(word.iter().rev());
+            } else {
+                bytes.extend_from_slice(word);
+            }
+        }
+        let limbs = bytes
+            .chunks(8)
+            .map(|c| {
+                let mut b = [0u8; 8];
+                b[..c.len()].copy_from_slice(c);
+                u64::from_le_bytes(b)
+            })
+            .collect();
+        Mpz::from_parts(false, limbs)
+    }
+
+    #[test]
+    fn import_matches_bytewise_gathering() {
+        let data: Vec<u8> = (0..48u8)
+            .map(|i| i.wrapping_mul(37).wrapping_add(5))
+            .collect();
+        for order in [
+            WordOrder::MostSignificantFirst,
+            WordOrder::LeastSignificantFirst,
+        ] {
+            for endian in [Endian::Big, Endian::Little, Endian::Native] {
+                for size in 1..=12 {
+                    for words in 0..=48 / size {
+                        let d = &data[..words * size];
+                        assert_eq!(
+                            Mpz::import(d, size, order, endian),
+                            import_bytewise(d, size, order, endian),
+                            "size {size}, {words} words, {order:?}, {endian:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let zeros = Mpz::import(
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0],
+            1,
+            WordOrder::MostSignificantFirst,
+            Endian::Native,
+        );
+        assert_eq!(zeros.sign(), 0);
     }
 
     #[test]

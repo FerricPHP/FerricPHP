@@ -265,6 +265,10 @@ fn base_convert(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     else {
         return None;
     };
+    let mut buf = [0u8; 64];
+    if let Some(start) = math::base_convert_fast(s.as_bytes(), *from, *to, &mut buf) {
+        return Some(Value::Str(ZStr::new(&buf[start..])));
+    }
     let mut notices = Notices::new();
     let r = math::base_convert(s.as_bytes(), *from, *to, &mut notices).ok()?;
     if !notices.is_empty() {

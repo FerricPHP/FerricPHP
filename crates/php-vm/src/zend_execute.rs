@@ -12333,6 +12333,21 @@ unsafe fn zend_assign_slow<const T1: u8, const T2: u8>(
         };
         let variable_ptr = assign_target::<T1>(ex, opline);
         let assigned = if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
+            // An untyped reference takes the value as it is (what
+            // `assign_ref` does after finding no type sources); with the
+            // result unused nothing needs a copy.
+            if (*opline).result_type == IS_UNUSED && r.is_untyped() && !value.is_reference() {
+                if let Some(mut b) = r.try_borrow_mut() {
+                    let old = std::mem::replace(&mut *b, value);
+                    drop(b);
+                    if old.is_refcounted() {
+                        zval_ptr_dtor(old);
+                        (*ex).opline = opline.cast();
+                        poll_destructors(vm)?;
+                    }
+                }
+                return next(opline);
+            }
             let r = r.clone();
             (*ex).opline = opline.cast();
             let v = vm.assign_ref(&r, value)?;

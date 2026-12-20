@@ -257,17 +257,22 @@ impl pack::UnpackSink for UnpackTable {
     }
 }
 
-fn scan_value(v: ScanValue) -> Value {
+fn scan_value(v: ScanValue<ZStr>) -> Value {
     match v {
         ScanValue::Int(i) => Value::Int(i),
         ScanValue::Float(f) => Value::Float(f),
-        ScanValue::Str(s) => bytes(s),
+        ScanValue::Str(s) => Value::Str(s),
     }
 }
 
 fn sscanf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let num_vars = a.values.len().saturating_sub(2);
-    let r = scanf::sscanf(a.zstr(0).as_bytes(), a.zstr(1).as_bytes(), num_vars);
+    let r = scanf::sscanf_as(
+        a.zstr(0).as_bytes(),
+        a.zstr(1).as_bytes(),
+        num_vars,
+        |b: &[u8]| ZStr::new(b),
+    );
     Ok(match check(vm, r)? {
         SscanfResult::Array(None) => Value::Null,
         SscanfResult::Array(Some(vals)) => Value::Array(ZArray::from_values(
