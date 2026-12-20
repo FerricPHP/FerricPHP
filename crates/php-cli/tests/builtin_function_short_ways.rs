@@ -5661,3 +5661,61 @@ array(10) {
 "#####
     );
 }
+
+#[test]
+fn integer_keys_added_to_hashes_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+for ($i = 20; $i >= 0; $i -= 3) { $y[$i] = $i * 2; }
+$y[-5] = 'neg'; $y[] = 'next'; $y[7] = 'again'; $y[100] = 1; $y[] = 'after100';
+var_dump($y);
+$h = ['a' => 1]; $h[3] = 'x'; $h[2] = 'y'; $h[] = 'z'; $h[2] = 'w';
+$r = &$h[3]; $h[3] = 'via-ref'; var_dump($r, $h);
+$big = []; for ($i = 999; $i >= 0; $i--) { $big[$i] = $i; } var_dump(count($big), $big[0], $big[999], array_key_first($big));
+$big[] = 'end'; var_dump(array_key_last($big));
+"#####),
+        r#####"array(12) {
+  [20]=>
+  int(40)
+  [17]=>
+  int(34)
+  [14]=>
+  int(28)
+  [11]=>
+  int(22)
+  [8]=>
+  int(16)
+  [5]=>
+  int(10)
+  [2]=>
+  int(4)
+  [-5]=>
+  string(3) "neg"
+  [21]=>
+  string(4) "next"
+  [7]=>
+  string(5) "again"
+  [100]=>
+  int(1)
+  [101]=>
+  string(8) "after100"
+}
+string(7) "via-ref"
+array(4) {
+  ["a"]=>
+  int(1)
+  [3]=>
+  &string(7) "via-ref"
+  [2]=>
+  string(1) "w"
+  [4]=>
+  string(1) "z"
+}
+int(1000)
+int(0)
+int(999)
+int(999)
+int(1000)
+"#####
+    );
+}
