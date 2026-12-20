@@ -13138,10 +13138,16 @@ unsafe fn incdec_at<const T1: u8, const INC: bool, const POST: bool, const RV: b
 unsafe fn zend_free_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
     // SAFETY: the op's operand, a temporary.
     unsafe {
-        // `SAVE_OPLINE()`.
-        (*ex).opline = opline.cast();
-        zval_ptr_dtor_nogc(ptr::replace(ex_var(ex, (*opline).op1), Value::UNDEF));
-        poll_destructors(vm)?;
+        let p = ex_var(ex, (*opline).op1);
+        // A scalar's release runs nothing.
+        if (*p).is_refcounted() {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
+            zval_ptr_dtor_nogc(ptr::replace(p, Value::UNDEF));
+            poll_destructors(vm)?;
+        } else {
+            ptr::write(p, Value::UNDEF);
+        }
         next(opline)
     }
 }
