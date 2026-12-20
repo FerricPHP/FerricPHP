@@ -666,7 +666,7 @@ const DATE_FORMAT_MAX: usize = 256;
 
 /// The default timezone (`get_timezone_info()`).
 fn default_tz(vm: &Vm) -> Option<Arc<TzInfo>> {
-    date_state::default_tz(vm.ini.get("date.timezone"))
+    date_state::default_tz_at(vm.ini.generation(), || vm.ini.get("date.timezone"))
 }
 
 /// The optional `?int $timestamp` argument `n`: the sent integer, now

@@ -17,6 +17,9 @@ struct Cached {
     from_override: bool,
     key: Vec<u8>,
     tz: Arc<TzInfo>,
+    /// The INI registry generation the resolution was made under (see
+    /// [`default_tz_at`]), when known.
+    generation: Option<u64>,
 }
 
 #[derive(Default)]
@@ -83,9 +86,38 @@ pub fn default_tz(ini: Option<&[u8]>) -> Option<Arc<TzInfo>> {
             from_override,
             key: key.to_vec(),
             tz: Arc::clone(&tz),
+            generation: None,
         });
         Some(tz)
     })
+}
+
+/// [`default_tz`] for an INI registry at `generation` (which changes with
+/// every value), reading `date.timezone` through `ini` only when the zone
+/// was not resolved under that generation yet. `date_default_timezone_set()`
+/// clears the cache, so the override is covered too.
+#[must_use]
+pub fn default_tz_at<'a>(
+    generation: u64,
+    ini: impl FnOnce() -> Option<&'a [u8]>,
+) -> Option<Arc<TzInfo>> {
+    let hit = STATE.with(|s| {
+        s.borrow()
+            .cache
+            .as_ref()
+            .filter(|c| c.generation == Some(generation))
+            .map(|c| Arc::clone(&c.tz))
+    });
+    if hit.is_some() {
+        return hit;
+    }
+    let tz = default_tz(ini())?;
+    STATE.with(|s| {
+        if let Some(c) = &mut s.borrow_mut().cache {
+            c.generation = Some(generation);
+        }
+    });
+    Some(tz)
 }
 
 /// The current time as seconds and microseconds (`gettimeofday`).
@@ -119,6 +151,40 @@ pub fn php_time() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_at_reads_the_ini_once_per_generation() {
+        reset();
+        let name = |t: Option<Arc<TzInfo>>| t.map(|t| t.name.clone());
+        let mut reads = 0;
+        let mut at = |g: u64, v: &'static [u8]| {
+            default_tz_at(g, || {
+                reads += 1;
+                Some(v)
+            })
+        };
+        assert_eq!(
+            name(at(7, b"Europe/Zurich")).as_deref(),
+            Some("Europe/Zurich")
+        );
+        // Same generation: the cached zone, the INI not read.
+        assert_eq!(name(at(7, b"Asia/Tokyo")).as_deref(), Some("Europe/Zurich"));
+        // A new generation reads it again.
+        assert_eq!(name(at(8, b"Asia/Tokyo")).as_deref(), Some("Asia/Tokyo"));
+        // The override clears the cache and wins.
+        set_override("America/New_York");
+        assert_eq!(
+            name(at(8, b"Asia/Tokyo")).as_deref(),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            name(at(8, b"Asia/Tokyo")).as_deref(),
+            Some("America/New_York")
+        );
+        drop(at);
+        assert_eq!(reads, 3);
+        reset();
+    }
 
     #[test]
     fn default_follows_override_then_ini() {

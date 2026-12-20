@@ -85,7 +85,7 @@ pub(crate) fn call(vm: &Vm, function: u8, args: &[&Value]) -> Option<Value> {
             // warns.
             match with_date(o, |t| api::modify(t, s.as_bytes()))? {
                 Ok(e) => {
-                    update_errors(&e);
+                    update_errors(e);
                     Some(Value::Object(o.clone()))
                 }
                 Err(_) => None,

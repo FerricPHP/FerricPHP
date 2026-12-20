@@ -39,12 +39,8 @@ pub(crate) fn set_tz_override(name: &str) {
 
 /// `update_errors_warnings()`: remembers the parse messages for
 /// `date_get_last_errors()` (only when there are any).
-pub(crate) fn update_errors(e: &Errors) {
-    let v = if e.is_empty() {
-        None
-    } else {
-        Some((e.clone(), None))
-    };
+pub(crate) fn update_errors(e: Errors) {
+    let v = if e.is_empty() { None } else { Some((e, None)) };
     LAST_ERRORS.with(|l| *l.borrow_mut() = v);
 }
 
@@ -86,7 +82,7 @@ pub(crate) fn default_tz_name(vm: &Vm) -> String {
 
 /// `get_timezone_info()`.
 pub(crate) fn default_tz(vm: &mut Vm) -> VmResult<Arc<TzInfo>> {
-    match php_date::state::default_tz(vm.ini.get("date.timezone")) {
+    match php_date::state::default_tz_at(vm.ini.generation(), || vm.ini.get("date.timezone")) {
         Some(t) => Ok(t),
         None => Err(vm.throw(
             "DateError",
@@ -328,9 +324,9 @@ mod tests {
         clear_errors();
         assert!(last_errors_value().is_none());
         let (_, e) = php_date::parse::strtotime(b"foo");
-        update_errors(&e);
+        update_errors(e);
         assert!(last_errors_value().is_some());
-        update_errors(&Errors::default());
+        update_errors(Errors::default());
         assert!(last_errors_value().is_none());
     }
 

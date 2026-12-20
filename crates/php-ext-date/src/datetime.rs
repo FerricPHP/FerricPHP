@@ -94,7 +94,6 @@ fn initialize(
     let (sec, usec) = now();
     let zone_ok = zone.as_ref().ok().and_then(Option::as_ref);
     let (t, errors) = api::date_initialize(time_str, format, zone_ok, &dtz, sec, usec);
-    update_errors(&errors);
     if !errors.errors.is_empty() {
         set_time(o, None);
         if ctor {
@@ -104,10 +103,13 @@ fn initialize(
                 time_str
             };
             let msg = api::parse_failure_message(s, &errors);
+            update_errors(errors);
             return Err(vm.throw("DateMalformedStringException", &lossy(&msg)));
         }
+        update_errors(errors);
         return Ok(false);
     }
+    update_errors(errors);
     if zone.is_err() {
         return Err(vm.throw("Error", api::messages::ZONE_NOT_INITIALIZED));
     }
@@ -572,12 +574,12 @@ fn op_modify(vm: &mut Vm, o: &Obj, s: &[u8], throw_as: Option<&str>) -> VmResult
     let r = with_time(vm, o, |t| api::modify(t, s))?;
     match r {
         Ok(e) => {
-            update_errors(&e);
+            update_errors(e);
             Ok(true)
         }
         Err(e) => {
-            update_errors(&e);
             let msg = lossy(&api::parse_failure_message(s, &e));
+            update_errors(e);
             if let Some(func) = throw_as {
                 return Err(vm.throw("DateMalformedStringException", &format!("{func}(): {msg}")));
             }
