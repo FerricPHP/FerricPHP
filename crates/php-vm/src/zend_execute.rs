@@ -21304,6 +21304,45 @@ unsafe fn arith_in_place(cur: *mut Value, rhs: *const Value, opc: u32) -> Option
     }
 }
 
+/// The value of the dynamic property behind cache word `word` of the op
+/// (its literal name), to be changed in place (`get_property_ptr_ptr`'s
+/// `zobj->properties` hit): the bucket at the remembered position when its
+/// key is the name, else the hash lookup, the position re-remembered (as
+/// [`dyn_entry_at`]). `None` when the object lacks the property or its
+/// table is borrowed. Only the value's word and type, or the value through
+/// a [`php_runtime::Slot`], may be written: the bucket's `u2` links its
+/// collision chain.
+///
+/// # Safety
+/// `d` is the object's data, `pair` the op's cache pair; nothing that can
+/// change the table may run while the pointer is used (a string append
+/// cannot).
+#[inline(never)]
+unsafe fn dyn_slot_for_write(
+    d: &crate::object::ObjectData,
+    pair: *mut usize,
+    word: usize,
+    opline: *const ZendOp,
+) -> Option<*mut Value> {
+    // SAFETY: the caller's; an exclusive borrow is free (checked), so no
+    // reference into the table is live.
+    unsafe {
+        let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
+        drop(d.dynamic.try_borrow_mut().ok()?);
+        let table = (*d.dynamic.as_ptr()).as_deref_mut()?;
+        if let Ok(pos) = u32::try_from(dyn_decode(word)) {
+            if let Some(slot) = table.entry_at_str_mut(pos, name) {
+                return Some(std::ptr::from_mut(slot).cast::<Value>());
+            }
+        }
+        let (pos, _) = table.get_str_pos(name)?;
+        *pair.add(1) = dyn_encode(pos);
+        table
+            .entry_at_str_mut(pos, name)
+            .map(|slot| std::ptr::from_mut(slot).cast::<Value>())
+    }
+}
+
 /// `ZEND_ASSIGN_DIM_OP` on a compiled variable's array, inline: an existing
 /// element of an int key (or a non-temporary string key) changed by
 /// [`arith_in_place`]; anything else [`AssignDimOp`].
@@ -21352,9 +21391,10 @@ impl<const T2: u8, const T3: u8> OpBody for AssignDimOpFast<T2, T3> {
 }
 
 /// `ZEND_ASSIGN_OBJ_OP` of a literal property name on a compiled
-/// variable's object or `$this` (`T1`), inline: the declared slot the
-/// cache names changed by [`arith_in_place`]; anything else (a cache miss
-/// too) [`AssignObjOp`].
+/// variable's object or `$this` (`T1`), inline: the declared slot or the
+/// dynamic property the cache names changed in place ([`arith_in_place`],
+/// [`assign_op_same_type`]); anything else (a cache miss too)
+/// [`AssignObjOp`].
 struct AssignObjOpFast<const T1: u8, const T3: u8>;
 impl<const T1: u8, const T3: u8> OpBody for AssignObjOpFast<T1, T3> {
     #[inline(always)]
@@ -21376,7 +21416,13 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObjOpFast<T1, T3> {
                 if *pair
                     == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&d.class)
                 {
-                    if let Some(cur) = d.slots.slot_for_write(*pair.add(1)) {
+                    let word = *pair.add(1);
+                    let cur = if is_dyn_word(word) {
+                        dyn_slot_for_write(d, pair, word, opline)
+                    } else {
+                        d.slots.slot_for_write(word)
+                    };
+                    if let Some(cur) = cur {
                         let data = opline.add(1);
                         let vp = operand::<T3>(ex, data, (*data).op1);
                         let v = if (*cur).ty() == ty::STRING {
@@ -21385,7 +21431,7 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObjOpFast<T1, T3> {
                         } else {
                             arith_in_place(cur, vp, (*opline).extended_value)
                         };
-                            if let Some(v) = v {
+                        if let Some(v) = v {
                             if (*opline).result_type != IS_UNUSED {
                                 ptr::write(ex_var(ex, (*opline).result), v);
                             }

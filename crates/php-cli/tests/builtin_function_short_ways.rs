@@ -5301,3 +5301,93 @@ array(1) {
 float(NAN)
 "#####);
 }
+
+#[test]
+fn compound_assignment_to_dynamic_properties_matches_php() {
+    assert_eq!(run(r#####"<?php
+function bump($o, $n) { for ($i = 0; $i < $n; $i++) { $o->c += 1; $o->f *= 1.5; $o->s .= $i; } }
+$o = new stdClass; $o->c = 0; $o->f = 1.0; $o->s = '';
+bump($o, 5); var_dump($o);
+unset($o->c); $o->c = 10; bump($o, 2); var_dump($o->c, $o->s);   // stale position
+for ($k = 0; $k < 40; $k++) { $o->{"p$k"} = $k; }                 // grow + rehash
+bump($o, 3); var_dump($o->c, $o->f, $o->s, $o->p39);
+unset($o->c);
+try { bump($o, 1); } catch (Throwable $e) { echo get_class($e), "\n"; }
+var_dump($o->c);
+$r = &$o->c; bump($o, 2); var_dump($r);                          // reference
+unset($r); $o->c = 1.5; bump($o, 1); var_dump($o->c);            // type change
+$o->c = PHP_INT_MAX; bump($o, 1); var_dump($o->c);               // overflow
+$o->s = 5; bump($o, 1); var_dump($o->s);
+#[AllowDynamicProperties] class A { public $decl = 0; }
+$a = new A; $a->c = 1; $a->f = 2.0; $a->s = 'x'; bump($a, 2); var_dump($a);
+class S { private $d = ['c' => 0, 'f' => 1.0, 's' => '']; function __get($n) { echo "get $n\n"; return $this->d[$n]; } function __set($n, $v) { echo "set $n\n"; $this->d[$n] = $v; } }
+bump(new S, 1);
+$objs = [new stdClass, new A, new stdClass];
+foreach ($objs as $x) { $x->c = 1; $x->f = 1.0; $x->s = 'a'; }
+for ($j = 0; $j < 3; $j++) { foreach ($objs as $x) { bump($x, 1); } }
+foreach ($objs as $x) { var_dump($x->c, $x->f, $x->s); }
+$sh = new stdClass; $sh->c = 1; $sh->f = 1.0; $sh->s = 's'; $alias = $sh; bump($sh, 1); var_dump($alias->c, $alias->s);
+$arr = ['x' => new stdClass]; $arr['x']->c = 0; for ($i = 0; $i < 3; $i++) { $arr['x']->c += 2; } var_dump($arr['x']->c);
+class T { function run() { $this->c = 0; $this->s = ''; for ($i = 0; $i < 3; $i++) { $this->c += $i; $this->s .= 'ab'; } var_dump($this->c, $this->s); } }
+#[AllowDynamicProperties] class T2 extends T {}
+(new T2)->run();
+$v = new stdClass; $v->{'1'} = 1; $v->{'1'} += 2; var_dump($v);
+$n = new stdClass; $n->c = null; $n->c += 1; $n->c .= 'z'; var_dump($n->c);
+"#####), r#####"object(stdClass)#1 (3) {
+  ["c"]=>
+  int(5)
+  ["f"]=>
+  float(7.59375)
+  ["s"]=>
+  string(5) "01234"
+}
+int(12)
+string(7) "0123401"
+int(15)
+float(57.6650390625)
+string(10) "0123401012"
+int(39)
+
+Warning: Undefined property: stdClass::$c in Standard input code on line 2
+int(1)
+int(3)
+float(2.5)
+float(9.223372036854776E+18)
+string(2) "50"
+object(A)#2 (4) {
+  ["decl"]=>
+  int(0)
+  ["c"]=>
+  int(3)
+  ["f"]=>
+  float(4.5)
+  ["s"]=>
+  string(3) "x01"
+}
+get c
+set c
+get f
+set f
+get s
+set s
+int(4)
+float(3.375)
+string(4) "a000"
+int(4)
+float(3.375)
+string(4) "a000"
+int(4)
+float(3.375)
+string(4) "a000"
+int(2)
+string(2) "s0"
+int(6)
+int(3)
+string(6) "ababab"
+object(stdClass)#8 (1) {
+  ["1"]=>
+  int(3)
+}
+string(2) "1z"
+"#####);
+}
