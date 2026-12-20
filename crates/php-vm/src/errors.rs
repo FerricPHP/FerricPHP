@@ -409,6 +409,36 @@ impl Vm {
             })
     }
 
+    /// `php_verror()`'s origin from `get_active_function_name()` and
+    /// `get_active_class_name()` when the active function is user code on
+    /// C's ops (`EG(current_execute_data)->func`): `Class::method`, the
+    /// function's name, or `main` for a script's own code. `None` when the
+    /// frame on top is no user code's.
+    #[must_use]
+    #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+    pub fn active_user_origin(&self) -> Option<String> {
+        if !self.zend_on_top() {
+            return None;
+        }
+        let ex = self.current_execute_data;
+        // SAFETY: `ex` is the live frame on top; a frame's `func` starts
+        // with its type, and a user function's is an `OpArray`.
+        unsafe {
+            if (*ex).func.is_null() || *(*ex).func != crate::zend_execute::ZEND_USER_FUNCTION {
+                return None;
+            }
+            let oa = &*(*ex).func.cast::<crate::zend_execute::OpArray>();
+            if oa.function_name.is_empty() {
+                return Some("main".to_string());
+            }
+            let n = oa.function_name.to_string_lossy();
+            Some(match crate::zend_execute::frame_scope(self, ex) {
+                Some(c) => format!("{}::{n}", object::display_name(&c.name)),
+                None => n,
+            })
+        }
+    }
+
     /// The parenthesised part of a `php_error_docref()` origin: the
     /// running builtin's arguments rendered as in stack traces when
     /// `error_include_args` is on (`zend_trace_current_function_args_string`),

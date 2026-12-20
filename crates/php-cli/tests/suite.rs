@@ -260,6 +260,7 @@ mod php_ext_streams_tests {
     mod async_connect;
     mod enclosed_stream;
     mod get_resources;
+    mod include_origin;
     mod socket_recvfrom;
     mod socket_write_timeout;
     mod stdio_teardown;

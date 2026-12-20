@@ -176,23 +176,11 @@ fn read_source(s: &mut Stream) -> Option<Vec<u8>> {
 /// opline off `ZEND_INCLUDE_OR_EVAL`, so the active function names it
 /// (`main` at the top level of a script, include or eval).
 fn active_function_origin(vm: &Vm) -> String {
-    let name = match vm.frames.last() {
-        Some(f) if f.kind() == php_vm::vm::FrameKind::Function => {
-            let n = f
-                .func_ref()
-                .as_ref()
-                .map_or_else(|| "main".to_string(), |func| func.name().to_string_lossy());
-            match f.scope_ref() {
-                Some(c) => format!(
-                    "{}::{n}",
-                    php_vm::object::display_name(&c.name).to_string_lossy()
-                ),
-                None => n,
-            }
-        }
-        _ => "main".to_string(),
-    };
-    format!("{name}()")
+    format!(
+        "{}()",
+        vm.active_user_origin()
+            .unwrap_or_else(|| "main".to_string())
+    )
 }
 
 #[cfg(test)]
