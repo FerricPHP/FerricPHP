@@ -2491,6 +2491,8 @@ fn unserialize_with_options(
 ) -> VmResult<Value> {
     if opts.is_none() && !is_locked() && !vm.unserialize_context_active() {
         if let Some(v) = unserialize_plain(vm, buf) {
+            // The outermost call's result (see below).
+            crate::gc::root_live_value(&v);
             return Ok(v);
         }
     }
@@ -2573,6 +2575,11 @@ fn unserialize_with_options(
     }
     if outermost {
         uw.pending(&d);
+        // `gc_check_possible_root()` of the outermost call's result, before
+        // `PHP_VAR_UNSERIALIZE_DESTROY` runs the delayed calls.
+        if let Some(v) = value.as_ref() {
+            crate::gc::root_live_value(v);
+        }
     }
     unser_destroy(vm, &d, outermost, true)?;
     Ok(match value {

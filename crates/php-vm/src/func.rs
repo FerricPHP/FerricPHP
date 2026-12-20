@@ -1734,6 +1734,16 @@ impl Args {
         self.passed.get(n).copied().unwrap_or(false)
     }
 
+    /// The reference passed for by-ref argument `n`, borrowed: writing
+    /// through it takes no handle whose release would buffer the
+    /// reference as a possible GC root (C writes the argument in place).
+    pub(crate) fn reference_in_place(&self, n: usize) -> Option<&PhpRef> {
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Reference(r)) => Some(r),
+            _ => None,
+        }
+    }
+
     /// The reference passed for by-ref argument `n`.
     pub fn reference(&self, n: usize) -> Option<PhpRef> {
         match self.values.get(n).map(Value::kind) {
@@ -1742,14 +1752,19 @@ impl Args {
         }
     }
 
-    /// Writes to by-ref argument `n`.
+    /// Writes to by-ref argument `n` (`ZEND_TRY_ASSIGN_REF_*`): the old
+    /// value is released as `zval_ptr_dtor()` releases it, a possible GC
+    /// root when it stays referenced. The reference is written in place,
+    /// with no handle of its own whose release would buffer it.
     pub fn set_ref(&self, n: usize, v: Value) {
-        if let Some(r) = self.reference(n) {
-            if crate::typed_refs::has_type_sources(&r) {
-                crate::typed_refs::defer_typed_arg_write(r, v);
+        if let Some(r) = self.reference_in_place(n) {
+            if crate::typed_refs::has_type_sources(r) {
+                crate::typed_refs::defer_typed_arg_write(r.clone(), v);
                 return;
             }
-            r.set(v);
+            let old = r.replace(v);
+            crate::gc::possible_root(&old);
+            old.release();
         }
     }
 

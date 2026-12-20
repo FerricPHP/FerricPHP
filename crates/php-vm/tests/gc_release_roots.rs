@@ -358,3 +358,72 @@ echo implode(',', $r), "\n";
         "1,3,4,4,4,4\n"
     );
 }
+
+/// Assigning through a reference releases the old value as
+/// `zend_assign_to_variable()` does (`GC_DTOR_NO_REF`): one that stays
+/// referenced is a possible root, and the reference itself is not
+/// buffered (C assigns through the variable's reference in place). A
+/// builtin writing a by-reference argument (`ZEND_TRY_ASSIGN_REF_*`)
+/// releases the old value the same way, so the cycles it replaces are
+/// collected from the buffered roots.
+#[test]
+fn assigning_through_a_reference_buffers_the_old_value() {
+    assert_eq!(
+        run(r#"<?php
+$r = fn() => gc_status()['roots'];
+$o = new stdClass; $o->self = $o; $ref = &$o; $o = null; echo $r(), ",";
+$f = function () {}; $k = [$f]; $ref2 = &$f; $f = 1; echo $r(), ",";
+$g = 1; $rg = &$g; $g = new stdClass; echo $r(), ",";
+$h = function () use (&$h) {}; echo $r(), ",";
+$out = new stdClass; $out->x = $out; headers_sent($out); echo $r(), ",";
+$m = new stdClass; $m->m = $m; similar_text("ab", "ac", $m); echo $r(), ",";
+$n = new stdClass; $n->n = $n; is_callable('strlen', false, $n); echo $r(), ",";
+var_dump(gc_collect_cycles());
+"#),
+        "1,3,3,3,4,5,6,int(4)\n"
+    );
+}
+
+/// A generator stored in the variable its closure binds by reference
+/// (`Zend/tests/generators/gh9750-*`): the closure, released through the
+/// reference, and the generator, released by the `foreach` iterator's
+/// destructor (`zend_generator_iterator_dtor`), are the buffered roots
+/// the cycle is collected from.
+#[test]
+fn a_generator_bound_by_reference_is_collected_from_its_roots() {
+    assert_eq!(
+        run(r#"<?php
+function f() {}
+$gen = function ($c) use (&$gen) { f($gen, yield); };
+echo gc_status()['roots'], ",";
+$gen = $gen(1); echo gc_status()['roots'], ",";
+foreach ($gen as $v) break; echo gc_status()['roots'], ",";
+$gen = null; echo gc_status()['roots'], ",";
+var_dump(gc_collect_cycles());
+"#),
+        "0,1,2,2,int(2)\n"
+    );
+}
+
+/// A `WeakMap` entry whose value is its own key is garbage once nothing
+/// else holds the key: the collector reaches the map from the key
+/// (`zend_weakmap_get_object_key_entry_gc`) although the map is no
+/// buffered root. `unserialize()` buffers its outermost result
+/// (`gc_check_possible_root` in `php_unserialize_with_options`), so a
+/// cyclic result dropped at once is collected.
+#[test]
+fn weakmap_entries_and_unserialized_cycles_are_collected_from_their_roots() {
+    assert_eq!(
+        run(r#"<?php
+class V { public function __construct(public readonly string $v) {} }
+$map = new WeakMap(); $obj = new V('a'); $map[$obj] = $obj;
+var_dump(gc_collect_cycles(), count($map));
+$obj = null;
+var_dump(gc_collect_cycles(), count($map));
+$x = unserialize(serialize([1, [2]])); echo gc_status()['roots'], "\n";
+$foo = new stdClass; $foo->foo = $foo; unserialize(serialize($foo)); unset($foo);
+var_dump(gc_collect_cycles());
+"#),
+        "int(0)\nint(1)\nint(1)\nint(0)\n1\nint(2)\n"
+    );
+}

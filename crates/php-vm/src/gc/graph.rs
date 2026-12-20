@@ -588,6 +588,15 @@ impl Graph {
                 Err(_) => self.pin(me),
             }
         }
+        if d.flags.get() & object::oflags::WEAKLY_REF != 0 {
+            // `zend_weakmap_get_object_key_entry_gc`: the maps holding an
+            // entry keyed by this object join the graph (no edge: the key
+            // holds no count of its map), and their expansion records the
+            // entries, each value counted once.
+            for m in crate::weakref::maps_keyed_by(d.handle.get()) {
+                let _ = self.intern_obj(&m);
+            }
+        }
     }
 
     /// Scan: decides which nodes are live. Returns the number of garbage

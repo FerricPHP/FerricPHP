@@ -352,7 +352,9 @@ fn incdec_error_message(src: &SourceProp, is_inc: bool, via_ref: bool) -> String
 }
 
 /// Writes `v` into `r` unless `r` is borrowed (a self-referencing write
-/// still walking it); returns the stored value.
+/// still walking it); returns the stored value. The old value is released
+/// as `zend_assign_to_variable()` releases it (`GC_DTOR_NO_REF`): one that
+/// stays referenced is a possible GC root.
 fn set_ref_value(r: &PhpRef, v: Value) -> Value {
     let v = match v.into_owned() {
         Owned::Reference(x) if PhpRef::ptr_eq(&x, r) => return r.get(),
@@ -362,6 +364,7 @@ fn set_ref_value(r: &PhpRef, v: Value) -> Value {
     if let Some(mut b) = r.try_borrow_mut() {
         let old = std::mem::replace(&mut *b, v.clone());
         drop(b);
+        crate::gc::possible_root(&old);
         drop(old);
     }
     v

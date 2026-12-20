@@ -1844,14 +1844,17 @@ impl Vm {
     /// An exception thrown by a destructor of the old value (the variable
     /// still ends up an empty array).
     pub fn try_array_init_arg(&mut self, a: &Args, n: usize) -> VmResult<()> {
-        let Some(r) = a.reference(n) else {
+        let Some(r) = a.reference_in_place(n) else {
             return Ok(());
         };
-        if crate::typed_refs::has_type_sources(&r) {
+        if crate::typed_refs::has_type_sources(r) {
             a.set_ref(n, Value::Array(ZArray::new()));
             return Ok(());
         }
-        r.set(Value::Null);
+        // `zval_ptr_safe_dtor`: a possible root when it stays referenced.
+        let old = r.replace(Value::Null);
+        crate::gc::possible_root(&old);
+        old.release();
         let destructed = self.run_released_destructors();
         r.set(Value::Array(ZArray::new()));
         destructed
@@ -1867,14 +1870,17 @@ impl Vm {
     /// An exception thrown by a destructor of the old value (the variable
     /// still ends up holding `v`).
     pub fn try_assign_ref_arg(&mut self, a: &Args, n: usize, v: Value) -> VmResult<()> {
-        let Some(r) = a.reference(n) else {
+        let Some(r) = a.reference_in_place(n) else {
             return Ok(());
         };
-        if crate::typed_refs::has_type_sources(&r) {
+        if crate::typed_refs::has_type_sources(r) {
             a.set_ref(n, v);
             return Ok(());
         }
-        r.set(Value::Null);
+        // `zval_ptr_safe_dtor`: a possible root when it stays referenced.
+        let old = r.replace(Value::Null);
+        crate::gc::possible_root(&old);
+        old.release();
         let destructed = self.run_released_destructors();
         r.set(v);
         destructed

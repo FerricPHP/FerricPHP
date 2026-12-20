@@ -125,6 +125,32 @@ fn activate() {
     ACTIVE.with(|a| a.set(true));
 }
 
+/// `zend_weakmap_get_object_key_entry_gc`: the `WeakMap` objects holding
+/// an entry keyed by the object with `handle`. The collector reaches them
+/// from the key, as C's does: an entry's value lives while both its map
+/// and its key do, and a map nothing else in the candidate graph holds
+/// would otherwise leave the entries keyed by garbage uncounted.
+pub(crate) fn maps_keyed_by(handle: u32) -> Vec<Obj> {
+    if !ACTIVE.try_with(Cell::get).unwrap_or(false) {
+        return Vec::new();
+    }
+    let cells: Vec<Rc<MapCell>> = MAPS
+        .try_with(|m| {
+            m.try_borrow()
+                .ok()
+                .and_then(|m| m.get(&handle).map(|l| l.iter().filter_map(Weak::upgrade).collect()))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    cells
+        .iter()
+        .filter_map(|c| {
+            let st = c.try_borrow().ok()?;
+            st.index.contains_key(&handle).then(|| st.owner.as_ref()?.upgrade())?
+        })
+        .collect()
+}
+
 /// Records that `map` holds an entry keyed by `handle`.
 fn register_map_key(handle: u32, map: &Rc<MapCell>) {
     activate();
@@ -266,6 +292,9 @@ struct Entry {
 /// iterator is active.
 #[derive(Default)]
 struct MapState {
+    /// The `WeakMap` object (`zend_weakmap.std`), for the collector to
+    /// reach it from a key ([`maps_keyed_by`]).
+    owner: Option<ObjWeak>,
     entries: Vec<Option<Entry>>,
     index: HandleMap<usize>,
     /// Active iterators (positions must not move).
@@ -422,8 +451,16 @@ fn not_contained(vm: &mut Vm, key: &Obj) -> crate::vm::Throw {
 // ---------------------------------------------------------------------------
 
 fn map_create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
-    object::set_internal(o, Rc::new(MapCell::default()));
+    object::set_internal(o, new_map_cell(o));
     Ok(())
+}
+
+/// The empty state of the `WeakMap` object `o`.
+fn new_map_cell(o: &Obj) -> Rc<MapCell> {
+    Rc::new(RefCell::new(MapState {
+        owner: Some(o.downgrade()),
+        ..MapState::default()
+    }))
 }
 
 /// `read_dimension`. The engine uses this hook both for reads and as the
@@ -547,7 +584,7 @@ fn map_props(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<Option
 
 /// `clone_obj`: copies the entries (references stay shared).
 fn map_clone(_vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
-    let fresh = Rc::new(MapCell::default());
+    let fresh = new_map_cell(new);
     let mut handles = Vec::new();
     if let Some(src) = map_of(old) {
         let mut st = src.borrow_mut();

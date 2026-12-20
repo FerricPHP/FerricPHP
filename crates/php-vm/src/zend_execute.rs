@@ -5089,6 +5089,10 @@ unsafe fn free_loop_var(vm: &mut Vm, var: *mut Value) -> Option<crate::object::H
                 crate::vm::ForeachIter::Iterator { obj, handle, .. }
                 | crate::vm::ForeachIter::Generator { obj, handle, .. },
             ) => {
+                // `zend_user_it_dtor` / `zend_generator_iterator_dtor`:
+                // `zval_ptr_dtor(&iter->data)`, a possible root when the
+                // object stays referenced.
+                crate::gc::possible_root_obj(&obj);
                 drop(obj);
                 Some(handle)
             }
@@ -13101,10 +13105,19 @@ unsafe fn zend_assign_slow<const T1: u8, const T2: u8>(
             (*src).deref()
         };
         let variable_ptr = assign_target::<T1>(ex, opline);
-        let assigned = if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
-            let r = r.clone();
+        let assigned = if (*variable_ptr).ty() == ty::REFERENCE {
+            // A handle of its own while the assignment runs code (a
+            // conversion, a destructor) that may release the variable,
+            // released without the possible-root check: C assigns through
+            // the variable's reference in place, taking no handle.
+            let held = (*variable_ptr).clone();
             (*ex).opline = opline.cast();
-            let v = vm.assign_ref(&r, value)?;
+            let res = match held.as_php_ref() {
+                Some(r) => vm.assign_ref(r, value),
+                None => Ok(value),
+            };
+            held.drop_nogc();
+            let v = res?;
             // The old value's destructor runs in this op.
             poll_destructors(vm)?;
             v
