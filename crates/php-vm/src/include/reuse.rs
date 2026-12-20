@@ -192,6 +192,19 @@ pub(crate) fn declaration_cached(f: &UserFunction) -> bool {
 }
 
 impl Vm {
+    /// [`Vm::compile_fingerprint`] with `precision`, which the text of
+    /// float constants converted while compiling depends on: php-src
+    /// without opcache compiles each include under the `precision` then in
+    /// force. (opcache's caches leave it out: a script it cached keeps
+    /// the text it was compiled with.)
+    fn reuse_fingerprint(&mut self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.compile_fingerprint()?.hash(&mut h);
+        self.precision.hash(&mut h);
+        Some(h.finish())
+    }
+
     /// The unit kept for file `filename` compiled from `src`, when every
     /// compiler input is still what it was. What compiling it did besides
     /// producing it is done again.
@@ -211,7 +224,7 @@ impl Vm {
             return None;
         }
         let me = owner(self);
-        let fingerprint = self.compile_fingerprint()?;
+        let fingerprint = self.reuse_fingerprint()?;
         let unit = CACHE.with(|c| {
             let c = c.borrow();
             let e = c.entries.get(filename.as_bytes())?;
@@ -263,7 +276,7 @@ impl Vm {
         let cost = compiled.saturating_add(src.len());
         let cap = budget(php_memlimit::limit());
         let me = owner(self);
-        let Some(fingerprint) = self.compile_fingerprint() else {
+        let Some(fingerprint) = self.reuse_fingerprint() else {
             return;
         };
         let old = CACHE.with(|c| {

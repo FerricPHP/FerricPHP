@@ -462,6 +462,11 @@ pub struct ZendCompile {
     /// `ZEND_COMPILE_NO_BUILTINS` (`opts.no_builtins`): no call compiles to
     /// a special function's opcode (`zend_try_compile_special_func`).
     pub(crate) no_builtins: bool,
+    /// `EG(precision)` while compiling (`opts.precision`): the text of a
+    /// float constant converted to a string. `None` when not known (a
+    /// constant expression compiled for later evaluation), such
+    /// conversions then left to run time.
+    pub(crate) precision: Option<i64>,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -2458,11 +2463,12 @@ impl ZendCompile {
                 op: php_parser::ast::UnaryOp::BitNot,
                 expr,
             } => {
-                // `zend_compile_unary_op` of `~` (an int literal folded).
+                // `zend_compile_unary_op` of `~`: a constant folded unless
+                // `zend_unary_op_produces_error` (`zend_try_ct_eval_unary_op`).
                 let n = self.compile_expr(expr)?;
                 if let Znode::Const(v) = &n {
-                    if let Some(i) = v.as_int() {
-                        return Ok(Znode::Const(Value::Int(!i)));
+                    if let Some(r) = ct_eval_bw_not(v) {
+                        return Ok(Znode::Const(r));
                     }
                 }
                 // (`zend_ast_create_1` gives the operand's line: keep the
@@ -2627,23 +2633,27 @@ impl ZendCompile {
                 if let (Znode::Const(a), Znode::Const(b)) = (&l, &r) {
                     // `zend_try_ct_eval_binary_op`; what it leaves (an
                     // operation that warns or throws) runs.
-                    if let Some(v) = ct_eval_binary_op(opcode, a, b) {
+                    if let Some(v) = self.try_ct_eval_binary_op(opcode, a, b) {
                         return Ok(Znode::Const(v));
                     }
                 }
-                // `ZEND_CONCAT`'s literal array operand: made a string by a
-                // `ZEND_CAST` once both operands are compiled (its "Array to
-                // string conversion" before the other's conversion).
+                // `ZEND_CONCAT`'s constant operands made strings once both
+                // are compiled, the left first: an array by a `ZEND_CAST`
+                // (its "Array to string conversion" at run time), anything
+                // else now (`convert_to_string`: a float's text at the
+                // compile-time `precision`, a NAN's warning raised now).
                 let (l, r) = if opcode == op::CONCAT {
-                    let cast = |c: &mut Self, n: Znode| {
-                        if matches!(&n, Znode::Const(v) if v.ty() == php_runtime::value::ty::ARRAY)
-                        {
-                            let (at, t) = c.emit_op(op::CAST, n, Znode::Unused, true);
+                    let cast = |c: &mut Self, n: Znode| match n {
+                        Znode::Const(v) if v.ty() == php_runtime::value::ty::ARRAY => {
+                            let (at, t) = c.emit_op(op::CAST, Znode::Const(v), Znode::Unused, true);
                             c.ops[at].extended_value = u32::from(php_runtime::value::ty::STRING);
                             t
-                        } else {
-                            n
                         }
+                        Znode::Const(v) => match c.ct_to_zstr(&v) {
+                            Some(s) => Znode::Const(Value::Str(s)),
+                            None => Znode::Const(v),
+                        },
+                        n => n,
                     };
                     let l = cast(self, l);
                     let r = cast(self, r);
@@ -2761,31 +2771,12 @@ impl ZendCompile {
                 };
                 let n = self.compile_expr(expr)?;
                 if let Znode::Const(v) = &n {
-                    #[allow(clippy::cast_precision_loss)]
-                    return match v.kind() {
-                        php_runtime::Kind::Int(i) => Ok(Znode::Const(
-                            i.checked_mul(sign)
-                                .map_or_else(|| Value::Float(*i as f64 * sign as f64), Value::Int),
-                        )),
-                        php_runtime::Kind::Float(f) => {
-                            Ok(Znode::Const(Value::Float(f * sign as f64)))
-                        }
-                        // (Any other constant, a string that is not
-                        // numeric: multiplied at run time, where it warns
-                        // or throws.)
-                        _ => {
-                            // (`zend_ast_create_1` gives the operand's
-                            // line: no reset.)
-                            Ok(self
-                                .emit_op(
-                                    op::MUL,
-                                    Znode::Const(v.clone()),
-                                    Znode::Const(Value::Int(sign)),
-                                    true,
-                                )
-                                .1)
-                        }
-                    };
+                    // (What it leaves, a string that is not numeric among
+                    // them, is multiplied at run time, where it warns or
+                    // throws.)
+                    if let Some(r) = self.try_ct_eval_binary_op(op::MUL, v, &Value::Int(sign)) {
+                        return Ok(Znode::Const(r));
+                    }
                 }
                 // (`zend_ast_create_1` gives the operand's line: keep the
                 // line compiling the operand left, no reset.)
@@ -3763,7 +3754,7 @@ impl ZendCompile {
                 };
                 let name = match self.compile_expr(index)? {
                     Znode::Const(v) => {
-                        Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                        Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
                     }
                     n => n,
                 };
@@ -4142,7 +4133,7 @@ impl ZendCompile {
             } => {
                 let v = self.eval_const_expr(expr)?;
                 let sign = if *uop == UnaryOp::Minus { -1 } else { 1 };
-                ct_eval_binary_op(op::MUL, &v, &Value::Int(sign))
+                ct_eval_quiet(op::MUL, &v, &Value::Int(sign), self.precision)
             }
             ExprKind::Binary {
                 op: bop,
@@ -4152,7 +4143,7 @@ impl ZendCompile {
                 let (opcode, swap) = binary_opcode(*bop)?;
                 let (a, b) = (self.eval_const_expr(left)?, self.eval_const_expr(right)?);
                 let (a, b) = if swap { (b, a) } else { (a, b) };
-                ct_eval_binary_op(opcode, &a, &b)
+                ct_eval_quiet(opcode, &a, &b, self.precision)
             }
             ExprKind::Array { items, syntax } if *syntax != php_parser::ast::ArraySyntax::List => {
                 self.try_ct_eval_array(items)
@@ -4170,6 +4161,44 @@ impl ZendCompile {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// `zend_try_ct_eval_binary_op` while compiling an expression: the
+    /// folded value, the diagnostics the operation raised raised now (C's
+    /// `zend_error` while compiling, on the line being compiled).
+    fn try_ct_eval_binary_op(&mut self, opcode: u8, a: &Value, b: &Value) -> Option<Value> {
+        let (v, diagnostics) = ct_eval_binary_op(opcode, a, b, self.precision)?;
+        self.raise_ct_diagnostics(diagnostics);
+        Some(v)
+    }
+
+    /// `convert_to_string` of a constant while compiling: a float's text at
+    /// the compile-time `precision` (`None` when that is not known), a
+    /// NAN's "unexpected NAN value was coerced to string" and an array's
+    /// "Array to string conversion" raised now.
+    fn ct_to_zstr(&mut self, v: &Value) -> Option<ZStr> {
+        if let Some(s) = const_to_zstr(v) {
+            return Some(s);
+        }
+        let mut ctx = php_runtime::error::CollectingContext::new();
+        match v.ty() {
+            php_runtime::ty::DOUBLE => ctx.precision = Some(self.precision?),
+            php_runtime::ty::ARRAY => {}
+            _ => return None,
+        }
+        let s = v.to_zstr(&mut ctx).ok()?;
+        self.raise_ct_diagnostics(ctx.diagnostics);
+        Some(s)
+    }
+
+    /// Diagnostics of a compile-time evaluation, raised as compile-time
+    /// warnings on the line being compiled.
+    fn raise_ct_diagnostics(&mut self, diagnostics: Vec<php_runtime::error::Diagnostic>) {
+        for d in diagnostics {
+            self.record
+                .warnings
+                .push((i64::from(d.level.bits()), d.message, self.line));
         }
     }
 
@@ -4401,7 +4430,7 @@ impl ZendCompile {
                 let var = self.delayed_prop_container(object, delayed, mode)?;
                 let key = match self.compile_expr(name)? {
                     Znode::Const(v) => {
-                        Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                        Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
                     }
                     k => k,
                 };
@@ -4590,7 +4619,7 @@ impl ZendCompile {
     /// literal made a string), then [`Self::compile_global_var_by_name`].
     fn compile_global_var_var(&mut self, name: &Expr, line: u32) -> R<()> {
         let name = match self.compile_expr(name)? {
-            Znode::Const(v) => Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?)),
+            Znode::Const(v) => Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?)),
             n => n,
         };
         self.compile_global_var_by_name(name, line)
@@ -4693,7 +4722,7 @@ impl ZendCompile {
     /// `convert_to_string`'d).
     fn compile_global_name(&mut self, index: &Expr) -> R<Znode> {
         Ok(match self.compile_expr(index)? {
-            Znode::Const(v) => Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?)),
+            Znode::Const(v) => Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?)),
             n => n,
         })
     }
@@ -4984,7 +5013,7 @@ impl ZendCompile {
             }
             php_parser::ast::MemberName::Expr(n) => match self.compile_expr(n)? {
                 Znode::Const(v) => {
-                    Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                    Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
                 }
                 k => k,
             },
@@ -5169,7 +5198,7 @@ impl ZendCompile {
                     };
                     let key = match self.compile_expr(name)? {
                         Znode::Const(v) => {
-                            Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                            Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
                         }
                         k => k,
                     };
@@ -5426,7 +5455,7 @@ impl ZendCompile {
                 (ZStr::from(&id.name[..]), None)
             }
             VarName::Expr(e) => match self.compile_expr(e)? {
-                Znode::Const(v) => (const_to_zstr(&v).ok_or_else(|| unsup())?, None),
+                Znode::Const(v) => (self.ct_to_zstr(&v).ok_or_else(|| unsup())?, None),
                 n => (ZStr::empty(), Some(n)),
             },
         };
@@ -5638,7 +5667,7 @@ impl ZendCompile {
                 };
                 let key = match self.compile_expr(name)? {
                     Znode::Const(v) => {
-                        Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                        Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
                     }
                     k => k,
                 };
@@ -5679,7 +5708,7 @@ impl ZendCompile {
                 let var = self.delayed_prop_container(object, &mut delayed, FETCH_W)?;
                 let key = match self.compile_expr(name)? {
                     Znode::Const(v) => {
-                        Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                        Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
                     }
                     k => k,
                 };
@@ -6001,6 +6030,7 @@ impl ZendCompile {
             declared: self.declared.clone(),
             internal: self.internal.clone(),
             no_builtins: self.no_builtins,
+            precision: self.precision,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -6547,7 +6577,7 @@ impl ZendCompile {
                                 ));
                                 ZStr::from(&b"Array"[..])
                             } else {
-                                const_to_zstr(&v).ok_or_else(|| unsup())?
+                                self.ct_to_zstr(&v).ok_or_else(|| unsup())?
                             };
                             Znode::Const(Value::Str(s))
                         }
@@ -6651,7 +6681,7 @@ impl ZendCompile {
             };
             if let Znode::Const(v) = &elem {
                 // `convert_to_string`.
-                let s = const_to_string(v).ok_or_else(|| unsup())?;
+                let s = self.ct_to_zstr(v).ok_or_else(|| unsup())?;
                 if s.is_empty() {
                     continue;
                 }
@@ -6844,13 +6874,12 @@ impl ZendCompile {
                         r
                     }
                     (b's', Znode::Const(v)) => {
-                        let folded = const_to_string(&v);
+                        let folded = self.ct_to_zstr(&v);
                         match folded {
                             Some(s) => Znode::Const(Value::Str(s)),
-                            // A float's text depends on `precision`, which
-                            // the compiler does not fold yet: C's
-                            // `convert_to_string` here, the run-time cast to
-                            // string makes the same text.
+                            // A float's text where the compile-time
+                            // `precision` is not known: the run-time cast
+                            // to string.
                             None => {
                                 let (at, r) =
                                     self.emit_op(op::CAST, Znode::Const(v), Znode::Unused, true);
@@ -7569,6 +7598,7 @@ impl ZendCompile {
             declared: self.declared.clone(),
             internal: self.internal.clone(),
             no_builtins: self.no_builtins,
+            precision: self.precision,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7673,6 +7703,7 @@ impl ZendCompile {
             declared: self.declared.clone(),
             internal: self.internal.clone(),
             no_builtins: self.no_builtins,
+            precision: self.precision,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7856,6 +7887,7 @@ impl ZendCompile {
             ns: self.ns.clone(),
             internal: self.internal.clone(),
             no_builtins: self.no_builtins,
+            precision: self.precision,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7926,6 +7958,7 @@ impl ZendCompile {
             function_name: ZStr::from(&m.name.name[..]),
             internal: self.internal.clone(),
             no_builtins: self.no_builtins,
+            precision: self.precision,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -8513,7 +8546,7 @@ impl ZendCompile {
                                 php_parser::ast::MemberName::Expr(e) => {
                                     match self.compile_expr(e)? {
                                         Znode::Const(c) => Znode::Const(Value::Str(
-                                            const_to_zstr(&c).ok_or_else(|| unsup())?,
+                                            self.ct_to_zstr(&c).ok_or_else(|| unsup())?,
                                         )),
                                         k => k,
                                     }
@@ -12332,129 +12365,192 @@ fn parse_folded_string(e: &Expr) -> Option<Vec<u8>> {
     }
 }
 
-/// `zend_try_ct_eval_binary_op` of operands that cannot warn or throw
-/// (`zend_binary_op_produces_error`): ints and floats under `+`, `-`, `*`
-/// (an int overflowing to a float) and the comparisons, strings under `.`.
-/// `None` for anything else (compiled to the op; the folding of the other
-/// kinds is not ported yet).
-#[allow(clippy::cast_precision_loss, clippy::float_cmp)]
-fn ct_eval_binary_op(opcode: u8, a: &Value, b: &Value) -> Option<Value> {
+/// `zend_is_op_long_compatible`: whether `v` converts to an int without
+/// an "Implicit conversion" deprecation or an error.
+fn is_op_long_compatible(v: &Value) -> bool {
+    use php_runtime::convert::{dval_to_lval_silent, is_long_compatible};
+    use php_runtime::numeric::{is_numeric_string, Number};
     use php_runtime::Kind;
-    let num = |v: &Value| -> Option<(Option<i64>, f64)> {
-        match v.kind() {
-            Kind::Int(i) => Some((Some(*i), *i as f64)),
-            Kind::Float(f) => Some((None, *f)),
-            _ => None,
-        }
-    };
-    if opcode == op::CONCAT {
-        let (Kind::Str(x), Kind::Str(y)) = (a.kind(), b.kind()) else {
-            return None;
-        };
-        return Some(Value::Str(ZStr::concat_str(x, y)));
-    }
-    if opcode == op::IS_IDENTICAL || opcode == op::IS_NOT_IDENTICAL {
-        // Of scalars: never an error.
-        let r = php_runtime::ops::is_identical(a, b).ok()?;
-        return Some(Value::Bool(r != (opcode == op::IS_NOT_IDENTICAL)));
-    }
-    if let (Kind::Int(x), Kind::Int(y)) = (a.kind(), b.kind()) {
-        let (x, y) = (*x, *y);
-        // The cases `zend_binary_op_produces_error` leaves to run time
-        // (a division or modulus by zero, a negative shift) are not
-        // folded.
-        #[allow(
-            clippy::cast_sign_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss
-        )]
-        match opcode {
-            op::DIV if y != 0 => {
-                // (`ZEND_LONG_MIN / -1` overflows: a float, tested first.)
-                return Some(if !(x == i64::MIN && y == -1) && x % y == 0 {
-                    Value::Int(x / y)
-                } else {
-                    Value::Float(x as f64 / y as f64)
-                });
-            }
-            op::MOD if y != 0 => return Some(Value::Int(if y == -1 { 0 } else { x % y })),
-            op::SL if y >= 0 => {
-                return Some(Value::Int(if y >= 64 {
-                    0
-                } else {
-                    ((x as u64) << y) as i64
-                }))
-            }
-            op::SR if y >= 0 => {
-                return Some(Value::Int(if y >= 64 {
-                    if x < 0 {
-                        -1
-                    } else {
-                        0
-                    }
-                } else {
-                    x >> y
-                }))
-            }
-            op::BW_OR => return Some(Value::Int(x | y)),
-            op::BW_AND => return Some(Value::Int(x & y)),
-            op::BW_XOR => return Some(Value::Int(x ^ y)),
-            op::BOOL_XOR => return Some(Value::Bool((x != 0) != (y != 0))),
-            op::SPACESHIP => {
-                return Some(Value::Int(match x.cmp(&y) {
-                    std::cmp::Ordering::Less => -1,
-                    std::cmp::Ordering::Equal => 0,
-                    std::cmp::Ordering::Greater => 1,
-                }))
-            }
-            _ => {}
-        }
-    }
-    let ((ia, fa), (ib, fb)) = (num(a)?, num(b)?);
-    Some(match opcode {
-        op::ADD | op::SUB | op::MUL => match (ia, ib) {
-            (Some(x), Some(y)) => {
-                let r = match opcode {
-                    op::ADD => x.checked_add(y),
-                    op::SUB => x.checked_sub(y),
-                    _ => x.checked_mul(y),
-                };
-                r.map_or_else(
-                    || {
-                        Value::Float(match opcode {
-                            op::ADD => fa + fb,
-                            op::SUB => fa - fb,
-                            _ => fa * fb,
-                        })
-                    },
-                    Value::Int,
-                )
-            }
-            _ => Value::Float(match opcode {
-                op::ADD => fa + fb,
-                op::SUB => fa - fb,
-                _ => fa * fb,
-            }),
+    match v.kind() {
+        Kind::Array(_) => false,
+        Kind::Float(d) => is_long_compatible(*d, dval_to_lval_silent(*d)),
+        // (`is_numeric_str_function`: trailing data allowed.)
+        Kind::Str(s) => match is_numeric_string(s.as_bytes(), true) {
+            None => false,
+            Some(Number::Float(d)) => is_long_compatible(d, dval_to_lval_silent(d)),
+            Some(Number::Int(_)) => true,
         },
-        op::IS_EQUAL | op::IS_NOT_EQUAL | op::IS_SMALLER | op::IS_SMALLER_OR_EQUAL => {
-            let r = match (ia, ib) {
-                (Some(x), Some(y)) => match opcode {
-                    op::IS_EQUAL => x == y,
-                    op::IS_NOT_EQUAL => x != y,
-                    op::IS_SMALLER => x < y,
-                    _ => x <= y,
-                },
-                _ => match opcode {
-                    op::IS_EQUAL => fa == fb,
-                    op::IS_NOT_EQUAL => fa != fb,
-                    op::IS_SMALLER => fa < fb,
-                    _ => fa <= fb,
-                },
-            };
-            Value::Bool(r)
+        _ => true,
+    }
+}
+
+/// `zend_binary_op_produces_error`: whether `opcode` of constants `a` and
+/// `b` may warn or throw, the operation then left to run time.
+#[allow(clippy::float_cmp)]
+fn binary_op_produces_error(opcode: u8, a: &Value, b: &Value) -> bool {
+    use php_runtime::numeric::is_numeric_string;
+    use php_runtime::ty::{ARRAY, STRING};
+    if opcode == op::CONCAT || opcode == op::FAST_CONCAT {
+        // "Array to string conversion".
+        return a.ty() == ARRAY || b.ty() == ARRAY;
+    }
+    if !matches!(
+        opcode,
+        op::ADD
+            | op::SUB
+            | op::MUL
+            | op::DIV
+            | op::POW
+            | op::MOD
+            | op::SL
+            | op::SR
+            | op::BW_OR
+            | op::BW_AND
+            | op::BW_XOR
+    ) {
+        // Only the numeric operations throw errors.
+        return false;
+    }
+    if a.ty() == ARRAY || b.ty() == ARRAY {
+        // Adding two arrays is allowed; the other operators throw.
+        return !(opcode == op::ADD && a.ty() == ARRAY && b.ty() == ARRAY);
+    }
+    // The bitwise operators of two strings work on their bytes.
+    if matches!(opcode, op::BW_OR | op::BW_AND | op::BW_XOR)
+        && a.ty() == STRING
+        && b.ty() == STRING
+    {
+        return false;
+    }
+    let non_numeric = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| is_numeric_string(s.as_bytes(), false).is_none())
+    };
+    if non_numeric(a) || non_numeric(b) {
+        return true;
+    }
+    // Casting a float or float string to an int may lose precision.
+    if matches!(opcode, op::SL | op::SR | op::BW_OR | op::BW_AND | op::BW_XOR)
+        && (!is_op_long_compatible(a) || !is_op_long_compatible(b))
+    {
+        return true;
+    }
+    // (`zval_get_double` / `zval_get_long` of a scalar raise nothing that
+    // matters here.)
+    let mut ctx = php_runtime::error::CollectingContext::new();
+    let mut dbl = |v: &Value| v.to_double(&mut ctx).unwrap_or_default();
+    if opcode == op::DIV && dbl(b) == 0.0 {
+        // Division by zero.
+        return true;
+    }
+    if opcode == op::POW && dbl(a) == 0.0 && dbl(b) < 0.0 {
+        // `0 ** -n`.
+        return true;
+    }
+    let mut lng = |v: &Value| v.to_long(&mut ctx).unwrap_or_default();
+    if opcode == op::MOD
+        && (!is_op_long_compatible(a) || !is_op_long_compatible(b) || lng(b) == 0)
+    {
+        // A lossy conversion, or modulo by zero.
+        return true;
+    }
+    // A negative shift.
+    matches!(opcode, op::SL | op::SR) && lng(b) < 0
+}
+
+/// Whether the result of `opcode` of `a` and `b` depends on a float's text
+/// (`precision`): `.` of a float, or a comparison involving a float, which
+/// compares as a string with a string that is not numeric
+/// (`zend_compare_double_to_string`), in arrays too.
+fn needs_float_text(opcode: u8, a: &Value, b: &Value) -> bool {
+    fn has_float(v: &Value) -> bool {
+        match v.kind() {
+            php_runtime::Kind::Float(_) => true,
+            php_runtime::Kind::Array(t) => t.iter().any(|(_, e)| has_float(e)),
+            _ => false,
         }
+    }
+    match opcode {
+        op::CONCAT | op::FAST_CONCAT => {
+            a.ty() == php_runtime::ty::DOUBLE || b.ty() == php_runtime::ty::DOUBLE
+        }
+        op::IS_EQUAL
+        | op::IS_NOT_EQUAL
+        | op::IS_SMALLER
+        | op::IS_SMALLER_OR_EQUAL
+        | op::SPACESHIP => has_float(a) || has_float(b),
+        _ => false,
+    }
+}
+
+/// `zend_try_ct_eval_binary_op`: `get_binary_op(opcode)` of constants `a`
+/// and `b`, unless `zend_binary_op_produces_error`, at `precision`
+/// (`EG(precision)` while compiling), with the diagnostics it raised (C
+/// raises them while compiling: a NAN made a string or a bool). `None`
+/// when not folded: an operation that may warn or throw, an opcode that is
+/// not a binary operation, or one needing a float's text where `precision`
+/// is not known.
+fn ct_eval_binary_op(
+    opcode: u8,
+    a: &Value,
+    b: &Value,
+    precision: Option<i64>,
+) -> Option<(Value, Vec<php_runtime::error::Diagnostic>)> {
+    use php_runtime::ops;
+    if binary_op_produces_error(opcode, a, b)
+        || (precision.is_none() && needs_float_text(opcode, a, b))
+    {
+        return None;
+    }
+    let mut ctx = php_runtime::error::CollectingContext::new();
+    ctx.precision = precision;
+    let c = &mut ctx;
+    let r = match opcode {
+        op::ADD => ops::add(a, b, c),
+        op::SUB => ops::sub(a, b, c),
+        op::MUL => ops::mul(a, b, c),
+        op::DIV => ops::div(a, b, c),
+        op::MOD => ops::modulo(a, b, c),
+        op::POW => ops::pow(a, b, c),
+        op::SL => ops::shift_left(a, b, c),
+        op::SR => ops::shift_right(a, b, c),
+        op::CONCAT | op::FAST_CONCAT => ops::concat(a, b, c),
+        op::BW_OR => ops::bit_or(a, b, c),
+        op::BW_AND => ops::bit_and(a, b, c),
+        op::BW_XOR => ops::bit_xor(a, b, c),
+        op::BOOL_XOR => ops::bool_xor(a, b, c),
+        op::IS_IDENTICAL => ops::is_identical(a, b).map(Value::Bool),
+        op::IS_NOT_IDENTICAL => ops::is_identical(a, b).map(|r| Value::Bool(!r)),
+        op::IS_EQUAL => ops::is_equal(a, b, c).map(Value::Bool),
+        op::IS_NOT_EQUAL => ops::is_not_equal(a, b, c).map(Value::Bool),
+        op::IS_SMALLER => ops::is_smaller(a, b, c).map(Value::Bool),
+        op::IS_SMALLER_OR_EQUAL => ops::is_smaller_or_equal(a, b, c).map(Value::Bool),
+        op::SPACESHIP => ops::spaceship(a, b, c),
         _ => return None,
-    })
+    }
+    .ok()?;
+    Some((r, ctx.diagnostics))
+}
+
+/// [`ct_eval_binary_op`] for `zend_eval_const_expr`'s look ahead: folded
+/// only when the operation raises nothing (where it does, the expression
+/// is compiled, and its diagnostics raised, once).
+fn ct_eval_quiet(opcode: u8, a: &Value, b: &Value, precision: Option<i64>) -> Option<Value> {
+    ct_eval_binary_op(opcode, a, b, precision)
+        .filter(|(_, d)| d.is_empty())
+        .map(|(v, _)| v)
+}
+
+/// `zend_try_ct_eval_unary_op` of `~`: `bitwise_not_function` of a
+/// constant unless `zend_unary_op_produces_error` (null and bools throw, a
+/// float that is not an integer warns; a string's bytes are inverted).
+fn ct_eval_bw_not(v: &Value) -> Option<Value> {
+    if v.ty() != php_runtime::ty::STRING
+        && (v.ty() <= php_runtime::ty::TRUE || !is_op_long_compatible(v))
+    {
+        return None;
+    }
+    php_runtime::ops::bit_not(v, &mut php_runtime::error::CollectingContext::new()).ok()
 }
 
 /// `ZEND_ISEMPTY`: `ZEND_ISSET_ISEMPTY_*`'s `empty()` flag.
@@ -12589,19 +12685,6 @@ fn make_nop(o: &mut ZendOp) {
     o.opcode = op::NOP;
     (o.op1_type, o.op2_type, o.result_type) = (IS_UNUSED, IS_UNUSED, IS_UNUSED);
     (o.op1, o.op2, o.result) = (0, 0, 0);
-}
-
-/// `convert_to_string` of a literal (a float's text, which depends on
-/// `precision`, not yet).
-fn const_to_string(v: &Value) -> Option<ZStr> {
-    use php_runtime::Kind;
-    Some(match v.kind() {
-        Kind::Str(s) => s.clone(),
-        Kind::Null | Kind::Bool(false) => ZStr::empty(),
-        Kind::Bool(true) => ZStr::from("1"),
-        Kind::Int(i) => ZStr::from(i.to_string().as_str()),
-        _ => return None,
-    })
 }
 
 /// `zend_is_true` of a literal (a scalar: arrays are not literals here).

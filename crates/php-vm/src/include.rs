@@ -627,6 +627,7 @@ impl Vm {
             ),
             special_builtins: self.special_builtins(),
             no_builtins: self.compile_no_builtins,
+            precision: Some(self.precision),
             anon_base: self.anon_counter,
             ct_constants: Some(self.ct_constants()),
             stack_limit: self.compile_stack_limit(),
@@ -1523,6 +1524,7 @@ impl Vm {
             ),
             special_builtins: self.special_builtins(),
             no_builtins: self.compile_no_builtins,
+            precision: Some(self.precision),
             anon_base: self.anon_counter,
             ct_constants: Some(self.ct_constants()),
             stack_limit: self.compile_stack_limit(),
@@ -1934,6 +1936,7 @@ pub(crate) fn compile_standalone_core(
     env.anon_class = anon_lookup;
     env.stack_limit = opts.stack_limit;
     env.no_builtins = opts.no_builtins;
+    env.precision = opts.precision;
     env.strict_types = strict_types;
     env.is_eval = opts.is_eval;
     env.class_name = opts.eval_class.clone();

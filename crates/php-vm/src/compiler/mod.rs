@@ -335,6 +335,12 @@ pub struct CompileOptions {
     /// `ZEND_COMPILE_NO_BUILTINS`: no call is compiled to a special
     /// function's opcode, whatever `special_builtins` says.
     pub no_builtins: bool,
+    /// `EG(precision)` while compiling: the text of a float constant the
+    /// compiler converts to a string (`convert_to_string` of a `.` operand,
+    /// a folded operation's). `None` when it is not known (a constant
+    /// expression compiled for evaluation later): such conversions are
+    /// left to run time.
+    pub precision: Option<i64>,
     /// The request-wide anonymous class counter at the start of this
     /// compilation (`CG(rtd_key_counter)`).
     pub anon_base: u32,
