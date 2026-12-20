@@ -1425,3 +1425,60 @@ Stack trace:
 "#####
     );
 }
+
+/// `is_callable()` of function names in every case (a lower-case name is
+/// looked up as it is), long, odd and qualified names, and other values.
+#[test]
+fn is_callable_names_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+function myfunc() {}
+function f() {
+    foreach (['strlen', 'StrLen', 'STRLEN', 'myfunc', 'MyFunc', 'nope', '', ':', 'a::b', '\\strlen', 'strlen ', "strlen\0", 'é', 'ArrayObject::count', 'Closure::fromCallable', str_repeat('a', 200), str_repeat('A', 200)] as $n) {
+        var_dump(is_callable($n), is_callable($n, true));
+    }
+    var_dump(is_callable(fn() => 1), is_callable([new ArrayObject, 'count']), is_callable(null), is_callable(1.5));
+}
+f();
+"#####),
+        r#####"bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+"#####
+    );
+}
