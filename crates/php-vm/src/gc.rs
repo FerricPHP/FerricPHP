@@ -771,6 +771,33 @@ pub fn possible_root(v: &Value) {
     }
 }
 
+/// Whether [`returned_cv_root`] would buffer `v`: an array or object not
+/// buffered yet (an immutable array never is).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a type test in `ZEND_RETURN`'s fast path
+pub(crate) fn return_needs_root(v: &Value) -> bool {
+    match v.kind() {
+        Kind::Array(a) => a.gc_root_mark() == 0,
+        Kind::Object(o) => !is_rooted(o),
+        _ => false,
+    }
+}
+
+/// `gc_check_possible_root` of a value `ZEND_RETURN` moved out of its
+/// compiled variable: php-src copies it (`Z_ADDREF`) and the variable's
+/// release at the frame's end (`i_free_compiled_variables`) buffers it,
+/// held by the return value (a top frame's move calls `gc_possible_root`
+/// alike): an array or object not buffered yet becomes a possible root.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a type test on every return of a variable
+pub(crate) fn returned_cv_root(v: &Value) {
+    match v.kind() {
+        Kind::Array(a) if a.gc_root_mark() == 0 => php_runtime::ref_roots::array_released(a),
+        Kind::Object(o) if !is_rooted(o) => root_shared_obj(o),
+        _ => {}
+    }
+}
+
 /// [`possible_root`] of an object.
 #[inline]
 pub(crate) fn possible_root_obj(o: &Obj) {

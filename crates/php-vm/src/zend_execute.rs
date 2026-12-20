@@ -12569,9 +12569,12 @@ unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
                 & (crate::vm_stack::call_info::CODE | crate::vm_stack::call_info::HAS_SYMBOL_TABLE)
                 == 0
         {
-            // C's `ZEND_RETURN` of a plain CV: move out of the CV slot directly
-            // into `return_value` without refcount bump/drop or GC root buffering.
-            ptr::write(return_value, ptr::replace(retval_ptr, Value::UNDEF));
+            // `ZEND_RETURN` of a plain CV: moved out of the CV slot into
+            // `return_value` (C copies it, and the variable's release at the
+            // frame's end buffers it as a possible root: done here).
+            let v = ptr::replace(retval_ptr, Value::UNDEF);
+            crate::gc::returned_cv_root(&v);
+            ptr::write(return_value, v);
         } else {
             // A compiled variable: copied, dereferenced.
             ptr::write(return_value, (*retval_ptr).deref());
@@ -18977,12 +18980,15 @@ impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
                 if !ret.is_null() {
                     if T1 == IS_CV {
                         let rv = ex_var(ex, (*opline).op1);
+                        // (An array or object to buffer as a possible
+                        // root: the full handler's.)
                         if !(*rv).is_undef()
                             && !(*rv).is_reference()
                             && (*ex).call_info()
                                 & (crate::vm_stack::call_info::CODE
                                     | crate::vm_stack::call_info::HAS_SYMBOL_TABLE)
                                 == 0
+                            && !crate::gc::return_needs_root(&*rv)
                         {
                             ptr::write(ret, ptr::replace(rv, Value::UNDEF));
                             return Ok(Flow::Tail(tc::<LeaveFast> as Handler));
