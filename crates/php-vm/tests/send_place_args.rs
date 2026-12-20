@@ -464,3 +464,55 @@ OVERRIDDEN
 "#
     );
 }
+
+/// A short-circuited argument (`$o?->p['x']`, `$o?->m()['x']`, `$o?->c::$s['x']`) passed to a
+/// function unknown at compile time is compiled as an expression, not a `FUNC_ARG` fetch, so
+/// the chain's `JMP_NULL` lands on a value the send can take (ref: Zend/zend_compile.c
+/// `zend_compile_args`, `zend_ast_is_short_circuited`).
+#[test]
+fn short_circuited_arguments_are_sent_as_values() {
+    assert_eq!(
+        run(r#"<?php
+namespace N;
+function g($x) { return $x; }
+class S { public static $s = ['x' => 'sx']; }
+class K { public $o; public $c = 'N\S';
+  function run() {
+    for ($t = 0; $t < 2; $t++) {
+      echo "1:", var_export($this->o?->p['x'], true), "\n";
+      echo "2:", \var_export($this->o?->p['x'], true), "\n";
+      echo "3:", var_export(g($this->o?->p['x']), true), "\n";
+      echo "4:", strlen($this->o?->p['x'] ?? ''), "\n";
+      $o = null;
+      echo "5:", var_export($o?->p['x'], true), "\n";
+      echo "6:", var_export($o?->p->q, true), "\n";
+      echo "7:", var_export($o?->c::$s['x'], true), "\n";
+      echo "8:", var_export($o?->m()['x'], true), "\n";
+      $k = $this;
+      echo "9:", var_export($k?->c::$s['x'], true), "\n";
+    }
+  }
+}
+(new K)->run();
+"#),
+        r#"1:NULL
+2:NULL
+3:NULL
+4:0
+5:NULL
+6:NULL
+7:NULL
+8:NULL
+9:'sx'
+1:NULL
+2:NULL
+3:NULL
+4:0
+5:NULL
+6:NULL
+7:NULL
+8:NULL
+9:'sx'
+"#
+    );
+}

@@ -10570,14 +10570,17 @@ impl ZendCompile {
         // An element or property, or an auto global, which the callee
         // may take by reference: `ZEND_CHECK_FUNC_ARG`, the fetches for
         // `BP_VAR_FUNC_ARG` (`ZEND_FETCH_*_FUNC_ARG`), `ZEND_SEND_FUNC_ARG`.
-        if matches!(
+        // (Not a short-circuited chain, `$o?->p['x']`: an expression,
+        // below.)
+        if (matches!(
             e.kind,
             ExprKind::Dim { .. }
                 | ExprKind::Prop {
                     nullsafe: false,
                     ..
                 }
-        ) || is_var_by_name(e)
+        ) && !ast_is_short_circuited(e))
+            || is_var_by_name(e)
         {
             // (A variable fetched by name is a `ZEND_AST_VAR` too: the
             // check is on the list's line. An element's or a property's is
@@ -10620,6 +10623,10 @@ impl ZendCompile {
             class, name: pname, ..
         } = &e.kind
         {
+            // (`$o?->c::$p`: short-circuited, an expression, below.)
+            if ast_is_short_circuited(e) {
+                return self.send_unknown_expr(e, name, i, list_line);
+            }
             let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
             self.set_send_target(at, name, i, false);
             self.line = e.span.line;
@@ -10639,9 +10646,21 @@ impl ZendCompile {
             self.set_send_target(at, name, i, true);
             return Ok(());
         }
-        // (A nullsafe property is short-circuited
-        // (`zend_ast_is_short_circuited`): compiled as an expression,
-        // below.)
+        self.send_unknown_expr(e, name, i, list_line)
+    }
+
+    /// The end of [`Self::compile_send_unknown`]: any other argument,
+    /// including a short-circuited chain (`zend_ast_is_short_circuited`),
+    /// compiled as an expression, `ZEND_SEND_VAR_EX` for a compiled
+    /// variable, `ZEND_SEND_VAR_NO_REF_EX` for a `VAR`, else
+    /// `ZEND_SEND_VAL_EX`.
+    fn send_unknown_expr(
+        &mut self,
+        e: &Expr,
+        name: Option<&ZStr>,
+        i: usize,
+        list_line: u32,
+    ) -> R<()> {
         // A call (`zend_is_call`) compiled for `BP_VAR_FUNC_ARG`.
         self.func_arg = matches!(
             e.kind,
@@ -14332,6 +14351,30 @@ pub fn hook_as_method(
 /// it gets cache slots, its result, line and a numeric string key's
 /// original.
 type ChainFetch = (u8, Znode, Znode, bool, u32, u32, Option<Value>);
+
+/// `zend_ast_is_short_circuited`: whether a chain of elements, properties
+/// and calls (`$o?->p['x']`, `$o?->m()->q`) holds a nullsafe link, which
+/// may skip the rest of it.
+fn ast_is_short_circuited(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Dim { base: inner, .. }
+        | ExprKind::Prop {
+            object: inner,
+            nullsafe: false,
+            ..
+        }
+        | ExprKind::MethodCall {
+            object: inner,
+            nullsafe: false,
+            ..
+        } => ast_is_short_circuited(inner),
+        ExprKind::StaticProp { class, .. } | ExprKind::StaticCall { class, .. } => {
+            matches!(&**class, php_parser::ast::ClassRef::Expr(inner) if ast_is_short_circuited(inner))
+        }
+        ExprKind::Prop { nullsafe: true, .. } | ExprKind::MethodCall { nullsafe: true, .. } => true,
+        _ => false,
+    }
+}
 
 /// `zend_ast_kind_is_short_circuited`: the kinds a nullsafe chain is made
 /// of.
