@@ -662,14 +662,16 @@ pub const CLASS_USER: u8 = 2;
 pub struct MethodLookup(pub std::rc::Rc<dyn Fn(&[u8], &[u8], u32) -> Option<KnownMethod>>);
 
 /// A method bound at compile time ([`MethodLookup`]): each parameter's pass
-/// by reference, whether the last is variadic, and whether the method is
+/// by reference, whether the last is variadic, whether the method is
 /// internal (`ZEND_DO_FCALL`: `zend_get_call_op` gives `ZEND_DO_ICALL` only
-/// after `ZEND_INIT_FCALL`) rather than a user one (`ZEND_DO_UCALL`).
+/// after `ZEND_INIT_FCALL`) rather than a user one (`ZEND_DO_UCALL`), and
+/// the parameters' names (`arg_info[i].name`, for named arguments).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownMethod {
     pub by_ref: Vec<bool>,
     pub variadic: bool,
     pub internal: bool,
+    pub names: Vec<ZStr>,
 }
 
 /// The methods of the classes declared before a file compiles, as
@@ -711,6 +713,7 @@ pub fn known_method(m: &crate::func::Method) -> Option<KnownMethod> {
         by_ref: params.iter().map(|p| p.by_ref).collect(),
         variadic: fl & flags::VARIADIC != 0 || params.last().is_some_and(|p| p.variadic),
         internal,
+        names: params.iter().map(|p| p.name.clone()).collect(),
     })
 }
 
@@ -802,6 +805,7 @@ pub(crate) fn ct_bound_classes<'a>(
                             by_ref: md.params.iter().map(|p| p.by_ref).collect(),
                             variadic: md.params.last().is_some_and(|p| p.variadic),
                             internal: false,
+                            names: param_names(&md.params),
                         }),
                     ));
                 }
@@ -924,9 +928,20 @@ pub struct ClassMethod {
     pub bound: bool,
     /// Each parameter taken by reference, and whether the last is variadic.
     pub ref_params: (Vec<bool>, bool),
+    /// Its parameters' names (`arg_info[i].name`, for named arguments).
+    pub names: Vec<ZStr>,
     /// Its body is on C's ops (`ZEND_DO_UCALL` can run it); one on the old
     /// ops is called by `ZEND_DO_FCALL`.
     pub on_zend: bool,
+}
+
+/// The names of declared parameters, without the `$`.
+#[must_use]
+pub fn param_names(params: &[php_parser::ast::Param]) -> Vec<ZStr> {
+    params
+        .iter()
+        .map(|p| ZStr::from(&p.name.name[..]))
+        .collect()
 }
 
 /// [`ZendCompile::class_methods`]: shared by the class's method compiles.
@@ -1177,11 +1192,15 @@ impl Fbc {
         }
     }
 
-    /// A user method: each parameter taken by reference or not, whether
-    /// the last is variadic when that is known; no names.
-    fn of_method(by_ref: &[bool], variadic: Option<bool>) -> Fbc {
+    /// A method: each parameter taken by reference or not, whether the
+    /// last is variadic when that is known, and the parameters' names.
+    fn of_method(by_ref: &[bool], variadic: Option<bool>, names: &[ZStr]) -> Fbc {
         Fbc {
-            params: by_ref.iter().map(|&r| (None, r, false)).collect(),
+            params: by_ref
+                .iter()
+                .enumerate()
+                .map(|(i, &r)| (names.get(i).cloned(), r, false))
+                .collect(),
             variadic,
             user: None,
         }
@@ -3088,12 +3107,18 @@ impl ZendCompile {
             }
             r
         };
+        // Named or unpacked arguments are sent for the callee's parameters
+        // (`fbc`), as a partial application's are.
+        let named = args
+            .args
+            .iter()
+            .any(|a| !matches!(a.kind, php_parser::ast::ArgKind::Positional(_)));
         let in_file = self
             .functions
             .iter()
             .find(|(n, _)| n.as_bytes() == lc.as_bytes())
             .map(|(_, f)| {
-                let pfa_fbc = partial.then(|| Fbc::of_user(f));
+                let pfa_fbc = (partial || named).then(|| Fbc::of_user(f));
                 (
                     f.num_args,
                     f.vars.len() as u32,
@@ -3122,7 +3147,7 @@ impl ZendCompile {
                 .as_ref()
                 .and_then(|l| (l.0)(lc.as_bytes()))
                 .map(|u| {
-                    let pfa_fbc = partial.then(|| Fbc::of_known_user(&u));
+                    let pfa_fbc = (partial || named).then(|| Fbc::of_known_user(&u));
                     let refs = sends(u.ref_params, u.variadic);
                     (u.num_args, u.last_var, u.t, refs, u.call_notice, pfa_fbc)
                 }),
@@ -3132,7 +3157,7 @@ impl ZendCompile {
             self.fcc = fcc;
             return self.compile_internal_call(&resolved, lc, args);
         };
-        let (fn_num_args, fn_last_var, fn_t, ref_params, call_notice, pfa_fbc) = finalized;
+        let (fn_num_args, fn_last_var, fn_t, ref_params, call_notice, fbc) = finalized;
         let line = self.line;
         let (init, _) = self.emit_op(
             op::INIT_FCALL,
@@ -3146,10 +3171,10 @@ impl ZendCompile {
             o.result = slot;
             o.lineno = line;
         }
-        if let Some(pfa_fbc) = pfa_fbc {
-            return self.compile_call_partial(init, args, Some(&pfa_fbc));
+        if partial {
+            return self.compile_call_partial(init, args, fbc.as_ref());
         }
-        let num_args = self.compile_args_known(args, &ref_params)?;
+        let num_args = self.compile_args_known(args, &ref_params, fbc.as_ref())?;
         // `zend_vm_calc_used_stack(arg_count, fbc)` in bytes, of the
         // positional arguments.
         let used = (crate::vm_stack::CALL_FRAME_SLOT as u32 + num_args + fn_t + fn_last_var
@@ -9408,7 +9433,7 @@ impl ZendCompile {
                     .iter()
                     .find(|m| m.lc == lc)
                     .filter(|m| m.bound)
-                    .map(|m| (m.on_zend, m.ref_params.clone()));
+                    .map(|m| (m.on_zend, m.ref_params.clone(), m.names.clone()));
             }
             let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
             self.add_literal(Value::Str(ZStr::from(lc)));
@@ -9427,18 +9452,23 @@ impl ZendCompile {
             if self.sc_jumps.len() != checkpoint {
                 return Err(unsup());
             }
-            let fbc = known.map(|(_, (refs, variadic))| Fbc::of_method(&refs, Some(variadic)));
+            let fbc = known
+                .map(|(_, (refs, variadic), names)| Fbc::of_method(&refs, Some(variadic), &names));
             return self.compile_call_partial(at, args, fbc.as_ref());
         }
         // `zend_compile_call_common` with the method known: its arguments
         // sent for it, `ZEND_DO_UCALL` (one whose body is on the old ops:
         // sent for any callee, `ZEND_DO_FCALL`).
         let (argc, call_op) = match known {
-            Some((true, (mut refs, variadic))) => {
+            Some((true, (mut refs, variadic), names)) => {
+                let fbc = Fbc::of_method(&refs, Some(variadic), &names);
                 if variadic && refs.last() == Some(&true) {
                     refs.resize(refs.len().max(args.args.len()), true);
                 }
-                (self.compile_args_known(args, &refs)?, op::DO_UCALL)
+                (
+                    self.compile_args_known(args, &refs, Some(&fbc))?,
+                    op::DO_UCALL,
+                )
             }
             _ => (self.compile_args_unknown(args)?, op::DO_FCALL),
         };
@@ -9779,10 +9809,11 @@ impl ZendCompile {
                 .filter(|m| m.on_zend)
                 .map(|m| {
                     let (mut refs, variadic) = m.ref_params.clone();
+                    let fbc = Fbc::of_method(&refs, Some(variadic), &m.names);
                     if variadic && refs.last() == Some(&true) {
                         refs.resize(refs.len().max(args.args.len()), true);
                     }
-                    refs
+                    (refs, fbc)
                 })
         } else {
             None
@@ -9806,12 +9837,13 @@ impl ZendCompile {
                 {
                     // `ARG_SHOULD_BE_SENT_BY_REF` past the declared
                     // parameters: the variadic one's.
+                    let fbc = Fbc::of_method(&m.by_ref, Some(m.variadic), &m.names);
                     let mut refs = m.by_ref;
                     if m.variadic && refs.last() == Some(&true) {
                         refs.resize(refs.len().max(args.args.len()), true);
                     }
                     internal_callee = m.internal;
-                    known = Some(refs);
+                    known = Some((refs, fbc));
                 }
             }
         }
@@ -9826,8 +9858,8 @@ impl ZendCompile {
                 .borrow()
                 .iter()
                 .find(|m| m.lc == mlc)
-                .map(|m| Fbc::of_method(&m.ref_params.0, Some(m.ref_params.1))),
-            (true, false) => known.as_deref().map(|r| Fbc::of_method(r, None)),
+                .map(|m| Fbc::of_method(&m.ref_params.0, Some(m.ref_params.1), &m.names)),
+            (true, false) => known.as_ref().map(|(r, _)| Fbc::of_method(r, None, &[])),
         };
         self.line = line;
         let at = self.get_next_op(op::INIT_STATIC_METHOD_CALL);
@@ -9863,8 +9895,8 @@ impl ZendCompile {
         if partial {
             return self.compile_call_partial(at, args, pfa_fbc.as_ref());
         }
-        let argc = if let Some(ref_params) = &known {
-            self.compile_args_known(args, ref_params)?
+        let argc = if let Some((ref_params, fbc)) = &known {
+            self.compile_args_known(args, ref_params, Some(fbc))?
         } else {
             self.compile_args_unknown(args)?
         };
@@ -10304,21 +10336,26 @@ impl ZendCompile {
     /// `zend_compile_args` for a callee known at compile time: each
     /// positional argument sent by value (`SEND_VAR`/`SEND_VAL`), or, to a
     /// parameter taken by reference, a variable by `SEND_REF`.
+    /// Named or unpacked arguments are [`Self::compile_args_fbc`]'s, with
+    /// the callee's parameters (`fbc`; without it, as for a callee not
+    /// known at compile time).
     #[allow(clippy::cast_possible_truncation)]
     fn compile_args_known(
         &mut self,
         args: &php_parser::ast::ArgList,
         ref_params: &[bool],
+        fbc: Option<&Fbc>,
     ) -> R<u32> {
         use php_parser::ast::ArgKind;
-        // (Named or unpacked arguments: sent as for a callee resolved at run
-        // time, `zend_compile_args` once `fbc` no longer pins positions.)
         if args
             .args
             .iter()
             .any(|a| !matches!(a.kind, ArgKind::Positional(_)))
         {
-            return self.compile_args_unknown(args);
+            return match fbc {
+                Some(fbc) => self.compile_args_fbc(args, fbc),
+                None => self.compile_args_unknown(args),
+            };
         }
         for (i, a) in args.args.iter().enumerate() {
             let ArgKind::Positional(e) = &a.kind else {
@@ -10539,6 +10576,115 @@ impl ZendCompile {
         Ok(Znode::Var(r))
     }
 
+    /// `zend_compile_args` for a callee known at compile time (`fbc`) given
+    /// named or unpacked arguments. A named argument in its parameter's
+    /// place, with none left out before it, is positional; any other keeps
+    /// its name (in `op2`, two cache slots in `result`). An argument whose
+    /// parameter the callee declares is sent in that parameter's mode
+    /// (`fbc && arg_num != (uint32_t) -1`); one it does not declare, and
+    /// any after an unpack (`fbc = NULL`), as to a callee not known at
+    /// compile time. An unpack or a name out of place may leave parameters
+    /// undefined (`ZEND_CHECK_UNDEF_ARGS` after the sends); an unpack into
+    /// a variadic callee, and a name only a variadic parameter collects,
+    /// may leave extra named ones (the call op's
+    /// `ZEND_FCALL_MAY_HAVE_EXTRA_NAMED_PARAMS`). The count is of the
+    /// positional arguments. (The parser has already refused a positional
+    /// argument after a named one or an unpack, and an unpack after a named
+    /// one.)
+    #[allow(clippy::cast_possible_truncation)]
+    fn compile_args_fbc(&mut self, args: &php_parser::ast::ArgList, fbc: &Fbc) -> R<u32> {
+        use php_parser::ast::ArgKind;
+        let mut fbc = Some(fbc);
+        let mut arg_count = 0u32;
+        let mut may_have_undef = false;
+        let mut extra_named = false;
+        for (i, a) in args.args.iter().enumerate() {
+            let mut arg_num = Some(i as u32 + 1);
+            let mut arg_name = None;
+            let e = match &a.kind {
+                ArgKind::Unpack(e) => {
+                    // (Unpack may contain named arguments.)
+                    may_have_undef = true;
+                    if fbc.is_none_or(|f| f.variadic != Some(false)) {
+                        extra_named = true;
+                    }
+                    fbc = None;
+                    self.compile_send_unpack(e, arg_count)?;
+                    continue;
+                }
+                ArgKind::Named { name, value } => {
+                    let name = ZStr::from(&name.name[..]);
+                    match fbc.and_then(|f| f.arg_num(name.as_bytes())) {
+                        // Using named arguments, but passing in order.
+                        Some(Some(num)) if num == arg_count + 1 && !may_have_undef => {
+                            arg_num = Some(num);
+                            arg_count += 1;
+                        }
+                        Some(num) => {
+                            may_have_undef = true;
+                            if num.is_none() && fbc.is_some_and(|f| f.variadic != Some(false)) {
+                                extra_named = true;
+                            }
+                            arg_num = num;
+                            arg_name = Some(name);
+                        }
+                        // (No callee, or its parameters' names not known.)
+                        None => {
+                            may_have_undef = true;
+                            extra_named = true;
+                            arg_num = None;
+                            arg_name = Some(name);
+                        }
+                    }
+                    value
+                }
+                ArgKind::Positional(e) => {
+                    arg_count += 1;
+                    e
+                }
+                // (A placeholder: a partial application's arguments are
+                // [`Self::compile_args_partial`]'s.)
+                _ => return Err(unsup()),
+            };
+            // The argument's slot (from 0) when it is sent by position.
+            let slot = arg_num.unwrap_or(arg_count).wrapping_sub(1) as usize;
+            match fbc
+                .zip(arg_num)
+                .and_then(|(callee, num)| callee.send_mode(num))
+            {
+                Some((by_ref, prefer)) => {
+                    let (opcode, node) = self.compile_send_known(e, by_ref, prefer)?;
+                    let (at, _) = self.emit_op(opcode, node, Znode::Unused, false);
+                    self.set_send_target(at, arg_name.as_ref(), slot, true);
+                }
+                None => {
+                    self.compile_send_unknown(e, arg_name.as_ref(), slot, arg_list_line(args))?;
+                }
+            }
+        }
+        if may_have_undef {
+            self.emit_op(op::CHECK_UNDEF_ARGS, Znode::Unused, Znode::Unused, false);
+        }
+        self.extra_named_args = extra_named;
+        Ok(arg_count)
+    }
+
+    /// `ZEND_SEND_UNPACK` of `e` after `arg_count` positional arguments.
+    #[allow(clippy::cast_possible_truncation)]
+    fn compile_send_unpack(&mut self, e: &Expr, arg_count: u32) -> R<()> {
+        let n = self.compile_expr(e)?;
+        self.line = e.span.line;
+        let (at, _) = self.emit_op(op::SEND_UNPACK, n, Znode::Unused, false);
+        let o = &mut self.ops[at];
+        o.op2 = arg_count;
+        // (`EX_NUM_TO_VAR(arg_count - 1)`, wrapping for none: the handler
+        // does not read it.)
+        o.result = (crate::vm_stack::CALL_FRAME_SLOT as u32)
+            .wrapping_add(arg_count.wrapping_sub(1))
+            .wrapping_mul(size_of::<Value>() as u32);
+        Ok(())
+    }
+
     /// `zend_compile_args` for a callee unknown at compile time: positional
     /// arguments, `ZEND_SEND_VAL_EX`/`ZEND_SEND_VAR_EX` (a call's result,
     /// sent by `ZEND_SEND_VAR_NO_REF_EX`, not yet). The count.
@@ -10566,19 +10712,7 @@ impl ZendCompile {
                 }
                 ArgKind::Unpack(e) => {
                     may_have_undef = true;
-                    let n = self.compile_expr(e)?;
-                    self.line = e.span.line;
-                    let (at, _) = self.emit_op(op::SEND_UNPACK, n, Znode::Unused, false);
-                    let o = &mut self.ops[at];
-                    o.op2 = arg_count;
-                    // (`EX_NUM_TO_VAR(arg_count - 1)`, wrapping for none:
-                    // the handler does not read it.)
-                    #[allow(clippy::cast_possible_truncation)]
-                    {
-                        o.result = (crate::vm_stack::CALL_FRAME_SLOT as u32)
-                            .wrapping_add(arg_count.wrapping_sub(1))
-                            .wrapping_mul(size_of::<Value>() as u32);
-                    }
+                    self.compile_send_unpack(e, arg_count)?;
                     continue;
                 }
                 // (A placeholder: a partial application's arguments are

@@ -23997,6 +23997,11 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         {
             Some(hc!(SendNamed))
         }
+        op::SEND_REF | op::SEND_VAR_NO_REF
+            if opline.op2_type == IS_CONST && opline.op1_type & (IS_VAR | IS_CV) != 0 =>
+        {
+            Some(hc!(SendNamed))
+        }
         op::CHECK_FUNC_ARG if opline.op2_type == IS_CONST => Some(hc!(CheckFuncArgNamed)),
         op::SEND_UNPACK => Some(hc!(SendUnpack)),
         op::SEND_ARRAY => Some(h!(SendArray)),
@@ -28861,6 +28866,37 @@ unsafe fn zend_send_named_handler(
                     Value::Null
                 } else {
                     (*op1).deref()
+                }
+            }
+            // `ZEND_SEND_REF` (to a parameter known at compile time to take
+            // a reference): the variable (a `VAR`'s through its `INDIRECT`,
+            // an undefined one `null`) made a reference, `FREE_OP1`.
+            op::SEND_REF => {
+                let var = (*opline).op1_type == IS_VAR;
+                let varptr = if var { var_ptr(op1) } else { op1 };
+                if (*varptr).is_undef() {
+                    php_runtime::Slot::from_mut(&mut *varptr).set(Value::Null);
+                }
+                let r = php_runtime::Slot::from_mut(&mut *varptr).make_ref();
+                if var {
+                    free_var_ptr(op1);
+                }
+                Value::Reference(r)
+            }
+            // `ZEND_SEND_VAR_NO_REF`: a call's result sent to a parameter
+            // known to take a reference; one that is no reference is
+            // wrapped in a new one, with the notice.
+            op::SEND_VAR_NO_REF => {
+                let v = ptr::replace(op1, Value::UNDEF);
+                if v.is_reference() {
+                    v
+                } else {
+                    ptr::write(arg, Value::Reference(php_runtime::PhpRef::new(v)));
+                    vm.error(
+                        crate::errors::level::NOTICE,
+                        "Only variables should be passed by reference",
+                    )?;
+                    return next(opline);
                 }
             }
             op::SEND_VAR_NO_REF_EX => {

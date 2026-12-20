@@ -1676,3 +1676,69 @@ App\D::g(): Argument #3 must be of type string, int given, called in t.php on li
 "#
     );
 }
+
+/// Named arguments to a callee known at compile time (`zend_compile_args`
+/// with `fbc`): one in its parameter's place is positional, any other is
+/// sent by name in the parameter's own mode, so a variable named for a
+/// by-reference parameter is `ZEND_SEND_REF` with a name and a call's
+/// result `ZEND_SEND_VAR_NO_REF` (the notice); also to a private, final and
+/// static method, an unpack before a name, and the errors. php-src's output
+/// (`/usr/bin/php8.5 -n`).
+#[test]
+fn named_arguments_to_known_callees_are_sent_in_their_parameters_mode() {
+    let src = r#"<?php
+function r($a, &$b = null, $c = 3) { $b = "set"; return "$a/$c"; }
+function g() { return 5; }
+function &gr() { static $z = 1; return $z; }
+class M {
+    private function pr($x, &$y = null) { $y = "m"; return $x; }
+    public static function sr(&$y = null, $x = 0) { $y = "s"; return $x; }
+    function run() { $q = 1; echo $this->pr(y: $q, x: 2), $q, "\n"; $u = null; echo self::sr(x: 4, y: $u), $u, "\n"; }
+}
+echo r(1, c: 9), "\n";
+echo r(c: 7, b: $v, a: 2), $v, "\n";
+$arr = ['k' => 0];
+echo r(b: $arr['k'], a: 3), $arr['k'], "\n";
+echo r(b: g(), a: 4), "\n";
+echo r(b: gr(), a: 5), "\n";
+(new M)->run();
+try { r(1, a: 2); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { r(a: 1, a: 2); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { r(b: $w); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump($w);
+function vv(...$args) { var_dump($args); }
+vv(1, x: 2, y: 3);
+vv(...[1, 2], z: 4);
+"#;
+    let expected = r#"1/9
+2/7set
+3/3set
+
+Notice: Only variables should be passed by reference in t.php on line 14
+4/3
+5/3
+2m
+4s
+Error: Named parameter $a overwrites previous argument
+Error: Named parameter $a overwrites previous argument
+ArgumentCountError: r(): Argument #1 ($a) not passed
+NULL
+array(3) {
+  [0]=>
+  int(1)
+  ["x"]=>
+  int(2)
+  ["y"]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  ["z"]=>
+  int(4)
+}
+"#;
+    assert_eq!(run(src), expected);
+}

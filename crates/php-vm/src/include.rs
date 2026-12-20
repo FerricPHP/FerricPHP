@@ -2091,6 +2091,7 @@ pub(crate) fn compile_standalone_core(
                             md.params.iter().map(|p| p.by_ref).collect(),
                             md.params.last().is_some_and(|p| p.variadic),
                         ),
+                        names: crate::zend_compile::param_names(&md.params),
                         on_zend: !call_notice,
                     });
                 if md.body.is_none() {
@@ -2704,6 +2705,7 @@ impl Vm {
                                 md.params.iter().map(|p| p.by_ref).collect(),
                                 md.params.last().is_some_and(|p| p.variadic),
                             ),
+                            names: crate::zend_compile::param_names(&md.params),
                             // (Its own calls of itself: it is on C's ops if
                             // it compiles. One with `#[\Deprecated]` or
                             // `#[\NoDiscard]` is called by `ZEND_DO_FCALL`,

@@ -294,6 +294,7 @@ fn oracle_full(
                     md.params.iter().map(|p| p.by_ref).collect(),
                     md.params.last().is_some_and(|p| p.variadic),
                 ),
+                names: crate::zend_compile::param_names(&md.params),
                 on_zend: !call_notice,
             });
             reset_unsupported();
@@ -1468,6 +1469,7 @@ fn assert_standalone_c_ops_oracle(src: &str) {
                     md.params.iter().map(|p| p.by_ref).collect(),
                     md.params.last().is_some_and(|p| p.variadic),
                 ),
+                names: crate::zend_compile::param_names(&md.params),
                 on_zend: !call_notice,
             });
             if md.body.is_none() {
