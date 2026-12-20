@@ -14375,7 +14375,7 @@ pub(crate) unsafe fn zend_icall_resolve(
                 let _ = b.direct_meta();
                 zend_icall_direct_fn
             } else if b.fast_eval_id() != crate::call::fe::NONE {
-                zend_icall_fast_eval
+                fast1_entry(b.fast_eval_id())
             } else {
                 let meta = b.direct_meta();
                 if meta.state == 1 && meta.required == 0 && meta.max_args == 0 && meta.upto == 0 {
@@ -14389,6 +14389,49 @@ pub(crate) unsafe fn zend_icall_resolve(
     b.zend_handler.set(h);
     // SAFETY: forwarded contract.
     unsafe { h(vm, b, slots, n) }
+}
+
+/// The call entry of the builtin with [`crate::call::fe`] id `id`: its
+/// own [`zend_icall_fast1`] for the type tests and the other one-argument
+/// ids, else [`zend_icall_fast_eval`] (the float functions, `round()`'s
+/// two arguments).
+fn fast1_entry(id: u8) -> crate::func::ZendIcallFn {
+    use crate::call::fe;
+    macro_rules! entries {
+        ($($id:ident),*) => {
+            match id {
+                $(fe::$id => zend_icall_fast1::<{ fe::$id }>,)*
+                _ => zend_icall_fast_eval,
+            }
+        };
+    }
+    entries!(
+        IS_INT, IS_STRING, IS_ARRAY, IS_BOOL, IS_NULL, IS_FLOAT, IS_OBJECT, IS_RESOURCE,
+        IS_SCALAR, IS_NUMERIC, STRLEN, COUNT, ABS, ORD, CHR, IS_ITERABLE, IS_COUNTABLE, GETTYPE,
+        GET_CLASS, SPL_OBJECT_ID, ARRAY_IS_LIST, INTVAL, FLOATVAL, BOOLVAL, CURRENT, KEY
+    )
+}
+
+/// `ZEND_DO_ICALL` of the one-argument builtin with [`crate::call::fe`] id
+/// `ID`: [`crate::call::fast_eval`] of it, folded to its case; anything
+/// else (another argument count, a value it does not answer) as
+/// [`zend_icall_fast_eval`].
+unsafe fn zend_icall_fast1<const ID: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 1 {
+            if let Some(res) = crate::call::fast_eval_body(ID, &*zval_deref(slots)) {
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, res));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
 }
 
 /// Whether builtin `b` is the one-argument float function `f` of
