@@ -57,17 +57,14 @@ const SAFE: [u8; 256] = {
 #[must_use]
 pub fn url_encoded_len(s: &[u8], raw: bool) -> Option<usize> {
     let mask = if raw { 2 } else { 1 };
-    let mut escaped = 0usize;
-    let mut changed = false;
-    for &c in s {
-        if SAFE[usize::from(c)] & mask == 0 {
-            changed = true;
-            if raw || c != b' ' {
-                escaped += 1;
-            }
-        }
-    }
-    changed.then_some(s.len() + escaped * 2)
+    // The passed-through prefix (often the whole string) in a tight scan,
+    // then the escapes counted in the rest.
+    let first = s.iter().position(|&c| SAFE[usize::from(c)] & mask == 0)?;
+    let escaped = s[first..]
+        .iter()
+        .filter(|&&c| SAFE[usize::from(c)] & mask == 0 && (raw || c != b' '))
+        .count();
+    Some(s.len() + escaped * 2)
 }
 
 /// Single-pass URL encoder into `dst` (which must have `dst.len() >= s.len() * 3`).

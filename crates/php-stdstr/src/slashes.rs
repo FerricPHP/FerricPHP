@@ -44,10 +44,18 @@ pub fn addslashes(s: &[u8]) -> Vec<u8> {
 /// The length of `addslashes(s)`, or `None` when it is `s` itself.
 #[must_use]
 pub fn addslashes_len(s: &[u8]) -> Option<usize> {
-    let extra = s
-        .iter()
-        .filter(|&&c| c == 0 || c == b'\'' || c == b'"' || c == b'\\')
-        .count();
+    let escaped = |c: &&u8| matches!(**c, 0 | b'\'' | b'"' | b'\\');
+    let extra = if s.len() <= 16 {
+        s.iter().filter(escaped).count()
+    } else {
+        // From one escaped byte to the next, eight bytes a step.
+        let (mut extra, mut pos) = (0, 0);
+        while let Some(rel) = crate::search::find_any_byte4(&s[pos..], 0, b'\'', b'"', b'\\') {
+            extra += 1;
+            pos += rel + 1;
+        }
+        extra
+    };
     (extra > 0).then_some(s.len() + extra)
 }
 
@@ -309,6 +317,37 @@ pub fn quotemeta(s: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    /// `addslashes_len` counts every escaped byte wherever it falls in the
+    /// eight-byte steps (and the tail), and the slice writer fills exactly
+    /// that length, as `addslashes` does.
+    #[test]
+    fn addslashes_len_counts_every_escaped_byte() {
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 64, 300] {
+            for at in [0usize, 3, 7, 8, 15, 16, 299] {
+                for c in [0u8, b'\'', b'"', b'\\'] {
+                    let mut v = vec![b'a'; len];
+                    if at < len {
+                        v[at] = c;
+                        if at + 1 < len {
+                            v[at + 1] = c;
+                        }
+                    }
+                    let naive = v
+                        .iter()
+                        .filter(|&&b| b == 0 || b == b'\'' || b == b'"' || b == b'\\')
+                        .count();
+                    let want = (naive > 0).then_some(len + naive);
+                    assert_eq!(addslashes_len(&v), want, "{len} {at} {c}");
+                    if let Some(n) = want {
+                        let mut out = vec![0u8; n];
+                        addslashes_to_slice(&v, &mut out);
+                        assert_eq!(out, addslashes(&v));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn exact_size_variants_match_the_vec_ones() {
         use super::*;
