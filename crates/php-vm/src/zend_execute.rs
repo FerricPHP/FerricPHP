@@ -12405,6 +12405,30 @@ unsafe fn zend_cast_handler<const T1: u8>(
             7 => CastKind::Array,
             _ => CastKind::Object,
         };
+        // `zend_cast_zval_to_array` / `_object` of a variable holding NAN:
+        // `expr` is the variable's slot, so what the warning's handler left
+        // in it is wrapped, as it is then (a reference `global $v` made,
+        // `null`), not converted again.
+        if T1 == IS_CV
+            && matches!(kind, CastKind::Array | CastKind::Object)
+            && matches!(raw.kind(), php_runtime::Kind::Float(f) if f.is_nan())
+        {
+            let array = matches!(kind, CastKind::Array);
+            vm.warning(if array {
+                "unexpected NAN value was coerced to array"
+            } else {
+                "unexpected NAN value was coerced to object"
+            })?;
+            drop(raw);
+            let now = if (*val).is_undef() {
+                Value::Null
+            } else {
+                (*val).clone()
+            };
+            let r = vm.wrap_cast_scalar(array, now)?;
+            ptr::write(ex_var(ex, (*opline).result), r);
+            return next(opline);
+        }
         let r = vm.cast(kind, raw)?;
         ptr::write(ex_var(ex, (*opline).result), r);
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {

@@ -177,6 +177,11 @@ foreach ([null, "changed", [1], (object) ["nested" => 1]] as $replacement) {
     );
 }
 
+/// A temporary operand keeps the NAN the handler's change cannot reach,
+/// and so does a by-reference function's result read by value: master
+/// unwraps it into a temporary copy at the return (`zend_return_unwrap_ref`,
+/// GH-20628; 8.5 casts the reference and sees "changed"). A reference the
+/// handler detached the variable from still holds the NAN.
 #[test]
 fn cast_callbacks_preserve_temporary_and_detached_reference_operands() {
     assert_eq!(
@@ -202,10 +207,43 @@ $v = NAN; $alias =& $v; $o = (object) $v; var_dump($o->scalar);
         concat!(
             "unexpected NAN value was coerced to array\nfloat(NAN)\n",
             "unexpected NAN value was coerced to object\nfloat(NAN)\n",
-            "unexpected NAN value was coerced to array\nstring(7) \"changed\"\n",
-            "unexpected NAN value was coerced to object\nstring(7) \"changed\"\n",
             "unexpected NAN value was coerced to array\nfloat(NAN)\n",
             "unexpected NAN value was coerced to object\nfloat(NAN)\n",
+            "unexpected NAN value was coerced to array\nfloat(NAN)\n",
+            "unexpected NAN value was coerced to object\nfloat(NAN)\n",
+        )
+    );
+}
+
+/// `(array) $v` and `(object) $v` of a variable: `zend_cast_zval_to_array`
+/// / `_object` hold the variable's slot, so what the NAN warning's handler
+/// left in it is wrapped as it is then: a reference `global $v` made it
+/// (`&NULL`, later writes to `$v` showing through), not the NAN copy. A
+/// variable already holding a reference is cast through it: the value
+/// then in the reference, copied.
+/// Expected output from `/usr/bin/php8.5 -n`.
+#[test]
+fn cast_of_a_variable_wraps_what_the_handler_left_in_it() {
+    assert_eq!(
+        run(r#"<?php
+set_error_handler(function ($l, $m) { global $v; $v = null; echo "$m\n"; });
+$v = NAN; $a = (array) $v; var_dump($a); $v = 5; var_dump($a);
+$v = NAN; $o = (object) $v; var_dump($o); $v = 6; var_dump($o);
+function f() {
+  set_error_handler(function ($l, $m) { echo "$m\n"; });
+  $v = NAN; $a = (array) $v; var_dump($a);
+}
+f();
+"#),
+        concat!(
+            "unexpected NAN value was coerced to array\n",
+            "array(1) {\n  [0]=>\n  &NULL\n}\n",
+            "array(1) {\n  [0]=>\n  &int(5)\n}\n",
+            "unexpected NAN value was coerced to object\n",
+            "object(stdClass)#2 (1) {\n  [\"scalar\"]=>\n  NULL\n}\n",
+            "object(stdClass)#2 (1) {\n  [\"scalar\"]=>\n  NULL\n}\n",
+            "unexpected NAN value was coerced to array\n",
+            "array(1) {\n  [0]=>\n  float(NAN)\n}\n",
         )
     );
 }

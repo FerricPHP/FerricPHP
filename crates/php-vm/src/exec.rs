@@ -407,7 +407,7 @@ impl Vm {
                     } else {
                         other
                     };
-                    Value::Array(ZArray::from_values([other]))
+                    self.wrap_cast_scalar(true, other)?
                 }
             },
             CastKind::Object => match x.kind() {
@@ -416,7 +416,6 @@ impl Vm {
                 Kind::Undef | Kind::Null => self.create_std_object_vm()?,
                 _ => {
                     let other = x;
-                    let o = self.create_std_object_vm()?;
                     let other = if matches!(other.kind(), Kind::Float(f) if f.is_nan()) {
                         let held = reference.map(Value::Reference);
                         self.warning("unexpected NAN value was coerced to object")?;
@@ -427,13 +426,25 @@ impl Vm {
                     } else {
                         other
                     };
-                    if let Some(obj) = o.as_object() {
-                        self.write_dynamic_prop(obj, ZStr::from("scalar"), other);
-                    }
-                    o
+                    self.wrap_cast_scalar(false, other)?
                 }
             },
         })
+    }
+
+    /// The end of `zend_cast_zval_to_array` / `zend_cast_zval_to_object`
+    /// for a scalar `v`: `[0 => v]`, or a `stdClass` whose `scalar`
+    /// property is `v` (`v` as it is, a reference too: not converted
+    /// again).
+    pub(crate) fn wrap_cast_scalar(&mut self, array: bool, v: Value) -> VmResult<Value> {
+        if array {
+            return Ok(Value::Array(ZArray::from_values([v])));
+        }
+        let o = self.create_std_object_vm()?;
+        if let Some(obj) = o.as_object() {
+            self.write_dynamic_prop(obj, ZStr::from("scalar"), v);
+        }
+        Ok(o)
     }
 
     /// `ZEND_THROW` + `zend_throw_exception_object`.
