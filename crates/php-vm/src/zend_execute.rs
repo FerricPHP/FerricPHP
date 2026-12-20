@@ -17925,40 +17925,39 @@ unsafe fn zend_icall_array_push(
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
     unsafe {
-        if n == 2 {
+        if n >= 2 {
             if let php_runtime::Kind::Reference(r0) = (*slots).kind() {
-                let arg1 = slots.add(1);
-                let k1 = (*arg1).kind();
-                if !matches!(k1, php_runtime::Kind::Reference(_)) {
-                    let pushed_len = if let Some(mut guard) = r0.try_borrow_mut() {
-                        if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
-                            let self_alias = matches!(
-                                k1,
-                                php_runtime::Kind::Array(a1)
-                                    if php_runtime::ZArray::ptr_eq(&*a, a1)
-                            );
-                            if !self_alias && a.next_index() != i64::MAX {
-                                // `next_index() != i64::MAX` guarantees `push`
-                                // cannot fail with `NextIndexOccupied`, so we
-                                // can transfer ownership of `arg1` directly
-                                // without cloning or dropping it.
-                                let val = std::ptr::read(arg1);
-                                let t = a.make_mut();
-                                let _ = t.push(val);
-                                Some(i64::try_from(t.len()).unwrap_or(i64::MAX))
-                            } else {
-                                None
+                let pushed_len = if let Some(mut guard) = r0.try_borrow_mut() {
+                    if let php_runtime::KindMut::Array(mut a) = guard.kind_mut() {
+                        // Every value plain (no reference) and not the array
+                        // itself, and room for all of them below
+                        // `ZEND_LONG_MAX`, so no `push` can fail: each value
+                        // is moved in, not cloned and dropped.
+                        let values = std::slice::from_raw_parts(slots.add(1), n - 1);
+                        let plain = values.iter().all(|v| match v.kind() {
+                            php_runtime::Kind::Reference(_) => false,
+                            php_runtime::Kind::Array(a1) => !php_runtime::ZArray::ptr_eq(&a, a1),
+                            _ => true,
+                        });
+                        let room = i64::try_from(n).is_ok_and(|k| a.next_index() < i64::MAX - k);
+                        if plain && room {
+                            let t = a.make_mut();
+                            for k in 1..n {
+                                let _ = t.push(std::ptr::read(slots.add(k)));
                             }
+                            Some(i64::try_from(t.len()).unwrap_or(i64::MAX))
                         } else {
                             None
                         }
                     } else {
                         None
-                    };
-                    if let Some(len) = pushed_len {
-                        Vm::free_icall_slots(slots, 1);
-                        return Some(vm.check_interrupt().map(|()| Value::Int(len)));
                     }
+                } else {
+                    None
+                };
+                if let Some(len) = pushed_len {
+                    Vm::free_icall_slots(slots, 1);
+                    return Some(vm.check_interrupt().map(|()| Value::Int(len)));
                 }
             }
         }
