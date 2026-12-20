@@ -96,6 +96,26 @@ pub fn find_any_byte4(hay: &[u8], b1: u8, b2: u8, b3: u8, b4: u8) -> Option<usiz
         .map(|i| off + i)
 }
 
+/// The number of bytes `b` in `hay`, eight bytes a step: in each word,
+/// after an exclusive or with `b` repeated, a byte is zero exactly when
+/// bit 7 of `(x & 0x7f) + 0x7f | x` is clear (no carry leaves a byte).
+#[must_use]
+pub fn count_byte(hay: &[u8], b: u8) -> usize {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let pat = LO * u64::from(b);
+    let (words, rest) = hay.as_chunks::<8>();
+    let mut n = 0usize;
+    for w in words {
+        let x = u64::from_le_bytes(*w) ^ pat;
+        let t = ((x & LOW7) + LOW7) | x;
+        n += (!t & !LOW7).count_ones() as usize;
+    }
+    #[allow(clippy::naive_bytecount)]
+    let tail = rest.iter().filter(|&&c| c == b).count();
+    n + tail
+}
+
 /// `zend_memnstr()`: offset of the first occurrence of `needle` in
 /// `haystack` (an empty needle matches at 0).
 pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -336,11 +356,15 @@ pub fn substr_count(
     let mut p = 0;
     if needle.len() == 1 {
         let b = needle[0];
-        // A short subject is counted in one pass; a long one is skipped
-        // through with memchr between the hits.
-        if h.len() <= 256 {
-            #[allow(clippy::naive_bytecount, clippy::cast_possible_wrap)]
-            return Ok(h.iter().filter(|&&c| c == b).count() as i64);
+        // A short subject: memchr to the first hit (a subject without
+        // one is skipped at its speed), the rest counted eight bytes a
+        // step. A long one is skipped through with memchr between the hits.
+        if h.len() <= 512 {
+            let Some(first) = find_byte(h, b) else {
+                return Ok(0);
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            return Ok(1 + count_byte(&h[first + 1..], b) as i64);
         }
         while let Some(r) = find_byte(&h[p..], b) {
             p += r + 1;
@@ -795,6 +819,30 @@ impl Strtok {
 
 #[cfg(test)]
 mod tests {
+    /// `count_byte` counts as a naive filter does, for every byte value
+    /// in and around each eight-byte step (bit 7 set or not).
+    #[test]
+    fn count_byte_matches_a_naive_count() {
+        let bytes: [u8; 8] = [0, 1, b'j', 0x7f, 0x80, 0xfe, 0xff, b'a'];
+        for len in [0usize, 1, 7, 8, 9, 16, 33, 100] {
+            for (k, &fill) in bytes.iter().enumerate() {
+                let h: Vec<u8> = (0..len)
+                    .map(|i| {
+                        if (i + k) % 3 == 0 {
+                            fill
+                        } else {
+                            bytes[(i * 5 + k) % 8]
+                        }
+                    })
+                    .collect();
+                for &b in &bytes {
+                    #[allow(clippy::naive_bytecount)]
+                    let naive = h.iter().filter(|&&c| c == b).count();
+                    assert_eq!(count_byte(&h, b), naive, "{len} {fill} {b}");
+                }
+            }
+        }
+    }
 
     /// `memnstr` finds the first occurrence, as a naive scan does, for
     /// needles of every length from none to past the haystack's (two-byte
