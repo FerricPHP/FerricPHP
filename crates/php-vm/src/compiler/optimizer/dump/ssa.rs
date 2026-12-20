@@ -41,7 +41,7 @@ use std::rc::Rc;
 mod dce;
 mod jmps;
 mod sccp;
-pub(super) use dce::run as run_dce;
+pub(super) use dce::run as run_dfa;
 
 /// `ZEND_DUMP_BEFORE_DFA_PASS`.
 pub const DUMP_BEFORE_DFA_PASS: i64 = 1 << 21;

@@ -41,9 +41,13 @@ fn dump(src: &str) -> String {
 /// [`dump`] of `src` compiled at the level it is dumped at, as `include.rs`
 /// compiles a script opcache dumps: the optimizer has run on the code.
 fn dump_optimized(src: &str) -> String {
+    dump_optimized_at(src, crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL)
+}
+
+/// [`dump_optimized`] at `opcache.optimization_level` `level`.
+fn dump_optimized_at(src: &str, level: u32) -> String {
     let program =
         php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
-    let level = crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
     let opts = CompileOptions {
         filename: "t.php".into(),
         optimization_level: level,
@@ -1526,9 +1530,8 @@ fn sccp_drops_stores_to_dead_partial_values() {
     );
     let out = dump_optimized("<?php\nfunction esc($x) { $a[0] = $x; $b[0] = $a; return $a; }\n");
     assert!(
-        section_named(&out, "esc").contains(
-            "0001 ASSIGN_DIM CV1($a) int(0)\n0002 OP_DATA CV0($x)\n0003 RETURN CV1($a)"
-        ),
+        section_named(&out, "esc")
+            .contains("0001 ASSIGN_DIM CV1($a) int(0)\n0002 OP_DATA CV0($x)\n0003 RETURN CV1($a)"),
         "{out}"
     );
     let out = dump_optimized(
@@ -1538,6 +1541,38 @@ fn sccp_drops_stores_to_dead_partial_values() {
         section_named(&out, "foo").contains(
             "0001 JMPZ CV0($x) 0003\n0002 CV1($a) = QM_ASSIGN array(...)\n\
              0003 CV2($b) = QM_ASSIGN CV1($a)\n0004 RETURN CV0($x)"
+        ),
+        "{out}"
+    );
+}
+
+/// The DFA pass runs SCCP with pass 8 even when pass 14 (DCE) is off:
+/// `opcache.optimization_level=0x7FFE9FFF` drops the stores to a dead
+/// partial object and array but keeps the ASSIGNs the DCE would remove.
+/// Expected values from php-src.
+#[test]
+fn sccp_runs_without_the_dce_pass() {
+    let level = crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL
+        & !crate::compiler::optimizer::PASS_14;
+    let out = dump_optimized_at(
+        "<?php\nfunction foo() { $o = new stdClass(); $o->foo = 0; $o->foo += 2; $o->foo++; echo $o->foo; }\n",
+        level,
+    );
+    assert!(
+        section_named(&out, "foo").contains(
+            "0000 T1 = NEW 0 string(\"stdClass\")\n0001 DO_FCALL\n\
+             0002 CV0($o) = QM_ASSIGN T1\n0003 ECHO string(\"3\")\n0004 RETURN null"
+        ),
+        "{out}"
+    );
+    let out = dump_optimized_at(
+        "<?php\nfunction f(int $x) { $a = [9223372036854775807 => $x]; $a[] = 1; }\n",
+        level,
+    );
+    assert!(
+        section_named(&out, "f").contains(
+            "0001 CV1($a) = INIT_ARRAY 1 (packed) CV0($x) int(9223372036854775807)\n\
+             0002 RETURN null"
         ),
         "{out}"
     );

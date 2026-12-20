@@ -81,10 +81,10 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
     // `zend_optimize_cfg` (pass 5) runs once, before the DFA passes: the
     // constants SCCP puts into `ECHO`s later are not merged.
     let mut sccp_ran = false;
-    // `dce_optimize_op_array` runs once, last, on the SSA form
-    // ([`super::ssa::run_dce`]); where that declines the op array the
-    // heuristic DCE goes round with the other passes.
-    let ssa_dce = level & PASS_14 != 0 && !ctx.has_try && passes::dfa_allowed(lines);
+    // The DFA pass (SCCP with pass 8, DCE with pass 14) runs once, last, on
+    // the SSA form ([`super::ssa::run_dfa`]); where that declines the op
+    // array the heuristic DCE goes round with the other passes.
+    let ssa_dfa = level & (PASS_8 | PASS_14) != 0 && !ctx.has_try && passes::dfa_allowed(lines);
     for round in 0..ROUNDS {
         let mut changed = false;
 
@@ -102,7 +102,7 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
             changed |= pass3_jumps(lines, ctx.has_finally);
         }
         if level & PASS_5 != 0 {
-            changed |= pass5_blocks(lines, ctx, level & PASS_14 != 0 && !ssa_dce);
+            changed |= pass5_blocks(lines, ctx, level & PASS_14 != 0 && !ssa_dfa);
             if !sccp_ran {
                 changed |= merge_const_echos(lines, &ctx.try_targets);
             }
@@ -114,13 +114,13 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
         if level & (PASS_5 | PASS_14) != 0 {
             changed |= drop_unreachable(lines, &ctx.try_targets);
         }
-        if ssa_dce {
+        if ssa_dfa {
             if !changed || round + 1 == ROUNDS {
-                pass14_dce(lines, ctx);
+                dfa_pass(lines, ctx, level);
                 break;
             }
         } else if level & PASS_14 != 0 {
-            changed |= pass14_dce(lines, ctx);
+            changed |= dfa_pass(lines, ctx, level);
         }
 
         if !changed {
@@ -2294,7 +2294,7 @@ fn merge_const_echos(lines: &mut [ZLine], try_targets: &[usize]) -> bool {
 
 /// `zend_optimize_block`'s `ZEND_FREE` of the result `lines[src]` defines,
 /// `lines[free]` being that `FREE` in the same block. `dce_fallback`: the
-/// DCE pass runs but not on the SSA form ([`super::ssa::run_dce`] declines
+/// DCE pass runs but not on the SSA form ([`super::ssa::run_dfa`] declines
 /// the op array), so a pure op whose result is only freed goes here.
 fn free_source(
     lines: &mut [ZLine],
@@ -4553,12 +4553,17 @@ fn drop_unreachable(lines: &mut [ZLine], try_targets: &[usize]) -> bool {
     changed
 }
 
-/// Pass 14: Dead Code Elimination on `ZLine`s (dead temporaries, unused side-effect
-/// results, dead local CV assignments in functions without dynamic var access).
-fn pass14_dce(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
-    // `dce_optimize_op_array`, on the SSA form of what the DFA pass analyses.
-    if let Some(changed) = super::ssa::run_dce(lines, ctx) {
+/// The DFA pass: `zend_dfa_optimize_op_array` on the SSA form
+/// ([`super::ssa::run_dfa`]); where the DFA pass does not analyse the op
+/// array, pass 14 is Dead Code Elimination on `ZLine`s (dead temporaries,
+/// unused side-effect results, dead local CV assignments in functions
+/// without dynamic var access).
+fn dfa_pass(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) -> bool {
+    if let Some(changed) = super::ssa::run_dfa(lines, ctx, level) {
         return changed;
+    }
+    if level & PASS_14 == 0 {
+        return false;
     }
     let mut changed = false;
     let tmp_uses = count_tmp_uses(lines);

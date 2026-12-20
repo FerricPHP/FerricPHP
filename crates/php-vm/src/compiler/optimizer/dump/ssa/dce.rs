@@ -48,13 +48,14 @@ const BIND_REF: u32 = 1;
 const BIND_IMPLICIT: u32 = 2;
 const BIND_EXPLICIT: u32 = 4;
 
-/// Runs `dce_optimize_op_array` on `lines`, as `zend_dfa_optimize_op_array`
-/// does with pass 14. `None` when the DFA pass does not analyse the op
+/// Runs what `zend_dfa_optimize_op_array` runs of passes 8 and 14 (in
+/// `level`) on `lines`. `None` when the DFA pass does not analyse the op
 /// array (`zend_dfa_analyze_op_array` fails on indirect variable access);
 /// otherwise whether an opline changed.
 pub(in crate::compiler::optimizer::dump) fn run(
     lines: &mut [ZLine],
     ctx: &ZOptCtx<'_>,
+    level: u32,
 ) -> Option<bool> {
     if ctx.has_try || !passes::dfa_allowed(lines) {
         return None;
@@ -79,7 +80,7 @@ pub(in crate::compiler::optimizer::dump) fn run(
     // for the analysis only: the passes before the DFA pass do not see it.
     let saved: Vec<Option<u32>> = lines.iter().map(|l| l.ret).collect();
     crate::compiler::optimizer::dump::apply_callee_returns(lines, ctx.res);
-    let changed = analyse_and_eliminate(lines, &f, ctx.res.level);
+    let changed = analyse_and_eliminate(lines, &f, level);
     for (l, r) in lines.iter_mut().zip(saved) {
         if l.op.starts_with("DO_") {
             l.ret = r;
@@ -115,8 +116,10 @@ fn analyse_and_eliminate(lines: &mut [ZLine], f: &Func<'_, '_>, level: u32) -> O
         changed |= super::sccp::sccp(f, lines, &cfg, &mut ssa, &mut vars);
         changed |= super::jmps::optimize_jmps(lines, &mut cfg, &mut ssa, &vars);
     }
-    changed |= dce(f, lines, &cfg, &mut ssa, &vars);
-    changed |= super::jmps::optimize_jmps(lines, &mut cfg, &mut ssa, &vars);
+    if level & crate::compiler::optimizer::PASS_14 != 0 {
+        changed |= dce(f, lines, &cfg, &mut ssa, &vars);
+        changed |= super::jmps::optimize_jmps(lines, &mut cfg, &mut ssa, &vars);
+    }
     Some(changed)
 }
 
