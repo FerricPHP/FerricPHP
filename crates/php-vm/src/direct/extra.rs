@@ -490,14 +490,14 @@ fn sscanf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let &[Kind::Str(s), Kind::Str(f)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
-    match scanf::sscanf(s.as_bytes(), f.as_bytes(), 0).ok()? {
+    match scanf::sscanf_as(s.as_bytes(), f.as_bytes(), 0, |b: &[u8]| ZStr::new(b)).ok()? {
         SscanfResult::Array(None) => Some(Value::Null),
         SscanfResult::Array(Some(vals)) => Some(Value::Array(ZArray::from_values(
             vals.into_iter().map(|v| match v {
                 None => Value::Null,
                 Some(ScanValue::Int(i)) => Value::Int(i),
                 Some(ScanValue::Float(x)) => Value::Float(x),
-                Some(ScanValue::Str(b)) => Value::Str(ZStr::from(b)),
+                Some(ScanValue::Str(b)) => Value::Str(b),
             }),
         ))),
         SscanfResult::Assigned { .. } => None,

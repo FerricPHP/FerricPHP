@@ -24,24 +24,24 @@ const SCAN_MAX_ARGS: i64 = 0xFF;
 
 /// A value produced by a conversion.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ScanValue {
+pub enum ScanValue<S = Vec<u8>> {
     /// `%d %i %o %x %u %n` (an unsigned value above `PHP_INT_MAX` from `%u`
     /// is returned as a decimal [`ScanValue::Str`] instead).
     Int(i64),
     /// `%f %e %E %g`.
     Float(f64),
     /// `%s %c %[...]`, and large `%u` values.
-    Str(Vec<u8>),
+    Str(S),
 }
 
 /// The outcome of [`sscanf`].
 #[derive(Debug, Clone, PartialEq)]
-pub enum SscanfResult {
+pub enum SscanfResult<S = Vec<u8>> {
     /// No variables were passed (`sscanf($str, $fmt)`): the returned array
     /// with one entry per conversion (`None` → `null` for conversions that
     /// did not happen), or `None` when PHP returns `null` (the input ended
     /// before the first conversion).
-    Array(Option<Vec<Option<ScanValue>>>),
+    Array(Option<Vec<Option<ScanValue<S>>>>),
     /// Variables were passed by reference (`sscanf($str, $fmt, $a, $b)`):
     /// `values[i]` is what to assign to the i-th variable (`None` → leave
     /// it untouched), and `count` is the return value — the number of
@@ -49,7 +49,7 @@ pub enum SscanfResult {
     /// conversion.
     Assigned {
         /// One slot per variable.
-        values: Vec<Option<ScanValue>>,
+        values: Vec<Option<ScanValue<S>>>,
         /// Return value.
         count: i64,
     },
@@ -474,16 +474,27 @@ const FLAG_EXPOK: u32 = 0x200;
 /// The VM must coerce `$string` and `$format` to strings (zpp) and, in the
 /// by-reference form, assign each `Some` slot of
 /// [`SscanfResult::Assigned::values`] to the corresponding reference.
-#[allow(clippy::too_many_lines)]
 pub fn sscanf(input: &[u8], format: &[u8], num_vars: usize) -> StdResult<SscanfResult> {
+    sscanf_as(input, format, num_vars, <[u8]>::to_vec)
+}
+
+/// [`sscanf`] with the scanned strings made by `make_str` (the caller's
+/// string type, built once from the input's bytes).
+#[allow(clippy::too_many_lines)]
+pub fn sscanf_as<S: Clone>(
+    input: &[u8],
+    format: &[u8],
+    num_vars: usize,
+    mut make_str: impl FnMut(&[u8]) -> S,
+) -> StdResult<SscanfResult<S>> {
     let input = c_str(input);
     let format = c_str(format);
     let num_vars_i = i64::try_from(num_vars).unwrap_or(i64::MAX);
     let total_vars = validate_format(format, num_vars_i)?;
-    let mut slots: Vec<Option<ScanValue>> = vec![None; usize::try_from(total_vars).unwrap_or(0)];
+    let mut slots: Vec<Option<ScanValue<S>>> = vec![None; usize::try_from(total_vars).unwrap_or(0)];
     // C `int objIndex`.
     let mut obj_index: i32 = 0;
-    let mut assign = |obj_index: &mut i32, v: ScanValue| {
+    let mut assign = |obj_index: &mut i32, v: ScanValue<S>| {
         if let Some(slot) = usize::try_from(*obj_index)
             .ok()
             .and_then(|i| slots.get_mut(i))
@@ -630,7 +641,7 @@ pub fn sscanf(input: &[u8], format: &[u8], num_vars: usize) -> StdResult<SscanfR
                     }
                 }
                 if !suppress {
-                    assign(&mut obj_index, ScanValue::Str(input[s..end].to_vec()));
+                    assign(&mut obj_index, ScanValue::Str(make_str(&input[s..end])));
                 }
                 s = end;
             }
@@ -655,7 +666,7 @@ pub fn sscanf(input: &[u8], format: &[u8], num_vars: usize) -> StdResult<SscanfR
                     break 'scan;
                 }
                 if !suppress {
-                    assign(&mut obj_index, ScanValue::Str(input[s..end].to_vec()));
+                    assign(&mut obj_index, ScanValue::Str(make_str(&input[s..end])));
                 }
                 s = end;
             }
@@ -744,7 +755,7 @@ pub fn sscanf(input: &[u8], format: &[u8], num_vars: usize) -> StdResult<SscanfR
                     if unsigned && value < 0 {
                         assign(
                             &mut obj_index,
-                            ScanValue::Str((value as u64).to_string().into_bytes()),
+                            ScanValue::Str(make_str((value as u64).to_string().as_bytes())),
                         );
                     } else {
                         assign(&mut obj_index, ScanValue::Int(value));
