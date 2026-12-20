@@ -40,6 +40,7 @@ use std::rc::Rc;
 
 mod dce;
 mod jmps;
+mod sccp;
 pub(super) use dce::run as run_dce;
 
 /// `ZEND_DUMP_BEFORE_DFA_PASS`.

@@ -727,9 +727,13 @@ fn dead_array_builds_are_dropped() {
         "<?php\nfunction f($x) { $b = ['k' => $x, 2 => 1, $x, 'z' => $x]; return $x; }\n",
     );
     assert!(!out.contains("INIT_ARRAY"), "{out}");
+    // SCCP drops a partial array nothing reads, even one whose append after
+    // the largest int key would throw.
+    let out = dump_optimized(
+        "<?php\nfunction f($x) { $b = [9223372036854775807 => $x, $x]; return $x; }\n",
+    );
+    assert!(!out.contains("INIT_ARRAY"), "{out}");
     let kept = [
-        // The append after the largest int key throws.
-        "function f($x) { $b = [9223372036854775807 => $x, $x]; return $x; }",
         // `$u` may be unassigned.
         "function f($x) { if ($x) { $u = 1; } $b = [$u]; return $x; }",
         // The key is a variable.
@@ -830,9 +834,10 @@ fn array_literal_with_a_variable_is_partly_known() {
     assert!(out.contains("ECHO string(\"7\")"), "{out}");
 }
 
-/// What goes with an array nothing reads: an append only with a constant
-/// value and room for it. php-src keeps `ASSIGN_DIM ... NEXT` of a value it
-/// does not know, and the append after the largest int key throws.
+/// What goes with an array nothing reads. php-src keeps `ASSIGN_DIM ...
+/// NEXT` of a value it does not know, and an append after the largest int
+/// key of a known array, which throws. SCCP drops an append to a partial
+/// array (one with an element it does not know) whatever its index.
 #[test]
 fn unread_append_stays_unless_constant_and_safe() {
     for (body, kept) in [
@@ -842,9 +847,9 @@ fn unread_append_stays_unless_constant_and_safe() {
         ("$a[5] = $x; $a[] = 1;", false),
         ("$a = []; $a[] = $x;", true),
         ("$a = [1, 2]; $a[] = 3;", false),
-        ("$a = [9223372036854775807 => $x]; $a[] = 1;", true),
-        ("$a = [1]; $a[9223372036854775807] = $x; $a[] = 1;", true),
-        ("$a = [1]; $a['9223372036854775807'] = $x; $a[] = 1;", true),
+        ("$a = [9223372036854775807 => $x]; $a[] = 1;", false),
+        ("$a = [1]; $a[9223372036854775807] = $x; $a[] = 1;", false),
+        ("$a = [1]; $a['9223372036854775807'] = $x; $a[] = 1;", false),
     ] {
         let out = dump_optimized(&format!(
             "<?php
@@ -1488,5 +1493,52 @@ fn ssa_dump_before_dfa_pass_types_calls_variadics_operators_and_ropes() {
              0006 #9.T4 [string] = ROPE_END 2 #8.T5 [string] #5.CV2($c) [any]\n"
         ),
         "{s}"
+    );
+}
+
+/// SCCP removes what assigns to a partial array or object nothing reads:
+/// the stores to a `new stdClass` (or a class allowing dynamic
+/// properties) that does not escape, and an array element store whose
+/// array only a dead array holds. Expected values from php-src.
+#[test]
+fn sccp_drops_stores_to_dead_partial_values() {
+    let out = dump_optimized(
+        "<?php\nfunction foo() { $o = new stdClass(); $o->foo = 0; $o->foo += 2; $o->foo++; echo $o->foo; }\n",
+    );
+    assert!(
+        section_named(&out, "foo").contains("0000 ECHO string(\"3\")\n0001 RETURN null"),
+        "{out}"
+    );
+    let out = dump_optimized(
+        "<?php\n#[AllowDynamicProperties]\nclass D {}\nclass P {}\n\
+         function d() { $o = new D(); $o->a = 1; echo 1; }\n\
+         function p() { $o = new P(); $o->a = 1; echo 1; }\n",
+    );
+    assert!(
+        section_named(&out, "d").contains("0000 ECHO int(1)\n0001 RETURN null"),
+        "{out}"
+    );
+    // A dynamic property of a class without the attribute is deprecated.
+    assert!(
+        section_named(&out, "p")
+            .contains("0003 ASSIGN_OBJ CV0($o) string(\"a\")\n0004 OP_DATA int(1)\n"),
+        "{out}"
+    );
+    let out = dump_optimized("<?php\nfunction esc($x) { $a[0] = $x; $b[0] = $a; return $a; }\n");
+    assert!(
+        section_named(&out, "esc").contains(
+            "0001 ASSIGN_DIM CV1($a) int(0)\n0002 OP_DATA CV0($x)\n0003 RETURN CV1($a)"
+        ),
+        "{out}"
+    );
+    let out = dump_optimized(
+        "<?php\nfunction foo(int $x) { if ($x) { $a[0] = 5; } $b = $a; return $x; }\n",
+    );
+    assert!(
+        section_named(&out, "foo").contains(
+            "0001 JMPZ CV0($x) 0003\n0002 CV1($a) = QM_ASSIGN array(...)\n\
+             0003 CV2($b) = QM_ASSIGN CV1($a)\n0004 RETURN CV0($x)"
+        ),
+        "{out}"
     );
 }

@@ -257,7 +257,11 @@ fn is_plain_const(v: &Value) -> bool {
     )
 }
 
-fn fold_bin_zop(op: &str, a: &Value, b: &Value) -> Option<Value> {
+pub(in crate::compiler::optimizer::dump) fn fold_bin_zop(
+    op: &str,
+    a: &Value,
+    b: &Value,
+) -> Option<Value> {
     if matches!(
         (a.kind(), b.kind()),
         (

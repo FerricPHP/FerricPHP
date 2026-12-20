@@ -109,9 +109,10 @@ fn analyse_and_eliminate(lines: &mut [ZLine], f: &Func<'_, '_>, level: u32) -> O
         phis,
         count: next,
     };
-    let vars = analyze(f, lines, &cfg, &ssa).vars;
+    let mut vars = analyze(f, lines, &cfg, &ssa).vars;
     let mut changed = false;
     if level & crate::compiler::optimizer::PASS_8 != 0 {
+        changed |= super::sccp::sccp(f, lines, &cfg, &mut ssa, &mut vars);
         changed |= super::jmps::optimize_jmps(lines, &mut cfg, &mut ssa, &vars);
     }
     changed |= dce(f, lines, &cfg, &mut ssa, &vars);
@@ -346,11 +347,16 @@ fn empty_array_only(t1: u32) -> bool {
 }
 
 /// `zend_may_throw_ex`.
-fn may_throw(f: &Func<'_, '_>, c: &Ctx<'_>, lines: &[ZLine], ssa: &Ssa, k: usize) -> bool {
+pub(super) fn may_throw(
+    f: &Func<'_, '_>,
+    vars: &[Info],
+    lines: &[ZLine],
+    ssa: &Ssa,
+    k: usize,
+) -> bool {
     const NUMERIC_ISH: u32 = t::STRING | t::ARRAY | t::OBJECT | t::RESOURCE;
     const INTISH: u32 = t::STRING | t::DOUBLE | t::ARRAY | t::OBJECT | t::RESOURCE;
     let (l, op) = (&lines[k], &ssa.ops[k]);
-    let vars = c.vars;
     let t1 = info(&l.op1, op.op1_use, vars);
     let t2 = info(&l.op2, op.op2_use, vars);
     match &l.op1 {
@@ -420,7 +426,7 @@ fn may_throw(f: &Func<'_, '_>, c: &Ctx<'_>, lines: &[ZLine], ssa: &Ssa, k: usize
         | "CHECK_FUNC_ARG" => l.op2.is_const(),
         "BIND_GLOBAL" => {
             lines.get(k + 1).is_some_and(|n| n.op == "BIND_GLOBAL")
-                && may_throw(f, c, lines, ssa, k + 1)
+                && may_throw(f, vars, lines, ssa, k + 1)
         }
         "ADD" => {
             if t1 & t::ANY == t::ARRAY && t2 & t::ANY == t::ARRAY {
@@ -764,7 +770,7 @@ fn dce(
                     c.add_operands(&lines[d], &ssa.ops[d], false);
                 }
             } else if may_have_side_effects(f, &c, lines, ssa, i)
-                || (may_throw(f, &c, lines, ssa, i)
+                || (may_throw(f, vars, lines, ssa, i)
                     && !may_throw_dce_exception(&c, &lines[i], &ssa.ops[i]))
                 || (has_varargs && may_break_varargs(f, &slot, &ssa.ops[i]))
             {
