@@ -311,6 +311,66 @@ echo "done\n";
     );
 }
 
+/// `foreach` by reference goes by what its variable holds at each step
+/// (`ZEND_FE_FETCH_RW`'s `ZVAL_DEREF`): an object's properties or an
+/// array's elements, each from its start when the variable was given
+/// another (the one walk moved to the other kind), else the "foreach()
+/// argument must be of type array|object" warning ends it.
+#[test]
+fn foreach_by_reference_walks_what_its_variable_holds_now() {
+    assert_eq!(
+        run(r#"<?php
+class H { public $p; }
+class C { public $a = 1; public $b = 2; }
+$h = new H; $h->p = new C;
+foreach ($h->p as $k => &$v) { echo "p $k\n"; $h->p = null; }
+unset($v);
+echo "done\n";
+$o = new C; $n = 0;
+foreach ($o as $k => &$v) { echo "o $k\n"; if ($n++ > 2) break; $o = [7, 8]; }
+unset($v);
+var_dump($o);
+$a = [1, 2]; $n = 0;
+foreach ($a as $k => &$v) { echo "a $k\n"; if ($n++ > 2) break; $a = new C; }
+unset($v);
+var_dump($a);
+$o = new C;
+foreach ($o as $k => &$v) { echo "s $k\n"; $o = 'str'; }
+unset($v);
+var_dump($o);
+"#),
+        r#"p a
+
+Warning: foreach() argument must be of type array|object, null given in t.php on line 5
+done
+o a
+o 0
+o 0
+o 0
+array(2) {
+  [0]=>
+  int(7)
+  [1]=>
+  int(8)
+}
+a 0
+a a
+a a
+a a
+object(C)#2 (2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+s a
+
+Warning: foreach() argument must be of type array|object, string given in t.php on line 17
+string(3) "str"
+"#
+    );
+}
+
 #[test]
 fn non_jit_lazy_dynamic_compound_assignment_preserves_initializer_order() {
     assert_eq!(

@@ -4465,11 +4465,26 @@ unsafe fn zend_fe_fetch_rw_handler(
                     .cast(),
             ))
         };
-        let id = php_runtime::IterId((*array).u2());
+        let mut id = php_runtime::IterId((*array).u2());
         let r = match (*array).kind() {
-            php_runtime::Kind::Reference(r) if !is_fe_obj_ref(id.0) => r.clone(),
-            _ => return fe_fetch_object(vm, ex, opline, (id.0 & !FE_OBJ_REF) as usize, true),
+            php_runtime::Kind::Reference(r) => r.clone(),
+            _ => return fe_fetch_object(vm, ex, opline, id.0 as usize, true),
         };
+        // What the variable holds now decides (`ZVAL_DEREF(array)`): a
+        // plain object's properties, an array's elements (a walk of the one
+        // moved to the other when the variable was given it), else the
+        // warning.
+        let obj = r.borrow().as_object().cloned();
+        if is_fe_obj_ref(id.0) {
+            let idx = (id.0 & !FE_OBJ_REF) as usize;
+            if obj.is_some() {
+                return fe_fetch_object(vm, ex, opline, idx, true);
+            }
+            id = fe_walk_array_instead(vm, &r, idx);
+            (*array).set_u2(id.0);
+        } else if let Some(o) = obj {
+            return fe_walk_object_instead(vm, ex, opline, &r, id, o);
+        }
         let want_key = (*opline).result_type != IS_UNUSED;
         let mut not_array = None;
         let item = {
@@ -4769,6 +4784,67 @@ unsafe fn fe_fetch_object(
             )?;
         }
         next(opline)
+    }
+}
+
+/// `ZEND_FE_FETCH_RW` of a plain object's walk by reference whose variable
+/// now holds something else: its iteration dropped and, for an array, an
+/// iterator registered at the array's internal pointer
+/// (`zend_hash_iterator_pos_ex` of another table), the loop going on over
+/// the array's elements. `u32::MAX` for anything else (its warning).
+#[cold]
+#[inline(never)]
+fn fe_walk_array_instead(vm: &mut Vm, r: &php_runtime::PhpRef, idx: usize) -> php_runtime::IterId {
+    drop(vm.zend_fe_iters.get_mut(idx).and_then(Option::take));
+    let mut b = r.borrow_mut();
+    let id = match b.kind_mut() {
+        php_runtime::KindMut::Array(mut a) => {
+            let t = a.make_mut();
+            let pos = t.internal_pointer();
+            t.iterator_add(pos)
+        }
+        _ => php_runtime::IterId(u32::MAX),
+    };
+    id
+}
+
+/// `ZEND_FE_FETCH_RW` of an array's walk by reference whose variable now
+/// holds an object (`r` its reference): the array's iterator dropped, the
+/// object's properties walked from their start (`zend_hash_iterator_pos`
+/// of another table) through the variable, the loop's value tagged
+/// [`FE_OBJ_REF`].
+///
+/// # Safety
+/// The op's operands, result slot and jump.
+#[cold]
+#[inline(never)]
+unsafe fn fe_walk_object_instead(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    r: &php_runtime::PhpRef,
+    id: php_runtime::IterId,
+    o: php_runtime::Obj,
+) -> Body {
+    php_runtime::array::iterator_del(id);
+    // SAFETY: the caller's.
+    unsafe {
+        let array = ex_var(ex, (*opline).op1);
+        (*array).set_u2(u32::MAX);
+        (*ex).opline = opline.cast();
+        let mut it = vm.props_foreach(o, true)?;
+        if let crate::vm::ForeachIter::Props { subject, .. } = &mut it {
+            *subject = Value::Reference(r.clone());
+        }
+        let idx = if let Some(i) = vm.zend_fe_iters.iter().position(Option::is_none) {
+            vm.zend_fe_iters[i] = Some(it);
+            i
+        } else {
+            vm.zend_fe_iters.push(Some(it));
+            vm.zend_fe_iters.len() - 1
+        };
+        (*array).set_u2(u32::try_from(idx).unwrap_or(u32::MAX) | FE_OBJ_REF);
+        fe_fetch_object(vm, ex, opline, idx, true)
     }
 }
 

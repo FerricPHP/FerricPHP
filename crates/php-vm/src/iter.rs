@@ -252,7 +252,7 @@ impl Vm {
     /// A `foreach` over an object's properties (`FE_RESET_R` / `FE_RESET_RW`
     /// without `get_iterator`): the loop walks `zobj->properties`, built
     /// here if it does not exist yet.
-    fn props_foreach(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
+    pub(crate) fn props_foreach(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
         // Iterating properties initializes a lazy object (a proxy iterates
         // its real instance).
         let o = self.lazy_object_for(&o, None)?;
