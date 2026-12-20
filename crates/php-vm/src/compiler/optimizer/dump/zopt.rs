@@ -15,7 +15,7 @@ use super::lower_zend::{ClassConstRef, Known, Resolver};
 use super::model::{StackOf, ZLine, Z};
 use super::passes;
 use crate::compiler::optimizer::{
-    is_disabled_function, PASS_1, PASS_14, PASS_16, PASS_2, PASS_3, PASS_4, PASS_5, PASS_8,
+    is_disabled_function, PASS_1, PASS_14, PASS_16, PASS_2, PASS_3, PASS_4, PASS_5, PASS_6, PASS_8,
 };
 use crate::func::{flags, UserFunction};
 use crate::zend_op::{op, rt_constant, IS_CONST, IS_UNUSED};
@@ -57,6 +57,13 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
     if lines.is_empty() {
         return;
     }
+    // SCCP (pass 8) and DCE (pass 14) are the DFA pass's, which runs only
+    // with pass 6 (`zend_optimize_script`, `zend_optimize`).
+    let level = if level & PASS_6 == 0 {
+        level & !(PASS_8 | PASS_14)
+    } else {
+        level
+    };
     // `zend_compile_assign` compiles `[$a, $b] = [$x, $y]` without building
     // the array even at `opcache.optimization_level=0` (`list_assign_from_array_literal`).
     {

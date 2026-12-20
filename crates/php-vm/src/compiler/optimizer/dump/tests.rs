@@ -1577,3 +1577,24 @@ fn sccp_runs_without_the_dce_pass() {
         "{out}"
     );
 }
+
+/// Without pass 6 there is no DFA pass, so neither SCCP (pass 8) nor DCE
+/// (pass 14) runs: `opcache.optimization_level=0x7FFEBFDF` keeps every
+/// store to the object. Expected values from php-src.
+#[test]
+fn no_dfa_pass_without_pass_6() {
+    let level = crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL
+        & !crate::compiler::optimizer::PASS_6;
+    let out = dump_optimized_at(
+        "<?php\nfunction foo() { $o = new stdClass(); $o->foo = 0; $o->foo += 2; $o->foo++; echo $o->foo; }\n",
+        level,
+    );
+    assert!(
+        section_named(&out, "foo").contains(
+            "0002 ASSIGN CV0($o) T1\n0003 ASSIGN_OBJ CV0($o) string(\"foo\")\n\
+             0004 OP_DATA int(0)\n0005 ASSIGN_OBJ_OP (ADD) CV0($o) string(\"foo\")\n\
+             0006 OP_DATA int(2)\n0007 PRE_INC_OBJ CV0($o) string(\"foo\")\n"
+        ),
+        "{out}"
+    );
+}
