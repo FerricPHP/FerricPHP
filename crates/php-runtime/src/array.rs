@@ -4726,14 +4726,32 @@ impl HashTable {
             return Some(None);
         }
         if self.flags & PACKED != 0 {
-            self.find_int_strict_stride::<16>(n, used)
+            self.find_int_strict_stride::<16, false>(n, used)
         } else {
-            self.find_int_strict_stride::<32>(n, used)
+            self.find_int_strict_stride::<32, false>(n, used)
+        }
+    }
+
+    /// [`HashTable::find_int_strict`] for a loose (`==`) search of an
+    /// integer needle in an array of integers (`array_search($int, $arr)`):
+    /// `None` as soon as an element is anything but an integer (or a hole),
+    /// whose loose comparison has rules of its own (the caller compares
+    /// generically then).
+    #[inline]
+    pub fn find_int_in_ints(&self, n: i64) -> Option<Option<Value>> {
+        let used = self.used as usize;
+        if used == 0 {
+            return Some(None);
+        }
+        if self.flags & PACKED != 0 {
+            self.find_int_strict_stride::<16, true>(n, used)
+        } else {
+            self.find_int_strict_stride::<32, true>(n, used)
         }
     }
 
     #[inline(always)]
-    fn find_int_strict_stride<const STRIDE: usize>(
+    fn find_int_strict_stride<const STRIDE: usize, const INTS_ONLY: bool>(
         &self,
         n: i64,
         used: usize,
@@ -4750,6 +4768,8 @@ impl HashTable {
                     if p.cast::<i64>().read() == n {
                         return Some(Some(Self::key_at_ptr::<STRIDE>(base, p)));
                     }
+                } else if INTS_ONLY && ty != ty::UNDEF {
+                    return None;
                 } else if unexpected(ty == ty::REFERENCE) {
                     let r = &*p.cast::<crate::PhpRef>();
                     if r.try_borrow()?.as_int() == Some(n) {

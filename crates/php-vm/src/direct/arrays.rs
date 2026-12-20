@@ -594,6 +594,12 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if !matches!(needle, Kind::Int(_) | Kind::Str(_)) {
         return None;
     }
+    // An integer among integers: `==` is `===`, scanned in place.
+    if let Kind::Int(n) = needle {
+        if let Some(r) = h.find_int_in_ints(*n) {
+            return Some(r.unwrap_or(Value::Bool(false)));
+        }
+    }
     let mut ctx = CollectingContext::new();
     for pos in 0..h.used() {
         let Some((v, key)) = h.entry_at(pos) else {

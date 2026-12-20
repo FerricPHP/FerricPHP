@@ -344,6 +344,24 @@ pub fn substr_count(
             p += r + 1;
             count += 1;
         }
+    } else if h.len() <= 64 {
+        // A short subject is scanned in place: each hit through `memnstr`
+        // cost a `memchr` and a `memcmp` call.
+        let (first, rest) = (needle[0], &needle[1..]);
+        let end = h.len() - needle.len();
+        while p <= end {
+            if h[p] == first
+                && h[p + 1..p + needle.len()]
+                    .iter()
+                    .zip(rest)
+                    .all(|(a, b)| a == b)
+            {
+                count += 1;
+                p += needle.len();
+            } else {
+                p += 1;
+            }
+        }
     } else {
         while let Some(r) = memnstr(&h[p..], needle) {
             p += r + needle.len();
@@ -775,6 +793,32 @@ impl Strtok {
 
 #[cfg(test)]
 mod tests {
+
+    /// The in-place scan of a short subject counts as `memnstr` does
+    /// (non-overlapping, left to right) at every length around the limit.
+    #[test]
+    fn short_substr_count_matches_memnstr_scan() {
+        fn by_memnstr(h: &[u8], n: &[u8]) -> i64 {
+            let (mut p, mut c) = (0, 0);
+            while let Some(r) = memnstr(&h[p..], n) {
+                p += r + n.len();
+                c += 1;
+            }
+            c
+        }
+        let needles: [&[u8]; 5] = [b"ab", b"aa", b"aba", b"abcabc", b"zz"];
+        for len in [0usize, 1, 2, 5, 63, 64, 65, 70] {
+            let h: Vec<u8> = b"abaabcabcaaab".iter().copied().cycle().take(len).collect();
+            for n in needles {
+                assert_eq!(
+                    substr_count(&h, n, 0, None).ok(),
+                    Some(by_memnstr(&h, n)),
+                    "{len} {n:?}"
+                );
+            }
+        }
+    }
+
     /// `substr_count` of one byte counts the same through the one-pass path
     /// (up to 256 bytes) and the memchr loop above it.
     #[test]

@@ -1339,3 +1339,89 @@ TypeError: ArrayIterator::__construct(): Argument #1 ($array) must be of type ar
 "#####
     );
 }
+
+/// `array_search()` of an integer (in place among integers, generically as
+/// soon as anything else is met: strings, floats, bools, null, holes,
+/// references) and `substr_count()` of short and long subjects.
+#[test]
+fn array_search_and_substr_count_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f() {
+    $sets = [[1, 2, 3], [], [3], ['a' => 1, 'b' => 3, 'c' => 3], [1, '3', 3], [1, 3.0, 3], [1, true, 3], [null, 0, 3], ['3x', 3],
+             [PHP_INT_MAX, -1, 0], [0 => 5, 7 => 3, -2 => 3]];
+    foreach ($sets as $s) { var_dump(array_search(3, $s), array_search(0, $s), array_search(-1, $s), array_search(3, $s, true)); }
+    $h = [1, 2, 3, 4]; unset($h[0], $h[2]); var_dump(array_search(4, $h), array_search(3, $h), array_search(2, $h));
+    $x = 3; $r = [1, &$x, 3]; var_dump(array_search(3, $r));
+    $big = range(0, 99); unset($big[50]); var_dump(array_search(99, $big), array_search(50, $big));
+    foreach (['abcabcabc', 'aaaa', 'ababab', '', 'a', str_repeat('abc', 30), str_repeat('xy', 40) . 'xyx'] as $s) {
+        foreach (['bc', 'aa', 'aba', 'abc', 'xyx', 'xy', 'zz'] as $n) { echo substr_count($s, $n), ' '; }
+        echo substr_count($s, 'ab', 1), ' ', strlen($s) > 3 ? substr_count($s, 'ab', 1, 3) : '-', "\n";
+    }
+    try { substr_count('abc', 'b', 5); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+}
+f();
+"#####),
+        r#####"int(2)
+bool(false)
+bool(false)
+int(2)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+int(0)
+bool(false)
+bool(false)
+int(0)
+string(1) "b"
+bool(false)
+bool(false)
+string(1) "b"
+int(1)
+bool(false)
+bool(false)
+int(2)
+int(1)
+bool(false)
+bool(false)
+int(2)
+int(1)
+bool(false)
+int(1)
+int(2)
+int(2)
+int(0)
+bool(false)
+int(2)
+int(1)
+bool(false)
+bool(false)
+int(1)
+bool(false)
+int(2)
+int(1)
+bool(false)
+int(7)
+bool(false)
+bool(false)
+int(7)
+int(3)
+bool(false)
+int(1)
+int(1)
+int(99)
+bool(false)
+3 0 0 3 0 0 0 2 0
+0 2 0 0 0 0 0 0 0
+0 0 1 0 0 0 0 2 1
+0 0 0 0 0 0 0 
+Fatal error: Uncaught ValueError: substr_count(): Argument #3 ($offset) must be contained in argument #1 ($haystack) in Standard input code:11
+Stack trace:
+#0 Standard input code(11): substr_count('', 'ab', 1)
+#1 Standard input code(15): f()
+#2 {main}
+  thrown in Standard input code on line 11
+"#####
+    );
+}
