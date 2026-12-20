@@ -305,17 +305,25 @@ fn invalid_offset(a: &Args<'_>) -> RuntimeError {
 /// `top()` (`tail`) or `bottom()` of a non-empty list, as [`list_method`]
 /// answers it; `None` otherwise.
 pub(crate) fn quick_peek(st: &SplObject, tail: bool) -> Option<Value> {
+    // The node read where it is: one copy of its value (dereferenced),
+    // no handle on the head node taken.
     st.dllist(|d| {
-        let n = if tail {
-            d.list.tail()
+        if tail {
+            let n = d.list.tail()?;
+            let v = n.borrow().data.as_ref().map(Value::deref);
+            v
         } else {
-            d.list.head.clone()
-        };
-        n.and_then(|n| n.borrow().data.clone())
+            d.list
+                .head
+                .as_ref()?
+                .borrow()
+                .data
+                .as_ref()
+                .map(Value::deref)
+        }
     })
     .ok()
     .flatten()
-    .map(|v| v.deref())
 }
 
 /// `count()`, as [`list_method`] answers it.
