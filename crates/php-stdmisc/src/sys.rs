@@ -107,6 +107,16 @@ pub fn mblen(s: &[u8]) -> isize {
     }
 }
 
+/// `time(NULL)`: the seconds since the epoch, as C PHP's functions without
+/// a timestamp read them (the vDSO's coarse clock, cheaper than
+/// `clock_gettime`).
+#[must_use]
+#[allow(clippy::useless_conversion)] // `time_t` is narrower on some targets
+pub fn unix_time() -> i64 {
+    // SAFETY: `time` accepts a NULL output pointer.
+    i64::from(unsafe { libc::time(ptr::null_mut()) })
+}
+
 /// `(tm_mon, tm_mday)` of `php_localtime_r(time(NULL))` (months count
 /// from 0), or `None` when the conversion fails.
 #[must_use]
