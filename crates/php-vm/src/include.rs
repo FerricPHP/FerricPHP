@@ -223,9 +223,10 @@ impl compiler::FunctionTable for DumpTable<'_> {
     }
 }
 
-/// The user functions a compile sees in `CG(function_table)`
-/// (`zend_compile_ignore_function`).
-enum UserFns {
+/// The user functions and classes of other files a compile sees in
+/// `CG(function_table)` and `CG(class_table)` (`zend_compile_ignore_function`,
+/// `zend_compile_ignore_class`).
+enum OtherFiles {
     /// None: opcache compiles the file (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
     Hidden,
     /// All of them.
@@ -233,6 +234,16 @@ enum UserFns {
     /// All of them, what each lookup found recorded ([`reuse::Lookup`]) for
     /// the include that reuses the unit to check.
     Recorded(Rc<std::cell::RefCell<Vec<reuse::Lookup>>>),
+}
+
+/// Records lookup `l` in `record` (once per name).
+fn note_lookup(record: Option<&Rc<std::cell::RefCell<Vec<reuse::Lookup>>>>, l: reuse::Lookup) {
+    if let Some(r) = record {
+        let mut r = r.borrow_mut();
+        if !r.contains(&l) {
+            r.push(l);
+        }
+    }
 }
 
 /// The user function `f` as a call bound at compile time knows it
@@ -652,18 +663,18 @@ impl Vm {
         let warn_src = src.clone();
         let multibyte = program.multibyte;
         let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
-        // Other files' user functions are seen unless opcache compiles the
-        // file (`ZEND_COMPILE_IGNORE_OTHER_FILES`). A unit that may be
-        // reused records what each lookup found, for the include that
-        // reuses it to check.
+        // Other files' user functions and classes are seen unless opcache
+        // compiles the file (`ZEND_COMPILE_IGNORE_OTHER_FILES`). A unit that
+        // may be reused records what each lookup found, for the include
+        // that reuses it to check.
         let record = reuse.then(|| Rc::new(std::cell::RefCell::new(Vec::new())));
-        let user_fns = match &record {
-            _ if keep_for_cache || ignore_other_files => UserFns::Hidden,
-            Some(r) => UserFns::Recorded(r.clone()),
-            None => UserFns::Seen,
+        let other_files = match &record {
+            _ if keep_for_cache || ignore_other_files => OtherFiles::Hidden,
+            Some(r) => OtherFiles::Recorded(r.clone()),
+            None => OtherFiles::Seen,
         };
         let compiled = self
-            .compile_source_standalone(&program, &src, filename, &opts, for_cache, user_fns)
+            .compile_source_standalone(&program, &src, filename, &opts, for_cache, other_files)
             .unwrap_or_else(|| {
                 let line = crate::zend_compile::unsupported_line();
                 Err(compiler::CompileError::new(
@@ -1677,17 +1688,37 @@ impl Vm {
         path: &ZStr,
         opts: &CompileOptions,
         for_cache: bool,
-        user_fns: UserFns,
+        other_files: OtherFiles,
     ) -> Option<compiler::CResult<CompiledUnit>> {
         // SAFETY: `compile_source_standalone` only reads `self.classes` and
         // drops `env` (holding these lookup closures) before returning.
         let classes_ptr: *const crate::class::NameMap<Rc<crate::class::Class>> =
             std::ptr::from_ref(&*self.classes);
-        let classes = if !for_cache {
-            crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+        // Other files' functions and classes ([`OtherFiles`]): those of code
+        // run before an `eval()`, and other files' unless opcache compiles
+        // this one.
+        let seen = !matches!(other_files, OtherFiles::Hidden);
+        let record = match other_files {
+            OtherFiles::Recorded(r) => Some(r),
+            OtherFiles::Hidden | OtherFiles::Seen => None,
+        };
+        // A class looked up: the table's entry, recorded.
+        let find_class = {
+            let record = record.clone();
+            move |lc: &[u8]| {
                 // SAFETY: `self.classes` is unchanged for the lifetime of `env`.
-                let table = unsafe { &*classes_ptr };
-                match table.get(lc).map(|c| &c.decl) {
+                let found = unsafe { &*classes_ptr }.get(lc);
+                note_lookup(
+                    record.as_ref(),
+                    reuse::Lookup::Class(lc.into(), reuse::class_identity(found)),
+                );
+                found
+            }
+        };
+        let classes = if seen {
+            let find_class = find_class.clone();
+            crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+                match find_class(lc).map(|c| &c.decl) {
                     Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
                     Some(None) => crate::zend_compile::CLASS_INTERNAL,
                     None => crate::zend_compile::CLASS_NONE,
@@ -1707,11 +1738,10 @@ impl Vm {
                 }
             }))
         };
-        let class_const = (!for_cache).then(|| {
+        let class_const = seen.then(|| {
+            let find_class = find_class.clone();
             crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
-                // SAFETY: `self.classes` is unchanged for the lifetime of `env`.
-                let table = unsafe { &*classes_ptr };
-                let c = table.get(lc)?;
+                let c = find_class(lc)?;
                 let cc = c.find_const(name)?;
                 if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
                     || cc.is_case
@@ -1734,21 +1764,19 @@ impl Vm {
         // The methods of the classes declared before the file
         // (`zend_compile_static_call`): an internal class's unless a file
         // cache may keep the script (`ZEND_COMPILE_IGNORE_INTERNAL_CLASSES`),
-        // another file's only outside the script cache
+        // another file's only where those are seen
         // (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
-        let internal_methods = !for_cache
+        let internal_methods = seen
             || self
                 .ini
                 .get("opcache.file_cache")
                 .is_none_or(<[u8]>::is_empty);
         let others = crate::zend_compile::OtherClassMethods(Rc::new(move |c: &[u8], m: &[u8]| {
-            // SAFETY: `self.classes` is unchanged for the lifetime of `env`.
-            let table = unsafe { &*classes_ptr };
-            let cls = table.get(c)?;
+            let cls = find_class(c)?;
             let allowed = if cls.decl.is_none() {
                 internal_methods
             } else {
-                !for_cache
+                seen
             };
             if !allowed {
                 return None;
@@ -1756,26 +1784,16 @@ impl Vm {
             crate::zend_compile::known_method(cls.find_method(m)?)
         }));
         let internal = Some(self.zend_internal_lookup());
-        // The user functions declared before ([`UserFns`]): those of code
-        // run before an `eval()`, and other files' unless opcache compiles
-        // this one.
         let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
             std::ptr::from_ref(&self.functions);
-        let seen = !matches!(user_fns, UserFns::Hidden);
-        let record = match user_fns {
-            UserFns::Recorded(r) => Some(r),
-            UserFns::Hidden | UserFns::Seen => None,
-        };
         let user_fns = seen.then(|| {
             crate::zend_compile::UserLookup(Rc::new(move |lc: &[u8]| {
                 // SAFETY: `self.functions` is unchanged for the lifetime of `env`.
                 let found = unsafe { &*functions_ptr }.get(lc);
-                if let Some(r) = &record {
-                    let mut r = r.borrow_mut();
-                    if !r.iter().any(|(n, _, _)| **n == *lc) {
-                        r.push((lc.into(), false, reuse::identity(found)));
-                    }
-                }
+                note_lookup(
+                    record.as_ref(),
+                    reuse::Lookup::Function(lc.into(), reuse::identity(found)),
+                );
                 known_user(found?)
             }))
         });

@@ -253,6 +253,51 @@ fn another_files_function_is_known_to_an_include() {
     assert!(!out.contains("after"), "{out}");
 }
 
+/// A static call to a method of a class another file declared is bound
+/// at compile time (`zend_compile_static_call`), the class looked up in
+/// `CG(class_table)` at each include: `A::m($a[][0])` for a by-value
+/// parameter is the compile error once `A` is declared, on the second
+/// include as on a third after two that did not know `A` (the second
+/// one's unit kept for reuse). Expected output from php 8.5.
+#[test]
+fn another_files_class_is_known_to_an_include_again() {
+    let dir = std::env::temp_dir().join(format!(
+        "phprust-compiler-notices-class-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = std::fs::canonicalize(&dir).expect("real temp dir");
+    let lib = dir.join("defa.php");
+    let user = dir.join("x.php");
+    std::fs::write(&lib, "<?php\nclass A { static function m($v) {} }\n").expect("defa.php");
+    std::fs::write(&user, "<?php\necho \"x runs\\n\";\nA::m($a[][0]);\n").expect("x.php");
+    let fatal = format!(
+        "\nFatal error: Cannot use [] for reading in {} on line 3\n",
+        user.display()
+    );
+    for before in [1, 2] {
+        let (status, out) = run_status(&format!(
+            "<?php\n\
+             for ($i = 1; $i <= {before}; $i++) {{\n\
+             try {{ include '{u}'; }} catch (Error $e) {{ echo \"$i: \", $e->getMessage(), \"\\n\"; }}\n\
+             }}\n\
+             require '{l}';\n\
+             include '{u}';\n\
+             echo \"after\\n\";\n",
+            u = user.display(),
+            l = lib.display()
+        ));
+        assert_ne!(status, 0, "{out}");
+        let runs: String = (1..=before)
+            .map(|i| format!("x runs\n{i}: Class \"A\" not found\n"))
+            .collect();
+        assert!(out.starts_with(&format!("{runs}{fatal}")), "{out}");
+        assert!(!out.contains("after"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `eval()`'d code calls a function declared before it as a known `fbc`
 /// (`ZEND_INIT_FCALL`, its frame sized from the callee's variables and
 /// temporaries): the calls behave as by name, from every kind of code the

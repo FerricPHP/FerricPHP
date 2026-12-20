@@ -61,7 +61,7 @@ struct Entry {
     fingerprint: u64,
     skip_shebang: bool,
     ignore_other_files: bool,
-    /// Every function the compiler looked up and what it found.
+    /// Every function and class the compiler looked up and what it found.
     lookups: Box<[Lookup]>,
 }
 
@@ -122,10 +122,17 @@ pub(crate) fn compiled_before(filename: &[u8]) -> bool {
     })
 }
 
-/// A function the compiler looked up: its lowercase name, whether it was
-/// asked for as a preloaded function (all functions are seen then), and
-/// what it found ([`identity`]).
-pub(crate) type Lookup = (Box<[u8]>, bool, usize);
+/// A name the compiler looked up in `CG(function_table)` or
+/// `CG(class_table)`, lower-case, and what it found as a number: 0 for
+/// nothing, else the address of the function ([`identity`]) or class
+/// ([`class_identity`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    /// A function.
+    Function(Box<[u8]>, usize),
+    /// A class.
+    Class(Box<[u8]>, usize),
+}
 
 /// What a function lookup found, as a number: 0 for nothing, else the
 /// address of the function.
@@ -135,6 +142,12 @@ pub(crate) fn identity(f: Option<&Func>) -> usize {
         Some(Func::User(u)) => Rc::as_ptr(u) as usize,
         Some(Func::Builtin(b)) => Rc::as_ptr(b) as usize,
     }
+}
+
+/// What a class lookup found, as a number: 0 for nothing, else the
+/// address of the class.
+pub(crate) fn class_identity(c: Option<&Rc<crate::class::Class>>) -> usize {
+    c.map_or(0, |c| Rc::as_ptr(c) as usize)
 }
 
 /// The function `lc` the compiler of file `filename` sees: all of them,
@@ -207,13 +220,12 @@ impl Vm {
                 && e.skip_shebang == skip_shebang
                 && e.ignore_other_files == ignore_other_files
                 && (Rc::ptr_eq(&e.src, src) || *e.src == **src)
-                && e.lookups.iter().all(|(lc, preloaded, id)| {
-                    let f = if *preloaded {
-                        self.functions.get(&**lc)
-                    } else {
-                        visible(self, lc, filename.as_bytes(), ignore_other_files)
-                    };
-                    identity(f) == *id
+                && e.lookups.iter().all(|l| match l {
+                    Lookup::Function(lc, id) => {
+                        identity(visible(self, lc, filename.as_bytes(), ignore_other_files)) == *id
+                    }
+                    // (Recorded only by a compile that saw every class.)
+                    Lookup::Class(lc, id) => class_identity(self.classes.get(&**lc)) == *id,
                 });
             same.then(|| e.unit.clone())
         })?;
@@ -426,19 +438,24 @@ mod tests {
         )
         .expect("write");
         let file = dir.join("use.php");
-        let src = "<?php return big(1) . (function_exists('later') ? later() : '-');";
+        let src = "<?php return big(1) . (function_exists('later') ? later() : '-') \
+                   . (class_exists('K') ? K::v() : '-');";
         std::fs::write(&file, src).expect("write");
         let name = php_runtime::ZStr::from(file.to_string_lossy().as_ref());
         let entry = || {
             super::CACHE.with(|c| {
                 c.borrow().entries.get(name.as_bytes()).map(|e| {
                     let found = |f: &[u8]| {
-                        e.lookups
-                            .iter()
-                            .find(|(n, _, _)| **n == *f)
-                            .map(|&(_, _, id)| id != 0)
+                        e.lookups.iter().find_map(|l| match l {
+                            super::Lookup::Function(n, id) if **n == *f => Some(*id != 0),
+                            _ => None,
+                        })
                     };
-                    (Rc::as_ptr(&e.unit), found(b"big"), found(b"later"))
+                    let class_k = e.lookups.iter().find_map(|l| match l {
+                        super::Lookup::Class(n, id) if **n == *b"k" => Some(*id != 0),
+                        _ => None,
+                    });
+                    (Rc::as_ptr(&e.unit), found(b"big"), found(b"later"), class_k)
                 })
             })
         };
@@ -450,9 +467,12 @@ mod tests {
                 .as_bytes(),
             "a.php",
         );
-        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "2-2-");
-        let (unit, big, later) = entry().expect("kept from the second compile");
-        assert_eq!((big, later), (Some(true), Some(false)));
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "2--2--");
+        let (unit, big, later, class_k) = entry().expect("kept from the second compile");
+        assert_eq!(
+            (big, later, class_k),
+            (Some(true), Some(false), Some(false))
+        );
         let src: Rc<[u8]> = Rc::from(src.as_bytes());
         let reused = vm.reuse_unit(&src, &name, true, false);
         assert_eq!(
