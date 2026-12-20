@@ -342,8 +342,9 @@ const THIS_CALLS: &str = "<?php\nclass A {\n    public function g() { return 1; 
 /// (`php8.5 -d opcache.opt_debug_level=0x20000`): `$this` of a non-static
 /// method and of closures nested in one is the `THIS` (`IS_UNUSED`)
 /// operand of `INIT_METHOD_CALL`, with no `JMP_NULL` for `?->`; a closure
-/// in a static method (and a static method) fetches it into a VAR first.
-/// A closure's op array has no scope for the called-function lookup.
+/// in a static method (and a static method) fetches it into a TMP first
+/// (master's `zend_emit_op_tmp`; 8.5 used a VAR). A closure's op array has
+/// no scope for the called-function lookup.
 #[test]
 fn this_method_calls_use_the_this_operand_where_this_is_guaranteed() {
     let out = dump(THIS_CALLS);
@@ -365,7 +366,7 @@ fn this_method_calls_use_the_this_operand_where_this_is_guaranteed() {
     for f in ["{closure:A::s()", "A::t:"] {
         let s = section(&out, f);
         assert!(
-            s.contains("0000 V0 = FETCH_THIS\n0001 INIT_METHOD_CALL 0 V0 string(\"g\")\n"),
+            s.contains("0000 T0 = FETCH_THIS\n0001 INIT_METHOD_CALL 0 T0 string(\"g\")\n"),
             "{s}"
         );
     }

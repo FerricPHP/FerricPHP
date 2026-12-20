@@ -7,7 +7,7 @@
 
 #![allow(clippy::too_many_lines, clippy::match_same_arms)]
 
-use super::lower_zend::{ClassConstRef, Resolver};
+use super::lower_zend::{ClassConstRef, Known, Resolver};
 use super::model::{StackOf, ZLine, Z};
 use super::passes;
 use crate::compiler::optimizer::{
@@ -61,6 +61,9 @@ pub(crate) fn optimize_zlines(lines: &mut Vec<ZLine>, ctx: &ZOptCtx<'_>) {
         optimize_calls(lines, ctx);
     }
 
+    // `zend_optimize_cfg` (pass 5) runs once, before the DFA passes: the
+    // constants SCCP puts into `ECHO`s later are not merged.
+    let mut sccp_ran = false;
     for _round in 0..8 {
         let mut changed = false;
 
@@ -79,9 +82,13 @@ pub(crate) fn optimize_zlines(lines: &mut Vec<ZLine>, ctx: &ZOptCtx<'_>) {
         }
         if level & PASS_5 != 0 {
             changed |= pass5_blocks(lines, ctx);
+            if !sccp_ran {
+                changed |= merge_const_echos(lines, &ctx.try_targets);
+            }
         }
         if level & PASS_8 != 0 {
             changed |= pass8_sccp(lines, ctx);
+            sccp_ran = true;
         }
         if level & (PASS_5 | PASS_14) != 0 {
             changed |= drop_unreachable(lines, &ctx.try_targets);
@@ -161,7 +168,9 @@ pub(crate) fn literal_return_value_zend(
     if let Some(rt) = &f.return_type {
         let mixed =
             rt.classes.is_empty() && rt.intersections.is_empty() && rt.mask & m::ANY == m::ANY;
-        if !mixed {
+        // `void` compiles to a bare `RETURN null` (`zend_try_inline_call`
+        // reads the ops, not the type).
+        if !mixed && !rt.is_void() {
             let bit = value_type_mask(&v);
             if bit == 0 || rt.mask & bit == 0 {
                 return None;
@@ -1050,30 +1059,6 @@ fn pass1_local(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) -> bool {
                     }
                 }
             }
-            "ECHO" => {
-                if let Z::Const(v) = &lines[i].op1 {
-                    match v.kind() {
-                        Kind::Undef | Kind::Null | Kind::Bool(false) => {
-                            lines[i] = ZLine::new("NOP");
-                            changed = true;
-                        }
-                        Kind::Str(s) if s.is_empty() => {
-                            lines[i] = ZLine::new("NOP");
-                            changed = true;
-                        }
-                        Kind::Bool(true) => {
-                            lines[i].op1 = Z::Const(Value::Str(ZStr::from(&b"1"[..])));
-                            changed = true;
-                        }
-                        Kind::Int(n) => {
-                            lines[i].op1 =
-                                Z::Const(Value::Str(ZStr::from(n.to_string().as_bytes())));
-                            changed = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
             "INIT_ARRAY" => {
                 // Fold constant INIT_ARRAY (+ contiguous ADD_ARRAY_ELEMENT / ADD_ARRAY_UNPACK)
                 if let Some(arr_t) = lines[i].res.tmp() {
@@ -1336,20 +1321,44 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                             &known.info.param_names,
                         );
                         changed |= specialize_sends(lines, &send_indices, &known.info);
-                        let is_deprecated = known.flags & flags::DEPRECATED != 0;
-                        let is_nodiscard = known.flags & flags::NODISCARD != 0;
-                        let res_used = !matches!(lines[call_idx].res, Z::Unused);
-                        if !is_deprecated
-                            && (!is_nodiscard || res_used)
-                            && matches!(lines[call_idx].op, "DO_FCALL" | "DO_FCALL_BY_NAME")
-                            && lines[i].ext.trim().parse::<u32>().is_ok()
-                        {
-                            lines[call_idx].op = "DO_UCALL";
-                            lines[call_idx].ret = Some(known.ret);
-                            changed = true;
-                        }
+                        changed |= user_call_op(lines, i, call_idx, &known);
                     }
                 }
+            }
+            continue;
+        }
+
+        // `INIT_METHOD_CALL` on `$this` (`zend_optimizer_get_called_func`):
+        // the method the scope's class declares, a prototype unless it or
+        // the class is final (sends and the call op follow it all the
+        // same); a private one only from its own class. Not in a trait.
+        if lines[i].op == "INIT_METHOD_CALL"
+            && matches!(&lines[i].op1, Z::Text(t) if t == "THIS")
+            && !ctx.func.is_closure()
+        {
+            let Some(sc) = ctx.scope else { continue };
+            let Some(m) = lines[i].op2.const_str() else {
+                continue;
+            };
+            let mlc = m.as_bytes().to_ascii_lowercase();
+            let Some((known, _, cflags)) = ctx.res.method_known_pub(sc, &mlc) else {
+                continue;
+            };
+            if cflags & crate::class::cflags::TRAIT != 0 {
+                continue;
+            }
+            if let Some((call_idx, send_indices, check_undef)) = find_matching_do_call_ex(lines, i)
+            {
+                changed |= resolve_named_sends(
+                    lines,
+                    i,
+                    &send_indices,
+                    check_undef,
+                    &known.info,
+                    &known.info.param_names,
+                );
+                changed |= specialize_sends(lines, &send_indices, &known.info);
+                changed |= user_call_op(lines, i, call_idx, &known);
             }
             continue;
         }
@@ -1446,6 +1455,34 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
         }
     }
     changed
+}
+
+/// `zend_get_call_op` for a known user method (`INIT_METHOD_CALL`,
+/// `INIT_STATIC_METHOD_CALL`), now that pass 4 knows whether the result is
+/// used: `DO_UCALL`, or `DO_FCALL_BY_NAME` for a deprecated method or a
+/// `#[\NoDiscard]` one whose result is dropped.
+fn user_call_op(lines: &mut [ZLine], init: usize, call_idx: usize, known: &Known) -> bool {
+    if !matches!(
+        lines[call_idx].op,
+        "DO_FCALL" | "DO_FCALL_BY_NAME" | "DO_UCALL"
+    ) || lines[init].ext.trim().parse::<u32>().is_err()
+    {
+        return false;
+    }
+    let res_used = !matches!(lines[call_idx].res, Z::Unused);
+    let by_name =
+        known.flags & flags::DEPRECATED != 0 || (known.flags & flags::NODISCARD != 0 && !res_used);
+    let op = if by_name {
+        "DO_FCALL_BY_NAME"
+    } else {
+        "DO_UCALL"
+    };
+    if lines[call_idx].op == op {
+        return false;
+    }
+    lines[call_idx].op = op;
+    lines[call_idx].ret = Some(known.ret);
+    true
 }
 
 fn resolve_named_sends(
@@ -1750,7 +1787,8 @@ fn inline_literal_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
             }
             "INIT_METHOD_CALL" => {
                 let is_this = matches!(&lines[i].op1, Z::Text(t) if t == "THIS");
-                if !is_this {
+                // A closure's op array has no `scope` while it is optimized.
+                if !is_this || ctx.func.is_closure() {
                     continue;
                 }
                 let Some(sc) = ctx.scope else { continue };
@@ -1792,40 +1830,41 @@ fn inline_literal_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
             }
             _ => continue,
         };
-        let mut sends = Vec::new();
-        let mut call_idx = None;
-        let mut ok = true;
-        for j in (i + 1)..len {
-            match lines[j].op {
-                "NOP" => {}
-                "SEND_VAL" | "SEND_VAL_EX" => {
-                    if matches!(&lines[j].op1, Z::Const(_)) && matches!(&lines[j].op2, Z::Num(_)) {
-                        sends.push(j);
-                    } else {
-                        ok = false;
-                        break;
+        // The call's own sends (`zend_delete_call_instructions` walks back
+        // over nested calls); positional ones that pass 4 specialized.
+        let Some((ci, sends, None)) = find_matching_do_call_ex(lines, i) else {
+            continue;
+        };
+        if !matches!(lines[ci].op, "DO_UCALL" | "DO_FCALL" | "DO_FCALL_BY_NAME")
+            || !sends.iter().all(|&j| {
+                matches!(&lines[j].op2, Z::Num(_))
+                    && match lines[j].op {
+                        "SEND_VAL" | "SEND_VAR" => true,
+                        "SEND_VAL_EX" => matches!(&lines[j].op1, Z::Const(_)),
+                        _ => false,
                     }
-                }
-                "DO_UCALL" | "DO_FCALL" | "DO_FCALL_BY_NAME" => {
-                    call_idx = Some(j);
-                    break;
-                }
-                _ => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok {
+            })
+        {
             continue;
         }
-        let Some(ci) = call_idx else { continue };
         let res_used = !matches!(lines[ci].res, Z::Unused);
         let sent = u32::try_from(sends.len()).unwrap_or(0);
         if let Some(val) = literal_return_value_zend(&callee_rc, sent, static_call, res_used) {
             lines[i] = ZLine::new("NOP");
+            // `zend_optimizer_convert_to_free_op1`: a variable sent is
+            // checked (`CHECK_VAR`), a temporary freed, a literal dropped.
             for s in sends {
-                lines[s] = ZLine::new("NOP");
+                let arg = lines[s].op1.clone();
+                let arg_var = lines[s].op1_var;
+                lines[s] = match arg {
+                    Z::Cv(_) => ZLine::new("CHECK_VAR").a(arg),
+                    Z::Tmp(_) => {
+                        let mut f = ZLine::new("FREE").a(arg);
+                        f.op1_var = arg_var;
+                        f
+                    }
+                    _ => ZLine::new("NOP"),
+                };
             }
             // If the next non-NOP is `VERIFY_RETURN_TYPE T` where `T` is our
             // result, fold into `T = VERIFY_RETURN_TYPE <val>` (`type_inference_final_class`).
@@ -2124,9 +2163,75 @@ fn is_pure_on_known(op: &str) -> bool {
         )
 }
 
+/// `zend_optimizer_update_op1_const` for `ECHO`: a constant put in place of
+/// the operand becomes a string unless it is a float or an array
+/// (`zend_optimizer_eval_cast` to `IS_STRING`), and an empty string leaves
+/// nothing to echo. An `ECHO` of a literal the script wrote keeps it as it
+/// is.
+fn echo_substituted(l: &mut ZLine) {
+    if l.op != "ECHO" {
+        return;
+    }
+    let Z::Const(v) = &l.op1 else {
+        return;
+    };
+    if let Some(s) = fold_cast_ext("(string)", v) {
+        if s.as_str().is_some_and(ZStr::is_empty) {
+            *l = ZLine::new("NOP");
+        } else {
+            l.op1 = Z::Const(s);
+        }
+    }
+}
+
+/// `zend_optimize_block`'s `ZEND_ECHO`: an `ECHO` of a constant that is no
+/// float right after another such one in the same basic block takes both
+/// as one string, and the first becomes a NOP. The NOPs between are the
+/// ones `strip_nops` removes between the block pass's rounds. A float
+/// stays apart (its string depends on the run-time `precision`), and so
+/// does an array (its conversion warns).
+fn merge_const_echos(lines: &mut [ZLine], try_targets: &[usize]) -> bool {
+    let targets = jump_target_set(lines, try_targets);
+    let mut changed = false;
+    // The previous op, when it is an `ECHO` that can take the next one.
+    let mut last: Option<usize> = None;
+    let mut block_ended = false;
+    for i in 0..lines.len() {
+        if lines[i].op == "NOP" {
+            continue;
+        }
+        if block_ended || targets.contains(&i) {
+            last = None;
+        }
+        block_ended = ends_flow(lines[i].op) || lines[i].targets().next().is_some();
+        let mergeable = lines[i].op == "ECHO"
+            && matches!(&lines[i].op1, Z::Const(v)
+                if !matches!(v.kind(), Kind::Float(_) | Kind::Array(_)));
+        if !mergeable {
+            last = None;
+            continue;
+        }
+        if let Some(j) = last {
+            let (Z::Const(a), Z::Const(b)) = (&lines[j].op1, &lines[i].op1) else {
+                continue;
+            };
+            let mut ctx = CollectingContext::new();
+            if let (Ok(a), Ok(b)) = (a.to_zstr(&mut ctx), b.to_zstr(&mut ctx)) {
+                let mut joined = a.as_bytes().to_vec();
+                joined.extend_from_slice(b.as_bytes());
+                lines[i].op1 = Z::Const(Value::Str(ZStr::from(joined.as_slice())));
+                lines[j] = ZLine::new("NOP");
+                changed = true;
+            }
+        }
+        last = Some(i);
+    }
+    changed
+}
+
 /// Pass 5: Basic block optimizations (BOOL/BOOL_NOT folding, QM_ASSIGN
-/// propagation, echo merging, string cast before echo, match return folding,
-/// unused tmp + FREE elision).
+/// propagation, string cast before echo, match return folding, unused tmp +
+/// FREE elision); the echo merging is [`merge_const_echos`].
 fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
     let mut changed = false;
     let len = lines.len();
@@ -2223,6 +2328,7 @@ fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                         } else if l.op == "SEND_VAR_EX" {
                             l.op = "SEND_VAL_EX";
                         }
+                        echo_substituted(l);
                         changed = true;
                     }
                 }
@@ -3215,6 +3321,7 @@ fn pass8_sccp(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                         } else if lines[i].op == "SEND_VAR_EX" {
                             lines[i].op = "SEND_VAL_EX";
                         }
+                        echo_substituted(&mut lines[i]);
                         changed = true;
                     }
                 }
