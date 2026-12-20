@@ -1311,3 +1311,163 @@ fn attributed_constants_are_one_op_carrying_their_attribute_offset() {
         "{out}"
     );
 }
+
+/// `zend_dfa_optimize_op_array`: a `CONCAT` neither of whose operands may
+/// be an object is `ZEND_FAST_CONCAT`; one of an untyped parameter stays
+/// (`/usr/bin/php8.5 -d opcache.opt_debug_level=0x20000`).
+#[test]
+fn concatenations_of_non_objects_are_fast() {
+    let out = dump_optimized(
+        "<?php\nfunction f(string $a, int $b, $c) { $x = $a . \"x\"; $y = $b . $a; $z = $c . $a; return [$x, $y, $z]; }\n",
+    );
+    let s = section_named(&out, "f");
+    assert!(
+        s.contains("CV3($x) = FAST_CONCAT CV0($a) string(\"x\")\n"),
+        "{s}"
+    );
+    assert!(s.contains("CV4($y) = FAST_CONCAT CV1($b) CV0($a)\n"), "{s}");
+    assert!(s.contains("CV5($z) = CONCAT CV2($c) CV0($a)\n"), "{s}");
+}
+
+/// `zend_optimizer_pass3`: `JMP L, L: RETURN` is the `RETURN` itself, also
+/// in a `try` with a `catch`; not where a `finally` must run first
+/// (`ZEND_ACC_HAS_FINALLY_BLOCK`).
+#[test]
+fn jumps_to_a_return_are_the_return() {
+    let out = dump_optimized(
+        "<?php\nfunction f($x) { if ($x) { echo 1; } else { echo 2; } return 5; }\n\
+         function g($x) { try { if ($x) { echo 1; } else { echo 2; } } catch (Error $e) { echo 3; } return 6; }\n\
+         function h($x) { try { if ($x) { echo 1; } else { echo 2; } } finally { echo 3; } return 7; }\n",
+    );
+    let s = section_named(&out, "f");
+    assert!(s.contains("0003 RETURN int(5)\n0004 ECHO int(2)\n"), "{s}");
+    let s = section_named(&out, "g");
+    assert!(
+        s.contains("0003 RETURN int(6)\n0004 ECHO int(2)\n0005 RETURN int(6)\n"),
+        "{s}"
+    );
+    let s = section_named(&out, "h");
+    assert!(s.contains("0003 JMP 0005\n"), "{s}");
+}
+
+/// `zend_dfa_analyze_op_array` refuses an op array with a `try`: with the
+/// call graph it loses its `zend_func_info`, so
+/// `zend_adjust_fcall_stack_size_graph` leaves its `INIT_FCALL`s the frame
+/// size compiled (the callee's temporaries before it was optimized).
+#[test]
+fn calls_in_an_op_array_with_a_try_keep_their_compiled_frame_size() {
+    let body = "function f($a, $b = 2) { return $a + $b; }\nfunction t9($x) { return f($x + 1, $x + 2); }\necho t9(1);\n";
+    let out = dump_optimized(&format!("<?php\n{body}"));
+    assert!(
+        section_named(&out, "$_main").contains("0000 INIT_FCALL 1 112 string(\"t9\")\n"),
+        "{out}"
+    );
+    let out = dump_optimized(&format!(
+        "<?php\n{body}try {{ t9(2); }} catch (Error $e) {{ echo 1; }}\n"
+    ));
+    let s = section_named(&out, "$_main");
+    assert!(
+        s.contains("0000 INIT_FCALL 1 144 string(\"t9\")\n")
+            && s.contains("0004 INIT_FCALL 1 144 string(\"t9\")\n"),
+        "{s}"
+    );
+}
+
+/// `zend_get_func_info`: a call to a function the call graph analysed
+/// before the caller returns that one's inferred `return_info` (a
+/// concatenation's string: `FAST_CONCAT` in the caller); one analysed
+/// after it, one with a `try` (`zend_dfa_analyze_op_array` refuses it) or a
+/// prototype (whose return may be a reference: any type) only what it
+/// declares (`/usr/bin/php8.5 -d opcache.opt_debug_level=0x20000`).
+#[test]
+fn calls_return_what_an_earlier_analysis_inferred() {
+    let out = dump_optimized(
+        "<?php\nfunction p($a, $b) { return $a . $b; }\n\
+         function m() { return p(1, 2) . \"x\"; }\n\
+         function e() { return l(1) . \"x\"; }\n\
+         function l($a) { return $a . \"l\"; }\n\
+         function t($a) { try { return $a . \"1\"; } catch (Exception $e) { return \"c\"; } }\n\
+         function ut() { return t(1) . \"t\"; }\n\
+         class P { function s(): string { return \"s\"; } function u() { return $this->s() . \"u\"; } }\n",
+    );
+    let s = section_named(&out, "m");
+    assert!(
+        s.contains("0004 T0 = FAST_CONCAT T1 string(\"x\")\n"),
+        "{s}"
+    );
+    let s = section_named(&out, "e");
+    assert!(s.contains("0003 T0 = CONCAT T1 string(\"x\")\n"), "{s}");
+    let s = section_named(&out, "ut");
+    assert!(s.contains("0003 T0 = CONCAT T1 string(\"t\")\n"), "{s}");
+    let s = section_named(&out, "P::u");
+    assert!(s.contains("0002 T0 = CONCAT T1 string(\"u\")\n"), "{s}");
+}
+
+/// The SSA dump before the DFA pass (`opt_debug_level` `0x200000`): a
+/// variadic parameter is an array of its type; a call to a function
+/// analysed before returns that one's type and range (`return_info`); an
+/// arithmetic operator on values that may be objects may give an object or
+/// false (`binary_op_result_type`); a rope is a string and keeps the
+/// temporaries `zend_compile` gave it (`/usr/bin/php8.5`).
+#[test]
+fn ssa_dump_before_dfa_pass_types_calls_variadics_operators_and_ropes() {
+    let src = "<?php\nfunction v($a, int ...$rest) { return count($rest); }\n\
+               function q(int $x) { return $x; }\n\
+               function m() { return q(1) . \"x\"; }\n\
+               function f($a, $b) { return $a + $b; }\n\
+               function g() { return f(1, 2); }\n\
+               function h(float $a, int $b) { return $a * $b; }\n\
+               function r($a, &$b = null, $c = 3) { $b = \"set\"; return \"$a/$c\"; }\n";
+    let unit = compile_src(src);
+    let table = |_: &[u8]| -> Option<FunctionInfo> { None };
+    let flags = |_: &[u8]| -> (u32, Option<crate::types::TypeDecl>) { (0, None) };
+    let end = main_line_end(src.as_bytes(), None);
+    let level = crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
+    let out = String::from_utf8(super::dump_unit_dfa(
+        &unit,
+        &table,
+        &flags,
+        level,
+        end,
+        super::DUMP_BEFORE_DFA_PASS,
+    ))
+    .expect("utf-8");
+    let s = section(&out, "v:");
+    assert!(
+        s.contains("0001 #3.CV1($rest) [array of [long]] = RECV_VARIADIC 2\n"),
+        "{s}"
+    );
+    let s = section(&out, "m:");
+    assert!(
+        s.contains("0002 #0.T0 [long] RANGE[MIN..MAX] = DO_UCALL\n"),
+        "{s}"
+    );
+    let any_sum = "[false, long, double, array of [any, ref], object]";
+    let s = section(&out, "f:");
+    assert!(s.contains(&format!("; return  {any_sum}\n")), "{s}");
+    let s = section(&out, "g:");
+    assert!(
+        s.contains(&format!("0003 #0.T0 {any_sum} = DO_UCALL\n")),
+        "{s}"
+    );
+    let s = section(&out, "h:");
+    assert!(
+        s.contains(
+            "0002 #4.T2 [double] = MUL #2.CV0($a) [double] #3.CV1($b) [long] RANGE[MIN..MAX]\n"
+        ),
+        "{s}"
+    );
+    let s = section(&out, "r:");
+    assert!(
+        s.contains("(lines=8, args=3, vars=3, tmps=4, ssa_vars=10, no_loops)"),
+        "{s}"
+    );
+    assert!(
+        s.contains(
+            "0004 #7.T5 [string] = ROPE_INIT 3 #3.CV0($a) [any]\n\
+             0005 #8.T5 [string] = ROPE_ADD 1 #7.T5 [string] string(\"/\")\n\
+             0006 #9.T4 [string] = ROPE_END 2 #8.T5 [string] #5.CV2($c) [any]\n"
+        ),
+        "{s}"
+    );
+}

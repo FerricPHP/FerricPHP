@@ -153,6 +153,25 @@ fn printable(name: &[u8]) -> &[u8] {
         .map_or(name, |end| &name[..end])
 }
 
+/// Gives each `INIT_FCALL` of the lowered `lines` of `e` the frame size
+/// `zend_compile` stored (`zend_vm_calc_used_stack` of the callee as it was
+/// compiled), in place of the one computed when the dump is written.
+fn keep_compiled_frame_sizes(lines: &mut [ZLine], first_z: &[u32], e: &Entry) {
+    let Some(oa) = e.func.code.zend.get() else {
+        return;
+    };
+    for (i, o) in oa.block.ops().iter().enumerate() {
+        if o.opcode != crate::zend_op::op::INIT_FCALL {
+            continue;
+        }
+        let zi = first_z.get(i).copied().unwrap_or(u32::MAX) as usize;
+        if let Some(l) = lines.get_mut(zi).filter(|l| l.op == "INIT_FCALL") {
+            l.stack = None;
+            l.op1 = Z::Num(o.op1);
+        }
+    }
+}
+
 /// One lowered and finished op array.
 struct Done {
     lines: Vec<ZLine>,
@@ -166,7 +185,7 @@ struct Done {
     exc: Vec<[Option<u32>; 4]>,
 }
 
-fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
+fn finish(idx: usize, e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
     let lower_zend::Lowered { mut lines, first_z } =
         lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res);
     passes::resolve_labels(&mut lines, &first_z);
@@ -184,6 +203,19 @@ fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
         }
         !z.try_catch.is_empty()
     });
+    // `zend_dfa_analyze_op_array` refuses an op array with a `try`: with
+    // the call graph its `zend_func_info` is dropped, so
+    // `zend_adjust_fcall_stack_size_graph` leaves its calls' frame sizes
+    // as compiled.
+    if has_try && uses_call_graph(res.level) {
+        keep_compiled_frame_sizes(&mut lines, &first_z, e);
+    }
+    let has_finally = e
+        .func
+        .code
+        .zend
+        .get()
+        .is_some_and(|z| z.try_catch.iter().any(|tc| tc.finally_op != 0));
     let zctx = zopt::ZOptCtx {
         func: &e.func,
         is_main: e.is_main,
@@ -192,6 +224,7 @@ fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
         res,
         try_targets,
         has_try,
+        has_finally,
     };
     zopt::optimize_zlines(&mut lines, &zctx);
     if res.level & (super::PASS_6 | super::PASS_8) != 0 {
@@ -218,9 +251,14 @@ fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
             res.class_decl(lc).is_some()
         }),
         scope: e.scope.clone(),
+        overloading: res.level & passes::IGNORE_OVERLOADING == 0,
     };
     let level = res.level;
+    apply_callee_returns(&mut lines, res);
     let types = passes::infer(&lines, &shape);
+    if !has_try {
+        record_return_info(idx, e, &lines, &types, res);
+    }
     if level & super::PASS_6 != 0 && !e.is_main && passes::dfa_allowed(&lines) {
         passes::dfa(&mut lines, &types, &shape);
     }
@@ -320,7 +358,8 @@ fn finish(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
     let tmps = if level & super::PASS_9 != 0 {
         passes::compact_tmps(&mut lines, has_finally)
     } else {
-        passes::number_tmps(&mut lines)
+        let compiled_t = e.func.code.zend.get().map_or(0, |z| z.t);
+        passes::compiled_tmps(&mut lines, compiled_t)
     };
     let mut live =
         passes::live_ranges(&mut lines, tmps, &|i| needs.get(i).copied().unwrap_or(true));
@@ -356,20 +395,9 @@ fn finish_raw(e: &Entry, res: &lower_zend::Resolver<'_>) -> Done {
             .unwrap_or(0)
     };
     let oa = e.func.code.zend.get();
-    if let Some(oa) = oa {
-        // `INIT_FCALL`'s `op1.num` is the frame size `zend_compile` gave it
-        // (`zend_vm_calc_used_stack`), not the adjusted one.
-        for (i, o) in oa.block.ops().iter().enumerate() {
-            if o.opcode != crate::zend_op::op::INIT_FCALL {
-                continue;
-            }
-            let zi = first_z.get(i).copied().unwrap_or(u32::MAX) as usize;
-            if let Some(l) = lines.get_mut(zi).filter(|l| l.op == "INIT_FCALL") {
-                l.stack = None;
-                l.op1 = Z::Num(o.op1);
-            }
-        }
-    }
+    // `INIT_FCALL`'s `op1.num` is the frame size `zend_compile` gave it
+    // (`zend_vm_calc_used_stack`), not the adjusted one.
+    keep_compiled_frame_sizes(&mut lines, &first_z, e);
     // A temporary prints as its result does (`IS_VAR` or `IS_TMP_VAR`).
     let mut is_var: HashMap<u32, bool> = HashMap::new();
     for l in &lines {
@@ -812,6 +840,44 @@ impl UnitDumps {
 
 /// Whether `zend_optimize_script` optimizes with the call graph, which
 /// gives every op array a `zend_func_info` before `zend_optimize` runs.
+/// `zend_get_func_info`: a call to an op array the call graph analysed
+/// before this one returns what that one's inference gave
+/// (`func_info->return_info`), not just what it declares.
+fn apply_callee_returns(lines: &mut [ZLine], res: &lower_zend::Resolver<'_>) {
+    if !uses_call_graph(res.level) {
+        return;
+    }
+    let inferred = res.inferred_ret.borrow();
+    for l in lines {
+        if let Some(&t) = l.callee.and_then(|u| inferred.get(&u)) {
+            l.ret = Some(t);
+        }
+    }
+}
+
+/// The `return_info` of entry `idx` (`zend_func_return_info`), for the
+/// calls of the op arrays after it, unless `zend_dfa_analyze_op_array`
+/// refuses it: variables accessed by name (a `try` the caller checks).
+fn record_return_info(
+    idx: usize,
+    e: &Entry,
+    lines: &[ZLine],
+    types: &passes::Types,
+    res: &lower_zend::Resolver<'_>,
+) {
+    if !uses_call_graph(res.level) || e.is_main || passes::indirect_var_access(lines) {
+        return;
+    }
+    let t = if e.func.is_generator() {
+        passes::ty::OBJECT
+    } else {
+        passes::return_type(lines, types, e.func.return_type.as_ref())
+    };
+    if t != 0 {
+        res.inferred_ret.borrow_mut().insert(idx, t);
+    }
+}
+
 const fn uses_call_graph(level: u32) -> bool {
     level & (super::PASS_6 | super::PASS_7) == (super::PASS_6 | super::PASS_7)
 }
@@ -847,7 +913,11 @@ pub fn dump_unit_entries(
         }
     }
     if debug & DUMP_AFTER_OPTIMIZER != 0 {
-        let done: Vec<Done> = entries.iter().map(|e| finish(e, &res)).collect();
+        let done: Vec<Done> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| finish(i, e, &res))
+            .collect();
         let style = Style {
             msg: "after optimizer",
             line_numbers: false,

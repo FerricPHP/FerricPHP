@@ -150,41 +150,76 @@ fn binop_of_ext(ext: &str) -> Option<&'static str> {
     )
 }
 
-/// The result type of a binary operator.
-fn binop_type(op: &str, t1: u32, t2: u32) -> u32 {
-    let t1 = if t1 & ty::UNDEF != 0 {
-        t1 | ty::NULL
-    } else {
-        t1
+/// `ZEND_OPTIMIZER_IGNORE_OVERLOADING` (`opcache.optimization_level`).
+pub(crate) const IGNORE_OVERLOADING: u32 = 1 << 16;
+
+/// `binary_op_result_type` (and `ZEND_SPACESHIP`'s long): an operand that
+/// may be an object (an overloaded operator, GMP's) adds object and false,
+/// unless `overloading` is ignored ([`IGNORE_OVERLOADING`]).
+fn binop_type(op: &str, t1: u32, t2: u32, overloading: bool) -> u32 {
+    // `MAY_BE_ANY` of each, `UNDEF` read as null; a reference holds anything
+    // (`UPDATE_SSA_TYPE`).
+    let norm = |t: u32| {
+        let mut t = t;
+        if t & ty::UNDEF != 0 {
+            t |= ty::NULL;
+        }
+        if t & ty::REF != 0 {
+            t |= ty::ANY;
+        }
+        t & ty::ANY
     };
-    let t2 = if t2 & ty::UNDEF != 0 {
-        t2 | ty::NULL
-    } else {
-        t2
-    };
-    if (t1 | t2) & (ty::OBJECT | ty::REF) != 0 {
-        return ty::ANY;
+    let (t1, t2) = (norm(t1), norm(t2));
+    // (A concatenation's type is assigned, dropping the object and false.)
+    if matches!(op, "CONCAT" | "FAST_CONCAT") {
+        return ty::STRING;
     }
-    match op {
-        "ADD" | "SUB" | "MUL" | "POW" | "DIV" => {
-            let mut r = 0;
-            if op == "ADD" && t1 & ty::ARRAY != 0 && t2 & ty::ARRAY != 0 {
-                r |= ty::ARRAY;
+    let mut tmp = 0;
+    if overloading && (t1 | t2) & ty::OBJECT != 0 {
+        tmp |= ty::OBJECT | ty::FALSE;
+    }
+    // (No ranges here: two longs may overflow.)
+    tmp | match op {
+        "ADD" => {
+            if t1 == ty::LONG && t2 == ty::LONG {
+                ty::NUM
+            } else if t1 == ty::DOUBLE || t2 == ty::DOUBLE {
+                ty::DOUBLE
+            } else if t1 == ty::ARRAY && t2 == ty::ARRAY {
+                ty::ARRAY
+            } else if t1 & ty::ARRAY != 0 && t2 & ty::ARRAY != 0 {
+                ty::NUM | ty::ARRAY
+            } else {
+                ty::NUM
             }
-            if (t1 | t2) & !ty::ARRAY != 0 {
-                r |= ty::NUM;
+        }
+        "SUB" | "MUL" => {
+            if t1 == ty::LONG && t2 == ty::LONG {
+                ty::NUM
+            } else if t1 == ty::DOUBLE || t2 == ty::DOUBLE {
+                ty::DOUBLE
+            } else {
+                ty::NUM
             }
-            r
+        }
+        "DIV" | "POW" => {
+            if t1 == ty::DOUBLE || t2 == ty::DOUBLE {
+                ty::DOUBLE
+            } else {
+                ty::NUM
+            }
         }
         "MOD" | "SL" | "SR" | "SPACESHIP" => ty::LONG,
         "BW_OR" | "BW_AND" | "BW_XOR" => {
+            let mut r = 0;
             if t1 & ty::STRING != 0 && t2 & ty::STRING != 0 {
-                ty::STRING | ty::LONG
-            } else {
-                ty::LONG
+                r |= ty::STRING;
             }
+            if t1 & !ty::STRING != 0 || t2 & !ty::STRING != 0 {
+                r |= ty::LONG;
+            }
+            r
         }
-        "CONCAT" | "FAST_CONCAT" => ty::STRING,
         _ => ty::BOOL,
     }
 }
@@ -316,6 +351,9 @@ pub(crate) struct FuncShape {
     pub ret_classes: Vec<Vec<u8>>,
     /// The lower-case name of the class scope.
     pub scope: Option<Vec<u8>>,
+    /// Operators may be overloaded: `opcache.optimization_level` without
+    /// [`IGNORE_OVERLOADING`].
+    pub overloading: bool,
 }
 
 /// The classes of the union return type `t` that
@@ -478,7 +516,9 @@ fn result_type(
             }
         }
         "ADD" | "SUB" | "MUL" | "DIV" | "MOD" | "POW" | "SL" | "SR" | "BW_OR" | "BW_AND"
-        | "BW_XOR" | "CONCAT" | "FAST_CONCAT" | "SPACESHIP" => binop_type(l.op, t1, t2),
+        | "BW_XOR" | "CONCAT" | "FAST_CONCAT" | "SPACESHIP" => {
+            binop_type(l.op, t1, t2, shape.overloading)
+        }
         "BW_NOT" => {
             if t1 & ty::STRING != 0 {
                 ty::STRING | ty::LONG
@@ -598,7 +638,11 @@ fn transfer(
     iter_keys: &HashMap<u32, u32>,
 ) -> bool {
     let mut changed = false;
-    let rt = result_type(l, cv, tmp, shape, iter_keys);
+    let mut rt = result_type(l, cv, tmp, shape, iter_keys);
+    // `UPDATE_SSA_TYPE`: a reference may hold anything.
+    if rt & ty::REF != 0 {
+        rt |= ty::ANY;
+    }
     match &l.res {
         Z::Tmp(t) => {
             let e = tmp.entry(*t).or_insert(0);
@@ -633,7 +677,7 @@ fn transfer(
             }
             "ASSIGN_OP" => {
                 let op = binop_of_ext(&l.ext).unwrap_or("ADD");
-                let t = binop_type(op, old, z_type(&l.op2, cv, tmp));
+                let t = binop_type(op, old, z_type(&l.op2, cv, tmp), shape.overloading);
                 let r = get_cv(cv, c) & ty::REF;
                 set_cv(cv, c, t | r);
             }
@@ -730,12 +774,20 @@ fn uses_cv(l: &ZLine, c: u32) -> bool {
 
 /// Whether the DFA pass may run at all on this op array.
 pub(crate) fn dfa_allowed(lines: &[ZLine]) -> bool {
-    !lines.iter().any(|l| {
+    !indirect_var_access(lines)
+        && !lines
+            .iter()
+            .any(|l| matches!(l.op, "CATCH" | "FAST_CALL" | "GENERATOR_CREATE"))
+}
+
+/// `ZEND_FUNC_INDIRECT_VAR_ACCESS` (`zend_build_cfg`): variables accessed by
+/// name, an `include` or `eval`, or a call of a function that reads or
+/// writes the caller's variables.
+pub(crate) fn indirect_var_access(lines: &[ZLine]) -> bool {
+    lines.iter().any(|l| {
         matches!(
             l.op,
-            "CATCH"
-                | "FAST_CALL"
-                | "INCLUDE_OR_EVAL"
+            "INCLUDE_OR_EVAL"
                 | "FETCH_R"
                 | "FETCH_W"
                 | "FETCH_RW"
@@ -744,13 +796,51 @@ pub(crate) fn dfa_allowed(lines: &[ZLine]) -> bool {
                 | "FETCH_FUNC_ARG"
                 | "ISSET_ISEMPTY_VAR"
                 | "UNSET_VAR"
-                | "GENERATOR_CREATE"
         ) || (l.op == "INIT_FCALL"
             && matches!(l.op2.const_str(), Some(s) if matches!(
                 s.as_bytes(),
                 b"compact" | b"extract" | b"get_defined_vars" | b"parse_str" | b"mb_parse_str"
             )))
     })
+}
+
+/// `zend_func_return_info`: what the op array returns, the union of what
+/// each `RETURN` returns (an undefined variable `null`; by reference a
+/// reference) within the declared return type (`declared`; none: anything).
+/// 0 when it returns nothing (it only throws).
+pub(crate) fn return_type(
+    lines: &[ZLine],
+    types: &Types,
+    declared: Option<&crate::types::TypeDecl>,
+) -> u32 {
+    let mut union = 0;
+    for (i, l) in lines.iter().enumerate() {
+        let by_ref = match l.op {
+            "RETURN" => false,
+            "RETURN_BY_REF" => true,
+            _ => continue,
+        };
+        let mut t = match &l.op1 {
+            Z::Tmp(x) => types.tmp.get(x).copied().unwrap_or(ty::ANY | ty::REF),
+            z => z_type(z, &types.cv_in[i], &types.tmp),
+        };
+        if t & ty::UNDEF != 0 {
+            t |= ty::NULL;
+        }
+        t &= !ty::UNDEF;
+        if by_ref {
+            t |= ty::REF;
+        } else {
+            t &= !ty::REF;
+        }
+        union |= t;
+    }
+    let declared = if declared.is_some() {
+        decl_type(declared)
+    } else {
+        ty::ANY | ty::REF
+    };
+    union & declared
 }
 
 /// `opline_supports_assign_contraction`.
@@ -909,6 +999,17 @@ pub(crate) fn dfa(lines: &mut [ZLine], types: &Types, shape: &FuncShape) {
                 if !matches!(l.res, Z::Unused) =>
             {
                 arith_identity(&mut lines[i], types, i);
+            }
+            // A concatenation neither of whose operands may be an object
+            // (no `__toString` to call) is `ZEND_FAST_CONCAT`.
+            "CONCAT" if !matches!(l.res, Z::Unused) => {
+                let ty_of = |z: &Z| match z {
+                    Z::Tmp(t) => types.tmp.get(t).copied().unwrap_or(ty::ANY),
+                    z => z_type(z, &types.cv_in[i], &types.tmp),
+                };
+                if (ty_of(&l.op1) | ty_of(&l.op2)) & ty::OBJECT == 0 {
+                    lines[i].op = "FAST_CONCAT";
+                }
             }
             "ASSIGN" if matches!(l.res, Z::Unused) => {
                 let Z::Cv(c) = l.op1 else { continue };
@@ -1375,8 +1476,26 @@ fn elided_result(op: &str) -> bool {
 }
 
 /// Without pass 9 the temporaries keep the numbers `zend_compile` gave
-/// them, in order of definition, including the results it allocated and
-/// then dropped as unused (`zend_do_free`); returns `op_array->T`.
+/// them: those of the compiled op array (`compiled_t` its `T`), unless a
+/// pass here made temporaries of its own (numbered from `compiled_t` on),
+/// where C's compile made others ([`number_tmps`]); returns `op_array->T`.
+pub(crate) fn compiled_tmps(lines: &mut [ZLine], compiled_t: u32) -> u32 {
+    let own = lines.iter().all(|l| {
+        [&l.res, &l.op1, &l.op2]
+            .iter()
+            .all(|z| z.tmp().is_none_or(|t| t < compiled_t))
+            && l.pre.iter().all(|&t| t < compiled_t)
+    });
+    if own {
+        compiled_t
+    } else {
+        number_tmps(lines)
+    }
+}
+
+/// The numbers `zend_compile` gives temporaries, in order of definition,
+/// counting the results it allocated and then dropped as unused
+/// (`zend_do_free`); returns `op_array->T`.
 pub(crate) fn number_tmps(lines: &mut [ZLine]) -> u32 {
     let mut map: HashMap<u32, u32> = HashMap::new();
     let mut next: u32 = 0;

@@ -121,6 +121,10 @@ pub(crate) struct ZLine {
     /// The type bits of a call's result when the callee is known
     /// (`zend_func_info` / its declared return type).
     pub ret: Option<u32>,
+    /// A call's callee, when it is one of the dumped op arrays (this index)
+    /// and no prototype a child may override (`call_info->callee_func`
+    /// with `!is_prototype`): its inferred return type is the result's.
+    pub callee: Option<usize>,
     /// Temporaries `zend_compile` allocated before this line that the
     /// numbering counts here: one a pass dropped, the `finally` call
     /// variable of a `try` starting here.
@@ -149,6 +153,7 @@ impl ZLine {
             free_on_return: false,
             stack: None,
             ret: None,
+            callee: None,
             pre: Vec::new(),
             lineno: 0,
         }

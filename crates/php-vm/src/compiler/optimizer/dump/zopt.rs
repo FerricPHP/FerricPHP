@@ -31,11 +31,24 @@ pub(crate) struct ZOptCtx<'a> {
     pub try_targets: Vec<usize>,
     /// Whether this function has any try/catch/finally table.
     pub has_try: bool,
+    /// `ZEND_ACC_HAS_FINALLY_BLOCK`: one of its `try`s has a `finally`.
+    pub has_finally: bool,
 }
 
 /// Runs the `opcache.optimization_level`-gated optimization passes on `lines`
 /// (whose labels are already `Z::ZLabel` indices into `lines`).
-pub(crate) fn optimize_zlines(lines: &mut Vec<ZLine>, ctx: &ZOptCtx<'_>) {
+pub(crate) fn optimize_zlines(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) {
+    optimize_zlines_ex(lines, ctx, ctx.res.level);
+}
+
+/// [`optimize_zlines`] as far as `zend_optimize` goes before the call
+/// graph's DFA pass (`zend_dfa_optimize_op_array` runs SCCP, pass 8, and
+/// DCE, pass 14, after its "before dfa pass" dump).
+pub(crate) fn optimize_zlines_before_dfa(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) {
+    optimize_zlines_ex(lines, ctx, ctx.res.level & !(PASS_8 | PASS_14));
+}
+
+fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
     if lines.is_empty() {
         return;
     }
@@ -51,7 +64,6 @@ pub(crate) fn optimize_zlines(lines: &mut Vec<ZLine>, ctx: &ZOptCtx<'_>) {
             }
         }
     }
-    let level = ctx.res.level;
     if level == 0 {
         return;
     }
@@ -78,7 +90,7 @@ pub(crate) fn optimize_zlines(lines: &mut Vec<ZLine>, ctx: &ZOptCtx<'_>) {
             changed |= inline_literal_calls(lines, ctx);
         }
         if level & PASS_3 != 0 {
-            changed |= pass3_jumps(lines);
+            changed |= pass3_jumps(lines, ctx.has_finally);
         }
         if level & PASS_5 != 0 {
             changed |= pass5_blocks(lines, ctx);
@@ -1321,7 +1333,7 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                             &known.info.param_names,
                         );
                         changed |= specialize_sends(lines, &send_indices, &known.info);
-                        changed |= user_call_op(lines, i, call_idx, &known);
+                        changed |= user_call_op(lines, i, call_idx, &known, known.user);
                     }
                 }
             }
@@ -1341,7 +1353,7 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                 continue;
             };
             let mlc = m.as_bytes().to_ascii_lowercase();
-            let Some((known, _, cflags)) = ctx.res.method_known_pub(sc, &mlc) else {
+            let Some((known, mflags, cflags)) = ctx.res.method_known_pub(sc, &mlc) else {
                 continue;
             };
             if cflags & crate::class::cflags::TRAIT != 0 {
@@ -1358,12 +1370,17 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                     &known.info.param_names,
                 );
                 changed |= specialize_sends(lines, &send_indices, &known.info);
-                changed |= user_call_op(lines, i, call_idx, &known);
+                let proto = super::lower_zend::is_prototype(mflags, cflags);
+                let mut known = known;
+                known.ret = super::lower_zend::prototype_ret(known.ret, proto);
+                let callee = known.user.filter(|_| !proto);
+                changed |= user_call_op(lines, i, call_idx, &known, callee);
             }
             continue;
         }
 
-        // `NEW`: resolve named constructor parameters for known script or internal classes.
+        // `NEW`: resolve named constructor parameters for a known user class
+        // (`zend_optimizer_get_called_func`: `ce->type == ZEND_USER_CLASS`).
         if lines[i].op == "NEW" {
             let class_lc = match &lines[i].op1 {
                 Z::Text(t) if t.contains("(self)") => ctx.scope.map(|s| s.to_vec()),
@@ -1449,6 +1466,7 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
             if lines[call_idx].op == "DO_FCALL_BY_NAME" || lines[call_idx].op == "DO_FCALL" {
                 lines[call_idx].op = target_do;
                 lines[call_idx].ret = Some(known.ret);
+                lines[call_idx].callee = known.user;
                 changed = true;
             }
         }
@@ -1459,8 +1477,15 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
 /// `zend_get_call_op` for a known user method (`INIT_METHOD_CALL`,
 /// `INIT_STATIC_METHOD_CALL`), now that pass 4 knows whether the result is
 /// used: `DO_UCALL`, or `DO_FCALL_BY_NAME` for a deprecated method or a
-/// `#[\NoDiscard]` one whose result is dropped.
-fn user_call_op(lines: &mut [ZLine], init: usize, call_idx: usize, known: &Known) -> bool {
+/// `#[\NoDiscard]` one whose result is dropped. The call's result has the
+/// method's declared type, and `callee` is its [`ZLine::callee`].
+fn user_call_op(
+    lines: &mut [ZLine],
+    init: usize,
+    call_idx: usize,
+    known: &Known,
+    callee: Option<usize>,
+) -> bool {
     if !matches!(
         lines[call_idx].op,
         "DO_FCALL" | "DO_FCALL_BY_NAME" | "DO_UCALL"
@@ -1476,11 +1501,13 @@ fn user_call_op(lines: &mut [ZLine], init: usize, call_idx: usize, known: &Known
     } else {
         "DO_UCALL"
     };
-    if lines[call_idx].op == op {
+    let l = &mut lines[call_idx];
+    if l.op == op && l.ret == Some(known.ret) && l.callee == callee {
         return false;
     }
-    lines[call_idx].op = op;
-    lines[call_idx].ret = Some(known.ret);
+    l.op = op;
+    l.ret = Some(known.ret);
+    l.callee = callee;
     true
 }
 
@@ -1932,8 +1959,25 @@ fn drop_cond_line(cond: Z, cond_var: bool) -> ZLine {
     }
 }
 
+/// `JMP L, L: RETURN` to the `RETURN` itself (`zend_optimizer_pass3`, and
+/// the block pass's `zend_jmp_optimization`), unless the op array has a
+/// `finally` (`ZEND_ACC_HAS_FINALLY_BLOCK`), which a `RETURN` would skip.
+fn jmp_to_return(lines: &mut [ZLine], i: usize, target: usize, has_finally: bool) -> bool {
+    if has_finally
+        || !lines
+            .get(target)
+            .is_some_and(|l| matches!(l.op, "RETURN" | "RETURN_BY_REF" | "GENERATOR_RETURN"))
+    {
+        return false;
+    }
+    let pre = std::mem::take(&mut lines[i].pre);
+    lines[i] = lines[target].clone();
+    lines[i].pre = pre;
+    true
+}
+
 /// Pass 3: Jump threading & redundant jump elimination.
-fn pass3_jumps(lines: &mut [ZLine]) -> bool {
+fn pass3_jumps(lines: &mut [ZLine], has_finally: bool) -> bool {
     let mut changed = false;
     let len = lines.len();
     for i in 0..len {
@@ -1944,6 +1988,8 @@ fn pass3_jumps(lines: &mut [ZLine]) -> bool {
                     let next_ip = skip_nops(lines, i + 1);
                     if resolved == next_ip {
                         lines[i] = ZLine::new("NOP");
+                        changed = true;
+                    } else if jmp_to_return(lines, i, resolved, has_finally) {
                         changed = true;
                     } else if resolved != t as usize {
                         lines[i].op1 = Z::ZLabel(u32::try_from(resolved).unwrap_or(t));
@@ -2357,6 +2403,20 @@ fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                 }
             }
         }
+        // `MAKE_NOP(src)`: a source each use of which took its constant.
+        let uses = count_tmp_uses(lines);
+        for l in lines.iter_mut() {
+            if l.op == "QM_ASSIGN" && matches!(l.op1, Z::Const(_)) {
+                if let Some(t) = l.res.tmp() {
+                    if const_tmps.contains_key(&t) && !uses.contains_key(&t) {
+                        let pre = std::mem::take(&mut l.pre);
+                        *l = ZLine::new("NOP");
+                        l.pre = pre;
+                        changed = true;
+                    }
+                }
+            }
+        }
     }
 
     // 1b. Basic block CFG jump & constant-branch cleanup (also needed when only
@@ -2420,6 +2480,10 @@ fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                         && matches!(lines[resolved].op1, Z::ZLabel(t2) if t2 as usize == resolved)
                     {
                         lines[i].op1 = Z::ZLabel(u32::try_from(i).unwrap_or(t));
+                        changed = true;
+                    } else if resolved != next_ip
+                        && jmp_to_return(lines, i, resolved, ctx.has_finally)
+                    {
                         changed = true;
                     } else if resolved != t as usize {
                         lines[i].op1 = Z::ZLabel(u32::try_from(resolved).unwrap_or(t));

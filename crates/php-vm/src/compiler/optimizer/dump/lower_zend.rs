@@ -62,6 +62,15 @@ pub(crate) struct Resolver<'a> {
     pub ambiguous: Vec<Vec<u8>>,
     /// The dumped op arrays' functions, by dumped index.
     pub funcs: Vec<Rc<UserFunction>>,
+    /// The return type `zend_ssa_inference` gave each op array analysed so
+    /// far (`func_info->return_info`), by dumped index: what a call to it
+    /// from an op array analysed later returns (`zend_get_func_info`; the
+    /// order of the op arrays matters, as php-src notes).
+    pub inferred_ret: std::cell::RefCell<HashMap<usize, u32>>,
+    /// The range of what each op array the SSA dump analysed so far returns,
+    /// where it has one (`return_info.has_range`): minimum, maximum,
+    /// underflow, overflow.
+    pub inferred_range: std::cell::RefCell<HashMap<usize, (i64, i64, bool, bool)>>,
 }
 
 /// Class specifier for compile-time class constant resolution.
@@ -246,8 +255,18 @@ impl Resolver<'_> {
         })
     }
 
-    pub(crate) fn method_ret_pub(&self, class_lc: &[u8], method_lc: &[u8]) -> Option<u32> {
-        self.method(class_lc, method_lc).map(|(k, _, _)| k.ret)
+    /// A method called on `$this` in a method of class `class_lc`
+    /// (`zend_optimizer_get_called_func`): its declared result type, and
+    /// its dumped index unless it is a prototype a child may override (not
+    /// private, not final, in a class that is not final).
+    pub(crate) fn this_method_pub(
+        &self,
+        class_lc: &[u8],
+        method_lc: &[u8],
+    ) -> Option<(u32, Option<usize>)> {
+        let (k, mf, cf) = self.method(class_lc, method_lc)?;
+        let proto = is_prototype(mf, cf);
+        Some((prototype_ret(k.ret, proto), k.user.filter(|_| !proto)))
     }
 
     pub(crate) fn method_inline_pub(
@@ -284,6 +303,23 @@ impl Resolver<'_> {
             m.flags,
             decl.flags,
         ))
+    }
+}
+
+/// `zend_optimizer_get_called_func`'s `is_prototype` for a method with
+/// flags `mf` of a class with flags `cf`: one a child may override.
+pub(crate) fn is_prototype(mf: u32, cf: u32) -> bool {
+    mf & (crate::func::flags::PRIVATE | crate::func::flags::FINAL) == 0
+        && cf & crate::class::cflags::FINAL == 0
+}
+
+/// `zend_get_func_info` of a call to a method's prototype: an override may
+/// return by reference, so a result that is anything at all may be one.
+pub(crate) fn prototype_ret(ret: u32, proto: bool) -> u32 {
+    if proto && ret & !super::passes::ty::REF != 0 {
+        ret | super::passes::ty::REF
+    } else {
+        ret
     }
 }
 
@@ -621,6 +657,8 @@ pub(crate) fn lower_zend(
 struct PendingCall {
     /// Known return type mask for `DO_*CALL`.
     ret: Option<u32>,
+    /// The callee's dumped index ([`ZLine::callee`]).
+    callee: Option<usize>,
 }
 
 struct LowerZend<'a> {
@@ -928,11 +966,13 @@ impl<'a> LowerZend<'a> {
                 line.ext = format!(" {n}");
                 line.op1 = Z::Num(0);
                 let mut ret = None;
+                let mut callee = None;
                 let stack = if let Z::Const(v) = &line.op2 {
                     if let Some(s) = v.as_str() {
                         let lc = s.as_bytes().to_ascii_lowercase();
                         if let Some(k) = self.res.function_pub(&lc, o.lineno) {
                             ret = Some(k.ret);
+                            callee = k.user;
                             match k.user {
                                 Some(u) => StackOf::User(u, n),
                                 None => StackOf::Internal(n),
@@ -947,23 +987,32 @@ impl<'a> LowerZend<'a> {
                     StackOf::Internal(n)
                 };
                 line.stack = Some(stack);
-                self.calls.push(PendingCall { ret });
+                self.calls.push(PendingCall { ret, callee });
             }
             op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => {
                 let n = o.extended_value & 0x7fff_ffff;
                 line.ext = format!(" {n}");
-                self.calls.push(PendingCall { ret: None });
+                self.calls.push(PendingCall {
+                    ret: None,
+                    callee: None,
+                });
             }
             op::INIT_DYNAMIC_CALL => {
                 let n = o.extended_value & 0x7fff_ffff;
                 line.ext = format!(" {n}");
-                self.calls.push(PendingCall { ret: None });
+                self.calls.push(PendingCall {
+                    ret: None,
+                    callee: None,
+                });
             }
             op::INIT_USER_CALL => {
                 let n = o.extended_value;
                 line.ext = format!(" {n}");
                 line.op1 = Z::Num(o.op1);
-                self.calls.push(PendingCall { ret: None });
+                self.calls.push(PendingCall {
+                    ret: None,
+                    callee: None,
+                });
             }
             op::INIT_METHOD_CALL => {
                 let n = o.extended_value & 0x7fff_ffff;
@@ -971,19 +1020,21 @@ impl<'a> LowerZend<'a> {
                 if o.op1_type == IS_UNUSED {
                     line.op1 = Z::Text("THIS".to_string());
                 }
-                let ret = if o.op1_type == IS_UNUSED {
+                let (ret, callee) = if o.op1_type == IS_UNUSED && !self.func.is_closure() {
                     if let (Some(sc), Z::Const(v)) = (&self.scope, &line.op2) {
-                        v.as_str().and_then(|m| {
-                            let mlc = m.as_bytes().to_ascii_lowercase();
-                            self.res.method_ret_pub(sc, &mlc)
-                        })
+                        v.as_str()
+                            .and_then(|m| {
+                                let mlc = m.as_bytes().to_ascii_lowercase();
+                                self.res.this_method_pub(sc, &mlc)
+                            })
+                            .map_or((None, None), |(r, c)| (Some(r), c))
                     } else {
-                        None
+                        (None, None)
                     }
                 } else {
-                    None
+                    (None, None)
                 };
-                self.calls.push(PendingCall { ret });
+                self.calls.push(PendingCall { ret, callee });
             }
             op::INIT_STATIC_METHOD_CALL => {
                 let n = o.extended_value & 0x7fff_ffff;
@@ -991,12 +1042,18 @@ impl<'a> LowerZend<'a> {
                 if o.op1_type == IS_UNUSED {
                     line.op1 = Z::Text(class_fetch_flags(o.op1).trim().to_string());
                 }
-                self.calls.push(PendingCall { ret: None });
+                self.calls.push(PendingCall {
+                    ret: None,
+                    callee: None,
+                });
             }
             op::INIT_PARENT_PROPERTY_HOOK_CALL => {
                 let n = o.extended_value;
                 line.ext = format!(" {n}");
-                self.calls.push(PendingCall { ret: None });
+                self.calls.push(PendingCall {
+                    ret: None,
+                    callee: None,
+                });
             }
             op::NEW => {
                 let n = o.extended_value;
@@ -1005,11 +1062,15 @@ impl<'a> LowerZend<'a> {
                     let flags = o.op1 | ZEND_FETCH_CLASS_EXCEPTION;
                     line.op1 = Z::Text(class_fetch_flags(flags).trim().to_string());
                 }
-                self.calls.push(PendingCall { ret: None });
+                self.calls.push(PendingCall {
+                    ret: None,
+                    callee: None,
+                });
             }
             op::DO_FCALL | op::DO_ICALL | op::DO_UCALL | op::DO_FCALL_BY_NAME => {
                 if let Some(c) = self.calls.pop() {
                     line.ret = c.ret;
+                    line.callee = c.callee;
                 }
             }
             op::CALLABLE_CONVERT => {

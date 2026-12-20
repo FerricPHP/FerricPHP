@@ -310,8 +310,8 @@ pub fn dump_unit_dfa(
     }
     let entries = collect(unit);
     let res = resolver(unit, &entries, functions, internal, level);
-    for e in &entries {
-        dump_entry(&mut out, e, &res, debug, main_line_end);
+    for (idx, e) in entries.iter().enumerate() {
+        dump_entry(&mut out, idx, e, &res, debug, main_line_end);
     }
     out
 }
@@ -360,12 +360,21 @@ pub(super) fn resolver<'a>(
         bound: super::lower_zend::early_bound_classes_zend(&unit.main),
         ambiguous,
         funcs: entries.iter().map(|e| e.func.clone()).collect(),
+        inferred_ret: std::cell::RefCell::default(),
+        inferred_range: std::cell::RefCell::default(),
     }
 }
 
 /// `zend_dfa_analyze_op_array` and the dumps of `zend_dfa_optimize_op_array`
 /// for one op array.
-fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main_line_end: u32) {
+fn dump_entry(
+    out: &mut Vec<u8>,
+    idx: usize,
+    e: &Entry,
+    res: &Resolver<'_>,
+    debug: i64,
+    main_line_end: u32,
+) {
     let Lowered { mut lines, first_z } =
         super::lower_zend::lower_zend(&e.func, e.scope.clone(), &e.dyn_defs, res);
     passes::resolve_labels(&mut lines, &first_z);
@@ -376,7 +385,7 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
         .zend
         .get()
         .is_some_and(|z| !z.try_catch.is_empty());
-    if has_try || !passes::dfa_allowed(&lines) {
+    if has_try || passes::indirect_var_access(&lines) {
         return;
     }
     let zctx = super::zopt::ZOptCtx {
@@ -387,11 +396,22 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
         res,
         try_targets: Vec::new(),
         has_try: false,
+        has_finally: false,
     };
+    // The op array as the DFA pass gets it, and as it leaves it (the after
+    // optimizer dump's passes on the same lines, each kept at its index).
+    let mut pre_raw = lines.clone();
+    super::zopt::optimize_zlines_before_dfa(&mut pre_raw, &zctx);
+    super::apply_callee_returns(&mut pre_raw, res);
     super::zopt::optimize_zlines(&mut lines, &zctx);
-    let shape = shape_of(e);
+    let shape = shape_of(e, res.level);
+    super::apply_callee_returns(&mut lines, res);
     let types = passes::infer(&lines, &shape);
-    let pre_raw = lines.clone();
+    super::record_return_info(idx, e, &lines, &types, res);
+    // (Not dumped: a generator.)
+    if !passes::dfa_allowed(&lines) {
+        return;
+    }
     if res.level & PASS_6 != 0 && !e.is_main {
         passes::dfa(&mut lines, &types, &shape);
     }
@@ -401,7 +421,8 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
     let post_kept = kept(&lines[..]);
     let (mut pre, _) = passes::remove_nops(pre_raw);
     let (mut post, _) = passes::remove_nops(lines);
-    let tmps = number(&mut pre, &mut post);
+    let compiled_t = e.func.code.zend.get().map_or(0, |z| z.t);
+    let tmps = number(&mut pre, &mut post, compiled_t);
     let ncv = super::cv_names_of(&e.func).len();
     let f = Func {
         e,
@@ -430,6 +451,13 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
         count: next,
     };
     let an = analyze(&f, &pre, &pre_cfg, &pre_ssa);
+    // For the calls of the op arrays analysed after this one.
+    if an.ret.3 && !e.is_main {
+        let r = an.ret.2;
+        res.inferred_range
+            .borrow_mut()
+            .insert(idx, (r.min, r.max, r.underflow, r.overflow));
+    }
     if debug & DUMP_BEFORE_DFA_PASS != 0 {
         write_op_array(
             out,
@@ -463,7 +491,7 @@ fn dump_entry(out: &mut Vec<u8>, e: &Entry, res: &Resolver<'_>, debug: i64, main
 }
 
 /// The [`passes::FuncShape`] of `e` (as `finish` builds it).
-fn shape_of(e: &Entry) -> passes::FuncShape {
+fn shape_of(e: &Entry, level: u32) -> passes::FuncShape {
     passes::FuncShape {
         is_main: e.is_main,
         ncv: super::cv_names_of(&e.func).len(),
@@ -485,15 +513,17 @@ fn shape_of(e: &Entry) -> passes::FuncShape {
             false
         }),
         scope: e.scope.clone(),
+        overloading: level & passes::IGNORE_OVERLOADING == 0,
     }
 }
 
 /// Gives the temporaries of both forms the numbers `zend_compile` gave them
-/// (pass 9 has not run yet) and marks `IS_VAR` operands; returns
+/// (pass 9 compacts them only after the DFA pass:
+/// [`passes::compiled_tmps`]) and marks `IS_VAR` operands; returns
 /// `op_array->T`.
-fn number(pre: &mut [ZLine], post: &mut [ZLine]) -> u32 {
+fn number(pre: &mut [ZLine], post: &mut [ZLine], compiled_t: u32) -> u32 {
     let mut numbered = pre.to_vec();
-    let tmps = passes::number_tmps(&mut numbered);
+    let tmps = passes::compiled_tmps(&mut numbered, compiled_t);
     let mut map: HashMap<u32, u32> = HashMap::new();
     for (a, b) in pre.iter().zip(&numbered) {
         for (x, y) in [(&a.res, &b.res), (&a.op1, &b.op1), (&a.op2, &b.op2)] {
@@ -1253,8 +1283,8 @@ fn remap(
 /// The analysis results.
 struct Analysis {
     vars: Vec<Info>,
-    /// `func_info->return_info`: type, class and range.
-    ret: (u32, Option<Ce>, Range),
+    /// `func_info->return_info`: type, class, range and `has_range`.
+    ret: (u32, Option<Ce>, Range, bool),
 }
 
 /// `zend_ssa_is_no_val_use`.
@@ -1842,6 +1872,16 @@ fn propagate_range(
     match l.op {
         "ADD" | "SUB" | "MUL" | "MOD" | "BW_OR" | "BW_AND" if op.result_def == v => {
             binary_range(l.op, r1()?, r2()?)
+        }
+        // A user function's, analysed before (not a prototype's).
+        "DO_FCALL" | "DO_ICALL" | "DO_UCALL" | "DO_FCALL_BY_NAME" if op.result_def == v => {
+            let (min, max, underflow, overflow) = *f.res.inferred_range.borrow().get(&l.callee?)?;
+            Some(Range {
+                min,
+                max,
+                underflow,
+                overflow,
+            })
         }
         "ASSIGN_OP" if op.op1_def == v || op.result_def == v => {
             let name = assign_op_name(&l.ext).filter(|n| *n != "CONCAT" && *n != "POW")?;
@@ -2478,7 +2518,7 @@ fn op_type(
     let is_result = op.result_def == vv;
     let level = f.res.level;
     match l.op {
-        "RECV" | "RECV_INIT" if is_result => {
+        "RECV" | "RECV_INIT" | "RECV_VARIADIC" if is_result => {
             let Z::Num(n) = l.op1 else {
                 return (t::UNKNOWN, None);
             };
@@ -2491,6 +2531,17 @@ fn op_type(
             let (mut ty, mut ce) = convert_type(f.res, p.ty.as_ref());
             if p.by_ref {
                 ty |= t::REF;
+                ce = None;
+            }
+            // The extra arguments' array: any key, each element the
+            // parameter's type.
+            if l.op == "RECV_VARIADIC" {
+                let elem = if ty & t::REF != 0 {
+                    t::OF_ANY | t::OF_REF
+                } else {
+                    (ty & t::ANY) << t::OF_SHIFT
+                };
+                ty = t::ARRAY | t::KEY_ANY | elem;
                 ce = None;
             }
             (ty, ce)
@@ -2642,6 +2693,15 @@ fn op_type(
             };
             (ty, None)
         }
+        "ROPE_INIT" | "ROPE_ADD" | "ROPE_END" if is_result => (t::STRING, None),
+        // (It may take references into the array.)
+        "SEND_UNPACK" if op.op1_def == vv => {
+            let mut ty = t1;
+            if t1 & t::ARRAY != 0 && t1 & t::OF_ANY != 0 {
+                ty |= t::OF_ANY | t::OF_REF;
+            }
+            (ty, None)
+        }
         "FETCH_OBJ_R" | "FETCH_OBJ_IS" if is_result => {
             let this = matches!(&l.op1, Z::Text(s) if s == "THIS");
             let mut ty = 0;
@@ -2688,7 +2748,7 @@ fn return_info(
     cfg: &Cfg,
     ssa: &Ssa,
     vars: &[Info],
-) -> (u32, Option<Ce>, Range) {
+) -> (u32, Option<Ce>, Range, bool) {
     if f.e.func.is_generator() {
         return (
             t::OBJECT,
@@ -2697,6 +2757,7 @@ fn return_info(
                 instanceof: false,
             }),
             Range::new(0, 0),
+            false,
         );
     }
     let mut tmp = 0;
@@ -2800,7 +2861,9 @@ fn return_info(
         }
         None => ((t::UNKNOWN | t::REF) & tmp, ce_state.flatten()),
     };
-    (ty, ce, range)
+    // (Not set, `-1`, with a declared return type: the one-bit field's 1.)
+    let has_range = has_range.unwrap_or(f.e.func.return_type.is_some());
+    (ty, ce, range, has_range)
 }
 
 /// `zend_dump_type_info` (without reference counting).
@@ -3260,7 +3323,7 @@ fn write_op_array(
         (e.func.line_start, e.func.line_end)
     };
     out.extend_from_slice(format!(":{start}-{end}\n     ; return ").as_bytes());
-    let (rt, rce, rr) = &an.ret;
+    let (rt, rce, rr, _) = &an.ret;
     write_type(out, *rt, rce.as_ref());
     write_range(out, rr);
     out.push(b'\n');
