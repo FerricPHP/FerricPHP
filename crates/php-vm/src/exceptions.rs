@@ -277,7 +277,9 @@ impl Vm {
         };
         let ignore_args = self.ini.get_bool("zend.exception_ignore_args");
         let trace = self.backtrace(false, ignore_args, false, 0);
-        set_base_prop(o, "file", Value::Str(file));
+        // `ZVAL_STRING(&tmp, zend_get_executed_filename())`: a new string
+        // with the script's name, not the script's own.
+        set_base_prop(o, "file", Value::Str(ZStr::from(file.as_bytes())));
         set_base_prop(o, "line", Value::Int(i64::from(line)));
         set_base_prop(o, "trace", Value::Array(trace));
         Ok(())
