@@ -491,7 +491,7 @@ $x = "a";
 ini_set("precision", 3);
 echo 1.23456 . "|", $x . 1.23456, "|", 2.5 . $x, "|", 1.23456, "\n";
 var_dump(1.23456 == "1.23", sprintf("%s|%d", 1.23456, 3.9), ~"ab" === "\x9e\x9d", ~1.0, -"5");
-$o = new stdClass; $o->{1.23456} = 1; var_dump(array_keys((array)$o));
+$o = new stdClass; $o->{1.23456} = 1; var_dump($o);
 var_dump($x . NAN);
 gc_collect_cycles();
 $p = [1] == [1]; $q = [1, 2] <=> [1]; $r = [1] + [2];
@@ -502,6 +502,6 @@ var_dump(gc_status()['roots']);
          \nWarning: unexpected NAN value was coerced to string in t.php on line 10\n\
          start\nNANx\nbool(false)\n1.23456|a1.23456|2.5a|1.23\nbool(false)\n\
          string(9) \"1.23456|3\"\nbool(true)\nint(-2)\nint(-5)\n\
-         array(1) {\n  [0]=>\n  string(7) \"1.23456\"\n}\nstring(4) \"aNAN\"\nint(0)\n"
+         object(stdClass)#1 (1) {\n  [\"1.23456\"]=>\n  int(1)\n}\nstring(4) \"aNAN\"\nint(0)\n"
     );
 }
