@@ -67,10 +67,19 @@ pub(crate) fn mpz_of(o: &Obj) -> Option<Mpz> {
     internal_ref::<GmpState, _>(o, |s| s.0.clone())
 }
 
+thread_local! {
+    /// The `GMP` class, resolved when the extension registers (a built-in
+    /// class lives as long as the class table): every result object is one,
+    /// and looking it up by name cost more than making the number.
+    static GMP_CLASS: std::cell::RefCell<Option<std::rc::Rc<php_vm::class::Class>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Wraps `m` in a new `GMP` object with `GmpState` stored inline in a single
 /// `NativeBlock<GmpState>` allocation (no `ObjectExtra`, no `Box<dyn Any>`).
 pub(crate) fn new_gmp(vm: &mut Vm, m: Mpz) -> VmResult<Value> {
-    let Some(class) = vm.find_class(b"GMP") else {
+    let cached = GMP_CLASS.with(|c| c.borrow().clone());
+    let Some(class) = cached.or_else(|| vm.find_class(b"GMP")) else {
         return Err(vm.throw("Error", "Class \"GMP\" not found"));
     };
     let o = php_vm::object::new_native_object(class, GmpState(m), false);
@@ -207,6 +216,8 @@ impl Extension for Gmp {
         }
         m.constant("GMP_VERSION", Value::from(gmp::GMP_VERSION));
         class::register(m);
+        let gmp_class = m.vm().find_class(b"GMP");
+        GMP_CLASS.with(|c| *c.borrow_mut() = gmp_class);
         funcs::register(m);
         m.on_request_shutdown(funcs::reset_random);
     }

@@ -337,8 +337,9 @@ fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPla
     let utf = re.is_utf();
     let names = (re.name_count() != 0).then(|| re.group_names());
     let mut over = false;
+    let fits = memory::match_fits_cheaply(re, subject.len());
     let found = php_pcre::match_first(re, cfg, subject.as_bytes(), true, |m| {
-        if memory::try_check(memory::match_size(&m, re, 0)) {
+        if fits || memory::try_check(memory::match_size(&m, re, 0)) {
             Some(match names {
                 Some(names) => named_subpats_table(m, names, utf),
                 None => unnamed_subpats_table(m, num_subpats, 0, utf),
