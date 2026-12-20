@@ -414,9 +414,39 @@ thread_local! {
     static RELEASE_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Set with any of the flags a call's return tests (pending
+    /// destructors, deferred release work, a collection wanted): one load
+    /// for the common answer, nothing to do. It may stay set after they
+    /// are cleared; [`refresh_attention`] recomputes it.
+    static ATTENTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Raises [`attention`] (with one of the flags it summarises).
+#[inline]
+pub(crate) fn raise_attention() {
+    ATTENTION.with(|a| a.set(true));
+}
+
+/// Whether one of the flags [`raise_attention`] summarises may be set.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one load on every call's return
+pub(crate) fn attention() -> bool {
+    ATTENTION.with(std::cell::Cell::get)
+}
+
+/// [`attention`] recomputed from the flags it summarises.
+pub(crate) fn refresh_attention() {
+    let on = crate::object::has_pending_destructors()
+        || release_pending()
+        || crate::gc::wants_run();
+    ATTENTION.with(|a| a.set(on));
+}
+
 /// Flags deferred release work for the next release point on C's ops (and
 /// requests an interrupt for the old ops' safe point).
 pub fn request_release() {
+    raise_attention();
     RELEASE_PENDING.with(|r| r.set(true));
     request_interrupt();
 }

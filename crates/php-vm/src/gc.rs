@@ -1228,6 +1228,7 @@ fn run_due(s: &mut GcState) {
     s.due = true;
     freeze(s);
     WANT_RUN.with(|w| w.set(true));
+    crate::interrupt::raise_attention();
     crate::interrupt::raise_safe_point();
 }
 
@@ -1349,6 +1350,7 @@ pub(crate) fn hold_due_run() -> bool {
 pub(crate) fn release_due_run(was_due: bool) {
     if was_due {
         WANT_RUN.with(|w| w.set(true));
+        crate::interrupt::raise_attention();
         crate::interrupt::raise_safe_point();
     }
 }

@@ -17495,10 +17495,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
 /// pending destructors' tests, without the release flag's reset).
 #[inline(always)]
 fn icall_attention() -> bool {
-    crate::object::has_pending_destructors()
-        || php_memlimit::is_pending()
-        || crate::interrupt::release_pending()
-        || crate::gc::wants_run()
+    crate::interrupt::attention() || php_memlimit::is_pending()
 }
 
 /// After a builtin call that left something to do: the pending
@@ -17525,7 +17522,9 @@ unsafe fn icall_after_slow(vm: &mut Vm, ret: *mut Value, used: bool) -> VmResult
             ptr::drop_in_place(ret);
         }
     }
-    poll_oom(vm)
+    let r = poll_oom(vm);
+    crate::interrupt::refresh_attention();
+    r
 }
 
 /// `ZEND_DO_ICALL` through the generic builtin protocol
@@ -26052,7 +26051,9 @@ unsafe fn flf_quick<const N: u8>(
 #[inline(never)]
 fn flf_after_slow(vm: &mut Vm) -> VmResult<()> {
     vm.check_interrupt()?;
-    poll_oom(vm)
+    let r = poll_oom(vm);
+    crate::interrupt::refresh_attention();
+    r
 }
 
 /// The frameless call's copy path: the operands' values copied onto the
