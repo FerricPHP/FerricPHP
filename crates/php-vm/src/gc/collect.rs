@@ -568,7 +568,7 @@ fn clear_object(d: &ObjectData, trash: &mut Vec<Value>, states: &mut Vec<Box<dyn
     }
     if let Ok(mut dynamic) = d.dynamic.try_borrow_mut() {
         if let Some(t) = dynamic.take() {
-            trash.push(Value::Array(php_runtime::ZArray::from_table(*t)));
+            trash.push(Value::Array(t));
         }
     }
     if let Some(extra) = d.extra() {

@@ -105,6 +105,7 @@ impl sa::ArrayContext for Vm {
         let Some(t) = dynamic.as_mut() else {
             return Ok(None);
         };
+        let t = t.make_mut();
         let lookup = match key.kind() {
             KeyRef::Int(i) if t.get(key).is_none() => ArrayKey::Str(ZStr::from(i.to_string())),
             _ => key.clone(),

@@ -7238,6 +7238,36 @@ impl ZArray {
         }
     }
 
+    /// `zend_symtable_to_proptable` as `convert_to_object` uses it: an
+    /// array whose keys are all strings becomes the object's property table
+    /// itself (`GC_ADDREF`), an immutable one a copy of it
+    /// (`zend_array_dup`); a list, or an array with an integer key, is
+    /// converted into a new table, the integer keys becoming strings and a
+    /// reference only the array holds its value.
+    #[must_use]
+    pub fn symtable_to_proptable(&self) -> ZArray {
+        let t = self.table();
+        if !t.is_packed_initialized() && t.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
+            return if self.is_uncounted() {
+                ZArray::from_table(t.clone())
+            } else {
+                self.clone()
+            };
+        }
+        let mut out = HashTable::with_capacity_mixed(t.len());
+        for (k, v) in t {
+            let v = match v.kind() {
+                Kind::Reference(r) if r.refcount() == 1 => r.get(),
+                _ => v.clone(),
+            };
+            match k.kind() {
+                KeyRef::Int(i) => out.insert_str_raw(ZStr::from_long(*i), v),
+                KeyRef::Str(s) => out.insert_str_raw(s.clone(), v),
+            };
+        }
+        ZArray::from_table(out)
+    }
+
     /// `GC_REFCOUNT`; 2 for uncounted (empty or immutable) arrays, which are
     /// never written in place.
     #[inline]

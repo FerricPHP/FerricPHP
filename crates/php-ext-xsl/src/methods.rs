@@ -332,7 +332,7 @@ fn clone_object(vm: &mut Vm, o: &Obj) -> VmResult<Obj> {
         for (slot, v) in dst.slots.borrow_mut().iter_mut().zip(slots) {
             *slot = v;
         }
-        let dynamic = src.dynamic.borrow().clone();
+        let dynamic = php_vm::object::dup_dynamic(src.dynamic.borrow().as_ref());
         *dst.dynamic.borrow_mut() = dynamic;
     }
     if let Some(f) = cls.hooks.as_ref().and_then(|h| h.clone) {

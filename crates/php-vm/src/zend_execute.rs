@@ -9808,6 +9808,8 @@ unsafe fn prop_cache_write_dyn(
             let Some(table) = table.as_mut() else {
                 return Err(value);
             };
+            // (A shared table is copied before the write.)
+            let table = table.make_mut();
             let found = match u32::try_from(dyn_decode(word)) {
                 Ok(pos) => table.entry_at_str_mut(pos, name),
                 Err(_) => None,

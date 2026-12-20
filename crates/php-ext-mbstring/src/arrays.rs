@@ -539,13 +539,13 @@ impl VarConverter {
                         .dynamic
                         .borrow_mut()
                         .as_mut()
-                        .and_then(|t| t.get_mut(&k).map(php_runtime::Slot::take))
+                        .and_then(|t| t.make_mut().get_mut(&k).map(php_runtime::Slot::take))
                     else {
                         continue;
                     };
                     let res = self.slot(vm, arg_num, &mut e);
                     if let Some(t) = d.dynamic.borrow_mut().as_mut() {
-                        if let Some(s) = t.get_mut(&k) {
+                        if let Some(s) = t.make_mut().get_mut(&k) {
                             s.set(e);
                         }
                     }

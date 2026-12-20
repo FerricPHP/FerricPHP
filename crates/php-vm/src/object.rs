@@ -34,7 +34,7 @@
 //! same refcount — as php-src's one `zend_object *` per handle does.
 
 use crate::class::Class;
-use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpObject, Value, ZStr};
+use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpObject, Value, ZArray, ZStr};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::HashMap;
@@ -126,9 +126,13 @@ pub struct ObjectData {
     /// Declared property slots (`None` = undefined/uninitialized), stored
     /// inline after this struct (`zend_object.properties_table`).
     pub slots: Slots,
-    /// Dynamic properties (`zend_object.properties`). Boxed: most objects
-    /// have none, and an inline table added ~90 bytes to every object.
-    pub dynamic: RefCell<Option<Box<HashTable>>>,
+    /// Dynamic properties (`zend_object.properties`): an array handle, so
+    /// `get_object_vars()` and `(array)` of an object without declared
+    /// properties can return the table itself, as C does, and a write
+    /// separates it (`zend_array_dup`) while it is shared. Out of line:
+    /// most objects have none, and an inline table added ~90 bytes to
+    /// every object.
+    pub dynamic: RefCell<Option<ZArray>>,
     /// Per declared slot: explicitly unset (`IS_PROP_UNINIT` cleared, so
     /// `__get()` & co. apply). Bit `i` for slot `i < 63`; bit 63 means the
     /// flags of slots 63 and up live in [`UNSET_OVERFLOW`]. Read and written
@@ -1263,8 +1267,11 @@ fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32) {
         }
     }
     // The dynamic properties likewise (`zend_array_destroy` of the
-    // property table).
-    if let Some(table) = &dynamic {
+    // property table), when this was its last holder: a table shared
+    // with a clone or a `get_object_vars()` result only loses a count
+    // (`zend_object_dtor_dynamic_properties`' plain `GC_DELREF`), and
+    // nothing in it becomes a possible root.
+    if let Some(table) = dynamic.as_ref().filter(|t| t.refcount() == 1) {
         for val in table.values() {
             crate::gc::possible_root(val);
         }
@@ -1905,6 +1912,74 @@ pub fn set_handle_no_reuse(on: bool) {
 /// (`zobj->properties`). A declared slot that is undefined at that point
 /// sets `HASH_FLAG_HAS_EMPTY_IND` on it.
 #[inline]
+/// `zend_objects_clone_members`' copy of `zobj->properties` for a clone
+/// made by another handler (an internal class's): a table of its own when
+/// there is anything to copy (each value copied, a reference only the
+/// table held copied as its value), else none.
+#[must_use]
+pub fn dup_dynamic(src: Option<&ZArray>) -> Option<ZArray> {
+    src.filter(|t| !t.is_empty())
+        .map(|t| ZArray::from_table((**t).clone()))
+}
+
+/// `zend_objects_clone_members`' `zobj->properties` for `clone` of `d`: a
+/// class without declared properties or `__clone()`, with the standard
+/// handlers, shares the table (the "fast copy", `GC_ADDREF`); any other
+/// gets a copy ([`dup_dynamic`]).
+#[must_use]
+pub fn clone_dynamic(d: &ObjectData) -> Option<ZArray> {
+    let src = d.dynamic.borrow();
+    let cls = &d.class;
+    if cls.props.is_empty()
+        && cls.magic.clone.is_none()
+        && cls.hooks.is_none()
+        && d.extra().is_none()
+    {
+        return src.clone();
+    }
+    dup_dynamic(src.as_ref())
+}
+
+/// `zend_proptable_to_symtable(zobj->properties, false)` for an object of a
+/// class that declares no property, with the standard handlers: the
+/// object's own table, shared (`GC_ADDREF`), created empty first when the
+/// object has none and `create` is set (`rebuild_object_properties`, as
+/// `get_properties` does). `None` when the object has no table and
+/// `create` is not set, when a key is a numeric string (the conversion
+/// builds a new array), or while the table is borrowed.
+#[must_use]
+pub fn shared_property_table(d: &ObjectData, create: bool) -> Option<ZArray> {
+    let mut t = d.dynamic.try_borrow_mut().ok()?;
+    if t.is_none() {
+        if !create {
+            return None;
+        }
+        *t = Some(ZArray::init());
+    }
+    let t = t.as_ref()?;
+    let plain = t.keys().all(|k| match k.kind() {
+        php_runtime::KeyRef::Str(s) => {
+            php_runtime::numeric::handle_numeric_str(s.as_bytes()).is_none()
+        }
+        php_runtime::KeyRef::Int(_) => false,
+    });
+    plain.then(|| t.clone())
+}
+
+/// `ZEND_FE_RESET_R`/`_RW` on a plain object: a properties table shared
+/// with an array (`get_object_vars()`, `(array)`, a lazy object's
+/// snapshot) is separated first (`GC_REFCOUNT(properties) > 1`:
+/// `zend_array_dup`), so the loop walks the object's own.
+pub fn separate_dynamic(d: &ObjectData) {
+    if let Ok(mut t) = d.dynamic.try_borrow_mut() {
+        if let Some(t) = t.as_mut() {
+            if t.refcount() > 1 {
+                t.make_mut();
+            }
+        }
+    }
+}
+
 pub fn note_property_table(d: &ObjectData) {
     if d.flags.get() & oflags::PROPS_TABLE == 0 {
         build_property_table(d);

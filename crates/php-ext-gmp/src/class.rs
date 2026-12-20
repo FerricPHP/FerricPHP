@@ -354,7 +354,9 @@ fn unserialize_legacy(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         // `zend_hash_copy` into the property table (no deprecation).
         let mut dynamic = data(&o).dynamic.borrow_mut();
-        let t = dynamic.get_or_insert_with(Box::default);
+        let t = dynamic
+            .get_or_insert_with(php_runtime::ZArray::init)
+            .make_mut();
         for (k, v) in &props {
             t.insert(k.clone(), v.clone());
         }

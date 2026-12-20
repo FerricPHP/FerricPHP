@@ -73,6 +73,7 @@ mod php_cli_tests {
     mod partial_application;
     mod pfa_const_args_opt;
     mod preload_declared_classes;
+    mod property_table_sharing;
     mod release;
     mod server_client_abort;
     mod single_file_app;

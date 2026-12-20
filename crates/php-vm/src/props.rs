@@ -1503,7 +1503,7 @@ impl Vm {
                     let mut old = None;
                     let mut dynp = data.dynamic.borrow_mut();
                     let mut done = false;
-                    if let Some(slot) = dynp.as_mut().and_then(|t| t.get_str_mut(name)) {
+                    if let Some(slot) = dynp.as_mut().and_then(|t| t.make_mut().get_str_mut(name)) {
                         let cur_ty = slot.ty();
                         if cur_ty != php_runtime::ty::UNDEF && cur_ty != php_runtime::ty::REFERENCE
                         {
@@ -1543,7 +1543,9 @@ impl Vm {
                 let ret = if need_result { Some(v.clone()) } else { None };
                 let old = {
                     let mut dynp = data.dynamic.borrow_mut();
-                    let t = dynp.get_or_insert_with(Box::default);
+                    let t = dynp
+                        .get_or_insert_with(php_runtime::ZArray::init)
+                        .make_mut();
                     match t.get_mut(&key).map(|v| v.kind()) {
                         Some(Kind::Reference(r)) => Some(r.replace(v)),
                         _ => t.insert(key, v),
@@ -1658,7 +1660,9 @@ impl Vm {
         self.undefined_property_warning(o, name)?;
         let d = object::data(o);
         let mut dynp = d.dynamic.borrow_mut();
-        let t = dynp.get_or_insert_with(Box::default);
+        let t = dynp
+            .get_or_insert_with(php_runtime::ZArray::init)
+            .make_mut();
         Ok(Some(t.lookup(key).deref()))
     }
 
@@ -1674,7 +1678,8 @@ impl Vm {
     pub(crate) fn write_dynamic_prop(&mut self, o: &Obj, name: ZStr, v: Value) {
         let d = object::data(o);
         let mut dynp = d.dynamic.borrow_mut();
-        dynp.get_or_insert_with(Box::default)
+        dynp.get_or_insert_with(php_runtime::ZArray::init)
+            .make_mut()
             .insert(ArrayKey::Str(name), v);
     }
 
@@ -1729,7 +1734,9 @@ impl Vm {
             PropContainer::Dynamic(key) => {
                 let d = object::data(o);
                 let mut dynp = d.dynamic.borrow_mut();
-                let t = dynp.get_or_insert_with(Box::default);
+                let t = dynp
+                    .get_or_insert_with(php_runtime::ZArray::init)
+                    .make_mut();
                 Ok(t.lookup(key).make_ref())
             }
             PropContainer::Value(v) => match v.into_owned() {
@@ -2043,7 +2050,8 @@ impl Vm {
                 let old = d
                     .dynamic
                     .borrow_mut()
-                    .get_or_insert_with(Box::default)
+                    .get_or_insert_with(php_runtime::ZArray::init)
+                    .make_mut()
                     .insert(key, r.clone());
                 drop(old);
                 Ok(r)
@@ -2103,7 +2111,8 @@ impl Vm {
         let old = object::data(o)
             .dynamic
             .borrow_mut()
-            .get_or_insert_with(Box::default)
+            .get_or_insert_with(php_runtime::ZArray::init)
+            .make_mut()
             .insert(key, v.clone());
         drop(old);
         Ok(v)
@@ -2224,7 +2233,7 @@ impl Vm {
                 let old = {
                     let d = object::data(o);
                     let mut dynp = d.dynamic.borrow_mut();
-                    dynp.as_mut().and_then(|t| t.remove(&key))
+                    dynp.as_mut().and_then(|t| t.make_mut().remove(&key))
                 };
                 if old.is_some() {
                     object::forget_dynamic_prop_order(object::data(o), &key);
@@ -2329,7 +2338,7 @@ impl Vm {
                 let key = ArrayKey::Str(name.clone());
                 let d = object::data(o);
                 let mut dynp = d.dynamic.borrow_mut();
-                match dynp.as_mut().and_then(|t| t.get_mut(&key)) {
+                match dynp.as_mut().and_then(|t| t.make_mut().get_mut(&key)) {
                     Some(v) if v.is_array() => Ok(Some(Value::Reference(v.make_ref()))),
                     Some(v) => Ok(Some(Value::clone(v))),
                     None => {
@@ -2641,8 +2650,9 @@ impl Vm {
     pub(crate) fn array_to_object(&mut self, a: &ZArray) -> VmResult<Value> {
         let o = self.create_std_object_vm()?;
         if let Some(obj) = o.as_object() {
-            let t = a.to_proptable();
-            *object::data(obj).dynamic.borrow_mut() = Some(Box::new(t));
+            // `convert_to_object`: the array itself when its keys are all
+            // strings (`zend_symtable_to_proptable`).
+            *object::data(obj).dynamic.borrow_mut() = Some(a.symtable_to_proptable());
         }
         Ok(o)
     }
@@ -2734,9 +2744,10 @@ impl Vm {
     }
 
     /// `get_mangled_object_vars()` of an object whose class declares no
-    /// property and whose dynamic properties are plain (no reference, no
-    /// numeric-string name): the dynamic table itself, copied by
-    /// reference count. `None` (nothing changed) for any other object.
+    /// property: with the standard handlers, the object's own table,
+    /// shared (`zend_proptable_to_symtable`), built empty when it has none;
+    /// with others, a copy of plain dynamic properties (no reference, no
+    /// numeric-string name). `None` (nothing changed) for any other object.
     pub(crate) fn mangled_vars_dynamic_only(&mut self, o: &Obj) -> Option<ZArray> {
         let d = object::data(o);
         if !d.class.props.is_empty()
@@ -2745,6 +2756,9 @@ impl Vm {
         {
             std::hint::cold_path();
             return None;
+        }
+        if d.class.hooks.is_none() && d.extra().is_none() {
+            return object::shared_property_table(d, true);
         }
         let arr = match d.dynamic.borrow().as_ref() {
             None => ZArray::init(),
@@ -2787,6 +2801,21 @@ impl Vm {
         // `zend_get_properties_no_lazy_init`: no initialization here.
         if let Some(a) = self.internal_object_array(o)? {
             return Ok(a);
+        }
+        // An object with a properties table, of a class without declared
+        // properties and with the standard handlers: the table itself,
+        // shared (`zend_proptable_to_symtable`). Without a table, a new
+        // array (`zend_std_build_object_properties_array`).
+        let d = object::data(o);
+        if d.class.props.is_empty()
+            && d.class.hooks.is_none()
+            && d.extra().is_none()
+            && d.not_lazy()
+            && d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) == 0
+        {
+            if let Some(t) = object::shared_property_table(d, false) {
+                return Ok(t);
+            }
         }
         let entries = self.object_prop_entries(o, false);
         // A reference only the property holds is unwrapped
@@ -2922,7 +2951,7 @@ impl Vm {
         }
         let nd = object::data(&n);
         nd.copy_unset_flags(d);
-        nd.dynamic.borrow_mut().clone_from(&d.dynamic.borrow());
+        *nd.dynamic.borrow_mut() = object::clone_dynamic(d);
         object::copy_prop_order(d, nd);
         crate::lazy::copy_stale_slots(d, nd);
         self.clone_internal(&o, &n)?;
@@ -3003,11 +3032,7 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
     let nd = object::data(&n);
     nd.copy_unset_flags(d);
     // The dynamic properties are copied as the general path does.
-    let src = d.dynamic.borrow();
-    if src.is_some() {
-        nd.dynamic.borrow_mut().clone_from(&src);
-    }
-    drop(src);
+    *nd.dynamic.borrow_mut() = object::clone_dynamic(d);
     Some(n)
 }
 

@@ -296,6 +296,7 @@ impl Vm {
         // which freezes the declared properties' values in it; a table of
         // frozen copies is what the loop then walks.
         crate::lazy::separate_props_for_iteration(&o);
+        object::separate_dynamic(object::data(&o));
         if object::data(&o).flags.get() & object::oflags::STALE_PROPS != 0 {
             return self.frozen_props_foreach(&o, by_ref);
         }
@@ -848,6 +849,6 @@ fn nul_dynamic_prop_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
         .dynamic
         .borrow_mut()
         .as_mut()
-        .and_then(|t| t.get_mut(&ArrayKey::Str(name.clone())))
+        .and_then(|t| t.make_mut().get_mut(&ArrayKey::Str(name.clone())))
         .map(php_runtime::Slot::make_ref)
 }

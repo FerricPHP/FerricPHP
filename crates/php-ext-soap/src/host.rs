@@ -539,7 +539,7 @@ impl SoapHost for VmHost<'_> {
             return Ok(());
         }
         if let Some(t) = data(obj).dynamic.borrow_mut().as_mut() {
-            t.remove(&ArrayKey::from_bytes(name));
+            t.make_mut().remove(&ArrayKey::from_bytes(name));
         }
         Ok(())
     }

@@ -547,8 +547,19 @@ impl Graph {
         match d.dynamic.try_borrow() {
             Ok(dynamic) => {
                 if let Some(t) = dynamic.as_ref() {
-                    for v in t.values() {
-                        self.edge(v);
+                    if t.refcount() == 1 {
+                        // The object's own table: its values are the
+                        // object's edges.
+                        for v in t.values() {
+                            self.edge(v);
+                        }
+                    } else if let Some(n) = self.intern_arr(t) {
+                        // A table shared with arrays (`get_object_vars()`,
+                        // `clone`, `(object) $array`) is a node of its own,
+                        // as C's `get_gc` hands `zobj->properties` over: a
+                        // holder outside the graph keeps it, and what it
+                        // holds, alive.
+                        self.link(n);
                     }
                 }
             }

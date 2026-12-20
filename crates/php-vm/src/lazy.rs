@@ -136,7 +136,7 @@ pub(crate) fn property_table(o: &Obj, make_refs: bool) -> Vec<(ArrayKey, Option<
     }
     if make_refs {
         if let Some(table) = d.dynamic.borrow_mut().as_mut() {
-            for (key, value) in table.iter_mut() {
+            for (key, value) in table.make_mut().iter_mut() {
                 let value = Value::Reference(value.make_ref());
                 out.push((key.clone(), Some(value), None));
             }

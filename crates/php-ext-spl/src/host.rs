@@ -377,7 +377,7 @@ pub fn set_std_properties(obj: &Obj, props: &ZArray) {
     drop(slots);
     let had_dynamic = d.dynamic.borrow().is_some();
     if had_dynamic || !dynamic.is_empty() {
-        *d.dynamic.borrow_mut() = Some(Box::new(dynamic));
+        *d.dynamic.borrow_mut() = Some(php_runtime::ZArray::from_table(dynamic));
     }
     if prop_order(d).is_some() || reordered(&current, props) {
         let order = (!is_default_order(&cls, &order)).then(|| PropOrder::from_keys(order));
@@ -456,7 +456,8 @@ fn set_std_properties_checked(vm: &mut Vm, obj: &Obj, props: &ZArray) -> VmResul
         } else {
             d.dynamic
                 .borrow_mut()
-                .get_or_insert_with(Box::default)
+                .get_or_insert_with(php_runtime::ZArray::init)
+                .make_mut()
                 .insert(key.clone(), value.clone());
         }
         prepared.push((r.clone(), old));

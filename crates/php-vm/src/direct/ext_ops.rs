@@ -365,22 +365,14 @@ fn get_object_vars(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     {
         return None;
     }
+    if cls.props.is_empty() {
+        // php-src's fast copy (`!zobj->ce->default_properties_count`): the
+        // object's own table, shared, built empty when it has none.
+        object::note_property_table(d);
+        return object::shared_property_table(d, true).map(Value::Array);
+    }
     let dyn_guard = d.dynamic.try_borrow().ok()?;
     let dyn_ref = dyn_guard.as_ref().filter(|t| !t.is_empty());
-    if cls.props.is_empty() {
-        object::note_property_table(d);
-        // C's `zobj->properties`, built empty by `rebuild_object_properties`.
-        let Some(dyn_t) = dyn_ref else {
-            return Some(Value::Array(ZArray::init()));
-        };
-        if dyn_t.iter().all(|(k, v)| {
-            !v.ty_in(php_runtime::tymask::REFERENCE)
-                && matches!(k.kind(), php_runtime::KeyRef::Str(s) if php_runtime::ArrayKey::surely_str(s.as_bytes()))
-        }) {
-            return Some(Value::Array(ZArray::from_table((**dyn_t).clone())));
-        }
-        return None;
-    }
     if dyn_ref.is_some() {
         return None;
     }

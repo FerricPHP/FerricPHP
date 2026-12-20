@@ -247,6 +247,7 @@ pub(crate) fn sync_interval_props(o: &Obj) {
             // Only `from_string`/`date_string` describe such an interval;
             // drop mirrored numeric fields (PHP fills the table lazily).
             if let Some(t) = object::data(o).dynamic.borrow_mut().as_mut() {
+                let t = t.make_mut();
                 for k in &keys[..=K_DAYS] {
                     t.remove(&ArrayKey::Str(k.clone()));
                 }
@@ -308,16 +309,16 @@ fn write_numeric_table(o: &Obj, keys: &[ZStr; 11], vals: [Value; 10]) -> Result<
     let mut dynamic = d.dynamic.borrow_mut();
     match dynamic.as_mut() {
         Some(t) if t.len() == vals.len() && t.get_str(&keys[0]).is_some() => {
-            for (slot, v) in t.values_mut().zip(vals) {
+            for (slot, v) in t.make_mut().values_mut().zip(vals) {
                 slot.set(v);
             }
         }
         None => {
-            let mut t = NUMERIC_TEMPLATE.with(|t| Box::new(t.clone()));
+            let mut t = NUMERIC_TEMPLATE.with(HashTable::clone);
             for (slot, v) in t.values_mut().zip(vals) {
                 slot.set(v);
             }
-            *dynamic = Some(t);
+            *dynamic = Some(php_runtime::ZArray::from_table(t));
         }
         _ => return Err(vals),
     }
@@ -338,7 +339,10 @@ fn write_table_key(o: &Obj, key: &ZStr, v: Value) {
     }
     d.dynamic
         .borrow_mut()
-        .get_or_insert_with(|| Box::new(HashTable::with_capacity(KEY_NAMES.len())))
+        .get_or_insert_with(|| {
+            php_runtime::ZArray::from_table(HashTable::with_capacity(KEY_NAMES.len()))
+        })
+        .make_mut()
         .insert_str_raw(key.clone(), v);
 }
 
@@ -506,7 +510,7 @@ pub(crate) fn clone_raw(o: &Obj) -> Obj {
     let slots = d.slots.borrow().clone();
     let n = object::new_object(d.class.clone(), slots);
     let nd = object::data(&n);
-    nd.dynamic.borrow_mut().clone_from(&d.dynamic.borrow());
+    *nd.dynamic.borrow_mut() = object::dup_dynamic(d.dynamic.borrow().as_ref());
     nd.copy_unset_flags(d);
     copy_state(o, &n);
     n

@@ -624,20 +624,16 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Ok(Value::Array(t));
         }
     }
-    // php-src's "fast copy" (`!zobj->ce->default_properties_count`): a
-    // class with no declared property and an object with no dynamic one
-    // has nothing to filter, and the result is the empty array, built
-    // without a table.
-    if object::class_of(&o).props.is_empty()
-        && object::data(&o)
-            .dynamic
-            .borrow()
-            .as_ref()
-            .is_none_or(|t| t.is_empty())
-    {
+    // php-src's "fast copy" (`!zobj->ce->default_properties_count`): for
+    // a class with no declared property and the standard handlers, the
+    // object's own table, shared (`zend_proptable_to_symtable`), built
+    // empty when it has none; converted below when a name is numeric.
+    let cls = object::class_of(&o);
+    if cls.props.is_empty() && cls.hooks.is_none() && object::data(&o).extra().is_none() {
         crate::lazy::mark_props_built(object::data(&o));
-        // C's `zobj->properties`, built empty.
-        return Ok(Value::Array(ZArray::init()));
+        if let Some(t) = object::shared_property_table(object::data(&o), true) {
+            return Ok(Value::Array(t));
+        }
     }
     // Like php-src: the raw property table filtered by
     // `zend_check_property_access()`, except hooked properties, which are

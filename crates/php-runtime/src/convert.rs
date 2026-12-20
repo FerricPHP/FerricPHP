@@ -419,7 +419,7 @@ impl Value {
     pub fn to_object(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
         match self.kind() {
             Kind::Object(_) => Ok(self.clone()),
-            Kind::Array(a) => ctx.create_std_object(ZArray::from_table(a.to_proptable())),
+            Kind::Array(a) => ctx.create_std_object(a.symtable_to_proptable()),
             Kind::Null => ctx.create_std_object(ZArray::new()),
             Kind::Reference(r) => {
                 let v = r.get();

@@ -16,8 +16,8 @@ use crate::func::{flags, Args};
 use crate::lazy::LazyInfo;
 use crate::object::{self, oflags};
 use crate::vm::{Throw, Vm, VmResult};
-use php_runtime::{HashTable, Obj, Value, ZStr};
 use php_runtime::{Kind, Owned};
+use php_runtime::{Obj, Value, ZStr};
 use std::rc::Rc;
 
 /// `ZEND_LAZY_OBJECT_SKIP_INITIALIZATION_ON_SERIALIZE`.
@@ -143,7 +143,7 @@ fn clear_destructed(o: &Obj) {
 /// Snapshot of an object's properties for reverting a failed init.
 struct Snapshot {
     slots: Vec<Value>,
-    dynamic: Option<Box<HashTable>>,
+    dynamic: Option<php_runtime::ZArray>,
 }
 
 fn snapshot(o: &Obj) -> Snapshot {

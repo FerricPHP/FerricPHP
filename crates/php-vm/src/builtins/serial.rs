@@ -1562,7 +1562,9 @@ impl Unserializer<'_> {
                 Target::Dynamic(k) => {
                     let d = object::data(o);
                     let mut dynp = d.dynamic.borrow_mut();
-                    let t = dynp.get_or_insert_with(Box::default);
+                    let t = dynp
+                        .get_or_insert_with(php_runtime::ZArray::init)
+                        .make_mut();
                     let key = ArrayKey::Str(k.clone());
                     let old = t.get(&key).cloned();
                     t.insert(key, v);
@@ -1986,7 +1988,7 @@ impl Unwrapper {
         }
         let dynp = d.dynamic.borrow_mut().take();
         if let Some(mut t) = dynp {
-            for (_, e) in t.iter_mut() {
+            for (_, e) in t.make_mut().iter_mut() {
                 self.value(e);
             }
             *d.dynamic.borrow_mut() = Some(t);
