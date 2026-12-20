@@ -4644,3 +4644,106 @@ foreach ($hays as $i => $h) {
 "#####
     );
 }
+
+#[test]
+fn array_union_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$a = ["a" => 1, "b" => 2]; $b = ["c" => 3, "b" => 4, 0 => 5];
+var_dump($a + $b, $b + $a, $a + $a, [] + $a, $a + [], [1, 2] + [5, 6, 7]);
+$r = &$a; var_dump($r + $b);
+$c = $a; $c += $b; var_dump($c, $a);
+try { var_dump($a + 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(1 + $a); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$x = [1]; $y = &$x; $y = $y + [5, 6]; var_dump($x);
+debug_zval_dump($a + []);
+"#####),
+        r#####"array(4) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(3)
+  [0]=>
+  int(5)
+}
+array(4) {
+  ["c"]=>
+  int(3)
+  ["b"]=>
+  int(4)
+  [0]=>
+  int(5)
+  ["a"]=>
+  int(1)
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(7)
+}
+array(4) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(3)
+  [0]=>
+  int(5)
+}
+array(4) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(3)
+  [0]=>
+  int(5)
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+Unsupported operand types: array + int
+Unsupported operand types: int + array
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(6)
+}
+array(2) refcount(1){
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+"#####
+    );
+}

@@ -133,6 +133,11 @@ fn arith(
     if let Some(r) = arith_fast(op, a, b) {
         return Ok(r);
     }
+    // Two arrays not behind references: the union, with no handle of
+    // either taken first (`add_function_array`).
+    if let (BinaryOp::Add, Kind::Array(x), Kind::Array(y)) = (op, a.kind(), b.kind()) {
+        return Ok(Value::Array(array_union(x, y)));
+    }
     let (a, b) = (deref(a), deref(b));
     if let Some(r) = arith_fast(op, &a, &b) {
         return Ok(r);
