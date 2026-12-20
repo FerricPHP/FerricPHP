@@ -375,11 +375,19 @@ pub fn native_iterator(
     let Some((st, fam)) = state(host, obj)? else {
         return Ok(None);
     };
+    let aggregate = fam == Family::Array && host.instance_of(obj, "IteratorAggregate");
+    if aggregate {
+        // An `ArrayObject`: its iterator object, then that one's iterator.
+        return match crate::array::aggregate_iterator(host, obj, &st)? {
+            Some(it) => crate::iter::get_own_iterator_unhandled(host, &it, by_ref).map(Some),
+            None => Ok(None),
+        };
+    }
     // User iterator methods and `ArrayObject`'s configured iterator class
     // require method dispatch (`zend_implement_iterator` / aggregate).
     let method_dispatch = match fam {
         Family::Fixed | Family::Storage => host.has_user_method(obj, "getIterator"),
-        Family::Array if host.instance_of(obj, "IteratorAggregate") => true,
+        Family::Array if aggregate => true,
         _ => ["rewind", "valid", "key", "current", "next"]
             .iter()
             .any(|m| host.has_user_method(obj, m)),

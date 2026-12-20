@@ -1162,6 +1162,42 @@ fn class_arg(host: &mut dyn SplHost, a: &Args<'_>, i: usize) -> RtResult<ZStr> {
 
 /// Methods of `ArrayObject`, `ArrayIterator` and `RecursiveArrayIterator`.
 #[allow(clippy::too_many_lines)]
+/// `ArrayObject::getIterator()`: a new object of the configured iterator
+/// class iterating `this`.
+fn new_iterator(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtResult<Obj> {
+    let (flags, ic) = st.array(|s| (s.flags, s.iterator_class.clone()))?;
+    let it = host.create_object(&ic)?;
+    let ist = state_of(host, &it)?;
+    let this_val = Value::Object(this.clone());
+    ist.array(|s| {
+        s.flags = (flags & CLONE_MASK) | USE_OTHER;
+        s.array = this_val;
+        s.iterator_class = ic;
+    })?;
+    Ok(it)
+}
+
+/// `foreach` over an `ArrayObject` whose `getIterator()` is its own and
+/// whose iterator class is `ArrayIterator` or `RecursiveArrayIterator`:
+/// the iterator object `getIterator()` would return, made without the
+/// method call (nothing observable happens in it for these classes, which
+/// cannot fail to be created). `None` for anything else.
+pub(crate) fn aggregate_iterator(
+    host: &mut dyn SplHost,
+    this: &Obj,
+    st: &Rc<SplObject>,
+) -> RtResult<Option<Obj>> {
+    let plain = st.array(|s| {
+        let ic = s.iterator_class.as_bytes();
+        ic.eq_ignore_ascii_case(b"ArrayIterator")
+            || ic.eq_ignore_ascii_case(b"RecursiveArrayIterator")
+    })?;
+    if !plain || host.has_user_method(this, "getIterator") {
+        return Ok(None);
+    }
+    new_iterator(host, this, st).map(Some)
+}
+
 pub(crate) fn call(
     host: &mut dyn SplHost,
     class: &'static str,
@@ -1340,16 +1376,7 @@ pub(crate) fn call(
             }
             "getiterator" => {
                 Args::none(func, args)?;
-                let (flags, ic) = st.array(|s| (s.flags, s.iterator_class.clone()))?;
-                let it = host.create_object(&ic)?;
-                let ist = state_of(host, &it)?;
-                let this_val = Value::Object(this.clone());
-                ist.array(|s| {
-                    s.flags = (flags & CLONE_MASK) | USE_OTHER;
-                    s.array = this_val;
-                    s.iterator_class = ic;
-                })?;
-                Ok(Value::Object(it))
+                new_iterator(host, this, &st).map(Value::Object)
             }
             "exchangearray" => {
                 let a = Args::new(func, args, &["array"], 1, Some(1))?;

@@ -1482,3 +1482,63 @@ bool(false)
 "#####
     );
 }
+
+/// `foreach` over `ArrayObject`s (the iterator object made without the
+/// `getIterator()` call for `ArrayIterator`/`RecursiveArrayIterator`; a
+/// user iterator class, an abstract one, a subclass overriding
+/// `getIterator()`, a wrapped object, changes and references while
+/// iterating, `yield from`).
+#[test]
+fn array_object_iteration_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function show($it) { $o = []; foreach ($it as $k => $v) { $o[] = "$k=" . json_encode($v); } echo implode(',', $o), "\n"; }
+$ao = new ArrayObject(['a' => 1, 'b' => 2, 3]);
+show($ao); show($ao);
+foreach ($ao as $k => $v) { foreach ($ao as $k2 => $v2) { echo "$k$k2 "; } } echo "\n";
+foreach ($ao as $k => $v) { if ($k === 'a') { $ao['z'] = 26; unset($ao['b']); } echo "$k "; } echo "\n";
+foreach ($ao as $k => &$v) { if (is_int($v)) $v *= 2; } unset($v); show($ao);
+$o1 = new stdClass; $id = spl_object_id($o1); unset($o1);
+foreach (new ArrayObject([1]) as $v) {} $o2 = new stdClass; var_dump(spl_object_id($o2) === $id);
+$r = new ArrayObject([1, [2, 3]], 0, 'RecursiveArrayIterator'); show($r);
+foreach (new RecursiveIteratorIterator($r->getIterator()) as $k => $v) { echo "$k:$v "; } echo "\n";
+abstract class AbsIt extends ArrayIterator {}
+try { $x = new ArrayObject([1]); $x->setIteratorClass('AbsIt'); foreach ($x as $v) {} } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n", $e->getTraceAsString(), "\n"; }
+class CtorIt extends ArrayIterator { function __construct($a = []) { echo "ctor\n"; parent::__construct($a); } }
+$c = new ArrayObject([4, 5], 0, 'CtorIt'); show($c);
+class SubAo extends ArrayObject {} show(new SubAo(['s' => 1]));
+class OvAo extends ArrayObject { function getIterator(): Iterator { echo "own getIterator\n"; return parent::getIterator(); } } show(new OvAo([7]));
+$p = new ArrayObject(new ArrayObject(['n' => 1])); show($p);
+class Pr { public $a = 1; protected $b = 2; } $w = @new ArrayObject(new Pr); show($w);
+$e = new ArrayObject([]); show($e);
+var_dump(iterator_to_array(new ArrayObject(['k' => 'v'])), iterator_count(new ArrayObject([1, 2])));
+$gen = (function () { yield from new ArrayObject(['g' => 1, 'h' => 2]); })(); show($gen);
+$t = 0; $big = new ArrayObject(range(1, 500)); for ($i = 0; $i < 3; $i++) { foreach ($big as $k => $v) { $t += $k + $v; } } var_dump($t);
+"#####),
+        r#####"a=1,b=2,0=3
+a=1,b=2,0=3
+aa ab a0 ba bb b0 0a 0b 00 
+a 0 z 
+a=2,0=6,z=52
+bool(false)
+0=1,1=[2,3]
+0:1 0:2 1:3 
+0=4,1=5
+s=1
+own getIterator
+0=7
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in Standard input code on line 18
+n=1
+a=1
+
+array(1) {
+  ["k"]=>
+  string(1) "v"
+}
+int(2)
+g=1,h=2
+int(750000)
+"#####
+    );
+}
