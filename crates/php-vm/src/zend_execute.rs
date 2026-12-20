@@ -12412,6 +12412,23 @@ unsafe fn zval_long(p: *mut Value, n: i64) {
     }
 }
 
+/// `ZVAL_COPY_VALUE`: the value and its type written, `dst`'s `u2` kept;
+/// nothing counted (the caller moves `src`).
+///
+/// # Safety
+/// `dst` and `src` are valid slots.
+#[inline(always)]
+unsafe fn zval_copy_value(dst: *mut Value, src: *const Value) {
+    // SAFETY: the caller's.
+    unsafe {
+        ptr::write(dst.cast::<u64>(), ptr::read(src.cast::<u64>()));
+        ptr::write(
+            dst.cast::<u8>().add(8).cast::<u32>(),
+            ptr::read(src.cast::<u8>().add(8).cast::<u32>()),
+        );
+    }
+}
+
 /// `ZVAL_COPY(dst, src)`: the word and `u1.type_info` copied, the count of
 /// a refcounted value incremented (`Z_TRY_ADDREF`).
 ///
@@ -15709,41 +15726,42 @@ unsafe fn zend_icall_fe<const ID: u8>(
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
     unsafe {
-        if php_runtime::hint::expected(n == 1) {
-            let arg_deref = zval_deref(slots);
-            if let Some(res) = crate::call::fast_eval_with(ID, &*arg_deref) {
-                Vm::free_icall_slots(slots, 1);
-                if php_runtime::hint::expected(!crate::interrupt::safe_point_due()) {
-                    return Some(Ok(res));
-                }
-                return icall_finish_due(vm, res);
+        // (No call on this path, so it saves no registers: an argument
+        // that needs no release, no safe point due. The rest is
+        // `zend_icall_fe_full`'s, tail-called.)
+        if php_runtime::hint::expected(
+            n == 1 && !(*slots).is_refcounted() && !crate::interrupt::safe_point_due(),
+        ) {
+            if let Some(res) = crate::call::fast_eval_with(ID, &*slots) {
+                return Some(Ok(res));
             }
         }
-        zend_icall_declined(vm, b, slots, n)
+        zend_icall_fe_full::<ID>(vm, b, slots, n)
     }
 }
 
-/// [`icall_finish`] with the safe point due, out of line (a fast handler
-/// keeps nothing live across it).
-#[cold]
-#[inline(never)]
-fn icall_finish_due(vm: &mut Vm, res: Value) -> Option<VmResult<Value>> {
-    Some(vm.check_interrupt().map(|()| res))
-}
-
-/// The general handler of a call a fast handler did not take, out of line.
+/// [`zend_icall_fe`] of a counted argument (released here), with the safe
+/// point due, or declined.
 ///
 /// # Safety
-/// As [`zend_icall_generic`]'s.
+/// As [`zend_icall_fe`]'s.
 #[inline(never)]
-unsafe fn zend_icall_declined(
+unsafe fn zend_icall_fe_full<const ID: u8>(
     vm: &mut Vm,
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
 ) -> Option<VmResult<Value>> {
     // SAFETY: forwarded contract.
-    unsafe { vm.zend_icall_direct_ex(b, slots, n, false) }
+    unsafe {
+        if n == 1 {
+            if let Some(res) = crate::call::fast_eval_with(ID, &*zval_deref(slots)) {
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, res));
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
 }
 
 unsafe fn zend_icall_fast_eval(
@@ -20087,6 +20105,64 @@ impl<const EMPTY: bool, const SB: u8> OpBody for IssetIsemptyCv<EMPTY, SB> {
         unsafe { zend_isset_isempty_cv_handler::<EMPTY, SB>(vm, ex, opline) }
     }
 }
+/// `ZEND_ASSIGN_OP` of a compiled variable, the common case written in
+/// place (`zend_binary_op`'s fast branches: `add_function_fast` and the
+/// like): an int with an int (`+`, `-`, `*` without overflow, `&`, `|`,
+/// `^`), or a float with a float or an int (`+`, `-`, `*`). Anything else
+/// is [`zend_assign_op_handler`]'s, tail-called on the same op.
+struct AssignOpFast<const T2: u8>;
+impl<const T2: u8> OpBody for AssignOpFast<T2> {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's operands and result slot.
+        unsafe {
+            let var = ex_var(ex, (*opline).op1);
+            let value = operand::<T2>(ex, opline, (*opline).op2);
+            let (ta, tb) = ((*var).ty(), (*value).ty());
+            let opc = (*opline).extended_value as u8;
+            let r = if ta == ty::LONG && tb == ty::LONG {
+                let (a, b) = (ptr::read(var.cast::<i64>()), ptr::read(value.cast::<i64>()));
+                match opc {
+                    op::ADD => a.checked_add(b),
+                    op::SUB => a.checked_sub(b),
+                    op::MUL => a.checked_mul(b),
+                    op::BW_AND => Some(a & b),
+                    op::BW_OR => Some(a | b),
+                    op::BW_XOR => Some(a ^ b),
+                    _ => None,
+                }
+                .map(Value::Int)
+            } else if ta == ty::DOUBLE && (tb == ty::DOUBLE || tb == ty::LONG) {
+                let x = ptr::read(var.cast::<f64>());
+                #[allow(clippy::cast_precision_loss)] // `(double) Z_LVAL_P(op2)`
+                let y = if tb == ty::LONG {
+                    ptr::read(value.cast::<i64>()) as f64
+                } else {
+                    ptr::read(value.cast::<f64>())
+                };
+                match opc {
+                    op::ADD => Some(x + y),
+                    op::SUB => Some(x - y),
+                    op::MUL => Some(x * y),
+                    _ => None,
+                }
+                .map(Value::Float)
+            } else {
+                None
+            };
+            if let Some(r) = r {
+                // (An int or a float replaced: nothing to release, the
+                // operand a scalar that needs no `FREE_OP2`.)
+                if (*opline).result_type != IS_UNUSED {
+                    ptr::write(ex_var(ex, (*opline).result), r.clone());
+                }
+                ptr::write(var, r);
+                return next(opline);
+            }
+            Ok(Flow::Tail(tc_cold::<AssignOp<IS_CV, T2>> as Handler))
+        }
+    }
+}
 struct AssignOp<const T1: u8, const T2: u8>;
 impl<const T1: u8, const T2: u8> OpBody for AssignOp<T1, T2> {
     #[inline(always)]
@@ -20232,7 +20308,39 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                 };
                                 let t = (*c).as_array_mut().unwrap();
                                 let done = if (*d).ty() == ty::LONG {
-                                    t.insert_int_if_not_ref(ptr::read(d.cast::<i64>()), v)
+                                    let k = ptr::read(d.cast::<i64>());
+                                    // An element of a list, which is no
+                                    // reference: written in place
+                                    // (`zend_fetch_dimension_address_inner_W`'s
+                                    // `ZEND_HASH_INDEX_FIND`, then
+                                    // `zend_assign_to_variable`: the
+                                    // value and its type written, the
+                                    // slot's `u2` kept, the old value
+                                    // released, `GC_DTOR`). Anything else
+                                    // is the insertion's.
+                                    if t.is_packed() {
+                                        if let Some(slot) = t.get_int(k) {
+                                            if slot.ty() != ty::REFERENCE {
+                                                let slot = ptr::from_ref(slot).cast_mut();
+                                                let old = ptr::read(slot);
+                                                zval_copy_value(slot, &raw const v);
+                                                std::mem::forget(v);
+                                                if T2 == IS_TMP_VAR {
+                                                    free_op::<T2>(dp);
+                                                }
+                                                if old.is_refcounted() {
+                                                    std::hint::cold_path();
+                                                    (*ex).opline = opline.cast();
+                                                    zval_ptr_dtor(old);
+                                                    poll_destructors(vm)?;
+                                                } else {
+                                                    std::mem::forget(old);
+                                                }
+                                                return Ok(Flow::Next(opline.add(2)));
+                                            }
+                                        }
+                                    }
+                                    t.insert_int_if_not_ref(k, v)
                                 } else {
                                     t.insert_sym_if_not_ref(&*d.cast::<ZStr>(), T2 != IS_CONST, v)
                                 };
@@ -23976,9 +24084,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             }
         }
         op::ASSIGN_OP if opline.op1_type == IS_CV => match opline.op2_type {
-            IS_CONST => Some(hc!(AssignOp<IS_CV, IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(hc!(AssignOp<IS_CV, IS_TMP_VAR>)),
-            IS_CV => Some(hc!(AssignOp<IS_CV, IS_CV>)),
+            IS_CONST => Some(h!(AssignOpFast<IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(AssignOpFast<IS_TMP_VAR>)),
+            IS_CV => Some(h!(AssignOpFast<IS_CV>)),
             _ => None,
         },
         op::ASSIGN_OP if opline.op1_type == IS_VAR => match opline.op2_type {

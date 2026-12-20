@@ -183,11 +183,35 @@ pub(crate) fn closure_fast_call(
     }
 }
 
+#[inline(always)]
 pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     let data = object::data(o);
     if data.class.internal != crate::class::InternalKind::Closure {
         return None;
     }
+    // The copy made by the first call (`&closure->func`), read in place.
+    // SAFETY: the state is only read here, into words; nothing borrows it
+    // mutably meanwhile.
+    let d = unsafe { object::internal_ref_unguarded::<ClosureData>(data) }?;
+    match d.zend.0.get() {
+        Some(copy) => Some(ZendClosureCall {
+            oa: &raw const *copy.oa,
+            this: d.this.as_ref().map(|t| crate::zend_execute::obj_word(t)),
+            called: d
+                .called
+                .as_ref()
+                .map_or(0, crate::zend_execute::called_scope_word),
+        }),
+        None => zend_closure_call_first(o),
+    }
+}
+
+/// [`zend_closure_call`] of a closure not called on C's ops before: its
+/// function's op array copied for it (`zend_create_closure`'s
+/// `closure->func`), unless it has none to copy.
+#[cold]
+#[inline(never)]
+fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
     object::internal_ref::<ClosureData, _>(o, |d| {
         if let Some(copy) = d.zend.0.get() {
             let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;

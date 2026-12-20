@@ -126,3 +126,79 @@ function sv($v) { return $v; } echo sv($undef ?? 'u'), "\n"; echo @sv($undef2), 
         "float(9.223372036854776E+18)\nint(2)\nu\n|\n"
     );
 }
+
+/// `$a[k] = v` of an existing int-keyed element: `$a[0] = $a` stores a
+/// copy (the right side copied first, so the array is shared and
+/// separated); colliding keys of a hash keep their chain when rewritten;
+/// a shared array is separated; the overwritten object is destructed by
+/// the assignment; a referenced element is written through.
+#[test]
+fn assigning_an_existing_element_in_place() {
+    let src = r#"<?php
+$a = [1, 2]; $a[0] = $a; echo json_encode($a), "\n";
+$h = []; for ($i = 0; $i < 20; $i++) { $h[$i * 1024] = $i; }
+for ($i = 0; $i < 20; $i++) { $h[$i * 1024] = $i + 100; }
+echo $h[0], ' ', $h[19 * 1024], ' ', count($h), "\n";
+$b = [1, 2]; $c = $b; $b[1] = 9; echo $c[1], $b[1], "\n";
+class D { function __destruct() { echo "d\n"; } }
+$e = [new D, 2]; $e[0] = 5; echo "after\n";
+$f = [1, 2]; $r = &$f[1]; $f[1] = 7; echo $r, "\n";
+$g = ['x' => 1, 5 => 2]; $g[5] = 'five'; echo json_encode($g), "\n";
+$k = [1,2,3]; $j = 1; $k[$j] = [4]; $k[$j + 1] = "s" . $j; echo json_encode($k), "\n";
+"#;
+    assert_eq!(
+        run(src),
+        "[[1,2],2]\n100 119 20\n29\nd\nafter\n7\n{\"x\":1,\"5\":\"five\"}\n[1,[4],\"s1\"]\n"
+    );
+}
+
+/// `ZEND_ASSIGN_OP` of a compiled variable: an int's overflow becomes a
+/// float, an int with a float, a reference written through, a numeric
+/// string and an array (`+=`), the result when used, an undefined
+/// variable (silenced), and the operators the fast path leaves alone
+/// (`/=`, `%=`, `<<=`).
+#[test]
+fn compound_assignments_inside_and_outside_the_fast_path() {
+    let src = r#"<?php
+$a = PHP_INT_MAX; $a += 1; var_dump($a);
+$b = PHP_INT_MIN; $b -= 1; var_dump($b);
+$c = PHP_INT_MAX; $c *= 2; var_dump($c);
+$d = 1; $d += 0.5; var_dump($d);
+$e = 1.5; $e += 2; var_dump($e);
+$f = 6; $f &= 3; $f |= 8; $f ^= 1; var_dump($f);
+$g = 5; $r = &$g; $g += 2; var_dump($r);
+$h = "5"; $h += 1; var_dump($h);
+$i = [1]; $i += [2, 3]; var_dump(count($i));
+$j = 2; $k = ($j *= 3) + 1; var_dump($j, $k);
+$m = 1.0; $n = ($m -= 0.25); var_dump($n);
+@$u += 1; var_dump($u);
+$x = 10; $x /= 4; var_dump($x);
+$y = 7; $y %= 3; var_dump($y);
+$z = 1; $z <<= 3; var_dump($z);
+"#;
+    assert_eq!(
+        run(src),
+        "float(9.223372036854776E+18)\nfloat(-9.223372036854776E+18)\n\
+         float(1.8446744073709552E+19)\nfloat(1.5)\nfloat(3.5)\nint(11)\nint(7)\nint(6)\n\
+         int(2)\nint(6)\nint(7)\nfloat(0.75)\nint(1)\nfloat(2.5)\nint(1)\nint(8)\n"
+    );
+}
+
+/// A closure called by `$f(...)`: its bound `$this` read at each call
+/// (a later write seen), a static closure's late static binding, a
+/// closure bound by `Closure::bind`, and one called in a loop.
+#[test]
+fn closures_called_through_a_variable() {
+    let src = r#"<?php
+class O { public $p = 1; function f() { return fn($q) => $this->p + $q; } static function s() { return static function () { return static::class; }; } }
+class P extends O {}
+$o = new O; $fn = $o->f(); var_dump($fn(2)); $o->p = 5; var_dump($fn(2));
+$sf = P::s(); var_dump($sf());
+$bf = Closure::bind(fn() => $this->p * 10, $o, O::class); var_dump($bf());
+$cl = function ($v) { return $v + 1; }; $t = 0; for ($q = 0; $q < 3; $q++) { $t += $cl($q); } var_dump($t);
+"#;
+    assert_eq!(
+        run(src),
+        "int(3)\nint(7)\nstring(1) \"P\"\nint(50)\nint(6)\n"
+    );
+}

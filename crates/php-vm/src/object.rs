@@ -2150,6 +2150,33 @@ pub fn new_unregistered_native_object<T: 'static>(class: Rc<Class>, state: T, ha
     }
 }
 
+/// [`internal_ref`] of an object whose [`data`] the caller holds, read
+/// without writing the state's borrow flag: `None` if absent, of another
+/// type, or currently mutably borrowed.
+///
+/// # Safety
+/// No mutable borrow of the object's state may start while the returned
+/// reference is in use (as [`RefCell::try_borrow_unguarded`]).
+#[inline(always)]
+pub(crate) unsafe fn internal_ref_unguarded<T: 'static>(d: &ObjectData) -> Option<&T> {
+    if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+        // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds
+        // `InlineNativeOps`, and `d` is the first field of `NativeBlock<T>`
+        // when `type_id` matches; the borrow rule is the caller's.
+        unsafe {
+            let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+            if ops.type_id == TypeId::of::<T>() {
+                let block = &*ptr::from_ref(d).cast::<NativeBlock<T>>();
+                return block.state.try_borrow_unguarded().ok()?.as_ref();
+            }
+        }
+        return None;
+    }
+    // SAFETY: the caller's.
+    let b = unsafe { d.extra()?.internal.try_borrow_unguarded().ok()? };
+    b.as_ref().and_then(|x| x.downcast_ref::<T>())
+}
+
 /// Shared (read-only) typed access to an object's internal state (returning
 /// `None` if absent, of another type, or currently mutably borrowed).
 #[inline]
