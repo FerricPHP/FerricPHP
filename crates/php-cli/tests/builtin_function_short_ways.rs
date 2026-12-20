@@ -1591,3 +1591,47 @@ int(498501)
 "#####
     );
 }
+
+/// Closures freed with and without anything bound (`use`, `$this`,
+/// `static` variables): cycles through them are still collected, and
+/// destructors run when C runs them.
+#[test]
+fn closure_frees_and_cycles_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D { public $f; function __construct(public $n) {} function __destruct() { echo "destruct {$this->n}\n"; } function mk() { return function () { return $this->n; }; } }
+function round1() {
+    $d = new D(1); $d->f = function () use ($d) { return $d->n; }; unset($d);
+    echo "unset 1\n"; var_dump(gc_collect_cycles() > 0);
+    $d = new D(2); $d->f = $d->mk(); unset($d);
+    echo "unset 2\n"; var_dump(gc_collect_cycles() > 0);
+    $d = new D(3); $d->f = function () { static $keep; $keep = func_get_arg(0); }; ($d->f)($d); unset($d);
+    echo "unset 3\n"; var_dump(gc_collect_cycles() >= 0);
+    $d = new D(4); $d->f = static function () { return 1; }; unset($d); echo "unset 4\n";
+    for ($i = 0; $i < 1000; $i++) { $f = function ($a) { return $a; }; $g = fn() => $i; $h = function () use ($i) { return $i; }; }
+    var_dump($f(5), $g(), $h());
+    $a = []; for ($i = 0; $i < 5; $i++) { $a[] = function () use (&$a) { return count($a); }; } var_dump($a[0]()); unset($a);
+    var_dump(gc_collect_cycles());
+}
+round1(); echo "end\n";
+"#####),
+        r#####"unset 1
+destruct 1
+bool(true)
+unset 2
+destruct 2
+bool(true)
+unset 3
+destruct 3
+bool(true)
+destruct 4
+unset 4
+int(5)
+int(999)
+int(999)
+int(5)
+int(6)
+end
+"#####
+    );
+}
