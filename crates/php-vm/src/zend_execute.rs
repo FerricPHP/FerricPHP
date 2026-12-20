@@ -467,7 +467,9 @@ unsafe fn set_frame_this(ex: *mut ExecuteData, o: php_runtime::Obj) {
 }
 
 /// `OBJ_RELEASE(ZEND_CLOSURE_OBJECT(EX(func)))`: the reference a closure's
-/// call held on it. (Its function, the closure's, may go with it.)
+/// call held on it. (Its function, the closure's, may go with it.) A
+/// closure still held elsewhere (a variable's) is a possible root
+/// (`GC_MAY_LEAK`), as [`release_this`]'s object is.
 ///
 /// # Safety
 /// `ex` is a frame of a closure's call (`ZEND_CALL_CLOSURE`).
@@ -476,7 +478,11 @@ unsafe fn release_closure(ex: *mut ExecuteData) {
     // SAFETY: the caller's; the call holds the reference.
     unsafe {
         let w = (*(*ex).func.cast::<OpArray>()).closure_obj;
-        drop(u64_to_obj(w));
+        let o = u64_to_obj(w);
+        if o.refcount() >= 2 {
+            crate::gc::possible_root_held_obj(&o);
+        }
+        drop(o);
     }
 }
 
@@ -27215,7 +27221,9 @@ unsafe fn zend_generator_create_handler(
             crate::generator::set_closure(&g, (*c).clone());
             ginfo &= !call_info::CLOSURE;
             if info & call_info::TOP == 0 {
-                release_closure(ex);
+                // (Handed to the generator, as C's frame copy keeps
+                // `ZEND_CALL_CLOSURE`: no release, no possible root.)
+                drop(u64_to_obj(oa.closure_obj));
             }
         }
         if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT)

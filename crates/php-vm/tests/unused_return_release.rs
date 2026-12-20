@@ -258,3 +258,40 @@ echo roots() - $base, "\n";
         "0\n0\n1\n1\n2\n2\n2\n2\n2\n2\n"
     );
 }
+
+/// What a method or closure call holds while it runs, and the possible roots
+/// its return leaves: `$this->m()` and `$this->undefined()` (`__call`) borrow
+/// the calling frame's `$this` (no `ZEND_CALL_RELEASE_THIS`: no reference
+/// more in `debug_zval_dump()`, no root at the return), as `parent::m()` and
+/// `self::m()` do; a generator method holds its own; a closure's call
+/// releases the closure (`OBJ_RELEASE`): one held by a variable is a root, a
+/// temporary one is freed, and a closure's generator releases it when it
+/// closes.
+#[test]
+fn method_and_closure_calls_hold_what_php_src_holds() {
+    assert_eq!(
+        run(r#"<?php
+function roots() { return gc_status()['roots']; }
+class B { function m() { debug_zval_dump($this); } function __call($n, $a) { debug_zval_dump($this); } }
+class A extends B {
+  function m() { debug_zval_dump($this); $this->h(); parent::m(); self::h(); $this->undefined(); $this->undefined(); }
+  function h() { debug_zval_dump($this); }
+  function gen() { yield 1; debug_zval_dump($this); }
+  function run() { gc_collect_cycles(); $s = roots(); $this->h2(); $this->h2(); echo roots() - $s, "\n"; }
+  function h2() {}
+}
+$a = new A; $a->m();
+foreach ($a->gen() as $v) {}
+$a->run();
+gc_collect_cycles(); $s = roots();
+$c = function () { return 2; };
+$c(); echo roots() - $s, "\n";
+$c(); echo roots() - $s, "\n";
+$d = fn() => 3; $d(); echo roots() - $s, "\n";
+function f() { $e = function () { return 1; }; $e(); return roots(); } echo f() - $s, "\n";
+(function () {})(); echo roots() - $s, "\n";
+function g() { $k = function () { yield 1; }; foreach ($k() as $v) {} return roots(); } echo g() - $s, "\n";
+"#),
+        "object(A)#1 (0) refcount(3){\n}\nobject(A)#1 (0) refcount(3){\n}\nobject(A)#1 (0) refcount(3){\n}\nobject(A)#1 (0) refcount(3){\n}\nobject(A)#1 (0) refcount(3){\n}\nobject(A)#1 (0) refcount(3){\n}\nobject(A)#1 (0) refcount(3){\n}\n0\n1\n1\n2\n3\n2\n3\n"
+    );
+}
