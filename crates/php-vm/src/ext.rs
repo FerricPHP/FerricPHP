@@ -586,6 +586,8 @@ pub mod date_fn {
     pub const TIMEZONE_NAME_GET: u8 = 12;
     /// `date_get_last_errors()`.
     pub const GET_LAST_ERRORS: u8 = 13;
+    /// `date_diff(DateTimeInterface, DateTimeInterface[, bool])`.
+    pub const DIFF: u8 = 14;
 }
 
 /// A procedural date function ([`date_fn`]) on a date object and its

@@ -495,6 +495,17 @@ pub(crate) fn new_tz(vm: &mut Vm, tz: TimezoneSpec) -> VmResult<Obj> {
     Ok(new_tz_direct(vm, tz))
 }
 
+/// [`new_interval`] without the VM's creation path: what its create hook
+/// attaches (`IntervalObj`), holding `iv`, made in one step (the class
+/// declares no properties).
+pub(crate) fn new_interval_direct(vm: &Vm, iv: Interval) -> Obj {
+    object::new_native_object(
+        class_at(vm, INTERVAL_CLASS),
+        IntervalObj { iv: Some(iv) },
+        false,
+    )
+}
+
 /// Creates a `DateInterval` holding `iv`.
 pub(crate) fn new_interval(vm: &mut Vm, iv: Interval) -> VmResult<Obj> {
     let cls = class_at(vm, INTERVAL_CLASS);

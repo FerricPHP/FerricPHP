@@ -400,6 +400,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"get_cfg_var", get_cfg_var),
     (b"getopt", getopt),
     (b"date_timezone_get", super::date::date_timezone_get),
+    (b"date_diff", super::date::date_diff),
     (b"timezone_name_get", super::date::timezone_name_get),
     (b"date_get_last_errors", super::date::date_get_last_errors),
     (b"intltz_get_gmt", intltz_get_gmt),
