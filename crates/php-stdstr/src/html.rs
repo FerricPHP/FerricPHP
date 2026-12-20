@@ -681,6 +681,17 @@ impl InvMap {
             b"#039" if !apos => Some((0x27, 0)),
             _ => None,
         };
+        // The four entities of nearly every text, the same code point in
+        // both full tables: matched before the name is hashed.
+        if matches!(self, Self::Html5 | Self::Html4) {
+            match name {
+                b"lt" => return Some((0x3C, 0)),
+                b"gt" => return Some((0x3E, 0)),
+                b"amp" => return Some((0x26, 0)),
+                b"quot" => return Some((0x22, 0)),
+                _ => {}
+            }
+        }
         let index = match self {
             Self::Html5 => name_index(true),
             Self::Html4 => name_index(false),
