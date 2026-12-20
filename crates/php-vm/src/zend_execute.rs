@@ -20895,6 +20895,16 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                         let dp = operand::<T2>(ex, opline, (*opline).op2);
                         if !(T2 == IS_CV && (*dp).is_undef()) {
                             let d = zval_deref(dp);
+                            if (*d).ty() == ty::LONG && !can_autoviv {
+                                if let Some(t) = (*c).as_array_mut() {
+                                    if t.overwrite_packed_scalar(ptr::read(d.cast::<i64>()), &*vp) {
+                                        if T3 == IS_TMP_VAR {
+                                            ptr::write(vp, Value::UNDEF);
+                                        }
+                                        return Ok(Flow::Next(opline.add(2)));
+                                    }
+                                }
+                            }
                             if matches!((*d).ty(), ty::LONG | ty::STRING) {
                                 if can_autoviv {
                                     zval_arr_keep_u2(
