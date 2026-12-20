@@ -16,6 +16,9 @@
 //! Without arguments on a variable or `$this`, `INIT_METHOD_CALL` answers
 //! such a read for its `DO_FCALL`: in expressions, unused, dynamic names
 //! and first-class callables (which take the general way).
+//! `DateTime::getTimestamp()` reads an up-to-date timestamp: after
+//! `modify()`, `setTime()`, `setDate()`, `setTimezone()`, on an
+//! uninitialised object and with a user override.
 //! Loops repeat the calls so the later rounds take the short way.
 //! Expected output: PHP 8.5.
 
@@ -499,6 +502,52 @@ y=2 v
 Call to a member function getMessage() on null
 msg
 msg
+"#####
+    );
+}
+
+#[test]
+fn date_timestamp_reads_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+date_default_timezone_set('Europe/Zurich');
+$d = new DateTime('2020-03-29 01:30:00');
+for ($i = 0; $i < 3; $i++) { echo $d->getTimestamp(), ' '; $d->modify('+1 hour'); echo $d->getTimestamp(), ' '; $d->setTime(2, 30); echo $d->getTimestamp(), ' ', $d->format('c'), "\n"; }
+$d->setDate(1901, 12, 13); echo $d->getTimestamp(), "\n"; $d->setTimezone(new DateTimeZone('America/New_York')); echo $d->getTimestamp(), "\n";
+$d->setTimestamp(PHP_INT_MAX >> 20); echo $d->getTimestamp(), ' ', $d->format('Y'), "\n";
+$im = new DateTimeImmutable('@1700000000.5'); for ($i = 0; $i < 3; $i++) { echo $im->getTimestamp(), ' '; $im = $im->add(new DateInterval('P1M')); } echo "\n";
+class U extends DateTime { function __construct() {} }
+$u = new U; for ($i = 0; $i < 3; $i++) { try { echo $u->getTimestamp(); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+class V extends DateTimeImmutable { public function getTimestamp(): int { return 7; } }
+$v = new V('2000-01-01'); for ($i = 0; $i < 3; $i++) echo $v->getTimestamp(), ' ', $v->format('U'), "\n";
+$x = new DateTime('2021-06-01 12:00', new DateTimeZone('+05:30')); for ($i = 0; $i < 3; $i++) { echo $x->getTimestamp(), "\n"; $x->setISODate(2021, 1, $i + 1); }
+$y = DateTime::createFromFormat('Y-m-d', '2022-02-30'); echo $y->getTimestamp() > 0 ? 'ok' : 'no', "\n";
+$z = new DateTime('last day of next month 25:00'); echo $z->getTimestamp() == strtotime('last day of next month 25:00') ? 'same' : 'diff', "\n";
+function t() { $d = new DateTime('2000-01-01 UTC'); $s = 0; for ($i = 0; $i < 3000; $i++) { $s += $d->getTimestamp() % 7; } return $s; } echo t(), "\n";
+"#####),
+        r#####"1585441800 1585445400 1585445400 2020-03-29T03:30:00+02:00
+1585445400 1585449000 1585445400 2020-03-29T03:30:00+02:00
+1585445400 1585449000 1585445400 2020-03-29T03:30:00+02:00
+-2147549400
+-2147549400
+8796093022207 280707
+1700000000 1702592000 1705270400 
+DateObjectError: Object of type U (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type U (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type U (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+7 946681200
+7 946681200
+7 946681200
+1622529000
+1609741800
+1609828200
+ok
+
+Fatal error: Uncaught DateMalformedStringException: Failed to parse time string (last day of next month 25:00) at position 23 (2): Unexpected character in Standard input code:14
+Stack trace:
+#0 Standard input code(14): DateTime->__construct('last day of nex...')
+#1 {main}
+  thrown in Standard input code on line 14
 "#####
     );
 }
