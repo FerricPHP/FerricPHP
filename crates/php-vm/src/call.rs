@@ -1575,6 +1575,18 @@ impl Vm {
         Some(r)
     }
 
+    /// Whether `v`, passed to a `callable` parameter (`mask`), is the exact
+    /// name of a declared function (`array_map('intval', ...)`): it is
+    /// callable without a deprecation or a scope, so the handler can
+    /// resolve it itself (`Z_PARAM_FUNC` would accept it as it is), and the
+    /// call need not take the generic path for its check.
+    #[cold]
+    #[inline(never)]
+    fn function_name_callable(&self, v: &Value, mask: u32) -> bool {
+        mask & crate::types::mask::CALLABLE != 0
+            && matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
+    }
+
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
     /// fallback and `ZEND_FRAMELESS_ICALL_*` `bare` calls): borrows `slots[0..n]`
     /// directly without pushing an old `Frame`, and releases them with C's
@@ -1620,7 +1632,8 @@ impl Vm {
                     meta.accepts_last
                 };
                 if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                    || !crate::func::accepted_param(v, mask, b, i)
+                    || !(crate::func::accepted_param(v, mask, b, i)
+                            || self.function_name_callable(v, mask))
                 {
                     ok = false;
                     break;
@@ -1639,7 +1652,8 @@ impl Vm {
                     let v = &sent[i];
                     let mask = if i < tlen { table[i] } else { last };
                     if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                        || !crate::func::accepted_param(v, mask, b, i)
+                        || !(crate::func::accepted_param(v, mask, b, i)
+                            || self.function_name_callable(v, mask))
                     {
                         ok = false;
                         break;
@@ -1670,7 +1684,8 @@ impl Vm {
                         }
                     } else {
                         !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
-                            && crate::func::accepted_param(v, mask, b, i)
+                            && (crate::func::accepted_param(v, mask, b, i)
+                                || self.function_name_callable(v, mask))
                     };
                     if !pass {
                         ok = false;
