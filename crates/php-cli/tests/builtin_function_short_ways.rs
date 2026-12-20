@@ -8,7 +8,8 @@
 //! int precision, `class_exists()` of the name it found last, and
 //! `get_class()` read in place, and callbacks with by-reference
 //! parameters called like plain ones; `implode()`, `addslashes()`,
-//! `nl2br()` and `base64_encode()` written at their size.
+//! `nl2br()` and `base64_encode()` written at their size; dumps and
+//! `array_push()` of several values.
 //! Loops repeat the calls so the JIT's rounds run them too.
 //! Expected output: PHP 8.5.
 
@@ -704,6 +705,220 @@ YWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egA= ok
 YmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8Q ok
 Y4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYg== ok
 int(162046)
+"#####
+    );
+}
+
+/// `print_r()`/`var_dump()` write numbers without a string per number;
+/// `array_push()` of several plain values moves them in.
+#[test]
+fn dumps_and_array_push_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class P { public $a = 1; protected $b = [2, 'x' => null]; private $c = 3.5; public $d = PHP_INT_MIN; }
+function f() {
+    $h = ["k1" => 1, "k2" => "two", "k3" => [1, 2, [-7 => true, 0 => false]], 7 => 7, -3 => null, PHP_INT_MAX => 1.0, '' => ''];
+    echo print_r($h, true), print_r(new P, true), print_r(42, true), "|", print_r("s", true), "|", print_r(-0.0, true), "|", print_r(false, true), "|\n";
+    print_r($h); echo "\n"; var_dump($h, new P, PHP_INT_MIN, "", 1.5, [], [[]]);
+    $big = range(-5, 300); $s = print_r($big, true); var_dump(strlen($s), md5($s));
+    ob_start(); var_dump($big); $v = ob_get_clean(); var_dump(strlen($v), md5($v));
+    $c = []; var_dump(array_push($c, 1, 2, 3), $c);
+    $c = [5 => 'a']; var_dump(array_push($c, 'b', ['n'], null), $c);
+    $c = [PHP_INT_MAX - 2 => 0]; var_dump(array_push($c, 1)); try { array_push($c, 2, 3); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } var_dump(count($c));
+    $c = [1]; var_dump(array_push($c, $c, $c), $c);
+    $c = [1]; $r = 5; var_dump(array_push($c, $r, $r)); $r = 6; var_dump($c);
+    $c = [1]; $alias = &$c; array_push($c, 2, 3); var_dump($alias);
+    $c = [1]; $copy = $c; array_push($copy, 2, 3); var_dump($c, $copy);
+    $c = 'str'; try { array_push($c, 1, 2); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    $t = 0; for ($i = 0; $i < 3000; $i++) { $c = [$i]; $t += array_push($c, $i, 'x', [$i]) + strlen(print_r($c, true)); } var_dump($t);
+}
+f();
+"#####),
+        r#####"Array
+(
+    [k1] => 1
+    [k2] => two
+    [k3] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => Array
+                (
+                    [-7] => 1
+                    [0] => 
+                )
+
+        )
+
+    [7] => 7
+    [-3] => 
+    [9223372036854775807] => 1
+    [] => 
+)
+P Object
+(
+    [a] => 1
+    [b:protected] => Array
+        (
+            [0] => 2
+            [x] => 
+        )
+
+    [c:P:private] => 3.5
+    [d] => -9223372036854775808
+)
+42|s|-0||
+Array
+(
+    [k1] => 1
+    [k2] => two
+    [k3] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => Array
+                (
+                    [-7] => 1
+                    [0] => 
+                )
+
+        )
+
+    [7] => 7
+    [-3] => 
+    [9223372036854775807] => 1
+    [] => 
+)
+
+array(7) {
+  ["k1"]=>
+  int(1)
+  ["k2"]=>
+  string(3) "two"
+  ["k3"]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+    [2]=>
+    array(2) {
+      [-7]=>
+      bool(true)
+      [0]=>
+      bool(false)
+    }
+  }
+  [7]=>
+  int(7)
+  [-3]=>
+  NULL
+  [9223372036854775807]=>
+  float(1)
+  [""]=>
+  string(0) ""
+}
+object(P)#1 (4) {
+  ["a"]=>
+  int(1)
+  ["b":protected]=>
+  array(2) {
+    [0]=>
+    int(2)
+    ["x"]=>
+    NULL
+  }
+  ["c":"P":private]=>
+  float(3.5)
+  ["d"]=>
+  int(-9223372036854775808)
+}
+int(-9223372036854775808)
+string(0) ""
+float(1.5)
+array(0) {
+}
+array(1) {
+  [0]=>
+  array(0) {
+  }
+}
+int(4987)
+string(32) "8b4ca2614d0438713afff19194ce5515"
+int(6216)
+string(32) "c39d05aa71ad97f734a4767d848f3f38"
+int(3)
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(4)
+array(4) {
+  [5]=>
+  string(1) "a"
+  [6]=>
+  string(1) "b"
+  [7]=>
+  array(1) {
+    [0]=>
+    string(1) "n"
+  }
+  [8]=>
+  NULL
+}
+int(2)
+Error: Cannot add element to the array as the next element is already occupied
+int(3)
+int(3)
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  [2]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+int(3)
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(5)
+  [2]=>
+  int(5)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array_push(): Argument #1 ($array) must be of type array, string given
+int(359670)
 "#####
     );
 }

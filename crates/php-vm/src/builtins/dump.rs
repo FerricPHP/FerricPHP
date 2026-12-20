@@ -135,6 +135,10 @@ pub(crate) fn take_deferred_throw() -> VmResult<()> {
     }
 }
 
+/// The first size of a dump's buffer (a `smart_str` starts at 256 bytes,
+/// `SMART_STR_START_SIZE`): no regrowth for a small dump.
+const OUT_START: usize = 256;
+
 /// Output of a dump: streamed through the output layer, or collected
 /// (`print_r($v, true)`, `var_export($v, true)`).
 pub(crate) struct Out {
@@ -146,7 +150,7 @@ impl Out {
     /// Output written with `echo` semantics.
     pub(crate) fn stream() -> Self {
         Out {
-            buf: Vec::new(),
+            buf: Vec::with_capacity(OUT_START),
             stream: true,
         }
     }
@@ -154,13 +158,24 @@ impl Out {
     /// Output collected into a string.
     pub(crate) fn collect() -> Self {
         Out {
-            buf: Vec::new(),
+            buf: Vec::with_capacity(OUT_START),
             stream: false,
         }
     }
 
     fn put(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
+    }
+
+    /// An integer in decimal, with no string made for it.
+    fn put_long(&mut self, n: i64) {
+        let mut buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+        self.put(php_runtime::string::format_long(n, &mut buf));
+    }
+
+    /// A length or count in decimal.
+    fn put_len(&mut self, n: usize) {
+        self.put_long(i64::try_from(n).unwrap_or(i64::MAX));
     }
 
     fn spaces(&mut self, n: usize) {
@@ -379,7 +394,11 @@ pub(crate) struct Zval {
 fn put_key(out: &mut Out, k: &ArrayKey, level: usize) {
     out.spaces(level + 1);
     match k.kind() {
-        KeyRef::Int(i) => out.put(format!("[{i}]=>\n").as_bytes()),
+        KeyRef::Int(i) => {
+            out.put(b"[");
+            out.put_long(*i);
+            out.put(b"]=>\n");
+        }
         KeyRef::Str(s) => {
             out.put(b"[\"");
             out.put(s.as_bytes());
@@ -391,7 +410,11 @@ fn put_key(out: &mut Out, k: &ArrayKey, level: usize) {
 fn put_property_key(out: &mut Out, k: &ArrayKey, level: usize) {
     out.spaces(level + 1);
     match k.kind() {
-        KeyRef::Int(i) => out.put(format!("[{i}]=>\n").as_bytes()),
+        KeyRef::Int(i) => {
+            out.put(b"[");
+            out.put_long(*i);
+            out.put(b"]=>\n");
+        }
         KeyRef::Str(s) => {
             out.put(b"[\"");
             match unmangle_property_name(s.as_bytes()) {
@@ -753,7 +776,9 @@ pub(crate) fn var_dump(
         }
         Kind::Int(i) => {
             out.put(common);
-            out.put(format!("int({i})\n").as_bytes());
+            out.put(b"int(");
+            out.put_long(*i);
+            out.put(b")\n");
         }
         Kind::Float(f) => {
             out.put(common);
@@ -762,7 +787,9 @@ pub(crate) fn var_dump(
         }
         Kind::Str(s) => {
             out.put(common);
-            out.put(format!("string({}) \"", s.len()).as_bytes());
+            out.put(b"string(");
+            out.put_len(s.len());
+            out.put(b") \"");
             out.put(s.as_bytes());
             match zv {
                 Some(z) if !s.is_interned() => {
@@ -815,7 +842,11 @@ pub(crate) fn var_dump(
                         out.put(format!("array({}) {packed}refcount({n}){{\n", a.len()).as_bytes());
                     }
                 }
-                None => out.put(format!("array({}) {{\n", a.len()).as_bytes()),
+                None => {
+                    out.put(b"array(");
+                    out.put_len(a.len());
+                    out.put(b") {\n");
+                }
             }
             let a = a.clone();
             for (k, v) in &a {
@@ -1077,6 +1108,14 @@ pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) 
             let v = r.get();
             print_r(vm, out, &v, indent)
         }
+        Kind::Int(n) => {
+            out.put_long(*n);
+            Ok(())
+        }
+        Kind::Str(s) => {
+            out.put(s.as_bytes());
+            Ok(())
+        }
         _ => {
             let s = vm.to_zstr(value)?;
             out.put(s.as_bytes());
@@ -1102,7 +1141,7 @@ fn print_hash(
         out.spaces(inner);
         out.put(b"[");
         match k.kind() {
-            KeyRef::Int(i) => out.put(i.to_string().as_bytes()),
+            KeyRef::Int(i) => out.put_long(*i),
             KeyRef::Str(s) if is_object => match unmangle_property_name(s.as_bytes()) {
                 (Some(class), prop) => {
                     out.put(prop);
