@@ -343,20 +343,23 @@ function f() { return abs(1) . abs("1"); }
 echo f(), "\n";
 echo substr("x", 0), substr("x", 0, null), substr("x", "0"), "\n";
 $f = 'abs';
-echo $f(1), "\n";
+echo $f(1), $f("1"), "\n";
 "#,
         "t.php",
     );
     drop(vm);
     let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
     assert_eq!(status, 0, "{output}");
-    // Coerced arguments and dynamic calls push the builtin frame. `abs()`
-    // of an int or a float is answered without the handler (and without a
-    // frame: `frameless_inline`), so it shows its real result, not "F"; so
-    // are `substr()` with an int offset (and a `null` length) -- a quick
-    // row (`quick_eval_2`, `quick_eval_3`), answered directly on every
-    // call -- while a string offset coerces to the framed call.
-    assert_eq!(output, "12.5BB\n1B\nxxB:false\nB\n");
+    // Coerced arguments push the builtin frame, called by name or by a
+    // variable. `abs()` of an int or a float is answered without the
+    // handler (and without a frame: `frameless_inline` by name,
+    // `call::fast_eval` through the variable, both picked by the function's
+    // name), so it shows its real result, not "F"; so are `substr()` with
+    // an int offset (and a `null` length), `special::quick_eval_2` and
+    // `quick_eval_3`, while a string offset coerces to the framed call.
+    // (The stand-ins are what tells the two apart: ext/standard's own
+    // handlers give the same results, and observers still see the calls.)
+    assert_eq!(output, "12.5BB\n1B\nxxB:false\n1B\n");
 }
 
 #[test]
