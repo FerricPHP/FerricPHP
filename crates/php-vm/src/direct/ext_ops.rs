@@ -231,8 +231,10 @@ fn http_get_last_response_headers(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     http_last_headers()
 }
 
-/// Formats a simple `sprintf`/`vsprintf` format string containing only literal
-/// text, `%%`, `%s`, `%d`, and non-negative `%u` into a 256-byte stack buffer.
+/// Formats a simple `sprintf`/`vsprintf` format string into a 256-byte
+/// stack buffer: literal text, `%%`, and `%s`, `%d`, `%x`, `%X`, `%o`, `%b`
+/// and non-negative `%u` with an optional `-` or `0` flag and width
+/// (ref: `ext/standard/formatted_print.c`).
 fn format_plain<'a>(fmt: &ZStr, mut vals: impl Iterator<Item = &'a Value>) -> Option<Value> {
     let fb = fmt.as_bytes();
     if !fb.contains(&b'%') {
@@ -254,70 +256,108 @@ fn format_plain<'a>(fmt: &ZStr, mut vals: impl Iterator<Item = &'a Value>) -> Op
             continue;
         }
         i += 1;
+        // `php_formatted_print`'s flags this path takes: `-` (left
+        // alignment) or `0` (zero padding), then a width. Anything else
+        // (both flags, `+`, a custom pad, a precision, an argument
+        // number) is the handler's.
+        let (mut left, mut zero) = (false, false);
+        while let Some(&f @ (b'-' | b'0')) = fb.get(i) {
+            if f == b'-' {
+                left = true;
+            } else {
+                zero = true;
+            }
+            i += 1;
+        }
+        if left && zero {
+            return None;
+        }
+        let mut width = 0usize;
+        while let Some(&d @ b'0'..=b'9') = fb.get(i) {
+            width = width * 10 + usize::from(d - b'0');
+            if width > buf.len() {
+                return None;
+            }
+            i += 1;
+        }
         let spec = *fb.get(i)?;
         i += 1;
-        match spec {
-            b'%' => {
-                if pos >= buf.len() {
-                    return None;
-                }
-                buf[pos] = b'%';
-                pos += 1;
-            }
-            b's' => {
-                let v = vals.next()?;
-                match v.kind() {
-                    Kind::Str(s) => {
-                        let sb = s.as_bytes();
-                        if pos + sb.len() > buf.len() {
-                            return None;
-                        }
-                        buf[pos..pos + sb.len()].copy_from_slice(sb);
-                        pos += sb.len();
-                    }
-                    Kind::Int(n) => {
-                        let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
-                        let ds = php_runtime::string::format_long(*n, &mut digits);
-                        if pos + ds.len() > buf.len() {
-                            return None;
-                        }
-                        buf[pos..pos + ds.len()].copy_from_slice(ds);
-                        pos += ds.len();
-                    }
-                    Kind::Null => {}
-                    _ => return None,
-                }
-            }
+        let mut digits = [0u8; 64];
+        let mut long = [0u8; php_runtime::string::LONG_MAX_LEN];
+        // The text, and whether a zero padding goes after its sign.
+        let (piece, signed): (&[u8], bool) = match spec {
+            b'%' if width == 0 && !left && !zero => (b"%", false),
+            b's' => match vals.next()?.kind() {
+                Kind::Str(s) => (s.as_bytes(), false),
+                Kind::Int(n) => (php_runtime::string::format_long(*n, &mut long), false),
+                Kind::Null => (&[][..], false),
+                _ => return None,
+            },
             b'd' => {
-                let v = vals.next()?;
-                let Kind::Int(n) = v.kind() else {
+                let Kind::Int(n) = vals.next()?.kind() else {
                     return None;
                 };
-                let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
-                let ds = php_runtime::string::format_long(*n, &mut digits);
-                if pos + ds.len() > buf.len() {
-                    return None;
-                }
-                buf[pos..pos + ds.len()].copy_from_slice(ds);
-                pos += ds.len();
+                (php_runtime::string::format_long(*n, &mut long), *n < 0)
             }
             b'u' => {
-                let v = vals.next()?;
-                let Kind::Int(n) = v.kind() else {
+                let Kind::Int(n) = vals.next()?.kind() else {
                     return None;
                 };
                 if *n < 0 {
                     return None;
                 }
-                let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
-                let ds = php_runtime::string::format_long(*n, &mut digits);
-                if pos + ds.len() > buf.len() {
+                (php_runtime::string::format_long(*n, &mut long), false)
+            }
+            b'x' | b'X' | b'o' | b'b' => {
+                let Kind::Int(n) = vals.next()?.kind() else {
                     return None;
+                };
+                // `php_sprintf_append2n`: the bits of the unsigned value.
+                let (shift, alpha) = match spec {
+                    b'x' => (4, b"0123456789abcdef"),
+                    b'X' => (4, b"0123456789ABCDEF"),
+                    b'o' => (3, b"0123456789abcdef"),
+                    _ => (1, b"0123456789abcdef"),
+                };
+                let mask = (1u64 << shift) - 1;
+                #[allow(clippy::cast_sign_loss)]
+                let mut u = *n as u64;
+                let mut at = digits.len();
+                loop {
+                    at -= 1;
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        digits[at] = alpha[(u & mask) as usize];
+                    }
+                    u >>= shift;
+                    if u == 0 {
+                        break;
+                    }
                 }
-                buf[pos..pos + ds.len()].copy_from_slice(ds);
-                pos += ds.len();
+                (&digits[at..], false)
             }
             _ => return None,
+        };
+        let pad = width.saturating_sub(piece.len());
+        if pos + pad + piece.len() > buf.len() {
+            return None;
+        }
+        if left {
+            buf[pos..pos + piece.len()].copy_from_slice(piece);
+            pos += piece.len();
+            buf[pos..pos + pad].fill(b' ');
+            pos += pad;
+        } else if zero && signed {
+            // `-0007`: the sign, then the zeros.
+            buf[pos] = b'-';
+            buf[pos + 1..pos + 1 + pad].fill(b'0');
+            buf[pos + 1 + pad..pos + pad + piece.len()].copy_from_slice(&piece[1..]);
+            pos += pad + piece.len();
+        } else {
+            buf[pos..pos + pad].fill(if zero { b'0' } else { b' ' });
+            pos += pad;
+            buf[pos..pos + piece.len()].copy_from_slice(piece);
+            pos += piece.len();
         }
     }
     Some(Value::Str(php_runtime::ZStr::from(&buf[..pos])))
