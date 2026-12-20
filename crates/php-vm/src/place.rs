@@ -3150,7 +3150,7 @@ impl Vm {
     /// default path as before; a fatal error still stops.
     #[cold]
     #[inline(never)]
-    fn with_diagnostics_lost<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    pub(crate) fn with_diagnostics_lost<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let lost = self.diagnostics_lost_begin();
         let r = f(self);
         self.diagnostics_lost_end(lost);

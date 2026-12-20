@@ -215,3 +215,61 @@ array(2) {
 "###
     );
 }
+
+/// `unset($c[$undef])` (or of an undefined container) while the error
+/// handler throws on "Undefined variable": the unset goes on with the
+/// exception pending (`ZEND_UNSET_DIM`): an array's element of the empty
+/// key removed, `ArrayObject`'s `unset_dimension` run, a user
+/// `offsetUnset()` not called, and "Cannot unset string offsets" or
+/// "Cannot unset offset in a non-array variable" chained onto the
+/// handler's exception.
+#[test]
+fn unset_goes_on_after_the_warning_threw() {
+    assert_eq!(
+        run(r###"<?php
+function f() { $a = ['' => 1, 'x' => 2]; unset($a[$u]); var_dump($a); }
+f();
+set_error_handler(function ($n, $m) { throw new Exception("h: $m"); });
+function g() { $a = ['' => 1, 'x' => 2]; try { unset($a[$u]); } catch (Exception $e) { echo $e->getMessage(), "\n"; } var_dump($a); }
+g();
+function k() { $s = 'abc'; try { unset($s[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " / ", $e->getPrevious()?->getMessage(), "\n"; } }
+k();
+function m() { $s = 5; try { unset($s[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " / ", $e->getPrevious()?->getMessage(), "\n"; } }
+m();
+function n() { $s = false; try { unset($s[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " / ", $e->getPrevious()?->getMessage(), "\n"; } var_dump($s); }
+n();
+class AA implements ArrayAccess { function offsetGet($o): mixed { return 1; } function offsetSet($o, $v): void {} function offsetExists($o): bool { return true; } function offsetUnset($o): void { echo "offsetUnset called\n"; } }
+function p() { $o = new AA; try { unset($o[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " / ", $e->getPrevious()?->getMessage(), "\n"; } }
+p();
+function q() { $o = new ArrayObject(['' => 1, 'x' => 2]); try { unset($o[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " / ", $e->getPrevious()?->getMessage(), "\n"; } var_dump(count($o)); }
+q();
+function r() { try { unset($z[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " / ", $e->getPrevious()?->getMessage(), "\n"; } }
+r();
+class AO2 extends ArrayObject { function offsetUnset($k): void { echo "AO2 offsetUnset\n"; } }
+function s() { $o = new AO2(['' => 1]); try { unset($o[$u]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } var_dump(count($o)); }
+s();
+"###),
+        r###"
+Warning: Undefined variable $u in t.php on line 2
+array(1) {
+  ["x"]=>
+  int(2)
+}
+h: Undefined variable $u
+array(1) {
+  ["x"]=>
+  int(2)
+}
+Error: Cannot unset string offsets / h: Undefined variable $u
+Error: Cannot unset offset in a non-array variable / h: Undefined variable $u
+Exception: h: Undefined variable $u / 
+bool(false)
+Exception: h: Undefined variable $u / 
+Exception: h: Undefined variable $u / 
+int(1)
+Exception: h: Undefined variable $z / 
+Exception: h: Undefined variable $u
+int(1)
+"###
+    );
+}

@@ -5279,13 +5279,30 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
             }
         }
         (*ex).opline = opline.cast();
+        // The undefined variables' warnings (`ZVAL_UNDEFINED_OP1()`,
+        // `ZVAL_UNDEFINED_OP2()`): an exception a handler throws stays
+        // pending (`EG(exception)`) while the op goes on.
+        let mut prev = None;
         let undef = T1 == IS_CV && (*slot).is_undef();
         if undef {
-            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+            if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op1) {
+                let Throw::Exception(p) = t else {
+                    return Err(t);
+                };
+                prev = Some(p);
+            }
         }
         let dp = operand::<T2>(ex, opline, (*opline).op2);
         let d = if T2 == IS_CV && (*dp).is_undef() {
-            zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+            // (With an exception pending the warning reaches no handler.)
+            if prev.is_none() {
+                if let Err(t) = zval_undefined_cv(vm, ex, opline, (*opline).op2) {
+                    let Throw::Exception(p) = t else {
+                        return Err(t);
+                    };
+                    prev = Some(p);
+                }
+            }
             Value::Null
         } else {
             (*object_dim::<T2>(dp, &(*slot).deref())).deref()
@@ -5293,13 +5310,76 @@ unsafe fn unset_dim_in<const T1: u8, const T2: u8>(
         free_op::<T2>(dp);
         if undef {
             // `null`: nothing to unset.
-            return next(opline);
+            return prev.map_or_else(|| next(opline), |p| Err(Throw::Exception(p)));
+        }
+        if let Some(p) = prev {
+            return unset_dim_after_throw(vm, slot, d, p);
         }
         let seg = crate::place::RSeg::Dim(d);
         vm.descend_slot(slot, std::slice::from_ref(&seg), crate::place::WOp::Unset)?;
         // The removed element's destructor runs in this op.
         poll_destructors(vm)?;
         next(opline)
+    }
+}
+
+/// [`zend_unset_dim_handler`] after the "Undefined variable" warning of its
+/// offset `d` threw `prev`: the unset goes on with the exception pending
+/// (an array's element of the empty key removed, a native
+/// `unset_dimension` run, its diagnostics lost, a user `offsetUnset()`
+/// not called:
+/// `zend_call_function()` returns at once), and an error of its own
+/// ("Cannot unset string offsets", "Cannot use object of type ... as
+/// array") is chained onto `prev`.
+///
+/// # Safety
+/// `slot` is the op's live container slot.
+#[cold]
+#[inline(never)]
+unsafe fn unset_dim_after_throw(
+    vm: &mut Vm,
+    slot: *mut Value,
+    d: Value,
+    prev: php_runtime::Obj,
+) -> Body {
+    // SAFETY: the caller's.
+    unsafe {
+        let container = (*slot).deref();
+        let skip = container.as_object().is_some_and(|o| {
+            let user_unset = crate::object::class_of(o)
+                .find_method(b"offsetunset")
+                .is_some_and(|m| matches!(m.func, crate::func::Func::User(_)));
+            vm.instance_of(o, b"arrayaccess")
+                && (user_unset
+                    || crate::ext::hooks_of(o).is_none_or(|h| h.unset_dimension.is_none()))
+        });
+        // `ZVAL_UNDEFINED_OP2(); key = ZSTR_EMPTY_ALLOC()` of an array.
+        let d = if d.is_null() && container.as_array().is_some() {
+            Value::Str(ZStr::from(""))
+        } else {
+            d
+        };
+        drop(container);
+        // (Diagnostics raised meanwhile reach no handler and are not shown.)
+        let r = if skip {
+            Ok(Value::Null)
+        } else {
+            let seg = crate::place::RSeg::Dim(d);
+            vm.with_diagnostics_lost(|vm| {
+                vm.descend_slot(slot, std::slice::from_ref(&seg), crate::place::WOp::Unset)
+            })
+        };
+        match r {
+            Err(Throw::Exception(n)) => {
+                crate::exceptions::chain_previous(&n, &prev);
+                Err(Throw::Exception(n))
+            }
+            Err(t) => Err(t),
+            Ok(_) => {
+                poll_destructors(vm)?;
+                Err(Throw::Exception(prev))
+            }
+        }
     }
 }
 
