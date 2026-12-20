@@ -618,10 +618,11 @@ fn resolve_target(vm: &Vm, a: &Args, f: &php_vm::func::Builtin) -> Option<Target
 
 /// The native handler of every SPL method.
 /// The [`php_spl::QuickRead`] answer of target `t` called with `a`, if it
-/// has one: no arguments, and the object's state answers.
+/// has one: no argument passed (defaults filled in are not), and the
+/// object's state answers.
 fn quick_read(t: Target, a: &Args) -> Option<Value> {
     let q = t.quick?;
-    if !a.values.is_empty() {
+    if !a.values.is_empty() && (a.passed.len() != a.values.len() || a.passed.iter().any(|&p| p)) {
         return None;
     }
     let st = spl_state_of(a.this.as_ref()?)?;
