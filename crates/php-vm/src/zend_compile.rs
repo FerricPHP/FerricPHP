@@ -4895,10 +4895,8 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Znode::Cv(self.lookup_cv(&n.name))
             }
-            ExprKind::Var(v) if var_by_name(v) => {
-                self.delayed_compile_var_w(base, &mut delayed, FETCH_RW)?
-            }
-            ExprKind::Var(_) => return Err(unsup()),
+            // `$this` (`zend_compile_simple_var`'s `ZEND_FETCH_THIS`, not
+            // delayed), an auto global, `$$name`, or a deeper container.
             _ => self.delayed_compile_var_w(base, &mut delayed, FETCH_RW)?,
         };
         let dim = match index {
