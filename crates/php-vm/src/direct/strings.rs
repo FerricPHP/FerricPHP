@@ -493,14 +493,19 @@ fn html_entity_decode(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return Some(Value::Str(s.clone()));
     }
     let mut n = Notices::new();
-    let r = if enc_hint.is_some() {
-        html::html_entity_decode(s.as_bytes(), flags, enc_hint, &mut n)
+    // Written into the result string itself, not a `Vec` copied into one.
+    let mut out = Out(ZStrBuilder::new());
+    let wrote = if enc_hint.is_some() {
+        html::html_entity_decode_into(s.as_bytes(), flags, enc_hint, &mut n, &mut out)
     } else {
         with_default_charset(vm, |cs| {
-            html::html_entity_decode(s.as_bytes(), flags, cs, &mut n)
+            html::html_entity_decode_into(s.as_bytes(), flags, cs, &mut n, &mut out)
         })
     };
-    n.is_empty().then(|| str_value(r))
+    if !n.is_empty() {
+        return None;
+    }
+    Some(Value::Str(if wrote { out.0.finish() } else { s.clone() }))
 }
 
 /// `htmlentities()` with default or explicit UTF-8 encoding
