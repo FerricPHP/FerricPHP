@@ -101,10 +101,9 @@ fn with_system_tz<R>(f: impl FnOnce(Option<&Arc<TzInfo>>) -> R) -> R {
     })
 }
 
+/// `time(NULL)`, as `unixtojd()` and the `easter_*()` functions read it.
 fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    php_stdmisc::sys::unix_time()
 }
 
 /// `localtime_r(ts)` as `(year, month, day)`.

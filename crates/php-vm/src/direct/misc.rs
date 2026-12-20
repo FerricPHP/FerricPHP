@@ -538,9 +538,27 @@ fn long2ip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let v = *ip as u32;
+    Some(dotted_quad(v.to_be_bytes()))
+}
+
+/// `inet_ntop(string $ip)` of a four-byte (IPv4) address: what
+/// `inet_ntop(AF_INET, ...)` writes. Sixteen bytes (IPv6) and other
+/// lengths are the framed call's.
+fn inet_ntop(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let &[Kind::Str(ip)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    let &[a, b, c, d] = ip.as_bytes() else {
+        return None;
+    };
+    Some(dotted_quad([a, b, c, d]))
+}
+
+/// The four octets as `a.b.c.d`, in decimal.
+fn dotted_quad(octets: [u8; 4]) -> Value {
     let mut buf = [0u8; 15];
     let mut n = 0;
-    for (i, b) in v.to_be_bytes().into_iter().enumerate() {
+    for (i, b) in octets.into_iter().enumerate() {
         if i > 0 {
             buf[n] = b'.';
             n += 1;
@@ -556,7 +574,7 @@ fn long2ip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         buf[n] = b'0' + b % 10;
         n += 1;
     }
-    Some(Value::Str(ZStr::from(&buf[..n])))
+    Value::Str(ZStr::from(&buf[..n]))
 }
 
 /// `parse_url(string $url, int $component = -1)`
@@ -894,6 +912,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"is_subclass_of", is_subclass_of),
     (b"date_default_timezone_get", date_default_timezone_get),
     (b"long2ip", long2ip),
+    (b"inet_ntop", inet_ntop),
     (b"date", date),
     (b"gmdate", gmdate),
     (b"idate", idate),
