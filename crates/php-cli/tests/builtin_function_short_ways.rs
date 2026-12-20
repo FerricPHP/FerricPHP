@@ -4482,3 +4482,165 @@ extract(): Argument #1 ($array) must be of type array, string given
 "#####
     );
 }
+
+#[test]
+fn microtime_as_a_float_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$a = microtime(true); $b = microtime(true); $s = microtime(); $t = time(); $g = gettimeofday(true);
+var_dump(is_float($a), $b >= $a, abs($a - $t) < 2, abs($g - $a) < 2, preg_match('/^0\.\d{8} \d+$/', $s));
+var_dump(floor($a * 1e6) == $a * 1e6 || abs(round($a * 1e6) - $a * 1e6) < 1);
+var_dump(gettype(microtime(false)), gettype(microtime(1)), gettype(microtime(0)));
+$r = new ReflectionFunction('microtime'); echo $r->getNumberOfParameters(), "\n";
+try { microtime([]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"bool(true)
+bool(true)
+bool(true)
+bool(true)
+int(1)
+bool(true)
+string(6) "string"
+string(6) "double"
+string(6) "string"
+1
+microtime(): Argument #1 ($as_float) must be of type bool, array given
+"#####
+    );
+}
+
+#[test]
+fn loose_array_search_of_strings_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$hays = [["x", "y", "z"], ["1", "01", "1e0", " 1", "1 ", "abc", ""], [0, "a", null, false, "0", 1.0, "1.0", "ABC", "abc"], ["k" => "v", "w" => "V", 3 => "v"], [], ["", null, "0"]];
+$needles = ["z", "v", "V", "1", "01", "1e0", " 1", "abc", "ABC", "", "0", "a", "1.0", "x", "zz", "\xff", "9", ":", "+1", "-0"];
+foreach ($hays as $i => $h) {
+    foreach ($needles as $n) {
+        echo $i, " ", json_encode($n), " ", var_export(array_search($n, $h), true), " ", var_export(in_array($n, $h), true), "\n";
+    }
+}
+"#####),
+        r#####"0 "z" 2 true
+0 "v" false false
+0 "V" false false
+0 "1" false false
+0 "01" false false
+0 "1e0" false false
+0 " 1" false false
+0 "abc" false false
+0 "ABC" false false
+0 "" false false
+0 "0" false false
+0 "a" false false
+0 "1.0" false false
+0 "x" 0 true
+0 "zz" false false
+0  false false
+0 "9" false false
+0 ":" false false
+0 "+1" false false
+0 "-0" false false
+1 "z" false false
+1 "v" false false
+1 "V" false false
+1 "1" 0 true
+1 "01" 0 true
+1 "1e0" 0 true
+1 " 1" 0 true
+1 "abc" 5 true
+1 "ABC" false false
+1 "" 6 true
+1 "0" false false
+1 "a" false false
+1 "1.0" 0 true
+1 "x" false false
+1 "zz" false false
+1  false false
+1 "9" false false
+1 ":" false false
+1 "+1" 0 true
+1 "-0" false false
+2 "z" false false
+2 "v" false false
+2 "V" false false
+2 "1" 5 true
+2 "01" 5 true
+2 "1e0" 5 true
+2 " 1" 5 true
+2 "abc" 8 true
+2 "ABC" 7 true
+2 "" 2 true
+2 "0" 0 true
+2 "a" 1 true
+2 "1.0" 5 true
+2 "x" false false
+2 "zz" false false
+2  false false
+2 "9" false false
+2 ":" false false
+2 "+1" 5 true
+2 "-0" 0 true
+3 "z" false false
+3 "v" 'k' true
+3 "V" 'w' true
+3 "1" false false
+3 "01" false false
+3 "1e0" false false
+3 " 1" false false
+3 "abc" false false
+3 "ABC" false false
+3 "" false false
+3 "0" false false
+3 "a" false false
+3 "1.0" false false
+3 "x" false false
+3 "zz" false false
+3  false false
+3 "9" false false
+3 ":" false false
+3 "+1" false false
+3 "-0" false false
+4 "z" false false
+4 "v" false false
+4 "V" false false
+4 "1" false false
+4 "01" false false
+4 "1e0" false false
+4 " 1" false false
+4 "abc" false false
+4 "ABC" false false
+4 "" false false
+4 "0" false false
+4 "a" false false
+4 "1.0" false false
+4 "x" false false
+4 "zz" false false
+4  false false
+4 "9" false false
+4 ":" false false
+4 "+1" false false
+4 "-0" false false
+5 "z" false false
+5 "v" false false
+5 "V" false false
+5 "1" false false
+5 "01" false false
+5 "1e0" false false
+5 " 1" false false
+5 "abc" false false
+5 "ABC" false false
+5 "" 0 true
+5 "0" 2 true
+5 "a" false false
+5 "1.0" false false
+5 "x" false false
+5 "zz" false false
+5  false false
+5 "9" false false
+5 ":" false false
+5 "+1" false false
+5 "-0" 2 true
+"#####
+    );
+}

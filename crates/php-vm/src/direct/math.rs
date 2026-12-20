@@ -134,6 +134,26 @@ fn short_decimal(s: &[u8]) -> Option<f64> {
     Some(mant as f64 / POW10[frac.unwrap_or(0)])
 }
 
+/// `microtime(true)` (ref: `ext/standard/microtime.c`): the seconds since
+/// the epoch to the microsecond, as `gettimeofday()` gives them; the
+/// string form is the handler's.
+#[allow(clippy::cast_precision_loss)]
+fn microtime(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let [Kind::Bool(true)] = php_runtime::Kinds::of(args).as_slice() else {
+        return None;
+    };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes only into the timespec we own.
+    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut ts) } != 0 {
+        return None;
+    }
+    let usec = ts.tv_nsec / 1000;
+    Some(Value::Float(ts.tv_sec as f64 + usec as f64 / 1_000_000.0))
+}
+
 /// `hrtime()` (ref: `ext/standard/hrtime.c` `PHP_FUNCTION(hrtime)`).
 #[allow(clippy::cast_possible_wrap)]
 fn hrtime(_vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -474,6 +494,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"date_add", super::date::date_add),
     (b"date_sub", super::date::date_sub),
     (b"hrtime", hrtime),
+    (b"microtime", microtime),
     (b"hebrev", hebrev),
 ];
 

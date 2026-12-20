@@ -607,6 +607,14 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         };
         let found = match (needle, v.kind()) {
             (Kind::Int(a), Kind::Int(b)) => a == b,
+            // `zend_fast_equal_strings()`: a string starting above '9'
+            // is not numeric, so `==` is byte equality.
+            (Kind::Str(a), Kind::Str(b))
+                if a.as_bytes().first().is_some_and(|&c| c > b'9')
+                    || b.as_bytes().first().is_some_and(|&c| c > b'9') =>
+            {
+                a.as_bytes() == b.as_bytes()
+            }
             (_, Kind::Int(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Undef | Kind::Null) => {
                 ops::is_equal(args[0], v, &mut ctx).ok()?
             }
