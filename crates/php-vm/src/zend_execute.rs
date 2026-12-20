@@ -20016,6 +20016,47 @@ impl OpBody for NewFull {
         unsafe { zend_new_handler(vm, ex, opline) }
     }
 }
+/// `INIT_METHOD_CALL` of builtin method record `rec` on `o` with no
+/// arguments: the call's `DO_FCALL` (the next op) gets the result of the
+/// method's [`crate::ext::QuickMethodFn`] and both ops are done, no frame
+/// pushed; `None` when the read does not answer.
+///
+/// # Safety
+/// `opline` is `ex`'s running op, `rec` a method record, `o` borrowed
+/// from a slot this op does not own.
+#[inline(always)]
+unsafe fn quick_method_at_init(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    rec: *const InternalFunction,
+) -> Option<Body> {
+    // SAFETY: the caller's.
+    unsafe {
+        let q = (*rec).quick?;
+        let call_op = opline.add(1);
+        if !matches!(
+            (*call_op).opcode,
+            op::DO_FCALL | op::DO_ICALL | op::DO_FCALL_BY_NAME
+        ) || vm.observer.enabled
+        {
+            return None;
+        }
+        let v = q(o)?;
+        (*ex).opline = call_op.cast();
+        if let Err(e) = vm.check_interrupt() {
+            return Some(Err(e));
+        }
+        if (*call_op).result_type == IS_UNUSED {
+            drop(v);
+        } else {
+            ptr::write(ex_var(ex, (*call_op).result), v);
+        }
+        Some(Ok(Flow::Next(call_op.add(1))))
+    }
+}
+
 struct InitMethodCall<const T1: u8>;
 impl<const T1: u8> OpBody for InitMethodCall<T1> {
     #[inline(always)]
@@ -20050,6 +20091,17 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         // one (bit 0 — a `__call` trampoline; bit 1 — a
                         // builtin method): the full handler pushes it.
                         if w1 & 3 == 2 {
+                            // A read the method's module answers from the
+                            // object (`count()`, `top()`, `getMessage()`),
+                            // called without arguments on an object this op
+                            // does not own: the call's `DO_FCALL` (the next
+                            // op) gets its result, and no frame is pushed.
+                            if (T1 == IS_CV || T1 == IS_UNUSED)
+                                && (*opline).extended_value == 0
+                                && (*((w1 & !3) as *const InternalFunction)).quick.is_some()
+                            {
+                                return Ok(Flow::Tail(tc_cold::<InitMethodQuick<T1>> as Handler));
+                            }
                             // A builtin method: its record's frame.
                             let obj = if T1 == IS_TMP_VAR || T1 == IS_VAR {
                                 let moved = ptr::read(c.cast::<php_runtime::Obj>());
@@ -20097,6 +20149,37 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                 }
             }
             Ok(Flow::Tail(tc_cold::<InitMethodCallFull<T1>> as Handler))
+        }
+    }
+}
+/// `INIT_METHOD_CALL` on a CV or `$this` whose site cached a builtin
+/// method with a [`crate::ext::QuickMethodFn`], passing no arguments
+/// ([`InitMethodCall`] checked): the read answers for the call's
+/// `DO_FCALL`, or the record's frame is pushed as there.
+struct InitMethodQuick<const T1: u8>;
+impl<const T1: u8> OpBody for InitMethodQuick<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; `InitMethodCall` saw an object in
+        // op1 and the record's tagged word in the site's cache.
+        unsafe {
+            let c: *mut Value = if T1 == IS_UNUSED {
+                ptr::addr_of_mut!((*ex).this).cast()
+            } else {
+                ex_var(ex, (*opline).op1)
+            };
+            let o = &*c.cast::<php_runtime::Obj>();
+            let cache = (*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add((*opline).result as usize)
+                .cast::<usize>();
+            let rec = (*cache.add(1) & !3) as *const InternalFunction;
+            if let Some(r) = quick_method_at_init(vm, ex, opline, o, rec) {
+                return r;
+            }
+            push_method_rec_frame(vm, ex, o.clone(), rec, (*opline).extended_value);
+            next(opline)
         }
     }
 }

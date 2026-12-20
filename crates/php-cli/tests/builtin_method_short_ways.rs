@@ -13,6 +13,9 @@
 //! The getters of `Exception` and `Error` read the same way: redeclared,
 //! unset (an untyped one warns, a typed one throws) and unserialized
 //! properties of the wrong type.
+//! Without arguments on a variable or `$this`, `INIT_METHOD_CALL` answers
+//! such a read for its `DO_FCALL`: in expressions, unused, dynamic names
+//! and first-class callables (which take the general way).
 //! Loops repeat the calls so the later rounds take the short way.
 //! Expected output: PHP 8.5.
 
@@ -452,6 +455,50 @@ array(0) {
 }
 NULL
 string(9) "#0 {main}"
+"#####
+    );
+}
+
+#[test]
+fn quick_reads_at_init_method_call_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class S extends SplStack { function n() { $t = 0; for ($i = 0; $i < 2000; $i++) { $t += $this->count(); $this->count(); } return $t . '/' . $this->top(); } }
+$s = new S; $s->push(5); $s->push(6); echo $s->n(), "\n";
+class E extends RuntimeException { function m() { return $this->getMessage() . $this->getCode() . $this->getLine(); } }
+$e = new E('msg', 4); for ($i = 0; $i < 3; $i++) echo $e->m(), "\n";
+$q = new SplQueue; $q[] = 'a'; $a = [];
+for ($i = 0; $i < 3; $i++) { $a[$q->count()] = $q->top() . $q->bottom(); if ($q->count() > 0 && $q->top() === 'a') echo "ok$i\n"; }
+var_dump($a, $q->count() + $q->count() * 2, [$q->count(), $q->top()]);
+$it = new ArrayIterator(['x' => 1, 'y' => 2]);
+for ($it->rewind(); $it->valid(); $it->next()) { echo $it->key(), '=', $it->current(), ' ', $it->valid() ? 'v' : '-', "\n"; }
+$e2 = null; try { $e2->getMessage(); } catch (Error $t) { echo $t->getMessage(), "\n"; }
+$n = 'getMessage'; echo $e->$n(), "\n";
+echo $e->getMessage(...)(), "\n";
+"#####),
+        r#####"4000/6
+msg45
+msg45
+msg45
+ok0
+ok1
+ok2
+array(1) {
+  [1]=>
+  string(2) "aa"
+}
+int(3)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "a"
+}
+x=1 v
+y=2 v
+Call to a member function getMessage() on null
+msg
+msg
 "#####
     );
 }
