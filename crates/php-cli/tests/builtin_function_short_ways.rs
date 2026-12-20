@@ -922,3 +922,59 @@ int(359670)
 "#####
     );
 }
+
+/// `<=>` of two ints or two floats without the generic comparison (NaN,
+/// signed zeros, infinities), the other operand pairs as before.
+#[test]
+fn spaceship_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f() {
+    $vals = [0, 1, -1, PHP_INT_MAX, PHP_INT_MIN, 0.0, -0.0, 1.5, -1.5, NAN, INF, -INF, 1e308, "1", "abc", "", null, true, false, [], [1], 2.0];
+    foreach ($vals as $x) { $row = ''; foreach ($vals as $y) { $row .= ($x <=> $y) + 1; } echo $row, "\n"; }
+    $a = 5; var_dump($a <=> 3, 3 <=> $a, $a <=> $a, $a + 1 <=> $a * 2, NAN <=> NAN, $a <=> 5.0, 0.1 + 0.2 <=> 0.3);
+    $u = [3, 1.5, -2, 10, 7, 1.5, PHP_INT_MIN, 0]; usort($u, fn($p, $q) => $p <=> $q); echo json_encode($u), "\n";
+    usort($u, function ($p, $q) { return $q <=> $p; }); echo json_encode($u), "\n";
+    try { var_dump($undef <=> 1); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    $t = 0; for ($i = 0; $i < 5000; $i++) { $t += ($i <=> 2500) + ($i * 0.5 <=> 1000.25) * 3; } var_dump($t);
+}
+f();
+"#####),
+        r#####"1020211022020002101000
+2120222022020102212000
+0010200022020002212000
+2221222222020202212002
+0000100002020002212000
+1020211022020002101000
+1020211022020002101000
+2220222122020202212000
+0000200012020002212000
+2222222222222222212002
+2222222222122202212002
+0000000002010002212000
+2222222222021202212002
+2120222022020102212000
+2222222222222212212002
+0000000002000001101000
+1000011000000001101100
+2111122111111112212211
+1000011000000001101100
+2222222222222222101102
+2222222222222222212212
+2220222222020202212001
+int(1)
+int(-1)
+int(0)
+int(-1)
+int(1)
+int(0)
+int(1)
+[-9223372036854775808,-2,0,1.5,1.5,3,7,10]
+[10,7,3,1.5,1.5,0,-2,-9223372036854775808]
+
+Warning: Undefined variable $undef in Standard input code on line 8
+int(-1)
+int(2993)
+"#####
+    );
+}
