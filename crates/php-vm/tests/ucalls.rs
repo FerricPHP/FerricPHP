@@ -1742,3 +1742,114 @@ array(3) {
 "#;
     assert_eq!(run(src), expected);
 }
+
+/// `new` with the constructor known at compile time (`zend_compile_new`,
+/// php-src master): a by-reference parameter given a variable, a call's
+/// result (the notice) or a literal (the error when it runs), named and
+/// unpacked arguments, a variadic one, an internal class's constructor, a
+/// private one through `self` and the class's own name, an inherited one,
+/// and `new static`. php-src's output (`/usr/bin/php8.5 -n`), which binds
+/// none of them.
+#[test]
+fn constructors_known_at_compile_time_send_in_their_parameters_mode() {
+    let src = r#"<?php
+class A {
+    public $v;
+    function __construct(&$x, $y = 2, ...$rest) { $x .= "!"; $this->v = [$y, $rest]; }
+}
+function g() { return "g"; }
+function t($f) { try { $f(); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+$s = "s";
+$o = new A($s, 5, 6, 7); var_dump($s, $o->v);
+t(function () { $o = new A(g()); var_dump($o->v); });
+t(function () { $o = new A("lit"); });
+t(function () { $a = [1]; $o = new A($a[0], y: 9); var_dump($a, $o->v); });
+t(function () { $q = "q"; $o = new A(y: 3, x: $q); var_dump($q, $o->v); });
+t(function () { $o = new A(z: 1); });
+t(function () { $q = "q"; $o = new A($q, ...[1, 2]); var_dump($o->v); });
+t(function () { $e = new Exception(code: 4, message: "m"); var_dump($e->getMessage(), $e->getCode()); });
+t(function () { $e = new Exception("m", 1, null, 4); });
+t(function () { $e = new ErrorException("m", severity: 2); var_dump($e->getSeverity()); });
+class B {
+    private function __construct(public $p = 0) {}
+    static function make() { return new self(7); }
+    static function make2() { return new B(p: 8); }
+}
+var_dump(B::make()->p, B::make2()->p);
+t(function () { new B(1); });
+class C extends A {}
+t(function () { $z = "z"; $c = new C($z, 1); var_dump($z, $c->v); });
+abstract class D { function __construct($a) { echo "D($a)\n"; } static function m() { return new static(1); } }
+class E extends D {}
+E::m();
+"#;
+    let expected = r#"string(2) "s!"
+array(2) {
+  [0]=>
+  int(5)
+  [1]=>
+  array(2) {
+    [0]=>
+    int(6)
+    [1]=>
+    int(7)
+  }
+}
+
+Notice: Only variables should be passed by reference in t.php on line 10
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  array(0) {
+  }
+}
+Error: A::__construct(): Argument #1 ($x) could not be passed by reference
+array(1) {
+  [0]=>
+  string(2) "1!"
+}
+array(2) {
+  [0]=>
+  int(9)
+  [1]=>
+  array(0) {
+  }
+}
+string(2) "q!"
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  array(0) {
+  }
+}
+ArgumentCountError: Too few arguments to function A::__construct(), 0 passed in t.php on line 14 and at least 1 expected
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+string(1) "m"
+int(4)
+ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given
+int(2)
+int(7)
+int(8)
+Error: Call to private B::__construct() from global scope
+string(2) "z!"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(0) {
+  }
+}
+D(1)
+"#;
+    assert_eq!(run(src), expected);
+}

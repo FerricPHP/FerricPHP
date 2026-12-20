@@ -694,10 +694,35 @@ impl std::fmt::Debug for OtherClassMethods {
 #[must_use]
 pub fn known_method(m: &crate::func::Method) -> Option<KnownMethod> {
     use crate::func::flags;
-    let fl = m.flags | m.func.flags();
-    if m.flags & flags::VISIBILITY != flags::PUBLIC
-        || fl & (flags::DEPRECATED | flags::NODISCARD) != 0
+    if (m.flags | m.func.flags()) & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+        return None;
+    }
+    public_method(m)
+}
+
+/// `ce->constructor` as `zend_compile_new` binds it in a class declared
+/// before the compile: for a class whose `get_constructor` is
+/// `zend_std_get_constructor`, one `is_func_accessible` from outside the
+/// class (a public one), `#[\Deprecated]` or `#[\NoDiscard]` too
+/// (`zend_get_call_op` keeps `ZEND_DO_FCALL` after `ZEND_NEW`).
+#[must_use]
+pub fn known_ctor(cls: &crate::class::Class) -> Option<KnownMethod> {
+    if cls
+        .hooks
+        .as_ref()
+        .is_some_and(|h| h.get_constructor.is_some())
     {
+        return None;
+    }
+    public_method(cls.find_method(b"__construct")?)
+}
+
+/// A public method as a call binds it, unless it is an internal one with a
+/// `@prefer-ref` parameter.
+fn public_method(m: &crate::func::Method) -> Option<KnownMethod> {
+    use crate::func::flags;
+    let fl = m.flags | m.func.flags();
+    if m.flags & flags::VISIBILITY != flags::PUBLIC {
         return None;
     }
     let internal = matches!(m.func, crate::func::Func::Builtin(_));
@@ -798,9 +823,12 @@ pub(crate) fn ct_bound_classes<'a>(
                     let public = !md
                         .modifiers
                         .intersects(Modifiers::PRIVATE | Modifiers::PROTECTED);
-                    let notice = attrs_have_call_notice(ns, &md.attributes);
+                    // (A constructor binds for `new` whatever its
+                    // attributes: [`known_ctor`].)
+                    let lc = md.name.name.to_ascii_lowercase();
+                    let notice = lc != b"__construct" && attrs_have_call_notice(ns, &md.attributes);
                     methods.push((
-                        md.name.name.to_ascii_lowercase(),
+                        lc,
                         (public && !notice).then(|| KnownMethod {
                             by_ref: md.params.iter().map(|p| p.by_ref).collect(),
                             variadic: md.params.last().is_some_and(|p| p.variadic),
@@ -9313,6 +9341,14 @@ impl ZendCompile {
         if !matches!(class, php_parser::ast::NewClass::Expr(_)) {
             self.line = name_line;
         }
+        let name_pos = match class {
+            php_parser::ast::NewClass::Name(n) => n.span.start,
+            php_parser::ast::NewClass::Expr(e) => e.span.start,
+            php_parser::ast::NewClass::Anonymous(d) => d.span.start,
+        };
+        let is_self = class_node.is_none()
+            && self.new_class_var.is_none()
+            && self.new_fetch_type == ZEND_FETCH_CLASS_SELF;
         let at = self.get_next_op(op::NEW);
         if let Some(name) = &class_node {
             let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
@@ -9335,7 +9371,10 @@ impl ZendCompile {
             o.op2 = slot;
             (o.result_type, o.result) = (IS_TMP_VAR, r);
         }
-        let argc = self.compile_args_unknown(args)?;
+        let argc = match self.new_ctor(class_node.as_deref(), name_pos, is_self, args) {
+            Some((refs, fbc)) => self.compile_args_known(args, &refs, Some(&fbc))?,
+            None => self.compile_args_unknown(args)?,
+        };
         self.ops[at].extended_value = argc;
         // `ZEND_AST_NEW` takes its first child's line: the class name's
         // (`opline->lineno = lineno`: the line being compiled stays the one
@@ -9345,6 +9384,57 @@ impl ZendCompile {
         (self.ops[call].result_type, self.ops[call].result) = (crate::zend_op::IS_VAR, cr);
         self.do_free(&Znode::Var(cr))?;
         Ok(Znode::Tmp(r))
+    }
+
+    /// `zend_compile_new`'s constructor known at compile time (`fbc`), its
+    /// parameters' pass by reference (the variadic one's past the declared
+    /// ones) and the callee as the arguments read it: `ce->constructor` of
+    /// the class `CG(class_table)` holds under the literal `name` as the
+    /// `new` at `pos` compiles ([`MethodLookup`] of `__construct`:
+    /// [`known_ctor`]), else of the class being compiled, named by its own
+    /// name or by `self` where the scope is known (`zend_is_scope_known`).
+    /// That one is the constructor declared so far (`zend_add_magic_method`
+    /// sets it as the declaration begins; the parent's is not inherited
+    /// before the class links), whatever its visibility
+    /// (`is_func_accessible`: its scope is the active class).
+    fn new_ctor(
+        &self,
+        name: Option<&[u8]>,
+        pos: u32,
+        is_self: bool,
+        args: &php_parser::ast::ArgList,
+    ) -> Option<(Vec<bool>, Fbc)> {
+        let own = || {
+            self.class_methods
+                .borrow()
+                .iter()
+                .find(|m| m.lc == b"__construct")
+                .map(|m| (m.ref_params.0.clone(), m.ref_params.1, m.names.clone()))
+        };
+        let active = self.class_name.as_ref();
+        let (mut refs, variadic, names) = match name {
+            Some(name) => {
+                let lc = name.to_ascii_lowercase();
+                match self
+                    .method_on_zend
+                    .as_ref()
+                    .and_then(|f| (f.0)(&lc, b"__construct", pos))
+                {
+                    Some(m) => (m.by_ref, m.variadic, m.names),
+                    None if active.is_some_and(|a| a.as_bytes().eq_ignore_ascii_case(name)) => {
+                        own()?
+                    }
+                    None => return None,
+                }
+            }
+            None if is_self && active.is_some() && self.scope_known() => own()?,
+            None => return None,
+        };
+        let fbc = Fbc::of_method(&refs, Some(variadic), &names);
+        if variadic && refs.last() == Some(&true) {
+            refs.resize(refs.len().max(args.args.len()), true);
+        }
+        Some((refs, fbc))
     }
 
     /// `zend_compile_method_call` with a literal name on an object that is

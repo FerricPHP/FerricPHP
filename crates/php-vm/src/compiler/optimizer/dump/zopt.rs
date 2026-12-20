@@ -1377,8 +1377,7 @@ fn optimize_calls(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
                     .map(|(k, _, _)| {
                         let names: Vec<ZStr> = k.info.param_names.to_vec();
                         (k.info, names)
-                    })
-                    .or_else(|| ctx.res.table.internal_ctor(&clc));
+                    });
                 if let Some((info, names)) = ctor {
                     if let Some((_, send_indices, check_undef)) = find_matching_do_call_ex(lines, i)
                     {

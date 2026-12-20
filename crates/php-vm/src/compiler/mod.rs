@@ -477,11 +477,6 @@ pub trait FunctionTable {
     fn param_names(&self, _lcname: &[u8]) -> Option<Vec<ZStr>> {
         None
     }
-
-    /// The constructor `zend_compile_new` knows for the internal class `class_lc`.
-    fn internal_ctor(&self, _class_lc: &[u8]) -> Option<(FunctionInfo, Vec<ZStr>)> {
-        None
-    }
 }
 
 /// A [`FunctionTable`] of two lookups: the declared functions, and the

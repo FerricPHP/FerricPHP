@@ -173,11 +173,10 @@ fn is_uncacheable_stream_path(name: &[u8]) -> bool {
         && !name.starts_with(b"phar://")
 }
 
-/// `CG(function_table)` and `CG(class_table)` as the optimizer's dump
-/// sees them while compiling a script.
+/// `CG(function_table)` as the optimizer's dump sees it while compiling a
+/// script.
 struct DumpTable<'a> {
     functions: &'a crate::class::NameMap<crate::func::Func>,
-    classes: &'a crate::class::NameMap<Rc<crate::class::Class>>,
     /// The file being compiled: user functions of other files are not
     /// looked at (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
     filename: &'a ZStr,
@@ -201,25 +200,6 @@ impl compiler::FunctionTable for DumpTable<'_> {
     fn param_names(&self, lcname: &[u8]) -> Option<Vec<ZStr>> {
         let f = self.functions.get(lcname)?;
         Some(f.params().iter().map(|p| p.name.clone()).collect())
-    }
-
-    fn internal_ctor(&self, class_lc: &[u8]) -> Option<(compiler::FunctionInfo, Vec<ZStr>)> {
-        use crate::func::flags;
-        let c = self.classes.get(class_lc)?;
-        // A user class, or one whose `get_constructor` is its own.
-        if c.decl.is_some()
-            || c.hooks
-                .as_ref()
-                .is_some_and(|h| h.get_constructor.is_some())
-        {
-            return None;
-        }
-        let m = c.methods.get(&b"__construct"[..])?;
-        if m.flags & (flags::PRIVATE | flags::PROTECTED) != 0 {
-            return None;
-        }
-        let names = m.func.params().iter().map(|p| p.name.clone()).collect();
-        Some((compiler::FunctionInfo::of(&m.func), names))
     }
 }
 
@@ -857,7 +837,6 @@ impl Vm {
         let functions = &self.functions;
         let table = DumpTable {
             functions,
-            classes: &self.classes,
             filename,
         };
         let internal = |lc: &[u8]| match functions.get(lc) {
@@ -1790,6 +1769,9 @@ impl Vm {
             if !allowed {
                 return None;
             }
+            if m == b"__construct" {
+                return crate::zend_compile::known_ctor(cls);
+            }
             crate::zend_compile::known_method(cls.find_method(m)?)
         }));
         let internal = Some(self.zend_internal_lookup());
@@ -2557,6 +2539,9 @@ impl Vm {
                     };
                     if !allowed {
                         return None;
+                    }
+                    if m == b"__construct" {
+                        return crate::zend_compile::known_ctor(cls);
                     }
                     crate::zend_compile::known_method(cls.find_method(m)?)
                 }));
