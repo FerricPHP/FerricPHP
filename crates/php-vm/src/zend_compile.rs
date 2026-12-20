@@ -7396,7 +7396,8 @@ impl ZendCompile {
             };
             nodes.push(self.compile_expr(e)?);
         }
-        self.line = line;
+        // (`zend_compile_frameless_icall_ex` stamps the op with the call's
+        // line; the line being compiled stays the last argument's.)
         let mut it = nodes.into_iter();
         let op1 = it.next().unwrap_or(Znode::Unused);
         let op2 = it.next().unwrap_or(Znode::Unused);
@@ -8379,11 +8380,14 @@ impl ZendCompile {
             }
             StmtKind::Echo(exprs) => {
                 // `zend_compile_echo`, one per expression (C's parser makes
-                // `echo a, b;` two statements).
+                // `echo a, b;` two statements, each on its expression's
+                // line, `zend_compile_stmt`): `ZEND_ECHO` on the line the
+                // expression's compile left (a multi-line call's last
+                // argument's).
                 for (i, e) in exprs.iter().enumerate() {
                     self.tick_between(i);
-                    let n = self.compile_expr(e)?;
                     self.line = e.span.line;
+                    let n = self.compile_expr(e)?;
                     self.emit_op(op::ECHO, n, Znode::Unused, false);
                 }
                 Ok(())

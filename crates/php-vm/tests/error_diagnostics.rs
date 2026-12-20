@@ -337,3 +337,79 @@ f();
         "\nFatal error: Uncaught Exception: x in t.php:5\nStack trace:\n#0 t.php(6): f()\n#1 {main}\n  thrown in t.php on line 5\nnone\n"
     );
 }
+
+/// The op consuming a call that spans lines is on the line the call's
+/// compile left, its last argument's (`CG(zend_lineno)`; only the call's
+/// own ops carry the call's line): `ZEND_ECHO`, a dimension fetch, the
+/// return type check, an operator, for method, function, internal and
+/// frameless calls. Expected output from /usr/bin/php8.5.
+#[test]
+fn ops_after_a_multi_line_call_are_on_its_last_arguments_line() {
+    assert_eq!(
+        run(r#"<?php
+set_error_handler(function ($no, $msg, $f, $l) { echo "  warn@$l\n"; return true; });
+class O { function arr($a = 0) { return [1]; } static function sarr($a = 0) { return [1]; } }
+function farr($a = 0) { return [1]; }
+function fstr($a = 0) { return "x"; }
+$o = new O;
+echo "echo-method\n"; echo $o->arr(
+  "a"
+);
+echo "echo-func\n"; echo farr(
+  "a"
+);
+echo "dim-func\n"; $x = farr(
+  "a"
+)[5];
+echo "dim-internal\n"; $x = str_split(
+  "a"
+)[5];
+echo "dim-frameless\n"; $x = explode(
+  ",", "a"
+)[5];
+function r1(): int { return fstr(
+  "a"
+); }
+function r2(): int { return strtoupper(
+  "a"
+); }
+function r3(): int { return str_repeat(
+  "a", 1
+); }
+function r4(): int { return (new O)->arr(
+  "a"
+); }
+foreach (['r1', 'r2', 'r3', 'r4'] as $r) { try { $r(); } catch (TypeError $e) { echo "$r: ", $e->getLine(), "\n"; } }
+echo "add\n"; try { $x = farr(
+  "a"
+) + 1; } catch (TypeError $e) { echo "  add@", $e->getLine(), "\n"; }
+echo "concat\n"; $x = farr(
+  "a"
+) . "";
+echo "arg\n"; echo strlen(farr(
+  "a"
+) . "");
+"#),
+        r#"echo-method
+  warn@8
+Arrayecho-func
+  warn@11
+Arraydim-func
+  warn@15
+dim-internal
+  warn@18
+dim-frameless
+  warn@21
+r1: 23
+r2: 26
+r3: 29
+r4: 32
+add
+  add@37
+concat
+  warn@40
+arg
+  warn@43
+5"#
+    );
+}
