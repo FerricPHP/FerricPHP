@@ -9371,11 +9371,11 @@ impl ZendCompile {
             o.op2 = slot;
             (o.result_type, o.result) = (IS_TMP_VAR, r);
         }
-        let argc = match self.new_ctor(class_node.as_deref(), name_pos, is_self, args) {
+        let num_args = match self.new_ctor(class_node.as_deref(), name_pos, is_self, args) {
             Some((refs, fbc)) => self.compile_args_known(args, &refs, Some(&fbc))?,
             None => self.compile_args_unknown(args)?,
         };
-        self.ops[at].extended_value = argc;
+        self.ops[at].extended_value = num_args;
         // `ZEND_AST_NEW` takes its first child's line: the class name's
         // (`opline->lineno = lineno`: the line being compiled stays the one
         // the arguments left).
@@ -9985,12 +9985,12 @@ impl ZendCompile {
         if partial {
             return self.compile_call_partial(at, args, pfa_fbc.as_ref());
         }
-        let argc = if let Some((ref_params, fbc)) = &known {
+        let num_args = if let Some((ref_params, fbc)) = &known {
             self.compile_args_known(args, ref_params, Some(fbc))?
         } else {
             self.compile_args_unknown(args)?
         };
-        self.ops[at].extended_value = argc;
+        self.ops[at].extended_value = num_args;
         let call = self.get_next_op_at(
             if known.is_some() && !internal_callee {
                 op::DO_UCALL
