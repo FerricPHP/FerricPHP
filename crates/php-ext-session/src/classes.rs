@@ -75,14 +75,14 @@ fn handler_interface_implemented(vm: &mut Vm, cls: &Rc<Class>) -> VmResult<()> {
     if warnings.is_empty() {
         return Ok(());
     }
-    // `zend_error()` while the class is compiled: the declaration's file
-    // and line.
+    // `zend_error()` while the class is linked: recorded with it, emitted
+    // once it is declared, at the declaration's file and line.
     let file = cls
         .filename
         .clone()
         .unwrap_or_else(|| ZStr::from("Unknown"));
     for w in warnings {
-        vm.error_at(
+        vm.link_error(
             i64::from(ErrorLevel::Warning.bits()),
             &w,
             &file,

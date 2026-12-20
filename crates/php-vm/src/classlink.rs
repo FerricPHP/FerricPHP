@@ -776,9 +776,9 @@ impl Vm {
         let mut guard = (!self.link_dependencies_loaded(decl)).then(|| LinkingGuard::enter(decl));
         self.fetch_link_dependencies(decl)?;
         let (cls, recorded) = match self.reuse_linked_class(decl, is_anon, &mut guard)? {
-            Some(cls) => {
+            Some(kept) => {
                 drop(guard);
-                (cls, Vec::new())
+                kept
             }
             None => self.link_class_cached(decl, is_anon, guard)?,
         };
@@ -1766,7 +1766,23 @@ impl Vm {
         } else {
             cls.interfaces.clone()
         };
+        // What a hook reports is recorded with the class, in interface
+        // order ([`Vm::link_error`]).
         for iface in ifaces {
+            // `zend_implement_serializable`, the Serializable hook.
+            if iface.lc_name.as_bytes() == b"serializable" {
+                if cls.flags & cflags::EXPLICIT_ABSTRACT == 0
+                    && (cls.find_method(b"__serialize").is_none()
+                        || cls.find_method(b"__unserialize").is_none())
+                {
+                    let msg = format!(
+                        "{} implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)",
+                        object::display_name(&cls.name)
+                    );
+                    recorded.push((crate::errors::level::DEPRECATED, msg, line));
+                }
+                continue;
+            }
             if let Some(f) = iface
                 .hooks
                 .as_ref()
@@ -1774,24 +1790,6 @@ impl Vm {
             {
                 f(self, &cls)?;
             }
-        }
-        // `zend_implement_serializable` (the Serializable hook, run while
-        // binding the interfaces: before `zend_verify_abstract_class` and
-        // `zend_verify_enum`).
-        if cls.flags & cflags::EXPLICIT_ABSTRACT == 0
-            && !cls.is_interface()
-            && cls
-                .interfaces
-                .iter()
-                .any(|i| i.lc_name.as_bytes() == b"serializable")
-            && (cls.find_method(b"__serialize").is_none()
-                || cls.find_method(b"__unserialize").is_none())
-        {
-            let msg = format!(
-                "{} implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)",
-                object::display_name(&cls.name)
-            );
-            recorded.push((crate::errors::level::DEPRECATED, msg, line));
         }
         // Abstract method check.
         // (`zend_verify_abstract_class`: an explicitly abstract class must
@@ -2024,6 +2022,41 @@ impl RecordedErrors {
 impl Drop for RecordedErrors {
     fn drop(&mut self) {
         RECORDED.with(|r| r.borrow_mut().truncate(self.depth - 1));
+    }
+}
+
+impl Vm {
+    /// `zend_error()` from code a class link runs, an interface's
+    /// `interface_gets_implemented` hook: a non-fatal error is recorded with
+    /// the class being linked (`EG(record_errors)`) and emitted once the
+    /// class is declared, so an exception an error handler throws leaves
+    /// the class declared; outside a link, and for a fatal error, it is
+    /// raised now.
+    ///
+    /// # Errors
+    /// What raising the error now does (a user error handler's throw, a
+    /// fatal error).
+    pub fn link_error(&mut self, level: i64, msg: &str, file: &ZStr, line: u32) -> VmResult<()> {
+        let fatal = level
+            & (crate::errors::level::ERROR
+                | crate::errors::level::CORE_ERROR
+                | crate::errors::level::COMPILE_ERROR
+                | crate::errors::level::USER_ERROR
+                | crate::errors::level::RECOVERABLE_ERROR)
+            != 0;
+        let recorded = !fatal
+            && RECORDED.with(|r| match r.borrow_mut().last_mut() {
+                Some((_, v)) => {
+                    v.push((level, msg.to_owned(), line));
+                    true
+                }
+                None => false,
+            });
+        if recorded {
+            Ok(())
+        } else {
+            self.error_at(level, msg, file, line)
+        }
     }
 }
 
@@ -4001,7 +4034,7 @@ impl Vm {
         decl: &Rc<ClassDecl>,
         is_anon: bool,
         guard: &mut Option<LinkingGuard>,
-    ) -> VmResult<Option<Rc<Class>>> {
+    ) -> VmResult<Option<(Rc<Class>, Recorded)>> {
         // (At any depth: a class declared while another one fetches its
         // dependencies, as C asks its inheritance cache for it then too.)
         if is_anon {
@@ -4039,6 +4072,9 @@ impl Vm {
                 .as_ref()
                 .is_some_and(|h| h.interface_gets_implemented.is_some())
         });
+        // (What they report is recorded with the class, as linking
+        // records it: [`Vm::link_error`].)
+        let recorded = RecordedErrors::begin(decl.filename.clone(), Vec::new());
         if hooked && !cls.is_interface() {
             if guard.is_none() {
                 *guard = Some(LinkingGuard::enter(decl));
@@ -4053,7 +4089,7 @@ impl Vm {
                 }
             }
         }
-        Ok(Some(cls))
+        Ok(Some((cls, recorded.finish())))
     }
 
     /// [`Vm::link_class`], keeping the result for the next requests when

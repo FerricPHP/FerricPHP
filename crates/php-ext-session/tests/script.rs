@@ -411,6 +411,54 @@ echo "Done\n";"#,
     assert_eq!(out, expected);
 }
 
+/// `zend_do_link_class` records the hook's warnings (`EG(record_errors)`)
+/// and emits them once the class is declared: an error handler throwing on
+/// the first leaves the class declared, and the second is not handled
+/// (`zend_call_function` with an exception pending).
+#[test]
+fn handler_interface_warning_comes_after_the_class_is_declared() {
+    let out = run_with(
+        r#"<?php
+set_error_handler(function ($no, $str) { echo "handler: $str\n"; throw new Exception("thrown"); });
+try {
+    eval('abstract class H implements SessionHandlerInterface {} echo "after\n";');
+} catch (Exception $e) { echo "caught: ", $e->getMessage(), "\n"; }
+var_dump(class_exists("H", false));"#,
+        &[],
+    );
+    let expected = "handler: Class H implementing SessionHandlerInterface is missing the create_sid() method which will be required in PHP 9.0\n\
+         caught: thrown\n\
+         bool(true)\n";
+    assert_eq!(out, expected);
+}
+
+/// The interface hooks run in interface order: Serializable's deprecation
+/// before or after the session hook's warnings, as the declaration names
+/// them.
+#[test]
+fn handler_interface_and_serializable_report_in_interface_order() {
+    let m = "function open($p, $n): bool { return true; } function close(): bool { return true; } \
+             function read($id): string|false { return \"\"; } function write($id, $d): bool { return true; } \
+             function destroy($id): bool { return true; } function gc($m): int|false { return 0; } \
+             function serialize() { return \"\"; } function unserialize($d) {}";
+    let out = run_with(
+        &format!(
+            "<?php\nclass A implements Serializable, SessionHandlerInterface {{ {m} }}\n\
+             class B implements SessionHandlerInterface, Serializable {{ {m} }}\necho \"Done\\n\";"
+        ),
+        &[],
+    );
+    let ser = |c: &str, l: u32| {
+        format!("\nDeprecated: {c} implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary) in test.php on line {l}\n")
+    };
+    let sid = |c: &str, l: u32| {
+        format!("\nWarning: Class {c} implementing SessionHandlerInterface is missing the create_sid() method which will be required in PHP 9.0 in test.php on line {l}\n\
+                 \nWarning: Class {c} implementing SessionHandlerInterface is missing the validateId() method which will be required in PHP 9.0 in test.php on line {l}\n")
+    };
+    let expected = format!("{}{}{}{}Done\n", ser("A", 2), sid("A", 2), sid("B", 3), ser("B", 3));
+    assert_eq!(out, expected);
+}
+
 #[test]
 fn headers_sent_warning_names_where_output_started() {
     let out = run_with("<?php\necho \"out\\n\";\nvar_dump(session_start());\n", &[]);
