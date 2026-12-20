@@ -4841,3 +4841,96 @@ destruct Bar
 destruct Foo
 "#####);
 }
+
+#[test]
+fn array_element_writes_match_php() {
+    assert_eq!(run(r#####"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "destruct {$this->n}\n"; } }
+function show($a) { echo json_encode($a), "\n"; }
+$a = [1, 2, 3, 4];
+for ($i = 0; $i < 8; $i++) { $a[$i & 3] = $i; }
+show($a);
+$b = $a;              // shared: the write separates
+$b[1] = 'x';
+show($a); show($b);
+$c = [0, 1, 2];
+unset($c[1]);         // a hole
+$c[1] = 9;
+var_dump($c);
+$d = [1, 2, 3];
+$r = &$d[1];          // a reference slot
+$d[1] = 7;
+echo $r, "\n";
+$e = [1.5, true, null, 'interned'];
+$e[0] = 2; $e[1] = 2.5; $e[2] = 'str'; $e[3] = false;
+var_dump($e);
+$f = [new D(1), 2];
+echo "before\n";
+$f[0] = 5;            // old value is an object: destructor here
+echo "after\n";
+$f[1] = new D(2);     // new value refcounted
+$f[1] = 3;
+echo "after2\n";
+$g = [1, 2];
+$g[5] = 1; $g[-1] = 2; $g["1"] = 'one';
+var_dump($g);
+function local() {
+    $h = array_fill(0, 4, 0);
+    $k = 2;
+    for ($i = 0; $i < 6; $i++) { $h[$i % 4] = $i * 2; $h[$k] = $i; }
+    $t = [3, 4];
+    $t[1 + 0] = 8;
+    show($h); show($t);
+    $s = "abc"; $s[1] = 'X'; echo $s, "\n";
+    $n = null; $n[0] = 1; show($n);
+}
+local();
+$big = range(0, 9);
+$copy = $big;
+foreach ($big as $k => $v) { $big[$k] = $v * 10; }
+show($big); show($copy);
+"#####), r#####"[4,5,6,7]
+[4,5,6,7]
+[4,"x",6,7]
+array(3) {
+  [0]=>
+  int(0)
+  [2]=>
+  int(2)
+  [1]=>
+  int(9)
+}
+7
+array(4) {
+  [0]=>
+  int(2)
+  [1]=>
+  float(2.5)
+  [2]=>
+  string(3) "str"
+  [3]=>
+  bool(false)
+}
+before
+destruct 1
+after
+destruct 2
+after2
+array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(3) "one"
+  [5]=>
+  int(1)
+  [-1]=>
+  int(2)
+}
+[8,10,5,6]
+[3,8]
+aXc
+[1]
+[0,10,20,30,40,50,60,70,80,90]
+[0,1,2,3,4,5,6,7,8,9]
+"#####);
+}

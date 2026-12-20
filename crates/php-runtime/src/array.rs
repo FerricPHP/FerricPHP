@@ -1928,6 +1928,29 @@ impl HashTable {
         }
     }
 
+    /// `ZEND_ASSIGN_DIM`'s commonest case, done in place: live slot `k` of
+    /// a packed table holding a scalar, overwritten by the scalar `value`
+    /// (neither refcounted: nothing to release, no count to take). Returns
+    /// whether it was that case; otherwise the table is untouched.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn overwrite_packed_scalar(&mut self, k: i64, value: &Value) -> bool {
+        let Ok(i) = usize::try_from(k) else {
+            return false;
+        };
+        if self.flags & PACKED == 0 || i >= self.used as usize || value.is_refcounted() {
+            return false;
+        }
+        // SAFETY: slot `i` is below `used`.
+        let slot = unsafe { &mut *self.slots().add(i) };
+        if !slot.is_def() || slot.is_refcounted() {
+            return false;
+        }
+        // Neither value owns anything, so the old one needs no drop.
+        std::mem::forget(std::mem::replace(slot, value.clone()));
+        true
+    }
+
     /// Single-probe integer insert for `ZEND_ASSIGN_DIM`: if key `k` already
     /// holds a `Value::Reference`, returns `Err(value)` without modifying the
     /// table; otherwise inserts/replaces in place and returns `Ok(old)`.
