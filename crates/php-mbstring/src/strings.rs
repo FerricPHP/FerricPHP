@@ -10,6 +10,8 @@
 //!
 //! Ref: `ext/mbstring/mbstring.c`.
 
+use std::borrow::Cow;
+
 use crate::convert::{fast_convert, ConvertBuf, ErrorMode, BAD_INPUT};
 use crate::encoding::{self, Encoding, EncodingNo};
 use crate::error::{MbError, MbResult};
@@ -794,15 +796,17 @@ impl MbState {
         Ok(to_i64(get_strwidth(s, enc)))
     }
 
-    /// `mb_strimwidth`.
-    pub fn mb_strimwidth(
+    /// `mb_strimwidth`. The result borrows `s` or `trim_marker` where C
+    /// returns that argument itself (`zend_string_copy`): `s` when it fits
+    /// the width from its start, the marker when it alone is too wide.
+    pub fn mb_strimwidth<'a>(
         &mut self,
-        s: &[u8],
+        s: &'a [u8],
         from: i64,
         width: i64,
-        trim_marker: &[u8],
+        trim_marker: &'a [u8],
         encoding: Option<&[u8]>,
-    ) -> MbResult<Vec<u8>> {
+    ) -> MbResult<Cow<'a, [u8]>> {
         let enc = self.get_encoding(encoding, 5, "encoding")?;
         let mut from = from;
         if from != 0 {
@@ -836,14 +840,14 @@ impl MbState {
     }
 
     /// `mb_trim_string`.
-    fn trim_string(
+    fn trim_string<'a>(
         &self,
-        input: &[u8],
-        marker: &[u8],
+        input: &'a [u8],
+        marker: &'a [u8],
         enc: &'static Encoding,
         from: usize,
         width: usize,
-    ) -> Vec<u8> {
+    ) -> Cow<'a, [u8]> {
         let mut wchar_buf = [0u32; 128];
         let mut rest = input;
         let mut state = 0;
@@ -877,23 +881,23 @@ impl MbState {
         let Some((reuse, first_out_len)) = overflow else {
             if !input_err {
                 if from == 0 {
-                    return input.to_vec();
+                    return Cow::Borrowed(input);
                 }
-                return self.substr(input, from, SUBSTR_UNTIL_END, enc);
+                return Cow::Owned(self.substr(input, from, SUBSTR_UNTIL_END, enc));
             }
-            return get_substr_slow(
+            return Cow::Owned(get_substr_slow(
                 input,
                 from,
                 SUBSTR_UNTIL_END,
                 enc,
                 self.illegal_substchar(),
                 self.illegal_mode(),
-            );
+            ));
         };
 
         let marker_width = get_strwidth(marker, enc);
         if width <= marker_width {
-            return marker.to_vec();
+            return Cow::Borrowed(marker);
         }
         width -= marker_width;
         let mut buf = ConvertBuf::new(width, self.illegal_substchar(), self.illegal_mode());
@@ -934,7 +938,7 @@ impl MbState {
             out_len = (enc.to_wchar)(&mut rest, &mut wchar_buf, &mut state);
         }
         buf.out.extend_from_slice(marker);
-        buf.out
+        Cow::Owned(buf.out)
     }
 
     /// `mb_convert_case($string, $mode, $encoding)`.
@@ -978,38 +982,54 @@ impl MbState {
         Ok(self.convert_case(CaseMode::Lower, s, enc))
     }
 
-    fn ulcfirst(&mut self, s: &[u8], encoding: Option<&[u8]>, mode: CaseMode) -> MbResult<Vec<u8>> {
+    /// `php_mb_ulcfirst`: `s` itself (`zend_string_copy`) when its first
+    /// character is unchanged.
+    fn ulcfirst<'a>(
+        &mut self,
+        s: &'a [u8],
+        encoding: Option<&[u8]>,
+        mode: CaseMode,
+    ) -> MbResult<Cow<'a, [u8]>> {
         let enc = self.get_encoding(encoding, 2, "encoding")?;
         let first = self.substr(s, 0, 1, enc);
         let head = self.convert_case(mode, &first, enc);
         if first == head {
-            return Ok(s.to_vec());
+            return Ok(Cow::Borrowed(s));
         }
         let mut out = head;
         out.extend(self.substr(s, 1, SUBSTR_UNTIL_END, enc));
-        Ok(out)
+        Ok(Cow::Owned(out))
     }
 
     /// `mb_ucfirst` (PHP 8.4).
-    pub fn mb_ucfirst(&mut self, s: &[u8], encoding: Option<&[u8]>) -> MbResult<Vec<u8>> {
+    pub fn mb_ucfirst<'a>(
+        &mut self,
+        s: &'a [u8],
+        encoding: Option<&[u8]>,
+    ) -> MbResult<Cow<'a, [u8]>> {
         self.ulcfirst(s, encoding, CaseMode::Title)
     }
 
     /// `mb_lcfirst` (PHP 8.4).
-    pub fn mb_lcfirst(&mut self, s: &[u8], encoding: Option<&[u8]>) -> MbResult<Vec<u8>> {
+    pub fn mb_lcfirst<'a>(
+        &mut self,
+        s: &'a [u8],
+        encoding: Option<&[u8]>,
+    ) -> MbResult<Cow<'a, [u8]>> {
         self.ulcfirst(s, encoding, CaseMode::Lower)
     }
 
     /// `mb_trim` / `mb_ltrim` / `mb_rtrim` (PHP 8.4): `left`/`right` select
     /// the sides; `characters` is `None` for the default whitespace set.
-    pub fn mb_trim_sides(
+    /// Nothing trimmed gives `s` itself (`zend_string_copy`).
+    pub fn mb_trim_sides<'a>(
         &mut self,
-        s: &[u8],
+        s: &'a [u8],
         characters: Option<&[u8]>,
         encoding: Option<&[u8]>,
         left: bool,
         right: bool,
-    ) -> MbResult<Vec<u8>> {
+    ) -> MbResult<Cow<'a, [u8]>> {
         const DEFAULT: [u32; 27] = [
             0x20, 0x0C, 0x0A, 0x0D, 0x09, 0x0B, 0x00, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
             0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F,
@@ -1034,7 +1054,7 @@ impl MbState {
                     set.extend_from_slice(&wchar_buf[..n]);
                 }
                 if first && set.is_empty() && what.is_empty() {
-                    return Ok(s.to_vec());
+                    return Ok(Cow::Borrowed(s));
                 }
                 set
             }
@@ -1042,14 +1062,14 @@ impl MbState {
         Ok(self.trim_each_wchar(s, &set, left, right, enc))
     }
 
-    fn trim_each_wchar(
+    fn trim_each_wchar<'a>(
         &self,
-        s: &[u8],
+        s: &'a [u8],
         set: &[u32],
         left: bool,
         right: bool,
         enc: &'static Encoding,
-    ) -> Vec<u8> {
+    ) -> Cow<'a, [u8]> {
         let mut wchar_buf = [0u32; 128];
         let mut state = 0;
         let mut rest = s;
@@ -1075,38 +1095,38 @@ impl MbState {
             }
         }
         if l == 0 && r == 0 {
-            return s.to_vec();
+            return Cow::Borrowed(s);
         }
-        self.substr(s, l, total.saturating_sub(r + l), enc)
+        Cow::Owned(self.substr(s, l, total.saturating_sub(r + l), enc))
     }
 
     /// `mb_trim`.
-    pub fn mb_trim(
+    pub fn mb_trim<'a>(
         &mut self,
-        s: &[u8],
+        s: &'a [u8],
         chars: Option<&[u8]>,
         encoding: Option<&[u8]>,
-    ) -> MbResult<Vec<u8>> {
+    ) -> MbResult<Cow<'a, [u8]>> {
         self.mb_trim_sides(s, chars, encoding, true, true)
     }
 
     /// `mb_ltrim`.
-    pub fn mb_ltrim(
+    pub fn mb_ltrim<'a>(
         &mut self,
-        s: &[u8],
+        s: &'a [u8],
         chars: Option<&[u8]>,
         encoding: Option<&[u8]>,
-    ) -> MbResult<Vec<u8>> {
+    ) -> MbResult<Cow<'a, [u8]>> {
         self.mb_trim_sides(s, chars, encoding, true, false)
     }
 
     /// `mb_rtrim`.
-    pub fn mb_rtrim(
+    pub fn mb_rtrim<'a>(
         &mut self,
-        s: &[u8],
+        s: &'a [u8],
         chars: Option<&[u8]>,
         encoding: Option<&[u8]>,
-    ) -> MbResult<Vec<u8>> {
+    ) -> MbResult<Cow<'a, [u8]>> {
         self.mb_trim_sides(s, chars, encoding, false, true)
     }
 

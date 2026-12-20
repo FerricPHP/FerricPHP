@@ -344,9 +344,7 @@ fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     } else {
         php_mbstring::codecs::utf8::cut_utf8_range(sb, from, length)
     };
-    if lo == 0 && hi == sb.len() {
-        return Some(Value::Str(s.clone()));
-    }
+    // A new string even of the whole input (`mb_cut_utf8`).
     let cut = ZStr::from(&sb[lo..hi]);
     if s.is_valid_utf8() {
         cut.mark_valid_utf8();

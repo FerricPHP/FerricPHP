@@ -279,15 +279,22 @@ strpos_fn! {
     mb_strripos => mb_strripos,
 }
 
-/// The part of `s` that `bytes[lo..hi]` is (`s` itself when that is all of
-/// it), known to be valid UTF-8 when `s` is.
-fn utf8_part(s: ZStr, lo: usize, hi: usize) -> Value {
-    if lo == 0 && hi == s.as_bytes().len() {
-        return Value::Str(s);
-    }
-    let part = ZStr::from(&s.as_bytes()[lo..hi]);
+/// A new string of `s`'s bytes `lo..hi` (`mb_get_substr`'s
+/// `zend_string_init_fast`, even of the whole input), known to be valid
+/// UTF-8 when `s` is.
+fn utf8_part(s: &ZStr, lo: usize, hi: usize) -> Value {
+    let part = ZStr::init_fast(&s.as_bytes()[lo..hi]);
     part.mark_valid_utf8();
     Value::Str(part)
+}
+
+/// `s` itself where the library's result borrows it (C's
+/// `zend_string_copy`), else a new string of the result.
+fn shared_or_bytes(s: &ZStr, r: Cow<'_, [u8]>) -> Value {
+    match r {
+        Cow::Borrowed(_) => Value::Str(s.clone()),
+        Cow::Owned(v) => bytes(v),
+    }
 }
 
 fn strstr_common(vm: &mut Vm, a: &Args, variant: StrstrVariant) -> VmResult<Value> {
@@ -306,9 +313,9 @@ fn strstr_common(vm: &mut Vm, a: &Args, variant: StrstrVariant) -> VmResult<Valu
             return Ok(Value::Bool(false));
         };
         return Ok(if before {
-            utf8_part(h, 0, p)
+            utf8_part(&h, 0, p)
         } else {
-            utf8_part(h, p, hlen)
+            utf8_part(&h, p, hlen)
         });
     }
     call(vm, a, |st| {
@@ -395,7 +402,7 @@ fn mb_substr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if ascii || s.check_valid_utf8() {
             let (lo, hi) =
                 php_mbstring::strings::substr_range_valid_utf8(s.as_bytes(), ascii, start, len);
-            return Ok(utf8_part(s, lo, hi));
+            return Ok(utf8_part(&s, lo, hi));
         }
     }
     call(vm, a, |st| {
@@ -444,15 +451,12 @@ fn mb_strcut(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 } else {
                     php_mbstring::codecs::utf8::cut_utf8_range(sb, from, length)
                 };
-                let out = if lo == 0 && hi == sb_len {
-                    Value::Str(s.clone())
-                } else {
-                    let cut = ZStr::from(&sb[lo..hi]);
-                    if s.is_valid_utf8() {
-                        cut.mark_valid_utf8();
-                    }
-                    Value::Str(cut)
-                };
+                // A new string even of the whole input (`mb_cut_utf8`).
+                let cut = ZStr::from(&sb[lo..hi]);
+                if s.is_valid_utf8() {
+                    cut.mark_valid_utf8();
+                }
+                let out = Value::Str(cut);
                 if sb_len <= LARGE {
                     return Ok(out);
                 }
@@ -479,15 +483,12 @@ fn mb_strcut(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let length = usize::try_from(length).unwrap_or(0);
         let sb_len = sb.len();
         let (lo, hi) = php_mbstring::codecs::utf8::cut_utf8_range(sb, from, length);
-        let out = if lo == 0 && hi == sb_len {
-            Value::Str(s)
-        } else {
-            let cut = ZStr::from(&sb[lo..hi]);
-            if s.is_valid_utf8() {
-                cut.mark_valid_utf8();
-            }
-            Value::Str(cut)
-        };
+        // A new string even of the whole input (`mb_cut_utf8`).
+        let cut = ZStr::from(&sb[lo..hi]);
+        if s.is_valid_utf8() {
+            cut.mark_valid_utf8();
+        }
+        let out = Value::Str(cut);
         if sb_len <= LARGE {
             return Ok(out);
         }
@@ -530,7 +531,10 @@ fn mb_strimwidth(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let (sb, mb) = (s.as_bytes(), marker.as_bytes());
         if let Some(trim) = strimwidth_ascii(sb.len(), mb.len(), start, width) {
             let out = match trim {
-                TrimWidth::Slice(lo, hi) => return Ok(utf8_part(s, lo, hi)),
+                // `mb_trim_string`: the input itself when it fits from
+                // its start.
+                TrimWidth::Slice(0, hi) if hi == sb.len() => return Ok(Value::Str(s)),
+                TrimWidth::Slice(lo, hi) => return Ok(utf8_part(&s, lo, hi)),
                 TrimWidth::Marker => marker,
                 TrimWidth::SliceMarker(lo, hi) => ZStr::build(hi - lo + mb.len(), |b| {
                     b[..hi - lo].copy_from_slice(&sb[lo..hi]);
@@ -549,8 +553,15 @@ fn mb_strimwidth(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             marker.as_bytes(),
             opt_bytes(enc.as_ref()),
         )
-    })
-    .map(bytes)?;
+    })?;
+    // The input or the marker itself where C returns that argument.
+    let v = match v {
+        Cow::Borrowed(b) if std::ptr::eq(b.as_ptr(), s.as_bytes().as_ptr()) => {
+            Value::Str(s.clone())
+        }
+        Cow::Borrowed(_) => Value::Str(marker.clone()),
+        Cow::Owned(v) => bytes(v),
+    };
     mem::result(
         vm,
         mem::zstr(s.as_bytes().len()) + mem::zstr(marker.as_bytes().len()),
@@ -589,7 +600,8 @@ macro_rules! str_enc_fn {
     ($($name:ident),* $(,)?) => {$(
         fn $name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let (s, enc) = (a.str(0), opt_str(a, 1));
-            let v = call(vm, a, |st| st.$name(s.as_bytes(), opt_bytes(enc.as_ref()))).map(bytes)?;
+            let v = call(vm, a, |st| st.$name(s.as_bytes(), opt_bytes(enc.as_ref())))?;
+            let v = shared_or_bytes(&s, v);
             mem::result(vm, mem::zstr(s.as_bytes().len()), v)
         }
     )*};
@@ -646,7 +658,7 @@ macro_rules! trim_fn {
             call(vm, a, |st| {
                 st.$name(s.as_bytes(), opt_bytes(chars.as_ref()), opt_bytes(enc.as_ref()))
             })
-            .map(bytes)
+            .map(|r| shared_or_bytes(&s, r))
         }
     )*};
 }
@@ -746,10 +758,9 @@ fn mb_decode_mimeheader(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         mem::check(vm, 0, s.as_bytes().len())?;
     }
     let v = call(vm, a, |st| {
-        Ok(match st.mb_decode_mimeheader_cow(s.as_bytes()) {
-            Cow::Borrowed(_) => Value::Str(s.clone()),
-            Cow::Owned(v) => bytes(v),
-        })
+        // A new string even with nothing decoded (`mb_mime_header_decode`
+        // converts into a new buffer).
+        Ok(bytes(st.mb_decode_mimeheader_cow(s.as_bytes())))
     })?;
     mem::result(vm, 2 * mem::zstr(s.as_bytes().len()), v)
 }

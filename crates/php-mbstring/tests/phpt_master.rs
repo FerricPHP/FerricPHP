@@ -20,7 +20,8 @@ fn st() -> MbState {
 fn trim(s: &str, w: Option<&str>) -> String {
     String::from_utf8(
         st().mb_trim(s.as_bytes(), w.map(str::as_bytes), Some(b"UTF-8"))
-            .unwrap(),
+            .unwrap()
+            .into_owned(),
     )
     .unwrap()
 }
@@ -29,24 +30,35 @@ fn trim(s: &str, w: Option<&str>) -> String {
 fn mb_trim_phpt() {
     let mut m = st();
     let b = |v: &[u8]| v.to_vec();
-    assert_eq!(m.mb_trim(b"ABC", None, None).unwrap(), b(b"ABC"));
     assert_eq!(
-        m.mb_trim(b" \0\t\nABC \0\t\n", None, None).unwrap(),
+        m.mb_trim(b"ABC", None, None).unwrap().into_owned(),
         b(b"ABC")
     );
     assert_eq!(
-        m.mb_ltrim(b" \0\t\nABC \0\t\n", None, None).unwrap(),
+        m.mb_trim(b" \0\t\nABC \0\t\n", None, None)
+            .unwrap()
+            .into_owned(),
+        b(b"ABC")
+    );
+    assert_eq!(
+        m.mb_ltrim(b" \0\t\nABC \0\t\n", None, None)
+            .unwrap()
+            .into_owned(),
         b(b"ABC \0\t\n")
     );
     assert_eq!(
-        m.mb_rtrim(b" \0\t\nABC \0\t\n", None, None).unwrap(),
+        m.mb_rtrim(b" \0\t\nABC \0\t\n", None, None)
+            .unwrap()
+            .into_owned(),
         b(b" \0\t\nABC")
     );
     assert_eq!(
-        m.mb_trim(b" \0\t\nABC \0\t\n", Some(b""), None).unwrap(),
+        m.mb_trim(b" \0\t\nABC \0\t\n", Some(b""), None)
+            .unwrap()
+            .into_owned(),
         b(b" \0\t\nABC \0\t\n")
     );
-    assert_eq!(m.mb_trim(b"", None, None).unwrap(), b(b""));
+    assert_eq!(m.mb_trim(b"", None, None).unwrap().into_owned(), b(b""));
     assert_eq!(trim("　あいうえおあお　", Some("　")), "あいうえおあお");
     assert_eq!(trim("foo BAR Spaß", Some("ß")), "foo BAR Spa");
     assert_eq!(trim("foo BAR Spaß", Some("f")), "oo BAR Spaß");
@@ -59,7 +71,8 @@ fn mb_trim_phpt() {
             Some(b"\xe3"),
             Some(b"UTF-8")
         )
-        .unwrap(),
+        .unwrap()
+        .into_owned(),
         "　あいうおえお 　a".as_bytes()
     );
     assert_eq!(trim(&"　".repeat(129), None), "");
@@ -72,12 +85,14 @@ fn mb_trim_phpt() {
             Some(chars.as_bytes()),
             None,
         )
-        .unwrap();
+        .unwrap()
+        .into_owned();
     assert_eq!(l.len(), 2053);
     assert_eq!(
         String::from_utf8(
             m.mb_ltrim("ああいああ".as_bytes(), Some("あ".as_bytes()), None)
                 .unwrap()
+                .into_owned()
         )
         .unwrap(),
         "いああ"
@@ -92,7 +107,8 @@ fn mb_trim_phpt() {
             Some("\u{FFFE}\u{FEFF}".as_bytes()),
             None
         )
-        .unwrap(),
+        .unwrap()
+        .into_owned(),
         "漢字".as_bytes()
     );
     let le = m
@@ -104,7 +120,9 @@ fn mb_trim_phpt() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        m.mb_ltrim(&le, Some(&w), Some(b"UTF-16LE")).unwrap(),
+        m.mb_ltrim(&le, Some(&w), Some(b"UTF-16LE"))
+            .unwrap()
+            .into_owned(),
         b"\x22\x6f\x57\x5b"
     );
     let be = m
@@ -116,7 +134,9 @@ fn mb_trim_phpt() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        m.mb_ltrim(&be, Some(&w), Some(b"UTF-16BE")).unwrap(),
+        m.mb_ltrim(&be, Some(&w), Some(b"UTF-16BE"))
+            .unwrap()
+            .into_owned(),
         b"\x6f\x22\x5b\x57"
     );
     assert_eq!(
@@ -125,7 +145,8 @@ fn mb_trim_phpt() {
             Some(b"\x81\x40"),
             Some(b"SJIS")
         )
-        .unwrap(),
+        .unwrap()
+        .into_owned(),
         b"\x82\xa0"
     );
     assert_eq!(trim("foo", Some("oo")), "f");
@@ -142,16 +163,16 @@ fn mb_trim_phpt() {
 fn mb_ucfirst_lcfirst_phpt() {
     let mut m = st();
     for c in 0u8..128 {
-        let up = m.mb_ucfirst(&[c], None).unwrap();
+        let up = m.mb_ucfirst(&[c], None).unwrap().into_owned();
         assert_eq!(up, vec![c.to_ascii_uppercase()]);
-        let lo = m.mb_lcfirst(&[c], None).unwrap();
+        let lo = m.mb_lcfirst(&[c], None).unwrap().into_owned();
         assert_eq!(lo, vec![c.to_ascii_lowercase()]);
     }
     let uc = |m: &mut MbState, s: &str| {
-        String::from_utf8(m.mb_ucfirst(s.as_bytes(), None).unwrap()).unwrap()
+        String::from_utf8(m.mb_ucfirst(s.as_bytes(), None).unwrap().into_owned()).unwrap()
     };
     let lc = |m: &mut MbState, s: &str| {
-        String::from_utf8(m.mb_lcfirst(s.as_bytes(), None).unwrap()).unwrap()
+        String::from_utf8(m.mb_lcfirst(s.as_bytes(), None).unwrap().into_owned()).unwrap()
     };
     assert_eq!(uc(&mut m, ""), "");
     assert_eq!(uc(&mut m, "ａｂ"), "Ａｂ");
@@ -162,9 +183,9 @@ fn mb_ucfirst_lcfirst_phpt() {
     assert_eq!(lc(&mut m, "Đẹp quá!"), "đẹp quá!");
     let sj = |m: &mut MbState, f: bool, h: &[u8]| {
         if f {
-            m.mb_ucfirst(h, Some(b"SJIS")).unwrap()
+            m.mb_ucfirst(h, Some(b"SJIS")).unwrap().into_owned()
         } else {
-            m.mb_lcfirst(h, Some(b"SJIS")).unwrap()
+            m.mb_lcfirst(h, Some(b"SJIS")).unwrap().into_owned()
         }
     };
     assert_eq!(
@@ -179,11 +200,15 @@ fn mb_ucfirst_lcfirst_phpt() {
     assert_eq!(sj(&mut m, false, b"\x83\x9f"), b"\x83\xbf");
     assert_eq!(sj(&mut m, true, b"\x83\xbf\x84\x71"), b"\x83\x9f\x84\x71");
     assert_eq!(
-        m.mb_ucfirst(b"\xa6\xd8", Some(b"EUC-JP")).unwrap(),
+        m.mb_ucfirst(b"\xa6\xd8", Some(b"EUC-JP"))
+            .unwrap()
+            .into_owned(),
         b"\xa6\xb8"
     );
     assert_eq!(
-        m.mb_lcfirst(b"\xa6\xb8", Some(b"EUC-JP")).unwrap(),
+        m.mb_lcfirst(b"\xa6\xb8", Some(b"EUC-JP"))
+            .unwrap()
+            .into_owned(),
         b"\xa6\xd8"
     );
     let long = format!("э{}", "A".repeat(65536));

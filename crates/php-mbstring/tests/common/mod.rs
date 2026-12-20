@@ -202,7 +202,8 @@ pub fn dispatch(st: &mut MbState, f: &str, a: &[V]) -> V {
                 i(&a[2]),
                 a.get(3).map_or(&b""[..], s),
                 os(a.get(4))
-            ),
+            )
+            .map(std::borrow::Cow::into_owned),
             V::S
         ),
         "mb_strpos" => r!(

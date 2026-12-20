@@ -16,6 +16,7 @@ use php_mbstring::strings::{self, StrposError, StrstrVariant};
 use php_mbstring::{Encoding, MbResult, MbState};
 use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
+use std::borrow::Cow;
 
 /// The input size above which the handlers reserve `memory_limit`: left to them.
 const LARGE: usize = 64 * 1024;
@@ -139,11 +140,8 @@ fn mb_substr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             usize::try_from(from).ok()?,
             usize::try_from(from + take).ok()?,
         );
-        return Some(Value::Str(if from == 0 && end == s.len() {
-            s.clone()
-        } else {
-            ZStr::from(&s.as_bytes()[from..end])
-        }));
+        // `mb_get_substr`: a new string even of the whole input.
+        return Some(Value::Str(ZStr::init_fast(&s.as_bytes()[from..end])));
     }
     state(enc, |st| st.mb_substr(s.as_bytes(), start, len, enc)).map(str_value)
 }
@@ -237,12 +235,9 @@ fn strstr(args: &[&Value], variant: StrstrVariant) -> Option<Value> {
         return Some(match at {
             None => Value::Bool(false),
             Some(p) => {
+                // `mb_get_substr`: a new string even of the whole haystack.
                 let piece = if before { &hb[..p] } else { &hb[p..] };
-                if piece.len() == hb.len() {
-                    Value::Str(h.clone())
-                } else {
-                    Value::Str(ZStr::from(piece))
-                }
+                Value::Str(ZStr::init_fast(piece))
             }
         });
     }
@@ -308,12 +303,40 @@ fn mb_strtolower(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     of_string(args, MbState::mb_strtolower)
 }
 
+/// `s` itself where the library's result borrows it (C's
+/// `zend_string_copy`), else a new string of the result.
+fn shared_or_new(s: &ZStr, r: Cow<'_, [u8]>) -> Value {
+    match r {
+        Cow::Borrowed(_) => Value::Str(s.clone()),
+        Cow::Owned(v) => str_value(v),
+    }
+}
+
+/// `mb_ucfirst`/`mb_lcfirst($string, $encoding = null)`: the input itself
+/// when its first character is unchanged.
+fn first_case(
+    args: &[&Value],
+    f: impl for<'a> FnOnce(&mut MbState, &'a [u8], Option<&[u8]>) -> MbResult<Cow<'a, [u8]>>,
+) -> Option<Value> {
+    if args.len() > 2 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let enc = opt_str(args, 1)?;
+    if s.len() > LARGE {
+        return None;
+    }
+    state(enc, |st| {
+        f(st, s.as_bytes(), enc).map(|r| shared_or_new(s, r))
+    })
+}
+
 fn mb_ucfirst(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    of_string(args, MbState::mb_ucfirst)
+    first_case(args, MbState::mb_ucfirst)
 }
 
 fn mb_lcfirst(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    of_string(args, MbState::mb_lcfirst)
+    first_case(args, MbState::mb_lcfirst)
 }
 
 /// `mb_convert_case($string, $mode, $encoding = null)`.
@@ -392,8 +415,8 @@ fn mb_strimwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let s = str_at(args, 0)?;
     let (start, width) = (int_or(args, 1, 0)?, int_or(args, 2, 0)?);
     let marker = match args.get(3).map(|v| v.kind()) {
-        None => b"".as_slice(),
-        Some(Kind::Str(m)) => m.as_bytes(),
+        None => ZStr::empty(),
+        Some(Kind::Str(m)) => m.clone(),
         _ => return None,
     };
     let enc = opt_str(args, 4)?;
@@ -401,9 +424,16 @@ fn mb_strimwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     state(enc, |st| {
-        st.mb_strimwidth(s.as_bytes(), start, width, marker, enc)
+        let r = st.mb_strimwidth(s.as_bytes(), start, width, marker.as_bytes(), enc)?;
+        // The input or the marker itself where C returns that argument.
+        Ok(match r {
+            Cow::Borrowed(b) if std::ptr::eq(b.as_ptr(), s.as_bytes().as_ptr()) => {
+                Value::Str(s.clone())
+            }
+            Cow::Borrowed(_) => Value::Str(marker.clone()),
+            Cow::Owned(v) => str_value(v),
+        })
     })
-    .map(str_value)
 }
 
 /// `mb_ord($string, $encoding = null)`.
@@ -511,7 +541,12 @@ fn mb_check_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `mb_trim`, `mb_ltrim` and `mb_rtrim($string, $characters = null, $encoding = null)`.
 fn trim(
     args: &[&Value],
-    f: impl FnOnce(&mut MbState, &[u8], Option<&[u8]>, Option<&[u8]>) -> MbResult<Vec<u8>>,
+    f: impl for<'a> FnOnce(
+        &mut MbState,
+        &'a [u8],
+        Option<&[u8]>,
+        Option<&[u8]>,
+    ) -> MbResult<Cow<'a, [u8]>>,
 ) -> Option<Value> {
     if args.len() > 3 {
         return None;
@@ -521,7 +556,9 @@ fn trim(
     if s.len() > LARGE || chars.is_some_and(|c| c.len() > LARGE) {
         return None;
     }
-    state(enc, |st| f(st, s.as_bytes(), chars, enc)).map(str_value)
+    state(enc, |st| {
+        f(st, s.as_bytes(), chars, enc).map(|r| shared_or_new(s, r))
+    })
 }
 
 fn mb_trim(_vm: &Vm, args: &[&Value]) -> Option<Value> {
@@ -607,7 +644,8 @@ fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             ascii_transparent(to_enc) && ascii_transparent(from_enc) && s.as_bytes().is_ascii()
         };
         if unchanged {
-            return Ok(Some(Value::Str(s.clone())));
+            // C converts into a new string even when no byte changes.
+            return Ok(Some(Value::Str(ZStr::new(s.as_bytes()))));
         }
         let illegal = st.illegalchars;
         let out = st.convert_ex(s.as_bytes(), to_enc, from_enc);
@@ -760,7 +798,8 @@ pub(super) fn mb_convert_kana(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     // The encoding must be one the handler accepts without a diagnostic.
     state(enc, |_| Ok(()))?;
-    Some(Value::Str(s.clone()))
+    // A new string even with nothing converted (`jp_kana_convert`).
+    Some(Value::Str(ZStr::new(s.as_bytes())))
 }
 
 pub(super) const ENTRIES: &[Entry] = &[

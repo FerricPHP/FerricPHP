@@ -191,7 +191,8 @@ fn convert_str_fast(vm: &mut Vm, a: &Args, s: &ZStr, to: &ZStr) -> VmResult<Opti
         ascii_transparent(to_enc) && ascii_transparent(from_enc) && s.as_bytes().is_ascii()
     };
     if unchanged {
-        return Ok(Some(Value::Str(s.clone())));
+        // C converts into a new string even when no byte changes.
+        return Ok(Some(Value::Str(ZStr::new(s.as_bytes()))));
     }
     let out = state::with(|st| st.convert_ex(s.as_bytes(), to_enc, from_enc));
     state::flush_diagnostics(vm)?;
