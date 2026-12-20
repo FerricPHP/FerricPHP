@@ -50,6 +50,48 @@ pub use host::{ClassInfo, HostIterator, MethodIterator, NativeOp, ObjectIterator
 pub use object::{create_state, SplObject, SplState};
 pub use util::DimKind;
 
+/// A method without arguments that reads the object's state and nothing
+/// else (no user override, no callback, no error when it answers), chosen
+/// once per method by [`quick_reader`] and answered by [`quick_read`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickRead {
+    /// `SplDoublyLinkedList::top()`.
+    ListTop,
+    /// `SplDoublyLinkedList::bottom()`.
+    ListBottom,
+    /// `SplDoublyLinkedList::count()`.
+    ListCount,
+    /// `SplFixedArray::getSize()` and `count()`.
+    FixedSize,
+}
+
+/// The [`QuickRead`] of method `method` (as declared) of SPL class
+/// `class` (the declaring one), if it is one.
+#[must_use]
+pub fn quick_reader(class: &str, method: &str) -> Option<QuickRead> {
+    match (class, method) {
+        ("SplDoublyLinkedList", "top") => Some(QuickRead::ListTop),
+        ("SplDoublyLinkedList", "bottom") => Some(QuickRead::ListBottom),
+        ("SplDoublyLinkedList", "count") => Some(QuickRead::ListCount),
+        ("SplFixedArray", "getSize" | "count") => Some(QuickRead::FixedSize),
+        _ => None,
+    }
+}
+
+/// What the [`QuickRead`] method returns for the object of state `st`
+/// called without arguments, as [`call_method_canonical`] would; `None`
+/// where that call would do more (throw, find another state): the caller
+/// then makes it.
+#[must_use]
+pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
+    match q {
+        QuickRead::ListTop => dllist::quick_peek(st, true),
+        QuickRead::ListBottom => dllist::quick_peek(st, false),
+        QuickRead::ListCount => dllist::quick_count(st),
+        QuickRead::FixedSize => fixedarray::quick_size(st),
+    }
+}
+
 use php_runtime::{Obj, RtResult, RuntimeError, Value};
 
 /// Calls the internal implementation of `class::method` (the declaring SPL
@@ -174,6 +216,37 @@ pub fn call_function(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quick_readers_are_the_state_only_methods() {
+        use super::{quick_reader, QuickRead};
+        assert_eq!(
+            quick_reader("SplDoublyLinkedList", "top"),
+            Some(QuickRead::ListTop)
+        );
+        assert_eq!(
+            quick_reader("SplDoublyLinkedList", "bottom"),
+            Some(QuickRead::ListBottom)
+        );
+        assert_eq!(
+            quick_reader("SplDoublyLinkedList", "count"),
+            Some(QuickRead::ListCount)
+        );
+        assert_eq!(
+            quick_reader("SplFixedArray", "getSize"),
+            Some(QuickRead::FixedSize)
+        );
+        assert_eq!(
+            quick_reader("SplFixedArray", "count"),
+            Some(QuickRead::FixedSize)
+        );
+        // `isEmpty()` may call a user `count()`; SplQueue's own methods
+        // are only `enqueue`/`dequeue`; other names go the general way.
+        assert_eq!(quick_reader("SplDoublyLinkedList", "isEmpty"), None);
+        assert_eq!(quick_reader("SplQueue", "count"), None);
+        assert_eq!(quick_reader("SplHeap", "top"), None);
+        assert_eq!(quick_reader("SplDoublyLinkedList", "pop"), None);
+    }
+
     use super::lower_in;
 
     /// The stack lower-casing `call_method` uses: names that fit come back

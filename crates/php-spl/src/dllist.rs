@@ -302,6 +302,27 @@ fn invalid_offset(a: &Args<'_>) -> RuntimeError {
 
 /// `SplDoublyLinkedList` / `SplQueue` methods. `method` is lowercase.
 #[allow(clippy::too_many_lines)]
+/// `top()` (`tail`) or `bottom()` of a non-empty list, as [`list_method`]
+/// answers it; `None` otherwise.
+pub(crate) fn quick_peek(st: &SplObject, tail: bool) -> Option<Value> {
+    st.dllist(|d| {
+        let n = if tail {
+            d.list.tail()
+        } else {
+            d.list.head.clone()
+        };
+        n.and_then(|n| n.borrow().data.clone())
+    })
+    .ok()
+    .flatten()
+    .map(|v| v.deref())
+}
+
+/// `count()`, as [`list_method`] answers it.
+pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
+    st.dllist(|d| Value::Int(to_long(d.list.count))).ok()
+}
+
 pub(crate) fn call(
     host: &mut dyn SplHost,
     class: &str,

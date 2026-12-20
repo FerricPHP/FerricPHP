@@ -26,6 +26,8 @@ struct Target {
     def: &'static MethodDef,
     /// Whether the method is `#[\Deprecated]`.
     deprecated: bool,
+    /// Whether it is answered from the object's state alone.
+    quick: Option<php_spl::QuickRead>,
 }
 
 /// A map keyed by `Builtin` addresses (no protection against chosen keys
@@ -408,6 +410,7 @@ fn register_class(vm: &mut Vm, idx: usize, c: &'static ClassDef) {
                             class: c.name,
                             def: d,
                             deprecated: d.deprecated.is_some(),
+                            quick: php_spl::quick_reader(c.name, d.name),
                         },
                     );
                 }
@@ -603,6 +606,7 @@ fn resolve_target(vm: &Vm, a: &Args, f: &php_vm::func::Builtin) -> Option<Target
                         class: c.name,
                         def: d,
                         deprecated: d.deprecated.is_some(),
+                        quick: php_spl::quick_reader(c.name, d.name),
                     });
                 }
             }
@@ -613,6 +617,17 @@ fn resolve_target(vm: &Vm, a: &Args, f: &php_vm::func::Builtin) -> Option<Target
 }
 
 /// The native handler of every SPL method.
+/// The [`php_spl::QuickRead`] answer of target `t` called with `a`, if it
+/// has one: no arguments, and the object's state answers.
+fn quick_read(t: Target, a: &Args) -> Option<Value> {
+    let q = t.quick?;
+    if !a.values.is_empty() {
+        return None;
+    }
+    let st = spl_state_of(a.this.as_ref()?)?;
+    php_spl::quick_read(&st, q)
+}
+
 fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(f) = a.func.clone() else {
         return Err(vm.throw("Error", "SPL method called without a function"));
@@ -639,6 +654,13 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if let Some(msg) = php_spl::classes::deprecation_message(t.class, t.def.name) {
             vm.raise(8192, &msg)?;
         }
+    }
+    // `top()`, `count()` & co.: straight from the object's state (the
+    // general path below matches the class and method by name and sets
+    // up a host); anything else it answers (an empty list's exception)
+    // is left to it.
+    if let Some(v) = quick_read(t, a) {
+        return Ok(v);
     }
     // The readers a `foreach` over a wrapped iterator calls on every step
     // (`FilterIterator` & co. inherit them), straight from the iterator's
