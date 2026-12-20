@@ -486,52 +486,54 @@ var_dump($params[0]->isVariadic(), $params[0]->getType()->getName());
     assert_eq!(out, "one fail arguments\nbool(true)\nstring(5) \"mixed\"\n");
 }
 
-/// A stand-in `array_map` that marks the calls that were not inlined.
-struct ArrayMapStub;
-
-impl Extension for ArrayMapStub {
-    fn name(&self) -> &'static str {
-        "array_map_stub_test"
-    }
-
-    fn register(&self, module: &mut ModuleBuilder<'_>) {
-        module.function_static(
-            "array_map(?callable $callback, $array, ...$arrays): array",
-            |_vm, _args| Ok(Value::Int(42)),
-        );
-    }
-}
-
-/// `zend_compile_func_array_map()`: `array_map(f(...), $array)` compiles into
-/// a foreach loop calling `f` directly (keys kept, no Closure, no
-/// `array_map()` frame, `ZEND_TYPE_ASSERT` on the array); other callbacks
-/// and literal non-arrays keep the real call
-/// (`Zend/tests/functions/zend_call_function_deprecated_frame.phpt`, gh14003).
+/// `zend_compile_func_array_map()` (php-src master): `array_map(f(...),
+/// $array)` compiles into a loop calling `f` directly (keys kept, no
+/// Closure, no `array_map()` frame in a trace) after `ZEND_TYPE_ASSERT` on
+/// the array, whose `TypeError` is raised from the calling frame. A string
+/// callback, a third argument, a literal that is no array and
+/// `strict_types` keep the real call, and its frame
+/// (`Zend/tests/functions/zend_call_function_deprecated_frame.phpt`,
+/// gh14003). `/usr/bin/php8.5`, which inlines nothing, prints the same
+/// but for the two inlined calls' traces.
 #[test]
 fn array_map_with_first_class_callable_is_inlined() {
-    let sink = Sink::default();
-    let mut vm = Vm::with_extensions(
-        &VmOptions::default(),
-        Box::new(sink.clone()),
-        &[&ArrayMapStub],
-    );
-    vm.run_script(
-        br"<?php
+    let run = |src: &[u8]| {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(src, "t.php");
+        drop(vm);
+        let output = sink.0.borrow().clone();
+        String::from_utf8(output).expect("UTF-8 output")
+    };
+    let output = run(br"<?php
 function foo($v) { return $v . '!'; }
 function boom($v) { throw new Exception('x'); }
 var_dump(array_map(foo(...), ['a' => 'x', 3 => 'y']));
 try { array_map(boom(...), [1]); } catch (Exception $e) { echo $e->getTraceAsString(), PHP_EOL; }
+try { array_map('boom', [1]); } catch (Exception $e) { echo $e->getTraceAsString(), PHP_EOL; }
+try { array_map(boom(...), [1], [2]); } catch (Exception $e) { echo $e->getTraceAsString(), PHP_EOL; }
 $s = 'str';
-try { array_map(foo(...), $s); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
-var_dump(array_map('foo', [1]), array_map(foo(...), 'lit'));
-",
-        "t.php",
-    );
-    drop(vm);
-    let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
+try { array_map(foo(...), $s); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL, $e->getTraceAsString(), PHP_EOL; }
+try { array_map(foo(...), 'lit'); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL, $e->getTraceAsString(), PHP_EOL; }
+var_dump(array_map('foo', [1]));
+");
     assert_eq!(
         output,
-        "array(2) {\n  [\"a\"]=>\n  string(2) \"x!\"\n  [3]=>\n  string(2) \"y!\"\n}\n#0 t.php(5): boom(1)\n#1 {main}\narray_map(): Argument #2 ($array) must be of type array, string given\nint(42)\nint(42)\n"
+        "array(2) {\n  [\"a\"]=>\n  string(2) \"x!\"\n  [3]=>\n  string(2) \"y!\"\n}\n\
+         #0 t.php(5): boom(1)\n#1 {main}\n\
+         #0 [internal function]: boom(1)\n#1 t.php(6): array_map('boom', Array)\n#2 {main}\n\
+         #0 [internal function]: boom(1, 2)\n#1 t.php(7): array_map(Object(Closure), Array, Array)\n#2 {main}\n\
+         array_map(): Argument #2 ($array) must be of type array, string given\n#0 {main}\n\
+         array_map(): Argument #2 ($array) must be of type array, string given\n\
+         #0 t.php(10): array_map(Object(Closure), 'lit')\n#1 {main}\n\
+         array(1) {\n  [0]=>\n  string(2) \"1!\"\n}\n"
+    );
+    assert_eq!(
+        run(br#"<?php declare(strict_types=1);
+function boom($v) { throw new Exception("x"); }
+try { array_map(boom(...), [1]); } catch (Exception $e) { echo $e->getTraceAsString(), PHP_EOL; }
+"#),
+        "#0 [internal function]: boom(1)\n#1 t.php(3): array_map(Object(Closure), Array)\n#2 {main}\n"
     );
 }
 
