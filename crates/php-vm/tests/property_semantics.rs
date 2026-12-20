@@ -1620,3 +1620,66 @@ fn single_hook_virtual_property_rejects_asymmetric_visibility() {
     let out = run("<?php\nclass Foo {\n    public private(set) int $bar {\n        get => $this->bar;\n    }\n    public private(set) int $baz {\n        get => 1;\n        set {}\n    }\n}\necho \"ok\\n\";\n");
     assert_eq!(out, "ok\n");
 }
+
+/// `ZEND_FETCH_OBJ_RW` (`.=`, `++` on an element of a property) passes no
+/// fetch flags: no typed-property check of the dimension write. An unset
+/// typed property is `get_property_ptr_ptr`'s "must not be accessed before
+/// initialization" (`BP_VAR_RW`), and a null one, `?string` included,
+/// becomes an array; the write fetches (`[] =`, `=`, `=&`) still check.
+/// Expected output from `/usr/bin/php8.5 -n`.
+#[test]
+fn read_write_fetches_of_typed_properties_skip_the_dimension_check() {
+    assert_eq!(
+        run(r#"<?php
+class T { public array $un; public ?string $p = null; public ?string $q; public int $i = 0; public ?array $na = null; public mixed $m; public $plain; }
+function t($f) { try { $f(); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+$t = new T;
+t(function () use ($t) { $t->un['k'] .= 'x'; });
+t(function () use ($t) { $t->p['k'] .= 'x'; var_dump($t->p); });
+t(function () use ($t) { $t->q['k'] .= 'x'; });
+t(function () use ($t) { $t->i['k'] .= 'x'; });
+t(function () use ($t) { $t->na['k'] .= 'x'; var_dump($t->na); });
+t(function () use ($t) { $t->m['k'] .= 'x'; });
+t(function () use ($t) { $t->plain['k'] .= 'x'; var_dump($t->plain); });
+t(function () use ($t) { $t->un['k']++; });
+t(function () use ($t) { $t->un[] = 1; var_dump($t->un); });
+t(function () use ($t) { $t->q['k'] = 1; });
+t(function () use ($t) { $x = &$t->un['z']; var_dump($t->un); });
+"#),
+        r#"Error: Typed property T::$un must not be accessed before initialization
+
+Warning: Undefined array key "k" in t.php on line 6
+array(1) {
+  ["k"]=>
+  string(1) "x"
+}
+Error: Typed property T::$q must not be accessed before initialization
+Error: Cannot use a scalar value as an array
+
+Warning: Undefined array key "k" in t.php on line 9
+array(1) {
+  ["k"]=>
+  string(1) "x"
+}
+Error: Typed property T::$m must not be accessed before initialization
+
+Warning: Undefined array key "k" in t.php on line 11
+array(1) {
+  ["k"]=>
+  string(1) "x"
+}
+Error: Typed property T::$un must not be accessed before initialization
+array(1) {
+  [0]=>
+  int(1)
+}
+TypeError: Cannot auto-initialize an array inside property T::$q of type ?string
+array(2) {
+  [0]=>
+  int(1)
+  ["z"]=>
+  &NULL
+}
+"#
+    );
+}

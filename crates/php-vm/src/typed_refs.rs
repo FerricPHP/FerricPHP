@@ -1393,7 +1393,13 @@ impl Vm {
         wop: &crate::place::WOp,
     ) -> VmResult<()> {
         use crate::place::{RSeg, WOp};
-        if matches!(wop, WOp::Unset) || matches!(next, RSeg::Prop(_)) {
+        // (`BP_VAR_RW` fetches, `ZEND_FETCH_OBJ_RW`, pass no fetch flags:
+        // an unset typed property is `get_property_ptr_ptr`'s "must not be
+        // accessed before initialization", and a null one becomes an
+        // array whatever its type.)
+        if matches!(wop, WOp::Unset | WOp::FetchRw | WOp::AssignOp(..))
+            || matches!(next, RSeg::Prop(_))
+        {
             return Ok(());
         }
         let cls = object::class_of(o).clone();
