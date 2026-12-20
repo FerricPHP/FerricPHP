@@ -1635,3 +1635,177 @@ end
 "#####
     );
 }
+
+/// A builtin callback named by a string (`array_map('intval', ...)`) takes
+/// the direct internal call: the same results, errors, warnings and
+/// backtraces as the generic call (expected output from php 8.5).
+#[test]
+fn function_name_callbacks_take_the_direct_call() {
+    assert_eq!(
+        run(r#####"<?php
+function dbl($x) { return $x * 2; }
+function boom($x) { throw new Exception("boom $x"); }
+function bt($x) { $t = debug_backtrace(); foreach ($t as $f) echo $f['function'], isset($f['line']) ? ":".$f['line'] : "", " "; echo "\n"; return $x; }
+function byref(&$x) { $x++; return $x; }
+class K { static function s($x) { return "s$x"; } }
+var_dump(array_map('intval', ["1", "2x", "3.5", "abc"]));
+var_dump(array_map('dbl', [1, 2]));
+var_dump(array_map('Intval', ["7"]));
+var_dump(array_map('\intval', ["8"]));
+var_dump(array_map('K::s', [1]));
+var_dump(array_filter([1, "2", 3.0, null, "x"], 'is_int'));
+var_dump(array_filter(["a" => 1, "b" => "2"], 'is_string'));
+$a = ["b", "a", "C"]; usort($a, 'strcmp'); var_dump($a);
+$a = ["b", "a", "C"]; usort($a, 'strcasecmp'); var_dump($a);
+var_dump(call_user_func('strlen', "abcd"));
+var_dump(call_user_func_array('str_repeat', ["ab", 2]));
+var_dump(array_map('bt', [1]));
+try { array_walk($arr, 'bt'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$arr = [1, 2]; array_walk($arr, 'byref'); var_dump($arr);
+var_dump(array_map('byref', [5]));
+try { array_map('boom', [1]); } catch (Exception $e) { echo $e->getMessage(), "\n", $e->getTraceAsString(), "\n"; }
+try { array_map('nosuchfn', [1]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { array_map('intval', 5); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(array_map('intval', ["10", "11"], ["2", "16"]));
+var_dump(array_reduce([1, 2, 3], 'max', 0));
+try { var_dump(iterator_to_array(new CallbackFilterIterator(new ArrayIterator([1, "a", 2]), 'is_int'))); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+var_dump(preg_replace_callback('/\d/', 'bt', "a1"));
+var_dump(array_map('strtoupper', ["k" => "v", 3 => "w"]));
+function gen() { yield 1; }
+var_dump(array_map('dbl', []));
+var_dump(is_callable('intval'), array_map(null, [1]));
+"#####),
+        r#####"array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(0)
+}
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+array(1) {
+  [0]=>
+  int(7)
+}
+array(1) {
+  [0]=>
+  int(8)
+}
+array(1) {
+  [0]=>
+  string(2) "s1"
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  ["b"]=>
+  string(1) "2"
+}
+array(3) {
+  [0]=>
+  string(1) "C"
+  [1]=>
+  string(1) "a"
+  [2]=>
+  string(1) "b"
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "C"
+}
+int(4)
+string(4) "abab"
+bt array_map:18 
+array(1) {
+  [0]=>
+  int(1)
+}
+array_walk(): Argument #1 ($array) must be of type array, null given
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+}
+
+Warning: byref(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 21
+array(1) {
+  [0]=>
+  int(6)
+}
+boom 1
+#0 [internal function]: boom(1)
+#1 Standard input code(22): array_map('boom', Array)
+#2 {main}
+array_map(): Argument #1 ($callback) must be a valid callback or null, function "nosuchfn" not found or invalid function name
+array_map(): Argument #2 ($array) must be of type array, int given
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(17)
+}
+int(3)
+is_int() expects exactly 1 argument, 3 given
+bt preg_replace_callback:28 
+
+Warning: Array to string conversion in Standard input code on line 28
+string(6) "aArray"
+array(2) {
+  ["k"]=>
+  string(1) "V"
+  [3]=>
+  string(1) "W"
+}
+array(0) {
+}
+bool(true)
+array(1) {
+  [0]=>
+  int(1)
+}
+"#####
+    );
+    assert_eq!(
+        run(r#####"<?php
+declare(strict_types=1);
+function f(int $x) { return $x; }
+try { var_dump(array_map('f', ["1"])); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(array_map('intval', [[1], null, true])); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(array_map('strlen', [1])); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(usort($a, 'strcmp')); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"array(1) {
+  [0]=>
+  int(1)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(0)
+  [2]=>
+  int(1)
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+usort(): Argument #1 ($array) must be of type array, null given
+"#####
+    );
+}
