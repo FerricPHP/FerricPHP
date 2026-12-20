@@ -1809,3 +1809,49 @@ usort(): Argument #1 ($array) must be of type array, null given
 "#####
     );
 }
+
+/// The callable check of the array functions' callback takes a declared
+/// function's exact name at once; other names keep the full check and its
+/// messages (expected output from php 8.5).
+#[test]
+fn array_callback_names_are_checked_as_php_does() {
+    assert_eq!(
+        run(r#####"<?php
+$a = [3, 1, 2];
+try { usort($a, 'nosuchfn'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+usort($a, 'StrCmp'); var_dump($a);
+try { usort($a, 'C::m'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { usort($a, ''); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(array_filter([1, 0, 2], 'boolval'));
+uksort($a, 'strcmp'); var_dump($a);
+var_dump(array_reduce([1, 2], 'max'));
+"#####),
+        r#####"usort(): Argument #2 ($callback) must be a valid callback, function "nosuchfn" not found or invalid function name
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+usort(): Argument #2 ($callback) must be a valid callback, class "C" not found
+usort(): Argument #2 ($callback) must be a valid callback, function "" not found or invalid function name
+array(2) {
+  [0]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(2)
+"#####
+    );
+}

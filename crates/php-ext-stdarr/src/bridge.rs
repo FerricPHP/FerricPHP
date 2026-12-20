@@ -148,6 +148,13 @@ pub fn check_callable(
     if nullable && value.is_null() {
         return Ok(());
     }
+    // The exact name of a declared function (`usort($a, 'strcmp')`) is
+    // callable: one lookup instead of the full check.
+    if let Kind::Str(name) = value.kind() {
+        if vm.functions.contains_key(name.as_bytes()) {
+            return Ok(());
+        }
+    }
     // `zend_is_callable_ex` autoloads the class of a `"C::m"` / `["C", "m"]`
     // callable once; an exception thrown by an autoloader propagates.
     let reason = match callable_class(value) {
