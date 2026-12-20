@@ -4240,7 +4240,14 @@ unsafe fn zend_fe_reset_rw_handler<const T1: u8>(
                 drop(ptr::replace(slot, Value::UNDEF));
             }
             let mut it = vm.object_iter(o.clone(), true)?;
+            // A plain object's properties walked through the variable: the
+            // result is the variable's reference (`Z_ADDREF_P(array_ref);
+            // ZVAL_COPY_VALUE(result, array_ref)`), not the object, which
+            // the loop then does not keep (the variable given another one
+            // frees it at once).
+            let mut var_ref = None;
             if let (crate::vm::ForeachIter::Props { subject, .. }, Some(r)) = (&mut it, r) {
+                var_ref = Some(r.clone());
                 *subject = Value::Reference(r);
             }
             let idx = match vm.zend_fe_iters.iter().position(Option::is_none) {
@@ -4253,8 +4260,17 @@ unsafe fn zend_fe_reset_rw_handler<const T1: u8>(
                     vm.zend_fe_iters.len() - 1
                 }
             };
-            let mut r = Value::Object(o);
-            r.set_u2(idx as u32);
+            let idx = u32::try_from(idx).unwrap_or(u32::MAX);
+            let r = if let Some(r) = var_ref {
+                drop(o);
+                let mut v = Value::Reference(r);
+                v.set_u2(idx | FE_OBJ_REF);
+                v
+            } else {
+                let mut v = Value::Object(o);
+                v.set_u2(idx);
+                v
+            };
             ptr::write(result, r);
             return next(opline);
         }
@@ -4302,8 +4318,8 @@ unsafe fn zend_fe_fetch_rw_handler(
         };
         let id = php_runtime::IterId((*array).u2());
         let r = match (*array).kind() {
-            php_runtime::Kind::Reference(r) => r.clone(),
-            _ => return fe_fetch_object(vm, ex, opline, id.0 as usize, true),
+            php_runtime::Kind::Reference(r) if !is_fe_obj_ref(id.0) => r.clone(),
+            _ => return fe_fetch_object(vm, ex, opline, (id.0 & !FE_OBJ_REF) as usize, true),
         };
         let want_key = (*opline).result_type != IS_UNUSED;
         let mut not_array = None;
@@ -4607,6 +4623,17 @@ unsafe fn fe_fetch_object(
     }
 }
 
+/// The tag of a `ZEND_FE_RESET_RW` result that is a variable's reference
+/// to a plain object (its `u2` the index of the object's iteration in
+/// `vm.zend_fe_iters`), not to an array (`u2` a hash iterator).
+const FE_OBJ_REF: u32 = 1 << 30;
+
+/// Whether `u2` of a `ZEND_FE_RESET_RW` reference is [`FE_OBJ_REF`]'s.
+#[inline(always)]
+const fn is_fe_obj_ref(u2: u32) -> bool {
+    u2 != u32::MAX && u2 & FE_OBJ_REF != 0
+}
+
 /// Releases a `foreach` loop's value: an object's iteration state too, but
 /// for the iterator's handle, returned to be released last.
 ///
@@ -4616,6 +4643,18 @@ unsafe fn free_loop_var(vm: &mut Vm, var: *mut Value) -> Option<crate::object::H
     // SAFETY: the caller's.
     unsafe {
         let v = ptr::replace(var, Value::UNDEF);
+        if v.is_reference() && is_fe_obj_ref(v.u2()) {
+            // A plain object's walk by reference: its iteration state, then
+            // the variable's reference (`zend_hash_iterator_del`,
+            // `zval_ptr_dtor_nogc`).
+            let it = vm
+                .zend_fe_iters
+                .get_mut((v.u2() & !FE_OBJ_REF) as usize)
+                .and_then(Option::take);
+            drop(it);
+            v.drop_nogc();
+            return None;
+        }
         if let Some(r) = v.as_php_ref() {
             // `ZEND_FE_RESET_RW`'s reference: `zend_hash_iterator_del`, then
             // `zval_ptr_dtor_nogc`.
