@@ -12316,9 +12316,15 @@ unsafe fn incdec_at<const T1: u8, const INC: bool, const POST: bool, const RV: b
 unsafe fn zend_free_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
     // SAFETY: the op's operand, a temporary.
     unsafe {
-        drop(ptr::replace(ex_var(ex, (*opline).op1), Value::UNDEF));
-        (*ex).opline = opline.cast();
-        poll_destructors(vm)?;
+        let p = ex_var(ex, (*opline).op1);
+        // A scalar's release runs nothing.
+        if (*p).is_refcounted() {
+            drop(ptr::replace(p, Value::UNDEF));
+            (*ex).opline = opline.cast();
+            poll_destructors(vm)?;
+        } else {
+            ptr::write(p, Value::UNDEF);
+        }
         next(opline)
     }
 }
@@ -21490,8 +21496,26 @@ struct FetchClass<const T2: u8>;
 impl<const T2: u8> OpBody for FetchClass<T2> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the trait's contract.
-        unsafe { zend_fetch_class_handler::<T2>(vm, ex, opline) }
+        // SAFETY: the trait's contract: the op's operand and result slot.
+        unsafe {
+            // A temporary object (`$this::X`, `$obj::X`): its class, read
+            // in place (`Z_OBJCE_P`); the class table keeps it alive.
+            if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+                let p = operand::<T2>(ex, opline, (*opline).op2);
+                if let php_runtime::Kind::Object(o) = (*p).kind() {
+                    (*ex).opline = opline.cast();
+                    let c = std::rc::Rc::as_ptr(crate::object::class_of(o));
+                    free_op::<T2>(p);
+                    ptr::write(
+                        ex_var(ex, (*opline).result),
+                        Value::indirect(c.cast_mut().cast()),
+                    );
+                    poll_destructors(vm)?;
+                    return next(opline);
+                }
+            }
+            zend_fetch_class_handler::<T2>(vm, ex, opline)
+        }
     }
 }
 struct RecvInitAst;
@@ -22123,8 +22147,22 @@ struct FetchVar<const IS: bool>;
 impl<const IS: bool> OpBody for FetchVar<IS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the trait's contract.
-        unsafe { zend_fetch_var_handler::<IS>(vm, ex, opline) }
+        // SAFETY: the trait's contract: the op's literal and result slot.
+        unsafe {
+            // A literal name (`$_GET`, `$GLOBALS['v']`) that is set: read
+            // without taking the name.
+            if (*opline).op1_type == IS_CONST
+                && (*opline).extended_value & (ZEND_FETCH_GLOBAL | ZEND_FETCH_GLOBAL_LOCK) != 0
+            {
+                if let php_runtime::Kind::Str(s) = (*rt_constant(opline, (*opline).op1)).kind() {
+                    if let Some(p) = vm.globals.find_ind(s) {
+                        ptr::write(ex_var(ex, (*opline).result), (*p).deref());
+                        return next(opline);
+                    }
+                }
+            }
+            zend_fetch_var_handler::<IS>(vm, ex, opline)
+        }
     }
 }
 struct Recv;

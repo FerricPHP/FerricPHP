@@ -4747,3 +4747,97 @@ array(2) refcount(1){
 "#####
     );
 }
+
+#[test]
+fn class_of_temporaries_and_literal_globals_match_php() {
+    assert_eq!(run(r#####"<?php
+class Foo {
+    const TEST = 7;
+    public static $s = 's';
+    function read() { return $this::TEST; }
+    function __destruct() { echo "destruct ", static::class, "\n"; }
+}
+class Bar extends Foo { const TEST = 8; }
+$f = new Foo();
+echo $f->read(), "\n";
+echo (new Bar)->read(), "\n";
+echo "before\n";
+echo (new Bar)::TEST, "\n";
+echo "after\n";
+$o = new Bar;
+echo $o::TEST, " ", $o::$s, " ", $o::class, "\n";
+$r = new Foo; $rr = &$r;
+echo $rr::TEST, "\n";
+unset($rr, $r);
+echo "--\n";
+function k() { return new Bar; }
+echo k()::TEST, "\n";
+echo "--\n";
+try { $n = 5; echo $n::TEST; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$cn = 'Bar';
+echo $cn::TEST, "\n";
+
+$g_var = 3;
+$g_arr = [1, 2];
+$g_ref = 1; $alias = &$g_ref;
+function rd() {
+    $a = $GLOBALS['g_var'];
+    $b = $GLOBALS['g_arr'];
+    $b[] = 9;
+    $c = $GLOBALS['g_ref'];
+    $GLOBALS['g_ref'] = 5;
+    echo $a, " ", count($b), " ", count($GLOBALS['g_arr']), " ", $c, " ", $GLOBALS['alias'], "\n";
+    $x = $_GET;
+    var_dump($x, isset($GLOBALS['nope']), $GLOBALS['nope'] ?? 'dflt');
+    echo @$GLOBALS['missing'] === null ? "null\n" : "set\n";
+    echo $GLOBALS['missing2'];
+    echo "\n";
+}
+rd();
+$_GET['k'] = 'v';
+rd();
+$name = 'g_var';
+echo $$name, "\n";
+echo "end\n";
+"#####), r#####"7
+destruct Bar
+8
+before
+destruct Bar
+8
+after
+8 s Bar
+7
+destruct Foo
+--
+destruct Bar
+8
+--
+Error: Class name must be a valid object or a string
+8
+3 3 2 1 5
+array(0) {
+}
+bool(false)
+string(4) "dflt"
+null
+
+Warning: Undefined global variable $missing2 in Standard input code on line 41
+
+3 3 2 5 5
+array(1) {
+  ["k"]=>
+  string(1) "v"
+}
+bool(false)
+string(4) "dflt"
+null
+
+Warning: Undefined global variable $missing2 in Standard input code on line 41
+
+3
+end
+destruct Bar
+destruct Foo
+"#####);
+}
