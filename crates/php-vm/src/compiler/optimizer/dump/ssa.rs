@@ -1,5 +1,7 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/Optimizer/zend_dump.c, Zend/Optimizer/zend_cfg.c, Zend/Optimizer/zend_ssa.c, Zend/Optimizer/zend_inference.c, Zend/Optimizer/escape_analysis.c. Similarity metric to original: 15%
+//   Copyright © The PHP Group and Contributors. Authors: Dmitry Stogov <dmitry@php.net>, Nikita Popov <nikic@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The SSA dumps of the DFA pass.
 //!
 //! `opcache.opt_debug_level` with `ZEND_DUMP_BEFORE_DFA_PASS` (`0x200000`)
@@ -28,13 +30,16 @@ use super::{collect, write_const, Entry};
 use crate::class::ClassDecl;
 use crate::compiler::optimizer::{PASS_6, PASS_7};
 use crate::compiler::{CompiledUnit, FunctionTable};
-use crate::func::flags;
+use crate::func::{flags, UserFunction};
 use crate::types::TypeDecl;
 use php_runtime::Value;
 use php_runtime::{KeyRef, Kind};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
+
+mod dce;
+pub(super) use dce::run as run_dce;
 
 /// `ZEND_DUMP_BEFORE_DFA_PASS`.
 pub const DUMP_BEFORE_DFA_PASS: i64 = 1 << 21;
@@ -262,7 +267,12 @@ struct Cfg {
 
 /// The op array being dumped.
 struct Func<'a, 'r> {
-    e: &'a Entry,
+    /// The function of the op array.
+    user_fn: &'a UserFunction,
+    /// The script's main code (`!op_array->function_name`).
+    is_main: bool,
+    /// Lower-case name of the class scope.
+    scope: Option<&'a [u8]>,
     res: &'a Resolver<'r>,
     /// `last_var`.
     ncv: usize,
@@ -284,7 +294,7 @@ impl Func<'_, '_> {
 
     /// The class whose method this is (`op_array->scope`).
     fn scope(&self) -> Option<Rc<ClassDecl>> {
-        let lc = self.e.scope.as_ref()?;
+        let lc = self.scope?;
         self.res.classes.get(lc).map(|(c, _)| c.clone())
     }
 }
@@ -425,7 +435,9 @@ fn dump_entry(
     let tmps = number(&mut pre, &mut post, compiled_t);
     let ncv = super::cv_names_of(&e.func).len();
     let f = Func {
-        e,
+        user_fn: &e.func,
+        is_main: e.is_main,
+        scope: e.scope.as_deref(),
         res,
         ncv,
         nvars: ncv + tmps as usize,
@@ -466,6 +478,7 @@ fn dump_entry(
             &pre_cfg,
             &pre_ssa,
             &an,
+            &e.name,
             "before dfa pass",
             main_line_end,
             tmps,
@@ -483,6 +496,7 @@ fn dump_entry(
             &post_cfg,
             &post_ssa,
             &an,
+            &e.name,
             "after dfa pass",
             main_line_end,
             tmps,
@@ -1322,14 +1336,14 @@ fn analyze(f: &Func<'_, '_>, lines: &[ZLine], cfg: &Cfg, ssa: &Ssa) -> Analysis 
     }
     let mut vars = vec![Info::default(); n];
     for v in vars.iter_mut().take(f.ncv) {
-        v.ty = if f.e.is_main {
+        v.ty = if f.is_main {
             t::UNDEF | t::REF | t::UNKNOWN
         } else {
             t::UNDEF
         };
     }
     // `zend_ssa_find_false_dependencies` (functions only).
-    if !f.e.is_main {
+    if !f.is_main {
         let mut used = vec![false; n];
         for (k, op) in ssa.ops.iter().enumerate() {
             for u in [op.op1_use, op.op2_use, op.result_use]
@@ -1418,11 +1432,20 @@ fn op1_info(lines: &[ZLine], ssa: &Ssa, vars: &[Info], k: usize) -> u32 {
 
 /// `is_allocation_def`: the definition of `var` by opline `k` makes a
 /// new array (`NEW` of an object is left to escape).
-fn is_allocation_def(lines: &[ZLine], ssa: &Ssa, vars: &[Info], k: usize, var: u32) -> bool {
+fn is_allocation_def(
+    f: &Func<'_, '_>,
+    lines: &[ZLine],
+    ssa: &Ssa,
+    vars: &[Info],
+    k: usize,
+    var: u32,
+) -> bool {
     let (l, op) = (&lines[k], &ssa.ops[k]);
     if op.result_def == Some(var) {
         return match l.op {
             "INIT_ARRAY" => true,
+            // Objects with destructors escape.
+            "NEW" => class_entry_from_op1(f, l).is_some_and(|c| c.plain_new(f.res)),
             "QM_ASSIGN" => {
                 l.op1.const_array().is_some()
                     || (matches!(l.op1, Z::Cv(_)) && op1_info(lines, ssa, vars, k) & t::ARRAY != 0)
@@ -1446,12 +1469,14 @@ fn is_allocation_def(lines: &[ZLine], ssa: &Ssa, vars: &[Info], k: usize, var: u
 }
 
 /// `is_local_def`.
-fn is_local_def(l: &ZLine, op: &SsaOp, var: u32) -> bool {
+fn is_local_def(f: &Func<'_, '_>, l: &ZLine, op: &SsaOp, var: u32) -> bool {
     if op.result_def == Some(var) {
-        return matches!(
-            l.op,
-            "INIT_ARRAY" | "ADD_ARRAY_ELEMENT" | "QM_ASSIGN" | "ASSIGN"
-        );
+        return match l.op {
+            "INIT_ARRAY" | "ADD_ARRAY_ELEMENT" | "QM_ASSIGN" | "ASSIGN" => true,
+            // Objects with destructors escape.
+            "NEW" => class_entry_from_op1(f, l).is_some_and(|c| c.local_new()),
+            _ => false,
+        };
     }
     op.op1_def == Some(var)
         && matches!(
@@ -1576,7 +1601,8 @@ fn escape_analysis(
     let array_like = |i: usize| vars[i].ty & (t::ARRAY | t::OBJECT) != 0;
     let any_allocation = (ncv..n).any(|i| {
         def_op(i).is_some_and(|k| {
-            array_like(i) && is_allocation_def(lines, ssa, vars, k, u32::try_from(i).unwrap_or(0))
+            array_like(i)
+                && is_allocation_def(f, lines, ssa, vars, k, u32::try_from(i).unwrap_or(0))
         })
     });
     if !any_allocation {
@@ -1654,12 +1680,12 @@ fn escape_analysis(
             continue;
         }
         let var = u32::try_from(i).unwrap_or(0);
-        if !is_local_def(&lines[k], &ssa.ops[k], var) {
+        if !is_local_def(f, &lines[k], &ssa.ops[k], var) {
             if state[r] == ESC_NONE {
                 live -= 1;
             }
             state[r] = ESC_GLOBAL;
-        } else if state[r] == ESC_UNKNOWN && is_allocation_def(lines, ssa, vars, k, var) {
+        } else if state[r] == ESC_UNKNOWN && is_allocation_def(f, lines, ssa, vars, k, var) {
             state[r] = ESC_NONE;
             live += 1;
         }
@@ -1915,7 +1941,7 @@ fn propagate_range(
             let Z::Num(n) = l.op1 else {
                 return None;
             };
-            let p = f.e.func.params.get((n as usize).checked_sub(1)?)?;
+            let p = f.user_fn.params.get((n as usize).checked_sub(1)?)?;
             let ty = p.ty.as_ref()?;
             // `ZEND_TYPE_PURE_MASK_WITHOUT_NULL(type) == MAY_BE_LONG`.
             (ty.mask & !mask::NULL == mask::LONG).then_some(Range::new(i64::MIN, i64::MAX))
@@ -2369,6 +2395,109 @@ fn class_by_name(res: &Resolver<'_>, name: &[u8]) -> Option<Rc<ClassDecl>> {
         .map(|(c, _)| c.clone())
 }
 
+/// A class entry the optimizer finds: one of the script, or an internal one.
+#[derive(Clone)]
+enum ClassEnt {
+    User(Rc<ClassDecl>),
+    Internal(crate::compiler::InternalClass),
+}
+
+impl ClassEnt {
+    /// `ce->name`.
+    fn name(&self) -> Vec<u8> {
+        match self {
+            ClassEnt::User(d) => d.name.as_bytes().to_vec(),
+            ClassEnt::Internal(c) => c.name.as_bytes().to_vec(),
+        }
+    }
+
+    /// The conditions of `is_local_def` on the class of a `NEW`: no parent,
+    /// `create_object`, constructor, destructor, `__get`, `__set`, `__isset`
+    /// or hooked property.
+    fn local_new(&self) -> bool {
+        let d = match self {
+            ClassEnt::Internal(c) => return c.plain,
+            ClassEnt::User(d) => d,
+        };
+        let magic = [
+            &b"__construct"[..],
+            b"__destruct",
+            b"__get",
+            b"__set",
+            b"__isset",
+        ];
+        d.parent.is_none()
+            && d.traits.is_empty()
+            && !d.methods.iter().any(|m| {
+                magic
+                    .iter()
+                    .any(|n| m.name.as_bytes().eq_ignore_ascii_case(n))
+            })
+            && d.props.iter().all(|p| p.hooks.is_none())
+    }
+
+    /// The conditions of `is_allocation_def`: those of [`Self::local_new`],
+    /// a class that can be instantiated, and `ZEND_ACC_CONSTANTS_UPDATED`
+    /// (no constant or default left to evaluate).
+    fn plain_new(&self, res: &Resolver<'_>) -> bool {
+        use crate::class::cflags;
+        let ClassEnt::User(d) = self else {
+            return self.local_new();
+        };
+        let literal = |e: &crate::class::ConstExpr| matches!(e, crate::class::ConstExpr::Value(_));
+        let consts_literal = |c: &ClassDecl| c.consts.iter().all(|k| literal(&k.value));
+        self.local_new()
+            && d.flags & (cflags::INTERFACE | cflags::TRAIT | cflags::ENUM | cflags::ABSTRACT) == 0
+            && !d
+                .methods
+                .iter()
+                .any(|m| m.func.flags & flags::ABSTRACT != 0)
+            && d.props
+                .iter()
+                .all(|p| p.default.as_ref().is_none_or(literal))
+            && consts_literal(d)
+            && d.interfaces
+                .iter()
+                .filter_map(|i| class_by_name(res, i.as_bytes()))
+                .all(|i| consts_literal(&i))
+    }
+}
+
+/// `zend_optimizer_get_class_entry`: a class of `script->class_table` (bound
+/// at compile time), an internal class of `CG(class_table)`, or the scope.
+fn class_entry(f: &Func<'_, '_>, name: &[u8]) -> Option<ClassEnt> {
+    let lc = name
+        .strip_prefix(b"\\")
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    if f.res.is_bound(&lc) {
+        if let Some(d) = f.res.class_decl(&lc) {
+            return Some(ClassEnt::User(d.clone()));
+        }
+    }
+    if let Some(c) = f.res.table.internal_class(&lc) {
+        return Some(ClassEnt::Internal(c));
+    }
+    if f.scope == Some(&lc[..]) {
+        return f.scope().map(ClassEnt::User);
+    }
+    None
+}
+
+/// `zend_optimizer_get_class_entry_from_op1` for opline `l`: a class named
+/// by a literal, `self`, or `static` in a final class.
+fn class_entry_from_op1(f: &Func<'_, '_>, l: &ZLine) -> Option<ClassEnt> {
+    match &l.op1 {
+        Z::Const(v) => class_entry(f, v.as_str()?.as_bytes()),
+        Z::Text(s) if s == "(self)" => f.scope().map(ClassEnt::User),
+        Z::Text(s) if s == "(static)" => f
+            .scope()
+            .filter(|d| d.flags & crate::class::cflags::FINAL != 0)
+            .map(ClassEnt::User),
+        _ => None,
+    }
+}
+
 /// `zend_convert_type`: the type bits and class of a declared type.
 fn convert_type(res: &Resolver<'_>, ty: Option<&TypeDecl>) -> (u32, Option<Ce>) {
     use crate::types::mask as m;
@@ -2524,7 +2653,7 @@ fn op_type(
             };
             let Some(p) = (n as usize)
                 .checked_sub(1)
-                .and_then(|i| f.e.func.params.get(i))
+                .and_then(|i| f.user_fn.params.get(i))
             else {
                 return (t::UNKNOWN, None);
             };
@@ -2702,6 +2831,62 @@ fn op_type(
             }
             (ty, None)
         }
+        "NEW" if is_result => {
+            let ce = class_entry_from_op1(f, l).map(|c| Ce {
+                name: c.name(),
+                instanceof: false,
+            });
+            (t::OBJECT, ce)
+        }
+        // The container with the element stored (`assign_dim_result_type`).
+        "ASSIGN_DIM" if op.op1_def == vv => {
+            let data = lines.get(k + 1).map_or(t::UNKNOWN, |d| {
+                op_type_of(&d.op1, ssa.ops[k + 1].op1_use, vars)
+            });
+            let append = matches!(&l.op2, Z::Text(s) if s == "NEXT") || matches!(l.op2, Z::Unused);
+            (
+                assign_dim_result_type(t1, t2, data, append, l.op2.is_const()),
+                ce_of(op.op1_use),
+            )
+        }
+        "ASSIGN_DIM" if is_result => {
+            let data = lines.get(k + 1).map_or(t::UNKNOWN, |d| {
+                op_type_of(&d.op1, ssa.ops[k + 1].op1_use, vars)
+            });
+            let mut ty = 0;
+            if t1 & t::STRING != 0 {
+                ty |= t::STRING | t::NULL;
+            }
+            if t1 & t::OBJECT != 0 {
+                ty |= t::ANY | t::KEY_ANY | t::OF_ANY | t::OF_REF;
+            }
+            if t1 & (t::ARRAY | t::FALSE | t::NULL | t::UNDEF) != 0 {
+                ty |= data & (t::ANY | t::KEY_ANY | t::OF_ANY | t::OF_REF);
+                if data & t::UNDEF != 0 {
+                    ty |= t::NULL;
+                }
+                if t1 & t::OF_REF != 0 {
+                    ty |= t::NULL | t::BOOL | t::LONG | t::DOUBLE | t::STRING;
+                }
+            }
+            if t1 & t::OBJECT != 0 {
+                ty |= t::REF | t::ANY;
+            }
+            (ty, None)
+        }
+        // The object written to: what it was, without the undefined or
+        // scalar cases (they throw).
+        "ASSIGN_OBJ" if op.op1_def == vv && matches!(l.op1, Z::Cv(_)) => {
+            (t1 & (t::REF | t::OBJECT), ce_of(op.op1_use))
+        }
+        "UNSET_CV" if op.op1_def == vv => {
+            let ty = if f.is_main {
+                t::UNDEF | t::REF
+            } else {
+                t::UNDEF
+            };
+            (ty, None)
+        }
         "FETCH_OBJ_R" | "FETCH_OBJ_IS" if is_result => {
             let this = matches!(&l.op1, Z::Text(s) if s == "THIS");
             let mut ty = 0;
@@ -2749,7 +2934,7 @@ fn return_info(
     ssa: &Ssa,
     vars: &[Info],
 ) -> (u32, Option<Ce>, Range, bool) {
-    if f.e.func.is_generator() {
+    if f.user_fn.is_generator() {
         return (
             t::OBJECT,
             Some(Ce {
@@ -2851,7 +3036,7 @@ fn return_info(
             _ => has_range = Some(false),
         }
     }
-    let (ty, ce) = match &f.e.func.return_type {
+    let (ty, ce) = match &f.user_fn.return_type {
         Some(rt) => {
             let (mut ty, ce) = convert_type(f.res, Some(rt));
             if f.ret_ref {
@@ -2862,7 +3047,7 @@ fn return_info(
         None => ((t::UNKNOWN | t::REF) & tmp, ce_state.flatten()),
     };
     // (Not set, `-1`, with a declared return type: the one-bit field's 1.)
-    let has_range = has_range.unwrap_or(f.e.func.return_type.is_some());
+    let has_range = has_range.unwrap_or(f.user_fn.return_type.is_some());
     (ty, ce, range, has_range)
 }
 
@@ -3031,7 +3216,7 @@ fn write_range(out: &mut Vec<u8>, r: &Range) {
 fn write_var(out: &mut Vec<u8>, f: &Func<'_, '_>, kind: u8, v: usize) {
     if v < f.ncv {
         out.extend_from_slice(format!("CV{v}($").as_bytes());
-        if let Some(n) = super::cv_names_of(&f.e.func).get(v) {
+        if let Some(n) = super::cv_names_of(f.user_fn).get(v) {
             out.extend_from_slice(n.as_bytes());
         }
         out.push(b')');
@@ -3297,14 +3482,14 @@ fn write_op_array(
     cfg: &Cfg,
     ssa: &Ssa,
     an: &Analysis,
+    name: &[u8],
     msg: &str,
     main_line_end: u32,
     tmps: u32,
 ) {
-    let e = f.e;
-    let num_args = e.func.params.iter().filter(|p| !p.variadic).count();
+    let num_args = f.user_fn.params.iter().filter(|p| !p.variadic).count();
     out.push(b'\n');
-    out.extend_from_slice(&e.name);
+    out.extend_from_slice(name);
     let mut s = format!(
         ":\n     ; (lines={}, args={num_args}, vars={}, tmps={tmps}, ssa_vars={}",
         lines.len(),
@@ -3316,11 +3501,11 @@ fn write_op_array(
     }
     let _ = write!(s, ")\n     ; ({msg})\n     ; ");
     out.extend_from_slice(s.as_bytes());
-    out.extend_from_slice(e.func.code.filename.as_bytes());
-    let (start, end) = if e.is_main {
+    out.extend_from_slice(f.user_fn.code.filename.as_bytes());
+    let (start, end) = if f.is_main {
         (1, main_line_end)
     } else {
-        (e.func.line_start, e.func.line_end)
+        (f.user_fn.line_start, f.user_fn.line_end)
     };
     out.extend_from_slice(format!(":{start}-{end}\n     ; return ").as_bytes());
     let (rt, rce, rr, _) = &an.ret;

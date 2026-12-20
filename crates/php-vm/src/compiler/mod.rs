@@ -477,6 +477,39 @@ pub trait FunctionTable {
     fn param_names(&self, _lcname: &[u8]) -> Option<Vec<ZStr>> {
         None
     }
+
+    /// The internal class `lcname` of `CG(class_table)`, as the optimizer
+    /// sees it (`zend_optimizer_get_class_entry`). Without a class table,
+    /// `stdClass`, which every build has.
+    fn internal_class(&self, lcname: &[u8]) -> Option<InternalClass> {
+        (lcname == b"stdclass").then(InternalClass::std_class)
+    }
+}
+
+/// What the optimizer reads of an internal class entry.
+#[derive(Clone, Debug)]
+pub struct InternalClass {
+    /// `ce->name`.
+    pub name: ZStr,
+    /// A `new` of it makes a plain object nothing outside the function sees
+    /// (`is_allocation_def`): no parent, `create_object`, constructor,
+    /// destructor, `__get`, `__set` or `__isset`, and it can be
+    /// instantiated.
+    pub plain: bool,
+    /// `ZEND_ACC_ALLOW_DYNAMIC_PROPERTIES`.
+    pub allow_dynamic: bool,
+}
+
+impl InternalClass {
+    /// `zend_standard_class_def`.
+    #[must_use]
+    pub fn std_class() -> Self {
+        InternalClass {
+            name: ZStr::from("stdClass"),
+            plain: true,
+            allow_dynamic: true,
+        }
+    }
 }
 
 /// A [`FunctionTable`] of two lookups: the declared functions, and the

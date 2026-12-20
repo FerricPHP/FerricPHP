@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/Optimizer/pass1.c, Zend/Optimizer/block_pass.c, Zend/Optimizer/pass3.c, Zend/Optimizer/optimize_func_calls.c, Zend/Optimizer/sccp.c, Zend/Optimizer/dce.c, Zend/Optimizer/zend_optimizer.c. Similarity metric to original: 8%
+//   pass1.c, block_pass.c, pass3.c, zend_optimizer.c: Copyright © The PHP Group and Contributors. Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Stanislav Malyshev <stas@zend.com>, Dmitry Stogov <dmitry@php.net>
+//   optimize_func_calls.c: Copyright © The PHP Group and Contributors. Authors: Dmitry Stogov <dmitry@php.net>, Xinchen Hui <laruence@php.net>
+//   sccp.c, dce.c: Copyright © The PHP Group and Contributors. Authors: Nikita Popov <nikic@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Zend opline ([`ZLine`]) optimization passes for `opcache.opt_debug_level`,
 //! ported off the legacy `opcode::Op` optimizer so `opt_debug_level` dumps run
 //! directly on `code.zend` (`zend_execute::OpArray`) with zero legacy compiler
@@ -49,6 +53,7 @@ pub(crate) fn optimize_zlines_before_dfa(lines: &mut [ZLine], ctx: &ZOptCtx<'_>)
 }
 
 fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
+    const ROUNDS: usize = 8;
     if lines.is_empty() {
         return;
     }
@@ -76,7 +81,11 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
     // `zend_optimize_cfg` (pass 5) runs once, before the DFA passes: the
     // constants SCCP puts into `ECHO`s later are not merged.
     let mut sccp_ran = false;
-    for _round in 0..8 {
+    // `dce_optimize_op_array` runs once, last, on the SSA form
+    // ([`super::ssa::run_dce`]); where that declines the op array the
+    // heuristic DCE goes round with the other passes.
+    let ssa_dce = level & PASS_14 != 0 && !ctx.has_try && passes::dfa_allowed(lines);
+    for round in 0..ROUNDS {
         let mut changed = false;
 
         if level & (PASS_1 | PASS_2) != 0 {
@@ -93,7 +102,7 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
             changed |= pass3_jumps(lines, ctx.has_finally);
         }
         if level & PASS_5 != 0 {
-            changed |= pass5_blocks(lines, ctx);
+            changed |= pass5_blocks(lines, ctx, level & PASS_14 != 0 && !ssa_dce);
             if !sccp_ran {
                 changed |= merge_const_echos(lines, &ctx.try_targets);
             }
@@ -105,7 +114,12 @@ fn optimize_zlines_ex(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, level: u32) {
         if level & (PASS_5 | PASS_14) != 0 {
             changed |= drop_unreachable(lines, &ctx.try_targets);
         }
-        if level & PASS_14 != 0 {
+        if ssa_dce {
+            if !changed || round + 1 == ROUNDS {
+                pass14_dce(lines, ctx);
+                break;
+            }
+        } else if level & PASS_14 != 0 {
             changed |= pass14_dce(lines, ctx);
         }
 
@@ -2274,10 +2288,125 @@ fn merge_const_echos(lines: &mut [ZLine], try_targets: &[usize]) -> bool {
     changed
 }
 
+/// `zend_optimize_block`'s `ZEND_FREE` of the result `lines[src]` defines,
+/// `lines[free]` being that `FREE` in the same block. `dce_fallback`: the
+/// DCE pass runs but not on the SSA form ([`super::ssa::run_dce`] declines
+/// the op array), so a pure op whose result is only freed goes here.
+fn free_source(
+    lines: &mut [ZLine],
+    src: usize,
+    free: usize,
+    dce_fallback: bool,
+    ctx: &ZOptCtx<'_>,
+) -> bool {
+    /// `ZEND_FREE_VOID_CAST`: `(void)` keeps the `FREE` of a call's result.
+    const FREE_VOID_CAST: u32 = 1 << 2;
+    if lines[free].xv == FREE_VOID_CAST {
+        return false;
+    }
+    let op = lines[src].op;
+    if dce_fallback
+        && (is_pure_op(op)
+            || (is_pure_on_known(op)
+                && !ctx.is_main
+                && op_inputs_scalar_or_const(&lines[src], ctx)))
+    {
+        lines[src] = ZLine::new("NOP");
+        lines[free] = ZLine::new("NOP");
+        return true;
+    }
+    if lines[free].op1_var {
+        // `V = OP, FREE(V) => OP. NOP`
+        if matches!(
+            op,
+            "FETCH_R"
+                | "FETCH_STATIC_PROP_R"
+                | "FETCH_DIM_R"
+                | "FETCH_OBJ_R"
+                | "NEW"
+                | "FETCH_THIS"
+        ) {
+            return false;
+        }
+        lines[free] = ZLine::new("NOP");
+        unuse_result(&mut lines[src]);
+        if op == "QM_ASSIGN" {
+            if lines[src].op1.tmp().is_some() {
+                lines[src].op = "FREE";
+            } else {
+                lines[src] = ZLine::new("NOP");
+            }
+        }
+        return true;
+    }
+    match op {
+        // The `BOOL` stays, its result unused: `zend_t_usage` converts it.
+        "BOOL" | "BOOL_NOT" | "QM_ASSIGN" => {
+            lines[free] = ZLine::new("NOP");
+            convert_to_free_op1(&mut lines[src]);
+            true
+        }
+        "ASSIGN"
+        | "ASSIGN_DIM"
+        | "ASSIGN_OBJ"
+        | "ASSIGN_STATIC_PROP"
+        | "ASSIGN_OP"
+        | "ASSIGN_DIM_OP"
+        | "ASSIGN_OBJ_OP"
+        | "ASSIGN_STATIC_PROP_OP"
+        | "PRE_INC_STATIC_PROP"
+        | "PRE_DEC_STATIC_PROP"
+        | "PRE_INC_OBJ"
+        | "PRE_DEC_OBJ"
+        | "PRE_INC"
+        | "PRE_DEC"
+        | "DO_FCALL"
+        | "DO_ICALL"
+        | "DO_UCALL"
+        | "DO_FCALL_BY_NAME"
+        | "YIELD"
+        | "YIELD_FROM"
+        | "INCLUDE_OR_EVAL" => {
+            // `zend_op_may_elide_result`
+            lines[free] = ZLine::new("NOP");
+            unuse_result(&mut lines[src]);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn unuse_result(l: &mut ZLine) {
+    l.res = Z::Unused;
+    l.res_var = false;
+}
+
+/// `zend_optimizer_convert_to_free_op1`.
+fn convert_to_free_op1(l: &mut ZLine) {
+    match l.op1 {
+        Z::Cv(c) => {
+            let pre = std::mem::take(&mut l.pre);
+            *l = ZLine::new("CHECK_VAR").a(Z::Cv(c));
+            l.pre = pre;
+        }
+        Z::Tmp(t) => {
+            let (pre, var) = (std::mem::take(&mut l.pre), l.op1_var);
+            *l = ZLine::new("FREE").a(Z::Tmp(t));
+            l.op1_var = var;
+            l.pre = pre;
+        }
+        _ => {
+            let pre = std::mem::take(&mut l.pre);
+            *l = ZLine::new("NOP");
+            l.pre = pre;
+        }
+    }
+}
+
 /// Pass 5: Basic block optimizations (BOOL/BOOL_NOT folding, QM_ASSIGN
 /// propagation, string cast before echo, match return folding, unused tmp +
 /// FREE elision); the echo merging is [`merge_const_echos`].
-fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
+fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>, dce_fallback: bool) -> bool {
     let mut changed = false;
     let len = lines.len();
     let targets = jump_target_set(lines, &ctx.try_targets);
@@ -2782,51 +2911,17 @@ fn pass5_blocks(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
             }
         }
 
-        // `T = op; FREE T` -> drop result (or NOP both if pure)
+        // `T = op; FREE T`: `zend_optimize_block`'s `ZEND_FREE`, then
+        // `zend_t_usage` on the result the `FREE` no longer reads.
         if lines[next].op == "FREE" && !lines[next].free_on_return {
             if let (Some(t), Some(ft)) = (lines[i].res.tmp(), lines[next].op1.tmp()) {
                 if t == ft
                     && tmp_uses.get(&t).copied().unwrap_or(0) == 1
                     && tmp_defs.get(&t).copied().unwrap_or(0) == 1
+                    && free_source(lines, i, next, dce_fallback, ctx)
                 {
-                    if is_pure_op(lines[i].op)
-                        || (is_pure_on_known(lines[i].op)
-                            && !ctx.is_main
-                            && op_inputs_scalar_or_const(&lines[i], ctx))
-                    {
-                        lines[i] = ZLine::new("NOP");
-                        lines[next] = ZLine::new("NOP");
-                        changed = true;
-                        continue;
-                    } else if matches!(
-                        lines[i].op,
-                        "ASSIGN"
-                            | "ASSIGN_OP"
-                            | "ASSIGN_DIM"
-                            | "ASSIGN_DIM_OP"
-                            | "ASSIGN_OBJ"
-                            | "ASSIGN_OBJ_OP"
-                            | "ASSIGN_STATIC_PROP"
-                            | "ASSIGN_STATIC_PROP_OP"
-                            | "ASSIGN_REF"
-                            | "PRE_INC"
-                            | "PRE_DEC"
-                            | "POST_INC"
-                            | "POST_DEC"
-                            | "DO_ICALL"
-                            | "DO_UCALL"
-                            | "DO_FCALL"
-                            | "DO_FCALL_BY_NAME"
-                    ) {
-                        // Keep `FREE` on `NoDiscard` calls (`nodiscard_001`: `(void)f()` uses FREE!)
-                        if !lines[i].op.starts_with("DO_") {
-                            lines[i].res = Z::Unused;
-                            lines[i].res_var = false;
-                            lines[next] = ZLine::new("NOP");
-                            changed = true;
-                            continue;
-                        }
-                    }
+                    changed = true;
+                    continue;
                 }
             }
         }
@@ -4457,6 +4552,10 @@ fn drop_unreachable(lines: &mut [ZLine], try_targets: &[usize]) -> bool {
 /// Pass 14: Dead Code Elimination on `ZLine`s (dead temporaries, unused side-effect
 /// results, dead local CV assignments in functions without dynamic var access).
 fn pass14_dce(lines: &mut [ZLine], ctx: &ZOptCtx<'_>) -> bool {
+    // `dce_optimize_op_array`, on the SSA form of what the DFA pass analyses.
+    if let Some(changed) = super::ssa::run_dce(lines, ctx) {
+        return changed;
+    }
     let mut changed = false;
     let tmp_uses = count_tmp_uses(lines);
 

@@ -1,6 +1,6 @@
-// Derived from php-src Zend/Optimizer/zend_dump.c. Similarity metric to original: 14%
-//   Copyright © The PHP Group and Contributors.
-//   Authors: Dmitry Stogov <dmitry@php.net>
+// Derived from php-src Zend/Optimizer/compact_literals.c, Zend/Optimizer/zend_dump.c. Similarity metric to original: 40%
+//   compact_literals.c: Copyright © The PHP Group and Contributors. Authors: Dmitry Stogov <dmitry@php.net>, Xinchen Hui <laruence@php.net>
+//   zend_dump.c: Copyright © The PHP Group and Contributors. Authors: Dmitry Stogov <dmitry@php.net>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 //! Lowering of a [`crate::zend_execute::OpArray`] (C's `zend_op` array) directly
@@ -160,7 +160,7 @@ impl Resolver<'_> {
     }
 
     /// Whether `lc` names a class early-bound at compile time.
-    fn is_bound(&self, lc: &[u8]) -> bool {
+    pub(crate) fn is_bound(&self, lc: &[u8]) -> bool {
         self.bound.iter().any(|b| b == lc)
     }
 
@@ -913,6 +913,7 @@ impl<'a> LowerZend<'a> {
                 }
             }
             op::BIND_STATIC | op::BIND_LEXICAL => {
+                line.xv = o.extended_value;
                 if o.extended_value & ZEND_BIND_REF != 0 {
                     line.ext = " (ref)".to_string();
                 }
@@ -939,6 +940,7 @@ impl<'a> LowerZend<'a> {
             }
             op::FREE | op::FE_FREE => {
                 line.free_on_return = o.extended_value & ZEND_FREE_ON_RETURN != 0;
+                line.xv = o.extended_value;
             }
             op::RECV | op::RECV_INIT | op::RECV_VARIADIC => {
                 line.op1 = Z::Num(o.op1);

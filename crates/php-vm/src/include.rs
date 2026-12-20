@@ -177,6 +177,8 @@ fn is_uncacheable_stream_path(name: &[u8]) -> bool {
 /// script.
 struct DumpTable<'a> {
     functions: &'a crate::class::NameMap<crate::func::Func>,
+    /// `CG(class_table)`: only its internal classes are looked at here.
+    classes: &'a crate::class::NameMap<Rc<crate::class::Class>>,
     /// The file being compiled: user functions of other files are not
     /// looked at (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
     filename: &'a ZStr,
@@ -200,6 +202,35 @@ impl compiler::FunctionTable for DumpTable<'_> {
     fn param_names(&self, lcname: &[u8]) -> Option<Vec<ZStr>> {
         let f = self.functions.get(lcname)?;
         Some(f.params().iter().map(|p| p.name.clone()).collect())
+    }
+
+    fn internal_class(&self, lcname: &[u8]) -> Option<compiler::InternalClass> {
+        use crate::class::cflags;
+        let c = self.classes.get(lcname)?;
+        if c.decl.is_some() {
+            return None;
+        }
+        let m = &c.magic;
+        let plain = c.parent.is_none()
+            && c.hooks.is_none()
+            && matches!(c.internal, crate::class::InternalKind::None)
+            && m.construct.is_none()
+            && m.destruct.is_none()
+            && m.get.is_none()
+            && m.set.is_none()
+            && m.isset.is_none()
+            && c.flags
+                & (cflags::INTERFACE
+                    | cflags::TRAIT
+                    | cflags::ENUM
+                    | cflags::ABSTRACT
+                    | cflags::NO_NEW)
+                == 0;
+        Some(compiler::InternalClass {
+            name: c.name.clone(),
+            plain,
+            allow_dynamic: c.flags & cflags::ALLOW_DYNAMIC != 0,
+        })
     }
 }
 
@@ -837,6 +868,7 @@ impl Vm {
         let functions = &self.functions;
         let table = DumpTable {
             functions,
+            classes: &self.classes,
             filename,
         };
         let internal = |lc: &[u8]| match functions.get(lc) {

@@ -761,22 +761,24 @@ fn foreach_over_an_empty_class_constant_is_dropped() {
     );
 }
 
-/// `opt/dce_008`: a store of a locally built array of scalars into an
-/// array nothing reads goes; one of a value that may hold an object, or of
-/// a variable that may be unassigned, stays.
+/// `opt/dce_008`: a store of a locally built array into an array nothing
+/// reads goes, whatever the array holds (it lives on in `$a`); one of a
+/// variable that may be unassigned, or that holds something else, stays.
 #[test]
 fn dead_store_of_an_array_of_scalars_is_dropped() {
-    let out = dump_optimized(
-        "<?php\nfunction esc(int $x) {\n    $a[0] = $x;\n    $b[0] = $a;\n    return $a;\n}\n",
-    );
-    assert!(out.contains("(lines=4, args=1, vars=2, tmps=0)"), "{out}");
-    assert!(
-        out.contains("0001 ASSIGN_DIM CV1($a) int(0)\n0002 OP_DATA CV0($x)\n0003 RETURN CV1($a)\n"),
-        "{out}"
-    );
+    for param in ["int $x", "$x"] {
+        let out = dump_optimized(&format!(
+            "<?php\nfunction esc({param}) {{\n    $a[0] = $x;\n    $b[0] = $a;\n    return $a;\n}}\n"
+        ));
+        assert!(out.contains("(lines=4, args=1, vars=2, tmps=0)"), "{out}");
+        assert!(
+            out.contains(
+                "0001 ASSIGN_DIM CV1($a) int(0)\n0002 OP_DATA CV0($x)\n0003 RETURN CV1($a)\n"
+            ),
+            "{out}"
+        );
+    }
     let kept = [
-        // An untyped parameter may hold an object.
-        "function esc($x) { $a[0] = $x; $b[0] = $a; return $a; }",
         // `$a` may be unassigned where it is read.
         "function esc(int $x) { if ($x) { $a[0] = $x; } $b[0] = $a; return $x; }",
         // `$a` is assigned something else as well.
@@ -908,7 +910,8 @@ fn array_replaced_before_it_is_read_is_dropped() {
 /// `opt/sccp_017`, `opt/sccp_019`: once the read of a known element is a
 /// literal, the copy of the locally built array and both arrays' element
 /// stores go; a copy of a variable that may be unassigned (the read warns)
-/// or may hold an object stays.
+/// stays, and the copy of one that may hold an object goes without its
+/// element store.
 #[test]
 fn dead_copies_of_an_array_of_scalars_are_dropped() {
     for body in [
@@ -922,45 +925,61 @@ fn dead_copies_of_an_array_of_scalars_are_dropped() {
         );
         assert!(out.contains("0001 RETURN int(5)\n"), "{body}: {out}");
     }
-    let kept = [
-        // `$a` may be unassigned where it is copied.
-        "function foo(int $x) { if ($x) { $a[0] = 5; } $b = $a; return $x; }",
-        // An untyped parameter may hold an object.
-        "function foo($x) { $a[0] = $x; $b = $a; return 1; }",
-    ];
-    for body in kept {
-        let out = dump_optimized(&format!("<?php\n{body}\n"));
-        assert!(out.contains("CV2($b)"), "{body}: {out}");
-    }
+    // `$a` may be unassigned where it is copied.
+    let out = dump_optimized(
+        "<?php\nfunction foo(int $x) { if ($x) { $a[0] = 5; } $b = $a; return $x; }\n",
+    );
+    assert!(out.contains("CV2($b) = QM_ASSIGN CV1($a)"), "{out}");
+    // An untyped parameter may hold an object: the store into `$a` stays.
+    let out = dump_optimized("<?php\nfunction foo($x) { $a[0] = $x; $b = $a; return 1; }\n");
+    assert!(out.contains("(lines=4, args=1, vars=2, tmps=0)"), "{out}");
+    assert!(
+        out.contains("0001 ASSIGN_DIM CV1($a) int(0)\n0002 OP_DATA CV0($x)\n0003 RETURN int(1)\n"),
+        "{out}"
+    );
 }
 
-/// An array literal that may be the last holder of an object keeps its
-/// store, even into a variable nothing reads (the object lives to the end
-/// of the function in PHP); one built from variables that keep their
-/// values to the end does not.
+/// `dce.c`: the store of an array literal into a variable nothing reads
+/// goes. A literal of a new object is still built, then freed: the store
+/// would have been the object's last holder (`ZEND_ASSIGN` of a value that
+/// may have a destructor and escapes), so the object dies there, not at the
+/// end of the function. A literal of a variable goes with its store.
 #[test]
-fn array_literal_holding_an_object_keeps_its_store() {
-    let kept = [
-        // The array is the object's only holder.
-        "function f() { $a = [new stdClass]; echo 1; }",
-        // `$o` gives its handle up before the end.
-        "function f($o) { $b = [$o]; $o = null; echo 1; }",
-        "function f() { $o = new stdClass; $b = ['k' => $o]; unset($o); echo 1; }",
-        // An array of such an array.
-        "function f() { $a = [new stdClass]; $b = [$a]; $a = null; echo 1; }",
-    ];
-    for body in kept {
-        let out = dump_optimized(&format!("<?php\n{body}\n"));
-        assert!(out.contains("INIT_ARRAY"), "{body}: {out}");
-        assert!(!out.contains("FREE"), "{body}: {out}");
-    }
-    let dropped = [
+fn array_literal_of_a_new_object_is_built_and_freed() {
+    let out = dump_optimized("<?php\nfunction f() { $a = [new stdClass]; echo 1; }\n");
+    assert!(out.contains("(lines=6, args=0, vars=0, tmps=2)"), "{out}");
+    assert!(
+        out.contains("0002 T0 = INIT_ARRAY 1 (packed) T1 NEXT\n0003 FREE T0\n0004 ECHO int(1)\n"),
+        "{out}"
+    );
+    let out = dump_optimized(
+        "<?php\nfunction f() { $a = [new stdClass]; $b = [$a]; $a = null; echo 1; }\n",
+    );
+    assert!(out.contains("(lines=7, args=0, vars=1, tmps=2)"), "{out}");
+    assert!(
+        out.contains(
+            "0002 T1 = INIT_ARRAY 1 (packed) T2 NEXT\n0003 FREE T1\n0004 CV0($a) = QM_ASSIGN null\n"
+        ),
+        "{out}"
+    );
+    let out = dump_optimized("<?php\nfunction f($o) { $b = [$o]; $o = null; echo 1; }\n");
+    assert!(
+        out.contains("0000 CV0($o) = RECV 1\n0001 ASSIGN CV0($o) null\n0002 ECHO int(1)\n"),
+        "{out}"
+    );
+    let out = dump_optimized(
+        "<?php\nfunction f() { $o = new stdClass; $b = ['k' => $o]; unset($o); echo 1; }\n",
+    );
+    assert!(
+        out.contains("0002 CV0($o) = QM_ASSIGN T1\n0003 UNSET_CV CV0($o)\n0004 ECHO int(1)\n"),
+        "{out}"
+    );
+    for body in [
         // A parameter the function never writes keeps its value.
         "function f($x) { $b = [$x]; echo 1; }",
         // So does a local assigned once, before.
         "function f($x) { $a = [$x]; $b = [$a]; return $a; }",
-    ];
-    for body in dropped {
+    ] {
         let out = dump_optimized(&format!("<?php\n{body}\n"));
         assert!(!out.contains("($b)"), "{body}: {out}");
     }
