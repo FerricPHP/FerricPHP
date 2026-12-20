@@ -13,6 +13,7 @@
 
 #![allow(clippy::inline_always)] // handlers inline as `zend_vm_gen.php` emits them
 
+use crate::call::ff;
 use crate::errors::level::WARNING as E_WARNING;
 use crate::vm::{Throw, Vm, VmResult};
 use crate::vm_stack::ExecuteData;
@@ -14295,6 +14296,11 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"mt_rand" => zend_icall_mt_rand::<false>,
         b"rand" => zend_icall_mt_rand::<true>,
         b"json_decode" => zend_icall_json_decode,
+        b"sqrt" if float1(b, ff::SQRT) => zend_icall_float1::<{ ff::SQRT }>,
+        b"sin" if float1(b, ff::SIN) => zend_icall_float1::<{ ff::SIN }>,
+        b"cos" if float1(b, ff::COS) => zend_icall_float1::<{ ff::COS }>,
+        b"exp" if float1(b, ff::EXP) => zend_icall_float1::<{ ff::EXP }>,
+        b"log" if float1(b, ff::LOG) => zend_icall_float1::<{ ff::LOG }>,
         name => {
             if let Some(df) = crate::direct::fn_of_name(name) {
                 b.direct_fn.set(Some(df));
@@ -14315,6 +14321,43 @@ pub(crate) unsafe fn zend_icall_resolve(
     b.zend_handler.set(h);
     // SAFETY: forwarded contract.
     unsafe { h(vm, b, slots, n) }
+}
+
+/// Whether builtin `b` is the one-argument float function `f` of
+/// [`zend_icall_float1`] (not a deprecated alias: those are called whole).
+fn float1(b: &crate::func::Builtin, f: u8) -> bool {
+    b.fast_eval_id() == crate::call::fe::FLOAT_BASE + f
+}
+
+/// `ZEND_DO_ICALL` of `sqrt()`, `sin()`, `cos()`, `exp()` or one-argument
+/// `log()` (`F`): a float or int argument (`Z_PARAM_NUMBER`) computed
+/// here, one function per `F`; anything else as [`zend_icall_fast_eval`].
+unsafe fn zend_icall_float1<const F: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 1 {
+            let arg = &*zval_deref(slots);
+            #[allow(clippy::cast_precision_loss)]
+            let num = arg.as_float().or_else(|| arg.as_int().map(|i| i as f64));
+            if let Some(num) = num {
+                let res = match F {
+                    ff::SQRT => num.sqrt(),
+                    ff::SIN => num.sin(),
+                    ff::COS => num.cos(),
+                    ff::EXP => num.exp(),
+                    _ => num.ln(),
+                };
+                Vm::free_icall_slots(slots, 1);
+                return Some(icall_finish(vm, Value::Float(res)));
+            }
+        }
+        zend_icall_fast_eval(vm, b, slots, n)
+    }
 }
 
 /// Fast `ZEND_DO_ICALL` handler for 0-parameter `PlainCall::Named` builtins
