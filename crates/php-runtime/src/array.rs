@@ -1928,27 +1928,42 @@ impl HashTable {
         }
     }
 
-    /// `ZEND_ASSIGN_DIM`'s commonest case, done in place: live slot `k` of
-    /// a packed table holding a scalar, overwritten by the scalar `value`
-    /// (neither refcounted: nothing to release, no count to take). Returns
-    /// whether it was that case; otherwise the table is untouched.
+    /// `ZEND_ASSIGN_DIM`'s commonest cases, done in place on a packed table
+    /// with the scalar `value` (not refcounted: no count to take): live
+    /// slot `k` holding a scalar overwritten (nothing to release), or `k`
+    /// the next slot of a table with room appended (`$a[$i] = $i` filling a
+    /// list). Returns whether it was one of them; otherwise the table is
+    /// untouched.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]
     pub fn overwrite_packed_scalar(&mut self, k: i64, value: &Value) -> bool {
         let Ok(i) = usize::try_from(k) else {
             return false;
         };
-        if self.flags & PACKED == 0 || i >= self.used as usize || value.is_refcounted() {
+        if self.flags & PACKED == 0 || value.is_refcounted() {
             return false;
         }
-        // SAFETY: slot `i` is below `used`.
-        let slot = unsafe { &mut *self.slots().add(i) };
-        if !slot.is_def() || slot.is_refcounted() {
-            return false;
+        let used = self.used as usize;
+        if i < used {
+            // SAFETY: slot `i` is below `used`.
+            let slot = unsafe { &mut *self.slots().add(i) };
+            if !slot.is_def() || slot.is_refcounted() {
+                return false;
+            }
+            // Neither value owns anything, so the old one needs no drop.
+            std::mem::forget(std::mem::replace(slot, value.clone()));
+            return true;
         }
-        // Neither value owns anything, so the old one needs no drop.
-        std::mem::forget(std::mem::replace(slot, value.clone()));
-        true
+        if i == used && self.used < self.cap {
+            // SAFETY: slot `used` is inside the block and holds nothing
+            // (`insert_int_if_not_ref`'s append).
+            unsafe { self.slots().add(i).write(value.clone()) };
+            self.used += 1;
+            self.count += 1;
+            self.next_free = k + 1;
+            return true;
+        }
+        false
     }
 
     /// Single-probe integer insert for `ZEND_ASSIGN_DIM`: if key `k` already

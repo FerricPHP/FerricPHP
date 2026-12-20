@@ -6366,3 +6366,90 @@ dtor 2
 "#####
     );
 }
+
+#[test]
+fn list_element_appends_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+$a = [0, 1, 2, 3]; unset($a[3], $a[2]); $a[2] = 'x'; $a[] = 'next'; var_dump($a);
+$b = [0, 1, 2, 3]; unset($b[3], $b[2]); $k = 2; $b[$k] = 'y'; $b[] = 'n2'; var_dump($b);
+$c = [0, 1, 2]; array_pop($c); $c[2] = 'z'; $c[] = 'n3'; var_dump($c);
+$d = []; for ($i = 0; $i < 20; $i++) { $d[$i] = $i * 2; } $d[] = 'tail'; var_dump(count($d), array_key_last($d), $d[19]);
+$e = [1, 2]; $e[2] = 3.5; $e[3] = true; $e[4] = null; $e[] = 'end'; var_dump($e);
+$f = [1, 2]; $g = $f; $f[2] = 3; var_dump($f, $g);
+$h = [1, 2]; $h[5] = 6; $h[] = 7; var_dump($h);
+"#####),
+        r#####"array(4) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  string(1) "x"
+  [3]=>
+  string(4) "next"
+}
+array(4) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  string(1) "y"
+  [3]=>
+  string(2) "n2"
+}
+array(4) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  string(1) "z"
+  [3]=>
+  string(2) "n3"
+}
+int(21)
+int(20)
+int(38)
+array(6) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  float(3.5)
+  [3]=>
+  bool(true)
+  [4]=>
+  NULL
+  [5]=>
+  string(3) "end"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [5]=>
+  int(6)
+  [6]=>
+  int(7)
+}
+"#####
+    );
+}
