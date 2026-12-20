@@ -26,7 +26,9 @@ use php_vm::object;
 use php_vm::Vm;
 
 use crate::common::{last_errors_value, update_errors};
-use crate::objects::{new_tz_direct, with_time_interval, DateObj, TzObj};
+use crate::objects::{
+    new_interval_direct, new_tz_direct, with_time_interval, with_two_times, DateObj, TzObj,
+};
 
 /// Runs `f` on the time of `o`; `None` when `o` is not an initialised
 /// date object.
@@ -141,6 +143,17 @@ pub(crate) fn call(vm: &Vm, function: u8, args: &[&Value]) -> Option<Value> {
         }
         (op::TIMESTAMP_SET, &[Kind::Object(o), Kind::Int(ts)]) => {
             mutate(o, |t| api::set_timestamp(t, *ts))
+        }
+        (op::DIFF, &[Kind::Object(o), Kind::Object(other), ref rest @ ..]) => {
+            let absolute = match rest {
+                [] => false,
+                &[Kind::Bool(b)] => *b,
+                _ => return None,
+            };
+            // Two distinct initialised date objects (the same one twice is
+            // the framed call's).
+            let iv = with_two_times(o, other, |t1, t2| api::diff(t1, t2, absolute))?;
+            Some(Value::Object(new_interval_direct(vm, iv)))
         }
         _ => None,
     }

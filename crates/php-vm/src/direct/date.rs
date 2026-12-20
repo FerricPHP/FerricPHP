@@ -76,6 +76,12 @@ pub(super) fn date_timezone_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
     date_in_place(vm, date_fn::TIMEZONE_GET, args)
 }
 
+/// `date_diff(DateTimeInterface $baseObject, DateTimeInterface
+/// $targetObject, bool $absolute = false)`.
+pub(super) fn date_diff(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::DIFF, args)
+}
+
 /// `timezone_name_get(DateTimeZone $object)`.
 pub(super) fn timezone_name_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
     date_in_place(vm, date_fn::TIMEZONE_NAME_GET, args)
