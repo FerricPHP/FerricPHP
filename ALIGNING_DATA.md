@@ -1324,6 +1324,30 @@ this list belongs to 2a.
 - **Done when:** the object is C's to the byte (`const` asserts); no
   `Rc<Class>`, no `RefCell` in it; handles match C's in every PHPT test
   that prints them; the full gate passes.
+- **Measured** (`memory_get_usage()` deltas of 10,000 objects in a list,
+  debug build, against `/usr/bin/php8.5 -n`):
+
+  | objects | C, bytes each | ours, bytes each |
+  |---|---|---|
+  | empty class | 79 | 141 |
+  | 3 declared properties | 123 | 187 |
+  | `stdClass`, 2 dynamic properties | 456 | 510 |
+
+  C's block is `sizeof(zend_object)` (56) plus 16 bytes per declared
+  property beyond the first, so 40 bytes for a class without properties;
+  ours is the 64-byte `ObjectData`, the `Obj` header and the slots.
+- **`properties` (`zobj->properties`):** C builds it with an `IS_INDIRECT`
+  entry per declared slot (`rebuild_object_properties_internal`) the first
+  time `zend_std_get_properties` runs: `var_dump`, `foreach`,
+  `get_object_vars`, a comparison where either side has one, the first
+  dynamic property, clone, many SPL paths. About 85 sites in Zend/,
+  ext/standard, spl, json, reflection, date and pdo decide whether to build
+  it or take a path that skips it (serialize, `json_encode` and the array
+  cast skip it for plain objects). Ours holds a table for dynamic
+  properties only, so what that table costs (376 bytes for 3 declared
+  properties) is missing from `memory_get_usage()`, and the roots a
+  comparison or `serialize()` buffers through it are missing from
+  `gc_status()`.
 - **Status: not started.**
 
 ### 6. References (`zend_reference`)
