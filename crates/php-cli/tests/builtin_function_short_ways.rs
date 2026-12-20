@@ -1542,3 +1542,52 @@ int(750000)
 "#####
     );
 }
+
+/// An `ArrayObject`'s iterator stepping through the object's own array:
+/// `exchangeArray()` and writes while iterating, iterators kept and
+/// rewound, nested objects, flags, references, two iterators of one object.
+#[test]
+fn array_object_iterator_steps_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+$ao = new ArrayObject(['a' => 1, 'b' => 2, 'c' => 3]);
+foreach ($ao as $k => $v) { echo "$k=$v "; if ($k === 'a') { $ao->exchangeArray(['x' => 9, 'y' => 8]); } } echo "\n";
+$ao = new ArrayObject([1, 2, 3]);
+$it = $ao->getIterator();
+foreach ($it as $k => $v) { echo "$k=$v "; if ($k === 0) { $ao[] = 4; $ao->offsetUnset(1); } } echo "\n";
+$it->rewind(); $it->next(); var_dump($it->current(), $it->key());
+foreach ($it as $k => $v) { echo "$k=$v "; } echo "\n";
+$ao2 = new ArrayObject(['p' => 'q']);
+$it2 = $ao->getIterator(); foreach ($it2 as $v) { echo $v; } echo "\n";
+$n = @new ArrayObject(new ArrayObject(new ArrayObject(['deep' => 1]))); foreach ($n as $k => $v) { echo "$k=$v\n"; }
+foreach ([0, ArrayObject::STD_PROP_LIST, ArrayObject::ARRAY_AS_PROPS] as $fl) { $f = new ArrayObject(['m' => 1, 'n' => 2], $fl); foreach ($f as $k => $v) { echo "$k=$v "; } echo "\n"; }
+$r = new ArrayObject([1, 2, 3]); foreach ($r as $k => &$v) { $v = $v * 100; } unset($v); var_dump($r->getArrayCopy());
+$x = new ArrayObject([1, 2]); $i1 = $x->getIterator(); $i2 = $x->getIterator();
+foreach ($i1 as $a) { foreach ($i2 as $b) { echo "$a$b "; } } echo "\n";
+$y = new ArrayObject(['k' => 1]); $g = $y->getIterator(); unset($y); foreach ($g as $k => $v) { echo "$k=$v\n"; }
+$big = new ArrayObject(range(0, 999)); $s = 0; foreach ($big as $k => $v) { $s += $v; if ($k == 500) { unset($big[999]); } } var_dump($s);
+"#####),
+        r#####"a=1 y=8 
+0=1 2=3 3=4 
+int(3)
+int(2)
+0=1 2=3 3=4 
+134
+deep=1
+m=1 n=2 
+m=1 n=2 
+m=1 n=2 
+array(3) {
+  [0]=>
+  int(100)
+  [1]=>
+  int(200)
+  [2]=>
+  int(300)
+}
+11 12 21 22 
+k=1
+int(498501)
+"#####
+    );
+}
