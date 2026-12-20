@@ -29440,23 +29440,108 @@ unsafe fn zend_handle_named_arg_at(
     call_ptr: &mut *mut ExecuteData,
     name: &ZStr,
 ) -> VmResult<(*mut Value, u32)> {
+    // SAFETY: the caller's.
+    unsafe {
+        let Some(offset) = zend_get_arg_offset_by_name(*call_ptr, name) else {
+            return Err(unknown_named_parameter(vm, *call_ptr, name));
+        };
+        named_arg_slot(vm, call_ptr, name, offset, false)
+    }
+}
+
+/// `zend_unknown_named_arg`: "Unknown named parameter $name", with the
+/// declared parameter it differs from only in case when there is exactly
+/// one such that has no argument yet (GH-25891).
+///
+/// # Safety
+/// `call` is a pending call frame.
+#[cold]
+#[inline(never)]
+unsafe fn unknown_named_parameter(vm: &mut Vm, call: *mut ExecuteData, name: &ZStr) -> Throw {
+    // SAFETY: the caller's.
+    let msg = unsafe {
+        let (params, _) = call_params(call);
+        let current = (*call).num_args();
+        crate::call::unknown_named_param_message(name, params, |i| {
+            #[allow(clippy::cast_possible_truncation)]
+            let idx = i as u32;
+            idx < current && !(*ExecuteData::var_num(call, i)).is_undef()
+        })
+    };
+    vm.throw_error("Error", &msg)
+}
+
+/// [`zend_handle_named_arg`] of a named send with its two run-time cache
+/// slots (`zend_get_arg_offset_by_name`'s `cache_slot`): the function and
+/// the parameter's position, kept for a user function's parameter other
+/// than a variadic one. A hit is taken only while that position still
+/// holds a parameter of the name.
+///
+/// # Safety
+/// `ex` has a pending call; `cache` points to two writable `usize`s.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+unsafe fn zend_handle_named_arg_cached(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    name: &ZStr,
+    cache: *mut usize,
+) -> VmResult<(*mut Value, u32)> {
+    // SAFETY: the caller's.
+    unsafe {
+        let mut call = (*ex).call;
+        let func = (*call).func;
+        let user = *func == ZEND_USER_FUNCTION;
+        let positional = |offset: usize| {
+            let oa: &OpArray = &*func.cast::<OpArray>();
+            oa.arg_info
+                .get(offset)
+                .is_some_and(|p| !p.variadic && p.name.as_bytes() == name.as_bytes())
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let r = if user && *cache == func as usize && positional(*cache.add(1)) {
+            named_arg_slot(vm, &mut call, name, *cache.add(1) as u32, true)
+        } else {
+            match zend_get_arg_offset_by_name(call, name) {
+                Some(offset) => {
+                    if user && positional(offset as usize) {
+                        *cache = func as usize;
+                        *cache.add(1) = offset as usize;
+                    }
+                    named_arg_slot(vm, &mut call, name, offset, false)
+                }
+                None => Err(unknown_named_parameter(vm, call, name)),
+            }
+        };
+        (*ex).call = call;
+        r
+    }
+}
+
+/// The slot of the named argument `name` at parameter `offset` of the
+/// pending call `*call_ptr` ([`zend_handle_named_arg_at`] after the
+/// lookup); `positional`: `offset` is known not to be the variadic one.
+///
+/// # Safety
+/// `*call_ptr` is a pending call frame.
+unsafe fn named_arg_slot(
+    vm: &mut Vm,
+    call_ptr: &mut *mut ExecuteData,
+    name: &ZStr,
+    offset: u32,
+    positional: bool,
+) -> VmResult<(*mut Value, u32)> {
     use crate::vm_stack::call_info;
     // SAFETY: the caller's.
     unsafe {
         let mut call = *call_ptr;
-        let Some(offset) = zend_get_arg_offset_by_name(call, name) else {
-            let (params, _) = call_params(call);
-            let current = (*call).num_args();
-            let msg = crate::call::unknown_named_param_message(name, params, |i| {
-                #[allow(clippy::cast_possible_truncation)]
-                let idx = i as u32;
-                idx < current && !(*ExecuteData::var_num(call, i)).is_undef()
-            });
-            return Err(vm.throw_error("Error", &msg));
+        let (variadic, num_args) = if positional {
+            (false, 0)
+        } else {
+            let (params, variadic) = call_params(call);
+            #[allow(clippy::cast_possible_truncation)]
+            let num_args = params.len().saturating_sub(usize::from(variadic)) as u32;
+            (variadic, num_args)
         };
-        let (params, variadic) = call_params(call);
-        #[allow(clippy::cast_possible_truncation)]
-        let num_args = params.len().saturating_sub(usize::from(variadic)) as u32;
         if variadic && offset == num_args {
             if (*call).call_info() & call_info::HAS_EXTRA_NAMED_PARAMS == 0 {
                 (*call).add_call_flag(call_info::HAS_EXTRA_NAMED_PARAMS);
@@ -29526,6 +29611,7 @@ unsafe fn zend_handle_named_arg_at(
 /// names (`ZEND_SEND_VAL_EX`'s error for one taken by reference,
 /// `ZEND_SEND_VAR_EX`'s reference, `ZEND_SEND_VAR_NO_REF_EX`'s notice,
 /// `ZEND_SEND_FUNC_ARG`'s reference by the `ZEND_CHECK_FUNC_ARG` flag).
+#[allow(clippy::cast_ptr_alignment)] // the run-time cache's slots
 #[inline(never)]
 unsafe fn zend_send_named_handler(
     vm: &mut Vm,
@@ -29535,16 +29621,26 @@ unsafe fn zend_send_named_handler(
     // SAFETY: the op's operand and name; the pending call.
     unsafe {
         (*ex).opline = opline.cast();
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        // (The op's literal, alive with its op array.)
+        let empty;
+        let name: &ZStr = if let Some(n) = (*rt_constant(opline, (*opline).op2)).as_str() {
+            n
+        } else {
+            empty = ZStr::empty();
+            &empty
+        };
         let op1 = if (*opline).op1_type == IS_CONST {
             rt_constant(opline, (*opline).op1).cast_mut()
         } else {
             ex_var(ex, (*opline).op1)
         };
-        let (arg, arg_num) = match zend_handle_named_arg(vm, ex, &name) {
+        // The send's two cache slots (`opline->result.num`).
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add((*opline).result as usize)
+            .cast::<usize>();
+        let (arg, arg_num) = match zend_handle_named_arg_cached(vm, ex, name, cache) {
             Ok(r) => r,
             Err(t) => {
                 if (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 {
