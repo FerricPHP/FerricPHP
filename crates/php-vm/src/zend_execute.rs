@@ -18556,9 +18556,7 @@ unsafe fn release_cvs_range(mut cv: *mut Value, end: *mut Value) {
                     } else if t == ty::ARRAY {
                         let a = &*cv.cast::<php_runtime::ZArray>();
                         *count = c - 1;
-                        if php_runtime::hint::unexpected(
-                            a.gc_root_mark() == 0 && !a.is_empty() && !a.is_immutable_leaf(),
-                        ) {
+                        if php_runtime::hint::unexpected(a.gc_root_mark() == 0 && !a.is_empty()) {
                             php_runtime::ref_roots::array_released(a);
                         }
                     } else if t == ty::OBJECT {

@@ -301,3 +301,34 @@ echo unprod(), " ", st(), "\n";
          10500 runs=3 collected=50000 threshold=10001 roots=0\n"
     );
 }
+
+/// Literal arrays are roots like any other array (no opcache: php-src's literal arrays are
+/// refcounted and collectable): released as an element of a freed array, by a returning
+/// frame's argument, and by `implode()` of two or more pieces (`php_implode`'s
+/// `GC_TRY_DTOR_NO_REF`), whatever their count; a temporary given to `implode()` leaves
+/// the buffer when it is freed.
+#[test]
+fn literal_arrays_are_roots_like_any_other() {
+    assert_eq!(
+        run(r#"<?php
+function roots() { return gc_status()['roots']; }
+function ra($a, $b) { return $a; }
+function f($n) {
+  gc_collect_cycles();
+  $r = [];
+  $in = [5]; $out = [$in, $in]; unset($out);          $r[] = roots();
+  $k = [7]; $out = ['k' => $k]; $out = 1;             $r[] = roots();
+  $p = [8]; ra($p, 1);                                $r[] = roots();
+  $q = [9]; $x = ra($q, 1);                           $r[] = roots();
+  implode(',', [1, 2]);                               $r[] = roots();
+  $y = [1, $n]; implode(',', $y);       $r[] = roots();
+  $s = implode(',', [3, $n]);           $r[] = roots();
+  implode([4, 5]); implode(',', ['one']);             $r[] = roots();
+  $e = implode(',', $y);                              $r[] = roots();
+  return implode(',', $r);
+}
+echo f(2), "\n", f(3), "\n";
+"#),
+        "1,2,3,4,5,6,6,7,7\n1,2,3,4,5,6,6,7,7\n"
+    );
+}

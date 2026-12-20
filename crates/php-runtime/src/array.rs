@@ -7245,7 +7245,10 @@ impl ZArray {
 
     /// Whether a refcounted (non-empty) `ZArray` whose `ArrBox` pointer is
     /// `block` needs no GC root buffering when decremented while shared
-    /// (already buffered, empty, or `IMMUTABLE_LEAF`).
+    /// (already buffered, or empty: the shared `zend_empty_array` is
+    /// immutable in php-src). An `IMMUTABLE_LEAF` table is buffered like
+    /// any other: it is our flag, and php-src's literal arrays are
+    /// refcounted and collectable unless opcache made them immutable.
     ///
     /// # Safety
     /// `block` points to a live heap `ArrBox` (never the static empty handle).
@@ -7253,7 +7256,7 @@ impl ZArray {
     pub unsafe fn block_skip_gc_root(block: *const u32) -> bool {
         // SAFETY: `count` is at offset 0 of `ArrBox`.
         let b = unsafe { &*block.cast::<ArrBox>() };
-        (b.gc.get() & !WATCHED != 0) || b.table.count == 0 || (b.table.flags & IMMUTABLE_LEAF != 0)
+        (b.gc.get() & !WATCHED != 0) || b.table.count == 0
     }
 
     /// `GC_INFO`: the array's root-buffer slot + 1, 0 while it is not
@@ -7653,10 +7656,7 @@ unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
                     H::on_array_visit();
                     if H::BUFFER_ARRAY_ROOTS {
                         let arr = rc.cast::<ArrBox>();
-                        if (*arr).table.count != 0
-                            && ((*arr).table.flags & IMMUTABLE_LEAF) == 0
-                            && unexpected((*arr).gc.get() & !WATCHED == 0)
-                        {
+                        if (*arr).table.count != 0 && unexpected((*arr).gc.get() & !WATCHED == 0) {
                             release_slot_shared_array(NonNull::new_unchecked(arr));
                         }
                     }

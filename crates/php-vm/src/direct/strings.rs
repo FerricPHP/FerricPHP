@@ -815,9 +815,7 @@ fn substr_replace_array(
 /// Direct `implode($glue, $pieces)` / `join($glue, $pieces)` without `Kinds::of`.
 pub(crate) fn implode_direct(glue: &ZStr, pieces: &ZArray) -> Option<Value> {
     let r = implode_join_parts(glue, pieces)?;
-    if !pieces.is_immutable_leaf() {
-        crate::gc::implode_released(pieces);
-    }
+    crate::gc::implode_released(pieces);
     Some(r)
 }
 
