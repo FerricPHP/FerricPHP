@@ -14,6 +14,10 @@
 //! produces the errors. Results are the exact value libbcmath computes: the
 //! exact result truncated to `scale` digits, printed like `bc_num2str_ex`.
 
+// The fast paths are inlined into the direct `bc*()` leaves, which their
+// instruction counts were measured with; the short names follow the C
+// operands (`n1`, `n2`, scale, exponent, modulus).
+#![allow(clippy::inline_always, clippy::many_single_char_names)]
 // Every narrowing cast below is bounded by the digit limits.
 #![allow(clippy::cast_possible_truncation)]
 
@@ -522,8 +526,9 @@ pub fn powmod(base: &[u8], expo: &[u8], modulus: &[u8], scale: usize) -> Option<
     if m.mag == 1 {
         return SmallOut::new(false, 0, 0, scale);
     }
-    let md = m.mag as i128;
-    let mut power = b.mag as i128;
+    // (Both are below `LIMIT`.)
+    let md = i128::try_from(m.mag).ok()?;
+    let mut power = i128::try_from(b.mag).ok()?;
     if b.neg {
         power = -power;
     }

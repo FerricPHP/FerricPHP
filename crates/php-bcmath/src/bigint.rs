@@ -359,7 +359,7 @@ mod tests {
             assert_eq!(render(&big(s)), s);
         }
         assert_eq!(render(&big("000123")), "123");
-        assert!(big("0000").is_empty());
+        assert_eq!(big("0000"), [] as [u32; 0]);
     }
 
     #[test]
@@ -372,7 +372,7 @@ mod tests {
             render(&mul(&big("123456789123456789"), &big("987654321987654321"))),
             "121932631356500531347203169112635269"
         );
-        assert!(mul(&big("0"), &big("5")).is_empty());
+        assert_eq!(mul(&big("0"), &big("5")), [] as [u32; 0]);
     }
 
     #[test]
@@ -406,7 +406,7 @@ mod tests {
             )),
             "123456789123456789"
         );
-        assert!(div(&big("5"), &big("123456789123")).is_empty());
+        assert_eq!(div(&big("5"), &big("123456789123")), [] as [u32; 0]);
         // Knuth add-back case.
         let n = big("4000000000000000000000000000");
         let d = big("2000000000000000001");
