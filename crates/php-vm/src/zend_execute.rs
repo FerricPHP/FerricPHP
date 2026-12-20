@@ -14743,6 +14743,31 @@ unsafe fn zend_icall_array_keys(
                     return Some(icall_finish(vm, res));
                 }
             }
+        } else if n == 2 || n == 3 {
+            // An integer or string `$filter_value`, `$strict` a bool.
+            if let Some(a) = (*zval_deref(slots)).as_array() {
+                let strict = if n == 3 {
+                    match (*zval_deref(slots.add(2))).ty() {
+                        ty::TRUE => Some(true),
+                        ty::FALSE => Some(false),
+                        _ => None,
+                    }
+                } else {
+                    Some(false)
+                };
+                if let Some(strict) = strict {
+                    if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16))
+                    {
+                        let filter = &*zval_deref(slots.add(1));
+                        if let Some(r) =
+                            php_stdarr::basic::array_keys_plain(a.table(), filter, strict)
+                        {
+                            Vm::free_icall_slots(slots, n);
+                            return Some(icall_finish(vm, Value::Array(r)));
+                        }
+                    }
+                }
+            }
         }
         vm.zend_icall_direct_ex(b, slots, n, false)
     }

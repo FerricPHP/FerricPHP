@@ -366,6 +366,7 @@ fn value_matches<C: RuntimeContext + ?Sized>(
     match (needle.kind(), v.kind()) {
         (Kind::Int(a), Kind::Int(b)) => Ok(a == b),
         (Kind::Str(a), Kind::Str(b)) if strict => Ok(a == b),
+        (Kind::Str(a), Kind::Str(b)) => Ok(fast_equal_strings(a, b)),
         _ => value_matches_slow(ctx, needle, v, strict),
     }
 }
@@ -458,6 +459,37 @@ pub fn array_keys<C: RuntimeContext + ?Sized>(
         }
     }
     Ok(ZArray::from_table(out))
+}
+
+/// [`array_keys`] of an integer or string `filter` where no comparison can
+/// report anything or run code: `None` for another filter, a member that is
+/// an object or a reference, or a comparison that left a diagnostic (the
+/// caller then makes the full call).
+#[must_use]
+pub fn array_keys_plain(array: &HashTable, filter: &Value, strict: bool) -> Option<ZArray> {
+    if !matches!(filter.kind(), Kind::Int(_) | Kind::Str(_)) {
+        return None;
+    }
+    // Made only for the pairs that are not compared inline.
+    let mut ctx: Option<php_runtime::CollectingContext> = None;
+    let mut out = HashTable::new();
+    for (k, v) in array {
+        let hit = match (filter.kind(), v.kind()) {
+            (Kind::Int(a), Kind::Int(b)) => a == b,
+            (Kind::Str(a), Kind::Str(b)) if strict => a == b,
+            (Kind::Str(a), Kind::Str(b)) => fast_equal_strings(a, b),
+            (_, Kind::Object(_) | Kind::Reference(_)) => return None,
+            _ => {
+                let ctx = ctx.get_or_insert_with(php_runtime::CollectingContext::new);
+                value_matches_slow(ctx, filter, v, strict).ok()?
+            }
+        };
+        if hit {
+            let _ = out.push(k.to_value());
+        }
+    }
+    ctx.is_none_or(|c| c.diagnostics.is_empty())
+        .then(|| ZArray::from_table(out))
 }
 
 /// `array_values(array $array): array`.
@@ -1442,5 +1474,87 @@ mod search_tests {
             in_array(&mut ctx, &Value::Int(0), &list(vec![s("x")]), false).ok(),
             Some(false)
         );
+    }
+}
+
+#[cfg(test)]
+mod array_keys_tests {
+    use super::{array_keys, array_keys_plain};
+    use php_runtime::{CollectingContext, HashTable, Kind, PhpRef, Value, ZArray, ZStr};
+
+    fn s(v: &str) -> Value {
+        Value::Str(ZStr::from(v))
+    }
+
+    fn keys(a: &ZArray) -> Vec<String> {
+        a.values()
+            .map(|v| match v.kind() {
+                Kind::Int(i) => i.to_string(),
+                Kind::Str(z) => String::from_utf8_lossy(z.as_bytes()).into_owned(),
+                _ => panic!("a key is an int or a string"),
+            })
+            .collect()
+    }
+
+    /// Oracle (`/usr/bin/php8.5`): `$a = [1, "1", "01", "1e0", " 1", "a",
+    /// null, true, false, 1.0, 0, "", "abc", [1], 'k' => 2, "x" => "2",
+    /// 9 => "0"];` then `array_keys($a, $n, $strict)`.
+    #[test]
+    fn plain_matches_php_and_the_full_call() {
+        let mut t = HashTable::new();
+        for v in [
+            Value::Int(1),
+            s("1"),
+            s("01"),
+            s("1e0"),
+            s(" 1"),
+            s("a"),
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Float(1.0),
+            Value::Int(0),
+            s(""),
+            s("abc"),
+        ] {
+            let _ = t.push(v);
+        }
+        let mut inner = HashTable::new();
+        let _ = inner.push(Value::Int(1));
+        let _ = t.push(Value::Array(ZArray::from_table(inner)));
+        t.lookup(ZStr::from("k")).set(Value::Int(2));
+        t.lookup(ZStr::from("x")).set(s("2"));
+        t.lookup(9).set(s("0"));
+        let cases: [(Value, bool, &str); 16] = [
+            (Value::Int(1), false, "0 1 2 3 4 7"),
+            (Value::Int(1), true, "0"),
+            (s("1"), false, "0 1 2 3 4 7"),
+            (s("1"), true, "1"),
+            (s("a"), false, "5 7"),
+            (s("a"), true, "5"),
+            (Value::Int(0), false, "6 8 9 10"),
+            (Value::Int(0), true, "10"),
+            (s(""), false, "6 8 11"),
+            (s(""), true, "11"),
+            (s("abc"), false, "7 12"),
+            (s("abc"), true, "12"),
+            (Value::Int(2), false, "7 k x"),
+            (Value::Int(2), true, "k"),
+            (s("0"), false, "8 9 10"),
+            (s("0"), true, "9"),
+        ];
+        for (n, strict, want) in cases {
+            let plain = array_keys_plain(&t, &n, strict).expect("no object or reference");
+            assert_eq!(keys(&plain).join(" "), want, "{n:?} {strict}");
+            let mut ctx = CollectingContext::new();
+            let full = array_keys(&mut ctx, &t, Some(&n), strict).unwrap();
+            assert_eq!(keys(&plain), keys(&full));
+        }
+        // Other filters, and members whose comparison could act, are the
+        // full call's.
+        assert!(array_keys_plain(&t, &Value::Float(1.0), false).is_none());
+        let mut r = HashTable::new();
+        let _ = r.push(Value::Reference(PhpRef::new(Value::Int(1))));
+        assert!(array_keys_plain(&r, &Value::Int(1), true).is_none());
     }
 }
