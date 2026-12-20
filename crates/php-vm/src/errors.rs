@@ -263,7 +263,8 @@ impl Vm {
     }
 
     /// Name of the active standalone builtin running directly on `ExecuteData`
-    /// (without a legacy `Frame`), or `None` if the top frame is not one.
+    /// (without a legacy `Frame`; a method as `Class::method`), or `None` if
+    /// the top frame is not one.
     #[must_use]
     pub fn top_zend_builtin_name(&self) -> Option<ZStr> {
         let (b, depth, _, _) = self.zend_bare_icall;
@@ -274,7 +275,16 @@ impl Vm {
         if let Some(ex) = self.zend_internal_on_top() {
             // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
             let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
-            return Some(fbc.builtin.name.clone());
+            // A builtin method's record frame: `Class::method`, as the
+            // old frame's readers name it.
+            return Some(match &fbc.scope {
+                Some(c) => ZStr::from(format!(
+                    "{}::{}",
+                    object::display_name(&c.name),
+                    fbc.builtin.name.to_string_lossy()
+                )),
+                None => fbc.builtin.name.clone(),
+            });
         }
         None
     }
@@ -304,7 +314,15 @@ impl Vm {
         if let Some(ex) = self.zend_internal_on_top() {
             // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
             let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
-            return Some(fbc.builtin.name.to_string_lossy());
+            // A builtin method's record frame: `Class::method`.
+            return Some(match &fbc.scope {
+                Some(c) => format!(
+                    "{}::{}",
+                    object::display_name(&c.name),
+                    fbc.builtin.name.to_string_lossy()
+                ),
+                None => fbc.builtin.name.to_string_lossy(),
+            });
         }
         self.frames
             .iter()

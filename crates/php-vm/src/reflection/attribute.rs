@@ -63,10 +63,13 @@ pub(crate) fn attributes_array_decl(
     // is answered here. Anything else gives the decline below, which those
     // callers drop (nothing has changed) before making the call with its
     // frame, where the class is autoloaded and the error made as usual.
+    // (A builtin method running on its call frame, `ZEND_DO_FCALL` of a
+    // cached site, has no old frame either: that is a call like any.)
     let frameless = vm
         .frames
         .last()
-        .is_some_and(|f| f.kind() != crate::vm::FrameKind::Builtin);
+        .is_some_and(|f| f.kind() != crate::vm::FrameKind::Builtin)
+        && vm.zend_internal_on_top().is_none();
     // (Never seen outside the pure calls, which drop every error.)
     let decline = || Err(crate::vm::Throw::Fatal);
     if fl & !2 != 0 && frameless {

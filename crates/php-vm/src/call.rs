@@ -1433,6 +1433,90 @@ impl Vm {
     /// function, an argument at a by-reference position, a count outside
     /// the signature's, or an argument its parameter does not take as it is
     /// (coercion and its errors are the general call's).
+    /// `ZEND_DO_FCALL` of builtin method `b` on `o` from a call site's
+    /// cached record frame (`EG(current_execute_data)`): the handler run on
+    /// the frame's `n` argument slots, borrowed as [`Self::zend_icall_direct_ex`]
+    /// borrows a function's, with no old `Frame` (the record frame is the
+    /// method's frame, as in C). `None`, having changed nothing, for a call
+    /// that needs the framed protocol: observers, a deprecated or
+    /// `#[\NoDiscard]` method, a count outside the signature's, a
+    /// by-reference parameter, a default to fill in, or an argument its
+    /// parameter does not take as it is.
+    ///
+    /// # Safety
+    /// `slots` are the call frame's `n` argument slots; the frame is
+    /// `self.current_execute_data`.
+    #[inline(never)]
+    pub(crate) unsafe fn zend_mcall_direct(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        o: &Obj,
+    ) -> Option<VmResult<Value>> {
+        if self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+            return None;
+        }
+        let meta = b.direct_meta();
+        if meta.state != 1
+            || n < meta.required as usize
+            || n > meta.max_args as usize
+            || n > 16
+            || n > meta.first_ref as usize
+        {
+            return None;
+        }
+        // SAFETY: the caller's.
+        let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
+        let table = b.accepts();
+        for (i, v) in sent.iter().enumerate() {
+            let mask = table.get(i).copied().unwrap_or(meta.accepts_last);
+            if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
+                || !crate::func::accepted_param(v, mask, b, i)
+            {
+                return None;
+            }
+        }
+        let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
+        if class != 0 && crate::special::frameless_args(class, sent) {
+            return None;
+        }
+        if n < meta.upto as usize && self.builtin_default(b, n).is_some() {
+            return None;
+        }
+        if self.checked_callable.is_some() {
+            self.checked_callable = None;
+        }
+        if self.magic_call_name.is_some() {
+            self.magic_call_name = None;
+        }
+        self.pending_call_dst = None;
+        crate::callstats::note_native(b.name.as_bytes());
+        // SAFETY: `slots[0..n]` and `b` stay live for the call and `n <= 16`.
+        let mut args = unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b) };
+        args.this = Some(o.clone());
+        args.called = Some(Rc::clone(object::class_of(o)));
+        let saved = std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
+        let mut r = (b.handler)(self, &mut args);
+        self.zend_direct_icall_ex = saved;
+        drop(args.this.take());
+        drop(args.called.take());
+        // SAFETY: `args` came from `borrowed_on_stack`.
+        unsafe { crate::func::Args::finish_borrowed(&mut args) };
+        if php_memlimit::is_pending() {
+            r = self.oom_after_builtin(r);
+        }
+        if r.is_ok() {
+            if let Err(e) = self.check_interrupt() {
+                r = Err(e);
+            }
+        }
+        if self.checked_callable.is_some() {
+            self.checked_callable = None;
+        }
+        Some(r)
+    }
+
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
     /// fallback and `ZEND_FRAMELESS_ICALL_*` `bare` calls): borrows `slots[0..n]`
     /// directly without pushing an old `Frame`, and releases them with C's
