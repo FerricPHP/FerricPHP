@@ -1220,6 +1220,11 @@ pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> 
             Some(false)
         }
         Kind::Int(i) => {
+            // An array of integers only: the stride scan, loose equal to
+            // identical there.
+            if let Some(found) = haystack.find_int_in_ints(*i) {
+                return Some(found.is_some());
+            }
             for v in haystack.values() {
                 match v.kind() {
                     Kind::Int(j) if i == j => return Some(true),

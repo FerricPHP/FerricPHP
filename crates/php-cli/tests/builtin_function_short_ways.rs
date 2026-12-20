@@ -2295,3 +2295,35 @@ string(7) "one two"
 "#####
     );
 }
+
+/// A loose `in_array()` of an integer scans an array of integers only
+/// directly; any other element (a numeric string, null, a bool, a float,
+/// a reference) keeps `zend_compare`'s rules (expected output from php 8.5).
+#[test]
+fn in_array_of_an_int_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$hays = [[1, 2, 3], [], [0], ["a" => 5, "b" => 6], [1, "4", 3], [1, 2, null], [true], [false, 0], [1.0, 2], [[4]], [1, 4.0], [-1, PHP_INT_MAX], [3 => 4]];
+$x = 4; $y = [1, 2]; $y[] = &$x; $hays[] = $y;
+$h = [1, 2, 3, 4]; unset($h[1]); $hays[] = $h;
+foreach ([4, 0, 1, -1, PHP_INT_MAX, 6, 2] as $n) {
+    foreach ($hays as $i => $hay) {
+        echo $i, ":", (int) in_array($n, $hay), (int) in_array($n, $hay, false), " ";
+    }
+    echo "\n";
+}
+$big = range(1, 1000); var_dump(in_array(1000, $big), in_array(1001, $big), in_array("1000", $big));
+"#####),
+        r#####"0:00 1:00 2:00 3:00 4:11 5:00 6:11 7:00 8:00 9:00 10:11 11:00 12:11 13:11 14:11 
+0:00 1:00 2:11 3:00 4:00 5:11 6:00 7:11 8:00 9:00 10:00 11:00 12:00 13:00 14:00 
+0:11 1:00 2:00 3:00 4:11 5:11 6:11 7:00 8:11 9:00 10:11 11:00 12:00 13:11 14:11 
+0:00 1:00 2:00 3:00 4:00 5:00 6:11 7:00 8:00 9:00 10:00 11:11 12:00 13:00 14:00 
+0:00 1:00 2:00 3:00 4:00 5:00 6:11 7:00 8:00 9:00 10:00 11:11 12:00 13:00 14:00 
+0:00 1:00 2:00 3:11 4:00 5:00 6:11 7:00 8:00 9:00 10:00 11:00 12:00 13:00 14:00 
+0:11 1:00 2:00 3:00 4:00 5:11 6:11 7:00 8:11 9:00 10:00 11:00 12:00 13:11 14:00 
+bool(true)
+bool(false)
+bool(true)
+"#####
+    );
+}
