@@ -42,6 +42,10 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
             if b.is_empty() || b.contains(&b':') || b[0] == b'\\' {
                 return None;
             }
+            // A name without capitals (most are) is looked up as it is.
+            if !b.iter().any(u8::is_ascii_uppercase) {
+                return Some(Value::Bool(vm.functions.contains_key(b)));
+            }
             Some(Value::Bool(crate::classlink::with_lc(b, |lc| {
                 vm.functions.contains_key(lc)
             })))
