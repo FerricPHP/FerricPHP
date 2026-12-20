@@ -1566,15 +1566,17 @@ unsafe fn zend_rope_handler<const T2: u8, const KIND: u8>(
             return next(opline);
         }
         let parts = std::slice::from_raw_parts(rope, n + 1);
+        // The measured length allocated once, a copy per part.
         let len = parts.iter().map(ZStr::len).sum();
-        let mut b = php_runtime::string::ZStrBuilder::with_capacity(len);
-        for p in parts {
-            b.push_bytes(p.as_bytes());
-        }
+        let r = ZStr::fill_exact(len, false, |w| {
+            for p in parts {
+                w.push(p.as_bytes());
+            }
+        });
         for i in 0..=n {
             ptr::drop_in_place(rope.add(i));
         }
-        ptr::write(ex_var(ex, (*opline).result), Value::Str(b.finish()));
+        ptr::write(ex_var(ex, (*opline).result), Value::Str(r));
         next(opline)
     }
 }

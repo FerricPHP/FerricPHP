@@ -2085,3 +2085,71 @@ na(): Argument #1 ($a) not passed
 "#####
     );
 }
+
+/// `ZEND_ROPE_END` joins the parts in one allocation of the measured
+/// length: short and long results, conversions, exceptions and undefined
+/// variables mid-rope, `.=` onto the result and its memory use as php 8.5.
+#[test]
+fn rope_end_joins_as_php_does() {
+    assert_eq!(
+        run(r#####"<?php
+class S { function __toString(): string { return "obj"; } }
+class T { function __toString(): string { throw new Exception("no"); } }
+$e = ""; $one = "a"; $six = "bcdefg"; $sev = "hijklmn"; $i = 42; $f = 1.5; $n = null; $t = true; $o = new S;
+foreach (["$e$e", "$one$e", "$one$six", "$one$sev", "$six$six$one", "x$i-$f-$n-$t", "<$o>", "é$one€"] as $s) {
+    var_dump($s, strlen($s));
+}
+$r = "p $one q $i"; $r .= " more"; $r .= str_repeat("z", 50); var_dump($r);
+$a = [1]; echo "arr: $a[0] {$a[0]}\n";
+$arr = [1, 2]; echo @"conv $arr\n";
+echo "conv2 $arr\n";
+try { echo "start ", "x" . new T . "y", "\n"; } catch (Exception $ex) { echo "caught ", $ex->getMessage(), "\n"; }
+try { $z = "a $one " . new T . " b $i"; } catch (Exception $ex) { echo "caught2\n"; }
+try { $z = "a $one {${''}} b"; } catch (Error $ex) { echo get_class($ex), "\n"; }
+echo "undef: $undefined!\n";
+$m0 = memory_get_usage(); $s = "item 1 of $six and $sev"; var_dump(memory_get_usage() - $m0);
+$big = str_repeat("w", 5000); $r2 = "[$big]"; var_dump(strlen($r2), $r2[0], $r2[5001]);
+var_dump(preg_match('/^.$/u', "{$e}é"));
+$h = "k$i"; $map = [$h => 1]; var_dump(isset($map["k42"]), "k$i" === "k42");
+"#####),
+        r#####"
+Warning: Undefined variable $one€ in Standard input code on line 5
+string(0) ""
+int(0)
+string(1) "a"
+int(1)
+string(7) "abcdefg"
+int(7)
+string(8) "ahijklmn"
+int(8)
+string(13) "bcdefgbcdefga"
+int(13)
+string(10) "x42-1.5--1"
+int(10)
+string(5) "<obj>"
+int(5)
+string(2) "é"
+int(2)
+string(63) "p a q 42 morezzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+arr: 1 1
+conv Array
+
+Warning: Array to string conversion in Standard input code on line 11
+conv2 Array
+start caught no
+caught2
+
+Warning: Undefined variable $ in Standard input code on line 14
+
+Warning: Undefined variable $undefined in Standard input code on line 15
+undef: !
+int(56)
+int(5002)
+string(1) "["
+string(1) "]"
+int(1)
+bool(true)
+bool(true)
+"#####
+    );
+}
