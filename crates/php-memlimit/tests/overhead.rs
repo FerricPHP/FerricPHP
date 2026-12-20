@@ -12,13 +12,16 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use php_memlimit::CountingAlloc;
+use php_memlimit::{zend_size, CountingAlloc, MAX_SMALL_SIZE};
 
 const ROUNDS: usize = 200_000;
 const LIVE: usize = 64;
+/// One size per small bin (`MAX_SMALL_SIZE` or less, each in a bin of its
+/// own) and one large size.
+const SIZES: [usize; 8] = [16, 24, 40, 64, 100, 256, 1024, 4000];
 
 fn churn<A: GlobalAlloc>(a: &A) -> Duration {
-    let sizes = [16usize, 24, 40, 64, 100, 256, 1024, 4000];
+    let sizes = SIZES;
     let mut live: Vec<(*mut u8, Layout)> = Vec::with_capacity(LIVE);
     let start = Instant::now();
     for i in 0..ROUNDS {
@@ -64,7 +67,18 @@ fn accounting_overhead_is_small() {
         "{ROUNDS} alloc/free: CountingAlloc (non-owner thread, locked RMW) {shared:?} ({:+.1} %)",
         (shared.as_secs_f64() / base.as_secs_f64().max(1e-9) - 1.0) * 100.0
     );
-    assert_eq!(counting.stats().current, 0);
-    assert_eq!(counting.stats().allocs, 6 * ROUNDS);
+    // Every block's bytes are counted: none is live at the end, and the
+    // peak is the full live set (`LIVE` blocks, as many of each size),
+    // each block charged its size class.
+    let stats = counting.stats();
+    assert_eq!(stats.current, 0);
+    let live_set: usize = SIZES.iter().map(|&s| zend_size(s)).sum::<usize>() * (LIVE / SIZES.len());
+    assert_eq!(stats.peak, live_set);
+    // `allocs` counts the general path only: the small fast path, like
+    // `zend_mm_alloc_small`, counts bytes alone. Of the six churns, every
+    // large block takes it, and each small bin once, for its first run.
+    let large = SIZES.iter().filter(|&&s| s > MAX_SMALL_SIZE).count();
+    let small = SIZES.len() - large;
+    assert_eq!(stats.allocs, 6 * ROUNDS / SIZES.len() * large + small);
     assert!(ratio < 10.0, "pathological overhead: {ratio}");
 }
