@@ -243,8 +243,11 @@ pub fn min(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // place, without collecting them into a vector.
     let r = if a.values.len() == 2 {
         sa::basic::min2(vm, &a.at_ref(0), &a.at_ref(1))
-    } else {
+    } else if a.values.iter().any(Value::is_reference) {
         sa::basic::min(vm, &rest(a, 0))
+    } else {
+        // The arguments as they are: no copy into a vector.
+        sa::basic::min(vm, &a.values)
     };
     rt(vm, r)
 }
@@ -254,8 +257,11 @@ pub fn max(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // place, without collecting them into a vector.
     let r = if a.values.len() == 2 {
         sa::basic::max2(vm, &a.at_ref(0), &a.at_ref(1))
-    } else {
+    } else if a.values.iter().any(Value::is_reference) {
         sa::basic::max(vm, &rest(a, 0))
+    } else {
+        // The arguments as they are: no copy into a vector.
+        sa::basic::max(vm, &a.values)
     };
     rt(vm, r)
 }

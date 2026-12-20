@@ -1183,6 +1183,22 @@ pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> 
                         }
                         continue;
                     }
+                    // `zend_compare`: an array is never equal to a string,
+                    // null equals the empty string, a bool the string's
+                    // truth value.
+                    Kind::Array(_) => continue,
+                    Kind::Null => {
+                        if x.is_empty() {
+                            return Some(true);
+                        }
+                        continue;
+                    }
+                    Kind::Bool(b) => {
+                        if *b != (x.is_empty() || x == b"0") {
+                            return Some(true);
+                        }
+                        continue;
+                    }
                     _ => {
                         std::hint::cold_path();
                         return None;
@@ -1207,9 +1223,28 @@ pub(crate) fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> 
             for v in haystack.values() {
                 match v.kind() {
                     Kind::Int(j) if i == j => return Some(true),
-                    Kind::Int(_) => {}
+                    // `zend_compare` of an int: never equal to an array.
+                    Kind::Int(_) | Kind::Array(_) => {}
                     Kind::Str(s) => {
                         if php_runtime::ops::long_equals_str(*i, s.as_bytes()) {
+                            return Some(true);
+                        }
+                    }
+                    // Null is 0, a bool the int's truth value, a float
+                    // compared as `(double)` the int.
+                    Kind::Null => {
+                        if *i == 0 {
+                            return Some(true);
+                        }
+                    }
+                    Kind::Bool(b) => {
+                        if *b == (*i != 0) {
+                            return Some(true);
+                        }
+                    }
+                    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+                    Kind::Float(f) => {
+                        if *i as f64 == *f {
                             return Some(true);
                         }
                     }
