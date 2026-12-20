@@ -2536,6 +2536,7 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
 /// builtin's own call entry) the dispatch folds to that builtin's case.
 #[inline(always)]
 #[allow(clippy::inline_always)] // folds to one case per constant id
+#[allow(clippy::too_many_lines)] // one case per builtin
 pub(crate) fn fast_eval_body(id: u8, val: &Value) -> Option<Value> {
     match id {
         fe::INTVAL => crate::exec::plain_cast(crate::opcode::CastKind::Int, val),
