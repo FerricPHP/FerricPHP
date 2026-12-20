@@ -10,6 +10,9 @@
 //! (`ext::QuickMethodFn`): a destructor the released object runs, an
 //! unused result, a subclass's override, an empty list's exception,
 //! arguments passed, callables.
+//! The getters of `Exception` and `Error` read the same way: redeclared,
+//! unset (an untyped one warns, a typed one throws) and unserialized
+//! properties of the wrong type.
 //! Loops repeat the calls so the later rounds take the short way.
 //! Expected output: PHP 8.5.
 
@@ -276,6 +279,179 @@ array(2) {
   int(2)
 }
 int(10000)
+"#####
+    );
+}
+
+#[test]
+fn exception_getters_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class M extends Exception { protected $message = 'redecl'; protected $code = 'x'; }
+class N extends Exception { public function __construct() {} }
+class P extends Exception { function __construct() { unset($this->message, $this->line); } }
+class Q extends Error { public $extra = 1; }
+$list = [new Exception('a', 3), new M, new M('given', 5), new N, new P, new Q('q', 9), new ErrorException('ee', 1, E_WARNING, 'f.php', 77), new TypeError('t')];
+foreach ($list as $e) {
+    for ($i = 0; $i < 3; $i++) {
+        try { echo get_class($e), '|'; var_dump($e->getMessage(), $e->getCode(), basename($e->getFile()), $e->getLine()); }
+        catch (Throwable $t) { echo get_class($t), ': ', $t->getMessage(), "\n"; }
+    }
+}
+$w = unserialize('O:9:"Exception":2:{s:10:"' . "\0*\0" . 'message";a:0:{}s:7:"' . "\0*\0" . 'code";a:0:{}}');
+for ($i = 0; $i < 3; $i++) { var_dump($w->getMessage(), $w->getCode()); }
+$x = new Exception('r'); $ref = &Closure::bind(function &() { return $this->message; }, $x, Exception::class)();
+for ($i = 0; $i < 3; $i++) { var_dump($x->getMessage()); }
+function t() { $e = new RuntimeException('m', 2); $n = 0; for ($i = 0; $i < 5000; $i++) $n += strlen($e->getMessage()) + $e->getCode() + $e->getLine(); return $n; } var_dump(t());
+"#####),
+        r#####"Exception|string(1) "a"
+int(3)
+string(19) "Standard input code"
+int(6)
+Exception|string(1) "a"
+int(3)
+string(19) "Standard input code"
+int(6)
+Exception|string(1) "a"
+int(3)
+string(19) "Standard input code"
+int(6)
+M|string(6) "redecl"
+string(1) "x"
+string(19) "Standard input code"
+int(6)
+M|string(6) "redecl"
+string(1) "x"
+string(19) "Standard input code"
+int(6)
+M|string(6) "redecl"
+string(1) "x"
+string(19) "Standard input code"
+int(6)
+M|string(5) "given"
+int(5)
+string(19) "Standard input code"
+int(6)
+M|string(5) "given"
+int(5)
+string(19) "Standard input code"
+int(6)
+M|string(5) "given"
+int(5)
+string(19) "Standard input code"
+int(6)
+N|string(0) ""
+int(0)
+string(19) "Standard input code"
+int(6)
+N|string(0) ""
+int(0)
+string(19) "Standard input code"
+int(6)
+N|string(0) ""
+int(0)
+string(19) "Standard input code"
+int(6)
+P|
+Warning: Undefined property: P::$message in Standard input code on line 9
+Error: Typed property Exception::$line must not be accessed before initialization
+P|
+Warning: Undefined property: P::$message in Standard input code on line 9
+Error: Typed property Exception::$line must not be accessed before initialization
+P|
+Warning: Undefined property: P::$message in Standard input code on line 9
+Error: Typed property Exception::$line must not be accessed before initialization
+Q|string(1) "q"
+int(9)
+string(19) "Standard input code"
+int(6)
+Q|string(1) "q"
+int(9)
+string(19) "Standard input code"
+int(6)
+Q|string(1) "q"
+int(9)
+string(19) "Standard input code"
+int(6)
+ErrorException|string(2) "ee"
+int(1)
+string(5) "f.php"
+int(77)
+ErrorException|string(2) "ee"
+int(1)
+string(5) "f.php"
+int(77)
+ErrorException|string(2) "ee"
+int(1)
+string(5) "f.php"
+int(77)
+TypeError|string(1) "t"
+int(0)
+string(19) "Standard input code"
+int(6)
+TypeError|string(1) "t"
+int(0)
+string(19) "Standard input code"
+int(6)
+TypeError|string(1) "t"
+int(0)
+string(19) "Standard input code"
+int(6)
+
+Warning: Undefined property: Exception::$message in Standard input code on line 14
+
+Warning: Undefined property: Exception::$code in Standard input code on line 14
+string(0) ""
+NULL
+
+Warning: Undefined property: Exception::$message in Standard input code on line 14
+
+Warning: Undefined property: Exception::$code in Standard input code on line 14
+string(0) ""
+NULL
+
+Warning: Undefined property: Exception::$message in Standard input code on line 14
+
+Warning: Undefined property: Exception::$code in Standard input code on line 14
+string(0) ""
+NULL
+
+Warning: Cannot bind closure to scope of internal class Exception, this will be an error in PHP 9 in Standard input code on line 15
+
+Fatal error: Uncaught Error: Value of type null is not callable in Standard input code:15
+Stack trace:
+#0 {main}
+  thrown in Standard input code on line 15
+"#####
+    );
+}
+
+#[test]
+fn unset_exception_properties_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class P extends Exception { function __construct() { unset($this->file, $this->message, $this->code); } }
+class E2 extends Error { function __construct() { unset($this->line); } }
+$e = new P; foreach (['getFile','getMessage','getCode','getTrace','getPrevious'] as $m) { try { var_dump($e->$m()); } catch (Error $t) { echo $t->getMessage(), "\n"; } }
+try { var_dump((new E2)->getLine()); } catch (Error $t) { echo $t->getMessage(), "\n"; }
+class U extends Exception { function __construct() { unset($this->trace, $this->previous); } }
+$u = new U; foreach (['getTrace','getPrevious','getTraceAsString'] as $m) { try { var_dump($u->$m()); } catch (Error $t) { echo $t->getMessage(), "\n"; } }
+"#####),
+        r#####"Typed property Exception::$file must not be accessed before initialization
+
+Warning: Undefined property: P::$message in Standard input code on line 4
+string(0) ""
+
+Warning: Undefined property: P::$code in Standard input code on line 4
+NULL
+array(0) {
+}
+NULL
+Typed property Error::$line must not be accessed before initialization
+array(0) {
+}
+NULL
+string(9) "#0 {main}"
 "#####
     );
 }

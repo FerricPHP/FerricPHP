@@ -7444,7 +7444,8 @@ pub(crate) fn add_quick_method_resolver(f: crate::ext::QuickMethodResolverFn) {
 
 /// The [`crate::ext::QuickMethodFn`] of method `method` of `class`.
 fn quick_method(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickMethodFn> {
-    QUICK_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method)))
+    crate::exceptions::quick_method(class, method)
+        .or_else(|| QUICK_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method))))
 }
 
 /// Drops the builtin method call records (request end).

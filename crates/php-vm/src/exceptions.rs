@@ -1129,13 +1129,11 @@ fn read_prop_loud(vm: &mut Vm, o: &Obj, name: &str) -> VmResult<Value> {
             .cloned()
             .and_then(Value::into_opt)
             .map(|v| v.deref());
-        return match v {
-            Some(v) => Ok(v),
-            None => {
-                vm.undefined_property_warning(o, &ZStr::from(name))?;
-                Ok(Value::Null)
-            }
-        };
+        if let Some(v) = v {
+            return Ok(v);
+        }
+        vm.undefined_property_warning(o, &ZStr::from(name))?;
+        return Ok(Value::Null);
     }
     read_prop(vm, o, name)
 }
@@ -1204,6 +1202,34 @@ fn error_exception_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Null)
 }
 
+/// The base class's `name` property of `o` as its getter returns it
+/// when `keep` accepts it, without warnings or conversions: `None` for
+/// hooked properties, an unset one or a value the getter converts.
+fn quick_prop(o: &Obj, name: &str, keep: fn(&Value) -> bool) -> Option<Value> {
+    if has_hooked_props(o) {
+        return None;
+    }
+    let slot = base_slot(o, name)?;
+    let v = object::data(o).slots.borrow().get(slot)?.clone();
+    let v = v.into_opt()?.deref();
+    keep(&v).then_some(v)
+}
+
+/// The getters of `Exception` and `Error` a call site answers from the
+/// object ([`crate::ext::QuickMethodFn`]).
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickMethodFn> {
+    if !matches!(class, b"Exception" | b"Error") {
+        return None;
+    }
+    Some(match method {
+        b"getMessage" => |o| quick_prop(o, "message", Value::is_string),
+        b"getCode" => |o| quick_prop(o, "code", |_| true),
+        b"getFile" => |o| quick_prop(o, "file", Value::is_string),
+        b"getLine" => |o| quick_prop(o, "line", |v| matches!(v.kind(), Kind::Int(_))),
+        _ => return None,
+    })
+}
+
 fn get_message(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = read_prop_loud(vm, &a.this_obj(), "message")?;
     Ok(Value::Str(vm.to_zstr(&v)?))
@@ -1211,12 +1237,42 @@ fn get_message(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn get_code(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     read_prop_loud(vm, &a.this_obj(), "code")
 }
+/// `GET_PROPERTY` of a typed base property (`file`, `line`): one that
+/// was unset is uninitialized, and reading it throws.
+fn read_prop_typed(vm: &mut Vm, o: &Obj, name: &str) -> VmResult<Value> {
+    if has_hooked_props(o) {
+        return read_prop(vm, o, name);
+    }
+    let Some(slot) = base_slot(o, name) else {
+        return Ok(Value::Null);
+    };
+    let v = object::data(o)
+        .slots
+        .borrow()
+        .get(slot)
+        .cloned()
+        .and_then(Value::into_opt);
+    if let Some(v) = v {
+        return Ok(v.deref());
+    }
+    let class = object::class_of(o)
+        .props
+        .iter()
+        .find(|p| p.slot as usize == slot)
+        .map(|p| p.class.to_string_lossy())
+        .unwrap_or_default();
+    Err(vm.make_throw(
+        "Error",
+        &format!("Typed property {class}::${name} must not be accessed before initialization"),
+    ))
+}
+
 fn get_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let v = read_prop(vm, &a.this_obj(), "file")?;
+    let v = read_prop_typed(vm, &a.this_obj(), "file")?;
     Ok(Value::Str(vm.to_zstr(&v)?))
 }
 fn get_line(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let v = read_prop(vm, &a.this_obj(), "line")?;
+    let v = read_prop_typed(vm, &a.this_obj(), "line")?;
     Ok(Value::Int(vm.to_long(&v)?))
 }
 fn get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
