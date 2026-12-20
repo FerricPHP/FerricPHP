@@ -425,6 +425,13 @@ pub fn request_release() {
     request_interrupt();
 }
 
+/// Whether [`request_release`] flagged work, without taking the flag.
+#[must_use]
+#[inline]
+pub fn release_pending() -> bool {
+    RELEASE_PENDING.with(std::cell::Cell::get)
+}
+
 /// Takes the flag [`request_release`] set.
 #[must_use]
 pub fn take_release_pending() -> bool {

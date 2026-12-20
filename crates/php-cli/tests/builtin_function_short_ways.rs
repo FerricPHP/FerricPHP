@@ -5864,3 +5864,307 @@ float(2.5)
 "#####
     );
 }
+
+#[test]
+fn specialised_builtin_entries_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+var_dump(strcmp("a", "b"), strcasecmp("HELLO", "hello"), strncmp("abcd", "abef", 2), strncasecmp("AB", "ab", 5));
+var_dump(stripos("Hello", "LL"), strrpos("hello", "l"), strripos("HELLO", "l"), strspn("42 is", "1234567890"), strcspn("abcd", "cd"));
+var_dump(substr_compare("Hello", "ello", 1), lcfirst("ABC"), ucfirst("abc"), levenshtein("kitten", "sitting"), soundex("Robert"));
+var_dump(unpack("N", "\x00\x00\x01\x00"), urldecode("a%20b+c"), rawurldecode("a%20b+c"), explode(",", "a,,b", -1), implode("-", [1, 2.5, "x"]), join(",", []));
+var_dump(max(1, 2.0), max("apple", "banana"), min([3, 1, 2]));
+"#####),
+        r#####"int(-1)
+int(0)
+int(0)
+int(0)
+int(2)
+int(3)
+int(3)
+int(2)
+int(2)
+int(0)
+string(3) "aBC"
+string(3) "Abc"
+int(3)
+string(4) "R163"
+array(1) {
+  [1]=>
+  int(256)
+}
+string(5) "a b c"
+string(5) "a b+c"
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(0) ""
+}
+string(7) "1-2.5-x"
+string(0) ""
+float(2)
+string(6) "banana"
+int(1)
+"#####
+    );
+}
+
+#[test]
+// explode()'s message follows php-src master (8.5 lacks its hint).
+fn specialised_builtin_entries_on_arrays_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+try { var_dump(max([])); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(explode("", "abc")); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { strcmp([], "a"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { array_keys("x"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$a = [1, 2, 3, 'k' => 4]; var_dump(array_keys($a), array_values($a), array_merge($a, [5]), array_is_list($a), array_first($a), array_last($a), array_key_first($a), array_key_last($a));
+var_dump(array_slice($a, 1, 2), array_slice($a, -1, 1, true), array_pad([1], 3, 0), array_reverse($a), array_replace([1, 2], [1 => 'b']), array_flip(['a', 'b']));
+var_dump(array_column([['id' => 1, 'n' => 'x'], ['id' => 2, 'n' => 'y']], 'n', 'id'), array_diff_key(['a' => 1, 'b' => 2], ['a' => 0]), array_intersect_key(['a' => 1, 'b' => 2], ['a' => 0]));
+var_dump(array_key_exists('k', $a), key_exists(9, $a));
+$s = [3, 1, 2]; sort($s); rsort($s); $as = ['b' => 2, 'a' => 1]; asort($as); ksort($as); krsort($as); var_dump($s, $as);
+$n = ['img12', 'img10', 'IMG2']; natsort($n); natcasesort($n); var_dump($n);
+$u = [3, 1, 2]; usort($u, fn($x, $y) => $x <=> $y); var_dump($u);
+try { usort($u, function ($x, $y) { throw new Exception("cmp"); }); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+$st = [1, 2]; array_push($st, 3, 4); var_dump(array_pop($st), array_shift($st), array_unshift($st, 0), $st, array_splice($st, 1, 1, ['x']), $st);
+$p = [1, 2, 3]; var_dump(next($p), next($p), next($p), prev($p), reset($p), end($p));
+mt_srand(42); var_dump(mt_rand(1, 100), rand(1, 10) >= 1);
+var_dump(json_decode('[1,{"a":2}]'), json_decode('{"a":', true), json_last_error());
+var_dump(preg_match('/(b)(c)/', 'abcd', $m), $m, preg_match_all('/\d/', 'a1b2', $mm), $mm);
+var_dump(defined('PHP_VERSION'), function_exists('strlen'), class_exists('stdClass'), method_exists('ArrayObject', 'count'), property_exists('Exception', 'message'));
+var_dump(atan2(1, 1), fmod(10, 3), hypot(3, 4), fdiv(1, 0), ip2long("1.2.3.4"), hrtime() !== false, array_reduce([1, 2, 3], fn($c, $x) => $c + $x, 0));
+var_dump(array_map(null, [1, 2], ['a', 'b']), array_filter([0, 1, 2, null]), array_find([1, 2, 3], fn($x) => $x > 1), array_any([1], fn($x) => $x > 5));
+var_dump(get_mangled_object_vars(new ArrayObject([1])), date_get_last_errors());
+"#####),
+        r#####"max(): Argument #1 ($value) must contain at least one element
+explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters
+strcmp(): Argument #1 ($string1) must be of type string, array given
+array_keys(): Argument #1 ($array) must be of type array, string given
+array(4) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+  [3]=>
+  string(1) "k"
+}
+array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+array(5) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  ["k"]=>
+  int(4)
+  [3]=>
+  int(5)
+}
+bool(false)
+int(1)
+int(4)
+int(0)
+string(1) "k"
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+}
+array(1) {
+  ["k"]=>
+  int(4)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(0)
+  [2]=>
+  int(0)
+}
+array(4) {
+  ["k"]=>
+  int(4)
+  [0]=>
+  int(3)
+  [1]=>
+  int(2)
+  [2]=>
+  int(1)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "b"
+}
+array(2) {
+  ["a"]=>
+  int(0)
+  ["b"]=>
+  int(1)
+}
+array(2) {
+  [1]=>
+  string(1) "x"
+  [2]=>
+  string(1) "y"
+}
+array(1) {
+  ["b"]=>
+  int(2)
+}
+array(1) {
+  ["a"]=>
+  int(1)
+}
+bool(true)
+bool(false)
+array(3) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(2)
+  [2]=>
+  int(1)
+}
+array(2) {
+  ["b"]=>
+  int(2)
+  ["a"]=>
+  int(1)
+}
+array(3) {
+  [2]=>
+  string(4) "IMG2"
+  [1]=>
+  string(5) "img10"
+  [0]=>
+  string(5) "img12"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+cmp
+int(4)
+int(1)
+int(3)
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(1) {
+  [0]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  string(1) "x"
+  [2]=>
+  int(3)
+}
+int(2)
+int(3)
+bool(false)
+bool(false)
+int(1)
+int(3)
+int(43)
+bool(true)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  object(stdClass)#2 (1) {
+    ["a"]=>
+    int(2)
+  }
+}
+NULL
+int(4)
+int(1)
+array(3) {
+  [0]=>
+  string(2) "bc"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+int(2)
+array(1) {
+  [0]=>
+  array(2) {
+    [0]=>
+    string(1) "1"
+    [1]=>
+    string(1) "2"
+  }
+}
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+float(0.7853981633974483)
+float(1)
+float(5)
+float(INF)
+int(16909060)
+bool(true)
+int(6)
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    string(1) "a"
+  }
+  [1]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    string(1) "b"
+  }
+}
+array(2) {
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+int(2)
+bool(false)
+array(0) {
+}
+bool(false)
+"#####
+    );
+}
