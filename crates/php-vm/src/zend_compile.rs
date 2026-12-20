@@ -4548,6 +4548,14 @@ impl ZendCompile {
                     n => Ok(n),
                 }
             }
+            // `zend_compile_var_inner`'s `ZEND_AST_ASSIGN_REF` (master,
+            // GH-20628): `($x = &$y)->p = v`, the assignment compiled now,
+            // its result (`ZEND_ASSIGN_REF`'s `VAR`, the reference) the
+            // container, not dereferenced as a read's is.
+            ExprKind::AssignRef { target, value } => {
+                self.line = e.span.line;
+                self.compile_assign_ref(target, RefSrc::Expr(value), e.span.line)
+            }
             // `zend_compile_var_inner`'s default: an expression that is no
             // variable (a class constant's element passed to an unknown
             // callee) compiled as one for `BP_VAR_FUNC_ARG`. (For writing it
