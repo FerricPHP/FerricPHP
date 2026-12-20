@@ -15,11 +15,10 @@
 //!
 //! 1. **Candidates.** The subgraph reachable from the *possible roots*:
 //!    nodes whose count was decremented to a non-zero value (recorded by
-//!    [`possible_root`] and by registered [`RootProvider`]s). An explicit
-//!    `gc_collect_cycles()` additionally scans every live object (the object
-//!    store is enumerable, [`crate::object::live_objects`]), which makes
-//!    collection robust against release sites that were never instrumented.
-//!    Object roots are kept in php-src's root buffer layout ([`RootBuffer`]:
+//!    [`possible_root`] and by registered [`RootProvider`]s), for an
+//!    explicit `gc_collect_cycles()` as for a run the threshold starts: a
+//!    cycle is found only when a release site buffered one of its nodes,
+//!    as in php-src. Object roots are kept in php-src's root buffer layout ([`RootBuffer`]:
 //!    freed slots are reused last-in first-out, `gc_compact` fills holes
 //!    with the last entries), because the buffer order is the order in
 //!    which garbage is destructed.
@@ -1527,7 +1526,7 @@ impl Vm {
         let Some(Some(late)) = due else {
             return Ok(());
         };
-        let r = self.gc_run(collect::Mode::Auto);
+        let r = self.gc_run();
         // php-src buffers the late roots after the run.
         with_state(|s| {
             s.roots.append(late.objs);
@@ -1550,6 +1549,6 @@ impl Vm {
             s.due = false;
             thaw(s);
         });
-        self.gc_run(collect::Mode::Full)
+        self.gc_run()
     }
 }

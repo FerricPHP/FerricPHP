@@ -17,15 +17,6 @@ use std::time::Instant;
 /// Values emptied out of garbage nodes are released this many at a time.
 const TRASH_BATCH: usize = 4096;
 
-/// What a run considers.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    /// `gc_collect_cycles()`: the buffered roots plus every live object.
-    Full,
-    /// A threshold-triggered run over the buffered roots.
-    Auto,
-}
-
 /// Disables root recording in every provider while alive.
 struct Quiet {
     providers: Vec<(RootProvider, bool)>,
@@ -99,8 +90,6 @@ struct Held {
     extra: Vec<Value>,
     /// The registered self-containing arrays.
     self_arrays: Vec<php_runtime::ZArray>,
-    /// Every live object (full runs).
-    live: Vec<Obj>,
 }
 
 impl Held {
@@ -116,9 +105,6 @@ impl Held {
             g.add_root(r);
         }
         let self_nodes: Vec<u32> = self.self_arrays.iter().map(|a| g.add_root_arr(a)).collect();
-        for o in &self.live {
-            g.add_object(o);
-        }
         g.build();
         (g, root_nodes, self_nodes)
     }
@@ -126,7 +112,7 @@ impl Held {
 
 impl Vm {
     /// Runs a collection; returns the number of freed objects and arrays.
-    pub(super) fn gc_run(&mut self, mode: Mode) -> VmResult<i64> {
+    pub(super) fn gc_run(&mut self) -> VmResult<i64> {
         let start = Instant::now();
         let Some(providers) = with_state(|s| {
             if s.active || s.protected {
@@ -139,13 +125,12 @@ impl Vm {
             return Ok(0);
         };
         let guard = ActiveGuard;
-        let full = mode == Mode::Full;
         let mut extra: Vec<Value> = Vec::new();
         let mut total = 0;
         let mut err: Option<Throw> = None;
         let mut rerun = false;
         loop {
-            let pass = self.gc_pass(&providers, full, std::mem::take(&mut extra), &mut err);
+            let pass = self.gc_pass(&providers, std::mem::take(&mut extra), &mut err);
             let pass = match pass {
                 Ok(p) => p,
                 Err(e) => {
@@ -225,7 +210,6 @@ impl Vm {
     fn gc_pass(
         &mut self,
         providers: &[RootProvider],
-        full: bool,
         extra: Vec<Value>,
         err: &mut Option<Throw>,
     ) -> VmResult<PassResult> {
@@ -252,22 +236,16 @@ impl Vm {
         // The graph owns no handle: the handles taken here keep the roots
         // alive while it is used (see `graph::Unowned`), and are counted
         // in it as the pass's own.
-        // The graph and the live-object list are the collector's own
+        // The graph is the collector's own
         // bookkeeping, which php-src keeps in the nodes' headers: built and,
         // when nothing is garbage, freed outside the memory limit and the
         // peak (`php_memlimit::scratch`).
         let scanned = php_memlimit::scratch(|| {
-            let live = if full {
-                object::live_objects()
-            } else {
-                Vec::new()
-            };
             let held = Held {
                 roots,
                 refs,
                 extra,
                 self_arrays,
-                live,
             };
             let (mut g, root_nodes, self_nodes) = held.graph();
             let garbage = g.analyze();

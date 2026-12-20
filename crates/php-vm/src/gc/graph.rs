@@ -300,17 +300,6 @@ impl Graph {
         i
     }
 
-    /// Adds a live object from the object store as a candidate root; the
-    /// pass holds `o` while the graph is used.
-    pub fn add_object(&mut self, o: &Obj) {
-        if let Some(i) = self.obj_node(object::data(o).handle.get()) {
-            self.held(i);
-            return;
-        }
-        let i = self.push_obj(o, object::data(o).handle.get(), false);
-        self.held(i);
-    }
-
     /// The pass holds one handle of node `i`: counted like an edge, so
     /// that only the program's other handles are external.
     fn held(&mut self, i: u32) {
