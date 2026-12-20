@@ -42,6 +42,18 @@ impl<T> ResetCell<T> {
         self.value.try_borrow()
     }
 
+    /// [`RefCell::try_borrow_unguarded`]: a read that writes nothing, not
+    /// even the borrow flag.
+    ///
+    /// # Safety
+    /// As [`RefCell::try_borrow_unguarded`]: no mutable borrow of the cell
+    /// may start while the returned reference is in use.
+    #[inline]
+    pub unsafe fn try_borrow_unguarded(&self) -> Result<&T, BorrowError> {
+        // SAFETY: the caller's.
+        unsafe { self.value.try_borrow_unguarded() }
+    }
+
     /// [`RefCell::borrow_mut`]; the cell is no longer fresh.
     #[inline]
     #[track_caller]

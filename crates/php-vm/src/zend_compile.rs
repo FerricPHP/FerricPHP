@@ -4619,7 +4619,9 @@ impl ZendCompile {
     /// literal made a string), then [`Self::compile_global_var_by_name`].
     fn compile_global_var_var(&mut self, name: &Expr, line: u32) -> R<()> {
         let name = match self.compile_expr(name)? {
-            Znode::Const(v) => Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?)),
+            Znode::Const(v) => {
+                Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
+            }
             n => n,
         };
         self.compile_global_var_by_name(name, line)
@@ -4722,7 +4724,9 @@ impl ZendCompile {
     /// `convert_to_string`'d).
     fn compile_global_name(&mut self, index: &Expr) -> R<Znode> {
         Ok(match self.compile_expr(index)? {
-            Znode::Const(v) => Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?)),
+            Znode::Const(v) => {
+                Znode::Const(Value::Str(self.ct_to_zstr(&v).ok_or_else(|| unsup())?))
+            }
             n => n,
         })
     }
@@ -12416,9 +12420,7 @@ fn binary_op_produces_error(opcode: u8, a: &Value, b: &Value) -> bool {
         return !(opcode == op::ADD && a.ty() == ARRAY && b.ty() == ARRAY);
     }
     // The bitwise operators of two strings work on their bytes.
-    if matches!(opcode, op::BW_OR | op::BW_AND | op::BW_XOR)
-        && a.ty() == STRING
-        && b.ty() == STRING
+    if matches!(opcode, op::BW_OR | op::BW_AND | op::BW_XOR) && a.ty() == STRING && b.ty() == STRING
     {
         return false;
     }
@@ -12430,8 +12432,10 @@ fn binary_op_produces_error(opcode: u8, a: &Value, b: &Value) -> bool {
         return true;
     }
     // Casting a float or float string to an int may lose precision.
-    if matches!(opcode, op::SL | op::SR | op::BW_OR | op::BW_AND | op::BW_XOR)
-        && (!is_op_long_compatible(a) || !is_op_long_compatible(b))
+    if matches!(
+        opcode,
+        op::SL | op::SR | op::BW_OR | op::BW_AND | op::BW_XOR
+    ) && (!is_op_long_compatible(a) || !is_op_long_compatible(b))
     {
         return true;
     }
@@ -12448,8 +12452,7 @@ fn binary_op_produces_error(opcode: u8, a: &Value, b: &Value) -> bool {
         return true;
     }
     let mut lng = |v: &Value| v.to_long(&mut ctx).unwrap_or_default();
-    if opcode == op::MOD
-        && (!is_op_long_compatible(a) || !is_op_long_compatible(b) || lng(b) == 0)
+    if opcode == op::MOD && (!is_op_long_compatible(a) || !is_op_long_compatible(b) || lng(b) == 0)
     {
         // A lossy conversion, or modulo by zero.
         return true;

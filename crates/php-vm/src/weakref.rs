@@ -138,7 +138,10 @@ pub(crate) fn maps_keyed_by(handle: u32) -> Vec<Obj> {
         .try_with(|m| {
             m.try_borrow()
                 .ok()
-                .and_then(|m| m.get(&handle).map(|l| l.iter().filter_map(Weak::upgrade).collect()))
+                .and_then(|m| {
+                    m.get(&handle)
+                        .map(|l| l.iter().filter_map(Weak::upgrade).collect())
+                })
                 .unwrap_or_default()
         })
         .unwrap_or_default();
@@ -146,7 +149,9 @@ pub(crate) fn maps_keyed_by(handle: u32) -> Vec<Obj> {
         .iter()
         .filter_map(|c| {
             let st = c.try_borrow().ok()?;
-            st.index.contains_key(&handle).then(|| st.owner.as_ref()?.upgrade())?
+            st.index
+                .contains_key(&handle)
+                .then(|| st.owner.as_ref()?.upgrade())?
         })
         .collect()
 }

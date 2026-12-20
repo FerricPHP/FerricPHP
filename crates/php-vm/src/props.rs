@@ -487,7 +487,11 @@ impl Vm {
             Kind::Int(i) => s.append_long(*i),
             _ => return None,
         }
-        Some(if want { Value::Str(s.clone()) } else { Value::Null })
+        Some(if want {
+            Value::Str(s.clone())
+        } else {
+            Value::Null
+        })
     }
 
     /// Reads `$o->name`.

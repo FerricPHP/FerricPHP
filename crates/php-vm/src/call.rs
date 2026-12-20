@@ -2366,6 +2366,14 @@ fn fast_builtin_eval(name: &[u8], val: &Value) -> Option<Value> {
 /// reports nothing for it; `None` otherwise (the handler runs).
 #[inline]
 pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
+    fast_eval_with(id, val)
+}
+
+/// [`fast_eval`], inlined into its caller: with `id` a constant (the
+/// `DO_ICALL` handler of one function, `zend_icall_fe`), only that
+/// function's arm is left.
+#[inline(always)]
+pub(crate) fn fast_eval_with(id: u8, val: &Value) -> Option<Value> {
     match id {
         fe::INTVAL => crate::exec::plain_cast(crate::opcode::CastKind::Int, val),
         fe::FLOATVAL => crate::exec::plain_cast(crate::opcode::CastKind::Float, val),

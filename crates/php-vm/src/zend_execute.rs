@@ -3121,7 +3121,8 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             // (`concat_function` with `result == op1`; anything else the
             // slow path).
             let opc = (*opline).extended_value as u8;
-            let concat = opc == op::CONCAT && rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG);
+            let concat = opc == op::CONCAT
+                && rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG);
             if !DYN && (concat || matches!(opc, op::ADD | op::SUB) && rhs.ty() == ty::LONG) {
                 // (A fetched container, `$a->b->c .= ...`, is the slot its
                 // `IS_VAR` points to; a reference's value is the object.)
@@ -3179,16 +3180,17 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                         // Not a declared slot (no cache fill, or a dynamic
                         // word): an existing dynamic property's string
                         // extended in place.
-                        if let Some(r) = (*rt_constant(opline, (*opline).op2))
-                            .as_str()
-                            .and_then(|n| {
-                                Vm::dynamic_prop_concat(
-                                    data,
-                                    n,
-                                    &rhs,
-                                    (*opline).result_type != IS_UNUSED,
-                                )
-                            })
+                        if let Some(r) =
+                            (*rt_constant(opline, (*opline).op2))
+                                .as_str()
+                                .and_then(|n| {
+                                    Vm::dynamic_prop_concat(
+                                        data,
+                                        n,
+                                        &rhs,
+                                        (*opline).result_type != IS_UNUSED,
+                                    )
+                                })
                         {
                             return Ok(r);
                         }
@@ -6382,6 +6384,65 @@ unsafe fn class_of_var(zv: *mut Value) -> std::rc::Rc<crate::class::Class> {
         let p = ptr::read(zv.cast::<*const crate::class::Class>());
         std::rc::Rc::increment_strong_count(p);
         std::rc::Rc::from_raw(p)
+    }
+}
+
+/// `Z_DELREF_P` of a counted value another holder keeps (`*count > 1`),
+/// or of an uncounted one (nothing to do): `Ok`. The last holder's value
+/// is handed back for its release (`rc_dtor_func`).
+#[inline(always)]
+fn try_delref(v: Value) -> Result<(), Value> {
+    if !v.is_refcounted() {
+        std::mem::forget(v);
+        return Ok(());
+    }
+    // SAFETY: `v` is counted: its first word points at the value's header,
+    // whose first word is the count (`GC_REFCOUNT`), as
+    // `zval_ptr_dtor_nogc_counted` reads it.
+    unsafe {
+        let count = ptr::read(ptr::from_ref::<Value>(&v).cast::<*mut u32>());
+        if *count > 1 {
+            *count -= 1;
+            std::mem::forget(v);
+            return Ok(());
+        }
+    }
+    Err(v)
+}
+
+/// [`zend_fetch_class_handler`]'s common case: an object's class
+/// (`Z_CE_P(result) = Z_OBJCE_P(class_name)`), then `FREE_OP2()`, whose
+/// release of the last holder runs a destructor here. Anything else is the
+/// full handler's, tail-called on the same op.
+#[inline(always)]
+unsafe fn zend_fetch_class_fast<const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operand and result slot; a class outlives its
+    // objects (the class table holds it for the request).
+    unsafe {
+        if T2 != IS_UNUSED {
+            let p = ex_var(ex, (*opline).op2);
+            if let Some(o) = (*zval_deref(p)).as_object() {
+                let c = std::rc::Rc::as_ptr(crate::object::class_of(o));
+                ptr::write(
+                    ex_var(ex, (*opline).result),
+                    Value::indirect(c.cast_mut().cast()),
+                );
+                if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+                    if let Err(v) = try_delref(ptr::replace(p, Value::UNDEF)) {
+                        std::hint::cold_path();
+                        (*ex).opline = opline.cast();
+                        zval_ptr_dtor_nogc(v);
+                        poll_destructors(vm)?;
+                    }
+                }
+                return next(opline);
+            }
+        }
+        Ok(Flow::Tail(tc_cold::<FetchClassFull<T2>> as Handler))
     }
 }
 
@@ -11842,8 +11903,22 @@ fn run_due_destructors(vm: &mut Vm) -> VmResult<()> {
 /// The destructors of the objects a release queued, run now (C runs one
 /// when the object's count drops to zero, inside the op that released
 /// it); a destructor's throw is the op's.
+///
+/// Each kind of work polled here raises the safe-point flag as it is
+/// queued, and `resync_safe_point` keeps the flag up while any is left,
+/// so the flag's one load settles the common case.
 #[inline(always)]
 fn poll_destructors(vm: &mut Vm) -> VmResult<()> {
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        poll_destructors_due(vm)?;
+    }
+    Ok(())
+}
+
+/// [`poll_destructors`] with the safe-point flag up: whatever is queued.
+#[cold]
+#[inline(never)]
+fn poll_destructors_due(vm: &mut Vm) -> VmResult<()> {
     if crate::object::has_pending_destructors() {
         std::hint::cold_path();
         run_due_destructors(vm)?;
@@ -11876,13 +11951,25 @@ fn poll_destructors(vm: &mut Vm) -> VmResult<()> {
 
 /// `ZEND_VM_FCALL_INTERRUPT_CHECK` for a delayed `memory_limit` fatal:
 /// raised (`zend_handle_delayed_oom`) once the op that allocated is done.
+///
+/// A recorded violation raises the safe-point flag (the `php-memlimit`
+/// pending hook), as the work [`poll_destructors`] runs does.
 #[inline(always)]
 fn poll_oom(vm: &mut Vm) -> VmResult<()> {
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        poll_oom_due(vm)?;
+    }
+    Ok(())
+}
+
+/// [`poll_oom`] with the safe-point flag up.
+#[cold]
+#[inline(never)]
+fn poll_oom_due(vm: &mut Vm) -> VmResult<()> {
     if php_memlimit::is_pending() {
-        std::hint::cold_path();
         vm.raise_pending_oom()?;
     }
-    poll_destructors(vm)
+    poll_destructors_due(vm)
 }
 
 /// `ZEND_CASE`: `==` of the switch's temporary (kept: the next case
@@ -12371,14 +12458,19 @@ unsafe fn zend_pre_inc_handler<const T1: u8, const RV: bool>(
     // SAFETY: the op's operand and result slot.
     unsafe {
         let var_ptr = ex_var(ex, (*opline).op1);
-        if let Some(l) = (*var_ptr).as_int_mut() {
-            // `fast_long_increment_function` (its overflow is the helper's).
-            if let Some(n) = l.checked_add(1) {
-                *l = n;
-                if RV {
-                    ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+        // (The int tested first, as C's handler tests it: the type is not
+        // left to a switch that tries a reference first.)
+        if php_runtime::hint::expected((*var_ptr).ty() == ty::LONG) {
+            if let Some(l) = (*var_ptr).as_int_mut() {
+                // `fast_long_increment_function` (its overflow is the
+                // helper's).
+                if let Some(n) = l.checked_add(1) {
+                    *l = n;
+                    if RV {
+                        ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                    }
+                    return next(opline);
                 }
-                return next(opline);
             }
         } else if let Some(r) = (*var_ptr).as_php_ref() {
             // The helper derefs an `IS_REFERENCE` before
@@ -14210,6 +14302,26 @@ unsafe fn zend_send_var_handler<const T1: u8>(
             zval_copy(arg, varptr);
             return next(opline);
         }
+        let _ = vm;
+        // (Tail-called: the fast path keeps no frame for the slow one.)
+        Ok(Flow::Tail(tc_cold::<SendVarSlow<T1>> as Handler))
+    }
+}
+
+/// [`zend_send_var_handler`]'s undefined variable or reference.
+///
+/// # Safety
+/// As [`zend_send_var_handler`]'s.
+#[inline(always)]
+unsafe fn zend_send_var_slow_handler<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the caller's.
+    unsafe {
+        let varptr = operand::<T1>(ex, opline, (*opline).op1);
+        let arg = ex_var((*ex).call, (*opline).result);
         zend_send_var_cv_slow(vm, ex, opline, varptr, arg)
     }
 }
@@ -14647,7 +14759,7 @@ pub(crate) unsafe fn zend_icall_resolve(
                 let _ = b.direct_meta();
                 zend_icall_direct_fn
             } else if b.fast_eval_id() != crate::call::fe::NONE {
-                zend_icall_fast_eval
+                zend_icall_fe_handler(b.fast_eval_id())
             } else {
                 let meta = b.direct_meta();
                 if meta.state == 1 && meta.required == 0 && meta.max_args == 0 && meta.upto == 0 {
@@ -15531,6 +15643,100 @@ unsafe fn zend_icall_float2(
 }
 
 unsafe fn zend_icall_generic(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe { vm.zend_icall_direct_ex(b, slots, n, false) }
+}
+
+/// The `DO_ICALL` handler of the builtin with [`crate::call::fe`] id `id`:
+/// its own [`zend_icall_fe`] instance, the math functions the shared one.
+fn zend_icall_fe_handler(id: u8) -> crate::func::ZendIcallFn {
+    use crate::call::fe;
+    macro_rules! per_id {
+        ($($name:ident),* $(,)?) => {
+            match id {
+                $(fe::$name => zend_icall_fe::<{ fe::$name }>,)*
+                _ => zend_icall_fast_eval,
+            }
+        };
+    }
+    per_id!(
+        IS_INT,
+        IS_STRING,
+        IS_ARRAY,
+        IS_BOOL,
+        IS_NULL,
+        IS_FLOAT,
+        IS_OBJECT,
+        IS_RESOURCE,
+        IS_SCALAR,
+        IS_NUMERIC,
+        STRLEN,
+        COUNT,
+        ABS,
+        ORD,
+        CHR,
+        IS_ITERABLE,
+        IS_COUNTABLE,
+        GETTYPE,
+        GET_CLASS,
+        SPL_OBJECT_ID,
+        ARRAY_IS_LIST,
+        INTVAL,
+        FLOATVAL,
+        BOOLVAL,
+        CURRENT,
+        KEY,
+        ARRAY_KEYS,
+        ARRAY_VALUES,
+        ARRAY_KEY_FIRST,
+        ARRAY_KEY_LAST,
+    )
+}
+
+/// [`zend_icall_fast_eval`] for the one function whose
+/// [`crate::call::fe`] id is `ID`: the id neither looked up nor matched
+/// per call.
+unsafe fn zend_icall_fe<const ID: u8>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if php_runtime::hint::expected(n == 1) {
+            let arg_deref = zval_deref(slots);
+            if let Some(res) = crate::call::fast_eval_with(ID, &*arg_deref) {
+                Vm::free_icall_slots(slots, 1);
+                if php_runtime::hint::expected(!crate::interrupt::safe_point_due()) {
+                    return Some(Ok(res));
+                }
+                return icall_finish_due(vm, res);
+            }
+        }
+        zend_icall_declined(vm, b, slots, n)
+    }
+}
+
+/// [`icall_finish`] with the safe point due, out of line (a fast handler
+/// keeps nothing live across it).
+#[cold]
+#[inline(never)]
+fn icall_finish_due(vm: &mut Vm, res: Value) -> Option<VmResult<Value>> {
+    Some(vm.check_interrupt().map(|()| res))
+}
+
+/// The general handler of a call a fast handler did not take, out of line.
+///
+/// # Safety
+/// As [`zend_icall_generic`]'s.
+#[inline(never)]
+unsafe fn zend_icall_declined(
     vm: &mut Vm,
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
@@ -17381,38 +17587,83 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
     unsafe {
         let call = (*ex).call;
         let fbc: &InternalFunction = &*(*call).func.cast::<InternalFunction>();
+        if (*call).call_info()
+            & (crate::vm_stack::call_info::MAY_HAVE_UNDEF
+                | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
+            != 0
+            || vm.observer.enabled
+            || fbc.builtin.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
+                != 0
+        {
+            return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
+        }
         (*ex).opline = opline.cast();
         (*ex).call = (*call).prev_execute_data;
         (*call).prev_execute_data = ex;
         vm.current_execute_data = call;
         let n = (*call).num_args() as usize;
-        if (*call).call_info()
-            & (crate::vm_stack::call_info::MAY_HAVE_UNDEF
-                | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
-            == 0
-            && !vm.observer.enabled
-            && fbc.builtin.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
-                == 0
-        {
-            let handler = fbc.builtin.zend_handler.get();
-            if let Some(r) = handler(vm, &fbc.builtin, ExecuteData::var_num(call, 0), n) {
-                vm.current_execute_data = ex;
-                (*vm.vm_stack).free_call_frame(call);
-                let r = if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+        let handler = fbc.builtin.zend_handler.get();
+        let Some(r) = handler(vm, &fbc.builtin, ExecuteData::var_num(call, 0), n) else {
+            // The handler declined, having changed nothing: the call made
+            // pending again, for the general call to make.
+            (*call).prev_execute_data = (*ex).call;
+            (*ex).call = call;
+            vm.current_execute_data = ex;
+            return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
+        };
+        vm.current_execute_data = ex;
+        (*vm.vm_stack).free_call_frame(call);
+        match r {
+            Ok(v) if php_runtime::hint::expected(!crate::object::has_pending_destructors()) => {
+                icall_store_result(ex, opline, v);
+            }
+            r => {
+                // A destructor the call queued runs inside it, as C's
+                // synchronous release runs it: before the result is stored.
+                std::hint::cold_path();
+                let r = if crate::object::has_pending_destructors() {
                     icall_run_pending_destructors(vm, r)
                 } else {
                     r
                 };
-                let v = r?;
-                if (*opline).result_type != IS_UNUSED {
-                    ptr::write(ex_var(ex, (*opline).result), v);
-                } else {
-                    drop(v);
-                }
-                poll_oom(vm)?;
-                return next(opline);
+                icall_store_result(ex, opline, r?);
             }
         }
+        poll_oom(vm)?;
+        next(opline)
+    }
+}
+
+/// The result of `ZEND_DO_ICALL` stored, or released if unused
+/// (`zval_ptr_dtor(ret)`).
+///
+/// # Safety
+/// `opline` is an op of frame `ex`.
+#[inline(always)]
+unsafe fn icall_store_result(ex: *mut ExecuteData, opline: *const ZendOp, v: Value) {
+    // SAFETY: the caller's.
+    unsafe {
+        if (*opline).result_type != IS_UNUSED {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        } else {
+            drop(v);
+        }
+    }
+}
+
+/// `ZEND_DO_ICALL` made by the general call ([`zend_do_icall_slow`]): the
+/// pending call made `EG(current_execute_data)` first.
+///
+/// # Safety
+/// As [`zend_do_icall_handler`]'s.
+unsafe fn zend_do_icall_general(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+    // SAFETY: the caller's.
+    unsafe {
+        let call = (*ex).call;
+        (*ex).opline = opline.cast();
+        (*ex).call = (*call).prev_execute_data;
+        (*call).prev_execute_data = ex;
+        vm.current_execute_data = call;
         zend_do_icall_slow(vm, ex, call, opline)
     }
 }
@@ -17746,6 +17997,33 @@ const ZEND_FETCH_LOCAL: u32 = 1 << 2;
 /// `ZEND_FETCH_GLOBAL_LOCK`: `global $$name`'s fetch of the global, its
 /// name operand left to the next op.
 const ZEND_FETCH_GLOBAL_LOCK: u32 = 1 << 3;
+
+/// [`zend_fetch_var_handler`]'s common case, which nothing in it can make
+/// fail: a literal name (`$GLOBALS['v']`, `$_GET`) found in
+/// `EG(symbol_table)`, its value copied dereferenced (`ZVAL_COPY_DEREF`).
+/// Anything else is the full handler's, tail-called on the same op.
+#[inline(always)]
+unsafe fn zend_fetch_var_fast<const IS: bool>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's literal and result slot; an `IS_INDIRECT` entry of
+    // the global table points to a live slot of the attached main frame.
+    unsafe {
+        if (*opline).op1_type == IS_CONST
+            && (*opline).extended_value & (ZEND_FETCH_GLOBAL | ZEND_FETCH_GLOBAL_LOCK) != 0
+        {
+            if let Some(name) = (*rt_constant(opline, (*opline).op1)).as_str() {
+                if let Some(p) = vm.globals.find_ind(name) {
+                    ptr::write(ex_var(ex, (*opline).result), (*p).deref());
+                    return next(opline);
+                }
+            }
+        }
+        Ok(Flow::Tail(tc_cold::<FetchVarFull<IS>> as Handler))
+    }
+}
 
 /// `ZEND_FETCH_R`/`ZEND_FETCH_IS` (`IS`) of a global variable
 /// (`zend_fetch_var_address_helper` with `ZEND_FETCH_GLOBAL`): the name
@@ -19533,6 +19811,14 @@ impl<const T1: u8> OpBody for SendVar<T1> {
         unsafe { zend_send_var_handler::<T1>(vm, ex, opline) }
     }
 }
+struct SendVarSlow<const T1: u8>;
+impl<const T1: u8> OpBody for SendVarSlow<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_send_var_slow_handler::<T1>(vm, ex, opline) }
+    }
+}
 struct DoUcall<const OBS: bool>;
 impl<const OBS: bool> OpBody for DoUcall<OBS> {
     #[inline(always)]
@@ -19547,6 +19833,14 @@ impl OpBody for DoIcall {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_do_icall_handler(vm, ex, opline) }
+    }
+}
+struct DoIcallSlow;
+impl OpBody for DoIcallSlow {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_do_icall_general(vm, ex, opline) }
     }
 }
 struct FramelessIcall<const N: u8>;
@@ -21700,6 +21994,14 @@ impl<const T2: u8> OpBody for FetchClass<T2> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
+        unsafe { zend_fetch_class_fast::<T2>(vm, ex, opline) }
+    }
+}
+struct FetchClassFull<const T2: u8>;
+impl<const T2: u8> OpBody for FetchClassFull<T2> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
         unsafe { zend_fetch_class_handler::<T2>(vm, ex, opline) }
     }
 }
@@ -22008,11 +22310,11 @@ impl<const T1: u8> OpBody for FetchClassConstantScope<T1> {
                     .cast::<usize>();
                 if *cache == ce_ptr {
                     let cc = &*(*cache.add(1) as *const crate::class::ClassConst);
-                    if let Ok(b) = cc.value.try_borrow() {
-                        if let Some(v) = b.as_ref() {
-                            zval_copy(ex_var(ex, (*opline).result), v);
-                            return next(opline);
-                        }
+                    // (Unguarded: the copy below is the borrow's only use,
+                    // and it runs no code that could write the constant.)
+                    if let Ok(Some(v)) = cc.value.try_borrow_unguarded() {
+                        zval_copy(ex_var(ex, (*opline).result), v);
+                        return next(opline);
                     }
                 }
             }
@@ -22335,6 +22637,14 @@ impl OpBody for DiscardException {
 }
 struct FetchVar<const IS: bool>;
 impl<const IS: bool> OpBody for FetchVar<IS> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_fetch_var_fast::<IS>(vm, ex, opline) }
+    }
+}
+struct FetchVarFull<const IS: bool>;
+impl<const IS: bool> OpBody for FetchVarFull<IS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.

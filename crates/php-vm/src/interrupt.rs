@@ -352,6 +352,7 @@ pub(crate) fn resync_safe_point() {
                 || INTERRUPT.load(Ordering::Acquire)
                 || php_memlimit::is_pending()
                 || TRACE_FATAL.with(Cell::get)
+                || RELEASE_PENDING.with(Cell::get)
         });
     }
     #[cfg(feature = "zts")]
@@ -363,6 +364,7 @@ pub(crate) fn resync_safe_point() {
                 || THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Acquire))
                 || php_memlimit::is_pending()
                 || TRACE_FATAL.with(Cell::get)
+                || RELEASE_PENDING.with(Cell::get)
             {
                 d.store(true, Ordering::Release);
             }

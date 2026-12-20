@@ -653,6 +653,7 @@ mod php_vm_tests {
     mod empty_magic_guard;
     mod error_diagnostics;
     mod error_include_args;
+    mod fast_path_fallbacks;
     mod fiber_traces;
     mod frame_reuse;
     mod frameless_calls;
