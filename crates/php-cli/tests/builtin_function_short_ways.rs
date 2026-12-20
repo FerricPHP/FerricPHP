@@ -978,3 +978,273 @@ int(2993)
 "#####
     );
 }
+
+/// `min()`/`max()` over int, float, string, NAN and mixed sets, the variadic form keeping the first of equal values.
+#[test]
+fn min_max_ties_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f() {
+    $sets = [[1, 5, 3], [5, 5], [-1, -1, -2], [PHP_INT_MIN, PHP_INT_MAX, 0], [3, 3.0], [3.0, 3], [2, "10"], ["10", 2], [1, 2.5, 2], [1, NAN], [NAN, 1], [1, null], [0, false], [1, true], [[1], 2], [7, 7, 7, 7, 7, 8, 1, 9, -9]];
+    foreach ($sets as $s) { var_dump(max(...$s), min(...$s)); }
+    $a = 4; $b = 9; $r = &$a; var_dump(max($a, $b), min($r, $b), max($a, 1), min(2, 3));
+    try { max(1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    var_dump(max([3, 8, 1]), min([3, 8, 1]));
+    $t = 0; for ($i = 0; $i < 4000; $i++) { $t += max($i, 2000, $i % 7) - min($i, 1000) + max(-$i, -5); } var_dump($t);
+}
+f();
+"#####),
+        r#####"int(5)
+int(1)
+int(5)
+int(5)
+int(-1)
+int(-2)
+int(9223372036854775807)
+int(-9223372036854775808)
+int(3)
+int(3)
+float(3)
+float(3)
+string(2) "10"
+int(2)
+string(2) "10"
+int(2)
+float(2.5)
+int(1)
+int(1)
+int(1)
+float(NAN)
+float(NAN)
+int(1)
+NULL
+int(0)
+int(0)
+int(1)
+int(1)
+array(1) {
+  [0]=>
+  int(1)
+}
+int(2)
+int(9)
+int(-9)
+int(9)
+int(4)
+int(4)
+int(2)
+max(): Argument #1 ($value) must be of type array, int given
+int(8)
+int(1)
+int(6479515)
+"#####
+    );
+}
+
+/// The two-argument frameless form of `min()`/`max()` (ties give the second value) against every other way of calling them (the first).
+#[test]
+fn min_max_call_forms_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+namespace N { function t() { var_dump(min(3, 3.0), \min(3, 3.0), max(0, false)); } }
+namespace {
+var_dump(min(3, 3.0), max(3, 3.0), min(0, false), max(1, true), min(...[3, 3.0]), call_user_func('min', 3, 3.0), call_user_func_array('max', [1, true]));
+$f = 'min'; var_dump($f(3, 3.0)); var_dump(array_map('min', [3], [3.0]));
+N\t();
+}
+"#####),
+        r#####"float(3)
+int(3)
+bool(false)
+int(1)
+int(3)
+int(3)
+int(1)
+int(3)
+array(1) {
+  [0]=>
+  int(3)
+}
+float(3)
+float(3)
+int(0)
+"#####
+    );
+}
+
+/// A frameless call that is an argument of a callee unknown at compile time (a namespaced or dynamic call, a method): compiled to the frameless form as C does, its result sent as a value (a by-reference parameter throws) or, through `ZEND_JMP_FRAMELESS`, as a variable (a notice).
+#[test]
+fn frameless_calls_as_unknown_callee_args_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+namespace N {
+    function h(&$x) { var_dump($x); }
+    function t($a) {
+        var_dump(min($a, 3.0), \min($a, 3.0), max($a, 3.0), \max(0, false), min($a, 3.0, 5));
+        echo strlen(min("ab", "abc")), " ", \strlen(\max("ab", "abc")), "\n";
+        $f = 'N\h';
+        try { $f(min($a, 3.0)); } catch (\Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+        try { h(min($a, 3.0)); } catch (\Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+        var_dump(in_array($a, [1, 2, 3]), \str_contains("abc", "b"), \substr("abcdef", 1, 2));
+        var_dump(array_map(fn($x) => max($x, 3.0), [3, 4]));
+    }
+    t(3);
+}
+namespace M {
+    function min($a, $b) { return "M\\min"; }
+    function t($a) { var_dump(min($a, 3.0), \min($a, 3.0)); }
+    t(3);
+}
+namespace {
+    function g($x) { var_dump($x); }
+    function h2(&$x) { var_dump($x); }
+    $a = 3; $g = 'g'; $g(min($a, 3.0)); $g(max($a, 3.0));
+    $h = 'h2';
+    try { $h(min($a, 3.0)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { $h(strlen("x")); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    $o = new class { function m($x) { var_dump($x); } function r(&$x) { var_dump($x); } };
+    $o->m(min($a, 3.0)); $m = 'm'; $o->$m(max($a, 3.0));
+    try { $o->r(min($a, 3.0)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    echo strlen(min("ab", "abc")), "\n";
+    var_dump(min(...[3, 3.0]), call_user_func('min', 3, 3.0), call_user_func_array('max', [1, true]), array_map('min', [3], [3.0]));
+}
+"#####),
+        r#####"float(3)
+float(3)
+int(3)
+int(0)
+int(3)
+2 3
+
+Notice: Only variables should be passed by reference in Standard input code on line 8
+float(3)
+
+Notice: Only variables should be passed by reference in Standard input code on line 9
+float(3)
+bool(true)
+bool(true)
+string(2) "bc"
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+string(5) "M\min"
+float(3)
+float(3)
+int(3)
+Error: h2(): Argument #1 ($x) could not be passed by reference
+Error: h2(): Argument #1 ($x) could not be passed by reference
+float(3)
+int(3)
+Error: class@anonymous(): Argument #1 ($x) could not be passed by reference
+2
+int(3)
+int(3)
+int(1)
+array(1) {
+  [0]=>
+  int(3)
+}
+"#####
+    );
+}
+
+/// The by-reference error and warning name an anonymous class's method as C does, cut at the NUL byte of the class name.
+#[test]
+fn by_ref_messages_of_anonymous_methods_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+$o = new class { function r(&$x) { var_dump($x); } static function s(&$x) {} };
+try { $o->r(1); } catch (Error $e) { echo bin2hex($e->getMessage()), "\n"; }
+$c = get_class($o);
+try { $c::s(1); } catch (Error $e) { echo bin2hex($e->getMessage()), "\n"; }
+call_user_func([$o, 'r'], 1);
+call_user_func_array([$o, 'r'], [2]);
+try { $o->zz(); } catch (Error $e) { echo bin2hex($e->getMessage()), "\n"; }
+"#####),
+        r#####"636c61737340616e6f6e796d6f757328293a20417267756d656e74202331202824782920636f756c64206e6f7420626520706173736564206279207265666572656e6365
+636c61737340616e6f6e796d6f757328293a20417267756d656e74202331202824782920636f756c64206e6f7420626520706173736564206279207265666572656e6365
+
+Warning: class@anonymous::r(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 6
+int(1)
+
+Warning: class@anonymous::r(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 7
+int(2)
+43616c6c20746f20756e646566696e6564206d6574686f6420636c61737340616e6f6e796d6f75733a3a7a7a2829
+"#####
+    );
+}
+
+/// A frameless function's call written through: no frameless form for a
+/// reference assignment (`$x = &min(...)`, a notice at run time), the
+/// frameless form for `return` and `yield` by reference (as C compiles them).
+#[test]
+fn frameless_calls_in_write_context_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+namespace N {
+    function t($a) {
+        $x = &min($a, 3.0); var_dump($x);
+        $y = &\max($a, 3.0); var_dump($y);
+        foreach (array_slice([1, 2], 0) as &$v) { $v++; } unset($v);
+        [&$p] = array_values([7]); var_dump($p);
+    }
+    function &rn($a) { return min($a, 3.0); }
+    function &gn($a) { yield max($a, 3.0); yield \min($a, 3.0); }
+    t(3);
+    $w = &rn(3); var_dump($w);
+    foreach (gn(3) as &$v) { var_dump($v); }
+}
+namespace {
+    function &r($a) { return min($a, 3.0); }
+    function t2($a) {
+        $x = &min($a, 3.0); var_dump($x);
+        $z = &in_array($a, [1, 3]); var_dump($z);
+        $w = &r($a); var_dump($w);
+        $g = 'printf'; $g("%s\n", max($a, 3.0));
+    }
+    function &g2($a) { yield min($a, 3.0); }
+    t2(3);
+    foreach (g2(3) as &$v) { var_dump($v); }
+    $o = new stdClass; $a = 3; $o->p = &max($a, 3.0); var_dump($o->p);
+}
+"#####),
+        r#####"
+Notice: Only variables should be assigned by reference in Standard input code on line 4
+int(3)
+
+Notice: Only variables should be assigned by reference in Standard input code on line 5
+int(3)
+
+Notice: Attempting to set reference to non referenceable value in Standard input code on line 7
+int(7)
+
+Notice: Only variable references should be returned by reference in Standard input code on line 9
+float(3)
+
+Notice: Only variable references should be yielded by reference in Standard input code on line 10
+int(3)
+
+Notice: Only variable references should be yielded by reference in Standard input code on line 10
+float(3)
+
+Notice: Only variables should be assigned by reference in Standard input code on line 18
+int(3)
+
+Notice: Only variables should be assigned by reference in Standard input code on line 19
+bool(true)
+
+Notice: Only variable references should be returned by reference in Standard input code on line 16
+float(3)
+3
+
+Notice: Only variable references should be yielded by reference in Standard input code on line 23
+float(3)
+
+Notice: Only variables should be assigned by reference in Standard input code on line 26
+int(3)
+"#####
+    );
+}

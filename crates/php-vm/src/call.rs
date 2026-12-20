@@ -124,6 +124,21 @@ impl Vm {
         crate::builtins::dump::sent_string_refcount(self, s, own + protocol_copy)
     }
 
+    /// Whether the running builtin call `args` is the frameless form
+    /// (`ZEND_FRAMELESS_ICALL_*`'s fallback to the handler) rather than a
+    /// call through a frame: `min`/`max` of two arguments differ between the
+    /// two on ties.
+    #[must_use]
+    pub fn in_frameless_icall(&self, args: &crate::func::Args) -> bool {
+        let (b, depth, _, _) = self.zend_bare_icall;
+        !b.is_null()
+            && depth == self.frames.len()
+            && args
+                .func
+                .as_ref()
+                .is_some_and(|f| std::ptr::eq(Rc::as_ptr(f), b))
+    }
+
     pub(crate) fn zend_init_dynamic_call(&mut self, callee: &Value) -> VmResult<PendingCall> {
         let callee = callee.deref();
         if let Some(o) = callee.as_object() {
@@ -3812,10 +3827,10 @@ impl Vm {
                                     } else {
                                         self.func_display(&call.func, call.scope.as_ref())
                                     };
-                                    self.warning(&format!(
+                                    self.warning(&crate::zend_execute::by_ref_message(&format!(
                                         "{fname}(): Argument #{}{pname} must be passed by reference, value given",
                                         i + 1
-                                    ))?;
+                                    )))?;
                                 }
                                 let v = std::mem::take(&mut call.args[i]);
                                 call.args[i] = Value::Reference(PhpRef::new(v));
@@ -3910,9 +3925,9 @@ impl Vm {
                         } else {
                             self.func_display(&call.func, call.scope.as_ref())
                         };
-                        self.warning(&format!(
+                        self.warning(&crate::zend_execute::by_ref_message(&format!(
                             "{fname}(): Argument #{}{pname} must be passed by reference, value given", i + 1
-                        ))?;
+                        )))?;
                         *value = Value::Reference(PhpRef::new(std::mem::take(value)));
                     }
                 } else {
@@ -3932,10 +3947,10 @@ impl Vm {
                         } else {
                             self.func_display(&call.func, call.scope.as_ref())
                         };
-                        self.warning(&format!(
+                        self.warning(&crate::zend_execute::by_ref_message(&format!(
                             "{fname}(): Argument #{} must be passed by reference, value given",
                             call.func.params().len()
-                        ))?;
+                        )))?;
                         *value = Value::Reference(PhpRef::new(std::mem::take(value)));
                     }
                 } else {

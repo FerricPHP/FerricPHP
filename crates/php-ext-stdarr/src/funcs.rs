@@ -239,9 +239,9 @@ pub fn array_product(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 pub fn min(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    // Two arguments (`ZEND_FRAMELESS_ICALL_2`'s form) are compared in
-    // place, without collecting them into a vector.
-    let r = if a.values.len() == 2 {
+    // `ZEND_FRAMELESS_ICALL_2`'s form compares its two arguments in place
+    // (ties give the second); every other call keeps the first of equal values.
+    let r = if a.values.len() == 2 && vm.in_frameless_icall(a) {
         sa::basic::min2(vm, &a.at_ref(0), &a.at_ref(1))
     } else if a.values.iter().any(Value::is_reference) {
         sa::basic::min(vm, &rest(a, 0))
@@ -253,9 +253,9 @@ pub fn min(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 pub fn max(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    // Two arguments (`ZEND_FRAMELESS_ICALL_2`'s form) are compared in
-    // place, without collecting them into a vector.
-    let r = if a.values.len() == 2 {
+    // `ZEND_FRAMELESS_ICALL_2`'s form compares its two arguments in place
+    // (ties give the second); every other call keeps the first of equal values.
+    let r = if a.values.len() == 2 && vm.in_frameless_icall(a) {
         sa::basic::max2(vm, &a.at_ref(0), &a.at_ref(1))
     } else if a.values.iter().any(Value::is_reference) {
         sa::basic::max(vm, &rest(a, 0))

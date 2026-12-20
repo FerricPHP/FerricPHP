@@ -7608,7 +7608,7 @@ unsafe fn zend_send_user_handler<const T1: u8>(
                 "could not be passed by reference",
                 "must be passed by reference, value given",
             );
-            if let Err(t) = vm.warning(&m) {
+            if let Err(t) = vm.warning(&by_ref_message(&m)) {
                 free_op::<T1>(p);
                 ptr::write(ex_var(call, (*opline).result), Value::UNDEF);
                 return Err(t);
@@ -8450,6 +8450,30 @@ fn func_display_of_op_array(vm: &Vm, oa: &OpArray) -> String {
     }
 }
 
+/// The "could not be passed by reference" error and the "must be passed by
+/// reference, value given" warning as C prints them for a function whose
+/// name holds a NUL byte (an anonymous class's method):
+/// `zend_cannot_pass_by_reference` formats the whole name with `%pS`, which
+/// stops at the NUL (`class@anonymous()`), and `zend_param_must_be_ref` the
+/// class name with `%s` before `::` and the method's name
+/// (`class@anonymous::r()`).
+pub(crate) fn by_ref_message(msg: &str) -> std::borrow::Cow<'_, str> {
+    let (Some(nul), Some(end)) = (msg.find('\0'), msg.find("(): Argument #")) else {
+        return std::borrow::Cow::Borrowed(msg);
+    };
+    if end < nul {
+        return std::borrow::Cow::Borrowed(msg);
+    }
+    let (head, tail) = (&msg[..nul], &msg[end..]);
+    let method = msg[nul..end]
+        .rsplit_once("::")
+        .filter(|_| msg.contains("must be passed by reference"));
+    std::borrow::Cow::Owned(match method {
+        Some((_, m)) => format!("{head}::{m}{tail}"),
+        None => format!("{head}{tail}"),
+    })
+}
+
 /// `ARG_SHOULD_BE_SENT_BY_REF(EX(call)->func, arg_num)` (1-based), and,
 /// when it must be (`ARG_MUST_BE_SENT_BY_REF`: not `PREFER_REF`), the error
 /// `zend_cannot_pass_by_reference` raises for it.
@@ -8582,7 +8606,7 @@ unsafe fn zend_send_val_ex_handler<const T1: u8>(
             free_op::<T1>(operand::<T1>(ex, opline, (*opline).op1));
             // The slot left undefined, as C leaves it.
             ptr::write(ex_var((*ex).call, (*opline).result), Value::UNDEF);
-            return Err(vm.throw_error("Error", &msg.unwrap_or_default()));
+            return Err(vm.throw_error("Error", &by_ref_message(&msg.unwrap_or_default())));
         }
         zend_send_val_handler::<T1>(vm, ex, opline)
     }
@@ -14231,6 +14255,8 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_pop" => zend_icall_array_pop,
         b"array_shift" => zend_icall_array_shift,
         b"array_push" => zend_icall_array_push,
+        b"max" => zend_icall_minmax::<true>,
+        b"min" => zend_icall_minmax::<false>,
         b"array_unshift" => zend_icall_array_unshift,
         b"array_splice" => zend_icall_array_splice,
         b"next" | b"prev" | b"reset" | b"end" => zend_icall_array_ptr,
@@ -16853,6 +16879,41 @@ unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
                         g.mt_rand_common(min, max)
                     };
                     return Some(vm.check_interrupt().map(|()| Value::Int(v)));
+                }
+            }
+        }
+        vm.zend_icall_direct_ex(b, slots, n, false)
+    }
+}
+
+/// `max()` (`MAX`) / `min()` of two or more plain integers: C's
+/// `IS_LONG` loop (`ext/standard/math.c`), the first of equal values
+/// kept. Any other argument takes the function's own way.
+unsafe fn zend_icall_minmax<const MAX: bool>(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+) -> Option<VmResult<Value>> {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n >= 2 {
+            let args = std::slice::from_raw_parts(slots.cast_const(), n);
+            if let Some(php_runtime::Kind::Int(&first)) = args.first().map(Value::kind) {
+                let mut best = first;
+                let mut all_int = true;
+                for v in &args[1..] {
+                    let php_runtime::Kind::Int(&x) = v.kind() else {
+                        all_int = false;
+                        break;
+                    };
+                    if (MAX && x > best) || (!MAX && x < best) {
+                        best = x;
+                    }
+                }
+                if all_int {
+                    Vm::free_icall_slots(slots, n);
+                    return Some(icall_finish(vm, Value::Int(best)));
                 }
             }
         }
@@ -25853,9 +25914,9 @@ unsafe fn call_named_args(
                             format!(" (${})", p.name)
                         };
                         let fname = func_display_of_op_array(vm, oa);
-                        vm.warning(&format!(
+                        vm.warning(&by_ref_message(&format!(
                             "{fname}(): Argument #{arg_num}{pname} must be passed by reference, value given"
-                        ))?;
+                        )))?;
                     }
                     Value::Reference(php_runtime::PhpRef::new(v))
                 }
@@ -28029,7 +28090,7 @@ unsafe fn zend_send_named_handler(
                     if (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 {
                         drop(ptr::replace(op1, Value::UNDEF));
                     }
-                    return Err(vm.throw_error("Error", &msg.unwrap_or_default()));
+                    return Err(vm.throw_error("Error", &by_ref_message(&msg.unwrap_or_default())));
                 }
                 if (*opline).op1_type == IS_CONST {
                     (*op1).clone()
@@ -28739,7 +28800,7 @@ unsafe fn send_array_slice(
                             "could not be passed by reference",
                             "must be passed by reference, value given",
                         );
-                        vm.warning(&m)?;
+                        vm.warning(&by_ref_message(&m))?;
                         Value::Reference(php_runtime::PhpRef::new(v.clone()))
                     } else {
                         v.clone()
@@ -28905,7 +28966,7 @@ unsafe fn zend_send_array_handler(
                             "could not be passed by reference",
                             "must be passed by reference, value given",
                         );
-                        vm.warning(&m)?;
+                        vm.warning(&by_ref_message(&m))?;
                         Value::Reference(php_runtime::PhpRef::new(v.clone()))
                     } else {
                         v.clone()
