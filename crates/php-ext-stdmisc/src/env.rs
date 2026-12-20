@@ -203,14 +203,9 @@ fn gettimeofday(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if as_float {
         return Ok(system::gettimeofday(true, |_| (0, false)));
     }
-    let now = system::microtime(true);
-    #[allow(clippy::cast_possible_truncation)]
-    let ts = match now.into_owned() {
-        Owned::Float(f) => f as i64,
-        _ => 0,
-    };
-    let (off, dst) = tz_offset(vm, ts)?;
-    Ok(system::gettimeofday(false, |_| (off, dst)))
+    let (sec, usec) = php_stdmisc::sys::gettimeofday();
+    let (off, dst) = tz_offset(vm, sec)?;
+    Ok(system::timeofday_array(sec, usec, off, dst))
 }
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature
