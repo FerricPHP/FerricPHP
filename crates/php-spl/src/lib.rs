@@ -68,6 +68,12 @@ pub enum QuickRead {
     /// `ArrayObject::count()` / `ArrayIterator::count()` over an array of
     /// its own.
     ArrayCount,
+    /// `ArrayIterator::current()` at an iterator already attached.
+    ArrayCurrent,
+    /// `ArrayIterator::key()` likewise.
+    ArrayKey,
+    /// `ArrayIterator::valid()` likewise.
+    ArrayValid,
 }
 
 /// The [`QuickRead`] of method `method` (as declared) of SPL class
@@ -75,6 +81,9 @@ pub enum QuickRead {
 #[must_use]
 pub fn quick_reader(class: &str, method: &str) -> Option<QuickRead> {
     match (class, method) {
+        ("ArrayIterator", "current") => Some(QuickRead::ArrayCurrent),
+        ("ArrayIterator", "key") => Some(QuickRead::ArrayKey),
+        ("ArrayIterator", "valid") => Some(QuickRead::ArrayValid),
         ("SplDoublyLinkedList", "top") => Some(QuickRead::ListTop),
         ("SplDoublyLinkedList", "bottom") => Some(QuickRead::ListBottom),
         ("SplDoublyLinkedList", "count") => Some(QuickRead::ListCount),
@@ -98,6 +107,13 @@ pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
         QuickRead::FixedSize => fixedarray::quick_size(st),
         QuickRead::StorageCount => observer::quick_count(st),
         QuickRead::ArrayCount => array::quick_count(st),
+        QuickRead::ArrayCurrent => {
+            array::quick_at(st, |ht, p| ht.at(p).map_or(Value::Null, |(_, v)| v.deref()))
+        }
+        QuickRead::ArrayKey => array::quick_at(st, |ht, p| {
+            ht.at(p).map_or(Value::Null, |(k, _)| k.to_value())
+        }),
+        QuickRead::ArrayValid => array::quick_at(st, |ht, p| Value::Bool(ht.at(p).is_some())),
     }
 }
 
@@ -265,7 +281,12 @@ mod tests {
             quick_reader("ArrayIterator", "count"),
             Some(QuickRead::ArrayCount)
         );
-        assert_eq!(quick_reader("ArrayIterator", "current"), None);
+        assert_eq!(
+            quick_reader("ArrayIterator", "current"),
+            Some(QuickRead::ArrayCurrent)
+        );
+        assert_eq!(quick_reader("ArrayIterator", "next"), None);
+        assert_eq!(quick_reader("ArrayObject", "current"), None);
         assert_eq!(quick_reader("SplHeap", "top"), None);
         assert_eq!(quick_reader("SplDoublyLinkedList", "pop"), None);
     }
