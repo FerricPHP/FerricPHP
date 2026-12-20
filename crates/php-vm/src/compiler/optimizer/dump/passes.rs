@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/Optimizer/dfa_pass.c, Zend/Optimizer/compact_vars.c, Zend/Optimizer/optimize_temp_vars_5.c, Zend/zend_opcode.c. Similarity metric to original: 2%
+//   dfa_pass.c: Copyright © The PHP Group and Contributors. Authors: Dmitry Stogov <dmitry@php.net>
+//   compact_vars.c: Copyright © The PHP Group and Contributors. Authors: Nikita Popov <nikic@php.net>
+//   optimize_temp_vars_5.c: Copyright © The PHP Group and Contributors. Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Stanislav Malyshev <stas@zend.com>, Dmitry Stogov <dmitry@php.net>
+//   zend_opcode.c: Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors. Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The passes php-src runs after its optimizer's main work, applied to the
 //! lowered oplines: the variable contractions of the DFA pass
 //! (`zend_dfa_optimize_op_array`, `Zend/Optimizer/dfa_pass.c`) on top of a

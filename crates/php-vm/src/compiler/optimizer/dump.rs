@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/Optimizer/zend_dump.c, Zend/Optimizer/zend_optimizer.c. Similarity metric to original: 20%
+//   zend_dump.c: Copyright © The PHP Group and Contributors. Authors: Dmitry Stogov <dmitry@php.net>
+//   zend_optimizer.c: Copyright © The PHP Group and Contributors. Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Stanislav Malyshev <stas@zend.com>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Opcode array disassembler in `zend_dump.c` style.
 //!
 //! `opcache.opt_debug_level` with `ZEND_DUMP_AFTER_OPTIMIZER` (`0x20000`)
