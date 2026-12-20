@@ -345,8 +345,25 @@ enum StubText {
 /// reads `ZEND_CALL_ARG(call, 1..=n)` straight from `ExecuteData` (`slots`)
 /// without constructing `Args` or cloning `Rc<Builtin>`. Returns `Some(res)`
 /// after releasing `slots[0..n]`, or `None` to fall back to `zend_do_icall_slow`.
+///
+/// C's `zif_*(execute_data, return_value)`: the arguments (`slots`, `n`)
+/// and the slot the result goes to (`ret`); the answer one byte, in a
+/// register ([`IcallRet`]).
 pub(crate) type ZendIcallFn =
-    unsafe fn(&mut crate::vm::Vm, &Rc<Builtin>, *mut Value, usize) -> Option<VmResult<Value>>;
+    unsafe fn(&mut crate::vm::Vm, &Rc<Builtin>, *mut Value, usize, *mut Value) -> IcallRet;
+
+/// What a [`ZendIcallFn`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum IcallRet {
+    /// Declined: arguments and `ret` untouched; the generic protocol runs.
+    Declined,
+    /// The result written to `ret`, the arguments released.
+    Done,
+    /// Thrown (`EG(exception)`): the throw in `Vm::icall_thrown`, the
+    /// arguments released, `ret` not written.
+    Threw,
+}
 
 /// Compact inline copy of a [`Builtin`]'s direct-call metadata, populated once
 /// on first [`Vm::zend_icall_direct_ex`] / [`zend_icall_resolve`] so every

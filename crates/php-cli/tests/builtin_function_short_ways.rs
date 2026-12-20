@@ -5719,3 +5719,112 @@ int(1000)
 "#####
     );
 }
+
+#[test]
+fn builtin_call_protocol_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "dtor {$this->n}\n"; } }
+// unused results of native and legacy entries
+abs(-3); strlen("abc"); sqrt(4); strcmp("a", "b"); max(1, 2); array_values([1, 2]); time();
+// unused refcounted results
+array_values([new D(1)]); echo "after 1\n";
+array_reverse([new D(2), new D(3)]); echo "after 2-3\n";
+var_dump(abs(-7), abs(-2.5), abs(PHP_INT_MIN), strlen("xyz"), sqrt(16), sin(0), round(2.567, 2), intval("12abc"), gettype(1.0));
+var_dump(max([1, 5, 3]), min(4, 2), strcmp("b", "a"), array_key_last([1, 2, 3]), explode(",", "a,b"));
+// declines and throws
+try { abs("x"); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { strlen([]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { sqrt(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+try { array_map(function ($x) { throw new Exception("in cb $x"); }, [1]); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+try { $r = array_map(function ($x) { return new D($x); }, [7, 8]); unset($r); echo "freed\n"; } catch (Exception $e) {}
+var_dump(abs(num: -4), strlen(string: "ab"), str_pad(string: "a", length: 3, pad_string: "-"));
+var_dump(abs("-5"), abs("1.5"), abs(null ?? -1), abs(true));
+$a = [3, 1, 2]; sort($a); var_dump($a, count($a), current($a), key($a));
+$o = new D(9); var_dump(spl_object_id($o) > 0, get_class($o)); $o = null; echo "end\n";
+function f() { return array_values([new D(10)]); } f(); echo "after f\n";
+var_dump(json_decode('{"a":1}', true), preg_match('/b/', 'abc'));
+"#####),
+        r#####"dtor 1
+after 1
+dtor 3
+dtor 2
+after 2-3
+int(7)
+float(2.5)
+float(9.223372036854776E+18)
+int(3)
+float(4)
+float(0)
+float(2.57)
+int(12)
+string(6) "double"
+int(5)
+int(2)
+int(1)
+int(2)
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+TypeError: abs(): Argument #1 ($num) must be of type int|float, string given
+strlen(): Argument #1 ($string) must be of type string, array given
+sqrt() expects exactly 1 argument, 0 given
+in cb 1
+dtor 7
+dtor 8
+freed
+int(4)
+int(2)
+string(3) "a--"
+int(5)
+float(1.5)
+int(1)
+int(1)
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(3)
+int(1)
+int(0)
+bool(true)
+string(1) "D"
+dtor 9
+end
+dtor 10
+after f
+array(1) {
+  ["a"]=>
+  int(1)
+}
+int(1)
+"#####
+    );
+}
+
+#[test]
+fn builtin_call_protocol_under_strict_types_matches_php() {
+    assert_eq!(
+        run(r#####"<?php declare(strict_types=1);
+try { abs("5"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { sqrt("4"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { strlen(5); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(abs(-1), sqrt(9), strlen("ab"), max(1, 2.5));
+"#####),
+        r#####"abs(): Argument #1 ($num) must be of type int|float, string given
+sqrt(): Argument #1 ($num) must be of type float, string given
+strlen(): Argument #1 ($string) must be of type string, int given
+int(1)
+float(3)
+int(2)
+float(2.5)
+"#####
+    );
+}

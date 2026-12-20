@@ -4878,6 +4878,9 @@ pub struct Vm {
     /// The resolution of the running builtin's callable argument, made by
     /// its parameter check, for `call_user_func[_array]()` to take.
     pub(crate) checked_callable: Option<(Value, PendingCall)>,
+    /// What a builtin's call entry threw ([`crate::func::IcallRet::Threw`]),
+    /// until its caller takes it.
+    pub(crate) icall_thrown: Option<Throw>,
     /// Source filter hook.
     pub source_filter: Option<crate::ext::SourceFilterFn>,
     /// Which scripts the source filter may rewrite.
