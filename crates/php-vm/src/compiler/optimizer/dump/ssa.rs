@@ -39,6 +39,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 mod dce;
+mod jmps;
 pub(super) use dce::run as run_dce;
 
 /// `ZEND_DUMP_BEFORE_DFA_PASS`.

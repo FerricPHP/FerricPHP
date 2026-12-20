@@ -220,7 +220,7 @@ fn value_type_mask(v: &Value) -> u32 {
     }
 }
 
-fn const_truthiness(v: &Value) -> Option<bool> {
+pub(in crate::compiler::optimizer::dump) fn const_truthiness(v: &Value) -> Option<bool> {
     match v.kind() {
         Kind::Undef | Kind::Null => Some(false),
         Kind::Bool(b) => Some(*b),
@@ -232,7 +232,7 @@ fn const_truthiness(v: &Value) -> Option<bool> {
     }
 }
 
-fn same_constant(a: &Value, b: &Value) -> bool {
+pub(in crate::compiler::optimizer::dump) fn same_constant(a: &Value, b: &Value) -> bool {
     match (a.kind(), b.kind()) {
         (Kind::Float(x), Kind::Float(y)) => x.to_bits() == y.to_bits(),
         (Kind::Array(x), Kind::Array(y)) => {

@@ -79,7 +79,7 @@ pub(in crate::compiler::optimizer::dump) fn run(
     // for the analysis only: the passes before the DFA pass do not see it.
     let saved: Vec<Option<u32>> = lines.iter().map(|l| l.ret).collect();
     crate::compiler::optimizer::dump::apply_callee_returns(lines, ctx.res);
-    let changed = analyse_and_eliminate(lines, &f);
+    let changed = analyse_and_eliminate(lines, &f, ctx.res.level);
     for (l, r) in lines.iter_mut().zip(saved) {
         if l.op.starts_with("DO_") {
             l.ret = r;
@@ -88,9 +88,11 @@ pub(in crate::compiler::optimizer::dump) fn run(
     changed
 }
 
-/// Builds the SSA form of `lines`, infers its types and runs the DCE.
-fn analyse_and_eliminate(lines: &mut [ZLine], f: &Func<'_, '_>) -> Option<bool> {
-    let cfg = build_cfg(lines);
+/// Builds the SSA form of `lines`, infers its types and runs what
+/// `zend_dfa_optimize_op_array` runs of passes 8 and 14 on it: the jump
+/// clean-up after SCCP, then DCE and the jump clean-up again.
+fn analyse_and_eliminate(lines: &mut [ZLine], f: &Func<'_, '_>, level: u32) -> Option<bool> {
+    let mut cfg = build_cfg(lines);
     // `zend_build_ssa` gives up on very big functions.
     if cfg.blocks.len().saturating_mul(f.nvars) > 4 * 1024 * 1024 {
         return None;
@@ -102,13 +104,19 @@ fn analyse_and_eliminate(lines: &mut [ZLine], f: &Func<'_, '_>) -> Option<bool> 
         next += 1;
         v
     });
-    let ssa = Ssa {
+    let mut ssa = Ssa {
         ops,
         phis,
         count: next,
     };
-    let an = analyze(f, lines, &cfg, &ssa);
-    Some(dce(f, lines, &cfg, &ssa, &an.vars))
+    let vars = analyze(f, lines, &cfg, &ssa).vars;
+    let mut changed = false;
+    if level & crate::compiler::optimizer::PASS_8 != 0 {
+        changed |= super::jmps::optimize_jmps(lines, &mut cfg, &mut ssa, &vars);
+    }
+    changed |= dce(f, lines, &cfg, &mut ssa, &vars);
+    changed |= super::jmps::optimize_jmps(lines, &mut cfg, &mut ssa, &vars);
+    Some(changed)
 }
 
 /// The definition of an SSA variable while instructions go.
@@ -206,7 +214,7 @@ fn is_bad_mod(c: &Ctx<'_>, use_: Option<u32>, def: Option<u32>) -> bool {
 
 /// `OP1_INFO()` and friends: an operand that is not a literal or variable
 /// (`IS_UNUSED`) may be anything.
-fn info(z: &Z, u: Option<u32>, vars: &[Info]) -> u32 {
+pub(super) fn info(z: &Z, u: Option<u32>, vars: &[Info]) -> u32 {
     match z {
         Z::Const(_) | Z::Cv(_) | Z::Tmp(_) => op_type_of(z, u, vars),
         _ => t::UNDEF | t::UNKNOWN | t::REF,
@@ -670,7 +678,13 @@ fn may_be_refcounted(ty: u32) -> bool {
 }
 
 /// `dce_optimize_op_array` (without reordering destructors).
-fn dce(f: &Func<'_, '_>, lines: &mut [ZLine], cfg: &super::Cfg, ssa: &Ssa, vars: &[Info]) -> bool {
+fn dce(
+    f: &Func<'_, '_>,
+    lines: &mut [ZLine],
+    cfg: &super::Cfg,
+    ssa: &mut Ssa,
+    vars: &[Info],
+) -> bool {
     let n = lines.len();
     let nv = ssa.count as usize;
     let mut def = vec![Def::None; nv];
@@ -809,16 +823,79 @@ fn dce(f: &Func<'_, '_>, lines: &mut [ZLine], cfg: &super::Cfg, ssa: &Ssa, vars:
     }
 
     // The dead instructions go.
-    let mut ops: Vec<SsaOp> = ssa.ops.clone();
-    let mut phis = ssa.phis.clone();
     let mut removed = vec![false; n];
     let mut changed = false;
     for i in 0..n {
         if c.instr_dead[i] {
-            changed |= dce_instr(&mut c, lines, &mut ops, &mut phis, &mut removed, i);
+            changed |= dce_instr(&mut c, lines, &mut ssa.ops, &mut ssa.phis, &mut removed, i);
+        }
+    }
+
+    // A phi whose value only a no-value use reads stays, and so do the
+    // phis it reads.
+    while let Some(v) = c.phi_work_no_val.iter().position(|&w| w) {
+        c.phi_work_no_val[v] = false;
+        c.phi_dead[v] = false;
+        if let Def::Phi(b, j) = c.def[v] {
+            for s in phi_sources(&ssa.phis[b][j]) {
+                c.add_no_val(s);
+            }
+        }
+    }
+
+    // The dead phis go, and those all of whose sources are one variable
+    // (`try_remove_trivial_phi`).
+    for b in 0..ssa.phis.len() {
+        let mut j = 0;
+        while j < ssa.phis[b].len() {
+            let p = &ssa.phis[b][j];
+            let v = p.ssa;
+            if c.phi_dead[v as usize] {
+                ssa.phis[b].remove(j);
+                remove_uses_of_var(ssa, v);
+                continue;
+            }
+            if p.pi.is_none() {
+                let mut common: Option<u32> = None;
+                let mut trivial = true;
+                for s in p.sources.iter().flatten().copied().filter(|&s| s != v) {
+                    match common {
+                        None => common = Some(s),
+                        Some(c0) if c0 != s => {
+                            trivial = false;
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let (true, Some(src)) = (trivial, common) {
+                    ssa.phis[b].remove(j);
+                    rename_uses(&mut ssa.ops, &mut ssa.phis, v, src);
+                    continue;
+                }
+            }
+            j += 1;
         }
     }
     changed
+}
+
+/// `zend_ssa_remove_uses_of_var`.
+pub(super) fn remove_uses_of_var(ssa: &mut Ssa, v: u32) {
+    for op in &mut ssa.ops {
+        for u in [&mut op.op1_use, &mut op.op2_use, &mut op.result_use] {
+            if *u == Some(v) {
+                *u = None;
+            }
+        }
+    }
+    for p in ssa.phis.iter_mut().flatten() {
+        for s in &mut p.sources {
+            if *s == Some(v) {
+                *s = None;
+            }
+        }
+    }
 }
 
 /// The sources of phi `p` (a pi's is its first).
@@ -993,7 +1070,7 @@ fn dce_instr(
 }
 
 /// `zend_ssa_rename_var_uses`: every use of `old` becomes one of `new`.
-fn rename_uses(ops: &mut [SsaOp], phis: &mut [Vec<super::Phi>], old: u32, new: u32) {
+pub(super) fn rename_uses(ops: &mut [SsaOp], phis: &mut [Vec<super::Phi>], old: u32, new: u32) {
     for op in ops.iter_mut() {
         for u in [&mut op.op1_use, &mut op.op2_use, &mut op.result_use] {
             if *u == Some(old) {
