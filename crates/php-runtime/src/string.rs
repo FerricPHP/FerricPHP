@@ -2900,6 +2900,35 @@ static DIGIT_PAIRS: [u8; 200] = {
     t
 };
 
+/// Writes `n` in decimal into `dst`, which is exactly [`long_str_len`]`(n)`
+/// bytes long (a join that knows its result's size writes each number in
+/// place, with no buffer between).
+///
+/// # Panics
+/// When `dst` is shorter than that.
+#[allow(clippy::cast_possible_truncation)] // below 100
+pub fn write_long_exact(n: i64, dst: &mut [u8]) {
+    let mut u = n.unsigned_abs();
+    let mut i = dst.len();
+    while u >= 100 {
+        let r = (u % 100) as usize * 2;
+        u /= 100;
+        i -= 2;
+        dst[i..i + 2].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
+    }
+    if u >= 10 {
+        let r = u as usize * 2;
+        i -= 2;
+        dst[i..i + 2].copy_from_slice(&DIGIT_PAIRS[r..r + 2]);
+    } else {
+        i -= 1;
+        dst[i] = b'0' + u as u8;
+    }
+    if n < 0 {
+        dst[i - 1] = b'-';
+    }
+}
+
 /// `zend_print_long_to_buf`: the decimal text of `n`, right-aligned in
 /// `buf`; the returned slice is the text.
 #[inline]
@@ -4146,6 +4175,27 @@ impl std::io::Write for ZStrBuilder {
 
 #[cfg(test)]
 mod tests {
+    /// The in-place writer against the buffered one, at every digit count
+    /// and sign, the extremes included.
+    #[test]
+    fn write_long_exact_matches_format_long() {
+        let mut cases = vec![0, i64::MIN, i64::MAX, i64::MIN + 1];
+        let mut p: i64 = 1;
+        for _ in 0..19 {
+            for d in [-1, 0, 1] {
+                cases.extend([p + d, -(p + d)]);
+            }
+            p = p.saturating_mul(10);
+        }
+        for n in cases {
+            let mut buf = [0u8; LONG_MAX_LEN];
+            let want = format_long(n, &mut buf).to_vec();
+            let mut got = vec![0u8; long_str_len(n)];
+            write_long_exact(n, &mut got);
+            assert_eq!(got, want, "{n}");
+        }
+    }
+
     use super::*;
 
     /// xorshift: the tests need arbitrary but repeatable bytes.

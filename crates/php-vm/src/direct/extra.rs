@@ -150,11 +150,13 @@ fn implode_join(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let mut known = 0usize;
     let mut valid = count == 1 || glue_valid;
     let mut all_str = true;
+    let mut all_int = true;
     for v in pieces.values() {
         match v.kind() {
             Kind::Str(s) => {
                 known = known.saturating_add(s.len());
                 valid &= s.is_valid_utf8();
+                all_int = false;
             }
             Kind::Int(n) => {
                 known = known.saturating_add(php_runtime::string::long_str_len(*n));
@@ -163,10 +165,12 @@ fn implode_join(vm: &Vm, args: &[&Value]) -> Option<Value> {
             Kind::Float(f) if !f.is_nan() => {
                 known = known.saturating_add(24);
                 all_str = false;
+                all_int = false;
             }
             Kind::Undef | Kind::Null | Kind::Bool(_) => {
                 known = known.saturating_add(1);
                 all_str = false;
+                all_int = false;
             }
             _ => return None,
         }
@@ -186,6 +190,27 @@ fn implode_join(vm: &Vm, args: &[&Value]) -> Option<Value> {
             _ => &[],
         });
         return Some(Value::Str(ZStr::join_exact(glue, total, valid, strs)));
+    }
+    if all_int {
+        // The exact size is known: each number written in place.
+        let out = ZStr::build(total, |out| {
+            let mut at = 0;
+            for (i, v) in pieces.values().enumerate() {
+                if i > 0 {
+                    out[at..at + glue.len()].copy_from_slice(glue);
+                    at += glue.len();
+                }
+                if let Kind::Int(n) = v.kind() {
+                    let len = php_runtime::string::long_str_len(*n);
+                    php_runtime::string::write_long_exact(*n, &mut out[at..at + len]);
+                    at += len;
+                }
+            }
+        });
+        if valid {
+            out.mark_valid_utf8();
+        }
+        return Some(Value::Str(out));
     }
     let mut out = ZStrBuilder::with_capacity(total);
     for (i, v) in pieces.values().enumerate() {

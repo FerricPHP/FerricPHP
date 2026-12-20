@@ -7,6 +7,19 @@ use crate::sink::ByteSink;
 const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const PAD: u8 = b'=';
 
+/// The characters of every 12-bit value, the first in the low byte (two
+/// output characters per lookup).
+#[allow(clippy::cast_lossless)] // `u16::from` is not const
+static PAIRS: [u16; 4096] = {
+    let mut t = [0u16; 4096];
+    let mut i = 0;
+    while i < 4096 {
+        t[i] = TABLE[i >> 6] as u16 | (TABLE[i & 63] as u16) << 8;
+        i += 1;
+    }
+    t
+};
+
 /// `base64_reverse_table`: `-1` for skippable whitespace (`\t`, `\n`,
 /// `\r`, space), `-2` for any other non-alphabet byte.
 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
@@ -39,17 +52,32 @@ pub const fn encoded_len(n: usize, padding: bool) -> usize {
 }
 
 /// [`base64_encode_ex`] into `dst`, which is [`encoded_len`] bytes long.
+#[allow(clippy::cast_possible_truncation)] // 12-bit indexes
 pub fn base64_encode_to_slice(input: &[u8], padding: bool, dst: &mut [u8]) {
-    let mut chunks = input.chunks_exact(3);
     let full = input.len() / 3 * 4;
     let (body, rest) = dst.split_at_mut(full);
-    for (c, o) in (&mut chunks).zip(body.chunks_exact_mut(4)) {
+    // Six bytes at a time while eight can be read: one big-endian load,
+    // four lookups of two characters each, one store.
+    let mut i = 0;
+    let mut o = 0;
+    while let (Some(src), Some(out)) = (input.get(i..i + 8), body.get_mut(o..o + 8)) {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(src);
+        let w = u64::from_be_bytes(w);
+        let pair = |shift: u32| u64::from(PAIRS[((w >> shift) & 0xfff) as usize]);
+        let v = pair(52) | pair(40) << 16 | pair(28) << 32 | pair(16) << 48;
+        out.copy_from_slice(&v.to_le_bytes());
+        i += 6;
+        o += 8;
+    }
+    let (groups, remainder) = input[i..].as_chunks::<3>();
+    for (c, o) in groups.iter().zip(body[o..].as_chunks_mut::<4>().0) {
         o[0] = TABLE[usize::from(c[0] >> 2)];
         o[1] = TABLE[usize::from(((c[0] & 0x03) << 4) | (c[1] >> 4))];
         o[2] = TABLE[usize::from(((c[1] & 0x0f) << 2) | (c[2] >> 6))];
         o[3] = TABLE[usize::from(c[2] & 0x3f)];
     }
-    match *chunks.remainder() {
+    match *remainder {
         [a] => {
             rest[0] = TABLE[usize::from(a >> 2)];
             rest[1] = TABLE[usize::from((a & 0x03) << 4)];
@@ -248,6 +276,40 @@ pub fn base64_decode_into<S: ByteSink>(input: &[u8], strict: bool, out: &mut S) 
 
 #[cfg(test)]
 mod tests {
+    /// The six-bytes-at-a-time loop against a byte-at-a-time encoding,
+    /// for every length around the loop's edges and every byte value.
+    #[test]
+    fn wide_encoding_matches_bytewise() {
+        fn reference(input: &[u8], padding: bool) -> Vec<u8> {
+            let mut out = Vec::new();
+            for c in input.chunks(3) {
+                let n = c.len();
+                let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+                let v = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+                for k in 0..=n {
+                    out.push(TABLE[((v >> (18 - 6 * k)) & 63) as usize]);
+                }
+                if padding {
+                    out.extend(std::iter::repeat_n(PAD, 3 - n));
+                }
+            }
+            out
+        }
+        let bytes: Vec<u8> = (0..=255u8).chain((0..=255u8).rev()).collect();
+        for len in 0..=100 {
+            for start in [0, 7, 250] {
+                let input = &bytes[start..start + len];
+                for padding in [true, false] {
+                    assert_eq!(
+                        base64_encode_ex(input, padding),
+                        reference(input, padding),
+                        "{len} {start}"
+                    );
+                }
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
