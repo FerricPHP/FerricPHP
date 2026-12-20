@@ -1481,8 +1481,42 @@ impl Vm {
         if class != 0 && crate::special::frameless_args(class, sent) {
             return None;
         }
-        if n < meta.upto as usize && self.builtin_default(b, n).is_some() {
-            return None;
+        // Trailing defaults go in the VM stack right after the sent
+        // arguments (the frame is its top at `ZEND_DO_FCALL`), as
+        // `zend_icall_direct_ex` puts a function's; elsewhere the framed
+        // protocol fills them.
+        let upto = meta.upto as usize;
+        let first_default = if n < upto {
+            self.builtin_default(b, n)
+        } else {
+            None
+        };
+        let mut total = n;
+        if let Some(d0) = first_default {
+            // SAFETY: the frame's slots end at `slots + n`.
+            let fits = upto <= 16
+                && unsafe {
+                    (*self.vm_stack).top() == slots.add(n)
+                        && (*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
+                };
+            if !fits {
+                return None;
+            }
+            // SAFETY: `top == slots.add(n)` with room for `upto - n` values.
+            unsafe {
+                slots.add(total).write(d0);
+                total += 1;
+                while total < upto {
+                    match self.builtin_default(b, total) {
+                        Some(d) => {
+                            slots.add(total).write(d);
+                            total += 1;
+                        }
+                        None => break,
+                    }
+                }
+                (*self.vm_stack).set_top(slots.add(total).cast());
+            }
         }
         if self.checked_callable.is_some() {
             self.checked_callable = None;
@@ -1492,8 +1526,9 @@ impl Vm {
         }
         self.pending_call_dst = None;
         crate::callstats::note_native(b.name.as_bytes());
-        // SAFETY: `slots[0..n]` and `b` stay live for the call and `n <= 16`.
-        let mut args = unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, n, b) };
+        // SAFETY: `slots[0..total]` and `b` stay live for the call; `total <= 16`.
+        let mut args =
+            unsafe { crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b) };
         args.this = Some(o.clone());
         args.called = Some(Rc::clone(object::class_of(o)));
         let saved = std::mem::replace(&mut self.zend_direct_icall_ex, self.current_execute_data);
@@ -1501,8 +1536,16 @@ impl Vm {
         self.zend_direct_icall_ex = saved;
         drop(args.this.take());
         drop(args.called.take());
-        // SAFETY: `args` came from `borrowed_on_stack`.
-        unsafe { crate::func::Args::finish_borrowed(&mut args) };
+        // SAFETY: `args` came from `borrowed_on_stack`; the defaults written
+        // above released and `vm_stack.top` put back (`slots[0..n]` are the
+        // caller's to release).
+        unsafe {
+            crate::func::Args::finish_borrowed(&mut args);
+            if total > n {
+                (*self.vm_stack).set_top(slots.add(n).cast());
+                Self::free_icall_slots(slots.add(n), total - n);
+            }
+        }
         if php_memlimit::is_pending() {
             r = self.oom_after_builtin(r);
         }
