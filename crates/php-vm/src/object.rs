@@ -2111,6 +2111,30 @@ pub fn internal_ref<T: 'static, R>(o: &Obj, f: impl FnOnce(&T) -> R) -> Option<R
     b.as_ref().and_then(|x| x.downcast_ref::<T>()).map(f)
 }
 
+/// The inline native state `T` of `o` (an object made with it inline),
+/// read without a borrow guard: `None` for another kind of object, or
+/// while the state is borrowed mutably.
+///
+/// # Safety
+/// The reference is not held across code that may borrow the state
+/// mutably ([`internal`]) or drop the object.
+#[inline(always)]
+pub(crate) unsafe fn internal_peek<T: 'static>(o: &Obj) -> Option<&T> {
+    let d = data(o);
+    if d.flags.get() & oflags::INLINE_NATIVE == 0 {
+        return None;
+    }
+    // SAFETY: as `internal_ref`; the caller's for the unguarded borrow.
+    unsafe {
+        let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+        if ops.type_id != TypeId::of::<T>() {
+            return None;
+        }
+        let block = &*ptr::from_ref(d).cast::<NativeBlock<T>>();
+        block.state.try_borrow_unguarded().ok()?.as_ref()
+    }
+}
+
 /// Typed access to an object's internal state.
 pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let d = data(o);
