@@ -582,6 +582,29 @@ fn plain_valid_utf8(v: &Value) -> bool {
     }
 }
 
+/// `concat_function` with `result == op1` (`$s .= $b`) where op1 is the
+/// string `s` and `b` an int, float, bool or null: `b`'s text, formatted
+/// on the stack, appended to `s` in place (`zend_string_extend`; an empty
+/// text leaves `s` as it is). `false`, with `s` left alone, for any other
+/// operand and for a float under a `precision` above 17. A NaN float's
+/// warning is the caller's, raised before (op2 is converted first).
+#[inline]
+pub fn append_scalar_text(s: &mut ZStr, b: &Value, precision: i64) -> bool {
+    if !b.ty_in(
+        crate::tymask::LONG | crate::tymask::DOUBLE | crate::tymask::NULL | crate::tymask::BOOL,
+    ) {
+        return false;
+    }
+    let mut buf = ScalarText::default();
+    let Some(text) = plain_str_bytes(b, precision, &mut buf) else {
+        return false;
+    };
+    if !text.is_empty() {
+        s.append_ascii(text);
+    }
+    true
+}
+
 /// `.` (`concat_function`).
 pub fn concat(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
     let (da, db) = (deref(a), deref(b));

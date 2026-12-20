@@ -395,6 +395,46 @@ Decrement on type null has no effect, this will change in the next major version
     assert_eq!(run(src), expected);
 }
 
+/// `$s .= $b` on a string variable (`concat_function` with
+/// `result == op1`): the variable keeps its string while `$b` is converted
+/// (a `__toString()` or an error handler reading it sees it), the result
+/// replaces what they store there, and a NaN's text is appended even when
+/// its warning's handler throws (an array's conversion fails instead).
+/// Expected output from /usr/bin/php8.5.
+#[test]
+fn concat_assign_keeps_the_string_while_the_operand_converts() {
+    let src = r#"<?php
+class T { function __toString(): string { global $s; echo "in __toString: "; var_dump($s); $s = "set by __toString"; return "T"; } }
+$s = "abc"; $s .= new T; var_dump($s);
+$s = "abc"; $s .= 1.5; $s .= null; $s .= false; $s .= true; $s .= -7; $s .= 1e100; var_dump($s);
+$s = ""; $s .= 5; var_dump($s);
+set_error_handler(function ($no, $msg) { global $s; echo "handler ($msg): "; var_dump($s); $s = "set by handler"; return true; });
+$s = "abc"; $s .= []; var_dump($s);
+$s = "abc"; $s .= NAN; var_dump($s);
+set_error_handler(function ($no, $msg) { global $s; $s = "set by handler"; throw new Exception($msg); });
+$s = "abc";
+try { $s .= NAN; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+var_dump($s);
+$s = "abc";
+try { $s .= []; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+var_dump($s);
+"#;
+    let expected = r#"in __toString: string(3) "abc"
+string(4) "abcT"
+string(17) "abc1.51-71.0E+100"
+string(1) "5"
+handler (Array to string conversion): string(3) "abc"
+string(8) "abcArray"
+handler (unexpected NAN value was coerced to string): string(3) "abc"
+string(6) "abcNAN"
+unexpected NAN value was coerced to string
+string(6) "abcNAN"
+Array to string conversion
+string(14) "set by handler"
+"#;
+    assert_eq!(run(src), expected);
+}
+
 /// `zend_fetch_dimension_address` (FETCH_DIM_W, _RW, _UNSET) makes an
 /// array of a referenced `false` silently; `ZEND_ASSIGN_DIM` and
 /// `ZEND_ASSIGN_DIM_OP` raise the deprecation. `ZEND_ASSIGN_DIM_OP` does not

@@ -1792,7 +1792,16 @@ impl ZStr {
     #[inline]
     pub fn append_long(&mut self, n: i64) {
         let mut buf = [0u8; LONG_MAX_LEN];
-        self.append(format_long(n, &mut buf));
+        self.append_ascii(format_long(n, &mut buf));
+    }
+
+    /// `$s .= $t` for ASCII text `add` the caller formatted (a number's
+    /// digits: `zend_long_to_str` and `zend_double_to_str` flag their
+    /// strings `IS_STR_VALID_UTF8`, which the result keeps where this
+    /// string had it).
+    #[inline(always)]
+    pub fn append_ascii(&mut self, add: &[u8]) {
+        self.append_with(add, F_VALID_UTF8);
     }
 
     /// `$s .= $s`. A block this handle alone holds grows in place

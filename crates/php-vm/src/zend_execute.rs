@@ -1390,11 +1390,19 @@ unsafe fn assign_op_apply(
     // SAFETY: the caller's.
     unsafe {
         let opcode = (*opline).extended_value as u8;
-        if opcode == op::CONCAT && (*var_ptr).as_str().is_some() && b.deref().as_str().is_some() {
-            // Two strings: appended in place when the variable's string is
-            // its own (`concat_function` with `result == op1`).
-            ops::concat_assign(&mut *var_ptr, b, vm).map_err(|e| vm.rt_throw(e))?;
-            return Ok((*var_ptr).clone());
+        if opcode == op::CONCAT && (*var_ptr).ty() == ty::STRING {
+            let bd = b.deref();
+            if bd.ty() == ty::STRING {
+                // Two strings: appended in place when the variable's
+                // string is its own (`concat_function` with
+                // `result == op1`).
+                ops::concat_assign(&mut *var_ptr, b, vm).map_err(|e| vm.rt_throw(e))?;
+                return Ok((*var_ptr).clone());
+            }
+            if let Some(r) = concat_assign_scalar(vm, var_ptr, &bd) {
+                r?;
+                return Ok((*var_ptr).clone());
+            }
         }
         if let php_runtime::Kind::Reference(r) = (*var_ptr).kind() {
             let r = r.clone();
@@ -1412,18 +1420,56 @@ unsafe fn assign_op_apply(
             r.set(new.clone());
             return Ok(new);
         }
-        let cur = php_runtime::Slot::from_mut(&mut *var_ptr).replace(Value::Null);
-        match zend_binary_op(vm, opcode, &cur, b) {
-            Ok(new) => {
-                drop(cur);
-                php_runtime::Slot::from_mut(&mut *var_ptr).set(new.clone());
-                Ok(new)
-            }
-            Err(e) => {
-                php_runtime::Slot::from_mut(&mut *var_ptr).set(cur);
-                Err(e)
+        // The `*_function` with `result == op1`: the variable keeps its
+        // value while the operands are converted (a `__toString()` or an
+        // error handler reading it sees it), and the result replaces
+        // whatever it holds then.
+        let cur = (*var_ptr).clone();
+        let new = zend_binary_op(vm, opcode, &cur, b)?;
+        drop(cur);
+        php_runtime::Slot::from_mut(&mut *var_ptr).set(new.clone());
+        Ok(new)
+    }
+}
+
+/// `concat_function` with `result == op1` (`$s .= $b`) of the string
+/// variable `var_ptr` and an int, float, bool or null `b`: `b` converted
+/// (`zval_get_string_func`, formatted on the stack), then the variable's
+/// string extended in place (`zend_string_extend`). `None` for other
+/// operands, and for a float under a `precision` above 17.
+///
+/// A NaN float warns first (`zend_double_to_str`, after making its text),
+/// while the variable still holds its string (`zend_string_copy`'d
+/// meanwhile): the handler sees it, what the handler stores there is
+/// dropped for the result (`i_zval_ptr_dtor`), and the append happens
+/// even when the handler throws.
+///
+/// # Safety
+/// `var_ptr` is the op's variable, holding a string.
+#[inline(always)]
+unsafe fn concat_assign_scalar(
+    vm: &mut Vm,
+    var_ptr: *mut Value,
+    b: &Value,
+) -> Option<VmResult<()>> {
+    // SAFETY: the caller's.
+    unsafe {
+        if let php_runtime::Kind::Float(d) = b.kind() {
+            if d.is_nan() {
+                std::hint::cold_path();
+                let mut s = (*var_ptr).as_str().cloned()?;
+                let warned = php_runtime::convert::nan_coerced_warning(vm, "string");
+                drop(php_runtime::Slot::from_mut(&mut *var_ptr).replace(Value::Null));
+                s.append_ascii(b"NAN");
+                php_runtime::Slot::from_mut(&mut *var_ptr).set(Value::Str(s));
+                return Some(warned.map_err(|e| vm.rt_throw(e)));
             }
         }
+        let precision = vm.precision;
+        let php_runtime::KindMut::Str(mut s) = (*var_ptr).kind_mut() else {
+            return None;
+        };
+        ops::append_scalar_text(&mut s, b, precision).then_some(Ok(()))
     }
 }
 
