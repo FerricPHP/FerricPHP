@@ -3697,9 +3697,15 @@ unsafe fn object_dim_dyn(t2: u8, dp: *mut Value, container: &Value) -> *mut Valu
     // SAFETY: the caller's: a `ZEND_EXTRA_VALUE` literal has its string
     // right after it.
     unsafe {
+        // (The container seen through a reference: `$ref = &$o;
+        // $o['1'] = v` passes `'1'` too.)
         if t2 == IS_CONST
             && (*dp).extra() == crate::zend_compile::ZEND_EXTRA_VALUE
-            && container.as_object().is_some()
+            && match container.kind() {
+                php_runtime::Kind::Object(_) => true,
+                php_runtime::Kind::Reference(r) => r.borrow().as_object().is_some(),
+                _ => false,
+            }
         {
             dp.add(1)
         } else {
