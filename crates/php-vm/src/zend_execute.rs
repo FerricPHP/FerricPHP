@@ -14393,79 +14393,79 @@ pub(crate) unsafe fn zend_icall_resolve(
     ret: *mut Value,
 ) -> IcallRet {
     let h: crate::func::ZendIcallFn = match b.name.as_bytes() {
-        b"preg_match" => legacy_icall!(zend_icall_preg_match),
-        b"preg_match_all" => legacy_icall!(zend_icall_preg_match_all),
-        b"array_keys" => legacy_icall!(zend_icall_array_keys),
-        b"array_values" => legacy_icall!(zend_icall_array_values),
-        b"array_merge" => legacy_icall!(zend_icall_array_merge),
-        b"array_is_list" => legacy_icall!(zend_icall_array_is_list),
-        b"array_first" => legacy_icall!(zend_icall_array_edge::<0>),
-        b"array_last" => legacy_icall!(zend_icall_array_edge::<1>),
-        b"array_key_first" => legacy_icall!(zend_icall_array_edge::<2>),
-        b"array_key_last" => legacy_icall!(zend_icall_array_edge::<3>),
-        b"array_slice" => legacy_icall!(zend_icall_array_slice),
-        b"array_pad" => legacy_icall!(zend_icall_array_pad),
-        b"array_reverse" => legacy_icall!(zend_icall_array_reverse),
-        b"array_replace" => legacy_icall!(zend_icall_array_replace),
-        b"array_flip" => legacy_icall!(zend_icall_array_flip),
-        b"array_column" => legacy_icall!(zend_icall_array_column),
-        b"array_diff_key" => legacy_icall!(zend_icall_array_setop::<0>),
-        b"array_intersect_key" => legacy_icall!(zend_icall_array_setop::<1>),
-        b"array_diff_assoc" => legacy_icall!(zend_icall_array_setop::<2>),
-        b"array_intersect_assoc" => legacy_icall!(zend_icall_array_setop::<3>),
-        b"key_exists" | b"array_key_exists" => legacy_icall!(zend_icall_key_exists),
-        b"strcmp" => legacy_icall!(zend_icall_strcmp),
-        b"strcasecmp" => legacy_icall!(zend_icall_strcasecmp),
-        b"strncmp" => legacy_icall!(zend_icall_strncmp::<false>),
-        b"strncasecmp" => legacy_icall!(zend_icall_strncmp::<true>),
-        b"stripos" => legacy_icall!(zend_icall_strsearch::<0>),
-        b"strrpos" => legacy_icall!(zend_icall_strsearch::<1>),
-        b"strripos" => legacy_icall!(zend_icall_strsearch::<2>),
-        b"strspn" => legacy_icall!(zend_icall_strspn::<false>),
-        b"strcspn" => legacy_icall!(zend_icall_strspn::<true>),
-        b"substr_compare" => legacy_icall!(zend_icall_substr_compare),
-        b"lcfirst" => legacy_icall!(zend_icall_first_case::<false>),
-        b"ucfirst" => legacy_icall!(zend_icall_first_case::<true>),
-        b"levenshtein" => legacy_icall!(zend_icall_levenshtein),
-        b"soundex" => legacy_icall!(zend_icall_soundex),
-        b"unpack" => legacy_icall!(zend_icall_unpack),
-        b"urldecode" => legacy_icall!(zend_icall_urldecode::<true>),
-        b"rawurldecode" => legacy_icall!(zend_icall_urldecode::<false>),
-        b"explode" => legacy_icall!(zend_icall_explode),
-        b"implode" | b"join" => legacy_icall!(zend_icall_implode),
-        b"hrtime" => legacy_icall!(zend_icall_hrtime),
-        b"get_cfg_var" => legacy_icall!(zend_icall_get_cfg_var),
-        b"mb_list_encodings" => legacy_icall!(zend_icall_mb_list_encodings),
-        b"mb_encoding_aliases" => legacy_icall!(zend_icall_mb_encoding_aliases),
-        b"mb_ord" => legacy_icall!(zend_icall_mb_ord),
-        b"ip2long" => legacy_icall!(zend_icall_ip2long),
-        b"date_get_last_errors" => legacy_icall!(zend_icall_date_get_last_errors),
-        b"get_mangled_object_vars" => legacy_icall!(zend_icall_get_mangled_object_vars),
-        b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => legacy_icall!(zend_icall_float2),
-        b"defined" => legacy_icall!(zend_icall_defined),
-        b"function_exists" => legacy_icall!(zend_icall_function_exists),
-        b"class_exists" => legacy_icall!(zend_icall_class_exists),
-        b"method_exists" => legacy_icall!(zend_icall_method_exists),
-        b"property_exists" => legacy_icall!(zend_icall_property_exists),
-        b"array_pop" => legacy_icall!(zend_icall_array_pop),
-        b"array_shift" => legacy_icall!(zend_icall_array_shift),
-        b"array_push" => legacy_icall!(zend_icall_array_push),
-        b"max" => legacy_icall!(zend_icall_minmax::<true>),
-        b"min" => legacy_icall!(zend_icall_minmax::<false>),
-        b"array_unshift" => legacy_icall!(zend_icall_array_unshift),
-        b"array_splice" => legacy_icall!(zend_icall_array_splice),
-        b"next" | b"prev" | b"reset" | b"end" => legacy_icall!(zend_icall_array_ptr),
-        b"sort" => legacy_icall!(zend_icall_sort::<0>),
-        b"rsort" => legacy_icall!(zend_icall_sort::<1>),
-        b"asort" => legacy_icall!(zend_icall_sort::<2>),
-        b"arsort" => legacy_icall!(zend_icall_sort::<3>),
-        b"ksort" => legacy_icall!(zend_icall_sort::<4>),
-        b"krsort" => legacy_icall!(zend_icall_sort::<5>),
-        b"natsort" => legacy_icall!(zend_icall_natsort::<false>),
-        b"natcasesort" => legacy_icall!(zend_icall_natsort::<true>),
-        b"usort" => legacy_icall!(zend_icall_usort::<0>),
-        b"uasort" => legacy_icall!(zend_icall_usort::<1>),
-        b"uksort" => legacy_icall!(zend_icall_usort::<2>),
+        b"preg_match" => zend_icall_preg_match,
+        b"preg_match_all" => zend_icall_preg_match_all,
+        b"array_keys" => zend_icall_array_keys,
+        b"array_values" => zend_icall_array_values,
+        b"array_merge" => zend_icall_array_merge,
+        b"array_is_list" => zend_icall_array_is_list,
+        b"array_first" => zend_icall_array_edge::<0>,
+        b"array_last" => zend_icall_array_edge::<1>,
+        b"array_key_first" => zend_icall_array_edge::<2>,
+        b"array_key_last" => zend_icall_array_edge::<3>,
+        b"array_slice" => zend_icall_array_slice,
+        b"array_pad" => zend_icall_array_pad,
+        b"array_reverse" => zend_icall_array_reverse,
+        b"array_replace" => zend_icall_array_replace,
+        b"array_flip" => zend_icall_array_flip,
+        b"array_column" => zend_icall_array_column,
+        b"array_diff_key" => zend_icall_array_setop::<0>,
+        b"array_intersect_key" => zend_icall_array_setop::<1>,
+        b"array_diff_assoc" => zend_icall_array_setop::<2>,
+        b"array_intersect_assoc" => zend_icall_array_setop::<3>,
+        b"key_exists" | b"array_key_exists" => zend_icall_key_exists,
+        b"strcmp" => zend_icall_strcmp,
+        b"strcasecmp" => zend_icall_strcasecmp,
+        b"strncmp" => zend_icall_strncmp::<false>,
+        b"strncasecmp" => zend_icall_strncmp::<true>,
+        b"stripos" => zend_icall_strsearch::<0>,
+        b"strrpos" => zend_icall_strsearch::<1>,
+        b"strripos" => zend_icall_strsearch::<2>,
+        b"strspn" => zend_icall_strspn::<false>,
+        b"strcspn" => zend_icall_strspn::<true>,
+        b"substr_compare" => zend_icall_substr_compare,
+        b"lcfirst" => zend_icall_first_case::<false>,
+        b"ucfirst" => zend_icall_first_case::<true>,
+        b"levenshtein" => zend_icall_levenshtein,
+        b"soundex" => zend_icall_soundex,
+        b"unpack" => zend_icall_unpack,
+        b"urldecode" => zend_icall_urldecode::<true>,
+        b"rawurldecode" => zend_icall_urldecode::<false>,
+        b"explode" => zend_icall_explode,
+        b"implode" | b"join" => zend_icall_implode,
+        b"hrtime" => zend_icall_hrtime,
+        b"get_cfg_var" => zend_icall_get_cfg_var,
+        b"mb_list_encodings" => zend_icall_mb_list_encodings,
+        b"mb_encoding_aliases" => zend_icall_mb_encoding_aliases,
+        b"mb_ord" => zend_icall_mb_ord,
+        b"ip2long" => zend_icall_ip2long,
+        b"date_get_last_errors" => zend_icall_date_get_last_errors,
+        b"get_mangled_object_vars" => zend_icall_get_mangled_object_vars,
+        b"atan2" | b"fmod" | b"hypot" | b"fdiv" | b"fpow" => zend_icall_float2,
+        b"defined" => zend_icall_defined,
+        b"function_exists" => zend_icall_function_exists,
+        b"class_exists" => zend_icall_class_exists,
+        b"method_exists" => zend_icall_method_exists,
+        b"property_exists" => zend_icall_property_exists,
+        b"array_pop" => zend_icall_array_pop,
+        b"array_shift" => zend_icall_array_shift,
+        b"array_push" => zend_icall_array_push,
+        b"max" => zend_icall_minmax::<true>,
+        b"min" => zend_icall_minmax::<false>,
+        b"array_unshift" => zend_icall_array_unshift,
+        b"array_splice" => zend_icall_array_splice,
+        b"next" | b"prev" | b"reset" | b"end" => zend_icall_array_ptr,
+        b"sort" => zend_icall_sort::<0>,
+        b"rsort" => zend_icall_sort::<1>,
+        b"asort" => zend_icall_sort::<2>,
+        b"arsort" => zend_icall_sort::<3>,
+        b"ksort" => zend_icall_sort::<4>,
+        b"krsort" => zend_icall_sort::<5>,
+        b"natsort" => zend_icall_natsort::<false>,
+        b"natcasesort" => zend_icall_natsort::<true>,
+        b"usort" => zend_icall_usort::<0>,
+        b"uasort" => zend_icall_usort::<1>,
+        b"uksort" => zend_icall_usort::<2>,
         b"array_map" => legacy_icall!(zend_icall_array_map),
         b"array_filter" => legacy_icall!(zend_icall_array_filter),
         b"array_reduce" => legacy_icall!(zend_icall_array_reduce),
@@ -14473,9 +14473,9 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"array_any" => legacy_icall!(zend_icall_array_find::<1>),
         b"array_find" => legacy_icall!(zend_icall_array_find::<2>),
         b"array_find_key" => legacy_icall!(zend_icall_array_find::<3>),
-        b"mt_rand" => legacy_icall!(zend_icall_mt_rand::<false>),
-        b"rand" => legacy_icall!(zend_icall_mt_rand::<true>),
-        b"json_decode" => legacy_icall!(zend_icall_json_decode),
+        b"mt_rand" => zend_icall_mt_rand::<false>,
+        b"rand" => zend_icall_mt_rand::<true>,
+        b"json_decode" => zend_icall_json_decode,
         b"sqrt" if float1(b, ff::SQRT) => zend_icall_float1::<{ ff::SQRT }>,
         b"sin" if float1(b, ff::SIN) => zend_icall_float1::<{ ff::SIN }>,
         b"cos" if float1(b, ff::COS) => zend_icall_float1::<{ ff::COS }>,
@@ -14637,7 +14637,8 @@ unsafe fn zend_icall_key_exists(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
@@ -14659,11 +14660,11 @@ unsafe fn zend_icall_key_exists(
                 };
                 if let Some(hit) = found {
                     Vm::free_icall_slots(slots, 2);
-                    return Some(icall_finish(vm, Value::Bool(hit)));
+                    return icall_done(vm, Value::Bool(hit), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14674,7 +14675,8 @@ unsafe fn zend_icall_strcmp(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
@@ -14685,10 +14687,10 @@ unsafe fn zend_icall_strcmp(
                 let s1 = &*p1.cast::<ZStr>();
                 let ord = s0.as_bytes().cmp(s1.as_bytes()) as i64;
                 Vm::free_icall_slots(slots, 2);
-                return Some(icall_finish(vm, Value::Int(ord)));
+                return icall_done(vm, Value::Int(ord), ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14697,7 +14699,8 @@ unsafe fn zend_icall_strcasecmp(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
@@ -14708,10 +14711,10 @@ unsafe fn zend_icall_strcasecmp(
                 let s1 = &*p1.cast::<ZStr>();
                 let ord = php_stdstr::compare::strcasecmp(s0.as_bytes(), s1.as_bytes());
                 Vm::free_icall_slots(slots, 2);
-                return Some(icall_finish(vm, Value::Int(ord)));
+                return icall_done(vm, Value::Int(ord), ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14720,7 +14723,8 @@ unsafe fn zend_icall_strncmp<const CI: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 3) {
@@ -14738,11 +14742,11 @@ unsafe fn zend_icall_strncmp<const CI: bool>(
                         php_stdstr::compare::binary_strncmp(s0, s1, len)
                     };
                     Vm::free_icall_slots(slots, 3);
-                    return Some(icall_finish(vm, Value::Int(ord)));
+                    return icall_done(vm, Value::Int(ord), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14752,7 +14756,8 @@ unsafe fn zend_icall_strsearch<const WHICH: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2 || n == 3) {
@@ -14783,12 +14788,12 @@ unsafe fn zend_icall_strsearch<const WHICH: u8>(
                             None => Value::Bool(false),
                         };
                         Vm::free_icall_slots(slots, n);
-                        return Some(icall_finish(vm, v));
+                        return icall_done(vm, v, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14797,7 +14802,8 @@ unsafe fn zend_icall_strspn<const COMPLEMENT: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected((2..=4).contains(&n)) {
@@ -14838,11 +14844,11 @@ unsafe fn zend_icall_strspn<const COMPLEMENT: bool>(
                         php_stdstr::search::strspn(s, mask, off, len)
                     };
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, Value::Int(res)));
+                    return icall_done(vm, Value::Int(res), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14851,7 +14857,8 @@ unsafe fn zend_icall_substr_compare(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected((3..=5).contains(&n)) {
@@ -14892,12 +14899,12 @@ unsafe fn zend_icall_substr_compare(
                     let nd = (&*p1.cast::<ZStr>()).as_bytes();
                     if let Ok(ord) = php_stdstr::compare::substr_compare(h, nd, off, len, ci) {
                         Vm::free_icall_slots(slots, n);
-                        return Some(icall_finish(vm, Value::Int(ord)));
+                        return icall_done(vm, Value::Int(ord), ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14906,7 +14913,8 @@ unsafe fn zend_icall_first_case<const UPPER: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -14943,16 +14951,16 @@ unsafe fn zend_icall_first_case<const UPPER: bool>(
                         }
                         Value::Str(out)
                     } else {
-                        return vm.zend_icall_direct_ex(b, slots, n, false);
+                        return icall_direct(vm, b, slots, n, ret);
                     }
                 } else {
                     Value::Str(ZStr::empty())
                 };
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -14961,7 +14969,8 @@ unsafe fn zend_icall_levenshtein(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2 || n == 5) {
@@ -14990,12 +14999,12 @@ unsafe fn zend_icall_levenshtein(
                     if s0.len() <= 255 && s1.len() <= 255 {
                         let d = php_stdstr::analysis::levenshtein(s0, s1, ci, cr, cd);
                         Vm::free_icall_slots(slots, n);
-                        return Some(icall_finish(vm, Value::Int(d)));
+                        return icall_done(vm, Value::Int(d), ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15004,7 +15013,8 @@ unsafe fn zend_icall_soundex(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15013,10 +15023,10 @@ unsafe fn zend_icall_soundex(
                 let s0 = (&*p0.cast::<ZStr>()).as_bytes();
                 let out = php_stdstr::analysis::soundex_bytes(s0);
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, Value::Str(ZStr::init_fast(&out))));
+                return icall_done(vm, Value::Str(ZStr::init_fast(&out)), ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15025,7 +15035,8 @@ unsafe fn zend_icall_unpack(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2 || n == 3) {
@@ -15044,11 +15055,11 @@ unsafe fn zend_icall_unpack(
                 };
                 if let Some(res) = res {
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15057,7 +15068,8 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15067,7 +15079,7 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                 let bytes = s.as_bytes();
                 if bytes.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::Str(ZStr::empty())));
+                    return icall_done(vm, Value::Str(ZStr::empty()), ret);
                 }
                 if bytes.len() <= 256 {
                     let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 256];
@@ -15076,7 +15088,7 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                     let len = php_stdstr::url::url_decode_to_slice(bytes, PLUS_IS_SPACE, slice);
                     let out = Value::Str(ZStr::init_fast(&slice[..len]));
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, out));
+                    return icall_done(vm, out, ret);
                 }
                 if php_memlimit::would_fit(bytes.len().saturating_add(1 << 16)) {
                     let decoded = if PLUS_IS_SPACE {
@@ -15085,11 +15097,11 @@ unsafe fn zend_icall_urldecode<const PLUS_IS_SPACE: bool>(
                         php_stdstr::url::rawurldecode(bytes)
                     };
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::Str(ZStr::from(decoded))));
+                    return icall_done(vm, Value::Str(ZStr::from(decoded)), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15098,7 +15110,8 @@ unsafe fn zend_icall_explode(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2 || n == 3) {
@@ -15117,11 +15130,11 @@ unsafe fn zend_icall_explode(
                 };
                 if let Some(res) = res {
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15130,7 +15143,8 @@ unsafe fn zend_icall_implode(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
@@ -15141,7 +15155,7 @@ unsafe fn zend_icall_implode(
                 let a = &*p1.cast::<php_runtime::ZArray>();
                 if let Some(res) = crate::direct::strings::implode_direct(g, a) {
                     Vm::free_icall_slots(slots, 2);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if n == 1 {
@@ -15151,11 +15165,11 @@ unsafe fn zend_icall_implode(
                 let a = &*p0.cast::<php_runtime::ZArray>();
                 if let Some(res) = crate::direct::strings::implode_direct(&empty, a) {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15165,7 +15179,8 @@ unsafe fn zend_icall_hrtime(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         let as_number = if n == 0 {
@@ -15198,9 +15213,9 @@ unsafe fn zend_icall_hrtime(
                     Value::Int(nsec as i64),
                 ))
             };
-            return Some(icall_finish(vm, res));
+            return icall_done(vm, res, ret);
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15209,7 +15224,8 @@ unsafe fn zend_icall_get_cfg_var(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15220,10 +15236,10 @@ unsafe fn zend_icall_get_cfg_var(
                     .configuration_value(s.as_bytes())
                     .unwrap_or(Value::Bool(false));
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15232,16 +15248,14 @@ unsafe fn zend_icall_mb_list_encodings(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 0) {
-            return Some(icall_finish(
-                vm,
-                Value::Array(crate::direct::mbstring::all_encodings_cached()),
-            ));
+            return icall_done(vm, Value::Array(crate::direct::mbstring::all_encodings_cached()), ret);
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15250,7 +15264,8 @@ unsafe fn zend_icall_mb_encoding_aliases(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15259,11 +15274,11 @@ unsafe fn zend_icall_mb_encoding_aliases(
                 let s = &*p0.cast::<ZStr>();
                 if let Some(arr) = crate::direct::mbstring::mb_encoding_aliases_cached(s) {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::Array(arr)));
+                    return icall_done(vm, Value::Array(arr), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15272,7 +15287,8 @@ unsafe fn zend_icall_mb_ord(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1 || n == 2) {
@@ -15292,12 +15308,12 @@ unsafe fn zend_icall_mb_ord(
                     let s = &*p0.cast::<ZStr>();
                     if let Some(res) = crate::direct::mbstring::mb_ord_fast(s, enc) {
                         Vm::free_icall_slots(slots, n);
-                        return Some(icall_finish(vm, res));
+                        return icall_done(vm, res, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15351,7 +15367,8 @@ unsafe fn zend_icall_ip2long(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15360,11 +15377,11 @@ unsafe fn zend_icall_ip2long(
                 let s = &*p0.cast::<ZStr>();
                 if let Some(ip) = parse_ipv4_canonical(s.as_bytes()) {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::Int(ip)));
+                    return icall_done(vm, Value::Int(ip), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15373,15 +15390,16 @@ unsafe fn zend_icall_date_get_last_errors(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 0) {
             if let Some(res) = crate::direct::date::date_get_last_errors(vm, &[]) {
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15390,7 +15408,8 @@ unsafe fn zend_icall_get_mangled_object_vars(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15399,10 +15418,10 @@ unsafe fn zend_icall_get_mangled_object_vars(
                 let o = &*p0.cast::<php_runtime::Obj>();
                 let res = crate::builtins::core::get_mangled_object_vars_fast(vm, o);
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15414,7 +15433,8 @@ unsafe fn zend_icall_float2(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
@@ -15425,14 +15445,14 @@ unsafe fn zend_icall_float2(
             } else if t0 == ty::LONG {
                 ptr::read(slots.cast::<i64>()) as f64
             } else {
-                return vm.zend_icall_direct_ex(b, slots, n, false);
+                return icall_direct(vm, b, slots, n, ret);
             };
             let y = if t1 == ty::DOUBLE {
                 ptr::read(slots.add(1).cast::<f64>())
             } else if t1 == ty::LONG {
                 ptr::read(slots.add(1).cast::<i64>()) as f64
             } else {
-                return vm.zend_icall_direct_ex(b, slots, n, false);
+                return icall_direct(vm, b, slots, n, ret);
             };
             let res = match b.name.as_bytes() {
                 b"atan2" => x.atan2(y),
@@ -15440,11 +15460,11 @@ unsafe fn zend_icall_float2(
                 b"hypot" => x.hypot(y),
                 b"fdiv" => x / y,
                 b"fpow" => x.powf(y),
-                _ => return vm.zend_icall_direct_ex(b, slots, n, false),
+                _ => return icall_direct(vm, b, slots, n, ret),
             };
-            return Some(icall_finish(vm, Value::Float(res)));
+            return icall_done(vm, Value::Float(res), ret);
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15492,19 +15512,20 @@ unsafe fn zend_icall_array_keys(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 if a.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
+                    return icall_done(vm, Value::empty_array(), ret);
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(a.table().keys_to_packed());
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if n == 2 || n == 3 {
@@ -15527,13 +15548,13 @@ unsafe fn zend_icall_array_keys(
                             php_stdarr::basic::array_keys_plain(a.table(), filter, strict)
                         {
                             Vm::free_icall_slots(slots, n);
-                            return Some(icall_finish(vm, Value::Array(r)));
+                            return icall_done(vm, Value::Array(r), ret);
                         }
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15542,23 +15563,24 @@ unsafe fn zend_icall_array_values(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 if a.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
+                    return icall_done(vm, Value::empty_array(), ret);
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::basic::array_values(a));
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15567,17 +15589,18 @@ unsafe fn zend_icall_array_is_list(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 let res = php_stdarr::basic::array_is_list(a);
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, Value::Bool(res)));
+                return icall_done(vm, Value::Bool(res), ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15588,7 +15611,8 @@ unsafe fn zend_icall_array_edge<const WHICH: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
@@ -15600,10 +15624,10 @@ unsafe fn zend_icall_array_edge<const WHICH: u8>(
                     _ => php_stdarr::basic::array_key_last(a),
                 };
                 Vm::free_icall_slots(slots, 1);
-                return Some(icall_finish(vm, res));
+                return icall_done(vm, res, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15612,7 +15636,8 @@ unsafe fn zend_icall_array_slice(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected((2..=4).contains(&n)) {
@@ -15658,11 +15683,11 @@ unsafe fn zend_icall_array_slice(
                         a, offset, length, preserve,
                     ));
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15671,7 +15696,8 @@ unsafe fn zend_icall_array_pad(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 3) {
@@ -15690,12 +15716,12 @@ unsafe fn zend_icall_array_pad(
                 {
                     if let Ok(arr) = php_stdarr::basic::array_pad(a, size, p2) {
                         Vm::free_icall_slots(slots, 3);
-                        return Some(icall_finish(vm, Value::Array(arr)));
+                        return icall_done(vm, Value::Array(arr), ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15704,7 +15730,8 @@ unsafe fn zend_icall_array_reverse(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1 || n == 2) {
@@ -15728,12 +15755,12 @@ unsafe fn zend_icall_array_reverse(
                     {
                         let res = Value::Array(php_stdarr::basic::array_reverse(a, preserve));
                         Vm::free_icall_slots(slots, n);
-                        return Some(icall_finish(vm, res));
+                        return icall_done(vm, res, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15742,7 +15769,8 @@ unsafe fn zend_icall_array_replace(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2) {
@@ -15760,7 +15788,7 @@ unsafe fn zend_icall_array_replace(
                         &[a1.table()],
                     ));
                     Vm::free_icall_slots(slots, 2);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if n == 1 {
@@ -15769,17 +15797,17 @@ unsafe fn zend_icall_array_replace(
                 let a0 = &*p0.cast::<php_runtime::ZArray>();
                 if a0.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
+                    return icall_done(vm, Value::empty_array(), ret);
                 }
                 if a0.is_immutable_leaf() {
                     let res = Value::Array(a0.clone());
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if n == 3 {
@@ -15799,11 +15827,11 @@ unsafe fn zend_icall_array_replace(
                         &[a1.table(), a2.table()],
                     ));
                     Vm::free_icall_slots(slots, 3);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15812,24 +15840,25 @@ unsafe fn zend_icall_array_flip(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 1) {
             if let Some(a) = (*zval_deref(slots)).as_array() {
                 if a.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
+                    return icall_done(vm, Value::empty_array(), ret);
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     if let Some(arr) = php_stdarr::basic::array_flip_plain(a) {
                         Vm::free_icall_slots(slots, 1);
-                        return Some(icall_finish(vm, Value::Array(arr)));
+                        return icall_done(vm, Value::Array(arr), ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15838,7 +15867,8 @@ unsafe fn zend_icall_array_column(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 2 || (n == 3 && (*zval_deref(slots.add(2))).is_null()))
@@ -15863,13 +15893,13 @@ unsafe fn zend_icall_array_column(
                             php_stdarr::basic::array_column_plain(a, col_key.as_ref())
                         {
                             Vm::free_icall_slots(slots, n);
-                            return Some(icall_finish(vm, Value::Array(arr)));
+                            return icall_done(vm, Value::Array(arr), ret);
                         }
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15880,7 +15910,8 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -15899,7 +15930,7 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                     };
                     if let Some(arr) = res {
                         Vm::free_icall_slots(slots, 2);
-                        return Some(icall_finish(vm, Value::Array(arr)));
+                        return icall_done(vm, Value::Array(arr), ret);
                     }
                 }
             }
@@ -15909,12 +15940,12 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                 let a0 = &*p0.cast::<php_runtime::ZArray>();
                 if a0.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
+                    return icall_done(vm, Value::empty_array(), ret);
                 }
                 if a0.is_immutable_leaf() {
                     let res = Value::Array(a0.clone());
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let v0 = &*p0;
@@ -15926,7 +15957,7 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                     };
                     if let Some(arr) = res {
                         Vm::free_icall_slots(slots, 1);
-                        return Some(icall_finish(vm, Value::Array(arr)));
+                        return icall_done(vm, Value::Array(arr), ret);
                     }
                 }
             }
@@ -15947,12 +15978,12 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                     };
                     if let Some(arr) = res {
                         Vm::free_icall_slots(slots, 3);
-                        return Some(icall_finish(vm, Value::Array(arr)));
+                        return icall_done(vm, Value::Array(arr), ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -15961,7 +15992,8 @@ unsafe fn zend_icall_array_merge(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -15975,7 +16007,7 @@ unsafe fn zend_icall_array_merge(
                 {
                     if let Some(res) = crate::direct::arrays::array_merge(vm, &[v0, v1]) {
                         Vm::free_icall_slots(slots, 2);
-                        return Some(icall_finish(vm, res));
+                        return icall_done(vm, res, ret);
                     }
                 }
             }
@@ -16000,11 +16032,11 @@ unsafe fn zend_icall_array_merge(
                 let slice = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
                 if let Some(res) = crate::direct::arrays::array_merge(vm, slice) {
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16013,7 +16045,8 @@ unsafe fn zend_icall_preg_match(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -16022,7 +16055,7 @@ unsafe fn zend_icall_preg_match(
             if let (Some(pat), Some(subj)) = (v0.as_str(), v1.as_str()) {
                 if let Some(res) = crate::ext::preg_match2_in_place(pat, subj) {
                     Vm::free_icall_slots(slots, 2);
-                    return Some(vm.check_interrupt().map(|()| res));
+                    return icall_done(vm, res, ret);
                 }
             }
         } else if (3..=5).contains(&n) {
@@ -16053,12 +16086,12 @@ unsafe fn zend_icall_preg_match(
                         crate::ext::preg_match_in_place(pat, subj, false, flags, offset, slot)
                     }) {
                         Vm::free_icall_slots(slots, n);
-                        return Some(vm.check_interrupt().map(|()| res));
+                        return icall_done(vm, res, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16067,7 +16100,8 @@ unsafe fn zend_icall_preg_match_all(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 3 {
@@ -16082,12 +16116,12 @@ unsafe fn zend_icall_preg_match_all(
                         crate::ext::preg_match_in_place(pat, subj, true, 0, 0, slot)
                     }) {
                         Vm::free_icall_slots(slots, 3);
-                        return Some(vm.check_interrupt().map(|()| res));
+                        return icall_done(vm, res, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16096,7 +16130,8 @@ unsafe fn zend_icall_json_decode(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if (1..=4).contains(&n) {
@@ -16115,11 +16150,11 @@ unsafe fn zend_icall_json_decode(
                 let slice = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
                 if let Some(res) = crate::ext::json_decode_leaf(vm, slice) {
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, res));
+                    return icall_done(vm, res, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16196,7 +16231,8 @@ unsafe fn zend_icall_defined(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -16206,11 +16242,11 @@ unsafe fn zend_icall_defined(
                     let name = bytes.strip_prefix(b"\\").unwrap_or(bytes);
                     let found = vm.find_global_constant(name).is_some();
                     Vm::free_icall_slots(slots, 1);
-                    return Some(vm.check_interrupt().map(|()| Value::Bool(found)));
+                    return icall_done(vm, Value::Bool(found), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16219,7 +16255,8 @@ unsafe fn zend_icall_function_exists(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -16232,10 +16269,10 @@ unsafe fn zend_icall_function_exists(
                     crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc))
                 };
                 Vm::free_icall_slots(slots, 1);
-                return Some(vm.check_interrupt().map(|()| Value::Bool(found)));
+                return icall_done(vm, Value::Bool(found), ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16244,7 +16281,8 @@ unsafe fn zend_icall_class_exists(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         let res = if n == 1 {
@@ -16256,9 +16294,9 @@ unsafe fn zend_icall_class_exists(
         };
         if let Some(v) = res {
             Vm::free_icall_slots(slots, n);
-            return Some(vm.check_interrupt().map(|()| v));
+            return icall_done(vm, v, ret);
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16267,7 +16305,8 @@ unsafe fn zend_icall_method_exists(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -16282,11 +16321,11 @@ unsafe fn zend_icall_method_exists(
                 {
                     let found = cls.find_method(m.as_bytes()).is_some();
                     Vm::free_icall_slots(slots, 2);
-                    return Some(vm.check_interrupt().map(|()| Value::Bool(found)));
+                    return icall_done(vm, Value::Bool(found), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16295,7 +16334,8 @@ unsafe fn zend_icall_property_exists(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -16303,10 +16343,10 @@ unsafe fn zend_icall_property_exists(
                 flf_property_exists_2(vm, slots.cast_const(), slots.add(1).cast_const(), ptr::null())
             {
                 Vm::free_icall_slots(slots, 2);
-                return Some(vm.check_interrupt().map(|()| v));
+                return icall_done(vm, v, ret);
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16758,7 +16798,8 @@ unsafe fn zend_icall_sort<const KIND: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         let sort_flag = if n == 1 {
@@ -16819,11 +16860,11 @@ unsafe fn zend_icall_sort<const KIND: u8>(
                 }
                 if handled {
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, Value::Bool(true)));
+                    return icall_done(vm, Value::Bool(true), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16834,7 +16875,8 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -16857,11 +16899,11 @@ unsafe fn zend_icall_natsort<const FOLD_CASE: bool>(
                 }
                 if handled {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::Bool(true)));
+                    return icall_done(vm, Value::Bool(true), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -16912,7 +16954,8 @@ unsafe fn zend_icall_usort<const KIND: u8>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -16934,7 +16977,7 @@ unsafe fn zend_icall_usort<const KIND: u8>(
                     if let Some(opt_copy) = initial {
                         let Some(mut copy) = opt_copy else {
                             Vm::free_icall_slots(slots, 2);
-                            return Some(icall_finish(vm, Value::Bool(true)));
+                            return icall_done(vm, Value::Bool(true), ret);
                         };
                         let func_name = match KIND {
                             0 => "usort",
@@ -17002,15 +17045,15 @@ unsafe fn zend_icall_usort<const KIND: u8>(
                         );
                         r0.set(Value::Array(php_runtime::ZArray::from_table(copy)));
                         Vm::free_icall_slots(slots, 2);
-                        return Some(match err {
-                            Some(t) => Err(t),
-                            None => icall_finish(vm, Value::Bool(true)),
-                        });
+                        return match err {
+                            Some(t) => icall_threw(vm, t),
+                            None => icall_done(vm, Value::Bool(true), ret),
+                        };
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17021,7 +17064,8 @@ unsafe fn zend_icall_array_splice(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if (2..=4).contains(&n) {
@@ -17078,12 +17122,12 @@ unsafe fn zend_icall_array_splice(
                     }
                     if let Some(val) = fast_result {
                         Vm::free_icall_slots(slots, n);
-                        return Some(icall_finish(vm, val));
+                        return icall_done(vm, val, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17092,7 +17136,8 @@ unsafe fn zend_icall_array_pop(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -17100,12 +17145,12 @@ unsafe fn zend_icall_array_pop(
                 if r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
                     if let Ok(v) = php_stdarr::stack::array_pop(r0) {
                         Vm::free_icall_slots(slots, 1);
-                        return Some(vm.check_interrupt().map(|()| v));
+                        return icall_done(vm, v, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17114,7 +17159,8 @@ unsafe fn zend_icall_array_shift(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -17122,12 +17168,12 @@ unsafe fn zend_icall_array_shift(
                 if r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
                     if let Ok(v) = php_stdarr::stack::array_shift(r0) {
                         Vm::free_icall_slots(slots, 1);
-                        return Some(vm.check_interrupt().map(|()| v));
+                        return icall_done(vm, v, ret);
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17136,7 +17182,8 @@ unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract (`slots[0..n]` are valid owned `Value`s).
     unsafe {
         if n == 0 {
@@ -17145,7 +17192,7 @@ unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
                 .random
                 .get_or_insert_with(php_random::RandomGlobals::new)
                 .mt_rand();
-            return Some(vm.check_interrupt().map(|()| Value::Int(v)));
+            return icall_done(vm, Value::Int(v), ret);
         }
         if n == 2 {
             if let (php_runtime::Kind::Int(min), php_runtime::Kind::Int(max)) =
@@ -17162,11 +17209,11 @@ unsafe fn zend_icall_mt_rand<const IS_RAND: bool>(
                     } else {
                         g.mt_rand_common(min, max)
                     };
-                    return Some(vm.check_interrupt().map(|()| Value::Int(v)));
+                    return icall_done(vm, Value::Int(v), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17178,7 +17225,8 @@ unsafe fn zend_icall_minmax<const MAX: bool>(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n >= 2 {
@@ -17197,11 +17245,11 @@ unsafe fn zend_icall_minmax<const MAX: bool>(
                 }
                 if all_int {
                     Vm::free_icall_slots(slots, n);
-                    return Some(icall_finish(vm, Value::Int(best)));
+                    return icall_done(vm, Value::Int(best), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17210,7 +17258,8 @@ unsafe fn zend_icall_array_push(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n >= 2 {
@@ -17245,11 +17294,11 @@ unsafe fn zend_icall_array_push(
                 };
                 if let Some(len) = pushed_len {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(vm.check_interrupt().map(|()| Value::Int(len)));
+                    return icall_done(vm, Value::Int(len), ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17258,7 +17307,8 @@ unsafe fn zend_icall_array_unshift(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 2 {
@@ -17280,13 +17330,13 @@ unsafe fn zend_icall_array_unshift(
                             php_stdarr::stack::array_unshift_plain(r0, std::slice::from_ref(&*arg1))
                         {
                             Vm::free_icall_slots(slots, 2);
-                            return Some(vm.check_interrupt().map(|()| Value::Int(len)));
+                            return icall_done(vm, Value::Int(len), ret);
                         }
                     }
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17295,7 +17345,8 @@ unsafe fn zend_icall_array_ptr(
     b: &std::rc::Rc<crate::func::Builtin>,
     slots: *mut Value,
     n: usize,
-) -> Option<VmResult<Value>> {
+    ret: *mut Value,
+) -> IcallRet {
     // SAFETY: forwarded contract.
     unsafe {
         if n == 1 {
@@ -17313,7 +17364,7 @@ unsafe fn zend_icall_array_ptr(
                                 b"prev" => ht.move_prev(),
                                 b"reset" => ht.reset(),
                                 b"end" => ht.end(),
-                                _ => return vm.zend_icall_direct_ex(b, slots, n, false),
+                                _ => return icall_direct(vm, b, slots, n, ret),
                             }
                             match ht.current() {
                                 None => Err(Value::Bool(false)),
@@ -17329,11 +17380,11 @@ unsafe fn zend_icall_array_ptr(
                         Err(v) => v,
                     };
                     Vm::free_icall_slots(slots, 1);
-                    return Some(vm.check_interrupt().map(|()| v));
+                    return icall_done(vm, v, ret);
                 }
             }
         }
-        vm.zend_icall_direct_ex(b, slots, n, false)
+        icall_direct(vm, b, slots, n, ret)
     }
 }
 
@@ -17362,11 +17413,6 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
     unsafe {
         let call = (*ex).call;
         let fbc: &InternalFunction = &*(*call).func.cast::<InternalFunction>();
-        (*ex).opline = opline.cast();
-        (*ex).call = (*call).prev_execute_data;
-        (*call).prev_execute_data = ex;
-        vm.current_execute_data = call;
-        let n = (*call).num_args() as usize;
         if (*call).call_info()
             & (crate::vm_stack::call_info::MAY_HAVE_UNDEF
                 | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
@@ -17376,6 +17422,11 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
                 == 0
         {
+            (*ex).opline = opline.cast();
+            (*ex).call = (*call).prev_execute_data;
+            (*call).prev_execute_data = ex;
+            vm.current_execute_data = call;
+            let n = (*call).num_args() as usize;
             let handler = fbc.builtin.zend_handler.get();
             // The result goes straight to its slot (C's `ret`), or to a
             // scratch slot released after the call when unused.
@@ -17390,19 +17441,14 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 IcallRet::Done => {
                     vm.current_execute_data = ex;
                     (*vm.vm_stack).free_call_frame(call);
-                    if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
-                        if let Err(t) = icall_run_pending_destructors(vm, Ok(Value::UNDEF)) {
-                            ptr::drop_in_place(ret);
-                            if used {
-                                ptr::write(ret, Value::UNDEF);
-                            }
-                            return Err(t);
-                        }
+                    // One test for everything the release of the frame and
+                    // an unused result can leave to do; the order of
+                    // [`icall_after_slow`] otherwise.
+                    if php_runtime::hint::unexpected(
+                        (!used && (*ret).is_refcounted()) || icall_attention(),
+                    ) {
+                        icall_after_slow(vm, ret, used)?;
                     }
-                    if !used && (*ret).is_refcounted() {
-                        ptr::drop_in_place(ret);
-                    }
-                    poll_oom(vm)?;
                     return next(opline);
                 }
                 IcallRet::Threw => {
@@ -17415,10 +17461,73 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                     }
                     return Err(t);
                 }
-                IcallRet::Declined => {}
+                IcallRet::Declined => {
+                    // Untouched: the frames back as they were, for the
+                    // generic path's own handler.
+                    (*call).prev_execute_data = (*ex).call;
+                    (*ex).call = call;
+                    vm.current_execute_data = ex;
+                }
             }
         }
-        zend_do_icall_slow(vm, ex, call, opline)
+        Ok(Flow::Tail(tc_cold::<DoIcallFull> as Handler))
+    }
+}
+
+/// Whether anything is due after a builtin call ([`poll_oom`]'s and the
+/// pending destructors' tests, without the release flag's reset).
+#[inline(always)]
+fn icall_attention() -> bool {
+    crate::object::has_pending_destructors()
+        || php_memlimit::is_pending()
+        || crate::interrupt::release_pending()
+        || crate::gc::wants_run()
+}
+
+/// After a builtin call that left something to do: the pending
+/// destructors (a throw from them releases the result), the unused
+/// result's release, then [`poll_oom`].
+///
+/// # Safety
+/// `ret` holds the call's result.
+#[cold]
+#[inline(never)]
+unsafe fn icall_after_slow(vm: &mut Vm, ret: *mut Value, used: bool) -> VmResult<()> {
+    // SAFETY: the caller's.
+    unsafe {
+        if crate::object::has_pending_destructors() {
+            if let Err(t) = icall_run_pending_destructors(vm, Ok(Value::UNDEF)) {
+                ptr::drop_in_place(ret);
+                if used {
+                    ptr::write(ret, Value::UNDEF);
+                }
+                return Err(t);
+            }
+        }
+        if !used {
+            ptr::drop_in_place(ret);
+        }
+    }
+    poll_oom(vm)
+}
+
+/// `ZEND_DO_ICALL` through the generic builtin protocol
+/// ([`zend_do_icall_slow`]): what [`zend_do_icall_handler`] does not
+/// settle itself.
+struct DoIcallFull;
+impl OpBody for DoIcallFull {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; the pending call as
+        // `zend_do_icall_handler` found it.
+        unsafe {
+            let call = (*ex).call;
+            (*ex).opline = opline.cast();
+            (*ex).call = (*call).prev_execute_data;
+            (*call).prev_execute_data = ex;
+            vm.current_execute_data = call;
+            zend_do_icall_slow(vm, ex, call, opline)
+        }
     }
 }
 
