@@ -237,6 +237,20 @@ impl UserFunction {
         s
     }
 
+    /// Whether the function would be plain ([`Self::call_shape`]) but for
+    /// its by-reference parameters: the shape a by-reference callback
+    /// (`array_walk($a, function (&$v) {...})`) has, which a call that
+    /// binds each such parameter to a reference it passes runs like a
+    /// plain one.
+    pub(crate) fn plain_but_by_ref(&self) -> bool {
+        self.flags & (flags::DEPRECATED | flags::NODISCARD | flags::NO_BODY | flags::GENERATOR) == 0
+            && self.code.num_statics == 0
+            && self.params.len() <= self.code.cv_names.len()
+            && u32::try_from(self.params.len()).is_ok()
+            && !self.params.iter().any(|p| p.variadic)
+            && self.params.iter().any(|p| p.by_ref)
+    }
+
     #[cold]
     #[inline(never)]
     fn compute_call_shape(&self) -> u8 {

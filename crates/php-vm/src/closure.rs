@@ -636,7 +636,8 @@ impl Vm {
     }
 
     /// [`Vm::closure_user_call`]'s handles for a closure of a plain user
-    /// function (no by-reference parameter, not a generator, no statics),
+    /// function (by-reference parameters allowed, not a generator, no
+    /// statics, no variadic),
     /// the one [`Vm::call_plain`] calls; `None` for anything else.
     pub(crate) fn closure_plain_call(&self, o: &Obj) -> Option<PlainClosure> {
         if object::class_of(o).lc_name.as_bytes() != b"closure" {
@@ -646,7 +647,9 @@ impl Vm {
             let Func::User(uf) = &d.func else {
                 return None;
             };
-            if d.magic_name.is_some() || uf.call_shape() <= crate::func::CallShape::NOT_PLAIN {
+            if d.magic_name.is_some()
+                || (uf.call_shape() <= crate::func::CallShape::NOT_PLAIN && !uf.plain_but_by_ref())
+            {
                 return None;
             }
             Some(PlainClosure {
@@ -664,27 +667,24 @@ impl Vm {
         if plain.uf.flags & flags::DEPRECATED == 0 && plain.uf.hook_prop.is_none() {
             if let Some(c) = &plain.closure {
                 if closure_call_is_own(c, plain.this.as_ref(), plain.scope.as_ref()) {
+                    // (By-reference parameters too: `Vm::call_plain` takes
+                    // this way only when each gets a reference.)
                     if let Some(cc) = zend_closure_call(c) {
-                        // SAFETY: `cc.oa` stays alive with `plain.closure`.
-                        if unsafe { (*cc.oa).ref_args == 0 } {
-                            plain.fast_oa = cc.oa;
-                            plain.fast_this_word = cc.this.unwrap_or(cc.called);
-                            plain.fast_has_this = cc.this.is_some();
-                        }
+                        plain.fast_oa = cc.oa;
+                        plain.fast_this_word = cc.this.unwrap_or(cc.called);
+                        plain.fast_has_this = cc.this.is_some();
                     }
                 }
             } else if let Some(oa) = plain.uf.zend_op_array() {
-                if oa.ref_args == 0 {
-                    plain.fast_oa = std::ptr::from_ref(oa);
-                    if let Some(t) = &plain.this {
-                        plain.fast_this_word = crate::zend_execute::obj_word(t);
-                        plain.fast_has_this = true;
-                    } else if oa.scope_lc.is_some() {
-                        plain.fast_this_word = plain
-                            .called
-                            .as_ref()
-                            .map_or(0, crate::zend_execute::called_scope_word);
-                    }
+                plain.fast_oa = std::ptr::from_ref(oa);
+                if let Some(t) = &plain.this {
+                    plain.fast_this_word = crate::zend_execute::obj_word(t);
+                    plain.fast_has_this = true;
+                } else if oa.scope_lc.is_some() {
+                    plain.fast_this_word = plain
+                        .called
+                        .as_ref()
+                        .map_or(0, crate::zend_execute::called_scope_word);
                 }
             }
         }

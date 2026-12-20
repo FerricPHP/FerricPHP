@@ -2722,6 +2722,19 @@ pub(crate) fn float_fn_id(name: &[u8]) -> Option<u8> {
     })
 }
 
+/// Whether each argument a by-reference parameter takes is a reference
+/// (`ref_args`: bit `n` for parameter `n`): `zend_call_function` binds the
+/// parameter to it. Any other argument there takes the general way, which
+/// warns that it must be passed by reference.
+#[inline]
+pub(crate) fn refs_for_ref_params(ref_args: u64, args: &[Value]) -> bool {
+    ref_args == 0
+        || args
+            .iter()
+            .enumerate()
+            .all(|(i, a)| ref_args & (1u64 << i.min(63)) == 0 || a.is_reference())
+}
+
 /// `round($num, $precision)` of an int or float `$num` and an int
 /// `$precision` (half up, as `math::round_long` / `_php_math_round`);
 /// `None` for any other argument, which takes the function's own way.
@@ -4278,7 +4291,12 @@ impl Vm {
         // (`zend_call_known_function`): avoids per-element `closure_call_is_own`,
         // triple `zend_closure_call`, `Obj::clone`/`drop` + GC root buffering,
         // `PendingCall`, and `Vec` allocations in `array_*`/`u*sort`.
-        if CLOSURES_FROM_RUST_ON_ZEND && self.fake_scope.is_none() && !call.fast_oa.is_null() {
+        if CLOSURES_FROM_RUST_ON_ZEND
+            && self.fake_scope.is_none()
+            && !call.fast_oa.is_null()
+            // SAFETY: `call.fast_oa` lives while `call` is borrowed.
+            && refs_for_ref_params(unsafe { (*call.fast_oa).ref_args }, args)
+        {
             // SAFETY: `call.fast_oa` lives for the call while `call` is borrowed.
             return unsafe {
                 crate::zend_execute::call_plain_fast(
