@@ -2007,6 +2007,9 @@ impl HashTable {
                 }
                 return Ok(slot.replace(value));
             }
+            // The probe just missed: `k` is not in this hash.
+            self.insert_int_absent(k, value);
+            return Ok(None);
         }
         Ok(self.insert_int_slow(k, value))
     }
