@@ -987,8 +987,10 @@ unsafe fn zend_jmpz_slow_handler<const T1: u8, const Z: bool>(
         (*ex).opline = opline.cast();
         let truth = (*val).to_bool(vm).map_err(|e| vm.rt_throw(e))?;
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
-            // `zval_ptr_dtor_nogc`: the temporary is consumed.
+            // `zval_ptr_dtor_nogc`: the temporary is consumed, a released
+            // object's destructor run here (`if (new D) ...`).
             drop(ptr::replace(val, Value::UNDEF));
+            poll_destructors(vm)?;
         }
         if truth == Z {
             next(opline)
@@ -1067,10 +1069,15 @@ unsafe fn zend_jmpz_ex_slow_handler<const T1: u8, const Z: bool>(
         }
         (*ex).opline = opline.cast();
         let truth = (*val).to_bool(vm).map_err(|e| vm.rt_throw(e))?;
-        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+        let freed = T1 & (IS_TMP_VAR | IS_VAR) != 0;
+        if freed {
+            // `FREE_OP1()`.
             drop(ptr::replace(val, Value::UNDEF));
         }
         ptr::write(result, Value::Bool(truth));
+        if freed {
+            poll_destructors(vm)?;
+        }
         if truth == Z {
             next(opline)
         } else {
@@ -10995,6 +11002,11 @@ unsafe fn zend_get_type_handler<const T1: u8>(
         drop(v);
         free_op::<T1>(p);
         ptr::write(ex_var(ex, (*opline).result), Value::Str(ZStr::from(name)));
+        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+            // `FREE_OP1()`: a released object's destructor runs here
+            // (`gettype(new D)`).
+            poll_destructors(vm)?;
+        }
         next(opline)
     }
 }
