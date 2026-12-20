@@ -20944,6 +20944,34 @@ impl<const T2: u8> OpBody for AssignOpFast<T2> {
         }
     }
 }
+/// `ZEND_ASSIGN_OP` `.=` of a compiled variable, inline: a string with a
+/// string appended (`concat_function` with `result == op1`, in place when
+/// the string is the variable's own), the result unused; anything else
+/// [`AssignOp`].
+struct AssignOpConcat<const T2: u8>;
+impl<const T2: u8> OpBody for AssignOpConcat<T2> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract: the op's operands.
+        unsafe {
+            if (*opline).result_type == IS_UNUSED {
+                let var = ex_var(ex, (*opline).op1);
+                let b = operand::<T2>(ex, opline, (*opline).op2);
+                if (*var).ty() == ty::STRING && (*b).ty() == ty::STRING {
+                    (*ex).opline = opline.cast();
+                    let r = ops::concat_assign(&mut *var, &*b, vm);
+                    // `FREE_OP2()`: a string's release runs nothing.
+                    free_op::<T2>(b);
+                    if let Err(e) = r {
+                        return Err(vm.rt_throw(e));
+                    }
+                    return next(opline);
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<AssignOp<IS_CV, T2>> as Handler))
+        }
+    }
+}
 struct Rope<const T2: u8, const KIND: u8>;
 impl<const T2: u8, const KIND: u8> OpBody for Rope<T2, KIND> {
     #[inline(always)]
@@ -25190,6 +25218,18 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 IS_CONST => Some(h!(AssignOpFast<IS_CONST>)),
                 IS_TMP_VAR | IS_VAR => Some(h!(AssignOpFast<IS_TMP_VAR>)),
                 IS_CV => Some(h!(AssignOpFast<IS_CV>)),
+                _ => None,
+            }
+        }
+        // `.=` of a compiled variable: [`AssignOpConcat`] first.
+        op::ASSIGN_OP
+            if opline.op1_type == IS_CV
+                && u8::try_from(opline.extended_value) == Ok(op::CONCAT) =>
+        {
+            match opline.op2_type {
+                IS_CONST => Some(h!(AssignOpConcat<IS_CONST>)),
+                IS_TMP_VAR | IS_VAR => Some(h!(AssignOpConcat<IS_TMP_VAR>)),
+                IS_CV => Some(h!(AssignOpConcat<IS_CV>)),
                 _ => None,
             }
         }
