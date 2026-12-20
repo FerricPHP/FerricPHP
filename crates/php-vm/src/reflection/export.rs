@@ -972,7 +972,7 @@ pub(crate) fn class_string(
             });
         }
     }
-    let ifaces = super::class::interfaces_order(vm, c);
+    let ifaces = super::class::interfaces_order(c);
     if !ifaces.is_empty() {
         b.s(if c.is_interface() {
             " extends "

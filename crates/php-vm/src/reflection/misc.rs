@@ -1431,7 +1431,9 @@ pub(crate) fn register_extension(vm: &mut Vm) {
 /// Registers the internal backed enum `PropertyHookType`.
 pub(crate) fn register_hook_type(vm: &mut Vm) {
     let name = ZStr::from("PropertyHookType");
-    let ifaces: Vec<Rc<Class>> = ["UnitEnum", "BackedEnum"]
+    // (`zend_register_internal_enum`: BackedEnum, then the UnitEnum it
+    // extends.)
+    let ifaces: Vec<Rc<Class>> = ["BackedEnum", "UnitEnum"]
         .iter()
         .filter_map(|n| vm.find_class(n.as_bytes()))
         .collect();

@@ -289,6 +289,14 @@ pub(crate) fn consts(c: &Rc<Class>) -> Vec<Rc<ClassConst>> {
                 push(&cc.name, &mut order);
             }
         }
+        // Then `do_interface_implementation` takes each interface's, in
+        // `ce->interfaces` order (each holding those it extends after its
+        // own).
+        for i in &c.interfaces {
+            for cc in consts(i) {
+                push(&cc.name, &mut order);
+            }
+        }
     }
     // The table order: an internal class inherits (`zend_do_inheritance` in
     // `zend_register_internal_class_with_flags`) and implements its

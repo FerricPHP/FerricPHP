@@ -1461,15 +1461,25 @@ impl Vm {
             }
             None => None,
         };
-        // Interfaces (for interfaces: parents).
+        // Interfaces (for interfaces: parents), in `ce->interfaces` order:
+        // the parent's, then the ones the declaration names, then the ones
+        // those extend (`zend_do_implement_interfaces`).
         let mut interfaces: Vec<Rc<Class>> = Vec::new();
         let mut direct_ifaces: Vec<Rc<Class>> = Vec::new();
         if let Some(p) = &parent {
-            for i in &p.interfaces {
-                interfaces.push(i.clone());
+            interfaces.extend(p.interfaces.iter().cloned());
+        }
+        let nparent = interfaces.len();
+        // The names the compiler gives the class: the declared ones, an
+        // enum's (`zend_enum_add_interfaces`), then Stringable for a
+        // `__toString()` (`add_stringable_interface`).
+        let mut iface_names = decl.interfaces.clone();
+        if decl.kind == ClassKind::Enum {
+            iface_names.push(ZStr::from("UnitEnum"));
+            if decl.backing.is_some() {
+                iface_names.push(ZStr::from("BackedEnum"));
             }
         }
-        let mut iface_names = decl.interfaces.clone();
         if decl
             .methods
             .iter()
@@ -1480,12 +1490,6 @@ impl Vm {
             && decl.kind != ClassKind::Trait
         {
             iface_names.push(ZStr::from("Stringable"));
-        }
-        if decl.kind == ClassKind::Enum {
-            iface_names.insert(0, ZStr::from("UnitEnum"));
-            if decl.backing.is_some() {
-                iface_names.insert(1, ZStr::from("BackedEnum"));
-            }
         }
         for iname in &iface_names {
             let Some(ic) = self.lookup_class_for_inheritance(iname, decl)? else {
@@ -1539,13 +1543,33 @@ impl Vm {
                 deps.push(ic.clone());
             }
             direct_ifaces.push(ic.clone());
-            for sub in &ic.interfaces {
-                if !interfaces.iter().any(|x| Rc::ptr_eq(x, sub)) {
-                    interfaces.push(sub.clone());
-                }
-            }
+            // (One the parent implements is skipped.)
             if !interfaces.iter().any(|x| Rc::ptr_eq(x, &ic)) {
                 interfaces.push(ic.clone());
+            }
+        }
+        // `zend_do_implement_interfaces`: the hooks of the parent's
+        // interfaces run first; then each named interface takes the ones it
+        // extends, appended in reverse (`zend_do_inherit_interfaces`), whose
+        // hooks run before its own checks and hook.
+        let mut iface_steps: Vec<IfaceStep> = (0..nparent).map(IfaceStep::Hook).collect();
+        if iface_names.is_empty() {
+            // `zend_do_inherit_interfaces(ce, parent)`: the parent's, in
+            // reverse.
+            interfaces.reverse();
+        } else {
+            let ndirect = interfaces.len();
+            for k in nparent..ndirect {
+                let ce_num = interfaces.len();
+                let iface = interfaces[k].clone();
+                for sub in iface.interfaces.iter().rev() {
+                    if !interfaces[..ce_num].iter().any(|x| Rc::ptr_eq(x, sub)) {
+                        iface_steps.push(IfaceStep::Hook(interfaces.len()));
+                        interfaces.push(sub.clone());
+                    }
+                }
+                iface_steps.push(IfaceStep::Checks(k + 1));
+                iface_steps.push(IfaceStep::Hook(k));
             }
         }
         // Traversable must be implemented via Iterator or IteratorAggregate.
@@ -1749,46 +1773,38 @@ impl Vm {
         if cc.error.is_none() {
             crate::variance::check_class(self, &cls, &mut cc);
         }
-        // Deprecations of the checks before a failing one are emitted
-        // ahead of its fatal error.
-        for (w, l) in std::mem::take(&mut cc.warnings) {
-            recorded.push((crate::errors::level::DEPRECATED, w, l));
-        }
-        if let Some((e, file, l)) = cc.error.take() {
-            self.report_fatal(&e, &file, l);
-            return Err(Throw::Fatal);
-        }
-        // `do_implement_interface` runs the interface hooks while binding
-        // the interfaces, before `zend_verify_abstract_class` (not for an
-        // interface extending them).
-        let ifaces = if cls.is_interface() {
-            Vec::new()
-        } else {
-            cls.interfaces.clone()
-        };
-        // What a hook reports is recorded with the class, in interface
-        // order ([`Vm::link_error`]).
-        for iface in ifaces {
-            // `zend_implement_serializable`, the Serializable hook.
-            if iface.lc_name.as_bytes() == b"serializable" {
-                if cls.flags & cflags::EXPLICIT_ABSTRACT == 0
-                    && (cls.find_method(b"__serialize").is_none()
-                        || cls.find_method(b"__unserialize").is_none())
-                {
-                    let msg = format!(
-                        "{} implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)",
-                        object::display_name(&cls.name)
-                    );
-                    recorded.push((crate::errors::level::DEPRECATED, msg, line));
+        // The checks' deprecations and the interface hooks, in the order
+        // `zend_do_link_class` runs them: the parent's checks, then the
+        // interfaces' steps (`iface_steps`). The deprecations of the
+        // checks before a failing one are emitted ahead of its fatal error;
+        // the hooks run while binding the interfaces, before
+        // `zend_verify_abstract_class` (not for an interface extending
+        // them), and what they report is recorded with the class
+        // ([`Vm::link_error`]).
+        let mut warnings = std::mem::take(&mut cc.warnings).into_iter().peekable();
+        let mut error = cc.error.take();
+        let steps = std::iter::once(IfaceStep::Checks(0))
+            .chain(iface_steps)
+            .chain(std::iter::once(IfaceStep::Checks(usize::MAX)));
+        for step in steps {
+            match step {
+                IfaceStep::Checks(stage) => {
+                    while let Some((w, l, _)) = warnings.next_if(|w| w.2 <= stage) {
+                        recorded.push((crate::errors::level::DEPRECATED, w, l));
+                    }
+                    if cc.error_stage <= stage {
+                        if let Some((e, file, l)) = error.take() {
+                            self.report_fatal(&e, &file, l);
+                            return Err(Throw::Fatal);
+                        }
+                    }
                 }
-                continue;
-            }
-            if let Some(f) = iface
-                .hooks
-                .as_ref()
-                .and_then(|h| h.interface_gets_implemented)
-            {
-                f(self, &cls)?;
+                IfaceStep::Hook(_) if cls.is_interface() => {}
+                IfaceStep::Hook(k) => {
+                    if let Some(iface) = cls.interfaces.get(k).cloned() {
+                        self.interface_gets_implemented(&cls, &iface, &recorded, line)?;
+                    }
+                }
             }
         }
         // Abstract method check.
@@ -2022,6 +2038,52 @@ impl RecordedErrors {
 impl Drop for RecordedErrors {
     fn drop(&mut self) {
         RECORDED.with(|r| r.borrow_mut().truncate(self.depth - 1));
+    }
+}
+
+/// A step of `zend_do_implement_interfaces`, indexing `ce->interfaces`.
+#[derive(Clone, Copy)]
+enum IfaceStep {
+    /// The checks of a stage: 0 for the parent's, `k + 1` for those
+    /// against the interface at `k` (`do_interface_implementation`); see
+    /// [`crate::variance::ClassCheck`].
+    Checks(usize),
+    /// `do_implement_interface`: the interface's hook.
+    Hook(usize),
+}
+
+impl Vm {
+    /// `do_implement_interface`: the interface's `interface_gets_implemented`
+    /// hook for a class being linked (Serializable's,
+    /// `zend_implement_serializable`, is this one's own).
+    fn interface_gets_implemented(
+        &mut self,
+        cls: &Rc<Class>,
+        iface: &Rc<Class>,
+        recorded: &RecordedErrors,
+        line: u32,
+    ) -> VmResult<()> {
+        if iface.lc_name.as_bytes() == b"serializable" {
+            if cls.flags & cflags::EXPLICIT_ABSTRACT == 0
+                && (cls.find_method(b"__serialize").is_none()
+                    || cls.find_method(b"__unserialize").is_none())
+            {
+                let msg = format!(
+                    "{} implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)",
+                    object::display_name(&cls.name)
+                );
+                recorded.push((crate::errors::level::DEPRECATED, msg, line));
+            }
+            return Ok(());
+        }
+        if let Some(f) = iface
+            .hooks
+            .as_ref()
+            .and_then(|h| h.interface_gets_implemented)
+        {
+            f(self, cls)?;
+        }
+        Ok(())
     }
 }
 

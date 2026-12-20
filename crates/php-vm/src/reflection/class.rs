@@ -47,55 +47,9 @@ fn this_class(vm: &mut Vm, a: &Args) -> VmResult<Rc<Class>> {
     })
 }
 
-/// `ce->interfaces` in php-src order.
-pub(crate) fn interfaces_order(vm: &Vm, c: &Rc<Class>) -> Vec<Rc<Class>> {
-    let Some(decl) = &c.decl else {
-        return c.interfaces.clone();
-    };
-    let mut out: Vec<Rc<Class>> = c
-        .parent
-        .as_ref()
-        .map(|p| interfaces_order(vm, p))
-        .unwrap_or_default();
-    let mut direct: Vec<Rc<Class>> = decl
-        .interfaces
-        .iter()
-        .filter_map(|n| vm.find_class(n.as_bytes()))
-        .collect();
-    if c.is_enum() {
-        if let Some(u) = vm.find_class(b"UnitEnum") {
-            direct.push(u);
-        }
-        if c.backing.is_some() {
-            if let Some(b) = vm.find_class(b"BackedEnum") {
-                direct.push(b);
-            }
-        }
-    }
-    let nparent = out.len();
-    for i in direct {
-        if !out.iter().any(|x| Rc::ptr_eq(x, &i)) {
-            out.push(i);
-        }
-    }
-    // `zend_do_inherit_interfaces`: each new interface's own interfaces are
-    // appended in reverse order.
-    let ndirect = out.len();
-    for k in nparent..ndirect {
-        let iface = out[k].clone();
-        let ce_num = out.len();
-        for sub in interfaces_order(vm, &iface).into_iter().rev() {
-            if !out[..ce_num].iter().any(|x| Rc::ptr_eq(x, &sub)) {
-                out.push(sub);
-            }
-        }
-    }
-    for i in &c.interfaces {
-        if !out.iter().any(|x| Rc::ptr_eq(x, i)) {
-            out.push(i.clone());
-        }
-    }
-    out
+/// `ce->interfaces` in php-src order (the order the linker builds).
+pub(crate) fn interfaces_order(c: &Rc<Class>) -> Vec<Rc<Class>> {
+    c.interfaces.clone()
 }
 
 /// Names of the traits used by `c` (as written).
@@ -314,7 +268,7 @@ fn rc_get_parent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rc_get_interface_names(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
-    let l = interfaces_order(vm, &c);
+    let l = interfaces_order(&c);
     Ok(Value::Array(ZArray::from_values(
         l.iter().map(|i| Value::Str(i.name.clone())),
     )))
@@ -323,7 +277,7 @@ fn rc_get_interface_names(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rc_get_interfaces(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
     let mut t = HashTable::new();
-    for i in interfaces_order(vm, &c) {
+    for i in interfaces_order(&c) {
         let v = class_value(vm, &i)?;
         t.insert(ArrayKey::Str(i.name.clone()), v);
     }

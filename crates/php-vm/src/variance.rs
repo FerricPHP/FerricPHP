@@ -971,8 +971,15 @@ fn check_constant_variance(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
 pub(crate) struct ClassCheck {
     /// The first fatal error (message, file, line).
     pub(crate) error: Option<(String, ZStr, u32)>,
-    /// Deprecations (message, line).
-    pub(crate) warnings: Vec<(String, u32)>,
+    /// The stage of the check that failed.
+    pub(crate) error_stage: usize,
+    /// Deprecations (message, line, stage).
+    pub(crate) warnings: Vec<(String, u32, usize)>,
+    /// Where in `zend_do_link_class` the checks being recorded run: 0 for
+    /// those against the parent (and the constant, property and trait
+    /// checks), `k + 1` for those `do_interface_implementation` runs for
+    /// the interface at `k` in `ce->interfaces`.
+    pub(crate) stage: usize,
     /// Checks that need classes which are not available yet
     /// (`add_compatibility_obligation`).
     pub(crate) pending: Vec<Obligation>,
@@ -997,12 +1004,13 @@ impl ClassCheck {
             }
             Status::Warning => {
                 if let Some((m, _, l)) = ob.message(st, None) {
-                    self.warnings.push((m, l));
+                    self.warnings.push((m, l, self.stage));
                 }
                 false
             }
             Status::Error => {
                 self.error = ob.message(st, None);
+                self.error_stage = self.stage;
                 true
             }
         }
@@ -1218,7 +1226,69 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
     if cls.parent.is_none() && cls.interfaces.is_empty() && !cls.is_enum() {
         return;
     }
-    let mut protos: Vec<(Rc<Method>, Rc<Method>)> = Vec::new();
+    for MethodCheck {
+        stage,
+        child: m,
+        proto: mut pm,
+        inherited,
+        ..
+    } in method_checks(vm, cls)
+    {
+        out.stage = stage;
+        if inherited {
+            let (ms, ps) = (m.scope(), pm.scope());
+            let ob = Obligation {
+                child_name: None,
+                child_scope: ms,
+                child: m,
+                proto_name: None,
+                proto_scope: ps,
+                proto: pm,
+            };
+            if out.record(vm, cls, ob) {
+                out.stage = 0;
+                return;
+            }
+            continue;
+        }
+        let mut ps = pm.scope();
+        let is_ctor = m.name.eq_ignore_ascii_case(b"__construct");
+        if is_ctor && !ps.is_interface() && !pm.is_abstract() {
+            // A constructor is only checked against an abstract (or
+            // interface) prototype, which may be further up.
+            let proto = pm
+                .proto_scope
+                .upgrade()
+                .and_then(|c| c.methods.get(b"__construct".as_slice()).cloned())
+                .filter(|p| p.is_abstract() || p.scope().is_interface());
+            match proto {
+                Some(p) => {
+                    ps = p.scope();
+                    pm = p;
+                }
+                None => continue,
+            }
+        }
+        let ob = Obligation {
+            child_name: None,
+            child_scope: cls.clone(),
+            child: m,
+            proto_name: None,
+            proto_scope: ps,
+            proto: pm,
+        };
+        if out.record(vm, cls, ob) {
+            out.stage = 0;
+            return;
+        }
+    }
+    out.stage = 0;
+}
+
+/// The method checks of [`check_class`], in the order `zend_do_link_class`
+/// runs them.
+fn method_checks(vm: &Vm, cls: &Rc<Class>) -> Vec<MethodCheck> {
+    let mut protos: Vec<MethodCheck> = Vec::new();
     // `zend_do_implement_interfaces` runs `do_interface_implementation` only
     // for the interfaces the declaration names. Each of those already holds
     // the methods of the interfaces it extends, with its own overrides in
@@ -1261,7 +1331,7 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
         if let Some(p) = &cls.parent {
             if let Some(pm) = p.methods.get(lc) {
                 if !Rc::ptr_eq(pm, m) && (pm.visibility() != flags::PRIVATE || pm.is_abstract()) {
-                    protos.push((m.clone(), pm.clone()));
+                    protos.push(MethodCheck::new(0, p, lc, m, pm));
                 }
             }
         }
@@ -1304,58 +1374,87 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
                 continue;
             }
             if let Some(im) = i.methods.get(lc) {
-                if !protos.iter().any(|(_, p)| Rc::ptr_eq(p, im)) {
-                    protos.push((m.clone(), im.clone()));
+                if !protos.iter().any(|p| Rc::ptr_eq(&p.proto, im)) {
+                    // (One of the parent's interfaces is checked while the
+                    // parent's constructor is inherited.)
+                    protos.push(match cls.parent.as_ref().filter(|_| by_parent(i)) {
+                        Some(p) => MethodCheck::new(0, p, lc, m, im),
+                        None => MethodCheck::new(stage_of(cls, i), i, lc, m, im),
+                    });
                 }
             }
         }
     }
-    let inherited = interface_method_protos(vm, cls);
-    for (m, mut pm) in protos {
-        let mut ps = pm.scope();
-        let is_ctor = m.name.eq_ignore_ascii_case(b"__construct");
-        if is_ctor && !ps.is_interface() && !pm.is_abstract() {
-            // A constructor is only checked against an abstract (or
-            // interface) prototype, which may be further up.
-            let proto = pm
-                .proto_scope
-                .upgrade()
-                .and_then(|c| c.methods.get(b"__construct".as_slice()).cloned())
-                .filter(|p| p.is_abstract() || p.scope().is_interface());
-            match proto {
-                Some(p) => {
-                    ps = p.scope();
-                    pm = p;
-                }
-                None => continue,
-            }
-        }
-        let ob = Obligation {
-            child_name: None,
-            child_scope: cls.clone(),
-            child: m,
-            proto_name: None,
-            proto_scope: ps,
-            proto: pm,
+    let is_named = |i: &Rc<Class>| {
+        named
+            .as_ref()
+            .is_none_or(|n| n.iter().any(|x| Rc::ptr_eq(x, i)))
+    };
+    for (lc, m, im) in interface_method_protos(cls) {
+        // Checked while the first named interface holding `im` is
+        // implemented.
+        let at = cls
+            .interfaces
+            .iter()
+            .position(|i| is_named(i) && i.methods.get(&lc).is_some_and(|x| Rc::ptr_eq(x, &im)));
+        let mut p = match at {
+            Some(k) => MethodCheck::new(k + 1, &cls.interfaces[k], &lc, &m, &im),
+            None => MethodCheck::new(usize::MAX, &im.scope(), &lc, &m, &im),
         };
-        if out.record(vm, cls, ob) {
-            return;
+        p.inherited = true;
+        protos.push(p);
+    }
+    if protos.len() > 1 {
+        // `zend_do_link_class`'s order: the parent's methods, then each
+        // interface's, each in the order of its function table.
+        protos.sort_by_cached_key(|p| {
+            let at = p.table.method_order.iter().position(|n| *n == p.lc);
+            (p.stage, at.unwrap_or(usize::MAX))
+        });
+    }
+    protos
+}
+
+/// A method check of [`check_class`], with when `zend_do_link_class` runs
+/// it ([`ClassCheck::stage`]) and the function table whose order it
+/// follows there.
+struct MethodCheck {
+    stage: usize,
+    table: Rc<Class>,
+    lc: ZStr,
+    child: Rc<Method>,
+    proto: Rc<Method>,
+    /// The child is a method the class takes from an earlier interface
+    /// ([`interface_method_protos`]).
+    inherited: bool,
+}
+
+impl MethodCheck {
+    fn new(
+        stage: usize,
+        table: &Rc<Class>,
+        lc: &ZStr,
+        child: &Rc<Method>,
+        proto: &Rc<Method>,
+    ) -> Self {
+        Self {
+            stage,
+            table: table.clone(),
+            lc: lc.clone(),
+            child: child.clone(),
+            proto: proto.clone(),
+            inherited: false,
         }
     }
-    for (m, pm) in inherited {
-        let (ms, ps) = (m.scope(), pm.scope());
-        let ob = Obligation {
-            child_name: None,
-            child_scope: ms,
-            child: m,
-            proto_name: None,
-            proto_scope: ps,
-            proto: pm,
-        };
-        if out.record(vm, cls, ob) {
-            return;
-        }
-    }
+}
+
+/// The stage of the checks against an interface `cls` names: its
+/// `do_interface_implementation` ([`ClassCheck::stage`]).
+fn stage_of(cls: &Class, iface: &Rc<Class>) -> usize {
+    cls.interfaces
+        .iter()
+        .position(|x| Rc::ptr_eq(x, iface))
+        .map_or(usize::MAX, |k| k + 1)
 }
 
 /// `do_interface_implementation` for the methods a class takes from its
@@ -1364,8 +1463,8 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
 /// against the same method of each later interface. `interface D extends
 /// P, Sy` is an error where `Sy::get()` narrows `P::get()`, since `D` then
 /// holds `P::get()`; `extends Sy, P` is not.
-fn interface_method_protos(vm: &Vm, cls: &Rc<Class>) -> Vec<(Rc<Method>, Rc<Method>)> {
-    let mut out: Vec<(Rc<Method>, Rc<Method>)> = Vec::new();
+fn interface_method_protos(cls: &Rc<Class>) -> Vec<(ZStr, Rc<Method>, Rc<Method>)> {
+    let mut out: Vec<(ZStr, Rc<Method>, Rc<Method>)> = Vec::new();
     // Most classes take no method from an interface: found by a walk over
     // the table's values, without the name lookup per method (inherited
     // ones included) of the ordered walk below.
@@ -1377,7 +1476,7 @@ fn interface_method_protos(vm: &Vm, cls: &Rc<Class>) -> Vec<(Rc<Method>, Rc<Meth
     {
         return out;
     }
-    let mut order: Option<Vec<Rc<Class>>> = None;
+    let order = &cls.interfaces;
     for lc in &cls.method_order {
         let m = &cls.methods[lc];
         if m.is_scope(cls) || !m.scope().is_interface() {
@@ -1398,8 +1497,6 @@ fn interface_method_protos(vm: &Vm, cls: &Rc<Class>) -> Vec<(Rc<Method>, Rc<Meth
         {
             continue;
         }
-        let order =
-            order.get_or_insert_with(|| crate::reflection::class::interfaces_order(vm, cls));
         // Only the interfaces after the one the method came from.
         let Some(from) = order
             .iter()
@@ -1409,8 +1506,8 @@ fn interface_method_protos(vm: &Vm, cls: &Rc<Class>) -> Vec<(Rc<Method>, Rc<Meth
         };
         for i in &order[from + 1..] {
             if let Some(im) = i.methods.get(lc) {
-                if !Rc::ptr_eq(im, m) && !out.iter().any(|(_, p)| Rc::ptr_eq(p, im)) {
-                    out.push((m.clone(), im.clone()));
+                if !Rc::ptr_eq(im, m) && !out.iter().any(|(_, _, p)| Rc::ptr_eq(p, im)) {
+                    out.push((lc.clone(), m.clone(), im.clone()));
                 }
             }
         }

@@ -455,7 +455,13 @@ fn handler_interface_and_serializable_report_in_interface_order() {
         format!("\nWarning: Class {c} implementing SessionHandlerInterface is missing the create_sid() method which will be required in PHP 9.0 in test.php on line {l}\n\
                  \nWarning: Class {c} implementing SessionHandlerInterface is missing the validateId() method which will be required in PHP 9.0 in test.php on line {l}\n")
     };
-    let expected = format!("{}{}{}{}Done\n", ser("A", 2), sid("A", 2), sid("B", 3), ser("B", 3));
+    let expected = format!(
+        "{}{}{}{}Done\n",
+        ser("A", 2),
+        sid("A", 2),
+        sid("B", 3),
+        ser("B", 3)
+    );
     assert_eq!(out, expected);
 }
 

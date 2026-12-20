@@ -275,10 +275,13 @@ impl ClassBuilder {
         if self.enum_backing != EnumBacking::NotEnum {
             let backing = self.enum_backing.mask();
             self.flags |= cflags::ENUM | cflags::FINAL;
+            // `zend_register_internal_enum`: BackedEnum (which brings
+            // UnitEnum) or UnitEnum, before the declared ones.
             let mut ifaces = Vec::new();
-            ifaces.extend(vm.find_class(b"UnitEnum"));
             if backing.is_some() {
                 ifaces.extend(vm.find_class(b"BackedEnum"));
+            } else {
+                ifaces.extend(vm.find_class(b"UnitEnum"));
             }
             ifaces.append(&mut self.interfaces);
             self.interfaces = ifaces;
@@ -311,18 +314,41 @@ impl ClassBuilder {
             }
         }
         let parent = self.parent.clone();
-        let mut interfaces: Vec<Rc<Class>> = parent
-            .as_ref()
-            .map(|p| p.interfaces.clone())
-            .unwrap_or_default();
-        for i in &self.interfaces {
-            for sub in &i.interfaces {
-                if !interfaces.iter().any(|x| Rc::ptr_eq(x, sub)) {
-                    interfaces.push(sub.clone());
+        // `ce->interfaces` in php-src order: Stringable for an own
+        // `__toString()` (`do_register_internal_class`), the parent's in
+        // reverse (`zend_do_inheritance`), then each implemented one followed
+        // by those it extends, in reverse (`zend_class_implements`; both
+        // append through `zend_do_inherit_interfaces`).
+        let mut interfaces: Vec<Rc<Class>> = Vec::new();
+        let own_tostring = self.methods.iter().any(|(sig, _, _)| {
+            sig.split('(')
+                .next()
+                .and_then(|head| head.split_whitespace().last())
+                .is_some_and(|n| n.eq_ignore_ascii_case("__tostring"))
+        });
+        if own_tostring
+            && !self.name.eq_ignore_ascii_case(b"Stringable")
+            && self.flags & cflags::TRAIT == 0
+        {
+            interfaces.extend(vm.find_class(b"stringable"));
+        }
+        if let Some(p) = &parent {
+            for i in p.interfaces.iter().rev() {
+                if !interfaces.iter().any(|x| Rc::ptr_eq(x, i)) {
+                    interfaces.push(i.clone());
                 }
             }
-            if !interfaces.iter().any(|x| Rc::ptr_eq(x, i)) {
-                interfaces.push(i.clone());
+        }
+        for i in &self.interfaces {
+            if interfaces.iter().any(|x| Rc::ptr_eq(x, i)) {
+                continue;
+            }
+            interfaces.push(i.clone());
+            let ce_num = interfaces.len();
+            for sub in i.interfaces.iter().rev() {
+                if !interfaces[..ce_num].iter().any(|x| Rc::ptr_eq(x, sub)) {
+                    interfaces.push(sub.clone());
+                }
             }
         }
         let name = self.name.clone();

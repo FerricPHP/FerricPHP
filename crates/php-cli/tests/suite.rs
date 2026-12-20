@@ -657,6 +657,7 @@ mod php_vm_tests {
     mod include_paths;
     mod inheritance_semantics;
     mod ini_integer_settings;
+    mod interface_link_order;
     mod interface_method_inheritance;
     mod interface_method_override;
     mod interrupt_after_throw;
