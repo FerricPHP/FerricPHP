@@ -21442,6 +21442,17 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                             }
                                         }
                                     }
+                                    // The next slot of a list with room:
+                                    // appended in place, with no call.
+                                    let v = match t.append_packed_at(k, v) {
+                                        Ok(()) => {
+                                            if T2 == IS_TMP_VAR {
+                                                free_op::<T2>(dp);
+                                            }
+                                            return Ok(Flow::Next(opline.add(2)));
+                                        }
+                                        Err(v) => v,
+                                    };
                                     t.insert_int_if_not_ref(k, v)
                                 } else {
                                     t.insert_sym_if_not_ref(&*d.cast::<ZStr>(), T2 != IS_CONST, v)

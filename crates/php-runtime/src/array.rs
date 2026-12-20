@@ -1950,6 +1950,30 @@ impl HashTable {
         }
     }
 
+    /// `ZEND_ASSIGN_DIM` filling a list in place: `k` the next slot of a
+    /// packed table with room, `value` appended there as
+    /// [`Self::insert_int_if_not_ref`] appends it (`add_to_packed` in
+    /// `_zend_hash_index_add_or_update_i`: `nNextFreeElement = nNumUsed =
+    /// h + 1`), so that `$a[$i] = $i` makes no call. Gives `value` back
+    /// otherwise, the table untouched.
+    ///
+    /// # Errors
+    /// `value` itself when `k` is not that slot.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn append_packed_at(&mut self, k: i64, value: Value) -> Result<(), Value> {
+        let used = self.used;
+        if self.flags & PACKED != 0 && k as u64 == u64::from(used) && used < self.cap {
+            // SAFETY: slot `used` is inside the block and holds nothing.
+            unsafe { self.slots().add(used as usize).write(value) };
+            self.used = used + 1;
+            self.count += 1;
+            self.next_free = k + 1;
+            return Ok(());
+        }
+        Err(value)
+    }
+
     /// Single-probe integer insert for `ZEND_ASSIGN_DIM`: if key `k` already
     /// holds a `Value::Reference`, returns `Err(value)` without modifying the
     /// table; otherwise inserts/replaces in place and returns `Ok(old)`.
