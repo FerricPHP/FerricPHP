@@ -6344,3 +6344,61 @@ dtor A
 "#####
     );
 }
+
+#[test]
+fn constructed_objects_lifetimes_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class N { public $peer; function __construct(public $id) { echo "ctor {$this->id}\n"; } function __destruct() { echo "dtor {$this->id}\n"; } }
+class Keep { static $all = []; function __construct() { self::$all[] = $this; } }
+$a = new N(1); $a = new N(2); echo "replaced\n";
+for ($i = 3; $i < 6; $i++) { $o = new N($i); } echo "loop done\n";
+$x = new N(6); $y = new N(7); $x->peer = $y; $y->peer = $x; unset($x, $y); echo "cycle made\n"; var_dump(gc_collect_cycles()); echo "collected\n";
+new N(8); echo "temp\n";
+$k = new Keep; $k2 = new Keep; var_dump(count(Keep::$all));
+function make($i) { return new N($i); } $m = make(9); echo $m->id, "\n"; unset($m);
+class P { function __construct() { $this->self = $this; } public $self; function __destruct() { echo "dtor P\n"; } }
+$p = new P; unset($p); echo "P unset\n"; var_dump(gc_collect_cycles() >= 1);
+$objs = []; for ($i = 0; $i < 3; $i++) { $objs[] = new N(10 + $i); } $objs = null; echo "array gone\n";
+echo "end\n";
+"#####),
+        r#####"ctor 1
+ctor 2
+dtor 1
+replaced
+ctor 3
+ctor 4
+dtor 3
+ctor 5
+dtor 4
+loop done
+ctor 6
+ctor 7
+cycle made
+dtor 7
+dtor 6
+int(2)
+collected
+ctor 8
+dtor 8
+temp
+int(2)
+ctor 9
+9
+dtor 9
+P unset
+dtor P
+bool(true)
+ctor 10
+ctor 11
+ctor 12
+dtor 10
+dtor 11
+dtor 12
+array gone
+end
+dtor 5
+dtor 2
+"#####
+    );
+}
