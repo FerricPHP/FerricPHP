@@ -283,6 +283,7 @@ impl Vm {
         self.in_shutdown = false;
         self.executor_active = true;
         self.zend_direct_icall_ex = std::ptr::null_mut();
+        crate::zend_execute::clear_method_recs();
 
         // 1. User functions: their static variables are cleared and they
         // leave the table, internal functions stay; one pass over the
