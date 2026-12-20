@@ -306,6 +306,24 @@ fn span_value_size(span: Option<(usize, usize)>, flags: i64) -> u64 {
     }
 }
 
+/// Whether the one match array of a `preg_match()` on a subject of
+/// `subject_len` bytes certainly fits: an upper bound on [`match_size`]
+/// (every group a string as long as the subject, every name and a mark
+/// keyed, a mark of PCRE2's longest name) well inside the limit, so the
+/// exact size need not be worked out. Never records a violation.
+pub(crate) fn match_fits_cheaply(re: &Regex, subject_len: usize) -> bool {
+    let groups = re.capture_count() as u64 + 1;
+    let keys = groups + re.name_count() as u64 + 1;
+    let upper = ARRAY_HEADER
+        + table_size(keys, true)
+        + groups.saturating_mul(string_size(subject_len))
+        + string_size(MAX_MARK_LEN);
+    upper <= 1 << 20 && fits(upper)
+}
+
+/// Longest `(*MARK)` name PCRE2's 8-bit library accepts (`MAX_MARK`).
+const MAX_MARK_LEN: usize = 255;
+
 /// Bytes of the one match array `populate_subpat_array()` builds for `m`.
 pub(crate) fn match_size(m: &MatchRef<'_>, re: &Regex, flags: i64) -> u64 {
     let groups = re.capture_count() as u64 + 1;
