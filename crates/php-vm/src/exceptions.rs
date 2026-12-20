@@ -1062,7 +1062,9 @@ pub(crate) fn escape_bytes(b: &[u8]) -> String {
 /// Whether any property of `o`'s class has hooks (then the base
 /// properties must go through the regular property handlers).
 fn has_hooked_props(o: &Obj) -> bool {
-    object::class_of(o).props.iter().any(|p| p.hooks.is_some())
+    // Internal classes declare no hooked properties.
+    let cls = object::class_of(o);
+    cls.flags & crate::class::cflags::INTERNAL == 0 && cls.props.iter().any(|p| p.hooks.is_some())
 }
 
 /// `i_get_exception_base`.
@@ -1114,9 +1116,26 @@ fn read_prop(vm: &mut Vm, o: &Obj, name: &str) -> VmResult<Value> {
 /// `__wakeup` unset (a `message` or `code` of the wrong type) warns as an
 /// undefined property.
 fn read_prop_loud(vm: &mut Vm, o: &Obj, name: &str) -> VmResult<Value> {
-    if !has_hooked_props(o) && get_base_prop(o, name).is_none() && base_slot(o, name).is_some() {
-        vm.undefined_property_warning(o, &ZStr::from(name))?;
-        return Ok(Value::Null);
+    if !has_hooked_props(o) {
+        // One look-up of the slot: a declared property without a value
+        // warns, one the class lacks reads as null.
+        let Some(slot) = base_slot(o, name) else {
+            return Ok(Value::Null);
+        };
+        let v = object::data(o)
+            .slots
+            .borrow()
+            .get(slot)
+            .cloned()
+            .and_then(Value::into_opt)
+            .map(|v| v.deref());
+        return match v {
+            Some(v) => Ok(v),
+            None => {
+                vm.undefined_property_warning(o, &ZStr::from(name))?;
+                Ok(Value::Null)
+            }
+        };
     }
     read_prop(vm, o, name)
 }
