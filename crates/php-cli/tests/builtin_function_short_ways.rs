@@ -5,7 +5,8 @@
 //! copy; references take the general way), and the frameless loose
 //! `in_array()` over arrays holding nulls, booleans, arrays and floats,
 //! `compact()` of set variables named by strings, and `round()` with an
-//! int precision.
+//! int precision, `class_exists()` of the name it found last, and
+//! `get_class()` read in place.
 //! Loops repeat the calls so the JIT's rounds run them too.
 //! Expected output: PHP 8.5.
 
@@ -289,6 +290,155 @@ round(): Argument #1 ($num) must be of type int|float, array given
 
 Deprecated: round(): Passing null to parameter #2 ($precision) of type int is deprecated in Standard input code on line 14
 float(5120142.859999997)
+"#####
+    );
+}
+
+/// The remembered last answer of `class_exists()` follows declarations,
+/// aliases and autoloads.
+#[test]
+fn class_exists_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+interface I {} trait T {} enum E { case A; } abstract class A {}
+class Foo {}
+class AVeryLongClassNameThatIsLongerThanThirtyTwoBytes {}
+$names = ['Foo', 'foo', '\Foo', '\\\\Foo', 'I', 'T', 'E', 'A', 'Bar', '', 'stdClass', 'STDCLASS', 'AVeryLongClassNameThatIsLongerThanThirtyTwoBytes', 'Closure', 'Traversable'];
+for ($r = 0; $r < 3; $r++) {
+    foreach ($names as $n) { echo var_export($n, true), ' ', var_export(class_exists($n), true), ' ', var_export(class_exists($n, false), true), "\n"; }
+}
+function f() {
+    $t = 0;
+    for ($i = 0; $i < 3000; $i++) {
+        $t += class_exists('Foo') ? 1 : 0;
+        $t += class_exists('I') ? 1 : 0;
+        $t += class_exists('Late', false) ? 100 : 0;
+        if ($i == 1500) { eval('class Late {}'); }
+        $t += class_exists('Foo', false) ? 1 : 0;
+        $t += class_exists('Alias') ? 1000 : 0;
+        if ($i == 2000) { class_alias('Foo', 'Alias'); }
+    }
+    return $t;
+}
+var_dump(f());
+spl_autoload_register(function ($c) { echo "autoload $c\n"; if ($c === 'Auto') { eval('class Auto {}'); } });
+for ($i = 0; $i < 3; $i++) { var_dump(class_exists('Auto'), class_exists('Nope'), class_exists('Nope', false)); }
+try { class_exists(null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(class_exists(1));
+"#####),
+        r#####"'Foo' true true
+'foo' true true
+'\\Foo' true true
+'\\\\Foo' false false
+'I' false false
+'T' false false
+'E' true true
+'A' true true
+'Bar' false false
+'' false false
+'stdClass' true true
+'STDCLASS' true true
+'AVeryLongClassNameThatIsLongerThanThirtyTwoBytes' true true
+'Closure' true true
+'Traversable' false false
+'Foo' true true
+'foo' true true
+'\\Foo' true true
+'\\\\Foo' false false
+'I' false false
+'T' false false
+'E' true true
+'A' true true
+'Bar' false false
+'' false false
+'stdClass' true true
+'STDCLASS' true true
+'AVeryLongClassNameThatIsLongerThanThirtyTwoBytes' true true
+'Closure' true true
+'Traversable' false false
+'Foo' true true
+'foo' true true
+'\\Foo' true true
+'\\\\Foo' false false
+'I' false false
+'T' false false
+'E' true true
+'A' true true
+'Bar' false false
+'' false false
+'stdClass' true true
+'STDCLASS' true true
+'AVeryLongClassNameThatIsLongerThanThirtyTwoBytes' true true
+'Closure' true true
+'Traversable' false false
+int(1154900)
+autoload Auto
+autoload Nope
+bool(true)
+bool(false)
+bool(false)
+autoload Nope
+bool(true)
+bool(false)
+bool(false)
+autoload Nope
+bool(true)
+bool(false)
+bool(false)
+
+Deprecated: class_exists(): Passing null to parameter #1 ($class) of type string is deprecated in Standard input code on line 25
+autoload 1
+bool(false)
+"#####
+    );
+}
+
+/// `get_class()` of a temporary runs its destructor before the next op.
+#[test]
+fn get_class_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+namespace N { class Foo {} }
+namespace {
+class D { function __destruct() { echo "destruct\n"; } }
+class Bar extends N\Foo { function m() { return get_class($this); } }
+function f() {
+    $o = new N\Foo; $r = &$o; $b = new Bar;
+    var_dump(get_class($o), get_class($r), get_class($b), $b->m(), get_class(new D), get_class(function () {}), get_class(new ArrayObject([])));
+    echo get_class(new D), "\n";
+    $a = [new Bar]; var_dump(get_class($a[0]));
+    foreach ([1, 'x', null, [], 1.5, true] as $v) {
+        try { get_class($v); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    }
+    try { get_class($undef); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    $t = 0; for ($i = 0; $i < 3000; $i++) { $t += strlen(get_class($o)) + strlen(get_class($b)); } var_dump($t);
+    $e = enum_exists('E') ? null : 1; var_dump(get_class(new stdClass));
+}
+f();
+}
+"#####),
+        r#####"destruct
+string(5) "N\Foo"
+string(5) "N\Foo"
+string(3) "Bar"
+string(3) "Bar"
+string(1) "D"
+string(7) "Closure"
+string(11) "ArrayObject"
+destruct
+D
+string(3) "Bar"
+get_class(): Argument #1 ($object) must be of type object, int given
+get_class(): Argument #1 ($object) must be of type object, string given
+get_class(): Argument #1 ($object) must be of type object, null given
+get_class(): Argument #1 ($object) must be of type object, array given
+get_class(): Argument #1 ($object) must be of type object, float given
+get_class(): Argument #1 ($object) must be of type object, true given
+
+Warning: Undefined variable $undef in Standard input code on line 14
+get_class(): Argument #1 ($object) must be of type object, null given
+int(24000)
+string(8) "stdClass"
 "#####
     );
 }

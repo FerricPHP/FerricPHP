@@ -4542,6 +4542,9 @@ pub struct Vm {
     /// Current request epoch for `OpArray::cache_epoch` checks (mirrors
     /// `REQUEST_EPOCH` without a TLS read on every `ZEND_DO_UCALL`).
     pub(crate) cache_epoch: usize,
+    /// The last class `class_exists()` found by name
+    /// ([`crate::zend_execute::ClassExistsMemo`]).
+    pub(crate) class_exists_memo: crate::zend_execute::ClassExistsMemo,
     /// The object iterations of `foreach` loops on C's ops
     /// (`EG(ht_iterators)`): a loop's object holds its index in `u2`
     /// (`Z_FE_ITER`).

@@ -22594,6 +22594,18 @@ impl<const T1: u8> OpBody for GetClass<T1> {
                 return next(opline);
             }
             let p = operand::<T1>(ex, opline, (*opline).op1);
+            // Read where it is: no handle copied (and released) per call.
+            if let Some(o) = (*zval_deref(p)).as_object() {
+                // `ZVAL_STR_COPY(result, ...)`, then `FREE_OP1()`.
+                let name = crate::object::class_of(o).name.clone();
+                ptr::write(ex_var(ex, (*opline).result), Value::Str(name));
+                if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+                    // A temporary's last handle: its destructor runs here.
+                    free_op::<T1>(p);
+                    poll_destructors(vm)?;
+                }
+                return next(opline);
+            }
             let v = if T1 == IS_CV && (*p).is_undef() {
                 zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
                 Value::Null
@@ -22601,22 +22613,13 @@ impl<const T1: u8> OpBody for GetClass<T1> {
                 (*p).deref()
             };
             free_op::<T1>(p);
-            match v.as_object() {
-                Some(o) => {
-                    ptr::write(
-                        ex_var(ex, (*opline).result),
-                        Value::Str(crate::object::class_of(o).name.clone()),
-                    );
-                    next(opline)
-                }
-                None => Err(vm.throw_error(
-                    "TypeError",
-                    &format!(
-                        "get_class(): Argument #1 ($object) must be of type object, {} given",
-                        v.value_name()
-                    ),
-                )),
-            }
+            Err(vm.throw_error(
+                "TypeError",
+                &format!(
+                    "get_class(): Argument #1 ($object) must be of type object, {} given",
+                    v.value_name()
+                ),
+            ))
         }
     }
 }
@@ -26205,13 +26208,57 @@ unsafe fn flf_class_exists_1(
     }
     let s = unsafe { (&*p0).as_str()? };
     let raw = s.as_bytes();
+    if let Some(answer) = vm.class_exists_memo.get(vm.classes.version(), raw) {
+        return Some(Value::Bool(answer));
+    }
     let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
     let c = if s.is_known_ascii_lowercase() {
         vm.classes.get(bytes)
     } else {
         crate::classlink::with_lc(bytes, |lc| vm.classes.get(lc))
     }?;
-    Some(Value::Bool(!c.is_interface() && !c.is_trait()))
+    let answer = !c.is_interface() && !c.is_trait();
+    vm.class_exists_memo.set(vm.classes.version(), raw, answer);
+    Some(Value::Bool(answer))
+}
+
+/// The last name `class_exists()` found a class (or an interface, a
+/// trait) by, exactly as given, and at which version of the class table:
+/// while the table is unchanged the same bytes find the same class
+/// (php-src looks the name up each time; a found name is what repeats,
+/// say in an autoloader's guard).
+#[derive(Debug, Default)]
+pub(crate) struct ClassExistsMemo {
+    valid: bool,
+    answer: bool,
+    len: u8,
+    version: u64,
+    name: [u8; 32],
+}
+
+impl ClassExistsMemo {
+    /// The remembered answer for `name` at table version `version`.
+    #[inline]
+    fn get(&self, version: u64, name: &[u8]) -> Option<bool> {
+        (self.valid
+            && self.version == version
+            && usize::from(self.len) == name.len()
+            && self.name.get(..name.len()) == Some(name))
+        .then_some(self.answer)
+    }
+
+    /// Remembers `answer` for `name` (a name too long to keep is not).
+    fn set(&mut self, version: u64, name: &[u8], answer: bool) {
+        let (Some(dst), Ok(len)) = (self.name.get_mut(..name.len()), u8::try_from(name.len()))
+        else {
+            return;
+        };
+        dst.copy_from_slice(name);
+        self.len = len;
+        self.version = version;
+        self.answer = answer;
+        self.valid = true;
+    }
 }
 
 unsafe fn flf_class_exists_2(
@@ -26225,6 +26272,9 @@ unsafe fn flf_class_exists_2(
     }
     let (s, autoload) = unsafe { ((&*p0).as_str()?, (&*p1).as_bool()?) };
     let raw = s.as_bytes();
+    if let Some(answer) = vm.class_exists_memo.get(vm.classes.version(), raw) {
+        return Some(Value::Bool(answer));
+    }
     let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
     let c = if s.is_known_ascii_lowercase() {
         vm.classes.get(bytes)
@@ -26232,7 +26282,11 @@ unsafe fn flf_class_exists_2(
         crate::classlink::with_lc(bytes, |lc| vm.classes.get(lc))
     };
     match c {
-        Some(c) => Some(Value::Bool(!c.is_interface() && !c.is_trait())),
+        Some(c) => {
+            let answer = !c.is_interface() && !c.is_trait();
+            vm.class_exists_memo.set(vm.classes.version(), raw, answer);
+            Some(Value::Bool(answer))
+        }
         None if !autoload => Some(Value::Bool(false)),
         None => None,
     }
