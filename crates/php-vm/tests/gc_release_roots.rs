@@ -332,3 +332,29 @@ echo f(2), "\n", f(3), "\n";
         "1,2,3,4,5,6,6,7,7\n1,2,3,4,5,6,6,7,7\n"
     );
 }
+
+/// `var_dump()` and `debug_zval_dump()` hold each array they dump while
+/// dumping it and release it with `GC_DTOR_NO_REF` (`ext/standard/var.c`):
+/// an array still held elsewhere, nested ones too, becomes a possible root;
+/// a temporary leaves the buffer when it is freed, the empty array is
+/// immutable, and `print_r()` / `var_export()` take no handle.
+#[test]
+fn dumped_arrays_are_possible_roots() {
+    assert_eq!(
+        run(r#"<?php
+function roots() { return gc_status()['roots']; }
+$r = [];
+$x = [1]; $y = ['k' => [2]];
+ob_start();
+var_dump($x);                 $r[] = roots();
+var_dump($y);                 $r[] = roots();
+debug_zval_dump([3]);         $r[] = roots();
+var_dump(array_keys($y));     $r[] = roots();
+print_r($x); var_export($x);  $r[] = roots();
+var_dump([]);                 $r[] = roots();
+ob_end_clean();
+echo implode(',', $r), "\n";
+"#),
+        "1,3,4,4,4,4\n"
+    );
+}
