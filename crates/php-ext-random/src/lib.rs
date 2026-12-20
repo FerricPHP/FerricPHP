@@ -234,6 +234,18 @@ impl Extension for Random {
     }
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
+        // VM builtins too; Reflection names ext/random as their extension.
+        m.own_functions(&[
+            "lcg_value",
+            "mt_srand",
+            "srand",
+            "rand",
+            "mt_rand",
+            "mt_getrandmax",
+            "getrandmax",
+            "random_bytes",
+            "random_int",
+        ]);
         m.constant("MT_RAND_MT19937", Value::Int(php_random::MT_RAND_MT19937))
             .constant_deprecated(
                 "MT_RAND_PHP",

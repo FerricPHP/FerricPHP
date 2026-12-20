@@ -258,6 +258,17 @@ pub(crate) fn note_function(lc_name: &ZStr, module: &'static str, is_new: bool) 
     });
 }
 
+/// Attributes the function `lc_name` to extension `module` for Reflection,
+/// whoever inserted it first (an extension's function the VM also
+/// provides as a builtin: SPL's, ext/random's).
+pub(crate) fn claim_function(lc_name: &ZStr, module: &'static str) {
+    REGISTRY.with(|r| {
+        let r = &mut *r.borrow_mut();
+        r.reserve();
+        r.functions.note_origin(lc_name, module);
+    });
+}
+
 /// Records a function the engine inserted as a new key outside the
 /// extension API (a VM builtin, an alias): Reflection attributes it to the
 /// extension being registered, if any.

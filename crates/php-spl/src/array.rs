@@ -674,6 +674,33 @@ pub(crate) fn quick_at<R>(st: &SplObject, f: impl FnOnce(&HashTable, u32) -> R) 
     .flatten()
 }
 
+/// The table a fresh `ArrayIterator` over `st`'s storage walks, when that
+/// is what iterating the `ArrayObject` amounts to: no `getIterator()` of
+/// user code (`overridden`), the default iterator class and an array of
+/// its own (`spl_array_get_iterator` over `ArrayObject::getIterator()`'s
+/// new iterator sees just its elements, in order). `None` otherwise.
+pub(crate) fn fresh_iteration_table(st: &SplObject, overridden: bool) -> Option<ZArray> {
+    if overridden || st.base() != "ArrayObject" {
+        return None;
+    }
+    st.array(|a| {
+        if a.flags & IS_SELF != 0
+            || !a
+                .iterator_class
+                .as_bytes()
+                .eq_ignore_ascii_case(b"ArrayIterator")
+        {
+            return None;
+        }
+        match a.array.kind() {
+            Kind::Array(z) => Some(z.clone()),
+            _ => None,
+        }
+    })
+    .ok()
+    .flatten()
+}
+
 /// `count_elements` handler.
 pub fn count_elements(host: &mut dyn SplHost, obj: &Obj, st: &Rc<SplObject>) -> RtResult<i64> {
     if host.has_user_method(obj, "count") {

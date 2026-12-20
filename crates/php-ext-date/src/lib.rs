@@ -176,6 +176,8 @@ impl Extension for Date {
 
     fn register(&self, m: &mut ModuleBuilder<'_>) {
         m.quick_methods(datetime::quick_method);
+        // `time()` is a VM builtin too; Reflection names ext/date.
+        m.own_functions(&["time"]);
         for (name, default) in [
             ("date.default_latitude", "31.7667"),
             ("date.default_longitude", "35.2333"),

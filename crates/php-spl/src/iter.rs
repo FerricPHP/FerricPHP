@@ -6,6 +6,7 @@
 use crate::args::{value_name, Args};
 use crate::exceptions::{error, exception};
 use crate::host::{MethodIterator, ObjectIterator, SplHost};
+use crate::object::SplObject;
 use php_runtime::convert::dval_to_lval_safe;
 use php_runtime::Owned;
 use php_runtime::{ArrayKey, ErrorLevel, HashTable, Obj, RtResult, Value, ZArray, ZStr};
@@ -191,6 +192,48 @@ fn iterable_arg(a: &Args<'_>, i: usize, ty: &str, host: &mut dyn SplHost) -> RtR
 }
 
 /// `iterator_to_array(Traversable|array $iterator, bool $preserve_keys = true): array`.
+/// `f` on the state of `obj` if it is an `ArrayObject`, with whether
+/// user code overrides its `getIterator()`.
+fn plain_array_object(
+    host: &mut dyn SplHost,
+    obj: &Obj,
+    f: impl FnOnce(&SplObject, bool) -> Option<Value>,
+) -> Option<Value> {
+    let st = host.spl_state(obj)?;
+    if st.base() != "ArrayObject" {
+        return None;
+    }
+    let overridden = host.has_user_method(obj, "getIterator");
+    f(&st, overridden)
+}
+
+/// `iterator_to_array()` of the `ArrayObject` of state `st` when it
+/// iterates its own array as it is (`overridden`: a `getIterator()` of
+/// user code; see [`crate::array::fresh_iteration_table`]):
+/// `spl_iterator_to_array_apply` over the storage, each value shared (a
+/// reference stays one), its key kept or the next index. `None` where
+/// the iterator must run.
+#[must_use]
+pub fn array_object_to_array(st: &SplObject, overridden: bool, use_keys: bool) -> Option<Value> {
+    let t = crate::array::fresh_iteration_table(st, overridden)?;
+    let mut out = HashTable::with_capacity(t.len());
+    for (k, v) in &t {
+        if use_keys {
+            out.insert(k.clone(), v.clone());
+        } else {
+            let _ = out.push(v.clone());
+        }
+    }
+    Some(Value::Array(ZArray::from_table(out)))
+}
+
+/// `iterator_count()` likewise.
+#[must_use]
+pub fn array_object_count(st: &SplObject, overridden: bool) -> Option<Value> {
+    let t = crate::array::fresh_iteration_table(st, overridden)?;
+    Some(Value::Int(crate::util::to_long(t.len())))
+}
+
 pub fn iterator_to_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value> {
     let a = Args::new(
         "iterator_to_array",
@@ -212,6 +255,10 @@ pub fn iterator_to_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Val
         Owned::Object(o) => o,
         _ => unreachable!("checked by iterable_arg"),
     };
+    if let Some(v) = plain_array_object(host, &obj, |st, o| array_object_to_array(st, o, use_keys))
+    {
+        return Ok(v);
+    }
     let mut out = HashTable::new();
     apply(host, &obj, &mut |host, it| {
         let Some(data) = it.current(host)? else {
@@ -241,6 +288,9 @@ pub fn iterator_count(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value>
         Owned::Object(o) => o,
         _ => unreachable!("checked by iterable_arg"),
     };
+    if let Some(v) = plain_array_object(host, &obj, array_object_count) {
+        return Ok(v);
+    }
     let mut count: i64 = 0;
     apply(host, &obj, &mut |_, _| {
         if count == i64::MAX {

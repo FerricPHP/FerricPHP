@@ -128,7 +128,7 @@ fn same_callable(a: &Value, b: &Value) -> bool {
 }
 
 /// Whether the method `lc` of `cls` is implemented in user code.
-fn is_user_method(cls: &Rc<Class>, name: &str) -> bool {
+pub(crate) fn is_user_method(cls: &Rc<Class>, name: &str) -> bool {
     // An internal class has no user methods (most iterators asked about
     // on every step are `ArrayIterator`s themselves, not subclasses).
     if cls.flags & php_vm::class::cflags::INTERNAL != 0 {
