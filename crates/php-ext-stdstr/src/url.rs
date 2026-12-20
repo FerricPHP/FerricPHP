@@ -32,14 +32,15 @@ fn parse_url(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     })
 }
 
-/// `php_url_encode()` / `php_raw_url_encode()`: the argument itself when
-/// there is nothing to escape, else one exactly sized string.
+/// `php_url_encode()` / `php_raw_url_encode()`: one exactly sized new
+/// string, even when there is nothing to escape (C never returns its
+/// argument).
 fn encode(s: &ZStr, raw: bool) -> Value {
     let src = s.as_bytes();
     match url::url_encoded_len(src, raw) {
-        None => Value::Str(s.clone()),
+        None => Value::Str(ZStr::new(src)),
         Some(n) => Value::Str(ZStr::build(n, |dst| {
-            url::url_encode_to_slice(src, raw, dst)
+            url::url_encode_to_slice(src, raw, dst);
         })),
     }
 }

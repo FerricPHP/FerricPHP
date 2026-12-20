@@ -235,7 +235,9 @@ fn http_get_last_response_headers(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 fn format_plain<'a>(fmt: &ZStr, mut vals: impl Iterator<Item = &'a Value>) -> Option<Value> {
     let fb = fmt.as_bytes();
     if !fb.contains(&b'%') {
-        return Some(Value::Str(fmt.clone()));
+        // `php_formatted_print` writes a new string even with nothing to
+        // format.
+        return Some(Value::Str(php_runtime::ZStr::new(fb)));
     }
     let mut buf = [0u8; 256];
     let mut pos = 0usize;

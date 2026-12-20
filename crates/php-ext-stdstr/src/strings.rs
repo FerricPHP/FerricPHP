@@ -836,16 +836,31 @@ fn exact_or_same(s: &ZStr, len: Option<usize>, fill: impl FnOnce(&mut [u8])) -> 
     })
 }
 
+/// As [`exact_or_same`], but nothing changed is a new string of the same
+/// bytes, as `stripslashes()` (which copies its argument before working on
+/// it) and `addcslashes()` (`php_addcslashes_str`) return.
+fn exact_or_copy(s: &ZStr, len: Option<usize>, fill: impl FnOnce(&mut [u8])) -> Value {
+    Value::Str(match len {
+        None => ZStr::new(s.as_bytes()),
+        Some(n) => ZStr::build(n, fill),
+    })
+}
+
 fn addcslashes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.zstr(0);
     if s.is_empty() {
+        return Ok(Value::Str(ZStr::empty()));
+    }
+    let what = a.zstr(1);
+    if what.is_empty() {
+        // `RETURN_STR_COPY(str)`.
         return Ok(Value::Str(s.into_owned()));
     }
     let mut n = Notices::new();
-    let mask = analysis::charmask(a.zstr(1).as_bytes(), "addcslashes", &mut n);
+    let mask = analysis::charmask(what.as_bytes(), "addcslashes", &mut n);
     emit(vm, n)?;
     let src = s.as_bytes();
-    Ok(exact_or_same(
+    Ok(exact_or_copy(
         &s,
         slashes::addcslashes_len(src, &mask),
         |dst| slashes::addcslashes_to_slice(src, &mask, dst),
@@ -867,7 +882,7 @@ fn stripcslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn stripslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.zstr(0);
     let src = s.as_bytes();
-    Ok(exact_or_same(&s, slashes::stripslashes_len(src), |dst| {
+    Ok(exact_or_copy(&s, slashes::stripslashes_len(src), |dst| {
         slashes::stripslashes_to_slice(src, dst);
     }))
 }
@@ -1074,9 +1089,10 @@ fn nl2br(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.zstr(0);
     let s_bytes = s.as_bytes();
-    // From its initial state only `<` and NUL change what is copied.
+    // From its initial state only `<` and NUL change what is copied, into
+    // a new string (`zend_string_init`) even then.
     if a.opt_ref(1).is_none() && search::find_any_byte2(s_bytes, b'<', 0).is_none() {
-        return Ok(Value::Str(s.into_owned()));
+        return Ok(Value::Str(ZStr::new(s_bytes)));
     }
     let allowed = match a.opt(1).map(Value::into_owned) {
         None => None,

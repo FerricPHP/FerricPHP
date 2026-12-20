@@ -202,12 +202,12 @@ fn before_args<'a>(args: &[&'a Value]) -> Option<(&'a ZStr, &'a ZStr, bool)> {
     }
 }
 
-/// The part of `h` from or before the match at `found`, `false` if none.
+/// The part of `h` from or before the match at `found`, `false` if none:
+/// a new string even of the whole haystack (`RETURN_STRINGL`).
 #[inline]
 fn split_at_found(h: &ZStr, found: Option<usize>, before: bool) -> Value {
     match found {
         None => Value::Bool(false),
-        Some(0) if !before => Value::Str(h.clone()),
         Some(f) if before => Value::Str(ZStr::from(&h.as_bytes()[..f])),
         Some(f) => Value::Str(ZStr::from(&h.as_bytes()[f..])),
     }

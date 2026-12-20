@@ -56,19 +56,19 @@ pub(super) fn with_default_charset<R>(vm: &Vm, f: impl FnOnce(Option<&[u8]>) -> 
     })
 }
 
-/// `urlencode()` / `rawurlencode()` of `s`, which is its own result when
-/// nothing is escaped.
+/// `urlencode()` / `rawurlencode()` of `s`: a new string even when nothing
+/// is escaped (`php_url_encode`).
 fn url_encode(s: &ZStr, raw: bool) -> Value {
     let src = s.as_bytes();
     if src.len() <= 85 {
         let mut buf = [0u8; 256];
         return match php_stdstr::url::url_encode_one_pass(src, raw, &mut buf) {
-            None => Value::Str(s.clone()),
+            None => Value::Str(ZStr::new(src)),
             Some(n) => Value::Str(ZStr::from(&buf[..n])),
         };
     }
     match php_stdstr::url::url_encoded_len(src, raw) {
-        None => Value::Str(s.clone()),
+        None => Value::Str(ZStr::new(src)),
         Some(len) => Value::Str(ZStr::build(len, |out| {
             php_stdstr::url::url_encode_to_slice(src, raw, out);
         })),
@@ -144,18 +144,20 @@ of_string!(addslashes, |s| {
         Value::Str(s.clone())
     }
 });
+// Nothing to strip or decode (no backslash, no `=`): a new string of the
+// same bytes, as C copies the argument before working on it.
 of_string!(stripslashes, |s| {
     if php_stdstr::search::find_byte(s.as_bytes(), b'\\').is_some() {
         str_value(php_stdstr::slashes::stripslashes(s.as_bytes()))
     } else {
-        Value::Str(s.clone())
+        Value::Str(ZStr::new(s.as_bytes()))
     }
 });
-
-// Nothing to decode (no `=`, or no backslash): the argument is the result.
 of_string!(quoted_printable_decode, |s| {
-    if php_stdstr::search::find_byte(s.as_bytes(), b'=').is_none() {
-        Value::Str(s.clone())
+    if s.is_empty() {
+        Value::Str(ZStr::empty())
+    } else if php_stdstr::search::find_byte(s.as_bytes(), b'=').is_none() {
+        Value::Str(ZStr::new(s.as_bytes()))
     } else {
         str_value(php_stdstr::quoted_printable::quoted_printable_decode(
             s.as_bytes(),
@@ -164,7 +166,7 @@ of_string!(quoted_printable_decode, |s| {
 });
 of_string!(stripcslashes, |s| {
     if php_stdstr::search::find_byte(s.as_bytes(), b'\\').is_none() {
-        Value::Str(s.clone())
+        Value::Str(ZStr::new(s.as_bytes()))
     } else {
         str_value(php_stdstr::slashes::stripcslashes(s.as_bytes()))
     }
@@ -237,10 +239,9 @@ fn basename(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Kind::Str(p), Kind::Str(suf)] => (p, suf.as_bytes()),
         _ => return None,
     };
+    // `php_basename`: a new string even of the whole path.
     let slice = transform::basename_slice(p.as_bytes(), suffix);
-    Some(Value::Str(if slice.len() == p.len() {
-        p.clone()
-    } else if slice.is_empty() {
+    Some(Value::Str(if slice.is_empty() {
         ZStr::empty()
     } else {
         ZStr::from(slice)
@@ -341,9 +342,10 @@ pub(super) fn convert_uuencode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `addcslashes()` of a character list without a `.` (no `a..z` range, so
-/// `charmask` reports nothing): the result built at its exact size, or the
-/// argument itself when nothing in it is escaped. A list with a `.` (its
-/// range warnings) is the framed call's.
+/// `charmask` reports nothing): the result built at its exact size, a new
+/// copy of the argument when nothing in it is escaped
+/// (`php_addcslashes_str`), the argument itself for an empty list. A list
+/// with a `.` (its range warnings) is the framed call's.
 pub(super) fn addcslashes(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let &[Kind::Str(s), Kind::Str(chars)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
@@ -352,7 +354,10 @@ pub(super) fn addcslashes(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if php_stdstr::search::find_byte(list, b'.').is_some() {
         return None;
     }
-    if s.is_empty() || list.is_empty() {
+    if s.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if list.is_empty() {
         return Some(Value::Str(s.clone()));
     }
     let mut notices = php_stdstr::error::Notices::new();
@@ -363,7 +368,7 @@ pub(super) fn addcslashes(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             Some(len) => ZStr::build(len, |dst| {
                 php_stdstr::slashes::addcslashes_to_slice(src, &mask, dst);
             }),
-            None => s.clone(),
+            None => ZStr::new(src),
         },
     ))
 }

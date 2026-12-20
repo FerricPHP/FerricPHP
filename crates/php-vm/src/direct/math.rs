@@ -185,7 +185,7 @@ fn hebrev(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 .iter()
                 .any(|&c| (224..=250).contains(&c) || c == b'\n' || c == b'\r')
         {
-            return Some(Value::Str(s.clone()));
+            return Some(Value::Str(ZStr::new(b)));
         }
     }
     Some(str_value(php_stdstr::transform::hebrev(b, max)))
