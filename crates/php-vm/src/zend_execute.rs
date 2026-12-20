@@ -17840,6 +17840,34 @@ impl Vm {
         true
     }
 
+    /// `$name = $value` in the calling user frame, for `extract()`: the
+    /// variable made when missing and its old value released (a possible
+    /// cycle root; its destructor runs when it was the last handle), as
+    /// [`Self::zend_caller_var_set`] does. The value is handed back when
+    /// the variable holds a reference (assigned through its type checks by
+    /// the caller) or the caller is not on C's ops.
+    ///
+    /// # Errors
+    /// The value, when it was not stored.
+    pub fn zend_caller_var_put(&mut self, name: &[u8], value: Value) -> Result<(), Value> {
+        let Some(ex) = self.zend_caller_user_frame() else {
+            return Err(value);
+        };
+        // SAFETY: the caller's live frame; the slot written at once.
+        unsafe {
+            let Some(p) = self.zend_frame_var_slot(ex, name, true) else {
+                return Err(value);
+            };
+            if (*p).is_reference() {
+                return Err(value);
+            }
+            let old = php_runtime::Slot::from_mut(&mut *p).replace(value);
+            crate::gc::possible_root(&old);
+            drop(old);
+        }
+        Ok(())
+    }
+
     /// Every variable that is set in that table, in its order, with its
     /// value (`zend_array_dup` of it: `get_defined_vars()`); `None` when
     /// the caller is not on C's ops.

@@ -815,8 +815,65 @@ fn forbid_dynamic_call(vm: &mut Vm, a: &Args) -> VmResult<()> {
     Err(vm.throw("Error", &msg))
 }
 
+/// `extract($array)` with the default `EXTR_OVERWRITE` and no prefix, of
+/// an array without a `this` or `GLOBALS` key (the general way handles
+/// those from the start: nothing is observable before): each element with
+/// a valid name assigned to the caller's variable as it is iterated (a
+/// counted handle of the array, so a destructor that changes the variable
+/// it came from does not change what is extracted).
+fn extract_overwrite(vm: &mut Vm, a: &Args) -> Option<VmResult<Value>> {
+    // The flags, when given (or filled in from the declared defaults), and
+    // an empty prefix (which `EXTR_OVERWRITE` does not use).
+    let v = a.values.first()?;
+    if a.values.len() > 3
+        || !matches!(
+            a.values.get(1).map(Value::kind),
+            None | Some(Kind::Int(&sa::EXTR_OVERWRITE))
+        )
+        || a.values
+            .get(2)
+            .is_some_and(|p| !matches!(p.kind(), Kind::Str(p) if p.is_empty()))
+    {
+        return None;
+    }
+    let arr = match v.kind() {
+        Kind::Array(arr) => arr.clone(),
+        Kind::Reference(r) => match r.get().kind() {
+            Kind::Array(arr) => arr.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let reserved = |k: &php_runtime::ArrayKey| matches!(k.kind(), php_runtime::KeyRef::Str(s) if matches!(s.as_bytes(), b"this" | b"GLOBALS"));
+    if arr.iter().any(|(k, _)| reserved(k)) {
+        return None;
+    }
+    let mut count = 0i64;
+    for (k, v) in &arr {
+        let php_runtime::KeyRef::Str(name) = k.kind() else {
+            continue;
+        };
+        if !sa::symbols::valid_var_name(name.as_bytes()) {
+            continue;
+        }
+        if let Err(value) = vm.zend_caller_var_put(name.as_bytes(), v.deref()) {
+            // A reference (or no user caller): the general assignment.
+            let name = name.clone();
+            let r = sa::symbols::SymbolTable::assign(&mut ZendSymbols { vm }, &name, value);
+            if let Err(e) = rt(vm, r) {
+                return Some(Err(e));
+            }
+        }
+        count += 1;
+    }
+    Some(Ok(Value::Int(count)))
+}
+
 pub fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     forbid_dynamic_call(vm, a)?;
+    if let Some(r) = extract_overwrite(vm, a) {
+        return r;
+    }
     let arr = a.values.first().cloned().unwrap_or_default();
     let prefix = a.get(2).map(|_| a.str(2));
     let flags = int_or(a, 1, sa::EXTR_OVERWRITE);
