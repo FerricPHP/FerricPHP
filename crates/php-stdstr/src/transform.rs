@@ -310,10 +310,11 @@ fn find2(hay: &[u8], one: u8, two: u8) -> Option<usize> {
 /// The one-byte-break, no-cut case of [`wordwrap`]: `buf` holds the text and
 /// spaces are replaced by `b` in place.
 ///
-/// php-src tests every byte; only breaks and spaces change the state, and
-/// in a run of other bytes only the first one at or past the line's end
-/// acts (the ones after it would repeat its write), so the loop goes from
-/// break or space to the next.
+/// php-src's loop, byte by byte: in prose the next space is a few bytes
+/// away, and a search for it would only add a dependent step per word.
+/// Past the line's end, in a word longer than [`LONG_WORD`], the loop jumps
+/// to the next break or space: in a run of other bytes only the first one
+/// at or past the line's end acts (the ones after it repeat its write).
 pub fn wordwrap_single_break(buf: &mut [u8], b: u8, width: i64) {
     // A line is never negative in length, so a negative width acts as 0.
     let width = usize::try_from(width).unwrap_or(0);
@@ -321,28 +322,41 @@ pub fn wordwrap_single_break(buf: &mut [u8], b: u8, width: i64) {
     let (mut laststart, mut lastspace) = (0usize, 0usize);
     let mut current = 0;
     while current < len {
-        let p = find2(&buf[current..], b, b' ').map_or(len, |i| current + i);
-        // The bytes current..p are neither.
-        if laststart != lastspace && current.max(laststart.saturating_add(width)) < p {
-            buf[lastspace] = b;
-            laststart = lastspace + 1;
-        }
-        if p == len {
-            break;
-        }
-        if buf[p] == b {
-            laststart = p + 1;
-            lastspace = p + 1;
-        } else {
-            if p - laststart >= width {
-                buf[p] = b;
-                laststart = p + 1;
+        let c = buf[current];
+        if c == b {
+            laststart = current + 1;
+            lastspace = current + 1;
+        } else if c == b' ' {
+            if current - laststart >= width {
+                buf[current] = b;
+                laststart = current + 1;
             }
-            lastspace = p;
+            lastspace = current;
+        } else if current - laststart >= width {
+            if laststart != lastspace {
+                buf[lastspace] = b;
+                laststart = lastspace + 1;
+            }
+            // Past the line's end in a long word: the rest of it acts as
+            // one byte.
+            if current - lastspace > LONG_WORD {
+                let from = current + 1;
+                let p = find2(&buf[from..], b, b' ').map_or(len, |i| from + i);
+                // The bytes from..p are neither.
+                if laststart != lastspace && from.max(laststart.saturating_add(width)) < p {
+                    buf[lastspace] = b;
+                    laststart = lastspace + 1;
+                }
+                current = p;
+                continue;
+            }
         }
-        current = p + 1;
+        current += 1;
     }
 }
+
+/// How long a word [`wordwrap_single_break`] reads byte by byte.
+const LONG_WORD: usize = 16;
 
 /// Backs `wordwrap(string $string, int $width = 75, string $break = "\n",
 /// bool $cut_long_words = false)`.
@@ -1539,15 +1553,17 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let alphabet = b"ab   x-\n|<>";
+        // The second alphabet makes long words (the single break's jump).
+        let alphabets: [&[u8]; 2] = [b"ab   x-\n|<>", b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaab -\n"];
         let breaks: [&[u8]; 5] = [b"\n", b"-", b" ", b"<>", b"\n\n"];
         for _ in 0..4000 {
-            let n = usize::try_from(next() % 40).unwrap();
+            let alphabet = alphabets[usize::try_from(next() % 2).unwrap()];
+            let n = usize::try_from(next() % 90).unwrap();
             let text: Vec<u8> = (0..n)
-                .map(|_| alphabet[usize::try_from(next() % 11).unwrap()])
+                .map(|_| alphabet[usize::try_from(next() % alphabet.len() as u64).unwrap()])
                 .collect();
             for brk in breaks {
-                for width in -1..12 {
+                for width in (-1..12).chain([17, 25, 40]) {
                     for cut in [false, true] {
                         if text.is_empty() || (width == 0 && cut) {
                             continue;
