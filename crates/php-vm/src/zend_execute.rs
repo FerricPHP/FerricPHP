@@ -18882,13 +18882,18 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 if c <= 1 {
                     return Flow::Tail(tc_cold::<LeaveAfterCvs> as Handler);
                 }
+                *count = c - 1;
                 let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
                 if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
                     == 0
                 {
-                    return Flow::Tail(tc_cold::<LeaveAfterCvs> as Handler);
+                    // Still referenced (the result of `new`, a method's
+                    // temporary): a possible root (`gc_check_possible_root`),
+                    // which queues no destructor, so the exit is this one's
+                    // ([`LeaveRootThis`]; out of line, so that this handler
+                    // makes no call).
+                    return Flow::Tail(tc_cold::<LeaveRootThis> as Handler);
                 }
-                *count = c - 1;
             } else if ci & call_info::CLOSURE != 0 {
                 // The call's hold on its closure ([`release_closure`]: the
                 // count down, the last handle's release out of line).
@@ -19402,6 +19407,26 @@ impl<const T1: u8, const OBS: bool> OpBody for ReturnFull<T1, OBS> {
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_return_handler::<T1, OBS>(vm, ex, opline) }
+    }
+}
+/// [`LeaveFast`]'s exit after releasing a `$this` that is still referenced
+/// and not yet a possible root: rooted (`gc_check_possible_root`), then
+/// the caller resumed as [`LeaveFast`] does.
+struct LeaveRootThis;
+impl OpBody for LeaveRootThis {
+    #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment)] // `EX(opline)` holds a `ZendOp`'s address
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, _opline: *const ZendOp) -> Body {
+        // SAFETY: the returning frame, its `$this` released by `LeaveFast`
+        // (the call's reference counted down, others remain).
+        unsafe {
+            let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
+            crate::gc::root_shared_obj(o);
+            let prev = (*ex).prev_execute_data;
+            vm.current_execute_data = prev;
+            (*vm.vm_stack).set_top(ex);
+            Ok(Flow::Enter((*prev).opline.cast::<ZendOp>().add(1)))
+        }
     }
 }
 struct LeaveFast;
