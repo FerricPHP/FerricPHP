@@ -9,7 +9,8 @@ use php_date::{api, state as date_state, tz::TzInfo};
 use php_runtime::float::{precision_digits, zend_gcvt};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind};
-use php_stdstr::url::{self, ParseUrlResult, UrlPart};
+use php_stdstr::url;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// `checkdate(int $month, int $day, int $year)`
@@ -479,13 +480,6 @@ thread_local! {
 /// The longest URL `parse_url()` answers here.
 const PARSE_URL_MAX: usize = 2048;
 
-fn url_part(p: UrlPart) -> Value {
-    match p {
-        UrlPart::Str(s) => str_value(s),
-        UrlPart::Port(p) => Value::Int(i64::from(p)),
-    }
-}
-
 thread_local! {
     /// The keys of `parse_url()`'s array, in the order the components are
     /// added, hashed once.
@@ -496,11 +490,11 @@ thread_local! {
 }
 
 /// The array `parse_url()` returns: the present components in order,
-/// read in place (`ParsedUrl::entries` copied each one twice).
-fn url_array(p: &url::ParsedUrl) -> Value {
+/// each copied once out of the URL.
+fn url_array(u: &ZStr, p: &url::UrlSpans) -> Value {
     let mut t = HashTable::new();
     URL_KEYS.with(|keys| {
-        let text = |o: &Option<Vec<u8>>| o.as_deref().map(|b| Value::Str(ZStr::from(b)));
+        let text = |r: &Option<Range<usize>>| r.clone().map(|r| url_text(u, r));
         let port = p.port.map(|n| Value::Int(i64::from(n)));
         let parts = [
             text(&p.scheme),
@@ -521,6 +515,20 @@ fn url_array(p: &url::ParsedUrl) -> Value {
     Value::Array(ZArray::from_table(t))
 }
 
+/// The component of `u` at `r`, its control characters replaced
+/// (`php_replace_controlchars()`): copied once, or `u` itself when it is
+/// all of it.
+fn url_text(u: &ZStr, r: Range<usize>) -> Value {
+    let b = &u.as_bytes()[r];
+    Value::Str(if url::has_controlchars(b) {
+        ZStr::from_slice_mapped(b, url::replace_controlchars_in)
+    } else if b.len() == u.len() {
+        u.clone()
+    } else {
+        ZStr::from(b)
+    })
+}
+
 /// `parse_url(string $url, int $component = -1)`
 /// (ref: `ext/standard/url.c` `PHP_FUNCTION(parse_url)`); an unknown
 /// component is the framed call's `ValueError`.
@@ -533,10 +541,15 @@ fn parse_url(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if u.len() > PARSE_URL_MAX {
         return None;
     }
-    Some(match url::parse_url(u.as_bytes(), component).ok()? {
-        ParseUrlResult::Failed => Value::Bool(false),
-        ParseUrlResult::All(parsed) => url_array(&parsed),
-        ParseUrlResult::Component(c) => c.map_or(Value::Null, url_part),
+    let Some(spans) = url::parse_url_spans(u.as_bytes()) else {
+        return Some(Value::Bool(false));
+    };
+    if component <= -1 {
+        return Some(url_array(u, &spans));
+    }
+    Some(match url::UrlComponent::from_i64(component)? {
+        url::UrlComponent::Port => spans.port.map_or(Value::Null, |n| Value::Int(i64::from(n))),
+        c => spans.range(c).map_or(Value::Null, |r| url_text(u, r)),
     })
 }
 
