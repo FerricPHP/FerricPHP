@@ -657,7 +657,7 @@ fn error_unwind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zend_new_singleton_array()`.
 fn singleton_array(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Array(ZArray::new()))
+    Ok(Value::Array(ZArray::init()))
 }
 
 /// `zend_test_set_local_var(string $name, mixed $value)`

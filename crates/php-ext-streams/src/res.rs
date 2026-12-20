@@ -643,7 +643,8 @@ pub fn new_context(ctx: StreamContext) -> Value {
     let cell = Rc::new(CtxCell {
         ctx: Rc::clone(&lib),
         notifier: RefCell::new(None),
-        options: RefCell::new(ZArray::new()),
+        // `array_init(&context->options)`.
+        options: RefCell::new(ZArray::init()),
         handle: r.handle(),
     });
     *r.data_mut() = Some(Box::new(CtxRes(Rc::clone(&cell))));

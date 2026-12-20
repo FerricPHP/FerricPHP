@@ -203,7 +203,14 @@ fn mb_str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = call(vm, a, |st| {
         st.mb_str_split(s.as_bytes(), len, opt_bytes(enc.as_ref()))
     })
-    .map(str_list)?;
+    // Nothing to split: the shared empty array (`RETURN_EMPTY_ARRAY`).
+    .map(|parts| {
+        if parts.is_empty() {
+            Value::Array(ZArray::new())
+        } else {
+            str_list(parts)
+        }
+    })?;
     mem::result(vm, mem::zstr(s.as_bytes().len()), v)
 }
 

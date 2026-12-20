@@ -312,6 +312,16 @@ pub(crate) enum Refl {
 }
 
 /// The reflection state of an object, if initialized.
+/// The array a reflection getter returns: php-src's shared empty array
+/// (`RETURN_EMPTY_ARRAY`) when there is nothing to list, else `t`.
+pub(crate) fn listed(t: php_runtime::HashTable) -> php_runtime::ZArray {
+    if t.is_empty() {
+        php_runtime::ZArray::new()
+    } else {
+        php_runtime::ZArray::from_table(t)
+    }
+}
+
 pub(crate) fn refl(o: &Obj) -> Option<Refl> {
     object::internal::<Refl, _>(o, |r| r.clone())
 }

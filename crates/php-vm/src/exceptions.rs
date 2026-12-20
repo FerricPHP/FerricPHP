@@ -783,6 +783,11 @@ impl Vm {
                 }
             }
         }
+        // `debug_backtrace_get_args`: no arguments give the shared empty
+        // array (`ZVAL_EMPTY_ARRAY`).
+        if t.is_empty() {
+            return ZArray::new();
+        }
         ZArray::from_table(t)
     }
 

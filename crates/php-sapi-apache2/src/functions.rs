@@ -423,14 +423,14 @@ fn table_array(b: &dyn Backend, t: Table) -> Value {
 
 #[allow(clippy::unnecessary_wraps)]
 fn apache_request_headers(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(ctx_or(Value::Array(ZArray::new()), |c| {
+    Ok(ctx_or(Value::Array(ZArray::init()), |c| {
         table_array(&*c.backend, Table::HeadersIn)
     }))
 }
 
 #[allow(clippy::unnecessary_wraps)]
 fn apache_response_headers(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(ctx_or(Value::Array(ZArray::new()), |c| {
+    Ok(ctx_or(Value::Array(ZArray::init()), |c| {
         table_array(&*c.backend, Table::HeadersOut)
     }))
 }

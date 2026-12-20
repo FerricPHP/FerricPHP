@@ -137,15 +137,16 @@ fn getopt(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let Some(arg_list) = argv.as_array() else {
         return None;
     };
+    // The result is C's `array_init()`: a new array even with no option.
     let mut iter = arg_list.values();
     let Some(first) = iter.next() else {
-        return Some(Value::Array(ZArray::new()));
+        return Some(Value::Array(ZArray::init()));
     };
     if !first.ty_in(php_runtime::tymask::STRING) {
         return None;
     }
     let Some(second) = iter.next() else {
-        return Some(Value::Array(ZArray::new()));
+        return Some(Value::Array(ZArray::init()));
     };
     let Some(s1) = second.as_str() else {
         return None;
@@ -159,7 +160,7 @@ fn getopt(vm: &Vm, args: &[&Value]) -> Option<Value> {
     if !iter.all(|v| v.ty_in(php_runtime::tymask::STRING)) {
         return None;
     }
-    Some(Value::Array(ZArray::new()))
+    Some(Value::Array(ZArray::init()))
 }
 
 /// `intltz_get_gmt()`.
@@ -368,8 +369,9 @@ fn get_object_vars(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let dyn_ref = dyn_guard.as_ref().filter(|t| !t.is_empty());
     if cls.props.is_empty() {
         object::note_property_table(d);
+        // C's `zobj->properties`, built empty by `rebuild_object_properties`.
         let Some(dyn_t) = dyn_ref else {
-            return Some(Value::Array(ZArray::new()));
+            return Some(Value::Array(ZArray::init()));
         };
         if dyn_t.iter().all(|(k, v)| {
             !v.ty_in(php_runtime::tymask::REFERENCE)

@@ -45,6 +45,7 @@ mod php_cli_tests {
     mod curl_stream_options;
     mod curl_verbose_log;
     mod dom_register_node_class;
+    mod empty_array_results;
     mod fast_value_builtins;
     mod fastcgi;
     mod filter_default_jit_globals;

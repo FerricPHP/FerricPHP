@@ -1074,7 +1074,7 @@ fn re_get_dependencies(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     for (k, v) in module_deps(&m) {
         t.insert(ArrayKey::from(*k), zs(v));
     }
-    Ok(Value::Array(ZArray::from_table(t)))
+    Ok(Value::Array(super::listed(t)))
 }
 
 /// The INI entries of extension `m`: those registered with its module

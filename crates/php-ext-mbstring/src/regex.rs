@@ -315,8 +315,9 @@ fn ereg_common(vm: &mut Vm, a: &mut Args, icase: bool) -> VmResult<Value> {
         return Err(a.value_error(vm, 1, "must not be empty"));
     }
     let want = a.has(2);
+    // `zend_try_array_init(array)`: a new array, kept on no match.
     if want {
-        a.set_ref(2, Value::Array(ZArray::new()));
+        a.set_ref(2, Value::Array(ZArray::init()));
     }
     let enc = regex_encoding();
     if !check_str_encoding(string.as_bytes(), enc) {

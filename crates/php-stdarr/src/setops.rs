@@ -892,8 +892,10 @@ pub fn array_intersect_plain(args: &[&Value]) -> Option<ZArray> {
     let Kind::Array(first) = first.kind() else {
         return None;
     };
+    // `php_array_intersect`: a copy of the first array (`zend_array_dup`),
+    // even with nothing to intersect it with.
     if others.is_empty() {
-        return Some(first.clone());
+        return Some(ZArray::from_table(first.table().clone()));
     }
     let mut max_other: usize = 0;
     let mut any_empty = false;
@@ -911,7 +913,8 @@ pub fn array_intersect_plain(args: &[&Value]) -> Option<ZArray> {
             // Preserve `first`'s `next_free` and table state like `intersect_hash`.
             return None;
         }
-        return Some(first.clone());
+        // The copy of an empty first array (`zend_array_dup`).
+        return Some(ZArray::from_table(first.table().clone()));
     }
     if max_other <= 32 {
         let first_val = first.values().next()?;
@@ -1017,8 +1020,10 @@ pub fn assoc_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
             any_empty = true;
         }
     }
+    // `php_array_diff_key` / `php_array_intersect_key`: a new array
+    // (`array_init`), even an empty one.
     if first.is_empty() || (intersect && any_empty) {
-        return Some(ZArray::new());
+        return Some(ZArray::init());
     }
     let mut out = if first.is_packed() {
         HashTable::with_capacity(first.len())

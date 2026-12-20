@@ -41,6 +41,52 @@ pub fn php_array_merge(dest: &mut HashTable, src: &HashTable) -> RtResult<()> {
     dest.merge_next(src).map_err(|_| cannot_add_element())
 }
 
+/// `php_array_merge_wrapper` with two arrays, one of them empty: the other
+/// one itself (`RETURN_COPY`) when it is a list without holes, or a hash
+/// whose keys are all strings (a table without its block counts as a hash
+/// here, as php-src's `HT_IS_PACKED` reads it).
+#[must_use]
+pub fn merge_two_shared<'a>(a: &'a ZArray, b: &'a ZArray) -> Option<&'a ZArray> {
+    let ret = if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        return None;
+    };
+    let shared = if ret.is_packed_initialized() {
+        ret.is_without_holes()
+    } else {
+        ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_)))
+    };
+    shared.then_some(ret)
+}
+
+/// Whether `php_array_merge_wrapper`'s result is the lists' values copied
+/// in order ([`HashTable::concat_lists`]): every array a list, and the
+/// first one with its block (`HT_IS_PACKED`; the result takes its layout
+/// from the first array), unless there is nothing to copy at all.
+#[must_use]
+pub fn merges_as_lists<'a>(mut tables: impl Iterator<Item = &'a HashTable>, total: usize) -> bool {
+    let Some(first) = tables.next() else {
+        return false;
+    };
+    (total == 0 || first.is_packed_initialized())
+        && first.is_packed()
+        && tables.all(HashTable::is_packed)
+}
+
+/// The table `php_array_merge_wrapper` merges into: a list when the first
+/// array is one (`zend_hash_real_init_packed`), else a hash
+/// (`zend_hash_real_init_mixed`).
+fn merge_dest(first: &HashTable, size: usize) -> HashTable {
+    if first.is_packed_initialized() {
+        HashTable::with_capacity(size)
+    } else {
+        HashTable::with_capacity_mixed(size)
+    }
+}
+
 /// Direct `array_merge` over already-validated [`ZArray`] references without
 /// cloning argument handles or creating a `RuntimeContext`.
 pub fn array_merge_tables(tables: &[&ZArray]) -> RtResult<ZArray> {
@@ -52,26 +98,13 @@ pub fn array_merge_tables(tables: &[&ZArray]) -> RtResult<ZArray> {
         return Err(too_many());
     }
     if let [a, b] = tables {
-        let ret = if a.is_empty() {
-            Some(*b)
-        } else if b.is_empty() {
-            Some(*a)
-        } else {
-            None
-        };
-        if let Some(ret) = ret {
-            if ret.is_packed() {
-                if ret.is_without_holes() {
-                    return Ok(ret.clone());
-                }
-            } else if ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
-                return Ok(ret.clone());
-            }
+        if let Some(ret) = merge_two_shared(a, b) {
+            return Ok(ret.clone());
         }
     }
     let size = usize::try_from(count).unwrap_or(0);
-    if tables.iter().all(|t| t.is_packed()) {
-        if tables.iter().all(|t| t.is_without_holes()) {
+    if merges_as_lists(tables.iter().map(|t| t.table()), size) {
+        if size == 0 || tables.iter().all(|t| t.is_without_holes()) {
             return Ok(ZArray::from_table(HashTable::concat_lists(
                 size,
                 tables.iter().map(|t| t.table()),
@@ -83,11 +116,7 @@ pub fn array_merge_tables(tables: &[&ZArray]) -> RtResult<ZArray> {
         ));
     }
     let (&src, rest) = tables.split_first().unwrap();
-    let mut dest = if src.is_packed() {
-        HashTable::with_capacity(size)
-    } else {
-        HashTable::with_capacity_mixed(size)
-    };
+    let mut dest = merge_dest(src, size);
     dest.merge_first(src);
     for &a in rest {
         dest.merge_next(a).map_err(|_| cannot_add_element())?;
@@ -180,29 +209,16 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
     }
     if let [av, bv] = args {
         if let (Kind::Array(a), Kind::Array(b)) = (av.kind(), bv.kind()) {
-            let ret = if a.is_empty() {
-                Some(b)
-            } else if b.is_empty() {
-                Some(a)
-            } else {
-                None
-            };
-            if let Some(ret) = ret {
-                if ret.is_packed() {
-                    if ret.is_without_holes() {
-                        return Ok(ret.clone());
-                    }
-                } else if ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
-                    return Ok(ret.clone());
-                }
+            if let Some(ret) = merge_two_shared(a, b) {
+                return Ok(ret.clone());
             }
         }
     }
     let size = usize::try_from(count).unwrap_or(0);
     // Lists only: every key is renumbered, so the result is their values
     // in order, the list filled to size (`ZEND_HASH_FILL_PACKED`).
-    if tables().all(|t| t.is_packed()) {
-        if tables().all(|t| t.is_without_holes()) {
+    if merges_as_lists(tables().map(ZArray::table), size) {
+        if size == 0 || tables().all(|t| t.is_without_holes()) {
             return Ok(ZArray::from_table(HashTable::concat_lists(
                 size,
                 tables().map(ZArray::table),
@@ -220,11 +236,7 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
     // `array_init_size(return_value, count)`, then
     // `zend_hash_real_init_mixed(dest)` for a first array that is a hash:
     // its keys are appended (`_zend_hash_append`), being distinct.
-    let mut dest = if src.is_packed() {
-        HashTable::with_capacity(size)
-    } else {
-        HashTable::with_capacity_mixed(size)
-    };
+    let mut dest = merge_dest(src, size);
     dest.merge_first(src);
     for a in rest {
         if recursive {

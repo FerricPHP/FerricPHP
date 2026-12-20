@@ -176,9 +176,17 @@ pub(crate) fn timezone_identifiers_list(vm: &mut Vm, a: &mut Args) -> VmResult<V
         return Err(a.value_error(vm, 2, tz::PER_COUNTRY_ERROR));
     }
     match tz::identifiers_list(what, country.as_deref()) {
-        Ok(ids) => Ok(Value::Array(ZArray::from_values(
-            ids.into_iter().map(|s| Value::Str(ZStr::from(s))),
-        ))),
+        Ok(ids) => {
+            // `array_init` + `zend_hash_real_init_packed`: a list block
+            // even when no zone matches.
+            let mut t = php_runtime::HashTable::with_capacity(ids.len());
+            t.real_init_packed();
+            for s in ids {
+                // (A new list's next index is never taken.)
+                let _ = t.push(Value::Str(ZStr::from(s)));
+            }
+            Ok(Value::Array(ZArray::from_table(t)))
+        }
         Err(m) => Err(a.value_error(vm, 2, m)),
     }
 }

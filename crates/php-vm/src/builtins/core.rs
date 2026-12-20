@@ -636,7 +636,8 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             .is_none_or(|t| t.is_empty())
     {
         crate::lazy::mark_props_built(object::data(&o));
-        return Ok(Value::Array(ZArray::new()));
+        // C's `zobj->properties`, built empty.
+        return Ok(Value::Array(ZArray::init()));
     }
     // Like php-src: the raw property table filtered by
     // `zend_check_property_access()`, except hooked properties, which are
@@ -912,9 +913,9 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             &format!("must be an object or a valid class name, {given} given"),
         ));
     };
-    // A class without methods (`stdClass`): the empty array, nothing built.
+    // A class without methods (`stdClass`): C's `array_init`, nothing added.
     if cls.method_order.is_empty() && cls.lc_name.as_bytes() != b"closure" {
-        return Ok(Value::Array(ZArray::new()));
+        return Ok(Value::Array(ZArray::init()));
     }
     let scope_rc = vm.caller_scope();
     let scope = scope_rc.as_ref();
@@ -3133,7 +3134,7 @@ pub(crate) fn register(vm: &mut Vm) {
         ret_null,
     );
     reg(vm, "headers_list(): array", |_, _| {
-        Ok(Value::Array(ZArray::new()))
+        Ok(Value::Array(ZArray::init()))
     });
     reg(vm, "php_ini_loaded_file(): string|false", ret_false);
     reg(vm, "php_ini_scanned_files(): string|false", ret_false);

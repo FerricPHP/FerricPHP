@@ -136,7 +136,7 @@ fn siginfo_value(info: &SigInfo, signo: i64) -> Option<Value> {
 
 /// A `$resource_usage` array (`None` → empty).
 fn rusage_value(ru: Option<&ResourceUsage>) -> Value {
-    ru.map_or_else(|| Value::Array(ZArray::new()), |r| int_map(&r.entries()))
+    ru.map_or_else(|| Value::Array(ZArray::init()), |r| int_map(&r.entries()))
 }
 
 /// The optional int argument `n` (`?int $x = null`).
@@ -213,7 +213,7 @@ fn dispatch(vm: &mut Vm) -> VmResult<()> {
         let handler = with(|p| p.handler(sig.signo).clone());
         if let SignalHandler::Callable(cb) = handler {
             let info =
-                siginfo_value(&sig.info, sig.signo).unwrap_or_else(|| Value::Array(ZArray::new()));
+                siginfo_value(&sig.info, sig.signo).unwrap_or_else(|| Value::Array(ZArray::init()));
             if let Err(t) = vm.call_value(&cb, vec![Value::Int(sig.signo), info]) {
                 result = Err(t);
                 break;
@@ -310,7 +310,7 @@ fn pcntl_waitid(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = with(|p| p.waitid(idtype, opt_int(a, 1), flags, want_rusage));
     let Ok((info, ru)) = r else {
         if want_rusage {
-            a.set_ref(4, Value::Array(ZArray::new()));
+            a.set_ref(4, Value::Array(ZArray::init()));
         }
         return Ok(Value::Bool(false));
     };
@@ -318,7 +318,7 @@ fn pcntl_waitid(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let sigchld = i64::from(libc::SIGCHLD);
         a.set_ref(
             2,
-            siginfo_value(&info, sigchld).unwrap_or_else(|| Value::Array(ZArray::new())),
+            siginfo_value(&info, sigchld).unwrap_or_else(|| Value::Array(ZArray::init())),
         );
     }
     if want_rusage {

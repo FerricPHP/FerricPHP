@@ -805,8 +805,14 @@ pub(crate) fn var_dump(
             out.put(common);
             match zv {
                 Some(z) => {
-                    let packed = if a.is_packed() { "packed " } else { "" };
-                    if a.is_empty() {
+                    // An empty array is the shared one (`zend_empty_array`,
+                    // never packed) or a new one, counted like any other.
+                    let packed = if a.is_packed_initialized() {
+                        "packed "
+                    } else {
+                        ""
+                    };
+                    if a.is_empty_handle() {
                         out.put(b"array(0) interned {\n");
                     } else if a.is_immutable() {
                         out.put(format!("array({}) {packed}interned {{\n", a.len()).as_bytes());

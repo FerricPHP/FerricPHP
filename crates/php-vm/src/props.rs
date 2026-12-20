@@ -2747,7 +2747,7 @@ impl Vm {
             return None;
         }
         let arr = match d.dynamic.borrow().as_ref() {
-            None => ZArray::new(),
+            None => ZArray::init(),
             Some(t)
                 if t.iter().all(|(k, v)| {
                     !v.ty_in(php_runtime::tymask::REFERENCE)

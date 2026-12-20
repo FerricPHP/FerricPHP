@@ -1134,7 +1134,8 @@ pub fn parse_str(
             "parse_str(): Argument #1 ($string) must not contain any null bytes".into(),
         ));
     }
-    let mut track = ZArray::new();
+    // `array_init(&tmp)`: a new array even for an empty query.
+    let mut track = ZArray::init();
     treat_data(
         ParseKind::String,
         input,

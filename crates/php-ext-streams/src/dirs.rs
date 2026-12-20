@@ -263,6 +263,8 @@ fn glob_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         })
     })?;
     match r {
+        // No match: the shared empty array (`RETURN_EMPTY_ARRAY`).
+        Ok(list) if list.is_empty() => Ok(Value::Array(ZArray::new())),
         Ok(list) => {
             let mut arr = ZArray::with_capacity(list.len());
             for p in list {

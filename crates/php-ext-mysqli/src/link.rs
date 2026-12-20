@@ -1099,7 +1099,8 @@ pub fn poll(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if r_arr.is_some() {
             pick(&r, &dont)
         } else {
-            Value::Array(ZArray::new())
+            // `array_init(&proxy)` in `mysqlnd_dont_poll_zval_array_from_mysqlnd_array`.
+            Value::Array(ZArray::init())
         },
     );
     if let Some(p) = res {
@@ -1112,10 +1113,10 @@ pub fn poll(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Ok(Value::Int(i64::try_from(p.ready).unwrap_or(0)))
     } else {
         if r_arr.is_some() {
-            a.set_ref(0, Value::Array(ZArray::new()));
+            a.set_ref(0, Value::Array(ZArray::init()));
         }
         if e_arr.is_some() {
-            a.set_ref(1, Value::Array(ZArray::new()));
+            a.set_ref(1, Value::Array(ZArray::init()));
         }
         Ok(Value::Bool(false))
     }

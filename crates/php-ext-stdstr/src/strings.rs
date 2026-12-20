@@ -1341,7 +1341,13 @@ fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let r = transform::str_split(s.as_bytes(), len);
     let parts = check(vm, r)?;
-    Ok(str_list(parts))
+    // Nothing to split: the shared empty array; one piece: the argument
+    // itself (`GC_TRY_ADDREF(str)`).
+    Ok(match parts.len() {
+        0 => Value::Array(ZArray::new()),
+        1 => Value::Array(ZArray::from_values([Value::Str(s)])),
+        _ => str_list(parts),
+    })
 }
 
 fn strpbrk(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

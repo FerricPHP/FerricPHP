@@ -697,7 +697,7 @@ fn rp_get_hooks(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
     }
-    Ok(Value::Array(php_runtime::ZArray::from_table(t)))
+    Ok(Value::Array(super::listed(t)))
 }
 
 fn rp_has_hook(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

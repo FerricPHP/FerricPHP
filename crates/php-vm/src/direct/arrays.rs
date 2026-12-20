@@ -213,8 +213,9 @@ fn array_fill_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let &[Kind::Array(keys), _] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
+    // A new array even of no keys (`array_init_size`).
     if keys.is_empty() {
-        return Some(Value::Array(ZArray::new()));
+        return Some(Value::Array(ZArray::init()));
     }
     let val = args[1];
     let mut out = if keys
@@ -297,14 +298,12 @@ pub(crate) fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() == 2 {
         let a = args[0].as_array()?;
         let b = args[1].as_array()?;
-        if a.is_empty() && b.is_packed() && b.is_without_holes() {
-            return Some(Value::Array(b.clone()));
+        if let Some(ret) = sa::merge::merge_two_shared(a, b) {
+            return Some(Value::Array(ret.clone()));
         }
-        if b.is_empty() && a.is_packed() && a.is_without_holes() {
-            return Some(Value::Array(a.clone()));
-        }
-        if (a.is_empty() || (a.is_packed() && a.is_without_holes()))
-            && (b.is_empty() || (b.is_packed() && b.is_without_holes()))
+        if sa::merge::merges_as_lists([a.table(), b.table()].into_iter(), a.len() + b.len())
+            && (a.is_empty() || a.is_without_holes())
+            && (b.is_empty() || b.is_without_holes())
         {
             let total = a.len() + b.len();
             if (total as u64) < u64::from(sa::HT_MAX_SIZE) {
@@ -332,10 +331,16 @@ pub(crate) fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         }
         total += t.len();
     }
+    if args.is_empty() {
+        return Some(Value::Array(ZArray::new()));
+    }
+    // (The result is a list only after a first array that is one.)
+    lists = lists
+        && sa::merge::merges_as_lists(
+            args.iter().filter_map(|a| a.as_array()).map(ZArray::table),
+            total,
+        );
     if lists && (total as u64) < u64::from(sa::HT_MAX_SIZE) {
-        if args.is_empty() {
-            return Some(Value::Array(ZArray::new()));
-        }
         let tables = args.iter().filter_map(|a| match a.kind() {
             Kind::Array(t) => Some(t.table()),
             _ => None,
@@ -421,6 +426,14 @@ pub(super) fn array_merge_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> 
     if args.is_empty() {
         return Some(Value::Array(ZArray::new()));
     }
+    // Two arrays, one empty: the other itself, as for `array_merge()`.
+    if let [a, b] = args {
+        if let (Some(a), Some(b)) = (a.as_array(), b.as_array()) {
+            if let Some(ret) = sa::merge::merge_two_shared(a, b) {
+                return Some(Value::Array(ret.clone()));
+            }
+        }
+    }
     if args.len() <= 4 {
         let mut all_packed_clean = true;
         let mut total = 0usize;
@@ -438,7 +451,12 @@ pub(super) fn array_merge_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> 
             total = total.checked_add(t.len())?;
             *slot = Some(t);
         }
-        if all_packed_clean {
+        if all_packed_clean
+            && sa::merge::merges_as_lists(
+                tables_opt[..args.len()].iter().flatten().map(|t| t.table()),
+                total,
+            )
+        {
             let first = tables_opt[0]?;
             let mut tables: [&HashTable; 4] = [first.table(); 4];
             for (dst, src) in tables.iter_mut().zip(&tables_opt[..args.len()]) {

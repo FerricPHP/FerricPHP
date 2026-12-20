@@ -433,11 +433,16 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let len = if a.has(1) { i(a, 1) } else { 1 };
-    let r = transform::str_split(s(a, 0).as_bytes(), len);
+    let input = s(a, 0);
+    let r = transform::str_split(input.as_bytes(), len);
     let parts = vm.std(r)?;
-    Ok(Value::Array(ZArray::from_values(
-        parts.into_iter().map(bytes),
-    )))
+    // Nothing to split: the shared empty array; one piece: the argument
+    // itself (`GC_TRY_ADDREF(str)`).
+    Ok(Value::Array(match parts.len() {
+        0 => ZArray::new(),
+        1 => ZArray::from_values([Value::Str(input)]),
+        _ => ZArray::from_values(parts.into_iter().map(bytes)),
+    }))
 }
 
 fn strrev(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

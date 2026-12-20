@@ -273,7 +273,8 @@ pub fn getopt(
             _ => false,
         };
         if all_str_eof {
-            return Ok((Value::Array(ZArray::new()), 1));
+            // `array_init()`: a new array even with no option.
+            return Ok((Value::Array(ZArray::init()), 1));
         }
     }
     let mut argv_c: Vec<(ZStr, usize)> = Vec::with_capacity(arg_list.len());
@@ -319,7 +320,7 @@ pub fn getopt(
         dash: false,
         optidx: -1,
     };
-    let mut result = ZArray::new();
+    let mut result = ZArray::init();
     loop {
         let (o, optarg) = g.next();
         if o == EOF {

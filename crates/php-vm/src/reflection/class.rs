@@ -269,6 +269,10 @@ fn rc_get_parent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rc_get_interface_names(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
     let l = interfaces_order(&c);
+    // No interfaces: the shared empty array (`RETURN_EMPTY_ARRAY`).
+    if l.is_empty() {
+        return Ok(Value::Array(ZArray::new()));
+    }
     Ok(Value::Array(ZArray::from_values(
         l.iter().map(|i| Value::Str(i.name.clone())),
     )))
@@ -281,13 +285,18 @@ fn rc_get_interfaces(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let v = class_value(vm, &i)?;
         t.insert(ArrayKey::Str(i.name.clone()), v);
     }
-    Ok(Value::Array(ZArray::from_table(t)))
+    Ok(Value::Array(super::listed(t)))
 }
 
 fn rc_get_trait_names(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
+    let names = trait_names(&c);
+    // No traits: the shared empty array (`RETURN_EMPTY_ARRAY`).
+    if names.is_empty() {
+        return Ok(Value::Array(ZArray::new()));
+    }
     Ok(Value::Array(ZArray::from_values(
-        trait_names(&c).into_iter().map(Value::Str),
+        names.into_iter().map(Value::Str),
     )))
 }
 
@@ -298,7 +307,7 @@ fn rc_get_traits(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let v = class_value(vm, &tc)?;
         t.insert(ArrayKey::Str(n), v);
     }
-    Ok(Value::Array(ZArray::from_table(t)))
+    Ok(Value::Array(super::listed(t)))
 }
 
 fn rc_get_trait_aliases(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -332,6 +341,17 @@ fn rc_get_trait_aliases(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 t.insert(ArrayKey::Str(alias.clone()), Value::Str(ZStr::from(v)));
             }
         }
+    }
+    // No `as` rule at all (`ce->trait_aliases` unset): the shared empty
+    // array (`RETURN_EMPTY_ARRAY`); rules that only change visibility give
+    // a new empty one.
+    let any_alias_rule = c.decl.as_ref().is_some_and(|d| {
+        d.trait_rules
+            .iter()
+            .any(|r| matches!(r, TraitRule::Alias { .. }))
+    });
+    if !any_alias_rule {
+        return Ok(Value::Array(ZArray::new()));
     }
     Ok(Value::Array(ZArray::from_table(t)))
 }

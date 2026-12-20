@@ -60,7 +60,8 @@ fn mb_parse_str(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Some(_) => &[],
         None => b"&",
     };
-    let mut track = ZArray::new();
+    // `array_init(&tmp)`, as `parse_str()`.
+    let mut track = ZArray::init();
     let detected = if res.is_empty() {
         None
     } else {

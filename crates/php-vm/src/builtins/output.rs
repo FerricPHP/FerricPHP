@@ -298,7 +298,8 @@ fn ob_get_status(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     Ok(match vm.output.active_status() {
         Some(st) => status_array(&st),
-        None => Value::Array(ZArray::new()),
+        // `array_init()`, nothing added.
+        None => Value::Array(ZArray::init()),
     })
 }
 

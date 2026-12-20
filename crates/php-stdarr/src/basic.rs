@@ -501,8 +501,9 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
 /// other element type so callers fall back to [`array_flip`].
 #[must_use]
 pub fn array_flip_plain(array: &HashTable) -> Option<ZArray> {
+    // A new array even when there is nothing to flip (`array_init_size`).
     if array.is_empty() {
-        return Some(ZArray::new());
+        return Some(ZArray::init());
     }
     let first_is_zero = array
         .values()
@@ -845,6 +846,15 @@ pub fn array_pad(array: &ZArray, length: i64, value: &Value) -> RtResult<ZArray>
 /// `array_reverse(array $array, bool $preserve_keys = false): array`.
 #[must_use]
 pub fn array_reverse(array: &HashTable, preserve_keys: bool) -> ZArray {
+    // A new array even of nothing (`array_init_size`), given a list block
+    // after a list whose keys are not kept (`zend_hash_real_init_packed`).
+    if array.is_empty() {
+        let mut t = HashTable::new();
+        if array.is_packed_initialized() && !preserve_keys {
+            t.real_init_packed();
+        }
+        return ZArray::from_table(t);
+    }
     let packed = array.is_packed();
     // A list without its keys kept gives a list, filled to size.
     if packed && !preserve_keys {
@@ -1069,7 +1079,10 @@ pub fn array_column_plain(input: &HashTable, column: Option<&ArrayKey>) -> Optio
     if input.is_empty() {
         return Some(ZArray::new());
     }
+    // `array_init_size` + `zend_hash_real_init_packed` (php-src master):
+    // a list block even when no row has the column.
     let mut out = HashTable::with_capacity(input.len());
+    out.real_init_packed();
     for data in input.values() {
         match data.kind() {
             Kind::Array(row) => match column {
@@ -1103,7 +1116,9 @@ pub fn array_column<C: ArrayContext + ?Sized>(
     if input.is_empty() {
         return Ok(ZArray::new());
     }
+    // `array_init_size` + `zend_hash_real_init_packed` (php-src master).
     let mut out = HashTable::with_capacity(input.len());
+    out.real_init_packed();
     // The keys are made once, and each row is read in place (a reference
     // to it is dereferenced): no copy of either per row.
     let column = column.map(|c| (c, c.array_key()));

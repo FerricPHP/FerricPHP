@@ -288,6 +288,14 @@ fn str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     let chunk = usize::try_from(len).ok().filter(|&c| c > 0)?;
     let bytes = s.as_bytes();
+    // Nothing to split: the shared empty array; one piece: the argument
+    // itself (`GC_TRY_ADDREF(str)`).
+    if bytes.is_empty() {
+        return Some(Value::Array(ZArray::new()));
+    }
+    if chunk >= bytes.len() {
+        return Some(Value::Array(ZArray::from_values([Value::Str(s.clone())])));
+    }
     let pieces = bytes.len().div_ceil(chunk);
     if !fits(
         pieces

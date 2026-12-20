@@ -582,7 +582,7 @@ fn xml_parse(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `zend_try_array_init()` on a by-reference argument.
 fn init_array_ref(a: &Args, n: usize) -> Option<PhpRef> {
     let r = a.reference(n)?;
-    r.set(Value::Array(ZArray::new()));
+    r.set(Value::Array(ZArray::init()));
     Some(r)
 }
 

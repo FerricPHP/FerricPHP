@@ -15635,14 +15635,11 @@ unsafe fn zend_icall_array_replace(
             let p0 = zval_deref(slots);
             if (*p0).ty() == ty::ARRAY {
                 let a0 = &*p0.cast::<php_runtime::ZArray>();
+                // `zend_array_dup` of the one array: a new array, even of
+                // nothing or of values that are not counted.
                 if a0.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
-                }
-                if a0.is_immutable_leaf() {
-                    let res = Value::Array(a0.clone());
-                    Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::init())));
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
@@ -15685,9 +15682,11 @@ unsafe fn zend_icall_array_flip(
     unsafe {
         if php_runtime::hint::expected(n == 1) {
             if let Some(a) = (*zval_deref(slots)).as_array() {
+                // A new array even when there is nothing to flip
+                // (`array_init_size`).
                 if a.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
+                    return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::init())));
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     if let Some(arr) = php_stdarr::basic::array_flip_plain(a) {
@@ -15777,14 +15776,11 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
             let p0 = zval_deref(slots);
             if (*p0).ty() == ty::ARRAY {
                 let a0 = &*p0.cast::<php_runtime::ZArray>();
+                // `array_init` and every element copied in: a new array,
+                // even of nothing or of values that are not counted.
                 if a0.is_empty() {
                     Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, Value::empty_array()));
-                }
-                if a0.is_immutable_leaf() {
-                    let res = Value::Array(a0.clone());
-                    Vm::free_icall_slots(slots, 1);
-                    return Some(icall_finish(vm, res));
+                    return Some(icall_finish(vm, Value::Array(php_runtime::ZArray::init())));
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let v0 = &*p0;
@@ -24246,7 +24242,14 @@ pub fn fetch_debug_backtrace_from(
                             );
                         }
                     }
-                    entry.insert(key("args"), Value::Array(ZArray::from_table(args)));
+                    // `debug_backtrace_get_args`: no arguments give the
+                    // shared empty array (`ZVAL_EMPTY_ARRAY`).
+                    let args = if args.is_empty() {
+                        ZArray::new()
+                    } else {
+                        ZArray::from_table(args)
+                    };
+                    entry.insert(key("args"), Value::Array(args));
                 }
             }
             prev_stack_frame = Some(out.len());
@@ -24415,10 +24418,13 @@ unsafe fn frameless_frame(
             for v in args {
                 let _ = a.push((*v).clone());
             }
-            entry.insert(
-                ArrayKey::Str(ZStr::from("args")),
-                Value::Array(ZArray::from_table(a)),
-            );
+            // No arguments: the shared empty array (`ZVAL_EMPTY_ARRAY`).
+            let a = if a.is_empty() {
+                ZArray::new()
+            } else {
+                ZArray::from_table(a)
+            };
+            entry.insert(ArrayKey::Str(ZStr::from("args")), Value::Array(a));
         }
         Some(entry)
     }

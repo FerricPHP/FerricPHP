@@ -500,6 +500,10 @@ fn mb_str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     if (1..=to_i64(LARGE)?).contains(&len) && s.is_ascii() && is_utf8(enc) {
+        // Nothing to split: the shared empty array (`RETURN_EMPTY_ARRAY`).
+        if s.is_empty() {
+            return Some(Value::Array(ZArray::new()));
+        }
         let step = usize::try_from(len).ok()?;
         return Some(Value::Array(ZArray::from_list_sized(
             s.len().div_ceil(step),
@@ -507,6 +511,9 @@ fn mb_str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         )));
     }
     let parts = state(enc, |st| st.mb_str_split(s.as_bytes(), len, enc))?;
+    if parts.is_empty() {
+        return Some(Value::Array(ZArray::new()));
+    }
     Some(Value::Array(ZArray::from_values(
         parts.into_iter().map(|p| Value::Str(ZStr::from(p))),
     )))

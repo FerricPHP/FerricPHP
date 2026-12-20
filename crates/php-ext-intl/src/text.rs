@@ -207,7 +207,7 @@ fn idn_common(vm: &mut Vm, a: &Args, to_ascii: bool) -> VmResult<Value> {
             Err(php_intl::Error::ArgumentValue { .. } | php_intl::Error::ArgumentType { .. })
         )
     {
-        a.set_ref(3, Value::Array(ZArray::new()));
+        a.set_ref(3, Value::Array(ZArray::init()));
     }
     match r {
         Ok(out) => {

@@ -4044,6 +4044,10 @@ impl ZendCompile {
     /// constant (`zend_eval_const_expr`), built at compile time.
     fn try_ct_eval_array(&self, items: &[Option<php_parser::ast::ArrayItem>]) -> Option<Value> {
         use php_runtime::{ArrayKey, HashTable, Kind, ZArray};
+        // `[]` is the shared empty array (`ZVAL_EMPTY_ARRAY`).
+        if items.is_empty() {
+            return Some(Value::Array(ZArray::new()));
+        }
         let mut elems = Vec::with_capacity(items.len());
         for item in items {
             let item = item.as_ref()?;
@@ -12537,6 +12541,10 @@ fn literal_default(e: &Expr) -> Option<Value> {
             _ => None,
         },
         ExprKind::Array { items, syntax } if *syntax != php_parser::ast::ArraySyntax::List => {
+            // `[]` is the shared empty array (`zend_try_ct_eval_array`).
+            if items.is_empty() {
+                return Some(Value::Array(ZArray::new()));
+            }
             let mut t = HashTable::with_capacity(items.len());
             for it in items {
                 let it = it.as_ref()?;

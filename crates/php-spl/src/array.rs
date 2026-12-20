@@ -953,7 +953,14 @@ fn set_array(
     if st.array(|a| a.apply_count)? > 0 {
         return Err(sorting_error());
     }
+    // `Z_REFCOUNT_P(array) == 1`: an argument nothing else holds is
+    // stored itself, any other is copied (`zend_array_dup`).
+    let held_elsewhere = match array.kind() {
+        Kind::Array(a) => a.refcount() != 1,
+        _ => true,
+    };
     let new_array = match array.deref().into_owned() {
+        Owned::Array(a) if held_elsewhere => Value::Array(ZArray::from_table(a.table().clone())),
         Owned::Array(a) => Value::Array(a),
         Owned::Object(o) => {
             let which = if host.instance_of(this, "ArrayIterator") {

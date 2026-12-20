@@ -468,6 +468,10 @@ fn rf_in_ns(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rf_get_parameters(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
+    // No parameters: the shared empty array (`RETURN_EMPTY_ARRAY`).
+    if f.func.params().is_empty() {
+        return Ok(Value::Array(ZArray::new()));
+    }
     let mut out = Vec::new();
     for i in 0..f.func.params().len() {
         out.push(super::param::param_value(vm, &f, i)?);
@@ -645,7 +649,7 @@ fn rf_get_static_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     for (k, v) in static_vars(vm, &f) {
         t.insert(ArrayKey::Str(k), v);
     }
-    Ok(Value::Array(ZArray::from_table(t)))
+    Ok(Value::Array(super::listed(t)))
 }
 
 fn rf_get_closure_used_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -654,6 +658,11 @@ fn rf_get_closure_used_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (Some(c), Func::User(u)) = (&f.closure, &f.func) else {
         return Ok(Value::Array(ZArray::new()));
     };
+    // A closure without static variables (none bound, none declared):
+    // the shared empty array (`RETURN_EMPTY_ARRAY`); otherwise a new one.
+    if u.uses.is_empty() && static_vars(vm, &f).is_empty() {
+        return Ok(Value::Array(ZArray::new()));
+    }
     if let Some(d) = vm.closure_data(c) {
         for us in &u.uses {
             if let Some((_, v)) = d.vars.iter().find(|(cv, _)| *cv == us.cv) {

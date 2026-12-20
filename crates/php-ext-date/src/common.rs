@@ -139,7 +139,8 @@ pub(crate) fn parsed_time_to_php(t: &Time, e: &Errors) -> Value {
     }
     fn messages(msgs: &[php_date::parse::Message]) -> Value {
         if msgs.is_empty() {
-            return Value::Array(ZArray::new());
+            // `array_init(&element)`, nothing added.
+            return Value::Array(ZArray::init());
         }
         let mut a = ZArray::with_capacity(msgs.len());
         let h = a.make_mut();

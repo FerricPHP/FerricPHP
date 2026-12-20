@@ -260,7 +260,8 @@ fn headers_sent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature
 fn headers_list(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Array(ZArray::new()))
+    // `array_init()`, then no header to add.
+    Ok(Value::Array(ZArray::init()))
 }
 
 fn http_response_code(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

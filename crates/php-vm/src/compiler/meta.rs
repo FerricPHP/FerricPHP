@@ -481,6 +481,10 @@ impl DeclMeta {
                 ctx.diagnostics.is_empty().then_some(v)
             }
             ExprKind::Array { items, syntax } if *syntax != ast::ArraySyntax::List => {
+                // `[]` is the shared empty array (`zend_try_ct_eval_array`).
+                if items.is_empty() {
+                    return Some(Value::Array(ZArray::new()));
+                }
                 let mut arr = ZArray::with_capacity(items.len());
                 for it in items {
                     let it = it.as_ref()?;

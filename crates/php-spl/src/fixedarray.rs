@@ -85,9 +85,13 @@ impl FixedArray {
         self.elements.is_empty() && self.cached_resize.is_none()
     }
 
-    /// `toArray()`.
+    /// `toArray()`: the shared empty array for no elements
+    /// (`RETURN_EMPTY_ARRAY`).
     #[must_use]
     pub fn to_array(&self) -> ZArray {
+        if self.elements.is_empty() {
+            return ZArray::new();
+        }
         ZArray::from_values(self.elements.iter().cloned())
     }
 }

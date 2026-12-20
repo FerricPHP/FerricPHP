@@ -950,6 +950,33 @@ impl HashTable {
         self.flags & PACKED != 0
     }
 
+    /// Whether the table has its block (`HASH_FLAG_UNINITIALIZED` clear):
+    /// it has held an element, or `zend_hash_real_init` gave it one.
+    #[inline(always)]
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.cap != 0
+    }
+
+    /// `HT_IS_PACKED` as php-src reads it on a table without its block:
+    /// false, since such a table carries `HASH_FLAG_UNINITIALIZED` alone.
+    /// (Here an uninitialized table keeps the list layout its first
+    /// integer key will get.) `debug_zval_dump()` prints `packed` by this.
+    #[inline(always)]
+    #[must_use]
+    pub fn is_packed_initialized(&self) -> bool {
+        self.is_packed() && self.is_initialized()
+    }
+
+    /// `zend_hash_real_init_packed`: gives a table without its block a
+    /// list block of the size it was made for.
+    pub fn real_init_packed(&mut self) {
+        if self.cap == 0 {
+            self.flags |= PACKED;
+            self.packed_resize(self.first_size());
+        }
+    }
+
     /// Whether this table is a read-only leaf literal (`IMMUTABLE_LEAF`):
     /// static keys, no holes, and zero refcounted elements (cannot form a GC cycle).
     #[inline(always)]
@@ -3493,9 +3520,15 @@ impl HashTable {
     /// `ZEND_HASH_FILL_PACKED` does). A reference nobody else holds is
     /// copied as its value.
     #[must_use]
-    pub fn concat_lists<'a>(n: usize, lists: impl Iterator<Item = &'a HashTable>) -> HashTable {
+    pub fn concat_lists<'a>(n: usize, mut lists: impl Iterator<Item = &'a HashTable>) -> HashTable {
         let mut t = HashTable::new();
         if n == 0 {
+            // `php_array_merge_wrapper`: the result gets its block by the
+            // first array's layout, even with nothing to copy
+            // (`zend_hash_real_init_packed` after a list).
+            if lists.next().is_some_and(HashTable::is_packed_initialized) {
+                t.real_init_packed();
+            }
             return t;
         }
         t.packed_resize(size_for(n));
@@ -6850,14 +6883,22 @@ impl ZArray {
         ZArray(NonNull::from(Box::leak(b)))
     }
 
-    /// An array holding `table`.
+    /// A new array holding `table`, even an empty one (`array_init`):
+    /// php-src returns the shared empty array (`ZVAL_EMPTY_ARRAY`, here
+    /// [`ZArray::new`]) only where its code says so, and a script sees the
+    /// difference (`debug_zval_dump()` prints `interned` for one and a
+    /// refcount for the other).
     #[inline]
     #[must_use]
     pub fn from_table(table: HashTable) -> ZArray {
-        if table.count == 0 && table.next_free == i64::MIN && table.cap == 0 {
-            return ZArray::new();
-        }
         ZArray::boxed(table)
+    }
+
+    /// `array_init`: a new empty array, not the shared one.
+    #[inline]
+    #[must_use]
+    pub fn init() -> ZArray {
+        ZArray::boxed(HashTable::new())
     }
 
     /// `zend_new_array(size)`: allocates a fresh unshared (`refcount == 1`)
@@ -6901,13 +6942,11 @@ impl ZArray {
         ZArray::boxed(t)
     }
 
-    /// An empty array that will hold about `n` elements.
+    /// A new empty array that will hold about `n` elements
+    /// (`array_init_size`), even for `n` 0.
     #[inline]
     #[must_use]
     pub fn with_capacity(n: usize) -> ZArray {
-        if n == 0 {
-            return ZArray::new();
-        }
         ZArray::boxed(HashTable::with_capacity(n))
     }
 
