@@ -144,17 +144,8 @@ fn array_chunk(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if a.len() > CHUNK_INPUT {
         return None;
     }
-    // One chunk holding the whole list (keys 0, 1, ... in order, no
-    // reference): that chunk is the array itself, renumbered or not.
-    let len = i64::try_from(a.len()).unwrap_or(i64::MAX);
-    if size >= len
-        && len > 0
-        && a.is_packed()
-        && a.is_without_holes()
-        && a.values().all(|v| !v.ty_in(php_runtime::tymask::REFERENCE))
-    {
-        return Some(Value::Array(ZArray::from_values([Value::Array(a.clone())])));
-    }
+    // Every chunk is a new array, even one holding the whole input
+    // (`array_init_size`, then each element copied in).
     sa::basic::array_chunk(a, size, preserve)
         .ok()
         .map(Value::Array)
@@ -195,15 +186,8 @@ fn array_change_key_case(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Kind::Array(a), Kind::Int(c)] => (a, *c),
         _ => return None,
     };
-    // A list holding no reference has no string key to change, and its
-    // values come out as they are (`Z_TRY_ADDREF`): the result is the
-    // array itself. (A singly held reference would come out unwrapped.)
-    if (case == sa::CASE_LOWER || case == sa::CASE_UPPER)
-        && a.is_packed()
-        && a.values().all(|v| !v.ty_in(php_runtime::tymask::REFERENCE))
-    {
-        return Some(Value::Array(a.clone()));
-    }
+    // A new array even for a list with no string key to change
+    // (`array_init_size`, then every element copied in).
     sa::basic::array_change_key_case(a, case)
         .ok()
         .map(Value::Array)
@@ -480,12 +464,8 @@ fn array_replace_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.is_empty() {
         return None;
     }
-    // With nothing to replace, the result is the array itself (its
-    // `zend_array_dup` differs only for a reference, which `plain` rules out).
-    if let [first] = args {
-        return (first.ty_in(php_runtime::tymask::ARRAY) && plain(first, REPLACE_DEPTH))
-            .then(|| Value::clone(first));
-    }
+    // With nothing to replace, the result is still a new array
+    // (`zend_array_dup` of the first).
     let owned = owned_arrays(args)?;
     let owned = &owned[..args.len()];
     if !owned.iter().all(|v| plain(v, REPLACE_DEPTH)) {
@@ -712,26 +692,11 @@ fn array_unique(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     {
         return None;
     }
-    // A few integers, none repeated: nothing is removed and every key
-    // stays, so the result is the array itself. (Two ints are the same
-    // string exactly when they are the same int.)
-    if a.len() <= 16 && a.values().all(|e| e.ty_in(php_runtime::tymask::LONG)) {
-        let mut ints = [0i64; 16];
-        let mut n = 0;
-        let mut repeated = false;
-        for e in a.values() {
-            if let Kind::Int(i) = e.kind() {
-                if ints[..n].contains(i) {
-                    repeated = true;
-                    break;
-                }
-                ints[n] = *i;
-                n += 1;
-            }
-        }
-        if !repeated {
-            return Some(Value::Array(a.clone()));
-        }
+    // At most one element: nothing to compare, the array itself
+    // (`ZVAL_COPY`). Any other result is a new array, even with nothing
+    // removed (`array_init`).
+    if a.len() <= 1 {
+        return Some(Value::Array(a.clone()));
     }
     let mut ctx = CollectingContext::new();
     let r = sa::setops::array_unique(&mut ctx, a, sa::SORT_STRING).ok()?;

@@ -26,6 +26,7 @@ mod php_calendar_tests {
 #[path = "."]
 mod php_cli_tests {
     mod accessor_method_calls;
+    mod array_result_sharing;
     mod array_to_list_references;
     mod assign_op_failed_value;
     mod attribute_argument_text;
