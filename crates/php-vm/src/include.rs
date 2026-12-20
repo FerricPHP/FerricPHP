@@ -223,6 +223,18 @@ impl compiler::FunctionTable for DumpTable<'_> {
     }
 }
 
+/// The user functions a compile sees in `CG(function_table)`
+/// (`zend_compile_ignore_function`).
+enum UserFns {
+    /// None: opcache compiles the file (`ZEND_COMPILE_IGNORE_OTHER_FILES`).
+    Hidden,
+    /// All of them.
+    Seen,
+    /// All of them, what each lookup found recorded ([`reuse::Lookup`]) for
+    /// the include that reuses the unit to check.
+    Recorded(Rc<std::cell::RefCell<Vec<reuse::Lookup>>>),
+}
+
 /// The user function `f` as a call bound at compile time knows it
 /// (`zend_compile_call`'s `fbc`): nothing for an internal function, or a
 /// user one not on C's ops.
@@ -640,8 +652,18 @@ impl Vm {
         let warn_src = src.clone();
         let multibyte = program.multibyte;
         let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
+        // Other files' user functions are seen unless opcache compiles the
+        // file (`ZEND_COMPILE_IGNORE_OTHER_FILES`). A unit that may be
+        // reused records what each lookup found, for the include that
+        // reuses it to check.
+        let record = reuse.then(|| Rc::new(std::cell::RefCell::new(Vec::new())));
+        let user_fns = match &record {
+            _ if keep_for_cache || ignore_other_files => UserFns::Hidden,
+            Some(r) => UserFns::Recorded(r.clone()),
+            None => UserFns::Seen,
+        };
         let compiled = self
-            .compile_source_standalone(&program, &src, filename, &opts, for_cache)
+            .compile_source_standalone(&program, &src, filename, &opts, for_cache, user_fns)
             .unwrap_or_else(|| {
                 let line = crate::zend_compile::unsupported_line();
                 Err(compiler::CompileError::new(
@@ -659,7 +681,7 @@ impl Vm {
                 .as_ref()
                 .is_ok_and(|u| u.main.code.zend.get().is_some());
         let kept = (multibyte || keep_for_cache || need_zend_parse).then_some(program);
-        let lookups = reuse.then(Vec::new);
+        let lookups = record.map(|r| r.take());
         let auto_globals = self.activate_compiled_auto_globals();
         let unit = match compiled {
             Ok(mut u) => {
@@ -1655,6 +1677,7 @@ impl Vm {
         path: &ZStr,
         opts: &CompileOptions,
         for_cache: bool,
+        user_fns: UserFns,
     ) -> Option<compiler::CResult<CompiledUnit>> {
         // SAFETY: `compile_source_standalone` only reads `self.classes` and
         // drops `env` (holding these lookup closures) before returning.
@@ -1733,15 +1756,27 @@ impl Vm {
             crate::zend_compile::known_method(cls.find_method(m)?)
         }));
         let internal = Some(self.zend_internal_lookup());
-        // The user functions declared before: those of code run before an
-        // `eval()`, and other files' unless opcache compiles this one
-        // (`ZEND_COMPILE_IGNORE_OTHER_FILES`, `zend_compile_ignore_function`).
+        // The user functions declared before ([`UserFns`]): those of code
+        // run before an `eval()`, and other files' unless opcache compiles
+        // this one.
         let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
             std::ptr::from_ref(&self.functions);
-        let user_fns = (!for_cache).then(|| {
+        let seen = !matches!(user_fns, UserFns::Hidden);
+        let record = match user_fns {
+            UserFns::Recorded(r) => Some(r),
+            UserFns::Hidden | UserFns::Seen => None,
+        };
+        let user_fns = seen.then(|| {
             crate::zend_compile::UserLookup(Rc::new(move |lc: &[u8]| {
                 // SAFETY: `self.functions` is unchanged for the lifetime of `env`.
-                known_user(unsafe { &*functions_ptr }.get(lc)?)
+                let found = unsafe { &*functions_ptr }.get(lc);
+                if let Some(r) = &record {
+                    let mut r = r.borrow_mut();
+                    if !r.iter().any(|(n, _, _)| **n == *lc) {
+                        r.push((lc.into(), false, reuse::identity(found)));
+                    }
+                }
+                known_user(found?)
             }))
         });
         let ct_constants = Some(self.ct_constants());

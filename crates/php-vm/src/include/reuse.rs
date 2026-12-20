@@ -129,7 +129,7 @@ pub(crate) type Lookup = (Box<[u8]>, bool, usize);
 
 /// What a function lookup found, as a number: 0 for nothing, else the
 /// address of the function.
-fn identity(f: Option<&Func>) -> usize {
+pub(crate) fn identity(f: Option<&Func>) -> usize {
     match f {
         None => 0,
         Some(Func::User(u)) => Rc::as_ptr(u) as usize,
@@ -358,6 +358,28 @@ mod tests {
             String::from_utf8_lossy(&sink.0.borrow()),
             "bool(false)\n111\n1212\nCall to undefined function byref()\n22\n101214\n111"
         );
+        // (What the request kept, while it is the VM's last: a new request
+        // reuses nothing an earlier one kept. A file whose only
+        // declarations are closures is kept by the VM's own script cache,
+        // which serves it before it is compiled.)
+        let cst = std::fs::canonicalize(dir.join("cst.php")).expect("path");
+        assert!(
+            kept(&dir.join("cst.php"))
+                || vm
+                    .script_cache
+                    .contains_key(&php_runtime::ZStr::from(cst.to_string_lossy().as_ref())),
+            "closures with static variables"
+        );
+        assert!(kept(&dir.join("call.php")), "a call by name");
+        assert!(
+            !kept(&dir.join("sc.php")),
+            "a closure the declaration caches"
+        );
+        assert!(
+            !kept(&dir.join("mainstatic.php")),
+            "static variables at the top"
+        );
+        assert!(!kept(&dir.join("warn.php")), "a compile warning");
         // The file rewritten: its new code runs.
         write(
             "cfg.php",
@@ -375,8 +397,6 @@ mod tests {
             String::from_utf8_lossy(&sink.0.borrow()),
             "7073bool(false)\n"
         );
-        // (A file whose only declarations are closures is kept by the
-        // VM's own script cache, which serves it before it is compiled.)
         let in_script_cache = |name: &str| {
             let path = std::fs::canonicalize(dir.join(name)).expect("path");
             vm.script_cache
@@ -386,22 +406,70 @@ mod tests {
             kept(&dir.join("cfg.php")) || in_script_cache("cfg.php"),
             "a file without declarations but closures"
         );
-        assert!(
-            kept(&dir.join("cst.php")) || in_script_cache("cst.php"),
-            "closures with static variables"
-        );
-        assert!(kept(&dir.join("call.php")), "a call by name");
-        assert!(
-            !kept(&dir.join("sc.php")),
-            "a closure the declaration caches"
-        );
-        assert!(
-            !kept(&dir.join("mainstatic.php")),
-            "static variables at the top"
-        );
-        assert!(!kept(&dir.join("warn.php")), "a compile warning");
         vm.request_reset();
         assert!(!kept(&dir.join("cfg.php")), "kept past the request");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A kept unit's compile saw the functions other files declared
+    /// (`zend_compile_call`'s `fbc`) and recorded what each lookup found,
+    /// a function not declared included: the unit is reused while every
+    /// lookup finds the same, not once one does not. Expected output from
+    /// `php8.5 -n`.
+    #[test]
+    fn a_kept_unit_is_reused_while_its_lookups_hold() {
+        let dir = std::env::temp_dir().join(format!("php-vm-reuse-lookups-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("lib.php"),
+            "<?php function big($a) { return $a + 1; }",
+        )
+        .expect("write");
+        let file = dir.join("use.php");
+        let src = "<?php return big(1) . (function_exists('later') ? later() : '-');";
+        std::fs::write(&file, src).expect("write");
+        let name = php_runtime::ZStr::from(file.to_string_lossy().as_ref());
+        let entry = || {
+            super::CACHE.with(|c| {
+                c.borrow().entries.get(name.as_bytes()).map(|e| {
+                    let found = |f: &[u8]| {
+                        e.lookups
+                            .iter()
+                            .find(|(n, _, _)| **n == *f)
+                            .map(|&(_, _, id)| id != 0)
+                    };
+                    (Rc::as_ptr(&e.unit), found(b"big"), found(b"later"))
+                })
+            })
+        };
+        let d = dir.display();
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(
+            format!("<?php require '{d}/lib.php'; for ($i = 0; $i < 2; $i++) echo include '{d}/use.php';")
+                .as_bytes(),
+            "a.php",
+        );
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "2-2-");
+        let (unit, big, later) = entry().expect("kept from the second compile");
+        assert_eq!((big, later), (Some(true), Some(false)));
+        let src: Rc<[u8]> = Rc::from(src.as_bytes());
+        let reused = vm.reuse_unit(&src, &name, true, false);
+        assert_eq!(
+            reused.map(|u| Rc::as_ptr(&u)),
+            Some(unit),
+            "the lookups hold"
+        );
+        // `later` declared since: a lookup finds something else.
+        let f = vm.functions.get(&b"big"[..]).cloned().expect("big");
+        vm.functions.insert(php_runtime::ZStr::from("later"), f);
+        assert!(
+            vm.reuse_unit(&src, &name, true, false).is_none(),
+            "`later` is declared"
+        );
+        // A new request reuses nothing an earlier one kept.
+        vm.run_script(b"<?php", "b.php");
+        assert!(entry().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

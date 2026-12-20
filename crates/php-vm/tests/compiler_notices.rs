@@ -216,7 +216,6 @@ fn another_files_function_is_known_to_an_include() {
         lib.display(),
         user.display()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
     assert_ne!(status, 0, "{out}");
     assert!(
         out.contains(&format!(
@@ -226,6 +225,32 @@ fn another_files_function_is_known_to_an_include() {
         "{out}"
     );
     assert!(!out.contains("use runs") && !out.contains("after"), "{out}");
+    // Included again once `g` is declared, after two includes that called
+    // it by name (the second one's unit kept for reuse): compiled again,
+    // knowing `g`.
+    let (status, out) = run_status(&format!(
+        "<?php
+         for ($i = 1; $i <= 2; $i++) {{
+         try {{ include '{u}'; }} catch (Error $e) {{ echo \"$i: \", $e->getMessage(), \"\\n\"; }}
+         }}
+         require '{l}';
+         include '{u}';
+         echo \"after\\n\";
+",
+        u = user.display(),
+        l = lib.display()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(status, 0, "{out}");
+    assert!(
+        out.starts_with(&format!(
+            "use runs\n1: Call to undefined function g()\nuse runs\n2: Call to undefined function g()\n\n\
+             Fatal error: Cannot use [] for reading in {} on line 3\n",
+            user.display()
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("after"), "{out}");
 }
 
 /// `eval()`'d code calls a function declared before it as a known `fbc`

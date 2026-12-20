@@ -476,8 +476,11 @@ impl Vm {
     }
 
     /// Request startup: initializes output buffering, runs extension RINIT
-    /// startup hooks, and starts memory limit accounting.
+    /// startup hooks, and starts memory limit accounting. No unit an
+    /// earlier request kept for reuse is reused: its literals were that
+    /// request's interned strings.
     pub fn request_startup(&mut self) {
+        crate::include::clear_reused_units();
         php_support::output::request_startup(
             self,
             None,
