@@ -286,6 +286,12 @@ fn simple(host: &mut dyn SplHost, this: &Obj, args: &[Value], method: &str) -> R
     })
 }
 
+/// `getSize()` / `count()`, as [`simple`] answers them.
+pub(crate) fn quick_size(st: &SplObject) -> Option<Value> {
+    st.fixed(|f| Value::Int(i64::try_from(f.elements.len()).unwrap_or(i64::MAX)))
+        .ok()
+}
+
 fn set_size(host: &mut dyn SplHost, this: &Obj, args: &[Value]) -> RtResult<Value> {
     let a = Args::new("SplFixedArray::setSize", args, &["size"], 1, Some(1))?;
     let size = a.long(host, 0)?;
