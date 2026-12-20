@@ -2118,7 +2118,7 @@ pub fn internal_ref<T: 'static, R>(o: &Obj, f: impl FnOnce(&T) -> R) -> Option<R
 /// # Safety
 /// The reference is not held across code that may borrow the state
 /// mutably ([`internal`]) or drop the object.
-#[inline(always)]
+#[inline]
 pub(crate) unsafe fn internal_peek<T: 'static>(o: &Obj) -> Option<&T> {
     let d = data(o);
     if d.flags.get() & oflags::INLINE_NATIVE == 0 {
