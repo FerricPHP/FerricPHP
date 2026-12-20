@@ -44,6 +44,19 @@ pub struct ClosureData {
 
 /// [`ClosureData::zend`]: empty until the closure is first called on C's
 /// ops, and empty in a copy of the data (a new closure makes its own).
+impl ClosureData {
+    /// Whether the closure holds no value its GC traversal would visit:
+    /// no `$this`, no bound variables, no `static` variable set.
+    pub(crate) fn holds_nothing(&self) -> bool {
+        self.this.is_none()
+            && self.vars.is_empty()
+            && self
+                .statics
+                .try_borrow()
+                .is_ok_and(|s| s.iter().all(Option::is_none))
+    }
+}
+
 #[derive(Default)]
 pub struct ZendClosureFunc(std::cell::OnceCell<Box<ClosureOpArray>>);
 
