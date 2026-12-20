@@ -7,7 +7,8 @@
 //! `compact()` of set variables named by strings, and `round()` with an
 //! int precision, `class_exists()` of the name it found last, and
 //! `get_class()` read in place, and callbacks with by-reference
-//! parameters called like plain ones.
+//! parameters called like plain ones; `implode()`, `addslashes()`,
+//! `nl2br()` and `base64_encode()` written at their size.
 //! Loops repeat the calls so the JIT's rounds run them too.
 //! Expected output: PHP 8.5.
 
@@ -602,6 +603,107 @@ array(4) {
   int(19)
 }
 int(29800)
+"#####
+    );
+}
+
+/// `implode()` of ints written in place, `addslashes()` and `nl2br()`
+/// built at their size, `base64_encode()` six bytes at a time.
+#[test]
+fn string_builders_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f() {
+    $ints = [0, 1, -1, 9, 10, 99, 100, -100, 12345, PHP_INT_MAX, PHP_INT_MIN, 7];
+    foreach ([',', '', ', ', "\0", 'é', "\xff"] as $g) { $r = implode($g, $ints); var_dump(bin2hex($r), strlen($r), mb_check_encoding($r, 'UTF-8')); }
+    var_dump(implode([1, 2, 3]), implode(',', [5]), implode(',', ['k' => 3, 4]), implode(',', [1, 'a', 2.5, true, null]), implode('-', [-5, -50]));
+    foreach (["O'Re\"il", "no quotes", "a\\b", "x\0y", "", "'''", str_repeat("ab'", 40)] as $s) { var_dump(addslashes($s)); }
+    foreach (["a\nb\nc", "a\r\nb", "\n\r", "\r\r\n\n", "none", "", "end\n", str_repeat("l\r\n", 30)] as $s) { echo json_encode(nl2br($s)), ' ', json_encode(nl2br($s, false)), "\n"; }
+    for ($n = 0; $n <= 40; $n++) { $s = substr(str_repeat("\x00\xff\x10abc\x80xyz", 8), $n % 7, $n); echo base64_encode($s), ' ', base64_decode(base64_encode($s)) === $s ? 'ok' : 'BAD', "\n"; }
+    $t = 0; for ($i = 0; $i < 3000; $i++) { $t += strlen(implode(',', [$i, -$i, $i * 1000])) + strlen(addslashes("it's $i")) + strlen(nl2br("a\n$i")) + strlen(base64_encode("value $i!")); } var_dump($t);
+}
+f();
+"#####),
+        r#####"string(144) "302c312c2d312c392c31302c39392c3130302c2d3130302c31323334352c393232333337323033363835343737353830372c2d393232333337323033363835343737353830382c37"
+int(72)
+bool(true)
+string(122) "30312d3139313039393130302d3130303132333435393232333337323033363835343737353830372d3932323333373230333638353437373538303837"
+int(61)
+bool(true)
+string(166) "302c20312c202d312c20392c2031302c2039392c203130302c202d3130302c2031323334352c20393232333337323033363835343737353830372c202d393232333337323033363835343737353830382c2037"
+int(83)
+bool(true)
+string(144) "300031002d31003900313000393900313030002d3130300031323334350039323233333732303336383534373735383037002d393232333337323033363835343737353830380037"
+int(72)
+bool(true)
+string(166) "30c3a931c3a92d31c3a939c3a93130c3a93939c3a9313030c3a92d313030c3a93132333435c3a939323233333732303336383534373735383037c3a92d39323233333732303336383534373735383038c3a937"
+int(83)
+bool(true)
+string(144) "30ff31ff2d31ff39ff3130ff3939ff313030ff2d313030ff3132333435ff39323233333732303336383534373735383037ff2d39323233333732303336383534373735383038ff37"
+int(72)
+bool(false)
+string(3) "123"
+string(1) "5"
+string(3) "3,4"
+string(10) "1,a,2.5,1,"
+string(6) "-5--50"
+string(9) "O\'Re\"il"
+string(9) "no quotes"
+string(4) "a\\b"
+string(4) "x\0y"
+string(0) ""
+string(6) "\'\'\'"
+string(160) "ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'ab\'"
+"a<br \/>\nb<br \/>\nc" "a<br>\nb<br>\nc"
+"a<br \/>\r\nb" "a<br>\r\nb"
+"<br \/>\n\r" "<br>\n\r"
+"<br \/>\r<br \/>\r\n<br \/>\n" "<br>\r<br>\r\n<br>\n"
+"none" "none"
+"" ""
+"end<br \/>\n" "end<br>\n"
+"l<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\nl<br \/>\r\n" "l<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\nl<br>\r\n"
+ ok
+/w== ok
+EGE= ok
+YWJj ok
+YmOAeA== ok
+Y4B4eXo= ok
+gHh5egD/ ok
+AP8QYWJjgA== ok
+/xBhYmOAeHk= ok
+EGFiY4B4eXoA ok
+YWJjgHh5egD/EA== ok
+YmOAeHl6AP8QYWI= ok
+Y4B4eXoA/xBhYmOA ok
+gHh5egD/EGFiY4B4eQ== ok
+AP8QYWJjgHh5egD/EGE= ok
+/xBhYmOAeHl6AP8QYWJj ok
+EGFiY4B4eXoA/xBhYmOAeA== ok
+YWJjgHh5egD/EGFiY4B4eXo= ok
+YmOAeHl6AP8QYWJjgHh5egD/ ok
+Y4B4eXoA/xBhYmOAeHl6AP8QYQ== ok
+gHh5egD/EGFiY4B4eXoA/xBhYmM= ok
+AP8QYWJjgHh5egD/EGFiY4B4eXoA ok
+/xBhYmOAeHl6AP8QYWJjgHh5egD/EA== ok
+EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWI= ok
+YWJjgHh5egD/EGFiY4B4eXoA/xBhYmOA ok
+YmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eQ== ok
+Y4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egA= ok
+gHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8Q ok
+AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeA== ok
+/xBhYmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXo= ok
+EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egD/ ok
+YWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8QYQ== ok
+YmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYmM= ok
+Y4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4 ok
+gHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5eg== ok
+AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWI= ok
+/xBhYmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYmOA ok
+EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eQ== ok
+YWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egA= ok
+YmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYmOAeHl6AP8Q ok
+Y4B4eXoA/xBhYmOAeHl6AP8QYWJjgHh5egD/EGFiY4B4eXoA/xBhYg== ok
+int(162046)
 "#####
     );
 }

@@ -138,10 +138,13 @@ fn url_decode(s: &ZStr, plus_is_space: bool) -> Value {
     })
 }
 of_string!(addslashes, |s| {
-    if php_stdstr::slashes::needs_addslashes(s.as_bytes()) {
-        str_value(php_stdstr::slashes::addslashes(s.as_bytes()))
-    } else {
-        Value::Str(s.clone())
+    // The result's length first, then written in place: one allocation.
+    let src = s.as_bytes();
+    match php_stdstr::slashes::addslashes_len(src) {
+        Some(n) => Value::Str(ZStr::build(n, |out| {
+            php_stdstr::slashes::addslashes_to_slice(src, out);
+        })),
+        None => Value::Str(s.clone()),
     }
 });
 of_string!(stripslashes, |s| {
@@ -195,7 +198,13 @@ fn nl2br(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     )) {
         return None;
     }
-    Some(str_value(transform::nl2br(b, xhtml)))
+    // Written into the string's own block (an upper bound of its size:
+    // a `\r\n` pair counted twice), as C writes its `zend_string`.
+    let mut out = super::extra::Out(php_runtime::string::ZStrBuilder::with_capacity(
+        b.len() + breaks * tag,
+    ));
+    transform::nl2br_from(b, first, xhtml, &mut out);
+    Some(Value::Str(out.0.finish()))
 }
 
 /// `trim()`, `ltrim()`, `rtrim()` and `chop()` (ref: `ext/standard/string.c`
