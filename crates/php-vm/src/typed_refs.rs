@@ -696,6 +696,43 @@ impl Vm {
         }
     }
 
+    /// [`Vm::failed_assign_op_prop`] of a static property's `cell`
+    /// (`ZEND_ASSIGN_STATIC_PROP_OP`, `zend_binary_assign_op_typed_prop`):
+    /// a typed one takes the weak-mode conversion of the UNDEF result, one
+    /// holding a typed reference follows [`Vm::failed_assign_op_ref`], an
+    /// untyped one (`zend_binary_op(prop, prop, value)`) stays as it was.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn failed_assign_op_static(
+        &mut self,
+        cell: &Rc<RefCell<Value>>,
+        err: Throw,
+    ) -> Throw {
+        if !matches!(err, Throw::Exception(_)) {
+            return err;
+        }
+        let Some(info) = static_info(cell) else {
+            return err;
+        };
+        let held = cell.borrow().clone();
+        match held.into_owned() {
+            Owned::Reference(r) => self.failed_assign_op_ref(&r, err),
+            _ if !self.uses_strict_types() => {
+                if let Some(v) = info
+                    .prop
+                    .ty
+                    .as_ref()
+                    .and_then(|t| failed_op_coercion(t.mask))
+                {
+                    let old = std::mem::replace(&mut *cell.borrow_mut(), v);
+                    drop(old);
+                }
+                err
+            }
+            _ => err,
+        }
+    }
+
     /// Performs the writes internal functions made to typed by-reference
     /// arguments (`zend_try_assign_typed_ref`) once the function returned
     /// `result`; the first failing write's `TypeError` replaces a

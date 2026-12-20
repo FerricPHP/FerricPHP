@@ -403,3 +403,62 @@ int(7)
 "###
     );
 }
+
+/// `C::$p op= v` whose operation throws (`zend_binary_assign_op_typed_prop` for a static
+/// property): an untyped property keeps its value, a typed one takes the weak-mode
+/// coercion of UNDEF (int 0, float 0; a string type keeps its value), one bound by
+/// reference follows the reference's types, and a `.=` whose result fails the type
+/// throws that type error instead.
+#[test]
+fn static_properties_after_a_failed_operation() {
+    assert_eq!(
+        run(r###"<?php
+class U { static $x = 5; static int $t = 7; static float $f = 1.5; static ?string $s = 'a'; static int $r = 3; static ?int $n = 4; }
+function f() {
+U::$x = 5; try { U::$x *= []; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$x);
+U::$f = 1.5; try { U::$f -= []; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$f);
+U::$s = 'a'; try { U::$s -= []; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$s);
+U::$n = 4; try { U::$n /= []; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$n);
+U::$r = 3; $q = &U::$r; try { U::$r -= []; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$r, $q);
+U::$t = 7; try { U::$t %= 0; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$t);
+U::$t = 7; try { U::$t .= []; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump(U::$t);
+}
+f(); f();
+"###),
+        r###"Unsupported operand types: int * array
+int(5)
+Unsupported operand types: float - array
+float(0)
+Unsupported operand types: string - array
+string(1) "a"
+Unsupported operand types: int / array
+int(0)
+Unsupported operand types: int - array
+int(0)
+int(0)
+Modulo by zero
+int(0)
+
+Warning: Array to string conversion in t.php on line 10
+Cannot assign string to property U::$t of type int
+int(7)
+Unsupported operand types: int * array
+int(5)
+Unsupported operand types: float - array
+float(0)
+Unsupported operand types: string - array
+string(1) "a"
+Unsupported operand types: int / array
+int(0)
+Unsupported operand types: int - array
+int(0)
+int(0)
+Modulo by zero
+int(0)
+
+Warning: Array to string conversion in t.php on line 10
+Cannot assign string to property U::$t of type int
+int(7)
+"###
+    );
+}
