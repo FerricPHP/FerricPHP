@@ -4127,3 +4127,161 @@ array(8) {
 "#####
     );
 }
+
+#[test]
+fn str_pad_and_str_repeat_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+foreach (["", "a", "ab", "abc", "héllo", "\xff\xfe", str_repeat("xyz", 11)] as $s) {
+    foreach ([0, 1, 2, 3, 7, 8, 9, 31, 32, 33, 100, 1000] as $n) {
+        $r = str_repeat($s, $n);
+        echo strlen($r), " ", md5($r), " ", preg_match("//u", $r) ? "u" : "-", "\n";
+    }
+}
+foreach (["", "x", "abc", "héllo"] as $s) {
+    foreach ([-1, 0, 2, 5, 6, 7, 20, 33, 100] as $len) {
+        foreach ([" ", "-", "ab", "xyz", "é", "0123456789"] as $p) {
+            foreach ([STR_PAD_RIGHT, STR_PAD_LEFT, STR_PAD_BOTH] as $t) {
+                $r = str_pad($s, $len, $p, $t);
+                echo strlen($r) >= 40 ? md5($r) : (preg_match("//u", $r) ? "[$r]" : bin2hex($r)), " ";
+            }
+        }
+        echo "|", str_pad($s, $len), "|\n";
+    }
+}
+try { str_pad("a", 5, ""); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { str_pad("a", 5, "x", 7); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { str_repeat("a", -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$s = str_repeat("é", 3); var_dump($s, strlen($s));
+debug_zval_dump(str_repeat("ab", 1), str_pad("ab", 9, "-", STR_PAD_BOTH));
+"#####),
+        r#####"0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+0 d41d8cd98f00b204e9800998ecf8427e u
+1 0cc175b9c0f1b6a831c399e269772661 u
+2 4124bc0a9335c27f086f24ba207a4912 u
+3 47bce5c74f589f4867dbd57e9ca9f808 u
+7 5d793fc5b00a2348c3fb9ab59e5ca98a u
+8 3dbe00a167653a1aaee01d93e77e730e u
+9 552e6a97297c53e592208cf97fbb3b60 u
+31 3b0845db57c200be6052466f87b2198a u
+32 5eca9bd3eb07c006cd43ae48dfde7fd3 u
+33 b4f13cb081e412f44e99742cb128a1a5 u
+100 36a92cc94a9e0fa21f625f8bfb007adf u
+1000 cabe45dcc9ae5b66ba86600cca6b8ba8 u
+0 d41d8cd98f00b204e9800998ecf8427e u
+2 187ef4436122d1cc2f40dc2b92f0eba0 u
+4 585adf88cdd3693831b0748f409ce846 u
+6 a097897098930ad07bf6db97a8d10b83 u
+14 c2f808faca595fbafa25ce2bae1710fc u
+16 82f1d1ccea94d0333eabbb454eade27d u
+18 1ca99f4f9747d1b73b65d64db7c2b341 u
+62 28feff9350613f84828c3b8f2cf27a43 u
+64 28cd73447ffe5d9912a2edbbb90742dd u
+66 f96c281a16397fad0a8c1e5035516163 u
+200 50a69e1b1fcea9d895ad2d9e3a7b203c u
+2000 6e3d828871c0d78f4952331a6a7bba68 u
+0 d41d8cd98f00b204e9800998ecf8427e u
+3 900150983cd24fb0d6963f7d28e17f72 u
+6 440ac85892ca43ad26d44c7ad9d47d3e u
+9 97ac82a5b825239e782d0339e2d7b910 u
+21 324380ba1af2af36e8fa3ff14b921404 u
+24 0003663c916bda164ea51b1cb9fbacb1 u
+27 a3de1332a4235e9a559cfacd9a74a835 u
+93 eb90ba502217b29d74c639b3273ff054 u
+96 ab1590acdfc7466e5bd19f2fd7d66709 u
+99 29d94935fd873b6adbf5fe3602e53a17 u
+300 f571117acbd8153c8dc3c81b8817773a u
+3000 8f33d0ecfe648a745b169baf8a77658b u
+0 d41d8cd98f00b204e9800998ecf8427e u
+6 be50e8478cf24ff3595bc7307fb91b50 u
+12 306b6e311d31f9ac16f60a361ec08990 u
+18 c7ba6bc5bd76f2a097f8606fd49fd61c u
+42 e625362616366043f265256997f5979f u
+48 3d5ad6fc7f9a132654b330fe14b33b47 u
+54 1435075af61603c28ee48dcc4818db85 u
+186 9df5552aa41834ef2528f38cf7a4ada9 u
+192 6b0c08a5a46161292e7801cde47636f1 u
+198 12eb3aa862379349f0f2108b8fa27801 u
+600 1e03078e501ff214659b421a4985c73c u
+6000 c8310f2b0c952b91cc85bab22e3eca6a u
+0 d41d8cd98f00b204e9800998ecf8427e u
+2 f3b25701fe362ec84616a93a45ce9998 -
+4 2aec8152b67aa89f12d7f00b46de73ce -
+6 66d41c34288df9ae36b3963c509fbda5 -
+14 4429c00e267ff28f13b6b02291c70f21 -
+16 1e189aee7d33264c978cc063a8a92b7a -
+18 3a6a203f2b867caed5190257b3b41377 -
+62 8fb883b4de89b11499b0872567703909 -
+64 c2f595c313e23789eb6dd89b2bcb662a -
+66 57464a63170542abf859deee7fab388e -
+200 2bd92f1cbb1eee99755daa1630355002 -
+2000 d46c74723d9825c28415fb6c08e6bb4b -
+0 d41d8cd98f00b204e9800998ecf8427e u
+33 088d1268b1cf35a17ef7b28cc4fe0d1d u
+66 6a8efdc3ab2cbd1d041aef2f3e4b8b33 u
+99 6951062627c1ef38250c41ca50cbed91 u
+231 0c0f69aef5c7f96bac6c2ee3122476b2 u
+264 59dc4f5e5ebe7fd1b56f7482a0022ae3 u
+297 aeb071a972cdba36bf76355c6493e4c0 u
+1023 c1e51b7ac72375a3ea448467a75e8f31 u
+1056 6574a43573e7845f29504a1246f182e5 u
+1089 b2ba8abac902c7ff52f827843036e9b0 u
+3300 fa5756d2d533dc24a76eac18560d04fd u
+33000 14979136351b2c1013b140aeff691d89 u
+[] [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] ||
+[] [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] [] ||
+[  ] [  ] [  ] [--] [--] [--] [ab] [ab] [aa] [xy] [xy] [xx] [é] [é] c3c3 [01] [01] [00] |  |
+[     ] [     ] [     ] [-----] [-----] [-----] [ababa] [ababa] [ababa] [xyzxy] [xyzxy] [xyxyz] c3a9c3a9c3 c3a9c3a9c3 c3a9c3a9c3 [01234] [01234] [01012] |     |
+[      ] [      ] [      ] [------] [------] [------] [ababab] [ababab] [abaaba] [xyzxyz] [xyzxyz] [xyzxyz] [ééé] [ééé] c3a9c3c3a9c3 [012345] [012345] [012012] |      |
+[       ] [       ] [       ] [-------] [-------] [-------] [abababa] [abababa] [abaabab] [xyzxyzx] [xyzxyzx] [xyzxyzx] c3a9c3a9c3a9c3 c3a9c3a9c3a9c3 c3a9c3c3a9c3a9 [0123456] [0123456] [0120123] |       |
+[                    ] [                    ] [                    ] [--------------------] [--------------------] [--------------------] [abababababababababab] [abababababababababab] [abababababababababab] [xyzxyzxyzxyzxyzxyzxy] [xyzxyzxyzxyzxyzxyzxy] [xyzxyzxyzxxyzxyzxyzx] [éééééééééé] [éééééééééé] [éééééééééé] [01234567890123456789] [01234567890123456789] [01234567890123456789] |                    |
+[                                 ] [                                 ] [                                 ] [---------------------------------] [---------------------------------] [---------------------------------] [ababababababababababababababababa] [ababababababababababababababababa] [ababababababababababababababababa] [xyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyz] [xyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyz] [xyzxyzxyzxyzxyzxxyzxyzxyzxyzxyzxy] c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 [012345678901234567890123456789012] [012345678901234567890123456789012] [012345678901234501234567890123456] |                                 |
+1e68934346ee57858834a205017af8b7 1e68934346ee57858834a205017af8b7 1e68934346ee57858834a205017af8b7 99ec81aa4ae34b42528d3631c7904d1c 99ec81aa4ae34b42528d3631c7904d1c 99ec81aa4ae34b42528d3631c7904d1c 3b9392ecd8959fa6d0c4aef498885706 3b9392ecd8959fa6d0c4aef498885706 3b9392ecd8959fa6d0c4aef498885706 131fa17456cdd24e82f6e7ddfbcf8263 131fa17456cdd24e82f6e7ddfbcf8263 d40d151ebf05de5bfed415e1f63f50bb 133177f28d5b3e82a57cc6db3d158382 133177f28d5b3e82a57cc6db3d158382 133177f28d5b3e82a57cc6db3d158382 7a08b07e84641703e5f2c836aa59a170 7a08b07e84641703e5f2c836aa59a170 7a08b07e84641703e5f2c836aa59a170 |                                                                                                    |
+[x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] |x|
+[x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] [x] |x|
+[x ] [ x] [x ] [x-] [-x] [x-] [xa] [ax] [xa] [xx] [xx] [xx] 78c3 c378 78c3 [x0] [0x] [x0] |x |
+[x    ] [    x] [  x  ] [x----] [----x] [--x--] [xabab] [ababx] [abxab] [xxyzx] [xyzxx] [xyxxy] [xéé] [ééx] [éxé] [x0123] [0123x] [01x01] |x    |
+[x     ] [     x] [  x   ] [x-----] [-----x] [--x---] [xababa] [ababax] [abxaba] [xxyzxy] [xyzxyx] [xyxxyz] 78c3a9c3a9c3 c3a9c3a9c378 c3a978c3a9c3 [x01234] [01234x] [01x012] |x     |
+[x      ] [      x] [   x   ] [x------] [------x] [---x---] [xababab] [abababx] [abaxaba] [xxyzxyz] [xyzxyzx] [xyzxxyz] [xééé] [éééx] c3a9c378c3a9c3 [x012345] [012345x] [012x012] |x      |
+[x                   ] [                   x] [         x          ] [x-------------------] [-------------------x] [---------x----------] [xabababababababababa] [abababababababababax] [ababababaxababababab] [xxyzxyzxyzxyzxyzxyzx] [xyzxyzxyzxyzxyzxyzxx] [xyzxyzxyzxxyzxyzxyzx] 78c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c378 c3a9c3a9c3a9c3a9c378c3a9c3a9c3a9c3a9c3a9 [x0123456789012345678] [0123456789012345678x] [012345678x0123456789] |x                   |
+[x                                ] [                                x] [                x                ] [x--------------------------------] [--------------------------------x] [----------------x----------------] [xabababababababababababababababab] [ababababababababababababababababx] [ababababababababxabababababababab] [xxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxy] [xyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyx] [xyzxyzxyzxyzxyzxxxyzxyzxyzxyzxyzx] [xéééééééééééééééé] [ééééééééééééééééx] [ééééééééxéééééééé] [x01234567890123456789012345678901] [01234567890123456789012345678901x] [0123456789012345x0123456789012345] |x                                |
+e0fbae3352ff4564b566c17f346916b4 0fa98c6ec966c1fa8aa739c45b375a57 74f6bcec5fe91be88bd512bb2212d6cb c11adba341497f885bdf9a4f8538d932 7bce12e603ceaf90d18d638026b803e6 e8e45773e48735e6c0bd335cf6e24178 5da399ab511bd9aa8bfe7e6deddbeec0 d5fb23e2886ea24550e35fa189a159d1 067cc486f469dc0e9100fbb320d4ccef 395a2a1f85723c01dcb5255133953714 131fa17456cdd24e82f6e7ddfbcf8263 5854216a745ffe6126e098908847a04a 513077bfa7480a98dc9e05f95d69889a 7486a9842f1eb7ea7f120b8db97e93c3 3d666dbd7dc323205824ba9119e1252b 9ea111b9add8cc4a3b4a7271985babe6 8fec7a18815f9371b38ea147724b4390 4d0bf322874eb5f4f6c043549dce9d0d |x                                                                                                   |
+[abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] |abc|
+[abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] |abc|
+[abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] [abc] |abc|
+[abc  ] [  abc] [ abc ] [abc--] [--abc] [-abc-] [abcab] [ababc] [aabca] [abcxy] [xyabc] [xabcx] [abcé] [éabc] c3616263c3 [abc01] [01abc] [0abc0] |abc  |
+[abc   ] [   abc] [ abc  ] [abc---] [---abc] [-abc--] [abcaba] [abaabc] [aabcab] [abcxyz] [xyzabc] [xabcxy] 616263c3a9c3 c3a9c3616263 c3616263c3a9 [abc012] [012abc] [0abc01] |abc   |
+[abc    ] [    abc] [  abc  ] [abc----] [----abc] [--abc--] [abcabab] [abababc] [ababcab] [abcxyzx] [xyzxabc] [xyabcxy] [abcéé] [ééabc] [éabcé] [abc0123] [0123abc] [01abc01] |abc    |
+[abc                 ] [                 abc] [        abc         ] [abc-----------------] [-----------------abc] [--------abc---------] [abcababababababababa] [ababababababababaabc] [abababababcababababa] [abcxyzxyzxyzxyzxyzxy] [xyzxyzxyzxyzxyzxyabc] [xyzxyzxyabcxyzxyzxyz] 616263c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3616263 c3a9c3a9c3a9c3a9616263c3a9c3a9c3a9c3a9c3 [abc01234567890123456] [01234567890123456abc] [01234567abc012345678] |abc                 |
+[abc                              ] [                              abc] [               abc               ] [abc------------------------------] [------------------------------abc] [---------------abc---------------] [abcababababababababababababababab] [ababababababababababababababababc] [abababababababaabcabababababababa] [abcxyzxyzxyzxyzxyzxyzxyzxyzxyzxyz] [xyzxyzxyzxyzxyzxyzxyzxyzxyzxyzabc] [xyzxyzxyzxyzxyzabcxyzxyzxyzxyzxyz] [abcééééééééééééééé] [éééééééééééééééabc] c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3616263c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 [abc012345678901234567890123456789] [012345678901234567890123456789abc] [012345678901234abc012345678901234] |abc                              |
+77912daa18480d1160a18fe4906f8f17 4c52d67ddff0f3a95ff0adf6c173d4c6 0924513a81b6e4ded14319b9af507256 b62a7b5c7c3f4e17d8db1aa709b93827 e7b4defba66e0eaec86c7894378c7301 34cff8ef524ca068812bbfa9a5846328 1a0939538c8d66b64bdc3354208e13b8 cd717684894f28dc18117625a531a7de 4684d2d46f4df1bd50ee553dd6c4e602 e38319540b31c2298ad2b084c87fb887 e788c31de6a4f42bd1ff4af7c2004d2a 05bf99c7ee2ed6662f7cb47ea42cd46c 62cebb2415afbd6cc32dc67401e73479 888c9eae4399f078cd859a39aaf9af56 e51596a4953b02cc05f01424d153d699 393c917dac2f051b4fb46b79fd174b70 6a1145c6951a76b419516e2142387301 6ae60252d152f373725249d51e1bb34a |abc                                                                                                 |
+[héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] |héllo|
+[héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] |héllo|
+[héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] |héllo|
+[héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] |héllo|
+[héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] [héllo] |héllo|
+[héllo ] [ héllo] [héllo ] [héllo-] [-héllo] [héllo-] [hélloa] [ahéllo] [hélloa] [héllox] [xhéllo] [héllox] 68c3a96c6c6fc3 c368c3a96c6c6f 68c3a96c6c6fc3 [héllo0] [0héllo] [héllo0] |héllo |
+[héllo              ] [              héllo] [       héllo       ] [héllo--------------] [--------------héllo] [-------héllo-------] [hélloababababababab] [abababababababhéllo] [abababahélloabababa] [hélloxyzxyzxyzxyzxy] [xyzxyzxyzxyzxyhéllo] [xyzxyzxhélloxyzxyzx] [hélloééééééé] [éééééééhéllo] c3a9c3a9c3a9c368c3a96c6c6fc3a9c3a9c3a9c3 [héllo01234567890123] [01234567890123héllo] [0123456héllo0123456] |héllo              |
+[héllo                           ] [                           héllo] [             héllo              ] [héllo---------------------------] [---------------------------héllo] [-------------héllo--------------] [hélloabababababababababababababa] [abababababababababababababahéllo] [ababababababahélloababababababab] [hélloxyzxyzxyzxyzxyzxyzxyzxyzxyz] [xyzxyzxyzxyzxyzxyzxyzxyzxyzhéllo] [xyzxyzxyzxyzxhélloxyzxyzxyzxyzxy] 68c3a96c6c6fc3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3 c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c368c3a96c6c6f c3a9c3a9c3a9c3a9c3a9c3a9c368c3a96c6c6fc3a9c3a9c3a9c3a9c3a9c3a9c3a9 [héllo012345678901234567890123456] [012345678901234567890123456héllo] [0123456789012héllo01234567890123] |héllo                           |
+bab7ec61d5aaa41b6658e21e11851036 c49995b8b4d8d9bfca9049ba18e88418 42542592c390a94dc1bf4bfa844b7842 ff3f607a96b5e030e89b16ab54096a23 0c20866b58f97e1ecb2700f6475aa0e7 1818cd1cb72929a835dc8b0011fb7ab8 1d0ccc807f13f31a675c8d7c6e862048 1cf58c0ab0cce8aff78cca9a19080d82 55ce3797c0a26f96db89cd1c84ee2150 504b3c0faf9458cce6d83ec3d66ff8f2 7af1940b601818681b23348e3191c500 8f65acfbd5ed26ceafb707a131021f94 685bbb407c040fce6fbef4df04d66674 9abb1e32e29fab8956ad867cd6271f62 c65cf20698db75b680ad94a532987992 5a670afe4ebc9e96ae72f047bccd8c8a 61c6e7d440de7e2f41c461ef938861ba 9e62396bc5a81a9172310899fc90c712 |héllo                                                                                              |
+str_pad(): Argument #3 ($pad_string) must not be empty
+str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH
+str_repeat(): Argument #2 ($times) must be greater than or equal to 0
+string(6) "ééé"
+int(6)
+string(2) "ab" refcount(1)
+string(9) "---ab----" refcount(1)
+"#####
+    );
+}
