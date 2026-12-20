@@ -192,12 +192,17 @@ fn implode_join(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return Some(Value::Str(ZStr::join_exact(glue, total, valid, strs)));
     }
     if all_int {
-        // The exact size is known: each number written in place.
+        // The exact size is known: each number written in place, a
+        // one-byte glue (the usual `,`) stored, not copied.
         let out = ZStr::build(total, |out| {
             let mut at = 0;
             for (i, v) in pieces.values().enumerate() {
                 if i > 0 {
-                    out[at..at + glue.len()].copy_from_slice(glue);
+                    if let [g] = glue {
+                        out[at] = *g;
+                    } else {
+                        out[at..at + glue.len()].copy_from_slice(glue);
+                    }
                     at += glue.len();
                 }
                 if let Kind::Int(n) = v.kind() {
