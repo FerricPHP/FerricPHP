@@ -889,6 +889,7 @@ pub fn native_iterator(
         obj: obj.clone(),
         st: st.clone(),
         by_ref,
+        other: None,
     })))
 }
 
@@ -898,6 +899,10 @@ pub struct ArrayIter {
     obj: Obj,
     st: Rc<SplObject>,
     by_ref: bool,
+    /// The object this iterator iterates (`USE_OTHER`: the `ArrayObject`
+    /// that made it) and its state, looked up once: each step checks the
+    /// iterator still stores that object.
+    other: Option<(Obj, Rc<SplObject>)>,
 }
 
 impl ObjectIterator for ArrayIter {
@@ -956,11 +961,79 @@ impl ObjectIterator for ArrayIter {
         if let Some(r) = fast {
             return Ok(r);
         }
+        if let Some((cached, inner)) = &self.other {
+            if let Some(r) = fetch_through(&self.st, cached, inner, advance, want_key, by_ref) {
+                return Ok(r);
+            }
+        }
+        if self.other.is_none() {
+            // Remember the `ArrayObject` behind the iterator (when it is
+            // one) for the next steps.
+            let inner = self.st.array(|a| match a.array.kind() {
+                Kind::Object(o) if a.flags & (USE_OTHER | IS_SELF) == USE_OTHER => Some(o.clone()),
+                _ => None,
+            })?;
+            if let Some(o) = inner {
+                if let Ok(ist) = state_of(host, &o) {
+                    if !Rc::ptr_eq(&ist, &self.st) {
+                        self.other = Some((o, ist));
+                    }
+                }
+            }
+        }
         let (tgt, is_obj) = target(host, &self.obj, &self.st)?;
         with_pos(host, &self.st, &tgt, is_obj, |ht, pos| {
             fetch_step(ht, pos, advance, want_key, by_ref, is_obj)
         })
     }
+}
+
+/// [`ArrayIter::fetch`]'s single step for an iterator reading through
+/// the `ArrayObject` that made it (`USE_OTHER`): that object's own array,
+/// when `st` still stores `cached` and its state `inner` holds a plain
+/// array. `None` leaves the step to the general way; `Some(None)` is the
+/// end of the iteration, as `fetch` gives it.
+#[inline(never)]
+#[allow(
+    clippy::type_complexity,
+    clippy::fn_params_excessive_bools,
+    clippy::option_option
+)]
+fn fetch_through(
+    st: &SplObject,
+    cached: &Obj,
+    inner: &SplObject,
+    advance: bool,
+    want_key: bool,
+    by_ref: bool,
+) -> Option<Option<(Option<Value>, Option<Value>)>> {
+    st.array(|a| {
+        let id = a.ht_iter?;
+        if a.flags & (IS_SELF | USE_OTHER) != USE_OTHER {
+            return None;
+        }
+        let Kind::Object(o) = a.array.kind() else {
+            return None;
+        };
+        if !Obj::ptr_eq(o, cached) {
+            return None;
+        }
+        inner
+            .array(|b| {
+                if b.flags & (IS_SELF | USE_OTHER) != 0 {
+                    return None;
+                }
+                let ht = b.array.as_array_mut()?;
+                let pos = ht.iterator_pos(id);
+                let (np, r) = fetch_step(ht, pos, advance, want_key, by_ref, false);
+                ht.iterator_set_pos(id, np);
+                Some(r)
+            })
+            .ok()
+            .flatten()
+    })
+    .ok()
+    .flatten()
 }
 
 /// One `foreach` step of an `ArrayIterator` over `ht` from `pos`: moved on
