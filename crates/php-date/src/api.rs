@@ -344,14 +344,29 @@ pub fn localtime(ts: i64, tz: &Arc<TzInfo>, associative: bool) -> Value {
 /// zone has no offset for `ts` (callers fall back to [`getdate`]).
 pub fn getdate_fields(ts: i64, tz: &TzInfo) -> Option<[i64; 8]> {
     let (off, _) = tz.offset_dst_at(ts)?;
-    let local = ts.wrapping_add(i64::from(off));
+    Some(local_fields(ts.wrapping_add(i64::from(off))))
+}
+
+/// The numbers behind `localtime($ts)` in `tz`, without a [`Time`], in its
+/// order: `tm_sec`, `tm_min`, `tm_hour`, `tm_mday`, `tm_mon`, `tm_year`,
+/// `tm_wday`, `tm_yday`, `tm_isdst`. `None` when the zone has no offset for
+/// `ts` (callers fall back to [`localtime`]).
+pub fn localtime_fields(ts: i64, tz: &TzInfo) -> Option<[i64; 9]> {
+    let (off, dst) = tz.offset_dst_at(ts)?;
+    let [s, i, h, d, wday, m, y, yday] = local_fields(ts.wrapping_add(i64::from(off)));
+    Some([s, i, h, d, m - 1, y - 1900, wday, yday, i64::from(dst)])
+}
+
+/// Seconds, minutes, hours, mday, wday, mon, year and yday of the local
+/// time `local` (a timestamp shifted by the zone's offset).
+fn local_fields(local: i64) -> [i64; 8] {
     let (y, m, d) = crate::time::unixtime2date(local);
     let mut rem = local % 86400;
     if rem < 0 {
         rem += 86400;
     }
     let h = rem / 3600;
-    Some([
+    [
         rem % 60,
         (rem - h * 3600) / 60,
         h,
@@ -360,7 +375,7 @@ pub fn getdate_fields(ts: i64, tz: &TzInfo) -> Option<[i64; 8]> {
         m,
         y,
         day_of_year(y, m, d),
-    ])
+    ]
 }
 
 /// The weekday name for `wday` (0 = Sunday), as `getdate()` reports it.

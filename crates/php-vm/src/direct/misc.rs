@@ -791,7 +791,18 @@ fn localtime(vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     let ts = date_ts(args, 0)?;
     let tz = default_tz(vm)?;
-    Some(date_value(&api::localtime(ts, &tz, assoc)))
+    let Some(f) = api::localtime_fields(ts, &tz) else {
+        return Some(date_value(&api::localtime(ts, &tz, assoc)));
+    };
+    let vals = f.map(Value::Int);
+    if !assoc {
+        return Some(Value::Array(ZArray::from_list_sized(9, vals)));
+    }
+    let mut table = LOCALTIME_TEMPLATE.with(Clone::clone);
+    for (slot, v) in table.values_mut().zip(vals) {
+        slot.set(v);
+    }
+    Some(Value::Array(ZArray::from_table(table)))
 }
 
 /// `getdate(?int $timestamp = null)`
@@ -825,6 +836,21 @@ fn getdate(vm: &Vm, args: &[&Value]) -> Option<Value> {
         slot.set(v);
     }
     Some(Value::Array(ZArray::from_table(table)))
+}
+
+thread_local! {
+    /// The nine keys of `localtime($ts, true)`'s result, all `null`: cloned
+    /// and filled per call.
+    static LOCALTIME_TEMPLATE: HashTable = {
+        let mut t = HashTable::with_capacity_mixed(9);
+        for k in [
+            "tm_sec", "tm_min", "tm_hour", "tm_mday", "tm_mon", "tm_year", "tm_wday", "tm_yday",
+            "tm_isdst",
+        ] {
+            t.insert_str_raw(ZStr::from(k), Value::Null);
+        }
+        t
+    };
 }
 
 thread_local! {
