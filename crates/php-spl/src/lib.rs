@@ -65,6 +65,9 @@ pub enum QuickRead {
     FixedSize,
     /// `SplObjectStorage::count()` (its `$mode` not passed).
     StorageCount,
+    /// `ArrayObject::count()` / `ArrayIterator::count()` over an array of
+    /// its own.
+    ArrayCount,
 }
 
 /// The [`QuickRead`] of method `method` (as declared) of SPL class
@@ -77,6 +80,7 @@ pub fn quick_reader(class: &str, method: &str) -> Option<QuickRead> {
         ("SplDoublyLinkedList", "count") => Some(QuickRead::ListCount),
         ("SplFixedArray", "getSize" | "count") => Some(QuickRead::FixedSize),
         ("SplObjectStorage", "count") => Some(QuickRead::StorageCount),
+        ("ArrayObject" | "ArrayIterator", "count") => Some(QuickRead::ArrayCount),
         _ => None,
     }
 }
@@ -93,6 +97,7 @@ pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
         QuickRead::ListCount => dllist::quick_count(st),
         QuickRead::FixedSize => fixedarray::quick_size(st),
         QuickRead::StorageCount => observer::quick_count(st),
+        QuickRead::ArrayCount => array::quick_count(st),
     }
 }
 
@@ -252,6 +257,15 @@ mod tests {
             Some(QuickRead::StorageCount)
         );
         assert_eq!(quick_reader("MultipleIterator", "count"), None);
+        assert_eq!(
+            quick_reader("ArrayObject", "count"),
+            Some(QuickRead::ArrayCount)
+        );
+        assert_eq!(
+            quick_reader("ArrayIterator", "count"),
+            Some(QuickRead::ArrayCount)
+        );
+        assert_eq!(quick_reader("ArrayIterator", "current"), None);
         assert_eq!(quick_reader("SplHeap", "top"), None);
         assert_eq!(quick_reader("SplDoublyLinkedList", "pop"), None);
     }

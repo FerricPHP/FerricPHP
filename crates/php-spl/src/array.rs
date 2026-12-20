@@ -636,6 +636,20 @@ fn count_helper(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtRes
     }
 }
 
+/// `count()` as [`count_helper`] answers it for storage that is an array
+/// of the object's own (not `IS_SELF`, not a wrapped object); `None`
+/// otherwise.
+pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
+    st.array(|a| {
+        if a.flags & IS_SELF != 0 {
+            return None;
+        }
+        a.array.as_array().map(|t| Value::Int(to_long(t.len())))
+    })
+    .ok()
+    .flatten()
+}
+
 /// `count_elements` handler.
 pub fn count_elements(host: &mut dyn SplHost, obj: &Obj, st: &Rc<SplObject>) -> RtResult<i64> {
     if host.has_user_method(obj, "count") {
