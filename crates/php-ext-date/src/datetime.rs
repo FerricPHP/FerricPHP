@@ -503,6 +503,26 @@ fn get_offset(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Int(off))
 }
 
+/// The date extension's [`php_vm::ext::QuickMethodResolverFn`]:
+/// `getTimestamp()` of `DateTime` and `DateTimeImmutable` answered from a
+/// time whose timestamp is up to date (as `timelib_update_ts` would leave
+/// it); an uninitialised object (its error) or a stale timestamp go to
+/// [`get_timestamp`].
+pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::QuickMethodFn> {
+    match (class, method) {
+        (b"DateTime" | b"DateTimeImmutable", b"getTimestamp") => Some(|o| {
+            object::internal::<crate::objects::DateObj, _>(o, |s| {
+                s.time
+                    .as_ref()
+                    .filter(|t| t.sse_uptodate)
+                    .map(|t| Value::Int(t.sse))
+            })
+            .flatten()
+        }),
+        _ => None,
+    }
+}
+
 fn get_timestamp(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let ts = with_subject_time(vm, a, api::timestamp)?;
     Ok(Value::Int(ts))
