@@ -4082,9 +4082,10 @@ impl ZendCompile {
         Some(Value::Array(ZArray::from_table(t)))
     }
 
-    /// `zend_eval_const_expr` of what this port folds: literals, constants
-    /// substituted at compile time, unary `-`/`+` of a number, binary ops
-    /// `zend_try_ct_eval_binary_op` folds, and constant arrays.
+    /// `zend_eval_const_expr` of what this port folds: literals, magic
+    /// constants, constants substituted at compile time, unary `-`/`+` of a
+    /// number, binary ops `zend_try_ct_eval_binary_op` folds, and constant
+    /// arrays.
     fn eval_const_expr(&self, e: &Expr) -> Option<Value> {
         use php_parser::ast::UnaryOp;
         match &e.kind {
@@ -4148,6 +4149,8 @@ impl ZendCompile {
             ExprKind::Array { items, syntax } if *syntax != php_parser::ast::ArraySyntax::List => {
                 self.try_ct_eval_array(items)
             }
+            // `zend_try_ct_eval_magic_const`: all but a trait's `__CLASS__`.
+            ExprKind::MagicConst(m) => self.ct_eval_magic_const(*m, e.span.line),
             // `zend_try_ct_eval_class_const` of the class being compiled.
             ExprKind::ClassConst {
                 class,
