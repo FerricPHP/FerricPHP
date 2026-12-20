@@ -1567,28 +1567,45 @@ fn accel_make_persistent_key(vm: &mut Vm, filename: &[u8]) -> Option<Vec<u8>> {
         key.push(b':');
         key.extend_from_slice(include_path);
     }
+    // The executing script's directory, empty for a name with no `/` (the
+    // CLI's `-r` code and stdin): an include from the script on stdin of a
+    // file with its name is not the script.
     if vm.is_executing() {
         let (parent, _) = vm.current_location();
         let pbytes = parent.as_bytes();
-        if pbytes != b"Command line code" && pbytes != b"Standard input code" {
-            let mut len = pbytes.len();
-            while len > 0 {
-                len -= 1;
-                if pbytes[len] == b'/' {
-                    break;
-                }
+        let mut len = pbytes.len();
+        while len > 0 {
+            len -= 1;
+            if pbytes[len] == b'/' {
+                break;
             }
-            key.push(b':');
-            key.extend_from_slice(&pbytes[..len]);
         }
+        key.push(b':');
+        key.extend_from_slice(&pbytes[..len]);
     }
     Some(key)
 }
 
-/// Whether `filename` is a synthetic CLI eval/stdin name that C compiles
-/// through `zend_eval_string` rather than `persistent_compile_file`.
+/// Whether `filename` is the CLI's `-r` code (`Command line code`), which C
+/// compiles through `zend_eval_string`, not `persistent_compile_file`.
 fn is_non_file_script(filename: &[u8]) -> bool {
-    filename == b"Command line code" || filename == b"Standard input code" || filename.is_empty()
+    filename == b"Command line code" || filename.is_empty()
+}
+
+/// The name of the CLI's script on standard input. C compiles it as a
+/// file, from a `ZEND_HANDLE_FP` with no opened path
+/// (`zend_stream_init_fp(stdin)`), so opcache caches it under this name as
+/// given.
+const STDIN_SCRIPT: &[u8] = b"Standard input code";
+
+/// The `fstat` of standard input, the CLI's script handle
+/// (`zend_get_file_handle_timestamp`, `ZEND_HANDLE_FP`): its modification
+/// time and size; for a pipe, the time it was last written and 0. A time
+/// of 0 ("possibly socket") gives none.
+fn stdin_stat() -> Option<(i64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata("/dev/stdin").ok()?;
+    (m.mtime() != 0).then(|| (m.mtime(), m.size()))
 }
 
 /// The key path of `filename`.
@@ -1954,6 +1971,7 @@ fn opcache_compile_hook(
     if is_non_file_script(filename.as_bytes()) {
         return vm.compile_source_default(src, filename, false, skip_shebang);
     }
+    let stdin = filename.as_bytes() == STDIN_SCRIPT;
 
     // Check if this compile is hydrating a SHM hit from another process.
     let hydrate_id = ZCG.with(|g| {
@@ -2010,7 +2028,10 @@ fn opcache_compile_hook(
     });
     let just_missed = missed.is_some();
 
-    if !just_missed {
+    // C looks the script on stdin up by its key only (it has no opened
+    // path, so no full path and no file cache entry to find), and nothing
+    // runs before the primary script to cache that key.
+    if !just_missed && !stdin {
         if let Some(unit) = lookup_shm_or_file_cache(vm, &dirs, filename)? {
             return Ok(CompileOutcome::Ok(unit));
         }
@@ -2044,8 +2065,18 @@ fn opcache_compile_hook(
 
     let pending_key = ZCG
         .with(|g| g.borrow_mut().pending_key.take().map(|(_, k)| k))
-        .or_else(|| primary_script_key(vm, filename));
-    let realpath = script_key_path(filename);
+        .or_else(|| {
+            if stdin {
+                accel_make_persistent_key(vm, STDIN_SCRIPT).filter(|k| k != STDIN_SCRIPT)
+            } else {
+                primary_script_key(vm, filename)
+            }
+        });
+    let realpath = if stdin {
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(STDIN_SCRIPT))
+    } else {
+        script_key_path(filename)
+    };
     let real_bytes = realpath.as_os_str().as_bytes();
 
     // If SHM is disabled for this request (e.g. restart pending from another
@@ -2089,8 +2120,10 @@ fn opcache_compile_hook(
         );
     }
 
-    // Blacklist check (`opcache_compile_file` in ZendAccelerator.c:1913).
-    if !dirs.blacklist_filename.is_empty()
+    // Blacklist check (`opcache_compile_file` in ZendAccelerator.c:1913),
+    // of the opened path, which stdin has not.
+    if !stdin
+        && !dirs.blacklist_filename.is_empty()
         && blacklist_from(vm, &dirs.blacklist_filename)
             .is_some_and(|l| l.is_blacklisted(real_bytes))
     {
@@ -2117,8 +2150,13 @@ fn opcache_compile_hook(
             {
                 return vm.compile_source_unoptimized(src, filename, skip_shebang);
             }
+            let size = if stdin {
+                stdin_stat().map_or(0, |(_, size)| usize::try_from(size).unwrap_or(usize::MAX))
+            } else {
+                src.len()
+            };
             if dirs.max_file_size > 0
-                && src.len() > usize::try_from(dirs.max_file_size).unwrap_or(usize::MAX)
+                && size > usize::try_from(dirs.max_file_size).unwrap_or(usize::MAX)
             {
                 if use_shm {
                     if let Some(shm) = SHM.get() {
@@ -2241,10 +2279,14 @@ fn store_in_file_cache(
         .map_err(|(msg, _)| msg)
 }
 
-/// `zend_get_file_handle_timestamp`.
+/// `zend_get_file_handle_timestamp`. The script on stdin, kept under its
+/// name, not a path, is timed by `fstat` of its handle.
 fn script_timestamp(path: &std::path::Path) -> Option<i64> {
     use php_streams::wrapper::{locate, STREAM_LOCATE_WRAPPERS_ONLY, URL_STAT_QUIET};
     let bytes = path.as_os_str().as_bytes();
+    if bytes == STDIN_SCRIPT {
+        return stdin_stat().map(|(mtime, _)| mtime);
+    }
     let scheme = php_streams::wrapper::scheme_len(bytes);
     let is_url = scheme > 1 && bytes[scheme..].starts_with(b"://");
     if is_url && !bytes.starts_with(b"file://") {

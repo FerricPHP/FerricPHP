@@ -80,19 +80,18 @@ pub fn compute_system_id<'a>(function_names: impl IntoIterator<Item = &'a [u8]>)
     format!("{h1:016x}{h2:016x}")
 }
 
-/// Returns the full path to the `.bin` cache file for the given script.
+/// Returns the full path to the `.bin` cache file for the given script
+/// (`zend_file_cache_get_bin_file_path`): the cache directory, `/`, the
+/// system id, the script's path and `.bin`, joined as bytes. A full path
+/// puts the entry under the id's directory; a name that is not a path (the
+/// CLI's `Standard input code`) puts it beside that directory.
 pub fn get_bin_path(cache_dir: &Path, script_path: &Path) -> PathBuf {
-    let mut rel = script_path;
-    while let Ok(stripped) = rel.strip_prefix("/") {
-        rel = stripped;
-    }
-    let mut file_name = rel
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    file_name.push(".bin");
-    let parent = rel.parent().unwrap_or_else(|| Path::new(""));
-    cache_dir.join(system_id()).join(parent).join(file_name)
+    let mut bin = cache_dir.as_os_str().to_os_string();
+    bin.push("/");
+    bin.push(system_id());
+    bin.push(script_path.as_os_str());
+    bin.push(".bin");
+    PathBuf::from(bin)
 }
 
 /// `strerror(errno)`: the error text without Rust's " (os error N)".
@@ -411,6 +410,25 @@ mod tests {
         assert_eq!(read(&dir, false), Ok(None));
         assert!(!get_bin_path(&dir, Path::new("/app/a.php")).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `zend_file_cache_get_bin_file_path` joins its parts as bytes: a full
+    /// path goes under the id's directory, the CLI's stdin name beside it,
+    /// and a trailing `/` on the directory is kept.
+    #[test]
+    fn bin_path_joins_its_parts_as_bytes() {
+        let id = super::system_id();
+        let bin = |dir: &str, script: &str| {
+            get_bin_path(Path::new(dir), Path::new(script))
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(bin("/c", "/app/a.php"), format!("/c/{id}/app/a.php.bin"));
+        assert_eq!(
+            bin("/c", "Standard input code"),
+            format!("/c/{id}Standard input code.bin")
+        );
+        assert_eq!(bin("/c/", "/a.php"), format!("/c//{id}/a.php.bin"));
     }
 
     #[test]
