@@ -1010,17 +1010,25 @@ pub(crate) fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             if sb.len() == 1 {
                 let needle = sb[0];
                 let mut start = 0usize;
-                for i in 0..hay.len() {
-                    if hay[i] == needle {
-                        let piece = Value::Str(ZStr::init_fast(&hay[start..i]));
-                        all_leaf &= !piece.is_refcounted();
-                        let _ = out.push(piece);
-                        start = i + 1;
-                        splits += 1;
-                        if splits == max_splits {
-                            break;
-                        }
-                    }
+                // A short string a byte at a time; a longer one by
+                // `memchr` from separator to separator, a long piece
+                // skipped at its speed.
+                let short = hay.len() <= 16;
+                while splits < max_splits {
+                    let found = if short {
+                        hay[start..].iter().position(|&c| c == needle)
+                    } else {
+                        search::find_byte(&hay[start..], needle)
+                    };
+                    let Some(at) = found else {
+                        break;
+                    };
+                    let i = start + at;
+                    let piece = Value::Str(ZStr::init_fast(&hay[start..i]));
+                    all_leaf &= !piece.is_refcounted();
+                    let _ = out.push(piece);
+                    start = i + 1;
+                    splits += 1;
                 }
                 if start == 0 {
                     // No separator found: share the original string handle (`ZVAL_STR_COPY`).
