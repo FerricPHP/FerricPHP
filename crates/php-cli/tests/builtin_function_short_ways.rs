@@ -6132,3 +6132,107 @@ bool(false)
 "#####
     );
 }
+
+#[test]
+fn frameless_calls_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "dtor {$this->n}\n"; } }
+$a = 1; $b = 2.5; $s = " Hello World "; $arr = [1, "2", 3];
+var_dump(max($a, $b), min($a, $b), max("10", "9"), min([1], [0]), in_array("2", $arr), in_array("2", $arr, true));
+var_dump(trim($s), rtrim($s), ltrim($s), trim($s, " Hd"), implode(",", $arr), implode($arr), strtoupper($s), strtolower($s));
+var_dump(dirname("/a/b/c"), dirname("/a/b/c", 2), strstr("user@host", "@"), strstr("user@host", "@", true), strpos($s, "o"), strpos($s, "o", 6), strpos($s, "zz"));
+var_dump(str_contains($s, "World"), str_starts_with($s, " H"), str_ends_with($s, "d "), substr($s, 1), substr($s, 1, 3), substr($s, -3, 2));
+var_dump(strtr("abc", "ab", "xy"), strtr("hi all", ["hi" => "bye"]), str_replace("l", "L", $s), dechex(255), is_numeric("1e3"), is_numeric("x"));
+var_dump(property_exists("D", "n"), class_exists("D"), class_exists("Nope", false), preg_match("/o/", $s), preg_replace("/o/", "0", $s));
+// unused results and temporaries
+max($a, $b); trim(" x "); strtolower("A" . $a); in_array("x", [new D(1)], true); echo "after\n";
+$t = max(new D(2), new D(3)); var_dump($t->n); unset($t); echo "end max\n";
+// references and undefined operands go to the full path
+$r = &$s; var_dump(trim($r)); var_dump(@strtolower($undef));
+try { strpos($s, "o", 100); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(max([])); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(in_array(1, "x")); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(implode(",", "x")); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(substr([] ?: "abc", 0, 1), trim(123), strtoupper(1.5), str_contains(12345, 34));
+"#####),
+        r#####"float(2.5)
+int(1)
+string(2) "10"
+array(1) {
+  [0]=>
+  int(0)
+}
+bool(true)
+bool(true)
+string(11) "Hello World"
+string(12) " Hello World"
+string(12) "Hello World "
+string(9) "ello Worl"
+string(5) "1,2,3"
+string(3) "123"
+string(13) " HELLO WORLD "
+string(13) " hello world "
+string(4) "/a/b"
+string(2) "/a"
+string(5) "@host"
+string(4) "user"
+int(5)
+int(8)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+string(12) "Hello World "
+string(3) "Hel"
+string(2) "ld"
+string(3) "xyc"
+string(7) "bye all"
+string(13) " HeLLo WorLd "
+string(2) "ff"
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+int(1)
+string(13) " Hell0 W0rld "
+dtor 1
+after
+dtor 2
+int(3)
+dtor 3
+end max
+string(11) "Hello World"
+string(0) ""
+strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+max(): Argument #1 ($value) must contain at least one element
+in_array(): Argument #2 ($haystack) must be of type array, string given
+implode(): Argument #2 ($array) must be of type ?array, string given
+string(1) "a"
+string(3) "123"
+string(3) "1.5"
+bool(true)
+"#####
+    );
+}
+
+#[test]
+fn frameless_calls_under_strict_types_match_php() {
+    assert_eq!(
+        run(r#####"<?php declare(strict_types=1);
+try { var_dump(trim(123)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(strpos("abc", "b", "1")); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(str_contains(12345, "3")); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(max(1, 2), trim(" a "), in_array(1, [1]), substr("abc", 1));
+"#####),
+        r#####"trim(): Argument #1 ($string) must be of type string, int given
+strpos(): Argument #3 ($offset) must be of type int, string given
+str_contains(): Argument #1 ($haystack) must be of type string, int given
+int(2)
+string(1) "a"
+bool(true)
+string(2) "bc"
+"#####
+    );
+}

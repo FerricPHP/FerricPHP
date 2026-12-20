@@ -19705,12 +19705,33 @@ impl OpBody for DoIcall {
         unsafe { zend_do_icall_handler(vm, ex, opline) }
     }
 }
+/// `ZEND_FRAMELESS_ICALL_<N>` past its quick path ([`flf_copy_path`]).
+struct FramelessIcallFull<const N: u8>;
+impl<const N: u8> OpBody for FramelessIcallFull<N> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { flf_copy_path::<N>(vm, ex, opline) }
+    }
+}
+/// `ZEND_FRAMELESS_ICALL_N`: the function run on the op's operands
+/// (dereferenced; an undefined variable warned about and `null`), without
+/// a frame of its own, the result in the op's result slot, the
+/// temporaries freed: [`flf_quick`] here, the rest [`FramelessIcallFull`].
 struct FramelessIcall<const N: u8>;
 impl<const N: u8> OpBody for FramelessIcall<N> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_frameless_icall_handler::<N>(vm, ex, opline) }
+        unsafe {
+            (*ex).opline = opline.cast();
+            if !vm.observer.enabled {
+                if let Some(body) = flf_quick::<N>(vm, ex, opline) {
+                    return body;
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<FramelessIcallFull<N>> as Handler))
+        }
     }
 }
 struct Strlen<const T1: u8>;
@@ -25889,33 +25910,12 @@ fn flf_func(vm: &Vm, i: u32) -> *const std::rc::Rc<crate::func::Builtin> {
     })
 }
 
-/// `ZEND_FRAMELESS_ICALL_N`: the function run on the op's operands
-/// (dereferenced; an undefined variable warned about and `null`), without
-/// a frame of its own, the result in the op's result slot, the
-/// temporaries freed.
-#[inline(always)]
-unsafe fn zend_frameless_icall_handler<const N: u8>(
-    vm: &mut Vm,
-    ex: *mut ExecuteData,
-    opline: *const ZendOp,
-) -> Body {
-    // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
-    unsafe {
-        (*ex).opline = opline.cast();
-        if !vm.observer.enabled {
-            if let Some(body) = flf_quick::<N>(vm, ex, opline) {
-                return body;
-            }
-        }
-        flf_copy_path::<N>(vm, ex, opline)
-    }
-}
 
 /// The frameless call's hot path: unrolled operand decode followed by a direct
 /// indirect call through C's static `FLF_HANDLERS[extended_value]` table
 /// (`ZEND_FLF_HANDLER(opline)`), then result store, inline temp release, and
 /// interrupt/OOM check.
-#[inline(never)]
+#[inline(always)]
 unsafe fn flf_quick<const N: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
@@ -25973,17 +25973,25 @@ unsafe fn flf_quick<const N: u8>(
                 p2.cast::<u8>().add(8).cast::<u32>().write(0);
             }
         }
-        if let Err(e) = vm.check_interrupt() {
-            return Some(Err(e));
-        }
-        if let Err(e) = poll_oom(vm) {
-            return Some(Err(e));
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due() || icall_attention()) {
+            if let Err(e) = flf_after_slow(vm) {
+                return Some(Err(e));
+            }
         }
         if N == 3 {
             return Some(Ok(Flow::Next(opline.add(2))));
         }
         Some(next(opline))
     }
+}
+
+/// After a frameless call that left something due: the interrupt, then
+/// [`poll_oom`].
+#[cold]
+#[inline(never)]
+fn flf_after_slow(vm: &mut Vm) -> VmResult<()> {
+    vm.check_interrupt()?;
+    poll_oom(vm)
 }
 
 /// The frameless call's copy path: the operands' values copied onto the
