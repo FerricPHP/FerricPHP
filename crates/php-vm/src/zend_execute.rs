@@ -12104,19 +12104,21 @@ unsafe fn zend_pre_inc_handler<const T1: u8, const RV: bool>(
                 }
                 return next(opline);
             }
-        } else if let Some(r) = (*var_ptr).as_php_ref() {
+        } else if php_runtime::hint::unexpected((*var_ptr).is_reference()) {
             // The helper derefs an `IS_REFERENCE` before
             // `increment_function` (`zend_pre_inc_helper`): an untyped
             // reference's int is incremented in place here. A typed one,
             // a value that is not an int, and an overflow the helper's.
-            if r.is_untyped() {
-                if let Some(l) = (*r.as_ptr()).as_int_mut() {
-                    if let Some(n) = l.checked_add(1) {
-                        *l = n;
-                        if RV {
-                            ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+            if let Some(r) = (*var_ptr).as_php_ref() {
+                if r.is_untyped() {
+                    if let Some(l) = (*r.as_ptr()).as_int_mut() {
+                        if let Some(n) = l.checked_add(1) {
+                            *l = n;
+                            if RV {
+                                ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                            }
+                            return next(opline);
                         }
-                        return next(opline);
                     }
                 }
             }
@@ -12173,19 +12175,21 @@ unsafe fn zend_pre_dec_handler<const T1: u8, const RV: bool>(
                 }
                 return next(opline);
             }
-        } else if let Some(r) = (*var_ptr).as_php_ref() {
+        } else if php_runtime::hint::unexpected((*var_ptr).is_reference()) {
             // The helper derefs an `IS_REFERENCE` before
             // `decrement_function` (`zend_pre_dec_helper`): an untyped
             // reference's int is decremented in place here. A typed one,
             // a value that is not an int, and an underflow the helper's.
-            if r.is_untyped() {
-                if let Some(l) = (*r.as_ptr()).as_int_mut() {
-                    if let Some(n) = l.checked_sub(1) {
-                        *l = n;
-                        if RV {
-                            ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+            if let Some(r) = (*var_ptr).as_php_ref() {
+                if r.is_untyped() {
+                    if let Some(l) = (*r.as_ptr()).as_int_mut() {
+                        if let Some(n) = l.checked_sub(1) {
+                            *l = n;
+                            if RV {
+                                ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                            }
+                            return next(opline);
                         }
-                        return next(opline);
                     }
                 }
             }
@@ -12218,24 +12222,26 @@ unsafe fn zend_post_incdec_handler<const T1: u8, const INC: bool>(
                 *l = n;
                 return next(opline);
             }
-        } else if let Some(r) = (*var_ptr).as_php_ref() {
+        } else if php_runtime::hint::unexpected((*var_ptr).is_reference()) {
             // The helper derefs an `IS_REFERENCE` before
             // `increment_function`/`decrement_function`
             // (`zend_post_inc_helper`): an untyped reference's int is
             // changed in place here, the result the old value. A typed
             // one, a value that is not an int, and an overflow the
             // helper's.
-            if r.is_untyped() {
-                if let Some(l) = (*r.as_ptr()).as_int_mut() {
-                    let old = *l;
-                    if let Some(n) = if INC {
-                        old.checked_add(1)
-                    } else {
-                        old.checked_sub(1)
-                    } {
-                        ptr::write(ex_var(ex, (*opline).result), Value::Int(old));
-                        *l = n;
-                        return next(opline);
+            if let Some(r) = (*var_ptr).as_php_ref() {
+                if r.is_untyped() {
+                    if let Some(l) = (*r.as_ptr()).as_int_mut() {
+                        let old = *l;
+                        if let Some(n) = if INC {
+                            old.checked_add(1)
+                        } else {
+                            old.checked_sub(1)
+                        } {
+                            ptr::write(ex_var(ex, (*opline).result), Value::Int(old));
+                            *l = n;
+                            return next(opline);
+                        }
                     }
                 }
             }

@@ -4934,3 +4934,62 @@ aXc
 [0,1,2,3,4,5,6,7,8,9]
 "#####);
 }
+
+#[test]
+fn increments_and_decrements_match_php() {
+    assert_eq!(run(r#####"<?php
+function f() {
+    $a = 1; ++$a; $a++; --$a; $a--; echo $a, "\n";
+    $b = 5; $r = &$b; ++$b; $b++; echo $r, " "; --$b; $b--; echo $r, " ", $b++, " ", $b--, " ", ++$b, " ", --$b, "\n";
+    $m = PHP_INT_MAX; ++$m; var_dump($m);
+    $m = PHP_INT_MAX; $rm = &$m; $m++; var_dump($rm);
+    $n = PHP_INT_MIN; --$n; var_dump($n);
+    $n = PHP_INT_MIN; $rn = &$n; $x = $n--; var_dump($x, $rn);
+    $z = null; ++$z; var_dump($z);
+    $z = null; --$z; var_dump($z);
+    $s = "a"; ++$s; var_dump($s);
+    $s = "Az"; $rs = &$s; $s++; var_dump($rs);
+    $f = 1.5; ++$f; $f--; var_dump($f);
+    $u = 0; for ($i = 0; $i < 5; $i++) { $u++; } echo $u, "\n";
+    $arr = [1, 2]; foreach ($arr as &$v) { $v++; ++$v; } unset($v); echo json_encode($arr), "\n";
+    $t = 3; $c = function () use (&$t) { $t++; return --$t + 1; }; echo $c(), " ", $t, "\n";
+}
+f();
+class T { public int $p = 1; }
+$o = new T; $tr = &$o->p; $tr++; ++$tr; echo $o->p, "\n";
+$o->p = PHP_INT_MAX;
+try { $tr++; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { ++$tr; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$g = 1; $g++; ++$g; echo $g, "\n";
+function u() { $q++; var_dump($q); }
+u();
+"#####), r#####"1
+7 5 5 6 6 5
+float(9.223372036854776E+18)
+float(9.223372036854776E+18)
+float(-9.223372036854776E+18)
+int(-9223372036854775808)
+float(-9.223372036854776E+18)
+int(1)
+
+Warning: Decrement on type null has no effect, this will change in the next major version of PHP in Standard input code on line 10
+NULL
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in Standard input code on line 11
+string(1) "b"
+
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in Standard input code on line 12
+string(2) "Ba"
+float(1.5)
+5
+[3,4]
+4 3
+3
+Cannot increment a reference held by property T::$p of type int past its maximal value
+Cannot increment a reference held by property T::$p of type int past its maximal value
+3
+
+Warning: Undefined variable $q in Standard input code on line 25
+int(1)
+"#####);
+}
