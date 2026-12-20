@@ -248,3 +248,28 @@ echo j(get_object_vars($g)), "\n";
 "#);
     assert_eq!(out, "init failed\n1\n{\"a\":1,\"b\":2,\"c\":[3]}\n");
 }
+
+/// A `new` whose constructor cannot be called frees the object it created when the
+/// exception is handled (`ZEND_HANDLE_EXCEPTION` frees the throwing op's result), so
+/// the next object reuses its handle.
+#[test]
+fn failed_new_frees_its_object() {
+    let out = run(r#"<?php
+class P { private function __construct() { echo "P\n"; } static function make() { return new P; } }
+class Q { protected function __construct() { echo "Q\n"; } }
+class R extends Q { static function make() { return new R; } }
+try { new P; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo spl_object_id(new stdClass), "\n";
+try { new Q; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo spl_object_id(new stdClass), "\n";
+unset($e);
+echo spl_object_id(new stdClass), "\n";
+P::make(); R::make();
+echo spl_object_id(new stdClass), "\n";
+function f() { echo "f\n"; return 1; }
+class N { public $a = [1, 2]; public $b = 'x'; public int $c = 3; }
+$x = new N(f(), f());
+echo spl_object_id($x), "\n";
+"#);
+    assert_eq!(out, "Call to private P::__construct() from global scope\n1\nCall to protected Q::__construct() from global scope\n2\n3\nP\nQ\n3\nf\nf\n3\n");
+}

@@ -5505,8 +5505,11 @@ extern "rust-preserve-none" fn zend_handle_exception(
                     // is undefined on unwind).
                     _ => {
                         let r = ex_var(ex, (*throw_op).result);
+                        // (`ZEND_NEW`: the object whose constructor could
+                        // not be called, `zend_object_store_ctor_failed`.)
                         if (*throw_op).opcode == op::DO_UCALL
                             || (*throw_op).opcode == op::DO_FCALL_BY_NAME
+                            || (*throw_op).opcode == op::NEW
                         {
                             drop(ptr::replace(r, Value::UNDEF));
                         }
@@ -6128,6 +6131,8 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
                         .as_str()
                         .cloned()
                         .unwrap_or_else(ZStr::empty);
+                    // (The result defined for the unwind's free.)
+                    ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
                     let c = vm.lookup_class_or_error(&name)?;
                     *cache = std::rc::Rc::as_ptr(&c) as usize;
                     c
@@ -6149,7 +6154,13 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
             // `Z_CE_P(EX_VAR(op1))`: `ZEND_FETCH_CLASS`'s result.
             _ => class_of_var(ex_var(ex, (*opline).op1)),
         };
-        let o = vm.instantiate(&cls)?;
+        let o = match vm.instantiate(&cls) {
+            Ok(o) => o,
+            Err(t) => {
+                ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
+                return Err(t);
+            }
+        };
         ptr::write(ex_var(ex, (*opline).result), Value::Object(o.clone()));
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.get_constructor) {
             f(vm, &o)?;
