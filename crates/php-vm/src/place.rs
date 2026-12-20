@@ -2313,6 +2313,22 @@ impl Vm {
         };
         let wop = value(self)?;
         if let (WOp::AssignOp(op, rhs), RBase::Cell(cell)) = (&wop, &base) {
+            // `.=` of a string or int on a string: `concat_function` with
+            // `result == op1` extends it in place, typed or not
+            // (`zend_binary_assign_op_typed_prop` makes sure of it).
+            if *op == BinaryOp::Concat
+                && rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG)
+            {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let KindMut::Str(mut s) = b.kind_mut() {
+                        match rhs.kind() {
+                            Kind::Str(add) => s.append_str(add),
+                            _ => s.append_long(rhs.as_int().unwrap_or_default()),
+                        }
+                        return Ok(Value::Str(s.clone()));
+                    }
+                }
+            }
             // `zend_binary_assign_op_typed_prop` / `zend_binary_op`: the
             // current value with the operand, then assigned.
             let cur = cell.borrow().deref();
@@ -2546,7 +2562,9 @@ impl Vm {
             return None;
         }
         let data = object::data(o);
-        let idx = Self::plain_property_slot(data, name, true, None)?;
+        let Some(idx) = Self::plain_property_slot(data, name, true, None) else {
+            return Self::dynamic_prop_concat(data, name, rhs, true);
+        };
         let mut slots = data.slots.borrow_mut();
         let r = match (slots.get_mut(idx).map(Value::kind_mut), rhs.kind()) {
             (Some(KindMut::Str(mut s)), Kind::Str(add)) => {

@@ -2912,7 +2912,7 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
         // (`zend_fetch_dimension_address_inner_RW`), a long with a long
         // added or subtracted in place (anything else the general path).
         let ca = zval_deref(c);
-        if T1 != IS_VAR && T2 != IS_UNUSED && (*ca).ty() == ty::ARRAY {
+        if T2 != IS_UNUSED && (*ca).ty() == ty::ARRAY {
             let c = ca;
             let opc = (*opline).extended_value as u8;
             let dp = operand::<T2>(ex, opline, (*opline).op2);
@@ -2942,8 +2942,45 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
                                 if (*opline).result_type != IS_UNUSED {
                                     ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
                                 }
+                                if T1 == IS_VAR {
+                                    free_var_ptr(op1);
+                                }
                                 return Ok(Flow::Next(opline.add(2)));
                             }
+                        }
+                    }
+                }
+            }
+            // `.=` of a string element with a string or long:
+            // `concat_function` with `result == op1`, the element's string
+            // extended in place (`zend_string_extend`).
+            if opc == op::CONCAT
+                && matches!((*dp).ty(), ty::LONG | ty::STRING)
+                && matches!((*vp).ty(), ty::STRING | ty::LONG)
+            {
+                let key = match (*dp).kind() {
+                    php_runtime::Kind::Str(k) => php_runtime::ArrayKey::from_zstr(k),
+                    _ => php_runtime::ArrayKey::Int(ptr::read(dp.cast::<i64>())),
+                };
+                if let Some(t) = (*c).as_array_mut() {
+                    if let Some(slot) = t.get_mut(&key) {
+                        let cur = std::ptr::from_mut(slot).cast::<Value>();
+                        if let php_runtime::KindMut::Str(mut s) = (*cur).kind_mut() {
+                            match (*vp).kind() {
+                                php_runtime::Kind::Str(add) => s.append_str(add),
+                                _ => s.append_long(ptr::read(vp.cast::<i64>())),
+                            }
+                            if (*opline).result_type != IS_UNUSED {
+                                ptr::write(ex_var(ex, (*opline).result), Value::Str(s.clone()));
+                            }
+                            drop(s);
+                            if T3 == IS_TMP_VAR {
+                                zval_ptr_dtor_nogc(ptr::replace(vp, Value::UNDEF));
+                            }
+                            if T1 == IS_VAR {
+                                free_var_ptr(op1);
+                            }
+                            return Ok(Flow::Next(opline.add(2)));
                         }
                     }
                 }
@@ -3080,13 +3117,19 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             };
             // `zend_binary_assign_op_obj_dim`'s `get_property_ptr_ptr` of the
             // cached declared slot: a long with a long added or subtracted
-            // in place (anything else the slow path).
+            // in place, a string with a string or long appended in place
+            // (`concat_function` with `result == op1`; anything else the
+            // slow path).
             let opc = (*opline).extended_value as u8;
-            if !DYN && matches!(opc, op::ADD | op::SUB) && rhs.ty() == ty::LONG {
+            let concat = opc == op::CONCAT && rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG);
+            if !DYN && (concat || matches!(opc, op::ADD | op::SUB) && rhs.ty() == ty::LONG) {
+                // (A fetched container, `$a->b->c .= ...`, is the slot its
+                // `IS_VAR` points to; a reference's value is the object.)
                 let obj = if T1 == IS_UNUSED {
                     frame_this(ex)
                 } else {
-                    match (*op1).kind() {
+                    let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
+                    match (*zval_deref(c)).kind() {
                         php_runtime::Kind::Object(o) => Some(o),
                         _ => None,
                     }
@@ -3104,7 +3147,21 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                         prop_cache_fill_at(vm, ex, opline, pair, o, true).map(|(s, _)| s)
                     };
                     if let Some(cur) = slot.and_then(|s| data.slots.slot_for_write(s)) {
-                        if (*cur).ty() == ty::LONG {
+                        if concat {
+                            if let php_runtime::KindMut::Str(mut s) = (*cur).kind_mut() {
+                                match rhs.kind() {
+                                    php_runtime::Kind::Str(add) => s.append_str(add),
+                                    _ => s.append_long(ptr::read(
+                                        std::ptr::from_ref(&rhs).cast::<i64>(),
+                                    )),
+                                }
+                                return Ok(if (*opline).result_type == IS_UNUSED {
+                                    Value::Null
+                                } else {
+                                    Value::Str(s.clone())
+                                });
+                            }
+                        } else if (*cur).ty() == ty::LONG {
                             let (a, b) = (
                                 ptr::read(cur.cast::<i64>()),
                                 ptr::read(std::ptr::from_ref(&rhs).cast::<i64>()),
@@ -3117,6 +3174,23 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                                 zval_long(cur, n);
                                 return Ok(Value::Int(n));
                             }
+                        }
+                    } else if concat {
+                        // Not a declared slot (no cache fill, or a dynamic
+                        // word): an existing dynamic property's string
+                        // extended in place.
+                        if let Some(r) = (*rt_constant(opline, (*opline).op2))
+                            .as_str()
+                            .and_then(|n| {
+                                Vm::dynamic_prop_concat(
+                                    data,
+                                    n,
+                                    &rhs,
+                                    (*opline).result_type != IS_UNUSED,
+                                )
+                            })
+                        {
+                            return Ok(r);
                         }
                     }
                 }
@@ -3627,8 +3701,11 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
         };
         // `zend_fetch_property_address`'s fast path: a literal name on
         // the cached class's declared slot, set, the slot's pointer the
-        // result (`IS_INDIRECT`); anything else the walk's.
-        if T2 == IS_CONST && !RW && (*opline).extended_value & 1 == 0 {
+        // result (`IS_INDIRECT`); anything else the walk's. (For
+        // `BP_VAR_RW`, `get_property_ptr_ptr` differs from `BP_VAR_W`
+        // only on an unset slot, which the walk takes; its op has no
+        // fetch flags.)
+        if T2 == IS_CONST && (RW || (*opline).extended_value & 1 == 0) {
             let cobj = if T1 == IS_UNUSED {
                 frame_this(ex).cloned()
             } else {

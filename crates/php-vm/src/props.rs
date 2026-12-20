@@ -448,6 +448,48 @@ impl Vm {
         }
     }
 
+    /// `$o->name .= $rhs` (a string or an int) on an existing dynamic
+    /// property holding a string: `zend_std_get_property_ptr_ptr` returns
+    /// its slot in `zobj->properties` (the table separated while shared),
+    /// magic or not, and `concat_function` extends the string there.
+    /// `None`, for the general path, when the class has native property
+    /// handlers, declares the name or has ancestor private properties (the
+    /// name may then resolve to a declared slot), the object is lazy, the
+    /// name starts with a NUL byte (`zend_bad_property_name`), or the
+    /// property is missing or does not hold a string directly. `want`
+    /// asks for the result value.
+    pub(crate) fn dynamic_prop_concat(
+        data: &ObjectData,
+        name: &ZStr,
+        rhs: &Value,
+        want: bool,
+    ) -> Option<Value> {
+        let cls = &data.class;
+        if cls.hooks.is_some()
+            || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
+            || !data.not_lazy()
+            || name.as_bytes().first() == Some(&0)
+            || cls.prop_map.contains_key(name)
+        {
+            return None;
+        }
+        let mut dynp = data.dynamic.try_borrow_mut().ok()?;
+        let t = dynp.as_mut()?;
+        if t.get_str(name)?.ty() != php_runtime::value::ty::STRING {
+            return None;
+        }
+        let slot = t.make_mut().get_str_mut(name)?;
+        let php_runtime::KindMut::Str(mut s) = slot.kind_mut() else {
+            return None;
+        };
+        match rhs.kind() {
+            Kind::Str(add) => s.append_str(add),
+            Kind::Int(i) => s.append_long(*i),
+            _ => return None,
+        }
+        Some(if want { Value::Str(s.clone()) } else { Value::Null })
+    }
+
     /// Reads `$o->name`.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn read_property(
