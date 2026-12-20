@@ -5159,3 +5159,145 @@ log(): Argument #1 ($num) must be of type float, true given
 exp(): Argument #1 ($num) must be of type float, null given
 "#####);
 }
+
+#[test]
+fn compound_assignment_to_properties_and_elements_matches_php() {
+    assert_eq!(run(r#####"<?php
+class P {
+    public $i = 1; public $f = 1.5; public $s = 'a'; public $m = null;
+    public int $ti = 2; public float $tf = 0.5; public string $ts = 'x';
+    public ?int $ni = 3; public int|string $u = 'u';
+    public function __construct(public readonly int $ro = 9, public readonly string $rs = 'r') {}
+    public function run() {
+        $this->i += 2; $this->i -= 1; $this->i *= 5;
+        $this->f += 1.25; $this->f -= 0.25; $this->f *= 2.0;
+        $this->s .= 'b'; $this->s .= $this->s;
+        $this->ti *= 3; $this->tf += 1.0; $this->ts .= 'y';
+        var_dump($this->i, $this->f, $this->s, $this->ti, $this->tf, $this->ts);
+    }
+}
+$p = new P;
+$p->run();
+$p->i += 0.5; var_dump($p->i);
+$p->f += 1; var_dump($p->f);
+$p->s .= 5; var_dump($p->s);
+$p->m .= 'z'; var_dump($p->m);
+$p->i = PHP_INT_MAX; $p->i += 1; var_dump($p->i);
+$p->i = PHP_INT_MAX; $p->i *= 2; var_dump($p->i);
+try { $p->ti = PHP_INT_MAX; $p->ti += 1; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $p->ti *= 1.5; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$p->ti = 4; $p->ti *= 1.0; var_dump($p->ti);
+$p->tf *= 2; var_dump($p->tf);
+$p->u .= 'v'; var_dump($p->u);
+try { $p->ro += 1; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { $p->rs .= 's'; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$r = &$p->s; $p->s .= '!'; var_dump($r);
+$rf = &$p->f; $p->f *= 2.0; var_dump($rf);
+unset($p->i); $p->i += 1; var_dump($p->i);
+$t = 'q'; $p->s .= $t . 'w'; $p->s .= strtoupper($t); var_dump($p->s);
+$x = $p->f += 0.5; $y = $p->s .= '#'; var_dump($x, $y);
+class M { private $d = []; function __get($n) { echo "get $n\n"; return $this->d[$n] ?? 1.5; } function __set($n, $v) { echo "set $n\n"; $this->d[$n] = $v; } }
+$mm = new M; $mm->z += 1.5; $mm->w .= 'k';
+class H { public float $h = 1.0 { set => $value * 10; } }
+$hh = new H; $hh->h += 1.0; var_dump($hh->h);
+$o = new stdClass; $o->a = 1.5; $o->a *= 2.0; $o->b = 's'; $o->b .= 't'; var_dump($o);
+$sh = new P; $sh2 = $sh; $sh->s .= 'shared'; var_dump($sh2->s);
+// arrays
+$a = [1, 2.5, 'x', 'k' => 's', '5' => 1.0, 7 => 3];
+$a[0] += 4; $a[0] *= 3; $a[1] -= 0.5; $a[1] *= 4.0; $a[2] .= 'y'; $a['k'] .= 'z'; $a['5'] += 1.5; $a[7] -= 10;
+var_dump($a);
+$b = $a; $b[2] .= 'copy'; var_dump($a[2], $b[2]);
+$a[0] += 0.5; $a[1] += 1; $a[2] .= 3; var_dump($a[0], $a[1], $a[2]);
+$a[0] = PHP_INT_MAX; $a[0] += 1; var_dump($a[0]);
+$a[0] = PHP_INT_MIN; $a[0] *= -1; var_dump($a[0]);
+$ra = &$a[2]; $a[2] .= 'ref'; var_dump($ra);
+$a[99] .= 'new'; var_dump($a[99]);
+$a['nk'] += 1.5; var_dump($a['nk']);
+$k = 'k'; $a[$k . ''] .= '!'; $a[1 + 6] *= 2; var_dump($a['k'], $a[7]);
+$v = $a[2] .= '?'; var_dump($v);
+function loc() { $s = ['', '']; for ($i = 0; $i < 5; $i++) { $s[$i & 1] .= $i; } $f = [0.0]; for ($i = 0; $i < 4; $i++) { $f[0] += 0.25; } var_dump($s, $f); }
+loc();
+$nan = [NAN]; $nan[0] -= 1.0; var_dump($nan[0]);
+"#####), r#####"int(10)
+float(5)
+string(4) "abab"
+int(6)
+float(1.5)
+string(2) "xy"
+float(10.5)
+float(6)
+string(5) "abab5"
+string(1) "z"
+float(9.223372036854776E+18)
+float(1.8446744073709552E+19)
+Cannot assign float to property P::$ti of type int
+Cannot assign float to property P::$ti of type int
+int(4)
+float(3)
+string(2) "uv"
+Cannot modify readonly property P::$ro
+Cannot modify readonly property P::$rs
+string(6) "abab5!"
+float(12)
+
+Warning: Undefined property: P::$i in Standard input code on line 32
+int(1)
+string(9) "abab5!qwQ"
+float(12.5)
+string(10) "abab5!qwQ#"
+get z
+set z
+get w
+set w
+float(20)
+object(stdClass)#5 (2) {
+  ["a"]=>
+  float(3)
+  ["b"]=>
+  string(2) "st"
+}
+string(7) "ashared"
+array(6) {
+  [0]=>
+  int(15)
+  [1]=>
+  float(8)
+  [2]=>
+  string(2) "xy"
+  ["k"]=>
+  string(2) "sz"
+  [5]=>
+  float(2.5)
+  [7]=>
+  int(-7)
+}
+string(2) "xy"
+string(6) "xycopy"
+float(15.5)
+float(9)
+string(3) "xy3"
+float(9.223372036854776E+18)
+float(9.223372036854776E+18)
+string(6) "xy3ref"
+
+Warning: Undefined array key 99 in Standard input code on line 50
+string(3) "new"
+
+Warning: Undefined array key "nk" in Standard input code on line 51
+float(1.5)
+string(3) "sz!"
+int(-14)
+string(7) "xy3ref?"
+array(2) {
+  [0]=>
+  string(3) "024"
+  [1]=>
+  string(2) "13"
+}
+array(1) {
+  [0]=>
+  float(1)
+}
+float(NAN)
+"#####);
+}
