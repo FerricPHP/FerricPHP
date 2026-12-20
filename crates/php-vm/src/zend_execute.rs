@@ -7525,6 +7525,42 @@ unsafe fn zend_do_fcall_method(
             & (call_info::MAY_HAVE_UNDEF | call_info::HAS_EXTRA_NAMED_PARAMS)
             != 0;
         let f: &InternalFunction = &*(*call).func.cast::<InternalFunction>();
+        if let (false, Some(o)) = (named, frame_this(call)) {
+            // The handler on the frame itself (no old `Frame`).
+            let n = (*call).num_args() as usize;
+            (*ex).opline = opline.cast();
+            (*ex).call = (*call).prev_execute_data;
+            (*call).prev_execute_data = ex;
+            vm.current_execute_data = call;
+            let o: &php_runtime::Obj = o;
+            if let Some(r) = vm.zend_mcall_direct(&f.builtin, ExecuteData::var_num(call, 0), n, o) {
+                vm.current_execute_data = ex;
+                for i in 0..n {
+                    ptr::drop_in_place(ExecuteData::var_num(call, i));
+                }
+                release_this(call);
+                (*vm.vm_stack).free_call_frame(call);
+                let r = if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+                    icall_run_pending_destructors(vm, r)
+                } else {
+                    r
+                };
+                let mut v = r?;
+                if (*opline).result_type != IS_UNUSED {
+                    if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
+                        v = v.deref();
+                    }
+                    ptr::write(ex_var(ex, (*opline).result), v);
+                } else {
+                    drop(v);
+                }
+                poll_oom(vm)?;
+                return next(opline);
+            }
+            vm.current_execute_data = ex;
+            (*call).prev_execute_data = (*ex).call;
+            (*ex).call = call;
+        }
         if let (false, Some(scope), Some(o)) = (named, f.scope.clone(), frame_this(call).cloned()) {
             let b = std::rc::Rc::clone(&f.builtin);
             let n = (*call).num_args() as usize;
