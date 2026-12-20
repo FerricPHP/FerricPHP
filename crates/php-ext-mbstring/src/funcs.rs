@@ -174,11 +174,48 @@ fn info_value(v: InfoValue) -> Value {
         InfoValue::Str(s) => Value::from(s),
         InfoValue::Int(i) => Value::Int(i),
         InfoValue::List(l) => str_list(l),
-        InfoValue::Assoc(pairs) => Value::Array(ZArray::from_pairs(
-            pairs.into_iter().map(|(k, v)| (k, info_value(v))),
-        )),
+        InfoValue::Assoc(pairs) => Value::Array(info_assoc(pairs)),
         InfoValue::Null => Value::Null,
         InfoValue::False => Value::Bool(false),
+    }
+}
+
+/// Key identities (address, length) and the all-`null` table they make.
+type InfoTemplate = (Vec<(*const u8, usize)>, php_runtime::HashTable);
+
+thread_local! {
+    /// The keys of the last associative `mb_get_info()` result (their
+    /// addresses and lengths: they are `'static`) and its table with every value
+    /// `null`: the same keys are cloned and filled instead of hashed and
+    /// inserted again.
+    static INFO_TEMPLATE: std::cell::RefCell<Option<InfoTemplate>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The array of an [`InfoValue::Assoc`].
+fn info_assoc(pairs: Vec<(&'static str, InfoValue)>) -> ZArray {
+    let ids: Vec<(*const u8, usize)> = pairs.iter().map(|(k, _)| (k.as_ptr(), k.len())).collect();
+    let cached = INFO_TEMPLATE.with(|t| {
+        t.borrow()
+            .as_ref()
+            .filter(|(keys, _)| *keys == ids)
+            .map(|(_, table)| table.clone())
+    });
+    let mut table = cached.unwrap_or_else(|| {
+        let table = ZArray::from_pairs(pairs.iter().map(|&(k, _)| (k, Value::Null)))
+            .table()
+            .clone();
+        INFO_TEMPLATE.with(|t| *t.borrow_mut() = Some((ids, table.clone())));
+        table
+    });
+    if table.len() == pairs.len() {
+        for (slot, (_, v)) in table.values_mut().zip(pairs) {
+            slot.set(info_value(v));
+        }
+        ZArray::from_table(table)
+    } else {
+        // A key repeated: the pairs in order, a later one replacing.
+        ZArray::from_pairs(pairs.into_iter().map(|(k, v)| (k, info_value(v))))
     }
 }
 

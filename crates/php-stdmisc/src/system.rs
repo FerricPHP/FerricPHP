@@ -326,12 +326,31 @@ pub fn gettimeofday(as_float: bool, tz_offset: impl FnOnce(i64) -> (i64, bool)) 
         return microtime_from(sec, usec, true);
     }
     let (offset, dst) = tz_offset(sec);
-    Value::Array(ZArray::from_pairs([
-        ("sec", Value::Int(sec)),
-        ("usec", Value::Int(usec)),
-        ("minuteswest", Value::Int(-offset / 60)),
-        ("dsttime", Value::Int(i64::from(dst))),
-    ]))
+    timeofday_array(sec, usec, offset, dst)
+}
+
+/// The array `gettimeofday()` returns for `sec`.`usec` in a zone `offset`
+/// seconds east of UTC.
+#[must_use]
+pub fn timeofday_array(sec: i64, usec: i64, offset: i64, dst: bool) -> Value {
+    let vals = [sec, usec, -offset / 60, i64::from(dst)];
+    let mut table = TIMEOFDAY_TEMPLATE.with(Clone::clone);
+    for (slot, v) in table.values_mut().zip(vals) {
+        slot.set(Value::Int(v));
+    }
+    Value::Array(ZArray::from_table(table))
+}
+
+thread_local! {
+    /// The four keys of `gettimeofday()`'s array, all `null`: cloned and
+    /// filled per call instead of hashing and inserting each key.
+    static TIMEOFDAY_TEMPLATE: php_runtime::HashTable = {
+        let mut t = php_runtime::HashTable::with_capacity_mixed(4);
+        for k in ["sec", "usec", "minuteswest", "dsttime"] {
+            t.insert_str_raw(php_runtime::ZStr::from(k), Value::Null);
+        }
+        t
+    };
 }
 
 /// `hrtime($as_number)`.
