@@ -1373,13 +1373,27 @@ thread_local! {
     /// The exception an error handler threw at the "Undefined property"
     /// warning (or the dynamic-property deprecation) of `$o->undef++`:
     /// `zend_std_get_property_ptr_ptr` has added the null property by then
-    /// and the increment still happens; `Vm::place_incdec` throws it after
-    /// writing the result (see `Vm::rw_dynamic_threw`).
-    static RW_THROW: std::cell::Cell<Option<Throw>> = const { std::cell::Cell::new(None) };
+    /// and the increment still happens; `ZEND_PRE_INC_OBJ` and the other
+    /// `++`/`--` of a property throw it after writing the result
+    /// ([`take_rw_throw`]; see `Vm::rw_dynamic_threw`). With it, the
+    /// exception pending before (`Vm::eg_exception_pending`, which holds
+    /// this one meanwhile).
+    static RW_THROW: std::cell::Cell<Option<(Throw, Option<Obj>)>> =
+        const { std::cell::Cell::new(None) };
     /// The frame depth of the silent write-back walk of `++`/`--` (after
     /// `FETCH_DIM_RW` has reported the offsets): the container walks it
     /// reaches through objects drop their diagnostics too.
     static QUIET_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The exception an error handler threw at the warning of a missing
+/// property's `++`/`--` (`RW_THROW`), taken: the opcode throws it once it
+/// has written the property and its result (`EG(exception)` was set all
+/// along in php-src), and it is no longer pending.
+pub(crate) fn take_rw_throw(vm: &mut Vm) -> Option<Throw> {
+    let (t, before) = RW_THROW.with(std::cell::Cell::take)?;
+    vm.eg_exception_pending = before;
+    Some(t)
 }
 
 /// Runs `f` (a walk binding a property by reference) marked as the
@@ -3056,7 +3070,14 @@ impl Vm {
         }
         match after {
             RwThrow::IncDec => {
-                RW_THROW.with(|c| c.set(Some(t)));
+                // Pending through the increment, as `EG(exception)`: an
+                // error it raises meanwhile (the null decrement's warning)
+                // reaches no handler and is not displayed.
+                let Throw::Exception(e) = &t else {
+                    return Err(t);
+                };
+                let before = self.eg_exception_pending.replace(e.clone());
+                RW_THROW.with(|c| c.set(Some((t, before))));
                 Ok(Value::Null)
             }
             RwThrow::Op(op, rhs) => {

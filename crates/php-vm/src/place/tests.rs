@@ -355,6 +355,46 @@ array(1) {
     assert_eq!(run(src), expected);
 }
 
+/// The exception an error handler threw at a missing property's warning
+/// stays pending through its `--` (`EG(exception)`): the null decrement's
+/// warning reaches no handler and is not displayed or recorded, and the
+/// next error after the op reaches the handler again. Expected output from
+/// /usr/bin/php8.5.
+#[test]
+fn decrement_of_a_missing_property_with_a_throwing_handler() {
+    let src = r#"<?php
+function thrower($no, $msg) { echo "handler: $msg\n"; throw new Exception($msg); }
+set_error_handler('thrower');
+$o = new stdClass;
+try { --$o->a; } catch (Exception $e) { echo get_class($e), ": ", $e->getMessage(), " / ", var_export($e->getPrevious(), true), "\n"; }
+try { $r = $o->b--; echo "not reached\n"; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+try { $o->c--; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+var_dump($o, isset($r), error_get_last());
+echo "after: ";
+try { $x = null; $x--; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+"#;
+    let expected = r#"handler: Undefined property: stdClass::$a
+Exception: Undefined property: stdClass::$a / NULL
+handler: Undefined property: stdClass::$b
+Undefined property: stdClass::$b
+handler: Undefined property: stdClass::$c
+Undefined property: stdClass::$c
+object(stdClass)#1 (3) {
+  ["a"]=>
+  NULL
+  ["b"]=>
+  NULL
+  ["c"]=>
+  NULL
+}
+bool(false)
+NULL
+after: handler: Decrement on type null has no effect, this will change in the next major version of PHP
+Decrement on type null has no effect, this will change in the next major version of PHP
+"#;
+    assert_eq!(run(src), expected);
+}
+
 /// `zend_fetch_dimension_address` (FETCH_DIM_W, _RW, _UNSET) makes an
 /// array of a referenced `false` silently; `ZEND_ASSIGN_DIM` and
 /// `ZEND_ASSIGN_DIM_OP` raise the deprecation. `ZEND_ASSIGN_DIM_OP` does not

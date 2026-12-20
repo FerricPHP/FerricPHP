@@ -3435,9 +3435,24 @@ unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
         if T1 == IS_VAR {
             free_var_ptr(op1);
         }
-        let v = r?;
+        // The exception the error handler threw at the missing property's
+        // warning: the increment went on (the property is written), and
+        // the opcode throws it now, or chains it under one thrown since.
+        let held = crate::place::take_rw_throw(vm);
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => {
+                if let (Some(Throw::Exception(prev)), Throw::Exception(n)) = (&held, &e) {
+                    crate::exceptions::chain_previous(n, prev);
+                }
+                return Err(e);
+            }
+        };
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        if let Some(t) = held {
+            return Err(t);
         }
         poll_destructors(vm)?;
         next(opline)
