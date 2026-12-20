@@ -3971,43 +3971,65 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
             };
             free_op::<T2>(dp);
             let by_ref_data = T3 == IS_CV && (*vp).is_reference();
-            if undef_dim && held.is_none() && !by_ref_data {
-                pending_dim = Some(cv_name(ex, (*opline).op2));
-            } else if undef_dim {
-                zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
-            }
-            let d = match (&held, d.kind()) {
-                // `zend_check_string_offset`'s casts, warned about here.
-                (
-                    Some(_),
-                    php_runtime::Kind::Null
-                    | php_runtime::Kind::Bool(_)
-                    | php_runtime::Kind::Float(_),
-                ) => {
-                    let off = match d.kind() {
-                        php_runtime::Kind::Float(f) => {
-                            php_runtime::convert::dval_to_lval_silent(*f)
-                        }
-                        php_runtime::Kind::Bool(true) => 1,
-                        _ => 0,
-                    };
-                    vm.error(crate::errors::level::WARNING, "String offset cast occurred")?;
-                    Value::Int(off)
+            // C separates the string first (`zend_string_init` unless the
+            // variable alone holds it), so its own copy is what a
+            // handler's assignment to the variable releases, even one of
+            // an equal string. A short string here is its handle, with no
+            // identity of its own: the variable's value is marked
+            // instead (`Z_EXTRA`, in `type_info`, which every assignment
+            // overwrites).
+            let mark = held.as_ref().map(|_| {
+                let t = zval_deref(c);
+                let orig = (*t).extra();
+                (*t).set_extra(STR_OFFSET_HELD);
+                orig
+            });
+            let warned = (|| -> VmResult<Value> {
+                if undef_dim && held.is_none() && !by_ref_data {
+                    pending_dim = Some(cv_name(ex, (*opline).op2));
+                } else if undef_dim {
+                    zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
                 }
-                _ => d,
-            };
-            if let Some(s) = &held {
-                let still =
-                    matches!((*c).deref().kind(), php_runtime::Kind::Str(c) if ZStr::ptr_eq(c, s));
+                Ok(match (&held, d.kind()) {
+                    // `zend_check_string_offset`'s casts, warned about here.
+                    (
+                        Some(_),
+                        php_runtime::Kind::Null
+                        | php_runtime::Kind::Bool(_)
+                        | php_runtime::Kind::Float(_),
+                    ) => {
+                        let off = match d.kind() {
+                            php_runtime::Kind::Float(f) => {
+                                php_runtime::convert::dval_to_lval_silent(*f)
+                            }
+                            php_runtime::Kind::Bool(true) => 1,
+                            _ => 0,
+                        };
+                        vm.error(crate::errors::level::WARNING, "String offset cast occurred")?;
+                        Value::Int(off)
+                    }
+                    _ => d,
+                })
+            })();
+            if let (Some(s), Some(orig)) = (&held, mark) {
+                let t = zval_deref(c);
+                let still = (*t).extra() == STR_OFFSET_HELD
+                    && matches!((*t).kind(), php_runtime::Kind::Str(c) if ZStr::ptr_eq(c, s));
+                if still {
+                    (*t).set_extra(orig);
+                }
+                // (`GC_DELREF(s) == 0`: the result `null`, before the
+                // exception's return.)
                 if !still {
                     if (*opline).result_type != IS_UNUSED {
                         ptr::write(ex_var(ex, (*opline).result), Value::Null);
                     }
                     drop(value);
+                    warned?;
                     return Ok(Flow::Next(opline.add(2)));
                 }
             }
-            crate::place::RSeg::Dim(d)
+            crate::place::RSeg::Dim(warned?)
         };
         drop(held);
         let pending_value =
@@ -4061,6 +4083,11 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         Ok(Flow::Next(opline.add(2)))
     }
 }
+
+/// `Z_EXTRA` of a string container's value while `ZEND_ASSIGN_DIM` holds
+/// it across the offset's warnings ([`zend_assign_dim_to`]): an assignment
+/// to the variable in a handler replaces it.
+const STR_OFFSET_HELD: u16 = 0x8000;
 
 /// Whether the offset of a write to a dimension of container `c` is the
 /// container itself (`$a[$a]`: the same compiled variable, or a reference
