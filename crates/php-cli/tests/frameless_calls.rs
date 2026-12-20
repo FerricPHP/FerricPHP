@@ -674,3 +674,111 @@ string(38) "Using $this when not in object context"
 "#;
     assert_eq!(run(src), expected);
 }
+
+/// The calls of `source`'s main script as `opcache.opt_debug_level=0x10000`
+/// dumps them (written to a new file), before the optimizer: one line per `echo ..., "\n";`
+/// statement, `name/n` for a `ZEND_FRAMELESS_ICALL_n` and `name:DO_*` for
+/// a call through a frame (`$dynamic` for `ZEND_INIT_DYNAMIC_CALL`).
+fn call_shapes(source: &str) -> String {
+    let path = std::env::temp_dir().join(format!("phprust-call-shapes-{}.php", std::process::id()));
+    std::fs::write(&path, source).expect("write the script");
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=1G", "-d", "opcache.enable_cli=1"])
+        .args(["-d", "opcache.opt_debug_level=0x10000"])
+        // A file younger than this many seconds is not cached, so not
+        // optimized, nor dumped.
+        .args(["-d", "opcache.file_update_protection=0"])
+        .arg(&path)
+        .output()
+        .expect("run the CLI");
+    let _ = std::fs::remove_file(&path);
+    let dump = String::from_utf8_lossy(&out.stderr);
+    let (mut lines, mut calls, mut callee) = (Vec::new(), Vec::new(), String::new());
+    let mut main = false;
+    for line in dump.lines() {
+        if line == "$_main:" {
+            main = true;
+            continue;
+        }
+        if !main {
+            continue;
+        }
+        if line.ends_with(':') && !line.starts_with(' ') {
+            break;
+        }
+        let Some(op) = line
+            .get(..4)
+            .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|_| line.get(5..))
+        else {
+            continue;
+        };
+        let op = op.split_once(" = ").map_or(op, |(_, op)| op);
+        let (opcode, operands) = op.split_once(' ').unwrap_or((op, ""));
+        let literal = || operands.split('"').nth(1).unwrap_or_default().to_string();
+        if let Some(f) = opcode.strip_prefix("FRAMELESS_ICALL_") {
+            let (n, name) = f.split_once('(').expect("FRAMELESS_ICALL_n(name)");
+            calls.push(format!("{}/{n}", name.trim_end_matches(')')));
+        } else if opcode.starts_with("INIT_") && opcode.contains("FCALL") {
+            callee = literal();
+        } else if opcode == "INIT_DYNAMIC_CALL" {
+            callee = "$dynamic".to_string();
+        } else if opcode == "NEW" {
+            callee = "new".to_string();
+        } else if opcode.starts_with("DO_") {
+            calls.push(format!("{callee}:{opcode}"));
+        } else if opcode == "ECHO" && operands == "string(\"\\n\")" {
+            lines.push(calls.join(" "));
+            calls.clear();
+        }
+    }
+    lines.join("\n")
+}
+
+/// Which calls run without a frame of their own: those `zend_compile_call`
+/// compiles into `ZEND_FRAMELESS_ICALL_n` (`zend_compile_frameless_icall`),
+/// every call of a function with a frameless form by its name with as many
+/// positional arguments as that form takes, whatever the arguments are (the
+/// handler converts them and raises their errors itself, with the
+/// function's frame in traces, as php-vm's frameless tests check). A third
+/// `max()` argument, a dynamic call and
+/// named arguments go through a frame, as do functions with no frameless
+/// form. Expected: `/usr/bin/php8.5`'s dump, but for `strtolower()`, which
+/// php-src master made frameless (`ZEND_FRAMELESS_FUNCTION(strtolower, 1)`).
+#[test]
+fn only_frameless_forms_skip_the_frame() {
+    let src = r#"<?php
+echo strpos("abc", "b"), strpos("abc", "b", 1), strpos("abc", "b", 3), strpos("abc", "b", 4), strpos("abc", "b", -3), strpos("abc", "b", -4), strpos("abc", "b", "1"), "\n";
+echo trim("a"), trim("a", "xy"), trim("a", "x"), trim("a", ""), trim("a", "a..z"), trim("a", 1), "\n";
+echo dirname("/a"), dirname("/a", 1), dirname("/a", 2), dirname("/a", 0), dirname("/a", "2"), "\n";
+$o = new stdClass; $one = [1]; $obj = [$o]; $nested = [[1], "b"]; $long = [];
+for ($i = 0; $i < 40; $i++) { $long[] = $i; }
+echo in_array(1, $one), in_array(1, $obj), in_array(1, $obj, true), in_array($o, $one), in_array(1, $one, false), in_array("a", $nested), in_array(1, $long), in_array(1, $long, true), in_array(1, $one, 1), "\n";
+echo str_replace("a", "b", "xax"), str_replace("a", "bb", "xax"), str_replace(["a"], "b", "x"), str_replace("a", "b", ["x"]), "\n";
+echo strtr("abc", "a", "b"), strtr("abc", ["a" => "b"]), strtr("abc", "a", null), "\n";
+echo max(1, 2), max(1, "x"), max(1, $one), max(1, 2, 3), "\n";
+echo strtolower("A"), strtolower(1), is_numeric("1"), is_numeric($one), "\n";
+$c = 65; $s = "A"; $e = "";
+echo chr($c), chr(256 + $c), ord($s), ord($e), "\n";
+function f($h) { return strpos($h, "b") . strpos($h, "b", 9); }
+echo f("abc"), "\n";
+$f = 'strpos';
+echo $f("abc", "b"), "\n";
+echo strpos(haystack: "abc", needle: "b"), "\n";
+"#;
+    assert_eq!(
+        call_shapes(src),
+        "strpos/2 strpos/3 strpos/3 strpos/3 strpos/3 strpos/3 strpos/3
+trim/1 trim/2 trim/2 trim/2 trim/2 trim/2
+dirname/1 dirname/2 dirname/2 dirname/2 dirname/2
+new:DO_FCALL in_array/2 in_array/2 in_array/3 in_array/2 in_array/3 in_array/2 in_array/2 in_array/3 in_array/3
+str_replace/3 str_replace/3 str_replace/3 str_replace/3
+strtr/3 strtr/2 strtr/3
+max/2 max/2 max/2 max:DO_ICALL
+strtolower/1 strtolower/1 is_numeric/1 is_numeric/1
+chr:DO_ICALL chr:DO_ICALL ord:DO_ICALL ord:DO_ICALL
+f:DO_UCALL
+$dynamic:DO_FCALL
+strpos:DO_ICALL"
+    );
+}
