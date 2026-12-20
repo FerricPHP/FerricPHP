@@ -4004,11 +4004,12 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
             crate::place::RSeg::Dim(d)
         };
         drop(held);
-        let pending_value = if undef_data && T2 != IS_UNUSED {
-            Some(cv_name(ex, (*data).op1))
-        } else {
-            None
-        };
+        let pending_value =
+            if undef_data && (T2 != IS_UNUSED || (*zval_deref(c)).ty() == ty::OBJECT) {
+                Some(cv_name(ex, (*data).op1))
+            } else {
+                None
+            };
         let slot = c;
         if T1 == IS_CV && (*slot).is_undef() {
             ptr::write(slot, Value::Null);
@@ -4139,7 +4140,7 @@ unsafe fn dim_of_its_container(vm: &mut Vm, c: *mut Value) -> VmResult<bool> {
 /// the warning's handler released it, nothing is assigned
 /// (`assign_dim_error`), else `null` is appended, also when the handler
 /// threw (the exception then pending). `None` leaves the op to the write
-/// walk: an object reads the value first (warned about here); a string
+/// walk: an object's reads the value before its handlers run; a string
 /// or scalar container, or a typed reference that cannot hold an array,
 /// throws without reading it.
 #[cold]
@@ -4201,10 +4202,9 @@ unsafe fn assign_dim_append_undef(
                     }
                 }
             }
-            php_runtime::Kind::Object(_) => {
-                zval_undefined_cv(vm, ex, opline, (*data).op1)?;
-                return Ok(None);
-            }
+            // (An object's value read by the write walk, which goes on
+            // with `null` when the warning's handler throws: a native
+            // `write_dimension` still appends.)
             _ => return Ok(None),
         }
         let target = zval_deref(c);
