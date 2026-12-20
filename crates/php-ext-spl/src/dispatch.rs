@@ -11,7 +11,7 @@ use php_spl::classes::{ClassDef, ClassKind, MethodDef, MethodFlags};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, VmResult};
 use php_vm::func::Func;
 use php_vm::{Throw, Vm};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::BitOr;
 use std::rc::Rc;
@@ -37,6 +37,8 @@ type PtrMap<V> = HashMap<usize, V, rustc_hash::FxBuildHasher>;
 thread_local! {
     /// Native method handlers, keyed by the address of their `Builtin`.
     static METHODS: RefCell<PtrMap<Target>> = RefCell::new(PtrMap::default());
+    /// The entry of [`METHODS`] found last: `(key, target)`.
+    static LAST_METHOD: Cell<(usize, Option<Target>)> = const { Cell::new((0, None)) };
 }
 
 /// The SPL class table, indexed once per process: the stub signature of
@@ -630,12 +632,25 @@ fn quick_read(t: Target, a: &Args) -> Option<Value> {
 }
 
 fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(f) = a.func.clone() else {
+    let Some(key) = a.func.as_ref().map(|f| Rc::as_ptr(f) as usize) else {
         return Err(vm.throw("Error", "SPL method called without a function"));
     };
     check_stack(vm)?;
-    let key = Rc::as_ptr(&f) as usize;
-    let Some(t) = METHODS.with(|m| m.borrow().get(&key).copied()).or_else(|| {
+    // The method called last (a loop calls one method again and again),
+    // then the table; both keyed by the builtin's address, which stays
+    // the method's for the process.
+    let last = LAST_METHOD.with(Cell::get);
+    let found = if last.0 == key && key != 0 {
+        last.1
+    } else {
+        let t = METHODS.with(|m| m.borrow().get(&key).copied());
+        if t.is_some() {
+            LAST_METHOD.with(|c| c.set((key, t)));
+        }
+        t
+    };
+    let Some(t) = found.or_else(|| {
+        let f = a.func.clone()?;
         let t = resolve_target(vm, a, &f)?;
         // A per-process cache (C resolves the handler when the class is
         // registered): not the request's memory.
@@ -648,7 +663,13 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }) else {
         return Err(vm.throw(
             "Error",
-            &format!("Unknown SPL method {}()", f.name.to_string_lossy()),
+            &format!(
+                "Unknown SPL method {}()",
+                a.func
+                    .as_ref()
+                    .map(|f| f.name.to_string_lossy())
+                    .unwrap_or_default()
+            ),
         ));
     };
     if t.deprecated {
