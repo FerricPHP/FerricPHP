@@ -21383,19 +21383,22 @@ impl<const T2: u8, const T3: u8> OpBody for AssignDimOpFast<T2, T3> {
             let c = zval_deref(ex_var(ex, (*opline).op1));
             if (*c).ty() == ty::ARRAY {
                 let dp = operand::<T2>(ex, opline, (*opline).op2);
-                let key = match (*dp).kind() {
-                    php_runtime::Kind::Int(k) => Some(php_runtime::ArrayKey::Int(*k)),
-                    // (A temporary string key would need its release.)
-                    php_runtime::Kind::Str(k) if T2 != IS_TMP_VAR => {
-                        Some(php_runtime::ArrayKey::from_zstr(k))
-                    }
-                    _ => None,
-                };
-                if let Some(key) = key {
+                let int_key = (*dp).ty() == ty::LONG;
+                // (A temporary string key would need its release.)
+                if int_key || ((*dp).ty() == ty::STRING && T2 != IS_TMP_VAR) {
                     let data = opline.add(1);
                     let vp = operand::<T3>(ex, data, (*data).op1);
                     if let Some(t) = (*c).as_array_mut() {
-                        if let Some(slot) = t.get_mut(&key) {
+                        let slot = if int_key {
+                            t.get_int_mut(ptr::read(dp.cast::<i64>()))
+                        } else if T2 == IS_CONST {
+                            // A literal key is never integer-like (the
+                            // compiler made those integers).
+                            t.get_str_mut(&*dp.cast::<ZStr>())
+                        } else {
+                            t.get_sym_mut(&*dp.cast::<ZStr>())
+                        };
+                        if let Some(slot) = slot {
                             let cur = std::ptr::from_mut(slot).cast::<Value>();
                             let v = if (*cur).ty() == ty::STRING {
                                 // `.=`: out of line, fallible.
