@@ -1396,7 +1396,12 @@ fn sort_method(
                         "{func}(): Argument #2 ($callback) must be a valid callback, {reason}"
                     )));
                 }
-                user_sort(host, &r, &cb, func == "uksort")
+                // `spl_array_method`: the function itself is called
+                // (`zend_call_function`), its frame between the method's
+                // and the callback's in a backtrace.
+                let f = Value::Str(php_runtime::ZStr::from(func));
+                host.call_callable(&f, &[Value::Reference(r.clone()), cb])
+                    .map(drop)
             }
         }
     })();
@@ -1409,20 +1414,6 @@ fn sort_method(
     }
     res?;
     Ok(Value::Bool(true))
-}
-
-fn user_sort<'h>(
-    host: &mut (dyn SplHost + 'h),
-    r: &PhpRef,
-    cb: &Value,
-    by_key: bool,
-) -> RtResult<()> {
-    let mut call = |h: &mut (dyn SplHost + 'h), a: &[Value]| h.call_callable(cb, a);
-    if by_key {
-        php_stdarr::sort::uksort::<dyn SplHost + 'h>(host, r, &mut call)
-    } else {
-        php_stdarr::sort::uasort::<dyn SplHost + 'h>(host, r, &mut call)
-    }
 }
 
 fn unserialize(
