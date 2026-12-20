@@ -252,6 +252,10 @@ pub struct ZendCompile {
     /// The next call compiles for `BP_VAR_FUNC_ARG` (an argument of an
     /// unknown callee): its result stays a `VAR`.
     func_arg: bool,
+    /// With [`Self::func_arg`]: the call is an argument sent to a callee
+    /// unknown at compile time (`BP_VAR_FUNC_ARG` proper), not compiled for
+    /// writing (`BP_VAR_W`), so it may take a frameless form.
+    send_arg: bool,
     /// Whether a class of this lower-case name is declared (bound early,
     /// at compile time, as `zend_try_early_bind` binds a top-level class:
     /// its statement then compiles to nothing).
@@ -322,9 +326,13 @@ pub struct ZendCompile {
     /// (`f(...)`, `ZEND_AST_CALLABLE_CONVERT`): the function itself, with
     /// no special compile ([`Self::compile_callable_convert`]).
     fcc: bool,
-    /// The call about to be compiled is compiled for `BP_VAR_FUNC_ARG`, not
-    /// read: it has no frameless form (`find_frameless_function_info`).
+    /// The call about to be compiled is compiled for `BP_VAR_FUNC_ARG` or
+    /// `BP_VAR_W`, not read: its result is a `VAR`.
     call_fa: bool,
+    /// With [`Self::call_fa`]: for `BP_VAR_FUNC_ARG` (an argument of an
+    /// unknown callee), where a frameless form is still taken; for writing
+    /// (`$x = &min(...)`) it is not.
+    call_send: bool,
     /// `CG(context).in_jmp_frameless_branch`: the arguments of a call with a
     /// `ZEND_JMP_FRAMELESS` branch are being compiled (no branch nests).
     in_jmp_frameless_branch: bool,
@@ -1837,6 +1845,7 @@ impl ZendCompile {
     fn compile_pipe(&mut self, left: &Expr, right: &Expr, span: php_parser::ast::Span) -> R<Znode> {
         use php_parser::ast::{Arg, ArgKind, ArgList, Callee};
         let fa = std::mem::take(&mut self.func_arg);
+        let send = std::mem::take(&mut self.send_arg);
         let operand = match self.compile_expr(left)? {
             n @ (Znode::Cv(_) | Znode::Var(_)) => {
                 self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1
@@ -1864,6 +1873,7 @@ impl ZendCompile {
             )
         };
         self.func_arg = fa;
+        self.send_arg = send;
         self.compile_expr(&call)
     }
 
@@ -2399,6 +2409,7 @@ impl ZendCompile {
                 args,
             } => {
                 let fa = std::mem::take(&mut self.func_arg);
+                self.send_arg = false;
                 let php_parser::ast::ClassRef::Name(n) = &**class else {
                     // `parent::$prop::get()` in a hook.
                     if let Some((prop, set)) = parent_hook_call_of(class, &m.name) {
@@ -2419,6 +2430,7 @@ impl ZendCompile {
                 nullsafe,
             } => {
                 let fa = std::mem::take(&mut self.func_arg);
+                self.send_arg = false;
                 let r = self.compile_method_call(object, name, args, *nullsafe)?;
                 Ok(self.call_result_for(r, fa))
             }
@@ -2428,6 +2440,7 @@ impl ZendCompile {
                 args,
             } => {
                 let fa = std::mem::take(&mut self.func_arg);
+                self.send_arg = false;
                 let r = self.compile_static_call_dynamic_name(class, m, args, e.span.line)?;
                 Ok(self.call_result_for(r, fa))
             }
@@ -2917,10 +2930,13 @@ impl ZendCompile {
                             ExprKind::Call { .. }
                             | ExprKind::MethodCall { .. }
                             | ExprKind::StaticCall { .. } => {
-                                // The call's result a `VAR` (`BP_VAR_W`).
+                                // The call's result a `VAR` (`BP_VAR_W`), a frameless call's a
+                                // `TMP` (C takes the frameless form here, unlike for `=&`).
                                 self.func_arg = true;
+                                self.send_arg = true;
                                 let r = self.compile_expr(v);
                                 self.func_arg = false;
+                                self.send_arg = false;
                                 returns_function = true;
                                 r?
                             }
@@ -2976,7 +2992,9 @@ impl ZendCompile {
             }
             ExprKind::Call { callee, args } => {
                 let fa = std::mem::take(&mut self.func_arg);
+                let send = std::mem::take(&mut self.send_arg);
                 self.call_fa = fa;
+                self.call_send = fa && send;
                 let r = self.compile_call(callee, args)?;
                 Ok(self.call_result_for(r, fa))
             }
@@ -3069,6 +3087,7 @@ impl ZendCompile {
     ) -> R<Znode> {
         use php_parser::ast::Callee;
         let fa = std::mem::take(&mut self.call_fa);
+        let send = std::mem::take(&mut self.call_send);
         // A first-class callable's callee, or a partial application (C's
         // `is_callable_convert`, its arguments `ZEND_AST_CALLABLE_CONVERT`):
         // the function itself, never `assert()`'s or a special function's
@@ -3123,7 +3142,7 @@ impl ZendCompile {
             let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
             // (No frameless branch for a first-class callable or a partial
             // application.)
-            return self.compile_ns_call(&resolved, lc, short, args, fa || cc);
+            return self.compile_ns_call(&resolved, lc, short, args, cc || (fa && !send), fa);
         }
         let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
         let num_args = args.args.len() as u32;
@@ -3182,6 +3201,7 @@ impl ZendCompile {
         };
         let Some(finalized) = finalized else {
             self.call_fa = fa;
+            self.call_send = send;
             self.fcc = fcc;
             return self.compile_internal_call(&resolved, lc, args);
         };
@@ -3574,6 +3594,7 @@ impl ZendCompile {
     ) -> R<Znode> {
         use php_parser::ast::ArgKind;
         let fa = std::mem::take(&mut self.call_fa);
+        let send = std::mem::take(&mut self.call_send);
         // A first-class callable's callee, or a partial application: the
         // function itself, never its special compile
         // (`!is_callable_convert`).
@@ -3693,8 +3714,10 @@ impl ZendCompile {
             }
         }
         // `find_frameless_function_info`: the first arity that takes the
-        // arguments, for a call whose result is read.
-        if let Some(offset) = (!named && !fa && !cc)
+        // arguments, for a call that is read or sent to a callee unknown at
+        // compile time (its result then sent as a value); not for one
+        // compiled for writing (`$x = &min(...)`).
+        if let Some(offset) = (!named && !cc && (!fa || send))
             .then_some(())
             .and_then(|()| frameless_offset(lc.as_bytes(), &info, num_args))
         {
@@ -7408,6 +7431,7 @@ impl ZendCompile {
         lc: ZStr,
         short: Vec<u8>,
         args: &php_parser::ast::ArgList,
+        cc: bool,
         fa: bool,
     ) -> R<Znode> {
         use php_parser::ast::ArgKind;
@@ -7415,7 +7439,7 @@ impl ZendCompile {
             .args
             .iter()
             .all(|a| matches!(a.kind, ArgKind::Positional(_)));
-        let flf = if plain && !fa && !self.in_jmp_frameless_branch {
+        let flf = if plain && !cc && !self.in_jmp_frameless_branch {
             self.internal
                 .as_ref()
                 .and_then(|f| (f.0)(&short))
@@ -7452,7 +7476,22 @@ impl ZendCompile {
             let slot = self.alloc_cache_slot();
             self.ops[jmp_fl].extended_value = slot;
             self.update_jump_target_to_next(jmp_end);
-            Ok(r)
+            if !fa {
+                return Ok(r);
+            }
+            // `BP_VAR_FUNC_ARG`: the namespaced call's result is a `VAR`, and
+            // the frameless call writes the same one (`SET_NODE(flf_icall->result,
+            // result)`), so both branches send it as a variable.
+            for o in &mut self.ops[jmp_fl..] {
+                if o.result == t
+                    && o.result_type == IS_TMP_VAR
+                    && (o.opcode == op::DO_FCALL_BY_NAME
+                        || (op::FRAMELESS_ICALL_0..=op::FRAMELESS_ICALL_3).contains(&o.opcode))
+                {
+                    o.result_type = crate::zend_op::IS_VAR;
+                }
+            }
+            Ok(Znode::Var(t))
         })();
         self.in_jmp_frameless_branch = false;
         r
@@ -8900,10 +8939,13 @@ impl ZendCompile {
                             }
                         }
                         _ if is_call(e) => {
-                            // The call's result a `VAR` (`BP_VAR_W`).
+                            // The call's result a `VAR` (`BP_VAR_W`), a frameless call's a
+                            // `TMP` (C takes the frameless form here, unlike for `=&`).
                             self.func_arg = true;
+                            self.send_arg = true;
                             let r = self.compile_expr(e);
                             self.func_arg = false;
+                            self.send_arg = false;
                             (r?, ZEND_RETURNS_FUNCTION)
                         }
                         _ => (self.compile_expr(e)?, ZEND_RETURNS_VALUE),
@@ -10950,8 +10992,11 @@ impl ZendCompile {
                 | ExprKind::StaticCall { .. }
                 | ExprKind::Pipe { .. }
         );
-        let n = self.compile_expr(e)?;
+        self.send_arg = self.func_arg;
+        let n = self.compile_expr(e);
         self.func_arg = false;
+        self.send_arg = false;
+        let n = n?;
         let opcode = match n {
             Znode::Cv(_) => op::SEND_VAR_EX,
             Znode::Var(_) => op::SEND_VAR_NO_REF_EX,

@@ -329,9 +329,9 @@ fn reserve_nested(n: u64, each: u64) -> bool {
 }
 
 fn min(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value> {
-    // Two arguments (`ZEND_FRAMELESS_ICALL_2`'s form) are compared in
-    // place, without collecting them into a vector.
-    let r = if a.values.len() == 2 {
+    // `ZEND_FRAMELESS_ICALL_2`'s form compares its two arguments in place
+    // (ties give the second); every other call keeps the first of equal values.
+    let r = if a.values.len() == 2 && vm.in_frameless_icall(a) {
         sa::basic::min2(vm, &a.at_ref(0), &a.at_ref(1))
     } else {
         sa::basic::min(vm, &rest(a, 0))
@@ -340,9 +340,9 @@ fn min(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value> {
 }
 
 fn max(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value> {
-    // Two arguments (`ZEND_FRAMELESS_ICALL_2`'s form) are compared in
-    // place, without collecting them into a vector.
-    let r = if a.values.len() == 2 {
+    // `ZEND_FRAMELESS_ICALL_2`'s form compares its two arguments in place
+    // (ties give the second); every other call keeps the first of equal values.
+    let r = if a.values.len() == 2 && vm.in_frameless_icall(a) {
         sa::basic::max2(vm, &a.at_ref(0), &a.at_ref(1))
     } else {
         sa::basic::max(vm, &rest(a, 0))
