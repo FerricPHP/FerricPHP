@@ -824,8 +824,31 @@ pub fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Int(rt(vm, r)?))
 }
 
+/// `compact()` whose every argument is a string naming a variable the
+/// caller has set: each value read straight from its slot. `None` for
+/// anything else (an array, a non-string, an unset name, `$this`), which
+/// the general way handles from the start: up to here nothing was
+/// observable.
+fn compact_defined(vm: &mut Vm, args: &[Value]) -> Option<Value> {
+    use php_vm::zend_execute::ZendCallerVar;
+    let mut out = php_runtime::HashTable::with_capacity_mixed(args.len());
+    for v in args {
+        let Kind::Str(name) = v.kind() else {
+            return None;
+        };
+        let Some(ZendCallerVar::Defined(val)) = vm.zend_caller_var_zstr(name) else {
+            return None;
+        };
+        out.insert_str_raw(name.clone(), val.deref());
+    }
+    Some(Value::Array(ZArray::from_table(out)))
+}
+
 pub fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     forbid_dynamic_call(vm, a)?;
+    if let Some(out) = compact_defined(vm, &a.values) {
+        return Ok(out);
+    }
     let vals = rest(a, 0);
     for v in vals.iter().filter(|v| stack::may_nest(v)) {
         stack::check_depth(vm, |cap| stack::nesting_depth(v, cap))?;

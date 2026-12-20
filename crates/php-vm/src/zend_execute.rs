@@ -16215,6 +16215,14 @@ unsafe fn zend_icall_fast_eval(
                 Vm::free_icall_slots(slots, 1);
                 return Some(icall_finish(vm, res));
             }
+        } else if n == 2 && b.fast_eval_id() == crate::call::fe::FLOAT_BASE + crate::call::ff::ROUND
+        {
+            if let Some(res) =
+                crate::call::round_places_eval(&*zval_deref(slots), &*zval_deref(slots.add(1)))
+            {
+                Vm::free_icall_slots(slots, 2);
+                return Some(icall_finish(vm, res));
+            }
         }
         vm.zend_icall_direct_ex(b, slots, n, false)
     }
@@ -18851,6 +18859,22 @@ impl Vm {
         // SAFETY: the caller's live frame; the slot read at once.
         unsafe {
             Some(match self.zend_frame_var_slot(ex, name, false) {
+                None => ZendCallerVar::Missing,
+                Some(p) if (*p).is_undef() => ZendCallerVar::Undefined,
+                Some(p) => ZendCallerVar::Defined((*p).clone()),
+            })
+        }
+    }
+
+    /// [`Self::zend_caller_var`] of a name as a [`ZStr`]: its cached hash,
+    /// not one made from the bytes.
+    pub fn zend_caller_var_zstr(&mut self, name: &ZStr) -> Option<ZendCallerVar> {
+        let ex = self.zend_caller_user_frame()?;
+        // SAFETY: the caller's live frame; the slot read at once.
+        unsafe {
+            let t = function_symbol_table(ex);
+            let ht = if t.is_null() { &self.globals } else { &*t };
+            Some(match ht.symtab_find_slot(name) {
                 None => ZendCallerVar::Missing,
                 Some(p) if (*p).is_undef() => ZendCallerVar::Undefined,
                 Some(p) => ZendCallerVar::Defined((*p).clone()),

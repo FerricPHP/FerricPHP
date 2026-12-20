@@ -2722,6 +2722,22 @@ pub(crate) fn float_fn_id(name: &[u8]) -> Option<u8> {
     })
 }
 
+/// `round($num, $precision)` of an int or float `$num` and an int
+/// `$precision` (half up, as `math::round_long` / `_php_math_round`);
+/// `None` for any other argument, which takes the function's own way.
+#[inline]
+pub(crate) fn round_places_eval(num: &Value, places: &Value) -> Option<Value> {
+    use php_support::fmt::{php_round, RoundingMode};
+    let places = php_stdstr::math::round_places(places.as_int()?);
+    #[allow(clippy::cast_precision_loss)]
+    Some(Value::Float(match num.kind() {
+        Kind::Float(x) => php_round(*x, places, RoundingMode::HalfUp),
+        Kind::Int(i) => php_stdstr::math::round_long(*i, places)
+            .unwrap_or_else(|| php_round(*i as f64, places, RoundingMode::HalfUp)),
+        _ => return None,
+    }))
+}
+
 /// [`float_builtin_eval`] of the function with id `id` ([`ff`]); `None`
 /// for an id that names none and for an argument that is neither an int
 /// nor a float.

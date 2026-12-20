@@ -3,7 +3,9 @@
 //! Builtin functions that take a short way for common arguments:
 //! `min()`/`max()` of three or more values compared where they are (no
 //! copy; references take the general way), and the frameless loose
-//! `in_array()` over arrays holding nulls, booleans, arrays and floats.
+//! `in_array()` over arrays holding nulls, booleans, arrays and floats,
+//! `compact()` of set variables named by strings, and `round()` with an
+//! int precision.
 //! Loops repeat the calls so the JIT's rounds run them too.
 //! Expected output: PHP 8.5.
 
@@ -125,6 +127,168 @@ $t = 0; for ($i = 0; $i < 3000; $i++) { foreach ($needles as $n) { $t += in_arra
 9223372036854775807 0001000000000001
 9007199254740993 0001000000100001
 int(27000)
+"#####
+    );
+}
+
+#[test]
+fn compact_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f($x) {
+    $a = 1; $b = "two"; $c = [3]; $r = &$a; $n = null;
+    var_dump(compact('a', 'b', 'c', 'n'));
+    var_dump(compact('a', 'a', 'r'));
+    var_dump(compact('a', 'missing', 'b'));
+    var_dump(compact(['a', ['b']], 'x'));
+    var_dump(compact('this'));
+    $r = 5;
+    $arr = compact('a'); $a = 9; var_dump($arr);
+    try { compact(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+    ${'1'} = 'one'; var_dump(compact('1'));
+}
+f(42);
+class K { public $p = 1; function m() { $q = 2; var_dump(compact('q', 'this')); } }
+(new K)->m();
+$g = 'glob'; var_dump(compact('g'));
+function g() { $t = 0; for ($i = 0; $i < 3000; $i++) { $p = $i; $q = 'q'; $t += count(compact('p', 'q')); $u = compact('p'); $t += $u['p'] === $i ? 1 : 0; } var_dump($t); }
+g();
+"#####),
+        r#####"array(4) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  string(3) "two"
+  ["c"]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+  ["n"]=>
+  NULL
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["r"]=>
+  int(1)
+}
+
+Warning: compact(): Undefined variable $missing in Standard input code on line 6
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  string(3) "two"
+}
+array(3) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  string(3) "two"
+  ["x"]=>
+  int(42)
+}
+array(0) {
+}
+array(1) {
+  ["a"]=>
+  int(5)
+}
+compact() expects at least 1 argument, 0 given
+array(1) {
+  ["1"]=>
+  string(3) "one"
+}
+array(2) {
+  ["q"]=>
+  int(2)
+  ["this"]=>
+  object(K)#1 (1) {
+    ["p"]=>
+    int(1)
+  }
+}
+array(1) {
+  ["g"]=>
+  string(4) "glob"
+}
+int(9000)
+"#####
+    );
+}
+
+#[test]
+fn round_with_places_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f() {
+    $vals = [3.14159, -2.5, 2.5, 1.955, 5.045, 5.055, 0.285, -0.0, 1e15+0.5, 1e300, -1e-300, INF, -INF, NAN, 0, 7, -15, 1234567, PHP_INT_MAX, PHP_INT_MIN];
+    $places = [0, 1, 2, 3, -1, -2, -3, 15, 16, 400, -400, PHP_INT_MAX, PHP_INT_MIN];
+    foreach ($vals as $v) {
+        $row = [];
+        foreach ($places as $p) { $row[] = round($v, $p); }
+        echo json_encode($row, JSON_PRESERVE_ZERO_FRACTION|JSON_PARTIAL_OUTPUT_ON_ERROR), "\n";
+        var_dump(round($v, 2));
+    }
+    var_dump(round("3.14159", 2), round(2.5, "1"), round(true, 1), round(1.5, 1.0));
+    try { round(1.5, "x"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { round([], 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { round(1.5, null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+f();
+function h() { $t = 0.0; for ($i = 0; $i < 3000; $i++) { $t += round($i / 7, 2) + round($i, -1) + round(-$i * 0.005, 1); } var_dump($t); }
+h();
+"#####),
+        r#####"[3.0,3.1,3.14,3.142,0.0,0.0,0.0,3.14159,3.14159,3.14159,0.0,3.14159,0.0]
+float(3.14)
+[-3.0,-2.5,-2.5,-2.5,-0.0,-0.0,-0.0,-2.5,-2.5,-2.5,0.0,-2.5,0.0]
+float(-2.5)
+[3.0,2.5,2.5,2.5,0.0,0.0,0.0,2.5,2.5,2.5,0.0,2.5,0.0]
+float(2.5)
+[2.0,2.0,1.96,1.955,0.0,0.0,0.0,1.955,1.955,1.955,0.0,1.955,0.0]
+float(1.96)
+[5.0,5.0,5.05,5.045,10.0,0.0,0.0,5.045000000000001,5.045,5.045,0.0,5.045,0.0]
+float(5.05)
+[5.0,5.1,5.06,5.055,10.0,0.0,0.0,5.055000000000001,5.055,5.055,0.0,5.055,0.0]
+float(5.06)
+[0.0,0.3,0.29,0.285,0.0,0.0,0.0,0.285,0.285,0.285,0.0,0.285,0.0]
+float(0.29)
+[-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0]
+float(-0)
+[1000000000000001.0,1000000000000000.5,1000000000000000.5,1000000000000000.5,1000000000000000.0,1000000000000000.0,1000000000000000.0,1000000000000000.5,1000000000000000.5,1000000000000000.5,0.0,1000000000000000.5,0.0]
+float(1000000000000000.5)
+[1.0e+300,1.0e+300,1.0e+300,1.0e+300,1.0e+300,1.0e+300,1.0e+300,1.0e+300,1.0e+300,1.0e+300,0.0,1.0e+300,0.0]
+float(1.0E+300)
+[-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-1.0e-300,0.0,-1.0e-300,0.0]
+float(-0)
+[0,0,0,0,0,0,0,0,0,0,0,0,0]
+float(INF)
+[0,0,0,0,0,0,0,0,0,0,0,0,0]
+float(-INF)
+[0,0,0,0,0,0,0,0,0,0,0,0,0]
+float(NAN)
+[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+float(0)
+[7.0,7.0,7.0,7.0,10.0,0.0,0.0,7.0,7.0,7.0,0.0,7.0,0.0]
+float(7)
+[-15.0,-15.0,-15.0,-15.0,-20.0,-0.0,-0.0,-15.0,-15.0,-15.0,0.0,-15.0,0.0]
+float(-15)
+[1234567.0,1234567.0,1234567.0,1234567.0,1234570.0,1234600.0,1235000.0,1234567.0,1234567.0,1234567.0,0.0,1234567.0,0.0]
+float(1234567)
+[9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,9.223372036854776e+18,0.0,9.223372036854776e+18,0.0]
+float(9.223372036854776E+18)
+[-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,-9.223372036854776e+18,0.0,-9.223372036854776e+18,0.0]
+float(-9.223372036854776E+18)
+float(3.14)
+float(2.5)
+float(1)
+float(1.5)
+round(): Argument #2 ($precision) must be of type int, string given
+round(): Argument #1 ($num) must be of type int|float, array given
+
+Deprecated: round(): Passing null to parameter #2 ($precision) of type int is deprecated in Standard input code on line 14
+float(5120142.859999997)
 "#####
     );
 }
