@@ -2015,12 +2015,36 @@ impl Vm {
         o: &Obj,
         m: &Rc<Method>,
         b: &Rc<Builtin>,
-        mut args: Vec<Value>,
+        args: Vec<Value>,
     ) -> Result<VmResult<Value>, Vec<Value>> {
-        if self.observer.enabled
-            || m.is_static()
-            || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
-        {
+        if m.is_static() {
+            std::hint::cold_path();
+            return Err(args);
+        }
+        let called = Rc::clone(object::class_of(o));
+        self.call_builtin_method_framed(o, m.scope(), called, b, args, true)
+    }
+
+    /// The body of [`Vm::call_builtin_method_native`], shared with a call
+    /// of a builtin instance method from code on C's ops
+    /// (`zend_do_fcall_prepared`): the method of `scope` on `o`, called as
+    /// `called`, with the positional `args` (by value). `native` is a call
+    /// from native code (`zend_call_function`: interrupts serviced before
+    /// the call, and after a throw); a call from PHP code checks them after
+    /// the handler only, as `ZEND_DO_FCALL` does. `Err` gives the arguments
+    /// back, nothing changed.
+    #[inline(never)]
+    #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // the native call's names and steps
+    pub(crate) fn call_builtin_method_framed(
+        &mut self,
+        o: &Obj,
+        scope: Rc<Class>,
+        called: Rc<Class>,
+        b: &Rc<Builtin>,
+        mut args: Vec<Value>,
+        native: bool,
+    ) -> Result<VmResult<Value>, Vec<Value>> {
+        if self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
             std::hint::cold_path();
             return Err(args);
         }
@@ -2053,16 +2077,15 @@ impl Vm {
             return Err(args);
         }
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
-        if class != 0 {
-            let sent: Vec<Value> = args.to_vec();
-            if crate::special::frameless_args(class, &sent) {
-                std::hint::cold_path();
-                return Err(args);
-            }
+        if class != 0 && crate::special::frameless_args(class, &args) {
+            std::hint::cold_path();
+            return Err(args);
         }
         // `zend_call_function` services pending interrupts before the call.
-        if let Err(t) = self.check_interrupt() {
-            return Ok(Err(t));
+        if native {
+            if let Err(t) = self.check_interrupt() {
+                return Ok(Err(t));
+            }
         }
         if self.checked_callable.is_some() {
             self.checked_callable = None;
@@ -2081,16 +2104,14 @@ impl Vm {
             }
             set_opt(frame.this_mut(), Some(o.clone()));
             set_opt(frame.closure_mut(), None);
-            set_opt(frame.scope_mut(), Some(m.scope()));
-            set_opt(frame.called_mut(), Some(Rc::clone(object::class_of(o))));
+            set_opt(frame.scope_mut(), Some(scope));
+            set_opt(frame.called_mut(), Some(Rc::clone(&called)));
             set_opt(frame.magic_name_mut(), None);
             drop(frame.set_func(Some(Func::Builtin(Rc::clone(b)))));
             set_opt(frame.builtin_name_mut(), Some(b.name.clone()));
             frame.set_observer_hidden(false);
         }
-        if args.capacity() > 0 {
-            drop(args);
-        }
+        self.call_bufs.put_values(args);
         let given = hargs.values.len();
         hargs.passed.set_prefix_true(given);
         let upto = if variadic {
@@ -2109,7 +2130,7 @@ impl Vm {
             }
         }
         hargs.this = Some(o.clone());
-        hargs.called = Some(Rc::clone(object::class_of(o)));
+        hargs.called = Some(called);
         self.pending_call_dst = None;
         self.magic_call_name = None;
         hargs.func = Some(Rc::clone(b));
@@ -2145,7 +2166,7 @@ impl Vm {
         }
         self.pop_frames_to(live + 1);
         Ok(match r {
-            Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
+            Err(Throw::Exception(old)) if native => self.interrupt_after_throw(old),
             r => r,
         })
     }

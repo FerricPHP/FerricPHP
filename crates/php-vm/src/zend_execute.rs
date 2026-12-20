@@ -7970,6 +7970,49 @@ unsafe fn zend_do_fcall_prepared(
                         | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
                     != 0;
                 let internal = internal && !named_call;
+                // A builtin instance method with plain positional arguments
+                // its parameters take as they are: its frame and handler
+                // without the general protocol (`call_builtin_impl`'s
+                // argument vectors, coercion pass and pending-call moves).
+                if internal && !rec.trampoline {
+                    if let (crate::func::Func::Builtin(b), Some(o), Some(scope)) =
+                        (&pending.func, &pending.this, &pending.scope)
+                    {
+                        if pending.extra.is_none()
+                            && pending.closure.is_none()
+                            && !pending.is_ctor
+                            && !pending.dynamic
+                            && !pending.has_named
+                            && b.flags & crate::func::flags::STATIC == 0
+                            // Generators and fibers switch stacks inside the
+                            // handler: their arguments' release and a
+                            // destructor's throw after it are the general
+                            // protocol's.
+                            && !matches!(scope.name.as_bytes(), b"Generator" | b"Fiber")
+                        {
+                            let (b, o, scope) = (b.clone(), o.clone(), scope.clone());
+                            let called = pending
+                                .called
+                                .clone()
+                                .unwrap_or_else(|| std::rc::Rc::clone(crate::object::class_of(&o)));
+                            let mut sent = vm.call_bufs.take_values();
+                            for i in 0..n {
+                                sent.push(crate::func::copy_arg(&*ExecuteData::var_num(call, i)));
+                            }
+                            match vm.call_builtin_method_framed(&o, scope, called, &b, sent, false)
+                            {
+                                Ok(r) => {
+                                    vm.current_execute_data = ex;
+                                    break 'call r;
+                                }
+                                Err(mut sent) => {
+                                    sent.clear();
+                                    vm.call_bufs.put_values(sent);
+                                }
+                            }
+                        }
+                    }
+                }
                 let args: Vec<Value> = if named_call {
                     named_call_args(vm, call, &mut pending)
                 } else if internal {
