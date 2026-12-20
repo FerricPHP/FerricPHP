@@ -2503,7 +2503,8 @@ mod tests {
         assert!(size_of::<ObjectData>() <= 64);
         assert_eq!(align_of::<ObjectData>(), 8);
         assert_eq!(size_of::<Value>(), 16);
-        assert_eq!(size_of::<Slots>(), 24);
+        // The borrow flag and the slot count share a word with each other.
+        assert_eq!(size_of::<Slots>(), 16);
         assert_eq!(offset_of!(ObjectBlock<3>, data), 0);
         assert_eq!(offset_of!(ObjectBlock<3>, inline), size_of::<ObjectData>());
         assert_eq!(

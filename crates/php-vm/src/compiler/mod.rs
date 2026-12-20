@@ -332,6 +332,9 @@ pub struct CompileOptions {
     /// The builtins `zend_try_compile_special_func()` may compile to
     /// dedicated opcodes.
     pub special_builtins: u32,
+    /// `ZEND_COMPILE_NO_BUILTINS`: no call is compiled to a special
+    /// function's opcode, whatever `special_builtins` says.
+    pub no_builtins: bool,
     /// The request-wide anonymous class counter at the start of this
     /// compilation (`CG(rtd_key_counter)`).
     pub anon_base: u32,

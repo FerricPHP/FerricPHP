@@ -459,6 +459,9 @@ pub struct ZendCompile {
     pub(crate) attr_owner: Option<String>,
     /// `zend_check_stack_limit()` model (`opts.stack_limit`), when active.
     pub(crate) stack_limit: Option<crate::compiler::CompileStackLimit>,
+    /// `ZEND_COMPILE_NO_BUILTINS` (`opts.no_builtins`): no call compiles to
+    /// a special function's opcode (`zend_try_compile_special_func`).
+    pub(crate) no_builtins: bool,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -3639,7 +3642,8 @@ impl ZendCompile {
         }
         // `zend_try_compile_special_func_ex` (`chr()` and `ord()` only
         // for `BP_VAR_R`).
-        if !named && !cc && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord")) {
+        if !named && !cc && !self.no_builtins && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord"))
+        {
             if let Some(r) = self.try_compile_special_func(lc.as_bytes(), args) {
                 return r;
             }
@@ -5996,6 +6000,7 @@ impl ZendCompile {
             function_name: name.clone(),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
+            no_builtins: self.no_builtins,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7562,6 +7567,7 @@ impl ZendCompile {
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
+            no_builtins: self.no_builtins,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7665,6 +7671,7 @@ impl ZendCompile {
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
+            no_builtins: self.no_builtins,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7847,6 +7854,7 @@ impl ZendCompile {
         ZendCompile {
             ns: self.ns.clone(),
             internal: self.internal.clone(),
+            no_builtins: self.no_builtins,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),
@@ -7916,6 +7924,7 @@ impl ZendCompile {
             return_type,
             function_name: ZStr::from(&m.name.name[..]),
             internal: self.internal.clone(),
+            no_builtins: self.no_builtins,
             user_fns: self.user_fns.clone(),
             ct_constants: self.ct_constants.clone(),
             filename: self.filename.clone(),

@@ -34,23 +34,13 @@ fn run(src: &str) -> String {
 
 fn run_array_lookup(src: &str) -> String {
     use crate::func::Args;
-    use crate::vm::{FrameKind, VmResult};
+    use crate::vm::VmResult;
     use php_runtime::Value;
 
     fn lookup(vm: &mut Vm, args: &mut Args) -> VmResult<Value> {
         let key = args.at(0);
         let array = args.array(1);
         let name = args.func_name();
-        let n = vm.frames.len();
-        if key.ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::OBJECT)
-            && n >= 2
-            && vm.frames[n - 2].kind() != FrameKind::Builtin
-        {
-            return Err(vm.throw(
-                "TypeError",
-                &format!("Cannot access offset of type {} on array", key.value_name()),
-            ));
-        }
         php_stdarr::basic::array_key_exists(vm, &name, &key, &array)
             .map(Value::Bool)
             .map_err(|e| vm.rt_throw(e))
@@ -62,7 +52,9 @@ fn run_array_lookup(src: &str) -> String {
     // the internal-call path: a registered `array_key_exists` would
     // otherwise compile direct calls to `ZEND_ARRAY_KEY_EXISTS`, whose
     // behaviour (no frame, operands read in place) tests/special_ops.rs
-    // covers.
+    // covers. The expected outputs are C's for the same scripts calling
+    // `array_key_exists` through a variable function (`$f(...)`), which C
+    // compiles to an internal call.
     vm.compile_no_builtins = true;
     vm.register_function("array_key_exists($key, array $array): bool", lookup);
     vm.register_function("test_resource()", |_vm, _args| {
@@ -640,13 +632,17 @@ $a = fresh(); $alias =& $a; var_dump(isset($a[1.0E+42]));
 $a = fresh(); var_dump(\array_key_exists(1.0E+42, $a));
 "#;
     let warning = "The float 1.0E+42 is not representable as an int, cast occurred\n";
-    let removed = format!("{warning}bool(false)\n{warning}bool(true)\n{warning}bool(false)\n");
+    // isset/empty read the array in place: the handler's null or
+    // replacement assignment frees it before the lookup. The call's
+    // argument holds the array itself, so array_key_exists still finds the
+    // key the float became.
+    let removed = format!("{warning}bool(false)\n{warning}bool(true)\n{warning}bool(true)\n");
     // Unsetting the handler's local global binding leaves the caller's
-    // reference and array alive; null/replacement assignments do not.
+    // reference and array alive.
     let unbound = format!("{warning}bool(true)\n{warning}bool(false)\n{warning}bool(true)\n");
     assert_eq!(
         run_array_lookup(src),
-        format!("{removed}{unbound}{removed}{warning}bool(false)\n{warning}bool(false)\n")
+        format!("{removed}{unbound}{removed}{warning}bool(false)\n{warning}bool(true)\n")
     );
 }
 
@@ -778,7 +774,7 @@ catch (TypeError $e) {
     // result, so the null-key diagnostic precedes both boolean values.
     assert_eq!(
         run_array_lookup(src),
-        "bool(true)\nbool(true)\nUsing null as the key parameter for array_key_exists() is deprecated, use an empty string instead\nbool(true)\nbool(true)\nCannot access offset of type array on array\nCannot access offset of type stdClass on array\narray\nbool(true)\nkey\narray\nbool(true)\nUndefined variable $missing_key\narray\nUsing null as the key parameter for array_key_exists() is deprecated, use an empty string instead\nbool(false)\nUndefined variable $missing_array\narray_key_exists(): Argument #2 ($array) must be of type array, null given\narray_key_exists\n"
+        "bool(true)\nbool(true)\nUsing null as the key parameter for array_key_exists() is deprecated, use an empty string instead\nbool(true)\nbool(true)\narray_key_exists(): Argument #1 ($key) must be a valid array offset type\narray_key_exists(): Argument #1 ($key) must be a valid array offset type\narray\nbool(true)\nkey\narray\nbool(true)\nUndefined variable $missing_key\narray\nUsing null as the key parameter for array_key_exists() is deprecated, use an empty string instead\nbool(false)\nUndefined variable $missing_array\narray_key_exists(): Argument #2 ($array) must be of type array, null given\narray_key_exists\n"
     );
 }
 

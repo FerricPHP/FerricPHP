@@ -363,6 +363,7 @@ impl Vm {
         builtin(self, b"array_map").hash(&mut h);
         builtin(self, b"strlen").hash(&mut h);
         self.special_builtins().hash(&mut h);
+        self.compile_no_builtins.hash(&mut h);
         self.ct_constants().fingerprint().hash(&mut h);
         Some(h.finish())
     }
@@ -625,6 +626,7 @@ impl Vm {
                 Some(crate::func::Func::Builtin(_))
             ),
             special_builtins: self.special_builtins(),
+            no_builtins: self.compile_no_builtins,
             anon_base: self.anon_counter,
             ct_constants: Some(self.ct_constants()),
             stack_limit: self.compile_stack_limit(),
@@ -1520,6 +1522,7 @@ impl Vm {
                 Some(crate::func::Func::Builtin(_))
             ),
             special_builtins: self.special_builtins(),
+            no_builtins: self.compile_no_builtins,
             anon_base: self.anon_counter,
             ct_constants: Some(self.ct_constants()),
             stack_limit: self.compile_stack_limit(),
@@ -1930,6 +1933,7 @@ pub(crate) fn compile_standalone_core(
     env.anon_next = anon_counter;
     env.anon_class = anon_lookup;
     env.stack_limit = opts.stack_limit;
+    env.no_builtins = opts.no_builtins;
     env.strict_types = strict_types;
     env.is_eval = opts.is_eval;
     env.class_name = opts.eval_class.clone();
