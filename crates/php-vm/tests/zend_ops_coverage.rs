@@ -2576,6 +2576,36 @@ int(1)
     );
 }
 
+/// The includer's frame stays attached to the symbol table while an
+/// included file or `eval()`'d code runs (`ZEND_INCLUDE_OR_EVAL` does not
+/// detach it): its variables keep their places, those not yet set too,
+/// and the variables the code adds come after them, at file scope and in
+/// a function.
+#[test]
+fn variables_an_include_adds_follow_the_includers() {
+    let dir =
+        std::env::temp_dir().join(format!("php-vm-zend-include-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("x.php"), "<?php\n$b = 2;\nreturn 1;\n").expect("write");
+    let main = r#"<?php
+$a = include 'DIR/x.php';
+$e = eval('$f = 5; return 3;');
+$c = 1;
+echo implode(',', array_slice(array_keys(get_defined_vars()), -5)), "\n";
+function g() {
+    $a = eval('$f = 5; return 3;');
+    $i = include 'DIR/x.php';
+    $c = 1;
+    echo implode(',', array_keys(get_defined_vars())), "\n";
+}
+g();
+"#
+    .replace("DIR", &dir.display().to_string());
+    let out = run_script(&main);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out, "a,e,c,b,f\na,i,c,f,b\n");
+}
+
 /// An include from a method on C's ops: the included file's frame has its
 /// includer's scope (`new_op_array->scope = EX(func)->op_array.scope`: a
 /// private static method of the class reached, `static::` in a closure)

@@ -1401,9 +1401,13 @@ impl Vm {
                 && (*ex).call_info() & (call_info::CODE | call_info::HAS_SYMBOL_TABLE)
                     != call_info::CODE;
             if in_function {
+                // (The function's frame stays attached while the code runs,
+                // as in `ZEND_INCLUDE_OR_EVAL`: the code's frame takes over
+                // the variables it shares, and the function's frame attached
+                // again after, `zend_attach_symbol_table` in
+                // `zend_leave_helper`.)
                 let t = crate::zend_execute::function_symbol_table(ex);
-                crate::zend_execute::detach_symbol_table(&mut *t, ex);
-                let r = crate::zend_execute::run_code_in_table(self, &oa, t);
+                let r = crate::zend_execute::run_code_in_table(self, oa, t);
                 crate::zend_execute::attach_symbol_table(&mut *t, ex);
                 r
             } else {
@@ -1417,7 +1421,7 @@ impl Vm {
                     .is_some_and(|f| f.kind() == FrameKind::Builtin)
                     .then(|| self.frames.pop_box())
                     .flatten();
-                let r = crate::zend_execute::run_code(self, &oa, true);
+                let r = crate::zend_execute::run_code(self, oa, true);
                 if let Some(f) = own {
                     self.frames.push_box(f);
                 }
@@ -3540,8 +3544,8 @@ impl Vm {
 
     /// `zend_include_or_eval` from a function on C's ops (frame `ex`, or an
     /// include run in one): the include runs on the function's symbol
-    /// table (`zend_rebuild_symbol_table`; its variables all in the table
-    /// while the include runs, back in the frame after), with its `$this`
+    /// table (`zend_rebuild_symbol_table`: an entry per compiled variable,
+    /// in their order, before the file's own), with its `$this`
     /// and scope. The file on C's ops when it compiles whole (a frame
     /// attached to the table, its includer's `$this` and scope); otherwise,
     /// and for `eval()`, on the old ops (its frame's variables the table),
@@ -3563,7 +3567,11 @@ impl Vm {
             let this = crate::zend_execute::frame_this(ex).cloned();
             let scope = crate::zend_execute::frame_scope(self, ex);
             let called = crate::zend_execute::frame_called(self, ex);
-            crate::zend_execute::detach_symbol_table(&mut *t, ex);
+            // (The function's frame stays attached to the table while the
+            // file runs: the file's frame takes over the variables they
+            // share, and the function's is attached again after it, as
+            // `zend_leave_helper` does; a variable new to the table goes
+            // after the function's, which keep their places.)
             self.zend_include_ctx = Some(crate::zend_execute::ZendIncludeCtx {
                 this,
                 scope,

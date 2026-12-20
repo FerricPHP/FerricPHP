@@ -2225,8 +2225,9 @@ impl HashTable {
     /// bucket with `*var = IS_UNDEF` when absent).
     ///
     /// # Safety
-    /// `var` points to an uninitialised or `IS_UNDEF` CV slot that stays live
-    /// until [`symtab_detach_cv`](Self::symtab_detach_cv) (or the table's
+    /// `var` points to an uninitialised or `IS_UNDEF` CV slot, or to the
+    /// slot the bucket of `name` already points at, that stays live until
+    /// [`symtab_detach_cv`](Self::symtab_detach_cv) (or the table's
     /// destruction after the frame frees its CVs).
     #[inline]
     pub unsafe fn symtab_attach_cv(&mut self, name: ZStr, var: *mut Value) {

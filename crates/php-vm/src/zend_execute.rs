@@ -17298,7 +17298,9 @@ pub(crate) unsafe fn release_symbol_table(ex: *mut ExecuteData) {
 /// symbol table `ht` (`IS_INDIRECT` entries pointing at `ex`'s CV slots).
 ///
 /// # Safety
-/// `ex` is a live frame on C's ops whose CV slots are `IS_UNDEF`.
+/// `ex` is a live frame on C's ops whose CV slots are `IS_UNDEF`, except
+/// those whose entries in `ht` still point at them (a frame left attached
+/// while code it included ran).
 #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
 pub(crate) unsafe fn attach_symbol_table(ht: &mut php_runtime::HashTable, ex: *mut ExecuteData) {
     // SAFETY: the caller's.
@@ -25920,15 +25922,13 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         for i in 0..n {
             ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
         }
-        // If another file-scope frame is currently attached to
-        // `EG(symbol_table)` (nested top-level `include` / `eval`), detach it
-        // first (`zend_detach_symbol_table`), attach this frame, and re-attach
-        // the caller on exit — matching C's `ZEND_INCLUDE_OR_EVAL`.
+        // Another file-scope frame attached to `EG(symbol_table)` (a
+        // top-level `include` or `eval`) stays attached: this frame takes
+        // over the variables they share, and the caller is attached again on
+        // exit (`zend_leave_helper`'s `zend_attach_symbol_table`), its
+        // variables keeping their places in the table.
         let _ = include;
         let saved_main = vm.zend_main;
-        if !saved_main.is_null() {
-            main_detach(vm, saved_main);
-        }
         // `zend_attach_symbol_table`: the compiled variables take the global
         // table's values (`$argv`, `$argc`, what an earlier script set) and
         // point `EG(symbol_table)`'s `IS_INDIRECT` entries at our CV slots.
@@ -26012,7 +26012,8 @@ pub(crate) fn run_code_nested(vm: &mut Vm, oa: &OpArray) -> VmResult<Value> {
         if t.is_null() {
             return run_code(vm, oa, true);
         }
-        detach_symbol_table(&mut *t, user);
+        // (`user` stays attached; attached again after, as the
+        // `ZEND_CALL_NEEDS_REATTACH` of `zend_leave_helper` does.)
         let r = run_code_in_table_of(vm, oa, t, user);
         attach_symbol_table(&mut *t, user);
         r
