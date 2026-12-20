@@ -4361,3 +4361,124 @@ name    |0003.142| 42
 "#####
     );
 }
+
+#[test]
+fn extract_overwrite_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "destruct {$this->n}\n"; } }
+function a() {
+    $arr = ["p" => 1, "q" => "two", 5 => "int", "1bad" => 3, "ok_1" => [1, 2], "é" => "utf"];
+    var_dump(extract($arr), $p, $q, $ok_1, ${"é"});
+    var_dump(extract($arr, EXTR_OVERWRITE));
+}
+a();
+function b() {
+    $x = new D(1);
+    $arr = ["x" => new D(2), "y" => 3];
+    echo "before\n";
+    var_dump(extract($arr));
+    echo "after\n";
+    var_dump($x->n, $y);
+    unset($arr);
+    echo "end\n";
+}
+b();
+function c() {
+    $v = 1; $r = &$v;
+    $arr = ["r" => 5, "w" => 6];
+    extract($arr);
+    var_dump($v, $r, $w);
+}
+c();
+class T { public int $i = 0; }
+function d() {
+    $t = new T; $i = &$t->i;
+    try { extract(["i" => "notint"]); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump($t->i, $i);
+    extract(["i" => "42"]);
+    var_dump($t->i);
+}
+d();
+function e() {
+    $a = 1;
+    try { extract(["a" => 2, "this" => 3]); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    var_dump($a);
+    var_dump(extract(["GLOBALS" => 1, "b" => 2]), $b);
+}
+e();
+function f() {
+    $arr = ["k" => 1];
+    $ref = &$arr["k"];
+    extract($arr);
+    $k = 9;
+    var_dump($arr["k"]);
+    var_dump(extract($arr, EXTR_REFS));
+    $k = 10;
+    var_dump($arr["k"]);
+}
+f();
+function g() {
+    $arr = ["m" => new D(3)];
+    $m = new D(4);
+    extract($arr);
+    echo "g end\n";
+}
+g();
+function h() {
+    $arr = ["arr" => "replaced", "z" => "still"];
+    var_dump(extract($arr), $arr, $z);
+}
+h();
+$top = ["gv" => 7];
+extract($top);
+var_dump($gv);
+var_dump(extract([]), extract([1, 2]));
+try { extract("x"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"int(4)
+int(1)
+string(3) "two"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(3) "utf"
+int(4)
+before
+destruct 1
+int(2)
+after
+int(2)
+int(3)
+end
+destruct 2
+int(5)
+int(5)
+int(6)
+TypeError: Cannot assign string to reference held by property T::$i of type int
+int(0)
+int(0)
+int(42)
+Cannot re-assign $this
+int(2)
+int(2)
+int(2)
+int(1)
+int(1)
+int(10)
+destruct 4
+g end
+destruct 3
+int(2)
+string(8) "replaced"
+string(5) "still"
+int(7)
+int(0)
+int(0)
+extract(): Argument #1 ($array) must be of type array, string given
+"#####
+    );
+}
