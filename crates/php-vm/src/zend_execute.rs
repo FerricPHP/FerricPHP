@@ -25581,7 +25581,9 @@ unsafe fn free_cvs_fast(ex: *mut ExecuteData, last_var: usize) {
 /// directly.
 ///
 /// # Safety
-/// `oa` stays alive for the duration of the call, `oa.ref_args == 0`, and
+/// `oa` stays alive for the duration of the call, each argument a
+/// by-reference parameter of `oa` takes is a reference
+/// ([`crate::call::refs_for_ref_params`]), and
 /// `this_word` (when `has_this` is true) stays alive in the caller's
 /// `PlainClosure` for the duration of the call.
 pub unsafe fn call_plain_fast(
@@ -25620,9 +25622,13 @@ pub unsafe fn call_plain_fast(
         let prev = vm.current_execute_data;
         (*ex).prev_execute_data = prev;
         let mut dst = ExecuteData::var_num(ex, 0);
-        for a in args.iter_mut() {
+        for (i, a) in args.iter_mut().enumerate() {
             let v = std::mem::replace(a, Value::UNDEF);
-            let v = if php_runtime::hint::unexpected(v.is_reference()) {
+            // A by-value parameter gets the value; a by-reference one the
+            // reference (the caller checked that it is one).
+            let v = if php_runtime::hint::unexpected(v.is_reference())
+                && oa.ref_args & (1u64 << i.min(63)) == 0
+            {
                 v.deref()
             } else {
                 v

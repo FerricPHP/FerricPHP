@@ -6,7 +6,8 @@
 //! `in_array()` over arrays holding nulls, booleans, arrays and floats,
 //! `compact()` of set variables named by strings, and `round()` with an
 //! int precision, `class_exists()` of the name it found last, and
-//! `get_class()` read in place.
+//! `get_class()` read in place, and callbacks with by-reference
+//! parameters called like plain ones.
 //! Loops repeat the calls so the JIT's rounds run them too.
 //! Expected output: PHP 8.5.
 
@@ -439,6 +440,168 @@ Warning: Undefined variable $undef in Standard input code on line 14
 get_class(): Argument #1 ($object) must be of type object, null given
 int(24000)
 string(8) "stdClass"
+"#####
+    );
+}
+
+/// Callbacks with by-reference parameters (`array_walk()` closures, named
+/// functions, `Closure::fromCallable`) bound to the references passed; a
+/// value where a reference is wanted warns as in C.
+#[test]
+fn by_reference_callbacks_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class K {
+    public $n = 10;
+    function run(array $a) { array_walk($a, function (&$v, $k) { $v = $v * $this->n + $k; }); return $a; }
+}
+function byref_fn(&$v, $k, $p) { $v = "$p$k=$v"; }
+function f() {
+    $a = [1, 2, 3, 'x' => 4];
+    array_walk($a, function (&$v) { $v++; }); var_dump($a);
+    array_walk($a, function (&$v, $k, $ud) { $v = [$k, $v, $ud]; }, 'U'); echo json_encode($a), "\n";
+    $b = ['a' => 1, 'b' => 2]; array_walk($b, 'byref_fn', '>'); var_dump($b);
+    $c = [5, 6]; array_walk($c, Closure::fromCallable('byref_fn'), '#'); var_dump($c);
+    var_dump((new K)->run([1, 2, 3]));
+    $d = [1, 2]; array_walk($d, static function (int &$v) { $v *= 3; }); var_dump($d);
+    $e = [1, 'two']; try { array_walk($e, function (int &$v) { $v *= 3; }); } catch (TypeError $t) { echo $t->getMessage(), "\n"; } var_dump($e);
+    $g = [1, 2]; $copy = $g; array_walk($g, function (&$v) { $v = 0; }); var_dump($g, $copy);
+    $h = [[1, 2], [3, [4]]]; array_walk_recursive($h, function (&$v, $k) { $v = $v * 100 + $k; }); echo json_encode($h), "\n";
+    $i = [1, 2]; array_walk($i, function (&$v, &$k) { $v = $k; }); var_dump($i);
+    $j = [3, 1, 2]; usort($j, function (&$x, &$y) { return $x <=> $y; }); var_dump($j);
+    var_dump(array_map(function (&$v) { return $v * 2; }, [1, 2]));
+    $m = [1, 2, 3]; $r = &$m[1]; array_walk($m, function (&$v) { $v = -$v; }); var_dump($m, $r);
+    $keep = []; $n = [1, 2]; array_walk($n, function (&$v) use (&$keep) { $keep[] = &$v; }); $keep[0] = 'changed'; var_dump($n);
+    $o = [1, 2, 3]; array_walk($o, function (&$v, $k) use (&$o) { if ($k == 0) { $o[] = 9; } $v += 10; }); var_dump($o);
+    $t = 0; $big = range(1, 50);
+    for ($it = 0; $it < 200; $it++) { $w = $big; array_walk($w, function (&$v, $k) { $v = $v * 2 + $k; }); $t += $w[49]; }
+    var_dump($t);
+}
+f();
+"#####),
+        r#####"array(4) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(4)
+  ["x"]=>
+  int(5)
+}
+{"0":[0,2,"U"],"1":[1,3,"U"],"2":[2,4,"U"],"x":["x",5,"U"]}
+array(2) {
+  ["a"]=>
+  string(4) ">a=1"
+  ["b"]=>
+  string(4) ">b=2"
+}
+array(2) {
+  [0]=>
+  string(4) "#0=5"
+  [1]=>
+  string(4) "#1=6"
+}
+array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(21)
+  [2]=>
+  int(32)
+}
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(6)
+}
+{closure:f():15}(): Argument #1 ($v) must be of type int, string given
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(3) "two"
+}
+array(2) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(0)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+[[100,201],[300,[400]]]
+
+Warning: {closure:f():18}(): Argument #2 ($k) must be passed by reference, value given in Standard input code on line 18
+
+Warning: {closure:f():18}(): Argument #2 ($k) must be passed by reference, value given in Standard input code on line 18
+array(2) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+}
+
+Warning: {closure:f():19}(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 19
+
+Warning: {closure:f():19}(): Argument #2 ($y) must be passed by reference, value given in Standard input code on line 19
+
+Warning: {closure:f():19}(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 19
+
+Warning: {closure:f():19}(): Argument #2 ($y) must be passed by reference, value given in Standard input code on line 19
+
+Warning: {closure:f():19}(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 19
+
+Warning: {closure:f():19}(): Argument #2 ($y) must be passed by reference, value given in Standard input code on line 19
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+
+Warning: {closure:f():20}(): Argument #1 ($v) must be passed by reference, value given in Standard input code on line 20
+
+Warning: {closure:f():20}(): Argument #1 ($v) must be passed by reference, value given in Standard input code on line 20
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+array(3) {
+  [0]=>
+  int(-1)
+  [1]=>
+  &int(-2)
+  [2]=>
+  int(-3)
+}
+int(-2)
+array(2) {
+  [0]=>
+  &string(7) "changed"
+  [1]=>
+  &int(2)
+}
+array(4) {
+  [0]=>
+  int(11)
+  [1]=>
+  int(12)
+  [2]=>
+  int(13)
+  [3]=>
+  int(19)
+}
+int(29800)
 "#####
     );
 }
