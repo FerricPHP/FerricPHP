@@ -6205,7 +6205,7 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
                 if let (Some(oa), Some(this)) = (oa, c.this.clone()) {
                     // (The method lives with its class.)
                     drop(c);
-                    return init_method_frame(vm, ex, opline, this, oa, argc);
+                    return init_method_frame::<false>(vm, ex, opline, this, oa, argc);
                 }
                 Some(c)
             }
@@ -7044,12 +7044,12 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                 // through and resolve again.
                 if !vm.called_from_old_code() && !vm.has_observers() {
                     let moa = (w1 & !1) as *const OpArray;
-                    push_magic_trampoline(vm, ex, &o, name, moa, argc);
+                    push_magic_trampoline(vm, ex, &o, T1 == IS_UNUSED, name, moa, argc);
                     return next(opline);
                 }
             } else {
                 let oa = w1 as *const OpArray;
-                return init_method_frame(vm, ex, opline, o, oa, argc);
+                return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
             }
         }
         let pending = vm.method_call(&o, name)?;
@@ -7058,7 +7058,7 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         // magic method's two (`ZEND_CALL_TRAMPOLINE`). A literal site
         // remembers the magic method in its cache (tagged), so the next
         // call at the site skips the resolution.
-        if let Some(magic_oa) = push_magic_call_frame(vm, ex, &pending, argc) {
+        if let Some(magic_oa) = push_magic_call_frame(vm, ex, &pending, T1 == IS_UNUSED, argc) {
             if literal {
                 *cache = ce;
                 *cache.add(1) = (magic_oa as usize) | 1;
@@ -7082,7 +7082,7 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                     *cache = ce;
                     *cache.add(1) = oa as usize;
                     drop(pending);
-                    return init_method_frame(vm, ex, opline, o, oa, argc);
+                    return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
                 }
             }
         }
@@ -7416,6 +7416,7 @@ unsafe fn push_magic_call_frame(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     pending: &crate::vm::PendingCall,
+    borrow: bool,
     argc: u32,
 ) -> Option<*const OpArray> {
     // SAFETY: the caller's; the pending call's fields.
@@ -7446,7 +7447,7 @@ unsafe fn push_magic_call_frame(
             return None;
         }
         let name = pending.magic_name().cloned().unwrap_or_else(ZStr::empty);
-        push_magic_trampoline(vm, ex, o, &name, oa, argc);
+        push_magic_trampoline(vm, ex, o, borrow, &name, oa, argc);
         Some(oa)
     }
 }
@@ -7465,6 +7466,7 @@ unsafe fn push_magic_trampoline(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     o: &php_runtime::Obj,
+    borrow: bool,
     name: &ZStr,
     magic_oa: *const OpArray,
     argc: u32,
@@ -7484,12 +7486,18 @@ unsafe fn push_magic_trampoline(
         rec.magic_oa = magic_oa;
         let frame = (*vm.vm_stack).push_call_frame(
             CALL_FRAME_SLOT + room.min(usize::MAX >> 4),
-            call_info::NESTED | call_info::RELEASE_THIS,
+            if borrow {
+                call_info::NESTED
+            } else {
+                call_info::NESTED | call_info::RELEASE_THIS
+            },
             Box::into_raw(rec).cast(),
             argc,
             0,
         );
-        set_frame_this(frame, o.clone());
+        // (`borrow`: `$this->undefined()`, the calling frame's `$this`
+        // without a reference of its own, as [`init_method_frame`]'s.)
+        set_frame_this(frame, if borrow { ptr::read(o) } else { o.clone() });
         (*frame).prev_execute_data = (*ex).call;
         (*ex).call = frame;
     }
@@ -7789,11 +7797,40 @@ unsafe fn zend_init_parent_property_hook_call_handler(
     }
 }
 
+/// [`init_method_frame`] of the full `ZEND_INIT_METHOD_CALL` handler, which
+/// holds its own handle `o` of the object: for `$this->m()` (an `UNUSED`
+/// op1) that handle is released and the frame borrows the calling frame's
+/// `$this` (`BORROW`).
+#[inline(always)]
+unsafe fn method_frame_of<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    o: php_runtime::Obj,
+    oa: *const OpArray,
+    argc: u32,
+) -> Body {
+    // SAFETY: the caller's; `$this` stays held by the calling frame.
+    unsafe {
+        if T1 == IS_UNUSED {
+            let borrowed = ptr::read(&raw const o);
+            drop(o);
+            init_method_frame::<true>(vm, ex, opline, borrowed, oa, argc)
+        } else {
+            init_method_frame::<false>(vm, ex, opline, o, oa, argc)
+        }
+    }
+}
+
 /// `ZEND_INIT_METHOD_CALL`'s call of a method on C's ops: its block pushed
 /// (`zend_vm_calc_used_stack`), `EX(This)` the object
-/// (`ZEND_CALL_HAS_THIS | ZEND_CALL_RELEASE_THIS`, its handle held).
+/// (`ZEND_CALL_HAS_THIS | ZEND_CALL_RELEASE_THIS`, its handle held). With
+/// `BORROW` (`$this->m()`, an `UNUSED` op1) the frame takes `o` as an
+/// uncounted copy of the calling frame's `$this`, which outlives the call,
+/// and no `ZEND_CALL_RELEASE_THIS`, as in C: the callee sees no reference
+/// more, and its return releases nothing (no possible root).
 #[inline(always)]
-unsafe fn init_method_frame(
+unsafe fn init_method_frame<const BORROW: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -7808,7 +7845,11 @@ unsafe fn init_method_frame(
             CALL_FRAME_SLOT + (argc + (*oa).t + (*oa).last_var - (*oa).num_args.min(argc)) as usize;
         let frame = (*vm.vm_stack).push_call_frame(
             used,
-            call_info::NESTED | call_info::RELEASE_THIS,
+            if BORROW {
+                call_info::NESTED
+            } else {
+                call_info::NESTED | call_info::RELEASE_THIS
+            },
             oa.cast(),
             argc,
             0,
@@ -20194,7 +20235,7 @@ impl OpBody for New {
                                                 ex_var(ex, (*opline).result),
                                                 Value::Object(o.clone()),
                                             );
-                                            return init_method_frame(
+                                            return init_method_frame::<false>(
                                                 vm,
                                                 ex,
                                                 opline,
@@ -20259,6 +20300,18 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         // handler pushes it.
                         if w1 & 1 == 0 {
                             let oa = w1 as *const OpArray;
+                            if T1 == IS_UNUSED {
+                                // `$this->m()`: the frame borrows `$this`
+                                // (no reference, no `ZEND_CALL_RELEASE_THIS`).
+                                return init_method_frame::<true>(
+                                    vm,
+                                    ex,
+                                    opline,
+                                    ptr::read(c.cast::<php_runtime::Obj>()),
+                                    w1 as *const OpArray,
+                                    (*opline).extended_value,
+                                );
+                            }
                             let obj = if T1 == IS_TMP_VAR || T1 == IS_VAR {
                                 // Move the `Obj` directly out of the temporary
                                 // slot into `(*frame).this` (zero RC bump/drop).
@@ -20271,7 +20324,7 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                             } else {
                                 o.clone()
                             };
-                            return init_method_frame(
+                            return init_method_frame::<false>(
                                 vm,
                                 ex,
                                 opline,
