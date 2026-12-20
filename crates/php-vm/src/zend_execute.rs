@@ -12833,7 +12833,7 @@ unsafe fn zend_echo_handler<const T1: u8>(
 }
 
 /// A binary op without a fast path (`ZEND_DIV`, `ZEND_POW`,
-/// `ZEND_SPACESHIP`, `ZEND_BOOL_XOR`): its `*_function`.
+/// `ZEND_BOOL_XOR`): its `*_function`.
 #[inline(always)]
 unsafe fn zend_binary_handler<const T1: u8, const T2: u8>(
     vm: &mut Vm,
@@ -12851,7 +12851,8 @@ unsafe fn zend_binary_handler<const T1: u8, const T2: u8>(
 }
 
 /// `ZEND_MOD`, `ZEND_SL`, `ZEND_SR`, `ZEND_BW_OR`, `ZEND_BW_AND`,
-/// `ZEND_BW_XOR`: the fast path of two longs (a modulus neither 0 nor -1,
+/// `ZEND_BW_XOR`, `ZEND_SPACESHIP`: the fast path of two longs (and of two
+/// doubles for `<=>`) (a modulus neither 0 nor -1,
 /// a shift within 0..64), else the `*_function`.
 #[inline(always)]
 unsafe fn zend_long_op_handler<const T1: u8, const T2: u8, const OPC: u8>(
@@ -12875,9 +12876,28 @@ unsafe fn zend_long_op_handler<const T1: u8, const T2: u8, const OPC: u8>(
                 op::BW_OR => Some(x | y),
                 op::BW_AND => Some(x & y),
                 op::BW_XOR => Some(x ^ y),
+                // `ZEND_THREEWAY_COMPARE` of two longs.
+                op::SPACESHIP => Some(i64::from(x > y) - i64::from(x < y)),
                 _ => None,
             };
             if let Some(r) = r {
+                ptr::write(ex_var(ex, (*opline).result), Value::Int(r));
+                return next(opline);
+            }
+        }
+        if OPC == op::SPACESHIP {
+            // Two doubles: `ZEND_THREEWAY_COMPARE` (`NAN` compares as 1).
+            if let (php_runtime::Kind::Float(x), php_runtime::Kind::Float(y)) =
+                ((*op1).kind(), (*op2).kind())
+            {
+                #[allow(clippy::float_cmp)]
+                let r = if x == y {
+                    0
+                } else if x < y {
+                    -1
+                } else {
+                    1
+                };
                 ptr::write(ex_var(ex, (*opline).result), Value::Int(r));
                 return next(opline);
             }
@@ -23495,7 +23515,8 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::SUB => by_t1_t2_a!(Arith, { op::SUB }),
         op::MUL => by_t1_t2_a!(Arith, { op::MUL }),
         op::CONCAT => by_t1_t2!(Concat),
-        op::DIV | op::POW | op::SPACESHIP | op::BOOL_XOR => by_t1_t2_cold!(Binary),
+        op::DIV | op::POW | op::BOOL_XOR => by_t1_t2_cold!(Binary),
+        op::SPACESHIP => by_t1_t2_a!(LongOp, { op::SPACESHIP }),
         op::MOD => by_t1_t2_a_cold!(LongOp, { op::MOD }),
         op::SL => by_t1_t2_a_cold!(LongOp, { op::SL }),
         op::SR => by_t1_t2_a_cold!(LongOp, { op::SR }),
