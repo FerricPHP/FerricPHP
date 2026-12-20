@@ -411,6 +411,28 @@ fn user_opcode_handlers_run_before_each_hooked_opcode() {
     assert!(vm.set_user_opcode_handler("ZEND_NOP", |_, _| {}));
     assert!(!vm.set_user_opcode_handler("ZEND_USER_OPCODE", |_, _| {}));
     assert!(!vm.set_user_opcode_handler("NOT_AN_OPCODE", |_, _| {}));
+    // Hooks belong to their VM, as C's to its process: a later VM of the
+    // thread gives `ZEND_ADD` its own handler.
+    let hooked_add = || {
+        let src = b"<?php $a = 1; $b = $a + $a;";
+        let program = php_parser::parse(src, &php_parser::ParseOptions::default()).expect("parses");
+        let unit = php_vm::compiler::compile(
+            &program,
+            std::rc::Rc::from(&src[..]),
+            php_vm::compiler::CompileOptions::default(),
+        )
+        .expect("compiles");
+        let code = &unit.main.code;
+        let ops = code.zend_op_array().expect("zend op array").block.ops();
+        let add = ops
+            .iter()
+            .find(|o| o.opcode == php_vm::zend_op::op::ADD)
+            .expect("ZEND_ADD");
+        let address = |h: Option<php_vm::zend_execute::Handler>| h.map(|h| h as usize);
+        address(php_vm::zend_execute::zend_vm_get_opcode_handler(add))
+            != address(php_vm::zend_execute::zend_vm_get_opcode_handler_func(add))
+    };
+    assert!(hooked_add());
     vm.run_script(
         b"<?php function f($a, $b) { $r = $a + $b; return strlen('x') + $r; } f(1, 2); $c = 1 + 2;",
         "add.php",
@@ -420,4 +442,6 @@ fn user_opcode_handlers_run_before_each_hooked_opcode() {
         LOG.with(|l| l.borrow().clone()),
         ["hook ZEND_ADD", "hook ZEND_ADD"]
     );
+    let _later = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
+    assert!(!hooked_add());
 }

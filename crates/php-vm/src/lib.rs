@@ -219,9 +219,12 @@ impl Vm {
     /// registration never rehashes them.
     pub(crate) fn new_core(opts: &VmOptions, stdout: Box<dyn Write>, room: SymbolRoom) -> Vm {
         // The units another VM of this thread kept are not this one's, nor
-        // the closures its partial applications generated.
+        // the closures its partial applications generated, nor the opcodes
+        // it gave user handlers (C's `zend_user_opcodes[]` starts as the
+        // identity in every process).
         crate::include::clear_reused_units();
         crate::pfa::clear_request_cache();
+        crate::observer::clear_user_opcodes();
         let mut config: Vec<(String, Vec<u8>)> = php_support::ini::CLI_OVERRIDES
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.as_bytes().to_vec()))
