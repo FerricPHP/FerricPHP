@@ -12629,7 +12629,12 @@ unsafe fn zend_return_by_ref_handler<const OBS: bool>(
             if t1 == IS_VAR {
                 free_var_ptr(p);
             }
-            if !return_value.is_null() {
+            if return_value.is_null() {
+                // `FREE_OP1()` in the callee.
+                if let Err(t) = return_by_ref_free(vm, ex, v) {
+                    return Ok(zend_leave_rethrow(vm, ex, t));
+                }
+            } else {
                 let r = if v.is_reference() {
                     v
                 } else {
@@ -12643,7 +12648,11 @@ unsafe fn zend_return_by_ref_handler<const OBS: bool>(
                 notice(vm)?;
                 let v = ptr::replace(retval_ptr, Value::UNDEF);
                 free_var_ptr(p);
-                if !return_value.is_null() {
+                if return_value.is_null() {
+                    if let Err(t) = return_by_ref_free(vm, ex, v) {
+                        return Ok(zend_leave_rethrow(vm, ex, t));
+                    }
+                } else {
                     ptr::write(return_value, Value::Reference(php_runtime::PhpRef::new(v)));
                 }
             } else {
@@ -12688,6 +12697,28 @@ unsafe fn zend_return_by_ref_handler<const OBS: bool>(
         }
         Ok(Flow::Tail(tc::<LeaveFast> as Handler))
     }
+}
+
+/// `ZEND_RETURN_BY_REF`'s `FREE_OP1()` of a value the caller takes no
+/// result of: released in the callee, a destructor it lets run there (its
+/// backtrace has the callee), as [`zend_return_handler`]'s release.
+///
+/// # Safety
+/// `ex` is the returning frame.
+unsafe fn return_by_ref_free(vm: &mut Vm, ex: *mut ExecuteData, v: Value) -> VmResult<()> {
+    if !v.is_refcounted() {
+        return Ok(());
+    }
+    drop(v);
+    // SAFETY: the caller's.
+    if crate::object::has_pending_destructors()
+        && unsafe { (*ex).call_info() }
+            & (crate::vm_stack::call_info::CODE | crate::vm_stack::call_info::TOP)
+            == 0
+    {
+        vm.run_pending_destructors()?;
+    }
+    Ok(())
 }
 
 /// The variable `ZEND_ASSIGN` writes: its compiled variable, or the slot a
