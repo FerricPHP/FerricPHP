@@ -115,11 +115,11 @@ pub enum ModifyHandler {
     /// "`auto_detect_line_endings` is deprecated" `E_DEPRECATED` for true values.
     AutoDetectLineEndings,
     /// `OnUpdateReportMemleaks` (main/main.c): `OnUpdateBool` plus a
-    /// "Directive 'report_memleaks' is deprecated" docref `E_DEPRECATED`
+    /// "Directive '`report_memleaks`' is deprecated" docref `E_DEPRECATED`
     /// for false values.
     ReportMemleaks,
     /// `OnChangeMemoryHardLimitPercent` (main/main.c): a quantity that is
-    /// -1 or at least 100 ("memory_hard_limit_percent must be >= 100, or
+    /// -1 or at least 100 ("`memory_hard_limit_percent` must be >= 100, or
     /// -1" otherwise). Whether the allocator can take it is checked
     /// where the limit is applied.
     MemoryHardLimitPercent,
@@ -246,7 +246,7 @@ pub struct IniDirective {
     pub handler: ModifyHandler,
     /// Owning extension (`"Core"`, `"standard"`, …) for `ini_get_all()`.
     pub module: String,
-    /// How phpinfo() shows the value.
+    /// How `phpinfo()` shows the value.
     pub displayer: IniDisplayer,
     /// Whether C gives the entry an `on_modify` handler. Entries declared
     /// with a NULL one (`PHP_INI_ENTRY("SMTP", ..., NULL)`) cannot be
@@ -317,7 +317,7 @@ pub struct IniEntryInfo {
     pub builtin_default_value: Option<Vec<u8>>,
     /// `access` bitmask.
     pub access: u8,
-    /// How phpinfo() shows the values.
+    /// How `phpinfo()` shows the values.
     pub displayer: IniDisplayer,
 }
 
@@ -342,13 +342,11 @@ struct NameHasher(u64);
 impl Hasher for NameHasher {
     fn write(&mut self, bytes: &[u8]) {
         const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let mut w = [0u8; 8];
-            w.copy_from_slice(c);
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for &w in chunks {
             self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(w)).wrapping_mul(K);
         }
-        for &b in chunks.remainder() {
+        for &b in rest {
             self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
         }
     }
@@ -778,7 +776,7 @@ impl IniRegistry {
 
     /// The rows of the PHP function `ini_get_all($extension)`. The Core
     /// module has module number 0, and `PHP_FUNCTION(ini_get_all)` filters
-    /// only on a non-zero number (ext/standard/basic_functions.c), so
+    /// only on a non-zero number (`ext/standard/basic_functions.c`), so
     /// `ini_get_all('core')` lists every extension's directives.
     pub fn ini_get_all_function(
         &self,

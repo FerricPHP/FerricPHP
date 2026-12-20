@@ -344,7 +344,7 @@ impl<'a, 'h> Parser<'a, 'h> {
                 Self::add_string(&x, &y)
             }
             33..=35 => {
-                let op = [b'|', b'&', b'^'][usize::try_from(rule - 33).unwrap_or(0)];
+                let op = b"|&^"[usize::try_from(rule - 33).unwrap_or(0)];
                 let x = take(0);
                 let y = take(2);
                 self.do_op(op, &x, Some(&y))

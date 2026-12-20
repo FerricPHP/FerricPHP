@@ -121,28 +121,28 @@ fn dtoa_fixed_fmt(value: f64, ndigits: i32, negative: bool) -> DtoaDigits {
 }
 
 /// `round(value × 10^ndigits)` (half to even on the exact binary value) for
-/// a finite, positive `value` and `ndigits <= 22`: with `value = m × 2^e`,
-/// `value × 10^n` is `m × 10^n` shifted by `e`, which fits in a `u128`
-/// (`m < 2^53`, `10^22 < 2^74`). `None` when the product overflows.
+/// a finite, positive `value` and `ndigits <= 22`: with `value = mant × 2^exp`,
+/// `value × 10^n` is `mant × 10^n` shifted by `exp`, which fits in a `u128`
+/// (`mant < 2^53`, `10^22 < 2^74`). `None` when the product overflows.
 fn fixed_scaled(value: f64, ndigits: i32) -> Option<u128> {
     let n = u32::try_from(ndigits).ok().filter(|&n| n <= 22)?;
     let bits = value.to_bits();
     let biased = i32::try_from((bits >> 52) & 0x7ff).ok()?;
     let frac = bits & ((1u64 << 52) - 1);
-    let (m, e) = if biased == 0 {
+    let (mant, exp) = if biased == 0 {
         (frac, -1074)
     } else {
         (frac | (1u64 << 52), biased - 1075)
     };
     let pow10 = 10u128.pow(n);
-    if e >= 0 {
-        if e > 74 {
+    if exp >= 0 {
+        if exp > 74 {
             return None;
         }
-        return (u128::from(m) << e).checked_mul(pow10);
+        return (u128::from(mant) << exp).checked_mul(pow10);
     }
-    let shift = e.unsigned_abs();
-    let num = u128::from(m) * pow10;
+    let shift = exp.unsigned_abs();
+    let num = u128::from(mant) * pow10;
     if shift >= 128 {
         // num < 2^127 <= half of 2^shift: rounds to zero.
         return Some(0);

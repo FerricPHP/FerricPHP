@@ -141,7 +141,7 @@ impl From<IniScalar> for IniValue {
 }
 
 /// A multiply-rotate hasher (the Fx scheme): the keys are short names
-/// from the configuration, so SipHash's DoS resistance buys nothing and
+/// from the configuration, so `SipHash`'s `DoS` resistance buys nothing and
 /// costs ~300 instructions per `get_cfg_var()` lookup.
 #[derive(Default)]
 struct FastHasher(u64);
