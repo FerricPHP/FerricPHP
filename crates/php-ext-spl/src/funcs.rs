@@ -217,10 +217,60 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
         let handler: NativeFn = match sig.split('(').next() {
             Some("spl_object_hash") => spl_object_hash,
             Some("class_uses" | "class_implements" | "class_parents") => class_list,
+            Some("iterator_to_array") => iterator_to_array,
+            Some("iterator_count") => iterator_count,
             _ => call,
         };
         m.function_static(sig.as_str(), handler);
     }
+    let names: Vec<&str> = php_spl::classes::function_table()
+        .iter()
+        .map(|f| f.name)
+        .collect();
+    m.own_functions(&names);
+}
+
+/// The state of an `ArrayObject` passed first, with whether user code
+/// overrides its `getIterator()`.
+fn array_object_arg(a: &Args) -> Option<(std::rc::Rc<php_spl::SplObject>, bool)> {
+    let php_runtime::Kind::Object(o) = a.values.first()?.kind() else {
+        return None;
+    };
+    let st = crate::host::spl_state_of(o)?;
+    if st.base() != "ArrayObject" {
+        return None;
+    }
+    let overridden = crate::host::is_user_method(php_vm::object::class_of(o), "getIterator");
+    Some((st, overridden))
+}
+
+/// `iterator_to_array()` of an `ArrayObject` that iterates its own array
+/// (`php_spl::iter::array_object_to_array`), else the generic call.
+fn iterator_to_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let use_keys = match a.values.get(1).map(Value::kind) {
+        None => Some(true),
+        Some(php_runtime::Kind::Bool(b)) => Some(*b),
+        Some(_) => None,
+    };
+    if let Some(v) = use_keys
+        .zip(array_object_arg(a))
+        .and_then(|(k, (st, o))| php_spl::iter::array_object_to_array(&st, o, k))
+    {
+        return Ok(v);
+    }
+    call(vm, a)
+}
+
+/// `iterator_count()` likewise.
+fn iterator_count(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    if a.values.len() == 1 {
+        if let Some(v) =
+            array_object_arg(a).and_then(|(st, o)| php_spl::iter::array_object_count(&st, o))
+        {
+            return Ok(v);
+        }
+    }
+    call(vm, a)
 }
 
 /// `spl_object_hash($object)` of an object (`php_spl::object_hash`), else

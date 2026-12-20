@@ -874,6 +874,16 @@ impl std::fmt::Debug for ModuleBuilder<'_> {
 }
 
 impl<'a> ModuleBuilder<'a> {
+    /// Makes the module the extension of functions `names` for Reflection
+    /// (`getExtensionName()`), as in C, where each function has one module:
+    /// for functions the VM also registers among its own builtins.
+    pub fn own_functions(&mut self, names: &[&str]) {
+        for n in names {
+            let lc = ZStr::from(n.to_ascii_lowercase());
+            crate::builtins::info::claim_function(&lc, self.name);
+        }
+    }
+
     /// Adds a [`QuickMethodResolverFn`]: call sites that cached one of
     /// the module's methods then ask its [`QuickMethodFn`] first.
     pub fn quick_methods(&mut self, f: QuickMethodResolverFn) {

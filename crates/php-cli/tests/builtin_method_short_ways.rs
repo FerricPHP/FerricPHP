@@ -19,6 +19,12 @@
 //! `DateTime::getTimestamp()` reads an up-to-date timestamp: after
 //! `modify()`, `setTime()`, `setDate()`, `setTimezone()`, on an
 //! uninitialised object and with a user override.
+//! `iterator_to_array()`/`iterator_count()` of an `ArrayObject` that
+//! iterates its own array read it directly (references kept, holes,
+//! `exchangeArray()`; a `getIterator()` override, another iterator class,
+//! object storage and a lazy object take the iterator). Reflection of the
+//! SPL functions: `Traversable|array` parameters, `getClass()` of one-class
+//! unions, and the extension SPL, random and date functions belong to.
 //! Loops repeat the calls so the later rounds take the short way.
 //! Expected output: PHP 8.5.
 
@@ -548,6 +554,189 @@ Stack trace:
 #0 Standard input code(14): DateTime->__construct('last day of nex...')
 #1 {main}
   thrown in Standard input code on line 14
+"#####
+    );
+}
+
+#[test]
+fn iterator_to_array_of_array_objects_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$x = 1; $ao = new ArrayObject(['a' => &$x, 5 => 2, '7' => 3]);
+$r = iterator_to_array($ao); $r['a'] = 9; var_dump($x); var_dump($r);
+$l = iterator_to_array($ao, false); $l[0] = 8; var_dump($x); var_dump($l);
+$p = new ArrayObject([3, 1]); $it = $p->getIterator(); var_dump($it->current()); iterator_to_array($p); var_dump($it->current(), iterator_count($p));
+$arr = [1, 2]; $q = new ArrayObject($arr); $res = iterator_to_array($q); $res[] = 3; var_dump(count($q), count($arr));
+$o = new stdClass; $o->a = 1; $o->b = 2; var_dump(iterator_to_array(new ArrayObject($o)));
+class MyIt extends ArrayIterator { function current(): mixed { return 'my'; } }
+$m = new ArrayObject([1, 2], 0, 'MyIt'); var_dump(iterator_to_array($m));
+class Sub extends ArrayObject {} var_dump(iterator_to_array(new Sub(['z' => 1])));
+$c = new ArrayObject([1, 2, 3], 0, 'arrayiterator'); var_dump(iterator_to_array($c, false), iterator_count($c));
+$c->setIteratorClass('MyIt'); var_dump(iterator_to_array($c), iterator_count($c));
+class G extends ArrayObject { function getIterator(): Iterator { echo "G::getIterator\n"; return new ArrayIterator(['g' => 1]); } }
+var_dump(iterator_to_array(new G([1])), iterator_count(new G([1])));
+$h = new ArrayObject([0 => 'a', 1 => 'b', 2 => 'c']); unset($h[1]); $h[] = 'd'; var_dump(iterator_to_array($h), iterator_to_array($h, false), iterator_count($h));
+$h->exchangeArray(['x' => 'y']); var_dump(iterator_to_array($h));
+$r = new ReflectionClass(ArrayObject::class); $lazy = $r->newLazyGhost(function ($o) { echo "init\n"; $o->__construct(['l' => 1]); });
+var_dump(iterator_to_array($lazy));
+$e = new ArrayObject(); var_dump(iterator_to_array($e), iterator_count($e));
+$big = new ArrayObject(range(1, 5)); $t = 0; for ($i = 0; $i < 2000; $i++) { $t += count(iterator_to_array($big)) + iterator_count($big); } var_dump($t);
+"#####),
+        r#####"int(9)
+array(3) {
+  ["a"]=>
+  &int(9)
+  [5]=>
+  int(2)
+  [7]=>
+  int(3)
+}
+int(8)
+array(3) {
+  [0]=>
+  &int(8)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(3)
+int(3)
+int(2)
+int(2)
+int(2)
+
+Deprecated: ArrayObject::__construct(): Using an object as a backing array for ArrayObject is deprecated, as it allows violating class constraints and invariants in Standard input code on line 7
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+array(2) {
+  [0]=>
+  string(2) "my"
+  [1]=>
+  string(2) "my"
+}
+array(1) {
+  ["z"]=>
+  int(1)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(3)
+array(3) {
+  [0]=>
+  string(2) "my"
+  [1]=>
+  string(2) "my"
+  [2]=>
+  string(2) "my"
+}
+int(3)
+G::getIterator
+G::getIterator
+array(1) {
+  ["g"]=>
+  int(1)
+}
+int(1)
+array(3) {
+  [0]=>
+  string(1) "a"
+  [2]=>
+  string(1) "c"
+  [3]=>
+  string(1) "d"
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "c"
+  [2]=>
+  string(1) "d"
+}
+int(3)
+array(1) {
+  ["x"]=>
+  string(1) "y"
+}
+
+Fatal error: Uncaught Error: Cannot make instance of internal class lazy: ArrayObject is internal in Standard input code:17
+Stack trace:
+#0 Standard input code(17): ReflectionClass->newLazyGhost(Object(Closure))
+#1 {main}
+  thrown in Standard input code on line 17
+"#####
+    );
+}
+
+#[test]
+fn reflection_get_class_of_unions_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+class Foo {} class Bar {}
+function g(Foo|int $a, ?Foo $b, Foo|Bar $c, Traversable|array $d, iterable $e, int|string $f, Foo|null|false $h) {}
+foreach ((new ReflectionFunction('g'))->getParameters() as $p) { $c = @$p->getClass(); echo $p->getName(), '=', $c ? $c->getName() : 'NULL', "\n"; }
+$f = (new ReflectionFunction('iterator_to_array'))->getClosure(); echo @(new ReflectionMethod($f, '__invoke'))->getParameters()[0]->getClass()->name, "\n";
+"#####),
+        r#####"a=Foo
+b=Foo
+c=NULL
+d=Traversable
+e=Traversable
+f=NULL
+h=Foo
+Traversable
+"#####
+    );
+}
+
+#[test]
+fn reflection_of_iterable_parameters_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f(iterable $x, ?iterable $y, iterable|int $z, iterable $w = []): iterable { return []; }
+$r = new ReflectionFunction('f'); foreach ($r->getParameters() as $p) echo $p->getType(), " | ";
+echo $r->getReturnType(), "\n";
+foreach (['iterator_count', 'iterator_apply', 'iterator_to_array'] as $fn) echo (new ReflectionFunction($fn))->getParameters()[0]->getType(), "\n";
+echo new ReflectionFunction('iterator_count');
+try { iterator_count(5); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { f(5, null, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"iterable | ?iterable | Traversable|array|int | iterable | iterable
+Traversable|array
+Traversable
+Traversable|array
+Function [ <internal:SPL> function iterator_count ] {
+
+  - Parameters [1] {
+    Parameter #0 [ <required> Traversable|array $iterator ]
+  }
+  - Return [ int ]
+}
+iterator_count(): Argument #1 ($iterator) must be of type Traversable|array, int given
+f(): Argument #1 ($x) must be of type Traversable|array, int given, called in Standard input code on line 8
+"#####
+    );
+}
+
+#[test]
+fn function_extension_names_match_php() {
+    assert_eq!(
+        run(
+            r#####"<?php echo (new ReflectionFunction("iterator_count"))->getExtensionName(), " ", (new ReflectionFunction("spl_object_hash"))->getExtensionName(), " ", (new ReflectionFunction("class_uses"))->getExtensionName(), " ", (new ReflectionFunction("iterator_apply"))->getExtensionName(), "\n";
+"#####
+        ),
+        r#####"SPL SPL SPL SPL
 "#####
     );
 }

@@ -576,7 +576,9 @@ fn rp_get_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     {
         // `iterable` is `Traversable|array`: its class is `Traversable`.
         ZStr::from("Traversable")
-    } else if t.classes.len() != 1 || !t.intersections.is_empty() || t.mask & !mask::NULL != 0 {
+    } else if t.classes.len() != 1 || !t.intersections.is_empty() {
+        // `ZEND_TYPE_HAS_NAME`: one class name, whatever else the union
+        // takes (`Traversable|array`, `Foo|int`).
         return Ok(Value::Null);
     } else {
         t.classes[0].clone()

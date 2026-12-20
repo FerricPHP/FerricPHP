@@ -276,7 +276,13 @@ fn signature(d: &MethodDef) -> String {
             if loose_type(d.name, t) {
                 s.push_str("@unchecked ");
             }
-            s.push_str(t);
+            // `gen_stub.php` declares `iterable` as `Traversable|array`
+            // in arginfo (`ZEND_ARG_OBJ_TYPE_MASK`), as Reflection shows.
+            s.push_str(match t {
+                "iterable" => "Traversable|array",
+                "?iterable" => "Traversable|array|null",
+                t => t,
+            });
             s.push(' ');
         }
         if p.by_ref {
