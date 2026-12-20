@@ -1669,7 +1669,12 @@ unsafe fn zend_add_array_element_ref_handler(
         };
         match key {
             Some(k) => {
-                t.insert(k, value);
+                // `zend_hash_update`: a value the key held already released
+                // at once (`ZVAL_PTR_DTOR`), its destructor run here.
+                if let Some(old) = t.insert(k, value) {
+                    zval_ptr_dtor(old);
+                    poll_destructors(vm)?;
+                }
             }
             None => {
                 if t.push(value).is_err() {
@@ -1708,7 +1713,11 @@ fn unpack_add(vm: &mut Vm, array: &mut Value, k: Option<Value>, v: Value) -> VmR
     };
     match key {
         Some(k) => {
-            t.insert(k, v);
+            // `zend_hash_update`: a value the key held already released
+            // (`ZVAL_PTR_DTOR`); its destructor is run by the caller.
+            if let Some(old) = t.insert(k, v) {
+                zval_ptr_dtor(old);
+            }
             Ok(())
         }
         None => match t.try_push(v) {
@@ -1765,12 +1774,15 @@ unsafe fn zend_add_array_unpack_handler<const T1: u8>(
                         break;
                     }
                 }
-                r
+                // The destructors of the values replaced: run where C runs
+                // them, as no code runs between an array's elements.
+                r.and_then(|()| poll_destructors(vm))
             }
             php_runtime::Kind::Object(o) if vm.instance_of(o, b"traversable") => {
                 let o = o.clone();
                 vm.iterate_each(&o, &mut |vm: &mut Vm, key: Value, e: Value| {
-                    unpack_add(vm, &mut *array, Some(key), e.deref())
+                    unpack_add(vm, &mut *array, Some(key), e.deref())?;
+                    poll_destructors(vm)
                 })
             }
             _ => Err(vm.throw_error(
@@ -1852,7 +1864,13 @@ unsafe fn zend_add_array_element_handler<const T1: u8, const T2: u8>(
         let Some(t) = (*array).as_array_mut() else {
             unreachable!("ZEND_INIT_ARRAY made it an array");
         };
-        t.insert(key, value);
+        // `zend_hash_update`: a value the key held already (`['k' => new D,
+        // 'k' => 1]`) released at once (`ZVAL_PTR_DTOR`), its destructor
+        // run here.
+        if let Some(old) = t.insert(key, value) {
+            zval_ptr_dtor(old);
+            poll_destructors(vm)?;
+        }
         next(opline)
     }
 }

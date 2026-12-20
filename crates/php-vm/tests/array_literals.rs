@@ -294,3 +294,28 @@ echo $d1 === $d2 ? "same" : "differ $d1 $d2", " ", $d3, "\n";
 "#;
     assert_eq!(run(src), "same 0\n");
 }
+
+/// A key an array literal repeats (`zend_hash_update`): the value it held is
+/// released at once, its destructor run before the next element (an
+/// unpacked generator's before the generator is resumed), and an object
+/// still held elsewhere becomes a possible root.
+#[test]
+fn repeated_keys_release_the_value_they_replace_at_once() {
+    assert_eq!(
+        run(r#"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "d{$this->n} "; } }
+function r() { return gc_status()['roots']; }
+function f($k) {
+  $p = ['x' => new D(1), 'x' => new D(2)]; echo "a\n";
+  $p = [$k => new D(3), $k => new D(4)]; echo "b\n";
+  $v = 5; $p = ['x' => new D(5), 'x' => &$v]; echo "c\n";
+  $p = [...['x' => new D(6)], ...['x' => new D(7)]]; echo "d\n";
+  $g = (function () { yield 'x' => new D(8); echo "g "; yield 'x' => new D(9); echo "h "; })();
+  $p = [...$g]; echo "e\n";
+  $o = new D(10); gc_collect_cycles(); $s = r(); $p = ['x' => $o, 'x' => 1]; echo r() - $s, "\n";
+}
+f('y'); echo "end\n";
+"#),
+        "d1 a\nd3 d2 b\nd5 d4 c\nd6 d\ng d8 h d7 e\n2\nd9 d10 end\n"
+    );
+}
