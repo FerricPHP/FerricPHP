@@ -7223,17 +7223,7 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                 // the word is its call record (tagged with bit 1; a record
                 // is 8-aligned), pushed with the object as C's
                 // `INIT_METHOD_CALL` pushes an internal method's frame.
-                let rec = (w1 & !3) as *const InternalFunction;
-                let frame = (*vm.vm_stack).push_call_frame(
-                    CALL_FRAME_SLOT + argc as usize,
-                    call_info::FUNCTION | call_info::RELEASE_THIS,
-                    rec.cast(),
-                    argc,
-                    0,
-                );
-                set_frame_this(frame, o);
-                (*frame).prev_execute_data = (*ex).call;
-                (*ex).call = frame;
+                push_method_rec_frame(vm, ex, o, (w1 & !3) as *const InternalFunction, argc);
                 return next(opline);
             } else if w1 & 1 != 0 {
                 // A `__call` trampoline was resolved at this site last time:
@@ -7388,6 +7378,36 @@ unsafe fn cache_builtin_method(
     unsafe {
         *cache = ce;
         *cache.add(1) = p | 2;
+    }
+}
+
+/// Pushes the call frame of builtin method record `rec` on object `o` with
+/// room for `argc` arguments, as C's `INIT_METHOD_CALL` pushes an internal
+/// method's frame (`ZEND_CALL_HAS_THIS`, the object held).
+///
+/// # Safety
+/// `ex` is a live frame on C's ops; `rec` a live method record.
+#[inline]
+unsafe fn push_method_rec_frame(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    o: php_runtime::Obj,
+    rec: *const InternalFunction,
+    argc: u32,
+) {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the caller's.
+    unsafe {
+        let frame = (*vm.vm_stack).push_call_frame(
+            CALL_FRAME_SLOT + argc as usize,
+            call_info::FUNCTION | call_info::RELEASE_THIS,
+            rec.cast(),
+            argc,
+            0,
+        );
+        set_frame_this(frame, o);
+        (*frame).prev_execute_data = (*ex).call;
+        (*ex).call = frame;
     }
 }
 
@@ -21229,6 +21249,27 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                         // call's block pushed with the object held. A tagged
                         // one (bit 0 — a `__call` trampoline; bit 1 — a
                         // builtin method): the full handler pushes it.
+                        if w1 & 3 == 2 {
+                            // A builtin method: its record's frame.
+                            let obj = if T1 == IS_TMP_VAR || T1 == IS_VAR {
+                                let moved = ptr::read(c.cast::<php_runtime::Obj>());
+                                ptr::write(
+                                    c.cast::<u8>().add(8).cast::<u32>(),
+                                    u32::from(ty::UNDEF),
+                                );
+                                moved
+                            } else {
+                                o.clone()
+                            };
+                            push_method_rec_frame(
+                                vm,
+                                ex,
+                                obj,
+                                (w1 & !3) as *const InternalFunction,
+                                (*opline).extended_value,
+                            );
+                            return next(opline);
+                        }
                         if w1 & 3 == 0 {
                             let oa = w1 as *const OpArray;
                             if T1 == IS_UNUSED {
