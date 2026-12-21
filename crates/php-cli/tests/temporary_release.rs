@@ -52,3 +52,27 @@ thrower();
          h dtor |\ni dtor |\nj dtor |\nk dtor |\nl dtor |\nm dtor |\ncaught dtor|\n"
     );
 }
+
+/// `.=` of a temporary string onto an array element or a property
+/// releases the temporary: clearing the result gives the memory back
+/// (C: 248 and 0 bytes left over).
+#[test]
+fn a_compound_assignment_releases_its_temporary_operand() {
+    let code = r#"
+$a = ['x'];
+$m0 = memory_get_usage();
+for ($i = 1; $i < 20000; $i++) { $a[0] .= ',"k'.$i.'":0'; }
+$a[0] = '';
+echo memory_get_usage() - $m0 < 4096 ? "dim ok" : "dim leaked", "\n";
+class O { public $p = 'x'; public $n = 1.5; }
+$o = new O;
+$m0 = memory_get_usage();
+for ($i = 1; $i < 20000; $i++) { $o->p .= ',"k'.$i.'":0'; }
+$o->p = '';
+echo memory_get_usage() - $m0 < 4096 ? "prop ok" : "prop leaked", "\n";
+$m0 = memory_get_usage();
+for ($i = 1; $i < 20000; $i++) { $o->n += (float) "$i"; $a[1] = 2; $a[1] *= (int) "$i"; }
+echo memory_get_usage() - $m0 < 4096 ? "arith ok" : "arith leaked", "\n";
+"#;
+    assert_eq!(run(&[], code), "dim ok\nprop ok\narith ok\n");
+}

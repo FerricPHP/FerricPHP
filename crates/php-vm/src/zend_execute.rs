@@ -21418,11 +21418,19 @@ impl<const T2: u8, const T3: u8> OpBody for AssignDimOpFast<T2, T3> {
                             let cur = std::ptr::from_mut(slot).cast::<Value>();
                             let v = if (*cur).ty() == ty::STRING {
                                 // `.=`: out of line, fallible.
-                                assign_op_same_type(vm, ex, opline, cur, vp).transpose()?
+                                let r = assign_op_same_type(vm, ex, opline, cur, vp).transpose();
+                                if r.is_err() {
+                                    // `FREE_OP_DATA()`.
+                                    free_op::<T3>(vp);
+                                }
+                                r?
                             } else {
                                 arith_in_place(cur, vp, (*opline).extended_value)
                             };
                             if let Some(v) = v {
+                                // `FREE_OP_DATA()` (the key an int or not
+                                // a temporary: nothing to release).
+                                free_op::<T3>(vp);
                                 if (*opline).result_type != IS_UNUSED {
                                     ptr::write(ex_var(ex, (*opline).result), v);
                                 }
@@ -21474,11 +21482,18 @@ impl<const T1: u8, const T3: u8> OpBody for AssignObjOpFast<T1, T3> {
                         let vp = operand::<T3>(ex, data, (*data).op1);
                         let v = if (*cur).ty() == ty::STRING {
                             // `.=`: out of line, fallible.
-                            assign_op_same_type(vm, ex, opline, cur, vp).transpose()?
+                            let r = assign_op_same_type(vm, ex, opline, cur, vp).transpose();
+                            if r.is_err() {
+                                // `FREE_OP_DATA()`.
+                                free_op::<T3>(vp);
+                            }
+                            r?
                         } else {
                             arith_in_place(cur, vp, (*opline).extended_value)
                         };
                         if let Some(v) = v {
+                            // `FREE_OP_DATA()`.
+                            free_op::<T3>(vp);
                             if (*opline).result_type != IS_UNUSED {
                                 ptr::write(ex_var(ex, (*opline).result), v);
                             }
