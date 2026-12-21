@@ -313,6 +313,9 @@ thread_local! {
     static NEXT_STREAM_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     static CLOSE_HOOK: std::cell::RefCell<Option<CloseHook>> = const { std::cell::RefCell::new(None) };
     static RESOURCE_NUMBER_HOOK: std::cell::Cell<Option<ResourceNumberHook>> = const { std::cell::Cell::new(None) };
+    /// The buffer [`Stream::copy_to_mem`] reads a bounded length into
+    /// (taken while in use: a nested read makes its own).
+    static COPY_SCRATCH: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// Installs the hook that numbers new streams. `php_stream_alloc()`
@@ -1413,16 +1416,24 @@ impl Stream {
         }
         let mut result = Vec::new();
         if let Some(max) = maxlen.filter(|m| *m < 4 * CHUNK_SIZE) {
-            let mut buf = vec![0u8; max];
+            // Read into a buffer kept for the purpose, then copied at the
+            // length read: a zeroed one of `max` bytes per call
+            // (`file_get_contents($f, false, null, 0, 8192)` for every
+            // plugin header WordPress reads) cost ~8,500 instructions.
+            let mut buf = COPY_SCRATCH.with(std::cell::Cell::take);
+            if buf.len() < 4 * CHUNK_SIZE {
+                buf = php_memlimit::persistent(|| vec![0u8; 4 * CHUNK_SIZE]);
+            }
             let mut len = 0;
             while len < max && !self.eof() {
-                match self.read(&mut buf[len..]) {
+                match self.read(&mut buf[len..max]) {
                     Ok(n) if n > 0 => len += n,
                     _ => break,
                 }
             }
-            buf.truncate(len);
-            return (len > 0).then_some(buf);
+            let out = buf[..len].to_vec();
+            COPY_SCRATCH.with(|c| c.set(buf));
+            return (len > 0).then_some(out);
         }
         // "Avoid many reallocs by allocating a good-sized chunk to begin
         // with, if we can": the stream's size (`php_stream_stat`; a user

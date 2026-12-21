@@ -7850,3 +7850,46 @@ string(7) "b/f.txt"
 "#####
     );
 }
+
+#[test]
+fn file_get_contents_with_a_length_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$f = tempnam(sys_get_temp_dir(), 'fgc');
+file_put_contents($f, str_repeat("0123456789", 3000));
+class W {
+    public $context; static $f; private $done = 0;
+    function stream_open($p, $m, $o, &$op) { return true; }
+    function stream_read($n) {
+        if ($this->done++ > 2) return '';
+        return '[' . file_get_contents(self::$f, false, null, $this->done * 7, 12) . ']';
+    }
+    function stream_eof() { return $this->done > 3; }
+    function stream_stat() { return []; }
+}
+W::$f = $f;
+stream_wrapper_register('nest', 'W');
+var_dump(file_get_contents('nest://x', false, null, 0, 100));
+var_dump(file_get_contents('nest://x', false, null, 0, 5));
+foreach ([1, 10, 8191, 8192, 8193, 30000, 32767, 40000] as $max) {
+    $s = file_get_contents($f, false, null, 0, $max);
+    echo $max, ' ', strlen($s), ' ', md5($s), "\n";
+}
+var_dump(file_get_contents($f, false, null, 29995, 100), file_get_contents($f, false, null, 30000, 10));
+unlink($f);
+"#####),
+        r#####"string(42) "[789012345678][456789012345][123456789012]"
+string(5) "[7890"
+1 1 cfcd208495d565ef66e7dff9f98764da
+10 10 781e5e245d69b566979b86e28d23f2c7
+8191 8191 86508b737966b08ebe89d9dd1b25415c
+8192 8192 bb36a7562217666b6eee3bc4b943f55c
+8193 8193 aa94ada84ad42e8ed8d0c232dad8c035
+30000 30000 9791c9785639e56c1054a266aefa5c2f
+32767 30000 9791c9785639e56c1054a266aefa5c2f
+40000 30000 9791c9785639e56c1054a266aefa5c2f
+string(5) "56789"
+string(0) ""
+"#####
+    );
+}
