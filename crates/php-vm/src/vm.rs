@@ -4633,7 +4633,7 @@ pub struct Vm {
     /// (`zend_class_autoload_functions`).
     pub autoloaders: Vec<ClassLoader>,
     /// Classes currently being autoloaded.
-    pub autoloading: HashSet<ZStr>,
+    pub autoloading: HashSet<ZStr, rustc_hash::FxBuildHasher>,
     /// How many old frames there were as each autoload under way began
     /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
     /// autoload, whichever interpreter its loaders run on).

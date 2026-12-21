@@ -2644,6 +2644,10 @@ impl HashTable {
     /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
     #[must_use]
     pub unsafe fn symtab_to_array(&self) -> HashTable {
+        // SAFETY: the caller's.
+        if let Some(t) = unsafe { self.symtab_dup() } {
+            return t;
+        }
         let mut out = HashTable::with_capacity_mixed(self.used as usize);
         // SAFETY: the caller's.
         unsafe {
@@ -2660,6 +2664,70 @@ impl HashTable {
             });
         }
         out
+    }
+
+    /// [`symtab_to_array`](Self::symtab_to_array) when no name is numeric
+    /// (`zend_proptable_to_symtable` going to `zend_array_dup`): each
+    /// defined variable's bucket is copied with its key and hash and
+    /// linked into its chain in the same pass. `None` when a key is numeric or an
+    /// integer, or the table is empty.
+    ///
+    /// # Safety
+    /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
+    unsafe fn symtab_dup(&self) -> Option<HashTable> {
+        if self.is_packed() || self.count == 0 {
+            return None;
+        }
+        // SAFETY: buckets `0..self.used` are initialised; the copy's block
+        // is as large as the source's, and each bucket is linked into its
+        // chain as it is written. On a numeric key the copy made so far is
+        // dropped whole.
+        unsafe {
+            let mut out = HashTable::with_capacity_mixed(self.used as usize);
+            out.data = Self::hash_alloc(self.cap);
+            out.mask = self.mask;
+            out.cap = self.cap;
+            let mut to = 0u32;
+            for from in 0..self.used {
+                let src = self.bucket(from);
+                if (*src).val.is_undef() {
+                    continue;
+                }
+                let val = match (*src).val.as_indirect() {
+                    Some(p) => &*p,
+                    None => &(*src).val,
+                };
+                if val.is_undef() {
+                    continue;
+                }
+                let key = *b_key(src);
+                if key == 0 || !ArrayKey::surely_str((*b_key(src).cast::<ZStr>()).as_bytes()) {
+                    out.used = to;
+                    out.count = to;
+                    return None;
+                }
+                let dst = out.bucket(to);
+                // `zend_array_dup_value`: the value copied, its count
+                // raised, a lone reference unwrapped.
+                ptr::copy_nonoverlapping(ptr::from_ref(val), &raw mut (*dst).val, 1);
+                dup_value(dst.cast(), self);
+                let hash = *b_h(src);
+                *b_h(dst) = hash;
+                *b_key(dst) = key;
+                key_addref(key as u64);
+                if key.trailing_zeros() >= 2 {
+                    out.flags &= !STATIC_KEYS;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let head = out.head(hash as u32);
+                *b_next(dst) = *head;
+                *head = to;
+                to += 1;
+            }
+            out.used = to;
+            out.count = to;
+            Some(out)
+        }
     }
 
     /// Scans backwards from `limit.min(self.used as usize)` down to `0` for
