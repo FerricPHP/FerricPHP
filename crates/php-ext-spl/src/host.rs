@@ -36,8 +36,9 @@ thread_local! {
     /// request, so iterator registrations are kept here), keyed by handle.
     static PROP_CACHE: RefCell<HashMap<u32, PropCache>> = RefCell::new(HashMap::new());
     /// The `RegexIterator` PCRE state (pattern cache, last error). The
-    /// `php-ext-pcre` state is private to that crate, so SPL keeps its own.
-    static PCRE: RefCell<Option<php_pcre::Pcre>> = const { RefCell::new(None) };
+    /// `php-ext-pcre` state is private to that crate, so SPL keeps its own,
+    /// with the INI generation its `pcre.*` settings were read at.
+    static PCRE: RefCell<Option<(php_pcre::Pcre, u64)>> = const { RefCell::new(None) };
 }
 
 /// Empties the property-table cache for a new request (`PHP_RINIT`): the
@@ -104,6 +105,21 @@ pub fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
 /// Applies the `pcre.*` INI settings (registered by ext/pcre, when loaded)
 /// to SPL's own PCRE state: `RegexIterator` matches honour
 /// `pcre.backtrack_limit` like `preg_*` (GH-14290).
+/// The pooled PCRE state for a host, its `pcre.*` settings read again
+/// only when the INI changed since (every `RegexIterator::accept()` makes
+/// a host: three INI lookups by name a call were most of its cost).
+fn pooled_pcre(vm: &Vm) -> (php_pcre::Pcre, u64) {
+    let generation = vm.ini.generation();
+    match PCRE.with(|s| s.borrow_mut().take()) {
+        Some(pooled) if pooled.1 == generation => pooled,
+        pooled => {
+            let mut p = pooled.map(|(p, _)| p).unwrap_or_default();
+            sync_pcre_ini(vm, &mut p);
+            (p, generation)
+        }
+    }
+}
+
 fn sync_pcre_ini(vm: &Vm, p: &mut php_pcre::Pcre) {
     if vm.ini_string("pcre.backtrack_limit").is_some() {
         p.set_backtrack_limit(vm.ini_long("pcre.backtrack_limit"));
@@ -522,7 +538,7 @@ fn class_info_of(cls: &Rc<Class>) -> ClassInfo {
 pub struct VmHost<'a> {
     /// The VM.
     pub vm: &'a mut Vm,
-    pcre: Option<php_pcre::Pcre>,
+    pcre: Option<(php_pcre::Pcre, u64)>,
     /// Whether [`SplHost::check_callable`] resolves with the callable
     /// deprecations (`Z_PARAM_FUNC`); off on a host made by
     /// [`VmHost::callable_checked`].
@@ -895,11 +911,12 @@ impl SplHost for VmHost<'_> {
 
     fn pcre(&mut self) -> &mut php_pcre::Pcre {
         if self.pcre.is_none() {
-            let mut p = PCRE.with(|s| s.borrow_mut().take()).unwrap_or_default();
-            sync_pcre_ini(self.vm, &mut p);
-            self.pcre = Some(p);
+            self.pcre = Some(pooled_pcre(self.vm));
         }
-        self.pcre.get_or_insert_with(php_pcre::Pcre::new)
+        &mut self
+            .pcre
+            .get_or_insert_with(|| (php_pcre::Pcre::new(), 0))
+            .0
     }
 
     fn drive_native(&mut self, it: &mut dyn std::any::Any, op: NativeOp) -> RtResult<Value> {
@@ -941,7 +958,7 @@ impl SplHost for VmHost<'_> {
 /// operations made by SPL between host calls can reach the VM (user
 /// stream wrappers).
 pub struct BridgedHost {
-    pcre: Option<php_pcre::Pcre>,
+    pcre: Option<(php_pcre::Pcre, u64)>,
 }
 
 impl std::fmt::Debug for BridgedHost {
@@ -1164,11 +1181,16 @@ impl SplHost for BridgedHost {
     }
     fn pcre(&mut self) -> &mut php_pcre::Pcre {
         if self.pcre.is_none() {
-            let mut p = PCRE.with(|s| s.borrow_mut().take()).unwrap_or_default();
-            lent(|h| sync_pcre_ini(h.vm, &mut p));
-            self.pcre = Some(p);
+            self.pcre = Some(lent(|h| pooled_pcre(h.vm)).unwrap_or_else(|| {
+                let p = PCRE.with(|s| s.borrow_mut().take()).map(|(p, _)| p);
+                // (Generation 0 is never a registry's: read again next time.)
+                (p.unwrap_or_default(), 0)
+            }));
         }
-        self.pcre.get_or_insert_with(php_pcre::Pcre::new)
+        &mut self
+            .pcre
+            .get_or_insert_with(|| (php_pcre::Pcre::new(), 0))
+            .0
     }
     fn drive_native(&mut self, it: &mut dyn std::any::Any, op: NativeOp) -> RtResult<Value> {
         lent_rt(|h| h.drive_native(it, op))

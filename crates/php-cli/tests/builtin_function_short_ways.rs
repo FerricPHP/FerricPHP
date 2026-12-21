@@ -7423,3 +7423,106 @@ foreach ([[100, 10], [100, 100], [100, 5000], [20000, 30], [9000, 0], [70, -1]] 
 "#####
     );
 }
+
+#[test]
+fn directory_walks_through_spl_iterators_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+$d = sys_get_temp_dir() . '/spl_walk_' . getmypid();
+@mkdir("$d/a/b", 0777, true);
+foreach (['a/x.json' => '{"a":1}', 'a/b/y.json' => str_repeat('ab', 40), 'a/b/z.txt' => "l1\nl2\nl3\n", 'w.JSON' => '[]'] as $f => $c) {
+    file_put_contents("$d/$f", $c);
+}
+function walk($d) {
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS));
+    $r = iterator_to_array(new RegexIterator($it, '/^.+\.json$/i', RecursiveRegexIterator::GET_MATCH));
+    $out = [];
+    foreach ($r as $k => $v) { $out[substr($k, strlen($d))] = substr($v[0], strlen($d)); }
+    ksort($out);
+    return $out;
+}
+var_dump(walk($d));
+class MyDir extends RecursiveDirectoryIterator {
+    public static $seen = [];
+    public function hasChildren(bool $allowLinks = false): bool { self::$seen[] = 'has ' . $this->getFilename(); return parent::hasChildren($allowLinks); }
+    public function __toString(): string { return 'MY:' . $this->getFilename(); }
+}
+$it = new RecursiveIteratorIterator(new MyDir($d, FilesystemIterator::SKIP_DOTS));
+$names = [];
+foreach ($it as $f) { $names[] = substr((string)$f, strlen($d)) . '|' . $f->getFilename(); }
+sort($names);
+sort(MyDir::$seen);
+var_dump($names, MyDir::$seen);
+// The regex's backtrack limit is read again after ini_set().
+$re = new RegexIterator(new ArrayIterator(['foobar foobar foobar', 'foo foo bar!']), '/(?:\D+|<\d+>)*[!?]/');
+var_dump(iterator_count($re), preg_last_error_msg());
+ini_set('pcre.backtrack_limit', '1'); ini_set('pcre.jit', '0');
+var_dump(iterator_count($re), preg_last_error_msg());
+ini_restore('pcre.backtrack_limit');
+var_dump(iterator_count($re), preg_last_error_msg());
+// File objects keep their streams across calls in between.
+$fo = new SplFileObject("$d/a/b/z.txt");
+$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS));
+$lines = [];
+foreach ($it as $p => $f) { if (!$fo->eof()) { $lines[] = trim($fo->fgets()); } }
+var_dump($lines, $fo->ftell());
+$fo = null;
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST) as $p => $f) {
+    $f->isDir() ? rmdir($p) : unlink($p);
+}
+rmdir($d);
+var_dump(is_dir($d));
+"#####),
+        r#####"array(3) {
+  ["/a/b/y.json"]=>
+  string(11) "/a/b/y.json"
+  ["/a/x.json"]=>
+  string(9) "/a/x.json"
+  ["/w.JSON"]=>
+  string(7) "/w.JSON"
+}
+array(4) {
+  [0]=>
+  string(18) "/a/b/y.json|y.json"
+  [1]=>
+  string(16) "/a/b/z.txt|z.txt"
+  [2]=>
+  string(16) "/a/x.json|x.json"
+  [3]=>
+  string(14) "/w.JSON|w.JSON"
+}
+array(6) {
+  [0]=>
+  string(5) "has a"
+  [1]=>
+  string(5) "has b"
+  [2]=>
+  string(10) "has w.JSON"
+  [3]=>
+  string(10) "has x.json"
+  [4]=>
+  string(10) "has y.json"
+  [5]=>
+  string(9) "has z.txt"
+}
+int(1)
+string(8) "No error"
+int(0)
+string(8) "No error"
+int(1)
+string(8) "No error"
+array(4) {
+  [0]=>
+  string(2) "l1"
+  [1]=>
+  string(2) "l2"
+  [2]=>
+  string(2) "l3"
+  [3]=>
+  string(0) ""
+}
+int(9)
+bool(false)
+"#####
+    );
+}
