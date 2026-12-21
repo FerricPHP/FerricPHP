@@ -7937,3 +7937,66 @@ bool(true)
 "#####
     );
 }
+
+#[test]
+fn is_callable_of_static_method_names_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+namespace NS { class K { public static function s() {} function i() {} protected static function p() {} private static function q() {} } }
+namespace {
+abstract class A { abstract static function ab(); static function ok() {} public static function __callStatic($n, $a) {} }
+interface I { static function im(); }
+trait T { static function ts() {} }
+class B extends A { static function ab() {} function inst() { return [is_callable(['A', 'inst']), is_callable('B::inst'), is_callable(['self', 'ok']), is_callable('parent::ok')]; } }
+enum E { case X; static function es() {} }
+spl_autoload_register(function ($c) { echo "autoload $c\n"; });
+$cases = [['NS\K', 's'], ['ns\k', 'S'], ['\NS\K', 's'], ['NS\K', 'i'], ['NS\K', 'p'], ['NS\K', 'q'], ['NS\K', 'nope'],
+  ['A', 'ab'], ['A', 'ok'], ['A', 'whatever'], ['B', 'ab'], ['I', 'im'], ['T', 'ts'], ['E', 'es'], ['Missing', 'x'], ['A', ''], ['A', 'a::b']];
+foreach ($cases as [$c, $m]) {
+    echo "$c $m: ", var_export(is_callable([$c, $m]), true), ' ', var_export(is_callable("$c::$m"), true), "\n";
+}
+var_dump((new B)->inst(), is_callable('A::'), is_callable('::ok'), is_callable('A::ok::x'), is_callable('A:ok'));
+}
+"#####),
+        r#####"NS\K s: true true
+ns\k S: true true
+\NS\K s: true true
+NS\K i: false false
+NS\K p: false false
+NS\K q: false false
+NS\K nope: false false
+A ab: false false
+A ok: true true
+A whatever: true true
+B ab: true true
+I im: false false
+T ts: true true
+E es: true true
+Missing x: autoload Missing
+false autoload Missing
+false
+A : true true
+A a::b: 
+Deprecated: Callables of the form ["A", "a::b"] are deprecated in Standard input code on line 13
+true false
+
+Deprecated: Use of "self" in callables is deprecated in Standard input code on line 7
+
+Deprecated: Use of "parent" in callables is deprecated in Standard input code on line 7
+array(4) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+}
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+"#####
+    );
+}
