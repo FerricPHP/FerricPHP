@@ -2085,34 +2085,12 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if !vm.caller_is_zend() {
         return Ok(Value::Array(ZArray::new()));
     }
-    fn names(v: &Value, out: &mut Vec<ZStr>, depth: u32) {
-        match v.kind() {
-            Kind::Str(s) => out.push(s.clone()),
-            Kind::Array(a) if depth < 64 => {
-                for (_, x) in a {
-                    names(&x.deref(), out, depth + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut wanted = Vec::new();
-    for v in &args {
-        names(v, &mut wanted, 0);
-    }
-    let mut snap = HashTable::with_capacity_mixed(wanted.len());
-    for n in &wanted {
-        if let Some(crate::zend_execute::ZendCallerVar::Defined(v)) =
-            vm.zend_caller_var(n.as_bytes())
-        {
-            snap.insert_str_raw(n.clone(), v);
-        }
-    }
     // SAFETY: the chain of live frames on C's ops.
     let this = unsafe { crate::zend_execute::frame_user_this(vm.current_execute_data) };
+    // Each name read from the caller's table as `php_compact_var` does
+    // (with the name's cached hash), not copied into a snapshot first.
     fn add(
         vm: &mut Vm,
-        vars: &HashTable,
         this: Option<&php_runtime::Obj>,
         v: &Value,
         out: &mut HashTable,
@@ -2120,7 +2098,9 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     ) -> VmResult<()> {
         match v.kind() {
             Kind::Str(n) => {
-                if let Some(val) = vars.get_str(n) {
+                if let Some(crate::zend_execute::ZendCallerVar::Defined(val)) =
+                    vm.zend_caller_var_zstr(n)
+                {
                     out.insert(ArrayKey::from_zstr(n), val.deref());
                 } else {
                     if n.as_bytes() == b"this" {
@@ -2140,10 +2120,10 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     return Err(vm.make_throw("Error", "Recursion detected"));
                 }
                 for (_, x) in arr {
-                    add(vm, vars, this, &x.deref(), out, depth + 1)?;
+                    add(vm, this, &x.deref(), out, depth + 1)?;
                 }
             }
-            Kind::Reference(r) => add(vm, vars, this, &r.get(), out, depth)?,
+            Kind::Reference(r) => add(vm, this, &r.get(), out, depth)?,
             _ => {
                 vm.warning(&format!(
                     "compact(): Argument #1 must be string or array of strings, {} given",
@@ -2155,7 +2135,7 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut out = HashTable::new();
     for v in args {
-        add(vm, &snap, this.as_ref(), &v, &mut out, 0)?;
+        add(vm, this.as_ref(), &v, &mut out, 0)?;
     }
     Ok(Value::Array(ZArray::from_table(out)))
 }
