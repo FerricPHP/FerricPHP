@@ -167,3 +167,43 @@ fn status_code_reads_like_atoi() {
     // atoi(): the low 32 bits of the long, as glibc's (int) strtol().
     assert_eq!(status_code(b"HTTP/1.1 4294967497 X"), 201);
 }
+
+/// CVE-2026-93682 (GHSA-7875-c8px-7q5f): an empty `Location` resolves to
+/// the host root without looking past its end. The other cases follow
+/// master's `php_stream_url_wrap_http_ex()`: one character goes under the
+/// root, a longer relative name under the current directory (which master
+/// joins with one more `/`).
+#[test]
+fn redirect_url_of_short_and_relative_locations() {
+    let mut resource = Uri {
+        scheme: Some(b"http".to_vec()),
+        host: Some(b"example.com".to_vec()),
+        port: 80,
+        path: Some(b"/dir/page.php".to_vec()),
+        ..Uri::default()
+    };
+    let t = Target {
+        use_ssl: false,
+        use_proxy: false,
+        request_fulluri: false,
+        transport: Vec::new(),
+    };
+    assert_eq!(redirect_url(&resource, &t, b""), b"http://example.com/");
+    assert_eq!(redirect_url(&resource, &t, b"x"), b"http://example.com/x");
+    assert_eq!(redirect_url(&resource, &t, b"/y"), b"http://example.com/y");
+    assert_eq!(
+        redirect_url(&resource, &t, b"ab"),
+        b"http://example.com/dir//ab"
+    );
+    assert_eq!(
+        redirect_url(&resource, &t, b"HTTPS://other.org/z"),
+        b"HTTPS://other.org/z"
+    );
+    resource.path = Some(b"/page.php".to_vec());
+    assert_eq!(redirect_url(&resource, &t, b"ab"), b"http://example.com/ab");
+    resource.port = 8080;
+    assert_eq!(
+        redirect_url(&resource, &t, b""),
+        b"http://example.com:8080/"
+    );
+}
