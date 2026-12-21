@@ -109,9 +109,9 @@ Because FerricPHP is a clean-room Rust implementation of PHP rather than a fork 
 |---|---|---|---|---|
 | CVE-2016-5385 | *(httpoxy)* | `sapi` | `fixed` | Guards against `HTTP_PROXY` injection (`check_http_proxy`) in [`crates/php-cli-server/src/vars.rs`](crates/php-cli-server/src/vars.rs). |
 | CVE-2012-1823 | *(CGI args)* | `sapi-cgi` | `fixed` | Rejects query-string CLI flag injection in [`crates/php-cli/src/cgi/env.rs`](crates/php-cli/src/cgi/env.rs). |
-| *(upstream)* | GHSA-x692-q9x7-8c3f | `ext-bcmath` | `not-vulnerable (rust)` | `bccomp()` OOB write; regression test in [`crates/php-bcmath/tests/phpt/GHSA-x692-q9x7-8c3f.phpt`](crates/php-bcmath/tests/phpt/GHSA-x692-q9x7-8c3f.phpt). |
-| *(upstream)* | GHSA-74r9-qxhc-fx53 | `ext-mbstring` | `fixed` | Rejects NUL bytes inside encoding names; regression test in [`crates/php-mbstring/tests/phpt_replay.rs`](crates/php-mbstring/tests/phpt_replay.rs). |
-| *(upstream)* | GHSA-m33r-qmcv-p97q | `ext-soap` | `fixed` | Regression test enabled in [`crates/php-soap/tests/phpt.rs`](crates/php-soap/tests/phpt.rs). |
+| CVE-2026-17544 | GHSA-x692-q9x7-8c3f | `ext-bcmath` | `not-vulnerable (rust)` | `bccomp()` OOB write; regression test in [`crates/php-bcmath/tests/phpt/GHSA-x692-q9x7-8c3f.phpt`](crates/php-bcmath/tests/phpt/GHSA-x692-q9x7-8c3f.phpt). |
+| CVE-2026-6104 | GHSA-74r9-qxhc-fx53 | `ext-mbstring` | `fixed` | Rejects NUL bytes inside encoding names; regression test in [`crates/php-mbstring/tests/phpt_replay.rs`](crates/php-mbstring/tests/phpt_replay.rs). |
+| CVE-2026-7261 | GHSA-m33r-qmcv-p97q | `ext-soap` | `fixed` | Regression test enabled in [`crates/php-soap/tests/phpt.rs`](crates/php-soap/tests/phpt.rs). |
 
 ---
 
