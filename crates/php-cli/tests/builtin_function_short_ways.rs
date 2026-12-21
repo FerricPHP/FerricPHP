@@ -6563,3 +6563,31 @@ gc_collect_cycles(); echo "\n";
 "#####), r#####"d7 d0 d1 d2 d6 d3 d4 d5 
 "#####);
 }
+
+/// A constructor whose `$this` crosses the root threshold collects right
+/// there, before the next op releases anything else (php-src collects
+/// inside `gc_possible_root_when_full`).
+#[test]
+fn threshold_runs_with_constructed_cycles_match_php() {
+    assert_eq!(run(r#####"<?php
+class P { public $x; function __construct($x) { $this->x = $x; } }
+function roots() { $s = gc_status(); return $s['roots']; }
+// threshold runs with many constructed cyclic objects
+$s0 = gc_status();
+for ($i = 0; $i < 25000; $i++) { $c = new P($i); $c->x = $c; }
+$s1 = gc_status();
+echo $s1['runs'] - $s0['runs'], " ", $s1['collected'] - $s0['collected'], " ", $s1['roots'], "\n";
+gc_disable();
+$d = new P(1); echo roots(), "\n";
+gc_enable();
+$e = new P(2); echo roots(), "\n";
+$w = WeakReference::create($e);
+$e = null; var_dump($w->get());
+echo roots(), " ", gc_collect_cycles(), "\n";
+"#####), r#####"2 19998 5002
+5003
+5004
+NULL
+5004 5001
+"#####);
+}
