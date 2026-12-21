@@ -20,7 +20,28 @@ use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
+mod evals;
 mod reuse;
+
+pub(crate) use evals::{Asked, EvalCache};
+
+/// The types of constant the compiler substitutes.
+const CT_CONSTANT_TYPES: u16 = php_runtime::tymask::UNDEF
+    | php_runtime::tymask::NULL
+    | php_runtime::tymask::BOOL
+    | php_runtime::tymask::LONG
+    | php_runtime::tymask::DOUBLE
+    | php_runtime::tymask::STRING;
+
+/// The compilation running, whose literals are being recorded
+/// ([`ZStr::begin_literal_generation`]); over when dropped.
+struct LiteralCompile;
+
+impl Drop for LiteralCompile {
+    fn drop(&mut self) {
+        ZStr::end_literal_compile();
+    }
+}
 
 /// Forgets the units kept for reuse by later includes (request shutdown).
 pub(crate) fn clear_reused_units() {
@@ -245,6 +266,9 @@ enum OtherFiles {
     /// All of them, what each lookup found recorded ([`reuse::Lookup`]) for
     /// the include that reuses the unit to check.
     Recorded(Rc<std::cell::RefCell<Vec<reuse::Lookup>>>),
+    /// All of them, what the compile of an `eval()` was told recorded
+    /// ([`evals::Fact`]) for a later eval of the same code to check.
+    Told(Rc<std::cell::RefCell<Vec<evals::Fact>>>),
 }
 
 /// Records lookup `l` in `record` (once per name).
@@ -275,6 +299,40 @@ fn known_user(f: &crate::func::Func) -> Option<crate::zend_compile::KnownUser> {
         call_notice: u.flags & (flags::DEPRECATED | flags::NODISCARD) != 0,
         names: u.params.iter().map(|p| p.name.clone()).collect(),
     })
+}
+
+/// What the compiler is told of a class looked up by name
+/// ([`crate::zend_compile::ClassLookup`]).
+fn class_kind(c: Option<&Rc<crate::class::Class>>) -> u8 {
+    match c.map(|c| &c.decl) {
+        Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
+        Some(None) => crate::zend_compile::CLASS_INTERNAL,
+        None => crate::zend_compile::CLASS_NONE,
+    }
+}
+
+/// The value of constant `name` of class `c` where the compiler may
+/// substitute it ([`crate::zend_compile::ClassConstLookup`]).
+fn known_constant(c: &crate::class::Class, name: &[u8]) -> Option<Value> {
+    let cc = c.find_const(name)?;
+    if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
+        || cc.is_case
+        || !cc.attributes.is_empty()
+    {
+        return None;
+    }
+    let v = cc.value.try_borrow().ok()?.clone()?;
+    v.ty_in(CT_CONSTANT_TYPES & !php_runtime::tymask::UNDEF)
+        .then_some(v)
+}
+
+/// The method `m` of class `cls` a static call or `new` binds at compile
+/// time ([`crate::zend_compile::OtherClassMethods`]).
+fn bound_method(cls: &crate::class::Class, m: &[u8]) -> Option<crate::zend_compile::KnownMethod> {
+    if m == b"__construct" {
+        return crate::zend_compile::known_ctor(cls);
+    }
+    crate::zend_compile::known_method(cls.find_method(m)?)
 }
 
 impl Vm {
@@ -360,6 +418,19 @@ impl Vm {
     /// installed, or `zend.multibyte` keeps the AST for diagnostics).
     pub fn compile_fingerprint(&mut self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
+        let mut h = self.compile_settings_hasher()?;
+        self.ct_constants().fingerprint().hash(&mut h);
+        Some(h.finish())
+    }
+
+    /// The part of [`Vm::compile_fingerprint`] that is not the constants.
+    fn compile_settings(&self) -> Option<u64> {
+        use std::hash::Hasher;
+        Some(self.compile_settings_hasher()?.finish())
+    }
+
+    fn compile_settings_hasher(&self) -> Option<std::collections::hash_map::DefaultHasher> {
+        use std::hash::Hash;
         if !self.user_opcodes().is_empty() || self.ini.get_bool("zend.multibyte") {
             return None;
         }
@@ -375,8 +446,7 @@ impl Vm {
         builtin(self, b"strlen").hash(&mut h);
         self.special_builtins().hash(&mut h);
         self.compile_no_builtins.hash(&mut h);
-        self.ct_constants().fingerprint().hash(&mut h);
-        Some(h.finish())
+        Some(h)
     }
 
     /// Whether `include_path` names a wrapper (holds `://`): every include
@@ -465,16 +535,7 @@ impl Vm {
         // internal constants one by one; the few non-scalar, user-defined
         // and deprecated names are then removed.
         let mut table = self.constants.clone();
-        table.retain(|_, v| {
-            v.ty_in(
-                php_runtime::tymask::UNDEF
-                    | php_runtime::tymask::NULL
-                    | php_runtime::tymask::BOOL
-                    | php_runtime::tymask::LONG
-                    | php_runtime::tymask::DOUBLE
-                    | php_runtime::tymask::STRING,
-            )
-        });
+        table.retain(|_, v| v.ty_in(CT_CONSTANT_TYPES));
         for name in &self.user_constants {
             table.remove(name);
         }
@@ -604,6 +665,7 @@ impl Vm {
         // parse: an AST string is interned there, and the compiled pools
         // dedupe to the same blocks, so both need recording.
         let gen = ZStr::begin_literal_generation();
+        let compiling = LiteralCompile;
         // (What the compile leaves allocated is what keeping its unit costs.)
         let usage_before = reuse.then(php_memlimit::usage);
         let parsed = self.parse_source(&src, is_eval, skip_shebang);
@@ -640,7 +702,7 @@ impl Vm {
                 };
             }
         };
-        let opts = CompileOptions {
+        let mut opts = CompileOptions {
             filename: filename.clone(),
             is_eval,
             eval_class: None,
@@ -682,6 +744,12 @@ impl Vm {
                 0
             },
         };
+        // What an eval that may be kept (`evals`) has substituted.
+        let asked_constants = is_eval.then(|| {
+            let (table, log) = self.ct_constants().recording();
+            opts.ct_constants = Some(table);
+            log
+        });
         let anon_base = self.anon_counter;
         let halt_compiler_offset = program.halt_compiler_offset;
         // `opcache.opt_debug_level` & `ZEND_DUMP_AFTER_OPTIMIZER`: opcache
@@ -709,10 +777,12 @@ impl Vm {
         // may be reused records what each lookup found, for the include
         // that reuses it to check.
         let record = reuse.then(|| Rc::new(std::cell::RefCell::new(Vec::new())));
-        let other_files = match &record {
+        let told = is_eval.then(|| Rc::new(std::cell::RefCell::new(Vec::new())));
+        let other_files = match (&record, &told) {
             _ if keep_for_cache || ignore_other_files => OtherFiles::Hidden,
-            Some(r) => OtherFiles::Recorded(r.clone()),
-            None => OtherFiles::Seen,
+            (Some(r), _) => OtherFiles::Recorded(r.clone()),
+            (None, Some(t)) => OtherFiles::Told(t.clone()),
+            (None, None) => OtherFiles::Seen,
         };
         let compiled = self
             .compile_source_standalone(&program, &src, filename, &opts, for_cache, other_files)
@@ -728,6 +798,13 @@ impl Vm {
                     Vec::new(),
                 ))
             });
+        drop(compiling);
+        if let (Some(asked), Some(told)) = (asked_constants, told) {
+            self.eval_asked = Some(evals::Asked {
+                constants: asked.take(),
+                facts: told.take(),
+            });
+        }
         let need_zend_parse = keep_for_zend
             && !compiled
                 .as_ref()
@@ -1551,6 +1628,7 @@ impl Vm {
         // (The strings its compile interns stay the request's: the closure
         // is cached for the request only.)
         let _gen = ZStr::begin_literal_generation();
+        let _compiling = LiteralCompile;
         let program = match self.parse_source(&src, false, false) {
             Ok(p) => p,
             Err(e) => {
@@ -1763,9 +1841,10 @@ impl Vm {
         // run before an `eval()`, and other files' unless opcache compiles
         // this one.
         let seen = !matches!(other_files, OtherFiles::Hidden);
-        let record = match other_files {
-            OtherFiles::Recorded(r) => Some(r),
-            OtherFiles::Hidden | OtherFiles::Seen => None,
+        let (record, told) = match other_files {
+            OtherFiles::Recorded(r) => (Some(r), None),
+            OtherFiles::Told(t) => (None, Some(t)),
+            OtherFiles::Hidden | OtherFiles::Seen => (None, None),
         };
         // A class looked up: the table's entry, recorded.
         let find_class = {
@@ -1782,12 +1861,11 @@ impl Vm {
         };
         let classes = if seen {
             let find_class = find_class.clone();
+            let told = told.clone();
             crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
-                match find_class(lc).map(|c| &c.decl) {
-                    Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
-                    Some(None) => crate::zend_compile::CLASS_INTERNAL,
-                    None => crate::zend_compile::CLASS_NONE,
-                }
+                let kind = class_kind(find_class(lc));
+                evals::note(told.as_ref(), || evals::Fact::class(lc, kind));
+                kind
             }))
         } else {
             let internal = self
@@ -1805,24 +1883,13 @@ impl Vm {
         };
         let class_const = seen.then(|| {
             let find_class = find_class.clone();
+            let told = told.clone();
             crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
-                let c = find_class(lc)?;
-                let cc = c.find_const(name)?;
-                if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
-                    || cc.is_case
-                    || !cc.attributes.is_empty()
-                {
-                    return None;
-                }
-                let v = cc.value.try_borrow().ok()?.clone()?;
-                v.ty_in(
-                    php_runtime::tymask::NULL
-                        | php_runtime::tymask::BOOL
-                        | php_runtime::tymask::LONG
-                        | php_runtime::tymask::DOUBLE
-                        | php_runtime::tymask::STRING,
-                )
-                .then(|| v.clone())
+                let v = find_class(lc).and_then(|c| known_constant(c, name));
+                evals::note(told.as_ref(), || {
+                    evals::Fact::constant(lc, name, v.as_ref())
+                });
+                v
             }))
         });
 
@@ -1836,20 +1903,20 @@ impl Vm {
                 .ini
                 .get("opcache.file_cache")
                 .is_none_or(<[u8]>::is_empty);
+        let told_methods = told.clone();
         let others = crate::zend_compile::OtherClassMethods(Rc::new(move |c: &[u8], m: &[u8]| {
-            let cls = find_class(c)?;
-            let allowed = if cls.decl.is_none() {
-                internal_methods
-            } else {
-                seen
-            };
-            if !allowed {
-                return None;
-            }
-            if m == b"__construct" {
-                return crate::zend_compile::known_ctor(cls);
-            }
-            crate::zend_compile::known_method(cls.find_method(m)?)
+            let bound = find_class(c).and_then(|cls| {
+                let allowed = if cls.decl.is_none() {
+                    internal_methods
+                } else {
+                    seen
+                };
+                allowed.then(|| bound_method(cls, m))?
+            });
+            evals::note(told_methods.as_ref(), || {
+                evals::Fact::method(c, m, bound.as_ref())
+            });
+            bound
         }));
         let internal = Some(self.zend_internal_lookup());
         let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
@@ -1862,10 +1929,12 @@ impl Vm {
                     record.as_ref(),
                     reuse::Lookup::Function(lc.into(), reuse::identity(found)),
                 );
-                known_user(found?)
+                let known = found.and_then(known_user);
+                evals::note(told.as_ref(), || evals::Fact::function(lc, known.as_ref()));
+                known
             }))
         });
-        let ct_constants = Some(self.ct_constants());
+        let ct_constants = opts.ct_constants.clone();
         compile_standalone_core(
             program,
             src,
@@ -3133,9 +3202,21 @@ impl Vm {
                 file.to_string_lossy(),
                 line
             ));
+            if let Some(unit) = self.kept_eval(s.as_bytes(), &fname) {
+                self.declare_hoisted(&unit)?;
+                self.push_include_frame(&unit, FrameKind::Eval, dst, None);
+                return Ok(true);
+            }
             let src: Rc<[u8]> = Rc::from(s.as_bytes());
+            let usage = php_memlimit::usage();
             let unit = match self.compile_source(src.clone(), &fname, true, false)? {
-                CompileOutcome::Ok(u) => u,
+                CompileOutcome::Ok(u) => {
+                    let cost = php_memlimit::usage().saturating_sub(usage);
+                    if let Some(asked) = self.eval_asked.take() {
+                        self.keep_eval(&src, &fname, &u, asked, cost);
+                    }
+                    u
+                }
                 CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
                 CompileOutcome::Fatal => return Err(Throw::Fatal),
             };

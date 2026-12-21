@@ -1733,7 +1733,7 @@ fn opcache_resolve_hook(vm: &mut Vm, filename: &ZStr) -> Option<ZStr> {
                     g.cache_script = std::ptr::from_ref(script) as usize;
                 }
             });
-            return Some(ZStr::from(script.path()));
+            return Some(shared_path(script, filename));
         }
     }
     ZCG.with(|g| g.borrow_mut().pending_key = Some((filename.clone(), key.into_owned())));
@@ -1751,6 +1751,16 @@ fn primary_script_key(vm: &mut Vm, filename: &ZStr) -> Option<Vec<u8>> {
     accel_make_persistent_key(vm, given.as_bytes())
         .map(std::borrow::Cow::into_owned)
         .filter(|k| k.as_slice() != filename.as_bytes())
+}
+
+/// The path of `script`, found for the include name `filename`: that
+/// string itself when it is the path, as an autoloader's class map has it.
+fn shared_path(script: &SharedScript, filename: &ZStr) -> ZStr {
+    if script.path() == filename.as_bytes() {
+        filename.clone()
+    } else {
+        ZStr::from(script.path())
+    }
 }
 
 /// `zend_accel_hash_find` of `key`, the persistent key made from
@@ -1877,7 +1887,7 @@ fn lookup_shm_or_file_cache(
                         };
 
                         if valid {
-                            let script_path = ZStr::from(script.path());
+                            let script_path = shared_path(script, filename);
                             let local =
                                 ZCG.with(|g| g.borrow().local_units.get(&script.id).cloned());
                             if let Some(unit) = local {

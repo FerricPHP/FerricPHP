@@ -695,6 +695,7 @@ mod php_vm_tests {
     mod jit_handler_rows;
     mod jit_loops;
     mod jit_rows;
+    mod kept_units;
     mod lazy_object_iteration;
     mod lazy_object_properties;
     mod linked_class_reuse;
@@ -729,6 +730,7 @@ mod php_vm_tests {
     mod pending_builtin_calls;
     mod pfa_lifecycle;
     mod pipe_partial_application;
+    mod place_tmp_keys;
     mod prefix_op_lines;
     mod preload_persistence;
     mod prop_hit_paths;
@@ -741,6 +743,7 @@ mod php_vm_tests {
     mod reflection_semantics;
     mod repeated_errors;
     mod request_startup;
+    mod request_state_reset;
     mod return_types;
     mod script_as_include;
     mod script_cache_zend_ops;
@@ -758,6 +761,7 @@ mod php_vm_tests {
     mod tape_read_paths;
     mod tape_value_rows;
     mod tentative_return_named_interfaces;
+    mod type_decl_size;
     mod typed_calls;
     mod typed_prop_failed_assign_op;
     mod typed_ref_builtin_writes;
