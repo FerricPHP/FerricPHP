@@ -1521,6 +1521,7 @@ pub(crate) fn build_unit_from_decls(
         anon_end,
         meta: UnitMeta::default(),
         in_script_cache: Cell::new(false),
+        clear_list: std::cell::RefCell::default(),
     }
 }
 
