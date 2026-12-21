@@ -11608,10 +11608,15 @@ fn zval_ptr_dtor(v: Value) {
             }
         }
         ty::OBJECT => {
-            if let Some(o) = v.as_object() {
-                crate::gc::possible_root_obj(o);
+            // The handle itself, dropped as an `Obj`: the last one goes
+            // straight to the object's release, not through the value's
+            // type dispatch.
+            if let php_runtime::Owned::Object(o) = v.into_owned() {
+                if o.refcount() >= 2 {
+                    crate::gc::possible_root_obj(&o);
+                }
+                drop(o);
             }
-            drop(v);
         }
         ty::REFERENCE => {
             if let Some(r) = v.as_php_ref() {

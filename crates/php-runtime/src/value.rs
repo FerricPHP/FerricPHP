@@ -2439,12 +2439,38 @@ fn release_last_obj(o: &Obj) {
 }
 
 /// The layout of the block holding the live object `fat` points to.
+#[inline]
 unsafe fn box_layout(fat: *const dyn PhpObject) -> Layout {
     // SAFETY: the caller guarantees the object is alive.
     let value = Layout::for_value(unsafe { &*fat });
+    let (size, align) = (value.size(), value.align());
+    if align <= 8 {
+        // The header is 32 bytes, aligned to 8: the object follows it
+        // (`obj_payload_offset`), and the block is its size rounded up
+        // to 8 (what `extend` and `pad_to_align` give, without their
+        // general arithmetic).
+        // SAFETY: a power of two, and a size no allocation of the object
+        // could have exceeded.
+        return unsafe { Layout::from_size_align_unchecked((32 + size + 7) & !7, 8) };
+    }
     Layout::new::<ObjHead>()
         .extend(value)
         .map_or(Layout::new::<ObjHead>(), |(l, _)| l.pad_to_align())
+}
+
+#[cfg(test)]
+mod box_layout_tests {
+    use super::*;
+
+    #[test]
+    fn short_layout_matches_extend() {
+        for (size, align) in [(0, 1), (1, 1), (7, 1), (8, 8), (13, 4), (40, 8), (17, 2)] {
+            let value = Layout::from_size_align(size, align).unwrap();
+            let general = Layout::new::<ObjHead>().extend(value).unwrap().0.pad_to_align();
+            let short = Layout::from_size_align((32 + size + 7) & !7, 8).unwrap();
+            assert_eq!(general, short, "size {size} align {align}");
+        }
+    }
 }
 
 #[cold]
