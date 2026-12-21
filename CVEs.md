@@ -17,6 +17,8 @@ Because FerricPHP is a clean-room Rust implementation of PHP rather than a fork 
 | **`not-vulnerable (rust)`** | Upstream C vulnerability (e.g. UAF, OOB read/write, double-free, `longjmp`, stale ZTS state) does not exist in FerricPHP due to Rust memory safety or design. |
 | **`not-applicable`** | Component, extension, platform, or artifact is not shipped by FerricPHP. |
 
+Evidence in the notes column: **Test** names a test that runs the advisory's input and passes on the release build (the php-src `.phpt` results are from `21-DEC-2026.full-test-run.log`). **Audited** means the code was read against the C fix, and, where noted, a proof of concept gave the same output as C PHP; no test in the repo replays it yet.
+
 ## Summary (Sep–Dec 2026 Upstream Advisories)
 
 | Upstream Batch | Total | `open` | `needs-review` | `fixed` | `not-vulnerable (rust)` | `not-applicable` |
@@ -100,6 +102,50 @@ Because FerricPHP is a clean-room Rust implementation of PHP rather than a fork 
 | CVE-2025-1218 | GHSA-r6x9-5r99-36j7 | LOW | `ext-mysqlnd` | `not-vulnerable (rust)` | C packet over-reads in `mysqlnd_wireprotocol.c`; Rust slice reads in [`crates/php-mysqlnd/src/protocol.rs`](crates/php-mysqlnd/src/protocol.rs) are bounds-checked. |
 | *(none)* | GHSA-ch8v-r6jh-4vvr | LOW | `ext-filter` | `not-vulnerable (rust)` | C signed-char/loop bug skipping `0xFF` in `FILTER_SANITIZE_ENCODED`; Rust `u8` lookup encodes `0xFF` → `%FF` with unit test in [`crates/php-filter/src/sanitize.rs`](crates/php-filter/src/sanitize.rs). |
 | CVE-2026-17545 | GHSA-9f67-6fw4-hpfp | MEDIUM | `windows` | `not-applicable` | Windows reserved device name DoS (`CON`, `NUL`, etc.); FerricPHP currently targets Linux/Unix and WebAssembly. |
+
+---
+
+## 2026-07-30 Release
+
+| CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
+|---|---|---|---|---|---|
+| CVE-2026-7260 | GHSA-vc5h-9ppw-p5f3 | MEDIUM | `ext-phar` | `fixed` | C followed tar symlinks recursively with no cycle check. `PharArchive::link_source` in [`crates/php-phar/src/archive.rs`](crates/php-phar/src/archive.rs) walks the chain in a loop with a tortoise-and-hare cycle check and returns `None` for a cycle, so a circular link fails like a dangling one. Test: `ext/phar/tests/tar/ghsa-vc5h-9ppw-p5f3-symlink-circular.phpt` passes. |
+| CVE-2026-17543 | GHSA-7qpv-r5mr-78m4 | HIGH | `ext-pgsql` | `not-applicable` | FerricPHP does not ship ext/pgsql (out of scope in `phpt-scope.txt`). |
+
+---
+
+## 2026-07-02 Release
+
+| CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
+|---|---|---|---|---|---|
+| CVE-2026-14355 | GHSA-7jrw-539f-x6vr | MEDIUM | `ext-openssl` | `fixed` | C sized the AES-WRAP-PAD output from the plaintext length, short of RFC 5649's `roundup(len, 8) + 8`. `Cipher::update` in [`crates/php-openssl/src/symmetric.rs`](crates/php-openssl/src/symmetric.rs) gives `EVP_CipherUpdate` `len + block + block (WRAP mode) + 64` bytes, and the final block has a buffer of its own; this sizing feeds `unsafe` FFI, so it is the check that matters. Test: `ext/openssl/tests/gh22186.phpt` passes; audited: `openssl_encrypt` of 1 to 16 bytes with `aes-128-wrap-pad` gives C's output. |
+| CVE-2026-12184 | GHSA-mhmq-mmqj-2v39 | HIGH | `ext-standard` (http) | `not-vulnerable (rust)` | C reset the peer name on a stream it had already closed and set to `NULL` after a failed TLS setup. In [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs) a failed `enable_crypto` returns `None` and the stream is gone; nothing touches it afterwards. Test: `ext/openssl/tests/gh21031.phpt` (expired certificate) passes. |
+
+---
+
+## 2026-05-07 Release
+
+| CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
+|---|---|---|---|---|---|
+| CVE-2026-7263 | GHSA-4jhr-8w89-j733 | HIGH | `ext-dom` | `fixed` | C unlinked the `xmlns` attribute with `attr->prev = attr->next`, leaving a circular attribute list. `NsLinks::relink_element` in [`crates/php-dom/src/ns.rs`](crates/php-dom/src/ns.rs) unlinks with `attr->prev->next = attr->next` (as in master), and `unlink` puts the attribute back. This is raw libxml2 list surgery under `unsafe`, so Rust gives no guarantee here; the code is what was checked. Audited: the advisory's proof of concept (`Dom\HTMLDocument` `<svg foo xmlns="" bar>`, `C14N()`, then iterating the attributes) gives C's output, `foo xmlns bar`, with no loop. |
+| CVE-2026-7568 | GHSA-96wq-48vp-hh57 | LOW | `ext-standard` | `not-vulnerable (rust)` | C kept the position in a `signed int`, which overflows past 2 GiB (master made it `size_t`). `metaphone_impl` in [`crates/php-stdstr/src/analysis.rs`](crates/php-stdstr/src/analysis.rs) keeps it in a `usize` and reads every byte through `word.get(i)`, which returns the C code's NUL terminator past the end. Audited. The php-src test `ext/standard/tests/GHSA-96wq-48vp-hh57.phpt` skips here, as it does under C PHP, unless `RUN_RESOURCE_HEAVY_TESTS` is set; it needs a 2 GiB string and `memory_limit=3G`, more than this box should spend on it. |
+| CVE-2025-14179 | GHSA-w476-322c-wpvm | HIGH | `ext-pdo_firebird` | `not-applicable` | FerricPHP does not ship `pdo_firebird`. |
+| CVE-2026-7258 | GHSA-m8rr-4c36-8gq4 | MEDIUM | `ext-standard` (url) | `not-vulnerable (rust)` | C passed a byte after `%` to `isxdigit()` as a signed `char`, reading outside its table for bytes `>= 0x80`. `url_decode_to_slice` in [`crates/php-stdstr/src/url.rs`](crates/php-stdstr/src/url.rs) tests `u8::is_ascii_hexdigit`, which looks nothing up. Test: unit test `url_decode_edges_match_php` checks `%\x80`, `%\xff1`, `%1\xff` and others against C's output. |
+| CVE-2026-6722 | GHSA-85c2-q967-79q5 | HIGH | `ext-soap` | `not-vulnerable (rust)` | C's `id`/`href` map (`SOAP_GLOBAL(ref_map)`) held decoded objects without a reference, so a later `href` could reach a freed object. The decoder's map in [`crates/php-soap/src/encoding.rs`](crates/php-soap/src/encoding.rs) (`dec: HashMap<(u64, NodeId), Value>`) holds counted `Value`s, which stay alive while referenced. Test: `ext/soap/tests/GHSA-85c2-q967-79q5.phpt` passes. |
+| CVE-2026-6735 | GHSA-7qg2-v9fj-4mwv | MEDIUM | `sapi-fpm` | `fixed` | The HTML and XML status pages escape the request URI and every other client-supplied field (`escape` in [`crates/php-cli/src/fpm/status.rs`](crates/php-cli/src/fpm/status.rs)). Test: `sapi/fpm/tests/ghsa-7qg2-v9fj-4mwv-status-xss.phpt` passes. |
+| CVE-2026-7259 | GHSA-wm6j-2649-pv75 | LOW | `ext-mbstring` | `fixed` | C accepted a regex encoding that Oniguruma knows and libmbfl does not, then dereferenced the missing libmbfl encoding. `mb_regex_encoding()` in [`crates/php-ext-mbstring/src/regex.rs`](crates/php-ext-mbstring/src/regex.rs) throws the `ValueError` master throws for such a name (`iso-8859-11`). Test: `Zend/tests/GHSA-wm6j-2649-pv75.phpt` passes. |
+| CVE-2026-7262 | GHSA-hmxp-6pc4-f3vv | MEDIUM | `ext-soap` | `fixed` | C checked the `<key>` pointer a second time where it meant the `<value>` one. `to_zval_map` in [`crates/php-soap/src/encoding.rs`](crates/php-soap/src/encoding.rs) fails with "Encoding: Can't decode apache map, missing value". Test: `ext/soap/tests/GHSA-hmxp-6pc4-f3vv.phpt` passes. |
+
+---
+
+## 2025-12-18 Release
+
+| CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
+|---|---|---|---|---|---|
+| CVE-2025-14177 | GHSA-3237-qqm7-mfv7 | MEDIUM | `ext-standard` (image) | `not-vulnerable (rust)` | C's `php_read_stream_all_chunks()` wrote every chunk of a multi-chunk `APPn` read to the start of the buffer, so `getimagesize($f, $info)` returned heap bytes in `$info['APPn']`. `read_app` in [`crates/php-exif/src/imagesize.rs`](crates/php-exif/src/imagesize.rs) reads through `PhpStream::read_vec` ([`crates/php-exif/src/stream.rs`](crates/php-exif/src/stream.rs)) into a zero-filled `Vec` cut to the bytes actually read, and drops the marker when it comes up short. Audited: the advisory's proof of concept (a 16,507-byte `APP1` read through `php://filter/read=string.rot13\|string.rot13`) returns the payload intact, with the same MD5 as C PHP. |
+| CVE-2025-14178 | GHSA-h96m-rvf9-jgm2 | MEDIUM | `ext-standard` (array) | `fixed` | C precomputed the packed result size of `array_merge()` in 32 bits, which wrapped. `merge_wrapper` in [`crates/php-stdarr/src/merge.rs`](crates/php-stdarr/src/merge.rs) sums the counts in a `u64` and fails with "The total number of elements must be lower than …" at `HT_MAX_SIZE`, as master does. Test: `ext/standard/tests/array/GHSA-h96m-rvf9-jgm2.phpt` passes. |
+| CVE-2025-14180 | GHSA-8xr5-qppj-gvwj | MEDIUM | `ext-pdo` | `not-vulnerable (rust)` | C read the length of a `NULL` result when a driver's quoter failed during an emulated prepare. In ours the quoter returns an `Option`, and `parse_params` in [`crates/php-sqlite/src/pdo/parser.rs`](crates/php-sqlite/src/pdo/parser.rs) turns `None` into `ParseError::QuoteFailed`, as master's fix does. The only quoter that fails on its input is pdo_pgsql's, which FerricPHP does not ship, so the php-src test (in `ext/pdo_pgsql`) does not run here. Audited. |
+| *(none)* | GHSA-www2-q4fc-65wf | LOW | `ext-standard` (dns) | `fixed` | `dns_get_record()` and the other DNS functions reject a host name holding a NUL byte instead of cutting it there ("must not contain any null bytes", [`crates/php-stdmisc/src/dns.rs`](crates/php-stdmisc/src/dns.rs)). Test: `ext/standard/tests/network/ghsa-www2-q4fc-65wf.phpt` passes. |
 
 ---
 
