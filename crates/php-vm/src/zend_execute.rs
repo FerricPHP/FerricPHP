@@ -29386,7 +29386,14 @@ pub(crate) fn zend_internal_caller(vm: &Vm, name: &[u8]) -> Option<*mut ExecuteD
         match *(*cur).func.cast::<u8>() {
             ZEND_INTERNAL_FUNCTION => {
                 let f: &InternalFunction = &*(*cur).func.cast::<InternalFunction>();
-                if f.scope.is_some() || !f.builtin.name.as_bytes().eq_ignore_ascii_case(name) {
+                // Called by another internal function (`array_map()`'s
+                // callback): `zend_call_function`'s call, always dynamic in
+                // C, and no op array to read.
+                if f.scope.is_some()
+                    || !f.builtin.name.as_bytes().eq_ignore_ascii_case(name)
+                    || prev.is_null()
+                    || !is_user_code((*prev).func)
+                {
                     return None;
                 }
             }

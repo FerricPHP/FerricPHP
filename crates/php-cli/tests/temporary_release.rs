@@ -76,3 +76,74 @@ echo memory_get_usage() - $m0 < 4096 ? "arith ok" : "arith leaked", "\n";
 "#;
     assert_eq!(run(&[], code), "dim ok\nprop ok\narith ok\n");
 }
+
+/// `func_get_arg()` as `array_map()`'s callback is a dynamic call
+/// (`zend_forbid_dynamic_call`), refused before the caller's arguments
+/// are read: the caller here is `array_map()`, which has none. The
+/// partial applications in a function never called change how the call
+/// is made (with a user `extract()` declared elsewhere), which once read
+/// `array_map()`'s frame as a user one and crashed. Expected: php-src
+/// master (8.5 has no partial application).
+#[test]
+fn func_get_arg_as_a_callback_is_refused_before_it_reads_arguments() {
+    let code = r#"
+namespace ShadowNs {
+    function extract($x) {
+        return ['shadow' => $x];
+    }
+
+    function run(): void {
+        var_dump(\array_map(extract(...), [[1]]));
+    }
+}
+
+namespace {
+    function test_scope(): void {
+        try {
+            array_map(compact(?), ['x']);
+        } catch (Throwable $e) {
+            echo $e::class, ': ', $e->getMessage(), "\n";
+        }
+
+        try {
+            array_map(func_get_args(?), []);
+        } catch (Throwable $e) {
+            echo $e::class, ': ', $e->getMessage(), "\n";
+        }
+
+        try {
+            array_map(func_num_args(?), []);
+        } catch (Throwable $e) {
+            echo $e::class, ': ', $e->getMessage(), "\n";
+        }
+
+        try {
+            array_map(get_defined_vars(?), []);
+        } catch (Throwable $e) {
+            echo $e::class, ': ', $e->getMessage(), "\n";
+        }
+    }
+
+    function test_args($a, $b): void {
+        try {
+            array_map(func_get_arg(...), [1, 0]);
+        } catch (Throwable $e) {
+            echo $e::class, ': ', $e->getMessage(), "\n";
+        }
+
+        try {
+            array_map(func_get_arg(?), [1, 0]);
+        } catch (Throwable $e) {
+            echo $e::class, ': ', $e->getMessage(), "\n";
+        }
+    }
+
+    test_args('A', 'B');
+}
+
+"#;
+    assert_eq!(
+        run(&[], code),
+        "Error: Cannot call func_get_arg() dynamically\nError: Cannot call func_get_arg() dynamically\n"
+    );
+}

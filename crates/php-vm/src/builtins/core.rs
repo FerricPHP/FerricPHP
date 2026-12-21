@@ -153,11 +153,21 @@ fn func_get_arg(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if n < 0 {
             return Err(value_error(vm, a, 1, "must be greater than or equal to 0"));
         }
+        // SAFETY: the caller is a live frame on C's ops.
+        if unsafe { (*ex).call_info() } & crate::vm_stack::call_info::CODE != 0 {
+            return Err(vm.make_throw(
+                "Error",
+                "func_get_arg() cannot be called from the global scope",
+            ));
+        }
+        // `zend_forbid_dynamic_call`, after the global scope's error and
+        // before the arguments are read.
+        if vm.zend_builtin_call_is_dynamic() {
+            return Err(called_dynamically(vm, "func_get_arg"));
+        }
         #[allow(clippy::cast_sign_loss)]
         return match crate::zend_execute::zend_func_get_arg(ex, n as u64) {
             Err(()) => Err(vm.make_throw("Error", "func_get_arg() cannot be called from the global scope")),
-            // `zend_forbid_dynamic_call`, after the global scope's error.
-            _ if vm.zend_builtin_call_is_dynamic() => Err(called_dynamically(vm, "func_get_arg")),
             Ok(Some(v)) => Ok(v),
             Ok(None) => Err(value_error(
                 vm,
