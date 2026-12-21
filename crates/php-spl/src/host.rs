@@ -93,6 +93,12 @@ pub trait SplHost: ArrayContext {
     /// implementation (the `fptr_* != NULL` checks of the C code).
     fn has_user_method(&mut self, obj: &Obj, name: &str) -> bool;
 
+    /// Whether an observer sees calls (`ZEND_OBSERVER_ENABLED`): a method
+    /// call skipped because nothing in it is observable must then be made.
+    fn observer_enabled(&mut self) -> bool {
+        false
+    }
+
     /// Whether the object's class has a method `name` at all.
     fn has_method(&mut self, obj: &Obj, name: &str) -> bool;
 

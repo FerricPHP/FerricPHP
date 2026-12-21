@@ -1254,7 +1254,10 @@ fn new_iterator(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtRes
 /// whose iterator class is `ArrayIterator` or `RecursiveArrayIterator`:
 /// the iterator object `getIterator()` would return, made without the
 /// method call (nothing observable happens in it for these classes, which
-/// cannot fail to be created). `None` for anything else.
+/// cannot fail to be created). `None` for anything else, and while an
+/// observer sees calls: `ArrayObject` has no `get_iterator` handler
+/// (`spl_array.c`), so C calls `getIterator()` through
+/// `zend_user_it_new_iterator`, and the observer sees that call.
 pub(crate) fn aggregate_iterator(
     host: &mut dyn SplHost,
     this: &Obj,
@@ -1265,7 +1268,7 @@ pub(crate) fn aggregate_iterator(
         ic.eq_ignore_ascii_case(b"ArrayIterator")
             || ic.eq_ignore_ascii_case(b"RecursiveArrayIterator")
     })?;
-    if !plain || host.has_user_method(this, "getIterator") {
+    if !plain || host.has_user_method(this, "getIterator") || host.observer_enabled() {
         return Ok(None);
     }
     new_iterator(host, this, st).map(Some)

@@ -248,6 +248,13 @@ impl Vm {
         crate::func::bump_func_table_version();
     }
 
+    /// `ZEND_OBSERVER_ENABLED`: whether an observer sees calls, so a call
+    /// an extension would otherwise skip as unobservable must be made.
+    #[must_use]
+    pub fn observer_enabled(&self) -> bool {
+        self.observer.enabled
+    }
+
     /// Exception currently being reported to an end/leave observer.
     pub fn current_exception(&self) -> Option<Obj> {
         self.observer.exception.clone()

@@ -702,6 +702,10 @@ impl SplHost for VmHost<'_> {
         is_user_method(class_of(obj), name)
     }
 
+    fn observer_enabled(&mut self) -> bool {
+        self.vm.observer_enabled()
+    }
+
     fn has_method(&mut self, obj: &Obj, name: &str) -> bool {
         let lc = name.to_ascii_lowercase();
         class_of(obj).find_method(lc.as_bytes()).is_some()
@@ -1091,6 +1095,9 @@ impl SplHost for BridgedHost {
     }
     fn has_user_method(&mut self, obj: &Obj, name: &str) -> bool {
         is_user_method(class_of(obj), name)
+    }
+    fn observer_enabled(&mut self) -> bool {
+        lent(|h| h.observer_enabled()).unwrap_or(false)
     }
     fn has_method(&mut self, obj: &Obj, name: &str) -> bool {
         let lc = name.to_ascii_lowercase();

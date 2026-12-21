@@ -147,3 +147,34 @@ namespace {
         "Error: Cannot call func_get_arg() dynamically\nError: Cannot call func_get_arg() dynamically\n"
     );
 }
+
+/// `foreach` over an `ArrayObject` calls its `getIterator()` (ArrayObject
+/// has no `get_iterator` handler, spl_array.c: `zend_user_it_new_iterator`
+/// calls the method), which an observer sees even where the call is
+/// otherwise skipped as unobservable.
+#[test]
+fn an_observer_sees_array_object_get_iterator_in_foreach() {
+    let code = r#"
+$ao = new ArrayObject([1, 2]);
+foreach ($ao as $v) { echo $v, "\n"; }
+"#;
+    let out = run(
+        &[
+            "-d",
+            "zend_test.observer.enabled=1",
+            "-d",
+            "zend_test.observer.show_output=1",
+            "-d",
+            "zend_test.observer.observe_all=1",
+        ],
+        code,
+    );
+    assert!(
+        out.contains(
+            "  <!-- init ArrayObject::getIterator() -->\n  \
+             <ArrayObject::getIterator>\n  \
+             </ArrayObject::getIterator>\n1\n2\n"
+        ),
+        "{out}"
+    );
+}
