@@ -6765,3 +6765,57 @@ Error: Cannot access private property A::$priv
 "#####
     );
 }
+
+#[test]
+fn by_reference_send_errors_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f(&$a) { $a = 'set'; }
+function v($x, &...$r) { foreach ($r as &$e) { $e = 'v'; } }
+class K { function m(&$p) { $p++; } static function s(int $i, array &$arr) { $arr[] = $i; } }
+$t = [];
+try { f(1); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { f(strtoupper('x')); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$x = 1; f($x); echo $x, "\n";
+try { v(1, 2); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$a = 1; $b = 2; v(0, $a, $b); echo "$a $b\n";
+try { (new K)->m(5); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { K::s(1, [1]); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+K::s(2, $t); echo json_encode($t), "\n";
+try { sort([3, 1]); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { array_push([], 1); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$arr = [3, 1, 2];
+for ($i = 0; $i < 3; $i++) { sort($arr); }
+echo json_encode($arr), "\n";
+echo json_encode(array_multisort($arr)), "\n";
+function g() { return [2, 1]; }
+echo @end(g()), "\n";
+$s = 'a b'; preg_match('/(\w)/', $s, $m); echo $m[1], "\n";
+try { preg_match('/x/', 'x', null); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$cb = 'f';
+try { $cb(1); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { call_user_func_array('f', [1]); echo "cufa ok\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"f(): Argument #1 ($a) could not be passed by reference
+
+Notice: Only variables should be passed by reference in Standard input code on line 7
+set
+v(): Argument #2 could not be passed by reference
+v v
+K::m(): Argument #1 ($p) could not be passed by reference
+K::s(): Argument #2 ($arr) could not be passed by reference
+[2]
+sort(): Argument #1 ($array) could not be passed by reference
+array_push(): Argument #1 ($array) could not be passed by reference
+[1,2,3]
+true
+1
+a
+preg_match(): Argument #3 ($matches) could not be passed by reference
+f(): Argument #1 ($a) could not be passed by reference
+
+Warning: f(): Argument #1 ($a) must be passed by reference, value given in Standard input code on line 26
+cufa ok
+"#####
+    );
+}

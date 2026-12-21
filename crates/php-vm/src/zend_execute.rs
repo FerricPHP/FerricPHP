@@ -8446,7 +8446,7 @@ unsafe fn zend_send_user_handler<const T1: u8>(
         let must = by_ref && msg.is_some();
         if must {
             (*ex).opline = opline.cast();
-            let m = msg.unwrap_or_default().replace(
+            let m = msg.map(|m| m.text(vm)).unwrap_or_default().replace(
                 "could not be passed by reference",
                 "must be passed by reference, value given",
             );
@@ -9359,7 +9359,7 @@ pub(crate) fn by_ref_message(msg: &str) -> std::borrow::Cow<'_, str> {
 /// # Safety
 /// `call` is a pending call frame.
 #[inline(always)]
-unsafe fn arg_sent_by_ref(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> (bool, Option<String>) {
+unsafe fn arg_sent_by_ref(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> (bool, Option<ByRefMsg>) {
     // SAFETY: the caller's; the frame's `func` record.
     unsafe {
         // `QUICK_ARG_SHOULD_BE_SENT_BY_REF` of a function on C's ops: one
@@ -9393,15 +9393,16 @@ unsafe fn arg_sent_by_ref(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> (boo
 /// function on C's ops taken by reference (its error text).
 #[cold]
 #[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // `EX(call)->func` records
 unsafe fn arg_sent_by_ref_slow(
     vm: &Vm,
     call: *mut ExecuteData,
     arg_num: u32,
-) -> (bool, Option<String>) {
+) -> (bool, Option<ByRefMsg>) {
     // SAFETY: the caller's; the frame's `func` record.
     unsafe {
         let n = arg_num as usize - 1;
-        let (func, scope) = match *(*call).func {
+        let func = match *(*call).func {
             ZEND_USER_FUNCTION => {
                 // The op array's `arg_info` (a variadic parameter's for a
                 // position past the declared ones).
@@ -9414,32 +9415,18 @@ unsafe fn arg_sent_by_ref_slow(
                 if !by_ref {
                     return (false, None);
                 }
-                let pname = oa
-                    .arg_info
-                    .get(n)
-                    .filter(|p| !p.variadic)
-                    .map_or_else(String::new, |x| format!(" (${})", x.name));
-                let fname = func_display_of_op_array(vm, oa);
-                return (
-                    true,
-                    Some(format!(
-                        "{fname}(): Argument #{arg_num}{pname} could not be passed by reference"
-                    )),
-                );
+                return (true, Some(ByRefMsg { call, arg_num }));
             }
-            ZEND_INTERNAL_FUNCTION => (
-                crate::func::Func::Builtin(
-                    (&(*(*call).func.cast::<InternalFunction>()))
-                        .builtin
-                        .clone(),
-                ),
-                None,
+            ZEND_INTERNAL_FUNCTION => crate::func::Func::Builtin(
+                (&(*(*call).func.cast::<InternalFunction>()))
+                    .builtin
+                    .clone(),
             ),
             // A trampoline's arguments are never taken by reference
             // (`zend_get_call_trampoline_func`'s fake op array).
             MAGIC_CALL => return (false, None),
             _ => match &(&(*(*call).func.cast::<PreparedCall>())).call {
-                Some(c) => (c.func.clone(), c.scope.clone()),
+                Some(c) => c.func.clone(),
                 None => return (false, None),
             },
         };
@@ -9453,18 +9440,61 @@ unsafe fn arg_sent_by_ref_slow(
                 return (true, None);
             }
         }
-        let pname = func
-            .params()
-            .get(n)
-            .filter(|p| !p.variadic)
-            .map_or_else(String::new, |x| format!(" (${})", x.name));
-        let fname = vm.func_display(&func, scope.as_ref());
-        (
-            true,
-            Some(format!(
-                "{fname}(): Argument #{arg_num}{pname} could not be passed by reference"
-            )),
-        )
+        let _ = vm;
+        (true, Some(ByRefMsg { call, arg_num }))
+    }
+}
+
+/// The error text of an argument that must be sent by reference
+/// ([`arg_sent_by_ref`]'s), formatted only when the error is raised.
+#[derive(Clone, Copy)]
+struct ByRefMsg {
+    call: *mut ExecuteData,
+    arg_num: u32,
+}
+
+impl ByRefMsg {
+    /// `f(): Argument #n ($p) could not be passed by reference`.
+    #[allow(clippy::cast_ptr_alignment)] // `EX(call)->func` records
+    fn text(self, vm: &Vm) -> String {
+        let (call, arg_num) = (self.call, self.arg_num);
+        // SAFETY: the call is still pending (the token lives within the
+        // handler that asked); its `func` record.
+        unsafe {
+            let n = arg_num as usize - 1;
+            if *(*call).func == ZEND_USER_FUNCTION {
+                let oa: &OpArray = &*(*call).func.cast::<OpArray>();
+                let pname = oa
+                    .arg_info
+                    .get(n)
+                    .filter(|p| !p.variadic)
+                    .map_or_else(String::new, |x| format!(" (${})", x.name));
+                let fname = func_display_of_op_array(vm, oa);
+                return format!(
+                    "{fname}(): Argument #{arg_num}{pname} could not be passed by reference"
+                );
+            }
+            let (func, scope) = if *(*call).func == ZEND_INTERNAL_FUNCTION {
+                (
+                    crate::func::Func::Builtin(
+                        (&(*(*call).func.cast::<InternalFunction>())).builtin.clone(),
+                    ),
+                    None,
+                )
+            } else {
+                match &(&(*(*call).func.cast::<PreparedCall>())).call {
+                    Some(c) => (c.func.clone(), c.scope.clone()),
+                    None => return String::new(),
+                }
+            };
+            let pname = func
+                .params()
+                .get(n)
+                .filter(|p| !p.variadic)
+                .map_or_else(String::new, |x| format!(" (${})", x.name));
+            let fname = vm.func_display(&func, scope.as_ref());
+            format!("{fname}(): Argument #{arg_num}{pname} could not be passed by reference")
+        }
     }
 }
 
@@ -9484,7 +9514,7 @@ unsafe fn zend_send_val_ex_handler<const T1: u8>(
             free_op::<T1>(operand::<T1>(ex, opline, (*opline).op1));
             // The slot left undefined, as C leaves it.
             ptr::write(ex_var((*ex).call, (*opline).result), Value::UNDEF);
-            return Err(vm.throw_error("Error", &by_ref_message(&msg.unwrap_or_default())));
+            return Err(vm.throw_error("Error", &by_ref_message(&msg.map(|m| m.text(vm)).unwrap_or_default())));
         }
         zend_send_val_handler::<T1>(vm, ex, opline)
     }
@@ -30551,7 +30581,7 @@ unsafe fn zend_send_named_handler(
                     if (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 {
                         zval_ptr_dtor_nogc(ptr::replace(op1, Value::UNDEF));
                     }
-                    return Err(vm.throw_error("Error", &by_ref_message(&msg.unwrap_or_default())));
+                    return Err(vm.throw_error("Error", &by_ref_message(&msg.map(|m| m.text(vm)).unwrap_or_default())));
                 }
                 if (*opline).op1_type == IS_CONST {
                     (*op1).clone()
@@ -31288,7 +31318,7 @@ unsafe fn send_array_slice(
                 let (by_ref, msg) = arg_sent_by_ref(vm, call, arg_num);
                 let v = if by_ref {
                     if !v.is_reference() && msg.is_some() && !prepared {
-                        let m = msg.unwrap_or_default().replace(
+                        let m = msg.map(|m| m.text(vm)).unwrap_or_default().replace(
                             "could not be passed by reference",
                             "must be passed by reference, value given",
                         );
@@ -31454,7 +31484,7 @@ unsafe fn zend_send_array_handler(
                 let (by_ref, msg) = arg_sent_by_ref(vm, (*ex).call, arg_num);
                 let v = if by_ref {
                     if !v.is_reference() && msg.is_some() && !prepared {
-                        let m = msg.unwrap_or_default().replace(
+                        let m = msg.map(|m| m.text(vm)).unwrap_or_default().replace(
                             "could not be passed by reference",
                             "must be passed by reference, value given",
                         );
