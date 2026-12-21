@@ -42,13 +42,6 @@ GitHub lists 98 published advisories for `php/php-src`, the first from February 
 
 Of the 32 `not-vulnerable (rust)` entries, 23 name a passing test. The other 9 rest on an audit of the code: CVE-2026-129291, CVE-2026-127960, CVE-2026-109618 and CVE-2026-93682 have no php-src test; CVE-2026-7568, CVE-2025-6491 and CVE-2025-14181 have php-src tests that need multi-gigabyte inputs and are not run; CVE-2025-14177 and CVE-2025-14180 were checked by hand.
 
----|---:|---:|---:|---:|---:|---:|
-| 2026-12-17 (`8.6.1`, `8.5.14`, `8.4.29`, `8.3.38`, `8.2.37`) | 15 | 0 | 0 | 10 | 2 | 3 |
-| 2026-11-19 (`8.6.0`, `8.5.13`, `8.4.28`, `8.3.37`, `8.2.36`) | 17 | 0 | 0 | 8 | 9 | 0 |
-| 2026-10-21 (`8.5.x`, `8.4.x`, `8.3.x`, `8.2.x`) | 2 | 0 | 0 | 1 | 1 | 0 |
-| 2026-09-24 (`8.5.x`, `8.4.x`, `8.3.x`, `8.2.x`) | 12 | 0 | 0 | 4 | 7 | 1 |
-| **Total (Sep–Dec 2026)** | **46** | **0** | **0** | **23** | **19** | **4** |
-
 ---
 
 ## 2026-12-17 Release (`8.6.1`, `8.5.14`, `8.4.29`, `8.3.38`, `8.2.37`)
