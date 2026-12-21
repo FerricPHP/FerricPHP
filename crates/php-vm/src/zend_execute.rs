@@ -7171,6 +7171,81 @@ unsafe fn push_fast_user_call(
     }
 }
 
+/// One entry of [`Vm::callable_cache`]: the callee a string callable
+/// named, kept with a handle on the name (so its address is not reused)
+/// and the function table's version it was found under (a change to the
+/// table makes every entry stale).
+#[derive(Default)]
+pub(crate) struct CallableByName {
+    name: Option<ZStr>,
+    version: u64,
+    user: bool,
+    target: usize,
+}
+
+/// The callee of the string callable `s`: whether it is a user function,
+/// and its op array or its internal function record (what a frame's
+/// `func` points at). `None` when no function has that name.
+///
+/// # Safety
+/// The records live as long as the function table holds them unchanged.
+#[inline]
+unsafe fn callable_by_name(vm: &mut Vm, s: &ZStr) -> Option<(bool, *const u8)> {
+    let version = crate::func::func_table_version();
+    // Only spreads the entries: a hit is the same string (`ptr_eq`).
+    let i = (s.as_bytes().as_ptr() as usize >> 4) & (vm.callable_cache.len() - 1);
+    let e = &vm.callable_cache[i];
+    if e.version == version && e.name.as_ref().is_some_and(|n| ZStr::ptr_eq(n, s)) {
+        return Some((e.user, e.target as *const u8));
+    }
+    // SAFETY: the caller's.
+    unsafe { callable_by_name_slow(vm, s, i, version) }
+}
+
+/// [`callable_by_name`]'s lookup by name, kept in entry `i`.
+///
+/// # Safety
+/// As [`callable_by_name`].
+#[inline(never)]
+unsafe fn callable_by_name_slow(
+    vm: &mut Vm,
+    s: &ZStr,
+    i: usize,
+    version: u64,
+) -> Option<(bool, *const u8)> {
+    let raw = s.as_bytes();
+    let name = raw.strip_prefix(b"\\").unwrap_or(raw);
+    let found: Option<*const crate::func::Func> = if s.is_known_ascii_lowercase() {
+        vm.functions.get(name).map(ptr::from_ref)
+    } else {
+        crate::classlink::with_lc(name, |lc| vm.functions.get(lc).map(ptr::from_ref))
+    };
+    // SAFETY: a function of the table; an internal record is boxed in
+    // `zend_internal_by_ptr`, which never drops one.
+    let (user, target) = unsafe {
+        match &*found? {
+            crate::func::Func::User(u) => (true, ptr::from_ref(u.zend_op_array()?).cast::<u8>()),
+            crate::func::Func::Builtin(b) => {
+                let key = std::rc::Rc::as_ptr(b) as usize;
+                let f = if let Some(cached) = vm.zend_internal_by_ptr.get(&key) {
+                    ptr::from_ref::<InternalFunction>(&**cached)
+                } else {
+                    let b_owned = b.clone();
+                    internal_function_for_builtin(vm, &b_owned)
+                };
+                (false, f.cast::<u8>())
+            }
+        }
+    };
+    vm.callable_cache[i] = CallableByName {
+        name: Some(s.clone()),
+        version,
+        user,
+        target: target as usize,
+    };
+    Some((user, target))
+}
+
 /// Fast path for `ZEND_INIT_USER_CALL` / `ZEND_INIT_DYNAMIC_CALL` directly on
 /// the borrowed callable operand `v` without constructing a `PendingCall`,
 /// cloning the callable value, or boxing a `PreparedCall`:
@@ -7219,57 +7294,36 @@ unsafe fn try_push_fast_callable(
             }
             ty::STRING if !vm.called_from_old_code() => {
                 let s = &*ptr::from_ref(v).cast::<ZStr>();
-                let raw = s.as_bytes();
-                let name = raw.strip_prefix(b"\\").unwrap_or(raw);
-                let found: Option<*const crate::func::Func> = if s.is_known_ascii_lowercase() {
-                    vm.functions.get(name).map(ptr::from_ref)
-                } else {
-                    crate::classlink::with_lc(name, |lc| vm.functions.get(lc).map(ptr::from_ref))
-                };
-                let Some(fp) = found else {
+                let Some((is_user, target)) = callable_by_name(vm, s) else {
                     return false;
                 };
-                match &*fp {
-                    crate::func::Func::User(u) => {
-                        let Some(oa) = u.zend_op_array() else {
-                            return false;
-                        };
-                        let room = (argc as usize)
-                            .saturating_add(oa.t as usize)
-                            .saturating_add(oa.last_var as usize)
-                            .saturating_sub(oa.num_args.min(argc) as usize);
-                        let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
-                        let call = (*vm.vm_stack).push_call_frame(
-                            used,
-                            call_info::NESTED | call_info::DYNAMIC,
-                            ptr::from_ref(oa).cast(),
-                            argc,
-                            0,
-                        );
-                        (*call).prev_execute_data = (*ex).call;
-                        (*ex).call = call;
-                        true
-                    }
-                    crate::func::Func::Builtin(b) => {
-                        let b_ptr = ptr::from_ref(b);
-                        let f = if let Some(cached) = vm.zend_internal_by_ptr.get(&(std::rc::Rc::as_ptr(&*b_ptr) as usize)) {
-                            ptr::from_ref::<InternalFunction>(&**cached)
-                        } else {
-                            let b_owned = (*b_ptr).clone();
-                            internal_function_for_builtin(vm, &b_owned)
-                        };
-                        let call = (*vm.vm_stack).push_call_frame(
-                            CALL_FRAME_SLOT + argc as usize,
-                            call_info::NESTED | call_info::DYNAMIC,
-                            f.cast(),
-                            argc,
-                            0,
-                        );
-                        (*call).prev_execute_data = (*ex).call;
-                        (*ex).call = call;
-                        true
-                    }
-                }
+                let call = if is_user {
+                    // SAFETY: a user callee's target is its op array.
+                    let oa = &*(target as usize as *const OpArray);
+                    let room = (argc as usize)
+                        .saturating_add(oa.t as usize)
+                        .saturating_add(oa.last_var as usize)
+                        .saturating_sub(oa.num_args.min(argc) as usize);
+                    let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
+                    (*vm.vm_stack).push_call_frame(
+                        used,
+                        call_info::NESTED | call_info::DYNAMIC,
+                        target,
+                        argc,
+                        0,
+                    )
+                } else {
+                    (*vm.vm_stack).push_call_frame(
+                        CALL_FRAME_SLOT + argc as usize,
+                        call_info::NESTED | call_info::DYNAMIC,
+                        target,
+                        argc,
+                        0,
+                    )
+                };
+                (*call).prev_execute_data = (*ex).call;
+                (*ex).call = call;
+                true
             }
             ty::ARRAY if !vm.called_from_old_code() => {
                 let a = &*ptr::from_ref(v).cast::<php_runtime::ZArray>();

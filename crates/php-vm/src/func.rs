@@ -31,6 +31,19 @@ thread_local! {
     static THREAD_FUNC_TABLE_VERSION: Box<AtomicU64> = Box::new(AtomicU64::new(1));
 }
 
+/// The function table's version ([`bump_func_table_version`]).
+#[inline]
+pub(crate) fn func_table_version() -> u64 {
+    #[cfg(not(feature = "zts"))]
+    {
+        FUNC_TABLE_VERSION.load(Ordering::Relaxed)
+    }
+    #[cfg(feature = "zts")]
+    {
+        THREAD_FUNC_TABLE_VERSION.with(|v| v.load(Ordering::Relaxed))
+    }
+}
+
 /// Records a change to the function table.
 #[inline]
 pub(crate) fn bump_func_table_version() {

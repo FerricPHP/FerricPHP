@@ -4564,6 +4564,10 @@ pub struct Vm {
     /// `push_internal_call_frame`.
     pub(crate) zend_internal_by_ptr:
         rustc_hash::FxHashMap<usize, Box<crate::zend_execute::InternalFunction>>,
+    /// The callees of string callables (`call_user_func('name', ...)`),
+    /// by the name string's identity: see
+    /// [`crate::zend_execute::CallableByName`].
+    pub(crate) callable_cache: Box<[crate::zend_execute::CallableByName; 16]>,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order
