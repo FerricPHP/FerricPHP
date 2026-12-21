@@ -124,6 +124,12 @@ pub fn settings() -> Settings {
     GLOBALS.with(|g| g.borrow().settings.clone())
 }
 
+/// Reads the settings in place, without the copy [`settings`] makes (a
+/// check on every stat or stream open).
+pub fn with_settings<R>(f: impl FnOnce(&Settings) -> R) -> R {
+    GLOBALS.with(|g| f(&g.borrow().settings))
+}
+
 /// Replaces the settings.
 pub fn set_settings(settings: Settings) {
     GLOBALS.with(|g| g.borrow_mut().settings = settings);

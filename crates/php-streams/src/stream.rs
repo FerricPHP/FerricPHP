@@ -414,7 +414,7 @@ impl Stream {
     }
 
     fn alloc(ops: Box<dyn StreamOps>, mode: &str, resource_number: i64) -> Self {
-        let detect = crate::state::settings().auto_detect_line_endings;
+        let detect = crate::state::with_settings(|s| s.auto_detect_line_endings);
         Stream {
             ops,
             state: StreamState {
@@ -1422,12 +1422,50 @@ impl Stream {
             return (len > 0).then_some(buf);
         }
         // "Avoid many reallocs by allocating a good-sized chunk to begin
-        // with, if we can": php-src asks the stream for its size here
-        // (`php_stream_stat`). The size is not needed (the buffer grows as
-        // it is filled), but the call shows: a user wrapper's
-        // `stream_stat()` runs, and one without that method is told so
-        // ("... is not implemented!").
-        let _ = self.stat();
+        // with, if we can": the stream's size (`php_stream_stat`; a user
+        // wrapper's `stream_stat()` runs, and one without that method is
+        // told so, "... is not implemented!") from the position on is read
+        // straight into the result. php-src's buffer has a chunk more, so
+        // that the read meeting the end returns 0; here a small probe does
+        // that, the chunk never filled with zeros first. A file that has
+        // more than its size said, and any other stream, reads chunk by
+        // chunk.
+        let stat = self.stat();
+        // (Only a plain file without read filters: other streams' reads are
+        // seen, by a user wrapper's `stream_read()`, and keep php-src's
+        // sizes.)
+        let plain = self.ops.label() == "STDIO" && self.read_filters.is_empty();
+        let known = match stat {
+            Some(sb) if plain && sb.size > 0 => {
+                usize::try_from((sb.size - self.position).max(0)).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        let first = maxlen.map_or(known, |m| m.min(known));
+        if first > 0 {
+            if !crate::util::reserve_more(&mut result, first + CHUNK_SIZE) {
+                // memory_limit: the result buffer cannot be had.
+                return None;
+            }
+            result.resize(first, 0);
+            let mut len = 0;
+            while len < first {
+                match self.read(&mut result[len..]) {
+                    Ok(n) if n > 0 => len += n,
+                    _ => break,
+                }
+            }
+            if len < first || maxlen == Some(len) {
+                result.truncate(len);
+                return (len > 0).then_some(result);
+            }
+            let mut probe = [0u8; 64];
+            let want = maxlen.map_or(probe.len(), |m| (m - len).min(probe.len()));
+            match self.read(&mut probe[..want]) {
+                Ok(n) if n > 0 => result.extend_from_slice(&probe[..n]),
+                _ => return Some(result),
+            }
+        }
         let mut buf = vec![0u8; CHUNK_SIZE];
         loop {
             let want = match maxlen {

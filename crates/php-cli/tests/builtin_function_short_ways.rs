@@ -7325,3 +7325,65 @@ array(1) {
 "#####
     );
 }
+
+#[test]
+fn file_get_contents_and_stream_get_contents_by_size_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+$d = sys_get_temp_dir() . "/fgtest_" . getmypid(); @mkdir($d);
+foreach ([0, 1, 2047, 2048, 6143, 6144, 8191, 8192, 8193, 30000, 70001] as $n) {
+  $f = "$d/f$n"; file_put_contents($f, str_repeat("abcdefghij", intdiv($n, 10)) . substr("0123456789", 0, $n % 10));
+  $all = file_get_contents($f);
+  echo $n, " ", strlen($all), " ", md5($all) === md5_file($f) ? "ok" : "BAD", " ";
+  foreach ([[0, null], [5, null], [0, 100], [3, 9000], [0, 40000], [$n, null], [$n + 5, null]] as [$off, $len]) {
+    $r = $len === null ? file_get_contents($f, false, null, $off) : file_get_contents($f, false, null, $off, $len);
+    echo var_export($r === false ? false : strlen($r), true), ",";
+  }
+  $h = fopen($f, "r"); fread($h, 7); $rest = stream_get_contents($h); echo " sgc=", strlen($rest), " ", strlen(stream_get_contents($h, 10, 2)), "\n"; fclose($h);
+  unlink($f);
+}
+rmdir($d);
+$m = fopen("php://memory", "w+"); fwrite($m, str_repeat("x", 9000)); rewind($m); fread($m, 100); echo strlen(stream_get_contents($m)), "\n";
+echo strlen(file_get_contents("data://text/plain;base64," . base64_encode(str_repeat("q", 12345)))), "\n";
+class W {
+    public $context; static $data = ""; static $size = 0; static $nostat = false; private $pos = 0;
+    function stream_open($p, $m, $o, &$op) { $this->pos = 0; return true; }
+    function stream_read($n) { $r = substr(self::$data, $this->pos, $n); $this->pos += strlen($r); echo "[read $n]"; return $r; }
+    function stream_eof() { return $this->pos >= strlen(self::$data); }
+    function stream_stat() { return self::$nostat ? false : ['size' => self::$size]; }
+}
+stream_wrapper_register("wrapt", "W");
+foreach ([[100, 10], [100, 100], [100, 5000], [20000, 30], [9000, 0], [70, -1]] as [$len, $sz]) {
+    W::$data = str_repeat("z", $len); W::$size = $sz; W::$nostat = $sz < 0;
+    $r = file_get_contents("wrapt://x"); echo " $len/$sz: ", strlen($r), "\n";
+    $r = file_get_contents("wrapt://x", false, null, 0, 50); echo " max50: ", strlen($r), "\n";
+}
+"#####),
+        r#####"0 0 ok 0,0,0,0,0,0,0, sgc=0 0
+1 1 ok 1,0,1,0,1,0,0, sgc=0 0
+2047 2047 ok 2047,2042,100,2044,2047,0,0, sgc=2040 10
+2048 2048 ok 2048,2043,100,2045,2048,0,0, sgc=2041 10
+6143 6143 ok 6143,6138,100,6140,6143,0,0, sgc=6136 10
+6144 6144 ok 6144,6139,100,6141,6144,0,0, sgc=6137 10
+8191 8191 ok 8191,8186,100,8188,8191,0,0, sgc=8184 10
+8192 8192 ok 8192,8187,100,8189,8192,0,0, sgc=8185 10
+8193 8193 ok 8193,8188,100,8190,8193,0,0, sgc=8186 10
+30000 30000 ok 30000,29995,100,9000,30000,0,0, sgc=29993 10
+70001 70001 ok 70001,69996,100,9000,40000,0,0, sgc=69994 10
+8900
+12345
+[read 8192][read 8192] 100/10: 100
+[read 8192] max50: 50
+[read 8192][read 8192] 100/100: 100
+[read 8192] max50: 50
+[read 8192][read 8192] 100/5000: 100
+[read 8192] max50: 50
+[read 8192][read 8192][read 8192][read 8192] 20000/30: 20000
+[read 8192] max50: 50
+[read 8192][read 8192][read 8192] 9000/0: 9000
+[read 8192] max50: 50
+[read 8192][read 8192] 70/-1: 70
+[read 8192] max50: 50
+"#####
+    );
+}
