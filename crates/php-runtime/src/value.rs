@@ -2628,6 +2628,28 @@ impl ObjWeak {
         unsafe { self.0.as_ref().strong.get() }
     }
 
+    /// The handle as a pointer, for a cache that keeps it in a `Cell`:
+    /// the weak count it holds stays taken until [`ObjWeak::from_raw`]
+    /// gives the handle back.
+    #[inline]
+    #[must_use]
+    pub fn into_raw(self) -> *const () {
+        let p = self.0.as_ptr().cast::<()>().cast_const();
+        std::mem::forget(self);
+        p
+    }
+
+    /// The handle [`ObjWeak::into_raw`] made `p` of.
+    ///
+    /// # Safety
+    /// `p` came from [`ObjWeak::into_raw`] and is given back only once.
+    #[inline]
+    #[must_use]
+    pub unsafe fn from_raw(p: *const ()) -> ObjWeak {
+        // SAFETY: `p` is a block pointer `into_raw` took from a handle.
+        ObjWeak(unsafe { NonNull::new_unchecked(p.cast::<ObjHead>().cast_mut()) })
+    }
+
     /// Whether the two handles are of the same object.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]

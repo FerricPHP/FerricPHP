@@ -479,6 +479,21 @@ pub fn take_freed_slot() -> bool {
     })
 }
 
+/// Whether a root freed while buffered left a slot to reuse (what
+/// [`take_freed_slot`] would take), without taking it.
+#[inline]
+#[must_use]
+pub fn has_freed_slot() -> bool {
+    HOT.with(|h| h.freed.get() > 0)
+}
+
+/// The collector gave `n` of the headroom it granted ([`grant_headroom`])
+/// to roots of its own.
+#[inline]
+pub fn shrink_headroom(n: usize) {
+    HOT.with(|h| h.headroom.set(h.headroom.get().saturating_sub(n)));
+}
+
 /// The buffer was emptied: no freed slot is left to reuse.
 fn forget_freed_slots() {
     HOT.with(|h| h.freed.set(0));
