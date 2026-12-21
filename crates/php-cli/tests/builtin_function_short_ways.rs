@@ -9798,3 +9798,91 @@ b1b1b1
 "#####
     );
 }
+
+/// `A::$p ?? d` reads the static property for `BP_VAR_IS`
+/// (`zend_compile_coalesce`): an undeclared, inaccessible or uninitialized
+/// typed one gives the default instead of an error, through a literal,
+/// variable or `self`/`static`/`parent` class and a variable name
+/// (php8.5's output).
+#[test]
+fn coalesce_reads_static_properties_quietly() {
+    assert_eq!(
+        run(r#####"<?php
+class A { private static $priv = 7; protected static $prot = 8; public static $pub = 9; public static ?int $typed; private $inst = 1;
+  static function inside() { var_dump(self::$priv ?? 0, static::$prot ?? 0, self::$typed ?? 'u'); } }
+class B extends A { static function viaParent() { var_dump(parent::$prot ?? 'x', parent::$priv ?? 'y'); } }
+var_dump(A::$priv ?? 'd1', A::$prot ?? 'd2', A::$pub ?? 'd3', A::$nope ?? 'd4', A::$typed ?? 'd5', A::$inst ?? 'd6');
+$c = 'A'; $n = 'priv';
+var_dump($c::$priv ?? 'e1', A::$$n ?? 'e2', $c::$pub ?? 'e3');
+A::inside(); B::viaParent();
+try { var_dump(Missing::$x ?? 'f'); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+A::$pub = null; var_dump(A::$pub ?? 'null-default');
+"#####),
+        r#####"string(2) "d1"
+string(2) "d2"
+int(9)
+string(2) "d4"
+string(2) "d5"
+string(2) "d6"
+string(2) "e1"
+string(2) "e2"
+int(9)
+int(7)
+int(8)
+string(1) "u"
+int(8)
+string(1) "y"
+Class "Missing" not found
+string(12) "null-default"
+"#####
+    );
+}
+
+/// Method calls whose sites miss their cache: the calling scope's private
+/// method before the object's own, the shared cache answering names spelled
+/// in another case, and the visibility errors (expected from php8.5).
+#[test]
+fn method_calls_missing_their_site_cache_find_the_method_php_finds() {
+    let out = run(r#####"<?php
+class P {
+    private function who() { return "P::who"; }
+    public function callWho() { return $this->who(); }
+    public function callWhoUpper() { return $this->WHO(); }
+    private function own() { return "P::own"; }
+    public function callOwn() { return $this->own() . "/" . $this->OWN(); }
+    protected function prot() { return "P::prot"; }
+    public function run($o) { return $o->prot(); }
+}
+class C extends P {
+    public function who() { return "C::who"; }
+    protected function prot() { return "C::prot"; }
+}
+class D extends C {}
+class Q { public function who() { return "Q::who"; } }
+foreach ([new P, new C, new D, new P, new C] as $o) {
+    echo $o->callWho(), " ", $o->callWhoUpper(), " ", $o->callOwn(), " ", $o->run($o), "\n";
+}
+foreach ([new C, new D, new Q, new C] as $o) {
+    echo $o->who(), " ", $o->Who(), "\n";
+}
+try { (new P)->who(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { (new D)->own(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { (new D)->prot(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#####);
+    assert_eq!(
+        out,
+        r#####"P::who P::who P::own/P::own P::prot
+P::who P::who P::own/P::own C::prot
+P::who P::who P::own/P::own C::prot
+P::who P::who P::own/P::own P::prot
+P::who P::who P::own/P::own C::prot
+C::who C::who
+C::who C::who
+Q::who Q::who
+C::who C::who
+Call to private method P::who() from global scope
+Call to private method P::own() from global scope
+Call to protected method C::prot() from global scope
+"#####
+    );
+}
