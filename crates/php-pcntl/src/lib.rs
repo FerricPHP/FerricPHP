@@ -380,6 +380,10 @@ pub struct Pcntl<C> {
     async_signals: bool,
     processing: bool,
     deferred: VecDeque<PendingSignal>,
+    /// `PCNTL_G(original_handlers)`: the action each signal had before
+    /// this request's first `pcntl_signal()` for it (installed by the SAPI
+    /// or host), put back at request shutdown.
+    original_handlers: BTreeMap<i64, sys::SavedAction>,
 }
 
 impl<C> Default for Pcntl<C> {
@@ -398,6 +402,7 @@ impl<C> Pcntl<C> {
             async_signals: false,
             processing: false,
             deferred: VecDeque::new(),
+            original_handlers: BTreeMap::new(),
         }
     }
 
@@ -613,13 +618,20 @@ impl<C> Pcntl<C> {
         restart_syscalls: Option<bool>,
     ) -> PcntlResult<()> {
         Self::check_signo_range(signo)?;
-        // "sigaction() always fails for these, and zend_sigaction() turns
-        // that into a fatal error" (php-src master): a warning instead.
         if signo == i64::from(libc::SIGKILL) || signo == i64::from(libc::SIGSTOP) {
             self.fail(libc::EINVAL);
             return Err(PcntlError::Warning("Error assigning signal".into()));
         }
         let restart = restart_syscalls.unwrap_or(signo != i64::from(libc::SIGALRM));
+        // `pcntl_save_original_handler()`.
+        if let std::collections::btree_map::Entry::Vacant(slot) =
+            self.original_handlers.entry(signo)
+        {
+            #[allow(clippy::cast_possible_truncation)]
+            if let Some(saved) = sys::SavedAction::current(signo as libc::c_int) {
+                slot.insert(saved);
+            }
+        }
         let disposition = match handler {
             SignalHandler::Default => sys::Disposition::Default,
             SignalHandler::Ignore => sys::Disposition::Ignore,
@@ -725,15 +737,14 @@ impl<C> Pcntl<C> {
         old
     }
 
-    /// `PHP_RSHUTDOWN_FUNCTION(pcntl)`: resets every signal with a
-    /// registered non-default handler to `SIG_DFL` and forgets the table
-    /// and the queue.
+    /// `PHP_RSHUTDOWN_FUNCTION(pcntl)`: puts back the action every signal
+    /// had before the request's first `pcntl_signal()` for it (php-src
+    /// master since Zend Signals was removed; `SIG_DFL` before) and
+    /// forgets the table and the queue.
     pub fn request_shutdown(&mut self) {
-        for (&signo, h) in &self.handlers {
-            if !matches!(h, SignalHandler::Default) {
-                #[allow(clippy::cast_possible_truncation)]
-                let _ = sys::install(signo as libc::c_int, sys::Disposition::Default);
-            }
+        for (signo, saved) in std::mem::take(&mut self.original_handlers) {
+            #[allow(clippy::cast_possible_truncation)]
+            saved.restore(signo as libc::c_int);
         }
         self.handlers.clear();
         self.deferred.clear();

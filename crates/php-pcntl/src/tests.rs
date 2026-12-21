@@ -644,8 +644,7 @@ isolated_test!(signal_queue_dispatch, iso_signal_queue_dispatch, {
     p.request_shutdown();
     assert_eq!(p.signal_get_handler(12).unwrap().as_int(), Some(SIG_DFL));
     assert!(!async_interrupt_pending());
-    // Uncatchable signals: a warning and EINVAL (php-src master; the
-    // failing sigaction() used to be a fatal error in zend_signal).
+    // Uncatchable signals: a warning and EINVAL (php-src master).
     assert_eq!(
         p.signal(libc::SIGKILL.into(), SignalHandler::Ignore, None),
         Err(PcntlError::Warning("Error assigning signal".into()))
@@ -828,3 +827,35 @@ isolated_test!(cpu_affinity_roundtrip, iso_cpu_affinity_roundtrip, {
     p.setcpuaffinity(None, &args).unwrap();
     assert_eq!(p.getcpuaffinity(None).unwrap(), cpus);
 });
+
+// pcntl_signal_restore_previous_handler.phpt: request shutdown puts back the
+// action the signal had before the request (here SIG_IGN, as `php -S` sets
+// for SIGPIPE), not SIG_DFL; signals pcntl never touched stay as they are.
+isolated_test!(
+    shutdown_restores_previous,
+    iso_shutdown_restores_previous,
+    {
+        let cur = |s: i32| sys::SavedAction::current(s).unwrap().handler();
+        let mut p = P::new();
+        sys::install(libc::SIGPIPE, sys::Disposition::Ignore).unwrap();
+        sys::install(libc::SIGUSR2, sys::Disposition::Ignore).unwrap();
+        p.signal(libc::SIGPIPE.into(), SignalHandler::Callable(1), None)
+            .unwrap();
+        // A second registration keeps the first saved action.
+        p.signal(libc::SIGPIPE.into(), SignalHandler::Default, None)
+            .unwrap();
+        p.signal(libc::SIGUSR1.into(), SignalHandler::Callable(2), None)
+            .unwrap();
+        assert_eq!(cur(libc::SIGPIPE), libc::SIG_DFL);
+        p.request_shutdown();
+        assert_eq!(cur(libc::SIGPIPE), libc::SIG_IGN);
+        assert_eq!(cur(libc::SIGUSR1), libc::SIG_DFL);
+        assert_eq!(cur(libc::SIGUSR2), libc::SIG_IGN);
+        // The next request starts afresh.
+        let mut p = P::new();
+        p.signal(libc::SIGPIPE.into(), SignalHandler::Callable(1), None)
+            .unwrap();
+        p.request_shutdown();
+        assert_eq!(cur(libc::SIGPIPE), libc::SIG_IGN);
+    }
+);
