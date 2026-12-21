@@ -42,8 +42,6 @@ pub struct ClosureData {
     pub zend: ZendClosureFunc,
 }
 
-/// [`ClosureData::zend`]: empty until the closure is first called on C's
-/// ops, and empty in a copy of the data (a new closure makes its own).
 impl ClosureData {
     /// Whether the closure holds no value its GC traversal would visit:
     /// no `$this`, no bound variables, no `static` variable set.
@@ -57,6 +55,8 @@ impl ClosureData {
     }
 }
 
+/// [`ClosureData::zend`]: empty until the closure is first called on C's
+/// ops, and empty in a copy of the data (a new closure makes its own).
 #[derive(Default)]
 pub struct ZendClosureFunc(std::cell::OnceCell<Box<ClosureOpArray>>);
 
