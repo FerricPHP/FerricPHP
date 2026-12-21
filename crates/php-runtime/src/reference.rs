@@ -466,7 +466,14 @@ fn free_ref(p: NonNull<RefBox>) {
     unsafe {
         let mark = (*p.as_ptr()).gc.get();
         if mark != 0 {
-            crate::ref_roots::ref_freed(p.as_ptr(), mark);
+            // php-src buffers the value of a reference, not the reference
+            // (`gc_check_possible_root` dereferences): an array buffered
+            // since takes the reference's place in the buffer.
+            let inner = match (*(*p.as_ptr()).value.get()).as_array() {
+                Some(a) if a.gc_root_mark() != 0 => Some((a.block(), a.gc_root_mark())),
+                _ => None,
+            };
+            crate::ref_roots::ref_freed(p.as_ptr(), mark, inner);
         }
         std::ptr::drop_in_place(p.as_ptr());
         alloc::dealloc(p.as_ptr().cast(), Layout::new::<RefBox>());

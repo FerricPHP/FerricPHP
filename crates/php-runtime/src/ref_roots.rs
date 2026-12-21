@@ -86,10 +86,54 @@ impl Hot {
     }
 }
 
-/// The two root buffers.
+/// The two root buffers, and the positions all roots share.
 struct Buffers {
     refs: Roots<RefBox>,
     arrays: Roots<ArrBox>,
+    pos: Positions,
+    /// The positions of the roots the last [`take`] returned, in its order.
+    taken: Vec<u32>,
+}
+
+/// The slot numbers of php-src's single root buffer (`GC_G(buf)`), which
+/// holds objects, arrays and references alike: the references' and
+/// arrays' buffers here and the VM's object buffer number their slots
+/// apart, so each root also takes a position from this one list
+/// (`GC_FETCH_UNUSED`, else `GC_G(first_unused)++`) and gives it back
+/// when it leaves (`GC_LINK_UNUSED`). A collection compacts the roots by
+/// position (`gc_compact`): the order it calls destructors in is theirs.
+struct Positions {
+    /// Freed positions, the last freed on top.
+    free: Vec<u32>,
+    /// The next position never handed out.
+    next: u32,
+}
+
+impl Positions {
+    const fn new() -> Positions {
+        Positions {
+            free: Vec::new(),
+            next: 0,
+        }
+    }
+
+    /// A position for a new root.
+    #[inline]
+    fn alloc(&mut self) -> u32 {
+        if let Some(p) = self.free.pop() {
+            p
+        } else {
+            let p = self.next;
+            self.next = p.wrapping_add(1);
+            p
+        }
+    }
+
+    /// `p` is free again.
+    #[inline]
+    fn release(&mut self, p: u32) {
+        push_persistent(&mut self.free, p);
+    }
 }
 
 thread_local! {
@@ -98,6 +142,8 @@ thread_local! {
         UnsafeCell::new(Buffers {
             refs: Roots::new(),
             arrays: Roots::new(),
+            pos: Positions::new(),
+            taken: Vec::new(),
         })
     };
 }
@@ -158,6 +204,8 @@ struct Slot<T> {
     /// the next unused slot + 1, 0 at the end of the list
     /// (`GC_LINK_UNUSED`).
     stash: u32,
+    /// Its position ([`Positions`]) while it holds a block.
+    pos: u32,
 }
 
 impl<T> Clone for Slot<T> {
@@ -198,21 +246,33 @@ impl<T> Roots<T> {
     /// Buffers `block` (`gc_possible_root` from `GC_HAS_UNUSED()` on): its
     /// mark, or `None` when the buffer cannot number another slot.
     #[inline]
-    fn insert(&mut self, block: *const T) -> Option<u32> {
+    fn insert(&mut self, block: *const T, pos: &mut Positions) -> Option<u32> {
         let i = if self.unused != 0 {
             // `GC_FETCH_UNUSED()`: the head of the unused list.
             let i = self.unused - 1;
             // SAFETY: every index on the unused list was previously pushed to `self.slots`.
             let slot = unsafe { self.slots.get_unchecked_mut(i as usize) };
             self.unused = slot.stash;
-            *slot = Slot { block, stash: 0 };
+            *slot = Slot {
+                block,
+                stash: 0,
+                pos: pos.alloc(),
+            };
             i
         } else {
             let i = u32::try_from(self.slots.len()).ok()?;
             if i >= ZArray::GC_IMMUTABLE - 1 {
                 return None;
             }
-            push_persistent(&mut self.slots, Slot { block, stash: 0 });
+            let p = pos.alloc();
+            push_persistent(
+                &mut self.slots,
+                Slot {
+                    block,
+                    stash: 0,
+                    pos: p,
+                },
+            );
             i
         };
         self.live += 1;
@@ -223,7 +283,8 @@ impl<T> Roots<T> {
     /// Frees slot `i` (its entry was taken or its block freed:
     /// `gc_remove_from_roots`).
     #[inline]
-    fn release(&mut self, i: usize) {
+    fn release(&mut self, i: usize, pos: &mut Positions) {
+        pos.release(self.slots[i].pos);
         if self.slots[i].stash == 0 {
             self.live -= 1;
         }
@@ -240,6 +301,7 @@ impl<T> Roots<T> {
             self.slots[i] = Slot {
                 block: std::ptr::null(),
                 stash: self.unused,
+                pos: 0,
             };
             self.unused = link;
         }
@@ -248,27 +310,47 @@ impl<T> Roots<T> {
     /// `GC_REMOVE_FROM_BUFFER` of `block`, whose mark is `mark`: whether a
     /// slot was freed (not when the slot holds another block).
     #[inline]
-    fn remove(&mut self, block: *const T, mark: u32) -> bool {
+    fn remove(&mut self, block: *const T, mark: u32, pos: &mut Positions) -> bool {
         let i = (mark - 1) as usize;
         match self.slots.get(i) {
             Some(s) if std::ptr::eq(s.block, block) => {
-                self.release(i);
+                self.release(i, pos);
                 true
             }
             _ => false,
         }
     }
 
+    /// `block`, buffered with `mark`, takes position `at`, which was just
+    /// released: its own goes back (as if never handed out, when it was
+    /// the last one).
+    fn take_position(&mut self, block: *const T, mark: u32, at: u32, pos: &mut Positions) {
+        let Some(s) = self.slots.get_mut((mark - 1) as usize) else {
+            return;
+        };
+        if !std::ptr::eq(s.block, block) || s.pos < at || pos.free.last() != Some(&at) {
+            return;
+        }
+        pos.free.pop();
+        let own = std::mem::replace(&mut s.pos, at);
+        if own.wrapping_add(1) == pos.next && !pos.free.contains(&own) {
+            pos.next = own;
+        } else {
+            pos.release(own);
+        }
+    }
+
     /// Takes the blocks in the buffer (not those set aside), in slot order;
     /// their slots are freed. The caller clears their marks.
-    fn take(&mut self) -> Vec<*const T> {
+    fn take(&mut self, pos: &mut Positions, taken: &mut Vec<u32>) -> Vec<*const T> {
         let mut out = Vec::with_capacity(self.live);
         // (`release` empties the slots when it frees the last one.)
         let mut i = 0;
         while let Some(&s) = self.slots.get(i) {
             if !s.block.is_null() && s.stash == 0 {
                 out.push(s.block);
-                self.release(i);
+                taken.push(s.pos);
+                self.release(i, pos);
             }
             i += 1;
         }
@@ -416,7 +498,7 @@ pub fn array_released(a: &ZArray) {
     }
     let block = a.block();
     with_buffers(|b| {
-        if let Some(mark) = b.arrays.insert(block) {
+        if let Some(mark) = b.arrays.insert(block, &mut b.pos) {
             // SAFETY: `a` keeps the block alive.
             unsafe { ZArray::set_block_mark(block, mark) };
         }
@@ -431,7 +513,7 @@ pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
     if mark == ZArray::GC_IMMUTABLE {
         return;
     }
-    if with_buffers(|b| b.arrays.remove(p, mark)) == Some(true) {
+    if with_buffers(|b| b.arrays.remove(p, mark, &mut b.pos)) == Some(true) {
         buffered_freed();
     }
 }
@@ -439,8 +521,18 @@ pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
 /// `GC_REMOVE_FROM_BUFFER` of the reference block `p`, being freed, whose
 /// mark is `mark` (not 0).
 #[inline(never)]
-pub(crate) fn ref_freed(p: *const RefBox, mark: u32) {
-    if with_buffers(|b| b.refs.remove(p, mark)) == Some(true) {
+pub(crate) fn ref_freed(p: *const RefBox, mark: u32, inner: Option<(*const ArrBox, u32)>) {
+    if with_buffers(|b| {
+        let at = b.refs.slots.get((mark - 1) as usize).map(|s| s.pos);
+        if !b.refs.remove(p, mark, &mut b.pos) {
+            return false;
+        }
+        if let (Some(at), Some((arr, amark))) = (at, inner) {
+            b.arrays.take_position(arr, amark, at, &mut b.pos);
+        }
+        true
+    }) == Some(true)
+    {
         buffered_freed();
     }
 }
@@ -547,7 +639,7 @@ fn buffer(r: &PhpRef) {
     }
     let block = r.block();
     with_buffers(|b| {
-        if let Some(mark) = b.refs.insert(block) {
+        if let Some(mark) = b.refs.insert(block, &mut b.pos) {
             r.set_gc_mark(mark);
         }
     });
@@ -567,7 +659,15 @@ pub fn check_possible_root(r: &PhpRef) {
 #[must_use]
 pub fn take() -> Vec<Value> {
     forget_freed_slots();
-    let (refs, arrays) = with_buffers(|b| (b.refs.take(), b.arrays.take())).unwrap_or_default();
+    let (refs, arrays) = with_buffers(|b| {
+        let mut taken = std::mem::take(&mut b.taken);
+        taken.clear();
+        let refs = b.refs.take(&mut b.pos, &mut taken);
+        let arrays = b.arrays.take(&mut b.pos, &mut taken);
+        b.taken = taken;
+        (refs, arrays)
+    })
+    .unwrap_or_default();
     let mut out = Vec::with_capacity(refs.len() + arrays.len());
     for p in refs {
         // SAFETY: a block taken from its slot was alive: it leaves the
@@ -585,6 +685,53 @@ pub fn take() -> Vec<Value> {
         }
     }
     out
+}
+
+/// The positions ([`Positions`]) the roots [`take`] returned last had, in
+/// its order.
+#[must_use]
+pub fn taken_positions() -> Vec<u32> {
+    with_buffers(|b| b.taken.clone()).unwrap_or_default()
+}
+
+/// A position for a root of another kind (an object, which the VM buffers
+/// itself).
+#[inline]
+#[must_use]
+pub fn alloc_position() -> u32 {
+    with_buffers(|b| b.pos.alloc()).unwrap_or(0)
+}
+
+/// A root of another kind gave its position back.
+#[inline]
+pub fn release_position(p: u32) {
+    with_buffers(|b| b.pos.release(p));
+}
+
+/// The positions of the buffered references and arrays, set aside too.
+#[must_use]
+pub fn positions() -> Vec<u32> {
+    with_buffers(|b| {
+        let refs = b.refs.slots.iter().filter(|s| !s.block.is_null()).map(|s| s.pos);
+        let arrays = b.arrays.slots.iter().filter(|s| !s.block.is_null()).map(|s| s.pos);
+        refs.chain(arrays).collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Gives every root a new position (`gc_compact` after a collection): the
+/// references' and arrays' through `map`, and none is free below `next`.
+pub fn renumber_positions(map: &dyn Fn(u32) -> u32, next: u32) {
+    with_buffers(|b| {
+        for s in b.refs.slots.iter_mut().filter(|s| !s.block.is_null()) {
+            s.pos = map(s.pos);
+        }
+        for s in b.arrays.slots.iter_mut().filter(|s| !s.block.is_null()) {
+            s.pos = map(s.pos);
+        }
+        b.pos.free.clear();
+        b.pos.next = next;
+    });
 }
 
 /// Number of buffered references and arrays (not set aside).

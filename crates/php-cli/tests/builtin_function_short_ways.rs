@@ -6581,3 +6581,21 @@ NULL
 9/16384 d2 d0 7/16384 9/16384 d1 d3 d4 d7 5/16384 d6 d5 2 0/16384
 "#####);
 }
+
+/// A collection compacts the one root buffer php-src has: live arrays
+/// buffered between object roots leave holes that the last roots fill, so
+/// their destructors run first.
+#[test]
+fn collection_order_with_array_roots_matches_php() {
+    assert_eq!(run(r#####"<?php
+class D { public $o; public $n; function __destruct() { echo "d{$this->n} "; } }
+$keep = [];
+for ($i = 0; $i < 8; $i++) {
+    $c = new D; $c->o = $c; $c->n = $i;
+    if ($i % 3 == 0) { $q = [$i]; $qq = &$q; $keep[] = $q; unset($qq, $q); }
+}
+$c = null;
+gc_collect_cycles(); echo "\n";
+"#####), r#####"d7 d0 d1 d2 d6 d3 d4 d5 
+"#####);
+}
