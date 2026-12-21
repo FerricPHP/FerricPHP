@@ -888,15 +888,31 @@ pub fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// observable.
 fn compact_defined(vm: &mut Vm, args: &[Value]) -> Option<Value> {
     use php_vm::zend_execute::ZendCallerVar;
+    // Names in arrays too (`compact(['a', 'b'])`, `compact($names)`), to a
+    // shallow depth: deeper nesting, a recursive array, anything not a
+    // string and an undefined name take the general path, which reports
+    // them.
+    fn add(vm: &mut Vm, v: &Value, out: &mut php_runtime::HashTable, depth: u32) -> Option<()> {
+        match v.kind() {
+            Kind::Str(name) => {
+                let Some(ZendCallerVar::Defined(val)) = vm.zend_caller_var_zstr(name) else {
+                    return None;
+                };
+                out.insert_str_raw(name.clone(), val.deref());
+                Some(())
+            }
+            Kind::Array(arr) if depth < 8 => {
+                for (_, x) in arr {
+                    add(vm, &x.deref(), out, depth + 1)?;
+                }
+                Some(())
+            }
+            _ => None,
+        }
+    }
     let mut out = php_runtime::HashTable::with_capacity_mixed(args.len());
     for v in args {
-        let Kind::Str(name) = v.kind() else {
-            return None;
-        };
-        let Some(ZendCallerVar::Defined(val)) = vm.zend_caller_var_zstr(name) else {
-            return None;
-        };
-        out.insert_str_raw(name.clone(), val.deref());
+        add(vm, v, &mut out, 0)?;
     }
     Some(Value::Array(ZArray::from_table(out)))
 }
