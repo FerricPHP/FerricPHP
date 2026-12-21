@@ -845,32 +845,29 @@ pub fn array_diff_plain(args: &[&Value]) -> Option<ZArray> {
                 return Some(ZArray::from_table(out));
             }
             Kind::Str(_) if other_total <= 16 => {
+                // The strings to leave out, gathered once: the scan of each
+                // element then walks a slice, not the other tables.
+                let mut ex: [Option<&php_runtime::ZStr>; 16] = [None; 16];
+                let mut n = 0usize;
                 for o in others {
                     let Kind::Array(a) = o.kind() else {
                         return None;
                     };
-                    if !a.values().all(|v| v.ty_in(php_runtime::tymask::STRING)) {
-                        return None;
+                    for v in a.values() {
+                        let Kind::Str(os) = v.kind() else {
+                            return None;
+                        };
+                        *ex.get_mut(n)? = Some(os);
+                        n += 1;
                     }
                 }
+                let ex = &ex[..n];
                 let mut out = HashTable::with_capacity(first.len());
                 for (k, v) in first {
                     let Kind::Str(s) = v.kind() else {
                         return None;
                     };
-                    let mut excluded = false;
-                    'scan: for o in others {
-                        if let Kind::Array(a) = o.kind() {
-                            for ov in a.values() {
-                                if let Kind::Str(os) = ov.kind() {
-                                    if s == os {
-                                        excluded = true;
-                                        break 'scan;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let excluded = ex.contains(&Some(s));
                     if !excluded {
                         add_new(&mut out, k, v.clone());
                     }
