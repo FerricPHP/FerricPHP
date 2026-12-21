@@ -1324,18 +1324,36 @@ this list belongs to 2a.
 - **Done when:** the object is C's to the byte (`const` asserts); no
   `Rc<Class>`, no `RefCell` in it; handles match C's in every PHPT test
   that prints them; the full gate passes.
-- **Measured** (`memory_get_usage()` deltas of 10,000 objects in a list,
-  debug build, against `/usr/bin/php8.5 -n`):
+- **Measured** (`memory_get_usage()` deltas, release build, against
+  `/usr/bin/php8.5 -n`). "In a list": 10,000 objects appended to a list,
+  so each also pays its share of the list (16,384 slots of 16 bytes) and
+  of the handle store. "Block": the object's own allocation, the list and
+  the store grown beforehand:
 
-  | objects | C, bytes each | ours, bytes each |
-  |---|---|---|
-  | empty class | 79 | 141 |
-  | 3 declared properties | 123 | 187 |
-  | `stdClass`, 2 dynamic properties | 456 | 510 |
+  | objects | C, in a list | ours, in a list | C, block | ours, block |
+  |---|---|---|---|---|
+  | empty class | 78.9 | 141.1 | 40 | 96 |
+  | 1 declared property | | | 56 | 112 |
+  | 3 declared properties | 134.9 | 205.1 | 96 | 160 |
+  | 8 declared properties | | | 192 | 224 |
+  | class with `__get` | | | 56 | 96 |
+  | `stdClass`, 2 dynamic properties | 454.9 | 509.1 | 416 | 464 |
+  | 3 declared properties, after one `var_dump` or `foreach` | | | 472 | 160 |
 
   C's block is `sizeof(zend_object)` (56) plus 16 bytes per declared
-  property beyond the first, so 40 bytes for a class without properties;
-  ours is the 64-byte `ObjectData`, the `Obj` header and the slots.
+  property beyond the first, so 40 bytes plus 16 per property (one more
+  slot for a class using guards, `ZEND_ACC_USE_GUARDS`), rounded up to
+  the allocator's bin. Ours is the 32-byte `Obj` header (counts 8,
+  vtable 8, `TypeId` 16), the 64-byte `ObjectData` and 16 bytes per
+  slot: 96 plus 16 per property. Of the 56 bytes more, the fields C has
+  no counterpart for are the `TypeId` (16), the `Slots` descriptor
+  (borrow state, count and pointer: 16; C finds the table at a fixed
+  offset and its count in the class), the `RefCell` flag on `dynamic`
+  (8), `unset_bits` (8; C keeps that flag in each slot's `u2`) and
+  `extra` (8). The handle store costs 12 bytes a slot where C's costs 8:
+  C threads its free list through the freed slots, ours keeps a `u32`
+  free list beside them (100,000 objects: 15.6 bytes each against C's
+  10.4). A dynamic-properties table costs 8 bytes less than C's.
 - **`properties` (`zobj->properties`):** C builds it with an `IS_INDIRECT`
   entry per declared slot (`rebuild_object_properties_internal`) the first
   time `zend_std_get_properties` runs: `var_dump`, `foreach`,

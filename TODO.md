@@ -214,3 +214,12 @@ Last updated 18 Dec 2026.
   run to run, but not with php-src's in `php/benchmarking-data` (they are about twice the
   request's cost). Issue the three client requests, or count the measured runs alone.
 - Rule that stays: never push unless the owner asks (`git push davidbuzz master`).
+
+## E. Very low priority (owner, 21 Dec 2026: not to be worked on for now)
+
+- [ ] The php-cli test suite segfaulted once (20 Dec 2026); the reruns passed and it has not been reproduced.
+- [ ] `php_ext_zlib_tests` `incremental_contexts` fails now and then in parallel suite runs; it passes when run alone.
+- [ ] With opcache on, executed op arrays do not run C's DFA pass (SCCP, DCE), so a dead store C removes stays and what it holds is destroyed later (`$b = ['k' => $o]; unset($o); echo 1;`: C runs `$o`'s destructor before `1`).
+- [ ] `opcache.opt_debug_level` dumps at non-default `opcache.optimization_level` masks differ from C's (with pass 5 off, unreachable blocks; temporaries reused where C keeps their numbers).
+- [ ] No handlers for `EXT_STMT`, `EXT_FCALL_BEGIN` and `EXT_FCALL_END`, the debugger and profiler ops.
+- [ ] Our hash table is 40 bytes where C's `zend_array` is 56: accepted, smaller is fine.
