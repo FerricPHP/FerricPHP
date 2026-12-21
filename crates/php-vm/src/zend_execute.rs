@@ -20594,6 +20594,12 @@ impl OpBody for LeaveRootThis {
             let prev = (*ex).prev_execute_data;
             vm.current_execute_data = prev;
             (*vm.vm_stack).set_top(ex);
+            if php_runtime::hint::unexpected(crate::gc::wants_run()) {
+                // The root crossed the threshold: php-src collects inside
+                // this release (`gc_possible_root_when_full`), before the
+                // caller's next op can release anything else.
+                vm.gc_safe_point()?;
+            }
             Ok(Flow::Enter((*prev).opline.cast::<ZendOp>().add(1)))
         }
     }

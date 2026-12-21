@@ -71,7 +71,14 @@ struct Hot {
     /// root buffer is allocated persistently (set by the VM; without it
     /// the growth is counted).
     persistent: Cell<Option<fn(&mut dyn FnMut())>>,
+    /// The top of [`Positions::free`], kept here ([`NO_POS`]: none): the
+    /// position a constructed object's root takes and gives back, without
+    /// the buffers.
+    pos_top: Cell<u32>,
 }
+
+/// [`Hot::pos_top`] holding no position.
+const NO_POS: u32 = u32::MAX;
 
 impl Hot {
     const fn new() -> Hot {
@@ -82,6 +89,7 @@ impl Hot {
             deferred: Cell::new(0),
             notify: Cell::new(None),
             persistent: Cell::new(None),
+            pos_top: Cell::new(NO_POS),
         }
     }
 }
@@ -120,6 +128,10 @@ impl Positions {
     /// A position for a new root.
     #[inline]
     fn alloc(&mut self) -> u32 {
+        let top = HOT.with(|h| h.pos_top.replace(NO_POS));
+        if top != NO_POS {
+            return top;
+        }
         if let Some(p) = self.free.pop() {
             p
         } else {
@@ -132,7 +144,34 @@ impl Positions {
     /// `p` is free again.
     #[inline]
     fn release(&mut self, p: u32) {
-        push_persistent(&mut self.free, p);
+        let below = HOT.with(|h| h.pos_top.replace(p));
+        if below != NO_POS {
+            push_persistent(&mut self.free, below);
+        }
+    }
+
+    /// The top of the free list, taken if it is `p`.
+    fn take_top(p: u32) -> bool {
+        HOT.with(|h| {
+            if h.pos_top.get() == p {
+                h.pos_top.set(NO_POS);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Whether `p` is free.
+    fn is_free(&self, p: u32) -> bool {
+        HOT.with(|h| h.pos_top.get()) == p || self.free.contains(&p)
+    }
+
+    /// Forgets the free positions; `next` is the next new one.
+    fn reset(&mut self, next: u32) {
+        HOT.with(|h| h.pos_top.set(NO_POS));
+        self.free.clear();
+        self.next = next;
     }
 }
 
@@ -328,12 +367,11 @@ impl<T> Roots<T> {
         let Some(s) = self.slots.get_mut((mark - 1) as usize) else {
             return;
         };
-        if !std::ptr::eq(s.block, block) || s.pos < at || pos.free.last() != Some(&at) {
+        if !std::ptr::eq(s.block, block) || s.pos < at || !Positions::take_top(at) {
             return;
         }
-        pos.free.pop();
         let own = std::mem::replace(&mut s.pos, at);
-        if own.wrapping_add(1) == pos.next && !pos.free.contains(&own) {
+        if own.wrapping_add(1) == pos.next && !pos.is_free(own) {
             pos.next = own;
         } else {
             pos.release(own);
@@ -699,13 +737,34 @@ pub fn taken_positions() -> Vec<u32> {
 #[inline]
 #[must_use]
 pub fn alloc_position() -> u32 {
+    let top = HOT.with(|h| h.pos_top.replace(NO_POS));
+    if top != NO_POS {
+        return top;
+    }
+    alloc_position_slow()
+}
+
+/// [`alloc_position`] below the top.
+#[cold]
+#[inline(never)]
+fn alloc_position_slow() -> u32 {
     with_buffers(|b| b.pos.alloc()).unwrap_or(0)
 }
 
 /// A root of another kind gave its position back.
 #[inline]
 pub fn release_position(p: u32) {
-    with_buffers(|b| b.pos.release(p));
+    let below = HOT.with(|h| h.pos_top.replace(p));
+    if below != NO_POS {
+        release_position_slow(below);
+    }
+}
+
+/// [`release_position`] of the position below the new top.
+#[cold]
+#[inline(never)]
+fn release_position_slow(below: u32) {
+    with_buffers(|b| push_persistent(&mut b.pos.free, below));
 }
 
 /// The positions of the buffered references and arrays, set aside too.
@@ -729,8 +788,7 @@ pub fn renumber_positions(map: &dyn Fn(u32) -> u32, next: u32) {
         for s in b.arrays.slots.iter_mut().filter(|s| !s.block.is_null()) {
             s.pos = map(s.pos);
         }
-        b.pos.free.clear();
-        b.pos.next = next;
+        b.pos.reset(next);
     });
 }
 
