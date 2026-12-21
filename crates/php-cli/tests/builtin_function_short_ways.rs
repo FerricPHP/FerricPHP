@@ -7526,3 +7526,72 @@ bool(false)
 "#####
     );
 }
+
+#[test]
+fn compact_reads_the_live_variables_like_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f($a, $b = null) {
+    $c = [1, 2]; $d = 'x'; $u = null; $r = &$c;
+    var_dump(compact('a', 'b', ['c', ['d', 'u']], 'r', 'missing', 'a'));
+    set_error_handler(function ($no, $msg) use (&$d) { echo "handler: $msg\n"; $d = 'changed'; return true; });
+    var_dump(compact('nope', 'd', 7));
+    restore_error_handler();
+}
+f(1);
+class K { public $p = 5; function m() { $x = 3; return compact('this', 'x', 'p'); } }
+var_dump((new K)->m());
+$g1 = 'glob'; $arr = ['g1', 'arr'];
+var_dump(count(compact($arr)), compact('g1'));
+"#####),
+        r#####"
+Warning: compact(): Undefined variable $missing in Standard input code on line 4
+array(6) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  NULL
+  ["c"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["d"]=>
+  string(1) "x"
+  ["u"]=>
+  NULL
+  ["r"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+}
+handler: compact(): Undefined variable $nope
+handler: compact(): Argument #3 must be string or array of strings, int given
+array(1) {
+  ["d"]=>
+  string(7) "changed"
+}
+
+Warning: compact(): Undefined variable $p in Standard input code on line 10
+array(2) {
+  ["this"]=>
+  object(K)#1 (1) {
+    ["p"]=>
+    int(5)
+  }
+  ["x"]=>
+  int(3)
+}
+int(2)
+array(1) {
+  ["g1"]=>
+  string(4) "glob"
+}
+"#####
+    );
+}
