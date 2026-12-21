@@ -280,6 +280,36 @@ fn parse_errors() {
     );
 }
 
+/// CVE-2025-14180 (GHSA-8xr5-qppj-gvwj): a quoter that fails (pdo_pgsql's
+/// on a byte its encoding rejects) fails the emulated prepare, for a
+/// string and for a value converted to one, instead of using a missing
+/// result.
+#[test]
+fn quoter_failure_fails_the_prepare() {
+    let mut h = TestHost::new();
+    let mut map = Vec::new();
+    for value in [Value::from("alice\u{99}"), Value::Float(1.5)] {
+        let params = [param(name(":username"), value, PARAM_STR)];
+        let mut cx = Cx::new(&mut h);
+        let mut ctx = ParseContext {
+            supports_placeholders: PLACEHOLDER_NONE,
+            named_rewrite_template: None,
+            bound_params: Some(&params),
+            bound_param_map: &mut map,
+        };
+        let mut quoter = |_: &mut Cx<'_>, _: &[u8], _: i64| -> Option<Vec<u8>> { None };
+        let r = parse_params(
+            &mut cx,
+            &DefaultScanner,
+            b"SELECT * FROM users WHERE username = :username",
+            &mut ctx,
+            Some(&mut quoter),
+        );
+        let _ = cx.finish(());
+        assert_eq!(r, Err(ParseError::QuoteFailed));
+    }
+}
+
 #[test]
 fn native_rewrites() {
     let mut h = TestHost::new();
