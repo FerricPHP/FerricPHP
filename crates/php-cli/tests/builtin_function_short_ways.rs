@@ -6783,3 +6783,37 @@ cufa ok
 "#####
     );
 }
+
+#[test]
+fn property_isset_by_visibility_and_scope_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+class P { private $pp = 1; protected $pr = 2; public $pu = 3; public $nul = null;
+  function chk($o) { return [isset($o->pp), isset($o->pr), isset($o->pu), empty($o->pr), isset($o->dyn)]; } }
+class C extends P { private $pp = 'c'; function chkc($o) { return [isset($o->pp), isset($o->pr), empty($o->pp)]; } }
+class M { private $hid = 5; function __isset($n) { echo "__isset($n) "; return $n !== 'no'; } function __get($n) { return 0; } }
+$p = new P; $c = new C; $m = new M; $s = new stdClass; $s->a = 1; $s->z = 0;
+$d = new P; $d->dyn = 'x'; unset($d->pu);
+for ($i = 0; $i < 2; $i++) {
+  echo json_encode([isset($p->pp), isset($p->pr), isset($p->pu), isset($p->nul), isset($p->nope), empty($p->pu)]), "\n";
+  echo json_encode($p->chk($c)), json_encode($c->chkc($c)), json_encode($p->chk($d)), "\n";
+  echo json_encode([isset($s->a), isset($s->b), empty($s->z), empty($s->a)]), "\n";
+  echo json_encode([isset($m->hid), isset($m->no), empty($m->x), isset($m->x)]), "\n";
+  $n = 'pu'; echo json_encode([isset($d->$n), isset($d->dyn), empty($d->dyn)]), "\n";
+}
+"#####),
+        r#####"
+Deprecated: Creation of dynamic property P::$dyn is deprecated in Standard input code on line 7
+[false,false,true,false,false,false]
+[true,true,true,false,false][true,true,false][true,true,false,false,true]
+[true,false,true,false]
+__isset(hid) __isset(no) __isset(x) __isset(x) [true,false,true,true]
+[false,true,false]
+[false,false,true,false,false,false]
+[true,true,true,false,false][true,true,false][true,true,false,false,true]
+[true,false,true,false]
+__isset(hid) __isset(no) __isset(x) __isset(x) [true,false,true,true]
+[false,true,false]
+"#####
+    );
+}
