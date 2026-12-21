@@ -149,6 +149,30 @@ Evidence in the notes column: **Test** names a test that runs the advisory's inp
 
 ---
 
+## 2025-07-03 Release
+
+| CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
+|---|---|---|---|---|---|
+| CVE-2025-1220 | GHSA-3cr5-j632-f35r | LOW | `ext-standard` (network, streams) | `fixed` | `fsockopen()`, `stream_socket_client()` and the socket transports reject a host name holding a NUL byte ("The hostname must not contain null bytes", [`crates/php-streams/src/transports.rs`](crates/php-streams/src/transports.rs)) instead of connecting to the part before it. Test: `ext/standard/tests/network/ghsa-3cr5-j632-f35r.phpt` and `ext/standard/tests/streams/ghsa-3cr5-j632-f35r.phpt` pass. |
+| CVE-2025-6491 | GHSA-453j-q27h-5p8x | MEDIUM | `ext-soap` | `not-vulnerable (rust)` | C passed a namespace prefix over 2 GiB to libxml2's `xmlBuildQName`, got `NULL` back and dereferenced it. php-soap builds the packets it sends as its own Rust tree (`set_name` in [`crates/php-soap/src/xml.rs`](crates/php-soap/src/xml.rs) stores the name as a `Vec<u8>`), not as libxml2 nodes, so there is no such `NULL`. Audited. The php-src test `ext/soap/tests/soap_qname_crash.phpt` needs a 2 GiB string and is not run here. |
+| CVE-2025-1735 | GHSA-hrwm-9436-5mv3 | MEDIUM | `ext-pgsql`, `ext-pdo_pgsql` | `not-applicable` | FerricPHP does not ship ext/pgsql or pdo_pgsql. |
+
+---
+
+## 2025-03-13 Release
+
+| CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
+|---|---|---|---|---|---|
+| CVE-2025-1217 | GHSA-v8xr-gpvj-cx9g | MEDIUM | `ext-standard` (http) | `fixed` | The response header parser folds a line starting with a blank into the header before it (`php_stream_http_response_headers_parse`, [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs)), so the MIME type passed to a notifier is the real one. Test: `ext/standard/tests/http/ghsa-v8xr-gpvj-cx9g-00{1..5}.phpt` pass. |
+| CVE-2025-1734 | GHSA-pcmh-g36c-qc44 | MEDIUM | `ext-standard` (http) | `fixed` | A response header line with no colon fails with "HTTP invalid response format (no colon in header line)!" ([`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs)). Test: `ext/standard/tests/http/ghsa-pcmh-g36c-qc44-00{1,2}.phpt` pass. |
+| CVE-2025-1861 | GHSA-52jp-hrpf-2jff | MEDIUM | `ext-standard` (http) | `fixed` | C cut the redirect `Location` at 1,024 bytes. As in master, a `Location` of up to 8,182 bytes is kept whole and a longer one fails with "HTTP Location header size is over the limit of 8182 bytes" (`MAX_LOCATION_SIZE` in [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs)). Test: `ext/standard/tests/http/ghsa-52jp-hrpf-2jff-00{1,2}.phpt` pass. |
+| CVE-2025-1736 | GHSA-hgf5-96fm-v528 | MEDIUM | `ext-standard` (http) | `fixed` | `check_has_header` in [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs) counts a header name only at the start of the user headers or after `\r\n`, as master does, so a value with a bare `\n` cannot hide an `Authorization` header. Test: `ext/standard/tests/http/ghsa-hgf5-96fm-v528-00{1,2,3}.phpt` pass. |
+| CVE-2025-1219 | GHSA-p3x9-6h7p-cgfc | MEDIUM | `ext-libxml` (dom, simplexml) | `fixed` | The http wrapper keeps only the final response's headers after a redirect, and the libxml loader takes the charset from that response's `Content-Type` ([`crates/php-libxml/src/io.rs`](crates/php-libxml/src/io.rs)). Test: `ext/dom/tests/ghsa-p3x9-6h7p-cgfc_00{1,2,3}.phpt` pass. |
+| *(none)* | GHSA-wg4p-4hqh-c3g9 | LOW | `ext-xml` | `fixed` | A recurrence of bug #72714: `XML_OPTION_SKIP_TAGSTART` larger than a tag name read past it in C. `stripped` (`xml_stripped_tag()`) in [`crates/php-libxml/src/xml.rs`](crates/php-libxml/src/xml.rs) gives an empty name when the offset is at or past the end of the tag, as master does. Test: `ext/xml/tests/bug72714.phpt` passes. |
+| CVE-2024-11235 | GHSA-rwp7-7vc6-8477 | MEDIUM | `engine` | `not-vulnerable (rust)` | C freed live temporaries in `cleanup_live_vars` when an exception handler ended the script, then changed their reference counts again in `php_request_shutdown`. Test: `Zend/tests/ghsa-rwp7-7vc6-8477_00{1,2,3}.phpt` pass. |
+
+---
+
 ## Earlier Notable CVEs / GHSAs Explicitly Covered in FerricPHP
 
 | CVE | GHSA | Component | Status | FerricPHP Notes & References |
