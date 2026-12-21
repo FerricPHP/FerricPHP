@@ -6627,3 +6627,32 @@ NULL
 5004 5001
 "#####);
 }
+
+#[test]
+fn extra_arguments_are_released_after_the_locals_like_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "d{$this->n} "; } }
+function f($a) { $l = new D('l'); echo "in "; return count(func_get_args()); }
+echo f(new D(1), new D(2), new D(3)), "\n";
+function g($a) { $x = 'v'; $$x = new D('sym'); echo "g "; }
+g(1, new D('e1'), [new D('e2')]);
+echo "\n";
+function h($a) { $r = func_get_args(); throw new Exception('x'); }
+try { h(1, new D('h1'), 'str' . mt_rand(1, 1)); } catch (Exception $e) { echo "caught "; }
+echo "\n";
+$v = 5; function k($a) { return func_get_arg(1); }
+$ref = &$v; echo k(1, $ref, [1, 2]), "\n";
+class M { function m($a) { return func_num_args(); } }
+$m = new M; echo $m->m(1, new D('m1'), new D('m2')), "\n";
+echo "end\n";
+"#####),
+        r#####"in d1 dl d2 d3 3
+g dsym de1 de2 
+caught 
+5
+dm1 dm2 3
+end
+dh1 "#####
+    );
+}

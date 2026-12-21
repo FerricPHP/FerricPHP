@@ -20263,48 +20263,32 @@ unsafe fn zend_leave_full(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) ->
 #[cold]
 #[inline(never)]
 unsafe fn zend_leave_extra_args(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) -> Flow {
-    // SAFETY: the returning frame and its caller's.
+    use crate::vm_stack::call_info;
+    // SAFETY: the returning frame and its caller's; the extra arguments
+    // sit after the compiled variables and temporaries, as many as the
+    // call passed beyond the declared parameters.
     unsafe {
+        let ci = (*ex).call_info();
         let prev = (*ex).prev_execute_data;
         vm.current_execute_data = prev;
         let f: &OpArray = &*(*ex).func.cast::<OpArray>();
-        for i in 0..f.last_var as usize {
-            let cv = ExecuteData::var_num(ex, i);
-            if (*cv).is_refcounted() {
-                zval_ptr_dtor(ptr::replace(cv, Value::UNDEF));
-            }
+        release_cvs_range(
+            ExecuteData::var_num(ex, 0),
+            ExecuteData::var_num(ex, f.last_var as usize),
+        );
+        if ci & call_info::HAS_SYMBOL_TABLE != 0 {
+            release_symbol_table(ex);
         }
-        release_symbol_table(ex);
-        free_extra_args(ex, f);
-        free_extra_named_params(ex);
-        if (*ex).call_info() & crate::vm_stack::call_info::RELEASE_THIS != 0 {
-            release_this(ex);
-        } else if (*ex).call_info() & crate::vm_stack::call_info::CLOSURE != 0 {
-            release_closure(ex);
+        let first = (f.last_var + f.t) as usize;
+        let count = (*ex).num_args().saturating_sub(f.num_args) as usize;
+        release_cvs_range(
+            ExecuteData::var_num(ex, first),
+            ExecuteData::var_num(ex, first + count),
+        );
+        if ci & call_info::HAS_EXTRA_NAMED_PARAMS != 0 {
+            free_extra_named_params(ex);
         }
-        (*vm.vm_stack).free_call_frame(ex);
-        if crate::object::has_pending_destructors() {
-            if unwinding {
-                destruct_unwinding(vm);
-            } else if let Err(t) = vm.run_pending_destructors() {
-                vm.eg_exception = Some(t);
-                return Flow::Tail(zend_rethrow_in_caller as Handler);
-            }
-        }
-        // A released resource's deferred close (php-src closes it during
-        // the release).
-        if crate::interrupt::take_release_pending() {
-            std::hint::cold_path();
-            for h in vm.release_handlers.clone() {
-                if let Err(t) = h(vm) {
-                    if !unwinding {
-                        vm.eg_exception = Some(t);
-                        return Flow::Tail(zend_rethrow_in_caller as Handler);
-                    }
-                }
-            }
-        }
-        Flow::Enter((*prev).opline.cast::<ZendOp>().add(1))
+        zend_leave_tail(vm, ex, prev, ci, unwinding)
     }
 }
 
