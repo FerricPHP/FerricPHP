@@ -207,6 +207,9 @@ pub fn memnistr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
             let lower = needle[0].to_ascii_lowercase();
             let upper = needle[0].to_ascii_uppercase();
             let end = haystack.len() - n;
+            if end >= 32 {
+                return memnistr_long(haystack, needle, lower, upper);
+            }
             let mut i = 0;
             while i <= end {
                 i += find_any_byte2(&haystack[i..=end], lower, upper)?;
@@ -216,6 +219,39 @@ pub fn memnistr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
                 i += 1;
             }
             None
+        }
+    }
+}
+
+/// [`memnistr`] over a long window: the next position of each case of
+/// the needle's first byte found with `memchr` (vectorised in the C
+/// library, where the 8-byte steps cost ~1.75 instructions a byte), each
+/// searched again only once it is passed.
+fn memnistr_long(haystack: &[u8], needle: &[u8], lower: u8, upper: u8) -> Option<usize> {
+    let n = needle.len();
+    let window = &haystack[..=haystack.len() - n];
+    let from = |start: usize, b: u8| {
+        window
+            .get(start..)
+            .and_then(|w| find_byte(w, b))
+            .map(|p| p + start)
+    };
+    let mut next_lower = from(0, lower);
+    let mut next_upper = if upper == lower { None } else { from(0, upper) };
+    loop {
+        let i = match (next_lower, next_upper) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        if haystack[i..i + n].eq_ignore_ascii_case(needle) {
+            return Some(i);
+        }
+        if next_lower == Some(i) {
+            next_lower = from(i + 1, lower);
+        } else {
+            next_upper = from(i + 1, upper);
         }
     }
 }
@@ -1075,6 +1111,30 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn memnistr_on_long_haystacks_matches_a_naive_search() {
+        // A small alphabet with both cases makes many candidate positions.
+        let alphabet = b"aAbB-xX9";
+        let mut seed: u32 = 12345;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as usize
+        };
+        for _ in 0..400 {
+            let hlen = next() % 300;
+            let hay: Vec<u8> = (0..hlen)
+                .map(|_| alphabet[next() % alphabet.len()])
+                .collect();
+            let nlen = 1 + next() % 4;
+            let needle: Vec<u8> = (0..nlen)
+                .map(|_| alphabet[next() % alphabet.len()])
+                .collect();
+            let (lh, ln) = (hay.to_ascii_lowercase(), needle.to_ascii_lowercase());
+            let naive = lh.windows(ln.len()).position(|w| w == &ln[..]);
+            assert_eq!(memnistr(&hay, &needle), naive, "{hay:?} {needle:?}");
+        }
+    }
 
     #[test]
     fn memnistr_matches_lowercased_memnstr() {

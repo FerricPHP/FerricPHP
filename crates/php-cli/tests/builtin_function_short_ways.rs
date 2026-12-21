@@ -8000,3 +8000,31 @@ bool(false)
 "#####
     );
 }
+
+#[test]
+fn stripos_in_long_strings_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$h = str_repeat('Lorem ipsum dolor SIT amet, ', 20) . '<!--More--> tail ÄÖ <a HREF="x">';
+foreach (['<!--more', 'sit', 'SIT AMET', 'href', 'TAIL', 'ä', 'zzz', 'L', '-', ' ', 'amet, lorem'] as $n) {
+    echo $n, ': ', var_export(stripos($h, $n), true), ' ', var_export(stripos($h, $n, 100), true), ' ', var_export(stripos($h, $n, -40), true), "\n";
+}
+var_dump(stripos(str_repeat('a', 100) . 'B', 'AB'), stripos(str_repeat('ab', 50), 'BA', 99), stripos(str_repeat('x', 64), 'X', 63));
+"#####),
+        r#####"<!--more: 560 560 560
+sit: 18 102 false
+SIT AMET: 18 102 false
+href: 585 585 585
+TAIL: 572 572 572
+ä: false false false
+zzz: false false false
+L: 0 112 575
+-: 562 562 562
+ : 5 101 559
+amet, lorem: 22 106 false
+int(99)
+bool(false)
+int(63)
+"#####
+    );
+}
