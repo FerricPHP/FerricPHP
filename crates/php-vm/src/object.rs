@@ -99,11 +99,16 @@ pub mod oflags {
     /// closure (an `emalloc`'d `zend_closure` outside the store, with
     /// `GC_NULL`), so `spl_object_id`/handle reuse never sees it.
     pub const UNREGISTERED: u32 = 1 << 13;
+    /// The object has an [`super::ObjectExtra`] in the side table
+    /// [`super::EXTRAS`] (boxed internal state, lazy-object state).
+    pub const EXTRA: u32 = 1 << 14;
 }
 
 /// Rarely-used per-object state (lazy-object metadata and boxed `dyn Any`
-/// internal state for non-inline builtin classes), stored out of line behind
-/// [`ObjectData::extra`] so `ObjectData` fits in a single 64-byte cache line.
+/// internal state for non-inline builtin classes), kept in the side table
+/// [`EXTRAS`] by the object's address ([`oflags::EXTRA`] says whether there
+/// is an entry), as php-src keeps lazy-object state in
+/// `EG(lazy_objects_store)` by handle: no word of every object pays for it.
 #[derive(Debug)]
 pub struct ObjectExtra {
     /// Internal state for builtin classes (non-inline).
@@ -115,9 +120,7 @@ pub struct ObjectExtra {
 /// The state of a PHP object: the fixed part of its allocation (the
 /// declared property slots follow it, see [`Slots`]).
 pub struct ObjectData {
-    /// Handle number (`spl_object_id`). A cell: `new` over a variable's
-    /// last object gives the block the handle a new object would get
-    /// ([`reuse_for_new`]).
+    /// Handle number (`spl_object_id`).
     pub handle: Cell<u32>,
     /// `oflags`.
     pub flags: Cell<u32>,
@@ -133,46 +136,44 @@ pub struct ObjectData {
     /// most objects have none, and an inline table added ~90 bytes to
     /// every object.
     pub dynamic: RefCell<Option<ZArray>>,
-    /// Per declared slot: explicitly unset (`IS_PROP_UNINIT` cleared, so
-    /// `__get()` & co. apply). Bit `i` for slot `i < 63`; bit 63 means the
-    /// flags of slots 63 and up live in [`UNSET_OVERFLOW`]. Read and written
-    /// through [`ObjectData::slot_unset`] / [`ObjectData::set_slot_unset`].
-    /// php-src keeps this flag in the property zval's `u2`; a bit set here
-    /// costs 8 bytes per object instead of a `RefCell<Vec<bool>>` (32 bytes
-    /// plus an allocation).
-    unset_bits: Cell<u64>,
-    /// Out-of-line [`ObjectExtra`] (null on plain PHP objects and inline-native
-    /// objects). Freed when the object is destroyed.
-    extra: Cell<*mut ObjectExtra>,
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 64);
+const _: () = assert!(std::mem::size_of::<ObjectData>() == 48);
 
 impl Drop for ObjectData {
     #[inline]
     fn drop(&mut self) {
-        let p = self.extra.replace(ptr::null_mut());
-        if php_runtime::hint::unexpected(!p.is_null()) {
-            // SAFETY: `extra` is exclusively owned by `ObjectData` and was
-            // created with `Box::into_raw(Box::new(ObjectExtra { .. }))`.
-            unsafe {
-                drop(Box::from_raw(p));
-            }
+        if php_runtime::hint::unexpected(self.flags.get() & oflags::EXTRA != 0) {
+            drop(self.take_extra());
         }
     }
 }
 
-/// Slots whose "explicitly unset" flag fits in [`ObjectData::unset_bits`].
-const UNSET_INLINE_SLOTS: usize = 63;
-/// [`ObjectData::unset_bits`] flag: the object has [`UNSET_OVERFLOW`] flags.
-const UNSET_OVERFLOW_BIT: u64 = 1 << 63;
+/// [`Slots::prop_flags`] bit: the undefined declared slot was explicitly
+/// unset, so `__get()` & co. apply (the opposite of php-src's
+/// `IS_PROP_UNINIT`, which `unset()` clears). Kept in the slot's `u2`, as
+/// php-src keeps its property flags (`Z_PROP_FLAG_P`); read only while the
+/// slot is undefined.
+const PROP_UNSET: u32 = 1;
+
+/// The table behind [`EXTRAS`].
+type ExtraTable = std::collections::HashMap<usize, Box<ObjectExtra>, rustc_hash::FxBuildHasher>;
 
 thread_local! {
-    /// "Explicitly unset" flags of slots `>= UNSET_INLINE_SLOTS`, by object
-    /// handle (index = slot - `UNSET_INLINE_SLOTS`). Only objects of classes
-    /// with more than 63 declared properties ever get an entry.
-    static UNSET_OVERFLOW: RefCell<HashMap<u32, Vec<bool>>> = RefCell::new(HashMap::new());
+    /// The [`ObjectExtra`] of each object that has one, by the address of
+    /// its [`ObjectData`] (which never moves while it lives): see
+    /// [`oflags::EXTRA`]. An entry lives exactly as long as its object:
+    /// the table is never dropped (`ManuallyDrop`, so the thread-local has
+    /// no destructor and stays readable while other thread-locals' drops
+    /// free objects at thread exit), as an object's own word kept it. Its
+    /// storage grows in a [`php_memlimit::persistent`] scope and is left
+    /// out of `memory_get_usage()`; the boxes in it are counted.
+    static EXTRAS: RefCell<std::mem::ManuallyDrop<ExtraTable>> = const {
+        RefCell::new(std::mem::ManuallyDrop::new(std::collections::HashMap::with_hasher(
+            rustc_hash::FxBuildHasher,
+        )))
+    };
 }
 
 impl ObjectData {
@@ -202,38 +203,82 @@ impl ObjectData {
         not_lazy
     }
 
-    /// Out-of-line [`ObjectExtra`], if allocated.
+    /// The object's [`ObjectExtra`], if it has one.
     #[inline(always)]
     #[allow(clippy::inline_always)]
     #[must_use]
     pub fn extra(&self) -> Option<&ObjectExtra> {
-        let p = self.extra.get();
-        if php_runtime::hint::expected(p.is_null()) {
+        if php_runtime::hint::expected(self.flags.get() & oflags::EXTRA == 0) {
             None
         } else {
-            // SAFETY: `extra` is only ever populated by `extra_or_init` with
-            // `Box::into_raw` and freed on `Drop` / `free_object` when no
-            // borrows remain.
-            Some(unsafe { &*p })
+            self.extra_entry()
         }
     }
 
-    /// Out-of-line [`ObjectExtra`], allocating it lazily on first use.
+    /// The [`EXTRAS`] entry of an object with [`oflags::EXTRA`].
+    #[cold]
+    #[inline(never)]
+    fn extra_entry(&self) -> Option<&ObjectExtra> {
+        let p = EXTRAS
+            .try_with(|m| {
+                m.try_borrow()
+                    .ok()
+                    .and_then(|m| m.get(&self.extra_key()).map(|b| ptr::from_ref(&**b)))
+            })
+            .ok()
+            .flatten()?;
+        // SAFETY: the entry's box is only freed by `take_extra`, which the
+        // object's destruction calls (it takes `&mut self`, so no reference
+        // from here outlives it); the box does not move when the table
+        // grows.
+        Some(unsafe { &*p })
+    }
+
+    /// The key of the object's [`EXTRAS`] entry: its address.
+    #[inline]
+    fn extra_key(&self) -> usize {
+        ptr::from_ref(self) as usize
+    }
+
+    /// The object's [`ObjectExtra`], made on first use.
     #[cold]
     #[inline(never)]
     pub fn extra_or_init(&self) -> &ObjectExtra {
-        let p = self.extra.get();
-        if !p.is_null() {
-            // SAFETY: as in `extra`.
-            return unsafe { &*p };
+        if let Some(e) = self.extra() {
+            return e;
         }
-        let b = Box::into_raw(Box::new(ObjectExtra {
+        let b = Box::new(ObjectExtra {
             internal: RefCell::new(None),
             lazy: RefCell::new(None),
-        }));
-        self.extra.set(b);
-        // SAFETY: freshly allocated and owned by `self`.
-        unsafe { &*b }
+        });
+        let p = ptr::from_ref(&*b);
+        let key = self.extra_key();
+        // The box is counted (C keeps this state in the object's own
+        // block); the table's growth is not, as C has no such table and
+        // never frees it: counted, the first object with an extra would
+        // move `memory_get_usage()` for good (ext/openssl/tests/bug79881.phpt).
+        EXTRAS.with(|m| {
+            let mut m = m.borrow_mut();
+            php_memlimit::persistent(|| m.insert(key, b));
+        });
+        self.flags.set(self.flags.get() | oflags::EXTRA);
+        // SAFETY: as in `extra_entry`; the table owns the box now.
+        unsafe { &*p }
+    }
+
+    /// Takes the object's [`ObjectExtra`] out of [`EXTRAS`] (its
+    /// destruction).
+    fn take_extra(&mut self) -> Option<Box<ObjectExtra>> {
+        let f = self.flags.get();
+        if f & oflags::EXTRA == 0 {
+            return None;
+        }
+        self.flags.set(f & !oflags::EXTRA);
+        let key = self.extra_key();
+        EXTRAS
+            .try_with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&key)))
+            .ok()
+            .flatten()
     }
 
     /// Whether the object currently has boxed (non-inline) internal state.
@@ -269,13 +314,7 @@ impl ObjectData {
     #[inline]
     #[must_use]
     pub fn slot_unset(&self, idx: usize) -> bool {
-        let bits = self.unset_bits.get();
-        let unset = if idx < UNSET_INLINE_SLOTS {
-            bits & (1 << idx) != 0
-        } else {
-            bits & UNSET_OVERFLOW_BIT != 0 && self.overflow_unset(idx)
-        };
-        unset || self.starts_unset(idx)
+        self.slots.prop_flags(idx) & PROP_UNSET != 0 || self.starts_unset(idx)
     }
 
     /// Whether declared slot `idx` starts undefined but not uninitialized
@@ -288,75 +327,27 @@ impl ObjectData {
             .is_some_and(|p| p.flags & crate::func::flags::DEFAULT_UNSET != 0)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn overflow_unset(&self, idx: usize) -> bool {
-        UNSET_OVERFLOW
-            .try_with(|m| {
-                m.borrow()
-                    .get(&self.handle.get())
-                    .and_then(|v| v.get(idx - UNSET_INLINE_SLOTS).copied())
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
-    }
-
     /// Sets or clears the "explicitly unset" flag of declared slot `idx`.
     #[inline]
     pub fn set_slot_unset(&self, idx: usize, unset: bool) {
-        if idx < UNSET_INLINE_SLOTS {
-            let bit = 1u64 << idx;
-            let bits = self.unset_bits.get();
-            self.unset_bits
-                .set(if unset { bits | bit } else { bits & !bit });
-        } else if unset || self.unset_bits.get() & UNSET_OVERFLOW_BIT != 0 {
-            self.set_overflow_unset(idx, unset);
-        }
+        let f = self.slots.prop_flags(idx);
+        self.slots.set_prop_flags(
+            idx,
+            if unset {
+                f | PROP_UNSET
+            } else {
+                f & !PROP_UNSET
+            },
+        );
     }
 
-    #[cold]
-    #[inline(never)]
-    fn set_overflow_unset(&self, idx: usize, unset: bool) {
-        let i = idx - UNSET_INLINE_SLOTS;
-        let _ = UNSET_OVERFLOW.try_with(|m| {
-            let mut m = m.borrow_mut();
-            let v = m.entry(self.handle.get()).or_default();
-            if v.len() <= i {
-                v.resize(i + 1, false);
-            }
-            v[i] = unset;
-        });
-        self.unset_bits
-            .set(self.unset_bits.get() | UNSET_OVERFLOW_BIT);
-    }
-
-    /// Copies all "explicitly unset" flags from `from` (object clone).
+    /// Copies all "explicitly unset" flags from `from` (object clone,
+    /// `zend_objects_clone_members` copying each slot's property flags).
     pub fn copy_unset_flags(&self, from: &ObjectData) {
-        let had_overflow = self.unset_bits.get() & UNSET_OVERFLOW_BIT != 0;
-        let bits = from.unset_bits.get();
-        self.unset_bits.set(bits);
-        if had_overflow || bits & UNSET_OVERFLOW_BIT != 0 {
-            let _ = UNSET_OVERFLOW.try_with(|m| {
-                let mut m = m.borrow_mut();
-                let src = m.get(&from.handle.get()).cloned();
-                match src {
-                    Some(v) if bits & UNSET_OVERFLOW_BIT != 0 => m.insert(self.handle.get(), v),
-                    _ => m.remove(&self.handle.get()),
-                }
-            });
+        for idx in 0..self.slots.len().min(from.slots.len()) {
+            self.set_slot_unset(idx, from.slots.prop_flags(idx) & PROP_UNSET != 0);
         }
     }
-}
-
-/// Drops the [`UNSET_OVERFLOW`] flags of a freed object.
-#[cold]
-#[inline(never)]
-fn forget_unset_overflow(handle: u32) {
-    let _ = UNSET_OVERFLOW.try_with(|m| {
-        if let Ok(mut m) = m.try_borrow_mut() {
-            m.remove(&handle);
-        }
-    });
 }
 
 impl fmt::Debug for ObjectData {
@@ -414,6 +405,43 @@ impl Slots {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// The property flags of slot `idx` (`Z_PROP_FLAG_P`, its `u2`), 0
+    /// past the last slot. Read in place, without a borrow: a borrow lends
+    /// the slots' values out, and their `u2` is the slots' own word,
+    /// which no value carries with it (copies and assignments keep it).
+    #[inline]
+    #[must_use]
+    pub fn prop_flags(&self, idx: usize) -> u32 {
+        if idx >= self.len as usize {
+            return 0;
+        }
+        debug_assert!(
+            !self.is_mut_borrowed(),
+            "property flags read while the slots are lent out"
+        );
+        // SAFETY: `idx` is in bounds of the allocation `first` points into;
+        // only the `u2` word is read, and nothing writes it meanwhile (the
+        // slots are not lent out mutably, and the flag writers are not
+        // running).
+        unsafe { Value::u2_at(self.first.get().as_ptr().add(idx)) }
+    }
+
+    /// Sets the property flags of slot `idx` (see [`Slots::prop_flags`]);
+    /// nothing past the last slot.
+    #[inline]
+    pub fn set_prop_flags(&self, idx: usize, flags: u32) {
+        if idx >= self.len as usize {
+            return;
+        }
+        debug_assert!(
+            self.borrow.get() == 0,
+            "property flags written while the slots are lent out"
+        );
+        // SAFETY: as in `prop_flags`; nothing borrows the slots, so no
+        // reference to the value whose `u2` is written exists.
+        unsafe { Value::set_u2_at(self.first.get().as_ptr().add(idx), flags) }
     }
 
     #[inline]
@@ -839,11 +867,11 @@ impl<T: 'static> Drop for NativeBlock<T> {
         let cell = Obj::addr_of_payload::<Self>(self);
         let flags = self.data.flags.get();
         let state = self.state.get_mut().take();
-        // Fast path: no GC roots, no WeakRefs, no dynamic/stale/extra state,
-        // and state cannot hold PHP objects (`NATIVE_NO_GC`).
+        // Fast path: no GC roots, no WeakRefs, no dynamic/stale/extra state
+        // (the flags would say), and state cannot hold PHP objects
+        // (`NATIVE_NO_GC`).
         if flags == (oflags::INLINE_NATIVE | oflags::NATIVE_NO_GC)
             && self.data.dynamic.get_mut().is_none()
-            && self.data.extra.get().is_null()
         {
             drop(state);
             release_store_slot(self.data.handle.get(), None);
@@ -929,13 +957,80 @@ const PROP_ORDERS_MIN_PRUNE: usize = 64;
 /// size, allocated before any script runs.
 const STORE_INITIAL: usize = 1024;
 
+/// One slot of the object store (`object_buckets[handle]`), one word as
+/// in php-src: null while its handle is taken but holds no object (yet, or
+/// any more: a handle waiting behind another object's destructor); a live
+/// object's weak handle (its block's address, a multiple of 8); or, on the
+/// free list, the next free handle shifted left with the low bit set
+/// (`SET_OBJ_BUCKET_NUMBER`, `OBJ_BUCKET_INVALID`), 0 ending the list.
+struct StoreSlot(*mut ());
+
+impl StoreSlot {
+    /// A taken handle with no object.
+    const EMPTY: StoreSlot = StoreSlot(ptr::null_mut());
+
+    /// The slot of a live object: its weak handle.
+    #[inline]
+    fn live(w: ObjWeak) -> StoreSlot {
+        StoreSlot(w.into_raw().as_ptr())
+    }
+
+    /// A free slot, `next` the free handle after it (0: none).
+    #[inline]
+    fn free(next: u32) -> StoreSlot {
+        StoreSlot(ptr::without_provenance_mut(((next as usize) << 1) | 1))
+    }
+
+    /// Whether the slot is on the free list.
+    #[inline]
+    fn is_free(&self) -> bool {
+        self.0.addr() & 1 != 0
+    }
+
+    /// The free handle after this free slot.
+    #[inline]
+    fn next_free(&self) -> u32 {
+        debug_assert!(self.is_free());
+        u32::try_from(self.0.addr() >> 1).unwrap_or(0)
+    }
+
+    /// The weak handle a live slot holds.
+    #[inline]
+    fn weak(&self) -> Option<NonNull<()>> {
+        if self.is_free() {
+            None
+        } else {
+            NonNull::new(self.0)
+        }
+    }
+
+    /// The live object, as a further handle of it.
+    #[inline]
+    fn upgrade(&self) -> Option<Obj> {
+        let p = self.weak()?;
+        // SAFETY: the slot owns the weak handle at `p`; it is lent here and
+        // not dropped.
+        let w = std::mem::ManuallyDrop::new(unsafe { ObjWeak::from_raw(p) });
+        w.upgrade()
+    }
+}
+
+impl Drop for StoreSlot {
+    fn drop(&mut self) {
+        if let Some(p) = self.weak() {
+            // SAFETY: a live slot owns its weak handle, given back once here.
+            drop(unsafe { ObjWeak::from_raw(p) });
+        }
+    }
+}
+
 struct ObjectStore {
-    /// Live objects by handle (index = handle - 1), as weak handles (the
-    /// allocation's `php_runtime::ObjWeak`, two words: the slot is cleared
-    /// from inside the object's own `Drop`, when the cell may not be read).
-    objects: Vec<Option<ObjWeak>>,
-    /// Free handles (LIFO, like Zend's free list).
-    free: Vec<u32>,
+    /// The slots by handle (index = handle - 1); a slot is cleared from
+    /// inside the object's own `Drop`, when the object may not be read.
+    objects: Vec<StoreSlot>,
+    /// The free list's head (`free_list_head`), 0 when it is empty: LIFO,
+    /// threaded through the free slots themselves, as php-src's.
+    free_head: u32,
     /// `EG_FLAGS_OBJECT_STORE_NO_REUSE`: while shutdown destructors run,
     /// new objects take fresh handles past the end of the store.
     no_reuse: bool,
@@ -952,7 +1047,7 @@ impl Default for ObjectStore {
     fn default() -> Self {
         Self {
             objects: Vec::with_capacity(STORE_INITIAL),
-            free: Vec::with_capacity(STORE_INITIAL),
+            free_head: 0,
             no_reuse: false,
             followers: HashMap::new(),
         }
@@ -963,28 +1058,52 @@ impl ObjectStore {
     /// `zend_objects_store_put`: the next handle — the head of the free
     /// list unless reuse is suspended, else a new slot at the end.
     fn take_handle(&mut self) -> u32 {
-        if !self.no_reuse {
-            if let Some(h) = self.free.pop() {
+        if !self.no_reuse && self.free_head != 0 {
+            let h = self.free_head;
+            if let Some(slot) = self.objects.get_mut(h as usize - 1) {
+                self.free_head = slot.next_free();
+                // A free slot owns nothing.
+                *slot = StoreSlot::EMPTY;
                 return h;
             }
         }
         if self.objects.len() == self.objects.capacity() {
             self.grow();
         }
-        self.objects.push(None);
+        self.objects.push(StoreSlot::EMPTY);
         u32::try_from(self.objects.len()).unwrap_or(u32::MAX)
     }
 
-    /// The full store doubles (`zend_objects_store_put`'s `erealloc`). The
-    /// free list, which Zend threads through the store's slots, grows with
-    /// it, so freeing an object never allocates (no `memory_get_usage()`
-    /// delta after a first object comes and goes, bug #79881).
+    /// The handle [`ObjectStore::take_handle`] will give.
+    fn next_handle(&self) -> u32 {
+        if !self.no_reuse && self.free_head != 0 {
+            self.free_head
+        } else {
+            u32::try_from(self.objects.len() + 1).unwrap_or(u32::MAX)
+        }
+    }
+
+    /// The full store doubles (`zend_objects_store_put`'s `erealloc`).
+    /// Freeing an object never allocates: the free list lives in the
+    /// slots (no `memory_get_usage()` delta after a first object comes and
+    /// goes, bug #79881).
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
         self.objects.reserve(self.objects.len().max(STORE_INITIAL));
-        let cap = self.objects.capacity();
-        self.free.reserve(cap.saturating_sub(self.free.len()));
+    }
+
+    /// `ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST(handle)`: the slot (dropping
+    /// the weak handle it may still hold) becomes the free list's head.
+    #[inline]
+    fn push_free(&mut self, handle: u32) {
+        let next = self.free_head;
+        let Some(slot) = self.objects.get_mut((handle as usize).wrapping_sub(1)) else {
+            return;
+        };
+        debug_assert!(!slot.is_free(), "handle {handle} freed twice");
+        *slot = StoreSlot::free(next);
+        self.free_head = handle;
     }
 
     /// `ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST` for `handle` (then for the
@@ -996,13 +1115,17 @@ impl ObjectStore {
         } else {
             self.followers.remove(&handle)
         };
-        let dst = match anchor {
-            Some(a) => self.followers.entry(a).or_default(),
-            None => &mut self.free,
-        };
-        dst.push(handle);
-        if let Some(w) = waiting {
-            dst.extend(w);
+        if let Some(a) = anchor {
+            let dst = self.followers.entry(a).or_default();
+            dst.push(handle);
+            if let Some(w) = waiting {
+                dst.extend(w);
+            }
+        } else {
+            self.push_free(handle);
+            for h in waiting.into_iter().flatten() {
+                self.push_free(h);
+            }
         }
     }
 }
@@ -1082,7 +1205,6 @@ pub fn reset_store() {
     PROP_ORDERS.with(|p| p.borrow_mut().clear());
     PROP_ORDERS_PRUNE_AT.with(|p| p.set(PROP_ORDERS_MIN_PRUNE));
     STALE_COUNTS.with(|s| s.borrow_mut().clear());
-    UNSET_OVERFLOW.with(|m| m.borrow_mut().clear());
 }
 
 impl ObjectData {
@@ -1154,11 +1276,8 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
     // (the slots are left as they are: inline ones are never dropped
     // again, `MaybeUninit`, and a separate buffer's drop releases
     // nothing); anything else is [`free_contents`]'s.
-    let extra_ptr = d.extra.get();
-    let plain = flags & oflags::STALE_PROPS == 0
-        && d.unset_bits.get() & UNSET_OVERFLOW_BIT == 0
+    let plain = flags & (oflags::STALE_PROPS | oflags::EXTRA) == 0
         && d.dynamic.get_mut().is_none()
-        && extra_ptr.is_null()
         && slots.iter().all(owns_nothing);
     if flags & oflags::GC_BUFFERED != 0 {
         // `GC_REMOVE_FROM_BUFFER`: an object that was `$this` of a
@@ -1176,9 +1295,6 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
         release_store_slot(handle, anchor);
         return;
     }
-    if !plain && d.unset_bits.get() & UNSET_OVERFLOW_BIT != 0 {
-        forget_unset_overflow(handle);
-    }
     let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
     // `zend_weakrefs_notify`: purge WeakMap entries before the handle can
     // be reused (a value released there may queue a destructor).
@@ -1187,16 +1303,11 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
     }
     if !plain {
         if flags & oflags::STALE_PROPS == 0
-            && d.unset_bits.get() & UNSET_OVERFLOW_BIT == 0
             && d.dynamic.get_mut().is_none()
             && slots.iter().all(owns_nothing)
         {
             // Only native/lazy state (a `DateTimeZone`, an `IntlTimeZone`, ...).
-            let p = d.extra.replace(ptr::null_mut());
-            if !p.is_null() {
-                // SAFETY: `d` is being destroyed exclusively; `p` was created
-                // with `Box::into_raw`.
-                let mut extra = unsafe { Box::from_raw(p) };
+            if let Some(mut extra) = d.take_extra() {
                 if let Some(state) = extra.internal.get_mut().take() {
                     crate::gc::root_native_state(&*state);
                 }
@@ -1230,15 +1341,7 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
 #[inline(never)]
 fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32) {
     let dynamic = d.dynamic.get_mut().take();
-    let extra_box = {
-        let p = d.extra.replace(ptr::null_mut());
-        if p.is_null() {
-            None
-        } else {
-            // SAFETY: `d` is exclusively borrowed during destruction.
-            Some(unsafe { Box::from_raw(p) })
-        }
-    };
+    let extra_box = d.take_extra();
     let (internal, _lazy) = match extra_box {
         Some(mut e) => (e.internal.get_mut().take(), e.lazy.get_mut().take()),
         None => (None, None),
@@ -1299,13 +1402,12 @@ fn release_store_slot(handle: u32, anchor: Option<u32>) {
                 // is none of this store's.
                 return;
             };
-            *slot = None;
             if anchor.is_none() && s.followers.is_empty() {
                 // `ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST`: the head of the
-                // free list. `ObjectStore::grow` keeps room for every
-                // handle, so the push never allocates.
-                s.free.push(handle);
+                // free list, threaded through the slot itself.
+                s.push_free(handle);
             } else {
+                *slot = StoreSlot::EMPTY;
                 s.release_handle(handle, anchor);
             }
         }
@@ -1363,8 +1465,6 @@ pub fn new_unregistered_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
                 class,
                 slots: Slots::new(first, len),
                 dynamic: RefCell::new(None),
-                unset_bits: Cell::new(0),
-                extra: Cell::new(ptr::null_mut()),
             });
         })
     }
@@ -1424,12 +1524,10 @@ fn new_defaults_plain<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -
                     class,
                     slots: Slots::new(NonNull::new_unchecked(inline), N),
                     dynamic: RefCell::new(None),
-                    unset_bits: Cell::new(0),
-                    extra: Cell::new(ptr::null_mut()),
                 });
             })
         };
-        s.objects[handle as usize - 1] = Some(o.downgrade());
+        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
         o
     })
 }
@@ -1471,12 +1569,10 @@ fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -> Obj 
                     class,
                     slots: Slots::new(NonNull::new_unchecked(inline), N),
                     dynamic: RefCell::new(None),
-                    unset_bits: Cell::new(0),
-                    extra: Cell::new(ptr::null_mut()),
                 });
             })
         };
-        s.objects[handle as usize - 1] = Some(o.downgrade());
+        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
         o
     })
 }
@@ -1622,12 +1718,10 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
                     class,
                     slots: Slots::new(first, len),
                     dynamic: RefCell::new(None),
-                    unset_bits: Cell::new(0),
-                    extra: Cell::new(ptr::null_mut()),
                 });
             })
         };
-        s.objects[handle as usize - 1] = Some(o.downgrade());
+        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
         o
     })
 }
@@ -1676,7 +1770,7 @@ impl Drop for HandleGuard {
         // `try_with`: the store may already be gone during thread teardown.
         let _ = STORE.try_with(|s| {
             if let Ok(mut s) = s.try_borrow_mut() {
-                s.free.push(handle);
+                s.push_free(handle);
             }
         });
     }
@@ -1807,7 +1901,9 @@ pub fn release_deferred_handles(handle: u32) {
                 return;
             }
             if let Some(w) = s.followers.remove(&handle) {
-                s.free.extend(w);
+                for h in w {
+                    s.push_free(h);
+                }
             }
         }
     });
@@ -1859,7 +1955,7 @@ pub fn live_objects() -> Vec<Obj> {
         s.borrow()
             .objects
             .iter()
-            .filter_map(|w| w.as_ref().and_then(ObjWeak::upgrade))
+            .filter_map(StoreSlot::upgrade)
             .collect()
     })
 }
@@ -1872,12 +1968,7 @@ pub fn store_len() -> usize {
 /// The live object in store slot `i` (handle `i + 1`), if any, as the
 /// `Obj` every other holder has (same identity and refcount).
 pub fn live_obj_at(i: usize) -> Option<Obj> {
-    STORE.with(|s| {
-        s.borrow()
-            .objects
-            .get(i)
-            .and_then(|w| w.as_ref().and_then(ObjWeak::upgrade))
-    })
+    STORE.with(|s| s.borrow().objects.get(i).and_then(StoreSlot::upgrade))
 }
 
 /// Suspends (`true`) or restores handle reuse
@@ -2050,14 +2141,7 @@ pub fn note_declared_unset(d: &ObjectData) {
 
 /// The handle number the next object will get (`spl_object_id` tests).
 pub fn next_handle() -> u32 {
-    STORE.with(|s| {
-        let s = s.borrow();
-        s.free
-            .last()
-            .copied()
-            .filter(|_| !s.no_reuse)
-            .unwrap_or_else(|| u32::try_from(s.objects.len() + 1).unwrap_or(u32::MAX))
-    })
+    STORE.with(|s| s.borrow().next_handle())
 }
 
 /// Creates a zero-slot object of `class` with native state `state` stored
@@ -2087,13 +2171,11 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
                     class,
                     slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
                     dynamic: RefCell::new(None),
-                    unset_bits: Cell::new(0),
-                    extra: Cell::new(ptr::null_mut()),
                 });
                 ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
             })
         };
-        s.objects[handle as usize - 1] = Some(o.downgrade());
+        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
         o
     })
 }
@@ -2121,8 +2203,6 @@ pub fn new_unregistered_native_object<T: 'static>(class: Rc<Class>, state: T, ha
                 class,
                 slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
                 dynamic: RefCell::new(None),
-                unset_bits: Cell::new(0),
-                extra: Cell::new(ptr::null_mut()),
             });
             ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
         })
@@ -2370,8 +2450,7 @@ fn prune_prop_orders(m: &mut HashMap<u32, Rc<PropOrder>>) {
             (h as usize)
                 .checked_sub(1)
                 .and_then(|i| s.objects.get(i))
-                .and_then(Option::as_ref)
-                .and_then(ObjWeak::upgrade)
+                .and_then(StoreSlot::upgrade)
                 .is_some_and(|o| data(&o).flags.get() & oflags::PROP_ORDER != 0)
         });
     });
@@ -2679,22 +2758,32 @@ mod tests {
     }
 
     #[test]
-    fn store_free_list_grows_with_the_store() {
+    fn store_free_list_lives_in_the_slots() {
         let mut s = ObjectStore::default();
         assert!(s.objects.capacity() >= STORE_INITIAL);
-        assert!(s.free.capacity() >= STORE_INITIAL);
         for _ in 0..=STORE_INITIAL {
             let _ = s.take_handle();
         }
         assert!(s.objects.capacity() >= 2 * STORE_INITIAL);
-        assert!(s.free.capacity() >= s.objects.capacity());
-        // Freeing every handle never reallocates the free list.
-        let cap = s.free.capacity();
-        for h in 1..=u32::try_from(s.objects.len()).unwrap() {
-            s.free.push(h);
+        assert_eq!(size_of::<StoreSlot>(), 8);
+        // Freeing every handle allocates nothing, and the last freed is
+        // the first reused (LIFO, as php-src's free list).
+        let cap = s.objects.capacity();
+        let n = u32::try_from(s.objects.len()).unwrap();
+        for h in 1..=n {
+            s.push_free(h);
         }
-        assert_eq!(s.free.capacity(), cap);
-        assert_eq!(s.take_handle(), u32::try_from(STORE_INITIAL + 1).unwrap());
+        assert_eq!(s.objects.capacity(), cap);
+        assert_eq!(s.next_handle(), n);
+        assert_eq!(s.take_handle(), n);
+        assert_eq!(s.take_handle(), n - 1);
+        s.push_free(n);
+        assert_eq!(s.take_handle(), n);
+        // With reuse suspended, a new handle comes from past the end.
+        s.no_reuse = true;
+        assert_eq!(s.take_handle(), n + 1);
+        s.no_reuse = false;
+        assert_eq!(s.take_handle(), n - 2);
     }
 
     #[test]

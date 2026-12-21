@@ -1228,6 +1228,31 @@ impl Value {
         self.u2 = v;
     }
 
+    /// `u2` of the value at `p`, read in place: no reference to the value
+    /// is made, so a container that lends its values out (an object's
+    /// property slots) can keep a flag of its own there (`Z_PROP_FLAG_P`).
+    ///
+    /// # Safety
+    /// `p` points to a value, and nothing writes its `u2` meanwhile.
+    #[inline]
+    #[must_use]
+    pub unsafe fn u2_at(p: *const Value) -> u32 {
+        // SAFETY: the caller's.
+        unsafe { (&raw const (*p).u2).read() }
+    }
+
+    /// `u2 = v` for the value at `p`, written in place (see
+    /// [`Value::u2_at`]).
+    ///
+    /// # Safety
+    /// `p` points to a value, and nothing reads or writes its `u2`
+    /// meanwhile.
+    #[inline]
+    pub unsafe fn set_u2_at(p: *mut Value, v: u32) {
+        // SAFETY: the caller's.
+        unsafe { (&raw mut (*p).u2).write(v) }
+    }
+
     /// The value's word read as the handle type `T`, borrowed.
     ///
     /// # Safety
@@ -2082,28 +2107,84 @@ pub trait PhpObject: Any {
     fn release_last(&self, _this: &Obj) {}
 }
 
-/// The block an [`Obj`] points to: a 32-byte header, then the object.
-/// `zend_object` likewise starts with its refcount.
+/// The block an [`Obj`] points to: a 16-byte header, then the object.
+/// `zend_object` likewise starts with its refcount, and points at what
+/// every object of its kind shares (`handlers`).
 #[repr(C)]
 struct ObjBox<T: ?Sized> {
     strong: Cell<u32>,
     weak: Cell<u32>,
-    /// The vtable half of a `*const dyn PhpObject` to `value`.
-    vtable: *const (),
-    /// The type [`Obj::downcast_ref`] gives: the object's own, or the
-    /// header type its family shares ([`Obj::new_in_family`]).
-    type_id: TypeId,
+    /// What every block holding a payload of this type shares.
+    meta: &'static ObjMeta,
     value: T,
 }
 
-/// The offset of an object of type `T` inside its block: 32 for every type
-/// aligned to 16 bytes or less. The JIT addresses object fields with it.
+/// What every block of one payload type shares, as every `zend_object`
+/// of a kind points at the same `zend_object_handlers`: one static per
+/// payload type, so the header holds one pointer to it.
+struct ObjMeta {
+    /// The vtable half of a `*const dyn PhpObject` to the payload.
+    vtable: *const (),
+    /// The type [`Obj::downcast_ref`] gives: the payload's own, or the
+    /// header type its family shares ([`Obj::new_in_family`]).
+    type_id: TypeId,
+    /// The block's layout: what frees it, also once the payload is
+    /// dropped and only weak handles keep the block.
+    size: usize,
+    align: usize,
+}
+
+/// The [`ObjMeta`] of the blocks holding a `T` that
+/// [`Obj::downcast_ref`] sees as an `F`.
+struct MetaOf<T, F>(std::marker::PhantomData<fn() -> (T, F)>);
+
+impl<T: PhpObject, F: 'static> MetaOf<T, F> {
+    // `TypeId::of` is `const` since Rust 1.91; the workspace builds with
+    // the nightly `rust-toolchain.toml` pins (it needs `become`), so the
+    // declared `rust-version` is not one it can be built with.
+    #[allow(clippy::incompatible_msrv)]
+    const META: ObjMeta = ObjMeta {
+        vtable: vtable_of::<T>(),
+        type_id: TypeId::of::<F>(),
+        size: size_of::<ObjBox<T>>(),
+        align: align_of::<ObjBox<T>>(),
+    };
+}
+
+/// The vtable of `T` as a [`PhpObject`], taken from a fat pointer with no
+/// value behind it.
+const fn vtable_of<T: PhpObject>() -> *const () {
+    let fat: *const dyn PhpObject = std::ptr::null::<T>();
+    // SAFETY: a `*const dyn Trait` is a data pointer, then a vtable pointer
+    // (asserted below); both halves are read as pointers.
+    let [_, vtable]: [*const (); 2] = unsafe { std::mem::transmute(fat) };
+    vtable
+}
+
+/// The [`ObjMeta`] of a header-only block ([`ObjWeak::new`]): no payload,
+/// so no vtable, and a type no payload has.
+#[allow(clippy::incompatible_msrv)] // as on `MetaOf::META`
+const EMPTY_META: ObjMeta = ObjMeta {
+    vtable: std::ptr::null(),
+    type_id: TypeId::of::<ObjHead>(),
+    size: size_of::<ObjHead>(),
+    align: align_of::<ObjHead>(),
+};
+
+/// The offset of an object of type `T` inside its block: 16 for every type
+/// aligned to 16 bytes or less.
 #[must_use]
 pub const fn obj_payload_offset<T>() -> usize {
     std::mem::offset_of!(ObjBox<T>, value)
 }
 
-const _: () = assert!(obj_payload_offset::<u64>() == 32);
+/// Where every payload starts (every object type is aligned to 16 bytes
+/// at most).
+const PAYLOAD_OFFSET: usize = 16;
+
+const _: () = assert!(size_of::<ObjHead>() == PAYLOAD_OFFSET);
+const _: () = assert!(obj_payload_offset::<u64>() == PAYLOAD_OFFSET);
+const _: () = assert!(obj_payload_offset::<u128>() == PAYLOAD_OFFSET);
 // A `*const dyn Trait` is a data pointer and a vtable pointer.
 const _: () = assert!(size_of::<*const dyn PhpObject>() == 2 * size_of::<usize>());
 
@@ -2130,8 +2211,7 @@ impl Obj {
         );
         let layout = Layout::new::<ObjBox<T>>();
         // SAFETY: the block is not zero-sized and is initialised before the
-        // handle exists. The vtable is taken from a real fat pointer to the
-        // value in place.
+        // handle exists.
         unsafe {
             let p = alloc::alloc(layout).cast::<ObjBox<T>>();
             if p.is_null() {
@@ -2140,13 +2220,9 @@ impl Obj {
             p.write(ObjBox {
                 strong: Cell::new(1),
                 weak: Cell::new(1),
-                vtable: std::ptr::null(),
-                type_id: TypeId::of::<T>(),
+                meta: &MetaOf::<T, T>::META,
                 value,
             });
-            let fat: *const dyn PhpObject = &raw const (*p).value;
-            let [_, vtable]: [*const (); 2] = std::mem::transmute(fat);
-            (*p).vtable = vtable;
             Obj(NonNull::new_unchecked(p.cast()))
         }
     }
@@ -2182,8 +2258,7 @@ impl Obj {
         );
         let layout = Layout::new::<ObjBox<T>>();
         // SAFETY: the block is not zero-sized; the header is written, then
-        // `init` writes the value (the caller's promise). The vtable comes
-        // from a fat pointer to where the value is, which needs no value.
+        // `init` writes the value (the caller's promise).
         unsafe {
             let p = alloc::alloc(layout).cast::<ObjBox<T>>();
             if p.is_null() {
@@ -2191,11 +2266,8 @@ impl Obj {
             }
             (&raw mut (*p).strong).write(Cell::new(1));
             (&raw mut (*p).weak).write(Cell::new(1));
-            (&raw mut (*p).type_id).write(TypeId::of::<F>());
+            (&raw mut (*p).meta).write(&MetaOf::<T, F>::META);
             let value = &raw mut (*p).value;
-            let fat: *const dyn PhpObject = value.cast_const();
-            let [_, vtable]: [*const (); 2] = std::mem::transmute(fat);
-            (&raw mut (*p).vtable).write(vtable);
             init(NonNull::new_unchecked(value));
             Obj(NonNull::new_unchecked(p.cast()))
         }
@@ -2223,7 +2295,7 @@ impl Obj {
     #[must_use]
     pub fn payload_ptr<F: 'static>(&self) -> Option<NonNull<F>> {
         // SAFETY: the payload is inside the block.
-        (self.head().type_id == TypeId::of::<F>())
+        (self.head().meta.type_id == TypeId::of::<F>())
             .then(|| unsafe { NonNull::new_unchecked(self.payload().cast_mut().cast()) })
     }
 
@@ -2263,9 +2335,9 @@ impl Obj {
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]
     fn payload(&self) -> *const () {
-        // Every object type is aligned to 16 at most, so it starts at 32.
+        // Every object type is aligned to 16 at most, so it starts at 16.
         // SAFETY: inside the block.
-        unsafe { self.0.as_ptr().cast::<u8>().add(32).cast() }
+        unsafe { self.0.as_ptr().cast::<u8>().add(PAYLOAD_OFFSET).cast() }
     }
 
     /// The object as its trait.
@@ -2277,7 +2349,7 @@ impl Obj {
         // apart; the block has not moved.
         unsafe {
             let fat: *const dyn PhpObject =
-                std::mem::transmute([self.payload(), self.head().vtable]);
+                std::mem::transmute([self.payload(), self.head().meta.vtable]);
             &*fat
         }
     }
@@ -2288,7 +2360,7 @@ impl Obj {
     #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
-        if self.head().type_id == TypeId::of::<T>() {
+        if self.head().meta.type_id == TypeId::of::<T>() {
             // SAFETY: the block holds a `T` at its payload.
             Some(unsafe { &*self.payload().cast::<T>() })
         } else {
@@ -2306,7 +2378,7 @@ impl Obj {
     #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn header_type_id(&self) -> TypeId {
-        self.head().type_id
+        self.head().meta.type_id
     }
 
     /// The payload as a `T` (the family type of [`Obj::new_in_family`]),
@@ -2319,7 +2391,7 @@ impl Obj {
     #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub unsafe fn downcast_ref_unchecked<T: 'static>(&self) -> &T {
-        debug_assert_eq!(self.head().type_id, TypeId::of::<T>());
+        debug_assert_eq!(self.head().meta.type_id, TypeId::of::<T>());
         // SAFETY: the caller has checked the type; the block holds a `T` at
         // its payload.
         unsafe { &*self.payload().cast::<T>() }
@@ -2330,7 +2402,7 @@ impl Obj {
     #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn is<T: 'static>(&self) -> bool {
-        self.head().type_id == TypeId::of::<T>()
+        self.head().meta.type_id == TypeId::of::<T>()
     }
 
     /// Whether the two handles are the same object.
@@ -2438,13 +2510,16 @@ fn release_last_obj(o: &Obj) {
     }
 }
 
-/// The layout of the block holding the live object `fat` points to.
-unsafe fn box_layout(fat: *const dyn PhpObject) -> Layout {
-    // SAFETY: the caller guarantees the object is alive.
-    let value = Layout::for_value(unsafe { &*fat });
-    Layout::new::<ObjHead>()
-        .extend(value)
-        .map_or(Layout::new::<ObjHead>(), |(l, _)| l.pad_to_align())
+/// The layout of the block whose header is `head` (its [`ObjMeta`]'s).
+///
+/// # Safety
+/// `head` is a live block's header.
+unsafe fn block_layout(head: *const ObjHead) -> Layout {
+    // SAFETY: the caller's; the size and alignment are a type's.
+    unsafe {
+        let meta = (*head).meta;
+        Layout::from_size_align_unchecked(meta.size, meta.align)
+    }
 }
 
 #[cold]
@@ -2452,24 +2527,18 @@ unsafe fn box_layout(fat: *const dyn PhpObject) -> Layout {
 fn free_obj(p: NonNull<ObjHead>) {
     // SAFETY: the last strong handle is gone. The object is dropped; the
     // block goes when no weak handle is left (the strong handles held one
-    // weak count together). Until then its layout is kept where its type
-    // id was, which nothing reads once no strong handle exists.
+    // weak count together). Its layout stays in its `ObjMeta` meanwhile.
     unsafe {
         let head = p.as_ptr();
         let fat: *mut dyn PhpObject = std::mem::transmute([
-            p.as_ptr().cast::<u8>().add(32).cast::<()>(),
-            (*head).vtable.cast_mut(),
+            p.as_ptr().cast::<u8>().add(PAYLOAD_OFFSET).cast::<()>(),
+            (*head).meta.vtable.cast_mut(),
         ]);
-        let layout = box_layout(fat);
         std::ptr::drop_in_place(fat);
         let w = (*head).weak.get() - 1;
         (*head).weak.set(w);
         if w == 0 {
-            alloc::dealloc(p.as_ptr().cast(), layout);
-        } else {
-            (&raw mut (*head).type_id)
-                .cast::<[usize; 2]>()
-                .write([layout.size(), layout.align()]);
+            alloc::dealloc(p.as_ptr().cast(), block_layout(head));
         }
     }
 }
@@ -2494,8 +2563,7 @@ impl ObjWeak {
     pub fn new() -> ObjWeak {
         let layout = Layout::new::<ObjHead>();
         // SAFETY: a header-only block, no object in it: strong 0, one weak
-        // count (this handle), and its layout where the type id would be,
-        // as `free_obj` leaves a dead block.
+        // count (this handle), as `free_obj` leaves a dead block.
         unsafe {
             let p = alloc::alloc(layout).cast::<ObjHead>();
             if p.is_null() {
@@ -2503,12 +2571,31 @@ impl ObjWeak {
             }
             (&raw mut (*p).strong).write(Cell::new(0));
             (&raw mut (*p).weak).write(Cell::new(1));
-            (&raw mut (*p).vtable).write(std::ptr::null());
-            (&raw mut (*p).type_id)
-                .cast::<[usize; 2]>()
-                .write([layout.size(), layout.align()]);
+            (&raw mut (*p).meta).write(&EMPTY_META);
             ObjWeak(NonNull::new_unchecked(p))
         }
+    }
+
+    /// The handle as its block's address, its weak count kept: what a
+    /// store that packs a handle into a tagged word holds (the address is
+    /// a multiple of 8). [`ObjWeak::from_raw`] gives the handle back.
+    #[inline]
+    #[must_use]
+    pub fn into_raw(self) -> NonNull<()> {
+        let p = self.0.cast();
+        std::mem::forget(self);
+        p
+    }
+
+    /// The handle [`ObjWeak::into_raw`] gave `p` for.
+    ///
+    /// # Safety
+    /// `p` came from [`ObjWeak::into_raw`], and each such address is given
+    /// back once (the handle owns one weak count).
+    #[inline]
+    #[must_use]
+    pub unsafe fn from_raw(p: NonNull<()>) -> ObjWeak {
+        ObjWeak(p.cast())
     }
 
     /// The object, if it is still alive.
@@ -2563,15 +2650,14 @@ impl Clone for ObjWeak {
 impl Drop for ObjWeak {
     fn drop(&mut self) {
         // SAFETY: the block lives while a weak handle does. When this is the
-        // last handle of either kind the object is already dropped and
-        // `free_obj` left the block's layout in place of the type id.
+        // last handle of either kind the object is already dropped; the
+        // block's layout is its `ObjMeta`'s.
         unsafe {
             let head = self.0.as_ptr();
             let w = (*head).weak.get() - 1;
             (*head).weak.set(w);
             if w == 0 {
-                let [size, align] = (&raw const (*head).type_id).cast::<[usize; 2]>().read();
-                alloc::dealloc(head.cast(), Layout::from_size_align_unchecked(size, align));
+                alloc::dealloc(head.cast(), block_layout(head));
             }
         }
     }
@@ -2865,6 +2951,45 @@ mod tests {
         let p = unsafe { o.downcast_ref_unchecked::<Dummy>() };
         assert!(std::ptr::eq(p, o.downcast_ref::<Dummy>().expect("payload")));
         assert_eq!(p.class, "X");
+    }
+
+    /// The header is the two counts and one pointer to what every block of
+    /// the payload's type shares; the payload follows it at 16.
+    #[test]
+    fn object_header_is_two_counts_and_one_pointer() {
+        assert_eq!(size_of::<ObjHead>(), 16);
+        assert_eq!(obj_payload_offset::<Dummy>(), 16);
+        let a = Obj::dummy("A");
+        let b = Obj::dummy("B");
+        // One shared static per payload type.
+        assert!(std::ptr::eq(a.head().meta, b.head().meta));
+        assert_eq!(a.head().meta.size, size_of::<ObjBox<Dummy>>());
+        assert_eq!(a.class_name(), "A");
+        assert_eq!(
+            Obj::addr_of_payload(a.downcast_ref::<Dummy>().expect("payload")),
+            a.addr()
+        );
+    }
+
+    /// A weak handle outlives the payload; the block goes with the last
+    /// handle, of the size its type's static gives. A handle packed into a
+    /// word and unpacked again is the same one.
+    #[test]
+    fn weak_handles_outlive_the_payload_and_pack_into_a_word() {
+        let o = Obj::dummy("W");
+        let w = o.downgrade();
+        let raw = w.clone().into_raw();
+        assert_eq!(raw.as_ptr() as usize % 8, 0);
+        // SAFETY: from `into_raw`, given back once.
+        let back = unsafe { ObjWeak::from_raw(raw) };
+        assert!(ObjWeak::ptr_eq(&back, &w));
+        assert_eq!(o.weak_count(), 2);
+        drop(o);
+        assert!(w.upgrade().is_none());
+        assert_eq!(back.strong_count(), 0);
+        drop((w, back));
+        let empty = ObjWeak::new();
+        assert!(empty.upgrade().is_none());
     }
 
     /// `Value::release` is `drop`: each counted type loses one count, the

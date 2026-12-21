@@ -798,7 +798,7 @@ however much faster its paths have become.
 | `zend_op` (32 bytes) and `zend_vm_execute.h`'s handlers | `ZendOp`, C's 32 bytes at C's offsets; handlers ported from `zend_vm_def.h`, specialised by operand type | the op: yes; the handlers: no | handlers still reach our protocols (builtins through `Args`, prepared calls, callbacks into PHP) and fast paths of our own (TODO, Faster, item 6); the legacy `Op` is deleted (`9b9bd7442`) |
 | `zend_op_array` | `zend_execute::OpArray`: the block of ops and literals, `last_var`, `T`, the names, `arg_info`, a run-time cache array, and `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data`, `closure_obj` | no | not C's fields or offsets, and fields C does not have; no step names it yet (to decide: step 2b or step 7) |
 | `EG(symbol_table)` with `IS_INDIRECT` entries | `Vm::globals` (`HashTable`) and `EX(symbol_table)` (`*mut HashTable`), attached/detached via `IS_INDIRECT` entries pointing directly at CV slots; `ZEND_BIND_GLOBAL` uses 1-slot `CACHED_PTR` over interned `OpArray::vars`; `VarStore` deleted (`80448976c`, `50554e10e`, `ab25c395d`). | yes | `HashTable` itself is 40 bytes vs C's 56-byte `zend_array` (tracked in the `zend_array` row above) |
-| `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | `ObjectData`: handle, `class: Rc<Class>`, inline slots, `dynamic: RefCell<..>`, `internal: RefCell<Box<dyn Any>>`, flags | no | the class a counted `Rc`; no `handlers` pointer; `RefCell`s; freed handles not reused as C reuses them (step 5) |
+| `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | the 16-byte `Obj` header (counts, metadata pointer) and the 48-byte `ObjectData`: handle, flags, `class: Rc<Class>`, the `Slots` descriptor, `dynamic: RefCell<..>`; the slots inline after it; internal state in a side table (`oflags::EXTRA`) | no | the class a counted `Rc`; no `handlers` pointer; `RefCell`s; freed handles not reused as C reuses them (step 5) |
 | `zend_class_entry` | `Class`, held by `Rc`, with `RefCell`/`ResetCell` state | no | counted handles instead of pointers (step 5) |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | the borrow-state word (step 6) |
 | the run-time cache (one `void*` array per op array, slot offsets in the ops) | one array of words per `OpArray`, cleared once a request (`Code`'s legacy per-kind vectors and `rtcache.rs` deleted in `9b9bd7442`) | no | entries of our own shape (values, markers) where C caches pointers (step 7) |
@@ -814,7 +814,7 @@ To avoid chasing low-ROI structural changes while user-experienced performance i
   4. **PGO + BOLT / hot-code layout** (`Smaller #2`): slash `2.52×` L1i misses & `4.85×` iTLB misses (~35–55 Mcycles on WP cached).
 - **Parked / Low-ROI (revisit only after Track 1 exceeds C):**
   - **The JIT (`ext/opcache/jit` port)**: explicitly parked per owner decision (18 Dec); Track 1 beats C in the interpreter + optimizer + PGO.
-  - **Step 5** (`zend_object`, `zend_class_entry` raw pointers): objects are 1.0% of the WP cached gap (`6.0M` Ir) and `ObjectData` is already shrunk to 64B.
+  - **Step 5** (`zend_object`, `zend_class_entry` raw pointers): objects are 1.0% of the WP cached gap (`6.0M` Ir); an empty object is 64 bytes against C's 40.
   - **Step 6** (`zend_reference` borrow-state word) & **Step 7** (pointer-only run-time cache entries) & **2b-E** (`OpArray` exact C fields): structural purity, not top WP bottlenecks.
   - **`zend_array` (40B vs C's 56B)** and **Step 1 inline short-string refcount (`<= 7B`)**: our representation is smaller/faster than C's.
   - **Remaining 10/212 rare opcodes**.
@@ -1332,28 +1332,32 @@ this list belongs to 2a.
 
   | objects | C, in a list | ours, in a list | C, block | ours, block |
   |---|---|---|---|---|
-  | empty class | 78.9 | 141.1 | 40 | 96 |
-  | 1 declared property | | | 56 | 112 |
-  | 3 declared properties | 134.9 | 205.1 | 96 | 160 |
-  | 8 declared properties | | | 192 | 224 |
-  | class with `__get` | | | 56 | 96 |
-  | `stdClass`, 2 dynamic properties | 454.9 | 509.1 | 416 | 464 |
-  | 3 declared properties, after one `var_dump` or `foreach` | | | 472 | 160 |
+  | empty class | 78.9 | 102.9 | 40 | 64 |
+  | 1 declared property | | | 56 | 80 |
+  | 3 declared properties | 134.9 | 150.9 | 96 | 112 |
+  | 8 declared properties | | | 192 | 192 |
+  | class with `__get` | | | 56 | 64 |
+  | `stdClass`, 2 dynamic properties | 454.9 | 470.9 | 416 | 432 |
+  | 3 declared properties, after one `var_dump` or `foreach` | | | 472 | 112 |
 
   C's block is `sizeof(zend_object)` (56) plus 16 bytes per declared
   property beyond the first, so 40 bytes plus 16 per property (one more
   slot for a class using guards, `ZEND_ACC_USE_GUARDS`), rounded up to
-  the allocator's bin. Ours is the 32-byte `Obj` header (counts 8,
-  vtable 8, `TypeId` 16), the 64-byte `ObjectData` and 16 bytes per
-  slot: 96 plus 16 per property. Of the 56 bytes more, the fields C has
-  no counterpart for are the `TypeId` (16), the `Slots` descriptor
-  (borrow state, count and pointer: 16; C finds the table at a fixed
-  offset and its count in the class), the `RefCell` flag on `dynamic`
-  (8), `unset_bits` (8; C keeps that flag in each slot's `u2`) and
-  `extra` (8). The handle store costs 12 bytes a slot where C's costs 8:
-  C threads its free list through the freed slots, ours keeps a `u32`
-  free list beside them (100,000 objects: 15.6 bytes each against C's
-  10.4). A dynamic-properties table costs 8 bytes less than C's.
+  the allocator's bin. Ours is the 16-byte `Obj` header (two 4-byte
+  counts and one pointer to the type's static metadata: vtable, `TypeId`,
+  size and alignment), the 48-byte `ObjectData` (handle, flags, class,
+  `Slots`, `dynamic`) and 16 bytes per slot: 64 plus 16 per property.
+  The 24 bytes more than C are the `Slots` descriptor (borrow state, count
+  and pointer: 16; C finds the table at a fixed offset and its count in
+  the class) and the `RefCell` flag on `dynamic` (8). The flag that a
+  slot was `unset()` lives in the slot's `u2`, where C keeps
+  `IS_PROP_UNINIT`; an object's internal or lazy-object state
+  (`ObjectExtra`) lives in a side table keyed by the object's address,
+  marked by the `oflags::EXTRA` bit, and only that state's own box is
+  counted in `memory_get_usage()`, as C counts it inside the object. The
+  handle store threads its free list through the freed slots, as C's
+  does: 8 bytes a slot, 10.4 bytes an object at 100,000 objects under
+  both. A dynamic-properties table costs 8 bytes less than C's.
 - **`properties` (`zobj->properties`):** C builds it with an `IS_INDIRECT`
   entry per declared slot (`rebuild_object_properties_internal`) the first
   time `zend_std_get_properties` runs: `var_dump`, `foreach`,
