@@ -26,10 +26,6 @@ fn emit(vm: &mut Vm, d: &Diagnostic) -> VmResult<()> {
     }
 }
 
-fn opt_str(v: Option<Vec<u8>>) -> Value {
-    v.map_or(Value::Null, |v| Value::Str(ZStr::from(v)))
-}
-
 fn ini_get_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let ext = a.opt(0).map(|_| a.str(0).to_string_lossy());
     let details = !a.has(1) || a.bool(1);
@@ -45,27 +41,37 @@ fn ini_get_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     for n in names {
         vm.ini.register_module(&n);
     }
-    let rows = match vm.ini.ini_get_all_function(ext.as_deref()) {
-        Ok(r) => r,
-        Err(d) => {
-            emit(vm, &d)?;
-            return Ok(Value::Bool(false));
-        }
-    };
     let mut t = HashTable::new();
-    for r in rows {
-        let key = ArrayKey::from_bytes(r.name.as_bytes());
-        if details {
-            let entry = ZArray::from_pairs([
-                ("global_value", opt_str(r.global_value)),
-                ("local_value", opt_str(r.local_value)),
-                ("builtin_default_value", opt_str(r.builtin_default_value)),
-                ("access", Value::Int(i64::from(r.access))),
-            ]);
-            t.insert(key, Value::Array(entry));
-        } else {
-            t.insert(key, opt_str(r.local_value));
-        }
+    // The keys of each entry's details, made once (four new strings per
+    // directive were a fifth of the call).
+    let detail_keys = details.then(|| {
+        [
+            "global_value",
+            "local_value",
+            "builtin_default_value",
+            "access",
+        ]
+        .map(ZStr::from)
+    });
+    let opt = |v: Option<&[u8]>| v.map_or(Value::Null, |v| Value::Str(ZStr::from(v)));
+    let r =
+        vm.ini
+            .ini_get_all_function_with(ext.as_deref(), |name, global, local, default, access| {
+                let key = ArrayKey::from_bytes(name.as_bytes());
+                if let Some([g, l, d, acc]) = &detail_keys {
+                    let mut entry = HashTable::with_capacity(4);
+                    entry.insert_str_raw(g.clone(), opt(global));
+                    entry.insert_str_raw(l.clone(), opt(local));
+                    entry.insert_str_raw(d.clone(), opt(default));
+                    entry.insert_str_raw(acc.clone(), Value::Int(i64::from(access)));
+                    t.insert(key, Value::Array(ZArray::from_table(entry)));
+                } else {
+                    t.insert(key, opt(local));
+                }
+            });
+    if let Err(d) = r {
+        emit(vm, &d)?;
+        return Ok(Value::Bool(false));
     }
     Ok(Value::Array(ZArray::from_table(t)))
 }

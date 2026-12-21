@@ -7857,3 +7857,83 @@ string(0) ""
 "#####
     );
 }
+
+/// php-src master: `builtin_default_value`, and the module found in any
+/// case (`zend_hash_find_ptr_lc`); PHP 8.5 has neither.
+#[test]
+fn ini_get_all_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+ini_set('precision', '10'); ini_set('date.timezone', 'Europe/Zurich');
+$all = ini_get_all();
+var_dump($all['precision'], $all['date.timezone']['local_value'], isset($all['pcre.jit']), count($all) > 100);
+var_dump(ini_get_all('pcre'), ini_get_all('pcre', false));
+var_dump(array_keys(ini_get_all('date', false)) === array_keys(ini_get_all('DATE', false)));
+var_dump(count(ini_get_all('core')) === count($all), ini_get_all('nosuchext'));
+$k = array_keys(ini_get_all(null, false)); $s = $k; usort($s, 'strcasecmp'); var_dump($k === $s);
+"#####),
+        r#####"array(4) {
+  ["global_value"]=>
+  string(2) "14"
+  ["local_value"]=>
+  string(2) "10"
+  ["builtin_default_value"]=>
+  string(2) "14"
+  ["access"]=>
+  int(7)
+}
+string(13) "Europe/Zurich"
+bool(true)
+bool(true)
+array(3) {
+  ["pcre.backtrack_limit"]=>
+  array(4) {
+    ["global_value"]=>
+    string(7) "1000000"
+    ["local_value"]=>
+    string(7) "1000000"
+    ["builtin_default_value"]=>
+    string(7) "1000000"
+    ["access"]=>
+    int(7)
+  }
+  ["pcre.jit"]=>
+  array(4) {
+    ["global_value"]=>
+    string(1) "1"
+    ["local_value"]=>
+    string(1) "1"
+    ["builtin_default_value"]=>
+    string(1) "1"
+    ["access"]=>
+    int(7)
+  }
+  ["pcre.recursion_limit"]=>
+  array(4) {
+    ["global_value"]=>
+    string(6) "100000"
+    ["local_value"]=>
+    string(6) "100000"
+    ["builtin_default_value"]=>
+    string(6) "100000"
+    ["access"]=>
+    int(7)
+  }
+}
+array(3) {
+  ["pcre.backtrack_limit"]=>
+  string(7) "1000000"
+  ["pcre.jit"]=>
+  string(1) "1"
+  ["pcre.recursion_limit"]=>
+  string(6) "100000"
+}
+bool(true)
+
+Warning: ini_get_all(): Extension "nosuchext" cannot be found in Standard input code on line 7
+bool(true)
+bool(false)
+bool(true)
+"#####
+    );
+}
