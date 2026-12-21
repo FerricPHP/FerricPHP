@@ -1392,10 +1392,20 @@ impl RootBuffer {}
 /// The buffered object (`oflags::GC_BUFFERED`) with `handle` at `addr` is
 /// being freed: its root buffer entry goes (`GC_REMOVE_FROM_BUFFER`), and
 /// its slot is the next one reused.
+///
+/// Inline: a constructed object freed while cached (most) leaves the cache
+/// here; the rest is [`forget_root_slow`].
+#[inline]
 pub(crate) fn forget_root(addr: usize, handle: u32) {
-    if ROOT_CACHE.with(|c| uncache_root(c, addr, handle)) {
-        return;
+    if !ROOT_CACHE.with(|c| uncache_root(c, addr, handle)) {
+        forget_root_slow(addr, handle);
     }
+}
+
+/// [`forget_root`] of an object the cache does not hold.
+#[cold]
+#[inline(never)]
+fn forget_root_slow(addr: usize, handle: u32) {
     if ROOT_CACHE.with(RootCache::has_room) {
         // The slot goes on top of the cached free slots, the top of the
         // unused list (see `RootCache`).

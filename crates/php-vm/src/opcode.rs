@@ -274,6 +274,9 @@ impl Code {
 
     /// The op array on C's ops of the function `owner` whose code this is:
     /// its own, or a trait method copy's, made from the trait's the first time.
+    /// Inline: the op array is there but the first time a trait method's
+    /// copy runs (`new` reads its constructor's on every call).
+    #[inline]
     pub(crate) fn zend_op_array_of(
         &self,
         owner: *const crate::func::UserFunction,
@@ -281,6 +284,16 @@ impl Code {
         if let Some(oa) = self.zend.get() {
             return Some(oa);
         }
+        self.trait_op_array(owner)
+    }
+
+    /// [`Code::zend_op_array_of`] of a trait method's copy not made yet.
+    #[cold]
+    #[inline(never)]
+    fn trait_op_array(
+        &self,
+        owner: *const crate::func::UserFunction,
+    ) -> Option<&crate::zend_execute::OpArray> {
         let (root, scope_lc) = self.trait_origin.as_ref()?;
         let base = root.zend.get()?;
         let copy = crate::zend_execute::trait_method_op_array(base, scope_lc, owner);
