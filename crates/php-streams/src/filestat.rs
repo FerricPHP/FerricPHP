@@ -132,11 +132,12 @@ pub fn php_stat(filename: &[u8], ty: FsType) -> StatResult {
                 if !paths::check_open_basedir(&loc.path) {
                     return StatResult::Bool(false);
                 }
-                let mut check = loc.path.clone();
+                // (Borrowed: a copy of the path for every `file_exists()`.)
+                let mut check = std::borrow::Cow::Borrowed(&loc.path[..]);
                 if wrapper::scheme_len(&check) > 0 {
                     if let Some(p) = paths::expand_filepath(&loc.path) {
                         if crate::util::find_bytes(&loc.path, b"://").is_some() {
-                            check = p;
+                            check = std::borrow::Cow::Owned(p);
                         }
                     }
                 }
