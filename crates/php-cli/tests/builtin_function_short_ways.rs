@@ -9577,3 +9577,158 @@ function dpb() { debug_print_backtrace(); } dpb("q\xfe");
 "#####
     );
 }
+
+/// An undefined variable assigned to or unset in a dimension whose warning
+/// handler throws: the assignment goes on with `null` (into an array, an
+/// `ArrayAccess` object, a `null` variable), an object without array access
+/// chains its "Cannot use object" error to the handler's exception, and a
+/// scalar container is refused before the value is read (php8.5's output).
+#[test]
+fn dimension_writes_go_on_after_a_throwing_undefined_variable_warning() {
+    assert_eq!(
+        run(r#####"<?php
+set_error_handler(function ($no, $msg) { throw new Exception("h: $msg"); });
+function show($t) { echo get_class($t), ': ', $t->getMessage(), ' / prev: ', $t->getPrevious() ? $t->getPrevious()->getMessage() : 'none', "\n"; }
+function f() {
+  $a = []; try { $a[1] = $undef; } catch (Throwable $t) { show($t); } var_dump($a);
+  $a = []; try { $a[] = $undef; } catch (Throwable $t) { show($t); } var_dump($a);
+  $o = new ArrayObject([]); try { $o[1] = $undef; } catch (Throwable $t) { show($t); } var_dump(count($o));
+  $o = new ArrayObject([]); try { $o[] = $undef; } catch (Throwable $t) { show($t); } var_dump(count($o));
+  $o = new ArrayObject([1]); try { unset($o[$undef]); } catch (Throwable $t) { show($t); } var_dump(count($o));
+  $s = new stdClass; try { $r = ($s[1] = $undef); } catch (Throwable $t) { show($t); }
+  $s = new stdClass; try { $s[] = $undef; } catch (Throwable $t) { show($t); }
+  $s = new stdClass; try { unset($s[$undef]); } catch (Throwable $t) { show($t); }
+  $n = null; try { $n[1] = $undef; } catch (Throwable $t) { show($t); } var_dump($n);
+  $i = 5; try { $i[1] = $undef; } catch (Throwable $t) { show($t); } var_dump($i);
+}
+f();
+$i = 5; try { $i[1] = $undef; } catch (Error $e) { echo $e->getMessage(), "\n"; } $i = 5; try { $i[] = $undef; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"Exception: h: Undefined variable $undef / prev: none
+array(1) {
+  [1]=>
+  NULL
+}
+Exception: h: Undefined variable $undef / prev: none
+array(1) {
+  [0]=>
+  NULL
+}
+Exception: h: Undefined variable $undef / prev: none
+int(1)
+Exception: h: Undefined variable $undef / prev: none
+int(1)
+Exception: h: Undefined variable $undef / prev: none
+int(1)
+Error: Cannot use object of type stdClass as array / prev: h: Undefined variable $undef
+Error: Cannot use object of type stdClass as array / prev: h: Undefined variable $undef
+Error: Cannot use object of type stdClass as array / prev: h: Undefined variable $undef
+Exception: h: Undefined variable $undef / prev: none
+array(1) {
+  [1]=>
+  NULL
+}
+Error: Cannot use a scalar value as an array / prev: none
+int(5)
+Cannot use a scalar value as an array
+Cannot use a scalar value as an array
+"#####
+    );
+}
+
+/// `$a[$a] = v`, `$a[$a][] = v` and `$a[$a] op= v`: C makes an undefined,
+/// `null` or `false` container an array before it reads the offset (an
+/// undefined one warned about first for `op=`), so the offset is that array
+/// (php8.5's output).
+#[test]
+fn a_container_used_as_its_own_offset_is_an_array_first() {
+    assert_eq!(
+        run(r#####"<?php
+function f() { $a = null; try { $a[$a] = 1; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } var_dump($a); $b = false; try { $b[$b] = 1; } catch (Error $e) { echo $e->getMessage(), "\n"; } var_dump($b); try { $c[$c][] = 1; } catch (Error $e) { echo $e->getMessage(), "\n"; } var_dump($c); $r = &$d; try { $d[$d] = 2; } catch (Error $e) { echo $e->getMessage(), "\n"; } var_dump($d); }
+f();
+function t2($f) { try { $f(); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+t2(function () { $a[$a] .= "x"; var_dump($a); });
+t2(function () { $a = null; $a[$a] += 1; var_dump($a); });
+t2(function () { $a[$a][$a] = 1; var_dump($a); });
+t2(function () { $a = null; $a[$a][] = 1; var_dump($a); });
+t2(function () { var_dump(isset($a[$a]), $a[$a] ?? "d"); });
+t2(function () { $a = []; $a[$a] = 1; });
+t2(function () { $a = "s"; $a[$a] = "q"; var_dump($a); });
+"#####),
+        r#####"TypeError: Cannot access offset of type array on array
+array(0) {
+}
+
+Deprecated: Automatic conversion of false to array is deprecated in Standard input code on line 2
+Cannot access offset of type array on array
+array(0) {
+}
+Cannot access offset of type array on array
+array(0) {
+}
+Cannot access offset of type array on array
+array(0) {
+}
+
+Warning: Undefined variable $a in Standard input code on line 5
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type array on array
+
+Warning: Undefined variable $a in Standard input code on line 9
+
+Warning: Undefined variable $a in Standard input code on line 9
+bool(false)
+string(1) "d"
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type string on string
+"#####
+    );
+}
+
+/// Class-typed parameters, return values and properties (a union, an
+/// alias, an intersection, a DNF type, `self` in a trait used by two
+/// classes) given objects of several classes in turn: each check answers as
+/// php8.5 does whatever class the type took before (the types remember the
+/// classes they last accepted).
+#[test]
+fn class_types_given_objects_of_several_classes_in_turn_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+interface I {} interface J {} class A implements I {} class B extends A implements J {} class C {}
+class_alias('C', 'CA');
+function r(I $x): I { return $x; } function rc(CA $x): CA { return $x; } function ij(I&J $x): I&J { return $x; }
+class P { public I $p; public ?CA $q = null; public (I&J)|C $u; }
+trait T { function me(self $x): self { return $x; } }
+class U1 { use T; } class U2 { use T; }
+$p = new P;
+foreach ([new A, new B, new C, new A, new C, new B] as $o) {
+  foreach (['r', 'rc', 'ij'] as $f) {
+    try { $f($o); echo "$f ok "; } catch (TypeError $e) { echo "$f no "; }
+  }
+  try { $p->p = $o; echo "p ok "; } catch (TypeError $e) { echo "p no "; }
+  try { $p->q = $o; echo "q ok "; } catch (TypeError $e) { echo "q no "; }
+  try { $p->u = $o; echo "u ok\n"; } catch (TypeError $e) { echo "u no\n"; }
+}
+$u1 = new U1; $u2 = new U2;
+foreach ([[$u1, $u1], [$u1, $u2], [$u2, $u2], [$u2, $u1]] as [$a, $b]) {
+  try { $a->me($b); echo "me ok\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+function ret(): I { return new C; }
+try { ret(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"r ok rc no ij no p ok q no u no
+r ok rc no ij ok p ok q no u ok
+r no rc ok ij no p no q ok u ok
+r ok rc no ij no p ok q no u no
+r no rc ok ij no p no q ok u ok
+r ok rc no ij ok p ok q no u ok
+me ok
+U1::me(): Argument #1 ($x) must be of type U1, U2 given, called in Standard input code on line 19
+me ok
+U2::me(): Argument #1 ($x) must be of type U2, U1 given, called in Standard input code on line 19
+ret(): Return value must be of type I, C returned
+"#####
+    );
+}
