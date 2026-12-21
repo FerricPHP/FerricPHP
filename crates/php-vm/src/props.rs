@@ -1111,8 +1111,23 @@ impl Vm {
         let Some(ty) = &pi.ty else {
             return Ok(v);
         };
-        let decl = self.class_by_name(&pi.class);
-        let called = o.map(|o| object::class_of(o).clone());
+        // The declaring class only for `self`/`parent`/`static` in the type
+        // (a lookup by name, ~280 instructions, on every typed write of an
+        // object; the error message names `pi.class` itself).
+        let refs = ty.class_refs();
+        let (decl, called) = if refs
+            .classes
+            .iter()
+            .chain(refs.intersections.iter().flatten())
+            .any(|c| !matches!(c, crate::types::ClassRef::Named(_)))
+        {
+            (
+                self.class_by_name(&pi.class),
+                o.map(|o| object::class_of(o).clone()),
+            )
+        } else {
+            (None, None)
+        };
         let ctx = TypeCtx {
             scope: decl.as_ref(),
             called: called.as_ref(),
