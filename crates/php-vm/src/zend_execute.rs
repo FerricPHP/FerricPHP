@@ -12859,11 +12859,13 @@ unsafe fn zend_verify_return_type_handler<const T1: u8>(
             return next(opline);
         }
         (*ex).opline = opline.cast();
-        let Some(ty) = oa.return_type.clone() else {
+        // Borrowed: the frame's op array outlives the check (a clone of
+        // the declaration cost ~170 instructions on every object return).
+        let Some(ty) = oa.return_type.as_ref() else {
             return next(opline);
         };
         if T1 == IS_UNUSED {
-            return Err(return_type_error(vm, oa, &ty, "none"));
+            return Err(return_type_error(vm, oa, ty, "none"));
         }
         let slot = if T1 == IS_CONST {
             let r = ex_var(ex, (*opline).result);
@@ -12888,15 +12890,27 @@ unsafe fn zend_verify_return_type_handler<const T1: u8>(
                 strict: oa.strict_types,
                 internal_arg: None,
             };
-            if vm.verify_type(&ty, &mut n, &ctx)? {
+            if vm.verify_type(ty, &mut n, &ctx)? {
                 return next(opline);
             }
-            return Err(return_type_error(vm, oa, &ty, "null"));
+            return Err(return_type_error(vm, oa, ty, "null"));
         }
-        let scope = oa
-            .scope_lc
-            .as_ref()
-            .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
+        // The declaring class only for `self`/`parent` in the type (a
+        // lookup by name, ~110 instructions, on every object return);
+        // `return_type_error` finds it itself for its message.
+        let refs = ty.class_refs();
+        let scope = if refs
+            .classes
+            .iter()
+            .chain(refs.intersections.iter().flatten())
+            .any(|c| !matches!(c, crate::types::ClassRef::Named(_)))
+        {
+            oa.scope_lc
+                .as_ref()
+                .and_then(|lc| vm.classes.get(lc.as_slice()).cloned())
+        } else {
+            None
+        };
         // `zend_value_instanceof_static`: `static` is the called scope
         // (`zend_get_called_scope(EG(current_execute_data))`).
         let called = if ty.mask & crate::types::mask::STATIC != 0 {
@@ -12921,28 +12935,38 @@ unsafe fn zend_verify_return_type_handler<const T1: u8>(
                 slot
             };
             let mut v = (*target).clone();
-            if vm.verify_type(&ty, &mut v, &ctx)? {
+            if vm.verify_type(ty, &mut v, &ctx)? {
                 if !v.is_reference() {
                     drop(ptr::replace(target, v));
                 }
                 return next(opline);
             }
             let given = crate::typecheck::given_type(&v.deref());
-            return Err(return_type_error(vm, oa, &ty, &given));
+            return Err(return_type_error(vm, oa, ty, &given));
         }
         // A reference's value is checked (and a by-value return's
         // reference unwrapped when the value changes).
-        let mut v = (*slot).deref();
-        if vm.verify_type(&ty, &mut v, &ctx)? {
-            if !(*slot).is_reference() || T1 == IS_CONST {
-                drop(ptr::replace(slot, v));
-            } else {
-                drop(ptr::replace(slot, v));
+        // A plain value is checked in place, moved out and back (no count
+        // taken and dropped); a reference's value as a copy.
+        if !(*slot).is_reference() {
+            let mut v = ptr::replace(slot, Value::UNDEF);
+            let ok = vm.verify_type(ty, &mut v, &ctx);
+            if !matches!(ok, Ok(false)) {
+                ptr::write(slot, v);
+                ok?;
+                return next(opline);
             }
+            let given = crate::typecheck::given_type(&v);
+            ptr::write(slot, v);
+            return Err(return_type_error(vm, oa, ty, &given));
+        }
+        let mut v = (*slot).deref();
+        if vm.verify_type(ty, &mut v, &ctx)? {
+            drop(ptr::replace(slot, v));
             return next(opline);
         }
         let given = crate::typecheck::given_type(&v);
-        Err(return_type_error(vm, oa, &ty, &given))
+        Err(return_type_error(vm, oa, ty, &given))
     }
 }
 
@@ -21023,7 +21047,11 @@ impl<const INC: bool, const POST: bool, const RV: bool> OpBody for IncDecVar<INC
             if let Some(p) = (*slot).as_indirect() {
                 if let Some(l) = (*p).as_int_mut() {
                     let old = *l;
-                    if let Some(n) = if INC { old.checked_add(1) } else { old.checked_sub(1) } {
+                    if let Some(n) = if INC {
+                        old.checked_add(1)
+                    } else {
+                        old.checked_sub(1)
+                    } {
                         *l = n;
                         if RV {
                             ptr::write(
@@ -21036,7 +21064,9 @@ impl<const INC: bool, const POST: bool, const RV: bool> OpBody for IncDecVar<INC
                     }
                 }
             }
-            Ok(Flow::Tail(tc_cold::<IncDecHelper<IS_VAR, INC, POST, RV>> as Handler))
+            Ok(Flow::Tail(
+                tc_cold::<IncDecHelper<IS_VAR, INC, POST, RV>> as Handler,
+            ))
         }
     }
 }

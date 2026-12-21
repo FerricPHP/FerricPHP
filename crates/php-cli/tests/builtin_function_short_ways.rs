@@ -9073,3 +9073,68 @@ array(1) {
 "#####
     );
 }
+
+#[test]
+fn return_types_of_objects_match_php() {
+    // Object returns take the declared type's class check: named classes,
+    // interfaces, `self`/`parent`/`static`, unions, references, coercion
+    // and the error messages (the declaring class found only when needed).
+    assert_eq!(
+        run(r#####"<?php
+interface I {} class A implements I { function me(): self { return $this; } function st(): static { return $this; } static function mk(): static { return new static; } }
+class B extends A { function par(): parent { return new A; } function bad(): parent { return new stdClass; } }
+function fa(): A { return new B; } function fi(): I { return new A; } function fu(): A|int { return new B; }
+function fn_(): ?A { return null; } function fo(): object { return new A; } function fx(): A { return new stdClass; }
+function fint(): int { return "42"; } function fstr(): string { return 5; } function fbad(): int { return "x"; }
+function &fr(): A { static $a; $a = new B; return $a; } function fref(): A { $x = new B; $y = &$x; return $y; }
+function fit(): iterable { return [1]; } function fcl(): Closure { return fn() => 1; } function fself_u(): A|B|null { return new B; }
+function fdt(): DateTimeInterface { return new DateTimeImmutable('2020-01-01'); }
+$b = new B;
+foreach (['me','st','par'] as $m) echo get_class($b->$m()), "\n";
+echo get_class(B::mk()), get_class(A::mk()), "\n";
+foreach (['fa','fi','fu','fn_','fo','fint','fstr','fr','fref','fit','fcl','fself_u','fdt'] as $f) { $r = $f(); var_dump(is_object($r) ? get_class($r) : $r); }
+foreach (['fx','fbad'] as $f) { try { $f(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+try { $b->bad(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+class C { function s(): static { return new A; } } class D extends C {}
+try { (new D)->s(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+function gen(): Generator { yield 1; } foreach (gen() as $v) echo $v, "\n";
+$o = new B; for ($i = 0; $i < 3000; $i++) { $o = $o->me(); fa(); fi(); } echo get_class($o), "\n";
+"#####),
+        r#####"B
+B
+A
+BA
+string(1) "B"
+string(1) "A"
+string(1) "B"
+NULL
+string(1) "A"
+int(42)
+string(1) "5"
+string(1) "B"
+string(1) "B"
+array(1) {
+  [0]=>
+  int(1)
+}
+string(7) "Closure"
+string(1) "B"
+string(17) "DateTimeImmutable"
+fx(): Return value must be of type A, stdClass returned
+fbad(): Return value must be of type int, string returned
+B::bad(): Return value must be of type A, stdClass returned
+C::s(): Return value must be of type D, A returned
+1
+B
+"#####
+    );
+    assert_eq!(
+        run(r#####"<?php declare(strict_types=1);
+function fint(): int { return "42"; } function ff(): float { return 1; }
+var_dump(ff()); try { fint(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"float(1)
+fint(): Return value must be of type int, string returned
+"#####
+    );
+}
