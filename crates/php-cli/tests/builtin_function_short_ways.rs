@@ -7671,3 +7671,146 @@ bool(false)
 "#####
     );
 }
+
+#[test]
+fn array_diff_of_strings_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$a = ['post', 'page', 'x' => 'attachment', 'revision', 7 => 'nav_menu_item', 'page'];
+var_dump(array_diff($a, ['page', 'revision']), array_diff($a, ['page'], [], ['nav_menu_item']));
+$ex = []; for ($i = 0; $i < 16; $i++) $ex[] = "s$i";
+var_dump(array_diff(['s3', 's15', 's16', 'q'], $ex));
+$ex[] = 's16';
+var_dump(array_diff(['s3', 's15', 's16', 'q'], $ex));
+$s = 'page'; $r = ['page', &$s];
+var_dump(array_diff(['page', 'other'], $r), array_diff(['1', '01', 'a'], ['1.0', 1]), array_diff([1, 2, '2'], ['2']));
+"#####),
+        r#####"array(3) {
+  [0]=>
+  string(4) "post"
+  ["x"]=>
+  string(10) "attachment"
+  [7]=>
+  string(13) "nav_menu_item"
+}
+array(3) {
+  [0]=>
+  string(4) "post"
+  ["x"]=>
+  string(10) "attachment"
+  [2]=>
+  string(8) "revision"
+}
+array(2) {
+  [2]=>
+  string(3) "s16"
+  [3]=>
+  string(1) "q"
+}
+array(1) {
+  [3]=>
+  string(1) "q"
+}
+array(1) {
+  [1]=>
+  string(5) "other"
+}
+array(2) {
+  [1]=>
+  string(2) "01"
+  [2]=>
+  string(1) "a"
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+"#####
+    );
+}
+
+/// Warnings without the arguments: php-src master (`error_include_args`).
+#[test]
+fn file_paths_resolve_through_the_realpath_cache_like_php() {
+    assert_eq!(
+        run(r#####"<?php
+$d = sys_get_temp_dir() . '/paths_' . getmypid();
+@mkdir("$d/a/b", 0777, true);
+file_put_contents("$d/a/b/f.txt", "F");
+@symlink("$d/a/b", "$d/lnk");
+@symlink("$d/a/b/f.txt", "$d/flink");
+chdir("$d/a");
+$cases = ["b/f.txt", "./b/f.txt", "b//f.txt", "../a/b/f.txt", "$d/lnk/f.txt", "$d/lnk/../b/f.txt", "$d/flink",
+          "$d/a/./b/../b/f.txt", "nope/../b/f.txt", "b/f.txt/", "$d/missing/x", "b/../../a/b/f.txt"];
+foreach ($cases as $c) {
+    $r = @file_get_contents($c);
+    $e = error_get_last();
+    echo str_replace($d, 'D', $c), ' => ', var_export($r, true), $r === false && $e ? ' (' . str_replace($d, 'D', $e['message']) . ')' : '', "\n";
+    error_clear_last();
+}
+$keys = array_map(fn($k) => str_replace($d, 'D', $k), array_keys(realpath_cache_get()));
+$keys = array_values(array_filter($keys, fn($k) => str_starts_with($k, 'D')));
+sort($keys);
+var_dump($keys);
+$fp = fopen('b/f.txt', 'r'); var_dump(str_replace($d, 'D', stream_get_meta_data($fp)['uri'])); fclose($fp);
+chdir('/');
+unlink("$d/flink"); unlink("$d/lnk"); unlink("$d/a/b/f.txt"); rmdir("$d/a/b"); rmdir("$d/a"); rmdir($d);
+"#####),
+        r#####"b/f.txt => 'F'
+./b/f.txt => 'F'
+b//f.txt => 'F'
+../a/b/f.txt => 'F'
+D/lnk/f.txt => 'F'
+D/lnk/../b/f.txt => 'F'
+D/flink => 'F'
+D/a/./b/../b/f.txt => 'F'
+nope/../b/f.txt => 'F'
+b/f.txt/ => false (file_get_contents(): Failed to open stream: No such file or directory)
+D/missing/x => false (file_get_contents(): Failed to open stream: No such file or directory)
+b/../../a/b/f.txt => 'F'
+array(20) {
+  [0]=>
+  string(1) "D"
+  [1]=>
+  string(3) "D/a"
+  [2]=>
+  string(8) "D/a/../a"
+  [3]=>
+  string(10) "D/a/../a/b"
+  [4]=>
+  string(16) "D/a/../a/b/f.txt"
+  [5]=>
+  string(7) "D/a/./b"
+  [6]=>
+  string(12) "D/a/./b/../b"
+  [7]=>
+  string(18) "D/a/./b/../b/f.txt"
+  [8]=>
+  string(13) "D/a/./b/f.txt"
+  [9]=>
+  string(5) "D/a/b"
+  [10]=>
+  string(13) "D/a/b/../../a"
+  [11]=>
+  string(15) "D/a/b/../../a/b"
+  [12]=>
+  string(21) "D/a/b/../../a/b/f.txt"
+  [13]=>
+  string(12) "D/a/b//f.txt"
+  [14]=>
+  string(11) "D/a/b/f.txt"
+  [15]=>
+  string(7) "D/flink"
+  [16]=>
+  string(5) "D/lnk"
+  [17]=>
+  string(10) "D/lnk/../b"
+  [18]=>
+  string(16) "D/lnk/../b/f.txt"
+  [19]=>
+  string(11) "D/lnk/f.txt"
+}
+string(7) "b/f.txt"
+"#####
+    );
+}
