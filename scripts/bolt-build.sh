@@ -17,7 +17,7 @@
 #   1. an instrumented copy of the executable (counts every branch itself: no `perf`,
 #      no hardware counters needed)
 #   2. training: BOLT_TRAIN (default: Zend/bench.php, Zend/micro_bench.php and
-#      perf/bench/suite, with the JIT on and off) runs with BOLT_BIN set to that copy,
+#      perf/bench/suite) runs with BOLT_BIN set to that copy,
 #      in the repository's root; every process of it
 #      writes its own counts when it ends, and the counts are added up
 #   3. the executable rewritten from the profile
@@ -40,7 +40,7 @@ set -u
 [ $# -eq 2 ] || { sed -n '/^# Usage:/,/^#   e.g./p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 in=$(realpath "$1") out=$(realpath -m "$2")
 cd "$(dirname "$0")/.." || exit 2
-: "${BOLT_TRAIN:=for jit in 1 0; do for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do BUZZS_JIT=\$jit \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done; done}"
+: "${BOLT_TRAIN:=for s in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do \"\$BOLT_BIN\" -d memory_limit=1G \"\$s\" > /dev/null 2>&1; done}"
 [ -f modules/php-src/Zend/bench.php ] || { echo "bolt-build: no php-src tests: run scripts/fetch-phpt-tests.sh" >&2; exit 2; }
 bolt=${BOLT:-$(command -v llvm-bolt-21 || command -v llvm-bolt)}
 [ -x "$bolt" ] || { echo "bolt-build: no llvm-bolt (apt install bolt-21)" >&2; exit 2; }

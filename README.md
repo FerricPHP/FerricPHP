@@ -206,7 +206,7 @@ measurement benchmarks, never training targets.
 
 `scripts/pgo-build.sh` builds the release binaries twice. The first build is instrumented and
 runs the benchmarks above and eight php-src test folders (Zend, tests, ext/standard, spl, pcre,
-json, date, mbstring), with the JIT on and off; the second build is compiled with the record of
+json, date, mbstring); the second build is compiled with the record of
 how that code ran, so the compiler lays out and inlines the interpreter for the paths PHP code
 takes. The source is the same and so is the behaviour: the whole in-scope php-src suite gives
 the same results on these binaries as on the plain build.

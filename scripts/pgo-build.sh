@@ -10,7 +10,7 @@
 #   1. an instrumented release build, in target/pgo/gen (its own build directory)
 #   2. training: that build runs php-src's Zend/bench.php and Zend/micro_bench.php,
 #      perf/bench/suite, and the php-src test folders ordinary application code leans on
-#      (Zend, tests, ext/standard, spl, pcre, json, date, mbstring), with the JIT on and off
+#      (Zend, tests, ext/standard, spl, pcre, json, date, mbstring)
 #      (never WordPress or MediaWiki pages: they are measurement benchmarks, not training
 #      targets - owner's rule of 18 Dec 2026, TODO.md)
 #   3. the optimised release build from the merged profile, in target/release as usual
