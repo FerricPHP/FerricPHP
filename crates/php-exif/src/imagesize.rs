@@ -899,6 +899,43 @@ fn handle_avif<R: Read + Seek>(s: &mut PhpStream<R>) -> Option<GfxInfo> {
 mod tests {
     use super::*;
 
+    /// A reader that returns at most 7 bytes per `read`, as a filtered
+    /// stream hands over its data in chunks.
+    struct Trickle(Cursor<Vec<u8>>);
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(7);
+            self.0.read(&mut buf[..n])
+        }
+    }
+
+    impl Seek for Trickle {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    /// CVE-2025-14177 (GHSA-3237-qqm7-mfv7): an `APPn` segment read in
+    /// many chunks comes back whole, with no stale or uninitialised bytes.
+    #[test]
+    fn app_marker_read_in_chunks_is_whole() {
+        let mut payload = vec![b'A'; 8192];
+        payload.extend_from_slice(&[b'B'; 8192]);
+        payload.extend_from_slice(&[b'Z'; 123]);
+        let len = u16::try_from(payload.len() + 2).unwrap();
+        let mut jpeg = b"\xFF\xD8\xFF\xE1".to_vec();
+        jpeg.extend_from_slice(&len.to_be_bytes());
+        jpeg.extend_from_slice(&payload);
+        jpeg.extend_from_slice(b"\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x11\x00\xFF\xD9");
+        let o = getimagesize(Trickle(Cursor::new(jpeg)), b"min.jpg", true);
+        assert_eq!(o.image_type, imagetype::IMAGETYPE_JPEG);
+        assert!(o.info.is_some());
+        let markers = o.app_markers.expect("the info array");
+        let app1 = markers.get_str("APP1").and_then(Value::as_bytes);
+        assert_eq!(app1, Some(payload.as_slice()));
+    }
+
     #[test]
     fn scan_define_matches_sscanf() {
         assert_eq!(
