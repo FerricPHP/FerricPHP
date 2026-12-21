@@ -6961,3 +6961,30 @@ foreach ($cases as [$re, $s]) foreach ([0, PREG_OFFSET_CAPTURE, PREG_UNMATCHED_A
 "#####
     );
 }
+
+#[test]
+fn concat_of_temporary_strings_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f($x){ return $x; }
+$s = str_repeat("ab", 20);
+$t = f($s) . "-x";            // tmp shared with $s: must not change $s
+echo $s, "\n", $t, "\n";
+$u = (str_repeat("q", 30) . "1") . "2" . f("3") . "é";
+echo $u, " ", strlen($u), "\n";
+$h = ['k'.str_repeat('z',20) => 1]; $k = 'k'.str_repeat('z',20);
+$m = ($k . '') ; echo isset($h[$m]) ? "y":"n", "\n";
+$a = []; for ($i=0;$i<5;$i++) { $a[] = (str_repeat('w',17) . $i) . '!'; } echo implode(',', $a), "\n";
+echo preg_match("//u", str_repeat("é",10) . "\xff") ? "v":"i", preg_match("//u", str_repeat("é",10) . "x") ? "v":"i", "\n";
+$x = str_repeat('a', 20); $y = ($x . 'b') . $x; echo $y, "\n";
+"#####),
+        r#####"abababababababababababababababababababab
+abababababababababababababababababababab-x
+qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq123é 35
+y
+wwwwwwwwwwwwwwwww0!,wwwwwwwwwwwwwwwww1!,wwwwwwwwwwwwwwwww2!,wwwwwwwwwwwwwwwww3!,wwwwwwwwwwwwwwwww4!
+iv
+aaaaaaaaaaaaaaaaaaaabaaaaaaaaaaaaaaaaaaaa
+"#####
+    );
+}

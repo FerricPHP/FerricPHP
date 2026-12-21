@@ -13712,6 +13712,20 @@ unsafe fn zend_concat_handler<const T1: u8, const T2: u8>(
         if let (php_runtime::Kind::Str(a), php_runtime::Kind::Str(b)) =
             ((*op1).kind(), (*op2).kind())
         {
+            // A temporary string held nowhere else grows in place
+            // (`zend_string_extend` in `ZEND_CONCAT`): only `b` is copied.
+            if T1 & (IS_TMP_VAR | IS_VAR) != 0 && a.is_counted() && a.refcount() == 1 {
+                // The slot's payload is the string handle; the slot is
+                // given up (`UNDEF`) as it is moved out.
+                let own = ptr::read(op1.cast::<ZStr>());
+                ptr::write(op1, Value::UNDEF);
+                let r = Value::Str(own.concat_owned_str(b));
+                if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
+                    drop(ptr::replace(op2, Value::UNDEF));
+                }
+                ptr::write(ex_var(ex, (*opline).result), r);
+                return next(opline);
+            }
             let r = Value::Str(ZStr::concat_str(a, b));
             if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
                 drop(ptr::replace(op1, Value::UNDEF));
