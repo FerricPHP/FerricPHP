@@ -250,7 +250,19 @@ pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if haystack.len() < needle.len() {
         return None;
     }
-    (0..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
+    // The needle's first byte first: most positions fail that one test.
+    let first = needle[0];
+    let last = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last {
+        let p = haystack[i..=last].iter().position(|&c| c == first)?;
+        i += p;
+        if &haystack[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 /// `phar_hex_str()`: upper-case hex.
@@ -304,6 +316,19 @@ pub fn parent_dirs(filename: &[u8]) -> Vec<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_matches_memmem() {
+        assert_eq!(find(b"abc", b""), Some(0));
+        assert_eq!(find(b"", b"a"), None);
+        assert_eq!(find(b"ab", b"abc"), None);
+        assert_eq!(find(b"x.pha.phar", b".phar"), Some(5));
+        assert_eq!(find(b".phar", b".phar"), Some(0));
+        assert_eq!(find(b"a.phar.b.phar", b".phar"), Some(1));
+        assert_eq!(find(b"aaab", b"aab"), Some(1));
+        assert_eq!(find(b"lib/x.php", b".phar"), None);
+        assert_eq!(find(b"abc.", b"."), Some(3));
+    }
 
     #[test]
     fn path_checks() {
