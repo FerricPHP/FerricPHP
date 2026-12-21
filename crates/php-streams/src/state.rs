@@ -117,6 +117,21 @@ struct Globals {
 thread_local! {
     static GLOBALS: RefCell<Globals> = RefCell::new(Globals::default());
     static HOOKS: RefCell<Hooks> = RefCell::new(Hooks::default());
+    /// Bumped by every write of the settings; never reset (see
+    /// [`settings_writes`]).
+    static SETTINGS_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the settings were written ([`set_settings`],
+/// [`update_settings`]) in this thread so far: a host that copied its
+/// settings in knows nobody changed them since while this stays the same.
+#[must_use]
+pub fn settings_writes() -> u64 {
+    SETTINGS_WRITES.with(std::cell::Cell::get)
+}
+
+fn note_settings_write() {
+    SETTINGS_WRITES.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
 /// Returns a copy of the current settings.
@@ -132,11 +147,13 @@ pub fn with_settings<R>(f: impl FnOnce(&Settings) -> R) -> R {
 
 /// Replaces the settings.
 pub fn set_settings(settings: Settings) {
+    note_settings_write();
     GLOBALS.with(|g| g.borrow_mut().settings = settings);
 }
 
 /// Modifies the settings in place.
 pub fn update_settings(f: impl FnOnce(&mut Settings)) {
+    note_settings_write();
     GLOBALS.with(|g| f(&mut g.borrow_mut().settings));
 }
 

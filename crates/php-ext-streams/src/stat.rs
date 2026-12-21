@@ -14,8 +14,8 @@ use crate::files::arg_error;
 use crate::res::path_arg;
 
 fn stat_fn(vm: &mut Vm, a: &Args, ty: FsType) -> VmResult<Value> {
-    let path = path_arg(vm, a, 0)?;
-    let r = bridge::run(vm, || lib::php_stat(&path, ty))?;
+    let path = crate::res::path_zstr(vm, a, 0)?;
+    let r = bridge::run(vm, || lib::php_stat(path.as_bytes(), ty))?;
     Ok(bridge::from_lib(&r.to_value()))
 }
 
