@@ -6453,3 +6453,95 @@ array(4) {
 "#####
     );
 }
+
+/// Root buffer counts, cycle collection and destructor order around
+/// constructed objects, freed or kept, between array roots (`gc_status`).
+#[test]
+fn constructed_object_roots_match_php() {
+    assert_eq!(run(r#####"<?php
+class D2 { public $o; public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "d{$this->n} "; } }
+class P { public $x; function __construct($x) { $this->x = $x; } }
+function roots() { $s = gc_status(); return $s['roots']; }
+
+// roots counted for constructed objects, freed or kept
+$a = new P(1); echo roots(), "\n";
+$b = new P(2); echo roots(), "\n";
+$a = null; echo roots(), "\n";
+$keep = [];
+for ($i = 0; $i < 5; $i++) { $keep[] = new P($i); }
+echo roots(), "\n";
+for ($i = 0; $i < 5; $i++) { $t = new P($i); }
+echo roots(), "\n";
+unset($t, $keep, $b);
+echo roots(), "\n";
+
+// cycles made in constructors, collected in buffer order
+for ($i = 0; $i < 4; $i++) { $x = new D2($i); $x->o = $x; }
+unset($x);
+echo "\n", gc_collect_cycles(), "\n";
+$p = new D2(10); $q = new D2(11); $p->o = $q; $q->o = $p;
+$r = new D2(12);
+unset($p, $q);
+echo roots(), " ", gc_collect_cycles(), "\n";
+unset($r);
+echo "\n";
+
+// threshold runs with many constructed cyclic objects
+gc_disable();
+$d = new P(1); echo roots(), "\n";
+gc_enable();
+$e = new P(2); echo roots(), "\n";
+$w = WeakReference::create($e);
+$e = null; var_dump($w->get());
+echo roots(), " ", gc_collect_cycles(), "\n";
+class D { public $o; public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "d{$this->n} "; } }
+function st() { $s = gc_status(); return $s['roots'] . '/' . $s['buffer_size']; }
+function mk() { $a = [1]; $b = &$a; return [$a, &$b]; }
+
+$o = null;
+for ($i = 0; $i < 3; $i++) { $o = new P($i); echo st(), ' '; }
+echo "\n";
+// array roots between constructions
+$arrs = [];
+for ($i = 0; $i < 3; $i++) {
+    $a = [$i]; $r = &$a; $arrs[] = &$r; unset($r, $a);
+    $o = new P($i);
+    echo st(), ' ';
+}
+echo "\n";
+// arrays freed while buffered, then constructed objects
+$t = []; for ($i = 0; $i < 4; $i++) { $x = [$i]; $y = &$x; $t[] = $x; unset($y, $x); }
+echo st(), ' ';
+$t = null;
+echo st(), ' ';
+$o = new P(1); echo st(), ' ';
+$o2 = new P(2); echo st(), ' ';
+$o = $o2 = null; echo st(), "\n";
+// keep several, free in other orders
+$k = [];
+for ($i = 0; $i < 6; $i++) { $k[$i] = new D($i); }
+echo st(), ' ';
+unset($k[2], $k[0]); echo st(), ' ';
+$k[] = new D(6); $k[] = new D(7); echo st(), ' ';
+$k[5]->o = $k[6]; $k[6]->o = $k[5];
+$k = null; echo st(), ' ', gc_collect_cycles(), ' ', st(), "\n";
+"#####), r#####"1
+2
+1
+6
+7
+0
+
+d1 d0 d2 d3 4
+3 d10 d11 2
+d12 
+1
+2
+NULL
+2 0
+1/16384 1/16384 1/16384 
+2/16384 3/16384 4/16384 
+8/16384 4/16384 4/16384 5/16384 3/16384
+9/16384 d2 d0 7/16384 9/16384 d1 d3 d4 d7 5/16384 d6 d5 2 0/16384
+"#####);
+}
