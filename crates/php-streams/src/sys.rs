@@ -220,8 +220,9 @@ pub fn set_blocking(fd: RawFd, blocking: bool) -> io::Result<bool> {
 /// `access(path, mode)`. A short path is made NUL-terminated on the stack
 /// (`file_exists()` and the `is_*()` checks call this for every file).
 pub fn access(path: &[u8], mode: i32) -> io::Result<()> {
-    #[cfg(not(feature = "zts"))]
-    if path.len() < 256 {
+    // On the stack when short: as `cpath` gives it unless a relative path
+    // is resolved against the thread's working directory (`zts`).
+    if path.len() < 256 && (cfg!(not(feature = "zts")) || path.first() == Some(&b'/')) {
         let mut buf = [0u8; 256];
         buf[..path.len()].copy_from_slice(path);
         if path.contains(&0) {
