@@ -1513,7 +1513,21 @@ mod tests {
                 called: None,
                 func: Some(b.clone()),
             };
-            let Ok(theirs) = (b.handler)(&mut vm, &mut a) else {
+            // As `ZEND_FRAMELESS_ICALL_*`'s fallback runs it, bare: the
+            // quick result is the frameless form, and `min`/`max` of two
+            // arguments differ from a framed call on ties and NaN.
+            let saved = std::mem::replace(
+                &mut vm.zend_bare_icall,
+                (
+                    std::rc::Rc::as_ptr(&b),
+                    vm.frames.len(),
+                    a.values.as_ptr(),
+                    a.values.len(),
+                ),
+            );
+            let theirs = (b.handler)(&mut vm, &mut a);
+            vm.zend_bare_icall = saved;
+            let Ok(theirs) = theirs else {
                 panic!("{name} {args:?} threw");
             };
             assert_eq!(show(&quick), show(&theirs), "{name} {args:?}");
