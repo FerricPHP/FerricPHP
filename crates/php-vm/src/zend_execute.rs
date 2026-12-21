@@ -6229,6 +6229,7 @@ const SP_FUNC_ARG: u8 = 3;
 /// an array. (A slot of the class's static table, which lives for the
 /// request.)
 #[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // run-time cache slots are 8-byte words
 unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
@@ -6236,6 +6237,23 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
 ) -> Body {
     // SAFETY: the op's operands and result slot; the frame's pending call.
     unsafe {
+        // `CACHED_PTR(cache_slot + 1)` of a `_W` fetch: the slot of an
+        // untyped property without set-visibility, which needs no check
+        // (its class named by a literal, `self` or `parent`; the cache is
+        // the request's, the class keeps the cell for the request).
+        let cacheable = TYPE == SP_W && static_prop_cacheable(opline);
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(((*opline).extended_value & !7) as usize)
+            .cast::<usize>();
+        if cacheable && *cache != 0 {
+            ptr::write(
+                ex_var(ex, (*opline).result),
+                Value::indirect(*cache.add(1) as *mut Value),
+            );
+            return next(opline);
+        }
         (*ex).opline = opline.cast();
         let by_ref = TYPE != SP_FUNC_ARG || func_arg_by_ref(ex);
         let name = static_prop_name(vm, ex, opline)?;
@@ -6266,6 +6284,14 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
             }
             if TYPE == SP_W && (*opline).extended_value & 2 != 0 {
                 vm.static_dim_write_check(&cell)?;
+            }
+            if cacheable
+                && fl & crate::func::flags::SET_MASK == 0
+                && !cls.is_trait()
+                && !crate::typed_refs::is_typed_static(&cell)
+            {
+                *cache = 1;
+                *cache.add(1) = cell.as_ptr() as usize;
             }
             Ok(Value::indirect(cell.as_ptr()))
         })();

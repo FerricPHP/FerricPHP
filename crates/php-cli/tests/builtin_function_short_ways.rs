@@ -6666,3 +6666,66 @@ ba,dc
 "#####
     );
 }
+
+#[test]
+fn static_property_writes_repeated_through_one_site_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class A {
+    public static $cache = [];
+    protected static $p = [];
+    private static $priv = 0;
+    public static int $typed = 0;
+    public static array $tarr = [];
+    public static ?array $nul = null;
+    public private(set) static array $ro = [];
+    static function add($k, $v) { self::$cache[$k] = $v; static::$p[] = $k; self::$priv++; return self::$priv; }
+    static function addRo($k) { self::$ro[$k] = 1; }
+    static function ref() { $r = &self::$cache; $r['viaref'] = 1; }
+}
+class B extends A {
+    static function addP($k) { parent::$p[$k] = 1; self::$p[] = 'b'; return count(parent::$p); }
+}
+trait T { public static $ts = []; static function tadd($k) { self::$ts[] = $k; return count(self::$ts); } }
+class C { use T; }
+for ($i = 0; $i < 4; $i++) { echo A::add("k$i", $i), ' '; }
+echo "\n", json_encode(A::$cache), "\n";
+for ($i = 0; $i < 3; $i++) { echo B::addP("x$i"), ' '; }
+echo "\n";
+for ($i = 0; $i < 3; $i++) { A::$tarr[] = $i; A::$tarr['k'] = 'v'; }
+echo json_encode(A::$tarr), "\n";
+for ($i = 0; $i < 2; $i++) { try { A::$typed[] = 1; } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+for ($i = 0; $i < 2; $i++) { A::$nul[] = $i; }
+echo json_encode(A::$nul), "\n";
+for ($i = 0; $i < 2; $i++) { A::addRo("r$i"); }
+echo json_encode(A::$ro), "\n";
+for ($i = 0; $i < 2; $i++) { try { A::$ro['out'] = 1; } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+for ($i = 0; $i < 2; $i++) { try { A::$priv++; } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+A::ref(); A::ref(); echo json_encode(A::$cache), "\n";
+for ($i = 0; $i < 3; $i++) { echo C::tadd($i), ' '; }
+echo "\n";
+function byref(&$x) { $x[] = 'byref'; }
+for ($i = 0; $i < 2; $i++) { byref(A::$cache); }
+echo count(A::$cache), "\n";
+for ($i = 0; $i < 2; $i++) { unset(A::$cache['k0']); }
+echo count(A::$cache), "\n";
+"#####),
+        r#####"1 2 3 4 
+{"k0":0,"k1":1,"k2":2,"k3":3}
+6 8 10 
+{"0":0,"k":"v","1":1,"2":2}
+Error: Cannot use a scalar value as an array
+Error: Cannot use a scalar value as an array
+[0,1]
+{"r0":1,"r1":1}
+Error: Cannot indirectly modify private(set) property A::$ro from global scope
+Error: Cannot indirectly modify private(set) property A::$ro from global scope
+Error: Cannot access private property A::$priv
+Error: Cannot access private property A::$priv
+{"k0":0,"k1":1,"k2":2,"k3":3,"viaref":1}
+1 2 3 
+7
+6
+"#####
+    );
+}

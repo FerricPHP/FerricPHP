@@ -1116,6 +1116,11 @@ pub(crate) fn static_prop_is_typed(cell: &Rc<RefCell<Value>>) -> bool {
     static_info(cell).is_some()
 }
 
+/// Whether the static property cell is typed (has a [`StaticInfo`]).
+pub(crate) fn is_typed_static(cell: &Rc<RefCell<Value>>) -> bool {
+    static_info(cell).is_some()
+}
+
 fn static_info(cell: &Rc<RefCell<Value>>) -> Option<Rc<StaticInfo>> {
     let key = cell_key(cell);
     STATIC_INFO.with(|m| {
