@@ -587,6 +587,19 @@ mod tests {
             assert_eq!(urldecode(input.as_bytes()), plus.as_bytes(), "{input}");
             assert_eq!(rawurldecode(input.as_bytes()), raw.as_bytes(), "{input}");
         }
+        // CVE-2026-7258 (GHSA-m8rr-4c36-8gq4): a byte >= 0x80 after `%` is
+        // no hex digit and is kept as it is, never looked up in a table.
+        for (input, plus, raw) in [
+            (&b"%\x80"[..], &b"%\x80"[..], &b"%\x80"[..]),
+            (b"%\x80\x80", b"%\x80\x80", b"%\x80\x80"),
+            (b"%\xff1", b"%\xff1", b"%\xff1"),
+            (b"%1\xff", b"%1\xff", b"%1\xff"),
+            (b"%\xc3\xa9", b"%\xc3\xa9", b"%\xc3\xa9"),
+            (b"a%\x80+", b"a%\x80 ", b"a%\x80+"),
+        ] {
+            assert_eq!(urldecode(input), plus, "{input:?}");
+            assert_eq!(rawurldecode(input), raw, "{input:?}");
+        }
     }
 
     /// `php_url_encode()`'s byte-at-a-time loop.
