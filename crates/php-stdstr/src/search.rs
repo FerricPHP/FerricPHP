@@ -637,24 +637,28 @@ fn strcspn_raw(s: &[u8], chars: &[u8]) -> usize {
 
 /// `php_strspn_strcspn_common()`: the length of the prefix of `s` whose
 /// bytes are all in `chars` (`must_match`, `strspn`) or all not in it
-/// (`strcspn`). One character is compared directly; more are looked up in
-/// a table of the 256 byte values set from `chars` first, as php-src does.
-/// Testing each byte with `chars.contains()` called `memchr` once per byte
-/// of `s`.
+/// (`strcspn`). One character is compared directly (a `strcspn` over 16
+/// bytes or more that does not stop at once searched with `memchr`); more
+/// are looked up in a table of the 256 byte values set from `chars` first,
+/// one byte each, as php-src does. Testing each byte with
+/// `chars.contains()` called `memchr` once per byte of `s`.
 #[inline]
 fn span(s: &[u8], chars: &[u8], must_match: bool) -> usize {
     if let [c] = *chars {
+        if !must_match && s.len() >= 16 && s[0] != c {
+            return find_byte(s, c).unwrap_or(s.len());
+        }
         return s
             .iter()
             .position(|&b| (b == c) != must_match)
             .unwrap_or(s.len());
     }
-    let mut table = [0u64; 4];
+    let mut table = [false; 256];
     for &c in chars {
-        table[usize::from(c >> 6)] |= 1 << (c & 63);
+        table[usize::from(c)] = true;
     }
     s.iter()
-        .position(|&b| ((table[usize::from(b >> 6)] >> (b & 63)) & 1 != 0) != must_match)
+        .position(|&b| table[usize::from(b)] != must_match)
         .unwrap_or(s.len())
 }
 
