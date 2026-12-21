@@ -7259,3 +7259,105 @@ v(): Argument #2 must be of type int, float given, called in Standard input code
 "#####
     );
 }
+
+#[test]
+fn nested_dim_assign_of_reference_values_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+class D { function __destruct() { echo "D gone\n"; } }
+function t() {
+    $a = ['g' => [1, 2]]; $x = 'g';
+    foreach ([5, "s", 1.5, true, new stdClass] as $val) { $v = $val; $r = &$v; $a[$x][] = $v; $a[$x]['k'] = $v; $a[$x][0] = $v; unset($r); }
+    var_dump($a);
+    $n = null; $rn = &$n; $b = []; $b[$x]['k'] = $n; var_dump($b);
+    $c = ['g' => []]; $rc = &$c; $c[$x]['self'] = $rc; var_dump($c);
+    $e = ['g' => ['k' => 1]]; $re = &$e['g']['k']; $v = 7; $rv = &$v; $e[$x]['k'] = $v; var_dump($e, $re);
+    $o = ['g' => ['k' => new D]]; $s = "str"; $rs = &$s; $o[$x]['k'] = $s; echo "after\n"; var_dump($o);
+    $p = [[0, 0]]; $i = 0; $j = 1; $q = 3; $rq = &$q; $p[$i][$j] = $q; $q = 4; var_dump($p);
+    $f = false; $rf = &$f; $h = ['g' => []]; $h[$x][1] = $f; var_dump($h);
+}
+t();
+class P { public $d = ['g' => []]; function s($g, $k, &$v) { $this->d[$g][$k] = $v; } }
+$pp = new P; $z = 9; $pp->s('g', 'a', $z); $z = 10; var_dump($pp->d);
+"#####),
+        r#####"array(1) {
+  ["g"]=>
+  array(8) {
+    [0]=>
+    object(stdClass)#1 (0) {
+    }
+    [1]=>
+    int(2)
+    [2]=>
+    int(5)
+    ["k"]=>
+    object(stdClass)#1 (0) {
+    }
+    [3]=>
+    string(1) "s"
+    [4]=>
+    float(1.5)
+    [5]=>
+    bool(true)
+    [6]=>
+    object(stdClass)#1 (0) {
+    }
+  }
+}
+array(1) {
+  ["g"]=>
+  array(1) {
+    ["k"]=>
+    NULL
+  }
+}
+array(1) {
+  ["g"]=>
+  array(1) {
+    ["self"]=>
+    *RECURSION*
+  }
+}
+array(1) {
+  ["g"]=>
+  array(1) {
+    ["k"]=>
+    &int(7)
+  }
+}
+int(7)
+D gone
+after
+array(1) {
+  ["g"]=>
+  array(1) {
+    ["k"]=>
+    string(3) "str"
+  }
+}
+array(1) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(0)
+    [1]=>
+    int(3)
+  }
+}
+array(1) {
+  ["g"]=>
+  array(1) {
+    [1]=>
+    bool(false)
+  }
+}
+array(1) {
+  ["g"]=>
+  array(1) {
+    ["a"]=>
+    int(9)
+  }
+}
+"#####
+    );
+}

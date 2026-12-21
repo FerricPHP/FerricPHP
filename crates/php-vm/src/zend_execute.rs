@@ -21484,7 +21484,17 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
             if let Some(container) = container {
                 let c = zval_deref(container);
                 let data_op = opline.add(1);
-                let vp = operand::<T3>(ex, data_op, (*data_op).op1);
+                let mut vp = operand::<T3>(ex, data_op, (*data_op).op1);
+                // A variable holding a reference gives what it refers to
+                // (`ZVAL_DEREF` of the `OP_DATA` CV), unless that is null,
+                // false or an array: those can be the container itself, read
+                // only once it is fetched for writing (`WOp::AssignDeref`).
+                if T3 == IS_CV && (*vp).ty() == ty::REFERENCE {
+                    let inner = zval_deref(vp);
+                    if !matches!((*inner).ty(), ty::NULL | ty::FALSE | ty::ARRAY) {
+                        vp = inner;
+                    }
+                }
                 let ct = (*c).ty();
                 let can_autoviv = ct == ty::NULL && (*container).ty() == ty::NULL;
                 if (ct == ty::ARRAY || can_autoviv)
