@@ -6656,3 +6656,49 @@ end
 dh1 "#####
     );
 }
+
+#[test]
+fn string_callables_resolve_like_php_when_reused_and_declared_later() {
+    assert_eq!(
+        run(r#####"<?php
+$names = ['strtoupper', 'StrToLower', '\strrev', 'mine', 'Mine', '\MINE', 'later'];
+function mine($x) { return "mine($x)"; }
+foreach ([1, 2] as $round) {
+    foreach ($names as $n) {
+        if (is_callable($n)) {
+            echo $n, ' => ', call_user_func($n, 'AbC'), "\n";
+        } else {
+            echo $n, " not callable\n";
+            try { call_user_func($n, 1); } catch (TypeError $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+        }
+    }
+    if ($round == 1) { eval('function later($x) { return "later($x)"; }'); }
+}
+$cb = 'mine';
+for ($i = 0; $i < 3; $i++) { echo call_user_func_array($cb, [$i]), ' '; }
+echo "\n";
+$f = fn($x) => "arrow($x)";
+echo call_user_func($f, 5), "\n";
+echo implode(',', array_map('strrev', ['ab', 'cd'])), "\n";
+"#####),
+        r#####"strtoupper => ABC
+StrToLower => abc
+\strrev => CbA
+mine => mine(AbC)
+Mine => mine(AbC)
+\MINE => mine(AbC)
+later not callable
+TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "later" not found or invalid function name
+strtoupper => ABC
+StrToLower => abc
+\strrev => CbA
+mine => mine(AbC)
+Mine => mine(AbC)
+\MINE => mine(AbC)
+later => later(AbC)
+mine(0) mine(1) mine(2) 
+arrow(5)
+ba,dc
+"#####
+    );
+}
