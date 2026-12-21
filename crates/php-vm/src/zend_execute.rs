@@ -20915,7 +20915,12 @@ impl<const T2: u8> OpBody for AssignOpConcat<T2> {
             if (*opline).result_type == IS_UNUSED {
                 let var = ex_var(ex, (*opline).op1);
                 let b = operand::<T2>(ex, opline, (*opline).op2);
-                if (*var).ty() == ty::STRING && (*b).ty() == ty::STRING {
+                // (`$s .= $s`, the operand the variable itself, is the full
+                // handler's: no `&mut` beside a `&` of the same slot.)
+                if (*var).ty() == ty::STRING
+                    && (*b).ty() == ty::STRING
+                    && (T2 != IS_CV || !ptr::eq(var, b))
+                {
                     (*ex).opline = opline.cast();
                     let r = ops::concat_assign(&mut *var, &*b, vm);
                     // `FREE_OP2()`: a string's release runs nothing.
