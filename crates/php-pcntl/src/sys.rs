@@ -373,7 +373,45 @@ pub enum Disposition {
     Queue { restart: bool },
 }
 
-/// `sigaction(2)` as `php_signal4()` + `zend_sigaction()` configure it.
+/// A signal's complete action as `sigaction(2)` reported it, to be put
+/// back later (`struct sigaction` in `PCNTL_G(original_handlers)`).
+#[derive(Clone, Copy)]
+pub struct SavedAction(libc::sigaction);
+
+impl std::fmt::Debug for SavedAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedAction")
+            .field("handler", &self.0.sa_sigaction)
+            .field("flags", &self.0.sa_flags)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SavedAction {
+    /// The current action of `signo`, or `None` if `sigaction` fails.
+    pub fn current(signo: c_int) -> Option<Self> {
+        // SAFETY: sigaction is plain old data; all-zero is valid, and a
+        // null new action only reads the current one.
+        unsafe {
+            let mut cur: libc::sigaction = std::mem::zeroed();
+            (libc::sigaction(signo, std::ptr::null(), &raw mut cur) == 0).then_some(Self(cur))
+        }
+    }
+
+    /// Installs the saved action again (errors are ignored, as in C).
+    pub fn restore(&self, signo: c_int) {
+        // SAFETY: `self.0` was filled in by sigaction(2).
+        unsafe { libc::sigaction(signo, &raw const self.0, std::ptr::null_mut()) };
+    }
+
+    /// The saved handler address (`SIG_DFL`, `SIG_IGN` or a function).
+    #[cfg(test)]
+    pub fn handler(&self) -> libc::sighandler_t {
+        self.0.sa_sigaction
+    }
+}
+
+/// `sigaction(2)` as `php_signal4()` configures it.
 pub fn install(signo: c_int, disposition: Disposition) -> Result<(), i32> {
     // SAFETY: sigaction is plain old data; all-zero is valid.
     let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
