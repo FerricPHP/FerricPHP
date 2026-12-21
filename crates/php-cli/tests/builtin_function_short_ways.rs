@@ -6997,3 +6997,60 @@ foreach ($cases as [$re, $s]) foreach ([0, PREG_OFFSET_CAPTURE, PREG_UNMATCHED_A
 "#####
     );
 }
+
+#[test]
+fn concat_of_temporary_strings_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f($x){ return $x; }
+$s = str_repeat("ab", 20);
+$t = f($s) . "-x";            // tmp shared with $s: must not change $s
+echo $s, "\n", $t, "\n";
+$u = (str_repeat("q", 30) . "1") . "2" . f("3") . "é";
+echo $u, " ", strlen($u), "\n";
+$h = ['k'.str_repeat('z',20) => 1]; $k = 'k'.str_repeat('z',20);
+$m = ($k . '') ; echo isset($h[$m]) ? "y":"n", "\n";
+$a = []; for ($i=0;$i<5;$i++) { $a[] = (str_repeat('w',17) . $i) . '!'; } echo implode(',', $a), "\n";
+echo preg_match("//u", str_repeat("é",10) . "\xff") ? "v":"i", preg_match("//u", str_repeat("é",10) . "x") ? "v":"i", "\n";
+$x = str_repeat('a', 20); $y = ($x . 'b') . $x; echo $y, "\n";
+"#####),
+        r#####"abababababababababababababababababababab
+abababababababababababababababababababab-x
+qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq123é 35
+y
+wwwwwwwwwwwwwwwww0!,wwwwwwwwwwwwwwwww1!,wwwwwwwwwwwwwwwww2!,wwwwwwwwwwwwwwwww3!,wwwwwwwwwwwwwwwww4!
+iv
+aaaaaaaaaaaaaaaaaaaabaaaaaaaaaaaaaaaaaaaa
+"#####
+    );
+}
+
+#[test]
+fn string_callables_by_many_names_and_spellings_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+for ($i = 0; $i < 90; $i++) eval("function cb_$i(\$x) { return \$x + $i; }");
+$t = 0;
+for ($r = 0; $r < 3; $r++) for ($i = 0; $i < 90; $i++) { $n = "cb_" . $i; $t += call_user_func($n, 1); }
+echo $t, "\n";
+function ab($x) { return "ab:$x"; }
+$names = ['ab', 'AB', '\ab', 'strlen', 'StrLen', str_repeat('a', 1) . 'b'];
+foreach ($names as $n) echo call_user_func($n, 'xyz'), "\n";
+$s = implode('', ['str', 'to', 'upper']); $u = 'strtoupper';
+echo call_user_func($s, 'a'), call_user_func($u, 'b'), call_user_func(strrev('reppuotrts'), 'c'), "\n";
+try { call_user_func('cb_' . 999, 1); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(call_user_func_array('max', [3, 9, 2]));
+"#####),
+        r#####"12285
+ab:xyz
+ab:xyz
+ab:xyz
+3
+3
+ab:xyz
+ABC
+TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "cb_999" not found or invalid function name
+int(9)
+"#####
+    );
+}

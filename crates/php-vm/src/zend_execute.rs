@@ -7883,8 +7883,7 @@ unsafe fn push_fast_user_call(
 }
 
 /// One entry of [`Vm::callable_cache`]: the callee a string callable
-/// named, kept with a handle on the name (so its address is not reused)
-/// and the function table's version it was found under (a change to the
+/// named, kept with the name and the function table's version it was found under (a change to the
 /// table makes every entry stale).
 #[derive(Default)]
 pub(crate) struct CallableByName {
@@ -7903,10 +7902,15 @@ pub(crate) struct CallableByName {
 #[inline]
 unsafe fn callable_by_name(vm: &mut Vm, s: &ZStr) -> Option<(bool, *const u8)> {
     let version = crate::func::func_table_version();
-    // Only spreads the entries: a hit is the same string (`ptr_eq`).
-    let i = (s.as_bytes().as_ptr() as usize >> 4) & (vm.callable_cache.len() - 1);
+    // By the name's hash, which a block keeps once computed: the same name
+    // held in two blocks (or in the word) meets the same entry, and a hit
+    // is the same bytes.
+    #[allow(clippy::cast_possible_truncation)] // the low bits pick the entry
+    let i = s.hash_value() as usize & (vm.callable_cache.len() - 1);
     let e = &vm.callable_cache[i];
-    if e.version == version && e.name.as_ref().is_some_and(|n| ZStr::ptr_eq(n, s)) {
+    if e.version == version
+        && e.name.as_ref().is_some_and(|n| ZStr::ptr_eq(n, s) || n.as_bytes() == s.as_bytes())
+    {
         return Some((e.user, e.target as *const u8));
     }
     // SAFETY: the caller's.
