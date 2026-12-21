@@ -13,7 +13,8 @@ use php_vm::Vm;
 
 use crate::convert::{
     match_all_named_table, match_all_plain, match_all_plain_table, named_subpats_table,
-    split_spans_to_zarray, to_zarray, unnamed_subpats, unnamed_subpats_table,
+    named_subpats_table_with, split_spans_to_zarray, to_zarray, unnamed_subpats,
+    unnamed_subpats_table,
 };
 use crate::memory;
 use crate::state;
@@ -394,24 +395,19 @@ fn in_place_first_with(
         return None;
     }
     let utf = re.is_utf();
-    if re.name_count() == 0 {
-        let matches = spans.matches().next().map_or_else(HashTable::new, |m| {
-            unnamed_subpats_table(m, re.capture_count() + 1, flags, utf)
-        });
-        return Some(InPlace {
-            matches,
-            result: res,
-            last_error: spans.last_error(),
-            valid_utf8: spans.subject_valid_utf8(),
-        });
-    }
-    let out = spans.into_outcome();
-    let arr = out.matches.map(|m| to_zarray(m, utf))?;
+    let num_subpats = re.capture_count() + 1;
+    let matches = spans.matches().next().map_or_else(HashTable::new, |m| {
+        if re.name_count() == 0 {
+            unnamed_subpats_table(m, num_subpats, flags, utf)
+        } else {
+            named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
+        }
+    });
     Some(InPlace {
-        matches: arr.table().clone(),
+        matches,
         result: res,
-        last_error: out.last_error,
-        valid_utf8: out.subject_valid_utf8,
+        last_error: spans.last_error(),
+        valid_utf8: spans.subject_valid_utf8(),
     })
 }
 
