@@ -9,7 +9,6 @@
 
 use php_runtime::Owned;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use php_ext_streams::bridge;
@@ -23,11 +22,20 @@ use php_vm::Vm;
 use crate::util::{bytes, executed};
 
 thread_local! {
-    static ORIG: RefCell<HashMap<&'static str, NativeFn>> = RefCell::new(HashMap::new());
+    // A few dozen names, looked up on every intercepted call: by the
+    // literal's address first, then its bytes (no hashing).
+    static ORIG: RefCell<Vec<(&'static str, NativeFn)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn orig(name: &'static str, vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match ORIG.with(|o| o.borrow().get(name).copied()) {
+    let found = ORIG.with(|o| {
+        let o = o.borrow();
+        o.iter()
+            .find(|(n, _)| std::ptr::eq(n.as_ptr(), name.as_ptr()) && n.len() == name.len())
+            .or_else(|| o.iter().find(|(n, _)| *n == name))
+            .map(|&(_, f)| f)
+    });
+    match found {
         Some(f) => f(vm, a),
         None => Ok(Value::Bool(false)),
     }
@@ -38,7 +46,13 @@ fn wrap(vm: &mut Vm, name: &'static str, handler: NativeFn) {
     let Some(b) = vm.native_function(name) else {
         return;
     };
-    ORIG.with(|o| o.borrow_mut().insert(name, b.handler));
+    ORIG.with(|o| {
+        let mut o = o.borrow_mut();
+        match o.iter_mut().find(|(n, _)| *n == name) {
+            Some(e) => e.1 = b.handler,
+            None => o.push((name, b.handler)),
+        }
+    });
     let mut nb = (*b).clone();
     nb.handler = handler;
     vm.functions
