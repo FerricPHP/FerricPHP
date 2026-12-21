@@ -7105,3 +7105,121 @@ foreach ($subs as $s) foreach ($sets as $c) {
 "#####
     );
 }
+
+#[test]
+fn typed_parameters_with_defaults_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class A {} class B extends A {}
+function f(int $a = 1, float $b = 2, ?string $c = null, bool $d = false, A $e = null, iterable $g = [], int|string $h = 5, true $t = true, object $o = new B) {
+    var_dump($a, $b, $c, $d, $e, $g, $h, $t, get_class($o));
+}
+f(); f("7", 3, 4, 1, new B, [1], "x", true, new A);
+f(2.0, "1e1", 5.5);
+function g(float $x = 1, string ...$rest) { var_dump($x, $rest); }
+g(); g(1, 2, 3.5, "z");
+class C { function m(self $s = null, int $n = PHP_INT_SIZE) { var_dump($s === null, $n); } }
+(new C)->m(); (new C)->m(new C, "12");
+foreach ([fn() => f("abc"), fn() => f(1, []), fn() => g(1, []), fn() => (new C)->m(new A), fn() => f(1, 2, 3, 4, new stdClass)] as $k => $fn) {
+    try { $fn(); } catch (TypeError $e) { echo $k, ": ", $e->getMessage(), "\n"; }
+}
+function h(int &$r = 3) { var_dump($r); $r = "9"; }
+h(); $v = "4"; h($v); var_dump($v);
+"#####),
+        r#####"
+Deprecated: f(): Implicitly marking parameter $e as nullable is deprecated, the explicit nullable type must be used instead in Standard input code on line 3
+
+Deprecated: C::m(): Implicitly marking parameter $s as nullable is deprecated, the explicit nullable type must be used instead in Standard input code on line 10
+int(1)
+float(2)
+NULL
+bool(false)
+NULL
+array(0) {
+}
+int(5)
+bool(true)
+string(1) "B"
+int(7)
+float(3)
+string(1) "4"
+bool(true)
+object(B)#1 (0) {
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+string(1) "x"
+bool(true)
+string(1) "A"
+int(2)
+float(10)
+string(3) "5.5"
+bool(false)
+NULL
+array(0) {
+}
+int(5)
+bool(true)
+string(1) "B"
+float(1)
+array(0) {
+}
+float(1)
+array(3) {
+  [0]=>
+  string(1) "2"
+  [1]=>
+  string(3) "3.5"
+  [2]=>
+  string(1) "z"
+}
+bool(true)
+int(8)
+bool(false)
+int(12)
+0: f(): Argument #1 ($a) must be of type int, string given, called in Standard input code on line 12
+1: f(): Argument #2 ($b) must be of type float, array given, called in Standard input code on line 12
+2: g(): Argument #2 must be of type string, array given, called in Standard input code on line 12
+3: C::m(): Argument #1 ($s) must be of type ?C, A given, called in Standard input code on line 12
+4: f(): Argument #5 ($e) must be of type ?A, stdClass given, called in Standard input code on line 12
+int(3)
+int(4)
+string(1) "9"
+"#####
+    );
+}
+
+#[test]
+fn typed_parameters_in_strict_mode_match_php() {
+    assert_eq!(
+        run(r#####"<?php declare(strict_types=1);
+function f(int $a = 1, float $b = 2, ?string $c = null) { var_dump($a, $b, $c); }
+f(); f(3, 4); f(3, 4.5, "s");
+try { f("3"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { f(1, "4"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+function v(int ...$x) { var_dump($x); }
+v(1, 2); try { v(1, 2.5); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"int(1)
+float(2)
+NULL
+int(3)
+float(4)
+NULL
+int(3)
+float(4.5)
+string(1) "s"
+f(): Argument #1 ($a) must be of type int, string given, called in Standard input code on line 4
+f(): Argument #2 ($b) must be of type float, string given, called in Standard input code on line 5
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+v(): Argument #2 must be of type int, float given, called in Standard input code on line 7
+"#####
+    );
+}

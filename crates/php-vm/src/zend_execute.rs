@@ -284,6 +284,7 @@ pub unsafe fn frame_user_this(mut ex: *mut ExecuteData) -> Option<php_runtime::O
 /// The `MAY_BE_*` mask of a declared type (`ZEND_TYPE_FULL_MASK`'s type
 /// bits): what `ZEND_RECV` tests before the slow check. A class type adds
 /// no bit (its objects take the slow check).
+#[inline]
 fn may_be_mask(ty: &crate::types::TypeDecl) -> u32 {
     use crate::types::mask as m;
     if ty.is_mixed() {
@@ -18789,8 +18790,15 @@ unsafe fn zend_recv_init_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *con
         }
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
         if oa.has_type_hints {
-            (*ex).opline = opline.cast();
-            verify_recv_arg_type(vm, ex, arg_num, param)?;
+            // `ZEND_TYPE_CONTAINS_CODE` first, as `zend_verify_recv_arg_type`.
+            let passes = oa
+                .arg_info
+                .get(arg_num as usize - 1)
+                .is_some_and(|p| p.ty.as_ref().is_none_or(|t| may_be_mask(t) >> (*param).ty() & 1 != 0));
+            if !passes {
+                (*ex).opline = opline.cast();
+                verify_recv_arg_type(vm, ex, arg_num, param)?;
+            }
         }
         next(opline)
     }
@@ -18888,6 +18896,11 @@ unsafe fn verify_recv_arg_type(
         let Some(ty) = &p.ty else {
             return Ok(());
         };
+        // `ZEND_TYPE_CONTAINS_CODE`: a value of a type the declaration
+        // names passes as it is.
+        if may_be_mask(ty) >> (*param).ty() & 1 != 0 {
+            return Ok(());
+        }
         let scope = oa
             .scope_lc
             .as_ref()
@@ -18909,11 +18922,12 @@ unsafe fn verify_recv_arg_type(
         };
         let mut v = ptr::replace(param, Value::UNDEF);
         let ok = vm.verify_type(ty, &mut v, &ctx);
+        if !matches!(ok, Ok(false)) {
+            ptr::write(param, v);
+            return ok.map(|_| ());
+        }
         let given = crate::typecheck::given_type(&v);
         ptr::write(param, v);
-        if ok? {
-            return Ok(());
-        }
         let tyname = ty.display(
             scope.as_ref().map(|s| &s.name),
             scope.as_ref().and_then(|s| s.parent_name()),
