@@ -3211,7 +3211,9 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
                                 zval_long(cur, n);
                                 return Ok(Value::Int(n));
                             }
-                        } else if let Some(r) = assign_op_same_type(vm, ex, opline, cur, &raw const rhs) {
+                        } else if let Some(r) =
+                            assign_op_same_type(vm, ex, opline, cur, &raw const rhs)
+                        {
                             return r;
                         }
                     } else if concat {
@@ -20900,50 +20902,6 @@ impl<const T1: u8, const T2: u8> OpBody for AssignOp<T1, T2> {
         unsafe { zend_assign_op_handler::<T1, T2>(vm, ex, opline) }
     }
 }
-/// `ZEND_ASSIGN_OP` of a compiled variable, inline: `+=`, `-=` of two
-/// ints that do not overflow or of two floats, the result unused; anything
-/// else [`AssignOp`] (`add_function_fast`'s first branches).
-struct AssignOpFast<const T2: u8>;
-impl<const T2: u8> OpBody for AssignOpFast<T2> {
-    #[inline(always)]
-    unsafe fn body(_: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the trait's contract: the op's operands.
-        unsafe {
-            if (*opline).result_type == IS_UNUSED {
-                let var = ex_var(ex, (*opline).op1);
-                let b = operand::<T2>(ex, opline, (*opline).op2);
-                // The binary opcode, a byte.
-                #[allow(clippy::cast_possible_truncation)]
-                let opc = (*opline).extended_value as u8;
-                let (ta, tb) = ((*var).ty(), (*b).ty());
-                if ta == ty::LONG && tb == ty::LONG {
-                    let (x, y) = (ptr::read(var.cast::<i64>()), ptr::read(b.cast::<i64>()));
-                    let r = match opc {
-                        op::ADD => x.checked_add(y),
-                        op::SUB => x.checked_sub(y),
-                        _ => None,
-                    };
-                    if let Some(r) = r {
-                        ptr::write(var.cast::<i64>(), r);
-                        return next(opline);
-                    }
-                } else if ta == ty::DOUBLE && tb == ty::DOUBLE {
-                    let (x, y) = (ptr::read(var.cast::<f64>()), ptr::read(b.cast::<f64>()));
-                    let r = match opc {
-                        op::ADD => Some(x + y),
-                        op::SUB => Some(x - y),
-                        _ => None,
-                    };
-                    if let Some(r) = r {
-                        ptr::write(var.cast::<f64>(), r);
-                        return next(opline);
-                    }
-                }
-            }
-            Ok(Flow::Tail(tc_cold::<AssignOp<IS_CV, T2>> as Handler))
-        }
-    }
-}
 /// `ZEND_ASSIGN_OP` `.=` of a compiled variable, inline: a string with a
 /// string appended (`concat_function` with `result == op1`, in place when
 /// the string is the variable's own), the result unused; anything else
@@ -21103,14 +21061,6 @@ unsafe fn assign_dim_fast<const T1: u8, const T2: u8, const T3: u8>(
                                     );
                                 }
                                 let t = (*c).as_array_mut().unwrap();
-                                if (*d).ty() == ty::LONG
-                                    && t.overwrite_packed_scalar(ptr::read(d.cast::<i64>()), &*vp)
-                                {
-                                    if T3 == IS_TMP_VAR {
-                                        ptr::write(vp, Value::UNDEF);
-                                    }
-                                    return Ok(Flow::Next(opline.add(2)));
-                                }
                                 let v = if T3 == IS_TMP_VAR {
                                     ptr::replace(vp, Value::UNDEF)
                                 } else {
@@ -21357,7 +21307,9 @@ unsafe fn dyn_slot_for_write(
     unsafe {
         let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
         drop(d.dynamic.try_borrow_mut().ok()?);
-        let table = (*d.dynamic.as_ptr()).as_deref_mut()?;
+        // `zend_std_get_property_ptr_ptr`: a table shared with an array
+        // (`GC_REFCOUNT(zobj->properties) > 1`) separated first.
+        let table = (*d.dynamic.as_ptr()).as_mut()?.make_mut();
         if let Ok(pos) = u32::try_from(dyn_decode(word)) {
             if let Some(slot) = table.entry_at_str_mut(pos, name) {
                 return Some(std::ptr::from_mut(slot).cast::<Value>());
@@ -25211,20 +25163,8 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 arr!(AddArrayElement)
             }
         }
-        // `+=`/`-=` try [`AssignOpFast`] first; the others (`.=`) go
-        // straight to the full handler.
-        op::ASSIGN_OP
-            if opline.op1_type == IS_CV
-                && matches!(u8::try_from(opline.extended_value), Ok(op::ADD | op::SUB)) =>
-        {
-            match opline.op2_type {
-                IS_CONST => Some(h!(AssignOpFast<IS_CONST>)),
-                IS_TMP_VAR | IS_VAR => Some(h!(AssignOpFast<IS_TMP_VAR>)),
-                IS_CV => Some(h!(AssignOpFast<IS_CV>)),
-                _ => None,
-            }
-        }
-        // `.=` of a compiled variable: [`AssignOpConcat`] first.
+        // `.=` of a compiled variable: [`AssignOpConcat`] first; the other
+        // operators [`AssignOpFast`].
         op::ASSIGN_OP
             if opline.op1_type == IS_CV
                 && u8::try_from(opline.extended_value) == Ok(op::CONCAT) =>
@@ -25237,9 +25177,9 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             }
         }
         op::ASSIGN_OP if opline.op1_type == IS_CV => match opline.op2_type {
-            IS_CONST => Some(hc!(AssignOp<IS_CV, IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(hc!(AssignOp<IS_CV, IS_TMP_VAR>)),
-            IS_CV => Some(hc!(AssignOp<IS_CV, IS_CV>)),
+            IS_CONST => Some(h!(AssignOpFast<IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(AssignOpFast<IS_TMP_VAR>)),
+            IS_CV => Some(h!(AssignOpFast<IS_CV>)),
             _ => None,
         },
         op::ASSIGN_OP if opline.op1_type == IS_VAR => match opline.op2_type {

@@ -1441,17 +1441,6 @@ impl Vm {
         }
     }
 
-    /// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) on C's ops of builtin
-    /// `b` with the `sent` arguments its frame holds: the handler called on
-    /// its copies of them, as C's handler reads them in the frame, without a
-    /// pending call. The arguments move to the builtin frame, the slots
-    /// keeping their bits unowned for a backtrace ([`Vm::icall_mirror`]);
-    /// the caller clears them after the call. `None`, having changed
-    /// nothing, for a call that needs
-    /// the general protocol: observers, a deprecated or `#[\NoDiscard]`
-    /// function, an argument at a by-reference position, a count outside
-    /// the signature's, or an argument its parameter does not take as it is
-    /// (coercion and its errors are the general call's).
     /// `ZEND_DO_FCALL` of builtin method `b` on `o` from a call site's
     /// cached record frame (`EG(current_execute_data)`): the handler run on
     /// the frame's `n` argument slots, borrowed as [`Self::zend_icall_direct_ex`]
@@ -1566,7 +1555,8 @@ impl Vm {
             }
         }
         if php_memlimit::is_pending() {
-            r = self.oom_after_builtin(r);
+            // (From `ZEND_DO_FCALL`: the VM's interrupt check.)
+            r = self.oom_after_builtin(r, true);
         }
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
@@ -1636,7 +1626,7 @@ impl Vm {
                 };
                 if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE)
                     || !(crate::func::accepted_param(v, mask, b, i)
-                            || self.function_name_callable(v, mask))
+                        || self.function_name_callable(v, mask))
                 {
                     ok = false;
                     break;
