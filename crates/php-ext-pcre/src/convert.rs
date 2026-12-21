@@ -238,6 +238,67 @@ pub(crate) fn named_subpats_table(
     out
 }
 
+/// [`named_subpats_table`] with `$flags` (`PREG_OFFSET_CAPTURE`,
+/// `PREG_UNMATCHED_AS_NULL`): `populate_subpat_array`'s named branch. Each
+/// value as [`unnamed_subpats_table`] makes it, under the group's name
+/// first (an unmatched group's only when the name is not there yet:
+/// `add_named`); with `PREG_UNMATCHED_AS_NULL` the groups past the last
+/// matched one too, as unmatched.
+pub(crate) fn named_subpats_table_with(
+    m: MatchRef<'_>,
+    names: &[Option<Arc<[u8]>>],
+    num_subpats: usize,
+    flags: i64,
+    utf: bool,
+) -> HashTable {
+    let offset_capture = flags & PREG_OFFSET_CAPTURE != 0;
+    let unmatched_as_null = flags & PREG_UNMATCHED_AS_NULL != 0;
+    let groups = if unmatched_as_null {
+        m.count().max(num_subpats)
+    } else {
+        m.count()
+    };
+    let mark = m.mark();
+    let named_count = names.iter().take(groups).filter(|n| n.is_some()).count();
+    let mut out = HashTable::with_capacity(groups + named_count + usize::from(mark.is_some()));
+    for i in 0..groups {
+        let matched = i < m.count() && m.span(i).is_some();
+        let val = if matched {
+            let s = Value::Str(str_utf(m.group(i).unwrap_or_default(), utf));
+            if offset_capture {
+                offset_pair(s, php_offset(m.span(i).map_or(0, |(start, _)| start)))
+            } else {
+                s
+            }
+        } else {
+            let unset = if unmatched_as_null {
+                Value::Null
+            } else {
+                Value::Str(ZStr::empty())
+            };
+            if offset_capture {
+                offset_pair(unset, -1)
+            } else {
+                unset
+            }
+        };
+        if let Some(Some(name)) = names.get(i) {
+            let key = ArrayKey::Str(str_utf(name, utf));
+            if matched || !out.contains_key(&key) {
+                out.insert(key, val.clone());
+            }
+        }
+        let _ = out.push(val);
+    }
+    if let Some(mark) = mark {
+        out.insert(
+            ArrayKey::Str(ZStr::from("MARK")),
+            Value::Str(str_utf(mark, utf)),
+        );
+    }
+    out
+}
+
 /// The `$matches` of `preg_match_all()` (pattern order, no flags) for a
 /// pattern with named groups whose matches carry no `(*MARK)`: the sets of
 /// [`match_all_plain_table`], each also under its group's name just before
