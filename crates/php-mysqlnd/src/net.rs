@@ -183,8 +183,12 @@ pub struct Net {
     pub use_compression: bool,
     unc: Vec<u8>,
     unc_pos: usize,
+    /// The read-ahead buffer: `prefetch[pre_pos..pre_len]` is unread
+    /// data. It keeps its length between reads, so a read does not zero it
+    /// again.
     prefetch: Vec<u8>,
     pre_pos: usize,
+    pre_len: usize,
     /// TLS is active on the stream.
     pub ssl: bool,
     /// The stream is a Unix socket.
@@ -214,6 +218,7 @@ impl Net {
         self.ssl = false;
         self.prefetch.clear();
         self.pre_pos = 0;
+        self.pre_len = 0;
         self.unc.clear();
         self.unc_pos = 0;
     }
@@ -391,7 +396,7 @@ impl Net {
     /// Whether data (or EOF) can be read without blocking (`select()`
     /// readiness used by `mysqlnd_poll`).
     pub fn readable(&mut self) -> bool {
-        if self.unc_pos < self.unc.len() || self.pre_pos < self.prefetch.len() {
+        if self.unc_pos < self.unc.len() || self.pre_pos < self.pre_len {
             return true;
         }
         let (plain, pending) = match self.stream.as_ref() {
@@ -418,9 +423,12 @@ impl Net {
                 let r = sref.read(&mut b);
                 let _ = s.set_nonblocking(false);
                 if let Ok(1) = r {
-                    self.prefetch.drain(..self.pre_pos);
+                    self.prefetch.copy_within(self.pre_pos..self.pre_len, 0);
+                    self.pre_len -= self.pre_pos;
                     self.pre_pos = 0;
+                    self.prefetch.truncate(self.pre_len);
                     self.prefetch.push(b[0]);
+                    self.pre_len += 1;
                 }
                 r
             }
@@ -440,8 +448,8 @@ impl Net {
         let mut done = 0;
         let mut ok = true;
         while done < buf.len() {
-            if self.pre_pos < self.prefetch.len() {
-                let n = (self.prefetch.len() - self.pre_pos).min(buf.len() - done);
+            if self.pre_pos < self.pre_len {
+                let n = (self.pre_len - self.pre_pos).min(buf.len() - done);
                 buf[done..done + n].copy_from_slice(&self.prefetch[self.pre_pos..self.pre_pos + n]);
                 self.pre_pos += n;
                 done += n;
@@ -457,18 +465,19 @@ impl Net {
                 self.opts.net_read_buffer_size
             };
             let want = chunk.max(buf.len() - done);
-            self.prefetch.resize(want, 0);
+            if self.prefetch.len() < want {
+                self.prefetch.resize(want, 0);
+            }
             self.pre_pos = 0;
-            match s.read(&mut self.prefetch) {
+            self.pre_len = 0;
+            match s.read(&mut self.prefetch[..want]) {
                 Ok(0) => {
-                    self.prefetch.clear();
                     ok = false;
                     break;
                 }
-                Ok(n) => self.prefetch.truncate(n),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => self.prefetch.clear(),
+                Ok(n) => self.pre_len = n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => {
-                    self.prefetch.clear();
                     ok = false;
                     break;
                 }
