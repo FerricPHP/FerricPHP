@@ -68,12 +68,11 @@ pub fn expand_filepath_relative(path: &[u8], relative_to: Option<&[u8]>) -> Opti
     } else {
         sys::getcwd().unwrap_or_default()
     };
-    let mut out = normalize(&cwd, path);
-    // CWD_FILEPATH: an existing path is resolved like realpath() (symbolic
-    // links followed).
-    if let Ok(real) = std::fs::canonicalize(crate::util::os_path(&out)) {
-        out = crate::util::path_bytes(&real);
-    }
+    // `virtual_file_ex(..., CWD_FILEPATH)`: what exists is resolved like
+    // realpath() (symbolic links followed), through the realpath cache as
+    // in php-src (a libc realpath() per file open cost ~2,500
+    // instructions and a lexical pass another ~2,400).
+    let out = crate::vcwd::virtual_file_ex(&cwd, path, crate::vcwd::Resolve::FilePath)?;
     if out.len() >= MAXPATHLEN {
         return None;
     }
