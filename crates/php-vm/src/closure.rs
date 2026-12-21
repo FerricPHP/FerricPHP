@@ -135,6 +135,7 @@ impl Drop for ClosureOpArray {
                 std::ptr::drop_in_place(&raw mut self.oa.scope_lc);
             }
             if self.own_cache {
+                crate::zend_execute::note_run_time_cache_freed();
                 std::ptr::drop_in_place(&raw mut self.oa.cache);
             }
         }
