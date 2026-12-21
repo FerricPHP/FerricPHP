@@ -803,7 +803,36 @@ impl IniRegistry {
         self.rows(extension, false)
     }
 
-    fn rows(&self, extension: Option<&str>, sorted: bool) -> Result<Vec<IniEntryInfo>, Diagnostic> {
+    /// [`Self::ini_get_all_function`] without copying the rows: `f` gets
+    /// each directive's name, global, local and builtin default value and
+    /// access bitmask, in the same order.
+    pub fn ini_get_all_function_with(
+        &self,
+        extension: Option<&str>,
+        mut f: impl FnMut(&str, Option<&[u8]>, Option<&[u8]>, Option<&[u8]>, u8),
+    ) -> Result<(), Diagnostic> {
+        self.check_module(extension)?;
+        let extension = extension.filter(|ext| !ext.eq_ignore_ascii_case("core"));
+        for n in self.row_names(extension, true) {
+            let e = &self.entries[n];
+            let global = if e.modified {
+                e.orig_value.as_deref().or(e.value.as_deref())
+            } else {
+                e.value.as_deref()
+            };
+            f(
+                n,
+                global,
+                e.value.as_deref(),
+                e.def.default.as_deref(),
+                e.modifiable.0,
+            );
+        }
+        Ok(())
+    }
+
+    /// The "Extension \"%s\" cannot be found" check of a module name.
+    fn check_module(&self, extension: Option<&str>) -> Result<(), Diagnostic> {
         if let Some(ext) = extension {
             if !self.modules.iter().any(|m| m.eq_ignore_ascii_case(ext)) {
                 return Err(Diagnostic::docref(
@@ -812,6 +841,11 @@ impl IniRegistry {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// The directive names of a module (all with `None`).
+    fn row_names(&self, extension: Option<&str>, sorted: bool) -> Vec<&String> {
         let mut names: Vec<&String> = self
             .order
             .iter()
@@ -822,7 +856,13 @@ impl IniRegistry {
         if sorted {
             names.sort_by(|a, b| strcasecmp(a, b));
         }
-        Ok(names
+        names
+    }
+
+    fn rows(&self, extension: Option<&str>, sorted: bool) -> Result<Vec<IniEntryInfo>, Diagnostic> {
+        self.check_module(extension)?;
+        Ok(self
+            .row_names(extension, sorted)
             .into_iter()
             .map(|n| {
                 let e = &self.entries[n];
