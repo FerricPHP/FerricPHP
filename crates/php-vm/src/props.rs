@@ -425,13 +425,13 @@ impl Vm {
         _dyn_exists: Option<bool>,
     ) -> Option<usize> {
         let cls = &data.class;
+        // (Magic methods do not matter here: `__get`, `__set`, `__isset`
+        // and `__unset` run only for a property that is inaccessible or
+        // unset, and an unset slot is answered below: a read declines, a
+        // write takes it only without `__set`.)
         if cls.prop_map.is_empty()
             || cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
             || cls.hooks.is_some()
-            || cls.magic.get.is_some()
-            || cls.magic.set.is_some()
-            || cls.magic.isset.is_some()
-            || cls.magic.unset.is_some()
             || !data.not_lazy()
         {
             return None;

@@ -6853,3 +6853,60 @@ __isset(hid) __isset(no) __isset(x) __isset(x) [true,false,true,true]
 "#####
     );
 }
+
+#[test]
+fn declared_properties_of_classes_with_magic_methods_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class BT {
+    public $name = 'n'; public $attrs = null; public $style = []; private $priv = 'p';
+    function __construct(array $args) { foreach ($args as $k => $v) { $this->$k = $v; } }
+    function __get($n) { echo "__get($n) "; return $this->$n ?? 'magic'; }
+    function __set($n, $v) { echo "__set($n) "; if ($n === 'gone') { $this->gone2 = $v; } }
+    function __isset($n) { echo "__isset($n) "; return $n === 'virt'; }
+    function __unset($n) { echo "__unset($n) "; }
+}
+for ($i = 0; $i < 2; $i++) {
+    $b = new BT(['name' => "b$i", 'attrs' => [1], 'style' => 's', 'priv' => 'x', 'other' => 1]);
+    echo "\n", json_encode([$b->name, $b->attrs, $b->style]), "\n";
+    echo json_encode([isset($b->name), isset($b->attrs), isset($b->virt), isset($b->none), empty($b->style)]), "\n";
+    unset($b->style);
+    echo json_encode(isset($b->style)), ' ', json_encode($b->style), "\n";
+    $b->style = 'back';
+    echo json_encode($b->style), "\n";
+    unset($b->name);
+    $b->name = 'again';
+    echo $b->name, "\n";
+    echo $b->priv, "\n";
+    $b->priv = 'outside';
+    echo "\n";
+    $b->gone = 1;
+    echo "\n", json_encode(get_object_vars($b)), "\n";
+}
+class Plain { public $a = 1; public $b; }
+$p = new Plain; $p->a = 2; $p->b = 3; unset($p->b); $p->b = 4; echo json_encode([$p->a, $p->b, isset($p->b)]), "\n";
+"#####),
+        r#####"__set(other) 
+["b0",[1],"s"]
+__isset(virt) __isset(none) [true,true,true,false,false]
+__isset(style) false __get(style) __isset(style) "magic"
+__set(style) __get(style) __isset(style) "magic"
+__set(name) __get(name) __isset(name) magic
+__get(priv) x
+__set(priv) 
+__set(gone) __set(gone2) 
+{"attrs":[1]}
+__set(other) 
+["b1",[1],"s"]
+__isset(virt) __isset(none) [true,true,true,false,false]
+__isset(style) false __get(style) __isset(style) "magic"
+__set(style) __get(style) __isset(style) "magic"
+__set(name) __get(name) __isset(name) magic
+__get(priv) x
+__set(priv) 
+__set(gone) __set(gone2) 
+{"attrs":[1]}
+[2,4,true]
+"#####
+    );
+}
