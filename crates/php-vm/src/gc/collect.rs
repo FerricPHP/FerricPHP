@@ -95,6 +95,8 @@ struct Held {
     roots: Vec<(usize, Obj)>,
     /// The roots of the providers (references and arrays).
     refs: Vec<Value>,
+    /// The positions of `refs` in the single buffer, if known.
+    ref_pos: Vec<u32>,
     /// The zombies of the previous pass.
     extra: Vec<Value>,
     /// The registered self-containing arrays.
@@ -106,13 +108,14 @@ struct Held {
 impl Held {
     /// Builds the graph from the roots; returns it with the root objects'
     /// nodes (by slot) and the self-containing arrays' nodes.
-    fn graph(&self) -> (Graph, RootNodes, Vec<u32>) {
+    fn graph(&self) -> (Graph, RootNodes, Vec<u32>, Vec<Option<u32>>) {
         let mut g = Graph::default();
         let mut root_nodes: RootNodes = Vec::with_capacity(self.roots.len());
         for (slot, o) in &self.roots {
             root_nodes.push((*slot, g.add_root_obj(o)));
         }
-        for r in self.refs.iter().chain(&self.extra) {
+        let ref_nodes: Vec<Option<u32>> = self.refs.iter().map(|r| g.add_root_node(r)).collect();
+        for r in &self.extra {
             g.add_root(r);
         }
         let self_nodes: Vec<u32> = self.self_arrays.iter().map(|a| g.add_root_arr(a)).collect();
@@ -120,7 +123,7 @@ impl Held {
             g.add_object(o);
         }
         g.build();
-        (g, root_nodes, self_nodes)
+        (g, root_nodes, self_nodes, ref_nodes)
     }
 }
 
@@ -176,6 +179,7 @@ impl Vm {
             rerun = true;
             extra.extend(pass.zombies.into_iter().map(Value::Object));
         }
+        php_memlimit::scratch(|| with_state(super::renumber_positions));
         // `zend_gc_check_root_tmpvars` with `gc_active` still set: the
         // live temporaries buffered again cannot make a run due before the
         // threshold is adjusted for this one.
@@ -232,17 +236,30 @@ impl Vm {
         let quiet = Quiet::new(providers);
         // `gc_mark_roots`: the buffer is compacted, then walked in slot
         // order. The roots stay buffered during the pass.
-        let (roots, self_arrays) = with_state(|s| {
-            s.roots.drop_dead();
-            s.roots.compact();
-            s.ref_pending = 0;
-            (s.roots.roots(), take_self_arrays(s))
-        })
-        .unwrap_or_default();
         let mut refs: Vec<Value> = Vec::new();
         for p in providers {
             refs.extend((p.take)());
         }
+        let mut ref_pos = php_runtime::ref_roots::taken_positions();
+        if ref_pos.len() != refs.len() {
+            ref_pos.clear();
+        }
+        // The position tables are the collector's bookkeeping too (see
+        // below): outside the memory limit and the peak.
+        let (roots, self_arrays, ref_pos) = php_memlimit::scratch(|| with_state(|s| {
+            s.roots.drop_dead();
+            // `gc_compact` over the single buffer: the objects' order,
+            // and the references' and arrays' positions, follow.
+            let mut used: Vec<u32> = s.roots.root_positions().iter().map(|&(_, p)| p).collect();
+            used.extend(&ref_pos);
+            let map = super::compact_positions(used);
+            let at = |p: u32| map.get(&p).copied().unwrap_or(p);
+            s.roots.reorder(&at);
+            let ref_pos: Vec<u32> = ref_pos.iter().map(|&p| at(p)).collect();
+            s.ref_pending = 0;
+            (s.roots.roots(), take_self_arrays(s), ref_pos)
+        }))
+        .unwrap_or_default();
         let had_roots = !roots.is_empty() || !refs.is_empty() || !extra.is_empty();
         // `GC_G(gc_runs)++` as a pass with roots starts: a destructor it
         // calls sees the run counted in `gc_status()`.
@@ -265,11 +282,12 @@ impl Vm {
             let held = Held {
                 roots,
                 refs,
+                ref_pos,
                 extra,
                 self_arrays,
                 live,
             };
-            let (mut g, root_nodes, self_nodes) = held.graph();
+            let (mut g, root_nodes, self_nodes, ref_nodes) = held.graph();
             let garbage = g.analyze();
             // `GC_G(visited)`: the nodes `gc_mark_grey` reached in this pass.
             let visited = g.visited();
@@ -278,13 +296,26 @@ impl Vm {
             // which is compacted (its last roots move into the holes); the
             // garbage roots, in their new slot order, come first in the
             // buffer order.
+            // The references and arrays left are garbage too (one without
+            // a node holds nothing collectable: never garbage).
+            let ref_left: Vec<u32> = held
+                .ref_pos
+                .iter()
+                .zip(&ref_nodes)
+                .filter(|(_, n)| n.is_some_and(|n| !g.live(n as usize)))
+                .map(|(&p, _)| p)
+                .collect();
             let white_objs = with_state(|s| {
                 for &(slot, node) in &root_nodes {
                     if node.is_none_or(|n| g.live(n as usize)) {
                         s.roots.release(slot);
                     }
                 }
-                s.roots.compact();
+                let mut used: Vec<u32> =
+                    s.roots.root_positions().iter().map(|&(_, p)| p).collect();
+                used.extend(&ref_left);
+                let map = super::compact_positions(used);
+                s.roots.reorder(&|p| map.get(&p).copied().unwrap_or(p));
                 s.roots.roots()
             })
             .unwrap_or_default();

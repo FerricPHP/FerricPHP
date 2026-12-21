@@ -165,6 +165,9 @@ struct Root {
     /// Its data, for the [`oflags::GC_ROOTED`] mark (null for a
     /// placeholder): read only while `weak` says the object is alive.
     data: *const ObjectData,
+    /// Its position in php-src's single buffer
+    /// (`php_runtime::ref_roots::alloc_position`).
+    pos: u32,
 }
 
 impl Root {
@@ -369,6 +372,7 @@ impl RootBuffer {
                 weak: o.downgrade(),
                 handle,
                 data: std::ptr::from_ref(d),
+                pos: php_runtime::ref_roots::alloc_position(),
             });
         }
         self.set_index(handle, i);
@@ -399,6 +403,7 @@ impl RootBuffer {
                     weak,
                     handle,
                     data: c.data[k].get(),
+                    pos: c.pos[k].get(),
                 });
             }
             self.set_index(handle, i);
@@ -468,6 +473,7 @@ impl RootBuffer {
             weak: empty,
             handle: 0,
             data: std::ptr::null(),
+            pos: php_runtime::ref_roots::alloc_position(),
         });
         self.num_roots += 1;
         i
@@ -482,6 +488,7 @@ impl RootBuffer {
         if self.current {
             r.set_rooted(false);
         }
+        php_runtime::ref_roots::release_position(r.pos);
         self.clear_index(handle, i);
         self.slots[i] = None;
         push_persistent(&mut self.unused, i);
@@ -527,7 +534,9 @@ impl RootBuffer {
         }
         // The object is being freed, or `reused` sets its marks itself.
         *e = 0;
-        *slot = None;
+        if let Some(r) = slot.take() {
+            php_runtime::ref_roots::release_position(r.pos);
+        }
         self.num_roots = self.num_roots.saturating_sub(1);
         Some(i)
     }
@@ -596,6 +605,35 @@ impl RootBuffer {
             .enumerate()
             .filter_map(|(i, s)| s.as_ref().and_then(|r| r.weak.upgrade()).map(|rc| (i, rc)))
             .collect()
+    }
+
+    /// The buffered objects with their slots and positions.
+    fn root_positions(&self) -> Vec<(usize, u32)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|r| (i, r.pos)))
+            .collect()
+    }
+
+    /// Lays the entries out in the order of their new positions `map`
+    /// gives (`gc_compact` over php-src's single buffer, whose order the
+    /// collection follows): slots `0..num_roots`, no unused one.
+    fn reorder(&mut self, map: &dyn Fn(u32) -> u32) {
+        let mut all: Vec<Root> = self.slots.drain(..).flatten().collect();
+        for r in &mut all {
+            r.pos = map(r.pos);
+        }
+        all.sort_by_key(|r| r.pos);
+        self.unused.clear();
+        for (i, r) in all.into_iter().enumerate() {
+            let handle = r.handle;
+            self.slots.push(Some(r));
+            if handle != 0 {
+                self.set_index(handle, i);
+            }
+        }
+        self.num_roots = self.slots.len();
     }
 
     /// Buffers `later`'s roots after these (roots buffered while a due run
@@ -765,6 +803,7 @@ struct RootCache {
     /// null: none), with their slots, handles and data.
     obj: [Cell<*const ()>; ROOT_CACHE_SIZE],
     slot: [Cell<usize>; ROOT_CACHE_SIZE],
+    pos: [Cell<u32>; ROOT_CACHE_SIZE],
     handle: [Cell<u32>; ROOT_CACHE_SIZE],
     data: [Cell<*const ObjectData>; ROOT_CACHE_SIZE],
 }
@@ -777,6 +816,7 @@ impl RootCache {
             fresh_left: Cell::new(0),
             obj: [const { Cell::new(std::ptr::null()) }; ROOT_CACHE_SIZE],
             slot: [const { Cell::new(0) }; ROOT_CACHE_SIZE],
+            pos: [const { Cell::new(0) }; ROOT_CACHE_SIZE],
             handle: [const { Cell::new(0) }; ROOT_CACHE_SIZE],
             data: [const { Cell::new(std::ptr::null()) }; ROOT_CACHE_SIZE],
         }
@@ -1252,6 +1292,7 @@ fn cache_root(c: &RootCache, o: &Obj, d: &ObjectData) -> bool {
     c.slot[k].set(c.free[usize::from(top)].get());
     c.handle[k].set(d.handle.get());
     c.data[k].set(std::ptr::from_ref(d));
+    c.pos[k].set(php_runtime::ref_roots::alloc_position());
     c.obj[k].set(o.downgrade().into_raw());
     true
 }
@@ -1265,6 +1306,7 @@ fn uncache_root(c: &RootCache, addr: usize, handle: u32) -> bool {
         if !p.is_null() && p as usize == addr && c.handle[k].get() == handle {
             c.obj[k].set(std::ptr::null());
             c.push_free(c.slot[k].get());
+            php_runtime::ref_roots::release_position(c.pos[k].get());
             // SAFETY: `p` came from `into_raw` in `cache_root` and was
             // taken out of the cache just now.
             drop(unsafe { php_runtime::ObjWeak::from_raw(p) });
@@ -1640,6 +1682,55 @@ pub(crate) fn release_due_run(was_due: bool) {
     }
 }
 
+/// `gc_compact` over positions: the roots at `used` (distinct) are
+/// renumbered `0..used.len()`, those at a position past that moving into
+/// the holes below it, the last root into the first hole (php-src's two
+/// fingers). Returns each position's new one.
+fn compact_positions(mut used: Vec<u32>) -> std::collections::HashMap<u32, u32> {
+    used.sort_unstable();
+    used.dedup();
+    let m = u32::try_from(used.len()).unwrap_or(u32::MAX);
+    let mut holes = Vec::new();
+    let mut j = 0;
+    for p in 0..m {
+        while used.get(j).is_some_and(|&u| u < p) {
+            j += 1;
+        }
+        if used.get(j) != Some(&p) {
+            holes.push(p);
+        }
+    }
+    let mut map = std::collections::HashMap::with_capacity(used.len());
+    for &p in used.iter().take_while(|&&p| p < m) {
+        map.insert(p, p);
+    }
+    for (&h, &p) in holes.iter().zip(used.iter().rev()) {
+        map.insert(p, h);
+    }
+    map
+}
+
+/// `gc_compact` after a collection: the positions are dense again, the
+/// objects' first (in buffer order), then the references' and arrays'.
+fn renumber_positions(s: &mut GcState) {
+    let mut n: u32 = 0;
+    let frozen = s.frozen.as_mut().map(|f| &mut f.objs);
+    let frozen_slots = frozen.into_iter().flat_map(|b| b.slots.iter_mut());
+    for r in s.roots.slots.iter_mut().chain(frozen_slots).flatten() {
+        r.pos = n;
+        n += 1;
+    }
+    let mut others = php_runtime::ref_roots::positions();
+    others.sort_unstable();
+    let base = n;
+    let rank = |p: u32| {
+        let i = others.binary_search(&p).unwrap_or(0);
+        base + u32::try_from(i).unwrap_or(0)
+    };
+    let next = base + u32::try_from(others.len()).unwrap_or(0);
+    php_runtime::ref_roots::renumber_positions(&rank, next);
+}
+
 /// Resets the collector for a new request (`gc_reset`), with
 /// `zend.enable_gc` as given.
 pub(crate) fn request_startup(enable: bool) {
@@ -1660,6 +1751,7 @@ pub(crate) fn request_startup(enable: bool) {
             buf_size,
             ..GcState::default()
         };
+        renumber_positions(s);
     });
     WANT_RUN.with(|w| w.set(false));
     set_enabled(enable);
@@ -1783,6 +1875,7 @@ impl Vm {
             s.roots.append(late.objs);
             php_runtime::ref_roots::unstash(late.refs);
             s.ref_pending = php_runtime::ref_roots::len();
+            renumber_positions(s);
         });
         let count = r?;
         with_state(|s| adjust_threshold(s, count));

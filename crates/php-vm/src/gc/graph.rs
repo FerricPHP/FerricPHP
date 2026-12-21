@@ -285,6 +285,14 @@ impl Graph {
         }
     }
 
+    /// [`Graph::add_root`], returning the root's node (none for a value
+    /// that holds nothing collectable).
+    pub fn add_root_node(&mut self, v: &Value) -> Option<u32> {
+        let i = self.intern(v)?;
+        self.held(i);
+        Some(i)
+    }
+
     /// [`Graph::add_root`] of an object handle the pass holds.
     pub fn add_root_obj(&mut self, o: &Obj) -> Option<u32> {
         let i = self.intern_obj(o)?;
