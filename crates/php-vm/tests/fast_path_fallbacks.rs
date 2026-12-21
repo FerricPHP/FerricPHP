@@ -121,10 +121,7 @@ $z = PHP_INT_MAX; ++$z; var_dump($z);
 $q = 1; $qr = &$q; ++$q; var_dump($q);
 function sv($v) { return $v; } echo sv($undef ?? 'u'), "\n"; echo @sv($undef2), "|\n";
 "#;
-    assert_eq!(
-        run(src),
-        "float(9.223372036854776E+18)\nint(2)\nu\n|\n"
-    );
+    assert_eq!(run(src), "float(9.223372036854776E+18)\nint(2)\nu\n|\n");
 }
 
 /// `$a[k] = v` of an existing int-keyed element: `$a[0] = $a` stores a
