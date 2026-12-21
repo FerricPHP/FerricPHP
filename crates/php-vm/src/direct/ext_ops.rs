@@ -39,7 +39,13 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
                 return Some(Value::Bool(true));
             }
             let b = s.as_bytes();
-            if b.is_empty() || b.contains(&b':') || b[0] == b'\\' {
+            if b.is_empty() || b[0] == b'\\' {
+                return None;
+            }
+            if let Some(i) = b.windows(2).position(|w| w == b"::") {
+                return static_callable(vm, &b[..i], &b[i + 2..]).map(Value::Bool);
+            }
+            if b.contains(&b':') {
                 return None;
             }
             // A name without capitals (most are) is looked up as it is.
@@ -85,8 +91,12 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
                     Kind::Object(_) | Kind::Str(_)
                 )));
             }
-            let Kind::Object(o) = v0.kind() else {
-                return None;
+            let o = match v0.kind() {
+                Kind::Object(o) => o,
+                Kind::Str(c) => {
+                    return static_callable(vm, c.as_bytes(), mname.as_bytes()).map(Value::Bool)
+                }
+                _ => return None,
             };
             let mb = mname.as_bytes();
             if mb.contains(&b':') {
@@ -110,6 +120,25 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
         }
         Kind::Reference(_) => None,
     }
+}
+
+/// `is_callable(['Class', 'm'])` / `is_callable('Class::m')` of a public
+/// static method of a class already loaded (no autoload to run), which is
+/// callable from anywhere: `Some(true)`. Anything else (`self`, a missing
+/// class or method, an instance or non-public method, an abstract one, a
+/// trait's or interface's, `__callStatic`) is left to `zend_is_callable()`.
+fn static_callable(vm: &Vm, class: &[u8], method: &[u8]) -> Option<bool> {
+    use crate::class::cflags;
+    if class.is_empty() || class[0] == b'\\' || method.is_empty() || method.contains(&b':') {
+        return None;
+    }
+    let cls = vm.find_class(class)?;
+    if cls.flags & (cflags::TRAIT | cflags::INTERFACE) != 0 {
+        return None;
+    }
+    let m = cls.find_method(method)?;
+    let mask = flags::STATIC | flags::ABSTRACT | flags::PRIVATE | flags::PROTECTED;
+    (m.flags & mask == flags::STATIC).then_some(true)
 }
 
 /// `get_cfg_var(string $option)`.
