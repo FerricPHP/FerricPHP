@@ -7595,3 +7595,115 @@ array(1) {
 "#####
     );
 }
+
+#[test]
+fn compact_of_nested_name_arrays_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+function f() {
+    $a = 1; $b = [2]; $c = 'c'; $names = ['a', ['b', ['c']]];
+    var_dump(compact($names), compact('a', ['b'], 'a'));
+    $deep = ['a']; for ($i = 0; $i < 12; $i++) { $deep = [$deep]; }
+    var_dump(compact($deep));
+    $r = ['a']; $r[] = &$r;
+    try { var_dump(compact($r)); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    var_dump(compact(['a', 5, 'b']));
+}
+f();
+$g = 'G'; $h = ['g'];
+var_dump(compact($h, 'h'));
+"#####),
+        r#####"array(3) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+  ["c"]=>
+  string(1) "c"
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+array(1) {
+  ["a"]=>
+  int(1)
+}
+Error: Recursion detected
+
+Warning: compact(): Argument #1 must be string or array of strings, int given in Standard input code on line 9
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+array(2) {
+  ["g"]=>
+  string(1) "G"
+  ["h"]=>
+  array(1) {
+    [0]=>
+    string(1) "g"
+  }
+}
+"#####
+    );
+}
+
+/// PHP 8.5 returns `false` for a path with a NUL byte; php-src master
+/// (`Z_PARAM_PATH_STR` in `FileFunction`) throws, as we do.
+#[test]
+fn stat_family_on_paths_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$d = sys_get_temp_dir() . '/stat_' . getmypid();
+@mkdir($d);
+file_put_contents("$d/f.txt", "abc");
+var_dump(file_exists("$d/f.txt"), is_dir($d), is_file("$d/f.txt"), is_readable("$d/f.txt"), filesize("$d/f.txt"), file_exists("$d/none"));
+try { file_exists("a\0b"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { is_dir("a\0b"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+file_put_contents("$d/f.txt", "abcdef");
+var_dump(filesize("$d/f.txt"));
+clearstatcache();
+var_dump(filesize("$d/f.txt"));
+var_dump(file_exists(1), is_dir(''), is_file(new class { function __toString() { return '/'; } }));
+ini_set('open_basedir', $d);
+var_dump(file_exists("$d/f.txt"));
+var_dump(@file_exists('/etc/passwd'));
+echo str_replace($d, 'D', error_get_last()['message']), "\n";
+unlink("$d/f.txt");
+var_dump(file_exists("$d/f.txt"));
+rmdir($d);
+"#####),
+        r#####"bool(true)
+bool(true)
+bool(true)
+bool(true)
+int(3)
+bool(false)
+file_exists(): Argument #1 ($filename) must not contain any null bytes
+is_dir(): Argument #1 ($filename) must not contain any null bytes
+int(6)
+int(6)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+file_exists(): open_basedir restriction in effect. File(/etc/passwd) is not within the allowed path(s): (D)
+bool(false)
+"#####
+    );
+}
