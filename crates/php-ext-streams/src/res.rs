@@ -863,6 +863,16 @@ pub fn path_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Vec<u8>> {
     Ok(s)
 }
 
+/// [`path_arg`] as the argument's string itself: no copy of the bytes
+/// (the stat family runs for every `file_exists()`).
+pub fn path_zstr(vm: &mut Vm, a: &Args, n: usize) -> VmResult<php_runtime::ZStr> {
+    let s = a.str(n);
+    if s.as_bytes().contains(&0) {
+        return Err(a.value_error(vm, n + 1, "must not contain any null bytes"));
+    }
+    Ok(s)
+}
+
 /// Runs `f` on the open stream of `cell` inside a library scope. Returns
 /// `None` when the stream is busy (re-entered from its own callback).
 pub fn with_stream<R>(

@@ -37,7 +37,9 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
     /// The INI generation and the library settings last derived from it
     /// by [`sync_settings`].
-    static SYNCED: RefCell<Option<(u64, state::Settings)>> = const { RefCell::new(None) };
+    /// The INI generation the settings were read at, the settings, and
+    /// [`state::settings_writes`] right after they were last applied.
+    static SYNCED: RefCell<Option<(u64, state::Settings, u64)>> = const { RefCell::new(None) };
 }
 
 /// Restores the previous VM pointer when a scope ends (also on unwind).
@@ -233,11 +235,15 @@ fn sync_settings(vm: &Vm) {
     // call; the registry generation tells whether any value can have
     // changed. The cached settings are still written back on every call,
     // because other code (open_basedir checks in session/PDO, SAPIs) may
-    // have overwritten the library's copy in between.
+    // have overwritten the library's copy in between; unless nothing
+    // wrote it since (the library counts the writes).
     let generation = vm.ini.generation();
-    let hit = SYNCED.with(|c| match &*c.borrow() {
-        Some((g, snap)) if *g == generation => {
-            state::update_settings(|s| apply_settings(s, snap));
+    let hit = SYNCED.with(|c| match &mut *c.borrow_mut() {
+        Some((g, snap, writes)) if *g == generation => {
+            if *writes != state::settings_writes() {
+                state::update_settings(|s| apply_settings(s, snap));
+                *writes = state::settings_writes();
+            }
             true
         }
         _ => false,
@@ -263,7 +269,8 @@ fn sync_settings(vm: &Vm) {
         realpath_cache_ttl: vm.ini_long("realpath_cache_ttl"),
     };
     state::update_settings(|s| apply_settings(s, &snap));
-    SYNCED.with(|c| *c.borrow_mut() = Some((generation, snap)));
+    let writes = state::settings_writes();
+    SYNCED.with(|c| *c.borrow_mut() = Some((generation, snap, writes)));
 }
 
 /// Copies every INI-derived field of `snap` into the library settings
