@@ -4934,7 +4934,7 @@ fn ready_plain_builtin_frame(frame: &mut Frame) {
 }
 
 /// Entries of a [`MethodCache`] (a power of two).
-const METHOD_CACHE_SIZE: usize = 64;
+const METHOD_CACHE_SIZE: usize = 512;
 
 /// Longest method name a [`MethodCache`] entry holds.
 const METHOD_CACHE_NAME: usize = 31;
