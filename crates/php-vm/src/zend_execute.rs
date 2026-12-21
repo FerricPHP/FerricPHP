@@ -10896,20 +10896,33 @@ unsafe fn zend_fetch_constant_handler(
         {
             name = (*key.add(1)).as_str().cloned().unwrap_or_else(ZStr::empty);
         }
-        let v = if let Some((k, _)) = vm.find_global_constant(name.as_bytes()) {
-            let k = k.clone();
-            let v = vm.fetch_constant_named(&k)?;
-            // (A deprecated one is not cached: each fetch reports it.)
-            // On 32-bit targets, 64-bit Int/Float payloads do not fit in a
-            // single `usize` cache word, so only cache pointer/bool/null
-            // values there.
-            if !vm.constant_is_deprecated(&k)
-                && !v.is_reference()
-                && (cfg!(target_pointer_width = "64") || !matches!(v.ty(), ty::LONG | ty::DOUBLE))
-            {
-                *cache =
-                    ptr::read(std::ptr::from_ref(&v).cast::<u8>().add(8).cast::<u32>()) as usize;
-                *cache.add(1) = ptr::read(std::ptr::from_ref(&v).cast::<u64>()) as usize;
+        let v = match vm.find_global_constant(name.as_bytes()) {
+            // A constant the deprecation filter does not know (nearly
+            // all): its value, no table lookup again. Else the full fetch,
+            // which raises the deprecation.
+            Some((k, v)) if !vm.const_filter_hit(k) => {
+                let v = v.clone();
+                cache_constant_value(cache, &v);
+                v
+            }
+            Some((k, _)) => {
+                let k = k.clone();
+                let v = vm.fetch_constant_named(&k)?;
+                // (A deprecated one is not cached: each fetch reports it.)
+                // On 32-bit targets, 64-bit Int/Float payloads do not fit in a
+                // single `usize` cache word, so only cache pointer/bool/null
+                // values there.
+                if !vm.constant_is_deprecated(&k) {
+                    cache_constant_value(cache, &v);
+                }
+                v
+            }
+            None => {
+                let shown = (*rt_constant(opline, (*opline).op2))
+                    .as_str()
+                    .map(|z| z.to_string_lossy())
+                    .unwrap_or_default();
+                return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
             }
             v
         } else {
@@ -10921,6 +10934,30 @@ unsafe fn zend_fetch_constant_handler(
         };
         ptr::write(ex_var(ex, (*opline).result), v);
         next(opline)
+    }
+}
+
+/// `CACHE_PTR` of [`zend_fetch_constant_handler`]: `v`'s words in the op's
+/// two cache words (its type word, then its payload), unless `v` is a
+/// reference; on 32-bit targets, 64-bit Int/Float payloads do not fit in a
+/// single `usize` cache word, so only pointer/bool/null values are cached
+/// there.
+///
+/// # Safety
+/// `cache` points to the op's two cache words.
+#[inline(always)]
+// (The 32-bit case is excluded above; a `Value` is 8-byte aligned.)
+#[allow(clippy::cast_possible_truncation, clippy::cast_ptr_alignment)]
+unsafe fn cache_constant_value(cache: *mut usize, v: &Value) {
+    if v.is_reference()
+        || (cfg!(not(target_pointer_width = "64")) && matches!(v.ty(), ty::LONG | ty::DOUBLE))
+    {
+        return;
+    }
+    // SAFETY: the caller's; `v` is a live value read as its two words.
+    unsafe {
+        *cache = ptr::read(std::ptr::from_ref(v).cast::<u8>().add(8).cast::<u32>()) as usize;
+        *cache.add(1) = ptr::read(std::ptr::from_ref(v).cast::<u64>()) as usize;
     }
 }
 
