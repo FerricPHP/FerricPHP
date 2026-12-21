@@ -106,17 +106,22 @@ accessor!(storage, Storage, crate::observer::ObjectStorage);
 accessor!(array, Array, crate::array::ArrayObject);
 accessor!(dual, DualIt, crate::iterators::DualIt);
 accessor!(recursive, RecursiveIt, crate::iterators::RecursiveIt);
+/// See [`set_file_access_hook`].
+pub type FileAccessHook = fn(&mut crate::directory::FileState, bool);
+
 thread_local! {
     /// See [`set_file_access_hook`].
-    static FILE_ACCESS_HOOK: std::cell::Cell<Option<fn(&mut crate::directory::FileState)>> =
+    static FILE_ACCESS_HOOK: std::cell::Cell<Option<FileAccessHook>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Installs a function run on an `SplFileInfo`-family state every time SPL
-/// code accesses it (before the access). A host that keeps the file
-/// streams elsewhere between calls (as PHP stream resources) moves them
-/// back into the state here.
-pub fn set_file_access_hook(hook: Option<fn(&mut crate::directory::FileState)>) {
+/// code accesses it, before the access (`false`) and, when the state then
+/// holds a stream, after it (`true`). A
+/// host that keeps the file streams elsewhere between calls (as PHP stream
+/// resources) moves them back into the state before, and learns after
+/// whether the state holds a stream to move out again.
+pub fn set_file_access_hook(hook: Option<FileAccessHook>) {
     FILE_ACCESS_HOOK.with(|h| h.set(hook));
 }
 
@@ -127,10 +132,19 @@ impl SplObject {
         let mut b = self.state.try_borrow_mut().map_err(|_| reentrant())?;
         match &mut *b {
             SplState::File(x) => {
-                if let Some(hook) = FILE_ACCESS_HOOK.with(std::cell::Cell::get) {
-                    hook(x);
+                let hook = FILE_ACCESS_HOOK.with(std::cell::Cell::get);
+                if let Some(hook) = hook {
+                    hook(x, false);
                 }
-                Ok(f(x))
+                let r = f(x);
+                // (Only a state left holding a stream has anything to say
+                // after the access.)
+                if x.stream.is_some() || x.dirp.is_some() {
+                    if let Some(hook) = hook {
+                        hook(x, true);
+                    }
+                }
+                Ok(r)
             }
             _ => Err(RuntimeError::Error(format!(
                 "Internal error: {} has no File state",

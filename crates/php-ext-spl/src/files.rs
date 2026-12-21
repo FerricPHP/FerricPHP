@@ -149,13 +149,25 @@ impl Drop for Entry {
 
 /// The file access hook: inside an SPL entry, moves parked streams back
 /// into the state.
-fn on_access(f: &mut FileState) {
+fn on_access(f: &mut FileState, after: bool) {
     if DEPTH.with(Cell::get) == 0 {
         return;
     }
-    DIRTY.with(|d| d.set(true));
-    check_out(&mut f.stream, f.stream_res.as_ref());
-    check_out(&mut f.dirp, f.dir_res.as_ref());
+    // Only a state that holds a stream or a resource has anything to
+    // park at the end of the entry: an `SplFileInfo` (most of a directory
+    // walk's objects) leaves the entry clean, so it does not move every
+    // live file object's streams on each method call.
+    // (`after` comes only for a state left holding a stream.)
+    let held = f.stream.is_some() || f.dirp.is_some();
+    if after {
+        DIRTY.with(|d| d.set(true));
+        return;
+    }
+    if held || f.stream_res.is_some() || f.dir_res.is_some() {
+        DIRTY.with(|d| d.set(true));
+        check_out(&mut f.stream, f.stream_res.as_ref());
+        check_out(&mut f.dirp, f.dir_res.as_ref());
+    }
 }
 
 fn check_out(slot: &mut Option<Stream>, resource: Option<&Value>) {
