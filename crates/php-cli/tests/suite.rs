@@ -89,6 +89,7 @@ mod php_cli_tests {
     mod string_result_sharing;
     mod superglobals;
     mod svg_probe_libxml_errors;
+    mod temporary_release;
     mod typed_param_plain_calls;
     mod user_stream_stat_warning;
     mod zts_threads;
@@ -649,6 +650,7 @@ mod php_vm_tests {
     mod cv_access;
     mod cv_walk;
     mod declared_lists;
+    mod deep_recursion;
     mod defined_cache;
     mod destructor_unwinding;
     mod direct_extra;
@@ -747,7 +749,6 @@ mod php_vm_tests {
     mod typed_prop_failed_assign_op;
     mod typed_ref_builtin_writes;
     mod ucalls;
-    mod deep_recursion;
     mod unit_lifetime;
     mod unpack_iterator_handles;
     mod unused_return_release;

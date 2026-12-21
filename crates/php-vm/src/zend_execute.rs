@@ -2196,6 +2196,20 @@ unsafe fn free_op<const T: u8>(p: *mut Value) {
     }
 }
 
+/// After an op's `FREE_OP1()`/`FREE_OP2()` of a temporary (`freed_tmp`):
+/// the destructor its release queued (an object's last handle, or an
+/// array's holding one), which C runs at the release, before the op
+/// answers; `r` the op's answer, an exception it threw kept as it is.
+/// The caller has saved the op (`SAVE_OPLINE()`).
+#[inline(always)]
+fn poll_after_free<R>(vm: &mut Vm, freed_tmp: bool, r: VmResult<R>) -> VmResult<R> {
+    let r = r?;
+    if freed_tmp {
+        poll_destructors(vm)?;
+    }
+    Ok(r)
+}
+
 /// `EX_USES_STRICT_TYPES()` of the innermost user frame from `ex` (an
 /// internal function's frame skipped).
 ///
@@ -5319,12 +5333,17 @@ unsafe fn zend_isset_isempty_dim_full_handler<const EMPTY: bool, const SB: u8>(
         let t2 = (*opline).op2_type;
         let cp = operand_dyn(ex, opline, t1, (*opline).op1);
         let dp = operand_dyn(ex, opline, t2, (*opline).op2);
+        // `FREE_OP2()`, `FREE_OP1()`, then `ZEND_VM_SMART_BRANCH(result, 1)`
+        // (zend_vm_def.h:7706-7708): a released temporary's destructor runs
+        // before the answer.
+        let tmp = (t1 | t2) & (IS_TMP_VAR | IS_VAR) != 0;
         let c_deref = zval_deref(cp);
         let c_ty = (*c_deref).ty();
         if !(t2 == IS_CV && (*dp).is_undef()) {
             if c_ty <= ty::DOUBLE {
                 free_op_dyn(t2, dp);
                 free_op_dyn(t1, cp);
+                poll_after_free(vm, tmp, Ok(()))?;
                 return smart_branch::<SB>(ex, opline, EMPTY);
             }
             if c_ty == ty::ARRAY {
@@ -5366,6 +5385,7 @@ unsafe fn zend_isset_isempty_dim_full_handler<const EMPTY: bool, const SB: u8>(
                         if let Some(r) = r {
                             free_op_dyn(t2, dp);
                             free_op_dyn(t1, cp);
+                            poll_after_free(vm, tmp, Ok(()))?;
                             return smart_branch::<SB>(ex, opline, r);
                         }
                     }
@@ -5391,6 +5411,7 @@ unsafe fn zend_isset_isempty_dim_full_handler<const EMPTY: bool, const SB: u8>(
                 // `FREE_OP2()` then `FREE_OP1()`, C's order (zend_vm_def.h:7693-7694).
                 free_op_dyn(t2, dp);
                 free_op_dyn(t1, cp);
+                poll_after_free(vm, tmp, Ok(()))?;
                 return smart_branch::<SB>(ex, opline, r);
             }
         }
@@ -5413,9 +5434,13 @@ unsafe fn zend_isset_isempty_dim_full_handler<const EMPTY: bool, const SB: u8>(
             ) if a.refcount() == 1 => r.map(|_| EMPTY),
             _ => r,
         };
-        free_op_dyn(t1, cp);
+        // The handles held here first: the operands' release is the last.
+        drop(container);
+        drop(dim);
         free_op_dyn(t2, dp);
-        smart_branch::<SB>(ex, opline, r?)
+        free_op_dyn(t1, cp);
+        let r = poll_after_free(vm, tmp, r)?;
+        smart_branch::<SB>(ex, opline, r)
     }
 }
 
@@ -9763,11 +9788,15 @@ unsafe fn isset_isempty_prop_slow(
             }
             None => Ok(empty),
         };
+        // `isset_object_finish`: `FREE_OP2()`, `FREE_OP1()` (the handle
+        // held here first), then the answer, a released temporary's
+        // destructor run before it.
+        drop(c);
+        free_op_dyn(t2, np);
         if t1 != IS_UNUSED {
             free_op_dyn(t1, cp);
         }
-        free_op_dyn(t2, np);
-        r
+        poll_after_free(vm, (t1 | t2) & (IS_TMP_VAR | IS_VAR) != 0, r)
     }
 }
 
@@ -10795,6 +10824,11 @@ unsafe fn zend_instanceof_handler<const T1: u8, const SB: u8>(
         };
         drop(v);
         free_op::<T1>(p);
+        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+            // `FREE_OP1()`: a released object's destructor runs here.
+            (*ex).opline = opline.cast();
+            poll_destructors(vm)?;
+        }
         smart_branch::<SB>(ex, opline, result)
     }
 }
@@ -10852,6 +10886,11 @@ unsafe fn zend_instanceof_dyn_handler<const T1: u8, const SB: u8>(
         };
         drop(v);
         free_op::<T1>(p);
+        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+            // `FREE_OP1()`: a released object's destructor runs here.
+            (*ex).opline = opline.cast();
+            poll_destructors(vm)?;
+        }
         smart_branch::<SB>(ex, opline, result)
     }
 }
@@ -11679,6 +11718,10 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
             drop(v);
             free_op::<T1>(p);
             ptr::write(ex_var(ex, (*opline).result), Value::Str(name));
+            if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+                // `FREE_OP1()`: a released object's destructor runs here.
+                poll_destructors(vm)?;
+            }
             return next(opline);
         }
         // `self` (a trait's `__CLASS__` and `self::class`: the using
@@ -13290,6 +13333,11 @@ unsafe fn zend_bool_slow_handler<const T1: u8, const NOT: bool>(
             b?
         };
         ptr::write(ex_var(ex, (*opline).result), Value::Bool(truth != NOT));
+        if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+            // `FREE_OP1()`, then `ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION()`: a
+            // released object's destructor runs here.
+            poll_destructors(vm)?;
+        }
         next(opline)
     }
 }
@@ -15044,31 +15092,42 @@ unsafe fn zend_type_check_handler<const T1: u8, const SB: u8>(
     unsafe {
         let mask = (*opline).extended_value;
         let slot = operand::<T1>(ex, opline, (*opline).op1);
-        let mut result = false;
-        let inner;
-        let value: &Value = if T1 & (IS_CV | IS_VAR) != 0
-            && (*slot).ty() == php_runtime::ty::REFERENCE
-            && (mask >> php_runtime::ty::REFERENCE) & 1 == 0
-        {
-            inner = (*slot).deref();
-            &inner
-        } else {
-            &*slot
+        // (The referenced value's handle, if one is taken, gone before the
+        // operand's release.)
+        let result = {
+            let mut result = false;
+            let inner;
+            let value: &Value = if T1 & (IS_CV | IS_VAR) != 0
+                && (*slot).ty() == php_runtime::ty::REFERENCE
+                && (mask >> php_runtime::ty::REFERENCE) & 1 == 0
+            {
+                inner = (*slot).deref();
+                &inner
+            } else {
+                &*slot
+            };
+            if (mask >> value.ty()) & 1 != 0 {
+                // `type_check_resource`.
+                result = mask != 1 << php_runtime::ty::RESOURCE
+                    || !matches!(value.kind(), php_runtime::Kind::Resource(r) if r.is_closed());
+            } else if T1 == IS_CV && value.is_undef() {
+                result = (1 << php_runtime::ty::NULL) & mask != 0;
+                (*ex).opline = opline.cast();
+                zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+            }
+            result
         };
-        if (mask >> value.ty()) & 1 != 0 {
-            // `type_check_resource`.
-            result = mask != 1 << php_runtime::ty::RESOURCE
-                || !matches!(value.kind(), php_runtime::Kind::Resource(r) if r.is_closed());
-        } else if T1 == IS_CV && value.is_undef() {
-            result = (1 << php_runtime::ty::NULL) & mask != 0;
-            (*ex).opline = opline.cast();
-            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
-        }
         if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
-            zval_ptr_dtor_nogc(ptr::replace(
-                operand::<T1>(ex, opline, (*opline).op1),
-                Value::UNDEF,
-            ));
+            // `SAVE_OPLINE()`, `FREE_OP1()`, then
+            // `ZEND_VM_SMART_BRANCH(result, 1)`: a released object's
+            // destructor runs before the answer.
+            (*ex).opline = opline.cast();
+            if (*slot).is_refcounted() {
+                zval_ptr_dtor_nogc(ptr::replace(slot, Value::UNDEF));
+                poll_destructors(vm)?;
+            } else {
+                ptr::write(slot, Value::UNDEF);
+            }
         }
         smart_branch::<SB>(ex, opline, result)
     }
@@ -23241,14 +23300,17 @@ unsafe fn in_array_slow(
 ) -> VmResult<bool> {
     // SAFETY: the op's operands.
     unsafe {
+        // `SAVE_OPLINE()`.
+        (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
+        // `FREE_OP1()`: a released object's destructor runs before the answer.
+        let tmp = t1 & (IS_TMP_VAR | IS_VAR) != 0;
         let ht = ht.clone();
         if let Some(s) = (*op1).as_str() {
             let r = ht.get_str(s).is_some();
             free_op_dyn(t1, op1);
-            return Ok(r);
+            return poll_after_free(vm, tmp, Ok(r));
         }
-        (*ex).opline = opline.cast();
         let strict = (*opline).extended_value != 0;
         let r = if strict {
             let v = (*op1).deref();
@@ -23293,7 +23355,7 @@ unsafe fn in_array_slow(
             }
         };
         free_op_dyn(t1, op1);
-        r
+        poll_after_free(vm, tmp, r)
     }
 }
 
@@ -23341,6 +23403,9 @@ unsafe fn array_key_exists_slow(
         (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
         let t2 = (*opline).op2_type;
+        // `FREE_OP2()`, `FREE_OP1()`: a released array's destructors run
+        // before the answer.
+        let tmp = (t1 | t2) & (IS_TMP_VAR | IS_VAR) != 0;
         if (*sp).ty() == ty::ARRAY {
             if let Some(a) = (*sp).as_array() {
                 let fast = match (*kp).kind() {
@@ -23351,7 +23416,7 @@ unsafe fn array_key_exists_slow(
                 if let Some(r) = fast {
                     free_op_dyn(t2, sp);
                     free_op_dyn(t1, kp);
-                    return Ok(r);
+                    return poll_after_free(vm, tmp, Ok(r));
                 }
             }
         }
@@ -23415,7 +23480,7 @@ unsafe fn array_key_exists_slow(
         drop(subject);
         free_op_dyn(t2, sp);
         free_op_dyn(t1, kp);
-        r
+        poll_after_free(vm, tmp, r)
     }
 }
 struct FetchClassConstantDyn<const T1: u8>;
