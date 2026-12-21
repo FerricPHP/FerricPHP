@@ -6988,3 +6988,33 @@ aaaaaaaaaaaaaaaaaaaabaaaaaaaaaaaaaaaaaaaa
 "#####
     );
 }
+
+#[test]
+fn string_callables_by_many_names_and_spellings_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+for ($i = 0; $i < 90; $i++) eval("function cb_$i(\$x) { return \$x + $i; }");
+$t = 0;
+for ($r = 0; $r < 3; $r++) for ($i = 0; $i < 90; $i++) { $n = "cb_" . $i; $t += call_user_func($n, 1); }
+echo $t, "\n";
+function ab($x) { return "ab:$x"; }
+$names = ['ab', 'AB', '\ab', 'strlen', 'StrLen', str_repeat('a', 1) . 'b'];
+foreach ($names as $n) echo call_user_func($n, 'xyz'), "\n";
+$s = implode('', ['str', 'to', 'upper']); $u = 'strtoupper';
+echo call_user_func($s, 'a'), call_user_func($u, 'b'), call_user_func(strrev('reppuotrts'), 'c'), "\n";
+try { call_user_func('cb_' . 999, 1); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(call_user_func_array('max', [3, 9, 2]));
+"#####),
+        r#####"12285
+ab:xyz
+ab:xyz
+ab:xyz
+3
+3
+ab:xyz
+ABC
+TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "cb_999" not found or invalid function name
+int(9)
+"#####
+    );
+}
