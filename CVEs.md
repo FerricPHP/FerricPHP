@@ -5,7 +5,7 @@ This file tracks upstream PHP (`php/php-src`) security advisories (`CVE-*` / `GH
 Because FerricPHP is a clean-room Rust implementation of PHP rather than a fork of C `php-src`, upstream CVEs fall into distinct categories: C memory-safety bugs (use-after-free, heap buffer over-reads, double-frees, `longjmp` corruption) are generally prevented structurally by Rust, whereas protocol, escaping, validation, and algorithmic DoS bugs must be checked and fixed independently.
 
 > **Upstream reference:** `php/php-src` publishes advisories at [github.com/php/php-src/security/advisories](https://github.com/php/php-src/security/advisories) and in each release branch's `NEWS` file.  
-> **Last audited against upstream:** `2026-12-19` (through PHP `8.6.1` / `8.5.14` / `8.4.29` / `8.3.38` / `8.2.37`).
+> **Last audited against upstream:** `2026-12-21` (all 98 advisories GitHub lists, through PHP `8.6.1` / `8.5.14` / `8.4.29` / `8.3.38` / `8.2.37`).
 
 ## Status Legend
 
@@ -19,10 +19,30 @@ Because FerricPHP is a clean-room Rust implementation of PHP rather than a fork 
 
 Evidence in the notes column: **Test** names a test that runs the advisory's input and passes on the release build (the php-src `.phpt` results are from `21-DEC-2026.full-test-run.log`). **Audited** means the code was read against the C fix, and, where noted, a proof of concept gave the same output as C PHP; no test in the repo replays it yet.
 
-## Summary (Sep–Dec 2026 Upstream Advisories)
+## Summary (every php-src GitHub advisory, February 2023 to December 2026)
+
+GitHub lists 98 published advisories for `php/php-src`, the first from February 2023; all 98 are below.
 
 | Upstream Batch | Total | `open` | `needs-review` | `fixed` | `not-vulnerable (rust)` | `not-applicable` |
 |---|---:|---:|---:|---:|---:|---:|
+| 2026-12-17 (`8.6.1`, `8.5.14`, `8.4.29`, `8.3.38`, `8.2.37`) | 15 | 0 | 0 | 10 | 2 | 3 |
+| 2026-11-19 (`8.6.0`, `8.5.13`, `8.4.28`, `8.3.37`, `8.2.36`) | 17 | 0 | 0 | 8 | 9 | 0 |
+| 2026-10-21 | 2 | 0 | 0 | 1 | 1 | 0 |
+| 2026-09-24 | 12 | 0 | 0 | 4 | 7 | 1 |
+| 2026-07-30 | 2 | 0 | 0 | 1 | 0 | 1 |
+| 2026-07-02 | 2 | 0 | 0 | 1 | 1 | 0 |
+| 2026-05-07 | 8 | 0 | 0 | 4 | 3 | 1 |
+| 2025-12-18 | 4 | 0 | 0 | 2 | 2 | 0 |
+| 2025-07-03 | 3 | 0 | 0 | 1 | 1 | 1 |
+| 2025-03-13 | 7 | 0 | 0 | 6 | 1 | 0 |
+| 2024 | 18 | 0 | 0 | 9 | 3 | 6 |
+| 2023 | 5 | 0 | 0 | 4 | 1 | 0 |
+| Under "Earlier Notable" (GHSA-x692, GHSA-74r9, GHSA-m33r) | 3 | 0 | 0 | 2 | 1 | 0 |
+| **Total** | **98** | **0** | **0** | **53** | **32** | **13** |
+
+Of the 32 `not-vulnerable (rust)` entries, 23 name a passing test. The other 9 rest on an audit of the code: CVE-2026-129291, CVE-2026-127960, CVE-2026-109618 and CVE-2026-93682 have no php-src test; CVE-2026-7568, CVE-2025-6491 and CVE-2025-14181 have php-src tests that need multi-gigabyte inputs and are not run; CVE-2025-14177 and CVE-2025-14180 were checked by hand.
+
+---|---:|---:|---:|---:|---:|---:|
 | 2026-12-17 (`8.6.1`, `8.5.14`, `8.4.29`, `8.3.38`, `8.2.37`) | 15 | 0 | 0 | 10 | 2 | 3 |
 | 2026-11-19 (`8.6.0`, `8.5.13`, `8.4.28`, `8.3.37`, `8.2.36`) | 17 | 0 | 0 | 8 | 9 | 0 |
 | 2026-10-21 (`8.5.x`, `8.4.x`, `8.3.x`, `8.2.x`) | 2 | 0 | 0 | 1 | 1 | 0 |
@@ -45,7 +65,7 @@ Evidence in the notes column: **Test** names a test that runs the advisory's inp
 | CVE-2026-150690 | GHSA-846w-7xwm-8x7c | MEDIUM | `ext-opcache` | `fixed` | The shared hash table in [`crates/php-opcache/src/shm.rs`](crates/php-opcache/src/shm.rs) follows upstream `6b6b3980094` (GH-24319): an entry's kind (direct or indirect) and its value are one tagged word published by a single atomic store, so a reader that holds no lock never sees one without the other. `ext/opcache/tests/gh24319_{001,002}.phpt` pass. |
 | CVE-2026-151113 | GHSA-6mvj-rw88-vq2q | CRITICAL | `sapi-apache2handler` | `fixed` | Upstream `4d95c49ba64` is ported to mod_php ([`crates/php-sapi-apache2/csrc/mod_phprust.c`](crates/php-sapi-apache2/csrc/mod_phprust.c), [`crates/php-sapi-apache2/src/request.rs`](crates/php-sapi-apache2/src/request.rs)): an `ErrorDocument` (or `mod_cache` redirect) that Apache raises while a PHP request is active is deferred until that request has ended (`php_apache_defer_request`, the `PHP_RESPONSE` / `PHP_REQUEST_ERROR` / `PHP_DEFERRED_REQUEST` output filters) instead of re-entering the handler. Rust rules out the use-after-free, but before the port the re-entry was wrong all the same: 10 of the 20 upstream Apache tests failed, one with a `RefCell already borrowed` panic. `sapi/apache2handler/tests/ghsa-6mvj-rw88-vq2q-{body-script,body-startup,cache,header,late-body}.phpt`, `include-ssi-virtual.phpt`, `internal-filter-names.phpt` and `virtual-client-disconnect.phpt` pass (run with `TEST_APACHE_MODULE`, `TEST_APACHE_MPM=prefork`). |
 | CVE-2026-150630 | GHSA-q3c8-9r63-7m6r | CRITICAL | `sapi-apache2handler` | `fixed` | Upstream `cebb1f92c0f` is ported: a script included through `virtual()` or an SSI sub-request runs with `Vm::execute_script_as_include` ([`crates/php-vm/src/include.rs`](crates/php-vm/src/include.rs)), and a fatal error in it ends the including request too (`ScriptEnd::BailoutRunning`, `RequestCtx::resume_bailout` in [`crates/php-sapi-apache2/src/request.rs`](crates/php-sapi-apache2/src/request.rs)) instead of resuming it. No memory is corrupted in Rust, but before the port the including script went on after the fatal error. `sapi/apache2handler/tests/{virtual-fatal-error,virtual-fatal-variables,include-ssi-fatal-error,include-ssi-compile-error}.phpt` pass; [`crates/php-vm/tests/script_as_include.rs`](crates/php-vm/tests/script_as_include.rs) covers the VM side. |
-| CVE-2026-150185 | GHSA-m3cg-vcm6-v2vc | HIGH | `ext-standard` | `not-vulnerable (rust)` | [`crates/php-stdmisc/src/sys.rs`](crates/php-stdmisc/src/sys.rs) allocates a fresh zeroed stack-local `mbstate_t` per `mblen` call (no stale cross-request/ZTS state). `ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc{,-hang}.phpt` pass. |
+| CVE-2026-150185 | GHSA-m3cg-vcm6-v2vc | HIGH | `ext-standard` | `not-vulnerable (rust)` | C kept a `mbstate_t` in process state, so a pending multibyte lead byte from one request or thread leaked into the next `mblen` call. [`crates/php-stdmisc/src/sys.rs`](crates/php-stdmisc/src/sys.rs) makes a fresh zeroed `mbstate_t` on the stack for each call. Test: `ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc.phpt` passes; `-hang.phpt` needs the `zh_CN.GBK` locale and skips without it, as under C PHP. |
 | CVE-2026-151083 | GHSA-588p-2r25-9crr | MEDIUM | `ext-mysqlnd` | `not-vulnerable (rust)` | `parse_greeting_inner` and `parse_field` in [`crates/php-mysqlnd/src/protocol.rs`](crates/php-mysqlnd/src/protocol.rs) read bounds-checked Rust slices (no heap over-read or memory disclosure). The stricter checks of upstream `b2563a1de2c` are ported as well (a short second scramble part or a missing length byte is "Premature end of data", not padding); `ext/mysqli/tests/ghsa-588p-2r25-9crr-*.phpt` (4 tests) pass. |
 | CVE-2026-150691 | GHSA-72xx-jh52-448m | CRITICAL | `ext-opcache` (JIT) | `not-applicable` | FerricPHP does not ship a C shared-memory JIT compiler. |
 | CVE-2026-151112 | GHSA-jh9v-8282-q3w8 | MEDIUM | `ext-pdo_firebird` | `not-applicable` | FerricPHP does not ship `pdo_firebird`. |
@@ -65,15 +85,15 @@ Evidence in the notes column: **Test** names a test that runs the advisory's inp
 | CVE-2026-129438 | GHSA-mg3p-mxj9-g2mm | MEDIUM | `ext-uri` | `fixed` | Oversized RFC 3986 URI serialization handled in [`crates/php-ext-uri/src/rfc3986.rs`](crates/php-ext-uri/src/rfc3986.rs). |
 | CVE-2026-15353 | GHSA-q23r-hr55-xmpg | MEDIUM | `ext-soap` | `fixed` | Malformed SOAP `arraySize` dimensions rejected in [`crates/php-soap/src/encoding.rs`](crates/php-soap/src/encoding.rs) (`GHSA-q23r-hr55-xmpg.phpt`). |
 | CVE-2026-129292 | GHSA-3mg3-cr28-46gc | MEDIUM | `sapi-fpm` | `fixed` | FPM status output escapes `user`, `script`, `method`, `uri`, `query` in [`crates/php-cli/src/fpm/status.rs`](crates/php-cli/src/fpm/status.rs). |
-| CVE-2026-129496 | GHSA-gr4f-wgx5-jpfv | CRITICAL | `ext-date` | `not-vulnerable (rust)` | C timezone cache UAF; FerricPHP manages timezone data with safe Rust ownership. |
-| CVE-2026-129481 | GHSA-g3vh-838c-65v7 | CRITICAL | `ext-session` | `not-vulnerable (rust)` | C UAF after interrupted session shutdown; Rust ownership prevents UAF and request shutdown state is aligned in [`crates/php-ext-streams/src/lib.rs`](crates/php-ext-streams/src/lib.rs) and [`crates/php-vm/src/errors.rs`](crates/php-vm/src/errors.rs). |
-| CVE-2026-129474 | GHSA-8mjj-2r7p-4hg2 | CRITICAL | `engine` | `not-vulnerable (rust)` | C UAF in magic method backtraces; Rust ownership prevents UAF and trampoline backtraces are aligned in [`crates/php-vm/src/call.rs`](crates/php-vm/src/call.rs). |
-| CVE-2026-129182 | GHSA-2fjv-p558-g82m | CRITICAL | `engine` | `not-vulnerable (rust)` | C UAF via `last_fatal_error_backtrace` repopulation after shutdown; no UAF in Rust and shutdown backtrace behavior is aligned in [`crates/php-vm/src/reset.rs`](crates/php-vm/src/reset.rs) and [`crates/php-vm/src/vm.rs`](crates/php-vm/src/vm.rs). |
-| CVE-2026-129291 | GHSA-jm4m-qfqx-967m | HIGH | `sapi-fpm` | `not-vulnerable (rust)` | C FPM epoll event-struct UAF; FerricPHP FPM does not share C FPM's raw epoll pointer lifecycle. |
-| CVE-2026-127960 | GHSA-mmf9-xm3v-hg2x | HIGH | `ext-standard` (http) | `not-vulnerable (rust)` | Folded HTTP response header quadratic reallocation DoS; [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs) appends to a Rust `Vec<u8>` in amortized $O(N)$. |
-| CVE-2026-129538 | GHSA-5j3f-64r7-f564 | MEDIUM | `sapi-cgi` | `not-vulnerable (rust)` | C OOB read/write during `PATH_INFO` suffix stripping; Rust bounds-checked slicing + regression test in [`crates/php-cli/src/cgi/env.rs`](crates/php-cli/src/cgi/env.rs). |
-| CVE-2026-129506 | GHSA-4646-p932-gw34 | MEDIUM | `ext-soap` | `not-vulnerable (rust)` | C UAF when processing DTD entity references in SOAP XML. |
-| CVE-2026-129501 | GHSA-x8r7-mg3g-74hg | MEDIUM | `ext-dom` | `not-vulnerable (rust)` | C double-free during DOM XML serialization. |
+| CVE-2026-129496 | GHSA-gr4f-wgx5-jpfv | CRITICAL | `ext-date` | `not-vulnerable (rust)` | C kept a pointer to a timezone cache allocated in startup memory, which was freed before the first request used it. Timezone data here is an `Arc<TzInfo>` ([`crates/php-date/src/state.rs`](crates/php-date/src/state.rs)): whatever holds it keeps it alive, and there is no separate startup arena. Test: `ext/date/tests/GHSA-gr4f-wgx5-jpfv.phpt` passes. |
+| CVE-2026-129481 | GHSA-g3vh-838c-65v7 | CRITICAL | `ext-session` | `not-vulnerable (rust)` | C used freed session data after an interrupted session shutdown. Rust ownership prevents the use-after-free, and the request shutdown order follows master ([`crates/php-ext-streams/src/lib.rs`](crates/php-ext-streams/src/lib.rs), [`crates/php-vm/src/errors.rs`](crates/php-vm/src/errors.rs)). Test: `sapi/fpm/tests/ghsa-g3vh-838c-65v7.phpt` passes. |
+| CVE-2026-129474 | GHSA-8mjj-2r7p-4hg2 | CRITICAL | `engine` | `not-vulnerable (rust)` | C used a freed trampoline function in a backtrace taken inside a magic method. Rust ownership prevents the use-after-free, and trampoline frames appear in backtraces as in master ([`crates/php-vm/src/call.rs`](crates/php-vm/src/call.rs)). Test: `Zend/tests/GHSA-8mjj-2r7p-4hg2.phpt` passes (the two phpdbg variants are out of scope). |
+| CVE-2026-129182 | GHSA-2fjv-p558-g82m | CRITICAL | `engine` | `not-vulnerable (rust)` | C refilled `last_fatal_error_backtrace` after shutdown had freed it. No such pointer exists here, and the shutdown backtrace follows master ([`crates/php-vm/src/reset.rs`](crates/php-vm/src/reset.rs), [`crates/php-vm/src/vm.rs`](crates/php-vm/src/vm.rs)). Test: `sapi/fpm/tests/ghsa-2fjv-p558-g82m-{memory-limit,zlib}.phpt` pass. |
+| CVE-2026-129291 | GHSA-jm4m-qfqx-967m | HIGH | `sapi-fpm` | `not-vulnerable (rust)` | C registered epoll events that pointed into a worker record, and could dispatch one after the record was freed. The FPM master in [`crates/php-cli/src/fpm/master.rs`](crates/php-cli/src/fpm/master.rs) builds its `poll` list afresh on every pass, maps each descriptor to a (pool, pid) pair and looks the worker up by pid, so a closed worker cannot be reached; `child_close` drains and closes the pipes before it removes the worker. Audited; no php-src test exists for it. |
+| CVE-2026-127960 | GHSA-mmf9-xm3v-hg2x | HIGH | `ext-standard` (http) | `not-vulnerable (rust)` | C copied the whole header value for every folded continuation line, which is quadratic. `parse_header` in [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs) appends each continuation line to a `Vec<u8>`, which is amortised linear. Audited; no php-src test exists for it. |
+| CVE-2026-129538 | GHSA-5j3f-64r7-f564 | MEDIUM | `sapi-cgi` | `not-vulnerable (rust)` | C read and wrote out of bounds while stripping a script-name suffix from `PATH_INFO`. [`crates/php-cli/src/cgi/env.rs`](crates/php-cli/src/cgi/env.rs) uses bounds-checked slices. Test: `sapi/cgi/tests/ghsa-5j3f-64r7-f564.phpt` passes, and the unit test `path_info_shorter_than_stripped_suffix` covers the short case. |
+| CVE-2026-129506 | GHSA-4646-p932-gw34 | MEDIUM | `ext-soap` | `not-vulnerable (rust)` | C freed a parsed document's DTD while attribute values still pointed into it. libxml2 parses the document here too, through `unsafe` FFI, but php-soap copies the result into its own arena tree ([`crates/php-soap/src/xml.rs`](crates/php-soap/src/xml.rs)) and frees the libxml2 document whole afterwards; nothing frees the DTD on its own, and `Doc::has_dtd` still lets the server reject a document with a DTD. Test: `ext/soap/tests/GHSA-4646-p932-gw34.phpt` passes. |
+| CVE-2026-129501 | GHSA-x8r7-mg3g-74hg | MEDIUM | `ext-dom` | `not-vulnerable (rust)` | C's modern-DOM XML serializer copied a generated namespace prefix into a descendant's prefix map still marked as owned, then freed it twice. The tree is libxml2's, reached through `unsafe` FFI, but the serializer's prefix maps are Rust data (`NsPrefixMap`, `Rc<Vec<Vec<u8>>>` copied on write, in [`crates/php-dom/src/xml_serializer.rs`](crates/php-dom/src/xml_serializer.rs)): each prefix is an owned `Vec<u8>`, so there is no owned or borrowed pointer to confuse. Test: `ext/dom/tests/modern/xml/GHSA-x8r7-mg3g-74hg.phpt` passes. |
 
 ---
 
@@ -81,7 +101,7 @@ Evidence in the notes column: **Test** names a test that runs the advisory's inp
 
 | CVE | GHSA | Severity | Component | Status | FerricPHP Notes & References |
 |---|---|---|---|---|---|
-| CVE-2026-109618 | GHSA-w8hw-w9fx-j79w | CRITICAL | `engine` | `not-vulnerable (rust)` | C RCE via OOM `longjmp` memory corruption; FerricPHP uses Rust error propagation and no `setjmp`/`longjmp`. |
+| CVE-2026-109618 | GHSA-w8hw-w9fx-j79w | CRITICAL | `engine` | `not-vulnerable (rust)` | C left request memory half-initialised when an out-of-memory `longjmp` fired between allocation and initialisation. There is no `setjmp`/`longjmp` here: an allocation over `memory_limit` still succeeds and records the overrun, and the VM raises the fatal error at its next safe point ([`crates/php-memlimit/src/lib.rs`](crates/php-memlimit/src/lib.rs)); one over the hard ceiling aborts the process. Audited; no php-src test exists for it. |
 | CVE-2026-109619 | GHSA-6wmf-4rv5-p3rp | CRITICAL | `engine` / FastCGI | `fixed` | Stale per-request global state across FastCGI requests (e.g. default stream context) reset between requests and covered in [`crates/php-cli/tests/fastcgi.rs`](crates/php-cli/tests/fastcgi.rs). |
 
 ---
@@ -94,13 +114,13 @@ Evidence in the notes column: **Test** names a test that runs the advisory's inp
 | CVE-2026-91766 | GHSA-fpwc-w8rq-cr92 | MEDIUM | `ext-standard` (http) | `fixed` | Strips `Authorization` credentials on cross-origin HTTP redirects (`STRIP_AUTH` when `!same_origin`) in [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs). |
 | CVE-2026-91769 | GHSA-vvx9-73fr-5jjx | MEDIUM | `ext-openssl` | `fixed` | Does not fall back to certificate CN when DNS SANs are present (`has_service_id`) in [`crates/php-openssl/src/tls.rs`](crates/php-openssl/src/tls.rs). |
 | CVE-2026-6103 | GHSA-j3wh-g957-2m85 | MEDIUM | `ext-phar` | `fixed` | Checked octal parsing in `phar_tar_number` in [`crates/php-phar/src/tar_format.rs`](crates/php-phar/src/tar_format.rs). |
-| CVE-2026-91768 | GHSA-62xp-839h-2637 | MEDIUM | `sapi-fpm` | `not-vulnerable (rust)` | C FastCGI `listen.allowed_clients` 12-byte IPv6 `memcmp` bug; [`crates/php-cli/src/cgi/fastcgi.rs`](crates/php-cli/src/cgi/fastcgi.rs) compares full `IpAddr::V6` equality. |
-| CVE-2026-91767 | GHSA-xr7j-rvgx-xq5p | MEDIUM | `ext-openssl` | `not-vulnerable (rust)` | C heap buffer overflow on wildcard CN underflow; [`crates/php-openssl/src/tls.rs`](crates/php-openssl/src/tls.rs) checks `suffix.len() + prefix.len() <= subject.len()`. |
-| CVE-2026-92842 | GHSA-88hq-2827-7pg6 | MEDIUM | `ext-standard` (filters) | `not-vulnerable (rust)` | C OOB read in `convert.*` filters when `line-break-chars` contains NUL; Rust `Vec<u8>` preserves binary length without NUL-terminated `pestrdup`. |
-| CVE-2026-93682 | GHSA-7875-c8px-7q5f | MEDIUM | `ext-standard` (http) | `not-vulnerable (rust)` | C 1-byte OOB read on empty `Location:` redirect header; Rust slice indexing is bounds-checked. |
-| CVE-2025-14181 | GHSA-cj93-vc83-wgqv | MEDIUM | `ext-soap` | `not-vulnerable (rust)` | C integer-overflow-to-buffer-overflow in SOAP HTTP parsing; Rust checked/safe buffer growth prevents heap overflow. |
-| CVE-2025-1218 | GHSA-r6x9-5r99-36j7 | LOW | `ext-mysqlnd` | `not-vulnerable (rust)` | C packet over-reads in `mysqlnd_wireprotocol.c`; Rust slice reads in [`crates/php-mysqlnd/src/protocol.rs`](crates/php-mysqlnd/src/protocol.rs) are bounds-checked. |
-| *(none)* | GHSA-ch8v-r6jh-4vvr | LOW | `ext-filter` | `not-vulnerable (rust)` | C signed-char/loop bug skipping `0xFF` in `FILTER_SANITIZE_ENCODED`; Rust `u8` lookup encodes `0xFF` → `%FF` with unit test in [`crates/php-filter/src/sanitize.rs`](crates/php-filter/src/sanitize.rs). |
+| CVE-2026-91768 | GHSA-62xp-839h-2637 | MEDIUM | `sapi-fpm` | `not-vulnerable (rust)` | C compared IPv6 addresses in `listen.allowed_clients` with a 12-byte `memcmp`. [`crates/php-cli/src/cgi/fastcgi.rs`](crates/php-cli/src/cgi/fastcgi.rs) compares whole `IpAddr::V6` values. Test: `sapi/fpm/tests/ghsa-62xp-839h-2637-{ipv6,v4mapped}-allowed-clients.phpt` pass. |
+| CVE-2026-91767 | GHSA-xr7j-rvgx-xq5p | MEDIUM | `ext-openssl` | `not-vulnerable (rust)` | C underflowed while matching a wildcard certificate name and overflowed a heap buffer. [`crates/php-openssl/src/tls.rs`](crates/php-openssl/src/tls.rs) checks `suffix.len() + prefix.len() <= subject.len()` first. Test: `ext/openssl/tests/GHSA-xr7j-rvgx-xq5p.phpt` passes. |
+| CVE-2026-92842 | GHSA-88hq-2827-7pg6 | MEDIUM | `ext-standard` (filters) | `not-vulnerable (rust)` | C copied `line-break-chars` with `pestrdup`, which stops at a NUL byte, then read the original length. The `convert.*` filters in [`crates/php-streams/src/filter/convert.rs`](crates/php-streams/src/filter/convert.rs) keep the option as a `Vec<u8>` of its full length (`lbchars`). Test: `ext/standard/tests/filters/ghsa-88hq-2827-7pg6.phpt` passes. |
+| CVE-2026-93682 | GHSA-7875-c8px-7q5f | MEDIUM | `ext-standard` (http) | `not-vulnerable (rust)` | C read one byte past an empty `Location` value to choose the redirect target. `redirect_url` in [`crates/php-streams/src/http.rs`](crates/php-streams/src/http.rs) tests `location.len() > 1` as master does, and an empty value resolves to the host root. Audited; no php-src test exists for it. |
+| CVE-2025-14181 | GHSA-cj93-vc83-wgqv | MEDIUM | `ext-soap` | `not-vulnerable (rust)` | C's SOAP HTTP client overflowed an integer while growing its response buffer and wrote past it. [`crates/php-soap/src/http.rs`](crates/php-soap/src/http.rs) reads the response into a `Vec<u8>`, whose growth is checked. Audited. The php-src test `ext/soap/tests/bugs/GHSA-cj93-vc83-wgqv.phpt` skips here, as under C PHP, unless `SOAP_RUN_RESOURCE_HEAVY_TESTS` is set and 6 GB of RAM is free. |
+| CVE-2025-1218 | GHSA-r6x9-5r99-36j7 | LOW | `ext-mysqlnd` | `not-vulnerable (rust)` | C over-read server packets in `mysqlnd_wireprotocol.c`. The readers in [`crates/php-mysqlnd/src/protocol.rs`](crates/php-mysqlnd/src/protocol.rs) take bounds-checked slices. Test: the 38 `ext/mysqli/tests/ghsa-r6x9-5r99-36j7-*.phpt` pass. |
+| *(none)* | GHSA-ch8v-r6jh-4vvr | LOW | `ext-filter` | `not-vulnerable (rust)` | C left entry 255 of `FILTER_SANITIZE_ENCODED`'s 256-entry table uninitialised, so whether `0xFF` was encoded depended on the stack. `filter_encoded` in [`crates/php-filter/src/sanitize.rs`](crates/php-filter/src/sanitize.rs) looks each byte up in `URL_UNRESERVED`, a `const [bool; 256]` built at compile time; Rust cannot leave an entry of it uninitialised. Test: a unit test in that file checks that `0xFF` becomes `%FF`. |
 | CVE-2026-17545 | GHSA-9f67-6fw4-hpfp | MEDIUM | `windows` | `not-applicable` | Windows reserved device name DoS (`CON`, `NUL`, etc.); FerricPHP currently targets Linux/Unix and WebAssembly. |
 
 ---
@@ -227,11 +247,13 @@ Evidence in the notes column: **Test** names a test that runs the advisory's inp
 When a new PHP security release ships, fetch the latest upstream advisories and cross-check each entry against FerricPHP's crates:
 
 ```bash
-gh api "repos/php/php-src/security-advisories?per_page=50" \
+gh api --paginate "repos/php/php-src/security-advisories?per_page=100&state=published" \
   --jq '.[] | [.published_at[:10], (.cve_id // "N/A"), .ghsa_id, (.severity | ascii_upcase), .summary] | @tsv'
 ```
 
+An advisory is missing from this file when its GHSA id does not appear in it. The php-src tests for an advisory are usually named after its GHSA id (`grep -rli GHSA-xxxx modules/php-src --include=*.phpt`); their latest results are in the newest `*.full-test-run.log` at the repository root.
+
 For every advisory:
 1. Classify as `open`, `needs-review`, `fixed`, `not-vulnerable (rust)`, or `not-applicable`.
-2. Add a brief justification and link to the relevant crate file / regression test.
+2. Add a brief justification and link to the relevant crate file / regression test. Write **Test** only for a test that runs the advisory's input and passes; otherwise write **Audited** and say what was checked.
 3. When patching an `open` entry, flip its status to `fixed`, reference the fix commit/test, and update the summary counts at the top.
