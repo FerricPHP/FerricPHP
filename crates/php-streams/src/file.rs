@@ -253,7 +253,7 @@ pub fn file(
     };
     let mut out = Some(Vec::new());
     if let Some(buf) = stream.copy_to_mem(None) {
-        let mac = crate::state::settings().auto_detect_line_endings && detect_mac(&buf);
+        let mac = crate::state::with_settings(|s| s.auto_detect_line_endings) && detect_mac(&buf);
         out = split_lines_reserving(
             &buf,
             if mac { b'\r' } else { b'\n' },

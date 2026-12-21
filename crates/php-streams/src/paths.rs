@@ -162,10 +162,10 @@ pub fn check_open_basedir(path: &[u8]) -> bool {
 
 /// `php_check_open_basedir_ex()`.
 pub fn check_open_basedir_ex(path: &[u8], warn: bool) -> bool {
-    let basedir = state::settings().open_basedir;
-    if basedir.is_empty() {
+    if state::with_settings(|s| s.open_basedir.is_empty()) {
         return true;
     }
+    let basedir = state::settings().open_basedir;
     if path.len() > MAXPATHLEN - 1 {
         diag::warning(diag::msg(&[
             format!("File name is longer than the maximum allowed path length on this platform ({MAXPATHLEN}): ")

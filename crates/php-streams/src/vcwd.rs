@@ -456,17 +456,14 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
     let tail = (len + 8).min(buf.len());
     buf[len..tail].fill(0);
     let add_slash = mode != Resolve::RealPath && len > 0 && buf[len - 1] == b'/';
-    let settings = state::settings();
+    let (ttl, limit) =
+        state::with_settings(|s| (s.realpath_cache_ttl, s.realpath_cache_size_limit));
     let mut walk = Walk {
         path: buf,
         links: 0,
-        t: if settings.realpath_cache_ttl != 0 {
-            0
-        } else {
-            -1
-        },
-        ttl: settings.realpath_cache_ttl,
-        limit: settings.realpath_cache_size_limit,
+        t: if ttl != 0 { 0 } else { -1 },
+        ttl,
+        limit,
     };
     let resolved = walk.resolve(start, len, mode, false, None);
     let mut out = walk.path;

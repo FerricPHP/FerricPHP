@@ -217,8 +217,23 @@ pub fn set_blocking(fd: RawFd, blocking: bool) -> io::Result<bool> {
     Ok(old)
 }
 
-/// `access(path, mode)`.
+/// `access(path, mode)`. A short path is made NUL-terminated on the stack
+/// (`file_exists()` and the `is_*()` checks call this for every file).
 pub fn access(path: &[u8], mode: i32) -> io::Result<()> {
+    #[cfg(not(feature = "zts"))]
+    if path.len() < 256 {
+        let mut buf = [0u8; 256];
+        buf[..path.len()].copy_from_slice(path);
+        if path.contains(&0) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // SAFETY: `buf` holds the path and a NUL after it.
+        return if unsafe { libc::access(buf.as_ptr().cast(), mode) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+    }
     let c = cpath(path)?;
     // SAFETY: `c` is a valid NUL-terminated string.
     if unsafe { libc::access(c.as_ptr(), mode) } == 0 {
