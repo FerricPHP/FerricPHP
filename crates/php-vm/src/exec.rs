@@ -592,6 +592,16 @@ impl Vm {
                 .any(|f| f.kind() != crate::vm::FrameKind::Builtin)
     }
 
+    /// The class the calling code on C's ops belongs to, internal frames
+    /// skipped; `None` without one, or when that code is not on C's ops.
+    pub(crate) fn zend_caller_scope(&self) -> Option<*const crate::class::Class> {
+        if !self.caller_on_zend() {
+            return None;
+        }
+        // SAFETY: the chain of live frames.
+        unsafe { crate::zend_execute::frame_scope_ptr(self, self.current_execute_data) }
+    }
+
     /// The scope of a builtin's caller (`zend_get_executed_scope` from the
     /// builtin's own frame): the old frame below it, or the frames on C's
     /// ops.

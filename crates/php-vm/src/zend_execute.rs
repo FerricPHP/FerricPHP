@@ -18231,19 +18231,21 @@ unsafe fn zend_icall_property_exists(
     }
 }
 
-/// The op array of `cls`'s public method `name` (static or not, as asked)
-/// for [`resolve_fast_callable`]; `None` when the method needs anything
+/// The op array of `cls`'s method `name` (static or not, as asked) for
+/// [`resolve_fast_callable`]: a public one, or one of the class the calling
+/// code belongs to; `None` when the method needs anything
 /// more than its frame, or when an ancestor has a private method of the
 /// name, which a call from that ancestor's scope means
 /// (`ZEND_ACC_CHANGED` in `zend_is_callable_check_func`).
-fn fast_public_method(
-    cls: &std::rc::Rc<crate::class::Class>,
+fn fast_method<'c>(
+    vm: &Vm,
+    cls: &'c std::rc::Rc<crate::class::Class>,
     name: &[u8],
     is_static: bool,
-) -> Option<*const OpArray> {
+) -> Option<(&'c std::rc::Rc<crate::func::Method>, *const OpArray)> {
     use crate::func::flags;
     let m = cls.find_method(name)?;
-    if m.flags & (flags::PRIVATE | flags::PROTECTED | flags::DEPRECATED | flags::ABSTRACT) != 0
+    if m.flags & (flags::DEPRECATED | flags::ABSTRACT) != 0
         || (m.flags & flags::STATIC != 0) != is_static
     {
         return None;
@@ -18262,6 +18264,11 @@ fn fast_public_method(
         return None;
     }
     let scope = m.scope.upgrade()?;
+    if m.flags & (flags::PRIVATE | flags::PROTECTED) != 0
+        && vm.zend_caller_scope() != Some(std::rc::Rc::as_ptr(&scope))
+    {
+        return None;
+    }
     let mut up = scope.parent.as_ref();
     while let Some(p) = up {
         match p.find_method(name) {
@@ -18278,18 +18285,15 @@ fn fast_public_method(
         }
         oa.scope_ptr.set(scope_ptr);
     }
-    Some(std::ptr::from_ref(oa))
+    Some((m, std::ptr::from_ref(oa)))
 }
 
 /// [`resolve_fast_callable`] of a static method named with its class: a
 /// class that is declared (no autoloading, no `self`), and not one the
 /// caller's `$this` is an instance of, whose class would be the called
 /// scope then (`zend_is_callable_check_class`).
-fn fast_static_callable(
-    vm: &Vm,
-    class: &[u8],
-    method: &[u8],
-) -> Option<(*const OpArray, u64, bool)> {
+/// The class, its method and the method's op array.
+fn fast_static_method(vm: &Vm, class: &[u8], method: &[u8]) -> Option<FastStaticMethod> {
     let cls = vm.find_class(class)?;
     if cls.is_trait() {
         return None;
@@ -18313,8 +18317,44 @@ fn fast_static_callable(
             }
         }
     }
-    let oa = fast_public_method(&cls, method, true)?;
+    let (m, oa) = fast_method(vm, &cls, method, true)?;
+    let m = m.clone();
+    Some((cls, m, oa))
+}
+
+/// [`fast_static_method`]'s answer.
+type FastStaticMethod = (
+    std::rc::Rc<crate::class::Class>,
+    std::rc::Rc<crate::func::Method>,
+    *const OpArray,
+);
+
+/// [`fast_static_method`] as [`resolve_fast_callable`] answers it.
+fn fast_static_callable(
+    vm: &Vm,
+    class: &[u8],
+    method: &[u8],
+) -> Option<(*const OpArray, u64, bool)> {
+    let (cls, _, oa) = fast_static_method(vm, class, method)?;
     Some((oa, called_scope_word(&cls), false))
+}
+
+/// `['Class', 'method']` as [`resolve_fast_callable`] knows it, as the call
+/// `zend_is_callable_ex` resolves it to.
+pub(crate) fn fast_static_pending(
+    vm: &Vm,
+    class: &[u8],
+    method: &[u8],
+) -> Option<crate::vm::PendingCall> {
+    if vm.fake_scope.is_some() {
+        return None;
+    }
+    let (cls, m, _) = fast_static_method(vm, class, method)?;
+    Some(crate::vm::PendingCall {
+        scope: m.scope.upgrade(),
+        called: Some(cls),
+        ..crate::vm::PendingCall::new(m.func.clone())
+    })
 }
 
 /// What [`resolve_fast_callable`] answers for `callable`, from the `call` it
@@ -18419,8 +18459,8 @@ pub(crate) fn resolve_fast_callable(
             };
             match v0.kind() {
                 php_runtime::Kind::Object(o) => {
-                    let oa =
-                        fast_public_method(crate::object::class_of(o), mname.as_bytes(), false)?;
+                    let (_, oa) =
+                        fast_method(vm, crate::object::class_of(o), mname.as_bytes(), false)?;
                     Some((oa, obj_word(o), true))
                 }
                 php_runtime::Kind::Str(cname) => {
@@ -27243,9 +27283,12 @@ pub fn fetch_debug_backtrace_from(
     provide_object: bool,
     limit: usize,
 ) -> php_runtime::ZArray {
-    use php_runtime::{ArrayKey, HashTable, ZArray};
-    fn key(k: &str) -> ArrayKey {
-        ArrayKey::Str(ZStr::from(k))
+    use php_runtime::{zstr, ArrayKey, HashTable, ZArray};
+    // A key of the entries: made at compile time, its hash with it.
+    macro_rules! key {
+        ($k:literal) => {
+            ArrayKey::Str(zstr!($k))
+        };
     }
     let mut out: Vec<HashTable> = Vec::new();
     let mut call = start;
@@ -27281,12 +27324,9 @@ pub fn fetch_debug_backtrace_from(
             if let Some((file, line)) = at {
                 if file != over_file || line != over_line {
                     let mut entry = HashTable::new();
-                    entry.insert(key("file"), Value::Str(file));
-                    entry.insert(key("line"), Value::Int(i64::from(line)));
-                    entry.insert(
-                        key("function"),
-                        Value::Str(ZStr::from("[constant expression]")),
-                    );
+                    entry.insert(key!("file"), Value::Str(file));
+                    entry.insert(key!("line"), Value::Int(i64::from(line)));
+                    entry.insert(key!("function"), Value::Str(zstr!("[constant expression]")));
                     out.push(entry);
                 }
             }
@@ -27333,8 +27373,8 @@ pub fn fetch_debug_backtrace_from(
                 let opline = (*call).opline.cast::<ZendOp>();
                 if let Some(entry) = frameless_frame(vm, call, opline, last_call, ignore_args) {
                     if let Some(t) = prev_stack_frame.and_then(|i| out.get_mut(i)) {
-                        t.remove(&key("file"));
-                        t.remove(&key("line"));
+                        t.remove(&key!("file"));
+                        t.remove(&key!("line"));
                     }
                     out.push(entry);
                 }
@@ -27343,8 +27383,8 @@ pub fn fetch_debug_backtrace_from(
             let filename = if !prev.is_null() && is_user_code((*prev).func) {
                 let pf: &OpArray = &*(*prev).func.cast::<OpArray>();
                 let line = (*(*prev).opline.cast::<ZendOp>()).lineno;
-                entry.insert(key("file"), Value::Str(pf.filename.clone()));
-                entry.insert(key("line"), Value::Int(i64::from(line)));
+                entry.insert(key!("file"), Value::Str(pf.filename.clone()));
+                entry.insert(key!("line"), Value::Int(i64::from(line)));
                 Some(pf.filename.clone())
             } else if let Some(a) = (!prev.is_null()
                 && (*call).call_info() & crate::vm_stack::call_info::TOP != 0)
@@ -27353,8 +27393,8 @@ pub fn fetch_debug_backtrace_from(
             {
                 // A constructor `ReflectionAttribute::newInstance()` calls:
                 // the attribute's file and line (its dummy frame).
-                entry.insert(key("file"), Value::Str(a.1.clone()));
-                entry.insert(key("line"), Value::Int(i64::from(a.2)));
+                entry.insert(key!("file"), Value::Str(a.1.clone()));
+                entry.insert(key!("line"), Value::Int(i64::from(a.2)));
                 Some(a.1.clone())
             } else {
                 // The innermost user frame further out, past a function
@@ -27372,9 +27412,9 @@ pub fn fetch_debug_backtrace_from(
                     let p = prev_frame(prev_call);
                     if !p.is_null() && is_user_code((*p).func) {
                         let pf: &OpArray = &*(*p).func.cast::<OpArray>();
-                        entry.insert(key("file"), Value::Str(pf.filename.clone()));
+                        entry.insert(key!("file"), Value::Str(pf.filename.clone()));
                         entry.insert(
-                            key("line"),
+                            key!("line"),
                             Value::Int(i64::from((*(*p).opline.cast::<ZendOp>()).lineno)),
                         );
                         break;
@@ -27399,16 +27439,16 @@ pub fn fetch_debug_backtrace_from(
                 // `class`/`type`: the object's (`->`) or the scope's (`::`).
                 let (class, has_this) = frame_class(vm, call);
                 if let Some(cn) = class {
-                    entry.insert(key("function"), Value::Str(name.clone()));
-                    entry.insert(key("class"), Value::Str(cn));
+                    entry.insert(key!("function"), Value::Str(name.clone()));
+                    entry.insert(key!("class"), Value::Str(cn));
                     if provide_object {
                         if let Some(o) = frame_this(call) {
-                            entry.insert(key("object"), Value::Object(o.clone()));
+                            entry.insert(key!("object"), Value::Object(o.clone()));
                         }
                     }
                     entry.insert(
-                        key("type"),
-                        Value::Str(ZStr::from(if has_this { "->" } else { "::" })),
+                        key!("type"),
+                        Value::Str(if has_this { zstr!("->") } else { zstr!("::") }),
                     );
                 }
             }
@@ -27418,11 +27458,11 @@ pub fn fetch_debug_backtrace_from(
                 // when known, `eval`, or a pseudo frame only to keep a file
                 // and line.
                 let pseudo = match include_kind {
-                    Some(1) => Some(("eval", false)),
-                    Some(2) => Some(("include", true)),
-                    Some(8) => Some(("require", true)),
-                    Some(4) => Some(("include_once", true)),
-                    Some(16) => Some(("require_once", true)),
+                    Some(1) => Some((zstr!("eval"), false)),
+                    Some(2) => Some((zstr!("include"), true)),
+                    Some(8) => Some((zstr!("require"), true)),
+                    Some(4) => Some((zstr!("include_once"), true)),
+                    Some(16) => Some((zstr!("require_once"), true)),
                     _ => None,
                 };
                 let (pseudo, build_filename_arg) = match pseudo {
@@ -27433,19 +27473,19 @@ pub fn fetch_debug_backtrace_from(
                         call = skip_frame(call, &mut last_call);
                         continue;
                     }
-                    None => ("unknown", false),
+                    None => (zstr!("unknown"), false),
                 };
                 if build_filename_arg {
                     if let Some(f) = &include_filename {
                         entry.insert(
-                            key("args"),
+                            key!("args"),
                             Value::Array(ZArray::from_values([Value::Str(f.clone())])),
                         );
                     }
                 }
-                entry.insert(key("function"), Value::Str(ZStr::from(pseudo)));
+                entry.insert(key!("function"), Value::Str(pseudo));
             } else {
-                entry.insert(key("function"), Value::Str(name));
+                entry.insert(key!("function"), Value::Str(name));
                 if !ignore_args {
                     // `debug_backtrace_get_args`: a `#[\SensitiveParameter]`
                     // argument wrapped in a `SensitiveParameterValue`.
@@ -27460,15 +27500,8 @@ pub fn fetch_debug_backtrace_from(
                         MAGIC_CALL => &[],
                         _ => &(&*(*call).func.cast::<PreparedCall>()).params,
                     };
-                    let sensitive: Vec<bool> = (0..(*call).num_args() as usize)
-                        .map(|i| {
-                            params
-                                .get(i)
-                                .or_else(|| params.last().filter(|p| p.variadic))
-                                .is_some_and(|p| p.sensitive)
-                        })
-                        .collect();
-                    let mut args = HashTable::new();
+                    let num_args = (*call).num_args() as usize;
+                    let mut args = HashTable::with_capacity_packed(num_args);
                     // A user frame's extra arguments are after its compiled
                     // variables and temporaries.
                     let (first_extra, extra_at) = if *(*call).func == ZEND_USER_FUNCTION {
@@ -27495,7 +27528,11 @@ pub fn fetch_debug_backtrace_from(
                             .cast_const()
                             .cast::<php_runtime::HashTable>()
                     });
-                    for (i, s) in sensitive.into_iter().enumerate() {
+                    for i in 0..num_args {
+                        let s = params
+                            .get(i)
+                            .or_else(|| params.last().filter(|p| p.variadic))
+                            .is_some_and(|p| p.sensitive);
                         let slot = if i >= first_extra {
                             extra_at + (i - first_extra)
                         } else {
@@ -27553,7 +27590,7 @@ pub fn fetch_debug_backtrace_from(
                     } else {
                         ZArray::from_table(args)
                     };
-                    entry.insert(key("args"), Value::Array(args));
+                    entry.insert(key!("args"), Value::Array(args));
                 }
             }
             prev_stack_frame = Some(out.len());
@@ -27612,11 +27649,15 @@ unsafe fn frame_class(vm: &Vm, call: *mut ExecuteData) -> (Option<ZStr>, bool) {
     unsafe {
         let this = frame_this(call);
         let scope = match *(*call).func {
-            ZEND_USER_FUNCTION => (*(*call).func.cast::<OpArray>())
-                .scope_lc
-                .as_ref()
-                .and_then(|lc| vm.classes.get(lc.as_slice()))
-                .map(|c| c.name.clone()),
+            ZEND_USER_FUNCTION => {
+                let oa: &OpArray = &*(*call).func.cast::<OpArray>();
+                oa.scope_lc
+                    .as_ref()
+                    .and_then(|lc| match oa.scope_ptr.get() {
+                        0 => vm.classes.get(lc.as_slice()).map(|c| c.name.clone()),
+                        p => Some((*(p as *const crate::class::Class)).name.clone()),
+                    })
+            }
             PREPARED_CALL => (&*(*call).func.cast::<PreparedCall>()).class.clone(),
             // A builtin method's record: its class.
             ZEND_INTERNAL_FUNCTION => (&*(*call).func.cast::<InternalFunction>())
@@ -28202,18 +28243,26 @@ unsafe fn flf_substr_3(
 }
 
 unsafe fn flf_strtr_2(
-    _vm: &mut Vm,
+    vm: &mut Vm,
     a: *const Value,
     b: *const Value,
     _: *const Value,
 ) -> Option<Value> {
-    // SAFETY: the caller's operands.
-    let (php_runtime::Kind::Str(s), php_runtime::Kind::Array(pairs)) =
-        (unsafe { (*a).kind() }, unsafe { (*b).kind() })
-    else {
-        return None;
-    };
-    crate::direct::strings::strtr_pairs(s, pairs)
+    // SAFETY: the caller's operands; the running frame is live.
+    unsafe {
+        let php_runtime::Kind::Array(pairs) = (*b).kind() else {
+            return None;
+        };
+        match (*a).kind() {
+            php_runtime::Kind::Str(s) => crate::direct::strings::strtr_pairs(s, pairs),
+            // `zend_flf_parse_arg_str_slow`: a number is its string, unless
+            // the calling code has strict types.
+            php_runtime::Kind::Int(i) if !frame_strict(vm.current_execute_data) => {
+                crate::direct::strings::strtr_pairs(&ZStr::from_long(*i), pairs)
+            }
+            _ => None,
+        }
+    }
 }
 
 unsafe fn flf_strtr_3(

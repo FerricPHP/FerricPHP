@@ -819,5 +819,6 @@ mod constant_strings;
 mod file_contents_memory;
 mod quick_includes;
 mod class_defaults_between_requests;
+mod own_callables_and_traces;
 mod short_circuit_conditions;
 mod isset_by_name;

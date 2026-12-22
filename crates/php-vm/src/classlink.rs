@@ -203,7 +203,13 @@ impl Vm {
             let fast = match &loader.fcc {
                 Some(call) if !self.current_execute_data.is_null() => {
                     crate::zend_execute::registered_fast_call(self, &callable, call)
-                        .or_else(|| crate::zend_execute::resolve_fast_callable(self, &callable))
+                        // (Only a closure is asked for here: a name could
+                        // mean another method in this scope than in the
+                        // registering one, a protected one for `__call`.)
+                        .or_else(|| {
+                            callable.as_object()?;
+                            crate::zend_execute::resolve_fast_callable(self, &callable)
+                        })
                 }
                 _ => None,
             };

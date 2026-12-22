@@ -162,48 +162,25 @@ impl Vm {
                             crate::classlink::with_lc(mb, |lc| cls.methods.get(lc).cloned())
                         };
                         if let Some(m) = m {
-                            if m.visibility() == crate::func::flags::PUBLIC && !m.is_abstract() {
-                                let mscope = m.scope();
-                                // A private ancestor method can only shadow `m` if `mscope`
-                                // has a parent class that matches the current scope.
-                                let no_private_shadow = mscope.parent.is_none() || {
-                                    if self.caller_on_zend() && !self.current_execute_data.is_null()
-                                    {
-                                        // SAFETY: `current_execute_data` is live.
-                                        unsafe {
-                                            let ex = self.current_execute_data;
-                                            if *(*ex).func
-                                                == crate::zend_execute::ZEND_USER_FUNCTION
-                                            {
-                                                let oa = &*(*ex)
-                                                    .func
-                                                    .cast::<crate::zend_execute::OpArray>();
-                                                let sp = oa.scope_ptr.get();
-                                                let mut is_ancestor = false;
-                                                if sp != 0 && sp != Rc::as_ptr(&mscope) as usize {
-                                                    let mut cur = mscope.parent.as_ref();
-                                                    while let Some(p) = cur {
-                                                        if Rc::as_ptr(p) as usize == sp {
-                                                            is_ancestor = true;
-                                                            break;
-                                                        }
-                                                        cur = p.parent.as_ref();
-                                                    }
-                                                }
-                                                (sp == 0
-                                                    && oa.scope_lc.is_none()
-                                                    && (*ex).call_info()
-                                                        & crate::vm_stack::call_info::CODE
-                                                        == 0)
-                                                    || (sp != 0 && !is_ancestor)
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                };
+                            let mscope = m.scope();
+                            let public = m.visibility() == crate::func::flags::PUBLIC;
+                            if !m.is_abstract()
+                                && (public || self.fake_scope.is_none())
+                                && self.caller_on_zend()
+                            {
+                                let caller = self.zend_caller_scope();
+                                let own = caller == Some(Rc::as_ptr(&mscope));
+                                // A private method of the calling scope is
+                                // meant instead when that is an ancestor of
+                                // `m`'s class.
+                                let no_private_shadow = own
+                                    || public
+                                        && caller.is_none_or(|sp| {
+                                            std::iter::successors(mscope.parent.as_ref(), |p| {
+                                                p.parent.as_ref()
+                                            })
+                                            .all(|p| Rc::as_ptr(p) != sp)
+                                        });
                                 if no_private_shadow {
                                     return Ok(Ok(PendingCall {
                                         this: if m.is_static() { None } else { Some(o.clone()) },
@@ -214,6 +191,13 @@ impl Vm {
                                 }
                             }
                         }
+                    }
+                }
+                if let (Kind::Str(cn), Kind::Str(ms)) = (target_raw.kind(), method_raw.kind()) {
+                    if let Some(call) =
+                        crate::zend_execute::fast_static_pending(self, cn.as_bytes(), ms.as_bytes())
+                    {
+                        return Ok(Ok(call));
                     }
                 }
                 let target = target_raw.deref();
