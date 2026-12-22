@@ -47,6 +47,7 @@ mod php_cli_tests {
     mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
+    mod dom_read_only_nodes;
     mod dom_register_node_class;
     mod empty_array_results;
     mod exception_file_string;
