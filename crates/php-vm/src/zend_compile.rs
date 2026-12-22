@@ -2078,7 +2078,7 @@ impl ZendCompile {
                     // `ZEND_FETCH_CLASS_NAME` of the fetch type, resolved
                     // (or an `Error`) at run time.
                     php_parser::ast::ClassRef::Name(n)
-                        if n.kind == php_parser::ast::NameKind::Unqualified
+                        if n.kind != php_parser::ast::NameKind::Qualified
                             && [&b"self"[..], b"parent", b"static"]
                                 .iter()
                                 .any(|k| n.name.eq_ignore_ascii_case(k)) =>
@@ -2129,8 +2129,27 @@ impl ZendCompile {
                 class,
                 name: php_parser::ast::MemberName::Ident(cn),
             } => {
-                // `zend_compile_class_const` of a named class.
-                let php_parser::ast::ClassRef::Name(n) = &**class else {
+                // `zend_compile_class_const` of a named class (or of a
+                // constant expression naming one, `zend_eval_const_expr`).
+                let named = match &**class {
+                    php_parser::ast::ClassRef::Expr(x) => match self.eval_const_expr(x) {
+                        Some(v) => {
+                            let Some(name) = v.as_str() else {
+                                return Err(cerr("Illegal class name", x.span.line));
+                            };
+                            let name = name.as_bytes();
+                            Some(php_parser::ast::ClassRef::Name(php_parser::ast::Name {
+                                kind: php_parser::ast::NameKind::FullyQualified,
+                                name: name.strip_prefix(b"\\").unwrap_or(name).to_vec(),
+                                span: x.span,
+                            }))
+                        }
+                        None => None,
+                    },
+                    php_parser::ast::ClassRef::Name(_) => None,
+                };
+                let class = named.as_ref().unwrap_or(class);
+                let php_parser::ast::ClassRef::Name(n) = class else {
                     // `$obj::NAME` (`zend_compile_class_ref`: the class
                     // fetched, `ZEND_FETCH_CLASS`), the name a literal, two
                     // cache slots.
@@ -2311,23 +2330,37 @@ impl ZendCompile {
                         | ZEND_FETCH_CLASS_SILENT;
                     let obj = self.compile_expr(expr)?;
                     if matches!(obj, Znode::Const(_)) {
-                        return Err(unsup());
+                        return Ok(Znode::Const(Value::Bool(false)));
                     }
-                    let op2 = if let Some(ft) = fetch_type {
-                        if self.class_lc.is_none() && !self.in_closure {
-                            return Err(unsup());
+                    let mut name = None;
+                    let op2 = match fetch_type {
+                        Some(ft) => {
+                            if self.class_lc.is_none() && !self.in_closure {
+                                return Err(unsup());
+                            }
+                            (IS_UNUSED, ft | FLAGS)
                         }
-                        (IS_UNUSED, ft | FLAGS)
-                    } else {
-                        let ClassNode::Var(v) = self.compile_class_ref_flags(class, FLAGS)? else {
-                            return Err(unsup());
-                        };
-                        (crate::zend_op::IS_VAR, v)
+                        None => {
+                            match self.compile_class_ref_flags(class, FLAGS)? {
+                                ClassNode::Var(v) => (crate::zend_op::IS_VAR, v),
+                                ClassNode::Fetch(ft) => (IS_UNUSED, ft | FLAGS),
+                                // (A constant naming a class,
+                                // `$x instanceof (self::class)`.)
+                                ClassNode::Name(n) => {
+                                    name = Some(n);
+                                    (IS_CONST, 0)
+                                }
+                            }
+                        }
                     };
                     // (On the line the class reference's compile left.)
                     let (at, r) = self.emit_op(op::INSTANCEOF, obj, Znode::Unused, true);
-                    let o = &mut self.ops[at];
-                    (o.op2_type, o.op2) = op2;
+                    if let Some(name) = name {
+                        self.set_instanceof_name(at, &name);
+                    } else {
+                        let o = &mut self.ops[at];
+                        (o.op2_type, o.op2) = op2;
+                    }
                     return Ok(r);
                 }
                 let php_parser::ast::ClassRef::Name(n) = &**class else {
@@ -2342,12 +2375,7 @@ impl ZendCompile {
                 }
                 // (On the line the object's compile left.)
                 let (at, r) = self.emit_op(op::INSTANCEOF, obj, Znode::Unused, true);
-                let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
-                self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
-                let slot = self.alloc_cache_slot();
-                let o = &mut self.ops[at];
-                (o.op2_type, o.op2) = (IS_CONST, lit);
-                o.extended_value = slot;
+                self.set_instanceof_name(at, &name);
                 Ok(r)
             }
             ExprKind::Conditional {
@@ -5401,6 +5429,17 @@ impl ZendCompile {
         self.ops[at].extended_value = slot;
         self.emit_op(op::OP_DATA, value, Znode::Unused, false);
         Ok(Znode::Tmp(r))
+    }
+
+    /// Makes the class `name` op2 of the `ZEND_INSTANCEOF` at `at`: its
+    /// name and the lower case as literals, a cache slot.
+    fn set_instanceof_name(&mut self, at: usize, name: &[u8]) {
+        let lit = self.add_literal(Value::Str(ZStr::from(name)));
+        self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
+        let slot = self.alloc_cache_slot();
+        let o = &mut self.ops[at];
+        (o.op2_type, o.op2) = (IS_CONST, lit);
+        o.extended_value = slot;
     }
 
     /// `zend_compile_class_ref` (`ZEND_FETCH_CLASS_EXCEPTION`): a name
