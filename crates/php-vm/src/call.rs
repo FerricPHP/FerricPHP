@@ -1025,7 +1025,8 @@ impl Vm {
             } else {
                 "Function"
             };
-            let mut msg = format!("{kind} {name}() is deprecated").into_bytes();
+            let mut msg =
+                php_runtime::message::bytes(&format!("{kind} {name}() is deprecated")).into_owned();
             msg.extend_from_slice(&suffix);
             self.error_bytes(code, &msg)?;
         }
@@ -3046,6 +3047,9 @@ impl Vm {
                     }
                 };
                 if !accepted {
+                    if let Some(e) = self.earlier_arg_error(b, &call, i, &values) {
+                        return self.builtin_arg_error(depth, e);
+                    }
                     if let Err(e) =
                         self.coerce_builtin_arg(b, &call, strict, i, &mut v, depth, nframe_args)
                     {
@@ -3173,10 +3177,11 @@ impl Vm {
                 return self.builtin_arg_error(depth, e);
             }
             // Type coercion.
-            for (i, v) in values.iter_mut().enumerate() {
+            for i in 0..values.len() {
                 if !passed[i] {
                     continue;
                 }
+                let v = &values[i];
                 let p = if i < nparams {
                     &b.params[i]
                 } else if variadic {
@@ -3193,6 +3198,10 @@ impl Vm {
                 if ty.is_mixed() || accepts_without_coercion(ty.mask, v) {
                     continue;
                 }
+                if let Some(e) = self.earlier_arg_error(b, &call, i, &values[..i]) {
+                    return self.builtin_arg_error(depth, e);
+                }
+                let v = &mut values[i];
                 if let Err(e) = self.coerce_builtin_arg(b, &call, strict, i, v, depth, nframe_args)
                 {
                     return self.builtin_arg_error(depth, e);
@@ -3321,6 +3330,61 @@ impl Vm {
             Ok(()) => r,
             Err(e) => Err(e),
         }
+    }
+
+    /// The error of an argument before `i` that its function checks itself:
+    /// a by-reference array (`Z_PARAM_ARRAY_EX`) or a resource (no type in
+    /// the signature). `ZEND_PARSE_PARAMETERS_START` parses the arguments in
+    /// order and stops at the first failure, so that error comes before
+    /// anything argument `i` raises, a deprecation included. Only asked when
+    /// argument `i` does not have its type as it is.
+    #[cold]
+    #[inline(never)]
+    fn earlier_arg_error(
+        &mut self,
+        b: &Rc<Builtin>,
+        call: &PendingCall,
+        i: usize,
+        values: &[Value],
+    ) -> Option<Throw> {
+        use crate::types::mask;
+        let (n, param, value, ty) =
+            b.params
+                .iter()
+                .zip(values)
+                .take(i)
+                .enumerate()
+                .find_map(|(n, (param, value))| {
+                    let value = value.deref();
+                    let ty = match &param.ty {
+                        Some(ty) if param.by_ref && ty.mask == mask::ARRAY && !ty.has_classes() => {
+                            "array"
+                        }
+                        None if !param.by_ref
+                            && matches!(
+                                param.name.as_bytes(),
+                                b"stream" | b"from" | b"to" | b"socket" | b"process" | b"filter"
+                            ) =>
+                        {
+                            "resource"
+                        }
+                        _ => return None,
+                    };
+                    let ok = match value.kind() {
+                        Kind::Array(_) => ty == "array",
+                        Kind::Resource(_) => ty == "resource",
+                        _ => false,
+                    };
+                    (!ok).then_some((n, param, value, ty))
+                })?;
+        let msg = format!(
+            "{}(): Argument #{} (${}) must be of type {ty}, {} given",
+            self.func_display(&Func::Builtin(b.clone()), call.scope.as_ref()),
+            n + 1,
+            param.name.to_string_lossy(),
+            given_type(&value)
+        );
+        Some(self.make_throw("TypeError", &msg))
     }
 
     /// The zpp of builtin argument `i` (`v`) whose value does not already

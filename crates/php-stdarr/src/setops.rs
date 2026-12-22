@@ -964,6 +964,17 @@ pub fn array_intersect_plain(args: &[&Value]) -> Option<ZArray> {
     // `php_array_intersect`: a copy of the first array (`zend_array_dup`),
     // even with nothing to intersect it with.
     if others.is_empty() {
+        // More than one element is sorted and scanned all the same, which
+        // converts what is no string (with its warnings).
+        let quiet = |v: &Value| {
+            !matches!(
+                v.kind(),
+                Kind::Array(_) | Kind::Object(_) | Kind::Reference(_)
+            )
+        };
+        if first.len() > 1 && !first.values().all(quiet) {
+            return None;
+        }
         return Some(ZArray::from_table(first.table().clone()));
     }
     let mut max_other: usize = 0;
