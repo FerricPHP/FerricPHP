@@ -654,8 +654,8 @@ fn default_favicon_response(req: &http::request::Parts, cfg: &Config) -> Respons
     r
 }
 
-/// The `Allow` of a 405 for a static file: static files allow GET, HEAD and
-/// POST, refusing DELETE, PUT and PATCH.
+/// The `Allow` of a 405: static files allow GET, HEAD and POST, refusing
+/// DELETE, PUT and PATCH; TRACE is refused for everything.
 const fn allow_header() -> &'static str {
     "GET, HEAD, POST"
 }
@@ -713,6 +713,12 @@ async fn handle(
         && (parts.method != HttpMethod::OPTIONS || parts.uri.path() != "*");
     if no_host || no_path || !crate::cache::valid_host(&parts) {
         return Ok(error_response_static(&state, StatusCode::BAD_REQUEST, &parts).await);
+    }
+    // As nginx: an answer that echoes a TRACE request shows a page's script
+    // the cookies and authorization it cannot read, and applications tend to
+    // take a method they don't know for a GET.
+    if parts.method == HttpMethod::TRACE {
+        return Ok(error_response_static(&state, StatusCode::METHOD_NOT_ALLOWED, &parts).await);
     }
     if parts.method.as_str() == "PURGE" {
         let secure = tls::is_secure(&parts);
