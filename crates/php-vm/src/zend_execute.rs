@@ -18282,6 +18282,58 @@ fn fast_static_callable(
     Some((oa, called_scope_word(&cls), false))
 }
 
+/// What [`resolve_fast_callable`] answers for `callable`, from the `call` it
+/// was resolved to when it was registered (`zend_call_known_fcc`): nothing
+/// is looked up again. For a function or a method named by a string or an
+/// array; `None` for closures and what needs more than its frame.
+pub(crate) fn registered_fast_call(
+    vm: &Vm,
+    callable: &Value,
+    call: &crate::vm::PendingCall,
+) -> Option<(*const OpArray, u64, bool)> {
+    if vm.fake_scope.is_some() || call.extra.is_some() || call.closure.is_some() || call.has_named {
+        return None;
+    }
+    let crate::func::Func::User(uf) = &call.func else {
+        return None;
+    };
+    // `$this` is held by the array the caller keeps while the call runs.
+    let this = match (callable.kind(), &call.this) {
+        (php_runtime::Kind::Str(_) | php_runtime::Kind::Array(_), None) => None,
+        (php_runtime::Kind::Array(a), Some(this)) => {
+            let first = a.get_int(0)?;
+            let php_runtime::Kind::Object(o) = first.kind() else {
+                return None;
+            };
+            if obj_word(o) != obj_word(this) {
+                return None;
+            }
+            Some(obj_word(o))
+        }
+        _ => return None,
+    };
+    if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+        || uf.flags & (crate::func::flags::DEPRECATED | crate::func::flags::ABSTRACT) != 0
+        || uf.hook_prop.is_some()
+    {
+        return None;
+    }
+    let oa = uf.zend_op_array()?;
+    if oa.ref_args != 0 {
+        return None;
+    }
+    if let Some(scope) = &call.scope {
+        let scope = std::rc::Rc::as_ptr(scope) as usize;
+        match oa.scope_ptr.get() {
+            0 => oa.scope_ptr.set(scope),
+            same if same == scope => {}
+            _ => return None,
+        }
+    }
+    let word = this.unwrap_or_else(|| call.called.as_ref().map_or(0, called_scope_word));
+    Some((std::ptr::from_ref(oa), word, this.is_some()))
+}
+
 /// Zero-clone fast-callable resolver for `zend_icall_array_*` handlers.
 /// The returned `*const OpArray` stays valid as long as `callable` (or `vm.functions`)
 /// stays alive.

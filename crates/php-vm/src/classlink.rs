@@ -186,15 +186,16 @@ impl Vm {
             // The callable kept to find the loader again (`is_same`), the
             // resolved call taken by the call: one copy of each.
             let callable = loader.callable.clone();
-            let resolved = loader.fcc.is_some();
             let arg = Value::Str(name.clone());
             // A plain closure, function or public method on C's ops is
             // called on C's frame at once (`zend_call_known_fcc`), without
             // a copy of its resolved call.
-            let fast = if resolved && !self.current_execute_data.is_null() {
-                crate::zend_execute::resolve_fast_callable(self, &callable)
-            } else {
-                None
+            let fast = match &loader.fcc {
+                Some(call) if !self.current_execute_data.is_null() => {
+                    crate::zend_execute::registered_fast_call(self, &callable, call)
+                        .or_else(|| crate::zend_execute::resolve_fast_callable(self, &callable))
+                }
+                _ => None,
             };
             if let Some((oa, this_word, has_this)) = fast {
                 // SAFETY: `callable` holds the closure or object while it

@@ -1082,6 +1082,12 @@ impl Vm {
         // anonymous class is named when it is declared), and where its
         // classes start in the declaration order.
         let start = self.class_order.len();
+        // The usual file, of one named class: the steps below for it alone.
+        if let [d] = unit.decls.classes.borrow().as_slice() {
+            if d.flags & crate::class::cflags::ANON == 0 {
+                return self.declare_hoisted_one(unit, d, start);
+            }
+        }
         let fresh = {
             let decls = unit.decls.classes.borrow();
             DeclSet::new(decls.len(), |i| {
@@ -1105,18 +1111,9 @@ impl Vm {
                 }
                 if self.can_early_bind(d) {
                     // Early binding; errors surface when the declaration runs.
-                    let saved = self.frames.len();
-                    let r = self.declare_class(d, false);
-                    self.frames
-                        .truncate(saved.max(self.frames.len().min(saved)));
-                    if let Err(e) = r {
-                        match e {
-                            Throw::Fatal | Throw::Exit | Throw::FiberSuspend => return Err(e),
-                            Throw::Exception(_) => {}
-                        }
-                    } else {
-                        // (A binding may let another class of the file
-                        // bind; an only one is done.)
+                    // (A binding may let another class of the file bind;
+                    // an only one is done.)
+                    if self.bind_early(d)? {
                         progress = unit.hoisted_classes.len() > 1;
                     }
                 }
@@ -1124,6 +1121,46 @@ impl Vm {
         }
         self.link_unbound_anon_classes(unit)?;
         self.order_unit_classes(unit, start, &fresh);
+        Ok(())
+    }
+
+    /// Binds `d` before its file runs; whether it did (what it throws is
+    /// thrown again when its declaration runs).
+    fn bind_early(&mut self, d: &Rc<crate::class::ClassDecl>) -> VmResult<bool> {
+        let saved = self.frames.len();
+        let r = self.declare_class(d, false);
+        self.frames.truncate(saved);
+        match r {
+            Ok(_) => Ok(true),
+            Err(Throw::Exception(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Vm::declare_hoisted`] for a file whose one class is `d`, not
+    /// anonymous: bound early if it can be, else listed in its place in the
+    /// declaration order (see [`Vm::order_unit_classes`]).
+    fn declare_hoisted_one(
+        &mut self,
+        unit: &CompiledUnit,
+        d: &Rc<crate::class::ClassDecl>,
+        start: usize,
+    ) -> VmResult<()> {
+        if self.classes.contains_key(&d.lc_name) {
+            return Ok(());
+        }
+        if !unit.hoisted_classes.is_empty() && self.can_early_bind(d) {
+            self.bind_early(d)?;
+        }
+        match self.class_order.get(start..) {
+            Some([n]) if *n == d.lc_name => {}
+            Some([]) => {
+                self.class_order.push(d.lc_name.clone());
+                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
+            }
+            // (The binding declared more.)
+            _ => self.order_unit_classes(unit, start, &DeclSet::new(1, |_| true)),
+        }
         Ok(())
     }
 

@@ -117,6 +117,11 @@ impl Vm {
         }
         match pi.visibility() {
             flags::PUBLIC => PropLookupRef::Found(pi),
+            // From the object's own class: its declaration's root is an
+            // ancestor of the class or the class itself.
+            flags::PROTECTED if scope.is_some_and(|s| std::ptr::eq(s, cls)) => {
+                PropLookupRef::Found(pi)
+            }
             flags::PRIVATE => {
                 if scope.is_some_and(|s| same_class_name(&pi.class, &s.name)) {
                     PropLookupRef::Found(pi)

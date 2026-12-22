@@ -2384,15 +2384,9 @@ fn script_timestamp(path: &std::path::Path) -> Option<i64> {
         };
     }
     let plain = bytes.strip_prefix(b"file://").unwrap_or(bytes);
-    let modified = std::fs::metadata(std::ffi::OsStr::from_bytes(plain))
-        .ok()?
-        .modified()
-        .ok()?;
-    let secs = modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    i64::try_from(secs).ok()
+    let meta = std::fs::metadata(std::ffi::OsStr::from_bytes(plain)).ok()?;
+    let secs = std::os::unix::fs::MetadataExt::mtime(&meta);
+    (secs >= 0).then_some(secs)
 }
 
 /// Decodes a file cache entry and installs it.

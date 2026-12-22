@@ -22,20 +22,34 @@ pub enum CompileSource {
     Bytes(Vec<u8>),
 }
 
+/// Where `byte` is last in `s`.
+fn last_index(s: &[u8], byte: u8) -> Option<usize> {
+    // SAFETY: `s` is readable for its length, and what `memrchr` returns is
+    // null or points into it.
+    let at = unsafe { libc::memrchr(s.as_ptr().cast(), libc::c_int::from(byte), s.len()) };
+    if at.is_null() {
+        None
+    } else {
+        Some(at as usize - s.as_ptr() as usize)
+    }
+}
+
 /// `phar_has_marker_in_filename()`: the basename contains `.phar` followed
 /// by the end or another `.`.
 pub fn has_marker_in_filename(filename: &[u8]) -> bool {
-    // From the end, once: asked for every include.
-    for (i, &c) in filename.iter().enumerate().rev() {
-        if c == b'/' {
-            return false;
+    // Asked for every include, whose usual basename has one dot: found with
+    // `memrchr`, dot by dot from the end, not byte by byte.
+    let base = match last_index(filename, b'/') {
+        Some(slash) => &filename[slash + 1..],
+        None => filename,
+    };
+    let mut end = base.len();
+    while let Some(dot) = last_index(&base[..end], b'.') {
+        let after = &base[dot + 1..];
+        if after.starts_with(b"phar") && matches!(after.get(4), None | Some(b'.')) {
+            return true;
         }
-        if c == b'.' {
-            let after = &filename[i + 1..];
-            if after.starts_with(b"phar") && matches!(after.get(4), None | Some(b'.')) {
-                return true;
-            }
-        }
+        end = dot;
     }
     false
 }
@@ -88,6 +102,9 @@ mod tests {
         assert!(!has_marker_in_filename(b"/x/phar.php"));
         assert!(!has_marker_in_filename(b""));
         assert!(!has_marker_in_filename(b"/x.phar/app.php"));
+        assert!(!has_marker_in_filename(b"/x/app.phar/"));
+        assert!(has_marker_in_filename(b"/x/app.phar..php"));
+        assert!(!has_marker_in_filename(b"/x/app.pha"));
         assert_eq!(
             compile_source(b"/nonexistent/a.php"),
             CompileSource::Original
