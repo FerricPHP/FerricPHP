@@ -1480,11 +1480,15 @@ impl Stream {
                 _ => return Some(result),
             }
         }
-        let mut buf = vec![0u8; CHUNK_SIZE];
+        // (The buffer kept for the purpose, as above.)
+        let mut buf = COPY_SCRATCH.with(std::cell::Cell::take);
+        if buf.len() < CHUNK_SIZE {
+            buf = php_memlimit::persistent(|| vec![0u8; 4 * CHUNK_SIZE]);
+        }
         loop {
             let want = match maxlen {
-                Some(m) => (m - result.len()).min(buf.len()),
-                None => buf.len(),
+                Some(m) => (m - result.len()).min(CHUNK_SIZE),
+                None => CHUNK_SIZE,
             };
             if want == 0 {
                 break;
@@ -1500,6 +1504,7 @@ impl Stream {
                 _ => break,
             }
         }
+        COPY_SCRATCH.with(|c| c.set(buf));
         (!result.is_empty()).then_some(result)
     }
 

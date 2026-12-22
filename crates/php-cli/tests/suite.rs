@@ -60,6 +60,7 @@ mod php_cli_tests {
     mod fork_threads;
     mod fpm_e2e;
     mod frameless_calls;
+    mod frameless_strtr;
     mod gc_array_owners;
     mod gc_run_memory;
     mod globals_key_asked;

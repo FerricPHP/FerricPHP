@@ -585,97 +585,99 @@ fn strtr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Kind::Str(s), Kind::Str(from), Kind::Str(to)] => {
             Some(Value::Str(strtr_chars(s, from.as_bytes(), to.as_bytes())))
         }
-        [Kind::Str(s), Kind::Array(pairs)] => {
-            if s.is_empty() {
-                return Some(Value::Str(ZStr::empty()));
-            }
-            if pairs.is_empty() {
-                return Some(Value::Str(s.clone()));
-            }
-            if pairs.len() == 1 {
-                let (k, v) = pairs.iter().next()?;
-                let Kind::Str(val) = v.kind() else {
-                    return None;
-                };
-                let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
-                let key: &[u8] = match k.kind() {
-                    php_runtime::KeyRef::Str(ks) => {
-                        if ks.is_empty() {
-                            return None;
-                        }
-                        ks.as_bytes()
-                    }
-                    php_runtime::KeyRef::Int(i) => {
-                        php_runtime::string::format_long(*i, &mut int_buf)
-                    }
-                };
-                let hay = s.as_bytes();
-                let mut count = 0usize;
-                let mut scan = 0usize;
-                while let Some(r) = search::memnstr(&hay[scan..], key) {
-                    count += 1;
-                    scan += r + key.len();
-                }
-                if count == 0 {
-                    return Some(Value::Str(s.clone()));
-                }
-                let grown = hay
-                    .len()
-                    .saturating_add(count.saturating_mul(val.len().saturating_sub(key.len())));
-                if !fits(zstr_size(grown)) {
-                    return None;
-                }
-                let out_cap =
-                    grown.saturating_sub(count.saturating_mul(key.len().saturating_sub(val.len())));
-                let mut out = Vec::with_capacity(out_cap);
-                let mut p = 0;
-                while let Some(r) = search::memnstr(&hay[p..], key) {
-                    out.extend_from_slice(&hay[p..p + r]);
-                    out.extend_from_slice(val.as_bytes());
-                    p += r + key.len();
-                }
-                out.extend_from_slice(&hay[p..]);
-                return Some(Value::Str(ZStr::from(out)));
-            }
-            let mut keys = transform::StrtrKeys::new();
-            let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
-            for (k, v) in pairs {
-                if !matches!(v.kind(), Kind::Str(_)) {
-                    return None;
-                }
-                match k.kind() {
-                    php_runtime::KeyRef::Str(ks) => {
-                        if ks.is_empty() {
-                            return None;
-                        }
-                        keys.add(ks.as_bytes(), s.len());
-                    }
-                    php_runtime::KeyRef::Int(i) => {
-                        keys.add(php_runtime::string::format_long(*i, &mut int_buf), s.len());
-                    }
-                }
-            }
-            let mut alloc = s.len();
-            let r = transform::strtr_scan_with(
-                s.as_bytes(),
-                &keys,
-                |key| pairs.get_sym(key),
-                |key, v, capacity| -> Result<ZStr, ()> {
-                    let Kind::Str(val) = v.kind() else {
-                        return Err(());
-                    };
-                    alloc = alloc.saturating_sub(key.len()).saturating_add(val.len());
-                    if alloc > capacity && !fits(zstr_size(alloc - capacity)) {
-                        return Err(());
-                    }
-                    Ok(val.clone())
-                },
-            )
-            .ok()?;
-            Some(Value::Str(r.map_or_else(|| s.clone(), ZStr::from)))
-        }
+        [Kind::Str(s), Kind::Array(pairs)] => strtr_pairs(s, pairs),
         _ => None,
     }
+}
+
+/// `php_strtr_array()` where every replacement is a string and no key is
+/// empty: the subject itself when nothing is replaced.
+pub(crate) fn strtr_pairs(s: &ZStr, pairs: &php_runtime::ZArray) -> Option<Value> {
+    if s.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    if pairs.is_empty() {
+        return Some(Value::Str(s.clone()));
+    }
+    if pairs.len() == 1 {
+        let (k, v) = pairs.iter().next()?;
+        let Kind::Str(val) = v.kind() else {
+            return None;
+        };
+        let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+        let key: &[u8] = match k.kind() {
+            php_runtime::KeyRef::Str(ks) => {
+                if ks.is_empty() {
+                    return None;
+                }
+                ks.as_bytes()
+            }
+            php_runtime::KeyRef::Int(i) => php_runtime::string::format_long(*i, &mut int_buf),
+        };
+        let hay = s.as_bytes();
+        let mut count = 0usize;
+        let mut scan = 0usize;
+        while let Some(r) = search::memnstr(&hay[scan..], key) {
+            count += 1;
+            scan += r + key.len();
+        }
+        if count == 0 {
+            return Some(Value::Str(s.clone()));
+        }
+        let grown = hay
+            .len()
+            .saturating_add(count.saturating_mul(val.len().saturating_sub(key.len())));
+        if !fits(zstr_size(grown)) {
+            return None;
+        }
+        let out_cap =
+            grown.saturating_sub(count.saturating_mul(key.len().saturating_sub(val.len())));
+        let mut out = Vec::with_capacity(out_cap);
+        let mut p = 0;
+        while let Some(r) = search::memnstr(&hay[p..], key) {
+            out.extend_from_slice(&hay[p..p + r]);
+            out.extend_from_slice(val.as_bytes());
+            p += r + key.len();
+        }
+        out.extend_from_slice(&hay[p..]);
+        return Some(Value::Str(ZStr::from(out)));
+    }
+    let mut keys = transform::StrtrKeys::new();
+    let mut int_buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+    for (k, v) in pairs {
+        if !matches!(v.kind(), Kind::Str(_)) {
+            return None;
+        }
+        match k.kind() {
+            php_runtime::KeyRef::Str(ks) => {
+                if ks.is_empty() {
+                    return None;
+                }
+                keys.add(ks.as_bytes(), s.len());
+            }
+            php_runtime::KeyRef::Int(i) => {
+                keys.add(php_runtime::string::format_long(*i, &mut int_buf), s.len());
+            }
+        }
+    }
+    let mut alloc = s.len();
+    let r = transform::strtr_scan_with(
+        s.as_bytes(),
+        &keys,
+        |key| pairs.get_sym(key),
+        |key, v, capacity| -> Result<ZStr, ()> {
+            let Kind::Str(val) = v.kind() else {
+                return Err(());
+            };
+            alloc = alloc.saturating_sub(key.len()).saturating_add(val.len());
+            if alloc > capacity && !fits(zstr_size(alloc - capacity)) {
+                return Err(());
+            }
+            Ok(val.clone())
+        },
+    )
+    .ok()?;
+    Some(Value::Str(r.map_or_else(|| s.clone(), ZStr::from)))
 }
 
 /// `wordwrap()` (ref: `ext/standard/string.c`).

@@ -28055,6 +28055,21 @@ unsafe fn flf_substr_3(
     Some(crate::special::quick_substr(s, off, length))
 }
 
+unsafe fn flf_strtr_2(
+    _vm: &mut Vm,
+    a: *const Value,
+    b: *const Value,
+    _: *const Value,
+) -> Option<Value> {
+    // SAFETY: the caller's operands.
+    let (php_runtime::Kind::Str(s), php_runtime::Kind::Array(pairs)) =
+        (unsafe { (*a).kind() }, unsafe { (*b).kind() })
+    else {
+        return None;
+    };
+    crate::direct::strings::strtr_pairs(s, pairs)
+}
+
 unsafe fn flf_strtr_3(
     _: &mut Vm,
     p0: *const Value,
@@ -28308,7 +28323,7 @@ const FLF_HANDLERS: [FlfHandler; 37] = [
     flf_str_ends_with_2,   // 23: str_ends_with/2
     flf_substr_2,          // 24: substr/2
     flf_substr_3,          // 25: substr/3
-    flf_decline,           // 26: strtr/2 (array pairs)
+    flf_strtr_2,           // 26: strtr/2 (array pairs)
     flf_strtr_3,           // 27: strtr/3
     flf_str_replace_3,     // 28: str_replace/3
     flf_dechex_1,          // 29: dechex/1
