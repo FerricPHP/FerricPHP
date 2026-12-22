@@ -186,6 +186,17 @@ impl TypeDecl {
         })
     }
 
+    /// Whether `v` is an object of a class this type took before
+    /// ([`TypeDecl::alias_class_is`]): the check most objects end at.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two addresses compared
+    pub(crate) fn took_object(&self, v: &php_runtime::Value) -> bool {
+        match v.kind() {
+            php_runtime::Kind::Object(o) => self.alias_class_is(crate::object::class_of(o)),
+            _ => false,
+        }
+    }
+
     /// The class-like members lower-cased for the runtime check, computed
     /// once per declaration (php-src's `zend_type` names resolve through
     /// the class table's lower-case keys; `self`/`parent` through the

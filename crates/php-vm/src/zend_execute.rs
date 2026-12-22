@@ -171,7 +171,28 @@ pub(crate) fn trait_method_op_array(
 ///
 /// # Safety
 /// `ex` is null or a live frame on C's ops.
-pub unsafe fn frame_scope_ptr(
+#[inline(always)]
+#[allow(clippy::inline_always)] // `EX(func)->common.scope`, mostly
+pub unsafe fn frame_scope_ptr(vm: &Vm, ex: *mut ExecuteData) -> Option<*const crate::class::Class> {
+    // SAFETY: the caller's.
+    unsafe {
+        if !ex.is_null() && *(*ex).func == ZEND_USER_FUNCTION {
+            let p = (*(*ex).func.cast::<OpArray>()).scope_ptr.get();
+            if p != 0 {
+                return Some(p as *const crate::class::Class);
+            }
+        }
+        frame_scope_walk(vm, ex)
+    }
+}
+
+/// [`frame_scope_ptr`] of a frame whose scope is not known yet, or that is
+/// not a user function's.
+///
+/// # Safety
+/// As [`frame_scope_ptr`].
+#[inline(never)]
+unsafe fn frame_scope_walk(
     vm: &Vm,
     mut ex: *mut ExecuteData,
 ) -> Option<*const crate::class::Class> {
@@ -10960,7 +10981,7 @@ fn object_fits_prop(cls: &crate::class::Class, slot: usize, value: &Value) -> bo
         .get(slot)
         .filter(|pi| pi.slot as usize == slot)
         .and_then(|pi| pi.ty.as_ref())
-        .is_some_and(|t| crate::call::param_accepts(t, value))
+        .is_some_and(|t| t.took_object(value) || crate::call::param_accepts(t, value))
 }
 
 /// `ZEND_ASSIGN_OBJ`'s hit on the magic-write cache word: `__set` called
@@ -20903,7 +20924,7 @@ unsafe fn verify_recv_arg_type(
         // An object of a class the type names (the class, a parent or an
         // interface; the classes it took last one address each).
         if (*param).ty() == php_runtime::value::ty::OBJECT
-            && crate::call::param_accepts(ty, &*param)
+            && (ty.took_object(&*param) || crate::call::param_accepts(ty, &*param))
         {
             return Ok(());
         }

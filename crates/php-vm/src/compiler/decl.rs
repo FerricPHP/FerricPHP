@@ -718,7 +718,7 @@ impl DeclMeta {
                 full.to_ascii_lowercase()
             };
             self.register_seen_symbol(full_lc, super::SYMBOL_CLASS);
-            ZStr::from(full)
+            declared_name(&full)
         };
         let mut cflag = 0u32;
         match kind {
@@ -820,7 +820,12 @@ impl DeclMeta {
             None => None,
         };
         let decl = ClassDecl {
-            lc_name: name.to_ascii_lowercase(),
+            // (An anonymous class's name is its own, not a name code asks for.)
+            lc_name: if is_anon {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_ascii_lowercase().into_interned()
+            },
             name,
             kind,
             flags: cflag | if top_level { cflags::TOP_LEVEL } else { 0 },
@@ -1087,7 +1092,7 @@ impl DeclMeta {
                             attr_line,
                         )?;
                         props.push(PropDecl {
-                            name: ZStr::from(p.name.name.as_ref()),
+                            name: declared_name(p.name.name.as_ref()),
                             default,
                             flags: fl,
                             ty: ty.clone(),
@@ -1216,7 +1221,7 @@ impl DeclMeta {
                             }
                         }
                         consts.push(ConstDecl {
-                            name: ZStr::from(c.name.name.as_ref()),
+                            name: declared_name(c.name.name.as_ref()),
                             value,
                             flags: fl,
                             ty: ty.clone(),
@@ -1426,7 +1431,7 @@ impl DeclMeta {
                                 None => None,
                             };
                             props.push(PropDecl {
-                                name: ZStr::from(p.name.name.as_ref()),
+                                name: declared_name(p.name.name.as_ref()),
                                 default: if ty.is_none() && pfl & flags::VIRTUAL == 0 {
                                     Some(ConstExpr::Value(Value::Null))
                                 } else {
@@ -1445,7 +1450,7 @@ impl DeclMeta {
                         }
                     }
                     // The name as one string, shared (three copies before).
-                    let zname = ZStr::from(md.name.name.as_ref());
+                    let zname = declared_name(md.name.name.as_ref());
                     let spec = BodySpec {
                         kind: FnKind::Method,
                         name: zname.clone(),
@@ -1484,7 +1489,7 @@ impl DeclMeta {
                         uf.flags |= flags::CTOR;
                     }
                     methods.push(MethodDecl {
-                        lc_name: zname.to_ascii_lowercase(),
+                        lc_name: zname.to_ascii_lowercase().into_interned(),
                         name: zname,
                         func: Rc::new(uf),
                         flags: fl,
@@ -1621,7 +1626,7 @@ impl DeclMeta {
                     )?;
                     case_attrs.push(attrs);
                     case_docs.push(ec.doc_comment.as_ref().map(|d| ZStr::from(d.as_slice())));
-                    cases.push((ZStr::from(ec.name.name.as_ref()), v, m.span.line));
+                    cases.push((declared_name(ec.name.name.as_ref()), v, m.span.line));
                 }
             }
         }
@@ -2228,6 +2233,13 @@ fn is_builtin_type(lc: &[u8]) -> bool {
             | b"callable"
             | b"static"
     )
+}
+
+/// The name of a declaration, interned as the compiler's strings are
+/// (`zval_make_interned_string`): the ops that ask for it hold the same
+/// string, so a lookup finds it by its pointer.
+fn declared_name(name: &[u8]) -> ZStr {
+    ZStr::from(name).into_interned()
 }
 
 /// `zend_get_class_fetch_type_ast() != ZEND_FETCH_CLASS_DEFAULT`: an

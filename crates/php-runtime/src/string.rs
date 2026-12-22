@@ -3282,7 +3282,9 @@ impl Interner {
             if !p.is_null() {
                 // A literal of the code being compiled that the request had
                 // interned before: it must live as long as that code.
-                if self.compiling {
+                if permanent {
+                    self.promote(hash, p);
+                } else if self.compiling {
                     self.note_generation(hash, p);
                 }
                 return p;
@@ -3317,6 +3319,21 @@ impl Interner {
             self.note_generation(hash, p);
             p
         }
+    }
+
+    /// Makes `p`, a block of the request table, permanent where it is:
+    /// every handle to it outlives the request.
+    #[cold]
+    fn promote(&mut self, hash: u64, p: *mut u8) {
+        // SAFETY: `p` is a live block this interner handed out.
+        unsafe {
+            if rd32(p.add(OFF_FLAGS)) & F_PERMANENT != 0 {
+                return;
+            }
+            wr32(p.add(OFF_FLAGS), rd32(p.add(OFF_FLAGS)) | F_PERMANENT);
+        }
+        self.perm.insert(hash, p);
+        self.kept.push(p as usize);
     }
 
     /// Records that the current literal generation brought `bytes` (at
@@ -5034,6 +5051,24 @@ mod tests {
         assert!(
             ZStr::concat_str(&ZStr::from_ascii(b"seven77"), &ZStr::from_ascii(b"more"))
                 .is_valid_utf8()
+        );
+    }
+
+    /// A string the request interned first and something permanent asks for
+    /// next outlives the request, where it is.
+    #[test]
+    fn a_request_string_made_permanent_outlives_its_scope() {
+        let scope = InternScope::enter();
+        let a = ZStr::intern("interned by a request, then kept");
+        let b = ZStr::intern_permanent("interned by a request, then kept");
+        assert!(ZStr::ptr_eq(&a, &b));
+        drop(a);
+        // SAFETY: `b`, the only string left of the scope, is permanent.
+        unsafe { scope.leave() };
+        assert_eq!(b.as_bytes(), b"interned by a request, then kept");
+        assert_eq!(
+            ZStr::find_interned(b"interned by a request, then kept"),
+            Some(b)
         );
     }
 

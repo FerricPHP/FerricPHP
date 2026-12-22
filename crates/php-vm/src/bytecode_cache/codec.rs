@@ -201,7 +201,8 @@ impl<'a> Reader<'a> {
             let flags = table.u8()?;
             let bytes = table.bytes()?;
             let s = if flags & STR_INTERNED != 0 {
-                ZStr::intern(bytes)
+                // (The unit outlives the request that reads it.)
+                ZStr::intern_permanent(bytes)
             } else {
                 ZStr::from(bytes)
             };

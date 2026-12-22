@@ -683,7 +683,8 @@ fn build_fn_host_inner(
     let mut cv_names: Vec<ZStr> = params.iter().map(|p| p.name.clone()).collect();
     cv_names.extend(uses.iter().map(|u| u.name.clone()));
     Ok(Rc::new(UserFunction {
-        name: ZStr::from(host_name(record)),
+        // (Interned: calls hold the same string, `declared_name`.)
+        name: ZStr::from(host_name(record)).into_interned(),
         params,
         required,
         return_type,

@@ -15,6 +15,12 @@ pub trait NameQuery {
     fn name_hash(&self) -> u64;
     #[doc(hidden)]
     fn is_name(&self, name: &ZStr) -> bool;
+    /// Whether it is the very string `name`, by its handle alone.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn is_same(&self, _name: &ZStr) -> bool {
+        false
+    }
 }
 
 impl NameQuery for ZStr {
@@ -25,6 +31,10 @@ impl NameQuery for ZStr {
     #[inline(always)]
     fn is_name(&self, name: &ZStr) -> bool {
         self == name
+    }
+    #[inline(always)]
+    fn is_same(&self, name: &ZStr) -> bool {
+        ZStr::ptr_eq(self, name)
     }
 }
 
@@ -47,6 +57,10 @@ impl<Q: NameQuery + ?Sized> NameQuery for &Q {
     #[inline(always)]
     fn is_name(&self, name: &ZStr) -> bool {
         (**self).is_name(name)
+    }
+    #[inline(always)]
+    fn is_same(&self, name: &ZStr) -> bool {
+        (**self).is_same(name)
     }
 }
 
@@ -135,7 +149,21 @@ impl<V> NameMap<V> {
 
     #[inline]
     fn slot<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&Slot<V>> {
-        self.find(name, name.name_hash()).map(|i| &self.slots[i])
+        let hash = name.name_hash();
+        // Most names asked for are the declared string, first of its chain.
+        let first = self
+            .slots
+            .get(*self.index.get(self.place(hash))? as usize)?;
+        if name.is_same(&first.key) {
+            return Some(first);
+        }
+        self.slot_by_bytes(name, hash)
+    }
+
+    /// [`NameMap::slot`] by comparing the names of the chain.
+    #[inline(never)]
+    fn slot_by_bytes<Q: NameQuery + ?Sized>(&self, name: &Q, hash: u64) -> Option<&Slot<V>> {
+        self.find(name, hash).map(|i| &self.slots[i])
     }
 
     /// Adds `key`, which is not in the table.
