@@ -93,6 +93,7 @@ mod php_cli_tests {
     mod superglobals;
     mod svg_probe_libxml_errors;
     mod temporary_release;
+    mod trace_text;
     mod typed_param_plain_calls;
     mod user_stream_stat_warning;
     mod uninit_props;
