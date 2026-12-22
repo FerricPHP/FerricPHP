@@ -175,64 +175,37 @@ pub fn normalize(uri: &Uri) -> Uri {
 pub(crate) fn remove_dot_segments(uri: &mut Uri, relative: bool) {
     let has_host = uri.has_host();
     let absolute = uri.absolute_path;
-    let segs = &mut uri.segments;
-    let mut i = 0;
-    while i < segs.len() {
-        if segs[i] == b"." {
+    // One pass with the finished segments on a stack: uriparser unlinks from
+    // a list, and taking segments out of the middle of a vector instead made
+    // a path of `/a/..` pairs quadratic (27 s for a megabyte).
+    let input = std::mem::take(&mut uri.segments);
+    let mut out: Vec<Vec<u8>> = Vec::with_capacity(input.len());
+    let mut rest = input.into_iter().peekable();
+    while let Some(seg) = rest.next() {
+        let last = rest.peek().is_none();
+        if seg == b"." {
             // A leading "." is essential before "//" (no host) and before a
             // first segment containing ":" (relative references).
-            let essential = i == 0
-                && segs.len() > 1
-                && ((segs[1].is_empty() && !has_host) || (relative && segs[1].contains(&b':')));
+            let essential = out.is_empty()
+                && rest.peek().is_some_and(|next| {
+                    (next.is_empty() && !has_host) || (relative && next.contains(&b':'))
+                });
             if !essential {
-                if i + 1 < segs.len() {
-                    segs.remove(i);
-                } else {
-                    if i == 0 && !has_host {
-                        segs.clear();
-                    } else {
-                        segs[i].clear();
-                    }
-                    break;
+                if last && (!out.is_empty() || has_host) {
+                    out.push(Vec::new());
                 }
                 continue;
             }
-        } else if segs[i] == b".." {
-            let keep = relative && (i == 0 || segs[i - 1] == b"..");
-            if !keep {
-                if i > 0 {
-                    if i > 1 {
-                        if i + 1 < segs.len() {
-                            segs.drain(i - 1..=i);
-                            i -= 1;
-                        } else {
-                            segs.truncate(i - 1);
-                            segs.push(Vec::new());
-                            break;
-                        }
-                    } else if i + 1 < segs.len() {
-                        segs.drain(0..2);
-                        i = 0;
-                    } else {
-                        segs.clear();
-                        segs.push(Vec::new());
-                        break;
-                    }
-                } else if i + 1 < segs.len() {
-                    segs.remove(0);
-                } else {
-                    if absolute {
-                        segs.clear();
-                    } else {
-                        segs[0].clear();
-                    }
-                    break;
-                }
-                continue;
+        } else if seg == b".." && !(relative && out.last().is_none_or(|s| s == b"..")) {
+            let popped = out.pop().is_some();
+            if last && (popped || !absolute) {
+                out.push(Vec::new());
             }
+            continue;
         }
-        i += 1;
+        out.push(seg);
     }
+    uri.segments = out;
 }
 
 #[cfg(test)]
@@ -264,6 +237,23 @@ mod tests {
         assert_eq!(n("/.//a"), "/.//a");
         assert_eq!(n("/a/."), "/a/");
         assert_eq!(n("."), "");
+    }
+
+    /// Linear: a megabyte of `/a/..` took 27 s when segments were removed
+    /// from the middle of a vector.
+    #[test]
+    fn many_dot_segments() {
+        let start = std::time::Instant::now();
+        assert_eq!(
+            n(&format!("http://h{}", "/a/..".repeat(200_000))),
+            "http://h/"
+        );
+        assert_eq!(n(&format!("http://h{}", "/.".repeat(200_000))), "http://h/");
+        assert_eq!(
+            n(&format!("{}a", "../".repeat(1000))),
+            format!("{}a", "../".repeat(1000))
+        );
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub fn fnmatch(pattern: &[u8], string: &[u8], flags: i32) -> bool {
     Matcher {
         p: pattern,
         s: string,
+        dead: std::cell::Cell::new(false),
     }
     .run(0, 0, flags & FNM_PERIOD != 0, flags)
 }
@@ -104,6 +105,11 @@ enum Bracket {
 struct Matcher<'a> {
     p: &'a [u8],
     s: &'a [u8],
+    /// A `*` was reached and the rest of the pattern matched nowhere after
+    /// it. An earlier `*` that took more of the string would only leave this
+    /// one fewer places to try, so the match has failed (glibc's `ends`):
+    /// without this, `*a*a*a…b` takes time exponential in its stars.
+    dead: std::cell::Cell<bool>,
 }
 
 impl Matcher<'_> {
@@ -175,7 +181,13 @@ impl Matcher<'_> {
     }
 
     /// The `*` case; `pi` points just past the star.
-    fn star(&self, mut pi: usize, mut ni: usize, no_leading_period: bool, flags: i32) -> bool {
+    fn star(&self, pi: usize, ni: usize, no_leading_period: bool, flags: i32) -> bool {
+        let matched = self.star_from(pi, ni, no_leading_period, flags);
+        self.dead.set(!matched);
+        matched
+    }
+
+    fn star_from(&self, mut pi: usize, mut ni: usize, no_leading_period: bool, flags: i32) -> bool {
         let s = self.s;
         let file_name = flags & FNM_PATHNAME != 0;
         if ni < s.len() && s[ni] == b'.' && no_leading_period {
@@ -223,6 +235,9 @@ impl Matcher<'_> {
                 if self.run(start, ni, nlp, flags2) {
                     return true;
                 }
+                if self.dead.get() {
+                    return false;
+                }
                 ni += 1;
                 nlp = false;
             }
@@ -232,6 +247,9 @@ impl Matcher<'_> {
             }
             if ni < s.len() && self.run(pi, ni + 1, flags & FNM_PERIOD != 0, flags) {
                 return true;
+            }
+            if self.dead.get() {
+                return false;
             }
         } else {
             let start = pi - 1;
@@ -243,6 +261,9 @@ impl Matcher<'_> {
             while ni < endp {
                 if fold(s[ni], flags) == c && self.run(start, ni, nlp, flags2) {
                     return true;
+                }
+                if self.dead.get() {
+                    return false;
                 }
                 ni += 1;
                 nlp = false;
@@ -558,6 +579,23 @@ mod tests {
     }
 
     /// Oracle table generated with `/usr/bin/php8.5` (glibc fnmatch).
+    #[test]
+    fn many_stars_do_not_backtrack_exponentially() {
+        let start = std::time::Instant::now();
+        let a = b"a".repeat(2000);
+        for (pattern, flags) in [
+            ("*a".repeat(500) + "b", 0),
+            ("*[a]".repeat(500) + "b", FNM_PATHNAME),
+        ] {
+            assert!(!fnmatch(pattern.as_bytes(), &a, flags));
+        }
+        assert!(fnmatch(b"*a*b*c", b"xaxbxbc", 0));
+        assert!(fnmatch(b"*a/*b", b"xa/ab", FNM_PATHNAME));
+        assert!(!fnmatch(b"*a/*b", b"xa/a/b", FNM_PATHNAME));
+        assert!(fnmatch(b"*a?*b", b"aaxb", 0));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
     #[test]
     fn oracle_table() {
         let data = include_str!("../tests/data/fnmatch_oracle.txt");
