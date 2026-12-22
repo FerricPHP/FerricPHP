@@ -50,7 +50,7 @@ fn header_check_value(v: &[u8]) -> Option<&'static str> {
 }
 
 fn header_elem(out: &mut Vec<u8>, key: &[u8], val: &Value) -> RtResult<()> {
-    let k = String::from_utf8_lossy(key);
+    let k = php_runtime::message::text(key);
     match val.kind() {
         Kind::Str(s) => {
             if key.iter().any(|&c| !(33..=126).contains(&c) || c == b':') {
@@ -76,7 +76,7 @@ fn header_elem(out: &mut Vec<u8>, key: &[u8], val: &Value) -> RtResult<()> {
 }
 
 fn header_elems(out: &mut Vec<u8>, key: &[u8], arr: &ZArray) -> RtResult<()> {
-    let k = String::from_utf8_lossy(key);
+    let k = php_runtime::message::text(key);
     for (ik, v) in arr {
         if let KeyRef::Str(s) = ik.kind() {
             return Err(RuntimeError::TypeError(format!(
@@ -144,7 +144,7 @@ pub fn build_headers(headers: &ZArray) -> RtResult<ZStr> {
                 _ => {
                     return Err(RuntimeError::TypeError(format!(
                         "Header \"{}\" must be of type array|string, {} given",
-                        String::from_utf8_lossy(key),
+                        php_runtime::message::text(key),
                         v.value_name()
                     )))
                 }
@@ -466,7 +466,7 @@ pub fn php_mail_ex<C: RuntimeContext + ?Sized>(
     ctx: &mut C,
     log_file: &mut dyn FnMut(&mut C, &[u8], &[u8]) -> RtResult<()>,
 ) -> RtResult<bool> {
-    let lossy = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let lossy = |b: &[u8]| php_runtime::message::text(b).into_owned();
     if !settings.log.is_empty() {
         let mut logline = format!(
             "mail() on [{}:{}]: To: {} -- Headers: {} -- Subject: {}",
@@ -528,7 +528,8 @@ pub fn php_mail_ex<C: RuntimeContext + ?Sized>(
         cmd.extend_from_slice(e);
     }
     let child = {
-        Command::new("/bin/sh")
+        // `popen()`: the shell's name is `sh`.
+        std::os::unix::process::CommandExt::arg0(&mut Command::new("/bin/sh"), "sh")
             .arg("-c")
             .arg(std::ffi::OsStr::from_bytes(&cmd))
             .stdin(Stdio::piped())
@@ -745,7 +746,7 @@ pub fn error_log(
                         ErrorLevel::Warning,
                         &format!(
                             "error_log({}): Failed to open stream: {}",
-                            String::from_utf8_lossy(path),
+                            php_runtime::message::text(path),
                             sys::strerror(e.raw_os_error().unwrap_or(0))
                         ),
                     )?;

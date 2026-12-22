@@ -68,10 +68,9 @@ fn strcspn(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn strcoll(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    // LC_COLLATE is "C" unless setlocale() changed it: glibc strcoll() is
-    // then strcmp(), whose result is the byte difference.
-    let r = compare::strcmp(a.zstr(0).as_bytes(), a.zstr(1).as_bytes());
-    Ok(Value::Int(r))
+    // The C library's result as it is, in the current `LC_COLLATE`.
+    let r = php_stdarr::compare::strcoll(a.zstr(0).as_bytes(), a.zstr(1).as_bytes());
+    Ok(Value::Int(i64::from(r)))
 }
 
 fn trim_impl(vm: &mut Vm, a: &Args, mode: TrimMode) -> VmResult<Value> {
@@ -688,6 +687,21 @@ fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             _ => to_str(vm, &from)?,
         };
+        // Z_PARAM_STRING(to, to_len), after `$from`.
+        let to = a.at(2);
+        match to.kind() {
+            Kind::Str(_) => {}
+            Kind::Undef | Kind::Null => {
+                vm.php_deprecated(
+                    "Passing null to parameter #3 ($to) of type ?string is deprecated",
+                )?;
+            }
+            Kind::Array(_) | Kind::Resource(_) => {
+                let msg = format!("must be of type string, {} given", crate::type_name(&to));
+                return Err(a.type_error(vm, 3, &msg));
+            }
+            _ => vm.coerce_unchecked_arg(a, 2)?,
+        }
         let to = a.str(2);
         if s.is_empty() {
             return Ok(bytes(ZStr::empty()));
@@ -1457,7 +1471,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .function_static("ucfirst(string $string): string", ucfirst)
         .function_static("lcfirst(string $string): string", lcfirst)
         .function_static("ucwords(string $string, string $separators = \" \\t\\r\\n\\f\\v\"): string", ucwords)
-        .function_static("strtr(string $string, @unchecked string|array $from, @zpp-not-null ?string $to = null): string", strtr)
+        .function_static("strtr(string $string, @unchecked string|array $from, @unchecked ?string $to = null): string", strtr)
         .function_static("strrev(string $string): string", strrev)
         .function_static("similar_text(string $string1, string $string2, &$percent = null): int", similar_text)
         .function_static("addcslashes(string $string, string $characters): string", addcslashes)
