@@ -73,7 +73,7 @@ pub(crate) fn request_shutdown(vm: &mut Vm) {
 /// session may be left: not `$_SESSION`, the ID, `SID`, nor the variables
 /// the URL rewriter adds.
 pub(crate) fn worker_request(vm: &mut Vm, phase: php_vm::ext::WorkerPhase) {
-    if phase == php_vm::ext::WorkerPhase::Begin {
+    if phase != php_vm::ext::WorkerPhase::End {
         return;
     }
     let err = with_host(vm, |h| {

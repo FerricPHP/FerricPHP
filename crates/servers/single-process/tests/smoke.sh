@@ -130,6 +130,13 @@ echo public >"$DOC/.well-known/x"
 echo '<?php echo $_SERVER["HTTP_X_FORWARDED_FOR"];' >"$DOC/xff.php"
 cat >"$DOC/worker.php" <<'PHP'
 <?php
+function boot_error() { return true; }
+function boot_exception($e) {}
+set_error_handler('boot_error');
+set_exception_handler('boot_exception');
+date_default_timezone_set('Europe/Zurich');
+mb_internal_encoding('ISO-8859-1');
+putenv('BOOT=boot');
 $handler = function () {
     if (str_starts_with($_SERVER['REQUEST_URI'], '/set')) {
         ob_start();
@@ -142,9 +149,23 @@ $handler = function () {
         libxml_use_internal_errors(true);
         simplexml_load_string('<secret');
         set_error_handler(function ($no, $text) { if (str_contains($text, 'Startup')) echo 'HANDLER'; return true; });
+        set_exception_handler(null);
+        date_default_timezone_set('Asia/Tokyo');
+        date_create('nonsense');
+        ini_set('default_charset', 'SJIS');
+        mb_internal_encoding('EUC-JP');
+        mb_substitute_character(0x3f);
+        mb_ereg_search_init('secret');
+        putenv('BOOT=request');
+        putenv('SECRET=S3');
         ob_end_clean();
         echo 'set';
         flush();
+        return;
+    }
+    if (str_starts_with($_SERVER['REQUEST_URI'], '/state')) {
+        echo json_encode([get_error_handler(), get_exception_handler(), date_default_timezone_get(),
+            date_get_last_errors(), mb_internal_encoding(), mb_ereg_search_getpos(), getenv('BOOT'), getenv('SECRET')]);
         return;
     }
     echo json_encode(['session' => $_SESSION ?? null, 'id' => session_id(), 'strtok' => strtok(' '),
@@ -174,6 +195,9 @@ ETAG=$(header etag "$BASE/a.txt")
 LASTMOD=$(header last-modified "$BASE/a.txt")
 if [ -n "$ETAG" ]; then pass "static: ETag sent ($ETAG)"; else fail "static: ETag sent"; fi
 if [ -n "$LASTMOD" ]; then pass "static: Last-Modified sent ($LASTMOD)"; else fail "static: Last-Modified sent"; fi
+
+check "TRACE: 405 for a file" 405 "$(code -X TRACE "$BASE/a.txt")"
+check "TRACE: 405 for a script" 405 "$(code -X TRACE "$BASE/hello.php")"
 
 echo "== Range"
 check "range 0-9: 206" 206 "$(code -H 'Range: bytes=0-9' "$BASE/a.txt")"
@@ -272,6 +296,10 @@ WBASE="http://127.0.0.1:$WPORT"
 start worker "$WPORT" --worker "$DOC/worker.php" --php-threads 1 -d "session.save_path=$LOGS"
 check "worker: first client" "set" "$(body "$WBASE/set")"
 check "worker: second client" '{"session":null,"id":"","strtok":false,"http":null,"ctx":[],"cookies_only":"1","xml":0,"sid":false}' "$(body "$WBASE/probe")"
+STATE='["boot_error","boot_exception","Europe\/Zurich",false,"ISO-8859-1",0,"boot",false]'
+body "$WBASE/set" >/dev/null
+check "worker: what the worker script set up is back" "$STATE" "$(body "$WBASE/state")"
+check "worker: and stays" "$STATE" "$(body "$WBASE/state")"
 check "worker: startup warnings skip the error handler" no "$(body -H 'Content-Type: multipart/form-data' -d abc "$WBASE/probe" | grep -q HANDLER && echo yes || echo no)"
 
 echo "== router (php -S style)"

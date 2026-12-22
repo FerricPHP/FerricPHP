@@ -746,7 +746,7 @@ pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
             let gone = DEFAULT_CONTEXT.with(|d| d.borrow_mut().take());
             drop(gone);
         }
-        WorkerPhase::End => {}
+        WorkerPhase::End | WorkerPhase::IniRestored => {}
     }
 }
 

@@ -237,6 +237,7 @@ impl Extension for Date {
         m.on_request_startup(check_startup_timezone);
         m.info(module_info);
 
+        m.on_worker_request(|_, phase| common::worker_request(phase));
         m.on_request_shutdown(|_| {
             common::reset_request_state();
             duration::reset_cache();

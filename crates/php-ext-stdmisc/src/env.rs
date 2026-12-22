@@ -7,8 +7,8 @@
 use crate::ctx::{global, RtExt};
 use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
-use php_stdmisc::system::{self, EnvState, PageInfo};
-use php_vm::ext::{Args, ModuleBuilder, VmResult};
+use php_stdmisc::system::{self, EnvSnapshot, EnvState, PageInfo};
+use php_vm::ext::{Args, ModuleBuilder, VmResult, WorkerPhase};
 use php_vm::Vm;
 use std::cell::RefCell;
 
@@ -61,6 +61,22 @@ fn putenv(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     ENV.with(|e| e.borrow_mut().putenv(setting.as_bytes()))
         .vm(vm)
         .map(Value::Bool)
+}
+
+/// Worker mode: the variables a client's request set with `putenv()` go
+/// with it; those the worker script set before stay.
+fn worker_request(phase: WorkerPhase) {
+    thread_local! {
+        static BEFORE: RefCell<EnvSnapshot> = RefCell::new(EnvSnapshot::default());
+    }
+    match phase {
+        WorkerPhase::Begin => BEFORE.set(ENV.with(|e| e.borrow().snapshot())),
+        WorkerPhase::End => {
+            let before = BEFORE.take();
+            ENV.with(|e| e.borrow_mut().restore(&before));
+        }
+        WorkerPhase::IniRestored => {}
+    }
 }
 
 fn php_uname(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -318,6 +334,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         "get_cfg_var(string $option): string|array|false",
         get_cfg_var,
     )
+    .on_worker_request(|_, phase| worker_request(phase))
     .on_request_shutdown(|_| {
         ENV.with(|e| e.borrow_mut().request_shutdown());
         PAGE_CACHE.with(|c| c.borrow_mut().reset());
