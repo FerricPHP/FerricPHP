@@ -622,6 +622,10 @@ pub struct Class {
     /// and `all_plain` is true when every default is non-refcounted so
     /// `new_defaults_plain` can copy slots with a single `memcpy`.
     pub defaults_raw: Cell<(*const Value, usize, bool)>,
+    /// Whether [`Self::defaults`] are the same in every request, and stay
+    /// (`ZEND_ACC_CONSTANTS_UPDATED` of a class the script cache keeps):
+    /// see [`Vm::class_defaults`](crate::Vm).
+    pub defaults_last: Cell<bool>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.

@@ -55,8 +55,10 @@ fn clear_user_class(c: &crate::class::Class) {
     for k in &c.consts {
         k.value.clear_with(|| None);
     }
-    c.defaults.clear_with(|| None);
-    c.clear_defaults_raw();
+    if !c.defaults_last.get() {
+        c.defaults.clear_with(|| None);
+        c.clear_defaults_raw();
+    }
     c.enum_cases.clear_with(Default::default);
 }
 

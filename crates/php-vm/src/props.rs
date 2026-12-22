@@ -55,6 +55,12 @@ const G_REINIT: u8 = 4;
 /// class names are, without case.
 #[inline]
 pub(crate) fn same_class_name(a: &ZStr, b: &ZStr) -> bool {
+    // (Declared names are interned: mostly one string.)
+    ZStr::ptr_eq(a, b) || same_class_name_bytes(a, b)
+}
+
+/// [`same_class_name`] of two strings.
+fn same_class_name_bytes(a: &ZStr, b: &ZStr) -> bool {
     // Mostly the very spelling (two copies of the declared name): the
     // word-wise `zend_string_equals` before the byte-wise case fold.
     // Names of different classes mostly share a namespace prefix and
@@ -67,6 +73,38 @@ pub(crate) fn same_class_name(a: &ZStr, b: &ZStr) -> bool {
                 .is_none_or(|(x, y)| x.eq_ignore_ascii_case(y))
             && a.eq_ignore_ascii_case(b.as_bytes()))
 }
+
+/// Whether the evaluated `defaults` of `cls` are the declaration's own
+/// literals, as every request that is handed the class again would find
+/// them: nothing was computed for them, and nothing else is evaluated with
+/// them (a static property, a constant's expression).
+fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
+    use crate::class::ConstExpr;
+    let same = |v: &Value, lit: &Value| match (v.as_str(), v.as_array()) {
+        (Some(s), _) => lit.as_str().is_some_and(|l| ZStr::ptr_eq(s, l)),
+        (_, Some(a)) => lit.as_array().is_some_and(|l| ZArray::ptr_eq(a, l)),
+        _ => false,
+    };
+    cls.flags & cflags::INTERNAL == 0
+        && cls.static_props.is_empty()
+        && cls
+            .consts
+            .iter()
+            .all(|k| !k.is_case && matches!(k.expr, ConstExpr::Value(_)))
+        && cls.props.len() == defaults.len()
+        && cls
+            .props
+            .iter()
+            .zip(defaults)
+            .all(|(p, v)| match &p.default {
+                None => true,
+                // (A refcounted value is the literal itself, held by the
+                // declaration, not a copy made in this request.)
+                Some(ConstExpr::Value(lit)) => !v.is_refcounted() || same(v, lit),
+                Some(ConstExpr::Code(_)) => false,
+            })
+}
+
 impl Vm {
     /// Whether an object is an instance of the (lower-case) class name.
     pub(crate) fn instance_of(&self, o: &Obj, lc: &[u8]) -> bool {
@@ -2761,8 +2799,10 @@ impl Vm {
         // class: the cached copy is not request memory the first `new`
         // allocates (cloning the values only shares them).
         let saved = php_memlimit::persistent(|| out.clone());
+        let last = defaults_last(cls, &saved);
         *cls.defaults.borrow_mut() = Some(saved);
         cls.sync_defaults_raw();
+        cls.defaults_last.set(last);
         Ok(out)
     }
 

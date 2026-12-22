@@ -818,5 +818,6 @@ mod pack_conversions;
 mod constant_strings;
 mod file_contents_memory;
 mod quick_includes;
+mod class_defaults_between_requests;
 mod short_circuit_conditions;
 mod isset_by_name;

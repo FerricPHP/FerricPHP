@@ -101,11 +101,20 @@ impl Vm {
             with_lc(bytes, |lc| note_lookup(lc, None));
             return Ok(None);
         }
-        let lc = ZStr::from(bytes.to_ascii_lowercase());
-        if !self.declare_installing(&lc)? {
-            self.autoload(&ZStr::from(bytes), &lc)?;
+        // (The name as it is, unless it starts with a backslash.)
+        let bare = if bytes.len() == name.len() {
+            name.clone()
+        } else {
+            ZStr::from(bytes)
+        };
+        let lc = bare.to_ascii_lowercase();
+        let mut c = None;
+        if Self::installing_is_empty() || !self.declare_installing(&lc)? {
+            c = self.autoload(&bare, &lc)?;
         }
-        let c = self.classes.get(&lc).cloned();
+        if c.is_none() {
+            c = self.classes.get(&lc).cloned();
+        }
         note_lookup(&lc, c.as_ref());
         Ok(c)
     }
@@ -151,14 +160,15 @@ impl Vm {
         })
     }
 
-    fn autoload(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<()> {
+    /// Runs the class loaders for `name`: the class one of them declared.
+    fn autoload(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<Option<Rc<Class>>> {
         if self.autoloaders.is_empty() || self.autoloading.contains(lc) {
             // (`EG(in_autoload)`: a class is not autoloaded again while
             // its own autoload runs.)
-            return Ok(());
+            return Ok(None);
         }
         if !is_valid_class_name(name.as_bytes()) {
-            return Ok(());
+            return Ok(None);
         }
         self.autoloading.push(lc.clone());
         self.autoload_depths.push(self.frames.len());
@@ -178,7 +188,7 @@ impl Vm {
     /// the class exists. The live table is walked, as loaders may be
     /// registered or unregistered by a running loader: one added at the
     /// end is still called for this class, a removed one is skipped.
-    fn run_class_loaders(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<()> {
+    fn run_class_loaders(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<Option<Rc<Class>>> {
         // A link that ran a loader depended on what the loader did.
         LINK_IMPURE.with(|i| i.set(true));
         let mut pos = 0;
@@ -216,8 +226,8 @@ impl Vm {
             } else {
                 self.call_value(&callable, vec![arg])?;
             }
-            if self.classes.contains_key(lc) {
-                break;
+            if let Some(c) = self.classes.get(lc) {
+                return Ok(Some(c.clone()));
             }
             // `zend_hash_move_forward_ex` from the slot called: past the
             // successor of a loader that unregistered itself (its slot is
@@ -233,7 +243,7 @@ impl Vm {
                 .map_or(pos, |i| i.min(pos))
                 + 1;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Looks up a class or throws `Class "X" not found`.
@@ -2647,19 +2657,28 @@ fn inherited_proto_scope(parent: Option<&Rc<Class>>, lc: &ZStr, own: &Weak<Class
 
 fn is_valid_class_name(n: &[u8]) -> bool {
     /// The bytes a class name may hold: ASCII letters and digits, `_`,
-    /// `\` and every byte from 0x80.
-    static VALID: [bool; 256] = {
-        let mut t = [false; 256];
-        let mut i = 0;
-        while i < 256 {
-            #[allow(clippy::cast_possible_truncation)]
-            let c = i as u8;
-            t[i] = c.is_ascii_alphanumeric() || c == b'_' || c == b'\\' || c >= 0x80;
-            i += 1;
-        }
-        t
-    };
-    !n.is_empty() && n.iter().all(|&c| VALID[usize::from(c)])
+    /// `\\` and every byte from 0x80.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the loop's body
+    fn valid(c: u8) -> bool {
+        ((c | 0x20).wrapping_sub(b'a') < 26)
+            | (c.wrapping_sub(b'0') < 10)
+            | (c == b'_')
+            | (c == b'\\')
+            | (c >= 0x80)
+    }
+    /// Without a branch inside, so that it is done in one step.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the loop's body
+    fn all_valid(w: &[u8; 16]) -> bool {
+        w.iter().fold(true, |ok, &c| ok & valid(c))
+    }
+    // Sixteen bytes at a time, the last sixteen over again.
+    if let Some(last) = n.last_chunk::<16>() {
+        let (words, _) = n.as_chunks::<16>();
+        return words.iter().all(all_valid) && all_valid(last);
+    }
+    !n.is_empty() && n.iter().all(|&c| valid(c))
 }
 
 /// `inherit_property_hook`: a redeclared property keeps the parent's hooks
@@ -3868,6 +3887,7 @@ fn build_class(
         magic,
         defaults: crate::class::ResetCell::new(None),
         defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+        defaults_last: Cell::new(false),
         backing: decl.backing,
         enum_cases: crate::class::ResetCell::new(NameMap::default()),
         decl: Some(decl.clone()),
@@ -3937,6 +3957,19 @@ mod with_lc_tests {
                 super::with_lc(&name, |lc| assert_eq!(lc, name.to_ascii_lowercase()));
             }
         }
+        // `is_valid_class_name`: every byte, at every place of names of
+        // every length up to three words.
+        for c in 0..=255u8 {
+            let ok = c.is_ascii_alphanumeric() || c == b'_' || c == b'\\' || c >= 0x80;
+            for n in 1..=48 {
+                for i in 0..n {
+                    let mut name = vec![b'a'; n];
+                    name[i] = c;
+                    assert_eq!(super::is_valid_class_name(&name), ok, "{c} at {i} of {n}");
+                }
+            }
+        }
+        assert!(!super::is_valid_class_name(b""));
         for n in [0, 7, 8, 127, 128, 129, 300] {
             let name = b"Name\\Space_\xC3X".repeat(30)[..n].to_vec();
             super::with_lc(&name, |lc| assert_eq!(lc, name.to_ascii_lowercase()));
@@ -4096,8 +4129,10 @@ impl FreshState {
                 k.evaluating.set(false);
             }
         }
-        cls.defaults.restore_with(|| self.defaults.clone());
-        cls.sync_defaults_raw();
+        if !cls.defaults_last.get() {
+            cls.defaults.restore_with(|| self.defaults.clone());
+            cls.sync_defaults_raw();
+        }
         cls.enum_cases.restore_with(NameMap::default);
         // Its trait methods' copies (`zend_add_trait_method`) are its own
         // code: their caches and static variables start the request empty,
@@ -4300,10 +4335,13 @@ impl Vm {
                 .as_ref()
                 .is_some_and(|h| h.interface_gets_implemented.is_some())
         });
+        if !hooked || cls.is_interface() {
+            return Ok(Some((cls, Vec::new())));
+        }
         // (What they report is recorded with the class, as linking
         // records it: [`Vm::link_error`].)
         let recorded = RecordedErrors::begin(decl.filename.clone(), Vec::new());
-        if hooked && !cls.is_interface() {
+        {
             if guard.is_none() {
                 *guard = Some(LinkingGuard::enter(decl));
             }
