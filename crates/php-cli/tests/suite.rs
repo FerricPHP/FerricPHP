@@ -51,6 +51,7 @@ mod php_cli_tests {
     mod dom_register_node_class;
     mod empty_array_results;
     mod exception_file_string;
+    mod exception_leftovers;
     mod fast_value_builtins;
     mod fastcgi;
     mod fiber_callable_cycles;

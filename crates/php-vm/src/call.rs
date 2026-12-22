@@ -350,7 +350,7 @@ impl Vm {
         }
         if name.eq_ignore_ascii_case(b"__invoke") {
             if let Some(mut call) = self.closure_user_call(o) {
-                call.set_magic_name(Some(ZStr::from("__invoke")));
+                call.set_invoked(o);
                 return Ok(call);
             }
         }
@@ -995,9 +995,22 @@ impl Vm {
                     (suffix, call.scope.clone(), crate::errors::level::DEPRECATED)
                 }
             };
+            // `$closure->__invoke()`: the internal method's notice first
+            // (`zend_get_closure_invoke_method` keeps the flag), then the
+            // closure's, which it calls.
+            let invoke = matches!(&call.func, Func::User(_))
+                && call
+                    .magic_name()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                && !call.is_magic_trampoline();
+            if invoke {
+                let mut msg = b"Method Closure::__invoke() is deprecated".to_vec();
+                msg.extend_from_slice(&suffix);
+                self.error_bytes(crate::errors::level::DEPRECATED, &msg)?;
+            }
             let name = match (call.magic_name(), &scope) {
                 // The __call/__callStatic trampoline carries the called name.
-                (Some(m), Some(sc)) => {
+                (Some(m), Some(sc)) if !invoke => {
                     format!(
                         "{}::{}",
                         crate::object::display_name(&sc.name),
@@ -3860,6 +3873,15 @@ impl Vm {
         // `zend_handle_delayed_oom()`).
         if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
             self.raise_pending_oom()?;
+        }
+        if call.extra.is_some()
+            && cached_oa.is_some()
+            && crate::zend_execute::calls_closure_invoke(self, &call)
+        {
+            std::hint::cold_path();
+            return crate::zend_execute::in_closure_invoke_frame(self, call, |vm, call| {
+                vm.call_pending_ex_old(call, true, cached_oa)
+            });
         }
         // `zend_call_function` services pending interrupts (async signals)
         // before entering user code from internal code.
