@@ -3237,9 +3237,12 @@ impl Vm {
             IncludeKind::Eval => "eval",
         };
         let name = s.as_bytes();
-        if let Some(nul) = name.iter().position(|&b| b == 0) {
+        // (`contains` reads words, `position` bytes: ~400 instructions for
+        // the path of a class file.)
+        if name.contains(&0) {
             // `zend_str_has_nul_byte`: not opened, and named as a C string.
-            return self.include_failed(kind, kind_name, &ZStr::from(&name[..nul]), dst);
+            let shown = name.split(|&b| b == 0).next().unwrap_or_default();
+            return self.include_failed(kind, kind_name, &ZStr::from(shown), dst);
         }
         if name.is_empty() && matches!(kind, IncludeKind::Include | IncludeKind::Require) {
             return Err(self.make_throw("ValueError", "Path must not be empty"));

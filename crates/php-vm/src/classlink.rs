@@ -186,29 +186,51 @@ impl Vm {
             // The callable kept to find the loader again (`is_same`), the
             // resolved call taken by the call: one copy of each.
             let callable = loader.callable.clone();
-            let fcc = loader.fcc.clone();
+            let resolved = loader.fcc.is_some();
             let arg = Value::Str(name.clone());
-            match fcc {
-                Some(mut call) => {
-                    call.args = std::iter::once(arg).collect();
-                    self.call_pending(call)?;
+            // A plain closure, function or public method on C's ops is
+            // called on C's frame at once (`zend_call_known_fcc`), without
+            // a copy of its resolved call.
+            let fast = if resolved && !self.current_execute_data.is_null() {
+                crate::zend_execute::resolve_fast_callable(self, &callable)
+            } else {
+                None
+            };
+            if let Some((oa, this_word, has_this)) = fast {
+                // SAFETY: `callable` holds the closure or object while it
+                // runs (a function or class stays declared to the end of the
+                // request), and the op array takes nothing by reference.
+                unsafe {
+                    crate::zend_execute::call_plain_fast(
+                        self,
+                        &*oa,
+                        this_word,
+                        has_this,
+                        &mut [arg],
+                    )?;
                 }
-                None => {
-                    self.call_value(&callable, vec![arg])?;
-                }
+            } else if let Some(mut call) = self.autoloaders.get(pos).and_then(|l| l.fcc.clone()) {
+                call.args = std::iter::once(arg).collect();
+                self.call_pending(call)?;
+            } else {
+                self.call_value(&callable, vec![arg])?;
             }
             if self.classes.contains_key(lc) {
                 break;
             }
-            // Continue after the loader just called; when it unregistered
-            // itself, its successor now sits at its position.
+            // `zend_hash_move_forward_ex` from the slot called: past the
+            // successor of a loader that unregistered itself (its slot is
+            // empty, the move starts at the next live one), and to the same
+            // loader again when one was prepended. Only loaders removed
+            // before it leave its slot where it was.
             pos = self
                 .autoloaders
                 .iter()
                 .position(|l| {
                     php_runtime::ops::is_identical(&l.callable, &callable).unwrap_or(false)
                 })
-                .map_or(pos, |i| i + 1);
+                .map_or(pos, |i| i.min(pos))
+                + 1;
         }
         Ok(())
     }

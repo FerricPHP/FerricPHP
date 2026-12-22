@@ -30,6 +30,7 @@ mod php_cli_tests {
     mod array_to_list_references;
     mod assign_op_failed_value;
     mod attribute_argument_text;
+    mod autoload_direct_calls;
     mod builtin_constant_defaults;
     mod builtin_function_short_ways;
     mod builtin_method_short_ways;
