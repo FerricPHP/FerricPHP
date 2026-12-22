@@ -820,6 +820,15 @@ pub enum IniStage {
     Htaccess,
 }
 
+/// When a worker hook runs ([`ModuleBuilder::on_worker_request`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerPhase {
+    /// A client's request is about to start.
+    Begin,
+    /// It ended, its session written; output still goes to its client.
+    End,
+}
+
 /// A native extension module.
 static CHILD_INIT_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
@@ -1081,6 +1090,16 @@ impl<'a> ModuleBuilder<'a> {
     /// functions and destructors, before output is flushed (`RSHUTDOWN`).
     pub fn on_request_shutdown(&mut self, f: fn(&mut Vm)) -> &mut Self {
         self.vm.shutdown_hooks.push(f);
+        self
+    }
+
+    /// Registers a callback run before and after each request a
+    /// long-running worker script handles. The worker's own request goes on,
+    /// so neither `RSHUTDOWN` nor `RINIT` runs between two clients: what one
+    /// client's request leaves in the extension must be dropped here, and
+    /// what the worker script set up before its first request kept.
+    pub fn on_worker_request(&mut self, f: fn(&mut Vm, WorkerPhase)) -> &mut Self {
+        self.vm.worker_hooks.push(f);
         self
     }
 

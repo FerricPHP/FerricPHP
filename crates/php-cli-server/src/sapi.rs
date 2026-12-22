@@ -13,7 +13,7 @@ use crate::headers::{HeaderFacts, HeaderOp, SapiHeaders};
 use crate::request::Request;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind, Owned};
-use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn};
+use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn, WorkerPhase};
 use php_vm::{Throw, Vm, VmOptions, VmResult};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -1530,6 +1530,11 @@ pub fn worker_request_begin(
     let auth = crate::vars::auth_data(ctx.request.header(b"authorization"));
     vm.request_info = request_info(ctx, &auth);
     output_startup(vm);
+    vm.worker_run_hooks(WorkerPhase::Begin);
+    // No script's error handler runs while a request starts: here one the
+    // worker or an earlier request installed would be called for a warning
+    // about this client's input with that request's superglobals in place.
+    let handlers = std::mem::take(&mut vm.error_handlers);
     crate::vars::read_post_data(vm, ctx);
     if vm.ini_bool("expose_php") && !ctx.headers_sent() {
         let _ = ctx.header_op(HeaderOp::Replace(powered_by_line(), 0));
@@ -1542,6 +1547,7 @@ pub fn worker_request_begin(
         client_addr: &ctx.client_addr,
     };
     crate::vars::populate(vm, ctx, &facts, &auth);
+    vm.error_handlers = handlers;
     // The just-in-time ones are created when code naming them compiles,
     // and the worker's code compiled before its first request: create
     // them now, for this request (`zend_is_auto_global()`).
@@ -1600,17 +1606,23 @@ pub fn worker_request_end(
     vm.worker_run_shutdown_functions(started.shutdown_base);
     php_support::output::end_all(vm);
     close_session(vm);
+    // While this client's output is still in place: a destructor of an
+    // object in `$_SESSION` belongs to it.
+    vm.worker_run_hooks(WorkerPhase::End);
     php_support::output::deactivate(vm);
     vm.send_headers();
     call_header_callback(vm, ctx);
     ctx.send_headers();
     vm.flush_stdout();
     cleanup_uploads(vm);
-    vm.worker_ini_restore(&started.ini);
     crate::vars::drop_armed();
     CURRENT.with(|c| *c.borrow_mut() = Some(boot.clone()));
     *slot.borrow_mut() = Some(boot.clone());
     vm.worker_request_reset();
+    // After the reset: with the headers marked as sent the session's
+    // directives refuse the change, and `session.use_only_cookies` would
+    // stay as this request left it.
+    vm.worker_ini_restore(&started.ini);
     output_startup(vm);
     install_input_hook(boot);
 }

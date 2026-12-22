@@ -557,6 +557,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         get_external_entity_loader,
     )
     .on_request_startup(reset_request)
+    // The stored errors quote the document they are about.
+    .on_worker_request(|_, _| clear_errors())
     .on_request_shutdown(reset_request);
 }
 

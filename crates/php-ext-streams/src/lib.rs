@@ -157,6 +157,12 @@ impl Extension for Streams {
             }
         }
         m.on_request_shutdown(shutdown);
+        // The headers of the last response, and the default context (which
+        // may hold credentials) unless the worker script made it.
+        m.on_worker_request(|_, phase| {
+            http::shutdown();
+            res::worker_request(phase);
+        });
         php_vm::ext::set_resource_refs_hook(res::context_refs_held);
         m.vm()
             .register_interrupt_handler(res::close_deferred_on_interrupt);

@@ -1211,6 +1211,17 @@ pub fn request_shutdown(h: &mut dyn SessionHost) -> RtResult<()> {
     finish(h, ())
 }
 
+/// The end of one client's request in a long-running worker script: the
+/// session is written if still active and nothing of it is left, neither
+/// the ID nor `$_SESSION`. The save handler the worker installed stays.
+pub fn worker_request_end(h: &mut dyn SessionHost) {
+    if h.session().status == SessionStatus::Active {
+        flush(h, true);
+    }
+    rshutdown_globals(h);
+    h.bind_session_global(None);
+}
+
 /// `MINIT`: applies configuration values (`php.ini`, `-d`) to the session
 /// directives. `config` looks a directive up by name.
 pub fn module_startup(h: &mut dyn SessionHost, config: &dyn Fn(&str) -> Option<Vec<u8>>) {
