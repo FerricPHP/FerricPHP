@@ -72,6 +72,7 @@ mod php_cli_tests {
     mod long_class_name_memory;
     mod memory_size_classes;
     mod multibyte;
+    mod new_dynamic;
     mod object_numbers_after_destructors;
     mod oom_builtin_trace;
     mod opcache_echo_merge;
