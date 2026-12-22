@@ -4531,6 +4531,34 @@ mod tests {
     }
 
     #[test]
+    fn set_byte_past_the_end_pads_with_spaces() {
+        for old in [0usize, 1, 7, 8, 30, 300] {
+            for i in [0usize, 1, 9, 255, 256, 257, 600, 100_000, 3_000_000] {
+                for shared in [false, true] {
+                    let start = vec![b'a'; old];
+                    let mut want = start.clone();
+                    if i >= want.len() {
+                        want.resize(i + 1, b' ');
+                    }
+                    want[i] = b'x';
+                    let mut s = ZStr::new(&start);
+                    let other = shared.then(|| s.clone());
+                    s.set_byte(i, b'x');
+                    assert!(s.as_bytes() == want, "{old} {i} {shared}");
+                    // Still a string to append to, with a hash of its own.
+                    s.append(b"tail");
+                    want.extend_from_slice(b"tail");
+                    assert!(s == ZStr::new(&want), "{old} {i} {shared}");
+                    assert_eq!(s.hash_value(), ZStr::new(&want).hash_value());
+                    if let Some(o) = other {
+                        assert_eq!(o.as_bytes(), start);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn concat_and_append() {
         let mut r = Rng(99);
         for la in [0usize, 1, 3, 4, 7, 8, 13, 16, 40] {
