@@ -1605,12 +1605,14 @@ impl Vm {
     /// name of a declared function (`array_map('intval', ...)`): it is
     /// callable without a deprecation or a scope, so the handler can
     /// resolve it itself (`Z_PARAM_FUNC` would accept it as it is), and the
-    /// call need not take the generic path for its check.
+    /// call need not take the generic path for its check. So is a method
+    /// [`crate::zend_execute::resolve_fast_callable`] knows.
     #[cold]
     #[inline(never)]
     fn function_name_callable(&self, v: &Value, mask: u32) -> bool {
         mask & crate::types::mask::CALLABLE != 0
-            && matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
+            && (matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
+                || crate::zend_execute::resolve_fast_callable(self, v).is_some())
     }
 
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic

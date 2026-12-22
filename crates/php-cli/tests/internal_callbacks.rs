@@ -678,3 +678,141 @@ Stack trace:
 "##,
     );
 }
+
+#[test]
+fn a_private_method_of_the_calling_class_is_the_callback() {
+    check(
+        r##"<?php
+class P {
+  private function cmp($a, $b) { return $b <=> $a; } private static function sc($a) { return "Psc$a"; } private function mp($a) { return "P$a"; }
+  function run() {
+    $a = [1, 3, 2]; usort($a, [$this, 'cmp']); echo json_encode($a);
+    echo json_encode([array_map([$this, 'mp'], [1]), array_map([static::class, 'sc'], [1]), array_filter([1], [$this, 'mp']), array_reduce([1], [$this, 'cmp'], 5), preg_replace_callback('/a/', [$this, 'rc'], 'bab')]), "\n";
+  }
+  private function rc($m) { return 'priv'; }
+}
+class Q extends P { public function cmp($a, $b) { return $a <=> $b; } public static function sc($a) { return "Qsc$a"; } public function mp($a) { return "Q$a"; } public function rc($m) { return 'pub'; } }
+class R extends Q { public function cmp($a, $b) { return 0; } }
+(new P)->run(); (new Q)->run(); (new R)->run();
+$a = [2, 1]; usort($a, [new Q, 'cmp']); echo json_encode($a), "\n";
+"##,
+        r##"[3,2,1][["P1"],["Psc1"],[1],-1,"bprivb"]
+[3,2,1][["P1"],["Qsc1"],[1],-1,"bprivb"]
+[3,2,1][["P1"],["Qsc1"],[1],-1,"bprivb"]
+[1,2]
+"##,
+    );
+}
+
+#[test]
+fn a_static_callback_from_an_instance_keeps_its_class() {
+    check(
+        r##"<?php
+class P {
+  static function who($x = 0) { return static::class; }
+  function all() { $r = []; foreach (['P', 'Q', 'O'] as $c) array_push($r, ...array_map([$c, 'who'], [1]), ...array_map("$c::who", [1]), ...N\cuf([$c, 'who'], 2), ...[preg_replace_callback('/a/', [$c, 'who'], 'a')]); return implode(' ', $r); }
+  static function none() { return implode(' ', array_map(['P', 'who'], [1])) . ' ' . preg_replace_callback('/a/', "P::who", 'a'); }
+}
+class Q extends P {} class O { static function who($x = 0) { return static::class; } }
+eval('namespace N; function cuf($c, $a) { return [call_user_func($c, $a), call_user_func_array($c, [$a])]; }');
+echo (new P)->all(), "\n", (new Q)->all(), "\n", P::none(), "\n", Q::none(), "\n", (new Q)->none(), "\n";
+"##,
+        r##"P P P P P Q Q Q Q Q O O O O O
+Q Q P P Q Q Q Q Q Q O O O O O
+P P
+P P
+P P
+"##,
+    );
+}
+
+#[test]
+fn call_user_func_by_a_namespaced_name_runs_on_its_own_frame() {
+    check(
+        r##"<?php
+namespace N;
+class A { static function s(...$a) { debug_print_backtrace(); return count($a); } function m($a, $b = 2) { debug_print_backtrace(); return $a + $b; } protected static function p() {} static function __callStatic($n, $a) { return $n; } }
+class D { function __construct(private $n) {} function __destruct() { echo "~{$this->n} "; } }
+function f() { debug_print_backtrace(); return func_num_args(); } function r(&$x) { $x .= '!'; return $x; } function v($a, ...$r) { return count($r); } function t(int $i) { return $i; }
+function &q() { static $q = 3; return $q; } function thr() { throw new \Exception('e'); } function drop($o) { $o = null; echo "in "; }
+$x = 'r'; $a = new A;
+$t = [fn() => call_user_func('N\f', 1, 2), fn() => call_user_func_array('N\f', range(1, 9)), fn() => call_user_func(['N\A', 's'], 1), fn() => call_user_func_array('N\A::s', [1, 2]), fn() => call_user_func([$a, 'm'], 1),
+ fn() => call_user_func_array([$a, 'm'], ['b' => 1, 'a' => 5]), fn() => call_user_func(['N\A', 'p']), function () use (&$x) { return call_user_func('N\r', $x) . $x . call_user_func_array('N\r', [&$x]) . $x; }, fn() => call_user_func_array('N\v', [1, 2, 3]),
+ fn() => call_user_func('N\t', '5'), fn() => call_user_func('N\t', 'z'), fn() => call_user_func('N\t'), fn() => call_user_func('N\q'), fn() => call_user_func('N\thr'), fn() => call_user_func('nofn'), fn() => call_user_func_array('N\f', 5), fn() => call_user_func(), fn() => call_user_func('N\drop', new D(1)),
+ function () { call_user_func(fn() => new D(2)); echo 'after '; }, function () { $v = [1, 2]; $w = &$v[0]; call_user_func_array(function ($p) { $p = 9; }, $v); return $v[0]; }, fn() => call_user_func('compact', 'x'), fn() => call_user_func('call_user_func', 'N\f')];
+foreach ($t as $i => $g) { echo "[$i] "; try { echo json_encode($g()), "\n"; } catch (\Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n", $e->getTraceAsString(), "\n"; } }
+"##,
+        r##"[0] #0 [internal function]: N\f(1, 2)
+#1 Standard input code(8): call_user_func('N\\f', 1, 2)
+#2 Standard input code(12): {closure:Standard input code:8}()
+2
+[1] #0 [internal function]: N\f(1, 2, 3, 4, 5, 6, 7, 8, 9)
+#1 Standard input code(8): call_user_func_array('N\\f', Array)
+#2 Standard input code(12): {closure:Standard input code:8}()
+9
+[2] #0 [internal function]: N\A::s(1)
+#1 Standard input code(8): call_user_func(Array, 1)
+#2 Standard input code(12): {closure:Standard input code:8}()
+1
+[3] #0 [internal function]: N\A::s(1, 2)
+#1 Standard input code(8): call_user_func_array('N\\A::s', Array)
+#2 Standard input code(12): {closure:Standard input code:8}()
+2
+[4] #0 [internal function]: N\A->m(1)
+#1 Standard input code(8): call_user_func(Array, 1)
+#2 Standard input code(12): {closure:Standard input code:8}()
+3
+[5] #0 [internal function]: N\A->m(5, 1)
+#1 Standard input code(9): call_user_func_array(Array, Array)
+#2 Standard input code(12): {closure:Standard input code:9}()
+6
+[6] "p"
+[7] 
+Warning: N\r(): Argument #1 ($x) must be passed by reference, value given in Standard input code on line 9
+"r!rr!r!"
+[8] 2
+[9] 5
+[10] TypeError: N\t(): Argument #1 ($i) must be of type int, string given
+#0 [internal function]: N\t()
+#1 Standard input code(10): call_user_func()
+#2 Standard input code(12): {closure:Standard input code:10}()
+#3 {main}
+[11] ArgumentCountError: Too few arguments to function N\t(), 0 passed and exactly 1 expected
+#0 [internal function]: N\t()
+#1 Standard input code(10): call_user_func()
+#2 Standard input code(12): {closure:Standard input code:10}()
+#3 {main}
+[12] 3
+[13] Exception: e
+#0 [internal function]: N\thr()
+#1 Standard input code(10): call_user_func()
+#2 Standard input code(12): {closure:Standard input code:10}()
+#3 {main}
+[14] TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, function "nofn" not found or invalid function name
+#0 Standard input code(10): call_user_func()
+#1 Standard input code(12): {closure:Standard input code:10}()
+#2 {main}
+[15] TypeError: call_user_func_array(): Argument #2 ($args) must be of type array, int given
+#0 Standard input code(10): call_user_func_array()
+#1 Standard input code(12): {closure:Standard input code:10}()
+#2 {main}
+[16] ArgumentCountError: call_user_func() expects at least 1 argument, 0 given
+#0 Standard input code(10): call_user_func()
+#1 Standard input code(12): {closure:Standard input code:10}()
+#2 {main}
+[17] in ~1 null
+[18] ~2 after null
+[19] 1
+[20] Error: Cannot call compact() dynamically
+#0 [internal function]: compact()
+#1 Standard input code(11): call_user_func()
+#2 Standard input code(12): {closure:Standard input code:11}()
+#3 {main}
+[21] #0 [internal function]: N\f()
+#1 [internal function]: call_user_func('N\\f')
+#2 Standard input code(11): call_user_func('call_user_func', 'N\\f')
+#3 Standard input code(12): {closure:Standard input code:11}()
+0
+"##,
+    );
+}

@@ -16257,6 +16257,8 @@ pub(crate) unsafe fn zend_icall_resolve(
         b"krsort" => zend_icall_sort::<5>,
         b"natsort" => zend_icall_natsort::<false>,
         b"natcasesort" => zend_icall_natsort::<true>,
+        b"call_user_func" => zend_icall_call_user_func::<false>,
+        b"call_user_func_array" => zend_icall_call_user_func::<true>,
         b"usort" => zend_icall_usort::<0>,
         b"uasort" => zend_icall_usort::<1>,
         b"uksort" => zend_icall_usort::<2>,
@@ -18202,11 +18204,100 @@ unsafe fn zend_icall_property_exists(
     }
 }
 
+/// The op array of `cls`'s public method `name` (static or not, as asked)
+/// for [`resolve_fast_callable`]; `None` when the method needs anything
+/// more than its frame, or when an ancestor has a private method of the
+/// name, which a call from that ancestor's scope means
+/// (`ZEND_ACC_CHANGED` in `zend_is_callable_check_func`).
+fn fast_public_method(
+    cls: &std::rc::Rc<crate::class::Class>,
+    name: &[u8],
+    is_static: bool,
+) -> Option<*const OpArray> {
+    use crate::func::flags;
+    let m = cls.find_method(name)?;
+    if m.flags & (flags::PRIVATE | flags::PROTECTED | flags::DEPRECATED | flags::ABSTRACT) != 0
+        || (m.flags & flags::STATIC != 0) != is_static
+    {
+        return None;
+    }
+    let crate::func::Func::User(uf) = &m.func else {
+        return None;
+    };
+    if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+        || uf.flags & flags::DEPRECATED != 0
+        || uf.hook_prop.is_some()
+    {
+        return None;
+    }
+    let oa = uf.zend_op_array()?;
+    if oa.ref_args != 0 {
+        return None;
+    }
+    let scope = m.scope.upgrade()?;
+    let mut up = scope.parent.as_ref();
+    while let Some(p) = up {
+        match p.find_method(name) {
+            Some(pm) if pm.flags & flags::PRIVATE != 0 => return None,
+            Some(_) => up = p.parent.as_ref(),
+            None => break,
+        }
+    }
+    let scope_ptr = std::rc::Rc::as_ptr(&scope) as usize;
+    let cur_sp = oa.scope_ptr.get();
+    if cur_sp != scope_ptr {
+        if cur_sp != 0 {
+            return None;
+        }
+        oa.scope_ptr.set(scope_ptr);
+    }
+    Some(std::ptr::from_ref(oa))
+}
+
+/// [`resolve_fast_callable`] of a static method named with its class: a
+/// class that is declared (no autoloading, no `self`), and not one the
+/// caller's `$this` is an instance of, whose class would be the called
+/// scope then (`zend_is_callable_check_class`).
+fn fast_static_callable(
+    vm: &Vm,
+    class: &[u8],
+    method: &[u8],
+) -> Option<(*const OpArray, u64, bool)> {
+    let cls = vm.find_class(class)?;
+    if cls.is_trait() {
+        return None;
+    }
+    // SAFETY: the running frame and the ones it came from are live; an op
+    // array's frame marked `IS_OBJECT` holds its `$this`.
+    unsafe {
+        let mut ex = vm.current_execute_data;
+        if ex.is_null() {
+            return None;
+        }
+        if *(*ex).func != ZEND_USER_FUNCTION {
+            ex = (*ex).prev_execute_data;
+            if ex.is_null() || *(*ex).func != ZEND_USER_FUNCTION {
+                return None;
+            }
+        }
+        if let Some(this) = frame_this(ex) {
+            if crate::object::class_of(this).is_subclass_of(&cls) {
+                return None;
+            }
+        }
+    }
+    let oa = fast_public_method(&cls, method, true)?;
+    Some((oa, called_scope_word(&cls), false))
+}
+
 /// Zero-clone fast-callable resolver for `zend_icall_array_*` handlers.
 /// The returned `*const OpArray` stays valid as long as `callable` (or `vm.functions`)
 /// stays alive.
 #[inline]
-fn resolve_fast_callable(vm: &Vm, callable: &Value) -> Option<(*const OpArray, u64, bool)> {
+pub(crate) fn resolve_fast_callable(
+    vm: &Vm,
+    callable: &Value,
+) -> Option<(*const OpArray, u64, bool)> {
     if vm.fake_scope.is_some() {
         return None;
     }
@@ -18219,7 +18310,12 @@ fn resolve_fast_callable(vm: &Vm, callable: &Value) -> Option<(*const OpArray, u
                 vm.functions.get(name)
             } else {
                 crate::classlink::with_lc(name, |lc| vm.functions.get(lc))
-            }?;
+            };
+            let Some(f) = f else {
+                // `'Class::method'`.
+                let at = name.windows(2).position(|w| w == b"::")?;
+                return fast_static_callable(vm, &name[..at], &name[at + 2..]);
+            };
             let crate::func::Func::User(uf) = f else {
                 return None;
             };
@@ -18239,46 +18335,20 @@ fn resolve_fast_callable(vm: &Vm, callable: &Value) -> Option<(*const OpArray, u
             let (Some(v0), Some(v1)) = (a.get_int(0), a.get_int(1)) else {
                 return None;
             };
-            let (php_runtime::Kind::Object(o), php_runtime::Kind::Str(mname)) =
-                (v0.kind(), v1.kind())
-            else {
+            let php_runtime::Kind::Str(mname) = v1.kind() else {
                 return None;
             };
-            let cls = crate::object::class_of(o);
-            let m = cls.find_method(mname.as_bytes())?;
-            if m.flags
-                & (crate::func::flags::PRIVATE
-                    | crate::func::flags::PROTECTED
-                    | crate::func::flags::STATIC
-                    | crate::func::flags::DEPRECATED
-                    | crate::func::flags::ABSTRACT)
-                != 0
-            {
-                return None;
-            }
-            let crate::func::Func::User(uf) = &m.func else {
-                return None;
-            };
-            if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
-                || uf.flags & crate::func::flags::DEPRECATED != 0
-                || uf.hook_prop.is_some()
-            {
-                return None;
-            }
-            let oa = uf.zend_op_array()?;
-            if oa.ref_args != 0 {
-                return None;
-            }
-            let scope = m.scope.upgrade()?;
-            let scope_ptr = std::rc::Rc::as_ptr(&scope) as usize;
-            let cur_sp = oa.scope_ptr.get();
-            if cur_sp != scope_ptr {
-                if cur_sp != 0 {
-                    return None;
+            match v0.kind() {
+                php_runtime::Kind::Object(o) => {
+                    let oa =
+                        fast_public_method(crate::object::class_of(o), mname.as_bytes(), false)?;
+                    Some((oa, obj_word(o), true))
                 }
-                oa.scope_ptr.set(scope_ptr);
+                php_runtime::Kind::Str(cname) => {
+                    fast_static_callable(vm, cname.as_bytes(), mname.as_bytes())
+                }
+                _ => None,
             }
-            Some((std::ptr::from_ref(oa), obj_word(o), true))
         }
         _ => None,
     }
@@ -18907,6 +18977,85 @@ unsafe fn zend_icall_usort<const KIND: u8>(
             }
         }
         icall_direct(vm, b, slots, n, ret)
+    }
+}
+
+/// `call_user_func()` (`ARRAY`: `call_user_func_array()`) that the compiler
+/// did not lower to `ZEND_INIT_USER_CALL`, called on its own `ExecuteData`:
+/// the callback's arguments are copies of the frame's (`ZVAL_COPY`), which
+/// stay for a backtrace. A callback that is not a plain user function, a
+/// named argument or a bad argument is declined untouched, for the builtin
+/// protocol to call or refuse.
+///
+/// # Safety
+/// As [`crate::func::ZendIcallFn`].
+unsafe fn zend_icall_call_user_func<const ARRAY: bool>(
+    vm: &mut Vm,
+    _b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    const INLINE: usize = 8;
+    if n == 0 || (ARRAY && n != 2) {
+        return IcallRet::Declined;
+    }
+    // SAFETY: the frame's `n` argument slots, which stay in place, with the
+    // callable that keeps `oa` and `this_word` alive, until they are freed.
+    unsafe {
+        let Some((oa, this_word, has_this)) = resolve_fast_callable(vm, &*slots) else {
+            return IcallRet::Declined;
+        };
+        let sent = std::slice::from_raw_parts(slots.add(1).cast_const(), n - 1);
+        let mut buf = [const { std::mem::MaybeUninit::<Value>::uninit() }; INLINE];
+        let mut heap: Vec<Value> = Vec::new();
+        let count;
+        if ARRAY {
+            let php_runtime::Kind::Array(a) = sent[0].kind() else {
+                return IcallRet::Declined;
+            };
+            if !a.is_packed()
+                && a.iter()
+                    .any(|(k, _)| matches!(k.kind(), php_runtime::KeyRef::Str(_)))
+            {
+                return IcallRet::Declined;
+            }
+            count = a.len();
+            if count <= INLINE {
+                for (to, (_, v)) in buf.iter_mut().zip(a.iter()) {
+                    to.write(v.clone());
+                }
+            } else {
+                heap.extend(a.iter().map(|(_, v)| v.clone()));
+            }
+        } else {
+            count = sent.len();
+            if count <= INLINE {
+                for (to, v) in buf.iter_mut().zip(sent) {
+                    to.write(icall_clone_val(v));
+                }
+            } else {
+                heap.extend(sent.iter().map(|v| icall_clone_val(v)));
+            }
+        }
+        let args: &mut [Value] = if count <= INLINE {
+            // The first `count` were just written.
+            std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<Value>(), count)
+        } else {
+            &mut heap
+        };
+        let r = call_plain_fast(vm, &*oa, this_word, has_this, args);
+        if count <= INLINE {
+            // (Undefined where the call took them.)
+            ptr::drop_in_place(ptr::from_mut(args));
+        }
+        Vm::free_icall_slots(slots, n);
+        match r {
+            // `zend_unwrap_reference(return_value)`.
+            Ok(v) if v.is_reference() => icall_done(vm, v.deref(), ret),
+            Ok(v) => icall_done(vm, v, ret),
+            Err(t) => icall_threw(vm, t),
+        }
     }
 }
 
@@ -23253,6 +23402,16 @@ impl<const OBS: bool> OpBody for DoFcall<OBS> {
                         return zend_do_ucall_handler::<OBS>(vm, ex, opline);
                     }
                 }
+            } else if !OBS
+                && *(*call).func == ZEND_INTERNAL_FUNCTION
+                && (*(*call).func.cast::<InternalFunction>()).scope.is_none()
+            {
+                // As [`zend_do_fcall_handler`]: `ZVAL_NULL(ret)`, then
+                // `ZEND_DO_ICALL`.
+                if (*opline).result_type != IS_UNUSED {
+                    ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                }
+                return Ok(Flow::Tail(tc::<DoIcall> as Handler));
             }
             Ok(Flow::Tail(tc_cold::<DoFcallOther<OBS>> as Handler))
         }
