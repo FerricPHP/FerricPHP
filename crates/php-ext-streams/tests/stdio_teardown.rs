@@ -52,8 +52,30 @@ fn fd_open(fd: i32) -> bool {
     unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
 }
 
+/// Closes descriptor 0, which a socket or file another test thread opens at
+/// that moment would get: it runs in a process of its own.
 #[test]
 fn dropping_the_vm_keeps_std_descriptors_but_fclose_closes_them() {
+    const CHILD: &str = "STDIO_TEARDOWN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").map_or("", |(_, m)| m);
+        let name = format!(
+            "{module}{}dropping_the_vm_keeps_std_descriptors_but_fclose_closes_them",
+            if module.is_empty() { "" } else { "::" }
+        );
+        let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([&name, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the test binary");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     // Plain teardown: STDIN/STDOUT/STDERR resources are dropped.
     let out = run("echo is_resource(STDOUT) ? 'ok' : 'no';");
     assert_eq!(out, "ok");
