@@ -214,6 +214,13 @@ impl Vm {
         }
     }
 
+    /// Worker mode: runs the extensions' hooks for `phase`.
+    pub fn worker_run_hooks(&mut self, phase: crate::ext::WorkerPhase) {
+        for hook in self.worker_hooks.clone() {
+            hook(self, phase);
+        }
+    }
+
     /// Worker mode: runs the shutdown functions registered since the
     /// request started (`register_shutdown_function()` after the first
     /// `base` of them, which the worker script registered) in registration

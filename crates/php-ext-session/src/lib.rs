@@ -64,6 +64,7 @@ impl Extension for Session {
         m.on_module_startup(module_startup);
         m.on_request_startup(request_startup);
         m.on_request_shutdown(shutdown::request_shutdown);
+        m.on_worker_request(shutdown::worker_request);
         m.on_rfc1867(upload::callback);
     }
 }
@@ -100,9 +101,7 @@ fn request_startup(vm: &mut Vm) {
     // `CONST_PERSISTENT`, so it goes with the request): the one the
     // previous request of a long-running worker defined is gone, and so is
     // its deprecation.
-    let sid = php_runtime::ZStr::from("SID");
-    vm.constants.remove(&sid);
-    vm.deprecated_constants.remove(&sid);
+    forget_sid(vm);
     set_phase(Phase::RequestStartup);
     let err = with_host(vm, |h| {
         let r = php_session::request_startup(h);
@@ -135,4 +134,11 @@ pub(crate) fn callable_name(vm: &mut Vm, callable: &Value) -> String {
         }
     }
     php_session::user::callable_name(callable)
+}
+
+/// Removes the `SID` constant and its deprecation.
+pub(crate) fn forget_sid(vm: &mut Vm) {
+    let sid = php_runtime::ZStr::from("SID");
+    vm.constants.remove(&sid);
+    vm.deprecated_constants.remove(&sid);
 }

@@ -374,6 +374,7 @@ impl Vm {
             fibers: Vec::new(),
             loaded_extensions: Vec::new(),
             shutdown_hooks: Vec::new(),
+            worker_hooks: Vec::new(),
             request_time: current_epoch_secs(),
             bailouts: 0,
             startup_hooks: Vec::new(),

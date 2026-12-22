@@ -4859,6 +4859,9 @@ pub struct Vm {
     pub loaded_extensions: Vec<String>,
     /// Request shutdown hooks of extensions.
     pub shutdown_hooks: Vec<fn(&mut Vm)>,
+    /// Run around each request of a long-running worker script
+    /// ([`crate::ext::ModuleBuilder::on_worker_request`]).
+    pub worker_hooks: Vec<fn(&mut Vm, crate::ext::WorkerPhase)>,
     /// Unix timestamp in seconds when the current request started
     /// (`(time_t)sapi_get_request_time()`).
     pub request_time: i64,

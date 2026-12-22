@@ -1443,6 +1443,7 @@ fn reset_strtok(_vm: &mut Vm) {
 /// Registers the `string.c` functions.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     m.on_request_startup(reset_strtok);
+    m.on_worker_request(|vm, _| reset_strtok(vm));
     m.function_static("bin2hex(string $string): string", bin2hex)
         .function_static("hex2bin(string $string): string|false", hex2bin)
         .function_static("strspn(string $string, string $characters, int $offset = 0, ?int $length = null): int", strspn)

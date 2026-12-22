@@ -68,4 +68,7 @@ pub mod user;
 pub use handler::{ModRef, SaveHandler, SaveModule};
 pub use host::SessionHost;
 pub use serializer::Serializer;
-pub use state::{module_startup, request_shutdown, request_startup, SessionState, SessionStatus};
+pub use state::{
+    module_startup, request_shutdown, request_startup, worker_request_end, SessionState,
+    SessionStatus,
+};
