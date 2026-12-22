@@ -110,6 +110,7 @@ mod server_client_abort;
     mod typed_param_plain_calls;
     mod uninit_props;
     mod user_stream_stat_warning;
+    mod uconverter_callbacks;
     mod zts_threads;
 }
 
