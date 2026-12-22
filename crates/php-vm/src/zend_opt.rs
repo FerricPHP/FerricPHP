@@ -229,21 +229,28 @@ fn compute_tmp_uses(ops: &[ZendOp], t: u32) -> Vec<u32> {
     uses
 }
 
-/// Counts definitions of each `IS_TMP_VAR` across all live ops so we never
-/// fuse a temp defined at multiple places (e.g. `JMPZ_EX` / ternary).
-fn compute_tmp_defs(ops: &[ZendOp], t: u32) -> Vec<u32> {
-    let mut defs = vec![0u32; t as usize];
-    for o in ops {
-        if o.opcode == op::NOP {
-            continue;
-        }
-        if o.result_type == IS_TMP_VAR {
-            if let Some(slot) = defs.get_mut(o.result as usize) {
-                *slot = slot.saturating_add(1);
+/// The temporaries with one definition and one read across all live ops:
+/// fusing needs both (`JMPZ_EX` or a ternary defines one at several places).
+fn single_tmps(ops: &[ZendOp], t: u32) -> Vec<bool> {
+    // Definitions in the low half, reads in the high one, each up to two.
+    let mut seen = vec![0u8; t as usize];
+    let mut count = |ty: u8, slot: u32, shift: u32| {
+        if ty == IS_TMP_VAR {
+            if let Some(s) = seen.get_mut(slot as usize) {
+                if (*s >> shift) & 0xf < 2 {
+                    *s += 1 << shift;
+                }
             }
         }
+    };
+    for o in ops {
+        if o.opcode != op::NOP {
+            count(o.op1_type, o.op1, 4);
+            count(o.op2_type, o.op2, 4);
+            count(o.result_type, o.result, 0);
+        }
     }
-    defs
+    seen.iter().map(|&s| s == 0x11).collect()
 }
 
 fn add_literal(literals: &mut Vec<Value>, v: Value) -> u32 {
@@ -319,12 +326,8 @@ fn pass1(c: &mut ZendCompile) -> bool {
         return false;
     }
     let targets = compute_targets(c);
-    let tmp_uses = compute_tmp_uses(&c.ops, c.t);
-    let tmp_defs = compute_tmp_defs(&c.ops, c.t);
-    let single_tmp = |slot: u32| -> bool {
-        tmp_uses.get(slot as usize).copied() == Some(1)
-            && tmp_defs.get(slot as usize).copied() == Some(1)
-    };
+    let singles = single_tmps(&c.ops, c.t);
+    let single_tmp = |slot: u32| singles.get(slot as usize).copied() == Some(true);
     let mut changed = false;
 
     for i in 0..n {
@@ -761,7 +764,8 @@ fn next_live(ops: &[ZendOp], i: usize) -> usize {
 /// `JMPNZ_EX` short-circuit threading, and jump-to-next elimination.
 fn pass3(c: &mut ZendCompile) -> bool {
     let n = c.ops.len();
-    let tmp_uses = compute_tmp_uses(&c.ops, c.t);
+    // Counted at the first op that asks; nothing below changes a read.
+    let mut tmp_uses: Option<Vec<u32>> = None;
     let mut changed = false;
     for i in 0..n {
         let opcode = c.ops[i].opcode;
@@ -789,7 +793,11 @@ fn pass3(c: &mut ZendCompile) -> bool {
                     let t = new as usize;
                     if t < n
                         && t != i
-                        && tmp_uses.get(r as usize).copied() == Some(1)
+                        && tmp_uses
+                            .get_or_insert_with(|| compute_tmp_uses(&c.ops, c.t))
+                            .get(r as usize)
+                            .copied()
+                            == Some(1)
                         && c.ops[t].op1_type == IS_TMP_VAR
                         && c.ops[t].op1 == r
                     {
@@ -986,34 +994,31 @@ fn pass5_unreachable(c: &mut ZendCompile) -> bool {
 /// `const_expr_ranges`.
 fn nop_removal(c: &mut ZendCompile) {
     let n = c.ops.len();
-    if n == 0 || !c.ops.iter().any(|o| o.opcode == op::NOP) {
+    let Some(first) = c.ops.iter().position(|o| o.opcode == op::NOP) else {
         return;
+    };
+    let mut remap = Vec::with_capacity(n + 1);
+    let mut new_idx: u32 = 0;
+    for o in &c.ops {
+        remap.push(new_idx);
+        new_idx += u32::from(o.opcode != op::NOP);
     }
+    remap.push(new_idx);
     // Keep at least one op if everything became NOP (degenerate script).
-    let live_count = c.ops.iter().filter(|o| o.opcode != op::NOP).count();
-    if live_count == 0 {
+    if new_idx == 0 {
         c.ops.truncate(1);
         c.try_catch.clear();
         c.const_expr_ranges.clear();
         return;
     }
-    let mut remap = vec![0u32; n + 1];
-    let mut new_idx: u32 = 0;
-    for (i, o) in c.ops.iter().enumerate() {
-        remap[i] = new_idx;
-        if o.opcode != op::NOP {
-            new_idx += 1;
+    let mut live = first;
+    for i in first + 1..n {
+        if c.ops[i].opcode != op::NOP {
+            c.ops.swap(live, i);
+            live += 1;
         }
     }
-    remap[n] = new_idx;
-
-    let mut new_ops = Vec::with_capacity(live_count);
-    for o in c.ops.drain(..) {
-        if o.opcode != op::NOP {
-            new_ops.push(o);
-        }
-    }
-    c.ops = new_ops;
+    c.ops.truncate(live);
 
     let map_idx = |old: u32| -> u32 {
         remap
@@ -1275,7 +1280,13 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
     // Single cheap pre-scan before allocating any vectors: skip functions
     // that access the dynamic symbol table (`$$x`, `eval`, `include`, `extract`)
     // or have no pure consumer worth folding.
+    //
+    // A `TYPE_CHECK`, `ISSET_ISEMPTY_CV` or `IS_IDENTICAL` can be decided by
+    // the types alone; a jump or a cast only by a literal, which needs an
+    // assignment of one (or an `IS_IDENTICAL`) somewhere in the function.
     let mut has_consumer = false;
+    let mut has_literal_consumer = false;
+    let mut assigns_literal = false;
     for o in &c.ops {
         match o.opcode {
             op::INCLUDE_OR_EVAL
@@ -1286,9 +1297,10 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::FETCH_FUNC_ARG
             | op::FETCH_UNSET
             | op::UNSET_VAR => return false,
-            op::TYPE_CHECK
-            | op::ISSET_ISEMPTY_CV
-            | op::JMPZ
+            op::TYPE_CHECK | op::ISSET_ISEMPTY_CV if o.op1_type == IS_CV => {
+                has_consumer = true;
+            }
+            op::JMPZ
             | op::JMPNZ
             | op::JMPZ_EX
             | op::JMPNZ_EX
@@ -1297,8 +1309,9 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::STRLEN
                 if o.op1_type == IS_CV =>
             {
-                has_consumer = true;
+                has_literal_consumer = true;
             }
+            op::ASSIGN if o.op2_type == IS_CONST => assigns_literal = true,
             op::IS_IDENTICAL | op::IS_NOT_IDENTICAL
                 if o.op1_type == IS_CV || o.op2_type == IS_CV =>
             {
@@ -1307,6 +1320,7 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             _ => {}
         }
     }
+    has_consumer |= has_literal_consumer && assigns_literal;
     if !has_consumer {
         return false;
     }
@@ -1888,13 +1902,19 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
         }
         let dst = op_to_block[dst_op];
         let base = dst * nvars;
+        let entry = &mut in_state[base..base + nvars];
         let mut updated = !reachable[dst];
-        reachable[dst] = true;
-        for cv in 0..nvars {
-            let joined = in_state[base + cv].join(src[cv]);
-            if joined != in_state[base + cv] {
-                in_state[base + cv] = joined;
-                updated = true;
+        if updated {
+            // The first edge into the block: nothing to join with.
+            reachable[dst] = true;
+            entry.copy_from_slice(src);
+        } else {
+            for (known, &new) in entry.iter_mut().zip(src) {
+                if *known != new {
+                    let joined = known.join(new);
+                    updated |= joined != *known;
+                    *known = joined;
+                }
             }
         }
         if updated && !in_work[dst] {
@@ -2518,15 +2538,14 @@ fn apply_smart_branches(c: &mut ZendCompile) {
         return;
     }
     let targets = compute_targets(c);
-    let tmp_uses = compute_tmp_uses(&c.ops, c.t);
-    let tmp_defs = compute_tmp_defs(&c.ops, c.t);
+    let singles = single_tmps(&c.ops, c.t);
     for i in 0..(n - 1) {
         let o = &c.ops[i];
         if !is_smart_branch_op(o.opcode) || o.result_type != IS_TMP_VAR {
             continue;
         }
         let tmp = o.result as usize;
-        if tmp_uses.get(tmp).copied() != Some(1) || tmp_defs.get(tmp).copied() != Some(1) {
+        if singles.get(tmp).copied() != Some(true) {
             continue;
         }
         let jmp_idx = if o.opcode == op::ISSET_ISEMPTY_DIM2 {
@@ -2568,28 +2587,34 @@ pub(crate) fn optimize(c: &mut ZendCompile, level: u32, inlines: &[InlineFunc]) 
         o.result_type &= !(IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ);
     }
     let do_inline = !inlines.is_empty() && level & PASS_4 != 0 && level & PASS_16 != 0;
-    for _round in 0..4 {
-        let mut changed = false;
-        if do_inline {
-            changed |= pass4_inline_literal_calls(c, inlines);
-        }
-        if level & PASS_1 != 0 {
-            changed |= pass1(c);
-        }
-        if level & PASS_6 != 0 {
-            changed |= pass6_cfg_sccp(c);
-        }
-        if level & PASS_3 != 0 {
-            changed |= pass3(c);
-        }
-        if level & PASS_5 != 0 {
-            changed |= pass5_unreachable(c);
-        }
-        nop_removal(c);
-        if !changed {
-            break;
+    // Every pass runs again until none has found anything since its last run.
+    // Dead code goes first: most functions have some (the `return null` after
+    // a last `return`), and it is all that most need. The next two passes look
+    // at neighbouring ops, so the `NOP`s go before them.
+    let mut quiet = 0;
+    'rounds: for _ in 0..5 {
+        for pass in 0..5 {
+            let changed = match pass {
+                0 => {
+                    if level & PASS_5 != 0 && pass5_unreachable(c) {
+                        quiet = 0;
+                    }
+                    nop_removal(c);
+                    // A second run finds nothing more.
+                    false
+                }
+                1 => do_inline && pass4_inline_literal_calls(c, inlines),
+                2 => level & PASS_1 != 0 && pass1(c),
+                3 => level & PASS_6 != 0 && pass6_cfg_sccp(c),
+                _ => level & PASS_3 != 0 && pass3(c),
+            };
+            quiet = if changed { 0 } else { quiet + 1 };
+            if quiet == 5 {
+                break 'rounds;
+            }
         }
     }
+    nop_removal(c);
     apply_smart_branches(c);
     // Check one final `IS_VAR`? No — `IS_VAR` is untouched above.
     let _ = IS_VAR;
