@@ -80,6 +80,7 @@ mod php_cli_tests {
     mod pfa_const_args_opt;
     mod preload_declared_classes;
     mod property_table_sharing;
+    mod prop_refs;
     mod release;
     mod release_roots;
     mod server_client_abort;
