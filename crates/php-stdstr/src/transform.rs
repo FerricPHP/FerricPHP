@@ -666,8 +666,9 @@ pub fn strtr_pairs_with<'a, K: AsRef<[u8]>, V, R: AsRef<[u8]>, E>(
 /// one (keys longer than the subject are left out).
 #[derive(Debug, Clone)]
 pub struct StrtrKeys {
-    minlen: usize,
-    maxlen: usize,
+    /// The lengths keys have, longest first (php-src's `num_bitset`): only
+    /// those are looked up, not every length between the extremes.
+    lengths: Vec<usize>,
     first: [bool; 256],
 }
 
@@ -682,8 +683,7 @@ impl StrtrKeys {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            minlen: usize::MAX,
-            maxlen: 0,
+            lengths: Vec::new(),
             first: [false; 256],
         }
     }
@@ -698,8 +698,9 @@ impl StrtrKeys {
         if key.len() > slen {
             return false;
         }
-        self.minlen = self.minlen.min(key.len());
-        self.maxlen = self.maxlen.max(key.len());
+        if let Err(at) = self.lengths.binary_search_by(|l| key.len().cmp(l)) {
+            self.lengths.insert(at, key.len());
+        }
         self.first[usize::from(c)] = true;
         true
     }
@@ -721,17 +722,16 @@ pub fn strtr_scan_with<'a, V: ?Sized + 'a, R: AsRef<[u8]>, E>(
     mut lookup: impl FnMut(&[u8]) -> Option<&'a V>,
     mut convert: impl FnMut(&[u8], &'a V, usize) -> Result<R, E>,
 ) -> Result<Option<Vec<u8>>, E> {
-    let (minlen, maxlen) = (keys.minlen, keys.maxlen);
-    if minlen > maxlen {
+    let Some(&minlen) = keys.lengths.last() else {
         return Ok(None);
-    }
+    };
     let mut out: Option<Vec<u8>> = None;
     let mut pos = 0;
     let mut old_pos = 0;
     while pos + minlen <= s.len() {
         if keys.first[usize::from(s[pos])] {
-            let mut len = maxlen.min(s.len() - pos);
-            while len >= minlen {
+            let left = s.len() - pos;
+            for &len in keys.lengths.iter().skip_while(|&&len| len > left) {
                 let key = &s[pos..pos + len];
                 if let Some(v) = lookup(key) {
                     let buf = out.get_or_insert_with(|| Vec::with_capacity(s.len()));
@@ -742,7 +742,6 @@ pub fn strtr_scan_with<'a, V: ?Sized + 'a, R: AsRef<[u8]>, E>(
                     pos = old_pos - 1;
                     break;
                 }
-                len -= 1;
             }
         }
         pos += 1;
