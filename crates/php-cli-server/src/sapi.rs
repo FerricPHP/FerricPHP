@@ -501,10 +501,12 @@ fn call_header_callback(vm: &mut Vm, ctx: &RequestCtx) {
         let facts = ctx.facts.borrow();
         ctx.headers.borrow_mut().add_default_content_type(&facts);
     }
+    // Taken also when it is too late to run: the callable (registered
+    // after the headers went out) may not outlive the request.
+    let cb = ctx.header_callback.borrow_mut().take();
     if ctx.headers_sent() {
         return;
     }
-    let cb = ctx.header_callback.borrow_mut().take();
     if let Some(cb) = cb {
         // `sapi_run_header_callback()`: an exception the callable throws
         // is the running code's (it surfaces after the output that sent

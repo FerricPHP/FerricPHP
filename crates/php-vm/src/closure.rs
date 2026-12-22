@@ -12,7 +12,25 @@ use crate::vm::{FrameKind, PendingCall, PlainClosure, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+
+thread_local! {
+    /// The functions whose statics hold the closure
+    /// [`Vm::zend_make_closure`] made for them in this request.
+    static CACHED_CLOSURES: RefCell<Vec<Weak<UserFunction>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The end of a request: the closures cached for their declarations are
+/// dropped, as C's go with the request's run-time caches. A kept script's
+/// functions are otherwise cleared when a later request first uses them,
+/// and the closure would then give back a handle of that request's.
+pub(crate) fn drop_cached_closures() {
+    let cached = CACHED_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    for f in cached.iter().filter_map(Weak::upgrade) {
+        let st = std::mem::take(&mut *f.statics.borrow_mut());
+        drop(st);
+    }
+}
 
 /// Internal state of a `Closure` object.
 #[derive(Debug, Clone)]
@@ -280,6 +298,9 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
         // (A generator's closure too: its generator holds the closure,
         // `ZEND_GENERATOR_CREATE`.)
         let base = u.code.zend.get()?;
+        // (The copy shares the declaration's run-time cache: this request's
+        // before it is copied, or each closure's first call would clear it.)
+        crate::zend_execute::fresh_run_time_cache(base);
         // SAFETY: a bitwise copy whose borrowed fields are never
         // released (`ManuallyDrop`); the declaration's op array lives
         // as long as the closure's function, which the closure holds.
@@ -481,6 +502,7 @@ impl Vm {
             let mut st = f.statics.borrow_mut();
             if st.is_empty() {
                 st.push(Some(PhpRef::new(Value::Object(o.clone()))));
+                CACHED_CLOSURES.with(|c| c.borrow_mut().push(Rc::downgrade(f)));
             }
         }
         o

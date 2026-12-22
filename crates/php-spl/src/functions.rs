@@ -39,6 +39,13 @@ pub fn reset_request() {
     crate::observer::reset_get_hash_depth();
 }
 
+/// The registered loaders dropped at the end of a request
+/// (`zend_autoload_shutdown()`): their objects are the request's.
+pub fn forget_autoloaders() {
+    let loaders = AUTOLOAD.with(|a| std::mem::take(&mut a.borrow_mut().loaders));
+    drop(loaders);
+}
+
 /// A snapshot of the registered loaders.
 #[must_use]
 pub fn autoloaders() -> Vec<Value> {

@@ -521,6 +521,8 @@ impl Vm {
         // cycles is freed with it, then the collector starts over
         // (`gc_reset()`), without the roots those releases buffered.
         crate::object::free_object_storage();
+        #[cfg(debug_assertions)]
+        crate::object::assert_none_left();
         crate::gc::request_startup(self.ini.get_bool("zend.enable_gc"));
         crate::object::reset_store();
     }

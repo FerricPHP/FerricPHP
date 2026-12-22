@@ -91,7 +91,8 @@ mod php_cli_tests {
     mod property_table_sharing;
     mod release;
     mod release_roots;
-    mod server_client_abort;
+    mod request_objects_end;
+mod server_client_abort;
     mod single_file_app;
     mod socket_peek;
     mod spl_constant_defaults;

@@ -1185,6 +1185,7 @@ pub(crate) fn prewarm_store() {
 /// references the collector buffered are emptied, which frees the cycles of
 /// arrays and references alone.
 pub(crate) fn free_object_storage() {
+    crate::closure::drop_cached_closures();
     let live = live_objects();
     let refs = php_runtime::ref_roots::take();
     if live.is_empty() && refs.is_empty() {
@@ -1229,6 +1230,18 @@ pub(crate) fn free_object_storage() {
     drop(live);
     // The references the releases above buffered.
     drop(php_runtime::ref_roots::take());
+}
+
+/// Debug builds: nothing holds an object of the request that ends. One
+/// kept (by a thread-local, a cache of a kept script) would give its
+/// handle back when a later request's object has it.
+#[cfg(debug_assertions)]
+pub(crate) fn assert_none_left() {
+    let left: Vec<String> = live_objects()
+        .iter()
+        .map(|o| format!("{} #{}", data(o).class.name, data(o).handle.get()))
+        .collect();
+    assert!(left.is_empty(), "objects outlive their request: {left:?}");
 }
 
 /// Resets the thread-local object store and handle counters for a new request.
