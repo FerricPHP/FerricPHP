@@ -4322,8 +4322,9 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         }
         // A value the write released (an old element, or one an
         // `offsetSet()` did not keep): its destructor runs now, as C's
-        // release runs it (`poll_oom` ends with the destructor poll).
-        poll_oom(vm)?;
+        // release runs it. (A memory limit the write exceeded waits for
+        // the next interrupt check.)
+        poll_destructors(vm)?;
         Ok(Flow::Next(opline.add(2)))
     }
 }
