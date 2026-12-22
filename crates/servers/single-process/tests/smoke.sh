@@ -9,7 +9,7 @@
 #   crates/servers/single-process/tests/smoke.sh target/debug/php-server [PORT]
 #
 # Build it with `cargo build -p php-cli --features fast --bin php-server`.
-# Two servers are started in a temporary document root (PORT and PORT+1; a
+# Four servers are started in a temporary document root (PORT to PORT+3; a
 # port above 20000 is picked when PORT is not given) and each is killed by
 # its own PID when the script ends. Exit status: 0 when every check passes,
 # 1 when one fails, 2 for a usage error.
@@ -124,6 +124,37 @@ if ($path === '/hello') {
 return false;
 PHP
 mkdir "$DOC/sub"
+mkdir "$DOC/.git" "$DOC/.well-known"
+echo secret | tee "$DOC/.env" "$DOC/.git/config" "$DOC/php.ini" >/dev/null
+echo public >"$DOC/.well-known/x"
+echo '<?php echo $_SERVER["HTTP_X_FORWARDED_FOR"];' >"$DOC/xff.php"
+cat >"$DOC/worker.php" <<'PHP'
+<?php
+$handler = function () {
+    if (str_starts_with($_SERVER['REQUEST_URI'], '/set')) {
+        ob_start();
+        ini_set('session.use_only_cookies', '0');
+        session_start();
+        $_SESSION['secret'] = 'S3';
+        strtok('one two', ' ');
+        file_get_contents('http://127.0.0.1:' . $_SERVER['SERVER_PORT'] . '/a.txt');
+        stream_context_set_default(['http' => ['header' => 'Authorization: secret']]);
+        libxml_use_internal_errors(true);
+        simplexml_load_string('<secret');
+        set_error_handler(function ($no, $text) { if (str_contains($text, 'Startup')) echo 'HANDLER'; return true; });
+        ob_end_clean();
+        echo 'set';
+        flush();
+        return;
+    }
+    echo json_encode(['session' => $_SESSION ?? null, 'id' => session_id(), 'strtok' => strtok(' '),
+        'http' => http_get_last_response_headers(),
+        'ctx' => stream_context_get_options(stream_context_get_default()),
+        'cookies_only' => ini_get('session.use_only_cookies'), 'xml' => count(libxml_get_errors()),
+        'sid' => defined('SID')]);
+};
+while (php_server_handle_request($handler));
+PHP
 echo '<?php echo "sub index\n";' >"$DOC/sub/index.php"
 
 start plain "$PORT"
@@ -206,6 +237,42 @@ check "script: header()" yes "$(header x-smoke "$BASE/hello.php")"
 check "script: POST" "hello 3 -" "$(body -d a=b "$BASE/hello.php")"
 check "script with PATH_INFO" "hello 3 -" "$(body "$BASE/hello.php/extra")"
 check "directory index.php" "sub index" "$(body "$BASE/sub/")"
+
+echo "== what a client must not get or set"
+check "dot file: 404" 404 "$(code "$BASE/.env")"
+check "below a dot directory: 404" 404 "$(code "$BASE/.git/config")"
+check "php.ini: 404" 404 "$(code "$BASE/php.ini")"
+check ".well-known is served" 200 "$(code "$BASE/.well-known/x")"
+check "ambiguous header names are dropped" "real" "$(body -H 'X_Forwarded_For: evil' -H 'X-Forwarded-For: real' -H 'X.Forwarded.For: evil' "$BASE/xff.php")"
+check "malformed Host: 400" 400 "$(code -H 'Host: a/../b' "$BASE/a.txt")"
+check "Host with user info: 400" 400 "$(code -H 'Host: a@b' "$BASE/a.txt")"
+check "no Host: 400" 400 "$(code -H 'Host:' "$BASE/a.txt")"
+check "a target that is no path: 400" 400 "$(code --request-target 'x:admin' "$BASE/")"
+
+echo "== the server's own TLS key"
+if command -v openssl >/dev/null; then
+    TPORT=$((PORT + 2))
+    ln -s key.pem "$DOC/key.txt"
+    (cd "$DOC" && exec "$BIN" --secure --listen "127.0.0.1:$TPORT" >"$LOGS/tls.log" 2>&1) &
+    PIDS+=($!)
+    for _ in $(seq 100); do
+        [ "$(code -k "https://127.0.0.1:$TPORT/a.txt")" = 200 ] && break
+        sleep 0.1
+    done
+    check "https: static" 200 "$(code -k "https://127.0.0.1:$TPORT/a.txt")"
+    check "the key was made in the document root" yes "$([ -f "$DOC/key.pem" ] && echo yes)"
+    check "GET /key.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.pem")"
+    check "a link to the key: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.txt")"
+    check "GET /cert.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/cert.pem")"
+fi
+
+echo "== worker mode: nothing of one client's request reaches the next"
+WPORT=$((PORT + 3))
+WBASE="http://127.0.0.1:$WPORT"
+start worker "$WPORT" --worker "$DOC/worker.php" --php-threads 1 -d "session.save_path=$LOGS"
+check "worker: first client" "set" "$(body "$WBASE/set")"
+check "worker: second client" '{"session":null,"id":"","strtok":false,"http":null,"ctx":[],"cookies_only":"1","xml":0,"sid":false}' "$(body "$WBASE/probe")"
+check "worker: startup warnings skip the error handler" no "$(body -H 'Content-Type: multipart/form-data' -d abc "$WBASE/probe" | grep -q HANDLER && echo yes || echo no)"
 
 echo "== router (php -S style)"
 start router "$RPORT" --router "$DOC/router.php"

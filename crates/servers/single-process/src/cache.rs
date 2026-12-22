@@ -474,11 +474,26 @@ fn simple(status: StatusCode, text: &str) -> Response<Body> {
     r
 }
 
+/// Whether `host` has only the characters of a host name or address with an
+/// optional port. Applications build URLs, redirects and tenant paths from
+/// `HTTP_HOST`: a `/`, `@`, `?` or quote in it is an attack, not a host.
+fn host_characters(host: &str) -> bool {
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~:[]".contains(&b))
+}
+
 /// Whether the request's `Host` header (if present) is valid ASCII, unique,
 /// and consistent with any absolute-form request-target authority (RFC 9110
 /// §7.2 / RFC 9112 §3.2). Rejecting non-ASCII or mismatched `Host` values
 /// prevents cache-key / `HTTP_HOST` desynchronisation.
 pub fn valid_host(parts: &http::request::Parts) -> bool {
+    if parts
+        .uri
+        .authority()
+        .is_some_and(|a| !host_characters(a.as_str()))
+    {
+        return false;
+    }
     let mut hosts = parts.headers.get_all(header::HOST).iter();
     let Some(first) = hosts.next() else {
         return true;
@@ -489,6 +504,9 @@ pub fn valid_host(parts: &http::request::Parts) -> bool {
     let Ok(host) = first.to_str() else {
         return false;
     };
+    if !host_characters(host) {
+        return false;
+    }
     if let Some(auth) = parts.uri.authority() {
         if !host.eq_ignore_ascii_case(auth.as_str()) {
             return false;
@@ -1239,6 +1257,27 @@ mod tests {
         assert!(c.public_only);
         assert_eq!(c.skip_cookies, vec!["PHPSESSID", "SESS"]);
         assert!(c.option("--cache-max-ttl", &mut || Ok("x".into())).is_err());
+    }
+
+    #[test]
+    fn a_host_with_url_syntax_is_refused() {
+        let host = |h: &str| {
+            let (parts, ()) = http::Request::builder()
+                .uri("/")
+                .header("host", h)
+                .body(())
+                .unwrap()
+                .into_parts();
+            valid_host(&parts)
+        };
+        for good in ["a", "a.example:8080", "[::1]:80", "127.0.0.1", "a_b"] {
+            assert!(host(good), "{good}");
+        }
+        for bad in [
+            "a/../b", "a@b", "a?x", "a#x", "a\\b", "a b", "a'", "a\"b", "a<b",
+        ] {
+            assert!(!host(bad), "{bad}");
+        }
     }
 
     #[test]

@@ -70,6 +70,9 @@ usage: php-server [options]
                             Expires (and max-age) for static files: 30s, 10m,
                             2h, 7d, 1w, 1y, plain seconds, or 'off'
                             (repeatable; the first match wins)
+      --serve-hidden        serve dot files, what lies below dot directories, and
+                            php.ini as static files (default: 404, except for
+                            .well-known; with --router the script decides)
   -h, --help                this text
 ";
 
@@ -91,6 +94,10 @@ pub struct Config {
     pub listen: SocketAddr,
     /// The document root, absolute.
     pub document_root: PathBuf,
+    /// `--serve-hidden`: static files may be dot files and `php.ini`.
+    pub serve_hidden: bool,
+    /// Files never served, absolute: the TLS key and certificate.
+    pub private_files: Vec<PathBuf>,
     /// The script, relative to the document root, for a path that is no
     /// file (`try_files $uri /index.php` in an nginx site); `None` for 404.
     pub index_page: Option<String>,
@@ -180,6 +187,8 @@ impl Default for Config {
         Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             document_root: PathBuf::from("."),
+            serve_hidden: false,
+            private_files: Vec::new(),
             index_page: Some("index.php".to_string()),
             index_files: vec!["index.php".to_string(), "index.html".to_string()],
             error_page: None,
@@ -310,6 +319,7 @@ impl Config {
                     cfg.static_cache =
                         u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
                 }
+                "--serve-hidden" => cfg.serve_hidden = true,
                 "--no-static-watch" => cfg.static_watch = false,
                 "--static-revalidate" => {
                     let v = value(&arg)?;
