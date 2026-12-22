@@ -103,7 +103,8 @@ fn stylesheet_declares_keys(source: &XmlSource) -> bool {
 /// Refuses to transform a read-only source document in place (when `hasKeys`
 /// is false, libxslt strips whitespace text nodes from the source tree).
 /// Returns `Ok(true)` if the source is read-only and non-strict warning was
-/// emitted (caller should abort and return `false`).
+/// emitted (caller should abort and return what no result document gives:
+/// `false`, -1 of `transformToUri()`).
 fn check_source_writable(
     vm: &mut Vm,
     this: &Obj,
@@ -496,7 +497,7 @@ fn transform_to_uri(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let (input, provider, source) = input_document(vm, a, M)?;
     if check_source_writable(vm, &this, &p, &input, provider, &source)? {
-        return Ok(Value::Bool(false));
+        return Ok(Value::Int(-1));
     }
     let n = run(vm, a, &this, &p, &source, |p, h| {
         p.transform_to_uri(&source, uri.as_bytes(), h)
