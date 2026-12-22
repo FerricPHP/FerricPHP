@@ -68,6 +68,7 @@ mod php_cli_tests {
     mod include_replaced_file_wrapper;
     mod include_reuse_memory;
     mod ini_options;
+    mod internal_callbacks;
     mod intl_timezone_param_type;
     mod isset_globals_free_shared;
     mod json_memory_limit;

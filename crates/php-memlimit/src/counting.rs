@@ -104,7 +104,12 @@ fn is_big(size: usize) -> bool {
 /// request itself: the figure is the (charged) request.
 #[inline]
 fn zend_tried(size: usize, huge: bool, tracked: bool) -> usize {
-    if huge || tracked {
+    if size > isize::MAX as usize {
+        // The greatest size a `Layout` has, in whole pages: it stands for a
+        // string past it (`php-runtime`'s `too_long`), `ZEND_LONG_MAX`
+        // bytes with its header.
+        size + 4096
+    } else if huge || tracked {
         size
     } else {
         crate::limit::CHUNK_SIZE

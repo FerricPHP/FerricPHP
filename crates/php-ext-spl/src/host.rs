@@ -775,6 +775,19 @@ impl SplHost for VmHost<'_> {
         self.vm_rt(r)
     }
 
+    fn enter_function(&mut self, name: &str, args: Vec<Value>) {
+        self.vm.enter_internal_function(name, args);
+    }
+
+    fn leave_function(&mut self, result: RtResult<()>) -> RtResult<()> {
+        let result = result.map_err(|e| {
+            let t = rt_throw(self.vm, e);
+            to_rt(self.vm, t)
+        });
+        self.vm.leave_internal_function();
+        result
+    }
+
     fn check_callable(&mut self, callable: &Value) -> Result<(), String> {
         if !self.callable_deprecations {
             return if self.vm.is_callable(callable) {
@@ -1135,6 +1148,12 @@ impl SplHost for BridgedHost {
     }
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
         lent_rt(|h| h.call_callable(callable, args))
+    }
+    fn enter_function(&mut self, name: &str, args: Vec<Value>) {
+        let _ = lent(|h| h.enter_function(name, args));
+    }
+    fn leave_function(&mut self, result: RtResult<()>) -> RtResult<()> {
+        lent_rt(|h| h.leave_function(result))
     }
     fn check_callable(&mut self, callable: &Value) -> Result<(), String> {
         lent(|h| h.check_callable(callable)).unwrap_or(Ok(()))

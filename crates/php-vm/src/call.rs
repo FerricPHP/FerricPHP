@@ -4283,6 +4283,26 @@ impl Vm {
         }
     }
 
+    /// Pushes the frame of the internal function `name` called with `args`,
+    /// for a method that runs it directly (`spl_array_method`):
+    /// backtraces show it until [`Vm::leave_internal_function`].
+    pub fn enter_internal_function(&mut self, name: &str, args: Vec<Value>) {
+        let b = match self.functions.get(name.as_bytes()) {
+            Some(Func::Builtin(b)) => Some(b.clone()),
+            _ => None,
+        };
+        let frame = match &b {
+            Some(b) => self.frames.push_builtin_for(&self.empty_code, b, true),
+            None => self.frames.push_builtin(&self.empty_code),
+        };
+        *frame.args_mut() = args;
+    }
+
+    /// Pops the frame [`Vm::enter_internal_function`] pushed.
+    pub fn leave_internal_function(&mut self) {
+        self.frames.release_top(&self.empty_code);
+    }
+
     /// Calls a callable value with arguments: `zend_call_function()` for a
     /// callable an internal function received through `Z_PARAM_FUNC`
     /// (validated with [`Vm::resolve_callable`] or [`Vm::is_callable`],

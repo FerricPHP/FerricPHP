@@ -723,15 +723,21 @@ pub fn bench_hash_slice(bytes: &[u8]) -> u64 {
 #[cold]
 #[inline(never)]
 fn too_long() -> ! {
-    // `zend_error_noreturn(E_ERROR, "String size overflow")`.
-    panic!("String size overflow");
+    // More than any allocation can be: refused by the memory limit ("Hard
+    // memory limit of ... exhausted"), else out of memory.
+    let size = isize::MAX as usize & !7;
+    // SAFETY: a non-zero multiple of 8, at most `isize::MAX`.
+    // (`black_box`: an allocation nothing uses is one the compiler drops.)
+    std::hint::black_box(unsafe { alloc::alloc(Layout::from_size_align_unchecked(size, 8)) });
+    out_of_memory()
 }
 
 #[cold]
 #[inline(never)]
-fn out_of_memory(size: usize) -> ! {
-    // SAFETY: `size` is what was asked for, a multiple of 8.
-    alloc::handle_alloc_error(unsafe { Layout::from_size_align_unchecked(size, 8) })
+fn out_of_memory() -> ! {
+    // `zend_out_of_memory`.
+    eprintln!("Out of memory");
+    std::process::exit(1)
 }
 
 #[inline(always)]
@@ -740,7 +746,7 @@ unsafe fn raw_alloc(size: usize) -> *mut u8 {
     unsafe {
         let p = alloc::alloc(Layout::from_size_align_unchecked(size, 8));
         if p.is_null() {
-            out_of_memory(size);
+            out_of_memory();
         }
         p
     }
@@ -2348,7 +2354,7 @@ unsafe fn grow_block(p: *mut u8, size: usize, new_len: usize) -> *mut u8 {
     unsafe {
         let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
         if q.is_null() {
-            out_of_memory(new_size);
+            out_of_memory();
         }
         ptr::write_bytes(q.add(size), 0, new_size - size);
         wr32(
@@ -3978,7 +3984,7 @@ impl ZStrBuilder {
             } else {
                 let q = alloc::realloc(self.block, Layout::from_size_align_unchecked(old, 8), size);
                 if q.is_null() {
-                    out_of_memory(size);
+                    out_of_memory();
                 }
                 q
             };
@@ -4093,7 +4099,7 @@ impl ZStrBuilder {
             let (p, size) = if exact * 2 < size || ((trim || classless) && exact < size) {
                 let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), exact);
                 if q.is_null() {
-                    out_of_memory(exact);
+                    out_of_memory();
                 }
                 (q, exact)
             } else {

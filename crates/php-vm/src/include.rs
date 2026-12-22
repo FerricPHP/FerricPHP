@@ -3153,11 +3153,12 @@ impl Vm {
             IncludeKind::Eval => "eval",
         };
         let name = s.as_bytes();
-        if name.contains(&0) {
-            return Err(self.make_throw(
-                "ValueError",
-                &format!("{kind_name}(): Argument #1 ($filename) must not contain any null bytes"),
-            ));
+        if let Some(nul) = name.iter().position(|&b| b == 0) {
+            // `zend_str_has_nul_byte`: not opened, and named as a C string.
+            return self.include_failed(kind, kind_name, &ZStr::from(&name[..nul]), dst);
+        }
+        if name.is_empty() && matches!(kind, IncludeKind::Include | IncludeKind::Require) {
+            return Err(self.make_throw("ValueError", "Path must not be empty"));
         }
         // Extension opener (stream wrappers, include_path entries such as
         // `phar://`): `php_stream_open_for_zend_ex`.
@@ -3242,15 +3243,11 @@ impl Vm {
                     }
                 }
             }
-            if name.is_empty() {
-                self.warning(&format!("{kind_name}(): Filename cannot be empty"))?;
-            } else {
-                self.include_warning(
-                    kind_name,
-                    name,
-                    "Failed to open stream: No such file or directory",
-                )?;
-            }
+            self.include_warning(
+                kind_name,
+                name,
+                "Failed to open stream: No such file or directory",
+            )?;
             return self.include_failed(kind, kind_name, &s, dst);
         };
         use std::os::unix::ffi::OsStrExt;

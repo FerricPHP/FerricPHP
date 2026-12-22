@@ -2590,6 +2590,15 @@ impl Vm {
         r
     }
 
+    /// The typed reference the declared public property `name` of `o` holds.
+    fn prop_typed_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
+        let pi = object::class_of(o).prop_map.get(name)?;
+        if pi.flags != crate::func::flags::PUBLIC || pi.hooks.is_some() || pi.ty.is_none() {
+            return None;
+        }
+        crate::typed_refs::slot_typed_ref(o, pi.slot as usize)
+    }
+
     /// Continues a write walk at an object.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn obj_walk(
@@ -2654,6 +2663,13 @@ impl Vm {
                                 }
                             };
                             cur.release();
+                            // `zend_binary_assign_op_typed_ref`: checked as
+                            // the reference's value, not the property's.
+                            if !native {
+                                if let Some(r) = Self::prop_typed_ref(&obj, name) {
+                                    return self.assign_ref(&r, nv);
+                                }
+                            }
                             self.write_property(&obj, name, nv)
                         }
                         WOp::MakeRef => self.property_ref(&obj, name).map(Value::Reference),

@@ -1113,6 +1113,9 @@ fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(bytes(strip_tags::strip_tags(s_bytes, allowed.as_deref())))
 }
 
+/// `E_ERROR`.
+const E_ERROR: i64 = 1;
+
 /// Results up to this many bytes are built on the stack by `str_repeat()`.
 const STR_REPEAT_STACK: usize = 256;
 
@@ -1128,9 +1131,17 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Str(s));
     }
     if times > 0 {
-        let total = s
-            .len()
-            .saturating_mul(usize::try_from(times).unwrap_or(usize::MAX));
+        let count = usize::try_from(times).unwrap_or(usize::MAX);
+        let total = s.len().saturating_mul(count);
+        if total > usize::MAX - 32 {
+            // `safe_emalloc`.
+            std::hint::cold_path();
+            let msg = format!(
+                "Possible integer overflow in memory allocation ({} * {times} + 32)",
+                s.len()
+            );
+            return vm.error(E_ERROR, &msg).map(|()| Value::Null);
+        }
         mem::check(vm, mem::zstr(total))?;
         // A short result is written straight into one exactly sized
         // string (`zend_string_safe_alloc` + the copies), with no

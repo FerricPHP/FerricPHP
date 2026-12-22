@@ -1603,6 +1603,8 @@ fn sort_method(
     let t = table(host, &tgt)?;
     let r = PhpRef::new(Value::Array(t));
     st.array(|s| s.apply_count += 1)?;
+    let sent = std::iter::once(Value::Reference(r.clone()));
+    host.enter_function(func, sent.chain(extra.clone()).collect());
     let res = (|| -> RtResult<()> {
         match func {
             "asort" | "ksort" => {
@@ -1629,6 +1631,7 @@ fn sort_method(
             }
         }
     })();
+    let res = host.leave_function(res);
     st.array(|s| s.apply_count -= 1)?;
     if let Owned::Array(sorted) = r.get().into_owned() {
         with_ht(host, &tgt, |ht| {

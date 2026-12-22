@@ -302,8 +302,11 @@ impl Vm {
             && unsafe {
                 if crate::zend_execute::is_user_code((*ced).func) {
                     let op = (*(*ced).opline.cast::<crate::zend_op::ZendOp>()).opcode;
-                    (crate::zend_op::op::FRAMELESS_ICALL_0..=crate::zend_op::op::FRAMELESS_ICALL_3)
-                        .contains(&op)
+                    // (`ZEND_COUNT` runs count() without a frame.)
+                    op == crate::zend_op::op::COUNT
+                        || (crate::zend_op::op::FRAMELESS_ICALL_0
+                            ..=crate::zend_op::op::FRAMELESS_ICALL_3)
+                            .contains(&op)
                 } else {
                     true
                 }

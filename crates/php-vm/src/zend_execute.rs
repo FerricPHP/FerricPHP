@@ -1419,7 +1419,10 @@ unsafe fn assign_op_apply(
             let cur = r.get();
             let new = match zend_binary_op(vm, opcode, &cur, b) {
                 Ok(v) => v,
-                Err(e) if r.meta().is_some() => return Err(vm.failed_assign_op_ref(&r, e)),
+                // (`.=` on a string works in place: nothing is stored.)
+                Err(e) if r.meta().is_some() && !(opcode == op::CONCAT && cur.is_string()) => {
+                    return Err(vm.failed_assign_op_ref(&r, e))
+                }
                 Err(e) => return Err(e),
             };
             if r.meta().is_some() {
@@ -28781,6 +28784,12 @@ pub unsafe fn call_plain_fast(
     args: &mut [Value],
 ) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    if php_runtime::hint::unexpected(vm.frames.len() > vm.zend_old_base) && hides_builtins(vm) {
+        // SAFETY: the caller's.
+        return in_builtin_frames(vm, |vm| unsafe {
+            call_plain_fast(vm, oa, this_word, has_this, args)
+        });
+    }
     if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
         // `zend_call_function`: `if (ZEND_HAS_OOM()) zend_handle_delayed_oom()`,
         // the caller (the builtin calling back) still the current frame.
@@ -28894,6 +28903,12 @@ pub unsafe fn call_function_named(
     // the caller still the current frame.
     if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
         vm.raise_pending_oom()?;
+    }
+    if php_runtime::hint::unexpected(vm.frames.len() > vm.zend_old_base) && hides_builtins(vm) {
+        // SAFETY: the caller's.
+        return in_builtin_frames(vm, |vm| unsafe {
+            call_function_named(vm, oa, this, called, strict, args, named, closure)
+        });
     }
     // `zend_call_function`: `zend_call_stack_overflowed()` before user
     // code runs on the native stack again.
@@ -30722,14 +30737,98 @@ pub(crate) fn in_magic_closure_frame(
 fn in_internal_frame(
     vm: &mut Vm,
     call: crate::vm::PendingCall,
-    mut rec: PreparedCall,
+    rec: PreparedCall,
     this: Option<php_runtime::Obj>,
     run: impl FnOnce(&mut Vm, crate::vm::PendingCall) -> VmResult<Value>,
 ) -> VmResult<Value> {
+    let args = call.args.to_vec();
+    let named = call.named().to_vec();
+    in_frame_of(vm, rec, &args, &named, this, |vm| run(vm, call))
+}
+
+/// Whether internal functions run above the innermost frame on C's ops
+/// (a builtin called as a callback, `array_map('usort', ...)`) whose
+/// frames the walk along `prev_execute_data` would miss from a call made
+/// now.
+#[cold]
+#[inline(never)]
+fn hides_builtins(vm: &Vm) -> bool {
+    if vm.current_execute_data.is_null() {
+        return false;
+    }
+    let above = vm.zend_first_old_frame()..vm.frames.len();
+    above.clone().any(|i| is_named_builtin(&vm.frames[i]))
+        && above
+            .into_iter()
+            .all(|i| vm.frames[i].kind() == crate::vm::FrameKind::Builtin)
+}
+
+/// Whether `f` is an internal function's frame that backtraces show.
+fn is_named_builtin(f: &crate::vm::Frame) -> bool {
+    f.kind() == crate::vm::FrameKind::Builtin
+        && f.builtin_name().is_some()
+        && f.func_ref().is_some()
+        && !crate::fiber::links_fiber(f)
+}
+
+/// Makes a call to user code with the internal functions [`hides_builtins`]
+/// found in the chain of `EG(current_execute_data)`, as each is in C.
+#[cold]
+#[inline(never)]
+fn in_builtin_frames(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> VmResult<Value>) -> VmResult<Value> {
+    fn link(
+        vm: &mut Vm,
+        at: usize,
+        run: &mut dyn FnMut(&mut Vm) -> VmResult<Value>,
+    ) -> VmResult<Value> {
+        let Some(f) = vm.frames.get(at) else {
+            return run(vm);
+        };
+        let Some(func) = f.func_ref().as_ref().filter(|_| is_named_builtin(f)) else {
+            return link(vm, at + 1, run);
+        };
+        let this = f.this_ref().clone();
+        let rec = PreparedCall {
+            via_handler: false,
+            ty: PREPARED_CALL,
+            params: func.params().to_vec(),
+            name: func.name().clone(),
+            class: f.scope().map(|s| s.name.clone()).or_else(|| {
+                this.as_ref()
+                    .map(|o| crate::object::class_of(o).name.clone())
+            }),
+            has_this: this.is_some(),
+            call: None,
+            trampoline: false,
+        };
+        let args = f.args().clone();
+        let named = f.named().to_vec();
+        in_frame_of(vm, rec, &args, &named, this, |vm| link(vm, at + 1, run))
+    }
+    let first = vm.zend_first_old_frame();
+    let mut run = Some(run);
+    link(vm, first, &mut |vm| {
+        let base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        let r = run.take().map_or(Ok(Value::Null), |run| run(vm));
+        vm.zend_old_base = base;
+        r
+    })
+}
+
+/// Runs `run` in a frame of the internal function `rec` with the arguments
+/// `args` and `named` and the object `this`.
+fn in_frame_of(
+    vm: &mut Vm,
+    mut rec: PreparedCall,
+    args: &[Value],
+    named_args: &[(ZStr, Value)],
+    this: Option<php_runtime::Obj>,
+    run: impl FnOnce(&mut Vm) -> VmResult<Value>,
+) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
-    let n = call.args.len();
+    let n = args.len();
     let mut named = php_runtime::ZArray::new();
-    for (name, v) in call.named() {
+    for (name, v) in named_args {
         named
             .make_mut()
             .insert(php_runtime::ArrayKey::Str(name.clone()), v.clone());
@@ -30746,7 +30845,7 @@ fn in_internal_frame(
             n as u32,
             0,
         );
-        for (i, v) in call.args.iter().enumerate() {
+        for (i, v) in args.iter().enumerate() {
             ptr::write(ExecuteData::var_num(frame, i), v.clone());
         }
         if !named.is_empty() {
@@ -30764,7 +30863,7 @@ fn in_internal_frame(
         (*frame).prev_execute_data = caller;
         vm.current_execute_data = frame;
         let saved_stack = std::mem::replace(&mut vm.vm_stack, stack);
-        let r = run(vm, call);
+        let r = run(vm);
         vm.vm_stack = saved_stack;
         vm.current_execute_data = caller;
         for i in 0..n {

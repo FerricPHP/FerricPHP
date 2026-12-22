@@ -166,13 +166,13 @@ pub(crate) mod mem {
 
     /// Allocation size of a `zend_string` of `len` bytes.
     pub(crate) const fn zstr(len: usize) -> usize {
-        (24 + len + 1 + 7) & !7
+        len.saturating_add(24 + 1 + 7) & !7
     }
 
     /// Size of a packed array element (`zval`) holding a string of `len`
     /// bytes.
     pub(crate) const fn elem(len: usize) -> usize {
-        16 + zstr(len)
+        zstr(len).saturating_add(16)
     }
 
     /// Non-overlapping occurrences of `needle` (non-empty) in `hay`.
