@@ -379,6 +379,30 @@ impl Vm {
         Some(h.finish())
     }
 
+    /// Whether `include_path` names a wrapper (holds `://`): every include
+    /// asks. Remembered for the INI registry's generation, which changes
+    /// with every value; the path, which can be long (an application adds
+    /// its packages' directories), is only searched when it is another one.
+    pub fn include_path_wrapped(&self) -> bool {
+        thread_local! {
+            static LAST: std::cell::RefCell<(u64, Vec<u8>, bool)> =
+                const { std::cell::RefCell::new((u64::MAX, Vec::new(), false)) };
+        }
+        let generation = self.ini.generation();
+        LAST.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.0 != generation {
+                let path = self.ini.get("include_path").unwrap_or_default();
+                if path != l.1.as_slice() {
+                    l.1 = path.to_vec();
+                    l.2 = path.windows(3).any(|w| w == b"://");
+                }
+                l.0 = generation;
+            }
+            l.2
+        })
+    }
+
     /// The optimizer passes a file is compiled with: opcache's
     /// `opcache.optimization_level` when opcache optimizes (it is on for
     /// this SAPI, or only the file cache is), else none.

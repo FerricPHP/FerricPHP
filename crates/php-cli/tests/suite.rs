@@ -53,14 +53,17 @@ mod php_cli_tests {
     mod fastcgi;
     mod fiber_callable_cycles;
     mod filter_default_jit_globals;
+    mod first_call_lookups;
     mod fork_threads;
     mod fpm_e2e;
     mod frameless_calls;
     mod gc_array_owners;
     mod gc_run_memory;
+    mod globals_key_asked;
     mod globals_key_exists;
     mod implode_gc_roots;
     mod include_replaced_file_wrapper;
+    mod include_reuse_memory;
     mod ini_options;
     mod intl_timezone_param_type;
     mod isset_globals_free_shared;
