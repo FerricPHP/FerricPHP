@@ -105,7 +105,7 @@ fn apply(name: &str, value: &[u8]) {
 /// (prefixed like `php_error_docref`), then the table update.
 pub(crate) fn on_modify(vm: &mut Vm, name: &str, value: &[u8]) -> VmResult<()> {
     if let Some(msg) = deprecation(name, value) {
-        docref(vm, 8192, msg.as_bytes())?;
+        docref(vm, 8192, &php_runtime::message::bytes(msg))?;
     }
     apply(name, value);
     Ok(())

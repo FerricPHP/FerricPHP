@@ -24,7 +24,7 @@ use crate::xml::{parse_qname, whitespace_collapse, Doc, NodeId};
 use crate::zhash::{ZHash, ZKey};
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// `node_is_equal_xsd`.
@@ -626,7 +626,7 @@ impl LoadCtx<'_> {
             trav = doc.next(t);
         }
         while let Some(t) = trav {
-            let facet = String::from_utf8_lossy(doc.name(t)).into_owned();
+            let facet = php_runtime::message::text(doc.name(t)).into_owned();
             let int_facet = [
                 "minExclusive",
                 "minInclusive",

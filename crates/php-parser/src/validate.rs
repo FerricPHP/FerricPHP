@@ -81,7 +81,7 @@ struct Lossy<'a>(&'a [u8]);
 
 impl std::fmt::Display for Lossy<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&String::from_utf8_lossy(self.0))
+        f.write_str(&php_runtime::message::text(self.0))
     }
 }
 
@@ -403,7 +403,7 @@ impl Validator {
                         return err(
                             format!(
                                 "Cannot use '{}' as namespace name",
-                                String::from_utf8_lossy(&n.name)
+                                php_runtime::message::text(&n.name)
                             ),
                             s.span.line,
                         );
@@ -445,7 +445,7 @@ impl Validator {
                 return err(
                     format!(
                         "declare({}) value must be a literal",
-                        String::from_utf8_lossy(&d.name.name)
+                        php_runtime::message::text(&d.name.name)
                     ),
                     line,
                 );
@@ -485,7 +485,7 @@ impl Validator {
                     DiagnosticLevel::CompileWarning,
                     format!(
                         "Unsupported declare '{}'",
-                        String::from_utf8_lossy(&d.name.name)
+                        php_runtime::message::text(&d.name.name)
                     ),
                     line,
                 );
@@ -665,7 +665,7 @@ impl Validator {
                         return err(
                             format!(
                                 "Duplicate declaration of static variable ${}",
-                                String::from_utf8_lossy(&v.name.name)
+                                php_runtime::message::text(&v.name.name)
                             ),
                             v.span.line,
                         );
@@ -853,7 +853,7 @@ impl Validator {
                 return err(
                     format!(
                         "Cannot re-assign auto-global variable {}",
-                        String::from_utf8_lossy(&p.name.name)
+                        php_runtime::message::text(&p.name.name)
                     ),
                     line,
                 );
@@ -862,7 +862,7 @@ impl Validator {
                 return err(
                     format!(
                         "Redefinition of parameter ${}",
-                        String::from_utf8_lossy(&p.name.name)
+                        php_runtime::message::text(&p.name.name)
                     ),
                     line,
                 );
@@ -999,7 +999,7 @@ impl Validator {
                 return err(
                     format!(
                         "Cannot use \"{}\" as {ty} as it is reserved",
-                        String::from_utf8_lossy(&n.name)
+                        php_runtime::message::text(&n.name)
                     ),
                     line,
                 );
@@ -1072,7 +1072,7 @@ impl Validator {
                             return err(
                                 format!(
                                     "Cannot redeclare {cname}::${}",
-                                    String::from_utf8_lossy(&p.name.name)
+                                    php_runtime::message::text(&p.name.name)
                                 ),
                                 pline,
                             );
@@ -1091,7 +1091,7 @@ impl Validator {
                             return err(
                                 format!(
                                     "Cannot redefine class constant {cname}::{}",
-                                    String::from_utf8_lossy(&k.name.name)
+                                    php_runtime::message::text(&k.name.name)
                                 ),
                                 k.span.line,
                             );
@@ -1198,7 +1198,7 @@ impl Validator {
                                     return err(
                                         format!(
                                             "Cannot redeclare {cname}::${}",
-                                            String::from_utf8_lossy(&p.name.name)
+                                            php_runtime::message::text(&p.name.name)
                                         ),
                                         p.span.line,
                                     );
@@ -1255,7 +1255,7 @@ impl Validator {
                     }
                 }
                 ClassMemberKind::EnumCase(ec) => {
-                    let case = String::from_utf8_lossy(&ec.name.name);
+                    let case = php_runtime::message::text(&ec.name.name);
                     if c.kind != ClassKind::Enum {
                         return err("Case can only be used in enums", line);
                     }
@@ -1304,8 +1304,8 @@ impl Validator {
         else {
             return Ok(());
         };
-        let p = String::from_utf8_lossy(&prop.name).into_owned();
-        let h = String::from_utf8_lossy(&hook.name).into_owned();
+        let p = php_runtime::message::text(&prop.name).into_owned();
+        let h = php_runtime::message::text(&hook.name).into_owned();
         match &self.hook {
             None => err(
                 format!("Must not use parent::${p}::{h}() outside a property hook"),
@@ -1314,14 +1314,14 @@ impl Validator {
             Some((active_prop, _)) if active_prop[..] != prop.name[..] => err(
                 format!(
                     "Must not use parent::${p}::{h}() in a different property (${})",
-                    String::from_utf8_lossy(active_prop)
+                    php_runtime::message::text(active_prop)
                 ),
                 line,
             ),
             Some((_, active_hook)) if !active_hook.eq_ignore_ascii_case(&hook.name) => err(
                 format!(
                     "Must not use parent::${p}::{h}() in a different property hook ({})",
-                    String::from_utf8_lossy(active_hook).to_ascii_lowercase()
+                    php_runtime::message::text(active_hook).to_ascii_lowercase()
                 ),
                 line,
             ),
@@ -1939,7 +1939,7 @@ impl Validator {
                         return err(
                             format!(
                                 "Cannot use variable ${} twice",
-                                String::from_utf8_lossy(&u.name.name)
+                                php_runtime::message::text(&u.name.name)
                             ),
                             u.span.line,
                         );
@@ -1951,7 +1951,7 @@ impl Validator {
                         return err(
                             format!(
                                 "Cannot use lexical variable ${} as a parameter name",
-                                String::from_utf8_lossy(&u.name.name)
+                                php_runtime::message::text(&u.name.name)
                             ),
                             u.span.line,
                         );

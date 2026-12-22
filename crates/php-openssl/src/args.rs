@@ -141,7 +141,7 @@ impl OpenSsl {
             return true;
         };
         let resolve = |p: &[u8]| -> Vec<u8> {
-            let s = String::from_utf8_lossy(p).into_owned();
+            let s = php_runtime::message::text(p).into_owned();
             std::fs::canonicalize(&s).map_or_else(
                 |_| expand_filepath(p).unwrap_or_else(|| p.to_vec()),
                 |c| c.to_string_lossy().into_owned().into_bytes(),
@@ -163,8 +163,8 @@ impl OpenSsl {
         }
         self.warn(format!(
             "open_basedir restriction in effect. File({}) is not within the allowed path(s): ({})",
-            String::from_utf8_lossy(path),
-            String::from_utf8_lossy(&dirs)
+            php_runtime::message::text(path),
+            php_runtime::message::text(&dirs)
         ));
         false
     }
@@ -385,7 +385,7 @@ impl OpenSsl {
         let Some(path) = self.check_plain_path(file, arg_num)? else {
             return Ok(None);
         };
-        let shown = String::from_utf8_lossy(&path).into_owned();
+        let shown = php_runtime::message::text(&path).into_owned();
         let Some(bio) = Bio::file(&path, "r") else {
             self.store_errors();
             self.warn(format!("Error opening the file, {shown}"));
@@ -419,8 +419,10 @@ impl OpenSsl {
             let Some(path) = self.check_path(item, arg_num, false, true, None)? else {
                 continue;
             };
-            let shown = String::from_utf8_lossy(&path).into_owned();
-            let Ok(meta) = std::fs::metadata(String::from_utf8_lossy(&path).as_ref()) else {
+            let shown = php_runtime::message::text(&path).into_owned();
+            let Ok(meta) = std::fs::metadata(
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path),
+            ) else {
                 self.warn(format!("Unable to stat {shown}"));
                 continue;
             };

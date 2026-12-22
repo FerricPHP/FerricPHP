@@ -184,8 +184,8 @@ impl DomHost for NoHost {
     fn call_by_name(&self, name: &[u8], _args: Vec<XPathArg>) -> Result<XPathReturn, DomError> {
         Err(DomError::Error(format!(
             "Invalid callback {}, function \"{}\" not found or invalid function name",
-            String::from_utf8_lossy(name),
-            String::from_utf8_lossy(name)
+            php_runtime::message::text(name),
+            php_runtime::message::text(name)
         )))
     }
 }

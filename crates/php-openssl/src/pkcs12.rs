@@ -61,7 +61,7 @@ impl OpenSsl {
         };
         let shown = path
             .as_deref()
-            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .map(|p| php_runtime::message::text(p).into_owned())
             .unwrap_or_default();
         // PKCS12_create first, then open the output (as PHP does).
         let Some(mem) = Bio::mem() else {

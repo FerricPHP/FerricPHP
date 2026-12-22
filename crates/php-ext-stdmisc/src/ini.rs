@@ -97,7 +97,7 @@ impl IniHooks for VmHooks<'_> {
     }
 
     fn variable(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let n = String::from_utf8_lossy(name);
+        let n = php_runtime::message::text(name);
         if let Some(v) = self.vm.ini.config_value(&n) {
             return Some(v.to_vec());
         }
@@ -223,11 +223,13 @@ fn get_included_files(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         && main.as_bytes() != b"Standard input code"
         && main.as_bytes() != b"Command line code";
     if is_file && !vm.included.iter().any(|f| f == main) {
-        let real = std::fs::canonicalize(std::ffi::OsStr::new(&main.to_string_lossy()))
-            .map_or_else(
-                |_| main.clone(),
-                |p| ZStr::from(p.to_string_lossy().as_ref()),
-            );
+        let real = std::fs::canonicalize(
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(main.as_bytes()),
+        )
+        .map_or_else(
+            |_| main.clone(),
+            |p| ZStr::from(p.as_os_str().as_encoded_bytes()),
+        );
         out.push(Value::Str(real));
     }
     out.extend(vm.included.iter().cloned().map(Value::Str));

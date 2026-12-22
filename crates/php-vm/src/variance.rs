@@ -599,7 +599,7 @@ fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
             Kind::Str(s) => {
                 let b = s.as_bytes();
                 let n = b.len().min(10);
-                let mut out = format!("'{}", String::from_utf8_lossy(&b[..n]));
+                let mut out = format!("'{}", php_runtime::message::text(&b[..n]));
                 if b.len() > 10 {
                     out.push_str("...");
                 }

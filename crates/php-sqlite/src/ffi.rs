@@ -137,7 +137,7 @@ fn c_len(len: usize) -> c_int {
 pub(crate) fn libversion() -> String {
     // SAFETY: returns a pointer to a static NUL-terminated string.
     let p = unsafe { sys::sqlite3_libversion() };
-    opt_bytes(p).map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned())
+    opt_bytes(p).map_or_else(String::new, |b| php_runtime::message::text(&b).into_owned())
 }
 
 /// `sqlite3_libversion_number()`.

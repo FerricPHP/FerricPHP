@@ -333,7 +333,7 @@ fn read_body(stream: &mut dyn HttpStream, close: bool, headers: &[u8]) -> Option
         .is_some_and(|t| t.len() >= 7 && t[..7].eq_ignore_ascii_case(b"chunked"));
     let mut length = 0usize;
     if let Some(cl) = header_value(headers, "Content-Length:") {
-        let s = String::from_utf8_lossy(&cl);
+        let s = php_runtime::message::text(&cl);
         let t = s.trim_start();
         let digits: String = t
             .chars()
@@ -354,7 +354,7 @@ fn read_body(stream: &mut dyn HttpStream, close: bool, headers: &[u8]) -> Option
         let mut buf = Vec::new();
         loop {
             let line = stream.read_line().unwrap_or_default();
-            let hex: String = String::from_utf8_lossy(&line)
+            let hex: String = php_runtime::message::text(&line)
                 .trim_start()
                 .chars()
                 .take_while(char::is_ascii_hexdigit)
@@ -702,10 +702,10 @@ pub fn make_http_soap_request(
         } else {
             "tcp"
         };
-        let host_name = String::from_utf8_lossy(u.host.as_deref().unwrap_or(b"")).into_owned();
+        let host_name = php_runtime::message::text(u.host.as_deref().unwrap_or(b"")).into_owned();
         let (conn_host, conn_port) = match (&proxy_host, proxy_port) {
             (Some(h), Some(p)) => (
-                String::from_utf8_lossy(h).into_owned(),
+                php_runtime::message::text(h).into_owned(),
                 u16::try_from(p).unwrap_or(0),
             ),
             _ => (host_name.clone(), u.port),
@@ -1259,7 +1259,8 @@ pub fn make_http_soap_request(
                 false
             };
             if error {
-                let msg = String::from_utf8_lossy(http_msg.as_deref().unwrap_or(b"")).into_owned();
+                let msg =
+                    php_runtime::message::text(http_msg.as_deref().unwrap_or(b"")).into_owned();
                 return http_fault(host, this, &msg);
             }
         }

@@ -614,7 +614,7 @@ impl Sxe {
                                 host,
                                 &format!(
                                     "Cannot add element {} number {n} when only {cnt} such elements exist",
-                                    String::from_utf8_lossy(&mynode.name().unwrap_or_default())
+                                    php_runtime::message::text(&mynode.name().unwrap_or_default())
                                 ),
                             )?;
                         }
@@ -863,7 +863,7 @@ impl Sxe {
                         host,
                         &format!(
                             "Cannot add element {} number {n} when only 0 such elements exist",
-                            String::from_utf8_lossy(&node.name().unwrap_or_default())
+                            php_runtime::message::text(&node.name().unwrap_or_default())
                         ),
                     )?;
                     return Ok((false, None));
@@ -920,7 +920,7 @@ impl Sxe {
                                 host,
                                 &format!(
                                     "Cannot add element {} number {n} when only {cnt} such elements exist",
-                                    String::from_utf8_lossy(&mynode.name().unwrap_or_default())
+                                    php_runtime::message::text(&mynode.name().unwrap_or_default())
                                 ),
                             )?;
                     }

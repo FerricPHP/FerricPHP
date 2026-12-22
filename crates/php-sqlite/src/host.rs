@@ -91,7 +91,7 @@ fn default_expand_filepath(path: &[u8]) -> Option<Vec<u8>> {
 
 fn default_realpath(path: &[u8]) -> Option<Vec<u8>> {
     let p = php_support::vcwd::resolve(&std::path::PathBuf::from(std::ffi::OsString::from(
-        String::from_utf8_lossy(path).into_owned(),
+        php_runtime::message::text(path).into_owned(),
     )));
     let real = std::fs::canonicalize(p).ok()?;
     Some(real.into_os_string().into_encoded_bytes())

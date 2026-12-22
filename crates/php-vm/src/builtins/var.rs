@@ -430,7 +430,7 @@ fn is_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     if a.has(2) {
         let name = vm.callable_name(&v);
-        a.set_ref(2, sv(name));
+        a.set_ref(2, Value::Str(ZStr::from_message(&name)));
     }
     Ok(Value::Bool(r))
 }

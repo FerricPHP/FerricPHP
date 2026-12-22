@@ -2014,7 +2014,7 @@ impl ZendCompile {
                                 return Err(cerr(
                                     format!(
                                         "'\\{}' is an invalid class name",
-                                        String::from_utf8_lossy(rest)
+                                        php_runtime::message::text(rest)
                                     ),
                                     x.span.line,
                                 ));
@@ -3513,7 +3513,7 @@ impl ZendCompile {
                 // (`assert()` called by name here is a plain call of the
                 // function: a partial application's closure calls it so.)
                 Some(info) if !info.refused || lc.as_slice() == b"assert" => {}
-                Some(_) => return Err(unsup_what(&String::from_utf8_lossy(&lc))),
+                Some(_) => return Err(unsup_what(&php_runtime::message::text(&lc))),
                 None => return Ok(false),
             }
             crate::vm_stack::CALL_FRAME_SLOT as u32 + num_args
@@ -3654,7 +3654,7 @@ impl ZendCompile {
         // (A partial application calls nothing here: the closure it makes
         // calls the function, `ZEND_ACC2_FORBID_DYN_CALLS` checked then.)
         if info.refused && lc.as_bytes() != b"assert" && !partial {
-            return Err(unsup_what(&String::from_utf8_lossy(lc.as_bytes())));
+            return Err(unsup_what(&php_runtime::message::text(lc.as_bytes())));
         }
         // A partial application: `ZEND_INIT_FCALL`, its frame sized when the
         // arguments are known (`zend_compile_call_partial`).
@@ -5653,7 +5653,7 @@ impl ZendCompile {
             MagicConst::Method => match &self.class_name {
                 // `Class::method` in a method (a closure's is its own name).
                 Some(c) if !self.function_name.is_empty() && !self.in_closure => {
-                    Value::Str(ZStr::from(format!(
+                    Value::Str(ZStr::from_message(&format!(
                         "{}::{}",
                         c.to_string_lossy(),
                         self.function_name.to_string_lossy()
@@ -6252,7 +6252,7 @@ impl ZendCompile {
             return n.clone();
         }
         if let Some(owner) = &self.attr_owner {
-            return ZStr::from(format!("{{closure:{owner}:{line}}}"));
+            return ZStr::from_message(&format!("{{closure:{owner}:{line}}}"));
         }
         let fn_name = if self.const_expr {
             self.function_const.as_ref().unwrap_or(&self.function_name)
@@ -6605,7 +6605,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) => {
                 return Err(unsup_what(&format!(
                     "base_{}",
-                    String::from_utf8_lossy(&n.name)
+                    php_runtime::message::text(&n.name)
                 )))
             }
             // Not a variable: the value of the expression (a call an inner
@@ -7750,7 +7750,7 @@ impl ZendCompile {
                 .filename
                 .as_ref()
                 .map_or_else(String::new, ZStr::to_string_lossy);
-            let dname = String::from_utf8_lossy(&name);
+            let dname = php_runtime::message::text(&name);
             return Err(cerr(
                 format!(
                     "Cannot redeclare function {dname}() (previously declared in {file}:{prev})"
@@ -11173,12 +11173,12 @@ impl ZendCompile {
             let msg = if n.kind == php_parser::ast::NameKind::FullyQualified {
                 format!(
                     "'\\{}' is an invalid class name",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 )
             } else {
                 format!(
                     "Cannot use \"{}\" as class name, as it is reserved",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 )
             };
             return Err(cerr(msg, n.span.line));
@@ -13826,21 +13826,18 @@ pub(crate) fn mint_anon_class_name(
         || {
             decl.implements.first().map_or_else(
                 || "class".to_string(),
-                |i| String::from_utf8_lossy(&ns.resolve_class_name(i)).into_owned(),
+                |i| php_runtime::message::text(&ns.resolve_class_name(i)).into_owned(),
             )
         },
-        |p| String::from_utf8_lossy(p).into_owned(),
+        |p| php_runtime::message::text(p).into_owned(),
     );
-    let mut v = format!("{prefix}@anonymous").into_bytes();
+    let mut v = php_runtime::message::bytes(&format!("{prefix}@anonymous")).into_owned();
     v.push(0);
-    v.extend_from_slice(
-        format!(
-            "{}:{}${number:x}",
-            String::from_utf8_lossy(file),
-            decl.span.line
-        )
-        .as_bytes(),
-    );
+    v.extend_from_slice(&php_runtime::message::bytes(&format!(
+        "{}:{}${number:x}",
+        php_runtime::message::text(file),
+        decl.span.line
+    )));
     Ok((v, parent.map(|p| p.to_ascii_lowercase())))
 }
 

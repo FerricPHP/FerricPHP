@@ -967,8 +967,10 @@ fn corrupted_archives_fail_like_php() {
         let ours = listing(
             path.to_str().unwrap().as_bytes(),
             corrupt_kind(&name) == "data",
-        )
-        .replace(work.to_str().unwrap(), "%DIR%");
+        );
+        // The fixture was read as lossy UTF-8.
+        let ours = String::from_utf8_lossy(&php_runtime::message::bytes(&ours))
+            .replace(work.to_str().unwrap(), "%DIR%");
         checked += 1;
         if &ours != exp {
             failures.push(format!("== {name}\n--- php\n{exp}--- ours\n{ours}"));

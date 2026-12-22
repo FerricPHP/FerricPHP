@@ -400,7 +400,7 @@ fn default_constant_name(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Option<Str
             v.push(b'\\');
         }
         v.extend_from_slice(&n.name);
-        String::from_utf8_lossy(&v).into_owned()
+        php_runtime::message::text(&v).into_owned()
     };
     match &e.kind {
         ExprKind::Const(n) => Some(Some(join(n))),
@@ -412,7 +412,7 @@ fn default_constant_name(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Option<Str
                     if n.kind == NameKind::Unqualified
                         && matches!(lc.as_slice(), b"self" | b"parent" | b"static")
                     {
-                        String::from_utf8_lossy(&n.name).into_owned()
+                        php_runtime::message::text(&n.name).into_owned()
                     } else {
                         join(n)
                     }
@@ -420,7 +420,7 @@ fn default_constant_name(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Option<Str
                 ClassRef::Expr(_) => return Some(None),
             };
             let k = match name {
-                MemberName::Ident(i) => String::from_utf8_lossy(&i.name).into_owned(),
+                MemberName::Ident(i) => php_runtime::message::text(&i.name).into_owned(),
                 MemberName::Expr(_) => return Some(None),
             };
             Some(Some(format!("{cn}::{k}")))

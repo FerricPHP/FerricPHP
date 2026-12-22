@@ -31,7 +31,7 @@ fn nonempty_str<'a>(data: &'a PhpArray, name: &str) -> Option<&'a [u8]> {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 impl OpenSsl {

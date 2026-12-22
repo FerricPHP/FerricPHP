@@ -68,7 +68,7 @@ impl std::fmt::Debug for LoadCtx<'_> {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// `is_wsdl_element`: whether a node is in the WSDL namespace (or has no

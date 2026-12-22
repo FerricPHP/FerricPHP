@@ -150,7 +150,7 @@ pub(crate) fn place_table(
                     tf.len(),
                     "record {} ({}): emitted index {} is not its unit-table position {}",
                     tf.len(),
-                    String::from_utf8_lossy(&record.lc),
+                    php_runtime::message::text(&record.lc),
                     idx,
                     tf.len()
                 );
@@ -366,7 +366,7 @@ fn build_fn_host_inner(
                 8192,
                 format!(
                     "Calling a function \"{}\" is deprecated since 8.6",
-                    String::from_utf8_lossy(unq)
+                    php_runtime::message::text(unq)
                 ),
                 fd.span.line,
             ));
@@ -378,14 +378,14 @@ fn build_fn_host_inner(
             );
         }
     }
-    let display_name = String::from_utf8_lossy(host_name(record)).into_owned();
+    let display_name = php_runtime::message::text(host_name(record)).into_owned();
     // Attributes first (`zend_compile_func_decl`). The owner names closures
     // in the attributes' arguments only, and a record is never a method
     // (whose owner is `Class::m()`): a named function's owner is its own
     // declared name.
     let owner = match node {
         FnAst::Func(_) if !node.attributes().is_empty() => {
-            Some(format!("{}()", String::from_utf8_lossy(&record.name)))
+            Some(format!("{}()", php_runtime::message::text(&record.name)))
         }
         _ => None,
     };
@@ -1142,7 +1142,7 @@ impl Visitor for DeclWalker<'_, '_> {
                         .err::<()>(
                             format!(
                                 "Cannot redeclare function {}() (previously declared as local import)",
-                                String::from_utf8_lossy(&full_name)
+                                php_runtime::message::text(&full_name)
                             ),
                             fd.span.line,
                         )
@@ -1361,7 +1361,7 @@ pub(crate) fn build_decls(
                 let r = &recorder.functions[i];
                 panic!(
                     "function record {i} ({} at byte {}) was not joined to an AST node",
-                    String::from_utf8_lossy(host_name(r)),
+                    php_runtime::message::text(host_name(r)),
                     r.start
                 )
             })
@@ -1376,7 +1376,7 @@ pub(crate) fn build_decls(
                 let r = &recorder.classes[i];
                 panic!(
                     "class record {i} ({} at byte {}) was not joined to an AST node",
-                    String::from_utf8_lossy(&r.name),
+                    php_runtime::message::text(&r.name),
                     r.start
                 )
             })
@@ -1436,7 +1436,7 @@ pub(crate) fn build_const_expr_decls(
                 let r = &recorder.functions[i];
                 panic!(
                     "const-expr function record {i} ({} at byte {}) was not joined to an AST node",
-                    String::from_utf8_lossy(host_name(r)),
+                    php_runtime::message::text(host_name(r)),
                     r.start
                 )
             })
@@ -1451,7 +1451,7 @@ pub(crate) fn build_const_expr_decls(
                 let r = &recorder.classes[i];
                 panic!(
                     "const-expr class record {i} ({} at byte {}) was not joined to an AST node",
-                    String::from_utf8_lossy(&r.name),
+                    php_runtime::message::text(&r.name),
                     r.start
                 )
             })

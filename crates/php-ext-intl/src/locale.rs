@@ -313,7 +313,7 @@ fn lookup(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `icu::Locale(name).isBogus()`: `uloc_getName()` fails or the language
 /// field does not fit ICU's 12-byte buffer.
 fn is_bogus_locale(name: &[u8]) -> bool {
-    let name = String::from_utf8_lossy(name);
+    let name = php_runtime::message::text(name);
     match php_intl::sys::loc::name(&name) {
         Err(_) => true,
         Ok(full) => full

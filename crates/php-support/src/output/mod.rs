@@ -508,13 +508,13 @@ pub fn handler_conflict<H: OutputHost + ?Sized>(host: &mut H, new: &[u8], old: &
     if !host.output().handler_started(old) {
         return false;
     }
-    let name = String::from_utf8_lossy(new);
+    let name = php_runtime::message::text(new);
     let message = if new == old {
         format!("Output handler '{name}' cannot be used twice")
     } else {
         format!(
             "Output handler '{name}' conflicts with '{}'",
-            String::from_utf8_lossy(old)
+            php_runtime::message::text(old)
         )
     };
     host.report(Diagnostic::docref(ErrorLevel::WARNING, message));
@@ -699,7 +699,7 @@ fn handler_op<H: OutputHost + ?Sized>(host: &mut H, id: u64, ctx: &mut Context) 
                 h.map(|h| {
                     h.flags |= flags::DISABLED;
                     h.flags &= !flags::PRODUCED_OUTPUT;
-                    String::from_utf8_lossy(&h.name).into_owned()
+                    php_runtime::message::text(&h.name).into_owned()
                 })
                 .unwrap_or_default()
             };
@@ -1064,7 +1064,7 @@ fn stack_pop<H: OutputHost + ?Sized>(host: &mut H, pop_flags: u32) -> bool {
         (
             h.id,
             h.flags,
-            String::from_utf8_lossy(&h.name).into_owned(),
+            php_runtime::message::text(&h.name).into_owned(),
             h.level,
         )
     }) else {
@@ -1238,7 +1238,7 @@ pub fn ob_start<H: OutputHost + ?Sized>(
 fn active_name_level<H: OutputHost + ?Sized>(host: &mut H) -> (String, i32) {
     host.output()
         .active_handler()
-        .map(|h| (String::from_utf8_lossy(&h.name).into_owned(), h.level))
+        .map(|h| (php_runtime::message::text(&h.name).into_owned(), h.level))
         .unwrap_or_default()
 }
 

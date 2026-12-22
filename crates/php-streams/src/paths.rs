@@ -344,7 +344,7 @@ mod tests {
             d[0].text(),
             format!(
                 "open_basedir restriction in effect. File(/etc/passwd) is not within the allowed path(s): ({})",
-                String::from_utf8_lossy(&tmp)
+                php_runtime::message::text(&tmp)
             )
         );
         let mut sibling = tmp.clone();

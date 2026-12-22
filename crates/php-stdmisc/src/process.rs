@@ -307,7 +307,7 @@ fn desc_from_array(
                 ctx,
                 &format!(
                     "{} is not a valid descriptor spec/mode",
-                    String::from_utf8_lossy(other)
+                    php_runtime::message::text(other)
                 ),
             )?;
             Ok(None)

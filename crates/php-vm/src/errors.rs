@@ -11,56 +11,17 @@ use php_runtime::{Obj, Value, ZStr};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The first of the characters [`diag`] stands a raw byte with: byte `b`
-/// is `DIAG_BASE + b` (`b` from 0x80, so U+10FF80 to U+10FFFF, private use).
-const DIAG_BASE: u32 = 0x0010_FF00;
-
 /// A name (a variable's, a property's, a class's: any bytes) to format into
-/// a diagnostic message, lossless where [`String::from_utf8_lossy`] is not:
-/// C prints a name's bytes as they are. A byte that is not part of valid
-/// UTF-8, and each byte of a character in the escape range itself, becomes
-/// one escape character; the error and exception sinks ([`Vm::error_at`],
+/// a diagnostic message; the error and exception sinks ([`Vm::error_at`],
 /// [`Vm::create_exception`]) turn the message back into its bytes
 /// ([`undiag`]).
 pub(crate) fn diag(b: &[u8]) -> String {
-    let escape = |out: &mut String, bytes: &[u8]| {
-        for &x in bytes {
-            out.push(char::from_u32(DIAG_BASE + u32::from(x)).unwrap_or('\u{FFFD}'));
-        }
-    };
-    let mut out = String::with_capacity(b.len());
-    for chunk in b.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if u32::from(c) >= DIAG_BASE + 0x80 {
-                let mut buf = [0u8; 4];
-                escape(&mut out, c.encode_utf8(&mut buf).as_bytes());
-            } else {
-                out.push(c);
-            }
-        }
-        escape(&mut out, chunk.invalid());
-    }
-    out
+    php_runtime::message::text(b).into_owned()
 }
 
 /// The bytes of a message [`diag`] formatted names into.
 pub(crate) fn undiag(s: &str) -> std::borrow::Cow<'_, [u8]> {
-    // (An escape character's UTF-8 starts with 0xF4.)
-    if !s.as_bytes().contains(&0xF4) {
-        return std::borrow::Cow::Borrowed(s.as_bytes());
-    }
-    let mut out = Vec::with_capacity(s.len());
-    for c in s.chars() {
-        let u = u32::from(c);
-        if u >= DIAG_BASE + 0x80 {
-            #[allow(clippy::cast_possible_truncation)] // below 0x100
-            out.push((u - DIAG_BASE) as u8);
-        } else {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-    }
-    std::borrow::Cow::Owned(out)
+    php_runtime::message::bytes(s)
 }
 
 thread_local! {
@@ -366,7 +327,7 @@ impl Vm {
             // A builtin method's record frame: `Class::method`, as the
             // old frame's readers name it.
             return Some(match &fbc.scope {
-                Some(c) => ZStr::from(format!(
+                Some(c) => ZStr::from_message(&format!(
                     "{}::{}",
                     object::display_name(&c.name),
                     fbc.builtin.name.to_string_lossy()
@@ -554,7 +515,7 @@ impl Vm {
                 if self.ini.get_bool("html_errors") {
                     return self.docref_html(level, &origin, kind, msg);
                 }
-                let mut m = format!("{origin}: ").into_bytes();
+                let mut m = php_runtime::message::bytes(&format!("{origin}: ")).into_owned();
                 m.extend_from_slice(msg);
                 return self.error_bytes(level, &m);
             }
@@ -565,7 +526,7 @@ impl Vm {
                 if self.ini.get_bool("html_errors") {
                     return self.docref_html(level, &format!("{n}({args})"), &n, msg);
                 }
-                let mut m = format!("{n}({args}): ").into_bytes();
+                let mut m = php_runtime::message::bytes(&format!("{n}({args}): ")).into_owned();
                 m.extend_from_slice(msg);
                 self.error_bytes(level, &m)
             }
@@ -577,7 +538,7 @@ impl Vm {
                 } else {
                     "Unknown"
                 };
-                let mut m = format!("{origin}: ").into_bytes();
+                let mut m = php_runtime::message::bytes(&format!("{origin}: ")).into_owned();
                 m.extend_from_slice(msg);
                 self.error_bytes(level, &m)
             }
@@ -972,7 +933,7 @@ impl Vm {
         if self.ini.get_bool("log_errors") {
             let log = format!(
                 "PHP {lbl}:  {} in {file_s} on line {line}{trace}",
-                String::from_utf8_lossy(&escape_nul_for_log(msg))
+                php_runtime::message::text(&escape_nul_for_log(msg))
             );
             self.log_error(&log);
         }
@@ -1011,7 +972,7 @@ impl Vm {
             .into_bytes();
             out.extend_from_slice(msg);
             out.extend_from_slice(
-                format!(" in {file_s} on line {line}{trace}</string></value></member></struct></value></fault></methodResponse>").as_bytes(),
+                &undiag(&format!(" in {file_s} on line {line}{trace}</string></value></member></struct></value></fault></methodResponse>")),
             );
             self.echo(&out);
             return;
@@ -1046,9 +1007,9 @@ impl Vm {
             } else {
                 trace.as_str()
             };
-            out.extend_from_slice(
-                format!(" in <b>{file_s}</b> on line <b>{line}</b><br />{trace}\n").as_bytes(),
-            );
+            out.extend_from_slice(&undiag(&format!(
+                " in <b>{file_s}</b> on line <b>{line}</b><br />{trace}\n"
+            )));
             out.extend_from_slice(&append);
             self.echo(&out);
             return;
@@ -1057,14 +1018,14 @@ impl Vm {
             self.flush_stdout();
             let mut s = format!("{lbl}: ").into_bytes();
             s.extend_from_slice(msg);
-            s.extend_from_slice(format!(" in {file_s} on line {line}{trace}\n").as_bytes());
+            s.extend_from_slice(&undiag(&format!(" in {file_s} on line {line}{trace}\n")));
             let _ = std::io::Write::write_all(&mut std::io::stderr(), &s);
             return;
         }
         let mut out = prepend;
         out.extend_from_slice(format!("\n{lbl}: ").as_bytes());
         out.extend_from_slice(msg);
-        out.extend_from_slice(format!(" in {file_s} on line {line}{trace}\n").as_bytes());
+        out.extend_from_slice(&undiag(&format!(" in {file_s} on line {line}{trace}\n")));
         out.extend_from_slice(&append);
         self.echo(&out);
     }
@@ -1084,20 +1045,20 @@ impl Vm {
                     .open(path)
                 {
                     let now = crate::builtins::log_time_string(self);
-                    let _ =
-                        std::io::Write::write_all(&mut f, format!("[{now}] {msg}\n").as_bytes());
+                    let _ = std::io::Write::write_all(&mut f, &undiag(&format!("[{now}] {msg}\n")));
                     return;
                 }
             }
         }
         // `sapi_module.log_message`: a SAPI may route the log itself.
         if let Some(mut hook) = self.log_hook.take() {
-            hook(msg.as_bytes());
+            hook(&undiag(msg));
             self.log_hook = Some(hook);
             return;
         }
         self.flush_stdout();
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{msg}\n").as_bytes());
+        let line = [&*undiag(msg), b"\n"].concat();
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
     }
 
     /// Reports a fatal error at the current location and returns the bailout.
@@ -1111,7 +1072,7 @@ impl Vm {
     /// Reports a fatal error (`E_ERROR`) without user handlers.
     #[cold]
     pub(crate) fn report_fatal(&mut self, msg: &str, file: &ZStr, line: u32) {
-        self.report_fatal_bytes(msg.as_bytes(), file, line);
+        self.report_fatal_bytes(&undiag(msg), file, line);
     }
 
     #[cold]
@@ -1160,7 +1121,7 @@ impl Vm {
         // (The callers bail out themselves.)
         let _ = self.zend_error_cb(&ErrorCbCall {
             level: lv,
-            message: msg.as_bytes(),
+            message: &undiag(msg),
             file,
             line,
             kind: ErrorCbKind::Compile,

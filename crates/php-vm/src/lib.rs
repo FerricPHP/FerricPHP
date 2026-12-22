@@ -579,7 +579,7 @@ impl Vm {
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default();
             if !prepend.is_empty() {
-                r = self.include_file(&String::from_utf8_lossy(&prepend));
+                r = self.include_file(&php_runtime::message::text(&prepend));
             }
             if r.is_ok() {
                 r = self.run_main(src, &p);
@@ -591,7 +591,7 @@ impl Vm {
                     .map(<[u8]>::to_vec)
                     .unwrap_or_default();
                 if !append.is_empty() {
-                    r = self.include_file(&String::from_utf8_lossy(&append));
+                    r = self.include_file(&php_runtime::message::text(&append));
                 }
             }
         }
@@ -844,8 +844,8 @@ impl php_support::ini::IniParserCallback for DefineCollector {
     fn entry(&mut self, key: &[u8], value: Option<php_support::ini::IniScalar>) {
         let v = value.map(|v| v.to_bytes()).unwrap_or_default();
         self.0.push((
-            String::from_utf8_lossy(key).into_owned(),
-            String::from_utf8_lossy(&v).into_owned(),
+            php_runtime::message::text(key).into_owned(),
+            php_runtime::message::text(&v).into_owned(),
         ));
     }
     /// `name[offset]=value` keeps its offset in the name (`ary[a]`) for
@@ -884,8 +884,8 @@ pub fn parse_cli_define(arg: &[u8]) -> Vec<(String, String)> {
     let mut hooks = php_support::ini::FnHooks {
         constant: startup_ini_constant,
         variable: |n: &[u8]| {
-            std::env::var_os(String::from_utf8_lossy(n).as_ref())
-                .map(|v| v.to_string_lossy().into_owned().into_bytes())
+            std::env::var_os(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(n))
+                .map(std::os::unix::ffi::OsStringExt::into_vec)
         },
     };
     let mut out = DefineCollector(Vec::new());

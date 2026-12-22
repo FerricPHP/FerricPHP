@@ -24,7 +24,7 @@ impl Vm {
         if let Ok(s) = std::str::from_utf8(name) {
             return self.ini.config_value(s).map(|v| Value::Str(ZStr::from(v)));
         }
-        let name = String::from_utf8_lossy(name);
+        let name = php_runtime::message::text(name);
         self.ini
             .config_value(&name)
             .map(|v| Value::Str(ZStr::from(v)))

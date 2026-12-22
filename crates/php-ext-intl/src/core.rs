@@ -316,7 +316,7 @@ pub(crate) fn settings(vm: &Vm) -> (i64, bool) {
 
 /// Throws `class` with a binary-safe message.
 pub(crate) fn throw_bytes(vm: &mut Vm, class: &str, msg: &[u8]) -> Throw {
-    let t = vm.throw(class, &String::from_utf8_lossy(msg));
+    let t = vm.throw(class, &php_runtime::message::text(msg));
     if std::str::from_utf8(msg).is_err() {
         if let Throw::Exception(e) = &t {
             vm.set_property_raw(e, "message", Value::Str(ZStr::from(msg)));
@@ -351,7 +351,7 @@ fn prefixed_bytes(func: Option<&str>, msg: &[u8]) -> Vec<u8> {
 /// the global slot and emits the configured diagnostic / exception.
 pub(crate) fn global_message(vm: &mut Vm, msg: &[u8]) -> VmResult<()> {
     let func = active_function(vm);
-    let text = String::from_utf8_lossy(msg).into_owned();
+    let text = php_runtime::message::text(msg).into_owned();
     with_global(|g| g.set_message(func.as_deref(), &text));
     // Read the code before raising the warning: a user error handler may call
     // an intl function and reset the global error slot.
@@ -372,7 +372,7 @@ pub(crate) fn global_message(vm: &mut Vm, msg: &[u8]) -> VmResult<()> {
 pub(crate) fn record(vm: &mut Vm, o: Option<&Obj>, e: &IntlError) -> VmResult<()> {
     let func = active_function(vm);
     if e.always_throw {
-        let text = String::from_utf8_lossy(e.message_bytes().unwrap_or_default()).into_owned();
+        let text = php_runtime::message::text(e.message_bytes().unwrap_or_default()).into_owned();
         if e.scope != Scope::ObjectCode {
             with_global(|g| g.record(func.as_deref(), e));
         }

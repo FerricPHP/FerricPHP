@@ -26,7 +26,7 @@ use crate::objects::{
 
 /// `timezone_initialize()`.
 fn initialize(s: &[u8]) -> Result<TimezoneSpec, String> {
-    parse_timezone_spec(&String::from_utf8_lossy(s))
+    parse_timezone_spec(&php_runtime::message::text(s))
 }
 
 /// The `timezone_type` / `timezone` pair of a zone.

@@ -199,7 +199,7 @@ impl IntlError {
             Ok(m) => Self::new(code, m),
             Err(e) => {
                 let raw = e.into_bytes();
-                let mut out = Self::new(code, String::from_utf8_lossy(&raw).into_owned());
+                let mut out = Self::new(code, php_runtime::message::text(&raw).into_owned());
                 out.raw_message = Some(raw);
                 out
             }

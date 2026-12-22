@@ -35,7 +35,7 @@ fn c_str(b: &[u8]) -> &[u8] {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// `PHP_OPENSSL_BIO_MODE_R(flags)`.

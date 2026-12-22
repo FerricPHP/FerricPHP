@@ -233,7 +233,7 @@ impl InfoPrinter {
         } else {
             let mut enc = Vec::new();
             crate::query::url_encode_into(&mut enc, name.as_bytes(), false);
-            let enc = String::from_utf8_lossy(&enc).to_ascii_lowercase();
+            let enc = php_runtime::message::text(&enc).to_ascii_lowercase();
             self.print(format!(
                 "<h2><a name=\"module_{enc}\" href=\"#module_{enc}\">{name}</a></h2>\n"
             ));

@@ -196,7 +196,7 @@ impl DomHost for VmHost {
         if let Some(e) = err {
             return Err(DomError::Error(format!(
                 "Invalid callback {}, {e}",
-                String::from_utf8_lossy(name)
+                php_runtime::message::text(name)
             )));
         }
         call_with(&v, args)
@@ -217,9 +217,11 @@ impl DomHost for VmHost {
         let plain = stream.wrapper.as_ref().is_some_and(|w| w.is_plain_files);
         let plain_file_path = if plain {
             opened.or_else(|| {
-                std::fs::canonicalize(String::from_utf8_lossy(path).as_ref())
-                    .ok()
-                    .map(|p| p.to_string_lossy().into_owned().into_bytes())
+                std::fs::canonicalize(
+                    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path),
+                )
+                .ok()
+                .map(|p| std::os::unix::ffi::OsStringExt::into_vec(p.into_os_string()))
             })
         } else {
             None

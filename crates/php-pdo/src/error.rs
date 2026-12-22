@@ -23,7 +23,7 @@ pub(crate) const ERR_NONE: ErrCode = *b"00000";
 /// The error code as text (`""` while unset).
 pub(crate) fn code_str(code: ErrCode) -> String {
     let end = code.iter().position(|&b| b == 0).unwrap_or(5);
-    String::from_utf8_lossy(&code[..end]).into_owned()
+    php_runtime::message::text(&code[..end]).into_owned()
 }
 
 /// Copies a SQLSTATE text into an error code (`strncpy`).

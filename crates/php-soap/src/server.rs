@@ -227,7 +227,7 @@ pub fn construct(
                 None => {
                     return Err(RuntimeError::ValueError(format!(
                         "SoapServer::__construct(): Argument #2 ($options) \"encoding\" option must be a valid encoding, \"{}\" given",
-                        String::from_utf8_lossy(s.as_bytes())
+                        php_runtime::message::text(s.as_bytes())
                     )))
                 }
             }
@@ -312,7 +312,7 @@ pub fn construct(
     );
     let r = (|| -> SoapResult<()> {
         if let Some(w) = wsdl {
-            let sdl = get_sdl(host, None, &String::from_utf8_lossy(w), cache_wsdl)?;
+            let sdl = get_sdl(host, None, &php_runtime::message::text(w), cache_wsdl)?;
             if service.uri.is_none() {
                 service.uri = Some(
                     sdl.target_ns
@@ -557,7 +557,7 @@ fn soap_server_fault_ex(
 
 fn zlib_output_compression(host: &mut dyn SoapHost) -> bool {
     host.ini_get("zlib.output_compression").is_some_and(|v| {
-        let s = String::from_utf8_lossy(&v).to_ascii_lowercase();
+        let s = php_runtime::message::text(&v).to_ascii_lowercase();
         !(s.is_empty() || s == "0" || s == "off" || s == "false" || s == "no")
     })
 }
@@ -683,7 +683,7 @@ fn server_exception(
         let fault = add_soap_fault(
             host,
             this,
-            &FaultSpec::en("Server", &String::from_utf8_lossy(&msg)),
+            &FaultSpec::en("Server", &php_runtime::message::text(&msg)),
         )?;
         return soap_server_fault_ex(host, Some(service), function, &Value::Object(fault), None);
     }
@@ -837,7 +837,7 @@ fn handle_inner(host: &mut dyn SoapHost, this: &Obj, request: Option<&[u8]>) -> 
                     ErrorLevel::Warning,
                     &format!(
                         "SoapServer::handle(): Request is compressed with unknown compression '{}'",
-                        String::from_utf8_lossy(&enc)
+                        php_runtime::message::text(&enc)
                     ),
                 )?;
                 return Ok(());
@@ -962,7 +962,7 @@ fn dispatch(
         if service.functions_all {
             host.function_exists(name)
         } else {
-            let lc = String::from_utf8_lossy(name).to_ascii_lowercase();
+            let lc = php_runtime::message::text(name).to_ascii_lowercase();
             service.functions.as_ref().and_then(|f| f.get(&lc).cloned())
         }
     };
@@ -1033,7 +1033,7 @@ fn dispatch(
             Ok(MethodCall::NotCallable(reason)) => Err(RuntimeError::Error(format!(
                 "Cannot call method {}::{}(): {reason}",
                 o.class_name().to_string_lossy(),
-                String::from_utf8_lossy(&fname)
+                php_runtime::message::text(&fname)
             ))),
             Err(e) => Err(e),
         }
@@ -1044,7 +1044,7 @@ fn dispatch(
                 .map(Option::unwrap_or_default),
             None => Err(RuntimeError::Error(format!(
                 "Call to undefined function {}()",
-                String::from_utf8_lossy(&fname)
+                php_runtime::message::text(&fname)
             ))),
         }
     };

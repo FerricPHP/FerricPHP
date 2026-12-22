@@ -39,6 +39,7 @@ pub mod dump;
 pub mod error;
 pub mod float;
 pub mod hint;
+pub mod message;
 pub mod numeric;
 pub mod ops;
 pub mod plain;

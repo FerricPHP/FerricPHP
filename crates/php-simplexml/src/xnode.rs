@@ -103,7 +103,7 @@ impl std::fmt::Debug for XNode {
                 "name",
                 &self
                     .name()
-                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                    .map(|n| php_runtime::message::text(&n).into_owned()),
             )
             .finish_non_exhaustive()
     }

@@ -211,7 +211,7 @@ impl DeclMeta {
             return self.err(
                 format!(
                     "Cannot redeclare constant '{}'",
-                    String::from_utf8_lossy(unqualified)
+                    php_runtime::message::text(unqualified)
                 ),
                 line,
             );
@@ -224,7 +224,7 @@ impl DeclMeta {
             return self.err(
                 format!(
                     "Cannot declare const {} because the name is already in use",
-                    String::from_utf8_lossy(full)
+                    php_runtime::message::text(full)
                 ),
                 line,
             );
@@ -254,7 +254,7 @@ impl DeclMeta {
                             2,
                             format!(
                                 "The use statement with non-compound name '{}' has no effect",
-                                String::from_utf8_lossy(full)
+                                php_runtime::message::text(full)
                             ),
                             line,
                         ));
@@ -274,9 +274,9 @@ impl DeclMeta {
                     return self.err(
                         format!(
                             "Cannot use {} as {} because '{}' is a special class name",
-                            String::from_utf8_lossy(full),
-                            String::from_utf8_lossy(&short),
-                            String::from_utf8_lossy(&short)
+                            php_runtime::message::text(full),
+                            php_runtime::message::text(&short),
+                            php_runtime::message::text(&short)
                         ),
                         line,
                     );
@@ -286,7 +286,7 @@ impl DeclMeta {
                         8192,
                         format!(
                             "Using \"{}\" as a class name is deprecated",
-                            String::from_utf8_lossy(&short)
+                            php_runtime::message::text(&short)
                         ),
                         line,
                     ));
@@ -298,7 +298,7 @@ impl DeclMeta {
                         8192,
                         format!(
                             "Using \"{}\" as a function name is deprecated since 8.6",
-                            String::from_utf8_lossy(&short)
+                            php_runtime::message::text(&short)
                         ),
                         line,
                     ));
@@ -312,7 +312,7 @@ impl DeclMeta {
                         8192,
                         format!(
                             "Using \"{}\" as a constant name is deprecated since 8.6",
-                            String::from_utf8_lossy(&short)
+                            php_runtime::message::text(&short)
                         ),
                         line,
                     ));
@@ -347,8 +347,8 @@ impl DeclMeta {
             return self.err(
                 format!(
                     "Cannot use{type_str} {} as {} because the name is already in use",
-                    String::from_utf8_lossy(full),
-                    String::from_utf8_lossy(&short)
+                    php_runtime::message::text(full),
+                    php_runtime::message::text(&short)
                 ),
                 line,
             );

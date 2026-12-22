@@ -80,7 +80,7 @@ fn hard_limit_error(vm: &Vm, hard_limit: usize, tried: usize) -> ! {
     let e = php_memlimit::HardLimitExceeded { hard_limit, tried };
     let msg = format!(
         "{e} in {} on line {line}\n",
-        String::from_utf8_lossy(file.as_bytes())
+        php_runtime::message::text(file.as_bytes())
     );
     let _ = std::io::stderr().write_all(msg.as_bytes());
     // SAFETY: `_exit` terminates the process immediately; nothing relies on

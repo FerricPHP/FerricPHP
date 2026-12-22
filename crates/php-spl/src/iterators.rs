@@ -463,7 +463,7 @@ fn dual_construct(
             if let Some(w) = warnings.first() {
                 return Err(invalid_argument(format!(
                     "{func}(): {}",
-                    String::from_utf8_lossy(w)
+                    php_runtime::message::text(w)
                 )));
             }
             let compiled = match compiled {
@@ -471,7 +471,7 @@ fn dual_construct(
                 Err(e) => {
                     return Err(invalid_argument(format!(
                         "{func}(): {}",
-                        String::from_utf8_lossy(&e.message())
+                        php_runtime::message::text(&e.message())
                     )))
                 }
             };

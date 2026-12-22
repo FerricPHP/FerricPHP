@@ -61,7 +61,7 @@ impl HttpEnv for VmEnv {
         timeout: Option<Duration>,
         context: Option<&ContextRef>,
     ) -> Result<Stream, Option<Vec<u8>>> {
-        let address = String::from_utf8_lossy(transport).into_owned();
+        let address = php_runtime::message::text(transport).into_owned();
         let r = bridge::with_vm(|vm| {
             crate::net::xport_create(
                 vm,

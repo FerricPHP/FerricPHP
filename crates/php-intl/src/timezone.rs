@@ -848,7 +848,7 @@ pub fn process_timezone_argument(arg: TimeZoneArg<'_>) -> Result<TimeZone> {
                 let shown = s.split(|&b| b == 0).next().unwrap_or_default();
                 return Err(Error::IntlExceptionInFunction(format!(
                     "No such time zone: \"{}\"",
-                    String::from_utf8_lossy(shown)
+                    php_runtime::message::text(shown)
                 )));
             }
             Ok(tz)

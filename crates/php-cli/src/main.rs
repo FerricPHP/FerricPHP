@@ -1164,7 +1164,7 @@ fn execute_script(vm: &mut Vm, src: &[u8], path: &[u8]) -> i32 {
         if vm.included_set.insert(real.clone()) {
             vm.included.push(real);
         }
-        vm.include_file(&lossy(&full))
+        vm.include_file(&php_runtime::message::text(&full))
     };
     let mut r = extra(vm, "auto_prepend_file");
     if r.is_ok() {

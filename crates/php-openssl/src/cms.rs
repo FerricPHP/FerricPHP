@@ -29,7 +29,7 @@ impl Default for CipherAlgo<'_> {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

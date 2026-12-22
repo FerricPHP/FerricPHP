@@ -209,11 +209,11 @@ fn common_connect(vm: &mut Vm, a: &Args, is_real_connect: bool, in_ctor: bool) -
         if globals::with(|g| g.allow_persistent) {
             persistent = true;
             let s = |v: &Option<Vec<u8>>| {
-                String::from_utf8_lossy(v.as_deref().unwrap_or_default()).into_owned()
+                php_runtime::message::text(v.as_deref().unwrap_or_default()).into_owned()
             };
             let key = format!(
                 "mysqli_{}_{}{}{}{}{}",
-                String::from_utf8_lossy(&host_s),
+                php_runtime::message::text(&host_s),
                 s(&socket),
                 port,
                 s(&user),
@@ -283,10 +283,10 @@ fn common_connect(vm: &mut Vm, a: &Args, is_real_connect: bool, in_ctor: bool) -
     };
     let host_str = host
         .as_deref()
-        .map(|h| String::from_utf8_lossy(h).into_owned());
+        .map(|h| php_runtime::message::text(h).into_owned());
     let socket_str = socket
         .as_deref()
-        .map(|h| String::from_utf8_lossy(h).into_owned());
+        .map(|h| php_runtime::message::text(h).into_owned());
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let r = live(vm, || {
         conn.connect(

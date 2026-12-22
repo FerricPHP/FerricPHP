@@ -21,7 +21,7 @@ impl std::fmt::Debug for PersistentList {
         let mut keys: Vec<String> = self
             .entries
             .keys()
-            .map(|k| String::from_utf8_lossy(k).into_owned())
+            .map(|k| php_runtime::message::text(k).into_owned())
             .collect();
         keys.sort();
         f.debug_struct("PersistentList")

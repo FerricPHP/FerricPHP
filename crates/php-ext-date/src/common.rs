@@ -233,7 +233,7 @@ pub(crate) fn parsed_time_to_php(t: &Time, e: &Errors) -> Value {
 
 /// Lossy UTF-8 view of bytes for messages.
 pub(crate) fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// A string-keyed lookup in a PHP array.

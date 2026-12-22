@@ -273,7 +273,7 @@ fn verify_policy(
                 let Some(f) = fingerprint_hex(&peer, algo) else {
                     return Err(format!(
                         "Unknown digest algorithm {}",
-                        String::from_utf8_lossy(algo)
+                        php_runtime::message::text(algo)
                     ));
                 };
                 if !f.eq_ignore_ascii_case(h) {
@@ -326,7 +326,7 @@ fn verify_policy(
             return Err("Unable to locate peer certificate CN".into());
         };
         let raw = cn.data().as_slice();
-        let shown = String::from_utf8_lossy(raw).into_owned();
+        let shown = php_runtime::message::text(raw).into_owned();
         if raw.contains(&0) {
             return Err(format!("Peer certificate CN=`{shown}' is malformed"));
         }

@@ -286,7 +286,7 @@ pub(crate) fn headers_sent_error(h: &mut dyn SessionHost, level: ErrorLevel, msg
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// `PS(mod)->s_name` and `PS(save_path)` for messages.

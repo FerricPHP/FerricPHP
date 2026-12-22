@@ -66,7 +66,11 @@ fn get_debug_type(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 .map(|p| p.name.to_string_lossy())
                 .or_else(|| c.interfaces.first().map(|i| i.name.to_string_lossy()));
             return Some(str_value(
-                format!("{}@anonymous", parent.unwrap_or_else(|| "class".into())).into_bytes(),
+                php_runtime::message::bytes(&format!(
+                    "{}@anonymous",
+                    parent.unwrap_or_else(|| "class".into())
+                ))
+                .into_owned(),
             ));
         }
         _ => return None,

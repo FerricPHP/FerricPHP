@@ -23,7 +23,7 @@ use crate::sdl::*;
 use crate::xml::{Doc, NodeId, Ns};
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 fn env_ns(version: i64) -> (&'static str, &'static str) {

@@ -134,7 +134,7 @@ fn open_basedir(vm: &Vm) -> Option<Vec<u8>> {
 /// `php_check_open_basedir` with its warning.
 fn check_open_basedir(dirs: &[u8], path: &[u8]) -> bool {
     let resolve = |p: &[u8]| -> Vec<u8> {
-        let s = String::from_utf8_lossy(p).into_owned();
+        let s = php_runtime::message::text(p).into_owned();
         std::fs::canonicalize(&s).map_or_else(
             |_| php_openssl::util::expand_filepath(p).unwrap_or_else(|| p.to_vec()),
             |c| c.to_string_lossy().into_owned().into_bytes(),
@@ -160,8 +160,8 @@ fn check_open_basedir(dirs: &[u8], path: &[u8]) -> bool {
         Code::PermissionDenied,
         format!(
             "open_basedir restriction in effect. File({}) is not within the allowed path(s): ({})",
-            String::from_utf8_lossy(path),
-            String::from_utf8_lossy(dirs)
+            php_runtime::message::text(path),
+            php_runtime::message::text(dirs)
         ),
     );
     false
@@ -190,7 +190,7 @@ fn resolve_path(vm: &Vm, p: &str, option: &str) -> Option<String> {
             return None;
         }
     }
-    Some(String::from_utf8_lossy(&real).into_owned())
+    Some(php_runtime::message::text(&real).into_owned())
 }
 
 /// `php_openssl_load_stream_cafile`: reads `cafile` through the stream
@@ -249,7 +249,7 @@ fn enable_peer_verification(
         cafile = vm
             .ini_string("openssl.cafile")
             .filter(|v| !v.is_empty())
-            .map(|v| String::from_utf8_lossy(&v).into_owned());
+            .map(|v| php_runtime::message::text(&v).into_owned());
     } else if !is_client {
         let path = cafile.clone().unwrap_or_default();
         if let Ok(names) = X509Name::load_client_ca_file(&path) {
@@ -266,7 +266,7 @@ fn enable_peer_verification(
         capath = vm
             .ini_string("openssl.capath")
             .filter(|v| !v.is_empty())
-            .map(|v| String::from_utf8_lossy(&v).into_owned());
+            .map(|v| php_runtime::message::text(&v).into_owned());
     }
     if cafile.is_some() || capath.is_some() {
         let ok = b
@@ -712,7 +712,7 @@ fn fingerprint(peer: &X509Ref, algo: &str) -> Option<String> {
         return None;
     };
     let d = peer.digest(md).ok()?;
-    Some(String::from_utf8_lossy(&php_openssl::util::bin2hex(&d)).into_owned())
+    Some(php_runtime::message::text(&php_openssl::util::bin2hex(&d)).into_owned())
 }
 
 /// `php_openssl_x509_fingerprint_match`.
@@ -860,7 +860,7 @@ fn matches_common_name(peer: &X509Ref, name: &str) -> bool {
     };
     let raw = cn.data().as_slice();
     let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    let shown = String::from_utf8_lossy(&raw[..end]).into_owned();
+    let shown = php_runtime::message::text(&raw[..end]).into_owned();
     if end != raw.len() {
         warn(
             Code::AuthFailed,

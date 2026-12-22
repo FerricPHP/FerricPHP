@@ -559,7 +559,7 @@ fn downcast_aggregate(vm: &mut Vm, args: &mut Vec<Value>) -> VmResult<()> {
     }
     let callable = Value::Array(php_runtime::ZArray::from_values(vec![
         Value::Object(o),
-        Value::Str(ZStr::from(format!(
+        Value::Str(ZStr::from_message(&format!(
             "{}::getIterator",
             decl.name.to_string_lossy()
         ))),

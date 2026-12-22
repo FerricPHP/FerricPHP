@@ -239,7 +239,7 @@ pub fn determine_charset(
             func,
             format!(
                 "Charset \"{}\" is not supported, assuming UTF-8",
-                String::from_utf8_lossy(hint)
+                php_runtime::message::text(hint)
             ),
         ));
     }

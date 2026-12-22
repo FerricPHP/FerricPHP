@@ -1098,7 +1098,7 @@ fn unknown_class_message(name: &ZStr) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     format!(
         "must be a valid class name or null, \"{}\" given",
-        String::from_utf8_lossy(&b[..end])
+        php_runtime::message::text(&b[..end])
     )
 }
 

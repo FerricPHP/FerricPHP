@@ -132,7 +132,7 @@ pub fn register(protocol: &[u8], class: Rc<dyn UserWrapperClass>, flags: i64) ->
     if crate::wrapper::register_volatile(protocol, w) {
         return RegisterResult::Ok;
     }
-    let p = String::from_utf8_lossy(protocol);
+    let p = php_runtime::message::text(protocol);
     if crate::wrapper::find(protocol).is_some() {
         wrapper_warn(
             LABEL,
@@ -162,7 +162,7 @@ pub fn unregister(protocol: &[u8]) -> bool {
             StreamErrorCode::WrapperUnregistrationFailed,
             format!(
                 "Unable to unregister protocol {}://",
-                String::from_utf8_lossy(protocol)
+                php_runtime::message::text(protocol)
             ),
         );
         return false;
@@ -172,7 +172,7 @@ pub fn unregister(protocol: &[u8]) -> bool {
 
 /// `stream_wrapper_restore($protocol)`.
 pub fn restore(protocol: &[u8]) -> bool {
-    let p = String::from_utf8_lossy(protocol).into_owned();
+    let p = php_runtime::message::text(protocol).into_owned();
     let Some(global) = crate::wrapper::find_global(protocol) else {
         wrapper_warn(
             LABEL,

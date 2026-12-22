@@ -24,7 +24,7 @@ pub(crate) struct Buf(pub Vec<u8>);
 
 impl Buf {
     fn s(&mut self, s: &str) -> &mut Self {
-        self.0.extend_from_slice(s.as_bytes());
+        self.0.extend_from_slice(&crate::errors::undiag(s));
         self
     }
     fn b(&mut self, b: &[u8]) -> &mut Self {
@@ -343,7 +343,11 @@ fn resolve_args(args: &mut ast::ArgList, ns: &[u8]) {
 /// Parses a constant expression's source text.
 pub(crate) fn parse_const_expr(text: &str) -> Option<Expr> {
     let src = format!("<?php ({text});");
-    let prog = php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).ok()?;
+    let prog = php_parser::parse(
+        &crate::errors::undiag(&src),
+        &php_parser::ParseOptions::default(),
+    )
+    .ok()?;
     let st = prog.statements.into_iter().next()?;
     match st.kind {
         ast::StmtKind::Expr(e) => Some(strip_parens(e)),

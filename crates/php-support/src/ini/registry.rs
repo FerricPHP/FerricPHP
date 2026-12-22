@@ -1025,7 +1025,7 @@ impl IniRegistry {
                             level,
                             format!(
                                 "Invalid value \"{}\" for mail.cr_lf_mode. Must be one of: \"crlf\", \"lf\", \"mixed\", \"os\"",
-                                String::from_utf8_lossy(v)
+                                php_runtime::message::text(v)
                             ),
                         ));
                     }

@@ -553,6 +553,7 @@ dependencies = [
  "bzip2-sys",
  "libc",
  "php-memlimit",
+ "php-runtime",
  "php-streams",
 ]
 
@@ -707,6 +708,7 @@ dependencies = [
 name = "php-date"
 version = "0.1.0"
 dependencies = [
+ "php-runtime",
  "php-support",
 ]
 
@@ -719,6 +721,7 @@ dependencies = [
  "php-libxml",
  "php-memlimit",
  "php-parser",
+ "php-runtime",
  "php-support",
  "phpt-runner",
  "rustc-hash",
@@ -1174,6 +1177,7 @@ version = "0.1.0"
 dependencies = [
  "php-memlimit",
  "php-runtime",
+ "php-stdarr",
  "php-stdstr",
  "php-support",
  "php-vm",
@@ -1309,6 +1313,9 @@ dependencies = [
 [[package]]
 name = "php-fileinfo"
 version = "0.1.0"
+dependencies = [
+ "php-runtime",
+]
 
 [[package]]
 name = "php-filter"
@@ -1359,12 +1366,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "php-memlimit",
+ "php-runtime",
 ]
 
 [[package]]
 name = "php-intl"
 version = "0.1.0"
 dependencies = [
+ "php-runtime",
  "pkg-config",
 ]
 
@@ -1390,6 +1399,9 @@ version = "0.1.0"
 [[package]]
 name = "php-mbstring"
 version = "0.1.0"
+dependencies = [
+ "php-runtime",
+]
 
 [[package]]
 name = "php-memlimit"
@@ -1439,6 +1451,7 @@ dependencies = [
  "php-lexer",
  "php-mbstring",
  "php-memlimit",
+ "php-runtime",
  "rustc-hash",
 ]
 
@@ -1447,6 +1460,7 @@ name = "php-pcntl"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "php-runtime",
 ]
 
 [[package]]
@@ -1596,6 +1610,7 @@ name = "php-sockets"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "php-runtime",
 ]
 
 [[package]]
@@ -1649,6 +1664,9 @@ dependencies = [
 [[package]]
 name = "php-stdstr"
 version = "0.1.0"
+dependencies = [
+ "php-runtime",
+]
 
 [[package]]
 name = "php-streams"
@@ -1656,6 +1674,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "php-memlimit",
+ "php-runtime",
  "php-stdstr",
  "php-support",
  "php-uri",
@@ -1664,6 +1683,9 @@ dependencies = [
 [[package]]
 name = "php-support"
 version = "0.1.0"
+dependencies = [
+ "php-runtime",
+]
 
 [[package]]
 name = "php-sysv"
@@ -1759,6 +1781,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "php-libxml",
+ "php-runtime",
 ]
 
 [[package]]
@@ -1780,6 +1803,7 @@ dependencies = [
  "libc",
  "libz-sys",
  "php-memlimit",
+ "php-runtime",
  "php-streams",
 ]
 

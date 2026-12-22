@@ -1359,7 +1359,7 @@ fn observed_trace_as_string(vm: &mut Vm, o: &Obj) -> VmResult<Vec<u8>> {
 
 fn get_trace_as_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = trace_as_string(vm, &a.this_obj())?;
-    Ok(Value::Str(ZStr::from(s)))
+    Ok(Value::Str(ZStr::from_message(&s)))
 }
 
 /// `Exception::__toString`: the exception and its `previous` chain,

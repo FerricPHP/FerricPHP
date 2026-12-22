@@ -85,7 +85,7 @@ fn add_form_field(
             "TypeError",
             &format!(
                 "{fname}(): Nested arrays are not supported for key {}",
-                String::from_utf8_lossy(key)
+                php_runtime::message::text(key)
             ),
         ));
     }
@@ -94,7 +94,7 @@ fn add_form_field(
             let Some(name) = prop_string(vm, o, "name")? else {
                 vm.php_warning(&format!(
                     "Invalid filename for key {}",
-                    String::from_utf8_lossy(key)
+                    php_runtime::message::text(key)
                 ))?;
                 return Ok(Ok(()));
             };

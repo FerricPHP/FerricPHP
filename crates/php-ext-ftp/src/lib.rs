@@ -166,7 +166,7 @@ fn ctor(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 }
 
 fn connect(vm: &mut Vm, a: &Args, ssl: bool) -> VmResult<Value> {
-    let host = String::from_utf8_lossy(a.str(0).as_bytes()).into_owned();
+    let host = php_runtime::message::text(a.str(0).as_bytes()).into_owned();
     let port = int_or(a, 1, 21);
     let timeout = int_or(a, 2, php_ftp::DEFAULT_TIMEOUT);
     if timeout <= 0 {

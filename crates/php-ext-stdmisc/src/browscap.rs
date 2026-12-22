@@ -48,7 +48,7 @@ impl IniParserCallback for Loader {
 /// `browscap_read_file` (`ZEND_INI_SCANNER_RAW`); `None` when the file
 /// cannot be opened.
 fn read_file(vm: &mut Vm, file: &[u8]) -> VmResult<Option<Rc<Browscap>>> {
-    let name = String::from_utf8_lossy(file).into_owned();
+    let name = php_runtime::message::text(file).into_owned();
     let Ok(data) = std::fs::read(&name) else {
         vm.raise(
             E_CORE_WARNING,
@@ -68,7 +68,7 @@ fn read_file(vm: &mut Vm, file: &[u8]) -> VmResult<Option<Rc<Browscap>>> {
                 E_CORE_ERROR,
                 &format!(
                     "Invalid browscap ini file: 'Parent' value cannot be same as the section name: {} (in file {name})",
-                    String::from_utf8_lossy(&section)
+                    php_runtime::message::text(&section)
                 ),
             )?,
         }
@@ -147,7 +147,11 @@ fn get_browser(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     let o = vm.new_object(&class)?;
     for (k, v) in caps {
-        vm.set_property(&o, &String::from_utf8_lossy(&k), Value::Str(ZStr::from(v)))?;
+        vm.set_property(
+            &o,
+            &php_runtime::message::text(&k),
+            Value::Str(ZStr::from(v)),
+        )?;
     }
     Ok(Value::Object(o))
 }

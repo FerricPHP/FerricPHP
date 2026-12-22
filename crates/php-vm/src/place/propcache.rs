@@ -108,7 +108,7 @@ mod tests {
         vm.run_script(src.as_bytes(), "t.php");
         drop(vm);
         let out = sink.0.borrow().clone();
-        String::from_utf8_lossy(&out).into_owned()
+        php_runtime::message::text(&out).into_owned()
     }
 
     #[test]

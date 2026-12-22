@@ -53,7 +53,7 @@ fn parse_dimension(input: &[u8]) -> Option<(u32, Option<String>)> {
     });
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let value = value as u32;
-    let unit = (!unit.is_empty()).then(|| String::from_utf8_lossy(unit).into_owned());
+    let unit = (!unit.is_empty()).then(|| php_runtime::message::text(unit).into_owned());
     Some((value, unit))
 }
 

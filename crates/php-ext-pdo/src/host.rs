@@ -306,9 +306,10 @@ impl<'a> VmHost<'a> {
     }
 
     fn docref_impl(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
-        let r = self
-            .vm
-            .php_error_bytes(i64::from(level.bits()), message.as_bytes());
+        let r = self.vm.php_error_bytes(
+            i64::from(level.bits()),
+            &php_runtime::message::bytes(message),
+        );
         self.rt(r)
     }
 
@@ -659,7 +660,7 @@ impl PdoHost for VmHost<'_> {
     }
 
     fn cfg_get_string(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let n = String::from_utf8_lossy(name);
+        let n = php_runtime::message::text(name);
         self.vm.ini.config_value(&n).map(<[u8]>::to_vec)
     }
 

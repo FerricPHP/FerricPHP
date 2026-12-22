@@ -1069,7 +1069,7 @@ impl Interval {
             v.set(
                 "date_string",
                 Value::Str(
-                    String::from_utf8_lossy(self.date_string.as_deref().unwrap_or(b""))
+                    php_runtime::message::text(self.date_string.as_deref().unwrap_or(b""))
                         .into_owned(),
                 ),
             );
@@ -1507,7 +1507,7 @@ impl DatePeriod {
     /// the function-name prefix where PHP adds one.
     pub fn from_iso(isostr: &[u8], options: i64) -> Result<Self, String> {
         let r = parse_iso_interval(isostr);
-        let s = String::from_utf8_lossy(isostr.split(|&b| b == 0).next().unwrap_or_default());
+        let s = php_runtime::message::text(isostr.split(|&b| b == 0).next().unwrap_or_default());
         if !r.errors.errors.is_empty() {
             return Err(format!("Unknown or bad format ({s})"));
         }

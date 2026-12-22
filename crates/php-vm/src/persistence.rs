@@ -90,7 +90,7 @@ thread_local! {
 fn printable_class_name(name: &ZStr) -> String {
     let bytes = name.as_bytes();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    php_runtime::message::text(&bytes[..end]).into_owned()
 }
 
 /// Whether `existing` (a declared class) is the one `decl` declares: the
@@ -499,7 +499,7 @@ impl Vm {
             }
             Err(_) => Some(match self.last_error.take() {
                 Some(e) => (
-                    String::from_utf8_lossy(&e.message).into_owned(),
+                    php_runtime::message::text(&e.message).into_owned(),
                     e.file,
                     e.line,
                 ),

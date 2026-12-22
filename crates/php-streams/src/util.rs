@@ -53,7 +53,7 @@ pub fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Lossy display of bytes.
 pub fn lossy(s: &[u8]) -> String {
-    String::from_utf8_lossy(s).into_owned()
+    php_runtime::message::text(s).into_owned()
 }
 
 /// Grows `v` for `additional` more bytes like PHP's `erealloc()` under

@@ -18,8 +18,8 @@ fn program(vm: &Vm, file: &[u8]) -> Option<Rc<ast::Program>> {
     if let Some(p) = vm.parsed_sources.borrow().get(file).cloned() {
         return Some(p);
     }
-    let path = String::from_utf8_lossy(file).into_owned();
-    let p = std::fs::read(&path)
+    let path: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(file);
+    let p = std::fs::read(path)
         .ok()
         .and_then(|src| vm.parse_source(&src, false, true).ok().map(Rc::new));
     if let Some(p) = &p {

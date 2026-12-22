@@ -191,7 +191,7 @@ fn tz_offset(vm: &mut Vm, ts: i64) -> VmResult<(i64, bool)> {
         vec![Value::from("Z I"), Value::Int(ts)],
     )?;
     let s = vm.value_to_string(&r)?;
-    let s = String::from_utf8_lossy(s.as_bytes()).into_owned();
+    let s = php_runtime::message::text(s.as_bytes()).into_owned();
     let mut it = s.split(' ');
     let off = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     let dst = it.next() == Some("1");

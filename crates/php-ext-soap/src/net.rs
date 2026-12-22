@@ -32,7 +32,7 @@ impl SocketStream {
     /// size beyond `memory_limit` is the memory-limit fatal, not a huge
     /// allocation. Returns `false` when the line must not be handed on.
     fn sniff(&mut self, line: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(line);
+        let text = php_runtime::message::text(line);
         let t = text.trim();
         let announced = if t.starts_with("HTTP/") {
             self.in_headers = true;
@@ -353,7 +353,7 @@ pub(crate) fn http_get(vm: &mut Vm, url: &str, context: Option<&Value>) -> Optio
     let mut chunked = false;
     loop {
         let l = s.read_line()?;
-        let t = String::from_utf8_lossy(&l).trim().to_owned();
+        let t = php_runtime::message::text(&l).trim().to_owned();
         if t.is_empty() {
             break;
         }
@@ -378,7 +378,7 @@ fn read_body(s: &mut dyn HttpStream, chunked: bool, length: Option<usize>) -> Op
     if chunked {
         loop {
             let l = s.read_line()?;
-            let t = String::from_utf8_lossy(&l);
+            let t = php_runtime::message::text(&l);
             let size = usize::from_str_radix(t.trim().split(';').next()?.trim(), 16).ok()?;
             if size == 0 {
                 break;

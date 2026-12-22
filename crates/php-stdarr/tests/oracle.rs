@@ -147,7 +147,7 @@ fn field<'a>(t: &'a HashTable, k: &str) -> &'a Value {
 
 fn opt_str(v: &Value) -> Option<String> {
     match v.kind() {
-        Kind::Str(s) => Some(s.to_string_lossy()),
+        Kind::Str(s) => Some(String::from_utf8_lossy(s.as_bytes()).into_owned()),
         _ => None,
     }
 }
