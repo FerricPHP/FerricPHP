@@ -308,3 +308,46 @@ Object of class stdClass could not be converted to string
 "#
     );
 }
+
+/// `current()` and the like of an object work on its properties
+/// (`get_properties`), not on what `(array)` gives of an `ArrayObject`;
+/// and the directory functions take a resource or null.
+#[test]
+fn pointer_functions_of_objects_and_directory_handles() {
+    let code = r#"
+error_reporting(E_ALL & ~E_DEPRECATED);
+class P { public $a = 1; protected $b = 2; private $c = 3; }
+class AO extends ArrayObject { public $own = 'mine'; public $two = 2; }
+$dyn = new ArrayObject([1, 2]); $dyn->d = 'dynamic';
+foreach ([new ArrayObject([1, 2]), new ArrayIterator(['k' => 1]), new AO([7, 8]), $dyn, new ArrayObject(new P), new SplObjectStorage, new SplDoublyLinkedList, SplFixedArray::fromArray([5, 6]), new P, new DateTimeZone('UTC'), fn() => 1] as $o) {
+  $r = [];
+  foreach (['current', 'key', 'next', 'key', 'end', 'prev', 'reset'] as $f) $r[] = $f($o);
+  echo get_class($o), ' ', json_encode($r), "\n";
+}
+foreach (['rewinddir', 'readdir', 'closedir'] as $f) foreach (['x', 1, []] as $v) { try { $f($v); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+"#;
+    assert_eq!(
+        run(code),
+        r#"ArrayObject [false,null,false,null,false,false,false]
+ArrayIterator [false,null,false,null,false,false,false]
+AO ["mine","own",2,"two",2,"mine","mine"]
+ArrayObject ["dynamic","d",false,null,"dynamic",false,"dynamic"]
+ArrayObject [false,null,false,null,false,false,false]
+SplObjectStorage [false,null,false,null,false,false,false]
+SplDoublyLinkedList [false,null,false,null,false,false,false]
+SplFixedArray [false,null,false,null,false,false,false]
+P [1,"a",2,"\u0000*\u0000b",3,2,1]
+DateTimeZone [false,null,false,null,false,false,false]
+Closure [false,null,false,null,false,false,false]
+rewinddir(): Argument #1 ($dir_handle) must be of type resource or null, string given
+rewinddir(): Argument #1 ($dir_handle) must be of type resource or null, int given
+rewinddir(): Argument #1 ($dir_handle) must be of type resource or null, array given
+readdir(): Argument #1 ($dir_handle) must be of type resource or null, string given
+readdir(): Argument #1 ($dir_handle) must be of type resource or null, int given
+readdir(): Argument #1 ($dir_handle) must be of type resource or null, array given
+closedir(): Argument #1 ($dir_handle) must be of type resource or null, string given
+closedir(): Argument #1 ($dir_handle) must be of type resource or null, int given
+closedir(): Argument #1 ($dir_handle) must be of type resource or null, array given
+"#
+    );
+}
