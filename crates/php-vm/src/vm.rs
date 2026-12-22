@@ -4953,6 +4953,9 @@ pub struct Vm {
     pub output_handler_hooks: HashMap<ZStr, crate::ext::OutputHandlerHookFn>,
     /// `include` opener hook.
     pub include_opener: Option<crate::ext::IncludeOpenerFn>,
+    /// Whether every opener was installed with
+    /// [`Vm::set_url_include_opener`].
+    pub(crate) url_openers_only: bool,
     /// The include the opener hook is running (frame depth, kind, name):
     /// `php_verror` names `kind()` while the opline is on
     /// `ZEND_INCLUDE_OR_EVAL` and no function runs above it.

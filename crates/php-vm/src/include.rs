@@ -124,6 +124,24 @@ pub type PrecompiledHookFn = fn(&mut Vm, &ZStr) -> VmResult<Option<Rc<CompiledUn
 /// script's full path when found without counting a hit.
 pub type PrecompiledResolveHookFn = fn(&mut Vm, &ZStr) -> Option<ZStr>;
 
+/// What a script cache's [`QuickIncludeHookFn`] answers.
+#[derive(Debug)]
+pub enum QuickInclude {
+    /// Not answered, and nothing changed: the include takes the usual way.
+    No,
+    /// An `_once` of a file included before.
+    Included,
+    /// The cached unit, counted as a hit, installed, and its path among the
+    /// included files.
+    Unit(Rc<CompiledUnit>),
+}
+
+/// The usual include of a file a script cache holds, asked before anything
+/// else is (the openers, the source filter, the resolver): its name is the
+/// path the file was cached under and nothing about it is unusual. The flag
+/// tells an `_once`.
+pub type QuickIncludeHookFn = fn(&mut Vm, &ZStr, bool) -> QuickInclude;
+
 /// `tsrm_realpath()` as the stream layer implements it, with
 /// `CWDG(realpath_cache)`: the real path of an existing file, `None` when
 /// it cannot be resolved.
@@ -139,6 +157,7 @@ thread_local! {
     static COMPILE_HOOK: std::cell::Cell<Option<CompileHookFn>> = const { std::cell::Cell::new(None) };
     static PRECOMPILED_HOOK: std::cell::Cell<Option<PrecompiledHookFn>> = const { std::cell::Cell::new(None) };
     static PRECOMPILED_RESOLVE_HOOK: std::cell::Cell<Option<PrecompiledResolveHookFn>> = const { std::cell::Cell::new(None) };
+    static QUICK_INCLUDE_HOOK: std::cell::Cell<Option<QuickIncludeHookFn>> = const { std::cell::Cell::new(None) };
     static REALPATH_HOOK: std::cell::Cell<Option<IncludeRealpathFn>> = const { std::cell::Cell::new(None) };
     /// Set while compiling a file opened through a stream wrapper other
     /// than `file://` and `phar://`: such source bypasses the compile hook
@@ -351,6 +370,27 @@ impl Vm {
     /// table (`persistent_zend_resolve_path`).
     pub fn set_precompiled_resolve_hook(f: PrecompiledResolveHookFn) {
         PRECOMPILED_RESOLVE_HOOK.with(|h| h.set(Some(f)));
+    }
+
+    /// Installs the hook that answers the usual include of a cached file
+    /// in one step ([`QuickIncludeHookFn`]).
+    pub fn set_quick_include_hook(f: QuickIncludeHookFn) {
+        QUICK_INCLUDE_HOOK.with(|h| h.set(Some(f)));
+    }
+
+    /// Whether `path` is one of the included files.
+    #[must_use]
+    pub fn is_included(&self, path: &ZStr) -> bool {
+        self.included_set.contains(path)
+    }
+
+    /// Adds `path` to the included files; `false` when it was one already.
+    pub fn note_included(&mut self, path: &ZStr) -> bool {
+        let new = self.included_set.insert(path.clone());
+        if new {
+            self.included.push(path.clone());
+        }
+        new
     }
 
     /// `zend_optimizer_register_pass`: `pass` runs after opcache's
@@ -3161,7 +3201,9 @@ impl Vm {
 
     /// Whether the source filter may rewrite what is read from `path`; a
     /// script cache must then not serve it.
-    fn source_filter_may_rewrite(&self, path: &ZStr) -> bool {
+    /// Whether the source filter may rewrite what is read of `path`.
+    #[must_use]
+    pub fn source_filter_may_rewrite(&self, path: &ZStr) -> bool {
         self.source_filter.is_some() && self.source_filter_probe.is_none_or(|probe| probe(path))
     }
 
@@ -3214,8 +3256,6 @@ impl Vm {
         None
     }
 
-    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
-    #[allow(clippy::too_many_lines)]
     /// The value of an include that runs nothing (an `_once` already
     /// included, a failure): the including frame's temporary `dst`, or, for
     /// an include a function on C's ops makes, the value it returns
@@ -3228,8 +3268,62 @@ impl Vm {
         }
     }
 
+    /// Whether the code running now is of a file with an absolute path (not
+    /// one in a phar, whose includes look there first).
+    fn plain_file_runs(&self) -> bool {
+        let ex = self.current_execute_data;
+        // SAFETY: the frame of the running op, on C's ops.
+        unsafe {
+            !ex.is_null()
+                && crate::zend_execute::is_user_code((*ex).func)
+                && (*(*ex).func.cast::<crate::zend_execute::OpArray>())
+                    .filename
+                    .as_bytes()
+                    .first()
+                    == Some(&b'/')
+        }
+    }
+
+    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
     pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
-        let s = self.to_zstr(&v)?;
+        // The usual include, of a file the script cache holds: every class
+        // of an application comes this way.
+        if kind != IncludeKind::Eval && self.url_openers_only && self.plain_file_runs() {
+            if let (Some(hook), Some(s)) =
+                (QUICK_INCLUDE_HOOK.with(std::cell::Cell::get), v.as_str())
+            {
+                let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
+                match hook(self, s, once) {
+                    QuickInclude::No => {}
+                    QuickInclude::Included => {
+                        self.include_result(dst, Value::Bool(true));
+                        return Ok(false);
+                    }
+                    QuickInclude::Unit(unit) => {
+                        self.declare_hoisted(&unit)?;
+                        // (The hook cleared the unit, which notes that it
+                        // ran in this request: `main_code_to_run`.)
+                        let code = &unit.main.code;
+                        if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
+                            self.zend_include_ctx = None;
+                            self.zend_include_code = Some(code.clone());
+                        } else {
+                            let name = Some(include_name(kind));
+                            self.push_include_frame(&unit, FrameKind::Include, dst, name);
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        self.op_include_full(kind, &v, dst)
+    }
+
+    /// [`Vm::op_include`] with every case.
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)]
+    fn op_include_full(&mut self, kind: IncludeKind, v: &Value, dst: u32) -> VmResult<bool> {
+        let s = self.to_zstr(v)?;
         if kind == IncludeKind::Eval {
             let (file, line) = self.current_location();
             let fname = ZStr::from(format!(
@@ -3264,13 +3358,7 @@ impl Vm {
             self.push_include_frame(&unit, FrameKind::Eval, dst, None);
             return Ok(true);
         }
-        let kind_name = match kind {
-            IncludeKind::Include => "include",
-            IncludeKind::IncludeOnce => "include_once",
-            IncludeKind::Require => "require",
-            IncludeKind::RequireOnce => "require_once",
-            IncludeKind::Eval => "eval",
-        };
+        let kind_name = include_name(kind);
         let name = s.as_bytes();
         // (`contains` reads words, `position` bytes: ~400 instructions for
         // the path of a class file.)
@@ -4191,6 +4279,16 @@ fn opened_path(path: &std::path::Path) -> std::path::PathBuf {
 /// `zend_include_or_eval` / `zend_eval_stringl` destroys after executing an
 /// included file or `eval()`'d string; keeping every such unit made each
 /// `eval()` call retain its op array for the rest of the request.
+fn include_name(kind: IncludeKind) -> &'static str {
+    match kind {
+        IncludeKind::Include => "include",
+        IncludeKind::IncludeOnce => "include_once",
+        IncludeKind::Require => "require",
+        IncludeKind::RequireOnce => "require_once",
+        IncludeKind::Eval => "eval",
+    }
+}
+
 fn declares_anything(unit: &CompiledUnit) -> bool {
     !unit.hoisted_functions.is_empty()
         || !unit.hoisted_classes.is_empty()
@@ -4280,8 +4378,6 @@ impl CompiledUnit {
     /// next request's clear empties what it filled.
     pub fn clear_runtime_caches(&self) {
         let keep = !self.note_seen();
-        // One version bump stands for every code's (`Code::clear_caches`).
-        crate::func::bump_func_table_version();
         let lens = (
             self.decls.functions.borrow().len(),
             self.decls.classes.borrow().len(),

@@ -1034,6 +1034,13 @@ impl Vm {
         fn names_ci<'a>(mut names: impl Iterator<Item = &'a ZStr>, n: &ZStr) -> bool {
             names.any(|o| o.as_bytes().eq_ignore_ascii_case(n.as_bytes()))
         }
+        // A class of its own, as most are: nothing to compare with.
+        if decl.parent.is_none()
+            && decl.interfaces.is_empty()
+            && decl.props.iter().all(|p| p.hooks.is_none())
+        {
+            return false;
+        }
         let own = decl.lc_name.as_bytes();
         if self.has_unresolved_constant_variance(decl, own) {
             return true;

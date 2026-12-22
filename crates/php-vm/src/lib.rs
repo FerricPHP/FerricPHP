@@ -406,6 +406,7 @@ impl Vm {
             output_handler_conflicts: std::collections::HashMap::new(),
             output_handler_hooks: std::collections::HashMap::new(),
             include_opener: None,
+            url_openers_only: true,
             including: None,
             trampoline_entry: None,
             checked_callable: None,

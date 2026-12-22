@@ -1498,6 +1498,16 @@ impl Vm {
     /// Installs the include opener (stream wrappers for `include`).
     pub fn set_include_opener(&mut self, f: IncludeOpenerFn) {
         self.include_opener = Some(f);
+        self.url_openers_only = false;
+    }
+
+    /// [`Vm::set_include_opener`] for an opener that leaves the absolute
+    /// path of a file alone, unless a phar runs, the include path names a
+    /// wrapper or the request replaced one
+    /// (`php_streams::wrapper::has_volatile`): a script cache then answers
+    /// without asking it ([`crate::include::QuickIncludeHookFn`]).
+    pub fn set_url_include_opener(&mut self, f: IncludeOpenerFn) {
+        self.include_opener = Some(f);
     }
 
     /// Installs a source filter run before compiling scripts.

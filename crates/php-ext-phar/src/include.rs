@@ -41,7 +41,7 @@ pub fn install(vm: &mut Vm) {
     PREV_OPENER.with(|c| c.set(vm.include_opener));
     PREV_FILTER.with(|c| c.set(vm.source_filter));
     PREV_PROBE.with(|c| c.set(vm.source_filter_probe));
-    vm.set_include_opener(opener);
+    vm.set_url_include_opener(opener);
     vm.set_source_filter(filter);
     vm.set_source_filter_probe(filter_probe);
 }

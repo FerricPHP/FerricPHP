@@ -22,7 +22,7 @@ use php_runtime::{Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::compiler::CompiledUnit;
 use php_vm::ext::{Args, Extension, InfoItem, ModuleBuilder, Throw, VmResult};
-use php_vm::include::CompileOutcome;
+use php_vm::include::{CompileOutcome, QuickInclude};
 use php_vm::Vm;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -78,6 +78,23 @@ impl std::hash::Hasher for IdHasher {
     }
 }
 
+/// A compiled unit this thread keeps.
+struct LocalUnit {
+    unit: Rc<CompiledUnit>,
+    /// Whether a source filter leaves the file alone (`Some(true)`), once
+    /// asked: it goes by the path.
+    unfiltered: Cell<Option<bool>>,
+}
+
+impl LocalUnit {
+    fn new(unit: &Rc<CompiledUnit>) -> Self {
+        LocalUnit {
+            unit: unit.clone(),
+            unfiltered: Cell::new(None),
+        }
+    }
+}
+
 /// Per-thread / per-request opcache state (`zend_accel_globals`).
 #[derive(Default)]
 struct ThreadGlobals {
@@ -95,7 +112,7 @@ struct ThreadGlobals {
     pcre_reseted: bool,
     /// Process/thread-local compiled units keyed by `SharedScript::id`
     /// (until O6 moves compiled bytecode into SHM).
-    local_units: HashMap<u64, Rc<CompiledUnit>, std::hash::BuildHasherDefault<IdHasher>>,
+    local_units: HashMap<u64, LocalUnit, std::hash::BuildHasherDefault<IdHasher>>,
     /// Preload statistics (until O7 moves preload into SHM).
     preload_stats: Option<PreloadStats>,
     /// Accounting-only JIT buffer (until O8 moves JIT into SHM).
@@ -319,6 +336,7 @@ impl Extension for Opcache {
         Vm::set_compile_hook(opcache_compile_hook);
         Vm::set_precompiled_hook(opcache_precompiled_hook);
         Vm::set_precompiled_resolve_hook(opcache_resolve_hook);
+        Vm::set_quick_include_hook(opcache_quick_include);
     }
 }
 
@@ -1495,6 +1513,9 @@ fn sync_preload_stats() {
 /// `IniRegistry::generation`.
 struct Directives {
     generation: u64,
+    /// Whether [`opcache_quick_include`] may answer: the segment serves
+    /// the includes, by the names they have, without a word.
+    quick: bool,
     enable: bool,
     for_sapi: bool,
     revalidate_path: bool,
@@ -1515,6 +1536,12 @@ impl Directives {
     fn read(vm: &Vm) -> Directives {
         Directives {
             generation: vm.ini.generation(),
+            quick: vm.ini_bool("opcache.enable")
+                && enabled_for_sapi(vm)
+                && !vm.ini_bool("opcache.revalidate_path")
+                && !vm.ini_bool("opcache.file_cache_only")
+                && !vm.ini_bool("opcache.record_warnings")
+                && !vm.include_path_wrapped(),
             enable: vm.ini_bool("opcache.enable"),
             for_sapi: enabled_for_sapi(vm),
             revalidate_path: vm.ini_bool("opcache.revalidate_path"),
@@ -1533,9 +1560,6 @@ impl Directives {
     }
 
     fn current(vm: &Vm) -> Rc<Directives> {
-        thread_local! {
-            static DIRECTIVES: RefCell<Option<Rc<Directives>>> = const { RefCell::new(None) };
-        }
         let generation = vm.ini.generation();
         DIRECTIVES.with(|d| {
             let mut d = d.borrow_mut();
@@ -1549,6 +1573,85 @@ impl Directives {
             }
         })
     }
+}
+
+thread_local! {
+    /// [`Directives::current`]'s.
+    static DIRECTIVES: RefCell<Option<Rc<Directives>>> = const { RefCell::new(None) };
+}
+
+/// The usual include of a cached file ([`php_vm::include::QuickIncludeHookFn`]):
+/// what `opcache_resolve_hook` and `opcache_precompiled_hook` answer for a
+/// script this thread has the unit of, asked for by its own path or another
+/// absolute name it was found by before (`vendor/composer/../a.php`), whose
+/// timestamp is still good. Anything else is left to them, with nothing
+/// changed.
+fn opcache_quick_include(vm: &mut Vm, filename: &ZStr, once: bool) -> QuickInclude {
+    let generation = vm.ini.generation();
+    let Some((validate, freq)) = DIRECTIVES.with(|d| {
+        d.borrow()
+            .as_ref()
+            .filter(|d| d.quick && d.generation == generation)
+            .map(|d| (d.validate_timestamps, d.revalidate_freq))
+    }) else {
+        return QuickInclude::No;
+    };
+    // (Another name is a wrapper's, or looked for in the include path.)
+    if filename.as_bytes().first() != Some(&b'/') {
+        return QuickInclude::No;
+    }
+    // (`file` may have another wrapper, which then opens the file.)
+    if FILE_CACHE_ONLY.load(Ordering::Acquire) || php_streams::wrapper::has_volatile() {
+        return QuickInclude::No;
+    }
+    let Some(shm) = SHM.get().filter(|shm| !shm.restart_in_progress()) else {
+        return QuickInclude::No;
+    };
+    let name = filename.as_bytes();
+    let found = ZCG.with(|g| {
+        let g = g.borrow();
+        if !g.accelerator_enabled || !g.counted || g.pending_key.is_some() {
+            return None;
+        }
+        let script = shm.find_hashed(name, filename.hash_value(), g.root_hash)?;
+        let local = g.local_units.get(&script.id)?;
+        let path = &local.unit.main.code.filename;
+        if script.corrupted() || script.path() != path.as_bytes() {
+            return None;
+        }
+        let unfiltered = local.unfiltered.get().unwrap_or_else(|| {
+            let is = !vm.source_filter_may_rewrite(path);
+            local.unfiltered.set(Some(is));
+            is
+        });
+        // (The number of its first anonymous class may be another now.)
+        if !unfiltered || local.unit.anon_end != local.unit.meta.anon_base {
+            return None;
+        }
+        // An `_once` of a file included before does not look at it.
+        let seen = once && vm.is_included(path);
+        if validate && !seen {
+            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(script.path()));
+            // (A changed file is discarded there.)
+            if !validate_timestamp_and_record(script, path, g.request_time, freq) {
+                return None;
+            }
+        }
+        Some((script, local.unit.clone(), g.request_time))
+    });
+    let Some((script, unit, request_time)) = found else {
+        return QuickInclude::No;
+    };
+    let path = &unit.main.code.filename;
+    if !vm.note_included(path) && once {
+        return QuickInclude::Included;
+    }
+    unit.clear_runtime_caches();
+    let installed = vm.install_cached_unit(&unit, path);
+    debug_assert!(installed, "a unit without anonymous classes");
+    shm.count_hit();
+    script.record_hit(request_time);
+    QuickInclude::Unit(unit)
 }
 
 /// Whether `path` is a stream path (`scheme://`), and whether opcache can
@@ -1888,8 +1991,12 @@ fn lookup_shm_or_file_cache(
 
                         if valid {
                             let script_path = shared_path(script, filename);
-                            let local =
-                                ZCG.with(|g| g.borrow().local_units.get(&script.id).cloned());
+                            let local = ZCG.with(|g| {
+                                g.borrow()
+                                    .local_units
+                                    .get(&script.id)
+                                    .map(|l| l.unit.clone())
+                            });
                             if let Some(unit) = local {
                                 unit.clear_runtime_caches();
                                 if vm.install_cached_unit(&unit, &script_path) {
@@ -1909,7 +2016,9 @@ fn lookup_shm_or_file_cache(
                             if let Some(unit) = unit_from_shm_payload(vm, script) {
                                 if vm.install_cached_unit(&unit, &script_path) {
                                     ZCG.with(|g| {
-                                        g.borrow_mut().local_units.insert(script.id, unit.clone());
+                                        g.borrow_mut()
+                                            .local_units
+                                            .insert(script.id, LocalUnit::new(&unit));
                                     });
                                     shm.count_hit();
                                     script.record_hit(request_time);
@@ -1996,7 +2105,9 @@ fn lookup_shm_or_file_cache(
                                     shm.set_payload(s, &payload);
                                 }
                                 ZCG.with(|g| {
-                                    g.borrow_mut().local_units.insert(s.id, unit.clone());
+                                    g.borrow_mut()
+                                        .local_units
+                                        .insert(s.id, LocalUnit::new(&unit));
                                 });
                             }
                         }
@@ -2075,7 +2186,7 @@ fn opcache_compile_hook(
             vm.call_registered_optimizer_passes();
             vm.compile_zend_ops_for_cache(unit, &src, filename);
             ZCG.with(|g| {
-                g.borrow_mut().local_units.insert(id, unit.clone());
+                g.borrow_mut().local_units.insert(id, LocalUnit::new(&unit));
             });
         }
         return Ok(res);
@@ -2137,7 +2248,7 @@ fn opcache_compile_hook(
                 vm.call_registered_optimizer_passes();
                 vm.compile_zend_ops_for_cache(unit, &src, filename);
                 ZCG.with(|g| {
-                    g.borrow_mut().local_units.insert(id, unit.clone());
+                    g.borrow_mut().local_units.insert(id, LocalUnit::new(&unit));
                 });
             }
             return Ok(res);
@@ -2285,7 +2396,9 @@ fn opcache_compile_hook(
                         store_shm_payload(vm, shm, s, unit);
                     }
                     ZCG.with(|g| {
-                        g.borrow_mut().local_units.insert(s.id, unit.clone());
+                        g.borrow_mut()
+                            .local_units
+                            .insert(s.id, LocalUnit::new(&unit));
                     });
                 }
             }
@@ -2520,7 +2633,12 @@ fn opcache_cached_include(vm: &mut Vm, name: &[u8]) -> VmResult<Option<(ZStr, Rc
         return Ok(None);
     }
     let filename = ZStr::from(script.path());
-    let local = ZCG.with(|g| g.borrow().local_units.get(&script.id).cloned());
+    let local = ZCG.with(|g| {
+        g.borrow()
+            .local_units
+            .get(&script.id)
+            .map(|l| l.unit.clone())
+    });
     let unit = if let Some(unit) = local {
         unit.clear_runtime_caches();
         unit
@@ -2528,7 +2646,11 @@ fn opcache_cached_include(vm: &mut Vm, name: &[u8]) -> VmResult<Option<(ZStr, Rc
         let Some(unit) = unit_from_shm_payload(vm, script) else {
             return Ok(None);
         };
-        ZCG.with(|g| g.borrow_mut().local_units.insert(script.id, unit.clone()));
+        ZCG.with(|g| {
+            g.borrow_mut()
+                .local_units
+                .insert(script.id, LocalUnit::new(&unit))
+        });
         unit
     };
     if !vm.install_cached_unit(&unit, &filename) {
