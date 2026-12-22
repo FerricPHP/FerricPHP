@@ -20489,6 +20489,28 @@ unsafe fn zend_separate_handler(_vm: &mut Vm, ex: *mut ExecuteData, opline: *con
     }
 }
 
+/// `ZEND_JMP_FL_MISS` (`zend_jmp_fl_result`): the namespaced function
+/// exists.
+const JMP_FL_MISS: usize = 1;
+/// `ZEND_JMP_FL_HIT`: it does not.
+const JMP_FL_HIT: usize = 2;
+
+/// The cache slot of a `ZEND_JMP_FRAMELESS`.
+///
+/// # Safety
+/// `ex` is the running frame and `opline` its `ZEND_JMP_FRAMELESS`.
+#[inline(always)]
+unsafe fn jmp_frameless_slot(ex: *mut ExecuteData, opline: *const ZendOp) -> *mut usize {
+    // SAFETY: the op's slot in the frame's run-time cache.
+    unsafe {
+        (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add((*opline).extended_value as usize)
+            .cast::<usize>()
+    }
+}
+
 /// `ZEND_JMP_FRAMELESS`: whether the namespaced function (the lower-case
 /// name in `op1`) exists, looked up once and kept in the cache slot
 /// (`ZEND_JMP_FL_MISS`, `ZEND_JMP_FL_HIT`): missing, a jump to the global
@@ -20499,23 +20521,16 @@ unsafe fn zend_jmp_frameless_handler(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // `zend_jmp_fl_result`.
-    const MISS: usize = 1;
-    const HIT: usize = 2;
     // SAFETY: the op's literal, cache slot and jump target.
     unsafe {
-        let slot = (*ex)
-            .run_time_cache
-            .cast::<u8>()
-            .add((*opline).extended_value as usize)
-            .cast::<usize>();
+        let slot = jmp_frameless_slot(ex, opline);
         if *slot == 0 {
             let found = (*rt_constant(opline, (*opline).op1))
                 .as_str()
                 .is_some_and(|name| vm.functions.get(name.as_bytes()).is_some());
-            *slot = if found { MISS } else { HIT };
+            *slot = if found { JMP_FL_MISS } else { JMP_FL_HIT };
         }
-        if *slot == HIT {
+        if *slot == JMP_FL_HIT {
             return Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2)));
         }
         next(opline)
@@ -22201,8 +22216,24 @@ impl<const TYPE: u8> OpBody for FetchStaticPropAddr<TYPE> {
         unsafe { zend_fetch_static_prop_addr_handler::<TYPE>(vm, ex, opline) }
     }
 }
+/// `ZEND_JMP_FRAMELESS` once the function was looked up; the first time is
+/// [`JmpFramelessLookup`]'s.
 struct JmpFrameless;
 impl OpBody for JmpFrameless {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's cache slot and jump target.
+        unsafe {
+            match *jmp_frameless_slot(ex, opline) {
+                JMP_FL_HIT => Ok(Flow::Jump(op_jmp_addr(opline, (*opline).op2))),
+                JMP_FL_MISS => next(opline),
+                _ => Ok(Flow::Tail(tc_cold::<JmpFramelessLookup> as Handler)),
+            }
+        }
+    }
+}
+struct JmpFramelessLookup;
+impl OpBody for JmpFramelessLookup {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -25272,8 +25303,36 @@ impl<const T1: u8, const STR: bool> OpBody for Switch<T1, STR> {
         unsafe { zend_switch_handler::<T1, STR>(vm, ex, opline) }
     }
 }
+/// `ZEND_VERIFY_RETURN_TYPE` of a slot: the types the mask tells and an
+/// object of a class the type took before are done here, with no frame
+/// kept for the rest.
 struct VerifyReturnType<const T1: u8>;
 impl<const T1: u8> OpBody for VerifyReturnType<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe {
+            if T1 == IS_CONST || T1 == IS_UNUSED {
+                return zend_verify_return_type_handler::<T1>(vm, ex, opline);
+            }
+            let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+            let v = ex_var(ex, (*opline).op1);
+            if oa.return_mask >> (*v).ty() & 1 != 0 {
+                return next(opline);
+            }
+            if (*v).is_object() {
+                if let Some(ty) = oa.return_type.as_ref() {
+                    if ty.took_object(&*v) {
+                        return next(opline);
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<VerifyReturnTypeFull<T1>> as Handler))
+        }
+    }
+}
+struct VerifyReturnTypeFull<const T1: u8>;
+impl<const T1: u8> OpBody for VerifyReturnTypeFull<T1> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.

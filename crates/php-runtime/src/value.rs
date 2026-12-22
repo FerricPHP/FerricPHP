@@ -2658,6 +2658,19 @@ unsafe fn free_weak_block(head: *mut ObjHead) {
     unsafe { alloc::dealloc(head.cast(), block_layout(head)) }
 }
 
+impl ObjWeak {
+    /// Gives the count of a handle back that is not the last one of its
+    /// block (another weak one, or the object's own while it lives), with
+    /// no test for the block's release. The caller forgets the handle.
+    #[inline]
+    pub fn release_not_last(&self) {
+        // SAFETY: the block lives while a weak handle does.
+        let w = unsafe { &(*self.0.as_ptr()).weak };
+        debug_assert!(w.get() > 1);
+        w.set(w.get() - 1);
+    }
+}
+
 impl Drop for ObjWeak {
     #[inline]
     fn drop(&mut self) {

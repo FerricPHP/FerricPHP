@@ -143,6 +143,12 @@ impl Positions {
         if top != NO_POS {
             return top;
         }
+        self.alloc_below()
+    }
+
+    /// [`Positions::alloc`] with no top.
+    #[inline]
+    fn alloc_below(&mut self) -> u32 {
         if let Some(p) = self.free.pop() {
             p
         } else {
@@ -704,6 +710,13 @@ pub fn take_deferred() -> usize {
     })
 }
 
+/// How many roots [`take_deferred`] would report, without taking them.
+#[inline]
+#[must_use]
+pub fn deferred() -> usize {
+    HOT.with(|h| h.deferred.get())
+}
+
 /// Called by `PhpRef::drop` (and the inline value release) when a handle
 /// is released, others remain, and the reference is not buffered and
 /// holds an array or object (only those can close a cycle,
@@ -807,9 +820,20 @@ fn alloc_position_slow() -> u32 {
 #[inline]
 pub fn release_position(p: u32) {
     let below = HOT.with(|h| h.pos_top.replace(p));
-    if below != NO_POS {
-        release_position_slow(below);
+    if below == NO_POS {
+        return;
     }
+    let b = HOT.with(|h| h.buffers.get());
+    if !b.is_null() {
+        // SAFETY: as in `alloc_ready_position`.
+        let free = unsafe { &mut (*b).pos.free };
+        if free.len() < free.capacity() {
+            free.push(below);
+            return;
+        }
+    }
+    // (In the last place: the common path saves no register for it.)
+    release_position_slow(below);
 }
 
 /// [`release_position`] of the position below the new top.
@@ -817,6 +841,33 @@ pub fn release_position(p: u32) {
 #[inline(never)]
 fn release_position_slow(below: u32) {
     with_buffers(|b| push_persistent(&mut b.pos.free, below));
+}
+
+/// Whether [`alloc_ready_position`] has the positions at hand: this
+/// thread's buffers were used before, and are not gone.
+#[inline]
+#[must_use]
+pub fn positions_ready() -> bool {
+    HOT.with(|h| !h.buffers.get().is_null())
+}
+
+/// [`alloc_position`] while [`positions_ready`], with no call (0 once the
+/// buffers are gone, as there).
+#[inline(always)]
+#[allow(clippy::inline_always)] // two users, whose registers a call would cost
+#[must_use]
+pub fn alloc_ready_position() -> u32 {
+    let top = HOT.with(|h| h.pos_top.replace(NO_POS));
+    if top != NO_POS {
+        return top;
+    }
+    let b = HOT.with(|h| h.buffers.get());
+    if b.is_null() {
+        return 0;
+    }
+    // SAFETY: this thread's buffers (null once they are gone); as in
+    // `with_buffers`, nothing done here reaches them again.
+    unsafe { (*b).pos.alloc_below() }
 }
 
 /// The positions of the buffered references and arrays, set aside too.

@@ -1805,6 +1805,13 @@ impl HashTable {
         if self.used >= self.cap {
             self.hash_grow();
         }
+        // SAFETY: there is room now.
+        unsafe { self.append_in_room(h, key, value) };
+    }
+
+    /// [`Self::append`] to a hash with room (`used < cap`).
+    #[inline(always)]
+    unsafe fn append_in_room(&mut self, h: u64, key: usize, value: Value) {
         let i = self.used;
         // SAFETY: `i` is below `cap`; the bucket is written whole.
         unsafe {
@@ -2035,8 +2042,49 @@ impl HashTable {
     /// already holds a `Value::Reference`, returns `Err(value)` without
     /// modifying the table; otherwise inserts/replaces in place and returns
     /// `Ok(old)`.
-    #[inline]
+    ///
+    /// No call on the common path (a key of known hash in a hash with
+    /// room), so no register is saved for the rest.
+    #[inline(never)]
     pub fn insert_sym_if_not_ref(
+        &mut self,
+        s: &ZStr,
+        numeric_check: bool,
+        value: Value,
+    ) -> Result<Option<Value>, Value> {
+        if self.flags & PACKED == 0 {
+            if let Some((h, bits, same)) = s.sym_key_fast() {
+                if let Ok(b) = self.find_str_fast_with(s, h, bits, same) {
+                    if !b.is_null() {
+                        // SAFETY: live bucket; `replace` keeps `u2` intact.
+                        let slot = unsafe { &mut (*b).val };
+                        if slot.is_reference() {
+                            return Err(value);
+                        }
+                        return Ok(slot.replace(value));
+                    }
+                    if self.used < self.cap {
+                        if bits & 3 == 0 {
+                            // SAFETY: as in `append_str_ref`.
+                            unsafe {
+                                let rc = bits as *mut u32;
+                                *rc = (*rc).wrapping_add(1);
+                            }
+                            self.flags &= !STATIC_KEYS;
+                        }
+                        // SAFETY: key is absent, and there is room.
+                        unsafe { self.append_in_room(h, bits, value) };
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        self.insert_sym_if_not_ref_slow(s, numeric_check, value)
+    }
+
+    /// [`Self::insert_sym_if_not_ref`] of any key into any table.
+    #[inline(never)]
+    fn insert_sym_if_not_ref_slow(
         &mut self,
         s: &ZStr,
         numeric_check: bool,
@@ -8146,6 +8194,55 @@ mod tests {
     /// `IS_STRING_EX`, `IS_RESOURCE_EX`, `IS_ARRAY_EX`, `IS_OBJECT_EX`,
     /// `IS_REFERENCE_EX`; a scalar, a short string, the empty array and a
     /// hole (`IS_UNDEF`) carry no `IS_TYPE_REFCOUNTED`.
+    /// The call-free path of `insert_sym_if_not_ref` answers what the full
+    /// one does, for keys of every kind, hits, misses and growth.
+    #[test]
+    fn insert_sym_if_not_ref_agrees_with_its_full_path() {
+        let long = "k".repeat(40);
+        let keys = [
+            "a",
+            "7",
+            "-7",
+            "-",
+            "07",
+            "",
+            "short",
+            "a longer key",
+            "a",
+            "7",
+            &long,
+            "ref",
+            &long,
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g",
+            "short",
+            "ref",
+        ];
+        let (mut quick, mut full) = (HashTable::new(), HashTable::new());
+        let r = Value::Reference(crate::reference::PhpRef::new(Value::Int(1)));
+        for t in [&mut quick, &mut full] {
+            t.insert_str_raw(ZStr::new(b"ref"), r.clone());
+        }
+        for (n, k) in (0i64..).zip(keys) {
+            // A new block each time: a long key is found by its content.
+            let (s, s2) = (ZStr::new(k.as_bytes()), ZStr::new(k.as_bytes()));
+            let a = quick.insert_sym_if_not_ref(&s, true, Value::Int(n));
+            let b = full.insert_sym_if_not_ref_slow(&s2, true, Value::Int(n));
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "{k}");
+            assert_eq!(quick.count, full.count, "{k}");
+        }
+        let list = |t: &HashTable| {
+            t.iter()
+                .map(|(k, v)| format!("{k:?} {v:?}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list(&quick), list(&full));
+    }
+
     #[test]
     fn type_layout_is_what_free_array_with_tests() {
         let rc = crate::value::IS_TYPE_REFCOUNTED;

@@ -382,88 +382,6 @@ impl RootBuffer {
         i
     }
 
-    /// Puts back what [`ROOT_CACHE`] holds: its objects into the slots
-    /// they took, the new slots no object took off the end of the buffer
-    /// again, then the other slots back on top of the unused list.
-    #[cold]
-    #[inline(never)]
-    fn flush_cache(&mut self, c: &RootCache) {
-        for k in 0..ROOT_CACHE_SIZE {
-            let p = c.obj[k].replace(std::ptr::null());
-            if p.is_null() {
-                continue;
-            }
-            // SAFETY: `p` came from `into_raw` in `cache_root` and was
-            // taken out of the cache just now.
-            let weak = unsafe {
-                php_runtime::ObjWeak::from_raw(std::ptr::NonNull::new_unchecked(p.cast_mut()))
-            };
-            let (i, handle) = (c.slot[k].get(), c.handle[k].get());
-            if let Some(slot) = self.slots.get_mut(i) {
-                *slot = Some(Root {
-                    weak,
-                    handle,
-                    data: c.data[k].get(),
-                    pos: c.pos[k].get(),
-                });
-            }
-            self.set_index(handle, i);
-            self.num_roots += 1;
-        }
-        let n = usize::from(c.free_len.replace(0));
-        let fresh = usize::from(c.fresh_left.replace(0));
-        // The untouched new slots are the bottom of the stack and the end
-        // of the buffer (the highest first).
-        if let Some(low) = c.free[..fresh].iter().map(Cell::get).min() {
-            self.slots.truncate(low);
-        }
-        for f in &c.free[fresh..n] {
-            push_persistent(&mut self.unused, f.get());
-        }
-    }
-
-    /// Fills [`ROOT_CACHE`] with the slots the next roots would take: the
-    /// top of the unused list (only slots that are free: `fetch` skips the
-    /// others), then, when the list runs out, new slots, up to `fresh` of
-    /// them; returns how many new slots it took. The slot handed out
-    /// first is on top.
-    fn fill_cache(&mut self, c: &RootCache, fresh: usize) -> usize {
-        let mut taken = [0usize; ROOT_CACHE_SIZE];
-        let mut n = 0;
-        while n < ROOT_CACHE_SIZE {
-            match self.unused.last() {
-                Some(&i) if matches!(self.slots.get(i), Some(None)) => {
-                    self.unused.pop();
-                    taken[n] = i;
-                    n += 1;
-                }
-                // A slot taken since (`fetch` skips it): left as it is,
-                // and no new slot either, as the list is not empty.
-                Some(_) => return Self::cache_taken(c, &taken[..n], 0),
-                None => break,
-            }
-        }
-        let mut new = 0;
-        while n < ROOT_CACHE_SIZE && new < fresh {
-            push_persistent(&mut self.slots, None);
-            taken[n] = self.slots.len() - 1;
-            n += 1;
-            new += 1;
-        }
-        Self::cache_taken(c, &taken[..n], new)
-    }
-
-    /// Stores the slots [`RootBuffer::fill_cache`] took, in the order they
-    /// are handed out, the last `new` of them new; returns `new`.
-    fn cache_taken(c: &RootCache, taken: &[usize], new: usize) -> usize {
-        for (k, &i) in taken.iter().rev().enumerate() {
-            c.free[k].set(i);
-        }
-        c.free_len.set(u8::try_from(taken.len()).unwrap_or(0));
-        c.fresh_left.set(u8::try_from(new).unwrap_or(0));
-        new
-    }
-
     /// Takes a slot for garbage that is no possible root (`gc_add_garbage`
     /// of an array, or of an object without destructor): it only holds its
     /// place in the buffer until the garbage is freed.
@@ -519,7 +437,7 @@ impl RootBuffer {
     }
 
     /// [`RootBuffer::remove`] but for the slot's place on the unused
-    /// list: the emptied slot, for the caller to put there.
+    /// list: the emptied slot.
     fn take_slot(&mut self, addr: usize, handle: u32) -> Option<usize> {
         let Some(e) = self.by_handle.get_mut(handle as usize) else {
             return None;
@@ -679,6 +597,8 @@ impl Frozen {
 /// Collector state (`zend_gc_globals`).
 #[allow(clippy::struct_excessive_bools)] // mirrors php-src's flags
 struct GcState {
+    /// First, so that nothing else is dropped while [`STATE_PTR`] is set.
+    _gone: StateGone,
     /// `gc_enabled` (`zend.enable_gc`).
     enabled: bool,
     /// `gc_protected`: no roots are recorded (until the GC is first enabled,
@@ -732,6 +652,7 @@ struct GcState {
 impl Default for GcState {
     fn default() -> Self {
         GcState {
+            _gone: StateGone,
             enabled: false,
             protected: true,
             active: false,
@@ -767,82 +688,20 @@ thread_local! {
     /// (`zend_array_destroy` of every local array of a returning frame).
     /// Written with the state's field, by [`mirror_protected`].
     static PROTECTED: Cell<bool> = const { Cell::new(true) };
-    /// See [`RootCache`].
-    static ROOT_CACHE: RootCache = const { RootCache::new() };
+    /// The inside of this thread's [`STATE`] while [`with_state_quick`] may
+    /// use it: roots are recorded, none are set aside ([`Frozen`]), the
+    /// positions are ready ([`php_runtime::ref_roots::positions_ready`])
+    /// and nothing borrows the state. Null otherwise, before the first use and
+    /// once the state is gone. One load tells all of it. Kept by
+    /// [`with_state`], the only function that borrows [`STATE`].
+    static STATE_PTR: Cell<*mut GcState> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-/// How many objects [`ROOT_CACHE`] holds: `$o = new C` makes the new
-/// object before it frees the old one.
-const ROOT_CACHE_SIZE: usize = 2;
-
-/// How many free slots [`ROOT_CACHE`] holds: those it was filled with, and
-/// those of buffered objects freed meanwhile ([`forget_root`]).
-const ROOT_FREE_CAP: usize = 4;
-
-/// The top of the root buffer's unused list, kept outside the borrowed
-/// state for [`root_shared_obj`] and [`forget_root`]: a constructor's
-/// `$this` still held by the result of `new` takes the top slot here, and
-/// mostly leaves it again when that object is freed, without the state
-/// (`$o = new C` in a loop). The cache is the logical top of the unused
-/// list: its free slots are taken first, and a buffered object freed
-/// meanwhile puts its slot on top of them. [`with_state`] puts everything
-/// back before anything reads or changes the state
-/// ([`RootBuffer::flush_cache`]): the objects into the slots they took,
-/// the new slots no object took off the buffer's end, the others on top
-/// of the unused list, so every reader sees what insertions and removals
-/// in the buffer itself leave. It is refilled only where the state
-/// handled a root it could not ([`refill_root_cache`]), with new slots
-/// only as far as they change nothing but the slot count.
-struct RootCache {
-    /// The cached free slots; `free[free_len - 1]` is the top.
-    free: [Cell<usize>; ROOT_FREE_CAP],
-    free_len: Cell<u8>,
-    /// How many entries at the bottom of `free` are new slots no object
-    /// took yet (made by [`RootBuffer::fill_cache`] past the buffer's end).
-    fresh_left: Cell<u8>,
-    /// The cached objects' weak handles ([`php_runtime::ObjWeak::into_raw`];
-    /// null: none), with their slots, handles and data.
-    obj: [Cell<*const ()>; ROOT_CACHE_SIZE],
-    slot: [Cell<usize>; ROOT_CACHE_SIZE],
-    pos: [Cell<u32>; ROOT_CACHE_SIZE],
-    handle: [Cell<u32>; ROOT_CACHE_SIZE],
-    data: [Cell<*const ObjectData>; ROOT_CACHE_SIZE],
-}
-
-impl RootCache {
-    const fn new() -> Self {
-        Self {
-            free: [const { Cell::new(0) }; ROOT_FREE_CAP],
-            free_len: Cell::new(0),
-            fresh_left: Cell::new(0),
-            obj: [const { Cell::new(std::ptr::null()) }; ROOT_CACHE_SIZE],
-            slot: [const { Cell::new(0) }; ROOT_CACHE_SIZE],
-            pos: [const { Cell::new(0) }; ROOT_CACHE_SIZE],
-            handle: [const { Cell::new(0) }; ROOT_CACHE_SIZE],
-            data: [const { Cell::new(std::ptr::null()) }; ROOT_CACHE_SIZE],
-        }
-    }
-
-    /// Whether a slot can be added on top of the cached free slots.
-    #[inline]
-    fn has_room(&self) -> bool {
-        let objs = self.obj.iter().filter(|o| !o.get().is_null()).count();
-        usize::from(self.free_len.get()) + objs < ROOT_FREE_CAP && self.in_use()
-    }
-
-    /// Puts slot `i` on top of the cached free slots.
-    #[inline]
-    fn push_free(&self, i: usize) {
-        let n = self.free_len.get();
-        self.free[usize::from(n)].set(i);
-        self.free_len.set(n + 1);
-    }
-
-    /// Whether anything is cached (a slot or an object).
-    #[inline]
-    fn in_use(&self) -> bool {
-        self.free_len.get() != 0 || self.obj.iter().any(|o| !o.get().is_null())
-    }
+#[cfg(test)]
+thread_local! {
+    /// Sends every root through the full paths, for the test that the
+    /// quick ones do the same.
+    static NO_QUICK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Sets [`PROTECTED`] as [`GcState::protected`] is set.
@@ -864,28 +723,63 @@ fn is_protected() -> bool {
 /// call per root would have left, and no grant outlives the state it was
 /// computed from.
 fn with_state<R>(f: impl FnOnce(&mut GcState) -> R) -> Option<R> {
-    with_state_and_cache(|s| {
-        ROOT_CACHE.with(|c| {
-            if c.in_use() {
-                s.roots.flush_cache(c);
-            }
-        });
-        f(s)
-    })
-}
-
-/// [`with_state`] leaving [`ROOT_CACHE`] as it is: for `f` that only
-/// takes an object out of the buffer, handing its slot to the cache.
-fn with_state_and_cache<R>(f: impl FnOnce(&mut GcState) -> R) -> Option<R> {
     STATE
-        .try_with(|s| {
-            s.try_borrow_mut().ok().map(|mut s| {
+        .try_with(|cell| {
+            cell.try_borrow_mut().ok().map(|mut s| {
+                // The borrow is the only way to the state while it lasts.
+                STATE_PTR.with(|p| p.set(std::ptr::null_mut()));
                 s.ref_pending += php_runtime::ref_roots::take_deferred();
-                f(&mut s)
+                let r = f(&mut s);
+                let quick = !s.protected
+                    && s.frozen.is_none()
+                    && s.roots.current
+                    && php_runtime::ref_roots::positions_ready();
+                drop(s);
+                if quick {
+                    STATE_PTR.with(|p| p.set(cell.as_ptr()));
+                }
+                r
             })
         })
         .ok()
         .flatten()
+}
+
+/// Runs `f` on the collector state as it is, without the bookkeeping of
+/// [`with_state`]: for [`root_reusing`], [`root_in_new_slot`] and
+/// [`forget_quick`], which leave every headroom granted to `php-runtime`
+/// true. `None` when roots are not recorded, a due run's roots are set
+/// aside, or the state is in use ([`STATE_PTR`]).
+///
+/// # Safety
+/// `f` reaches the state only by its argument: it calls nothing that could
+/// come back to the collector (no value released, no PHP code run).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a load and its test
+unsafe fn with_state_quick<R>(f: impl FnOnce(&mut GcState) -> R) -> Option<R> {
+    #[cfg(test)]
+    if NO_QUICK.with(Cell::get) {
+        return None;
+    }
+    let p = STATE_PTR.with(Cell::get);
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `STATE_PTR` is the inside of this thread's `STATE`, which
+    // does not move, and null whenever it is borrowed, not made yet or
+    // being dropped; so this is the only reference to it, `f` making no
+    // other (the caller's promise).
+    Some(f(unsafe { &mut *p }))
+}
+
+/// Clears [`STATE_PTR`] when the state holding it is dropped.
+#[derive(Default)]
+struct StateGone;
+
+impl Drop for StateGone {
+    fn drop(&mut self) {
+        STATE_PTR.with(|p| p.set(std::ptr::null_mut()));
+    }
 }
 
 /// Root providers record while the buffer is not protected.
@@ -1031,7 +925,7 @@ pub(crate) fn possible_root_held_obj(o: &Obj) {
     debug_assert!(o.refcount() >= 2);
     if let Some(d) = o.downcast_ref::<ObjectData>() {
         if d.flags.get() & oflags::GC_ROOTED == 0 {
-            with_state(|s| buffer_obj_data(s, o, d));
+            root_shared_obj(o);
         }
     }
 }
@@ -1255,25 +1149,142 @@ pub(crate) fn released_held_obj(o: &Obj) {
 
 /// [`root_obj`] for an object that stays referenced and is not in the
 /// current buffer: the object's data is looked up once for the check and
-/// the buffering.
+/// the buffering. No call on the common paths, which are split so that
+/// neither saves registers for the other: a freed slot reused here, a new
+/// one taken in [`root_shared_obj_new`].
 #[inline(never)]
-#[cold]
 pub(crate) fn root_shared_obj(o: &Obj) {
     if let Some(d) = o.downcast_ref::<ObjectData>() {
-        let flags = d.flags.get();
-        if flags & oflags::GC_ROOTED == 0
-            && !d.unregistered()
-            && ROOT_CACHE.with(|c| cache_root(c, o, d))
-        {
-            // What `buffer_obj_data` does, the slot taken in the cache.
-            d.flags.set(flags | oflags::GC_ROOTED | oflags::GC_BUFFERED);
-            return;
+        // SAFETY: it only moves counts, slot numbers and marks.
+        if unsafe { with_state_quick(|s| root_reusing(s, o, d)) } != Some(true) {
+            root_shared_obj_new(o, d);
         }
-        with_state(|s| {
-            buffer_obj_data(s, o, d);
-            refill_root_cache(s);
-        });
     }
+}
+
+/// [`root_shared_obj`] of what [`root_reusing`] leaves.
+#[inline(never)]
+fn root_shared_obj_new(o: &Obj, d: &ObjectData) {
+    // SAFETY: as in `root_shared_obj`.
+    if unsafe { with_state_quick(|s| root_in_new_slot(s, o, d)) } != Some(true) {
+        root_shared_obj_slow(o, d);
+    }
+}
+
+/// [`root_shared_obj`] of what [`root_in_new_slot`] leaves.
+#[cold]
+#[inline(never)]
+fn root_shared_obj_slow(o: &Obj, d: &ObjectData) {
+    with_state(|s| buffer_obj_data(s, o, d));
+}
+
+/// Whether `d` can become a root: not one yet, and registered.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a test in the two functions below
+fn takes_root(d: &ObjectData) -> bool {
+    d.flags.get() & (oflags::GC_ROOTED | oflags::UNREGISTERED) == 0
+}
+
+/// Slot `i` as [`RootBuffer::by_handle`] has it (`MAX_BUF_SIZE` keeps slot
+/// numbers far below `u32::MAX`).
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::cast_possible_truncation)]
+fn slot_info(i: usize) -> u32 {
+    i as u32 + 1
+}
+
+/// Marks `d` as [`RootBuffer::insert_new_with_data`] and
+/// [`buffer_obj_data`] do.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a load and a store
+fn mark_root(d: &ObjectData) {
+    d.flags
+        .set(d.flags.get() | oflags::GC_ROOTED | oflags::GC_BUFFERED);
+}
+
+/// [`buffer_obj_data`] into the slot on top of the unused list, where that
+/// takes no call. `false`, with nothing changed: it is not such a case.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the one user is `root_shared_obj`
+fn root_reusing(s: &mut GcState, o: &Obj, d: &ObjectData) -> bool {
+    #[cfg(debug_assertions)]
+    s.roots.check_rooted(o, d);
+    let Some(&i) = s.roots.unused.last() else {
+        return false;
+    };
+    if !takes_root(d) {
+        return false;
+    }
+    let handle = d.handle.get();
+    let b = &mut s.roots;
+    // (`RootBuffer::fetch` skips a slot taken since.)
+    let (Some(slot @ None), Some(e)) = (b.slots.get_mut(i), b.by_handle.get_mut(handle as usize))
+    else {
+        return false;
+    };
+    *e = slot_info(i);
+    b.unused.pop();
+    b.num_roots += 1;
+    // Here, when few registers are in use: it needs some of its own.
+    let pos = php_runtime::ref_roots::alloc_ready_position();
+    // The slot was empty: there is nothing to drop.
+    std::mem::forget(slot.replace(Root {
+        weak: o.downgrade(),
+        handle,
+        data: std::ptr::from_ref(d),
+        pos,
+    }));
+    mark_root(d);
+    true
+}
+
+/// [`buffer_obj_data`] into the slot after those handed out, where neither
+/// the buffer grows nor a run becomes due. `false`, with nothing changed:
+/// it is not such a case.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the one user is `root_shared_obj_new`
+fn root_in_new_slot(s: &mut GcState, o: &Obj, d: &ObjectData) -> bool {
+    use php_runtime::ref_roots;
+    let i = s.roots.slots.len();
+    if s.roots.has_unused() || i == s.roots.slots.capacity() || !takes_root(d) {
+        return false;
+    }
+    let handle = d.handle.get();
+    // As in `buffer_obj_data`: a slot an array or a reference left is taken
+    // before a new one, which is no new slot. That root is counted in
+    // `ref_pending`, or else in what is not counted yet.
+    let takes_freed = ref_roots::has_freed_slot();
+    if takes_freed {
+        if s.ref_pending == 0 {
+            return false;
+        }
+    } else {
+        // `note_new_slot` would do nothing.
+        let used = i + s.ref_pending + ref_roots::deferred() + 1;
+        if used >= s.buf_size || used >= s.threshold {
+            return false;
+        }
+    }
+    let Some(e) = s.roots.by_handle.get_mut(handle as usize) else {
+        return false;
+    };
+    *e = slot_info(i);
+    if takes_freed {
+        let _ = ref_roots::take_freed_slot();
+        s.ref_pending -= 1;
+    } else {
+        // One new slot less for `php-runtime`'s roots.
+        ref_roots::shrink_headroom(1);
+    }
+    s.roots.num_roots += 1;
+    s.roots.slots.push(Some(Root {
+        weak: o.downgrade(),
+        handle,
+        data: std::ptr::from_ref(d),
+        pos: ref_roots::alloc_ready_position(),
+    }));
+    mark_root(d);
+    true
 }
 
 /// `gc_possible_root` of an object: buffers `o` unless it already is
@@ -1283,77 +1294,6 @@ fn buffer_obj(s: &mut GcState, o: &Obj) -> Option<usize> {
     // Only the VM's own objects are buffered (the callers check).
     let d = o.downcast_ref::<ObjectData>()?;
     buffer_obj_data(s, o, d)
-}
-
-/// Refills [`ROOT_CACHE`] after the state handled a root the cache could
-/// not: only while buffering takes a slot of the unused list or a new one
-/// that makes no difference to the state but its count (no freed array
-/// slot to reuse, no growth, no run due: [`headroom`], shared with the
-/// headroom granted to `php-runtime`, which shrinks by the new slots).
-#[inline(never)]
-fn refill_root_cache(s: &mut GcState) {
-    if s.protected || !s.roots.current {
-        return;
-    }
-    let room = if php_runtime::ref_roots::has_freed_slot() {
-        0
-    } else {
-        headroom(s)
-    };
-    let new = ROOT_CACHE.with(|c| s.roots.fill_cache(c, room));
-    if new > 0 {
-        php_runtime::ref_roots::shrink_headroom(new);
-    }
-}
-
-/// Takes the top cached free slot for `o` (see [`RootCache`]), if there is
-/// one and room.
-#[inline]
-fn cache_root(c: &RootCache, o: &Obj, d: &ObjectData) -> bool {
-    let len = c.free_len.get();
-    if len == 0 {
-        return false;
-    }
-    let Some(k) = c.obj.iter().position(|p| p.get().is_null()) else {
-        return false;
-    };
-    let top = len - 1;
-    if top < c.fresh_left.get() {
-        // A new slot: an array root freed meanwhile left a slot this one
-        // would take instead (`buffer_obj_data`).
-        if php_runtime::ref_roots::has_freed_slot() {
-            return false;
-        }
-        c.fresh_left.set(top);
-    }
-    c.free_len.set(top);
-    c.slot[k].set(c.free[usize::from(top)].get());
-    c.handle[k].set(d.handle.get());
-    c.data[k].set(std::ptr::from_ref(d));
-    c.pos[k].set(php_runtime::ref_roots::alloc_position());
-    c.obj[k].set(o.downgrade().into_raw().as_ptr().cast_const());
-    true
-}
-
-/// [`RootBuffer::remove`] of a cached object (see [`RootCache`]): its slot
-/// goes back on top of the cached free slots.
-#[inline]
-fn uncache_root(c: &RootCache, addr: usize, handle: u32) -> bool {
-    for k in 0..ROOT_CACHE_SIZE {
-        let p = c.obj[k].get();
-        if !p.is_null() && p as usize == addr && c.handle[k].get() == handle {
-            c.obj[k].set(std::ptr::null());
-            c.push_free(c.slot[k].get());
-            php_runtime::ref_roots::release_position(c.pos[k].get());
-            // SAFETY: `p` came from `into_raw` in `cache_root` and was
-            // taken out of the cache just now.
-            drop(unsafe {
-                php_runtime::ObjWeak::from_raw(std::ptr::NonNull::new_unchecked(p.cast_mut()))
-            });
-            return true;
-        }
-    }
-    false
 }
 
 /// [`buffer_obj`] of `o`, whose data `d` the caller looked up. Inline: on
@@ -1433,41 +1373,51 @@ pub(crate) fn released_ctor_this(o: &Obj) {
     root_obj(o);
 }
 
-impl RootBuffer {}
-
 /// The buffered object (`oflags::GC_BUFFERED`) with `handle` at `addr` is
 /// being freed: its root buffer entry goes (`GC_REMOVE_FROM_BUFFER`), and
 /// its slot is the next one reused.
 ///
-/// Inline: a constructed object freed while cached (most) leaves the cache
-/// here; the rest is [`forget_root_slow`].
-#[inline]
+/// No call on the common path ([`forget_quick`]), so no register is saved
+/// for the rest.
+#[inline(never)]
 pub(crate) fn forget_root(addr: usize, handle: u32) {
-    if !ROOT_CACHE.with(|c| uncache_root(c, addr, handle)) {
-        forget_root_slow(addr, handle);
+    // SAFETY: as in `root_shared_obj`.
+    match unsafe { with_state_quick(|s| forget_quick(s, addr, handle)) } {
+        Some(Some(pos)) => php_runtime::ref_roots::release_position(pos),
+        _ => forget_root_slow(addr, handle),
     }
 }
 
-/// [`forget_root`] of an object the cache does not hold.
+/// [`RootBuffer::remove`] where it takes no call (the unused list has
+/// room, and the object being freed still holds its block): the emptied
+/// slot's position, for the caller to give back. `None`, with nothing
+/// changed: it is not such a case.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the one user is `forget_root`
+fn forget_quick(s: &mut GcState, addr: usize, handle: u32) -> Option<u32> {
+    let b = &mut s.roots;
+    let e = b.by_handle.get_mut(handle as usize)?;
+    let i = (*e as usize).checked_sub(1)?;
+    let slot = b.slots.get_mut(i)?;
+    let r = slot.as_ref()?;
+    if r.handle != handle || weak_addr(&r.weak) != addr || b.unused.len() == b.unused.capacity() {
+        return None;
+    }
+    let pos = r.pos;
+    // The object at `addr` is being freed and holds its block until then.
+    r.weak.release_not_last();
+    // (Its count is given back: there is nothing to drop.)
+    std::mem::forget(slot.take());
+    *e = 0;
+    b.unused.push(i);
+    b.num_roots -= 1;
+    Some(pos)
+}
+
+/// [`forget_root`] of what [`forget_quick`] leaves.
 #[cold]
 #[inline(never)]
 fn forget_root_slow(addr: usize, handle: u32) {
-    if ROOT_CACHE.with(RootCache::has_room) {
-        // The slot goes on top of the cached free slots, the top of the
-        // unused list (see `RootCache`).
-        let done = with_state_and_cache(|s| {
-            if s.frozen.is_some() || !s.roots.current {
-                return false;
-            }
-            if let Some(i) = s.roots.take_slot(addr, handle) {
-                ROOT_CACHE.with(|c| c.push_free(i));
-            }
-            true
-        });
-        if done == Some(true) {
-            return;
-        }
-    }
     with_state(|s| {
         s.roots.remove(addr, handle);
         if let Some(f) = &mut s.frozen {
