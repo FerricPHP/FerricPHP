@@ -8073,3 +8073,16 @@ int(63)
 "#####
     );
 }
+
+/// Methods a class's `get_method` handler knows (a closure's `__invoke`)
+/// are not in its method table.
+#[test]
+fn is_callable_of_methods_outside_the_method_table() {
+    assert_eq!(
+        run(r##"<?php $c = fn() => 1; $fake = strlen(...); $a = new ArrayObject; class K { function __invoke() {} private function p() {} } $k = new K;
+foreach ([[$c, '__invoke'], [$c, '__INVOKE'], [$c, 'x'], [$c, 'bindTo'], [$fake, '__invoke'], ['Closure', '__invoke'], ['Closure', 'bind'], 'Closure::fromCallable', 'Closure::__invoke', [$a, 'x'], [$a, 'COUNT'], [$k, '__invoke'], [$k, 'p'], $k, $c, $a] as $f) echo is_callable($f) ? 'y' : 'n';
+echo "\n";
+"##),
+        "yynyynyynnyynyyn\n"
+    );
+}
