@@ -100,9 +100,8 @@ impl DeclMeta {
                     )
                 }
                 ClassRef::Name(n)
-                    if n.kind != ast::NameKind::FullyQualified
-                        && (n.name.eq_ignore_ascii_case(b"self")
-                            || n.name.eq_ignore_ascii_case(b"parent")) =>
+                    if n.name.eq_ignore_ascii_case(b"self")
+                        || n.name.eq_ignore_ascii_case(b"parent") =>
                 {
                     let what = if n.name.eq_ignore_ascii_case(b"self") {
                         "self"
@@ -155,10 +154,16 @@ impl DeclMeta {
                     NewClass::Anonymous(_) => {
                         return self.err("Cannot use anonymous class in constant expression", line)
                     }
-                    NewClass::Expr(_) => {
-                        return self
-                            .err("Cannot use dynamic class name in constant expression", line)
-                    }
+                    // (`new (A::class)`: folded to the name first.)
+                    NewClass::Expr(x) => match self.try_fold(x).map(php_runtime::Value::into_owned)
+                    {
+                        Some(php_runtime::Owned::Str(_)) => {}
+                        Some(_) => return self.err("Illegal class name", line),
+                        None => {
+                            return self
+                                .err("Cannot use dynamic class name in constant expression", line)
+                        }
+                    },
                     NewClass::Name(n) if is_static_name(n) => {
                         return self
                             .err("\"static\" is not allowed in compile-time constants", line)
