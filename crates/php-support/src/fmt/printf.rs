@@ -845,7 +845,7 @@ pub fn php_formatted_print_into(
             c => {
                 return Err(FormatError::ValueError(format!(
                     "Unknown format specifier \"{}\"",
-                    String::from_utf8_lossy(&[c])
+                    php_runtime::message::text(&[c])
                 )));
             }
         }

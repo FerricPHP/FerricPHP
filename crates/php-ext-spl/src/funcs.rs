@@ -181,7 +181,7 @@ pub fn resolve_include(vm: &Vm, file: &str) -> Option<String> {
     }
     let ip = vm.ini_string("include_path").map_or_else(
         || ".".to_string(),
-        |v| String::from_utf8_lossy(&v).into_owned(),
+        |v| php_runtime::message::text(&v).into_owned(),
     );
     for dir in ip.split(':').filter(|d| !d.is_empty()) {
         let cand = std::path::Path::new(dir).join(file);

@@ -547,13 +547,13 @@ fn throw_connect_error(cx: &mut Ctx<'_>, server: &php_mysqlnd::Connection) {
     crate::error::throw_exception(
         cx,
         i64::from(errno),
-        &String::from_utf8_lossy(&msg),
+        &php_runtime::message::text(&msg),
         state.as_str(),
     );
 }
 
 fn lossy(v: Option<&Vec<u8>>) -> Option<String> {
-    v.map(|b| String::from_utf8_lossy(b).into_owned())
+    v.map(|b| php_runtime::message::text(b).into_owned())
 }
 
 /// `pdo_mysql_handle_factory()`.
@@ -691,7 +691,7 @@ fn connect(
     }
     let username = params.username.clone().or_else(|| dsn.user.clone());
     let password = params.password.clone().or_else(|| dsn.password.clone());
-    let host = String::from_utf8_lossy(&dsn.host).into_owned();
+    let host = php_runtime::message::text(&dsn.host).into_owned();
     let socket = lossy(dsn.unix_socket.as_ref());
     let db = (!dsn.dbname.is_empty()).then_some(dsn.dbname.as_slice());
     let r = server.connect(

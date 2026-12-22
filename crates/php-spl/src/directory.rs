@@ -294,11 +294,11 @@ fn diag_message(func: &str, d: &Diagnostic, param: Option<&[u8]>) -> String {
     let mut params: Vec<String> = d
         .params
         .iter()
-        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .map(|p| php_runtime::message::text(p).into_owned())
         .collect();
     if params.is_empty() {
         if let Some(p) = param {
-            params.push(String::from_utf8_lossy(p).into_owned());
+            params.push(php_runtime::message::text(p).into_owned());
         }
     }
     format!("{func}({}): {}", params.join(","), d.text())
@@ -360,7 +360,7 @@ fn dir_open(fs: &mut FileState, func: &str, path: &[u8]) -> RtResult<()> {
             "UnexpectedValueException",
             format!(
                 "Failed to open directory \"{}\"",
-                String::from_utf8_lossy(path)
+                php_runtime::message::text(path)
             ),
         ));
     }
@@ -919,8 +919,10 @@ pub(crate) fn call(
             ("SplFileInfo", "getlinktarget") => {
                 Args::none(func, args)?;
                 let fname = st.file(FileState::get_file_name)??;
-                match std::fs::read_link(std::ffi::OsStr::new(&fname.to_string_lossy())) {
-                    Ok(p) => Ok(Value::from(p.to_string_lossy().into_owned())),
+                match std::fs::read_link(
+                    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(fname.as_bytes()),
+                ) {
+                    Ok(p) => Ok(Value::Str(ZStr::from(p.as_os_str().as_encoded_bytes()))),
                     Err(e) => {
                         let msg = php_error_text(&e);
                         Err(runtime(format!(

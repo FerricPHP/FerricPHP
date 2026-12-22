@@ -74,7 +74,7 @@ fn check_startup_libctx(vm: &mut php_vm::Vm) {
         php_support::ErrorLevel::ERROR,
         format!(
             "OpenSSL libctx \"{}\" cannot be found",
-            String::from_utf8_lossy(&v)
+            php_runtime::message::text(&v)
         ),
     ));
     vm.ini.reset_to_default("openssl.libctx");

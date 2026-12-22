@@ -245,8 +245,11 @@ impl Vm {
             .cloned()
             .unwrap_or_else(|| name.clone());
         if let Some(suffix) = self.deprecated_constants.get(name).cloned() {
-            let mut msg =
-                format!("Constant {} is deprecated", shown.to_string_lossy()).into_bytes();
+            let mut msg = php_runtime::message::bytes(&format!(
+                "Constant {} is deprecated",
+                shown.to_string_lossy()
+            ))
+            .into_owned();
             msg.extend_from_slice(&suffix);
             return self.error_bytes(crate::errors::level::DEPRECATED, &msg);
         }
@@ -265,7 +268,11 @@ impl Vm {
         }
         let r = self.deprecation_suffix(&attrs, None);
         self.const_deprecation_guard.remove(&key);
-        let mut msg = format!("Constant {} is deprecated", shown.to_string_lossy()).into_bytes();
+        let mut msg = php_runtime::message::bytes(&format!(
+            "Constant {} is deprecated",
+            shown.to_string_lossy()
+        ))
+        .into_owned();
         msg.extend_from_slice(&r?);
         self.error_bytes(crate::errors::level::USER_DEPRECATED, &msg)
     }

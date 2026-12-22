@@ -35,7 +35,7 @@ impl FaultSpec {
     pub fn en(code: &str, string: &str) -> Self {
         Self {
             code: Some(code.as_bytes().to_vec()),
-            string: Some(string.as_bytes().to_vec()),
+            string: Some(php_runtime::message::bytes(string).into_owned()),
             lang: b"en".to_vec(),
             ..Self::default()
         }

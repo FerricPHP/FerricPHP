@@ -118,7 +118,7 @@ pub(crate) fn function_module(
     if let Some(m) = crate::builtins::info::function_origin(lc.as_bytes()) {
         return Some(m.to_string());
     }
-    let s = String::from_utf8_lossy(&lc).into_owned();
+    let s = php_runtime::message::text(&lc).into_owned();
     // Unattributed functions are the VM's own builtins.
     Some(if CORE_FUNCTIONS.contains(&s.as_str()) {
         "Core".into()

@@ -446,7 +446,7 @@ impl Vm {
         if self.find_global_constant(key.as_bytes()).is_some() {
             self.warning(&format!(
                 "Constant {} already defined, this will be an error in PHP 9",
-                String::from_utf8_lossy(&constant_key(name.as_bytes()))
+                php_runtime::message::text(&constant_key(name.as_bytes()))
             ))?;
             return Ok(false);
         }
@@ -1373,8 +1373,11 @@ impl Vm {
                 } else {
                     crate::errors::level::USER_DEPRECATED
                 };
-                let mut msg =
-                    format!("Trait {} used by {display} is deprecated", tc.name).into_bytes();
+                let mut msg = php_runtime::message::bytes(&format!(
+                    "Trait {} used by {display} is deprecated",
+                    tc.name
+                ))
+                .into_owned();
                 msg.extend_from_slice(&suffix);
                 self.error_bytes(code, &msg)?;
             }

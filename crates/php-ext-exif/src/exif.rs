@@ -21,7 +21,7 @@ fn config(vm: &Vm) -> ExifConfig {
     let mut cfg = ExifConfig::default();
     for (name, _) in php_exif::exif::INI_ENTRIES {
         if let Some(v) = vm.ini_string(name) {
-            let _ = cfg.set(name, &String::from_utf8_lossy(&v), &MbConverter);
+            let _ = cfg.set(name, &php_runtime::message::text(&v), &MbConverter);
         }
     }
     cfg

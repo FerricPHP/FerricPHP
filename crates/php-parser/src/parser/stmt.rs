@@ -838,7 +838,7 @@ impl Parser<'_> {
                             level: crate::ast::DiagnosticLevel::CompileWarning,
                             message: format!(
                                 "Unsupported encoding [{}]",
-                                String::from_utf8_lossy(&name[..end])
+                                php_runtime::message::text(&name[..end])
                             ),
                             line,
                         });

@@ -87,7 +87,7 @@ pub(crate) fn unmangle(key: &[u8]) -> &[u8] {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 fn str_of(v: Option<&Value>) -> Option<ZStr> {
@@ -286,7 +286,7 @@ fn utf8_error_excerpt(s: &[u8]) -> String {
         out.truncate(i - 1);
         out.extend_from_slice(format!("\\x{c:02x}...").as_bytes());
     }
-    String::from_utf8_lossy(&out).into_owned()
+    php_runtime::message::text(&out).into_owned()
 }
 
 /// `calc_dimension_12`.

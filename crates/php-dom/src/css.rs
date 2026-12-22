@@ -20,7 +20,7 @@ fn parse(n: &Node, selectors: &[u8]) -> DomResult<CssQuery> {
     CssQuery::compile(selectors, true, quirks(n)).map_err(|e| match e {
         CssCompileError::Message(m) => DomError::dom_msg(
             C::Syntax,
-            format!("Invalid selector ({})", String::from_utf8_lossy(&m)),
+            format!("Invalid selector ({})", php_runtime::message::text(&m)),
         ),
         CssCompileError::Unknown => DomError::dom_msg(C::Syntax, "Invalid selector"),
     })

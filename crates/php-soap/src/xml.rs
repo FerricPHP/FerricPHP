@@ -1085,7 +1085,7 @@ impl Doc {
         let Ok(lx) = Document::parse_memory(data, &options) else {
             return Ok(Err(ParseFailure::Malformed(
                 php_libxml::raw::errors::last_error()
-                    .map(|e| String::from_utf8_lossy(&e.message).into_owned()),
+                    .map(|e| php_runtime::message::text(&e.message).into_owned()),
             )));
         };
         let mut doc = Doc {

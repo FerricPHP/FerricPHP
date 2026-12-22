@@ -615,7 +615,7 @@ pub(crate) fn restore_property(vm: &mut Vm, o: &Obj, key: &ZStr, v: &Value) -> V
         if cls_name != b"*" && vm.find_class(cls_name).is_none() {
             return Ok(());
         }
-        vm.set_property_raw(o, &String::from_utf8_lossy(prop), v.clone());
+        vm.set_property_raw(o, &php_runtime::message::text(prop), v.clone());
         return Ok(());
     }
     vm.set_property(o, &key.to_string_lossy(), v.clone())

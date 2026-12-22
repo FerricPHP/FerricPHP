@@ -1562,10 +1562,19 @@ impl ZStr {
         std::str::from_utf8(bytes).ok()
     }
 
-    /// The bytes as text, invalid UTF-8 replaced.
+    /// The string a text formatted from names stands for: the inverse of
+    /// [`ZStr::to_string_lossy`] (see [`crate::message::bytes`]).
+    #[must_use]
+    pub fn from_message(text: &str) -> ZStr {
+        ZStr::from(&*crate::message::bytes(text))
+    }
+
+    /// The bytes as text for a message: what is not valid UTF-8 is escaped
+    /// ([`crate::message::text`]), and comes back where the message is
+    /// reported.
     #[must_use]
     pub fn to_string_lossy(&self) -> String {
-        String::from_utf8_lossy(self.as_bytes()).into_owned()
+        crate::message::text(self.as_bytes()).into_owned()
     }
 
     /// The bytes, copied out.
@@ -2720,9 +2729,10 @@ impl fmt::Debug for ZStr {
         write!(f, "\"{}\"", self.as_bytes().escape_ascii())
     }
 }
+/// As in a message ([`crate::message::text`]).
 impl fmt::Display for ZStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&String::from_utf8_lossy(self.as_bytes()))
+        f.write_str(&crate::message::text(self.as_bytes()))
     }
 }
 

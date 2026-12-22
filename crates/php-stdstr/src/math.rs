@@ -180,7 +180,7 @@ pub fn base_to_long(s: &[u8], base: u32, func: &'static str, notices: &mut Notic
             func,
             format!(
                 "Number {} is too big to fit in long",
-                String::from_utf8_lossy(rest)
+                php_runtime::message::text(rest)
             ),
         ));
         return i64::MAX;

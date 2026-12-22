@@ -286,7 +286,7 @@ pub(crate) fn cstr(b: &[u8]) -> &[u8] {
 
 /// Lossy display of a byte string for messages.
 pub(crate) fn s(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// The extension of an archive path (`mydata->ext`): from the first `.`

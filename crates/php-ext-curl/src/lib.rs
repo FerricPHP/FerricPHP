@@ -85,7 +85,7 @@ fn module_info(_vm: &mut Vm) -> Vec<InfoItem> {
     let row = |cells: &[&str]| InfoItem::Row(cells.iter().map(|c| (*c).to_string()).collect());
     let mut out = vec![InfoItem::TableStart, row(&["cURL support", "enabled"])];
     if let Some(d) = php_curl::version_info() {
-        let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let s = |b: &[u8]| php_runtime::message::text(b).into_owned();
         out.push(row(&["cURL Information", &s(&d.version)]));
         out.push(row(&["Age", &d.age.to_string()]));
         if d.features != 0 {

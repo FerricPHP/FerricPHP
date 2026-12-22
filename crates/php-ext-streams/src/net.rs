@@ -552,7 +552,7 @@ fn fsockopen_impl(vm: &mut Vm, a: &mut Args, persistent: bool) -> VmResult<Value
             }
         }
     };
-    let host_s = String::from_utf8_lossy(&host).into_owned();
+    let host_s = php_runtime::message::text(&host).into_owned();
     let target = if port > 0 {
         if host_s.contains(':') && !host_s.contains("://") && !host_s.starts_with('[') {
             format!("[{host_s}]:{port}")
@@ -600,7 +600,7 @@ fn pfsockopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn stream_socket_client(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let addr = String::from_utf8_lossy(&str_arg(a, 0)).into_owned();
+    let addr = php_runtime::message::text(&str_arg(a, 0)).into_owned();
     let timeout = finite_timeout(vm, a, 3)?;
     let flags = if a.has(4) { a.int(4) } else { 4 };
     let ctx = res::context_arg(vm, a, 5, flags & 16 != 0)?;
@@ -718,7 +718,7 @@ fn server_socket(
 }
 
 fn stream_socket_server(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let addr = String::from_utf8_lossy(&str_arg(a, 0)).into_owned();
+    let addr = php_runtime::message::text(&str_arg(a, 0)).into_owned();
     let flags = if a.has(3) { a.int(3) } else { 12 };
     let ctx = res::context_arg(vm, a, 4, false)?;
     set_ref(a, 1, Value::Int(0));
@@ -1081,7 +1081,7 @@ fn stream_socket_sendto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let Some(addr) = parse_network_address(&target) else {
             vm.php_warning(&format!(
                 "Failed to parse `{}' into a valid network address",
-                String::from_utf8_lossy(&target)
+                php_runtime::message::text(&target)
             ))?;
             return Ok(Value::Bool(false));
         };

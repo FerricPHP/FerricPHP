@@ -118,7 +118,7 @@ pub fn docref(vm: &mut Vm, level: i64, msg: &[u8]) -> VmResult<()> {
         },
         None => "main".to_owned(),
     };
-    let mut m = format!("{prefix}(): ").into_bytes();
+    let mut m = php_runtime::message::bytes(&format!("{prefix}(): ")).into_owned();
     m.extend_from_slice(msg);
     vm.raise_bytes(level, &m)
 }
@@ -144,7 +144,11 @@ impl std::fmt::Debug for VmHost<'_> {
 
 impl RuntimeContext for VmHost<'_> {
     fn diagnostic(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
-        let r = docref(self.vm, i64::from(level.bits()), message.as_bytes());
+        let r = docref(
+            self.vm,
+            i64::from(level.bits()),
+            &php_runtime::message::bytes(message),
+        );
         r.map_err(|t| to_rt(self.vm, t))
     }
     fn precision(&self) -> i64 {

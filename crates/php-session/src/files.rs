@@ -87,7 +87,7 @@ fn to_path(bytes: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+        PathBuf::from(php_runtime::message::text(bytes).into_owned())
     }
 }
 
@@ -279,7 +279,7 @@ impl FilesHandler {
                     ErrorLevel::Warning,
                     &format!(
                         "open({}, O_RDWR) failed: {} ({})",
-                        String::from_utf8_lossy(&path),
+                        php_runtime::message::text(&path),
                         strerror(&e),
                         e.raw_os_error().unwrap_or(0)
                     ),
@@ -348,7 +348,7 @@ fn cleanup_dir(host: &mut dyn SessionHost, dirname: &[u8], maxlifetime: i64, dep
                 ErrorLevel::Notice,
                 &format!(
                     "ps_files_cleanup_dir: opendir({}) failed: {} ({})",
-                    String::from_utf8_lossy(dirname),
+                    php_runtime::message::text(dirname),
                     strerror(&e),
                     e.raw_os_error().unwrap_or(0)
                 ),
@@ -362,7 +362,7 @@ fn cleanup_dir(host: &mut dyn SessionHost, dirname: &[u8], maxlifetime: i64, dep
             ErrorLevel::Notice,
             &format!(
                 "ps_files_cleanup_dir: dirname({}) is too long",
-                String::from_utf8_lossy(dirname)
+                php_runtime::message::text(dirname)
             ),
         );
         return -1;

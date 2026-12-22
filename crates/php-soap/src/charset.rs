@@ -39,7 +39,7 @@ impl Charset {
     /// `xmlFindCharEncodingHandler(name)`.
     #[must_use]
     pub fn find(name: &[u8]) -> Option<Self> {
-        let upper = String::from_utf8_lossy(name).to_ascii_uppercase();
+        let upper = php_runtime::message::text(name).to_ascii_uppercase();
         Some(match upper.as_str() {
             "UTF-8" | "UTF8" => Charset::Utf8,
             "ISO-8859-1" | "ISO-LATIN-1" | "ISO LATIN 1" | "ISO8859-1" | "ISO_8859-1"

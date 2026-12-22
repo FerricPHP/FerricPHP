@@ -280,7 +280,7 @@ fn is_label(s: &[u8]) -> bool {
 /// A member name as source: the label, else `{'…'}`.
 fn member(name: &[u8]) -> String {
     if is_label(name) {
-        String::from_utf8_lossy(name).into_owned()
+        php_runtime::message::text(name).into_owned()
     } else {
         format!("{{{}}}", quote(name))
     }
@@ -352,7 +352,7 @@ fn type_source(t: &TypeDecl) -> String {
             return n.to_string_lossy();
         }
         let b = b.strip_prefix(b"\\").unwrap_or(b);
-        format!("\\{}", String::from_utf8_lossy(b))
+        format!("\\{}", php_runtime::message::text(b))
     };
     let group = |g: &[ZStr]| g.iter().map(&class).collect::<Vec<_>>().join("&");
     let mut parts: Vec<String> = Vec::new();
@@ -420,7 +420,7 @@ fn type_source(t: &TypeDecl) -> String {
 
 /// The source of a `$name` variable.
 fn var(name: &[u8]) -> String {
-    format!("${}", String::from_utf8_lossy(name))
+    format!("${}", php_runtime::message::text(name))
 }
 
 /// `zp_names`: the name of every variable of the generated closure.
@@ -997,7 +997,7 @@ impl Vm {
             let _ = write!(
                 src,
                 "namespace {}; ",
-                String::from_utf8_lossy(&info.namespace)
+                php_runtime::message::text(&info.namespace)
             );
         }
         // On the executed line (`CG(zend_lineno)`).
@@ -1129,7 +1129,7 @@ impl Vm {
                 .as_bytes()
                 .strip_prefix(b"\\")
                 .unwrap_or(name.as_bytes());
-            format!("\\{}({args})", String::from_utf8_lossy(n))
+            format!("\\{}({args})", php_runtime::message::text(n))
         };
         Ok(if void {
             format!("{call};")

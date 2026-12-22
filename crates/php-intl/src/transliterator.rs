@@ -47,7 +47,7 @@ impl Transliterator {
                 c,
                 format!(
                     "unable to open ICU transliterator with id \"{}\"",
-                    String::from_utf8_lossy(id)
+                    php_runtime::message::text(id)
                 ),
             )
         })?;

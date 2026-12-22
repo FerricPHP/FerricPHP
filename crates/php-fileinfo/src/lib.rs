@@ -160,7 +160,7 @@ impl Warning {
     /// PHP's stream-layer "Failed to open stream" warning for `path`.
     pub fn open_failed(path: &[u8], err: &std::io::Error) -> Self {
         Self {
-            param: Some(String::from_utf8_lossy(path).into_owned()),
+            param: Some(php_runtime::message::text(path).into_owned()),
             message: format!("Failed to open stream: {}", strerror(err)),
         }
     }
@@ -368,7 +368,7 @@ impl Finfo {
                 plain: None,
             })
         } else {
-            let shown = String::from_utf8_lossy(database.unwrap_or_default());
+            let shown = php_runtime::message::text(database.unwrap_or_default());
             warn(Warning::new(format!(
                 "Failed to load magic database at \"{shown}\""
             )));
@@ -586,7 +586,7 @@ fn load_path(magic: &mut Magic, path: &[u8], warn: &mut dyn FnMut(Warning)) -> b
         if check {
             warn(Warning::new(format!(
                 "using regular magic file `{}'",
-                String::from_utf8_lossy(comp)
+                php_runtime::message::text(comp)
             )));
         }
         // apprentice_load(): a directory is read entry by entry; a file is

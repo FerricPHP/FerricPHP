@@ -29,7 +29,7 @@ fn list_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if core::is_constructed::<IntlListFormatter>(&o) {
         return Err(vm.throw("Error", php_intl::listformatter::ALREADY_CONSTRUCTED));
     }
-    let loc = String::from_utf8_lossy(a.str(0).as_bytes()).into_owned();
+    let loc = php_runtime::message::text(a.str(0).as_bytes()).into_owned();
     match IntlListFormatter::new(&loc, a.int(1), a.int(2)) {
         Ok(f) => {
             core::set_data(&o, f);

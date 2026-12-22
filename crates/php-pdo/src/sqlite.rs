@@ -55,7 +55,7 @@ fn connect(
             crate::error::throw_exception(
                 cx,
                 i64::from(code),
-                &String::from_utf8_lossy(&message),
+                &php_runtime::message::text(&message),
                 sqlstate.as_str(),
             );
             None

@@ -118,8 +118,8 @@ fn web_open_failed(vm: &mut Vm, url: &[u8]) -> Throw {
         "Error",
         &format!(
             "Failed opening required '{}' (include_path='{}')",
-            String::from_utf8_lossy(url),
-            String::from_utf8_lossy(&ip)
+            php_runtime::message::text(url),
+            php_runtime::message::text(&ip)
         ),
     )
 }

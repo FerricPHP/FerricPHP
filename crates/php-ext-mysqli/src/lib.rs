@@ -620,7 +620,7 @@ fn register_ini(m: &mut ModuleBuilder<'_>) {
 
 /// `OnUpdateDefaultPort`: `ZEND_ATOL`, rejecting values outside `0..=65535`.
 fn on_update_default_port(_vm: &mut Vm, v: &[u8]) -> VmResult<bool> {
-    let s = String::from_utf8_lossy(v);
+    let s = php_runtime::message::text(v);
     let t = s.trim_start();
     let end = t
         .char_indices()

@@ -428,7 +428,7 @@ impl Vm {
             let shown = bytes.split(|&c| c == 0).next().unwrap_or_default();
             return Ok(Err(format!(
                 "function \"{}\" not found or invalid function name",
-                String::from_utf8_lossy(shown)
+                php_runtime::message::text(shown)
             )));
         };
         let lm = mname.to_ascii_lowercase();

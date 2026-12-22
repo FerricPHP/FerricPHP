@@ -587,7 +587,7 @@ impl Vm {
         let Some(cls) = cls else {
             return (self.closure_from_call(call), false);
         };
-        let key = ZStr::from(format!(
+        let key = ZStr::from_message(&format!(
             "\0fcc\0{}",
             call.func.name().to_string_lossy().to_ascii_lowercase()
         ));
@@ -1271,7 +1271,7 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
     if d.fake {
         t.insert(
             str_key("function"),
-            Value::Str(ZStr::from(closure_callable_name(d))),
+            Value::Str(ZStr::from_message(&closure_callable_name(d))),
         );
     } else {
         t.insert(str_key("name"), Value::Str(d.func.name().clone()));
@@ -1330,7 +1330,10 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
                 } else {
                     "<required>"
                 };
-                pt.insert(ArrayKey::Str(ZStr::from(key)), Value::Str(ZStr::from(desc)));
+                pt.insert(
+                    ArrayKey::Str(ZStr::from_message(&key)),
+                    Value::Str(ZStr::from(desc)),
+                );
             }
             t.insert(str_key("parameter"), Value::Array(ZArray::from_table(pt)));
         }

@@ -17,7 +17,7 @@ use std::rc::Rc;
 pub(crate) fn export_expr_text(source: &[u8], e: &Expr) -> String {
     let s = e.span.lo().min(source.len());
     let end = e.span.hi().min(source.len()).max(s);
-    String::from_utf8_lossy(&source[s..end]).into_owned()
+    php_runtime::message::text(&source[s..end]).into_owned()
 }
 
 /// Collects the class and constant names of an expression that `use`
@@ -151,7 +151,7 @@ impl DeclMeta {
     /// argument) kept for the reflection export.
     pub(crate) fn const_expr_text(&self, e: &Expr) -> String {
         if self.multibyte {
-            String::from_utf8_lossy(&php_parser::export::export_expr(e)).into_owned()
+            php_runtime::message::text(&php_parser::export::export_expr(e)).into_owned()
         } else {
             self.default_text_with_imports(e)
         }
@@ -184,7 +184,7 @@ impl DeclMeta {
             at = b;
         }
         text.extend_from_slice(&self.source[at..end]);
-        String::from_utf8_lossy(&text).into_owned()
+        php_runtime::message::text(&text).into_owned()
     }
 }
 
@@ -346,7 +346,7 @@ impl DeclMeta {
                     return self.err(
                         format!(
                             "Type declaration '{}' must be unqualified",
-                            String::from_utf8_lossy(&lc)
+                            php_runtime::message::text(&lc)
                         ),
                         t.span.line,
                     );
@@ -357,7 +357,7 @@ impl DeclMeta {
                     return self.err(
                         format!(
                             "'\\{}' is an invalid class name",
-                            String::from_utf8_lossy(&n.name)
+                            php_runtime::message::text(&n.name)
                         ),
                         t.span.line,
                     );
@@ -395,7 +395,7 @@ impl DeclMeta {
                             return self.err(
                                 format!(
                                     "Cannot use \"{}\" when no class scope is active",
-                                    String::from_utf8_lossy(&lc)
+                                    php_runtime::message::text(&lc)
                                 ),
                                 t.span.line,
                             );
@@ -445,9 +445,9 @@ impl DeclMeta {
                             b"double" => Some("float"),
                             _ => None,
                         };
-                        let name = String::from_utf8_lossy(&n.name).into_owned();
+                        let name = php_runtime::message::text(&n.name).into_owned();
                         let class_name =
-                            String::from_utf8_lossy(&self.resolve_class_name(n)).into_owned();
+                            php_runtime::message::text(&self.resolve_class_name(n)).into_owned();
                         let extra = if self.namespace.is_empty() {
                             ""
                         } else {
@@ -569,7 +569,7 @@ impl DeclMeta {
             return self.err(
                 format!(
                     "Cannot use \"{}\" as {ty}, as it is reserved",
-                    String::from_utf8_lossy(&name.name)
+                    php_runtime::message::text(&name.name)
                 ),
                 name.span.line,
             );
@@ -579,7 +579,7 @@ impl DeclMeta {
             return self.err(
                 format!(
                     "'\\{}' is an invalid class name",
-                    String::from_utf8_lossy(&name.name)
+                    php_runtime::message::text(&name.name)
                 ),
                 name.span.line,
             );
@@ -634,24 +634,22 @@ impl DeclMeta {
                             cd.implements.first().map_or_else(
                                 || "class".to_string(),
                                 |i| {
-                                    String::from_utf8_lossy(&self.resolve_class_name(i))
+                                    php_runtime::message::text(&self.resolve_class_name(i))
                                         .into_owned()
                                 },
                             )
                         },
                         ZStr::to_string_lossy,
                     );
-                    let mut v = format!("{prefix}@anonymous").into_bytes();
+                    let mut v =
+                        php_runtime::message::bytes(&format!("{prefix}@anonymous")).into_owned();
                     v.push(0);
-                    v.extend_from_slice(
-                        format!(
-                            "{}:{}${:x}",
-                            self.filename,
-                            cd.span.line,
-                            self.anon_counter - 1
-                        )
-                        .as_bytes(),
-                    );
+                    v.extend_from_slice(&php_runtime::message::bytes(&format!(
+                        "{}:{}${:x}",
+                        self.filename,
+                        cd.span.line,
+                        self.anon_counter - 1
+                    )));
                     ZStr::from(v)
                 }
             }
@@ -664,7 +662,7 @@ impl DeclMeta {
                 return self.err(
                     format!(
                         "Cannot use '{}' as class name as it is reserved",
-                        String::from_utf8_lossy(n)
+                        php_runtime::message::text(n)
                     ),
                     cd.span.line,
                 );
@@ -706,7 +704,7 @@ impl DeclMeta {
                 return self.err(
                     format!(
                         "Cannot redeclare class {} (previously declared as local import)",
-                        String::from_utf8_lossy(&full)
+                        php_runtime::message::text(&full)
                     ),
                     cd.span.line,
                 );
@@ -875,7 +873,7 @@ impl DeclMeta {
         let display = |n: &ZStr| {
             let b = n.as_bytes();
             match b.iter().position(|&c| c == 0) {
-                Some(p) => String::from_utf8_lossy(&b[..p]).into_owned(),
+                Some(p) => php_runtime::message::text(&b[..p]).into_owned(),
                 None => n.to_string_lossy(),
             }
         };
@@ -1494,7 +1492,7 @@ impl DeclMeta {
                         return self.err(
                             format!(
                                 "Cannot use traits inside of interfaces. {} is used in {cname}",
-                                String::from_utf8_lossy(&self.resolve_class_name(&tu.traits[0]))
+                                php_runtime::message::text(&self.resolve_class_name(&tu.traits[0]))
                             ),
                             m.span.line,
                         );
@@ -1644,7 +1642,7 @@ impl DeclMeta {
         prop_flags: u32,
         line: u32,
     ) -> CResult<(PropHooks, bool)> {
-        let pname = String::from_utf8_lossy(prop).into_owned();
+        let pname = php_runtime::message::text(prop).into_owned();
         if prop_flags & flags::READONLY != 0 {
             return self.err("Hooked properties cannot be readonly", line);
         }
@@ -1811,7 +1809,8 @@ impl DeclMeta {
                 };
                 Some(&void_ty)
             };
-            let fname = ZStr::from(format!("${pname}::{}", if is_get { "get" } else { "set" }));
+            let fname =
+                ZStr::from_message(&format!("${pname}::{}", if is_get { "get" } else { "set" }));
             let spec = BodySpec {
                 kind: FnKind::Method,
                 name: fname.clone(),
@@ -1862,7 +1861,7 @@ impl DeclMeta {
                 format!(
                     "Abstract property {}::${} must specify at least one abstract hook",
                     cname,
-                    String::from_utf8_lossy(prop)
+                    php_runtime::message::text(prop)
                 ),
                 line,
             );
@@ -2275,6 +2274,6 @@ struct Lossy<'a>(&'a [u8]);
 
 impl std::fmt::Display for Lossy<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&String::from_utf8_lossy(self.0))
+        f.write_str(&php_runtime::message::text(self.0))
     }
 }

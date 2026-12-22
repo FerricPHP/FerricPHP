@@ -139,7 +139,7 @@ fn error_log(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         error_log: vm.ini_string("error_log").filter(|v| !v.is_empty()),
         error_log_mode: vm
             .ini_string("error_log_mode")
-            .and_then(|v| i64::from_str_radix(String::from_utf8_lossy(&v).trim(), 8).ok())
+            .and_then(|v| i64::from_str_radix(php_runtime::message::text(&v).trim(), 8).ok())
             .unwrap_or(0o644),
     };
     if ty == 3 && dest.as_ref().is_none_or(ZStr::is_empty) {
@@ -769,7 +769,7 @@ fn dl(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if dir.is_empty() {
         return Ok(Value::Bool(false));
     }
-    let dir = String::from_utf8_lossy(&dir).into_owned();
+    let dir = php_runtime::message::text(&dir).into_owned();
     let sep = if dir.ends_with('/') { "" } else { "/" };
     let file = name.to_string_lossy();
     let p1 = format!("{dir}{sep}{file}");

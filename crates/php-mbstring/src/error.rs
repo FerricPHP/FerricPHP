@@ -62,7 +62,7 @@ impl MbError {
             name,
             format!(
                 "must be a valid encoding, \"{}\" given",
-                String::from_utf8_lossy(given)
+                php_runtime::message::text(given)
             ),
         )
     }

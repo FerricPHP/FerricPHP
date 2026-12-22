@@ -11,6 +11,7 @@ rust-version.workspace = true
 static = ["libz-sys/static"]
 
 [dependencies]
+php-runtime = { path = "../php-runtime" }
 libz-sys = { version = "1.1", default-features = false, features = ["libc"] }
 libc = "0.2"
 php-memlimit = { path = "../php-memlimit", default-features = false }

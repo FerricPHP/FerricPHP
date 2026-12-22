@@ -48,7 +48,7 @@ fn sink(d: &Diag) {
     let vm = unsafe { &mut *p };
     let level = if d.fatal { E_ERROR } else { E_WARNING };
     let r = if d.docref {
-        vm.php_error_bytes(level, d.message.as_bytes())
+        vm.php_error_bytes(level, &php_runtime::message::bytes(&d.message))
     } else {
         vm.raise(level, &d.message)
     };
@@ -112,7 +112,7 @@ pub fn flush_diag(vm: &mut Vm) -> VmResult<()> {
     for d in take_queued() {
         let level = if d.fatal { E_ERROR } else { E_WARNING };
         if d.docref {
-            vm.php_error_bytes(level, d.message.as_bytes())?;
+            vm.php_error_bytes(level, &php_runtime::message::bytes(&d.message))?;
         } else {
             vm.raise(level, &d.message)?;
         }

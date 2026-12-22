@@ -76,7 +76,7 @@ impl SslOpts {
                 let s = vm.value_to_string(&v)?;
                 let b = s.as_bytes();
                 let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-                Ok(Some(String::from_utf8_lossy(&b[..end]).into_owned()))
+                Ok(Some(php_runtime::message::text(&b[..end]).into_owned()))
             }
             None => Ok(None),
         }

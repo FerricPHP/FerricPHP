@@ -74,7 +74,7 @@ pub(crate) unsafe fn copy_cstr(p: *const libc::c_char) -> Option<Vec<u8>> {
 pub(crate) unsafe fn error_string(err: *mut zip_error_t) -> String {
     // SAFETY: guaranteed by the caller; the returned string lives in `err`.
     let s = unsafe { copy_cstr(ffi::zip_error_strerror(err)) }.unwrap_or_default();
-    String::from_utf8_lossy(&s).into_owned()
+    php_runtime::message::text(&s).into_owned()
 }
 
 /// The message of a libzip error code pair (`zip_error_init` +

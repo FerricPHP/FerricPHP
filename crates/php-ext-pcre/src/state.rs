@@ -265,12 +265,12 @@ fn compile_slow(vm: &mut Vm, pattern: &[u8], locale: Option<Vec<u8>>) -> VmResul
         (r, p.take_warnings())
     });
     for w in warnings {
-        vm.php_warning(&String::from_utf8_lossy(&w))?;
+        vm.php_warning(&php_runtime::message::text(&w))?;
     }
     match result {
         Ok(re) => Ok(Some(re)),
         Err(e) => {
-            vm.php_warning(&String::from_utf8_lossy(&e.message()))?;
+            vm.php_warning(&php_runtime::message::text(&e.message()))?;
             // A user error handler may have run preg_* in between.
             set_last_error(e.last_error());
             Ok(None)

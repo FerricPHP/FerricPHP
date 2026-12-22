@@ -401,7 +401,7 @@ fn has_any(value: &[u8], set: &[u8]) -> bool {
 }
 
 fn lossy(v: &[u8]) -> String {
-    String::from_utf8_lossy(v).into_owned()
+    php_runtime::message::text(v).into_owned()
 }
 
 /// `zend_ini_parse_quantity_warn()`.

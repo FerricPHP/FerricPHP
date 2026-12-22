@@ -580,7 +580,7 @@ mod tests {
         let p = protocols();
         let names: Vec<String> = p
             .iter()
-            .map(|x| String::from_utf8_lossy(x).into_owned())
+            .map(|x| php_runtime::message::text(x).into_owned())
             .collect();
         assert_eq!(
             names,
@@ -647,7 +647,7 @@ mod tests {
             [
                 format!(
                     "open_basedir restriction in effect. File(/etc/passwd) is not within the allowed path(s): ({})",
-                    String::from_utf8_lossy(&d.path())
+                    php_runtime::message::text(&d.path())
                 ),
                 "Failed to open stream: Operation not permitted".to_string(),
             ]

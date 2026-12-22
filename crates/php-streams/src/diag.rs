@@ -166,6 +166,18 @@ pub struct Diagnostic {
     pub filtering: Option<u64>,
 }
 
+/// The bytes of a message that names were formatted into with
+/// [`php_runtime::message::text`].
+fn restored(message: Vec<u8>) -> Vec<u8> {
+    match std::str::from_utf8(&message) {
+        Ok(s) => match php_runtime::message::bytes(s) {
+            std::borrow::Cow::Owned(b) => b,
+            std::borrow::Cow::Borrowed(_) => message,
+        },
+        Err(_) => message,
+    }
+}
+
 impl Diagnostic {
     /// A plain `php_error_docref()` diagnostic.
     pub fn new(severity: Severity, message: impl Into<Vec<u8>>) -> Self {
@@ -175,7 +187,7 @@ impl Diagnostic {
             wrapper: String::new(),
             terminating: severity == Severity::Warning,
             params: Vec::new(),
-            message: message.into(),
+            message: restored(message.into()),
             filtering: None,
         }
     }
@@ -204,13 +216,13 @@ impl Diagnostic {
     /// Adds a docref parameter (`php_error_docref1/2`).
     #[must_use]
     pub fn with_param(mut self, param: impl Into<Vec<u8>>) -> Self {
-        self.params.push(param.into());
+        self.params.push(restored(param.into()));
         self
     }
 
-    /// The message as (lossy) UTF-8, for tests and debugging.
+    /// The message as text, see [`php_runtime::message::text`].
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.message).into_owned()
+        php_runtime::message::text(&self.message).into_owned()
     }
 }
 

@@ -75,7 +75,7 @@ impl Diagnostic {
     /// The message as (lossy) UTF-8.
     #[must_use]
     pub fn message_lossy(&self) -> String {
-        String::from_utf8_lossy(&self.message).into_owned()
+        php_runtime::message::text(&self.message).into_owned()
     }
 }
 

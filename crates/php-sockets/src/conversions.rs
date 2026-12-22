@@ -128,7 +128,7 @@ impl Ser<'_> {
                     None => {
                         self.error(format!(
                             "expected an integer, but got a non numeric string (possibly from a converted object): '{}'",
-                            String::from_utf8_lossy(&s)
+                            php_runtime::message::text(&s)
                         ));
                         0
                     }
@@ -226,7 +226,7 @@ impl Ser<'_> {
         } else {
             self.error(format!(
                 "could not resolve address '{}' to get an AF_INET address",
-                String::from_utf8_lossy(&sys::cstr(&s).into_bytes())
+                php_runtime::message::text(&sys::cstr(&s).into_bytes())
             ));
             [0; 4]
         }
@@ -246,7 +246,7 @@ impl Ser<'_> {
         } else {
             self.error(format!(
                 "could not resolve address '{}' to get an AF_INET6 address",
-                String::from_utf8_lossy(&sys::cstr(&s).into_bytes())
+                php_runtime::message::text(&sys::cstr(&s).into_bytes())
             ));
             [0; 16]
         }
@@ -271,7 +271,7 @@ impl Ser<'_> {
             0 => {
                 self.error(format!(
                     "no interface with name \"{}\" could be found",
-                    String::from_utf8_lossy(name.as_bytes())
+                    php_runtime::message::text(name.as_bytes())
                 ));
                 0
             }

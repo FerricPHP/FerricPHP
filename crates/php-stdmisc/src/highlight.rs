@@ -229,7 +229,7 @@ fn read_source(
                 php_runtime::ErrorLevel::Warning,
                 &format!(
                     "{func}({}): Failed to open stream: {}",
-                    String::from_utf8_lossy(path),
+                    php_runtime::message::text(path),
                     crate::sys::strerror(e.raw_os_error().unwrap_or(0))
                 ),
             )?;
@@ -260,7 +260,7 @@ pub fn highlight_file(
         php_runtime::ErrorLevel::Warning,
         &format!(
             "{func}(): Failed opening '{}' for highlighting",
-            String::from_utf8_lossy(path)
+            php_runtime::message::text(path)
         ),
     )?;
     Ok(None)

@@ -163,7 +163,7 @@ fn highlight_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let Some(src) = read_script(vm, path.as_bytes())? else {
             vm.php_warning(&format!(
                 "Failed opening '{}' for highlighting",
-                String::from_utf8_lossy(path.as_bytes())
+                php_runtime::message::text(path.as_bytes())
             ))?;
             return Ok(None);
         };

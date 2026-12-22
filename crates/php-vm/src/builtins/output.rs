@@ -155,7 +155,7 @@ fn vprintf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn handler_name(vm: &mut Vm, cb: &Value) -> Vec<u8> {
-    vm.callable_name(cb).into_bytes()
+    php_runtime::message::bytes(&vm.callable_name(cb)).into_owned()
 }
 
 fn ob_start(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

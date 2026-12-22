@@ -150,14 +150,14 @@ impl FilterHost for VmFilterHost<'_> {
         });
         for w in warnings {
             self.vm
-                .php_warning(&String::from_utf8_lossy(&w))
+                .php_warning(&php_runtime::message::text(&w))
                 .map_err(|t| to_rt(self.vm, t))?;
         }
         let re = match compiled {
             Ok(re) => re,
             Err(e) => {
                 self.vm
-                    .php_warning(&String::from_utf8_lossy(&e.message()))
+                    .php_warning(&php_runtime::message::text(&e.message()))
                     .map_err(|t| to_rt(self.vm, t))?;
                 return Ok(None);
             }

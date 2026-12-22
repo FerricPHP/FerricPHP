@@ -912,7 +912,7 @@ pub fn session_start(h: &mut dyn SessionHost, options: Option<&ZArray>) -> RtRes
                         let val = v.to_zstr(h)?;
                         let mut name = b"session.".to_vec();
                         name.extend_from_slice(key.as_bytes());
-                        let name = String::from_utf8_lossy(&name).into_owned();
+                        let name = php_runtime::message::text(&name).into_owned();
                         let ok = match alter(h, &name, val.as_bytes(), INI_USER, IniStage::Runtime)
                         {
                             Some(ok) => ok,

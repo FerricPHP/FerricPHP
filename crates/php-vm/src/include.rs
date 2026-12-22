@@ -2747,8 +2747,8 @@ impl Vm {
                         zend_ops_log(&format!(
                             "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
                             path.to_string_lossy(),
-                            String::from_utf8_lossy(&full_name_of(&lc, &d.name)),
-                            String::from_utf8_lossy(&md.name.name),
+                            php_runtime::message::text(&full_name_of(&lc, &d.name)),
+                            php_runtime::message::text(&md.name.name),
                             crate::zend_compile::unsupported_line().max(md.span.line),
                             crate::zend_compile::unsupported_site(),
                             crate::zend_compile::unsupported_what()
@@ -2862,8 +2862,8 @@ impl Vm {
                             zend_ops_log(&format!(
                                 "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
                                 path.to_string_lossy(),
-                                String::from_utf8_lossy(&full_name_of(&lc, &d.name)),
-                                String::from_utf8_lossy(&md.name.name),
+                                php_runtime::message::text(&full_name_of(&lc, &d.name)),
+                                php_runtime::message::text(&md.name.name),
                                 crate::zend_compile::unsupported_line().max(md.span.line),
                                 crate::zend_compile::unsupported_site(),
                                 crate::zend_compile::unsupported_what()
@@ -3083,7 +3083,7 @@ impl Vm {
         let s = self.to_zstr(&v)?;
         if kind == IncludeKind::Eval {
             let (file, line) = self.current_location();
-            let fname = ZStr::from(format!(
+            let fname = ZStr::from_message(&format!(
                 "{}({}) : eval()'d code",
                 file.to_string_lossy(),
                 line
@@ -3419,7 +3419,7 @@ impl Vm {
         let ip = self
             .ini
             .get("include_path")
-            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .map(|v| php_runtime::message::text(v).into_owned())
             .unwrap_or_default();
         // `php_message_handler_for_zend`: ZMSG_FAILED_REQUIRE_FOPEN throws.
         if matches!(kind, IncludeKind::Require | IncludeKind::RequireOnce) {
@@ -3654,6 +3654,8 @@ impl Vm {
     /// (`nested`) for [`Vm::execute_script_as_include`]: how far it got.
     fn run_file(&mut self, path: &str, nested: bool) -> FileRun {
         use std::os::unix::ffi::OsStrExt;
+        let path = php_runtime::message::bytes(path);
+        let path = std::ffi::OsStr::from_bytes(&path);
         let src = match std::fs::read(path) {
             Ok(s) => s,
             Err(_) => return FileRun::Done,

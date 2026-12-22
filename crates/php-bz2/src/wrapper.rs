@@ -243,7 +243,7 @@ pub fn bzopen_stream(inner: &mut Stream, mode: &[u8]) -> Result<Option<Stream>> 
     let unsupported = || {
         Error::Warning(format!(
             "Cannot use stream opened in mode '{}'",
-            String::from_utf8_lossy(smode)
+            php_runtime::message::text(smode)
         ))
     };
     let primary = match smode.len() {

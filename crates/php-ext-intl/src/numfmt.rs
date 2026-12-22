@@ -9,11 +9,10 @@ use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
 
 use crate::core::{self, s};
-use crate::locale::text;
 
 fn ctor(vm: &mut Vm, a: &Args, o: &Obj) -> VmResult<bool> {
     core::reset_global();
-    let loc = text(&a.str(0));
+    let loc = a.str(0).to_string_lossy();
     if loc.len() <= php_intl::common::INTL_MAX_LOCALE_LEN
         && core::is_constructed::<NumberFormatter>(o)
     {

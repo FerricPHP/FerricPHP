@@ -270,7 +270,7 @@ fn bug68996_non_utf8_database_name() {
     assert!(r.is_none());
     assert_eq!(out.len(), 3);
     assert_eq!(
-        out[2].message,
-        "Failed to load magic database at \"/nonexistent/\u{fffd}c\""
+        *php_runtime::message::bytes(&out[2].message),
+        *b"Failed to load magic database at \"/nonexistent/\xfcc\""
     );
 }

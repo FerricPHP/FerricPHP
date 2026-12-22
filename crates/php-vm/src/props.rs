@@ -3240,7 +3240,7 @@ impl Vm {
             };
             let s = crate::builtins::sig::parse_sig_borrowed(sig);
             let b = crate::func::Builtin::new(
-                ZStr::from(format!("${prop}::{}", if set { "set" } else { "get" })),
+                ZStr::from_message(&format!("${prop}::{}", if set { "set" } else { "get" })),
                 crate::func::Signature {
                     params: s.params,
                     defaults: s.defaults,

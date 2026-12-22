@@ -1313,7 +1313,7 @@ fn observed_trace_as_string(vm: &mut Vm, o: &Obj) -> VmResult<String> {
 
 fn get_trace_as_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = trace_as_string(vm, &a.this_obj())?;
-    Ok(Value::Str(ZStr::from(s)))
+    Ok(Value::Str(ZStr::from_message(&s)))
 }
 
 /// `Exception::__toString`: the exception and its `previous` chain,
@@ -1355,7 +1355,9 @@ fn exc_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         s.extend_from_slice(b" in ");
         s.extend_from_slice(file.as_bytes());
-        s.extend_from_slice(format!(":{line}\nStack trace:\n{trace}").as_bytes());
+        s.extend_from_slice(&php_runtime::message::bytes(&format!(
+            ":{line}\nStack trace:\n{trace}"
+        )));
         if !out.is_empty() {
             s.extend_from_slice(b"\n\nNext ");
             s.extend_from_slice(&out);

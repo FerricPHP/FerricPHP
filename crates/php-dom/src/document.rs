@@ -1422,7 +1422,7 @@ pub fn xml_document_create_from(
             if from_file {
                 return Err(DomError::Exception(format!(
                     "Cannot open file '{}'",
-                    String::from_utf8_lossy(source)
+                    php_runtime::message::text(source)
                 )));
             }
             return Err(DomError::dom(C::InvalidState));

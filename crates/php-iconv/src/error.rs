@@ -86,8 +86,8 @@ pub fn show_error(err: IconvErr, out_charset: &[u8], in_charset: &[u8]) -> Diagn
         IconvErr::Converter => Diagnostic::Warning("Cannot open converter".into()),
         IconvErr::WrongCharset => Diagnostic::Warning(format!(
             "Wrong encoding, conversion from \"{}\" to \"{}\" is not allowed",
-            String::from_utf8_lossy(c_prefix(in_charset)),
-            String::from_utf8_lossy(c_prefix(out_charset))
+            php_runtime::message::text(c_prefix(in_charset)),
+            php_runtime::message::text(c_prefix(out_charset))
         )),
         IconvErr::IllegalChar => {
             Diagnostic::Notice("Detected an incomplete multibyte character in input string".into())
