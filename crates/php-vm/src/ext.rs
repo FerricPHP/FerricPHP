@@ -827,6 +827,9 @@ pub enum WorkerPhase {
     Begin,
     /// It ended, its session written; output still goes to its client.
     End,
+    /// After [`WorkerPhase::End`], with the INI directives back at the
+    /// worker script's values: for state an INI handler writes too.
+    IniRestored,
 }
 
 /// A native extension module.

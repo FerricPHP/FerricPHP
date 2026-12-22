@@ -32,6 +32,24 @@ pub(crate) fn reset_request_state() {
     LAST_ERRORS.with(|e| *e.borrow_mut() = None);
 }
 
+/// Worker mode: a client's request leaves neither its
+/// `date_default_timezone_set()` nor its `date_get_last_errors()`; a zone
+/// the worker script set before stays.
+pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static BEFORE: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+    match phase {
+        WorkerPhase::Begin => BEFORE.set(php_date::state::override_name()),
+        WorkerPhase::End => {
+            php_date::state::restore_override(BEFORE.take());
+            LAST_ERRORS.with(|e| *e.borrow_mut() = None);
+        }
+        WorkerPhase::IniRestored => {}
+    }
+}
+
 /// Sets `DATEG(timezone)`.
 pub(crate) fn set_tz_override(name: &str) {
     php_date::state::set_override(name);
