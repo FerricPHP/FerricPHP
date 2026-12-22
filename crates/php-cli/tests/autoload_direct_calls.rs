@@ -51,6 +51,10 @@ foreach ($loaders as $l) {
 $l = new L;
 $l->add();
 class_exists('Private1');
+// (From here `[$l, 'priv']` is `__call`, not the method registered.)
+var_dump(spl_autoload_unregister([$l, 'priv']), count(spl_autoload_functions()));
+spl_autoload_register([$l, 'magic']);
+var_dump(spl_autoload_unregister([$l, 'magic']));
 $l->remove();
 echo count(spl_autoload_functions()), "\n";
 

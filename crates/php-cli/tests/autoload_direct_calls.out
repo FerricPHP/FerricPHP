@@ -73,6 +73,9 @@ bool(false)
 static 2
 Error 37
 priv Private1 trace:14(priv Private1) < L->priv:-(Private1) < class_exists:42(Private1)
+bool(false)
+int(1)
+bool(true)
 0
 once First
 bool(false)
@@ -81,7 +84,7 @@ second Inner
 second Dep
 5
 second Thrower
-no Thrower 53 1
+no Thrower 57 1
 second Thrower
 no Thrower
 1

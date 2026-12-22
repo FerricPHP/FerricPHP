@@ -39,6 +39,22 @@ fn call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
     }
+    // `zend_fcc_equals`: a call `__call()` answers is not the method itself
+    // that a loader was registered with where it is accessible.
+    if name == "spl_autoload_unregister" {
+        if let (Some(cb), Some(call)) = (args.first(), &fcc) {
+            let asked = ClassLoader::unresolved(cb.clone());
+            let other = vm.autoloaders.iter().any(|l| {
+                l.is_same(&asked)
+                    && l.fcc
+                        .as_ref()
+                        .is_some_and(|f| f.is_magic_trampoline() != call.is_magic_trampoline())
+            });
+            if other {
+                return Ok(Value::Bool(false));
+            }
+        }
+    }
     if matches!(
         &*name,
         "iterator_to_array" | "iterator_count" | "iterator_apply"
