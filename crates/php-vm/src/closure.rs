@@ -305,7 +305,10 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
             own_scope: !same_scope,
             own_cache: !same_scope,
             this_word: d.this.as_ref().map_or(0, crate::zend_execute::obj_word),
-            called_word: d.called.as_ref().map_or(0, crate::zend_execute::called_scope_word),
+            called_word: d
+                .called
+                .as_ref()
+                .map_or(0, crate::zend_execute::called_scope_word),
         });
         let _ = d.zend.0.set(made);
         let copy = d.zend.0.get()?;

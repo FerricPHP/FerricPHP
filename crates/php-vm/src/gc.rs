@@ -395,7 +395,9 @@ impl RootBuffer {
             }
             // SAFETY: `p` came from `into_raw` in `cache_root` and was
             // taken out of the cache just now.
-            let weak = unsafe { php_runtime::ObjWeak::from_raw(p) };
+            let weak = unsafe {
+                php_runtime::ObjWeak::from_raw(std::ptr::NonNull::new_unchecked(p.cast_mut()))
+            };
             let (i, handle) = (c.slot[k].get(), c.handle[k].get());
             if let Some(slot) = self.slots.get_mut(i) {
                 *slot = Some(Root {
@@ -1329,7 +1331,7 @@ fn cache_root(c: &RootCache, o: &Obj, d: &ObjectData) -> bool {
     c.handle[k].set(d.handle.get());
     c.data[k].set(std::ptr::from_ref(d));
     c.pos[k].set(php_runtime::ref_roots::alloc_position());
-    c.obj[k].set(o.downgrade().into_raw());
+    c.obj[k].set(o.downgrade().into_raw().as_ptr().cast_const());
     true
 }
 
@@ -1345,7 +1347,9 @@ fn uncache_root(c: &RootCache, addr: usize, handle: u32) -> bool {
             php_runtime::ref_roots::release_position(c.pos[k].get());
             // SAFETY: `p` came from `into_raw` in `cache_root` and was
             // taken out of the cache just now.
-            drop(unsafe { php_runtime::ObjWeak::from_raw(p) });
+            drop(unsafe {
+                php_runtime::ObjWeak::from_raw(std::ptr::NonNull::new_unchecked(p.cast_mut()))
+            });
             return true;
         }
     }

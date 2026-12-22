@@ -2442,7 +2442,10 @@ impl Vm {
         // is not public or a class with an ancestor's private one
         // (`lookup_prop_ref`): a dynamic or public property skips the walk.
         let needs_scope = cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0
-            || cls.prop_map.get(name).is_some_and(|pi| pi.visibility() != flags::PUBLIC);
+            || cls
+                .prop_map
+                .get(name)
+                .is_some_and(|pi| pi.visibility() != flags::PUBLIC);
         let scope = if needs_scope { self.scope() } else { None };
         let direct: Option<Option<Value>> = match self.lookup_prop(&cls, name, scope.as_ref()) {
             PropLookup::Found(pi) => {

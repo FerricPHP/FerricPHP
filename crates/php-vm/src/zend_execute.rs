@@ -7910,7 +7910,9 @@ unsafe fn callable_by_name(vm: &mut Vm, s: &ZStr) -> Option<(bool, *const u8)> {
     let i = s.hash_value() as usize & (vm.callable_cache.len() - 1);
     let e = &vm.callable_cache[i];
     if e.version == version
-        && e.name.as_ref().is_some_and(|n| ZStr::ptr_eq(n, s) || n.as_bytes() == s.as_bytes())
+        && e.name
+            .as_ref()
+            .is_some_and(|n| ZStr::ptr_eq(n, s) || n.as_bytes() == s.as_bytes())
     {
         return Some((e.user, e.target as *const u8));
     }
@@ -9364,7 +9366,11 @@ pub(crate) fn by_ref_message(msg: &str) -> std::borrow::Cow<'_, str> {
 /// # Safety
 /// `call` is a pending call frame.
 #[inline(always)]
-unsafe fn arg_sent_by_ref(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> (bool, Option<ByRefMsg>) {
+unsafe fn arg_sent_by_ref(
+    vm: &Vm,
+    call: *mut ExecuteData,
+    arg_num: u32,
+) -> (bool, Option<ByRefMsg>) {
     // SAFETY: the caller's; the frame's `func` record.
     unsafe {
         // `QUICK_ARG_SHOULD_BE_SENT_BY_REF` of a function on C's ops: one
@@ -9482,7 +9488,9 @@ impl ByRefMsg {
             let (func, scope) = if *(*call).func == ZEND_INTERNAL_FUNCTION {
                 (
                     crate::func::Func::Builtin(
-                        (&(*(*call).func.cast::<InternalFunction>())).builtin.clone(),
+                        (&(*(*call).func.cast::<InternalFunction>()))
+                            .builtin
+                            .clone(),
                     ),
                     None,
                 )
@@ -9519,7 +9527,10 @@ unsafe fn zend_send_val_ex_handler<const T1: u8>(
             free_op::<T1>(operand::<T1>(ex, opline, (*opline).op1));
             // The slot left undefined, as C leaves it.
             ptr::write(ex_var((*ex).call, (*opline).result), Value::UNDEF);
-            return Err(vm.throw_error("Error", &by_ref_message(&msg.map(|m| m.text(vm)).unwrap_or_default())));
+            return Err(vm.throw_error(
+                "Error",
+                &by_ref_message(&msg.map(|m| m.text(vm)).unwrap_or_default()),
+            ));
         }
         zend_send_val_handler::<T1>(vm, ex, opline)
     }
@@ -15453,12 +15464,7 @@ unsafe fn icall_done(vm: &mut Vm, res: Value, ret: *mut Value) -> IcallRet {
 /// # Safety
 /// As [`icall_done`]; `slot` holds the call's owned argument.
 #[inline(always)]
-unsafe fn icall_done_free1(
-    vm: &mut Vm,
-    res: Value,
-    ret: *mut Value,
-    slot: *mut Value,
-) -> IcallRet {
+unsafe fn icall_done_free1(vm: &mut Vm, res: Value, ret: *mut Value, slot: *mut Value) -> IcallRet {
     // SAFETY: the caller's.
     unsafe {
         ptr::write(ret, res);
@@ -16414,7 +16420,11 @@ unsafe fn zend_icall_mb_list_encodings(
     // SAFETY: forwarded contract.
     unsafe {
         if php_runtime::hint::expected(n == 0) {
-            return icall_done(vm, Value::Array(crate::direct::mbstring::all_encodings_cached()), ret);
+            return icall_done(
+                vm,
+                Value::Array(crate::direct::mbstring::all_encodings_cached()),
+                ret,
+            );
         }
         icall_direct(vm, b, slots, n, ret)
     }
@@ -17043,7 +17053,12 @@ unsafe fn zend_icall_array_replace(
                 // `zend_array_dup` of the one array: a new array, even of
                 // nothing or of values that are not counted.
                 if a0.is_empty() {
-                    return icall_done_free1(vm, Value::Array(php_runtime::ZArray::init()), ret, slots);
+                    return icall_done_free1(
+                        vm,
+                        Value::Array(php_runtime::ZArray::init()),
+                        ret,
+                        slots,
+                    );
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let res = Value::Array(php_stdarr::merge::array_replace_tables(a0, &[]));
@@ -17089,7 +17104,12 @@ unsafe fn zend_icall_array_flip(
                 // A new array even when there is nothing to flip
                 // (`array_init_size`).
                 if a.is_empty() {
-                    return icall_done_free1(vm, Value::Array(php_runtime::ZArray::init()), ret, slots);
+                    return icall_done_free1(
+                        vm,
+                        Value::Array(php_runtime::ZArray::init()),
+                        ret,
+                        slots,
+                    );
                 }
                 if php_memlimit::would_fit(a.len().saturating_mul(256).saturating_add(1 << 16)) {
                     if let Some(arr) = php_stdarr::basic::array_flip_plain(a) {
@@ -17183,7 +17203,12 @@ unsafe fn zend_icall_array_setop<const WHICH: u8>(
                 // `array_init` and every element copied in: a new array,
                 // even of nothing or of values that are not counted.
                 if a0.is_empty() {
-                    return icall_done_free1(vm, Value::Array(php_runtime::ZArray::init()), ret, slots);
+                    return icall_done_free1(
+                        vm,
+                        Value::Array(php_runtime::ZArray::init()),
+                        ret,
+                        slots,
+                    );
                 }
                 if php_memlimit::would_fit(a0.len().saturating_mul(256).saturating_add(1 << 16)) {
                     let v0 = &*p0;
@@ -18701,7 +18726,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                     // (Always an error: the call's, or one chained to it.)
                     return icall_run_pending_destructors(vm, Err(t)).and_then(|_| next(opline));
                 }
-                return Err(t);
+                Err(t)
             }
             IcallRet::Declined => {
                 // The handler declined, having changed nothing: the call made
@@ -18709,25 +18734,8 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 (*call).prev_execute_data = (*ex).call;
                 (*ex).call = call;
                 vm.current_execute_data = ex;
-                return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
+                Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler))
             }
-        }
-    }
-}
-
-/// The result of `ZEND_DO_ICALL` stored, or released if unused
-/// (`zval_ptr_dtor(ret)`).
-///
-/// # Safety
-/// `opline` is an op of frame `ex`.
-#[inline(always)]
-unsafe fn icall_store_result(ex: *mut ExecuteData, opline: *const ZendOp, v: Value) {
-    // SAFETY: the caller's.
-    unsafe {
-        if (*opline).result_type == IS_UNUSED {
-            drop(v);
-        } else {
-            ptr::write(ex_var(ex, (*opline).result), v);
         }
     }
 }
@@ -19933,10 +19941,10 @@ unsafe fn zend_recv_init_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *con
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
         if oa.has_type_hints {
             // `ZEND_TYPE_CONTAINS_CODE` first, as `zend_verify_recv_arg_type`.
-            let passes = oa
-                .arg_info
-                .get(arg_num as usize - 1)
-                .is_some_and(|p| p.ty.as_ref().is_none_or(|t| may_be_mask(t) >> (*param).ty() & 1 != 0));
+            let passes = oa.arg_info.get(arg_num as usize - 1).is_some_and(|p| {
+                p.ty.as_ref()
+                    .is_none_or(|t| may_be_mask(t) >> (*param).ty() & 1 != 0)
+            });
             if !passes {
                 (*ex).opline = opline.cast();
                 verify_recv_arg_type(vm, ex, arg_num, param)?;
@@ -20187,10 +20195,18 @@ unsafe fn zend_leave_helper(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) 
                 }
             } else if ci & call_info::CLOSURE != 0 {
                 // The call's hold on its closure ([`release_closure`]: the
-                // count down, the last handle's release out of line).
+                // count down when the closure is a possible root already,
+                // as `OBJ_RELEASE`'s `gc_check_possible_root` leaves it;
+                // the last handle, or a closure to buffer, out of line).
                 let count = f.closure_obj as *mut u32;
                 let c = *count;
                 if c <= 1 {
+                    return Flow::Tail(tc_cold::<LeaveAfterCvs> as Handler);
+                }
+                let o = &*ptr::addr_of!(f.closure_obj).cast::<php_runtime::Obj>();
+                if crate::object::data_unchecked(o).flags.get() & crate::object::oflags::GC_ROOTED
+                    == 0
+                {
                     return Flow::Tail(tc_cold::<LeaveAfterCvs> as Handler);
                 }
                 *count = c - 1;
@@ -27422,7 +27438,6 @@ fn flf_func(vm: &Vm, i: u32) -> *const std::rc::Rc<crate::func::Builtin> {
     })
 }
 
-
 /// The frameless call's hot path: unrolled operand decode followed by a direct
 /// indirect call through C's static `FLF_HANDLERS[extended_value]` table
 /// (`ZEND_FLF_HANDLER(opline)`), then result store, inline temp release, and
@@ -27485,7 +27500,9 @@ unsafe fn flf_quick<const N: u8>(
                 p2.cast::<u8>().add(8).cast::<u32>().write(0);
             }
         }
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due() || icall_attention()) {
+        // (The safe point: an interrupt request, or what `icall_attention`
+        // reports.)
+        if php_runtime::hint::unexpected(icall_attention()) {
             if let Err(e) = flf_after_slow(vm) {
                 return Some(Err(e));
             }
@@ -30609,7 +30626,10 @@ unsafe fn zend_send_named_handler(
                     if (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 {
                         zval_ptr_dtor_nogc(ptr::replace(op1, Value::UNDEF));
                     }
-                    return Err(vm.throw_error("Error", &by_ref_message(&msg.map(|m| m.text(vm)).unwrap_or_default())));
+                    return Err(vm.throw_error(
+                        "Error",
+                        &by_ref_message(&msg.map(|m| m.text(vm)).unwrap_or_default()),
+                    ));
                 }
                 if (*opline).op1_type == IS_CONST {
                     (*op1).clone()

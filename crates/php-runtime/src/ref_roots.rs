@@ -771,8 +771,18 @@ fn release_position_slow(below: u32) {
 #[must_use]
 pub fn positions() -> Vec<u32> {
     with_buffers(|b| {
-        let refs = b.refs.slots.iter().filter(|s| !s.block.is_null()).map(|s| s.pos);
-        let arrays = b.arrays.slots.iter().filter(|s| !s.block.is_null()).map(|s| s.pos);
+        let refs = b
+            .refs
+            .slots
+            .iter()
+            .filter(|s| !s.block.is_null())
+            .map(|s| s.pos);
+        let arrays = b
+            .arrays
+            .slots
+            .iter()
+            .filter(|s| !s.block.is_null())
+            .map(|s| s.pos);
         refs.chain(arrays).collect()
     })
     .unwrap_or_default()

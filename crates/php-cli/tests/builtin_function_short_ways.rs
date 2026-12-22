@@ -6494,7 +6494,8 @@ array(4) {
 /// constructed objects, freed or kept, between array roots (`gc_status`).
 #[test]
 fn constructed_object_roots_match_php() {
-    assert_eq!(run(r#####"<?php
+    assert_eq!(
+        run(r#####"<?php
 class D2 { public $o; public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "d{$this->n} "; } }
 class P { public $x; function __construct($x) { $this->x = $x; } }
 function roots() { $s = gc_status(); return $s['roots']; }
@@ -6561,7 +6562,8 @@ unset($k[2], $k[0]); echo st(), ' ';
 $k[] = new D(6); $k[] = new D(7); echo st(), ' ';
 $k[5]->o = $k[6]; $k[6]->o = $k[5];
 $k = null; echo st(), ' ', gc_collect_cycles(), ' ', st(), "\n";
-"#####), r#####"1
+"#####),
+        r#####"1
 2
 1
 6
@@ -6579,7 +6581,8 @@ NULL
 2/16384 3/16384 4/16384 
 8/16384 4/16384 4/16384 5/16384 3/16384
 9/16384 d2 d0 7/16384 9/16384 d1 d3 d4 d7 5/16384 d6 d5 2 0/16384
-"#####);
+"#####
+    );
 }
 
 /// A collection compacts the one root buffer php-src has: live arrays
@@ -6587,7 +6590,8 @@ NULL
 /// their destructors run first.
 #[test]
 fn collection_order_with_array_roots_matches_php() {
-    assert_eq!(run(r#####"<?php
+    assert_eq!(
+        run(r#####"<?php
 class D { public $o; public $n; function __destruct() { echo "d{$this->n} "; } }
 $keep = [];
 for ($i = 0; $i < 8; $i++) {
@@ -6596,8 +6600,10 @@ for ($i = 0; $i < 8; $i++) {
 }
 $c = null;
 gc_collect_cycles(); echo "\n";
-"#####), r#####"d7 d0 d1 d2 d6 d3 d4 d5 
-"#####);
+"#####),
+        r#####"d7 d0 d1 d2 d6 d3 d4 d5 
+"#####
+    );
 }
 
 /// A constructor whose `$this` crosses the root threshold collects right
@@ -6605,7 +6611,8 @@ gc_collect_cycles(); echo "\n";
 /// inside `gc_possible_root_when_full`).
 #[test]
 fn threshold_runs_with_constructed_cycles_match_php() {
-    assert_eq!(run(r#####"<?php
+    assert_eq!(
+        run(r#####"<?php
 class P { public $x; function __construct($x) { $this->x = $x; } }
 function roots() { $s = gc_status(); return $s['roots']; }
 // threshold runs with many constructed cyclic objects
@@ -6620,12 +6627,14 @@ $e = new P(2); echo roots(), "\n";
 $w = WeakReference::create($e);
 $e = null; var_dump($w->get());
 echo roots(), " ", gc_collect_cycles(), "\n";
-"#####), r#####"2 19998 5002
+"#####),
+        r#####"2 19998 5002
 5003
 5004
 NULL
 5004 5001
-"#####);
+"#####
+    );
 }
 
 #[test]

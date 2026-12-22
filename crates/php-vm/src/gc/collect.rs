@@ -230,19 +230,21 @@ impl Vm {
         }
         // The position tables are the collector's bookkeeping too (see
         // below): outside the memory limit and the peak.
-        let (roots, self_arrays, ref_pos) = php_memlimit::scratch(|| with_state(|s| {
-            s.roots.drop_dead();
-            // `gc_compact` over the single buffer: the objects' order,
-            // and the references' and arrays' positions, follow.
-            let mut used: Vec<u32> = s.roots.root_positions().iter().map(|&(_, p)| p).collect();
-            used.extend(&ref_pos);
-            let map = super::compact_positions(used);
-            let at = |p: u32| map.get(&p).copied().unwrap_or(p);
-            s.roots.reorder(&at);
-            let ref_pos: Vec<u32> = ref_pos.iter().map(|&p| at(p)).collect();
-            s.ref_pending = 0;
-            (s.roots.roots(), take_self_arrays(s), ref_pos)
-        }))
+        let (roots, self_arrays, ref_pos) = php_memlimit::scratch(|| {
+            with_state(|s| {
+                s.roots.drop_dead();
+                // `gc_compact` over the single buffer: the objects' order,
+                // and the references' and arrays' positions, follow.
+                let mut used: Vec<u32> = s.roots.root_positions().iter().map(|&(_, p)| p).collect();
+                used.extend(&ref_pos);
+                let map = super::compact_positions(used);
+                let at = |p: u32| map.get(&p).copied().unwrap_or(p);
+                s.roots.reorder(&at);
+                let ref_pos: Vec<u32> = ref_pos.iter().map(|&p| at(p)).collect();
+                s.ref_pending = 0;
+                (s.roots.roots(), take_self_arrays(s), ref_pos)
+            })
+        })
         .unwrap_or_default();
         let had_roots = !roots.is_empty() || !refs.is_empty() || !extra.is_empty();
         // `GC_G(gc_runs)++` as a pass with roots starts: a destructor it
@@ -289,8 +291,7 @@ impl Vm {
                         s.roots.release(slot);
                     }
                 }
-                let mut used: Vec<u32> =
-                    s.roots.root_positions().iter().map(|&(_, p)| p).collect();
+                let mut used: Vec<u32> = s.roots.root_positions().iter().map(|&(_, p)| p).collect();
                 used.extend(&ref_left);
                 let map = super::compact_positions(used);
                 s.roots.reorder(&|p| map.get(&p).copied().unwrap_or(p));

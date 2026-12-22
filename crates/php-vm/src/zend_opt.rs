@@ -1600,7 +1600,15 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             op::RECV | op::RECV_INIT => {
                 if o.result_type == IS_CV {
                     if let Some(cv) = cv_index(o.result, nvars) {
-                        kill_cv(state, tmp_cond, written, &escaped, nvars, cv, CvFact::DEFINED);
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            written,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact::DEFINED,
+                        );
                     }
                 }
             }
@@ -1625,7 +1633,15 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             op::UNSET_CV => {
                 if o.op1_type == IS_CV {
                     if let Some(cv) = cv_index(o.op1, nvars) {
-                        kill_cv(state, tmp_cond, written, &escaped, nvars, cv, CvFact::UNKNOWN);
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            written,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact::UNKNOWN,
+                        );
                     }
                 }
             }
@@ -1642,19 +1658,43 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             | op::UNSET_OBJ => {
                 if o.op1_type == IS_CV {
                     if let Some(cv) = cv_index(o.op1, nvars) {
-                        kill_cv(state, tmp_cond, written, &escaped, nvars, cv, CvFact::UNKNOWN);
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            written,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact::UNKNOWN,
+                        );
                     }
                 }
             }
             op::FE_FETCH_R | op::FE_FETCH_RW => {
                 if o.op2_type == IS_CV {
                     if let Some(cv) = cv_index(o.op2, nvars) {
-                        kill_cv(state, tmp_cond, written, &escaped, nvars, cv, CvFact::DEFINED);
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            written,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact::DEFINED,
+                        );
                     }
                 }
                 if o.result_type == IS_CV {
                     if let Some(cv) = cv_index(o.result, nvars) {
-                        kill_cv(state, tmp_cond, written, &escaped, nvars, cv, CvFact::DEFINED);
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            written,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact::DEFINED,
+                        );
                     }
                 }
             }
@@ -1821,7 +1861,15 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                 // Any other opcode whose result writes directly to a CV.
                 if o.result_type == IS_CV {
                     if let Some(cv) = cv_index(o.result, nvars) {
-                        kill_cv(state, tmp_cond, written, &escaped, nvars, cv, CvFact::UNKNOWN);
+                        kill_cv(
+                            state,
+                            tmp_cond,
+                            written,
+                            &escaped,
+                            nvars,
+                            cv,
+                            CvFact::UNKNOWN,
+                        );
                     }
                 }
             }
@@ -1870,7 +1918,14 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
         }
 
         for i in start..(end - 1) {
-            step_op(&c.ops[i], &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond, &mut written);
+            step_op(
+                &c.ops[i],
+                &c.literals,
+                &mut cur,
+                &mut tmp_type,
+                &mut tmp_cond,
+                &mut written,
+            );
         }
 
         let last = &c.ops[end - 1];
@@ -1885,7 +1940,14 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                 &mut in_work,
                 &mut worklist,
             );
-            step_op(last, &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond, &mut written);
+            step_op(
+                last,
+                &c.literals,
+                &mut cur,
+                &mut tmp_type,
+                &mut tmp_cond,
+                &mut written,
+            );
             if end < n {
                 propagate_edge(
                     end,
@@ -1912,7 +1974,14 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     &mut worklist,
                 );
             }
-            step_op(last, &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond, &mut written);
+            step_op(
+                last,
+                &c.literals,
+                &mut cur,
+                &mut tmp_type,
+                &mut tmp_cond,
+                &mut written,
+            );
             if end < n {
                 propagate_edge(
                     end,
@@ -1926,7 +1995,14 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
             }
             continue;
         }
-        step_op(last, &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond, &mut written);
+        step_op(
+            last,
+            &c.literals,
+            &mut cur,
+            &mut tmp_type,
+            &mut tmp_cond,
+            &mut written,
+        );
         match last.opcode {
             op::JMP => {
                 propagate_edge(
@@ -2276,7 +2352,14 @@ fn pass6_cfg_sccp(c: &mut ZendCompile) -> bool {
                     _ => {}
                 }
             }
-            step_op(&c.ops[i], &c.literals, &mut cur, &mut tmp_type, &mut tmp_cond, &mut written);
+            step_op(
+                &c.ops[i],
+                &c.literals,
+                &mut cur,
+                &mut tmp_type,
+                &mut tmp_cond,
+                &mut written,
+            );
         }
     }
 

@@ -2042,10 +2042,9 @@ impl Vm {
             let res = match handler(self, b, slots, n, out.as_mut_ptr()) {
                 crate::func::IcallRet::Done => Some(Ok(out.assume_init())),
                 crate::func::IcallRet::Declined => None,
-                crate::func::IcallRet::Threw => Some(Err(self
-                    .icall_thrown
-                    .take()
-                    .unwrap_or(Throw::Fatal))),
+                crate::func::IcallRet::Threw => {
+                    Some(Err(self.icall_thrown.take().unwrap_or(Throw::Fatal)))
+                }
             };
             self.vm_stack = saved_stack;
             self.current_execute_data = (*call).prev_execute_data;

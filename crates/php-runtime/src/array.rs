@@ -1963,7 +1963,7 @@ impl HashTable {
     #[cfg_attr(debug_assertions, inline)]
     pub fn append_packed_at(&mut self, k: i64, value: Value) -> Result<(), Value> {
         let used = self.used;
-        if self.flags & PACKED != 0 && k as u64 == u64::from(used) && used < self.cap {
+        if self.flags & PACKED != 0 && k.cast_unsigned() == u64::from(used) && used < self.cap {
             // SAFETY: slot `used` is inside the block and holds nothing.
             unsafe { self.slots().add(used as usize).write(value) };
             self.used = used + 1;
