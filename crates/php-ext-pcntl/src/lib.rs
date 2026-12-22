@@ -448,7 +448,6 @@ fn pcntl_signal(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Err(throw(vm, a, e));
     };
     let callable = matches!(handler, SignalHandler::Callable(_));
-    host::save_original_handler(signo);
     let r = with(|p| p.signal(signo, handler, restart));
     if r.is_ok() && callable {
         host::chain_interrupt(signo);
@@ -586,13 +585,11 @@ fn pcntl_getcpu(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 // ---------------------------------------------------------------------------
 
 fn request_startup(_vm: &mut Vm) {
-    host::clear_original_handlers();
     with(|p| *p = Pcntl::new());
 }
 
 fn request_shutdown(vm: &mut Vm) {
     with(Pcntl::request_shutdown);
-    host::restore_original_handlers();
     ForkedChild::record(vm.exit_status);
 }
 

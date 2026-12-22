@@ -13,58 +13,9 @@
 //!   [`ForkedChild`] then terminates the child with the script's status
 //!   from a thread-local destructor, after the VM has been dropped.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-thread_local! {
-    /// Original signal actions captured before the first `pcntl_signal()` call
-    /// for each signal in the current request, restored on request shutdown.
-    static ORIGINAL_HANDLERS: RefCell<HashMap<libc::c_int, libc::sigaction>> =
-        RefCell::new(HashMap::new());
-}
-
-/// Saves the pre-request `sigaction` for `signo` if not already recorded.
-pub(crate) fn save_original_handler(signo: i64) {
-    let Ok(sig) = libc::c_int::try_from(signo) else {
-        return;
-    };
-    if sig == libc::SIGKILL || sig == libc::SIGSTOP {
-        return;
-    }
-    ORIGINAL_HANDLERS.with(|map| {
-        let mut map = map.borrow_mut();
-        if map.contains_key(&sig) {
-            return;
-        }
-        // SAFETY: querying the current sigaction with a null new-action pointer.
-        unsafe {
-            let mut oact: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(sig, std::ptr::null(), &raw mut oact) == 0 {
-                map.insert(sig, oact);
-            }
-        }
-    });
-}
-
-/// Restores all pre-request `sigaction`s recorded during this request.
-pub(crate) fn restore_original_handlers() {
-    ORIGINAL_HANDLERS.with(|map| {
-        let mut map = map.borrow_mut();
-        for (sig, oact) in map.drain() {
-            // SAFETY: `oact` was obtained from `libc::sigaction` for `sig`.
-            unsafe {
-                libc::sigaction(sig, &raw const oact, std::ptr::null_mut());
-            }
-        }
-    });
-}
-
-/// Clears any recorded pre-request `sigaction`s without restoring them.
-pub(crate) fn clear_original_handlers() {
-    ORIGINAL_HANDLERS.with(|map| map.borrow_mut().clear());
-}
 
 /// The library's handler per signal number, as installed before
 /// [`chain_interrupt`] replaced it (0 = none).
