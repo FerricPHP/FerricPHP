@@ -1710,7 +1710,9 @@ fn primary_script_key(vm: &mut Vm, filename: &ZStr) -> Option<Vec<u8>> {
         return None;
     }
     let given = vm.primary_script_name.clone()?;
-    accel_make_persistent_key(vm, given.as_bytes()).filter(|k| k.as_slice() != filename.as_bytes())
+    accel_make_persistent_key(vm, given.as_bytes())
+        .map(std::borrow::Cow::into_owned)
+        .filter(|k| k.as_slice() != filename.as_bytes())
 }
 
 /// Tries to serve `filename` from SHM (by key or resolved path) or file cache.
@@ -2068,7 +2070,9 @@ fn opcache_compile_hook(
         .with(|g| g.borrow_mut().pending_key.take().map(|(_, k)| k))
         .or_else(|| {
             if stdin {
-                accel_make_persistent_key(vm, STDIN_SCRIPT).filter(|k| k != STDIN_SCRIPT)
+                accel_make_persistent_key(vm, STDIN_SCRIPT)
+                    .map(std::borrow::Cow::into_owned)
+                    .filter(|k| k != STDIN_SCRIPT)
             } else {
                 primary_script_key(vm, filename)
             }

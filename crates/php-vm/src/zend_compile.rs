@@ -14981,9 +14981,14 @@ fn folded_locals(params: &[php_parser::ast::Param], body: &[Stmt]) -> Vec<(Box<[
                 ExprKind::Call { callee, .. } => {
                     if let Callee::Name(n) = &**callee {
                         let last = n.name.rsplit(|&b| b == b'\\').next().unwrap_or(&[]);
-                        if [&b"extract"[..], b"parse_str", b"mb_parse_str", b"get_defined_vars"]
-                            .iter()
-                            .any(|f| last.eq_ignore_ascii_case(f))
+                        if [
+                            &b"extract"[..],
+                            b"parse_str",
+                            b"mb_parse_str",
+                            b"get_defined_vars",
+                        ]
+                        .iter()
+                        .any(|f| last.eq_ignore_ascii_case(f))
                         {
                             self.dynamic = true;
                         }
@@ -15020,7 +15025,8 @@ fn folded_locals(params: &[php_parser::ast::Param], body: &[Stmt]) -> Vec<(Box<[
         else {
             continue;
         };
-        let (ExprKind::Var(VarName::Name(n)), ExprKind::String(v)) = (&target.kind, &value.kind) else {
+        let (ExprKind::Var(VarName::Name(n)), ExprKind::String(v)) = (&target.kind, &value.kind)
+        else {
             continue;
         };
         let name: &[u8] = &n.name;
@@ -15048,7 +15054,10 @@ fn folded_locals(params: &[php_parser::ast::Param], body: &[Stmt]) -> Vec<(Box<[
         return Vec::new();
     }
     let mut uses = Uses {
-        names: cands.iter().map(|(_, n, _)| (Box::from(*n), 0, 0, 0, false)).collect(),
+        names: cands
+            .iter()
+            .map(|(_, n, _)| (Box::from(*n), 0, 0, 0, false))
+            .collect(),
         top: 0,
         dynamic: false,
     };

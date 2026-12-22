@@ -700,7 +700,10 @@ impl Vm {
         // `Rc` clone, so it costs a refcount.
         let warn_src = src.clone();
         let multibyte = program.multibyte;
-        let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
+        // (Not for a file only this request may keep: made for the script
+        // cache, its literals would never be freed, and each include of a
+        // file too large to keep compiles them again.)
+        let for_cache = !is_eval && (keep_for_cache || ignore_other_files);
         // Other files' user functions and classes are seen unless opcache
         // compiles the file (`ZEND_COMPILE_IGNORE_OTHER_FILES`). A unit that
         // may be reused records what each lookup found, for the include
@@ -1020,7 +1023,7 @@ impl Vm {
                 // file adds to its table, and it is done.
                 let decls = unit.decls.classes.borrow();
                 let d = &decls[i as usize];
-                if class_declared(&self.classes, d.name.as_bytes()) {
+                if self.classes.contains_key(&d.lc_name) {
                     continue;
                 }
                 if self.can_early_bind(d) {

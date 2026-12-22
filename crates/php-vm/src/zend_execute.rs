@@ -7493,7 +7493,7 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
             {
                 *cache = ce;
                 *cache.add(1) = oa as usize;
-                return init_method_frame(vm, ex, opline, o, oa, argc);
+                return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
             }
         }
         // A site miss (a call site seeing several classes) that the shared
@@ -7525,7 +7525,7 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
                 if let Some(oa) = hit {
                     *cache = ce;
                     *cache.add(1) = oa as usize;
-                    return init_method_frame(vm, ex, opline, o, oa, argc);
+                    return method_frame_of::<T1>(vm, ex, opline, o, oa, argc);
                 }
             }
         }
@@ -11273,17 +11273,10 @@ unsafe fn zend_fetch_constant_handler(
             None => {
                 let shown = (*rt_constant(opline, (*opline).op2))
                     .as_str()
-                    .map(|z| z.to_string_lossy())
+                    .map(|z| crate::errors::diag(z.as_bytes()))
                     .unwrap_or_default();
                 return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
             }
-            v
-        } else {
-            let shown = (*rt_constant(opline, (*opline).op2))
-                .as_str()
-                .map(|z| crate::errors::diag(z.as_bytes()))
-                .unwrap_or_default();
-            return Err(vm.throw_error("Error", &format!("Undefined constant \"{shown}\"")));
         };
         ptr::write(ex_var(ex, (*opline).result), v);
         next(opline)
@@ -15539,7 +15532,7 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                         None => {
                             let shown = (*rt_constant(opline, (*opline).op2))
                                 .as_str()
-                                .map(|z| z.to_string_lossy())
+                                .map(|z| crate::errors::diag(z.as_bytes()))
                                 .unwrap_or_default();
                             return Err(vm.throw_error(
                                 "Error",
@@ -15559,7 +15552,6 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                     return next(opline);
                 }
             };
-            fbc = found;
             *slot = fbc as usize;
         }
         let f = &*fbc;

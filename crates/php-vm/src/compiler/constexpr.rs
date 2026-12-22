@@ -91,10 +91,14 @@ impl DeclMeta {
                     "(expression)::class cannot be used in constant expressions",
                     line,
                 ),
-                ClassRef::Name(n) if is_static_name(n) => self.err(
-                    "static::class cannot be used for compile-time class name resolution",
-                    line,
-                ),
+                // (The name counts however it is qualified.)
+                ClassRef::Name(n) if n.name.eq_ignore_ascii_case(b"static") => {
+                    self.ensure_valid_class_fetch("static", line)?;
+                    self.err(
+                        "static::class cannot be used for compile-time class name resolution",
+                        line,
+                    )
+                }
                 ClassRef::Name(n)
                     if n.kind != ast::NameKind::FullyQualified
                         && (n.name.eq_ignore_ascii_case(b"self")

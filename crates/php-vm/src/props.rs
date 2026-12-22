@@ -1715,7 +1715,7 @@ impl Vm {
                 "Creation of dynamic property {}::${} is deprecated",
                 crate::errors::diag(cls.name.as_bytes()),
                 crate::errors::diag(name.as_bytes())
-            ))?;
+            ));
             let rc_after = o.refcount();
             let released = temps > 0 && rc_after < rc_before && (rc_after as usize) <= temps;
             match r {
@@ -1743,7 +1743,9 @@ impl Vm {
     /// `zend_deprecated_dynamic_property`), unless the handler did.
     pub(crate) fn add_dynamic_after_throw(&mut self, o: &Obj, key: ArrayKey, v: Value) {
         let mut dynp = object::data(o).dynamic.borrow_mut();
-        let t = dynp.get_or_insert_with(Box::default);
+        let t = dynp
+            .get_or_insert_with(php_runtime::ZArray::init)
+            .make_mut();
         if !t.contains_key(&key) {
             t.insert(key, v);
         }
@@ -2185,8 +2187,8 @@ impl Vm {
                 std::hint::cold_path();
                 let mut dynp = object::data(o).dynamic.borrow_mut();
                 if let Some(v) = dynp
-                    .as_deref_mut()
-                    .and_then(|d| d.get_mut(&ArrayKey::Str(name.clone())))
+                    .as_mut()
+                    .and_then(|d| d.make_mut().get_mut(&ArrayKey::Str(name.clone())))
                 {
                     if v.is_null() {
                         v.set(r);

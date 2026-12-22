@@ -3398,6 +3398,24 @@ impl Vm {
         }
     }
 
+    /// An op whose operand read threw `first` (an error handler's exception
+    /// at an "Undefined variable" warning), gone on with as C's handlers do,
+    /// which look at `EG(exception)` only when they are done: `rest` is what
+    /// is left of it, its diagnostics lost. Returns the exception to throw.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn go_on_after_throw<T>(
+        &mut self,
+        first: Throw,
+        rest: impl FnOnce(&mut Self) -> VmResult<T>,
+    ) -> Throw {
+        if !matches!(first, Throw::Exception(_)) {
+            return first;
+        }
+        let r = self.with_diagnostics_lost(rest);
+        self.assign_op_after_failed_read(first, r.map(|_| Value::Null))
+    }
+
     /// The error of an array access on an object without `ArrayAccess`:
     /// `zend_bad_array_access` from `zend_std_write_dimension` and the
     /// other standard dimension handlers (`Zend/zend_object_handlers.c`),

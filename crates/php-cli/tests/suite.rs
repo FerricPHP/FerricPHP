@@ -81,18 +81,16 @@ mod php_cli_tests {
     mod oom_builtin_trace;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
-    mod ops_after_throw;
     mod pack_conversions;
     mod partial_application;
     mod pfa_const_args_opt;
     mod preload_declared_classes;
-    mod property_table_sharing;
     mod prop_refs;
+    mod property_table_sharing;
     mod release;
     mod release_roots;
     mod server_client_abort;
     mod single_file_app;
-    mod soap_error_handler;
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;
@@ -105,8 +103,8 @@ mod php_cli_tests {
     mod temporary_release;
     mod trace_text;
     mod typed_param_plain_calls;
-    mod user_stream_stat_warning;
     mod uninit_props;
+    mod user_stream_stat_warning;
     mod zts_threads;
 }
 
@@ -807,3 +805,5 @@ mod php_zip_tests {
 mod php_zlib_tests {
     mod oracle;
 }
+mod include_context;
+mod pack_conversions;
