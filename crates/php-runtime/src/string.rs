@@ -4124,6 +4124,29 @@ impl ZStrBuilder {
         }
     }
 
+    /// The free room after the bytes, for a caller that writes it itself
+    /// ([`advance`](Self::advance)).
+    #[inline]
+    pub fn spare(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
+        if self.block.is_null() {
+            return &mut [];
+        }
+        // SAFETY: the block has `cap` content bytes, `len` of them used.
+        unsafe {
+            slice::from_raw_parts_mut(self.block.add(HDR + self.len).cast(), self.cap - self.len)
+        }
+    }
+
+    /// Counts the first `n` bytes of [`spare`](Self::spare) in.
+    ///
+    /// # Safety
+    /// They are within it and initialised.
+    #[inline]
+    pub unsafe fn advance(&mut self, n: usize) {
+        debug_assert!(n <= self.cap - self.len);
+        self.len += n;
+    }
+
     /// Drops the bytes from `len` on (`ZSTR_LEN(buf->s) = len`).
     #[inline]
     pub fn truncate(&mut self, len: usize) {

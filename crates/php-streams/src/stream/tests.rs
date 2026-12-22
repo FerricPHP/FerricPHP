@@ -286,3 +286,36 @@ fn a_stream_in_place_of_another_keeps_its_number() {
         (Some(3), Some(4))
     );
 }
+
+/// [`Stream::copy_to`] reads what is buffered, then the file itself, and
+/// leaves the position, the end and what follows as reading it does.
+#[test]
+fn copy_to_mem_after_a_buffered_read() {
+    let dir = TempDir::new();
+    let path = dir.file("copy.txt");
+    let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(crate::util::os_path(&path), &data).unwrap();
+    for max in [
+        None,
+        Some(40_000),
+        Some(49_990),
+        Some(49_991),
+        Some(60_000),
+        Some(5),
+    ] {
+        for skip in [0usize, 10] {
+            let mut f = open::fopen(&path, "rb", false, None).unwrap();
+            let mut head = vec![0u8; skip];
+            if skip > 0 {
+                assert_eq!(f.read(&mut head).unwrap(), skip);
+            }
+            let want = max.map_or(50_000 - skip, |m: usize| m.min(50_000 - skip));
+            let got = f.copy_to_mem(max).unwrap();
+            assert!(got == data[skip..skip + want], "{max:?} {skip}");
+            assert_eq!(f.tell(), i64::try_from(skip + want).unwrap());
+            let rest = f.copy_to_mem(None).unwrap_or_default();
+            assert!(rest == data[skip + want..], "{max:?} {skip}");
+            assert!(f.eof());
+        }
+    }
+}

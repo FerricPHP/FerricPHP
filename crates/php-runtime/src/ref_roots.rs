@@ -253,14 +253,16 @@ fn push_growing<T>(v: &mut Vec<T>, x: T) {
     push_persistent(v, x);
 }
 
-/// Grows `v` (amortized doubling) in the [`Hot::persistent`] scope
+/// Grows `v` (amortized doubling, from 1,024 entries) in the
+/// [`Hot::persistent`] scope
 /// (`gc_grow_root_buffer`).
 #[cold]
 #[inline(never)]
 fn reserve_persistent<T>(v: &mut Vec<T>) {
+    let more = if v.capacity() == 0 { 1024 } else { 1 };
     match HOT.with(|h| h.persistent.get()) {
-        Some(scope) => scope(&mut || v.reserve(1)),
-        None => v.reserve(1),
+        Some(scope) => scope(&mut || v.reserve(more)),
+        None => v.reserve(more),
     }
 }
 

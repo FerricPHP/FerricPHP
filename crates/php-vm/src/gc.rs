@@ -217,11 +217,13 @@ fn push_persistent<T>(v: &mut Vec<T>, x: T) {
     v.push(x);
 }
 
-/// Grows `v` (amortized doubling) outside the counted heap.
+/// Grows `v` (amortized doubling, from 1,024 entries) outside the counted
+/// heap.
 #[cold]
 #[inline(never)]
 fn reserve_persistent<T>(v: &mut Vec<T>) {
-    php_memlimit::persistent(|| v.reserve(1));
+    let more = if v.capacity() == 0 { 1024 } else { 1 };
+    php_memlimit::persistent(|| v.reserve(more));
 }
 
 impl Drop for RootBuffer {

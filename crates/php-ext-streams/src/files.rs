@@ -4,12 +4,15 @@
 //! helpers, and the path functions that do not stat.
 
 use php_runtime::Kind;
+use std::mem::MaybeUninit;
 use std::rc::Rc;
 
+use php_runtime::string::{ZStr, ZStrBuilder};
 use php_runtime::{Value, ZArray};
 use php_streams::context::ContextRef;
 use php_streams::file::{self as lib, ArgError, PutData};
 use php_streams::stream::Stream;
+use php_streams::sys::ByteBuf;
 use php_streams::wrapper::{REPORT_ERRORS, USE_PATH};
 use php_streams::{open, pathname, php_wrapper, plain, temp};
 use php_vm::ext::{Args, ModuleBuilder, Throw, VmResult};
@@ -328,6 +331,42 @@ fn readfile(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Int(i64::try_from(count).unwrap_or(i64::MAX)))
 }
 
+/// The string a file is read into (`zend_string_alloc` in
+/// `_php_stream_copy_to_mem`).
+#[derive(Default)]
+struct StrBuf(ZStrBuilder);
+
+impl ByteBuf for StrBuf {
+    fn reserve(&mut self, additional: usize) -> bool {
+        if additional <= self.0.capacity() - self.0.len() {
+            return true;
+        }
+        if !php_streams::sys::memory_allows(self.0.len() + additional) {
+            return false;
+        }
+        if self.0.is_empty() {
+            self.0.reserve_exact(additional);
+        } else {
+            self.0.reserve(additional);
+        }
+        true
+    }
+
+    fn spare(&mut self) -> &mut [MaybeUninit<u8>] {
+        self.0.spare()
+    }
+
+    unsafe fn advance(&mut self, n: usize) {
+        // SAFETY: the caller's.
+        unsafe { self.0.advance(n) }
+    }
+
+    fn push(&mut self, b: &[u8]) {
+        self.0.reserve_exact(b.len());
+        self.0.push_bytes(b);
+    }
+}
+
 fn file_get_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let path = path_arg(vm, a, 0)?;
     let use_path = a.bool(1);
@@ -365,16 +404,19 @@ fn file_get_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
         let max = maxlen.map(|m| usize::try_from(m).unwrap_or(usize::MAX));
-        let c = s.copy_to_mem(max).unwrap_or_default();
+        let mut c = StrBuf::default();
+        if !s.copy_to(max, &mut c) {
+            c = StrBuf::default();
+        }
         s.close();
         Some(c)
     })?;
-    Ok(str_or_false(r))
+    Ok(r.map_or(Value::Bool(false), |c| Value::Str(c.0.finish_trimmed())))
 }
 
 /// `file_put_contents()` data, converted before opening.
 enum Owned {
-    Bytes(Vec<u8>),
+    Bytes(ZStr),
     Chunks(Vec<Vec<u8>>),
     Invalid,
     Stream,
@@ -404,17 +446,17 @@ fn file_put_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Kind::Object(o) => {
             let cls = php_vm::object::class_of(o).clone();
             if cls.magic.to_string.is_some() {
-                Owned::Bytes(vm.value_to_string(&data)?.as_bytes().to_vec())
+                Owned::Bytes(vm.value_to_string(&data)?)
             } else {
                 Owned::Invalid
             }
         }
-        _ => Owned::Bytes(vm.value_to_string(&data)?.as_bytes().to_vec()),
+        _ => Owned::Bytes(vm.value_to_string(&data)?),
     };
     crate::userwrap::clear_last_object();
     let r = bridge::run(vm, || {
         let put = match &owned {
-            Owned::Bytes(b) => PutData::Bytes(b),
+            Owned::Bytes(b) => PutData::Bytes(b.as_bytes()),
             Owned::Chunks(c) => PutData::Chunks(c),
             Owned::Invalid => PutData::Invalid,
             Owned::Stream => {

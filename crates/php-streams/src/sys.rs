@@ -8,7 +8,8 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::os::fd::{FromRawFd, RawFd};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -102,6 +103,68 @@ pub fn file_from_fd(fd: RawFd) -> File {
     // File is allowed to own (freshly dup()ed or the process' standard fds
     // which PHP likewise closes on fclose()).
     unsafe { File::from_raw_fd(fd) }
+}
+
+/// Bytes collected by [`Stream::copy_to`](crate::stream::Stream::copy_to):
+/// a `Vec`, or the caller's own string buffer, which a file is then read
+/// into with nothing zeroed first and no copy after.
+pub trait ByteBuf {
+    /// Room for `additional` more bytes; `false`, with nothing allocated,
+    /// when `memory_limit` does not allow them.
+    fn reserve(&mut self, additional: usize) -> bool;
+
+    /// The free room after the bytes.
+    fn spare(&mut self) -> &mut [MaybeUninit<u8>];
+
+    /// Counts the first `n` bytes of [`spare`](Self::spare) in.
+    ///
+    /// # Safety
+    /// They are within it and initialised.
+    unsafe fn advance(&mut self, n: usize);
+
+    /// Appends `b`.
+    fn push(&mut self, b: &[u8]);
+}
+
+/// Whether `memory_limit` allows a block of `n` bytes; when not, the
+/// violation is recorded for the VM to raise.
+pub fn memory_allows(n: usize) -> bool {
+    php_memlimit::try_reserve(n).is_ok()
+}
+
+impl ByteBuf for Vec<u8> {
+    fn reserve(&mut self, additional: usize) -> bool {
+        crate::util::reserve_more(self, additional)
+    }
+
+    fn spare(&mut self) -> &mut [MaybeUninit<u8>] {
+        self.spare_capacity_mut()
+    }
+
+    unsafe fn advance(&mut self, n: usize) {
+        // SAFETY: the caller's: `n` more bytes within the capacity are
+        // initialised.
+        unsafe { self.set_len(self.len() + n) }
+    }
+
+    fn push(&mut self, b: &[u8]) {
+        self.extend_from_slice(b);
+    }
+}
+
+/// `read(2)` of up to `n` bytes of `file` into the free room of `out`.
+pub fn read_into(file: &File, out: &mut dyn ByteBuf, n: usize) -> io::Result<usize> {
+    let room = out.spare();
+    let n = n.min(room.len()).min(isize::MAX.unsigned_abs());
+    // SAFETY: the descriptor is open while `file` lives, and `room` has `n`
+    // writable bytes.
+    let r = unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), n) };
+    let Ok(r) = usize::try_from(r) else {
+        return Err(io::Error::last_os_error());
+    };
+    // SAFETY: the kernel wrote `r <= n` bytes there.
+    unsafe { out.advance(r) };
+    Ok(r)
 }
 
 /// `dup(fd)`.
