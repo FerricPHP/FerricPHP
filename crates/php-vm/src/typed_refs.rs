@@ -785,7 +785,7 @@ impl Vm {
             return;
         }
         let holder = Holder::Slot(o.downgrade(), idx);
-        let decl = self.find_class(pi.class.as_bytes());
+        let decl = self.find_class_named(&pi.class);
         add_source(r, holder, pi, decl);
     }
 
@@ -849,7 +849,7 @@ impl Vm {
         if !is_checked_type(pi) {
             return Ok(());
         }
-        let decl = self.find_class(pi.class.as_bytes());
+        let decl = self.find_class_named(&pi.class);
         let target = SourceProp {
             prop: pi.clone(),
             decl,
@@ -1071,7 +1071,7 @@ impl Vm {
             return Ok(());
         }
         take_incdec_overflow();
-        let decl = self.find_class(pi.class.as_bytes());
+        let decl = self.find_class_named(&pi.class);
         let src = SourceProp {
             prop: Rc::new(pi.clone()),
             decl,
