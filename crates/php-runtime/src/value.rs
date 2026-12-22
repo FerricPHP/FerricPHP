@@ -2647,7 +2647,19 @@ impl Clone for ObjWeak {
     }
 }
 
+/// The block of an object already dropped, freed with its last weak handle.
+///
+/// # Safety
+/// `head` is the header of a block no handle is left of.
+#[cold]
+#[inline(never)]
+unsafe fn free_weak_block(head: *mut ObjHead) {
+    // SAFETY: the caller's; the block's layout is its `ObjMeta`'s.
+    unsafe { alloc::dealloc(head.cast(), block_layout(head)) }
+}
+
 impl Drop for ObjWeak {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: the block lives while a weak handle does. When this is the
         // last handle of either kind the object is already dropped; the
@@ -2657,7 +2669,7 @@ impl Drop for ObjWeak {
             let w = (*head).weak.get() - 1;
             (*head).weak.set(w);
             if w == 0 {
-                alloc::dealloc(head.cast(), block_layout(head));
+                free_weak_block(head);
             }
         }
     }
