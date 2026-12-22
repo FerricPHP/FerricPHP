@@ -43,9 +43,11 @@ mod php_cli_tests {
     mod closure_static_variables;
     mod concat_empty_literal;
     mod concat_peak_memory;
+    mod constant_expression_evaluation;
     mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
+    mod dimension_exceptions;
     mod dom_register_node_class;
     mod empty_array_results;
     mod exception_file_string;
@@ -77,6 +79,8 @@ mod php_cli_tests {
     mod oom_builtin_trace;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
+    mod ops_after_throw;
+    mod pack_conversions;
     mod partial_application;
     mod pfa_const_args_opt;
     mod preload_declared_classes;
@@ -86,6 +90,7 @@ mod php_cli_tests {
     mod release_roots;
     mod server_client_abort;
     mod single_file_app;
+    mod soap_error_handler;
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;
