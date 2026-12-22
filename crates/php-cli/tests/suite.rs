@@ -93,6 +93,7 @@ mod php_cli_tests {
     mod temporary_release;
     mod typed_param_plain_calls;
     mod user_stream_stat_warning;
+    mod uconverter_callbacks;
     mod zts_threads;
 }
 
