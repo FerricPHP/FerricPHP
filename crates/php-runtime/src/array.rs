@@ -7967,8 +7967,15 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
         // `GC_REMOVE_FROM_BUFFER`: one test of `GC_INFO`, which is 0 unless
         // the array is buffered (or watched).
         let gc = (*b).gc.get();
-        if unexpected(gc != 0) {
-            array_destroy_unbuffer(b, gc);
+        if gc != 0 {
+            if unexpected(gc & WATCHED != 0) {
+                array_unwatch(b);
+            }
+            let mark = gc & !WATCHED;
+            if mark != 0 {
+                crate::ref_roots::array_freed(b, mark);
+            }
+            (*b).gc.set(0);
         }
         let t = &(*b).table;
         let cap = t.cap;
@@ -8025,28 +8032,11 @@ fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
     }
 }
 
-/// [`free_array_with`] of a buffered or watched array: out of the root
-/// buffer (`gc_remove_from_buffer`), no longer watched. `GC_TYPE_INFO` is
-/// cleared, as `zend_array_destroy` sets it to `GC_NULL`.
-///
-/// # Safety
-///
-/// `b` is the block of an array whose last handle is gone, and `gc` its
-/// `GC_INFO` word, not 0.
+/// [`free_array_with`] of a watched array: no longer watched.
 #[cold]
 #[inline(never)]
-unsafe fn array_destroy_unbuffer(b: *mut ArrBox, gc: u32) {
-    // SAFETY: the caller's.
-    unsafe {
-        if gc & WATCHED != 0 {
-            let _ = WATCHED_BLOCKS.try_with(|w| w.borrow_mut().remove(&(b as usize)));
-        }
-        let mark = gc & !WATCHED;
-        if mark != 0 {
-            crate::ref_roots::array_freed(b, mark);
-        }
-        (*b).gc.set(0);
-    }
+fn array_unwatch(b: *mut ArrBox) {
+    let _ = WATCHED_BLOCKS.try_with(|w| w.borrow_mut().remove(&(b as usize)));
 }
 
 /// `rc_dtor_func` of an array (`zend_array_destroy`) whose last handle is
