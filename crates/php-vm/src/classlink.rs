@@ -3790,9 +3790,7 @@ fn build_class(
         // (One probe of the class's table per name: `entry`, where
         // `contains_key` and then `insert` hashed the name twice.)
         for lc in &p.method_order {
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                binder.methods.entry(lc.clone())
-            {
+            if let crate::name_map::Entry::Vacant(slot) = binder.methods.entry(lc.clone()) {
                 if let Some(m) = p.methods.get(lc) {
                     binder.order.push(lc.clone());
                     slot.insert(m.clone());
@@ -3807,7 +3805,7 @@ fn build_class(
     // interface already holds every method it inherits).
     for i in direct_ifaces.iter().chain(&interfaces) {
         for lc in &i.method_order {
-            if let std::collections::hash_map::Entry::Vacant(slot) = methods.entry(lc.clone()) {
+            if let crate::name_map::Entry::Vacant(slot) = methods.entry(lc.clone()) {
                 if let Some(m) = i.methods.get(lc) {
                     method_order.push(lc.clone());
                     slot.insert(m.clone());

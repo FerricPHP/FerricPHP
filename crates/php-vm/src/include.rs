@@ -1139,9 +1139,7 @@ impl Vm {
             // not declared yet; the observer, when there is one, is told
             // before the function is in the table, as below.
             if !self.observer.enabled {
-                if let std::collections::hash_map::Entry::Vacant(v) =
-                    self.functions.entry(lc.clone())
-                {
+                if let crate::name_map::Entry::Vacant(v) = self.functions.entry(lc.clone()) {
                     crate::builtins::info::note_user_function(v.key());
                     v.insert(crate::func::Func::User(f));
                     continue;

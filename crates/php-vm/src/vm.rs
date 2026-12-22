@@ -4668,7 +4668,7 @@ pub struct Vm {
     /// not chosen keys an attacker can collide).
     ///
     /// [`FxHasher`]: rustc_hash::FxHasher
-    pub included_set: HashSet<ZStr, rustc_hash::FxBuildHasher>,
+    pub included_set: crate::name_map::NameSet,
     /// The VM's own script cache, used when no script-cache extension
     /// hooks includes: every file included while it was compiled is kept
     /// with the file's stat stamp, so re-including it (same request, or

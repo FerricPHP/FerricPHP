@@ -835,7 +835,7 @@ impl Vm {
         // constructed (e.g. `enum RoundingMode`). This VM already declared
         // those; the preload request itself could not have redeclared them.
         for (name, function) in functions {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.functions.entry(name) {
+            if let crate::name_map::Entry::Vacant(e) = self.functions.entry(name) {
                 crate::builtins::info::note_user_function(e.key());
                 e.insert(Func::User(function));
                 crate::func::bump_func_table_version();

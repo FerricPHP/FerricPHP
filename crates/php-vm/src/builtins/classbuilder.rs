@@ -9,10 +9,10 @@ use crate::class::{
 };
 use crate::classlink::build_magic;
 use crate::func::{flags, Builtin, BuiltinFn, Func, Method};
+use crate::name_map::Entry;
 use crate::vm::Vm;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::Entry;
 use std::rc::{Rc, Weak};
 
 /// A builder for internal (native) classes.

@@ -317,7 +317,7 @@ impl Vm {
             error_handlers: Vec::new(),
             exception_handlers: Vec::new(),
             included: Vec::new(),
-            included_set: HashSet::default(),
+            included_set: name_map::NameSet::default(),
             script_cache: HashMap::default(),
             eval_cache: crate::include::EvalCache::default(),
             eval_asked: None,
