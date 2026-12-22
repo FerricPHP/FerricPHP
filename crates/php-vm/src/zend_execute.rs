@@ -10104,6 +10104,20 @@ unsafe fn isset_isempty_prop_slow(
             operand_dyn(ex, opline, t1, (*opline).op1)
         };
         let np = operand_dyn(ex, opline, t2, (*opline).op2);
+        // An object's plain property by a name, both held elsewhere:
+        // answered in place, nothing runs and nothing is freed.
+        if (t1 | t2) & (IS_TMP_VAR | IS_VAR) == 0 {
+            let o = if t1 == IS_UNUSED {
+                frame_this(ex)
+            } else {
+                (*cp).as_object()
+            };
+            if let (Some(o), php_runtime::Kind::Str(name)) = (o, (*np).kind()) {
+                if let Some(r) = Vm::has_plain_property(crate::object::data(o), name, empty) {
+                    return Ok(r);
+                }
+            }
+        }
         let c = if t1 == IS_UNUSED {
             frame_this(ex).map_or(Value::Null, |o| Value::Object(o.clone()))
         } else {

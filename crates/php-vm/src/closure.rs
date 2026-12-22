@@ -301,37 +301,41 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
         // (The copy shares the declaration's run-time cache: this request's
         // before it is copied, or each closure's first call would clear it.)
         crate::zend_execute::fresh_run_time_cache(base);
-        // SAFETY: a bitwise copy whose borrowed fields are never
-        // released (`ManuallyDrop`); the declaration's op array lives
-        // as long as the closure's function, which the closure holds.
-        let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
-        let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
-        let same_scope = scope_lc == base.scope_lc;
-        // SAFETY: the copy's fields replaced without releasing the
-        // declaration's (`ptr::write`).
-        unsafe {
+        let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
+        let same_scope = scope_lc == base.scope_lc.as_deref();
+        let mut made = Box::<ClosureOpArray>::new_uninit();
+        // SAFETY: every field of the block is written before it is taken as
+        // made. The op array is a bitwise copy (`memcpy`) whose borrowed
+        // fields are never released (`ManuallyDrop`); the declaration's
+        // lives as long as the closure's function, which the closure holds.
+        // The fields the copy does not share are replaced without releasing
+        // the declaration's (`ptr::write`).
+        let made = unsafe {
+            let p = made.as_mut_ptr();
+            let oa = (&raw mut (*p).oa).cast::<crate::zend_execute::OpArray>();
+            std::ptr::copy_nonoverlapping(&raw const **base, oa, 1);
             if !same_scope {
-                std::ptr::write(&raw mut oa.scope_lc, scope_lc);
+                (&raw mut (*oa).scope_lc).write(scope_lc.map(<[u8]>::to_vec));
                 let cache: Box<[std::cell::Cell<u64>]> =
                     base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
-                std::ptr::write(&raw mut oa.cache, cache);
+                (&raw mut (*oa).cache).write(cache);
             }
-        }
-        oa.statics_of = std::ptr::null();
-        // (Its scope found again: it may not be the declaration's.)
-        oa.scope_ptr = std::cell::Cell::new(0);
-        oa.closure_data = std::ptr::from_ref(d);
-        oa.closure_obj = crate::zend_execute::obj_word(o);
-        let made = Box::new(ClosureOpArray {
-            oa,
-            own_scope: !same_scope,
-            own_cache: !same_scope,
-            this_word: d.this.as_ref().map_or(0, crate::zend_execute::obj_word),
-            called_word: d
-                .called
-                .as_ref()
-                .map_or(0, crate::zend_execute::called_scope_word),
-        });
+            (&raw mut (*oa).statics_of).write(std::ptr::null());
+            // (Its scope found again: it may not be the declaration's.)
+            (&raw mut (*oa).scope_ptr).write(std::cell::Cell::new(0));
+            (&raw mut (*oa).closure_data).write(std::ptr::from_ref(d));
+            (&raw mut (*oa).closure_obj).write(crate::zend_execute::obj_word(o));
+            (&raw mut (*p).own_scope).write(!same_scope);
+            (&raw mut (*p).own_cache).write(!same_scope);
+            (&raw mut (*p).this_word)
+                .write(d.this.as_ref().map_or(0, crate::zend_execute::obj_word));
+            (&raw mut (*p).called_word).write(
+                d.called
+                    .as_ref()
+                    .map_or(0, crate::zend_execute::called_scope_word),
+            );
+            made.assume_init()
+        };
         let _ = d.zend.0.set(made);
         let copy = d.zend.0.get()?;
         let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;

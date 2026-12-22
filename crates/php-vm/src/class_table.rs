@@ -111,10 +111,11 @@ impl ClassTable {
         self.classes.remove(lc)
     }
 
-    /// Keeps the classes `keep` answers true for.
-    pub fn retain(&mut self, keep: impl FnMut(&ZStr, &mut Rc<Class>) -> bool) {
+    /// Keeps the first `first` classes, and of the ones declared after them
+    /// those `keep` answers true for ([`NameMap::retain_from`]).
+    pub fn retain_from(&mut self, first: usize, keep: impl FnMut(&ZStr, &mut Rc<Class>) -> bool) {
         self.forget();
-        self.classes.retain(keep);
+        self.classes.retain_from(first, keep);
     }
 }
 

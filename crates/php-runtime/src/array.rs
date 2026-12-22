@@ -1682,9 +1682,25 @@ impl HashTable {
         }
     }
 
+    /// The first element of a list without a block yet
+    /// (`zend_hash_real_init_packed`, then the append).
+    #[inline(always)]
+    fn push_first(&mut self, value: Value) {
+        self.packed_resize(self.first_size());
+        // SAFETY: the new block has at least one slot, none initialised.
+        unsafe { self.slots().write(value) };
+        self.used = 1;
+        self.count = 1;
+        self.next_free = 1;
+    }
+
     #[inline(never)]
     #[cold]
     fn push_slow(&mut self, value: Value) -> Result<(), NextIndexOccupied> {
+        if self.cap == 0 && self.flags & PACKED != 0 && self.next_index() == 0 {
+            self.push_first(value);
+            return Ok(());
+        }
         let k = self.next_index();
         if k == i64::MAX && self.get_int(k).is_some() {
             return Err(NextIndexOccupied);
@@ -6249,6 +6265,10 @@ impl HashTable {
     /// append with room.
     #[inline(never)]
     fn try_push_slow(&mut self, v: Value) -> Result<(), Value> {
+        if self.cap == 0 && self.flags & PACKED != 0 && self.next_index() == 0 {
+            self.push_first(v);
+            return Ok(());
+        }
         let k = self.next_index();
         if k == i64::MAX && self.get_int(k).is_some() {
             return Err(v);

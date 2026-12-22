@@ -284,8 +284,14 @@ impl<V> NameMap<V> {
     /// Keeps the entries `keep` answers true for, asked from the last one
     /// back (`zend_hash_reverse_apply`): what a request added goes from
     /// the end.
-    pub fn retain(&mut self, mut keep: impl FnMut(&ZStr, &mut V) -> bool) {
-        for at in (0..self.slots.len()).rev() {
+    pub fn retain(&mut self, keep: impl FnMut(&ZStr, &mut V) -> bool) {
+        self.retain_from(0, keep);
+    }
+    /// [`NameMap::retain`] of the entries after the first `first`, which
+    /// stay unasked (`zend_hash_discard`): what was added since the table
+    /// had that length, as long as none of the first was taken out.
+    pub fn retain_from(&mut self, first: usize, mut keep: impl FnMut(&ZStr, &mut V) -> bool) {
+        for at in (first..self.slots.len()).rev() {
             let slot = &mut self.slots[at];
             if !keep(&slot.key, &mut slot.value) {
                 self.remove_slot(at);

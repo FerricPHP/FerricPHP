@@ -815,3 +815,6 @@ mod php_zlib_tests {
 }
 mod include_context;
 mod pack_conversions;
+mod constant_strings;
+mod short_circuit_conditions;
+mod isset_by_name;

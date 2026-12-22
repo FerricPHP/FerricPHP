@@ -482,6 +482,43 @@ impl Vm {
         }
     }
 
+    /// `zend_std_has_property` of an object without handlers of its own,
+    /// for a public or dynamic property (one lookup in the class, then one
+    /// in the object's table): the answer of `isset()`, or of `empty()`.
+    /// `None`, for the general path, when the answer may take a scope, a
+    /// hook, `__isset()`, a reference or a conversion that runs code.
+    pub(crate) fn has_plain_property(data: &ObjectData, name: &ZStr, empty: bool) -> Option<bool> {
+        let answer = |v: &Value| {
+            Some(match v.kind() {
+                Kind::Undef | Kind::Reference(_) => return None,
+                Kind::Null => empty,
+                _ if !empty => true,
+                Kind::Bool(b) => !*b,
+                Kind::Int(i) => *i == 0,
+                Kind::Float(f) if !f.is_nan() => *f == 0.0,
+                Kind::Str(s) => s.is_empty() || s.as_bytes() == b"0",
+                Kind::Array(a) => a.is_empty(),
+                _ => return None,
+            })
+        };
+        let cls = &data.class;
+        if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 || cls.hooks.is_some() || !data.not_lazy()
+        {
+            return None;
+        }
+        if let Some(pi) = cls.prop_map.get(name) {
+            if pi.flags != flags::PUBLIC || pi.hooks.is_some() {
+                return None;
+            }
+            return answer(data.slots.borrow().get(pi.slot as usize)?);
+        }
+        let table = data.dynamic.borrow();
+        match table.as_ref().and_then(|t| t.get_str(name)) {
+            Some(v) => answer(v),
+            None => cls.magic.isset.is_none().then_some(empty),
+        }
+    }
+
     /// `$o->name .= $rhs` (a string or an int) on an existing dynamic
     /// property holding a string: `zend_std_get_property_ptr_ptr` returns
     /// its slot in `zobj->properties` (the table separated while shared),

@@ -109,14 +109,12 @@ impl Vm {
         })
     }
 
-    /// Whether the function table holds no user function: it has the
-    /// length the last full pass of [`Vm::request_reset`] left this VM's
-    /// table with (see there).
-    fn functions_clean(&self) -> bool {
+    /// The length the last pass of [`Vm::request_reset`] left this VM's
+    /// function table with, all of it internal functions (see there).
+    fn clean_functions_len(&self) -> Option<usize> {
         CLEAN_FUNCTIONS.with(|c| {
-            c.borrow().as_ref().is_some_and(|(vm, len)| {
-                std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code))
-                    && *len == self.functions.len()
+            c.borrow().as_ref().and_then(|(vm, len)| {
+                std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code)).then_some(*len)
             })
         })
     }
@@ -302,15 +300,19 @@ impl Vm {
         // table. Nothing a drop runs here can reach the table: destructors
         // are off since the request's shutdown. php-src stops at the first
         // persistent function (`zend_hash_discard()` past
-        // `EG(persistent_functions_count)`); here the pass over the
-        // thousands of internal functions is skipped when the table has
-        // the length the previous reset of this VM left it with. Internal
-        // functions leave the table only at startup (`disable_functions`)
-        // or together with their own registration (the destructor
-        // fiber's), so a request that declared a function grows it, and
-        // one that registered an internal function too gets the pass.
-        if !self.functions_clean() {
-            self.functions.retain(|_, f| match f {
+        // `EG(persistent_functions_count)`); here the pass goes back to
+        // the length the previous reset of this VM left the table with.
+        // Internal functions leave the table only at startup
+        // (`disable_functions`) or together with their own registration
+        // (the destructor fiber's), so the first ones are still these.
+        let clean = self.clean_functions_len().unwrap_or(0);
+        debug_assert!(self
+            .functions
+            .values()
+            .take(clean)
+            .all(|f| matches!(f, Func::Builtin(_))));
+        if clean != self.functions.len() {
+            self.functions.retain_from(clean, |_, f| match f {
                 Func::User(u) => {
                     if u.code.was_used() {
                         u.statics.borrow_mut().clear();
@@ -336,7 +338,15 @@ impl Vm {
         let clean_lens = self.clean_class_lens();
         if !self.classes_clean() {
             let mut internal_alias_dropped = false;
-            self.classes.retain(|key, c| {
+            // (Internal classes leave the table only as they are registered:
+            // the hidden ones.)
+            let clean = clean_lens.map_or(0, |(len, _)| len);
+            debug_assert!(self
+                .classes
+                .values()
+                .take(clean)
+                .all(|c| c.flags & cflags::INTERNAL != 0));
+            self.classes.retain_from(clean, |key, c| {
                 if c.flags & cflags::INTERNAL != 0 {
                     // The lowercase name is usually the very key (one
                     // pointer compare); the case-insensitive compare is
