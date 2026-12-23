@@ -5,17 +5,20 @@
 //! `ext/standard/formatted_print.c`; `localeconv_decimal_point()` in
 //! `ext/standard/string.c`).
 //!
-//! The C library's locale is process-global and only changes through
-//! `setlocale()`, so instead of calling `localeconv()` on every `%f` this
-//! crate keeps a process-wide copy of `*localeconv()->decimal_point` that
-//! the `setlocale()` binding refreshes after each call (and at request
-//! shutdown, when PHP restores the "C" locale). Reading it is a single
-//! relaxed atomic load; in the C locale it is `b'.'`.
+//! The locale only changes through `setlocale()`, so instead of calling
+//! `localeconv()` on every `%f` this crate keeps a copy of
+//! `*localeconv()->decimal_point` that the `setlocale()` binding refreshes
+//! after each call (and at request shutdown, when PHP restores the "C"
+//! locale). The copy is the thread's, as the locale is on the PHP threads
+//! of a server; in the C locale it is `b'.'`.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::cell::{Cell, RefCell};
 
-static DECIMAL_POINT: AtomicU8 = AtomicU8::new(b'.');
-static CTYPE_IS_C: AtomicBool = AtomicBool::new(true);
+thread_local! {
+    static DECIMAL_POINT: Cell<u8> = const { Cell::new(b'.') };
+    static CTYPE_IS_C: Cell<bool> = const { Cell::new(true) };
+    static CTYPE_NAME: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
 
 /// `LCONV_DECIMAL_POINT`: the first byte of the current locale's
 /// `localeconv()->decimal_point` (`b'.'` until [`set_decimal_point`] is
@@ -23,29 +26,36 @@ static CTYPE_IS_C: AtomicBool = AtomicBool::new(true);
 #[inline]
 #[must_use]
 pub fn decimal_point() -> u8 {
-    DECIMAL_POINT.load(Ordering::Relaxed)
+    DECIMAL_POINT.get()
 }
 
 /// Records the C library's current `*localeconv()->decimal_point`. Called
-/// by the `setlocale()` binding after the process locale changed.
+/// by the `setlocale()` binding after the locale changed.
 #[inline]
 pub fn set_decimal_point(dp: u8) {
-    DECIMAL_POINT.store(dp, Ordering::Relaxed);
+    DECIMAL_POINT.set(dp);
 }
 
 /// Whether `LC_CTYPE` is currently a C/POSIX locale (cached by `setlocale()`
-/// and request shutdown so `ext/pcre` avoids calling `libc::setlocale` on
-/// every `preg_*` call).
+/// and request shutdown so `ext/pcre` avoids asking the C library on every
+/// `preg_*` call).
 #[inline]
 #[must_use]
 pub fn ctype_is_c() -> bool {
-    CTYPE_IS_C.load(Ordering::Relaxed)
+    CTYPE_IS_C.get()
 }
 
-/// Updates the cached [`ctype_is_c`] flag after `setlocale()` or request reset.
-#[inline]
-pub fn set_ctype_is_c(is_c: bool) {
-    CTYPE_IS_C.store(is_c, Ordering::Relaxed);
+/// The `LC_CTYPE` locale's name when it is not a C locale.
+#[must_use]
+pub fn ctype_name() -> Option<Vec<u8>> {
+    CTYPE_NAME.with_borrow(Clone::clone)
+}
+
+/// Records the `LC_CTYPE` locale after `setlocale()` or a request reset:
+/// its name, or `None` for a C locale.
+pub fn set_ctype_name(name: Option<Vec<u8>>) {
+    CTYPE_IS_C.set(name.is_none());
+    CTYPE_NAME.set(name);
 }
 
 #[cfg(test)]
