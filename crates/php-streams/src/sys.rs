@@ -167,6 +167,21 @@ pub fn umask(mask: u32) -> u32 {
     unsafe { libc::umask(mask as libc::mode_t) }
 }
 
+/// Gives the calling thread a umask of its own, so that a `umask()` of one
+/// thread's request does not change the files another one creates. Where the
+/// system refuses it (a container's seccomp filter), the umask stays the
+/// process's, as in C's ZTS builds. The working directory becomes the
+/// thread's own too (`chdir()` does not use the system's there, see
+/// `php_support::vcwd`).
+pub fn own_umask() -> bool {
+    #[cfg(target_os = "linux")]
+    // SAFETY: CLONE_FS only detaches this thread's umask, working and root
+    // directory from the other threads'.
+    return unsafe { libc::unshare(libc::CLONE_FS) == 0 };
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// Reads the current umask without changing it.
 pub fn current_umask() -> u32 {
     let _g = UMASK_LOCK
@@ -875,6 +890,23 @@ mod tests {
         assert_eq!(strerror(libc::ENOENT), "No such file or directory");
         assert_eq!(strerror(libc::EEXIST), "File exists");
         assert_eq!(strerror(libc::EACCES), "Permission denied");
+    }
+
+    #[test]
+    fn a_threads_own_umask_is_not_the_others() {
+        let own = std::thread::spawn(|| {
+            let own = own_umask();
+            if own {
+                umask(0o123);
+                assert_eq!(current_umask(), 0o123);
+            }
+            own
+        })
+        .join()
+        .unwrap();
+        if own {
+            assert_ne!(current_umask(), 0o123);
+        }
     }
 
     #[test]

@@ -191,6 +191,50 @@ fn env_restore_with_overlapping_requests() {
     assert_eq!(now(), "false");
 }
 
+/// A request sees its own `putenv()`, not that of one on another thread,
+/// and so do the commands it runs.
+#[test]
+fn env_of_another_thread_is_not_seen() {
+    let name = b"PHPRUST_STDMISC_OTHER";
+    let seen = || {
+        let listed = system::environment().into_iter().find(|(k, _)| k == name);
+        assert_eq!(system::variable(name), listed.map(|(_, v)| v));
+        assert_eq!(
+            system::child_environment()
+                .iter()
+                .any(|e| e.starts_with(b"PHPRUST_STDMISC_OTHER=")),
+            system::variable(name).is_some()
+        );
+        system::variable(name)
+    };
+    let mut st = EnvState::default();
+    let other = |value: &'static [u8]| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (ready, is_ready) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            let mut st = EnvState::default();
+            assert!(st.putenv(value).unwrap());
+            ready.send(()).unwrap();
+            rx.recv().unwrap();
+            st.request_shutdown();
+        });
+        is_ready.recv().unwrap();
+        (tx, t)
+    };
+    let (end, t) = other(b"PHPRUST_STDMISC_OTHER=secret");
+    assert_eq!(seen(), None);
+    assert!(st.putenv(b"PHPRUST_STDMISC_OTHER=mine").unwrap());
+    let (end2, t2) = other(b"PHPRUST_STDMISC_OTHER");
+    assert_eq!(seen().as_deref(), Some(&b"mine"[..]));
+    end.send(()).unwrap();
+    t.join().unwrap();
+    end2.send(()).unwrap();
+    t2.join().unwrap();
+    assert_eq!(seen().as_deref(), Some(&b"mine"[..]));
+    st.request_shutdown();
+    assert_eq!(seen(), None);
+}
+
 /// A worker's request puts back what the worker script had set, whether
 /// the request changed it, unset it or added to it.
 #[test]

@@ -904,9 +904,9 @@ fn getenv_cgi(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     if !a.has(0) || a.at(0).is_null() {
         let mut all = ZArray::new();
-        for (k, v) in std::env::vars_os() {
+        for (k, v) in php_stdmisc::system::environment() {
             all.make_mut()
-                .insert(ArrayKey::from_bytes(k.as_bytes()), str_value(v.as_bytes()));
+                .insert(ArrayKey::from_bytes(&k), str_value(&v));
         }
         for (k, v) in fcgi_env.iter().rev() {
             crate::vars::register_server_var(vm, k, str_value(v), &mut all);
@@ -1500,6 +1500,12 @@ fn output_startup(vm: &mut Vm) {
 /// The VM's output slot ([`PreparedVm::slot`]).
 pub type OutputSlot = Rc<RefCell<Option<Rc<RequestCtx>>>>;
 
+/// To be called on each PHP thread of a server before its VM is made: what
+/// the system lets a thread have for itself becomes its own.
+pub fn thread_start() {
+    php_streams::sys::own_umask();
+}
+
 /// Worker mode, the request half of `frankenphp_handle_request()`: the
 /// running script's VM takes `ctx` as its request, without a request
 /// startup (the script, its classes, objects and globals stay). Its
@@ -1517,6 +1523,7 @@ pub fn worker_request_begin(
     let started = WorkerRequest {
         shutdown_base: vm.shutdown_functions.len(),
         ini: vm.worker_ini_snapshot(),
+        cwd: php_support::vcwd::current_dir().ok(),
         error_handlers: vm.error_handlers.clone(),
         exception_handlers: vm.exception_handlers.clone(),
     };
@@ -1571,6 +1578,8 @@ pub struct WorkerRequest {
     shutdown_base: usize,
     /// The INI directives modified at the start, with their values.
     ini: Vec<(String, Vec<u8>)>,
+    /// The working directory.
+    cwd: Option<std::path::PathBuf>,
     /// `set_error_handler()`'s and `set_exception_handler()`'s stacks.
     error_handlers: Vec<php_vm::vm::ErrorHandler>,
     exception_handlers: Vec<Value>,
@@ -1597,11 +1606,14 @@ fn powered_by_line() -> &'static [u8] {
 /// session is written and closed, its headers are sent if no output sent
 /// them, the uploads it did not move are deleted, and what it changed goes
 /// back to what the worker script had set up before the request: INI
-/// directives, error and exception handlers, and through the extensions'
-/// hooks `putenv()`, the default timezone and mbstring's settings. Then the
+/// directives, the working directory, error and exception handlers, and
+/// through the extensions' hooks `putenv()`, `setlocale()`, `umask()`, the
+/// default timezone, mbstring's and libxml's settings. Then the
 /// VM goes back to `boot`, the worker script's own context (its output and
 /// `php://input`). What is not undone: the script's objects, globals,
-/// autoloaders and resources. So an application that boots inside its first
+/// resources and code: its functions, classes and included files, and so its
+/// autoloaders, which an application's `require_once` would not register a
+/// second time. An application that boots inside its first
 /// request loses the handlers it installed there: it has to boot before
 /// `php_server_handle_request()`.
 pub fn worker_request_end(
@@ -1628,6 +1640,11 @@ pub fn worker_request_end(
         ),
     );
     drop(request_handlers);
+    if let Some(cwd) = &started.cwd {
+        if php_support::vcwd::current_dir().ok().as_ref() != Some(cwd) {
+            let _ = php_support::vcwd::set_current_dir(cwd);
+        }
+    }
     php_support::output::deactivate(vm);
     vm.send_headers();
     call_header_callback(vm, ctx);
