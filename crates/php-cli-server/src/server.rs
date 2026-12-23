@@ -523,6 +523,14 @@ impl PhpThread {
             .name("php-request".to_string())
             .stack_size(256 << 20)
             .spawn(move || {
+                // This thread runs every request of the process, so it owns
+                // php-memlimit's request heap from module startup on, as
+                // php-cli's and FPM's request threads do (php-memlimit's
+                // INTEGRATION.md, "Where the memory comes from"). Taken per
+                // request (`request_start`), the heap is given up before the
+                // request's teardown, whose frees then go to the remote
+                // lists, and is collected in full after every request.
+                let _heap = RequestHeap::take();
                 // A preload script that fails ends the server at startup.
                 if let Err(status) = crate::sapi::preload_startup(&config) {
                     std::process::exit(status);
@@ -546,6 +554,9 @@ impl PhpThread {
                     }
                     drop(ctx);
                     used.request_reset();
+                    // What a large request took goes back; the blocks an
+                    // ordinary one freed stay for the next.
+                    php_memlimit::collect_at_request_end();
                     // The reset discards every user declaration, the
                     // preloaded ones too (php-src keeps them persistent).
                     crate::sapi::install_preload(&mut used);
@@ -561,6 +572,24 @@ impl PhpThread {
             jobs: jtx,
             done: drx,
         })
+    }
+}
+
+/// The request heap, owned by the request thread for as long as it runs: a
+/// thread that ends (a panic) gives it up for the one that replaces it.
+struct RequestHeap(bool);
+
+impl RequestHeap {
+    fn take() -> Self {
+        Self(php_memlimit::bind_to_current_thread())
+    }
+}
+
+impl Drop for RequestHeap {
+    fn drop(&mut self) {
+        if self.0 {
+            php_memlimit::unbind_current_thread();
+        }
     }
 }
 
