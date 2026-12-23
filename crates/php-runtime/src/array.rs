@@ -753,7 +753,7 @@ unsafe fn dup_value_ref(p: *mut u8, source: *const HashTable) -> bool {
     // SAFETY: `p` holds a `Kind::Reference` copied from `source`.
     unsafe {
         if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
-            if r.refcount() == 1 {
+            if r.is_lone() {
                 let inner = &*r.as_ptr();
                 if !matches!(inner.kind(), Kind::Array(a) if std::ptr::eq(a.table(), source)) {
                     b_set_val(p.cast::<Bucket>(), inner.clone());
@@ -794,7 +794,7 @@ unsafe fn dup_merge_val(vp: *const Value) -> Value {
         if ti & (u32::from(crate::value::IS_TYPE_REFCOUNTED) << 8) != 0 {
             if unexpected((ti as u8) == ty::REFERENCE) {
                 let r = &*vp.cast::<crate::PhpRef>();
-                if r.refcount() == 1 {
+                if r.is_lone() {
                     return r.get();
                 }
             }

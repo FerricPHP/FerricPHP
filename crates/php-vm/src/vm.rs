@@ -4604,7 +4604,10 @@ pub struct Vm {
     pub(crate) zend_include_ctx: Option<*mut crate::vm_stack::ExecuteData>,
     /// The code such an include runs, when it is on C's ops already (a
     /// cached file): no frame was pushed for it.
-    pub(crate) zend_include_code: Option<std::rc::Rc<crate::opcode::Code>>,
+    pub(crate) zend_include_code: Option<(
+        std::rc::Rc<crate::opcode::Code>,
+        std::rc::Rc<crate::compiler::CompiledUnit>,
+    )>,
     /// The value of such an include that ran nothing.
     pub(crate) zend_include_value: Option<Value>,
     /// The internal functions called on C's ops, their `zend_function`
