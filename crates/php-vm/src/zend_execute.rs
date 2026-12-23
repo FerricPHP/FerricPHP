@@ -4273,7 +4273,7 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
             && held.is_some()
             && !assigns_offset_quietly::<T2>(vm, ex, opline, &value, undef_data)
         {
-            string_owner(ex, opline, c)
+            variable_owner(ex, opline, c)
         } else {
             None
         };
@@ -4339,7 +4339,9 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
             })();
             if let (Some(s), Some(orig)) = (&held, mark) {
                 let t = zval_deref(c);
-                let still = !owner.as_ref().is_some_and(crate::place::StringOwner::gone)
+                let still = !owner
+                    .as_ref()
+                    .is_some_and(crate::place::VariableOwner::gone)
                     && (*t).extra() == STR_OFFSET_HELD
                     && matches!((*t).kind(), php_runtime::Kind::Str(c) if ZStr::ptr_eq(c, s));
                 if still {
@@ -4423,7 +4425,8 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
 
 /// Whether the string offset assignment `opline` cannot run any of the
 /// script's code: an int offset and a one-byte value raise nothing, and
-/// without an error handler only an object's `__toString()` runs.
+/// without an error handler or an output callback (the message may flush the
+/// buffer) only an object's `__toString()` runs.
 unsafe fn assigns_offset_quietly<const T2: u8>(
     vm: &Vm,
     ex: *mut ExecuteData,
@@ -4434,7 +4437,7 @@ unsafe fn assigns_offset_quietly<const T2: u8>(
     if matches!(value.kind(), php_runtime::Kind::Object(_)) {
         return false;
     }
-    if vm.error_handlers.is_empty() {
+    if vm.error_handlers.is_empty() && vm.output.level() == 0 {
         return true;
     }
     // SAFETY: the op's operand.
@@ -4444,36 +4447,51 @@ unsafe fn assigns_offset_quietly<const T2: u8>(
     int && !undef_data && matches!(value.kind(), php_runtime::Kind::Str(s) if s.len() == 1)
 }
 
-/// What to keep while the string in `c`, the variable a fetch for writing
-/// gave `opline` (`IS_VAR`), is assigned to: see
-/// [`StringOwner`](crate::place::StringOwner). `None` for a variable
-/// nothing the script does can free (a static property, a temporary).
+/// What to keep while `c`, the variable a fetch for writing gave `opline`
+/// (`IS_VAR`), or an offset of the string in it, is assigned to: see
+/// [`VariableOwner`](crate::place::VariableOwner). `None` for a variable
+/// nothing the script does can free (a static property, a compiled variable,
+/// a temporary).
 ///
 /// # Safety
 /// `c` is the live container operand of `opline`, run by `ex`.
 #[cold]
 #[inline(never)]
 #[allow(clippy::cast_ptr_alignment)] // a frame on C's ops: `func` is its op array
-unsafe fn string_owner(
+unsafe fn variable_owner(
     ex: *mut ExecuteData,
     opline: *const ZendOp,
     c: *mut Value,
-) -> Option<crate::place::StringOwner> {
-    use crate::place::StringOwner;
+) -> Option<crate::place::VariableOwner> {
+    use crate::place::VariableOwner;
     // SAFETY: the caller's; the ops before `opline` are in its block.
     unsafe {
         let var = (*opline).op1;
         if ptr::eq(c, ex_var(ex, var)) {
             return None;
         }
+        // A compiled variable (`$GLOBALS['x']`, `$$x`): in a frame, which
+        // outlives the op.
+        let mut f = ex;
+        while !f.is_null() {
+            let func = (*f).func;
+            if !func.is_null() && *func == ZEND_USER_FUNCTION {
+                let first = ExecuteData::var_num(f, 0);
+                let cvs = (*func.cast::<OpArray>()).last_var as usize;
+                if (first..first.wrapping_add(cvs)).contains(&c) {
+                    return None;
+                }
+            }
+            f = (*f).prev_execute_data;
+        }
         if let Some(r) = (*c).as_php_ref() {
             // (One nothing else holds is a plain element to the script.)
             let lone = r.refcount() == 1;
             let r = r.clone();
             return Some(if lone {
-                StringOwner::Element(php_runtime::TemporaryRef::new(r))
+                VariableOwner::Element(php_runtime::TemporaryRef::new(r))
             } else {
-                StringOwner::Reference(r)
+                VariableOwner::Reference(r)
             });
         }
         // The fetch that made the operand.
@@ -4498,19 +4516,19 @@ unsafe fn string_owner(
                 // place it is is looked for.
                 let holds = |o: &php_runtime::Obj| crate::object::data(o).slots.contains(c);
                 if let Some(o) = frame_this(ex).filter(|o| holds(o)) {
-                    return Some(StringOwner::Object(o.clone()));
+                    return Some(VariableOwner::Object(o.clone()));
                 }
                 let found = (0..crate::object::store_len())
                     .filter_map(crate::object::live_obj_at)
                     .find(holds);
                 if let Some(o) = found {
-                    return Some(StringOwner::Object(o));
+                    return Some(VariableOwner::Object(o));
                 }
             }
             _ => {}
         }
         let r = php_runtime::Slot::from_mut(&mut *c).make_ref();
-        Some(StringOwner::Element(php_runtime::TemporaryRef::new(r)))
+        Some(VariableOwner::Element(php_runtime::TemporaryRef::new(r)))
     }
 }
 
@@ -11987,13 +12005,33 @@ unsafe fn zend_assign_ref_handler<const T1: u8, const T2: u8>(
         if T2 == IS_VAR && (*opline).extended_value == 1 && !(*value_ptr).is_reference() {
             // `zend_wrong_assign_to_variable_reference`: a call's result that
             // is no reference: the notice, then an assignment by value.
-            vm.error(
+            // (The notice's handler may free an array element or move it.)
+            let owner = if T1 == IS_VAR {
+                variable_owner(ex, opline, variable_ptr)
+            } else {
+                None
+            };
+            let own = owner.as_ref().and_then(|o| o.reference()).cloned();
+            let raised = vm.error(
                 crate::errors::level::NOTICE,
                 "Only variables should be assigned by reference",
-            )?;
+            );
             let v = ptr::replace(value_ptr, Value::UNDEF);
             free_var_ptr(op2);
-            let r = if let php_runtime::Kind::Reference(rf) = (*variable_ptr).kind() {
+            if let Err(t) = raised {
+                // (A freed element first, then `FREE_OP2()`.)
+                drop((own, owner));
+                zval_ptr_dtor(v);
+                return Err(t);
+            }
+            let r = if owner
+                .as_ref()
+                .is_some_and(crate::place::VariableOwner::gone)
+            {
+                Ok(v)
+            } else if let Some(rf) = own {
+                vm.assign_ref(&rf, v)
+            } else if let php_runtime::Kind::Reference(rf) = (*variable_ptr).kind() {
                 let rf = rf.clone();
                 vm.assign_ref(&rf, v)
             } else {

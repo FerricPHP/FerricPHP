@@ -137,6 +137,75 @@ aZcother"#
     );
 }
 
+/// A call's result assigned by reference (`$a['k'] = &f()`, the notice, then
+/// an assignment by value), the array changed, copied or freed by the
+/// notice's error handler.
+#[test]
+fn a_result_assigned_by_reference_while_its_array_changes() {
+    let code = r#"
+class D { function __construct(public $n) {} function __destruct() { echo "~$this->n "; } }
+function f() { return 'new'; }
+function d() { return new D('result'); }
+function t($h, $f) {
+    global $a, $c; $a = ['k' => 'old', 'l' => ['m' => 1]]; $c = null; $GLOBALS['g'] = 'g';
+    set_error_handler($h);
+    try { $r = $f(); } catch (Exception $e) { $r = $e->getMessage(); }
+    restore_error_handler();
+    echo json_encode([$r, $a, $c]), "\n";
+}
+$set = function () { global $a; $a['k'] = 5; $a['l']['m'] = 6; };
+$copy = function () { global $a, $c; $c = $a; $a['q'] = 1; $a['l']['q'] = 1; };
+$throw = function () { global $a; $a = null; throw new Exception('T'); };
+foreach ([$set, $copy, $throw] as $h) {
+    t($h, function () { global $a; return $a['k'] = &f(); });
+    t($h, function () { global $a; return $a['l']['m'] = &f(); });
+    t($h, function () { global $a; return $a[] = &f(); });
+    t($h, function () { global $a; $a['k'] = new D('element'); $a['k'] = &d(); $a = null; });
+}
+$g = 1; set_error_handler(function () { unset($GLOBALS['g']); }); $GLOBALS['g'] = &f(); echo $g;"#;
+    assert_eq!(run(code), ASSIGNED);
+}
+
+/// The same with the element gone: the write is given up. PHP 8.5.12 writes
+/// to freed memory there, and may crash.
+#[test]
+fn a_result_assigned_by_reference_to_an_element_that_goes_away() {
+    let code = r#"
+function f() { return 'new'; }
+set_error_handler(function () { $GLOBALS['a'] = null; });
+$a = ['k' => 'old', 'l' => ['m' => 1]]; $r = $a['k'] = &f(); echo json_encode([$a, $r]);
+$a = ['k' => 'old', 'l' => ['m' => 1]]; $r = $a['l']['m'] = &f(); echo json_encode([$a, $r]);
+set_error_handler(function () { unset($GLOBALS['a']['k']); });
+$a = ['k' => 'old', 'l' => 1]; $a['k'] = &f(); echo json_encode($a);
+set_error_handler(function () { for ($i = 0; $i < 50; $i++) $GLOBALS['a'][$i] = 1; });
+$a = ['k' => 'old']; $a['k'] = &f(); echo $a['k'], count($a);"#;
+    assert_eq!(run(code), r#"[null,"new"][null,"new"]{"l":1}new51"#);
+}
+
+/// No error handler, but an output callback that the warning's text runs.
+#[test]
+fn a_string_offset_written_while_an_output_callback_frees_its_array() {
+    let code = r#"
+$a = ['abc', 'k' => ['x' => 1]];
+ob_start(function ($b) { $GLOBALS['a'] = null; return ''; }, 1);
+$a[0][1.5] = 'Z'; ob_end_clean(); var_dump($a);"#;
+    assert_eq!(run(code), "NULL\n");
+}
+
+const ASSIGNED: &str = r#"["new",{"k":"new","l":{"m":6}},null]
+["new",{"k":5,"l":{"m":"new"}},null]
+["new",{"k":5,"l":{"m":6},"0":"new"},null]
+~element ~result [null,null,null]
+["new",{"k":"old","l":{"m":1,"q":1},"q":1},{"k":"new","l":{"m":1}}]
+["new",{"k":"old","l":{"m":1,"q":1},"q":1},{"k":"old","l":{"m":"new"}}]
+["new",{"k":"old","l":{"m":1,"q":1},"0":null,"q":1},{"k":"old","l":{"m":1},"0":"new"}]
+~element [null,null,{"k":{"n":"result"},"l":{"m":1}}]
+~result ["T",null,null]
+["T",null,null]
+["T",null,null]
+~element ~result ["T",null,null]
+new"#;
+
 const WRITTEN: &str = r#"[null,null,null,null]
 [null,null,null,null]
 [null,null,null,null]

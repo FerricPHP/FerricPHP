@@ -1735,7 +1735,7 @@ impl Vm {
             return Err(self.walk_err(WalkErr::StringOffsetObject));
         };
         let owner = take_string_owner();
-        let gone = || owner.as_ref().is_some_and(StringOwner::gone);
+        let gone = || owner.as_ref().is_some_and(VariableOwner::gone);
         let s = self.to_zstr(&val.deref())?;
         if gone() {
             return Ok(Value::Null);
@@ -2214,13 +2214,13 @@ impl Vm {
     /// magic methods) it is taken as not freed.
     fn held_string_gone(
         &mut self,
-        owner: Option<&StringOwner>,
+        owner: Option<&VariableOwner>,
         seg: usize,
         held: &ZStr,
         segs: &[RSeg],
         walk: &mut dyn FnMut(&[RSeg], &mut WOp, &mut Diags) -> Step,
     ) -> bool {
-        if owner.is_some_and(StringOwner::gone) {
+        if owner.is_some_and(VariableOwner::gone) {
             return true;
         }
         if held.is_counted() {
@@ -3781,16 +3781,17 @@ pub(crate) mod propcache;
 #[cfg(test)]
 mod tests;
 
-/// What keeps the variable alive whose string a `ZEND_ASSIGN_DIM` writes
-/// to, when that is an array element or a property
-/// (`$a[0][$i] = 'b'`): an error handler or a `__toString()` the assignment
-/// runs can free the array or the object, or move its elements. (C keeps
-/// the string only and may then read a freed zval; what it does otherwise,
-/// giving the write up when the string is gone, is done here.)
+/// What keeps the variable alive that a `ZEND_ASSIGN_DIM` writes a string
+/// offset of (`$a[0][$i] = 'b'`), or a `ZEND_ASSIGN_REF` a call's result to
+/// (`$a[0] = &f()`), when it is an array element or a property: an error
+/// handler or a `__toString()` the assignment runs can free the array or the
+/// object, or move its elements. (C may then read or write a freed zval; here
+/// the write is given up when the variable is gone, as C gives up one to a
+/// string that is.)
 #[derive(Debug)]
-pub(crate) enum StringOwner {
+pub(crate) enum VariableOwner {
     /// The element, made a reference for the assignment. Two handles of it
-    /// are the assignment's own: this one and the container operand.
+    /// are the assignment's own: this one and the one it writes through.
     Element(php_runtime::TemporaryRef),
     /// The same for one that was a reference already.
     Reference(PhpRef),
@@ -3798,39 +3799,39 @@ pub(crate) enum StringOwner {
     Object(php_runtime::Obj),
 }
 
-impl StringOwner {
+impl VariableOwner {
     /// The variable, when it is a reference.
     pub(crate) fn reference(&self) -> Option<&PhpRef> {
         match self {
-            StringOwner::Element(r) => Some(r.get()),
-            StringOwner::Reference(r) => Some(r),
-            StringOwner::Object(_) => None,
+            VariableOwner::Element(r) => Some(r.get()),
+            VariableOwner::Reference(r) => Some(r),
+            VariableOwner::Object(_) => None,
         }
     }
 
     /// Whether nothing but the assignment holds the variable any more.
     pub(crate) fn gone(&self) -> bool {
         match self {
-            StringOwner::Element(r) => r.get().refcount() <= 2,
-            StringOwner::Reference(r) => r.refcount() <= 2,
-            StringOwner::Object(o) => o.refcount() <= 1,
+            VariableOwner::Element(r) => r.get().refcount() <= 2,
+            VariableOwner::Reference(r) => r.refcount() <= 2,
+            VariableOwner::Object(o) => o.refcount() <= 1,
         }
     }
 }
 
 /// Sets the owner of the string the next walk assigns to, which takes it.
-pub(crate) fn set_string_owner(owner: Option<StringOwner>) {
+pub(crate) fn set_string_owner(owner: Option<VariableOwner>) {
     let old = STRING_OWNER.with(|o| o.replace(owner));
     drop(old);
 }
 
-fn take_string_owner() -> Option<StringOwner> {
+fn take_string_owner() -> Option<VariableOwner> {
     STRING_OWNER.with(std::cell::RefCell::take)
 }
 
 thread_local! {
     /// [`set_string_owner`].
-    static STRING_OWNER: std::cell::RefCell<Option<StringOwner>> =
+    static STRING_OWNER: std::cell::RefCell<Option<VariableOwner>> =
         const { std::cell::RefCell::new(None) };
     /// The string the repeated walk of a string-offset assignment
     /// (`Vm::live_string_assign`) must find as the container of segment
