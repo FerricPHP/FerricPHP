@@ -9601,30 +9601,31 @@ unsafe fn arg_sent_by_ref(
 ) -> (bool, Option<ByRefMsg>) {
     // SAFETY: the caller's; the frame's `func` record.
     unsafe {
-        // `QUICK_ARG_SHOULD_BE_SENT_BY_REF` of a function on C's ops: one
-        // bit of its mask (none past its parameters: no variadic one).
-        if *(*call).func == ZEND_USER_FUNCTION {
-            let oa: &OpArray = &*(*call).func.cast::<OpArray>();
-            let n = arg_num - 1;
-            if n >= 64 || oa.ref_args >> n & 1 == 0 {
-                return (false, None);
-            }
-        } else if *(*call).func == ZEND_INTERNAL_FUNCTION {
-            // `zend_check_arg_send_type` of an internal function
-            // (`zend_compile.h:1152`): one bit of its argument info, an
-            // always-inline test in C — the fast path's clone of the
-            // function and the parameter list's build stay for the
-            // reference actually taken (its error text).
-            let b: &crate::func::Builtin = &(&(*(*call).func.cast::<InternalFunction>())).builtin;
-            let ps = &b.params;
-            let n = arg_num as usize - 1;
-            if !ps.get(n).is_some_and(|p| p.by_ref)
-                && !ps.last().is_some_and(|p| p.variadic && p.by_ref)
-            {
-                return (false, None);
-            }
+        // (The clone of the function and its parameter list's build are for
+        // the reference actually taken: its error text.)
+        if ref_args_bit(call, arg_num) == Some(false) {
+            return (false, None);
         }
         arg_sent_by_ref_slow(vm, call, arg_num)
+    }
+}
+
+/// `QUICK_ARG_SHOULD_BE_SENT_BY_REF`: argument `arg_num`'s bit in the mask
+/// of a function on C's ops or an internal one ([`OpArray::ref_args`],
+/// [`InternalFunction::ref_args`]: at one offset); `None` past the mask or
+/// for another record.
+///
+/// # Safety
+/// `call` is a pending call frame.
+#[inline(always)]
+#[allow(clippy::cast_ptr_alignment)] // `EX(call)->func` records
+unsafe fn ref_args_bit(call: *mut ExecuteData, arg_num: u32) -> Option<bool> {
+    // SAFETY: the caller's; the frame's `func` record, both kinds with the
+    // mask at offset 8 (asserted where they are defined).
+    unsafe {
+        let func = (*call).func;
+        let n = arg_num.wrapping_sub(1);
+        (*func <= ZEND_USER_FUNCTION && n < 64).then(|| *func.add(8).cast::<u64>() >> n & 1 != 0)
     }
 }
 
@@ -9775,24 +9776,7 @@ unsafe fn zend_send_val_ex_handler<const T1: u8>(
 unsafe fn arg_sent_by_ref_flag(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> bool {
     // SAFETY: the caller's; the frame's `func` record.
     unsafe {
-        let fkind = *(*call).func;
-        if fkind == ZEND_USER_FUNCTION {
-            let oa: &OpArray = &*(*call).func.cast::<OpArray>();
-            let n = arg_num - 1;
-            if n >= 64 || oa.ref_args >> n & 1 == 0 {
-                return false;
-            }
-        } else if fkind == ZEND_INTERNAL_FUNCTION {
-            let b: &crate::func::Builtin = &(&(*(*call).func.cast::<InternalFunction>())).builtin;
-            let ps = &b.params;
-            let n = arg_num as usize - 1;
-            if !ps.get(n).is_some_and(|p| p.by_ref)
-                && !ps.last().is_some_and(|p| p.variadic && p.by_ref)
-            {
-                return false;
-            }
-        }
-        arg_sent_by_ref_slow(vm, call, arg_num).0
+        ref_args_bit(call, arg_num).unwrap_or_else(|| arg_sent_by_ref_slow(vm, call, arg_num).0)
     }
 }
 
@@ -23551,6 +23535,9 @@ impl<const OBS: bool> OpBody for DoFcall<OBS> {
                     if OBS {
                         return zend_do_ucall_handler::<OBS>(vm, ex, opline);
                     }
+                    if num_args > fbc.num_args && fbc.cache_epoch.get() == vm.cache_epoch {
+                        return Ok(Flow::Tail(tc::<DoFcallExtra> as Handler));
+                    }
                 }
             } else if !OBS
                 && *(*call).func == ZEND_INTERNAL_FUNCTION
@@ -23564,6 +23551,68 @@ impl<const OBS: bool> OpBody for DoFcall<OBS> {
                 return Ok(Flow::Tail(tc::<DoIcall> as Handler));
             }
             Ok(Flow::Tail(tc_cold::<DoFcallOther<OBS>> as Handler))
+        }
+    }
+}
+/// `DO_FCALL` of a function on C's ops with more arguments than it has
+/// parameters ([`DoFcall`] checked, and its run-time cache):
+/// [`zend_copy_extra_args`] and `i_init_func_execute_data` without a call.
+struct DoFcallExtra;
+impl OpBody for DoFcallExtra {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        const UNDEF: u32 = php_runtime::value::ty::UNDEF as u32;
+        // SAFETY: the trait's contract; the frame was sized for the
+        // function's variables, temporaries and the extra arguments.
+        unsafe {
+            let call = (*ex).call;
+            let fbc: &OpArray = &*(*call).func.cast::<OpArray>();
+            let num_args = (*call).num_args();
+            (*ex).opline = opline.cast();
+            (*ex).call = (*call).prev_execute_data;
+            (*call).prev_execute_data = ex;
+            (*call).call = ptr::null_mut();
+            (*call).return_value = if (*opline).result_type == IS_UNUSED {
+                ptr::null_mut()
+            } else {
+                ex_var(ex, (*opline).result)
+            };
+            let mut first = fbc.block.ops().as_ptr();
+            if !fbc.has_type_hints {
+                first = first.add(fbc.num_args as usize);
+            }
+            // The extra arguments go after the variables and temporaries,
+            // from the last on; the slots they leave are variables.
+            let type_info = |v: *mut Value| {
+                v.cast::<u8>()
+                    .add(php_runtime::value::TYPE_OFFSET)
+                    .cast::<u32>()
+            };
+            let delta = (fbc.last_var + fbc.t - fbc.num_args) as usize;
+            let stop = ExecuteData::var_num(call, fbc.num_args as usize);
+            let mut src = ExecuteData::var_num(call, num_args as usize);
+            let mut seen = 0;
+            while src > stop {
+                src = src.sub(1);
+                seen |= *type_info(src);
+                if delta != 0 {
+                    ptr::copy_nonoverlapping(src, src.add(delta), 1);
+                    ptr::write(type_info(src), UNDEF);
+                }
+            }
+            if seen & (u32::from(php_runtime::value::IS_TYPE_REFCOUNTED) << 8) != 0 {
+                (*call).add_call_flag(crate::vm_stack::call_info::FREE_EXTRA_ARGS);
+            }
+            let mut cv = ExecuteData::var_num(call, num_args as usize);
+            let end = ExecuteData::var_num(call, fbc.last_var as usize);
+            while cv < end {
+                ptr::write(type_info(cv), UNDEF);
+                cv = cv.add(1);
+            }
+            (*call).run_time_cache = fbc.cache.as_ptr().cast_mut().cast();
+            (*call).opline = first.cast();
+            vm.current_execute_data = call;
+            Ok(Flow::EnterEx(first))
         }
     }
 }
@@ -23966,6 +24015,36 @@ impl OpBody for AddArrayElementRef {
 struct RecvVariadic;
 impl OpBody for RecvVariadic {
     #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; the frame's extra arguments after
+        // its variables and temporaries.
+        unsafe {
+            // Arguments of an untyped parameter, none by name: copied in one
+            // go. Anything else is the full handler's.
+            let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+            let (arg_num, arg_count) = ((*opline).op1, (*ex).num_args());
+            if oa.has_type_hints
+                || arg_num > arg_count
+                || (*ex).call_info() & crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS != 0
+            {
+                return Ok(Flow::Tail(tc::<RecvVariadicFull> as Handler));
+            }
+            (*ex).opline = opline.cast();
+            let args = std::slice::from_raw_parts(
+                ExecuteData::var_num(ex, (oa.last_var + oa.t) as usize),
+                (arg_count - arg_num + 1) as usize,
+            );
+            ptr::write(
+                ex_var(ex, (*opline).result),
+                Value::Array(php_runtime::ZArray::from_value_slice(args)),
+            );
+            next(opline)
+        }
+    }
+}
+struct RecvVariadicFull;
+impl OpBody for RecvVariadicFull {
+    #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_recv_variadic_handler(vm, ex, opline) }
@@ -24205,11 +24284,27 @@ impl OpBody for BindGlobalSlow {
 struct CheckFuncArg;
 impl OpBody for CheckFuncArg {
     #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the pending call's frame.
         unsafe {
             // `ZEND_CHECK_FUNC_ARG`: whether argument `op2.num` goes by
             // reference, a flag of the call the next fetches and send read.
+            let call = (*ex).call;
+            match ref_args_bit(call, (*opline).op2) {
+                Some(true) => (*call).add_call_flag(crate::vm_stack::call_info::SEND_ARG_BY_REF),
+                Some(false) => (*call).del_call_flag(crate::vm_stack::call_info::SEND_ARG_BY_REF),
+                None => return Ok(Flow::Tail(tc_cold::<CheckFuncArgOther> as Handler)),
+            }
+            next(opline)
+        }
+    }
+}
+struct CheckFuncArgOther;
+impl OpBody for CheckFuncArgOther {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the pending call's frame.
+        unsafe {
             let call = (*ex).call;
             if arg_sent_by_ref(vm, call, (*opline).op2).0 {
                 (*call).add_call_flag(crate::vm_stack::call_info::SEND_ARG_BY_REF);
@@ -24337,6 +24432,23 @@ impl<const T1: u8, const T2: u8> OpBody for FetchObjFuncArgTmp<T1, T2> {
 }
 struct SendFuncArg;
 impl OpBody for SendFuncArg {
+    #[inline(always)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the op's `IS_VAR` operand; the pending call's argument
+        // slot.
+        unsafe {
+            let slot = ex_var(ex, (*opline).op1);
+            if func_arg_by_ref(ex) || (*slot).ty() == ty::REFERENCE {
+                return Ok(Flow::Tail(tc_cold::<SendFuncArgFull> as Handler));
+            }
+            // A value moved (`ZVAL_COPY_VALUE`).
+            ptr::copy_nonoverlapping(slot, ex_var((*ex).call, (*opline).result), 1);
+            next(opline)
+        }
+    }
+}
+struct SendFuncArgFull;
+impl OpBody for SendFuncArgFull {
     #[inline(always)]
     unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the op's `IS_VAR` operand; the pending call's argument

@@ -93,7 +93,7 @@ mod php_cli_tests {
     mod release;
     mod release_roots;
     mod request_objects_end;
-mod server_client_abort;
+    mod server_client_abort;
     mod single_file_app;
     mod socket_peek;
     mod spl_constant_defaults;
@@ -813,13 +813,15 @@ mod php_zip_tests {
 mod php_zlib_tests {
     mod oracle;
 }
-mod include_context;
-mod pack_conversions;
-mod constant_strings;
-mod file_contents_memory;
-mod quick_includes;
 mod class_defaults_between_requests;
+mod constant_strings;
+mod extra_args;
+mod file_contents_memory;
+mod include_context;
+mod isset_by_name;
+mod kept_caches;
 mod native_method_calls;
 mod own_callables_and_traces;
+mod pack_conversions;
+mod quick_includes;
 mod short_circuit_conditions;
-mod isset_by_name;
