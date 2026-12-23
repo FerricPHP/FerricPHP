@@ -110,6 +110,24 @@ if (ev.meta.status !== 200 || !ev.body.includes('val=[42]|ok')) {
   throw new Error('Core eval smoke test failed: ' + JSON.stringify(ev));
 }
 
+// 1b. `===` on objects and resources compares the pointer, which is only the
+// low half of the 8-byte value word on wasm32; values array_pop/array_shift
+// return leave the high half as it was (RemexHtml's tree builder, and so
+// MediaWiki, depend on this). Expected output from C PHP.
+const ident = evalPhp(mod, `<?php
+$o = new stdClass; $p = new stdClass; $f = fopen('php://memory', 'r');
+$a = [$p, $o, $f]; $b = [$o, $f];
+$s = [$p, $o];
+for ($i = 0; $i < 3 && ($n = array_pop($s)) !== $p; $i++);
+echo (int)(array_pop($a) === $f), (int)(array_pop($a) !== $o),
+     (int)(array_shift($b) === $o), (int)(array_shift($b) === $f),
+     (int)($n === $p), (int)in_array($o, [$p, $o], true);
+`);
+console.log('identity:', ident.meta.status, 'body=', ident.body);
+if (ident.meta.status !== 200 || ident.body !== '101111') {
+  throw new Error('Identity smoke test failed: ' + JSON.stringify(ident));
+}
+
 // 2. WordPress in WASM MEMFS
 if (fs.existsSync(wpBundle)) {
   const n = untarGz(mod.FS, wpBundle, '/www');

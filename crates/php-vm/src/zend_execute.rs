@@ -14726,8 +14726,12 @@ unsafe fn zend_is_identical_handler<const T1: u8, const T2: u8, const NOT: bool,
                 Some(false)
             } else if ta <= ty::TRUE {
                 Some(true)
-            } else if ta == ty::LONG || ta == ty::OBJECT || ta == ty::RESOURCE {
-                Some(ptr::read(a.cast::<u64>()) == ptr::read(b.cast::<u64>()))
+            } else if ta == ty::LONG {
+                Some(ptr::read(a.cast::<i64>()) == ptr::read(b.cast::<i64>()))
+            } else if ta == ty::OBJECT || ta == ty::RESOURCE {
+                // `Z_OBJ_P(op1) == Z_OBJ_P(op2)`: the pointer, all of the
+                // word on 64-bit targets, its low half on 32-bit ones.
+                Some(ptr::read(a.cast::<usize>()) == ptr::read(b.cast::<usize>()))
             } else if ta == ty::DOUBLE {
                 #[allow(clippy::float_cmp)]
                 Some(ptr::read(a.cast::<f64>()) == ptr::read(b.cast::<f64>()))
@@ -14796,8 +14800,11 @@ unsafe fn zend_is_identical_slow_handler<const NOT: bool, const SB: u8>(
             Ok(false)
         } else if ta <= ty::TRUE {
             Ok(true)
-        } else if ta == ty::LONG || ta == ty::OBJECT || ta == ty::RESOURCE {
-            Ok(ptr::read(a.cast::<u64>()) == ptr::read(b.cast::<u64>()))
+        } else if ta == ty::LONG {
+            Ok(ptr::read(a.cast::<i64>()) == ptr::read(b.cast::<i64>()))
+        } else if ta == ty::OBJECT || ta == ty::RESOURCE {
+            // As in `zend_is_identical_handler`: the pointer only.
+            Ok(ptr::read(a.cast::<usize>()) == ptr::read(b.cast::<usize>()))
         } else if ta == ty::DOUBLE {
             #[allow(clippy::float_cmp)]
             Ok(ptr::read(a.cast::<f64>()) == ptr::read(b.cast::<f64>()))
