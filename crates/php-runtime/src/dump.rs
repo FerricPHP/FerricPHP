@@ -99,7 +99,7 @@ fn var_dump_level(
             // php-src prints the `&` marker only when a reference has `refcount > 1`
             // (i.e. truly shared, matching `mysqli_result_references`). If `r.refcount() == 1`,
             // format the inner value without the leading `&`.
-            is_ref = r.refcount() > 1;
+            is_ref = !r.is_lone();
             deref = r.get();
             &deref
         }

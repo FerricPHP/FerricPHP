@@ -3306,7 +3306,7 @@ impl Vm {
                         let code = &unit.main.code;
                         if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
                             self.zend_include_ctx = None;
-                            self.zend_include_code = Some(code.clone());
+                            self.zend_include_code = Some((code.clone(), unit.clone()));
                         } else {
                             let name = Some(include_name(kind));
                             self.push_include_frame(&unit, FrameKind::Include, dst, name);
@@ -3708,7 +3708,7 @@ impl Vm {
             // On C's ops already: it runs in a frame of theirs
             // (`Vm::zend_include_in_function`), none is made here.
             if code.zend.get().is_some() {
-                self.zend_include_code = Some(code);
+                self.zend_include_code = Some((code, unit.clone()));
                 return;
             }
             let mut f = Frame::new(code, kind);
@@ -3737,7 +3737,15 @@ impl Vm {
     /// The C-ops op array of the file the include just set up (its frame on
     /// top): kept in its unit's code, or compiled from the source the
     /// include read; `None` to run it on the old ops.
-    fn zend_include_op_array(&mut self) -> Option<*const crate::zend_execute::OpArray> {
+    ///
+    /// With it, its unit, to be held while it runs: `eval()`'d code's lives
+    /// only as long, and the op array points to its static variables.
+    fn zend_include_op_array(
+        &mut self,
+    ) -> Option<(
+        *const crate::zend_execute::OpArray,
+        Option<Rc<CompiledUnit>>,
+    )> {
         let stash = self.zend_include_src.take();
         let kept_parse = self.zend_include_parse.take();
         let f = self.frames.last()?;
@@ -3751,7 +3759,7 @@ impl Vm {
         // file, or when the script cache cached it (a unit the cache holds
         // without them is not compiled again: `zend_compile_file`).
         if let Some(oa) = code.zend.get() {
-            return Some(&raw const **oa);
+            return Some((&raw const **oa, stash.map(|(unit, ..)| unit)));
         }
         let (unit, src, path) = stash?;
         if !Rc::ptr_eq(&unit.main.code, &code) {
@@ -3763,7 +3771,7 @@ impl Vm {
         let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
         let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(&unit))?;
         let _ = code.zend.set(oa);
-        code.zend.get().map(|oa| &raw const **oa)
+        code.zend.get().map(|oa| (&raw const **oa, Some(unit)))
     }
 
     /// `zend_include_or_eval` from the main script on C's ops: the include
@@ -3803,7 +3811,7 @@ impl Vm {
             // `zend_execute`): its op array compiled once, kept with the
             // unit's code (as opcache keeps a file's op array), run with
             // the global table's variables (`zend_attach_symbol_table`).
-            if let Some(oa) = self.zend_include_op_array() {
+            if let Some((oa, _unit)) = self.zend_include_op_array() {
                 // The unit's code (which holds the op array) kept while it
                 // runs: a file nothing caches lives only as long.
                 let code = self.frames.pop().map(|f| f.code().clone());
@@ -3867,15 +3875,16 @@ impl Vm {
                     self.zend_include_src = None;
                     return Ok(None);
                 }
-                // (The code, which holds the op array, kept while it runs.)
-                if let Some(code) = self.zend_include_code.take() {
+                // (The code, which holds the op array, kept while it runs, and
+                // its unit, as below.)
+                if let Some((code, _unit)) = self.zend_include_code.take() {
                     self.zend_include_src = None;
                     self.zend_include_parse = None;
                     if let Some(oa) = code.zend.get() {
                         return crate::zend_execute::run_code_in_table(self, oa, t).map(Some);
                     }
                 }
-                if let Some(oa) = self.zend_include_op_array() {
+                if let Some((oa, _unit)) = self.zend_include_op_array() {
                     // (The unit's code, which holds the op array, kept while
                     // it runs.)
                     let code = self.frames.pop().map(|f| f.code().clone());

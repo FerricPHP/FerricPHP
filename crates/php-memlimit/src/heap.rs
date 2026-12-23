@@ -208,6 +208,15 @@ pub fn size_info_charge(info: u32) -> usize {
 #[inline(always)]
 #[allow(clippy::inline_always)] // in every allocation's fast path
 pub fn small_layout_info(layout: Layout) -> Option<u32> {
+    // Under AddressSanitizer the heap serves nothing: each block is one of
+    // the sanitizer's `malloc`, with its redzones and quarantine. What a
+    // block is charged ([`charge`]) stays the same.
+    #[cfg(sanitize = "address")]
+    {
+        let _ = layout;
+        None
+    }
+    #[cfg(not(sanitize = "address"))]
     small_info(layout.size(), layout.align())
 }
 
