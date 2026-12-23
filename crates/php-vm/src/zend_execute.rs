@@ -24044,9 +24044,32 @@ impl OpBody for New {
 struct NewFull;
 impl OpBody for NewFull {
     #[inline(always)]
+    // (A run-time cache slot is a pointer's size and aligned as one.)
+    #[allow(clippy::cast_ptr_alignment)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_new_handler(vm, ex, opline) }
+        unsafe {
+            // A named class the site has not seen in this request (every
+            // site's first run, the cache being the request's): looked
+            // up, autoloaded, kept at the site, and the op run again by
+            // the fast handler, which now finds it. What that handler
+            // leaves to this one comes back here with the class cached.
+            if (*opline).op1_type == IS_CONST {
+                let cache = (*ex)
+                    .run_time_cache
+                    .cast::<u8>()
+                    .add((*opline).op2 as usize)
+                    .cast::<usize>();
+                if *cache == 0 {
+                    (*ex).opline = opline.cast();
+                    let c = lookup_class_literal(vm, opline, (*opline).op1)?;
+                    // (The class table keeps the class.)
+                    *cache = std::rc::Rc::as_ptr(&c) as usize;
+                    return Ok(Flow::Tail(tc::<New> as Handler));
+                }
+            }
+            zend_new_handler(vm, ex, opline)
+        }
     }
 }
 /// `INIT_METHOD_CALL` of builtin method record `rec` on `o` with no
