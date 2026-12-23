@@ -252,8 +252,20 @@ fn get_properties(_vm: &mut Vm, o: &Obj) -> VmResult<Option<ZArray>> {
 
 /// `date_interval_read_property()`.
 fn read_property(_vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
-    let Ok(n) = std::str::from_utf8(name.as_bytes()) else {
-        return Ok(None);
+    // The names the interval answers for, told by their bytes (checking
+    // every name for UTF-8 first cost more than the read: Carbon reads
+    // these a thousand times a page).
+    let n = match name.as_bytes() {
+        b"y" => "y",
+        b"m" => "m",
+        b"d" => "d",
+        b"h" => "h",
+        b"i" => "i",
+        b"s" => "s",
+        b"f" => "f",
+        b"invert" => "invert",
+        b"days" => "days",
+        _ => return Ok(None),
     };
     // Read in place: the interval is not cloned for one field.
     Ok(
