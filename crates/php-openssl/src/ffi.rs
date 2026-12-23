@@ -270,7 +270,8 @@ type FreeFn = unsafe extern "C" fn(*mut c_void);
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     // init / errors / memory
     fn OPENSSL_init_crypto(opts: u64, settings: *const c_void) -> c_int;
     fn OSSL_LIB_CTX_new() -> *mut OSSL_LIB_CTX;
@@ -280,18 +281,18 @@ extern "C" {
         appname: *const c_char,
         flags: c_ulong,
     ) -> c_int;
-    fn ERR_get_error() -> c_ulong;
+    safe fn ERR_get_error() -> c_ulong;
     fn ERR_error_string_n(e: c_ulong, buf: *mut c_char, len: usize);
-    fn ERR_set_mark() -> c_int;
-    fn ERR_pop_to_mark() -> c_int;
-    fn ERR_clear_error();
+    safe fn ERR_set_mark() -> c_int;
+    safe fn ERR_pop_to_mark() -> c_int;
+    safe fn ERR_clear_error();
     fn CRYPTO_free(p: *mut c_void, file: *const c_char, line: c_int);
-    fn OpenSSL_version(t: c_int) -> *const c_char;
+    safe fn OpenSSL_version(t: c_int) -> *const c_char;
 
     // BIO
     fn BIO_new(m: *const BIO_METHOD) -> *mut BIO;
-    fn BIO_s_mem() -> *const BIO_METHOD;
-    fn BIO_s_file() -> *const BIO_METHOD;
+    safe fn BIO_s_mem() -> *const BIO_METHOD;
+    safe fn BIO_s_file() -> *const BIO_METHOD;
     fn BIO_new_mem_buf(buf: *const c_void, len: c_int) -> *mut BIO;
     fn BIO_new_file(name: *const c_char, mode: *const c_char) -> *mut BIO;
     fn BIO_free(b: *mut BIO) -> c_int;
@@ -307,13 +308,13 @@ extern "C" {
         f: unsafe extern "C" fn(*const OBJ_NAME, *mut c_void),
         arg: *mut c_void,
     );
-    fn OBJ_nid2sn(n: c_int) -> *const c_char;
-    fn OBJ_nid2ln(n: c_int) -> *const c_char;
+    safe fn OBJ_nid2sn(n: c_int) -> *const c_char;
+    safe fn OBJ_nid2ln(n: c_int) -> *const c_char;
     fn OBJ_sn2nid(s: *const c_char) -> c_int;
     fn OBJ_ln2nid(s: *const c_char) -> c_int;
     fn OBJ_txt2nid(s: *const c_char) -> c_int;
     fn OBJ_obj2nid(o: *const ASN1_OBJECT) -> c_int;
-    fn OBJ_nid2obj(n: c_int) -> *mut ASN1_OBJECT;
+    safe fn OBJ_nid2obj(n: c_int) -> *mut ASN1_OBJECT;
     fn OBJ_obj2txt(buf: *mut c_char, len: c_int, a: *const ASN1_OBJECT, no_name: c_int) -> c_int;
     fn OBJ_create(oid: *const c_char, sn: *const c_char, ln: *const c_char) -> c_int;
     fn OBJ_create_objects(b: *mut BIO) -> c_int;
@@ -348,7 +349,7 @@ extern "C" {
         arg: *mut c_void,
     ) -> c_int;
     #[cfg(test)]
-    fn EVP_CIPHER_CTX_new() -> *mut EVP_CIPHER_CTX;
+    safe fn EVP_CIPHER_CTX_new() -> *mut EVP_CIPHER_CTX;
     #[cfg(test)]
     fn EVP_CIPHER_CTX_free(c: *mut EVP_CIPHER_CTX);
     #[cfg(test)]
@@ -396,8 +397,8 @@ extern "C" {
     ) -> *mut EVP_MD;
     fn EVP_MD_free(m: *mut EVP_MD);
     fn EVP_MD_get_size(m: *const EVP_MD) -> c_int;
-    fn EVP_md_null() -> *const EVP_MD;
-    fn EVP_MD_CTX_new() -> *mut EVP_MD_CTX;
+    safe fn EVP_md_null() -> *const EVP_MD;
+    safe fn EVP_MD_CTX_new() -> *mut EVP_MD_CTX;
     fn EVP_MD_CTX_free(c: *mut EVP_MD_CTX);
     #[cfg(test)]
     fn EVP_DigestInit(c: *mut EVP_MD_CTX, t: *const EVP_MD) -> c_int;
@@ -438,7 +439,7 @@ extern "C" {
     fn RAND_load_file(file: *const c_char, max: c_long) -> c_int;
     fn RAND_write_file(file: *const c_char) -> c_int;
     fn RAND_file_name(buf: *mut c_char, num: usize) -> *const c_char;
-    fn RAND_status() -> c_int;
+    safe fn RAND_status() -> c_int;
     #[cfg(test)]
     fn PKCS5_PBKDF2_HMAC(
         pass: *const c_char,
@@ -452,17 +453,17 @@ extern "C" {
     ) -> c_int;
 
     // default locations
-    fn X509_get_default_cert_file() -> *const c_char;
-    fn X509_get_default_cert_file_env() -> *const c_char;
-    fn X509_get_default_cert_dir() -> *const c_char;
-    fn X509_get_default_cert_dir_env() -> *const c_char;
-    fn X509_get_default_private_dir() -> *const c_char;
-    fn X509_get_default_cert_area() -> *const c_char;
+    safe fn X509_get_default_cert_file() -> *const c_char;
+    safe fn X509_get_default_cert_file_env() -> *const c_char;
+    safe fn X509_get_default_cert_dir() -> *const c_char;
+    safe fn X509_get_default_cert_dir_env() -> *const c_char;
+    safe fn X509_get_default_private_dir() -> *const c_char;
+    safe fn X509_get_default_cert_area() -> *const c_char;
 
     // stacks
     fn OPENSSL_sk_num(s: *const OPENSSL_STACK) -> c_int;
     fn OPENSSL_sk_value(s: *const OPENSSL_STACK, i: c_int) -> *mut c_void;
-    fn OPENSSL_sk_new_null() -> *mut OPENSSL_STACK;
+    safe fn OPENSSL_sk_new_null() -> *mut OPENSSL_STACK;
     fn OPENSSL_sk_push(s: *mut OPENSSL_STACK, d: *const c_void) -> c_int;
     fn OPENSSL_sk_shift(s: *mut OPENSSL_STACK) -> *mut c_void;
     fn OPENSSL_sk_free(s: *mut OPENSSL_STACK);
@@ -645,8 +646,7 @@ pub fn err_get_error() -> u64 {
     if !libcrypto_in_play() {
         return 0;
     }
-    // SAFETY: no preconditions.
-    unsafe { ERR_get_error() }
+    ERR_get_error()
 }
 
 /// `ERR_error_string_n` into a 256-byte buffer, as PHP does.
@@ -665,8 +665,7 @@ pub fn err_set_mark() {
     if !libcrypto_in_play() {
         return;
     }
-    // SAFETY: no preconditions.
-    unsafe { ERR_set_mark() };
+    ERR_set_mark();
 }
 
 /// `ERR_pop_to_mark()`.
@@ -674,8 +673,7 @@ pub fn err_pop_to_mark() {
     if !libcrypto_in_play() {
         return;
     }
-    // SAFETY: no preconditions.
-    unsafe { ERR_pop_to_mark() };
+    ERR_pop_to_mark();
 }
 
 /// `ERR_clear_error()`.
@@ -683,14 +681,12 @@ pub fn err_clear() {
     if !libcrypto_in_play() {
         return;
     }
-    // SAFETY: no preconditions.
-    unsafe { ERR_clear_error() }
+    ERR_clear_error()
 }
 
 /// `OpenSSL_version(OPENSSL_VERSION)`.
 pub fn version_text() -> String {
-    // SAFETY: returns a static string.
-    cstr_opt(unsafe { OpenSSL_version(0) }).unwrap_or_default()
+    cstr_opt(OpenSSL_version(0)).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -897,8 +893,7 @@ handle!(
 impl CipherCtx {
     /// `EVP_CIPHER_CTX_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { EVP_CIPHER_CTX_new() })
+        Self::from_raw(EVP_CIPHER_CTX_new())
     }
 
     #[cfg(test)]
@@ -1188,8 +1183,7 @@ pub fn md_by_name(name: &[u8]) -> Option<Md> {
 
 /// `EVP_md_null()`.
 pub fn md_null() -> Option<Md> {
-    // SAFETY: returns a static object; EVP_MD_free ignores static digests.
-    Md::from_raw(unsafe { EVP_md_null() }.cast_mut())
+    Md::from_raw(EVP_md_null().cast_mut())
 }
 
 impl Md {
@@ -1211,8 +1205,7 @@ handle!(
 /// Test-only: the oracle `evp::digest` is checked against.
 #[cfg(test)]
 pub fn digest(md: &Md, data: &[u8]) -> Option<Vec<u8>> {
-    // SAFETY: constructor.
-    let ctx = MdCtx::from_raw(unsafe { EVP_MD_CTX_new() })?;
+    let ctx = MdCtx::from_raw(EVP_MD_CTX_new())?;
     let mut out = vec![0u8; 64.max(md.size().max(0) as usize)];
     let mut n: c_uint = 0;
     // SAFETY: valid ctx/md, output buffer ≥ EVP_MAX_MD_SIZE.
@@ -1236,8 +1229,7 @@ pub fn digest_sign(
     data: &[u8],
     setup: &mut dyn FnMut(&PkeyCtxRef) -> bool,
 ) -> Option<Vec<u8>> {
-    // SAFETY: constructor.
-    let ctx = MdCtx::from_raw(unsafe { EVP_MD_CTX_new() })?;
+    let ctx = MdCtx::from_raw(EVP_MD_CTX_new())?;
     let mut pctx: *mut EVP_PKEY_CTX = ptr::null_mut();
     // SAFETY: valid pointers; pctx is owned by the md ctx.
     unsafe {
@@ -1303,8 +1295,7 @@ pub fn digest_verify(
     data: &[u8],
     setup: &mut dyn FnMut(&PkeyCtxRef) -> bool,
 ) -> VerifyInit {
-    // SAFETY: constructor.
-    let Some(ctx) = MdCtx::from_raw(unsafe { EVP_MD_CTX_new() }) else {
+    let Some(ctx) = MdCtx::from_raw(EVP_MD_CTX_new()) else {
         return VerifyInit::NoCtx;
     };
     let mut pctx: *mut EVP_PKEY_CTX = ptr::null_mut();
@@ -1362,8 +1353,7 @@ pub fn rand_write_file(file: &[u8]) -> i32 {
 
 /// `RAND_status()`.
 pub fn rand_status() -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { RAND_status() }
+    RAND_status()
 }
 
 /// `PKCS5_PBKDF2_HMAC`.
@@ -1389,14 +1379,12 @@ pub fn pbkdf2(pass: &[u8], salt: &[u8], iter: i32, md: &Md, keylen: usize) -> Op
 
 /// `OBJ_nid2sn`.
 pub fn nid2sn(nid: i32) -> Option<String> {
-    // SAFETY: static string or NULL.
-    cstr_opt(unsafe { OBJ_nid2sn(nid) })
+    cstr_opt(OBJ_nid2sn(nid))
 }
 
 /// `OBJ_nid2ln`.
 pub fn nid2ln(nid: i32) -> Option<String> {
-    // SAFETY: static string or NULL.
-    cstr_opt(unsafe { OBJ_nid2ln(nid) })
+    cstr_opt(OBJ_nid2ln(nid))
 }
 
 /// `OBJ_sn2nid`.
@@ -1507,35 +1495,32 @@ pub fn safe_getenv(name: impl AsRef<[u8]>) -> Option<Vec<u8>> {
 
 /// The `X509_get_default_*` strings, in `openssl_get_cert_locations` order.
 pub fn default_cert_locations() -> [(&'static str, String); 6] {
-    // SAFETY: all return static strings.
-    unsafe {
-        [
-            (
-                "default_cert_file",
-                cstr_opt(X509_get_default_cert_file()).unwrap_or_default(),
-            ),
-            (
-                "default_cert_file_env",
-                cstr_opt(X509_get_default_cert_file_env()).unwrap_or_default(),
-            ),
-            (
-                "default_cert_dir",
-                cstr_opt(X509_get_default_cert_dir()).unwrap_or_default(),
-            ),
-            (
-                "default_cert_dir_env",
-                cstr_opt(X509_get_default_cert_dir_env()).unwrap_or_default(),
-            ),
-            (
-                "default_private_dir",
-                cstr_opt(X509_get_default_private_dir()).unwrap_or_default(),
-            ),
-            (
-                "default_default_cert_area",
-                cstr_opt(X509_get_default_cert_area()).unwrap_or_default(),
-            ),
-        ]
-    }
+    [
+        (
+            "default_cert_file",
+            cstr_opt(X509_get_default_cert_file()).unwrap_or_default(),
+        ),
+        (
+            "default_cert_file_env",
+            cstr_opt(X509_get_default_cert_file_env()).unwrap_or_default(),
+        ),
+        (
+            "default_cert_dir",
+            cstr_opt(X509_get_default_cert_dir()).unwrap_or_default(),
+        ),
+        (
+            "default_cert_dir_env",
+            cstr_opt(X509_get_default_cert_dir_env()).unwrap_or_default(),
+        ),
+        (
+            "default_private_dir",
+            cstr_opt(X509_get_default_private_dir()).unwrap_or_default(),
+        ),
+        (
+            "default_default_cert_area",
+            cstr_opt(X509_get_default_cert_area()).unwrap_or_default(),
+        ),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -1543,8 +1528,9 @@ pub fn default_cert_locations() -> [(&'static str, String); 6] {
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
-extern "C" {
-    fn EVP_PKEY_new() -> *mut EVP_PKEY;
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
+    safe fn EVP_PKEY_new() -> *mut EVP_PKEY;
     fn EVP_PKEY_free(k: *mut EVP_PKEY);
     fn EVP_PKEY_up_ref(k: *mut EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_bits(k: *const EVP_PKEY) -> c_int;
@@ -1553,7 +1539,7 @@ extern "C" {
     fn EVP_PKEY_get_size(k: *const EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_id(k: *const EVP_PKEY) -> c_int;
     fn EVP_PKEY_get_base_id(k: *const EVP_PKEY) -> c_int;
-    fn EVP_PKEY_type(nid: c_int) -> c_int;
+    safe fn EVP_PKEY_type(nid: c_int) -> c_int;
     fn EVP_PKEY_get0_type_name(k: *const EVP_PKEY) -> *const c_char;
     fn EVP_PKEY_get_bn_param(
         k: *const EVP_PKEY,
@@ -1681,7 +1667,7 @@ extern "C" {
     fn EVP_PKEY_derive_set_peer(c: *mut EVP_PKEY_CTX, peer: *mut EVP_PKEY) -> c_int;
     fn EVP_PKEY_derive(c: *mut EVP_PKEY_CTX, key: *mut c_uchar, len: *mut usize) -> c_int;
 
-    fn OSSL_PARAM_BLD_new() -> *mut OSSL_PARAM_BLD;
+    safe fn OSSL_PARAM_BLD_new() -> *mut OSSL_PARAM_BLD;
     fn OSSL_PARAM_BLD_free(b: *mut OSSL_PARAM_BLD);
     fn OSSL_PARAM_BLD_push_BN(
         b: *mut OSSL_PARAM_BLD,
@@ -1703,13 +1689,13 @@ extern "C" {
     fn OSSL_PARAM_BLD_to_param(b: *mut OSSL_PARAM_BLD) -> *mut OSSL_PARAM;
     fn OSSL_PARAM_free(p: *mut OSSL_PARAM);
 
-    fn BN_new() -> *mut BIGNUM;
+    safe fn BN_new() -> *mut BIGNUM;
     fn BN_free(b: *mut BIGNUM);
     fn BN_bin2bn(s: *const c_uchar, len: c_int, ret: *mut BIGNUM) -> *mut BIGNUM;
     fn BN_bn2bin(b: *const BIGNUM, to: *mut c_uchar) -> c_int;
     fn BN_num_bits(b: *const BIGNUM) -> c_int;
     fn BN_bn2hex(b: *const BIGNUM) -> *mut c_char;
-    fn BN_CTX_new() -> *mut BN_CTX;
+    safe fn BN_CTX_new() -> *mut BN_CTX;
     fn BN_CTX_free(c: *mut BN_CTX);
     fn BN_with_flags(dest: *mut BIGNUM, b: *const BIGNUM, flags: c_int);
     fn BN_mod_exp_mont(
@@ -1721,7 +1707,7 @@ extern "C" {
         mont: *mut c_void,
     ) -> c_int;
 
-    fn EC_GROUP_new_by_curve_name(nid: c_int) -> *mut EC_GROUP;
+    safe fn EC_GROUP_new_by_curve_name(nid: c_int) -> *mut EC_GROUP;
     fn EC_GROUP_new_curve_GFp(
         p: *const BIGNUM,
         a: *const BIGNUM,
@@ -1928,8 +1914,7 @@ impl Pkey {
 
     /// `EVP_PKEY_new()`.
     pub fn empty() -> Option<Pkey> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { EVP_PKEY_new() })
+        Self::from_raw(EVP_PKEY_new())
     }
 
     /// `EVP_PKEY_get_bits`.
@@ -1958,8 +1943,7 @@ impl Pkey {
 
     /// `EVP_PKEY_type(EVP_PKEY_get_id(key))`.
     pub fn type_of_id(&self) -> i32 {
-        // SAFETY: plain lookup.
-        unsafe { EVP_PKEY_type(self.id()) }
+        EVP_PKEY_type(self.id())
     }
 
     /// Base id the way `php_openssl_pkey_get_details` derives it.
@@ -1975,8 +1959,7 @@ impl Pkey {
                 if nid == 0 {
                     0
                 } else {
-                    // SAFETY: plain lookup.
-                    unsafe { EVP_PKEY_type(nid) }
+                    EVP_PKEY_type(nid)
                 }
             }
             None => 0,
@@ -2334,8 +2317,7 @@ handle!(
 impl BnCtx {
     /// `BN_CTX_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { BN_CTX_new() })
+        Self::from_raw(BN_CTX_new())
     }
 }
 
@@ -2362,8 +2344,7 @@ impl Drop for ParamBld {
 impl ParamBld {
     /// `OSSL_PARAM_BLD_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        NonNull::new(unsafe { OSSL_PARAM_BLD_new() }).map(|raw| ParamBld {
+        NonNull::new(OSSL_PARAM_BLD_new()).map(|raw| ParamBld {
             raw,
             bns: Vec::new(),
             bufs: Vec::new(),
@@ -2439,8 +2420,7 @@ handle!(
 impl EcGroup {
     /// `EC_GROUP_new_by_curve_name`.
     pub fn by_curve_name(nid: i32) -> Option<Self> {
-        // SAFETY: plain constructor.
-        Self::from_raw(unsafe { EC_GROUP_new_by_curve_name(nid) })
+        Self::from_raw(EC_GROUP_new_by_curve_name(nid))
     }
     /// `EC_GROUP_new_curve_GFp`.
     pub fn curve_gfp(p: &Bn, a: &Bn, b: &Bn, ctx: &BnCtx) -> Option<Self> {
@@ -2544,8 +2524,9 @@ impl EcGroup {
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
-extern "C" {
-    fn X509_new() -> *mut X509;
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
+    safe fn X509_new() -> *mut X509;
     fn X509_free(x: *mut X509);
     fn X509_dup(x: *const X509) -> *mut X509;
     fn PEM_read_bio_X509(
@@ -2584,7 +2565,7 @@ extern "C" {
     fn ASN1_STRING_set_default_mask_asc(p: *const c_char) -> c_int;
     fn X509_alias_get0(x: *mut X509, len: *mut c_int) -> *mut c_uchar;
     fn X509_get_signature_nid(x: *const X509) -> c_int;
-    fn X509_PURPOSE_get_count() -> c_int;
+    safe fn X509_PURPOSE_get_count() -> c_int;
     fn X509_PURPOSE_get0(idx: c_int) -> *mut X509_PURPOSE;
     fn X509_PURPOSE_get_id(p: *const X509_PURPOSE) -> c_int;
     fn X509_PURPOSE_get0_name(p: *const X509_PURPOSE) -> *mut c_char;
@@ -2605,7 +2586,7 @@ extern "C" {
     fn X509_NAME_get_entry(n: *const X509_NAME, loc: c_int) -> *mut X509_NAME_ENTRY;
     fn X509_NAME_ENTRY_get_object(e: *const X509_NAME_ENTRY) -> *mut ASN1_OBJECT;
     fn X509_NAME_ENTRY_get_data(e: *const X509_NAME_ENTRY) -> *mut ASN1_STRING;
-    fn X509_NAME_new() -> *mut X509_NAME;
+    safe fn X509_NAME_new() -> *mut X509_NAME;
     fn X509_NAME_free(n: *mut X509_NAME);
     fn X509_NAME_add_entry_by_NID(
         n: *mut X509_NAME,
@@ -2654,11 +2635,11 @@ extern "C" {
     fn X509_CRL_free(c: *mut X509_CRL);
     fn PEM_write_bio_X509_CRL(b: *mut BIO, c: *const X509_CRL) -> c_int;
 
-    fn X509_STORE_new() -> *mut X509_STORE;
+    safe fn X509_STORE_new() -> *mut X509_STORE;
     fn X509_STORE_free(s: *mut X509_STORE);
     fn X509_STORE_add_lookup(s: *mut X509_STORE, m: *mut X509_LOOKUP_METHOD) -> *mut X509_LOOKUP;
-    fn X509_LOOKUP_file() -> *mut X509_LOOKUP_METHOD;
-    fn X509_LOOKUP_hash_dir() -> *mut X509_LOOKUP_METHOD;
+    safe fn X509_LOOKUP_file() -> *mut X509_LOOKUP_METHOD;
+    safe fn X509_LOOKUP_hash_dir() -> *mut X509_LOOKUP_METHOD;
     fn X509_LOOKUP_ctrl(
         l: *mut X509_LOOKUP,
         cmd: c_int,
@@ -2666,7 +2647,7 @@ extern "C" {
         argl: c_long,
         ret: *mut *mut c_char,
     ) -> c_int;
-    fn X509_STORE_CTX_new() -> *mut X509_STORE_CTX;
+    safe fn X509_STORE_CTX_new() -> *mut X509_STORE_CTX;
     fn X509_STORE_CTX_free(c: *mut X509_STORE_CTX);
     fn X509_STORE_CTX_init(
         c: *mut X509_STORE_CTX,
@@ -2934,8 +2915,7 @@ impl X509Cert {
 
     /// `X509_new()`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { X509_new() })
+        Self::from_raw(X509_new())
     }
 
     /// `d2i_X509(NULL, &p, len)` over `der`.
@@ -3347,8 +3327,7 @@ impl Drop for X509Stack {
 impl X509Stack {
     /// `sk_X509_new_null`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        NonNull::new(unsafe { OPENSSL_sk_new_null() }).map(X509Stack)
+        NonNull::new(OPENSSL_sk_new_null()).map(X509Stack)
     }
     /// Pushes (taking ownership).
     pub fn push(&self, cert: X509Cert) -> bool {
@@ -3479,8 +3458,7 @@ handle!(
 impl X509Store {
     /// `X509_STORE_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { X509_STORE_new() })
+        Self::from_raw(X509_STORE_new())
     }
     /// Adds a file lookup and loads `path` as PEM (`None` = default file).
     pub fn load_file(&self, path: Option<&[u8]>) -> bool {
@@ -3576,8 +3554,9 @@ pub fn check_cert(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
-extern "C" {
-    fn X509_REQ_new() -> *mut X509_REQ;
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
+    safe fn X509_REQ_new() -> *mut X509_REQ;
     fn X509_REQ_free(r: *mut X509_REQ);
     fn PEM_read_bio_X509_REQ(
         b: *mut BIO,
@@ -3657,8 +3636,7 @@ handle!(
 impl X509Req {
     /// `X509_REQ_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { X509_REQ_new() })
+        Self::from_raw(X509_REQ_new())
     }
     /// `PEM_read_bio_X509_REQ`.
     pub fn read_pem(bio: &Bio<'_>) -> Option<Self> {
@@ -3791,8 +3769,7 @@ handle!(
 impl X509Name {
     /// `X509_NAME_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { X509_NAME_new() })
+        Self::from_raw(X509_NAME_new())
     }
     /// `X509_NAME_add_entry_by_NID(…, MBSTRING_UTF8, value, -1, -1, 0)`.
     pub fn add_by_nid(&self, nid: i32, value: &[u8]) -> bool {
@@ -4140,8 +4117,9 @@ impl Conf {
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::upper_case_acronyms, clashing_extern_declarations)]
-extern "C" {
-    fn NETSCAPE_SPKI_new() -> *mut NETSCAPE_SPKI;
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
+    safe fn NETSCAPE_SPKI_new() -> *mut NETSCAPE_SPKI;
     fn NETSCAPE_SPKI_free(s: *mut NETSCAPE_SPKI);
     fn NETSCAPE_SPKI_set_pubkey(s: *mut NETSCAPE_SPKI, k: *mut EVP_PKEY) -> c_int;
     fn NETSCAPE_SPKI_sign(s: *mut NETSCAPE_SPKI, k: *mut EVP_PKEY, md: *const EVP_MD) -> c_int;
@@ -4160,8 +4138,7 @@ handle!(
 impl Spki {
     /// `NETSCAPE_SPKI_new`.
     pub fn new() -> Option<Self> {
-        // SAFETY: constructor.
-        Self::from_raw(unsafe { NETSCAPE_SPKI_new() })
+        Self::from_raw(NETSCAPE_SPKI_new())
     }
     /// `NETSCAPE_SPKI_b64_decode`.
     pub fn decode(b64: &[u8]) -> Option<Self> {

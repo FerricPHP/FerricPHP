@@ -791,7 +791,6 @@ impl Vm {
             }
             PropLookup::NotFound => {
                 let silent = mode == FetchMode::Is || cls.magic.get.is_some();
-                let scope_ref = scope_ptr.map(|p| unsafe { &*p });
                 if self.undeclared_prop_check(cls, name, silent, scope_ref)? {
                     if self.has_read_magic(o, name, mode) {
                         return self.magic_read(o, name, mode);
@@ -799,7 +798,6 @@ impl Vm {
                     if mode == FetchMode::Is {
                         return Ok(Value::Null);
                     }
-                    let scope_ref = scope_ptr.map(|p| unsafe { &*p });
                     self.undeclared_prop_check(cls, name, false, scope_ref)?;
                     return Ok(Value::Null);
                 }
@@ -1806,13 +1804,11 @@ impl Vm {
                 Err(self.inaccessible_error(cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                let scope_ref = scope_ptr.map(|p| unsafe { &*p });
                 if self.undeclared_prop_check(cls, name, cls.magic.set.is_some(), scope_ref)? {
                     if self.has_magic(o, name, G_SET) {
                         let r = self.magic_write(o, name, v)?;
                         return Ok(need_result.then_some(r));
                     }
-                    let scope_ref = scope_ptr.map(|p| unsafe { &*p });
                     self.undeclared_prop_check(cls, name, false, scope_ref)?;
                     return Ok(need_result.then_some(v));
                 }
