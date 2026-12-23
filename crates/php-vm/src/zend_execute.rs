@@ -12278,7 +12278,17 @@ unsafe fn zend_declare_function_handler(
         else {
             return Err(vm.throw_error("Error", "function declaration not found"));
         };
-        vm.declare_function(&f)?;
+        // `do_bind_function(func, lcname)`: bound under the op's literal.
+        let o = &*opline;
+        let lc = if o.op1_type == IS_CONST {
+            (*rt_constant(opline, o.op1)).as_str().cloned()
+        } else {
+            None
+        };
+        match lc {
+            Some(lc) => vm.declare_function_as(&f, lc)?,
+            None => vm.declare_function(&f)?,
+        }
         next(opline)
     }
 }
@@ -15790,9 +15800,10 @@ unsafe fn zend_init_fcall_miss(vm: &mut Vm, ex: *mut ExecuteData, opline: *const
             unreachable!("INIT_FCALL names its function");
         };
         if *slot == 0 {
-            let fbc: *const u8 = match user_function(vm, name) {
-                Some(f) => f.cast(),
-                None => internal_function(vm, name).cast(),
+            let fbc: *const u8 = match site_callee(vm, name) {
+                Callee::Ops(f) => f.cast(),
+                Callee::Internal(f) => f.cast(),
+                Callee::Plain(_) | Callee::Missing => internal_function(vm, name).cast(),
             };
             *slot = fbc as usize;
         }
@@ -15844,35 +15855,36 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             return next(opline);
         }
         if fbc.is_null() {
-            let mut lc = rt_constant(opline, (*opline).op2).add(1);
-            // `ZEND_INIT_NS_FCALL_BY_NAME`: the namespaced name, else the
-            // global one.
-            if NS
-                && (*lc)
-                    .as_str()
-                    .is_some_and(|n| !vm.functions.contains_key(n))
-            {
-                lc = lc.add(1);
-            }
+            // `zend_hash_find_known_hash(EG(function_table), ...)` of the
+            // lower-case name (the literal after the name), and for
+            // `ZEND_INIT_NS_FCALL_BY_NAME` of the global one (the literal
+            // after that) when the namespace has no such function.
+            let lc = rt_constant(opline, (*opline).op2).add(1);
             let php_runtime::Kind::Str(name) = (*lc).kind() else {
                 unreachable!("INIT_FCALL_BY_NAME names its function");
             };
-            fbc = match user_function(vm, name) {
-                Some(f) => f,
-                None => {
+            let mut found = site_callee(vm, name);
+            if NS && matches!(found, Callee::Missing) {
+                let php_runtime::Kind::Str(name) = (*lc.add(1)).kind() else {
+                    unreachable!("INIT_NS_FCALL_BY_NAME names the global function");
+                };
+                found = site_callee(vm, name);
+            }
+            fbc = match found {
+                Callee::Ops(f) => f,
+                found => {
                     // A function without C's ops, or an internal one: its
                     // call begun as any other (not cached).
                     (*ex).opline = opline.cast();
                     let num_args = (*opline).extended_value;
-                    let rec: *const u8 = match vm.functions.get(name).cloned() {
+                    let rec: *const u8 = match found {
                         // (Cached: `CACHE_PTR(opline->result.num, fbc)`, the
                         // record lives as long as the function.)
-                        Some(crate::func::Func::Builtin(_)) => {
-                            let f = internal_function(vm, name);
+                        Callee::Internal(f) => {
                             *slot = f as usize;
                             f.cast()
                         }
-                        Some(f @ crate::func::Func::User(_)) => {
+                        Callee::Plain(f) => {
                             let display = f.name().clone();
                             let pending = crate::vm::PendingCall::new(f);
                             Box::into_raw(Box::new(PreparedCall {
@@ -15888,7 +15900,7 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                             .cast_const()
                             .cast()
                         }
-                        None => {
+                        Callee::Ops(_) | Callee::Missing => {
                             let shown = (*rt_constant(opline, (*opline).op2))
                                 .as_str()
                                 .map(|z| crate::errors::diag(z.as_bytes()))
@@ -16191,17 +16203,41 @@ unsafe fn zend_type_check_handler<const T1: u8, const SB: u8>(
     }
 }
 
-/// The op array on C's ops of user function `lc` (`EG(function_table)`'s
-/// entry), if it has one.
-fn user_function(vm: &Vm, lc: &ZStr) -> Option<*const OpArray> {
-    match vm.functions.get(lc) {
-        Some(crate::func::Func::User(u)) => u
-            .code
-            .zend
-            .get()
-            .map(|oa| std::ptr::from_ref::<OpArray>(oa)),
-        _ => None,
+/// What the function table has under a lower-case name, as a call site
+/// holds it.
+enum Callee {
+    /// A user function on C's ops: its op array.
+    Ops(*const OpArray),
+    /// An internal function: its record.
+    Internal(*const InternalFunction),
+    /// A user function without C's ops.
+    Plain(crate::func::Func),
+    /// No function of that name.
+    Missing,
+}
+
+/// `zend_hash_find_known_hash(EG(function_table), lc)` for a call site: the
+/// name looked up once, and an internal function's record found by the
+/// function itself ([`internal_function_for_builtin`]'s table), not by its
+/// name again.
+#[inline]
+fn site_callee(vm: &mut Vm, lc: &ZStr) -> Callee {
+    let b = match vm.functions.get(lc) {
+        None => return Callee::Missing,
+        Some(crate::func::Func::User(u)) => {
+            return match u.code.zend.get() {
+                Some(oa) => Callee::Ops(std::ptr::from_ref::<OpArray>(oa)),
+                None => Callee::Plain(crate::func::Func::User(u.clone())),
+            };
+        }
+        Some(crate::func::Func::Builtin(b)) => b,
+    };
+    let key = std::rc::Rc::as_ptr(b) as usize;
+    if let Some(f) = vm.zend_internal_by_ptr.get(&key) {
+        return Callee::Internal(std::ptr::from_ref::<InternalFunction>(f));
     }
+    let b = b.clone();
+    Callee::Internal(internal_function_for_builtin(vm, &b))
 }
 
 /// The [`InternalFunction`] record of internal function `lc` (its

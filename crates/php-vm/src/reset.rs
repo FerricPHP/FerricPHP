@@ -936,6 +936,58 @@ echo g(), "\n";
         assert_eq!(out, "34234 17\n".repeat(3));
     }
 
+    /// A file's functions declared when their `if` runs are bound under the
+    /// compiler's own lower-case name, the same string in every request:
+    /// each request of the compiled file still starts without them, finds
+    /// them in any case once declared, and runs the namespace's function
+    /// or the global one at each call site anew.
+    #[test]
+    fn request_reset_forgets_the_functions_a_file_declares_on_the_way() {
+        let dir = std::env::temp_dir().join(format!("phprust-cfn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("h.php"),
+            "<?php
+            namespace App;
+            echo function_exists('App\\Helper') ? 'stale ' : '';
+            echo function_exists('app\\lower') ? 'stale ' : '';
+            if (!function_exists('App\\Helper')) {
+                function Helper($s) { return strlen($s) . count([$s]); }
+            }
+            if (!function_exists('app\\lower')) {
+                function lower() { static $n = 0; return ++$n; }
+            }
+            echo Helper('abc'), ' ', helper('de'), ' ', lower(), LOWER(), ' ',
+                \\function_exists('app\\helper') ? 'y' : 'n',
+                function_exists('app\\lower') ? 'y' : 'n',
+                function_exists('App\\strlen') ? 'y' : 'n', \"\\n\";",
+        )
+        .unwrap();
+        let req = format!("<?php require '{}/h.php';", dir.display());
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let builtins = vm.functions.len();
+        for name in ["req1.php", "req2.php", "req3.php"] {
+            vm.run_script(req.as_bytes(), name);
+            for lc in ["app\\helper", "app\\lower"] {
+                assert!(
+                    matches!(
+                        vm.functions.get(&ZStr::from(lc)),
+                        Some(crate::func::Func::User(_))
+                    ),
+                    "{lc} in {name}"
+                );
+            }
+            assert_eq!(vm.functions.len(), builtins + 2);
+            vm.request_reset();
+            assert_eq!(vm.functions.len(), builtins);
+        }
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        // (`/usr/bin/php8.5` prints this line for the file.)
+        assert_eq!(out, "31 21 12 yyn\n".repeat(3));
+    }
+
     /// A reset after a request that declared no function skips its pass
     /// over the function table; a request declaring one after such
     /// requests still loses it (and its static variables) at the next

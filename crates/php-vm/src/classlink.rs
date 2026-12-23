@@ -837,7 +837,15 @@ impl Vm {
 
     /// Declares a user function.
     pub(crate) fn declare_function(&mut self, f: &Rc<UserFunction>) -> VmResult<()> {
-        let lc = f.name.to_ascii_lowercase();
+        self.declare_function_as(f, f.name.to_ascii_lowercase())
+    }
+
+    /// [`Vm::declare_function`] under `lc`, the function's lower-case name
+    /// as the compiler has it (`do_bind_function`'s `lcname`, the literal
+    /// of `ZEND_DECLARE_FUNCTION`): the same string in every request, with
+    /// its hash, where lower-casing the name makes a new one each time.
+    pub(crate) fn declare_function_as(&mut self, f: &Rc<UserFunction>, lc: ZStr) -> VmResult<()> {
+        debug_assert_eq!(lc, f.name.to_ascii_lowercase());
         if let Some(existing) = self.functions.get(&lc) {
             // `preload_remove_declares`: a preloaded declaration is gone.
             if self.is_preloaded_function(f) {
