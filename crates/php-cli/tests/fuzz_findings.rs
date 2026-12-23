@@ -192,6 +192,97 @@ $a[0][1.5] = 'Z'; ob_end_clean(); var_dump($a);"#;
     assert_eq!(run(code), "NULL\n");
 }
 
+/// The slot of `new`'s result holds what an op before left in it.
+#[test]
+fn a_new_object_of_a_class_that_does_not_exist() {
+    let code = r#"
+class A {}
+class P {
+    function one() { try { $r = new A; } catch (Throwable $e) {} }
+    function three() { try { $r = new Missing; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } }
+}
+$p = new P; for ($i = 0; $i < 3; $i++) { $p->one(); $p->three(); }
+error_reporting(0);
+foreach ([fn() => new $anon, fn() => new ("foo")] as $f) {
+    try { $f(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}"#;
+    let missing = "Class \"Missing\" not found\n".repeat(3);
+    let last = "Class name must be a valid object or a string\nClass \"foo\" not found\n";
+    assert_eq!(run(code), missing + last);
+}
+
+/// An element of a `false` container fetched for writing: the handler of the
+/// deprecation frees, keeps or replaces the array just made, or throws.
+#[test]
+fn an_element_of_false_whose_array_goes_away() {
+    let code = r#"
+$h = [
+    function ($n, $m) { echo $m[0]; $GLOBALS['t'] = null; },
+    function ($n, $m) { echo $m[0]; $GLOBALS['c'] = $GLOBALS['t']; },
+    function ($n, $m) { echo $m[0]; },
+    function ($n, $m) { echo $m[0]; throw new Exception($m[0]); },
+];
+$f = [
+    function () { global $t; $t['f'][] = &$x; },
+    function () { global $t; $t['f']['a']['b'] = 1; },
+    function () { global $t; $t['f'][][] = 1; },
+    function () { global $t; $t['f']['q'] = &$x; },
+    function () { global $t; $r = &$t['f']['z']; $r = 2; },
+    function () { $v = false; $v[] = &$x; echo json_encode($v); },
+    function () { $v = false; $v['a']['b'] = 1; echo json_encode($v); },
+    function () { global $t; $t['f']['a']['b'] .= 'x'; },
+    function () { global $t; $t['f'][$u]['b'] = 1; },
+];
+foreach ($h as $handler) {
+    foreach ($f as $i => $run) {
+        $t = ['f' => false]; $c = null;
+        set_error_handler($handler);
+        try { $run(); } catch (Throwable $e) { echo $e->getMessage(); }
+        restore_error_handler();
+        echo $i, json_encode([$t, $c]), "\n";
+    }
+}"#;
+    assert_eq!(run(code), OF_FALSE);
+}
+
+const OF_FALSE: &str = r#"ACannot assign by reference to an array dimension of an object0[null,null]
+A1[null,null]
+A2[null,null]
+ACannot assign by reference to an array dimension of an object3[null,null]
+A4[null,null]
+A[null]5[null,null]
+A{"a":{"b":1}}6[null,null]
+AU7[null,null]
+AU8[null,null]
+A0[{"f":[null]},{"f":[null]}]
+A1[{"f":{"a":{"b":1}}},{"f":{"a":{"b":1}}}]
+A2[{"f":[[1]]},{"f":[[1]]}]
+A3[{"f":{"q":null}},{"f":{"q":null}}]
+A4[{"f":{"z":2}},{"f":{"z":2}}]
+A[null]5[{"f":false},{"f":false}]
+A{"a":{"b":1}}6[{"f":false},{"f":false}]
+AUU7[{"f":{"a":{"b":"x"}}},{"f":{"a":{"b":"x"}}}]
+AUU8[{"f":{"":{"b":1}}},{"f":{"":{"b":1}}}]
+A0[{"f":[null]},null]
+A1[{"f":{"a":{"b":1}}},null]
+A2[{"f":[[1]]},null]
+A3[{"f":{"q":null}},null]
+A4[{"f":{"z":2}},null]
+A[null]5[{"f":false},null]
+A{"a":{"b":1}}6[{"f":false},null]
+AUU7[{"f":{"a":{"b":"x"}}},null]
+AUU8[{"f":{"":{"b":1}}},null]
+AA0[{"f":[null]},null]
+AA1[{"f":{"a":null}},null]
+AA2[{"f":[null]},null]
+AA3[{"f":{"q":null}},null]
+AA4[{"f":{"z":null}},null]
+AA5[{"f":false},null]
+AA6[{"f":false},null]
+AA7[{"f":[]},null]
+AA8[{"f":[]},null]
+"#;
+
 const ASSIGNED: &str = r#"["new",{"k":"new","l":{"m":6}},null]
 ["new",{"k":5,"l":{"m":"new"}},null]
 ["new",{"k":5,"l":{"m":6},"0":"new"},null]

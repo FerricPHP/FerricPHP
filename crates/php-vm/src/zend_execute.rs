@@ -2496,6 +2496,84 @@ unsafe fn fetch_dim_rw_after_throw<const T1: u8, const T2: u8, const RW: bool>(
     }
 }
 
+/// [`fetch_dim_w_body`] of a `false` container: made an array, held while the
+/// deprecation is raised. When the error handler released it, there is no
+/// element (`return_null`).
+#[cold]
+#[inline(never)]
+unsafe fn fetch_dim_w_of_false<const T1: u8, const T2: u8, const RW: bool>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    op1: *mut Value,
+    c: *mut Value,
+) -> Body {
+    // SAFETY: the caller's; `c`, when it is an element the handler may free,
+    // is replaced by a handle of its own.
+    unsafe {
+        let owner = if T1 == IS_VAR {
+            variable_owner(ex, opline, c)
+        } else {
+            None
+        };
+        let mut own = Value::UNDEF;
+        let mut c = c;
+        if let Some(r) = owner.as_ref().and_then(|o| o.reference()) {
+            own = Value::Reference(r.clone());
+            c = &raw mut own;
+        }
+        let array = php_runtime::ZArray::new_mutable(8, false);
+        php_runtime::Slot::from_mut(&mut *zval_deref(c)).set(Value::Array(array.clone()));
+        let raised = vm.raise(
+            crate::errors::level::DEPRECATED,
+            "Automatic conversion of false to array is deprecated",
+        );
+        let freed = array.refcount() == 1
+            || owner
+                .as_ref()
+                .is_some_and(crate::place::VariableOwner::gone);
+        drop(array);
+        let r = if freed {
+            if !RW && (*opline).extended_value == 1 {
+                vm.zend_dim_obj = None;
+            }
+            ptr::write(ex_var(ex, (*opline).result), Value::Null);
+            if T2 == IS_CV
+                && raised.is_ok()
+                && (*operand::<T2>(ex, opline, (*opline).op2)).is_undef()
+            {
+                zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+            }
+            if T2 != IS_UNUSED {
+                free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
+            }
+            raised.map(|()| Flow::Next(opline.add(1)))
+        } else {
+            match raised {
+                Ok(()) => fetch_dim_w_body::<T1, T2, RW>(vm, ex, opline, op1, c),
+                // (With the exception pending, an undefined key makes no
+                // element.)
+                Err(t)
+                    if RW
+                        || (T2 == IS_CV
+                            && (*operand::<T2>(ex, opline, (*opline).op2)).is_undef()) =>
+                {
+                    ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                    if T2 != IS_UNUSED {
+                        free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
+                    }
+                    Err(t)
+                }
+                Err(t) => Err(vm.go_on_after_throw(t, |vm| {
+                    fetch_dim_w_body::<T1, T2, RW>(vm, ex, opline, op1, c)
+                })),
+            }
+        };
+        drop(own);
+        r
+    }
+}
+
 /// [`zend_fetch_dim_w_handler`] once its container `c` (`op1`'s) is
 /// read.
 #[inline(always)]
@@ -2516,6 +2594,13 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
         let by_ref = !RW && (*opline).extended_value == 1;
         if T1 == IS_CV || (T1 == IS_VAR && (*op1).ty() == ty::INDIRECT) {
             let target = zval_deref(c);
+            if (*target).ty() == ty::FALSE
+                && (*c)
+                    .as_php_ref()
+                    .is_none_or(php_runtime::PhpRef::is_untyped)
+            {
+                return fetch_dim_w_of_false::<T1, T2, RW>(vm, ex, opline, op1, c);
+            }
             let is_arr = (*target).ty() == ty::ARRAY;
             let can_autoviv = !RW
                 && !is_arr
@@ -6592,7 +6677,15 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
                     .add((*opline).op2 as usize)
                     .cast::<usize>();
                 if *cache == 0 {
-                    let c = lookup_class_literal(vm, opline, (*opline).op1)?;
+                    let c = match lookup_class_literal(vm, opline, (*opline).op1) {
+                        Ok(c) => c,
+                        Err(t) => {
+                            // `ZVAL_UNDEF(EX_VAR(opline->result.var))`: the
+                            // unwinding releases the result.
+                            ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
+                            return Err(t);
+                        }
+                    };
                     *cache = std::rc::Rc::as_ptr(&c) as usize;
                     c
                 } else {
