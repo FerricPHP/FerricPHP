@@ -39,11 +39,15 @@ pub fn release_dropped_vm_objects() {
 /// A user class at the end of its request: what its static variables,
 /// static properties, constants, defaults and enum cases hold is dropped.
 fn clear_user_class(c: &crate::class::Class) {
-    for m in c.methods.values() {
-        // Unrun methods' static variables are empty (`clear_function`).
-        if let Func::User(u) = &m.func {
-            if u.code.was_used() {
-                u.statics.borrow_mut().clear();
+    // Few classes have a method that declares static variables; a request
+    // of an application ends with thousands of methods that do not.
+    if c.has_method_statics() {
+        for m in c.methods.values() {
+            // Unrun methods' static variables are empty (`clear_function`).
+            if let Func::User(u) = &m.func {
+                if u.code.was_used() {
+                    u.statics.borrow_mut().clear();
+                }
             }
         }
     }
@@ -882,6 +886,54 @@ echo g(), "\n";
         let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out, "2\nClass \"A\" not found\n");
+    }
+
+    /// The static variables of a method start over with each request, and
+    /// what they hold goes with the request that set it: in a class the
+    /// script cache keeps, for an inherited method and one of a trait. A
+    /// class none of whose methods declares one is not walked
+    /// ([`Class::has_method_statics`](crate::class::Class)); the closure
+    /// cached for one of its methods still goes with the request.
+    #[test]
+    fn request_reset_clears_the_static_variables_of_methods() {
+        let dir = std::env::temp_dir().join(format!("phprust-mstat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("c.php"),
+            "<?php
+            class P {
+                function n() { static $n = 0, $o; $o ??= new stdClass; return ++$n; }
+                static function s() { static $a = []; $a[] = new stdClass; return count($a); }
+            }
+            class K extends P { function plain() { return 1; } }
+            trait T { function t() { static $t = 0, $o; $o ??= new stdClass; return ++$t; } }
+            class U { use T; }
+            class Q { function f() { return 7; } function g() { return $this->f(...); } }",
+        )
+        .unwrap();
+        let req = format!(
+            "<?php require '{}/c.php';
+            $p = new P; $k = new K; $u = new U; $q = new Q;
+            $p->n(); $k->n(); $u->t(); P::s(); K::s();
+            echo $p->n(), $k->n(), $u->t(), P::s(), K::s(), ' ', $k->plain(), ($q->g())(), \"\\n\";",
+            dir.display()
+        );
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        for name in ["req1.php", "req2.php", "req3.php"] {
+            vm.run_script(req.as_bytes(), name);
+            // Its own method, an inherited one, one of a trait; none.
+            let walked = ["p", "k", "u", "q"].map(|c| {
+                let class = vm.classes.get(&ZStr::from(c)).expect("declared");
+                class.has_method_statics()
+            });
+            assert_eq!(walked, [true, true, true, false]);
+            // (Debug builds: the reset asserts that no object is left.)
+            vm.request_reset();
+        }
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out, "34234 17\n".repeat(3));
     }
 
     /// A reset after a request that declared no function skips its pass

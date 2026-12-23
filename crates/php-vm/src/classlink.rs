@@ -3920,6 +3920,7 @@ fn build_class(
         method_order,
         reflection_methods: std::cell::OnceCell::new(),
         implicit_abstract: std::cell::OnceCell::new(),
+        method_statics: std::cell::OnceCell::new(),
         magic,
         defaults: crate::class::ResetCell::new(None),
         defaults_raw: Cell::new((std::ptr::null(), 0, false)),

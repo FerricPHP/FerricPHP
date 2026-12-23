@@ -618,6 +618,9 @@ pub struct Class {
     /// `ReflectionClass::isAbstract()` scanned every method of the class
     /// (its parents' included) on each call.
     pub implicit_abstract: std::cell::OnceCell<bool>,
+    /// Whether a method of the class declares `static` variables, worked
+    /// out on first use ([`Self::has_method_statics`]).
+    pub method_statics: std::cell::OnceCell<bool>,
     /// Magic methods.
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
@@ -830,6 +833,18 @@ impl Class {
             } else {
                 None
             }
+        })
+    }
+
+    /// Whether a method of the class (an inherited one included) declares
+    /// `static` variables: the only methods that hold values between
+    /// calls which the end of a request has to drop. (The closure cached
+    /// for a method without any goes with `closure::drop_cached_closures`.)
+    pub(crate) fn has_method_statics(&self) -> bool {
+        *self.method_statics.get_or_init(|| {
+            self.methods
+                .values()
+                .any(|m| matches!(&m.func, Func::User(u) if u.code.num_statics != 0))
         })
     }
 
