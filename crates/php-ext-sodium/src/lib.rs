@@ -16,6 +16,7 @@
 //! the C `z` specifier, a non-string variable is reported with sodium's own
 //! `SodiumException` instead of a `TypeError`.
 
+#![forbid(unsafe_code)]
 // Native handlers share one `fn(&mut Vm, &mut Args) -> VmResult<Value>`
 // signature, even those that cannot fail.
 #![allow(clippy::unnecessary_wraps)]

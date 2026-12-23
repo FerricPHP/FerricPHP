@@ -505,6 +505,8 @@ mod dynamic {
     #[target_feature(enable = "sse4.2")]
     #[allow(unused_unsafe)]
     pub(super) unsafe fn block_hw(a: *const u8, len: usize) -> u32 {
+        // SAFETY: the CPU has the instruction, as this function requires; it
+        // works on registers only.
         let step =
             |c: u32, w: u64| unsafe { core::arch::x86_64::_mm_crc32_u64(u64::from(c), w) as u32 };
         // SAFETY: forwarded.
@@ -514,6 +516,8 @@ mod dynamic {
     #[target_feature(enable = "sse4.2")]
     #[allow(unused_unsafe)]
     pub(super) unsafe fn slice_hw(p: *const u8, len: usize) -> u32 {
+        // SAFETY: the CPU has the instruction, as this function requires; it
+        // works on registers only.
         let step =
             |c: u32, w: u64| unsafe { core::arch::x86_64::_mm_crc32_u64(u64::from(c), w) as u32 };
         // SAFETY: forwarded.
@@ -524,6 +528,8 @@ mod dynamic {
     #[target_feature(enable = "crc")]
     #[allow(unused_unsafe)]
     pub(super) unsafe fn block_hw(a: *const u8, len: usize) -> u32 {
+        // SAFETY: the CPU has the instruction, as this function requires; it
+        // works on registers only.
         let step = |c: u32, w: u64| unsafe { core::arch::aarch64::__crc32cd(c, w) };
         // SAFETY: forwarded.
         unsafe { super::block_crc(a, len, step) }
@@ -532,6 +538,8 @@ mod dynamic {
     #[target_feature(enable = "crc")]
     #[allow(unused_unsafe)]
     pub(super) unsafe fn slice_hw(p: *const u8, len: usize) -> u32 {
+        // SAFETY: the CPU has the instruction, as this function requires; it
+        // works on registers only.
         let step = |c: u32, w: u64| unsafe { core::arch::aarch64::__crc32cd(c, w) };
         // SAFETY: forwarded.
         unsafe { super::slice_crc(p, len, step) }
@@ -881,10 +889,10 @@ const fn inline_bits(word: u64, len: usize, flags: usize) -> usize {
 #[inline(always)]
 unsafe fn inline_from(p: *const u8, len: usize, flags: usize) -> usize {
     debug_assert!(len <= INLINE_MAX);
-    // SAFETY: the caller guarantees `len` readable bytes.
     let w = if len == 0 {
         0
     } else {
+        // SAFETY: the caller guarantees `len` readable bytes.
         unsafe { load_tail(p, len) }
     };
     inline_bits(w, len, flags)
@@ -4372,6 +4380,8 @@ mod tests {
             !INLINE_SHORT || s.len() > INLINE_MAX,
             "short string in a block"
         );
+        // SAFETY: `s` is not in-word, so it points to a live block, all of
+        // which (to its size) is readable.
         unsafe {
             let p = s.0.as_ptr();
             let len = len_of(p);

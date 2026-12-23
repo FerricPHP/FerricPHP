@@ -6,6 +6,8 @@
 //!
 //! Ref: `ext/tokenizer/tokenizer.c`.
 
+#![forbid(unsafe_code)]
+
 pub mod feedback;
 
 use php_lexer::{token_get_all_with, LexerOptions, TokenInfo, TokenKind};

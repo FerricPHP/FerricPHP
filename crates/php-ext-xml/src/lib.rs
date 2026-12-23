@@ -16,6 +16,7 @@
 //! [`XmlWriter`]) so functions, classes and constants are attributed to the
 //! right module; [`Libxml`] must be registered first.
 
+#![forbid(unsafe_code)]
 // Native handlers have the fixed `NativeFn` / hook signatures, so many
 // infallible ones still return `VmResult`.
 #![allow(clippy::unnecessary_wraps)]

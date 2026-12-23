@@ -223,10 +223,12 @@ impl NumberFormat {
             // SAFETY: f holds the parse result.
             let ty = unsafe { ffi::ufmt_getType(f, &mut st) };
             // SAFETY: getters on a live formattable of the matching type.
-            match ty {
-                2 => Ok(Parsed::Long(unsafe { ffi::ufmt_getLong(f, &mut st) })),
-                5 => Ok(Parsed::Int64(unsafe { ffi::ufmt_getInt64(f, &mut st) })),
-                _ => Ok(Parsed::Double(unsafe { ffi::ufmt_getDouble(f, &mut st) })),
+            unsafe {
+                match ty {
+                    2 => Ok(Parsed::Long(ffi::ufmt_getLong(f, &mut st))),
+                    5 => Ok(Parsed::Int64(ffi::ufmt_getInt64(f, &mut st))),
+                    _ => Ok(Parsed::Double(ffi::ufmt_getDouble(f, &mut st))),
+                }
             }
         };
         // SAFETY: f is owned here and closed once.

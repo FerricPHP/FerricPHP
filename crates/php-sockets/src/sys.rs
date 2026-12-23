@@ -747,8 +747,8 @@ pub fn select(
         out[i] = list
             .iter()
             .copied()
-            // SAFETY: the set is valid and fd is in range.
             .filter(|&fd| {
+                // SAFETY: the set is valid and fd is in range.
                 (0..FD_SETSIZE).contains(&fd) && unsafe { libc::FD_ISSET(fd, &raw const fds[i]) }
             })
             .collect();

@@ -25,6 +25,8 @@
 //! thread-locals and is reset by request-shutdown hooks; the assert
 //! callback (`ASSERTG(callback)`) lives in the VM's `ext` state.
 
+#![forbid(unsafe_code)]
+
 mod browscap;
 mod credits;
 mod crypt;

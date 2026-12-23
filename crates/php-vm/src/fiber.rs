@@ -213,11 +213,11 @@ pub(crate) fn with_running_frames<R>(
     };
     let bottom = bottom_of(f);
     let inner_bottom = inner.map_or(std::ptr::null_mut(), bottom_of);
-    // SAFETY: a running fiber's bottom frame (and the one of the fiber it
-    // resumed) live in its `FiberData` while it runs.
     let ced = if inner_bottom.is_null() {
         vm.current_execute_data
     } else {
+        // SAFETY: a running fiber's bottom frame (and the one of the fiber
+        // it resumed) live in its `FiberData` while it runs.
         unsafe { (*inner_bottom).prev_execute_data }
     };
     let saved_prev = if bottom.is_null() {

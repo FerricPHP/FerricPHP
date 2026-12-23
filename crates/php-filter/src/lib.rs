@@ -42,6 +42,8 @@
 //!   the "The filter.default ini setting is deprecated" condition) and
 //!   [`parse_default_flags_ini`].
 
+#![forbid(unsafe_code)]
+
 pub mod constants;
 pub mod email;
 pub mod engine;

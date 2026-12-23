@@ -33,6 +33,10 @@ Security vulnerabilities are not reported in issues: see [SECURITY.md](SECURITY.
   pedantic settings, and formatted with `cargo fmt`.
 - No `unsafe` unless there is no safe way, in practice only in FFI modules,
   and every `unsafe` block carries a `// SAFETY:` comment saying why it holds.
+  The comment goes directly above the block (or its statement); clippy denies
+  a block without one. Crates that need no `unsafe` start with
+  `#![forbid(unsafe_code)]`: a new crate gets it too, and taking it out of one
+  is a decision to explain in the pull request.
 - No `unwrap()` in library code paths that can fail.
 - Unit tests in every crate, for the change you make.
 - Crates are layered: `php-runtime` holds the shared types (`Value`, `ZStr`,

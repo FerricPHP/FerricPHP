@@ -640,6 +640,7 @@ fn boottime_ns() -> Option<i64> {
     // SAFETY: clock_gettime writes only into the timespec we own.
     let mut r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) };
     if r != 0 {
+        // SAFETY: as above.
         r = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts) };
     }
     #[allow(clippy::useless_conversion)]

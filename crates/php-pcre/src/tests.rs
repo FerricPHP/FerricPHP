@@ -398,7 +398,7 @@ fn empty_subjects_and_patterns_are_matched_at_a_real_address() {
 /// runs from a copy with a byte after it, and reports the same results.
 #[test]
 fn subjects_ending_before_an_unreadable_page_are_matched() {
-    // SAFETY (test only): two fresh anonymous pages, the second made
+    // SAFETY: two fresh anonymous pages, the second made
     // inaccessible; the subject is a slice of the first that ends where it
     // ends. Both are unmapped at the end, after the last use of the slice.
     unsafe {
@@ -452,7 +452,7 @@ fn subjects_ending_before_an_unreadable_page_are_matched() {
 /// million times and never finished.
 #[test]
 fn a_subject_ending_on_a_page_boundary_is_copied_once_per_call() {
-    // SAFETY (test only): two fresh anonymous pages, the second made
+    // SAFETY: two fresh anonymous pages, the second made
     // inaccessible; the subject is a slice of the first that ends where it
     // ends. Both are unmapped at the end, after the last use of the slice.
     unsafe {

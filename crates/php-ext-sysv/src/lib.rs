@@ -15,6 +15,7 @@
 //! `serialize()`/`unserialize()` engine (with object hooks) around the
 //! library's byte APIs.
 
+#![forbid(unsafe_code)]
 // Native handlers share one signature (`fn(&mut Vm, &mut Args) ->
 // VmResult<Value>`), so infallible ones still return `VmResult`.
 #![allow(clippy::unnecessary_wraps)]

@@ -216,6 +216,7 @@ thread_local! {
 fn with_buffers<R>(f: impl FnOnce(&mut Buffers) -> R) -> Option<R> {
     BUFFERS
         .try_with(|b| {
+            HOT.with(|h| h.buffers.set(b.get()));
             // SAFETY: the buffers are reached only through this function,
             // and none of the closures passed to it calls anything that
             // could reach them again: they move block addresses, slot
@@ -223,7 +224,6 @@ fn with_buffers<R>(f: impl FnOnce(&mut Buffers) -> R) -> Option<R> {
             // growth or release (an allocation, in the `persistent` scope,
             // which runs no PHP and releases no value). So this is the only
             // reference to the buffers while it lives.
-            HOT.with(|h| h.buffers.set(b.get()));
             f(unsafe { &mut *b.get() })
         })
         .ok()

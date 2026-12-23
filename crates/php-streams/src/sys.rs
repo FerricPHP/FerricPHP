@@ -181,14 +181,14 @@ pub fn dup(fd: RawFd) -> io::Result<RawFd> {
 /// `getdtablesize()`.
 pub fn dtablesize() -> i64 {
     #[cfg(not(target_os = "emscripten"))]
-    // SAFETY: getdtablesize has no preconditions.
     {
+        // SAFETY: getdtablesize has no preconditions.
         i64::from(unsafe { libc::getdtablesize() })
     }
     #[cfg(target_os = "emscripten")]
     {
         #[allow(clippy::useless_conversion)]
-        let n = i64::from(unsafe { php_support::process::sysconf(libc::_SC_OPEN_MAX) });
+        let n = i64::from(php_support::process::sysconf(libc::_SC_OPEN_MAX));
         if n > 0 {
             n
         } else {

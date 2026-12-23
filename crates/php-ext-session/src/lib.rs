@@ -22,6 +22,8 @@
 //! global slot to the session array by reference, so writes from any scope
 //! reach the session.
 
+#![forbid(unsafe_code)]
+
 mod classes;
 mod funcs;
 mod headers;

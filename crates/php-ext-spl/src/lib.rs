@@ -10,6 +10,8 @@
 //! routes all methods to [`php_spl::call_method`]) and installs the SPL
 //! object handlers as [`ClassHooks`].
 
+#![forbid(unsafe_code)]
+
 pub mod dispatch;
 pub mod files;
 pub mod funcs;

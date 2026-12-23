@@ -1,0 +1,34 @@
+# Not from php-src: holds the workspace to its denied lints (Cargo.toml,
+# [workspace.lints]), above all that every `unsafe` block says why it is sound
+# (clippy::undocumented_unsafe_blocks). Lints at `warn` are printed and do not fail it.
+# Crates without `unsafe` have #![forbid(unsafe_code)], which any build checks.
+name: Clippy
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.url || github.run_id }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  CLIPPY:
+    name: CLIPPY
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: git checkout
+        uses: actions/checkout@v4
+      - name: Install dependencies
+        uses: ./.github/actions/apt-x64
+      # The version and its components (clippy) are rust-toolchain.toml's.
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: CLIPPY
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --keep-going

@@ -33,6 +33,8 @@
 //! assert_eq!(r.get_int(0, 10), Ok(0));
 //! ```
 
+#![forbid(unsafe_code)]
+
 pub mod csprng;
 pub mod engine;
 pub mod error;

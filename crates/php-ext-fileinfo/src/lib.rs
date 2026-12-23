@@ -14,6 +14,7 @@
 //! whose constructor failed (or was never run) has none and every method
 //! throws `Error: Invalid finfo object`.
 
+#![forbid(unsafe_code)]
 // Native handlers share one `fn(&mut Vm, &mut Args) -> VmResult<Value>`
 // signature, even those that cannot fail.
 #![allow(clippy::unnecessary_wraps)]

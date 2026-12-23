@@ -159,9 +159,11 @@ unsafe fn read_cstr_table(mut ptr: *const *const c_char) -> Vec<String> {
         if entry.is_null() {
             break;
         }
+        // SAFETY: a static C string, as above.
         if let Some(s) = unsafe { ffi::cstr_to_string(entry) } {
             out.push(s);
         }
+        // SAFETY: not past the NULL that ends the array: `entry` is not it.
         ptr = unsafe { ptr.add(1) };
     }
     out

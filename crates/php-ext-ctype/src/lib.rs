@@ -3,6 +3,8 @@
 //! `ext/ctype` for the FerricPHP VM: binds the `php-ctype` library through
 //! the `php_vm::ext` extension API.
 
+#![forbid(unsafe_code)]
+
 use php_ctype::{check_bytes_locale, ctype_call_locale, CtypeClass};
 use php_runtime::Kind;
 use php_runtime::Value;
