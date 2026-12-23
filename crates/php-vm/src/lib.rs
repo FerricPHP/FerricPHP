@@ -292,6 +292,7 @@ impl Vm {
             zend_dim_obj: None,
             zend_gen_link: std::ptr::null_mut(),
             zend_lent: Vec::new(),
+            zend_lent_marks: Vec::new(),
             gc_aliases: Vec::new(),
             magic_rec_pool: Vec::new(),
             zend_including: false,

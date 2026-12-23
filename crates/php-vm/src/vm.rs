@@ -4548,7 +4548,10 @@ pub struct Vm {
     /// delegating generators it linked (unlinked by `gen_return_chain`), by
     /// pointer: no handle on the generators (the collector sees them
     /// through the frames).
-    pub(crate) zend_lent: Vec<Vec<*mut crate::vm_stack::ExecuteData>>,
+    pub(crate) zend_lent: Vec<*mut crate::vm_stack::ExecuteData>,
+    /// Where each resume in progress began in [`Vm::zend_lent`] (innermost
+    /// last): the frames from there on are the ones it linked.
+    pub(crate) zend_lent_marks: Vec<usize>,
     /// Object handles native code holds across a call that may suspend a
     /// fiber (a generator being resumed, a delegated iterator taken out of
     /// its generator), as uncounted aliases of those counted handles: a

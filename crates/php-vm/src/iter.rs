@@ -635,6 +635,12 @@ impl Vm {
         o: &Obj,
         each: &mut dyn FnMut(&mut Vm, Value, Value) -> VmResult<()>,
     ) -> VmResult<()> {
+        // A generator is walked without its iterator object (the class's
+        // `get_iterator` hook would make one): the same steps, with key and
+        // value read once per element.
+        if object::has_internal::<crate::generator::GenData>(o) {
+            return self.generator_each(o.clone(), each);
+        }
         if let Some(f) = crate::ext::hooks_of(o).and_then(|h| h.get_iterator) {
             let mut it = UnpackIter::new(f(self, o, false)?);
             it.inner.rewind(self)?;
@@ -645,9 +651,6 @@ impl Vm {
                 it.inner.next(self)?;
             }
             return it.finish(self);
-        }
-        if object::has_internal::<crate::generator::GenData>(o) {
-            return self.generator_each(o.clone(), each);
         }
         let it = self.get_iterator(o)?;
         if object::has_internal::<crate::generator::GenData>(&it) {
@@ -684,10 +687,12 @@ impl Vm {
         }
         let it = UnpackIter::new(gen);
         self.gen_rewind(&it.inner)?;
-        while self.gen_valid(&it.inner)? {
-            let (key, value) = self.gen_current(&it.inner)?;
+        // (`gen_fetch`: `next` for every element but the first, then
+        // `valid` and the current key and value.)
+        let mut advance = false;
+        while let Some((key, value)) = self.gen_fetch(&it.inner, advance)? {
             each(self, key, value)?;
-            self.gen_next(&it.inner)?;
+            advance = true;
         }
         it.finish(self)
     }
