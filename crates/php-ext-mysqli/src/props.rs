@@ -89,6 +89,14 @@ fn table(k: Kind) -> &'static [&'static str] {
     }
 }
 
+/// The table's own spelling of `name`, when it is one of `k`'s properties.
+fn known(k: Kind, name: &ZStr) -> Option<&'static str> {
+    table(k)
+        .iter()
+        .copied()
+        .find(|p| name.eq_bytes(p.as_bytes()))
+}
+
 fn kind_of(o: &Obj) -> Option<Kind> {
     let c = class_of(o);
     if c.instance_of_name(b"mysqli") {
@@ -288,16 +296,15 @@ fn driver_read(vm: &mut Vm, name: &str, quiet: bool) -> VmResult<Read> {
 /// Reads a virtual property: `Ok(None)` when `name` is not one.
 fn read(vm: &mut Vm, o: &Obj, name: &ZStr, quiet: bool) -> VmResult<Option<Read>> {
     let Some(k) = kind_of(o) else { return Ok(None) };
-    let n = name.to_string_lossy();
-    if !table(k).contains(&n.as_str()) {
+    let Some(n) = known(k, name) else {
         return Ok(None);
-    }
+    };
     let r = match k {
-        Kind::Driver => driver_read(vm, &n, quiet)?,
-        Kind::Link => link_read(vm, o, &n, quiet)?,
-        Kind::Result => result_read(o, &n),
-        Kind::Stmt => stmt_read(o, &n),
-        Kind::Warning => warning_read(o, &n),
+        Kind::Driver => driver_read(vm, n, quiet)?,
+        Kind::Link => link_read(vm, o, n, quiet)?,
+        Kind::Result => result_read(o, n),
+        Kind::Stmt => stmt_read(o, n),
+        Kind::Warning => warning_read(o, n),
     };
     Ok(Some(r))
 }
@@ -335,8 +342,8 @@ pub fn has_property(
     check_empty: bool,
 ) -> VmResult<Option<bool>> {
     if vm.property_context() == PropCtx::Exists {
-        let known = kind_of(o).is_some_and(|k| table(k).contains(&name.to_string_lossy().as_str()));
-        return Ok(known.then_some(true));
+        let known = kind_of(o).and_then(|k| known(k, name));
+        return Ok(known.map(|_| true));
     }
     match read(vm, o, name, true)? {
         None => Ok(None),

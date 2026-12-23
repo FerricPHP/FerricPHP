@@ -1,0 +1,131 @@
+-- __toString drops the last handle
+gone a
+string(6) "va400w"
+-- strlen of an object
+gone b
+int(4)
+-- implode
+gone c
+gone d
+string(9) "c400,d400"
+-- __toString throws, then the destructor
+RuntimeException: destruct 1 @32
+  #0 34 Bad->__destruct(0)
+  #1 7 {closure:calls.php:34}(0)
+  #2 34 show(2)
+LogicException: text 1 @31
+  #0 34 Bad->__toString(0)
+  #1 7 {closure:calls.php:34}(0)
+  #2 34 show(2)
+-- unset throws
+RuntimeException: destruct 2 @32
+  #0 35 Bad->__destruct(0)
+  #1 7 {closure:calls.php:35}(0)
+  #2 35 show(2)
+-- destructor while an exception passes
+RuntimeException: destruct 3 @32
+  #0 7 Bad->__destruct(0)
+  #1 36 show(2)
+DomainException: first @36
+  #0 7 {closure:calls.php:36}(0)
+  #1 36 show(2)
+-- two at once
+RuntimeException: destruct 5 @32
+  #0 37 Bad->__destruct(0)
+  #1 7 {closure:calls.php:37}(0)
+  #2 37 show(2)
+RuntimeException: destruct 4 @32
+  #0 37 Bad->__destruct(0)
+  #1 7 {closure:calls.php:37}(0)
+  #2 37 show(2)
+-- resurrected
+kept 1
+11
+-- trace of a destructor
+Trace->__destruct 50 obj
+{closure:calls.php:50} 7
+show 50
+-- trace of __toString
+Trace->__destruct 51 obj
+{closure:calls.php:51} 7
+show 51
+string(135) "#0 [internal function]: Trace->__toString()
+#1 calls.php(51): trim()
+#2 calls.php(7): {closure:calls.php:51}()
+#3 calls.php(51): show()"
+-- scope of an inherited method
+P::hid1 K P K
+-- private destructor
+Error: Call to private Private_::__destruct() from global scope @58
+  #0 7 {closure:calls.php:58}(0)
+  #1 58 show(2)
+-- magic methods
+set a [1]
+unset b
+array(14) {
+  [0]=>
+  string(7) "get q 1"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  string(7) "go(1,2)"
+  [4]=>
+  string(12) "static st(3)"
+  [5]=>
+  int(6)
+  [6]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [7]=>
+  int(5)
+  [8]=>
+  string(9) "none nope"
+  [9]=>
+  bool(true)
+  [10]=>
+  bool(true)
+  [11]=>
+  int(2)
+  [12]=>
+  array(2) {
+    ["z"]=>
+    int(5)
+    [0]=>
+    int(6)
+  }
+  [13]=>
+  string(13) "{"z":5,"0":6}"
+}
+-- return type
+string(1) "5"
+-- iterator
+k0=0
+k1=2
+k2=4
+RangeException: end @91
+  #0 93 Steps->valid(0)
+  #1 7 {closure:calls.php:93}(0)
+  #2 93 show(2)
+-- iterator_to_array
+RangeException: end @91
+  #0 [internal] Steps->valid(0)
+  #1 94 iterator_to_array(1)
+  #2 7 {closure:calls.php:94}(0)
+  #3 94 show(2)
+-- static variable
+string(3) "123"
+-- deprecated
+
+Deprecated: Method Order::__toString() is deprecated, old in calls.php on line 100
+string(4) "xdep"
+-- nested destructors
+300 200 100 
+done
+end three
+end two

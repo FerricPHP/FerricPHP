@@ -29246,6 +29246,29 @@ pub unsafe fn call_plain_fast(
     }
 }
 
+/// [`call_plain_fast`] of a method on `o`, held until the call is over: the
+/// method may release every other handle of it.
+///
+/// # Safety
+/// `oa` is a method of `o`'s class, taking nothing by reference.
+pub(crate) unsafe fn call_method_fast(
+    vm: &mut Vm,
+    oa: &OpArray,
+    o: &php_runtime::Obj,
+    args: &mut [Value],
+) -> VmResult<Value> {
+    let held = o.clone();
+    // SAFETY: the caller's; `held` keeps the object.
+    let r = unsafe { call_plain_fast(vm, oa, obj_word(&held), true, args) };
+    if held.refcount() >= 2 {
+        crate::gc::possible_root_held_obj(&held);
+        drop(held);
+    } else {
+        release_last_this(held);
+    }
+    r
+}
+
 /// [`call_function`] with named arguments (`zend_call_function`'s
 /// `fci->named_params`): each put in its parameter's place
 /// (`zend_handle_named_arg`: an unknown one's error, a variadic's extra

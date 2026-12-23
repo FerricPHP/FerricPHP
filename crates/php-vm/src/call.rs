@@ -4754,6 +4754,36 @@ impl Vm {
         self.call_pending(call)
     }
 
+    /// The op array of method `m` when a call of it from native code needs
+    /// nothing but its frame (`zend_call_known_function`): a user's
+    /// instance method that takes nothing by reference and is not
+    /// deprecated, called while code on C's ops runs.
+    #[inline]
+    fn plain_method(&self, m: &Method) -> Option<*const crate::zend_execute::OpArray> {
+        let Func::User(uf) = &m.func else {
+            return None;
+        };
+        if self.current_execute_data.is_null()
+            || self.fake_scope.is_some()
+            || (m.flags | uf.flags) & (flags::STATIC | flags::DEPRECATED | flags::ABSTRACT) != 0
+            || uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+            || uf.hook_prop.is_some()
+        {
+            return None;
+        }
+        let oa = uf.zend_op_array()?;
+        if oa.ref_args != 0 {
+            return None;
+        }
+        let scope = m.scope.as_ptr() as usize;
+        match oa.scope_ptr.get() {
+            0 => oa.scope_ptr.set(scope),
+            s if s == scope => {}
+            _ => return None,
+        }
+        Some(std::ptr::from_ref(oa))
+    }
+
     /// Calls a method on an object.
     pub(crate) fn call_method(
         &mut self,
@@ -4761,6 +4791,10 @@ impl Vm {
         m: &Rc<Method>,
         mut args: Vec<Value>,
     ) -> VmResult<Value> {
+        if let Some(oa) = self.plain_method(m) {
+            // SAFETY: a method's op array, which its class holds.
+            return unsafe { crate::zend_execute::call_method_fast(self, &*oa, o, &mut args) };
+        }
         if let Func::Builtin(b) = &m.func {
             let b = Rc::clone(b);
             match self.call_builtin_method_native(o, m, &b, args) {
@@ -4786,8 +4820,12 @@ impl Vm {
         &mut self,
         o: &Obj,
         m: &Rc<Method>,
-        args: [Value; N],
+        mut args: [Value; N],
     ) -> VmResult<Value> {
+        if let Some(oa) = self.plain_method(m) {
+            // SAFETY: as in [`Vm::call_method`].
+            return unsafe { crate::zend_execute::call_method_fast(self, &*oa, o, &mut args) };
+        }
         let mut call = self.pending_for_method(m, Some(o.clone()), object::class_of(o).clone());
         if inline_args_fit(&call, N) {
             fill_inline_args(&mut call, args);

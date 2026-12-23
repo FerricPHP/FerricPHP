@@ -217,54 +217,114 @@ impl Sha256 {
     }
 
     /// `SHA256Transform`: the 64 rounds over one block, eight at a time
-    /// with the working variables renamed rather than shifted, the message
-    /// schedule kept as a rolling window of 16 words, and `Ch`/`Maj` in
-    /// their equivalent three-operation forms.
+    /// with the working variables renamed rather than shifted, and
+    /// `Ch`/`Maj` in their equivalent three-operation forms.
     fn transform(state: &mut [u32; 8], block: &[u8]) {
         macro_rules! round {
-            ($w:ident, $t:expr, $a:ident, $b:ident, $c:ident, $d:ident,
+            ($wk:ident, $t:expr, $a:ident, $b:ident, $c:ident, $d:ident,
              $e:ident, $f:ident, $g:ident, $h:ident) => {{
-                let t: usize = $t;
-                let wt = if t < 16 {
-                    $w[t]
-                } else {
-                    let w15 = $w[(t - 15) & 15];
-                    let w2 = $w[(t - 2) & 15];
-                    let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
-                    let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
-                    let x = $w[t & 15]
-                        .wrapping_add(s0)
-                        .wrapping_add($w[(t - 7) & 15])
-                        .wrapping_add(s1);
-                    $w[t & 15] = x;
-                    x
-                };
                 let t1 = $h
                     .wrapping_add($e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25))
                     .wrapping_add($g ^ ($e & ($f ^ $g)))
-                    .wrapping_add(K256[t])
-                    .wrapping_add(wt);
+                    .wrapping_add($wk[$t]);
                 let t2 = ($a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22))
                     .wrapping_add(($a & $b) | ($c & ($a | $b)));
                 $d = $d.wrapping_add(t1);
                 $h = t1.wrapping_add(t2);
             }};
         }
-        let mut w = be_words::<16>(block);
+        let wk = schedule256(be_words::<16>(block));
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
         for i in (0..64).step_by(8) {
-            round!(w, i, a, b, c, d, e, f, g, h);
-            round!(w, i + 1, h, a, b, c, d, e, f, g);
-            round!(w, i + 2, g, h, a, b, c, d, e, f);
-            round!(w, i + 3, f, g, h, a, b, c, d, e);
-            round!(w, i + 4, e, f, g, h, a, b, c, d);
-            round!(w, i + 5, d, e, f, g, h, a, b, c);
-            round!(w, i + 6, c, d, e, f, g, h, a, b);
-            round!(w, i + 7, b, c, d, e, f, g, h, a);
+            round!(wk, i, a, b, c, d, e, f, g, h);
+            round!(wk, i + 1, h, a, b, c, d, e, f, g);
+            round!(wk, i + 2, g, h, a, b, c, d, e, f);
+            round!(wk, i + 3, f, g, h, a, b, c, d, e);
+            round!(wk, i + 4, e, f, g, h, a, b, c, d);
+            round!(wk, i + 5, d, e, f, g, h, a, b, c);
+            round!(wk, i + 6, c, d, e, f, g, h, a, b);
+            round!(wk, i + 7, b, c, d, e, f, g, h, a);
         }
         for (s, x) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
             *s = s.wrapping_add(x);
         }
+    }
+}
+
+/// The message schedule of a block's words, the round constants added.
+#[cfg(not(target_arch = "x86_64"))]
+fn schedule256(block: [u32; 16]) -> [u32; 64] {
+    let mut w = [0u32; 64];
+    w[..16].copy_from_slice(&block);
+    for t in 16..64 {
+        let (w15, w2) = (w[t - 15], w[t - 2]);
+        let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+        let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+        w[t] = w[t - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[t - 7])
+            .wrapping_add(s1);
+    }
+    for (w, k) in w.iter_mut().zip(&K256) {
+        *w = w.wrapping_add(*k);
+    }
+    w
+}
+
+/// The message schedule of a block's words, the round constants added:
+/// four words at a time in SSE2 registers (every x86-64 CPU has them), for
+/// the CPUs without the SHA extensions.
+#[cfg(target_arch = "x86_64")]
+fn schedule256(block: [u32; 16]) -> [u32; 64] {
+    use std::arch::x86_64::{
+        __m128i, _mm_add_epi32, _mm_or_si128, _mm_shuffle_epi32, _mm_slli_epi32, _mm_slli_si128,
+        _mm_srli_epi32, _mm_srli_epi64, _mm_srli_si128, _mm_unpacklo_epi64, _mm_xor_si128,
+    };
+    // SAFETY: arrays of `u32` and of vectors of the same size, every bit
+    // pattern valid in both.
+    let quads = |w: [u32; 16]| unsafe { std::mem::transmute::<[u32; 16], [__m128i; 4]>(w) };
+    // SAFETY: as above.
+    let k = unsafe { std::mem::transmute::<[u32; 64], [__m128i; 16]>(K256) };
+    let mut out = k;
+    // SAFETY: SSE2 is part of the x86-64 baseline; the intrinsics work on
+    // registers only.
+    unsafe {
+        // The four words from the second of `a` on (`palignr` by 4).
+        let next = |a, b| _mm_or_si128(_mm_srli_si128::<4>(a), _mm_slli_si128::<12>(b));
+        // `s1` of the two words of `w`, each given twice (so that a 64-bit
+        // shift is a rotation), into the low half.
+        let s1 = |w| {
+            let r = _mm_xor_si128(
+                _mm_xor_si128(_mm_srli_epi64::<17>(w), _mm_srli_epi64::<19>(w)),
+                _mm_srli_epi32::<10>(w),
+            );
+            _mm_shuffle_epi32::<0b10_00_10_00>(r)
+        };
+        let mut m = quads(block);
+        for (quad, (out, k)) in out.iter_mut().zip(&k).enumerate() {
+            let at = quad & 3;
+            if quad >= 4 {
+                let (m0, m1, m2, m3) = (m[at], m[(at + 1) & 3], m[(at + 2) & 3], m[(at + 3) & 3]);
+                let w15 = next(m0, m1);
+                let s0 = _mm_xor_si128(
+                    _mm_xor_si128(
+                        _mm_xor_si128(_mm_srli_epi32::<7>(w15), _mm_slli_epi32::<25>(w15)),
+                        _mm_xor_si128(_mm_srli_epi32::<18>(w15), _mm_slli_epi32::<14>(w15)),
+                    ),
+                    _mm_srli_epi32::<3>(w15),
+                );
+                let w = _mm_add_epi32(_mm_add_epi32(m0, s0), next(m2, m3));
+                // The upper two words take the `s1` of the lower two.
+                let low = _mm_add_epi32(w, s1(_mm_shuffle_epi32::<0b11_11_10_10>(m3)));
+                let high = _mm_add_epi32(
+                    _mm_srli_si128::<8>(w),
+                    s1(_mm_shuffle_epi32::<0b01_01_00_00>(low)),
+                );
+                m[at] = _mm_unpacklo_epi64(low, high);
+            }
+            *out = _mm_add_epi32(m[at], *k);
+        }
+        std::mem::transmute::<[__m128i; 16], [u32; 64]>(out)
     }
 }
 
