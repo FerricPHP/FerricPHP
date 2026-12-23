@@ -328,12 +328,12 @@ Error: The "Generator" class is reserved for internal use and cannot be manually
 #2 {main}
 -- handler
 DateTimeZone::__construct(): Passing null to parameter #1 ($timezone) of type string is deprecated
-#0 [internal function]: {closure:main.php:73}(8192, 'DateTimeZone::_...', '/home/agora/key...', 77)
+#0 [internal function]: {closure:main.php:73}(8192, 'DateTimeZone::_...', 'PATH...', 77)
 #1 main.php(77): DateTimeZone->__construct(NULL)
 #2 main.php(6): {closure:main.php:77}()
 #3 main.php(77): t('handler', Object(Closure))
 ErrorException: DateTimeZone::__construct(): Passing null to parameter #1 ($timezone) of type string is deprecated @75
-#0 [internal function]: {closure:main.php:73}(8192, 'DateTimeZone::_...', '/home/agora/key...', 77)
+#0 [internal function]: {closure:main.php:73}(8192, 'DateTimeZone::_...', 'PATH...', 77)
 #1 main.php(77): DateTimeZone->__construct(NULL)
 #2 main.php(6): {closure:main.php:77}()
 #3 main.php(77): t('handler', Object(Closure))

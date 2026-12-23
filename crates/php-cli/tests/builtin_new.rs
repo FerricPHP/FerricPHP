@@ -15,7 +15,12 @@ fn check(script: &str, expected: &str) {
         .current_dir(&dir)
         .output()
         .expect("run php");
-    let shown = String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.display()), "");
+    // Backtraces cut the script's path after 15 bytes.
+    let path = dir.display().to_string();
+    let cut = path.get(..15).expect("an absolute path");
+    let shown = String::from_utf8_lossy(&out.stdout)
+        .replace(&format!("{path}/"), "")
+        .replace(&format!("'{cut}...'"), "'PATH...'");
     for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
         assert_eq!(a, b, "{script}, line {}", n + 1);
     }
