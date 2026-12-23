@@ -110,6 +110,7 @@ mod php_cli_tests {
     mod property_table_sharing;
     mod quick_includes;
     mod quick_iterators;
+    mod reflection_types;
     mod release;
     mod release_roots;
     mod request_objects_end;

@@ -237,6 +237,129 @@ fn this_type(vm: &mut Vm, a: &Args) -> VmResult<(ZType, bool)> {
     }
 }
 
+/// [`this_type`] read in place: `f` gets the declaration the object holds
+/// and its legacy mark borrowed, where `this_type` copies the declaration
+/// and converts the copy (some 600 instructions for each getter's call).
+/// `f` must not reach the VM.
+fn with_this_type<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&TypeDecl, bool) -> R) -> VmResult<R> {
+    super::with_this_refl(vm, a, |r| match r {
+        Refl::Type { ty, legacy, .. } => Some(f(ty, *legacy)),
+        _ => None,
+    })
+}
+
+/// A declaration [`ZType::from_decl`] makes no more of than its mask, or
+/// its mask and one class name, which nearly every declared type is.
+enum Plain<'a> {
+    /// Builtin types alone.
+    Mask,
+    /// One class name, with the mask's types.
+    Class(&'a ZStr),
+}
+
+/// The [`Plain`] shape of `t`, if it has one: no intersection, no
+/// `iterable`, no class or one.
+fn plain(t: &TypeDecl) -> Option<Plain<'_>> {
+    if t.pure_intersection || t.mask & mask::ITERABLE != 0 || !t.intersections.is_empty() {
+        return None;
+    }
+    match (t.classes.as_slice(), t.members.as_slice()) {
+        ([], []) => Some(Plain::Mask),
+        ([c], [] | [TypeMember::Class(0)]) => Some(Plain::Class(c)),
+        _ => None,
+    }
+}
+
+/// [`ZType::to_php`] of mask `m` alone when it names one type, nullable
+/// or not (`int`, `?string`, `mixed`, `null`).
+fn mask_name(m: u32) -> Option<&'static str> {
+    if m & mask::ANY == mask::ANY {
+        return Some("mixed");
+    }
+    let (plain, nullable) = match m & !mask::NULL {
+        0 if m != 0 => return Some("null"),
+        mask::STATIC => ("static", "?static"),
+        mask::CALLABLE => ("callable", "?callable"),
+        mask::OBJECT => ("object", "?object"),
+        mask::ARRAY => ("array", "?array"),
+        mask::STRING => ("string", "?string"),
+        mask::LONG => ("int", "?int"),
+        mask::DOUBLE => ("float", "?float"),
+        mask::BOOL => ("bool", "?bool"),
+        mask::FALSE => ("false", "?false"),
+        mask::TRUE => ("true", "?true"),
+        mask::VOID => ("void", "?void"),
+        mask::NEVER => ("never", "?never"),
+        _ => return None,
+    };
+    Some(if m & mask::NULL != 0 { nullable } else { plain })
+}
+
+/// `zend_named_reflection_type_to_string` of declaration `t`, without its
+/// `null` when `strip_null` (the name of a legacy `?T`).
+fn type_name(t: &TypeDecl, strip_null: bool) -> ZStr {
+    let kept = if strip_null { !mask::NULL } else { !0 };
+    match plain(t) {
+        Some(Plain::Mask) => {
+            if let Some(name) = mask_name(t.mask & kept) {
+                return ZStr::from(name);
+            }
+        }
+        Some(Plain::Class(c)) if t.mask & kept == 0 => return c.clone(),
+        _ => {}
+    }
+    let mut z = ZType::from_decl(t);
+    z.mask &= kept;
+    ZStr::from_message(&z.to_named_string())
+}
+
+/// The class and the state of the object `reflection_type_factory` makes
+/// of declaration `t`: its class by the type's kind, the declaration it
+/// holds, and whether it is a legacy `?T` (`legacy`: the caller's types
+/// may be). A [`Plain`] declaration is taken as it is; any other goes
+/// through [`ZType`], as the types nested in one do.
+pub(crate) fn type_state(t: &TypeDecl, legacy: bool) -> (&'static str, TypeDecl, bool) {
+    const NAMED: &str = "ReflectionNamedType";
+    const UNION: &str = "ReflectionUnionType";
+    match plain(t) {
+        Some(Plain::Mask) => {
+            let base = t.mask & !mask::NULL;
+            let mixed = t.mask & mask::ANY == mask::ANY;
+            let one = base == mask::BOOL || mixed || base & base.wrapping_sub(1) == 0;
+            let ty = TypeDecl {
+                mask: t.mask,
+                ..TypeDecl::default()
+            };
+            let legacy = legacy && one && !mixed && t.mask != mask::NULL;
+            (if one { NAMED } else { UNION }, ty, legacy)
+        }
+        Some(Plain::Class(c)) => {
+            let one = t.mask & !mask::NULL == 0;
+            let ty = TypeDecl {
+                mask: t.mask,
+                classes: vec![c.clone()],
+                members: vec![TypeMember::Class(0)],
+                ..TypeDecl::default()
+            };
+            (if one { NAMED } else { UNION }, ty, legacy && one)
+        }
+        None => zt_state(&ZType::from_decl(t), legacy),
+    }
+}
+
+/// [`type_state`] of a type in php-src form.
+fn zt_state(z: &ZType, legacy: bool) -> (&'static str, TypeDecl, bool) {
+    let kind = z.kind();
+    let cls = match kind {
+        2 => "ReflectionIntersectionType",
+        1 => "ReflectionUnionType",
+        _ => "ReflectionNamedType",
+    };
+    let is_only_null = z.mask == mask::NULL && z.names.is_empty();
+    let legacy = legacy && kind == 0 && !z.is_mixed() && !is_only_null;
+    (cls, to_decl(z), legacy)
+}
+
 /// Converts a `ZType` back to the VM representation (for nested types).
 fn to_decl(z: &ZType) -> TypeDecl {
     let mut t = TypeDecl {
@@ -283,58 +406,43 @@ pub(crate) fn type_value(
     scope: Option<&Rc<Class>>,
     legacy: bool,
 ) -> VmResult<Value> {
-    let z = ZType::from_decl(ty);
-    zt_value(vm, &z, scope, legacy)
+    let (cls, ty, legacy) = type_state(ty, legacy);
+    let scope = scope.cloned();
+    new_refl(vm, cls, Refl::Type { ty, scope, legacy }, None, None)
 }
 
 fn zt_value(vm: &mut Vm, z: &ZType, scope: Option<&Rc<Class>>, legacy: bool) -> VmResult<Value> {
-    let kind = z.kind();
-    let cls = match kind {
-        2 => "ReflectionIntersectionType",
-        1 => "ReflectionUnionType",
-        _ => "ReflectionNamedType",
-    };
-    let is_only_null = z.mask == mask::NULL && z.names.is_empty();
-    let legacy = legacy && kind == 0 && !z.is_mixed() && !is_only_null;
-    new_refl(
-        vm,
-        cls,
-        Refl::Type {
-            ty: to_decl(z),
-            scope: scope.cloned(),
-            legacy,
-        },
-        None,
-        None,
-    )
+    let (cls, ty, legacy) = zt_state(z, legacy);
+    let scope = scope.cloned();
+    new_refl(vm, cls, Refl::Type { ty, scope, legacy }, None, None)
 }
 
 fn rt_allows_null(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(this_type(vm, a)?.0.allows_null()))
+    // (`ZType::from_decl` leaves the mask's `null` as it is.)
+    Ok(Value::Bool(with_this_type(vm, a, |t, _| {
+        t.mask & mask::NULL != 0
+    })?))
 }
 
 fn rt_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let name = this_type(vm, a)?.0.to_named_string();
-    Ok(Value::Str(ZStr::from_message(&name)))
+    Ok(Value::Str(with_this_type(vm, a, |t, _| {
+        type_name(t, false)
+    })?))
 }
 
 fn rt_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (mut z, legacy) = this_type(vm, a)?;
-    if legacy {
-        z.mask &= !mask::NULL;
-    }
-    let name = z.to_named_string();
-    Ok(Value::Str(ZStr::from_message(&name)))
+    Ok(Value::Str(with_this_type(vm, a, type_name)?))
 }
 
 fn rt_is_builtin(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (z, _) = this_type(vm, a)?;
-    if z.iterable {
-        return Ok(Value::Bool(true));
-    }
-    Ok(Value::Bool(
-        z.names.is_empty() && z.mask & mask::STATIC == 0,
-    ))
+    Ok(Value::Bool(with_this_type(vm, a, |t, _| match plain(t) {
+        Some(Plain::Mask) => t.mask & mask::STATIC == 0,
+        Some(Plain::Class(_)) => false,
+        None => {
+            let z = ZType::from_decl(t);
+            z.iterable || (z.names.is_empty() && z.mask & mask::STATIC == 0)
+        }
+    })?))
 }
 
 fn push_type(
