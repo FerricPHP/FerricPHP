@@ -20604,6 +20604,37 @@ pub(crate) unsafe fn detach_symbol_table(ht: &mut php_runtime::HashTable, ex: *m
     }
 }
 
+/// The symbol table of a builtin's calling user code
+/// ([`Vm::zend_caller_table`]).
+#[derive(Debug)]
+pub struct ZendCallerTable<'a>(&'a mut php_runtime::HashTable);
+
+impl ZendCallerTable<'_> {
+    /// `php_extract_skip()`'s step for one variable: `value()` is stored
+    /// when the variable is missing or unset (`true`), and a variable that
+    /// is set, to `null` too, is left alone (`false`). The name's own hash
+    /// finds the slot; nothing is released, as nothing is replaced.
+    #[inline]
+    pub fn add(&mut self, name: &ZStr, value: impl FnOnce() -> Value) -> bool {
+        match self.0.symtab_find_slot(name) {
+            // SAFETY: a slot of the live table, or the compiled variable's
+            // slot in the caller's live frame its `IS_INDIRECT` entry
+            // points at.
+            Some(p) if unsafe { !(*p).is_undef() } => false,
+            Some(p) => {
+                // SAFETY: as above; the slot holds `IS_UNDEF`, which owns
+                // nothing.
+                unsafe { p.write(value()) };
+                true
+            }
+            None => {
+                self.0.symtab_find_or_add_slot(name.clone(), value());
+                true
+            }
+        }
+    }
+}
+
 /// A variable of the symbol table of the user code on C's ops that called
 /// the builtin running now (`zend_hash_find` in its table, through an
 /// `IS_INDIRECT` entry to a compiled variable).
@@ -20692,6 +20723,24 @@ impl Vm {
                 Some(p) if (*p).is_undef() => ZendCallerVar::Undefined,
                 Some(p) => ZendCallerVar::Defined((*p).clone()),
             })
+        }
+    }
+
+    /// The symbol table of the code on C's ops that called the builtin
+    /// running now, for a builtin that adds many variables (`extract()`):
+    /// the frame and its table are found once. `None` when the caller is
+    /// not on C's ops.
+    pub fn zend_caller_table(&mut self) -> Option<ZendCallerTable<'_>> {
+        let ex = self.zend_caller_user_frame()?;
+        // SAFETY: the caller's live frame; its table, or the global one,
+        // lives and is used by nothing else while `self` is borrowed.
+        unsafe {
+            let t = function_symbol_table(ex);
+            Some(ZendCallerTable(if t.is_null() {
+                &mut self.globals
+            } else {
+                &mut *t
+            }))
         }
     }
 

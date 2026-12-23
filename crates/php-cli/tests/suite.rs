@@ -63,6 +63,7 @@ mod php_cli_tests {
     mod exception_file_string;
     mod exception_leftovers;
     mod extra_args;
+    mod extract_skip;
     mod fast_value_builtins;
     mod fastcgi;
     mod fiber_callable_cycles;
