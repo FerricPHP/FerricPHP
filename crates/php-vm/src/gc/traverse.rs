@@ -31,6 +31,7 @@ use super::graph::Graph;
 use crate::closure::ClosureData;
 use crate::fiber::FiberData;
 use crate::generator::{Delegate, GenData};
+use crate::reflection::Refl;
 use crate::vm::{FinState, ForeachIter, Frame, PendingCall};
 use php_runtime::{HashTable, Obj, ObjWeak, PhpRef, Value, ZArray};
 use rustc_hash::FxHashMap;
@@ -176,6 +177,19 @@ pub(crate) fn root_native_state(state: &dyn Any) {
     // nothing): a thread's snapshot of the table is read, so an object with
     // native state freed costs no atomic read-modify-write.
     let t = state.type_id();
+    // A reflection object's state, the commonest boxed state by far and
+    // one that mostly holds nothing (only a `ReflectionObject`, a
+    // reflected closure, generator or fiber does): traversed directly,
+    // without the registry's lookup and its erased call.
+    if t == TypeId::of::<Refl>() {
+        if let Some(r) = state.downcast_ref::<Refl>() {
+            r.gc_traverse(&mut GcVisitor {
+                graph: None,
+                from: super::graph::NONE,
+            });
+        }
+        return;
+    }
     let run = |f: &TraverseFn| {
         let mut v = GcVisitor {
             graph: None,
@@ -313,6 +327,7 @@ pub(super) fn register_engine_traversals() {
     insert::<ClosureData>(ClosureData::gc_traverse, false);
     insert::<GenData>(GenData::gc_traverse, false);
     insert::<FiberData>(FiberData::gc_traverse, false);
+    insert::<Refl>(Refl::gc_traverse, false);
 }
 
 /// Statics storage shared through an `Rc`: owned only when unshared.
@@ -422,6 +437,29 @@ impl GcTraverse for GenData {
         }
         if let Some(c) = &self.closure {
             v.obj(c);
+        }
+    }
+}
+
+/// `reflection_get_gc`: the object a reflection object holds
+/// (`intern->obj`): the object of a `ReflectionObject`, the closure of a
+/// reflected closure or of its parameter, a generator, a fiber.
+impl GcTraverse for Refl {
+    fn gc_traverse(&self, v: &mut GcVisitor<'_>) {
+        match self {
+            Refl::Class { obj: Some(o), .. } | Refl::Fiber(o) => v.obj(o),
+            Refl::Function(f) | Refl::Param { f, .. } => {
+                if let Some(c) = &f.closure {
+                    v.obj(c);
+                }
+            }
+            Refl::Generator(g, f) => {
+                v.obj(g);
+                if let Some(c) = f.as_ref().and_then(|f| f.closure.as_ref()) {
+                    v.obj(c);
+                }
+            }
+            _ => {}
         }
     }
 }
