@@ -588,7 +588,7 @@ fn config_string(what: u32) -> String {
         return String::new();
     }
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..len]).into_owned()
+    php_runtime::message::text(&buf[..len]).into_owned()
 }
 
 /// `PCRE2_CONFIG_VERSION`, e.g. `"10.42 2022-12-11"`.

@@ -321,8 +321,8 @@ enum Endian {
     None,
 }
 
-fn ch(b: u8) -> char {
-    char::from(b)
+fn ch(b: u8) -> String {
+    php_runtime::message::text(&[b]).into_owned()
 }
 
 /// A warning's text as php-src builds it: a `zend_string` (`php_verror`'s

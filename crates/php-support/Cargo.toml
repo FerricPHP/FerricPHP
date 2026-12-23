@@ -10,6 +10,7 @@ default = ["zts"]
 zts = []
 
 [dependencies]
+php-runtime = { path = "../php-runtime" }
 
 [lints]
 workspace = true

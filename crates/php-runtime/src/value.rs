@@ -2116,6 +2116,10 @@ struct ObjBox<T: ?Sized> {
     weak: Cell<u32>,
     /// What every block holding a payload of this type shares.
     meta: &'static ObjMeta,
+    /// Where a pointer is 4 bytes (wasm32): the header is 16 bytes there
+    /// too, so every payload starts at [`PAYLOAD_OFFSET`].
+    #[cfg(target_pointer_width = "32")]
+    pad: u32,
     value: T,
 }
 
@@ -2221,6 +2225,8 @@ impl Obj {
                 strong: Cell::new(1),
                 weak: Cell::new(1),
                 meta: &MetaOf::<T, T>::META,
+                #[cfg(target_pointer_width = "32")]
+                pad: 0,
                 value,
             });
             Obj(NonNull::new_unchecked(p.cast()))
@@ -2647,7 +2653,32 @@ impl Clone for ObjWeak {
     }
 }
 
+/// The block of an object already dropped, freed with its last weak handle.
+///
+/// # Safety
+/// `head` is the header of a block no handle is left of.
+#[cold]
+#[inline(never)]
+unsafe fn free_weak_block(head: *mut ObjHead) {
+    // SAFETY: the caller's; the block's layout is its `ObjMeta`'s.
+    unsafe { alloc::dealloc(head.cast(), block_layout(head)) }
+}
+
+impl ObjWeak {
+    /// Gives the count of a handle back that is not the last one of its
+    /// block (another weak one, or the object's own while it lives), with
+    /// no test for the block's release. The caller forgets the handle.
+    #[inline]
+    pub fn release_not_last(&self) {
+        // SAFETY: the block lives while a weak handle does.
+        let w = unsafe { &(*self.0.as_ptr()).weak };
+        debug_assert!(w.get() > 1);
+        w.set(w.get() - 1);
+    }
+}
+
 impl Drop for ObjWeak {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: the block lives while a weak handle does. When this is the
         // last handle of either kind the object is already dropped; the
@@ -2657,7 +2688,7 @@ impl Drop for ObjWeak {
             let w = (*head).weak.get() - 1;
             (*head).weak.set(w);
             if w == 0 {
-                alloc::dealloc(head.cast(), block_layout(head));
+                free_weak_block(head);
             }
         }
     }

@@ -102,6 +102,20 @@ fn cases() -> Vec<Case> {
             ));
         }
     }
+    // php-src master takes a NUL byte as a separator; 8.5 stops at it.
+    for (a, b, r) in [
+        (&b"1.0\x00z"[..], &b"1.0\x00z"[..], 0),
+        (b"1.0", b"1.0\x00z", 1),
+        (b"1.0\x00z", b"1.0", -1),
+    ] {
+        v.push(Case {
+            expected: Some(format!("=> {r}")),
+            ..pure(
+                &format!("version_compare({}, {})", lit(a), lit(b)),
+                version_compare(a, b),
+            )
+        });
+    }
     // php-src master (unlike 8.3) drops a trailing `.` after
     // canonicalisation (version_compare.phpt: "1.2. = 1.2.").
     for (a, b, r) in [

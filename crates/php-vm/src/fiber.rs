@@ -376,6 +376,23 @@ pub(crate) fn ends_backtrace(f: &Frame) -> bool {
             .is_some_and(|n| n.as_bytes() == DETACHED_FRAME.as_bytes())
 }
 
+/// Whether `f` is the call a fiber's frames link to on C's ops already:
+/// `Fiber->start()`/`resume()`/`throw()`, or the collector's
+/// `gc_destructor_fiber()`.
+pub(crate) fn links_fiber(f: &Frame) -> bool {
+    let Some(func) = f.func_ref() else {
+        return false;
+    };
+    let name = func.name();
+    match f.scope() {
+        Some(c) => {
+            c.lc_name.as_bytes() == b"fiber"
+                && matches!(name.as_bytes(), b"start" | b"resume" | b"throw")
+        }
+        None => name.as_bytes() == b"gc_destructor_fiber",
+    }
+}
+
 pub(crate) fn create_graceful_exit() -> Option<Obj> {
     let cls = GRACEFUL_EXIT.with(|g| g.borrow().clone())?;
     Some(object::new_object(cls, Vec::new()))

@@ -202,9 +202,16 @@ output buffer is the second, as every row above that echoes is slow.
   - unmoved uploads are deleted (as before), the stat cache and
     `php://input` start empty for each request, and the execution timer is
     off while the worker waits for a request (it would expire in idle time).
-  - Not undone, as in FrankenPHP: the script's objects, globals, handlers,
-    resources, and `putenv()` (the environment is the process's, shared by
-    all threads).
+  - error and exception handlers, `putenv()`, `setlocale()`, `umask()`,
+    `chdir()`, the default timezone, mbstring's and libxml's settings go back to what the worker script set up before the
+    request (`ModuleBuilder::on_worker_request`; `tests/smoke.sh`). An
+    application that boots inside its first request loses what it set there.
+  - Not undone: the script's objects, globals, resources, classes, included
+    files and autoloaders (`require_once` would not register them again).
+  - A request sees its own `putenv()` only, and so do the commands it runs;
+    C libraries read the process's environment, where the last one counts.
+    The umask is each thread's (where `unshare(CLONE_FS)` is allowed). The
+    C library's locale is the process's.
   - With `--php-threads N` each thread boots its own worker script and
     takes jobs from the shared queue; all worker state is per thread
     (`WORKER`, the VM, the allocator), so nothing new is shared. Reviewed,

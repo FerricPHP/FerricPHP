@@ -307,7 +307,7 @@ fn desc_from_array(
                 ctx,
                 &format!(
                     "{} is not a valid descriptor spec/mode",
-                    String::from_utf8_lossy(other)
+                    php_runtime::message::text(other)
                 ),
             )?;
             Ok(None)
@@ -353,7 +353,7 @@ pub fn proc_open(
     }
     let envp = match env {
         Some(e) => Some(array_to_envp(e, ctx)?),
-        None => None,
+        None => Some(crate::system::child_environment()),
     };
 
     let mut descriptors: Vec<Descriptor> = Vec::new();

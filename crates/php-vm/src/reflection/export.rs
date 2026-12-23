@@ -24,7 +24,7 @@ pub(crate) struct Buf(pub Vec<u8>);
 
 impl Buf {
     fn s(&mut self, s: &str) -> &mut Self {
-        self.0.extend_from_slice(s.as_bytes());
+        self.0.extend_from_slice(&crate::errors::undiag(s));
         self
     }
     fn b(&mut self, b: &[u8]) -> &mut Self {
@@ -343,7 +343,11 @@ fn resolve_args(args: &mut ast::ArgList, ns: &[u8]) {
 /// Parses a constant expression's source text.
 pub(crate) fn parse_const_expr(text: &str) -> Option<Expr> {
     let src = format!("<?php ({text});");
-    let prog = php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).ok()?;
+    let prog = php_parser::parse(
+        &crate::errors::undiag(&src),
+        &php_parser::ParseOptions::default(),
+    )
+    .ok()?;
     let st = prog.statements.into_iter().next()?;
     match st.kind {
         ast::StmtKind::Expr(e) => Some(strip_parens(e)),
@@ -420,7 +424,7 @@ pub(crate) fn param_default_repr(vm: &Vm, f: &FnRef, p: &ParamInfo) -> Option<Ve
                 Func::User(u) => u
                     .class_name
                     .as_ref()
-                    .and_then(|n| vm.find_class(n.as_bytes()))
+                    .and_then(|n| vm.find_class_named(n))
                     .is_some_and(|c| c.is_trait()),
                 Func::Builtin(_) => false,
             };
@@ -642,11 +646,9 @@ fn prop_default_repr(vm: &mut Vm, p: &PropMeta, cls: &Rc<Class>) -> Option<Vec<u
         return None;
     }
     if p.is_static {
-        let decl = vm
-            .find_class(p.class.as_bytes())
-            .unwrap_or_else(|| cls.clone());
+        let decl = vm.find_class_named(&p.class).unwrap_or_else(|| cls.clone());
         let cell = decl
-            .find_static(p.name.as_bytes())
+            .find_static(&p.name)
             .map(|s| (s.cell.clone(), s.initialized.get(), s.default.clone()));
         return match cell {
             Some((_, _, Some(e))) => Some(const_expr_repr(vm, &e, &p.class, &p.name, false)),
@@ -661,9 +663,7 @@ fn prop_default_repr(vm: &mut Vm, p: &PropMeta, cls: &Rc<Class>) -> Option<Vec<u
         };
     }
     let e = p.default.clone()?;
-    let decl = vm
-        .find_class(p.class.as_bytes())
-        .unwrap_or_else(|| cls.clone());
+    let decl = vm.find_class_named(&p.class).unwrap_or_else(|| cls.clone());
     if let (Some(pi), Some(defs)) = (&p.info, decl.defaults.borrow().as_ref()) {
         if let Some(v) = defs.get(pi.slot as usize).and_then(Value::as_opt) {
             return Some(format_default_value(vm, v));
@@ -1080,7 +1080,7 @@ pub(crate) fn class_string(
             if name.is_empty() || name.as_bytes()[0] == 0 {
                 continue;
             }
-            if c.props.iter().any(|p| p.name == name) || c.find_static(name.as_bytes()).is_some() {
+            if c.props.iter().any(|p| p.name == name) || c.find_static(&name).is_some() {
                 continue;
             }
             n += 1;

@@ -28,7 +28,7 @@ pub fn strerror(errnum: i32) -> String {
         return format!("Unknown error {errnum}");
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
+    php_runtime::message::text(&buf[..end]).into_owned()
 }
 
 /// Builds a C string, cutting at the first NUL like C would.
@@ -605,7 +605,7 @@ pub fn inet_ntop_raw(af: i32, src: &[u8]) -> Option<String> {
         return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    Some(String::from_utf8_lossy(&buf[..end]).into_owned())
+    Some(php_runtime::message::text(&buf[..end]).into_owned())
 }
 
 /// `gethostname()`.
@@ -1178,7 +1178,7 @@ pub fn strsignal(sig: i32) -> String {
     // string, copied immediately.
     from_cstr(unsafe { libc::strsignal(sig) }).map_or_else(
         || format!("Unknown signal {sig}"),
-        |b| String::from_utf8_lossy(&b).into_owned(),
+        |b| php_runtime::message::text(&b).into_owned(),
     )
 }
 

@@ -104,7 +104,12 @@ fn is_big(size: usize) -> bool {
 /// request itself: the figure is the (charged) request.
 #[inline]
 fn zend_tried(size: usize, huge: bool, tracked: bool) -> usize {
-    if huge || tracked {
+    if size > isize::MAX as usize {
+        // The greatest size a `Layout` has, in whole pages: it stands for a
+        // string past it (`php-runtime`'s `too_long`), `ZEND_LONG_MAX`
+        // bytes with its header.
+        size + 4096
+    } else if huge || tracked {
         size
     } else {
         crate::limit::CHUNK_SIZE
@@ -852,8 +857,29 @@ impl<A> CountingAlloc<A> {
         self.limit().is_none()
     }
 
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a few loads, before every direct builtin's result
     pub fn would_fit(&self, bytes: usize) -> bool {
+        // Below the soft threshold every small or large allocation is
+        // admitted (`alloc_fast`'s test; it is zero while observing): with a
+        // chunk to spare there, no need to ask the limit.
+        if bytes <= 255 * crate::limit::PAGE_SIZE
+            && self
+                .owned
+                .load(Relaxed)
+                .wrapping_add(self.shared.load(Relaxed))
+                .saturating_add(bytes)
+                .saturating_add(crate::limit::CHUNK_SIZE)
+                <= self.soft_raw.load(Relaxed)
+        {
+            return true;
+        }
+        self.would_fit_slow(bytes)
+    }
+
+    /// [`would_fit`](Self::would_fit) against the limit itself.
+    #[inline(never)]
+    fn would_fit_slow(&self, bytes: usize) -> bool {
         let Some(l) = self.limit() else {
             return true;
         };
@@ -1989,6 +2015,55 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             return unsafe { self.alloc_general(layout, zeroed) };
         }
         p
+    }
+
+    /// `realloc` of a small heap block by the thread that owns this
+    /// allocator, to a size a bin serves (`zend_mm_realloc_heap` of a small
+    /// block): the same block when the bin stays, otherwise the new bin's
+    /// free head ([`alloc_fast_as`](Self::alloc_fast_as)), the bytes
+    /// copied and the old block pushed on its list
+    /// ([`free_small_owned`](Self::free_small_owned)). Null, nothing
+    /// changed, when the new size is not small or the fast allocation
+    /// declines (an empty list, the soft threshold): the general path takes
+    /// over. A string grown by appends came through three layers of
+    /// accounting here (~200 instructions a call more than C's).
+    ///
+    /// # Safety
+    ///
+    /// The calling thread owns this allocator; `ptr` is a live small block
+    /// of its heap allocated with a layout of size `old_size` whose
+    /// [`heap::small_layout_info`] is `info`; `new_layout` has a non-zero
+    /// size and that layout's alignment.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of `ThreadAlloc::realloc`'s fast path
+    pub(crate) unsafe fn realloc_small_owned(
+        &self,
+        ptr: *mut u8,
+        info: u32,
+        old_size: usize,
+        new_layout: Layout,
+    ) -> *mut u8 {
+        let Some(new_info) = heap::small_layout_info(new_layout) else {
+            return ptr::null_mut();
+        };
+        if heap::size_info_bin(new_info) == heap::size_info_bin(info) {
+            bump(&self.reallocs);
+            return ptr;
+        }
+        // SAFETY: forwarded contract; the calling thread owns the allocator.
+        let q = unsafe { self.alloc_fast_as::<false>(new_layout, false) };
+        if q.is_null() {
+            return q;
+        }
+        // SAFETY: two live, distinct blocks, each holding the bytes copied;
+        // then `ptr` (a small block of this heap whose bin `info` gives)
+        // goes back to its list.
+        unsafe {
+            ptr::copy_nonoverlapping(ptr, q, old_size.min(new_layout.size()));
+            self.free_small_owned(ptr, info);
+        }
+        bump(&self.reallocs);
+        q
     }
 
     /// [`alloc_fast`](Self::alloc_fast), the owner test made only when

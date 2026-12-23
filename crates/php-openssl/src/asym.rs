@@ -132,7 +132,7 @@ impl OpenSsl {
             let Some(md) = ffi::md_by_name(name) else {
                 self.warn(format!(
                     "Unknown digest algorithm: {}",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 ));
                 return false;
             };

@@ -425,6 +425,7 @@ fn spawn_thread(
 /// replacement starts from clean thread-local state, as a new thread of
 /// php-src ZTS does.
 fn thread_main(cfg: &ThreadCfg, index: usize, mut ready: Option<Ready>, streak: u32) {
+    php_cli_server::sapi::thread_start();
     let served = Rc::new(Cell::new(false));
     if catch_unwind(AssertUnwindSafe(|| serve(cfg, &mut ready, &served))).is_ok() {
         return;

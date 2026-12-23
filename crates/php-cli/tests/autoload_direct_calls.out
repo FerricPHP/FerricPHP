@@ -1,0 +1,105 @@
+plain Nope trace:10(plain Nope) < plain:-(Nope) < class_exists:36(Nope)
+bool(false)
+plain Missing\Thing trace:10(plain Missing\Thing) < plain:37(Missing\Thing)
+Error 37
+pub Nope none 2 L1 trace:13(pub Nope none 2 L1) < L->pub:-(Nope) < class_exists:36(Nope)
+bool(false)
+pub Missing\Thing none 3 L1 trace:13(pub Missing\Thing none 3 L1) < L->pub:37(Missing\Thing)
+Error 37
+pub Nope none 2 M1 trace:13(pub Nope none 2 M1) < L->pub:-(Nope) < class_exists:36(Nope)
+bool(false)
+pub Missing\Thing none 3 M1 trace:13(pub Missing\Thing none 3 M1) < L->pub:37(Missing\Thing)
+Error 37
+stat Nope L trace:15(stat Nope L) < L::stat:-(Nope) < class_exists:36(Nope)
+bool(false)
+stat Missing\Thing L trace:15(stat Missing\Thing L) < L::stat:37(Missing\Thing)
+Error 37
+stat Nope M trace:15(stat Nope M) < L::stat:-(Nope) < class_exists:36(Nope)
+bool(false)
+stat Missing\Thing M trace:15(stat Missing\Thing M) < L::stat:37(Missing\Thing)
+Error 37
+stat Nope M trace:15(stat Nope M) < L::stat:-(Nope) < class_exists:36(Nope)
+bool(false)
+stat Missing\Thing M trace:15(stat Missing\Thing M) < L::stat:37(Missing\Thing)
+Error 37
+call magic Nope
+bool(false)
+call magic Missing\Thing
+Error 37
+callStatic magicStatic Nope
+bool(false)
+callStatic magicStatic Missing\Thing
+Error 37
+invoke Nope
+bool(false)
+invoke Missing\Thing
+Error 37
+closure Nope cap trace:26(closure Nope cap) < {closure:t.php:26}:-(Nope) < class_exists:36(Nope)
+bool(false)
+closure Missing\Thing cap trace:26(closure Missing\Thing cap) < {closure:t.php:26}:37(Missing\Thing)
+Error 37
+arrow Nope
+bool(false)
+arrow Missing\Thing
+Error 37
+plain Nope trace:10(plain Nope) < plain:-(Nope) < class_exists:36(Nope)
+bool(false)
+plain Missing\Thing trace:10(plain Missing\Thing) < plain:37(Missing\Thing)
+Error 37
+pub Nope none 2 M1 trace:13(pub Nope none 2 M1) < L->pub:-(Nope) < class_exists:36(Nope)
+bool(false)
+pub Missing\Thing none 3 M1 trace:13(pub Missing\Thing none 3 M1) < L->pub:37(Missing\Thing)
+Error 37
+
+Warning: {closure:t.php:28}(): Argument #1 ($c) must be passed by reference, value given in t.php on line 36
+ref Nope
+bool(false)
+
+Warning: {closure:t.php:28}(): Argument #1 ($c) must be passed by reference, value given in t.php on line 37
+ref Missing\Thing
+Error 37
+{closure:t.php:29}(): Argument #1 ($c) must be of type int, string given
+TypeError 29
+variadic Nope
+bool(false)
+variadic Missing\Thing
+Error 37
+none Nope
+bool(false)
+none Missing\Thing
+Error 37
+static 1
+bool(false)
+static 2
+Error 37
+priv Private1 trace:14(priv Private1) < L->priv:-(Private1) < class_exists:42(Private1)
+bool(false)
+int(1)
+bool(true)
+0
+once First
+bool(false)
+second Outer
+second Inner
+second Dep
+5
+second Thrower
+no Thrower 57 1
+second Thrower
+no Thrower
+1
+second Gone
+second Gone2
+bool(false)
+bool(false)
+a c | b c 
+b a d | b c d 
+b c a | b c 
+b a c d | a c d 
+a c d | a c d 
+c b d a | c d a 
+a a b | new a b 
+b a a c | new b a c 
+a b new | a b new 
+b a new | b a new 
+b a | b a 

@@ -65,7 +65,18 @@ impl ConnVars {
     }
 }
 
-/// The request headers as one value per name: a repeated header's values
+/// Whether header `name` is the only spelling of its `HTTP_*` variable:
+/// letters, digits and `-`. `X_Forwarded_For` and `X.Forwarded.For` make the
+/// variable of `X-Forwarded-For` too (`$_SERVER` turns `.` into `_`), so a
+/// client could set or extend what a proxy in front vouches for under the
+/// name with dashes. nginx drops both (`underscores_in_headers off`,
+/// `ignore_invalid_headers on`), and php-fpm behind it never sees them.
+fn unambiguous(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The request headers as one value per name, those with an ambiguous name
+/// left out ([`unambiguous`]): a repeated header's values
 /// are joined by ", " (cookies by "; ", as HTTP/2 clients send each cookie
 /// as its own header), and `host` is taken from the URI's `authority` when
 /// the request has none (HTTP/2 has `:authority` instead).
@@ -76,6 +87,9 @@ pub fn merge_headers<'a>(
     let headers = headers.into_iter();
     let mut out: Vec<(String, Vec<u8>)> = Vec::with_capacity(headers.size_hint().0 + 1);
     for (k, v) in headers {
+        if !unambiguous(k) {
+            continue;
+        }
         if let Some((_, existing)) = out.iter_mut().find(|(n, _)| n == k) {
             existing.extend_from_slice(if k == "cookie" { b"; " } else { b", " });
             existing.extend_from_slice(v);
@@ -410,6 +424,26 @@ mod tests {
         );
         let with_host = merge_headers([("host", &b"h"[..])], Some("other"));
         assert_eq!(with_host, vec![("host".to_string(), b"h".to_vec())]);
+    }
+
+    /// A client must not reach the variable of a header its proxy sets by
+    /// spelling the name another way.
+    #[test]
+    fn ambiguous_header_names_are_dropped() {
+        let merged = merge_headers(
+            [
+                ("x_forwarded_for", &b"evil"[..]),
+                ("x-forwarded-for", &b"real"[..]),
+                ("x.forwarded.for", &b"evil"[..]),
+                ("x-forwarded_for", &b"evil"[..]),
+                ("content_length", &b"9"[..]),
+            ],
+            None,
+        );
+        assert_eq!(
+            merged,
+            vec![("x-forwarded-for".to_string(), b"real".to_vec())]
+        );
     }
 
     #[test]

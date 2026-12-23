@@ -186,7 +186,7 @@ impl CompileError {
 
 impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&String::from_utf8_lossy(&self.message()))
+        f.write_str(&php_runtime::message::text(&self.message()))
     }
 }
 

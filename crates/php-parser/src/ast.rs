@@ -85,7 +85,7 @@ impl Ident {
 
     /// The name as (lossy) UTF-8 text.
     pub fn as_str_lossy(&self) -> std::borrow::Cow<'_, str> {
-        String::from_utf8_lossy(&self.name)
+        php_runtime::message::text(&self.name)
     }
 
     /// Case-insensitive ASCII comparison.

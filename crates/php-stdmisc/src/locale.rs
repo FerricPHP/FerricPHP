@@ -105,6 +105,10 @@ pub struct LocaleState {
     pub locale_changed: bool,
     /// The `LC_CTYPE` locale name set by the script (`None` = "C").
     pub ctype_string: Option<ZStr>,
+    /// The locales the script chose, by category, in the order of its
+    /// calls (a later call of the same category, or of `LC_ALL`, replaces
+    /// the earlier ones).
+    chosen: Vec<(i32, Vec<u8>)>,
 }
 
 /// `zend_reset_lc_ctype_locale()`: `LC_CTYPE` = "C.UTF-8" (or "C"), which
@@ -125,7 +129,24 @@ impl LocaleState {
             reset_lc_ctype();
             self.ctype_string = None;
             self.locale_changed = false;
+            self.chosen.clear();
         }
+    }
+
+    /// Worker mode: goes back to `before`, the state when a client's request
+    /// started. The locales are chosen again instead of put back as found:
+    /// the C library's locale is the process's, and may have been another
+    /// thread's choice then. Returns whether anything changed.
+    pub fn restore(&mut self, before: &Self) -> bool {
+        if self.chosen == before.chosen {
+            return false;
+        }
+        self.request_shutdown();
+        for (cat, name) in &before.chosen {
+            let _ = sys::setlocale(*cat, Some(name));
+        }
+        *self = before.clone();
+        true
     }
 
     /// `try_setlocale_str()`.
@@ -151,6 +172,9 @@ impl LocaleState {
         };
         if !query {
             self.locale_changed = true;
+            self.chosen
+                .retain(|(c, _)| *c != cat && cat != libc::LC_ALL);
+            self.chosen.push((cat, retval.clone()));
             if cat == libc::LC_CTYPE || cat == libc::LC_ALL {
                 if retval == b"C" {
                     self.ctype_string = None;

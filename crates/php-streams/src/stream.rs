@@ -24,6 +24,7 @@ use crate::filter::{
     Seekable, StreamFilter,
 };
 use crate::stat::StatBuf;
+use crate::sys::ByteBuf;
 use crate::value::Value;
 
 /// Converts a byte count to a stream offset (saturating).
@@ -212,6 +213,20 @@ pub trait StreamOps: fmt::Debug + Any {
     /// Reads into `buf`. `Ok(0)` means no data (EOF or would block); set
     /// `st.eof` at end of file.
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed>;
+
+    /// [`read`](Self::read) of up to `n` bytes appended to `out`, which has
+    /// room for them. Plain files read straight into it.
+    fn read_into(
+        &mut self,
+        st: &mut StreamState,
+        out: &mut dyn ByteBuf,
+        n: usize,
+    ) -> Result<usize, OpFailed> {
+        let mut buf = vec![0u8; n];
+        let got = self.read(st, &mut buf)?;
+        out.push(&buf[..got]);
+        Ok(got)
+    }
 
     /// Whether the stream has a write operation at all.
     fn can_write(&self) -> bool {
@@ -1411,10 +1426,16 @@ impl Stream {
     /// everything). Returns `None` when nothing was read (PHP returns an
     /// empty string in that case at the call sites).
     pub fn copy_to_mem(&mut self, maxlen: Option<usize>) -> Option<Vec<u8>> {
-        if maxlen == Some(0) {
-            return Some(Vec::new());
-        }
         let mut result = Vec::new();
+        self.copy_to(maxlen, &mut result).then_some(result)
+    }
+
+    /// [`copy_to_mem`](Self::copy_to_mem) into the empty `out`; `false`
+    /// when nothing was read.
+    pub fn copy_to(&mut self, maxlen: Option<usize>, out: &mut dyn ByteBuf) -> bool {
+        if maxlen == Some(0) {
+            return true;
+        }
         if let Some(max) = maxlen.filter(|m| *m < 4 * CHUNK_SIZE) {
             // Read into a buffer kept for the purpose, then copied at the
             // length read: a zeroed one of `max` bytes per call
@@ -1431,9 +1452,9 @@ impl Stream {
                     _ => break,
                 }
             }
-            let out = buf[..len].to_vec();
+            out.push(&buf[..len]);
             COPY_SCRATCH.with(|c| c.set(buf));
-            return (len > 0).then_some(out);
+            return len > 0;
         }
         // "Avoid many reallocs by allocating a good-sized chunk to begin
         // with, if we can": the stream's size (`php_stream_stat`; a user
@@ -1456,51 +1477,68 @@ impl Stream {
             _ => 0,
         };
         let first = maxlen.map_or(known, |m| m.min(known));
+        let mut len = 0;
         if first > 0 {
-            if !crate::util::reserve_more(&mut result, first + CHUNK_SIZE) {
+            // (php-src's size, which the memory_limit message names.)
+            if !out.reserve(first + CHUNK_SIZE) {
                 // memory_limit: the result buffer cannot be had.
-                return None;
+                return false;
             }
-            result.resize(first, 0);
-            let mut len = 0;
+            // What was read ahead first, then the file itself.
+            let ahead = (self.writepos - self.readpos).min(first);
+            if ahead > 0 {
+                out.push(&self.readbuf[self.readpos..self.readpos + ahead]);
+                self.readpos += ahead;
+                len = ahead;
+            }
             while len < first {
-                match self.read(&mut result[len..]) {
+                match self.ops.read_into(&mut self.state, out, first - len) {
                     Ok(n) if n > 0 => len += n,
                     _ => break,
                 }
             }
+            self.position += to_i64(len);
+            self.state.has_buffered_data = false;
             if len < first || maxlen == Some(len) {
-                result.truncate(len);
-                return (len > 0).then_some(result);
+                return len > 0;
             }
             let mut probe = [0u8; 64];
             let want = maxlen.map_or(probe.len(), |m| (m - len).min(probe.len()));
             match self.read(&mut probe[..want]) {
-                Ok(n) if n > 0 => result.extend_from_slice(&probe[..n]),
-                _ => return Some(result),
+                Ok(n) if n > 0 => {
+                    out.push(&probe[..n]);
+                    len += n;
+                }
+                _ => return true,
             }
         }
-        let mut buf = vec![0u8; CHUNK_SIZE];
+        // (The buffer kept for the purpose, as above.)
+        let mut buf = COPY_SCRATCH.with(std::cell::Cell::take);
+        if buf.len() < CHUNK_SIZE {
+            buf = php_memlimit::persistent(|| vec![0u8; 4 * CHUNK_SIZE]);
+        }
         loop {
             let want = match maxlen {
-                Some(m) => (m - result.len()).min(buf.len()),
-                None => buf.len(),
+                Some(m) => (m - len).min(CHUNK_SIZE),
+                None => CHUNK_SIZE,
             };
             if want == 0 {
                 break;
             }
             match self.read(&mut buf[..want]) {
                 Ok(n) if n > 0 => {
-                    if !crate::util::reserve_more(&mut result, n) {
+                    if !out.reserve(n) {
                         // memory_limit: the result buffer cannot grow.
-                        return None;
+                        return false;
                     }
-                    result.extend_from_slice(&buf[..n]);
+                    out.push(&buf[..n]);
+                    len += n;
                 }
                 _ => break,
             }
         }
-        (!result.is_empty()).then_some(result)
+        COPY_SCRATCH.with(|c| c.set(buf));
+        len > 0
     }
 
     /// Attaches a filter. Appending to the read chain winds any buffered

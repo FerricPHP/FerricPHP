@@ -108,6 +108,21 @@ impl Vm {
         self.standard_props_for(o, purpose)
     }
 
+    /// `Z_OBJPROP_P()`: the table of the object's `get_properties` handler,
+    /// which is not what `(array)` gives where a class answers that through
+    /// `get_properties_for` (`ArrayObject`: its own properties, not its
+    /// storage).
+    pub fn handler_properties(&mut self, o: &Obj) -> VmResult<Option<ZArray>> {
+        let hook = object::class_of(o)
+            .hooks
+            .as_ref()
+            .and_then(|h| h.get_properties);
+        if let Some(t) = hook.map(|f| f(self, o)).transpose()?.flatten() {
+            return Ok(Some(t));
+        }
+        self.standard_props_for(o, PropertyPurpose::ArrayCast)
+    }
+
     /// The JSON fallback after a native property handler declined the purpose.
     pub fn standard_json_properties(&mut self, o: &Obj) -> RtResult<Option<ZArray>> {
         self.standard_props_for(o, PropertyPurpose::Json)
@@ -509,7 +524,7 @@ impl RuntimeContext for Vm {
                 None => {
                     if let Some(pi) = pi {
                         if let Some(ty) = &pi.ty {
-                            let decl = self.find_class(pi.class.as_bytes());
+                            let decl = self.find_class_named(&pi.class);
                             let s = ty.display(
                                 decl.as_ref().map(|c| &c.name),
                                 decl.as_ref().and_then(|c| c.parent_name()),
@@ -833,7 +848,7 @@ impl Vm {
         if !cls.is_enum() {
             return Ok(EnumCaseLookup::NotAnEnum);
         }
-        let Some(c) = cls.find_const(case.as_bytes()).cloned() else {
+        let Some(c) = cls.find_const(&case).cloned() else {
             return Ok(EnumCaseLookup::UndefinedCase);
         };
         if !c.is_case {

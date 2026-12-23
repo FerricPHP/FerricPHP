@@ -13,7 +13,7 @@ use crate::headers::{HeaderFacts, HeaderOp, SapiHeaders};
 use crate::request::Request;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_runtime::{KeyRef, Kind, Owned};
-use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn};
+use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn, WorkerPhase};
 use php_vm::{Throw, Vm, VmOptions, VmResult};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -501,10 +501,12 @@ fn call_header_callback(vm: &mut Vm, ctx: &RequestCtx) {
         let facts = ctx.facts.borrow();
         ctx.headers.borrow_mut().add_default_content_type(&facts);
     }
+    // Taken also when it is too late to run: the callable (registered
+    // after the headers went out) may not outlive the request.
+    let cb = ctx.header_callback.borrow_mut().take();
     if ctx.headers_sent() {
         return;
     }
-    let cb = ctx.header_callback.borrow_mut().take();
     if let Some(cb) = cb {
         // `sapi_run_header_callback()`: an exception the callable throws
         // is the running code's (it surfaces after the output that sent
@@ -904,9 +906,9 @@ fn getenv_cgi(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     if !a.has(0) || a.at(0).is_null() {
         let mut all = ZArray::new();
-        for (k, v) in std::env::vars_os() {
+        for (k, v) in php_stdmisc::system::environment() {
             all.make_mut()
-                .insert(ArrayKey::from_bytes(k.as_bytes()), str_value(v.as_bytes()));
+                .insert(ArrayKey::from_bytes(&k), str_value(&v));
         }
         for (k, v) in fcgi_env.iter().rev() {
             crate::vars::register_server_var(vm, k, str_value(v), &mut all);
@@ -1500,6 +1502,12 @@ fn output_startup(vm: &mut Vm) {
 /// The VM's output slot ([`PreparedVm::slot`]).
 pub type OutputSlot = Rc<RefCell<Option<Rc<RequestCtx>>>>;
 
+/// To be called on each PHP thread of a server before its VM is made: what
+/// the system lets a thread have for itself becomes its own.
+pub fn thread_start() {
+    php_streams::sys::own_umask();
+}
+
 /// Worker mode, the request half of `frankenphp_handle_request()`: the
 /// running script's VM takes `ctx` as its request, without a request
 /// startup (the script, its classes, objects and globals stay). Its
@@ -1517,6 +1525,9 @@ pub fn worker_request_begin(
     let started = WorkerRequest {
         shutdown_base: vm.shutdown_functions.len(),
         ini: vm.worker_ini_snapshot(),
+        cwd: php_support::vcwd::current_dir().ok(),
+        error_handlers: vm.error_handlers.clone(),
+        exception_handlers: vm.exception_handlers.clone(),
     };
     CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     *slot.borrow_mut() = Some(ctx.clone());
@@ -1530,6 +1541,11 @@ pub fn worker_request_begin(
     let auth = crate::vars::auth_data(ctx.request.header(b"authorization"));
     vm.request_info = request_info(ctx, &auth);
     output_startup(vm);
+    vm.worker_run_hooks(WorkerPhase::Begin);
+    // No script's error handler runs while a request starts: here one the
+    // worker or an earlier request installed would be called for a warning
+    // about this client's input with that request's superglobals in place.
+    let handlers = std::mem::take(&mut vm.error_handlers);
     crate::vars::read_post_data(vm, ctx);
     if vm.ini_bool("expose_php") && !ctx.headers_sent() {
         let _ = ctx.header_op(HeaderOp::Replace(powered_by_line(), 0));
@@ -1542,6 +1558,7 @@ pub fn worker_request_begin(
         client_addr: &ctx.client_addr,
     };
     crate::vars::populate(vm, ctx, &facts, &auth);
+    vm.error_handlers = handlers;
     // The just-in-time ones are created when code naming them compiles,
     // and the worker's code compiled before its first request: create
     // them now, for this request (`zend_is_auto_global()`).
@@ -1556,12 +1573,18 @@ pub fn worker_request_begin(
 /// [`worker_request_end`] puts back: the request shutdown a long-running
 /// script has no process exit to do.
 #[derive(Debug)]
+#[must_use]
 pub struct WorkerRequest {
     /// Shutdown functions the worker script registered before the request;
     /// only those after them are the request's.
     shutdown_base: usize,
     /// The INI directives modified at the start, with their values.
     ini: Vec<(String, Vec<u8>)>,
+    /// The working directory.
+    cwd: Option<std::path::PathBuf>,
+    /// `set_error_handler()`'s and `set_exception_handler()`'s stacks.
+    error_handlers: Vec<php_vm::vm::ErrorHandler>,
+    exception_handlers: Vec<Value>,
 }
 
 /// The session extension's part of a request's end: an active session is
@@ -1583,12 +1606,18 @@ fn powered_by_line() -> &'static [u8] {
 /// the shutdown functions it registered run (and are forgotten), its
 /// output buffers are flushed to it (`php_output_end_all()`), an active
 /// session is written and closed, its headers are sent if no output sent
-/// them, the uploads it did not move are deleted, and the INI directives it
-/// changed go back. Then the VM goes back to `boot`, the worker script's
-/// own context (its output and `php://input`). What is not undone, as for
-/// `FrankenPHP`'s workers: the script's objects, globals, handlers,
-/// resources and `putenv()` (the environment is the process's, shared by
-/// every worker thread).
+/// them, the uploads it did not move are deleted, and what it changed goes
+/// back to what the worker script had set up before the request: INI
+/// directives, the working directory, error and exception handlers, and
+/// through the extensions' hooks `putenv()`, `setlocale()`, `umask()`, the
+/// default timezone, mbstring's and libxml's settings. Then the
+/// VM goes back to `boot`, the worker script's own context (its output and
+/// `php://input`). What is not undone: the script's objects, globals,
+/// resources and code: its functions, classes and included files, and so its
+/// autoloaders, which an application's `require_once` would not register a
+/// second time. An application that boots inside its first
+/// request loses the handlers it installed there: it has to boot before
+/// `php_server_handle_request()`.
 pub fn worker_request_end(
     vm: &mut Vm,
     slot: &OutputSlot,
@@ -1600,17 +1629,39 @@ pub fn worker_request_end(
     vm.worker_run_shutdown_functions(started.shutdown_base);
     php_support::output::end_all(vm);
     close_session(vm);
+    // While this client's output is still in place: a destructor of an
+    // object in `$_SESSION` belongs to it.
+    vm.worker_run_hooks(WorkerPhase::End);
+    // Dropped while the output is still this client's, as a handler's
+    // object may have a destructor.
+    let request_handlers = (
+        std::mem::replace(&mut vm.error_handlers, started.error_handlers.clone()),
+        std::mem::replace(
+            &mut vm.exception_handlers,
+            started.exception_handlers.clone(),
+        ),
+    );
+    drop(request_handlers);
+    if let Some(cwd) = &started.cwd {
+        if php_support::vcwd::current_dir().ok().as_ref() != Some(cwd) {
+            let _ = php_support::vcwd::set_current_dir(cwd);
+        }
+    }
     php_support::output::deactivate(vm);
     vm.send_headers();
     call_header_callback(vm, ctx);
     ctx.send_headers();
     vm.flush_stdout();
     cleanup_uploads(vm);
-    vm.worker_ini_restore(&started.ini);
     crate::vars::drop_armed();
     CURRENT.with(|c| *c.borrow_mut() = Some(boot.clone()));
     *slot.borrow_mut() = Some(boot.clone());
     vm.worker_request_reset();
+    // After the reset: with the headers marked as sent the session's
+    // directives refuse the change, and `session.use_only_cookies` would
+    // stay as this request left it.
+    vm.worker_ini_restore(&started.ini);
+    vm.worker_run_hooks(WorkerPhase::IniRestored);
     output_startup(vm);
     install_input_hook(boot);
 }

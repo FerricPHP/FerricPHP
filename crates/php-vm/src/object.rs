@@ -1073,16 +1073,33 @@ impl Default for ObjectStore {
 impl ObjectStore {
     /// `zend_objects_store_put`: the next handle — the head of the free
     /// list unless reuse is suspended, else a new slot at the end.
+    #[inline]
     fn take_handle(&mut self) -> u32 {
         if !self.no_reuse && self.free_head != 0 {
             let h = self.free_head;
             if let Some(slot) = self.objects.get_mut(h as usize - 1) {
                 self.free_head = slot.next_free();
-                // A free slot owns nothing.
-                *slot = StoreSlot::EMPTY;
+                // A free slot owns nothing: no drop.
+                std::mem::forget(std::mem::replace(slot, StoreSlot::EMPTY));
                 return h;
             }
         }
+        self.take_new_handle()
+    }
+
+    /// `EG(objects_store).object_buckets[handle] = object` for a handle
+    /// [`ObjectStore::take_handle`] just gave: its slot is empty, so
+    /// nothing in it is dropped.
+    #[inline]
+    fn put(&mut self, handle: u32, o: &Obj) {
+        let slot = &mut self.objects[handle as usize - 1];
+        debug_assert!(slot.0.is_null());
+        std::mem::forget(std::mem::replace(slot, StoreSlot::live(o.downgrade())));
+    }
+
+    /// [`ObjectStore::take_handle`] with no free one: a slot at the end.
+    #[inline(never)]
+    fn take_new_handle(&mut self) -> u32 {
         if self.objects.len() == self.objects.capacity() {
             self.grow();
         }
@@ -1120,6 +1137,16 @@ impl ObjectStore {
         debug_assert!(!slot.is_free(), "handle {handle} freed twice");
         *slot = StoreSlot::free(next);
         self.free_head = handle;
+    }
+
+    /// The slot of `handle` cleared, then [`ObjectStore::release_handle`].
+    #[cold]
+    #[inline(never)]
+    fn release_later(&mut self, handle: u32, anchor: Option<u32>) {
+        if let Some(slot) = self.objects.get_mut((handle as usize).wrapping_sub(1)) {
+            *slot = StoreSlot::EMPTY;
+            self.release_handle(handle, anchor);
+        }
     }
 
     /// `ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST` for `handle` (then for the
@@ -1165,6 +1192,7 @@ pub(crate) fn prewarm_store() {
 /// references the collector buffered are emptied, which frees the cycles of
 /// arrays and references alone.
 pub(crate) fn free_object_storage() {
+    crate::closure::drop_cached_closures();
     let live = live_objects();
     let refs = php_runtime::ref_roots::take();
     if live.is_empty() && refs.is_empty() {
@@ -1209,6 +1237,18 @@ pub(crate) fn free_object_storage() {
     drop(live);
     // The references the releases above buffered.
     drop(php_runtime::ref_roots::take());
+}
+
+/// Debug builds: nothing holds an object of the request that ends. One
+/// kept (by a thread-local, a cache of a kept script) would give its
+/// handle back when a later request's object has it.
+#[cfg(debug_assertions)]
+pub(crate) fn assert_none_left() {
+    let left: Vec<String> = live_objects()
+        .iter()
+        .map(|o| format!("{} #{}", data(o).class.name, data(o).handle.get()))
+        .collect();
+    assert!(left.is_empty(), "objects outlive their request: {left:?}");
 }
 
 /// Resets the thread-local object store and handle counters for a new request.
@@ -1311,6 +1351,14 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
         release_store_slot(handle, anchor);
         return;
     }
+    free_object_with(d, slots, flags, plain);
+}
+
+/// [`free_object`] of an object that holds something (not `plain`) or that
+/// a weak reference or map knows.
+#[inline(never)]
+fn free_object_with(d: &mut ObjectData, slots: &mut [Value], flags: u32, plain: bool) {
+    let handle = d.handle.get();
     let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
     // `zend_weakrefs_notify`: purge WeakMap entries before the handle can
     // be reused (a value released there may queue a destructor).
@@ -1412,19 +1460,15 @@ fn release_store_slot(handle: u32, anchor: Option<u32>) {
     let _ = STORE.try_with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {
             let s = &mut *s;
-            let Some(slot) = s.objects.get_mut((handle as usize).wrapping_sub(1)) else {
-                // An object of a store emptied since (a request reset that
-                // an aborted shutdown left objects behind for): its handle
-                // is none of this store's.
-                return;
-            };
+            // (A handle past the end is an object's of a store emptied since,
+            // by a request reset that an aborted shutdown left objects
+            // behind for: none of this store's.)
             if anchor.is_none() && s.followers.is_empty() {
                 // `ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST`: the head of the
                 // free list, threaded through the slot itself.
                 s.push_free(handle);
             } else {
-                *slot = StoreSlot::EMPTY;
-                s.release_handle(handle, anchor);
+                s.release_later(handle, anchor);
             }
         }
     });
@@ -1543,7 +1587,7 @@ fn new_defaults_plain<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -
                 });
             })
         };
-        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
+        s.put(handle, &o);
         o
     })
 }
@@ -1588,7 +1632,7 @@ fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -> Obj 
                 });
             })
         };
-        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
+        s.put(handle, &o);
         o
     })
 }
@@ -1737,7 +1781,7 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
                 });
             })
         };
-        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
+        s.put(handle, &o);
         o
     })
 }
@@ -2191,7 +2235,7 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
                 ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
             })
         };
-        s.objects[handle as usize - 1] = StoreSlot::live(o.downgrade());
+        s.put(handle, &o);
         o
     })
 }

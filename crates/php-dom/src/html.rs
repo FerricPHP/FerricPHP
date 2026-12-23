@@ -95,7 +95,7 @@ fn check_options(options: i64) -> DomResult<()> {
 /// error codes.
 fn error_sink(input_name: Vec<u8>) -> crate::lexbor::ErrorSink<'static> {
     Box::new(move |is_tree, code, line, column, len| {
-        let name = String::from_utf8_lossy(&input_name);
+        let name = php_runtime::message::text(&input_name);
         let msg = if !is_tree {
             format!("tokenizer error {code} in {name}, line: {line}, column: {column}\n")
         } else if len <= 1 {
@@ -187,7 +187,7 @@ fn finish(
                 let msg = format!(
                     "{} in {}",
                     status.message(),
-                    String::from_utf8_lossy(input_name)
+                    php_runtime::message::text(input_name)
                 );
                 php_libxml::error::ctx_error(None, msg.as_bytes());
             }
@@ -250,7 +250,7 @@ pub(crate) fn create_from(
     let Some(mut stream) = host.open_read_stream(source)? else {
         return Err(DomError::Exception(format!(
             "Cannot open file '{}'",
-            String::from_utf8_lossy(source)
+            php_runtime::message::text(source)
         )));
     };
     let mut parser = HtmlParser::new(override_enc, options & HTML_PARSE_NOIMPLIED != 0, sink)

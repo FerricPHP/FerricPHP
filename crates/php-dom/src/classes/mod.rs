@@ -250,10 +250,9 @@ fn class_idx(name: &str) -> Option<usize> {
     let (cached_addr, cached_idx) = IDX_CACHE.with(|c| c[slot].get());
     if cached_addr == addr {
         let i = usize::from(cached_idx);
-        if table::CLASSES[i]
-            .name
-            .eq_ignore_ascii_case(name.strip_prefix('\\').unwrap_or(name))
-        {
+        // (As a rule the table's own name.)
+        let known = table::CLASSES[i].name;
+        if known == name || known.eq_ignore_ascii_case(name.strip_prefix('\\').unwrap_or(name)) {
             return Some(i);
         }
     }

@@ -75,6 +75,10 @@ struct Hot {
     /// position a constructed object's root takes and gives back, without
     /// the buffers.
     pos_top: Cell<u32>,
+    /// This thread's [`Buffers`], null before their first use and once they
+    /// are gone: the common paths reach them by one load, without the
+    /// state check of a thread-local that has a destructor.
+    buffers: Cell<*mut Buffers>,
 }
 
 /// [`Hot::pos_top`] holding no position.
@@ -90,6 +94,7 @@ impl Hot {
             notify: Cell::new(None),
             persistent: Cell::new(None),
             pos_top: Cell::new(NO_POS),
+            buffers: Cell::new(std::ptr::null_mut()),
         }
     }
 }
@@ -101,6 +106,12 @@ struct Buffers {
     pos: Positions,
     /// The positions of the roots the last [`take`] returned, in its order.
     taken: Vec<u32>,
+}
+
+impl Drop for Buffers {
+    fn drop(&mut self) {
+        HOT.with(|h| h.buffers.set(std::ptr::null_mut()));
+    }
 }
 
 /// The slot numbers of php-src's single root buffer (`GC_G(buf)`), which
@@ -132,6 +143,12 @@ impl Positions {
         if top != NO_POS {
             return top;
         }
+        self.alloc_below()
+    }
+
+    /// [`Positions::alloc`] with no top.
+    #[inline]
+    fn alloc_below(&mut self) -> u32 {
         if let Some(p) = self.free.pop() {
             p
         } else {
@@ -146,7 +163,12 @@ impl Positions {
     fn release(&mut self, p: u32) {
         let below = HOT.with(|h| h.pos_top.replace(p));
         if below != NO_POS {
-            push_persistent(&mut self.free, below);
+            // (The growth is a call in the last place: the common path
+            // saves no register for it.)
+            if self.free.len() == self.free.capacity() {
+                return push_growing(&mut self.free, below);
+            }
+            self.free.push(below);
         }
     }
 
@@ -201,6 +223,7 @@ fn with_buffers<R>(f: impl FnOnce(&mut Buffers) -> R) -> Option<R> {
             // growth or release (an allocation, in the `persistent` scope,
             // which runs no PHP and releases no value). So this is the only
             // reference to the buffers while it lives.
+            HOT.with(|h| h.buffers.set(b.get()));
             f(unsafe { &mut *b.get() })
         })
         .ok()
@@ -223,14 +246,23 @@ fn push_persistent<T>(v: &mut Vec<T>, x: T) {
     v.push(x);
 }
 
-/// Grows `v` (amortized doubling) in the [`Hot::persistent`] scope
+/// [`push_persistent`] into a full vector.
+#[cold]
+#[inline(never)]
+fn push_growing<T>(v: &mut Vec<T>, x: T) {
+    push_persistent(v, x);
+}
+
+/// Grows `v` (amortized doubling, from 1,024 entries) in the
+/// [`Hot::persistent`] scope
 /// (`gc_grow_root_buffer`).
 #[cold]
 #[inline(never)]
 fn reserve_persistent<T>(v: &mut Vec<T>) {
+    let more = if v.capacity() == 0 { 1024 } else { 1 };
     match HOT.with(|h| h.persistent.get()) {
-        Some(scope) => scope(&mut || v.reserve(1)),
-        None => v.reserve(1),
+        Some(scope) => scope(&mut || v.reserve(more)),
+        None => v.reserve(more),
     }
 }
 
@@ -286,44 +318,51 @@ impl<T> Roots<T> {
     /// mark, or `None` when the buffer cannot number another slot.
     #[inline]
     fn insert(&mut self, block: *const T, pos: &mut Positions) -> Option<u32> {
-        let i = if self.unused != 0 {
-            // `GC_FETCH_UNUSED()`: the head of the unused list.
-            let i = self.unused - 1;
-            // SAFETY: every index on the unused list was previously pushed to `self.slots`.
-            let slot = unsafe { self.slots.get_unchecked_mut(i as usize) };
-            self.unused = slot.stash;
-            *slot = Slot {
+        if self.unused != 0 {
+            return Some(self.insert_reused(block, pos));
+        }
+        let i = u32::try_from(self.slots.len()).ok()?;
+        if i >= ZArray::GC_IMMUTABLE - 1 {
+            return None;
+        }
+        let p = pos.alloc();
+        push_persistent(
+            &mut self.slots,
+            Slot {
                 block,
                 stash: 0,
-                pos: pos.alloc(),
-            };
-            i
-        } else {
-            let i = u32::try_from(self.slots.len()).ok()?;
-            if i >= ZArray::GC_IMMUTABLE - 1 {
-                return None;
-            }
-            let p = pos.alloc();
-            push_persistent(
-                &mut self.slots,
-                Slot {
-                    block,
-                    stash: 0,
-                    pos: p,
-                },
-            );
-            i
-        };
+                pos: p,
+            },
+        );
         self.live += 1;
         self.used += 1;
         Some(i + 1)
+    }
+
+    /// [`Roots::insert`] in the slot freed last, which there is
+    /// (`GC_FETCH_UNUSED()`: the head of the unused list).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the common path of every new root
+    fn insert_reused(&mut self, block: *const T, pos: &mut Positions) -> u32 {
+        let mark = self.unused;
+        // SAFETY: every index on the unused list was previously pushed to `self.slots`.
+        let slot = unsafe { self.slots.get_unchecked_mut(mark as usize - 1) };
+        self.unused = slot.stash;
+        *slot = Slot {
+            block,
+            stash: 0,
+            pos: pos.alloc(),
+        };
+        self.live += 1;
+        self.used += 1;
+        mark
     }
 
     /// Frees slot `i` (its entry was taken or its block freed:
     /// `gc_remove_from_roots`).
     #[inline]
     fn release(&mut self, i: usize, pos: &mut Positions) {
-        pos.release(self.slots[i].pos);
+        let own = self.slots[i].pos;
         if self.slots[i].stash == 0 {
             self.live -= 1;
         }
@@ -344,6 +383,7 @@ impl<T> Roots<T> {
             };
             self.unused = link;
         }
+        pos.release(own);
     }
 
     /// `GC_REMOVE_FROM_BUFFER` of `block`, whose mark is `mark`: whether a
@@ -501,37 +541,47 @@ pub fn array_released(a: &ZArray) {
     if a.gc_root_mark() != 0 {
         return;
     }
-    // Combine `recording()` and `fetch_quiet_slot()` into a single `HOT` TLS access.
-    enum SlotCheck {
-        Off,
-        Quiet,
-        Full,
-    }
-    let check = HOT.with(|h| {
+    HOT.with(|h| {
         if unexpected(!h.recording.get()) {
-            return SlotCheck::Off;
+            return;
         }
+        let buffers = h.buffers.get();
+        // SAFETY: this thread's live buffers (the pointer is null when
+        // they are not); no reference to them exists here, as in
+        // `with_buffers`.
+        let Some(b) = (unsafe { buffers.as_mut() }) else {
+            return array_released_full(a);
+        };
+        if b.arrays.unused == 0 {
+            return array_released_full(a);
+        }
+        // `fetch_quiet_slot`, or the collector's notice.
         let freed = h.freed.get();
         if freed != 0 {
             h.freed.set(freed - 1);
-            return SlotCheck::Quiet;
-        }
-        let room = h.headroom.get();
-        if room != 0 {
+        } else {
+            let room = h.headroom.get();
+            if room == 0 {
+                return array_released_full(a);
+            }
             h.headroom.set(room - 1);
             h.deferred.set(h.deferred.get() + 1);
-            return SlotCheck::Quiet;
         }
-        SlotCheck::Full
+        let block = a.block();
+        let mark = b.arrays.insert_reused(block, &mut b.pos);
+        // SAFETY: `a` keeps the block alive.
+        unsafe { ZArray::set_block_mark(block, mark) };
     });
-    match check {
-        SlotCheck::Off => return,
-        SlotCheck::Quiet => {}
-        SlotCheck::Full => {
-            possible_root_when_full();
-            if a.gc_root_mark() != 0 {
-                return;
-            }
+}
+
+/// [`array_released`] while recording, of an array not buffered, when it
+/// takes a new slot or the collector must be told first.
+#[inline(never)]
+fn array_released_full(a: &ZArray) {
+    if !fetch_quiet_slot() {
+        possible_root_when_full();
+        if a.gc_root_mark() != 0 {
+            return;
         }
     }
     let block = a.block();
@@ -548,11 +598,21 @@ pub fn array_released(a: &ZArray) {
 /// the slot holds another block. Nothing here drops a value.
 #[inline(never)]
 pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
-    if mark == ZArray::GC_IMMUTABLE {
+    let buffers = HOT.with(|h| h.buffers.get());
+    // SAFETY: this thread's live buffers, if any; no reference to them
+    // exists here, as in `with_buffers`.
+    let Some(b) = (unsafe { buffers.as_mut() }) else {
         return;
-    }
-    if with_buffers(|b| b.arrays.remove(p, mark, &mut b.pos)) == Some(true) {
+    };
+    // (An immutable array's mark is past every slot.)
+    let i = (mark - 1) as usize;
+    if b.arrays
+        .slots
+        .get(i)
+        .is_some_and(|s| std::ptr::eq(s.block, p))
+    {
         buffered_freed();
+        b.arrays.release(i, &mut b.pos);
     }
 }
 
@@ -650,6 +710,13 @@ pub fn take_deferred() -> usize {
         h.headroom.set(0);
         h.deferred.replace(0)
     })
+}
+
+/// How many roots [`take_deferred`] would report, without taking them.
+#[inline]
+#[must_use]
+pub fn deferred() -> usize {
+    HOT.with(|h| h.deferred.get())
 }
 
 /// Called by `PhpRef::drop` (and the inline value release) when a handle
@@ -755,9 +822,20 @@ fn alloc_position_slow() -> u32 {
 #[inline]
 pub fn release_position(p: u32) {
     let below = HOT.with(|h| h.pos_top.replace(p));
-    if below != NO_POS {
-        release_position_slow(below);
+    if below == NO_POS {
+        return;
     }
+    let b = HOT.with(|h| h.buffers.get());
+    if !b.is_null() {
+        // SAFETY: as in `alloc_ready_position`.
+        let free = unsafe { &mut (*b).pos.free };
+        if free.len() < free.capacity() {
+            free.push(below);
+            return;
+        }
+    }
+    // (In the last place: the common path saves no register for it.)
+    release_position_slow(below);
 }
 
 /// [`release_position`] of the position below the new top.
@@ -765,6 +843,33 @@ pub fn release_position(p: u32) {
 #[inline(never)]
 fn release_position_slow(below: u32) {
     with_buffers(|b| push_persistent(&mut b.pos.free, below));
+}
+
+/// Whether [`alloc_ready_position`] has the positions at hand: this
+/// thread's buffers were used before, and are not gone.
+#[inline]
+#[must_use]
+pub fn positions_ready() -> bool {
+    HOT.with(|h| !h.buffers.get().is_null())
+}
+
+/// [`alloc_position`] while [`positions_ready`], with no call (0 once the
+/// buffers are gone, as there).
+#[inline(always)]
+#[allow(clippy::inline_always)] // two users, whose registers a call would cost
+#[must_use]
+pub fn alloc_ready_position() -> u32 {
+    let top = HOT.with(|h| h.pos_top.replace(NO_POS));
+    if top != NO_POS {
+        return top;
+    }
+    let b = HOT.with(|h| h.buffers.get());
+    if b.is_null() {
+        return 0;
+    }
+    // SAFETY: this thread's buffers (null once they are gone); as in
+    // `with_buffers`, nothing done here reaches them again.
+    unsafe { (*b).pos.alloc_below() }
 }
 
 /// The positions of the buffered references and arrays, set aside too.

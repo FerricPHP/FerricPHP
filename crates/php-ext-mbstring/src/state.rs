@@ -26,6 +26,28 @@ pub(crate) fn replace(st: MbState) {
     php_mbstring::state::replace_request(st);
 }
 
+/// Worker mode: `mb_internal_encoding()`, `mb_substitute_character()`,
+/// `mb_detect_order()` and the like of one client's request, and the
+/// subject of its `mb_ereg_search()`, do not reach the next; what the
+/// worker script set before stays. After the INI directives went back, as
+/// their handlers set the current encodings too.
+pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static BEFORE: std::cell::RefCell<Option<MbState>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    match phase {
+        WorkerPhase::Begin => BEFORE.set(Some(with(|s| s.clone()))),
+        WorkerPhase::End => crate::regex::forget_search(),
+        WorkerPhase::IniRestored => {
+            if let Some(st) = BEFORE.take() {
+                replace(st);
+            }
+        }
+    }
+}
+
 /// The cached `mb_list_encodings()` array.
 pub(crate) fn all_encodings() -> ZArray {
     php_vm::mb_all_encodings_cached()

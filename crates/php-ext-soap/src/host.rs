@@ -96,7 +96,7 @@ pub(crate) fn to_rt(vm: &mut Vm, t: Throw) -> RuntimeError {
             let msg = vm
                 .last_error
                 .as_ref()
-                .map(|e| String::from_utf8_lossy(&e.message).into_owned())
+                .map(|e| php_runtime::message::text(&e.message).into_owned())
                 .unwrap_or_default();
             REPORTED_FATAL.with(|r| *r.borrow_mut() = Some(msg.clone()));
             RuntimeError::Fatal(msg)
@@ -198,7 +198,7 @@ pub(crate) fn soap_error_handler(vm: &mut Vm, call: &php_vm::ErrorCbCall<'_>) ->
     if call.level & E_FATAL_ERRORS == 0 {
         return r;
     }
-    let message = String::from_utf8_lossy(call.message).into_owned();
+    let message = php_runtime::message::text(call.message).into_owned();
     WRITING_FAULT.with(|w| w.set(true));
     // `soap_server_fault_ex(NULL, &fault_obj, NULL)`; what writing it
     // raises ends with the bailout below.
@@ -445,7 +445,7 @@ impl SoapHost for VmHost<'_> {
             // `ZEND_FETCH_CLASS_EXCEPTION`, so a missing class raises `E_ERROR`.
             Ok(None) => Err(RuntimeError::Fatal(format!(
                 "Class \"{}\" not found",
-                String::from_utf8_lossy(name)
+                php_runtime::message::text(name)
             ))),
             Err(t) => Err(to_rt(self.vm, t)),
         }
@@ -515,7 +515,7 @@ impl SoapHost for VmHost<'_> {
         if class_of(obj).magic.get.is_none() {
             return Ok(None);
         }
-        let n = String::from_utf8_lossy(name).into_owned();
+        let n = php_runtime::message::text(name).into_owned();
         self.vm
             .get_property(obj, &n)
             .map(Some)
@@ -527,7 +527,7 @@ impl SoapHost for VmHost<'_> {
             data(obj).slots.borrow_mut()[pi.slot as usize] = value;
             return Ok(());
         }
-        let n = String::from_utf8_lossy(name).into_owned();
+        let n = php_runtime::message::text(name).into_owned();
         self.vm
             .set_property(obj, &n, value)
             .map_err(|t| to_rt(self.vm, t))
@@ -774,7 +774,7 @@ impl SoapHost for VmHost<'_> {
 
     fn call_method(&mut self, obj: &Obj, name: &[u8], args: &[Value]) -> RtResult<MethodCall> {
         let cls = class_of(obj).clone();
-        let n = String::from_utf8_lossy(name).into_owned();
+        let n = php_runtime::message::text(name).into_owned();
         let lc = n.to_ascii_lowercase();
         if cls.find_method(lc.as_bytes()).is_none() && cls.magic.call.is_none() {
             return Ok(MethodCall::NotCallable(format!(
@@ -922,7 +922,7 @@ impl SoapHost for VmHost<'_> {
     fn request_line(&mut self) -> (Option<String>, Option<String>) {
         let s = |h: &mut Self, n: &str| {
             h.server_var(n)
-                .map(|v| String::from_utf8_lossy(&v).into_owned())
+                .map(|v| php_runtime::message::text(&v).into_owned())
         };
         (s(self, "REQUEST_METHOD"), s(self, "QUERY_STRING"))
     }

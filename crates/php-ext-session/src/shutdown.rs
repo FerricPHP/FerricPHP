@@ -69,6 +69,25 @@ pub(crate) fn request_shutdown(vm: &mut Vm) {
     }
 }
 
+/// Between two clients of a worker script nothing of the first one's
+/// session may be left: not `$_SESSION`, the ID, `SID`, nor the variables
+/// the URL rewriter adds.
+pub(crate) fn worker_request(vm: &mut Vm, phase: php_vm::ext::WorkerPhase) {
+    if phase != php_vm::ext::WorkerPhase::End {
+        return;
+    }
+    let err = with_host(vm, |h| {
+        php_session::worker_request_end(h);
+        h.state().take_exception()
+    });
+    crate::forget_sid(vm);
+    crate::headers::reset();
+    crate::urlscan::request_shutdown();
+    if let Some(e) = err {
+        report(vm, e);
+    }
+}
+
 /// Reports an exception that escaped a save handler during shutdown, where
 /// no PHP frame can catch it (`zend_exception_error` → "Uncaught …").
 fn report(vm: &mut Vm, e: RuntimeError) {

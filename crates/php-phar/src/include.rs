@@ -22,20 +22,34 @@ pub enum CompileSource {
     Bytes(Vec<u8>),
 }
 
+/// Where `byte` is last in `s`.
+fn last_index(s: &[u8], byte: u8) -> Option<usize> {
+    // SAFETY: `s` is readable for its length, and what `memrchr` returns is
+    // null or points into it.
+    let at = unsafe { libc::memrchr(s.as_ptr().cast(), libc::c_int::from(byte), s.len()) };
+    if at.is_null() {
+        None
+    } else {
+        Some(at as usize - s.as_ptr() as usize)
+    }
+}
+
 /// `phar_has_marker_in_filename()`: the basename contains `.phar` followed
 /// by the end or another `.`.
 pub fn has_marker_in_filename(filename: &[u8]) -> bool {
-    let base = match filename.iter().rposition(|&c| c == b'/') {
-        Some(p) => &filename[p + 1..],
+    // Asked for every include, whose usual basename has one dot: found with
+    // `memrchr`, dot by dot from the end, not byte by byte.
+    let base = match last_index(filename, b'/') {
+        Some(slash) => &filename[slash + 1..],
         None => filename,
     };
-    let mut rest = base;
-    while let Some(p) = find(rest, b".phar") {
-        let after = rest.get(p + 5).copied();
-        if matches!(after, None | Some(b'.')) {
+    let mut end = base.len();
+    while let Some(dot) = last_index(&base[..end], b'.') {
+        let after = &base[dot + 1..];
+        if after.starts_with(b"phar") && matches!(after.get(4), None | Some(b'.')) {
             return true;
         }
-        rest = &rest[p + 5..];
+        end = dot;
     }
     false
 }
@@ -83,7 +97,14 @@ mod tests {
         assert!(has_marker_in_filename(b"/x/app.phar"));
         assert!(has_marker_in_filename(b"/x/app.phar.gz"));
         assert!(!has_marker_in_filename(b"/x/app.pharx"));
+        assert!(has_marker_in_filename(b"app.pharx.phar.php"));
+        assert!(has_marker_in_filename(b".phar"));
+        assert!(!has_marker_in_filename(b"/x/phar.php"));
+        assert!(!has_marker_in_filename(b""));
         assert!(!has_marker_in_filename(b"/x.phar/app.php"));
+        assert!(!has_marker_in_filename(b"/x/app.phar/"));
+        assert!(has_marker_in_filename(b"/x/app.phar..php"));
+        assert!(!has_marker_in_filename(b"/x/app.pha"));
         assert_eq!(
             compile_source(b"/nonexistent/a.php"),
             CompileSource::Original

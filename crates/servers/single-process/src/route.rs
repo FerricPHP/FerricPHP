@@ -91,6 +91,32 @@ pub fn is_php(name: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("php"))
 }
 
+/// Whether the decoded request path names something no client should be
+/// sent as a file: a dot file or anything below a dot directory (`.env`,
+/// `.git/config`, `.htaccess`; not `.well-known`, RFC 8615), or a `php.ini`.
+#[must_use]
+pub fn is_private(path: &str) -> bool {
+    segments(path).is_none_or(|segs| {
+        segs.iter()
+            .any(|s| s.starts_with('.') && *s != ".well-known")
+            || segs
+                .last()
+                .is_some_and(|s| s.eq_ignore_ascii_case("php.ini"))
+    })
+}
+
+/// Whether `file` is one of `files`, by device and inode: through a link,
+/// under another name, and after either was replaced.
+#[must_use]
+pub fn is_one_of(file: &Path, files: &[PathBuf]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| p.metadata().ok().map(|m| (m.dev(), m.ino()));
+    let Some(ours) = id(file) else {
+        return false;
+    };
+    files.iter().any(|p| id(p) == Some(ours))
+}
+
 /// Default ordered directory index filenames (`index.php`, then `index.html`).
 pub const DEFAULT_INDEX_FILES: &[&str] = &["index.php", "index.html"];
 
@@ -390,6 +416,46 @@ mod tests {
         std::fs::create_dir_all(root.join("empty")).unwrap();
         assert_eq!(target("/empty/"), Target::NotFound);
         assert_eq!(target("/a%00b"), Target::BadRequest);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dot_files_and_php_ini_are_private() {
+        for p in [
+            "/.env",
+            "/.git/config",
+            "/a/.htpasswd",
+            "/a/../.env",
+            "/php.ini",
+            "/x/PHP.INI",
+        ] {
+            assert!(is_private(p), "{p}");
+        }
+        for p in [
+            "/",
+            "/a.txt",
+            "/.well-known/acme-challenge/x",
+            "/a/./b.css",
+            "/.git/../a.css",
+            "/php.ini.html",
+        ] {
+            assert!(!is_private(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_inode() {
+        let root = tree("private");
+        let key = root.join("key.pem");
+        std::fs::write(&key, "k").unwrap();
+        let _ = std::os::unix::fs::symlink(&key, root.join("link.txt"));
+        let _ = std::fs::hard_link(&key, root.join("hard.txt"));
+        let files = [key.clone()];
+        assert!(is_one_of(&key, &files));
+        assert!(is_one_of(&root.join("link.txt"), &files));
+        assert!(is_one_of(&root.join("hard.txt"), &files));
+        assert!(!is_one_of(&root.join("info.php"), &files));
+        assert!(!is_one_of(&root.join("none"), &files));
         let _ = std::fs::remove_dir_all(&root);
     }
 

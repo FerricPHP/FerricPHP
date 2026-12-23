@@ -421,8 +421,8 @@ fn parse_options(vm: &mut Vm, cell: &CtxCell, options: &ZArray) -> VmResult<bool
 
 /// `php_stream_context_set_option`, keeping the VM-side mirror.
 pub(crate) fn set_option(cell: &CtxCell, w: &[u8], o: &[u8], v: Value) {
-    let ws = String::from_utf8_lossy(w).into_owned();
-    let os = String::from_utf8_lossy(o).into_owned();
+    let ws = php_runtime::message::text(w).into_owned();
+    let os = php_runtime::message::text(o).into_owned();
     cell.ctx.borrow_mut().set(&ws, &os, bridge::to_lib(&v));
     let mut mirror = cell.options.borrow_mut();
     let wkey = ArrayKey::Str(ZStr::from(w));
@@ -437,8 +437,8 @@ pub(crate) fn set_option(cell: &CtxCell, w: &[u8], o: &[u8], v: Value) {
 
 /// `php_stream_context_unset_option`, keeping the VM-side mirror.
 pub(crate) fn unset_option(cell: &CtxCell, w: &[u8], o: &[u8]) {
-    let ws = String::from_utf8_lossy(w).into_owned();
-    let os = String::from_utf8_lossy(o).into_owned();
+    let ws = php_runtime::message::text(w).into_owned();
+    let os = php_runtime::message::text(o).into_owned();
     cell.ctx.borrow_mut().unset(&ws, &os);
     let mut mirror = cell.options.borrow_mut();
     if let Some(KindMut::Array(mut inner)) = mirror

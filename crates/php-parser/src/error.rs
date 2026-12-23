@@ -337,9 +337,9 @@ pub(crate) fn describe_unexpected(kind: TokenKind, text: &[u8]) -> String {
             content = &content[..content.len() - 1];
         }
     }
-    let content_str = String::from_utf8_lossy(content);
+    let content_str = php_runtime::message::text(content);
     if content.len() > 33 {
-        let truncated = String::from_utf8_lossy(&content[..30]);
+        let truncated = php_runtime::message::text(&content[..30]);
         format!("{toktype} \"{truncated}...\"")
     } else {
         format!("{toktype} \"{content_str}\"")

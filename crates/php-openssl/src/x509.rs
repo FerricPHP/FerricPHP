@@ -10,7 +10,7 @@ use crate::value::{BoolOrInt, PhpArray, PhpValue};
 use crate::OpenSsl;
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 impl OpenSsl {

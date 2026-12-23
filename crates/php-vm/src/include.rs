@@ -20,7 +20,28 @@ use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
+mod evals;
 mod reuse;
+
+pub(crate) use evals::{Asked, EvalCache};
+
+/// The types of constant the compiler substitutes.
+const CT_CONSTANT_TYPES: u16 = php_runtime::tymask::UNDEF
+    | php_runtime::tymask::NULL
+    | php_runtime::tymask::BOOL
+    | php_runtime::tymask::LONG
+    | php_runtime::tymask::DOUBLE
+    | php_runtime::tymask::STRING;
+
+/// The compilation running, whose literals are being recorded
+/// ([`ZStr::begin_literal_generation`]); over when dropped.
+struct LiteralCompile;
+
+impl Drop for LiteralCompile {
+    fn drop(&mut self) {
+        ZStr::end_literal_compile();
+    }
+}
 
 /// Forgets the units kept for reuse by later includes (request shutdown).
 pub(crate) fn clear_reused_units() {
@@ -103,6 +124,24 @@ pub type PrecompiledHookFn = fn(&mut Vm, &ZStr) -> VmResult<Option<Rc<CompiledUn
 /// script's full path when found without counting a hit.
 pub type PrecompiledResolveHookFn = fn(&mut Vm, &ZStr) -> Option<ZStr>;
 
+/// What a script cache's [`QuickIncludeHookFn`] answers.
+#[derive(Debug)]
+pub enum QuickInclude {
+    /// Not answered, and nothing changed: the include takes the usual way.
+    No,
+    /// An `_once` of a file included before.
+    Included,
+    /// The cached unit, counted as a hit, installed, and its path among the
+    /// included files.
+    Unit(Rc<CompiledUnit>),
+}
+
+/// The usual include of a file a script cache holds, asked before anything
+/// else is (the openers, the source filter, the resolver): its name is the
+/// path the file was cached under and nothing about it is unusual. The flag
+/// tells an `_once`.
+pub type QuickIncludeHookFn = fn(&mut Vm, &ZStr, bool) -> QuickInclude;
+
 /// `tsrm_realpath()` as the stream layer implements it, with
 /// `CWDG(realpath_cache)`: the real path of an existing file, `None` when
 /// it cannot be resolved.
@@ -118,6 +157,7 @@ thread_local! {
     static COMPILE_HOOK: std::cell::Cell<Option<CompileHookFn>> = const { std::cell::Cell::new(None) };
     static PRECOMPILED_HOOK: std::cell::Cell<Option<PrecompiledHookFn>> = const { std::cell::Cell::new(None) };
     static PRECOMPILED_RESOLVE_HOOK: std::cell::Cell<Option<PrecompiledResolveHookFn>> = const { std::cell::Cell::new(None) };
+    static QUICK_INCLUDE_HOOK: std::cell::Cell<Option<QuickIncludeHookFn>> = const { std::cell::Cell::new(None) };
     static REALPATH_HOOK: std::cell::Cell<Option<IncludeRealpathFn>> = const { std::cell::Cell::new(None) };
     /// Set while compiling a file opened through a stream wrapper other
     /// than `file://` and `phar://`: such source bypasses the compile hook
@@ -245,6 +285,9 @@ enum OtherFiles {
     /// All of them, what each lookup found recorded ([`reuse::Lookup`]) for
     /// the include that reuses the unit to check.
     Recorded(Rc<std::cell::RefCell<Vec<reuse::Lookup>>>),
+    /// All of them, what the compile of an `eval()` was told recorded
+    /// ([`evals::Fact`]) for a later eval of the same code to check.
+    Told(Rc<std::cell::RefCell<Vec<evals::Fact>>>),
 }
 
 /// Records lookup `l` in `record` (once per name).
@@ -277,6 +320,40 @@ fn known_user(f: &crate::func::Func) -> Option<crate::zend_compile::KnownUser> {
     })
 }
 
+/// What the compiler is told of a class looked up by name
+/// ([`crate::zend_compile::ClassLookup`]).
+fn class_kind(c: Option<&Rc<crate::class::Class>>) -> u8 {
+    match c.map(|c| &c.decl) {
+        Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
+        Some(None) => crate::zend_compile::CLASS_INTERNAL,
+        None => crate::zend_compile::CLASS_NONE,
+    }
+}
+
+/// The value of constant `name` of class `c` where the compiler may
+/// substitute it ([`crate::zend_compile::ClassConstLookup`]).
+fn known_constant(c: &crate::class::Class, name: &[u8]) -> Option<Value> {
+    let cc = c.find_const(name)?;
+    if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
+        || cc.is_case
+        || !cc.attributes.is_empty()
+    {
+        return None;
+    }
+    let v = cc.value.try_borrow().ok()?.clone()?;
+    v.ty_in(CT_CONSTANT_TYPES & !php_runtime::tymask::UNDEF)
+        .then_some(v)
+}
+
+/// The method `m` of class `cls` a static call or `new` binds at compile
+/// time ([`crate::zend_compile::OtherClassMethods`]).
+fn bound_method(cls: &crate::class::Class, m: &[u8]) -> Option<crate::zend_compile::KnownMethod> {
+    if m == b"__construct" {
+        return crate::zend_compile::known_ctor(cls);
+    }
+    crate::zend_compile::known_method(cls.find_method(m)?)
+}
+
 impl Vm {
     /// Installs a compile hook (`zend_compile_file` override point) for files.
     pub fn set_compile_hook(f: CompileHookFn) {
@@ -293,6 +370,27 @@ impl Vm {
     /// table (`persistent_zend_resolve_path`).
     pub fn set_precompiled_resolve_hook(f: PrecompiledResolveHookFn) {
         PRECOMPILED_RESOLVE_HOOK.with(|h| h.set(Some(f)));
+    }
+
+    /// Installs the hook that answers the usual include of a cached file
+    /// in one step ([`QuickIncludeHookFn`]).
+    pub fn set_quick_include_hook(f: QuickIncludeHookFn) {
+        QUICK_INCLUDE_HOOK.with(|h| h.set(Some(f)));
+    }
+
+    /// Whether `path` is one of the included files.
+    #[must_use]
+    pub fn is_included(&self, path: &ZStr) -> bool {
+        self.included_set.contains(path)
+    }
+
+    /// Adds `path` to the included files; `false` when it was one already.
+    pub fn note_included(&mut self, path: &ZStr) -> bool {
+        let new = self.included_set.insert(path.clone());
+        if new {
+            self.included.push(path.clone());
+        }
+        new
     }
 
     /// `zend_optimizer_register_pass`: `pass` runs after opcache's
@@ -360,6 +458,19 @@ impl Vm {
     /// installed, or `zend.multibyte` keeps the AST for diagnostics).
     pub fn compile_fingerprint(&mut self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
+        let mut h = self.compile_settings_hasher()?;
+        self.ct_constants().fingerprint().hash(&mut h);
+        Some(h.finish())
+    }
+
+    /// The part of [`Vm::compile_fingerprint`] that is not the constants.
+    fn compile_settings(&self) -> Option<u64> {
+        use std::hash::Hasher;
+        Some(self.compile_settings_hasher()?.finish())
+    }
+
+    fn compile_settings_hasher(&self) -> Option<std::collections::hash_map::DefaultHasher> {
+        use std::hash::Hash;
         if !self.user_opcodes().is_empty() || self.ini.get_bool("zend.multibyte") {
             return None;
         }
@@ -375,8 +486,31 @@ impl Vm {
         builtin(self, b"strlen").hash(&mut h);
         self.special_builtins().hash(&mut h);
         self.compile_no_builtins.hash(&mut h);
-        self.ct_constants().fingerprint().hash(&mut h);
-        Some(h.finish())
+        Some(h)
+    }
+
+    /// Whether `include_path` names a wrapper (holds `://`): every include
+    /// asks. Remembered for the INI registry's generation, which changes
+    /// with every value; the path, which can be long (an application adds
+    /// its packages' directories), is only searched when it is another one.
+    pub fn include_path_wrapped(&self) -> bool {
+        thread_local! {
+            static LAST: std::cell::RefCell<(u64, Vec<u8>, bool)> =
+                const { std::cell::RefCell::new((u64::MAX, Vec::new(), false)) };
+        }
+        let generation = self.ini.generation();
+        LAST.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.0 != generation {
+                let path = self.ini.get("include_path").unwrap_or_default();
+                if path != l.1.as_slice() {
+                    l.1 = path.to_vec();
+                    l.2 = path.windows(3).any(|w| w == b"://");
+                }
+                l.0 = generation;
+            }
+            l.2
+        })
     }
 
     /// The optimizer passes a file is compiled with: opcache's
@@ -441,16 +575,7 @@ impl Vm {
         // internal constants one by one; the few non-scalar, user-defined
         // and deprecated names are then removed.
         let mut table = self.constants.clone();
-        table.retain(|_, v| {
-            v.ty_in(
-                php_runtime::tymask::UNDEF
-                    | php_runtime::tymask::NULL
-                    | php_runtime::tymask::BOOL
-                    | php_runtime::tymask::LONG
-                    | php_runtime::tymask::DOUBLE
-                    | php_runtime::tymask::STRING,
-            )
-        });
+        table.retain(|_, v| v.ty_in(CT_CONSTANT_TYPES));
         for name in &self.user_constants {
             table.remove(name);
         }
@@ -580,6 +705,7 @@ impl Vm {
         // parse: an AST string is interned there, and the compiled pools
         // dedupe to the same blocks, so both need recording.
         let gen = ZStr::begin_literal_generation();
+        let compiling = LiteralCompile;
         // (What the compile leaves allocated is what keeping its unit costs.)
         let usage_before = reuse.then(php_memlimit::usage);
         let parsed = self.parse_source(&src, is_eval, skip_shebang);
@@ -616,7 +742,7 @@ impl Vm {
                 };
             }
         };
-        let opts = CompileOptions {
+        let mut opts = CompileOptions {
             filename: filename.clone(),
             is_eval,
             eval_class: None,
@@ -658,6 +784,12 @@ impl Vm {
                 0
             },
         };
+        // What an eval that may be kept (`evals`) has substituted.
+        let asked_constants = is_eval.then(|| {
+            let (table, log) = self.ct_constants().recording();
+            opts.ct_constants = Some(table);
+            log
+        });
         let anon_base = self.anon_counter;
         let halt_compiler_offset = program.halt_compiler_offset;
         // `opcache.opt_debug_level` & `ZEND_DUMP_AFTER_OPTIMIZER`: opcache
@@ -676,16 +808,21 @@ impl Vm {
         // `Rc` clone, so it costs a refcount.
         let warn_src = src.clone();
         let multibyte = program.multibyte;
-        let for_cache = !is_eval && (keep_for_cache || ignore_other_files || reuse);
+        // (Not for a file only this request may keep: made for the script
+        // cache, its literals would never be freed, and each include of a
+        // file too large to keep compiles them again.)
+        let for_cache = !is_eval && (keep_for_cache || ignore_other_files);
         // Other files' user functions and classes are seen unless opcache
         // compiles the file (`ZEND_COMPILE_IGNORE_OTHER_FILES`). A unit that
         // may be reused records what each lookup found, for the include
         // that reuses it to check.
         let record = reuse.then(|| Rc::new(std::cell::RefCell::new(Vec::new())));
-        let other_files = match &record {
+        let told = is_eval.then(|| Rc::new(std::cell::RefCell::new(Vec::new())));
+        let other_files = match (&record, &told) {
             _ if keep_for_cache || ignore_other_files => OtherFiles::Hidden,
-            Some(r) => OtherFiles::Recorded(r.clone()),
-            None => OtherFiles::Seen,
+            (Some(r), _) => OtherFiles::Recorded(r.clone()),
+            (None, Some(t)) => OtherFiles::Told(t.clone()),
+            (None, None) => OtherFiles::Seen,
         };
         let compiled = self
             .compile_source_standalone(&program, &src, filename, &opts, for_cache, other_files)
@@ -701,6 +838,13 @@ impl Vm {
                     Vec::new(),
                 ))
             });
+        drop(compiling);
+        if let (Some(asked), Some(told)) = (asked_constants, told) {
+            self.eval_asked = Some(evals::Asked {
+                constants: asked.take(),
+                facts: told.take(),
+            });
+        }
         let need_zend_parse = keep_for_zend
             && !compiled
                 .as_ref()
@@ -961,19 +1105,120 @@ impl Vm {
 
     /// Declares the hoisted functions and classes of a unit.
     pub(crate) fn declare_hoisted(&mut self, unit: &CompiledUnit) -> VmResult<()> {
+        if !unit.hoisted_functions.is_empty() {
+            // The table grows once for the file (`zend_hash_extend` in
+            // `zend_accel_load_script`), not entry by entry, and the
+            // function-table version moves once: nothing reads it while
+            // the file's functions go in.
+            self.functions.reserve(unit.hoisted_functions.len());
+            let r = self.declare_hoisted_functions(unit);
+            crate::func::bump_func_table_version();
+            r?;
+        }
+        if unit.decls.classes.borrow().is_empty() {
+            return Ok(());
+        }
+        // The classes this file brings (not declared before it; an
+        // anonymous class is named when it is declared), and where its
+        // classes start in the declaration order.
+        let start = self.class_order.len();
+        // The usual file, of one named class: the steps below for it alone.
+        if let [d] = unit.decls.classes.borrow().as_slice() {
+            if d.flags & crate::class::cflags::ANON == 0 {
+                return self.declare_hoisted_one(unit, d, start);
+            }
+        }
+        let fresh = {
+            let decls = unit.decls.classes.borrow();
+            DeclSet::new(decls.len(), |i| {
+                decls
+                    .get(i)
+                    .is_some_and(|d| !self.classes.contains_key(&d.lc_name))
+            })
+        };
+        let mut progress = !unit.hoisted_classes.is_empty();
+        while progress {
+            progress = false;
+            for &i in &unit.hoisted_classes {
+                // Borrowed, not cloned: a clone writes the declaration's
+                // count, which copies its page into a php-fpm worker that
+                // inherited the compiled file. Only the compiler of this
+                // file adds to its table, and it is done.
+                let decls = unit.decls.classes.borrow();
+                let d = &decls[i as usize];
+                if self.classes.contains_key(&d.lc_name) {
+                    continue;
+                }
+                if self.can_early_bind(d) {
+                    // Early binding; errors surface when the declaration runs.
+                    // (A binding may let another class of the file bind;
+                    // an only one is done.)
+                    if self.bind_early(d)? {
+                        progress = unit.hoisted_classes.len() > 1;
+                    }
+                }
+            }
+        }
+        self.link_unbound_anon_classes(unit)?;
+        self.order_unit_classes(unit, start, &fresh);
+        Ok(())
+    }
+
+    /// Binds `d` before its file runs; whether it did (what it throws is
+    /// thrown again when its declaration runs).
+    fn bind_early(&mut self, d: &Rc<crate::class::ClassDecl>) -> VmResult<bool> {
+        let saved = self.frames.len();
+        let r = self.declare_class(d, false);
+        self.frames.truncate(saved);
+        match r {
+            Ok(_) => Ok(true),
+            Err(Throw::Exception(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Vm::declare_hoisted`] for a file whose one class is `d`, not
+    /// anonymous: bound early if it can be, else listed in its place in the
+    /// declaration order (see [`Vm::order_unit_classes`]).
+    fn declare_hoisted_one(
+        &mut self,
+        unit: &CompiledUnit,
+        d: &Rc<crate::class::ClassDecl>,
+        start: usize,
+    ) -> VmResult<()> {
+        if self.classes.contains_key(&d.lc_name) {
+            return Ok(());
+        }
+        if !unit.hoisted_classes.is_empty() && self.can_early_bind(d) {
+            self.bind_early(d)?;
+        }
+        match self.class_order.get(start..) {
+            Some([n]) if *n == d.lc_name => {}
+            Some([]) => {
+                self.class_order.push(d.lc_name.clone());
+                crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
+            }
+            // (The binding declared more.)
+            _ => self.order_unit_classes(unit, start, &DeclSet::new(1, |_| true)),
+        }
+        Ok(())
+    }
+
+    /// The file's hoisted functions into the function table, for
+    /// [`Vm::declare_hoisted`] (which moves the table's version once
+    /// after them, also when one is a redeclaration).
+    fn declare_hoisted_functions(&mut self, unit: &CompiledUnit) -> VmResult<()> {
+        let functions = unit.decls.functions.borrow();
         for &i in &unit.hoisted_functions {
-            let f = unit.decls.functions.borrow()[i as usize].clone();
+            let f = functions[i as usize].clone();
             let lc = f.name.to_ascii_lowercase();
             // One probe of the table (`zend_hash_add_ptr`) for a function
             // not declared yet; the observer, when there is one, is told
             // before the function is in the table, as below.
             if !self.observer.enabled {
-                if let std::collections::hash_map::Entry::Vacant(v) =
-                    self.functions.entry(lc.clone())
-                {
+                if let crate::name_map::Entry::Vacant(v) = self.functions.entry(lc.clone()) {
                     crate::builtins::info::note_user_function(v.key());
                     v.insert(crate::func::Func::User(f));
-                    crate::func::bump_func_table_version();
                     continue;
                 }
             }
@@ -998,55 +1243,7 @@ impl Vm {
             self.observer_declared(&lc, false);
             crate::builtins::info::note_user_function(&lc);
             self.functions.insert(lc, crate::func::Func::User(f));
-            crate::func::bump_func_table_version();
         }
-        if unit.decls.classes.borrow().is_empty() {
-            return Ok(());
-        }
-        // The classes this file brings (not declared before it; an
-        // anonymous class is named when it is declared), and where its
-        // classes start in the declaration order.
-        let start = self.class_order.len();
-        let fresh = {
-            let decls = unit.decls.classes.borrow();
-            DeclSet::new(decls.len(), |i| {
-                decls
-                    .get(i)
-                    .is_some_and(|d| !class_declared(&self.classes, d.name.as_bytes()))
-            })
-        };
-        let mut progress = !unit.hoisted_classes.is_empty();
-        while progress {
-            progress = false;
-            for &i in &unit.hoisted_classes {
-                // Borrowed, not cloned: a clone writes the declaration's
-                // count, which copies its page into a php-fpm worker that
-                // inherited the compiled file. Only the compiler of this
-                // file adds to its table, and it is done.
-                let decls = unit.decls.classes.borrow();
-                let d = &decls[i as usize];
-                if class_declared(&self.classes, d.name.as_bytes()) {
-                    continue;
-                }
-                if self.can_early_bind(d) {
-                    // Early binding; errors surface when the declaration runs.
-                    let saved = self.frames.len();
-                    let r = self.declare_class(d, false);
-                    self.frames
-                        .truncate(saved.max(self.frames.len().min(saved)));
-                    if let Err(e) = r {
-                        match e {
-                            Throw::Fatal | Throw::Exit | Throw::FiberSuspend => return Err(e),
-                            Throw::Exception(_) => {}
-                        }
-                    } else {
-                        progress = true;
-                    }
-                }
-            }
-        }
-        self.link_unbound_anon_classes(unit)?;
-        self.order_unit_classes(unit, start, &fresh);
         Ok(())
     }
 
@@ -1074,7 +1271,7 @@ impl Vm {
             .collect();
         for d in simple {
             if self.bound_decls.contains_key(&(Rc::as_ptr(&d) as usize))
-                || class_declared(&self.classes, d.name.as_bytes())
+                || self.classes.contains_key(&d.lc_name)
                 || !self.can_early_bind(&d)
             {
                 continue;
@@ -1124,7 +1321,7 @@ impl Vm {
                     continue;
                 }
                 match order.next() {
-                    Some(n) if n.as_bytes().eq_ignore_ascii_case(decls[i].name.as_bytes()) => {}
+                    Some(n) if *n == decls[i].lc_name => {}
                     _ => {
                         same = false;
                         break;
@@ -1145,15 +1342,15 @@ impl Vm {
                 continue;
             }
             let d = &decls[i];
-            let found = bound.iter().enumerate().position(|(j, n)| {
-                !used[j] && n.as_bytes().eq_ignore_ascii_case(d.name.as_bytes())
-            });
+            let found = bound
+                .iter()
+                .enumerate()
+                .position(|(j, n)| !used[j] && *n == d.lc_name);
             if let Some(j) = found {
                 used[j] = true;
                 self.class_order.push(bound[j].clone());
             } else {
-                self.class_order
-                    .push(ZStr::from(d.name.as_bytes().to_ascii_lowercase()));
+                self.class_order.push(d.lc_name.clone());
                 crate::classlink::note_order_placeholder(Rc::as_ptr(d) as usize);
             }
         }
@@ -1506,6 +1703,7 @@ impl Vm {
         // (The strings its compile interns stay the request's: the closure
         // is cached for the request only.)
         let _gen = ZStr::begin_literal_generation();
+        let _compiling = LiteralCompile;
         let program = match self.parse_source(&src, false, false) {
             Ok(p) => p,
             Err(e) => {
@@ -1718,9 +1916,10 @@ impl Vm {
         // run before an `eval()`, and other files' unless opcache compiles
         // this one.
         let seen = !matches!(other_files, OtherFiles::Hidden);
-        let record = match other_files {
-            OtherFiles::Recorded(r) => Some(r),
-            OtherFiles::Hidden | OtherFiles::Seen => None,
+        let (record, told) = match other_files {
+            OtherFiles::Recorded(r) => (Some(r), None),
+            OtherFiles::Told(t) => (None, Some(t)),
+            OtherFiles::Hidden | OtherFiles::Seen => (None, None),
         };
         // A class looked up: the table's entry, recorded.
         let find_class = {
@@ -1737,12 +1936,11 @@ impl Vm {
         };
         let classes = if seen {
             let find_class = find_class.clone();
+            let told = told.clone();
             crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
-                match find_class(lc).map(|c| &c.decl) {
-                    Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
-                    Some(None) => crate::zend_compile::CLASS_INTERNAL,
-                    None => crate::zend_compile::CLASS_NONE,
-                }
+                let kind = class_kind(find_class(lc));
+                evals::note(told.as_ref(), || evals::Fact::class(lc, kind));
+                kind
             }))
         } else {
             let internal = self
@@ -1760,24 +1958,13 @@ impl Vm {
         };
         let class_const = seen.then(|| {
             let find_class = find_class.clone();
+            let told = told.clone();
             crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
-                let c = find_class(lc)?;
-                let cc = c.find_const(name)?;
-                if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
-                    || cc.is_case
-                    || !cc.attributes.is_empty()
-                {
-                    return None;
-                }
-                let v = cc.value.try_borrow().ok()?.clone()?;
-                v.ty_in(
-                    php_runtime::tymask::NULL
-                        | php_runtime::tymask::BOOL
-                        | php_runtime::tymask::LONG
-                        | php_runtime::tymask::DOUBLE
-                        | php_runtime::tymask::STRING,
-                )
-                .then(|| v.clone())
+                let v = find_class(lc).and_then(|c| known_constant(c, name));
+                evals::note(told.as_ref(), || {
+                    evals::Fact::constant(lc, name, v.as_ref())
+                });
+                v
             }))
         });
 
@@ -1791,20 +1978,20 @@ impl Vm {
                 .ini
                 .get("opcache.file_cache")
                 .is_none_or(<[u8]>::is_empty);
+        let told_methods = told.clone();
         let others = crate::zend_compile::OtherClassMethods(Rc::new(move |c: &[u8], m: &[u8]| {
-            let cls = find_class(c)?;
-            let allowed = if cls.decl.is_none() {
-                internal_methods
-            } else {
-                seen
-            };
-            if !allowed {
-                return None;
-            }
-            if m == b"__construct" {
-                return crate::zend_compile::known_ctor(cls);
-            }
-            crate::zend_compile::known_method(cls.find_method(m)?)
+            let bound = find_class(c).and_then(|cls| {
+                let allowed = if cls.decl.is_none() {
+                    internal_methods
+                } else {
+                    seen
+                };
+                allowed.then(|| bound_method(cls, m))?
+            });
+            evals::note(told_methods.as_ref(), || {
+                evals::Fact::method(c, m, bound.as_ref())
+            });
+            bound
         }));
         let internal = Some(self.zend_internal_lookup());
         let functions_ptr: *const crate::class::NameMap<crate::func::Func> =
@@ -1817,10 +2004,12 @@ impl Vm {
                     record.as_ref(),
                     reuse::Lookup::Function(lc.into(), reuse::identity(found)),
                 );
-                known_user(found?)
+                let known = found.and_then(known_user);
+                evals::note(told.as_ref(), || evals::Fact::function(lc, known.as_ref()));
+                known
             }))
         });
-        let ct_constants = Some(self.ct_constants());
+        let ct_constants = opts.ct_constants.clone();
         compile_standalone_core(
             program,
             src,
@@ -2747,8 +2936,8 @@ impl Vm {
                         zend_ops_log(&format!(
                             "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
                             path.to_string_lossy(),
-                            String::from_utf8_lossy(&full_name_of(&lc, &d.name)),
-                            String::from_utf8_lossy(&md.name.name),
+                            php_runtime::message::text(&full_name_of(&lc, &d.name)),
+                            php_runtime::message::text(&md.name.name),
                             crate::zend_compile::unsupported_line().max(md.span.line),
                             crate::zend_compile::unsupported_site(),
                             crate::zend_compile::unsupported_what()
@@ -2862,8 +3051,8 @@ impl Vm {
                             zend_ops_log(&format!(
                                 "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
                                 path.to_string_lossy(),
-                                String::from_utf8_lossy(&full_name_of(&lc, &d.name)),
-                                String::from_utf8_lossy(&md.name.name),
+                                php_runtime::message::text(&full_name_of(&lc, &d.name)),
+                                php_runtime::message::text(&md.name.name),
                                 crate::zend_compile::unsupported_line().max(md.span.line),
                                 crate::zend_compile::unsupported_site(),
                                 crate::zend_compile::unsupported_what()
@@ -3012,7 +3201,9 @@ impl Vm {
 
     /// Whether the source filter may rewrite what is read from `path`; a
     /// script cache must then not serve it.
-    fn source_filter_may_rewrite(&self, path: &ZStr) -> bool {
+    /// Whether the source filter may rewrite what is read of `path`.
+    #[must_use]
+    pub fn source_filter_may_rewrite(&self, path: &ZStr) -> bool {
         self.source_filter.is_some() && self.source_filter_probe.is_none_or(|probe| probe(path))
     }
 
@@ -3065,8 +3256,6 @@ impl Vm {
         None
     }
 
-    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
-    #[allow(clippy::too_many_lines)]
     /// The value of an include that runs nothing (an `_once` already
     /// included, a failure): the including frame's temporary `dst`, or, for
     /// an include a function on C's ops makes, the value it returns
@@ -3079,18 +3268,84 @@ impl Vm {
         }
     }
 
+    /// Whether the code running now is of a file with an absolute path (not
+    /// one in a phar, whose includes look there first).
+    fn plain_file_runs(&self) -> bool {
+        let ex = self.current_execute_data;
+        // SAFETY: the frame of the running op, on C's ops.
+        unsafe {
+            !ex.is_null()
+                && crate::zend_execute::is_user_code((*ex).func)
+                && (*(*ex).func.cast::<crate::zend_execute::OpArray>())
+                    .filename
+                    .as_bytes()
+                    .first()
+                    == Some(&b'/')
+        }
+    }
+
+    /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
     pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
-        let s = self.to_zstr(&v)?;
+        // The usual include, of a file the script cache holds: every class
+        // of an application comes this way.
+        if kind != IncludeKind::Eval && self.url_openers_only && self.plain_file_runs() {
+            if let (Some(hook), Some(s)) =
+                (QUICK_INCLUDE_HOOK.with(std::cell::Cell::get), v.as_str())
+            {
+                let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
+                match hook(self, s, once) {
+                    QuickInclude::No => {}
+                    QuickInclude::Included => {
+                        self.include_result(dst, Value::Bool(true));
+                        return Ok(false);
+                    }
+                    QuickInclude::Unit(unit) => {
+                        self.declare_hoisted(&unit)?;
+                        // (The hook cleared the unit, which notes that it
+                        // ran in this request: `main_code_to_run`.)
+                        let code = &unit.main.code;
+                        if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
+                            self.zend_include_ctx = None;
+                            self.zend_include_code = Some(code.clone());
+                        } else {
+                            let name = Some(include_name(kind));
+                            self.push_include_frame(&unit, FrameKind::Include, dst, name);
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        self.op_include_full(kind, &v, dst)
+    }
+
+    /// [`Vm::op_include`] with every case.
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)]
+    fn op_include_full(&mut self, kind: IncludeKind, v: &Value, dst: u32) -> VmResult<bool> {
+        let s = self.to_zstr(v)?;
         if kind == IncludeKind::Eval {
             let (file, line) = self.current_location();
-            let fname = ZStr::from(format!(
+            let fname = ZStr::from_message(&format!(
                 "{}({}) : eval()'d code",
                 file.to_string_lossy(),
                 line
             ));
+            if let Some(unit) = self.kept_eval(s.as_bytes(), &fname) {
+                self.declare_hoisted(&unit)?;
+                self.push_include_frame(&unit, FrameKind::Eval, dst, None);
+                return Ok(true);
+            }
             let src: Rc<[u8]> = Rc::from(s.as_bytes());
+            let usage = php_memlimit::usage();
             let unit = match self.compile_source(src.clone(), &fname, true, false)? {
-                CompileOutcome::Ok(u) => u,
+                CompileOutcome::Ok(u) => {
+                    let cost = php_memlimit::usage().saturating_sub(usage);
+                    if let Some(asked) = self.eval_asked.take() {
+                        self.keep_eval(&src, &fname, &u, asked, cost);
+                    }
+                    u
+                }
                 CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
                 CompileOutcome::Fatal => return Err(Throw::Fatal),
             };
@@ -3103,19 +3358,17 @@ impl Vm {
             self.push_include_frame(&unit, FrameKind::Eval, dst, None);
             return Ok(true);
         }
-        let kind_name = match kind {
-            IncludeKind::Include => "include",
-            IncludeKind::IncludeOnce => "include_once",
-            IncludeKind::Require => "require",
-            IncludeKind::RequireOnce => "require_once",
-            IncludeKind::Eval => "eval",
-        };
+        let kind_name = include_name(kind);
         let name = s.as_bytes();
+        // (`contains` reads words, `position` bytes: ~400 instructions for
+        // the path of a class file.)
         if name.contains(&0) {
-            return Err(self.make_throw(
-                "ValueError",
-                &format!("{kind_name}(): Argument #1 ($filename) must not contain any null bytes"),
-            ));
+            // `zend_str_has_nul_byte`: not opened, and named as a C string.
+            let shown = name.split(|&b| b == 0).next().unwrap_or_default();
+            return self.include_failed(kind, kind_name, &ZStr::from(shown), dst);
+        }
+        if name.is_empty() && matches!(kind, IncludeKind::Include | IncludeKind::Require) {
+            return Err(self.make_throw("ValueError", "Path must not be empty"));
         }
         // Extension opener (stream wrappers, include_path entries such as
         // `phar://`): `php_stream_open_for_zend_ex`.
@@ -3200,15 +3453,11 @@ impl Vm {
                     }
                 }
             }
-            if name.is_empty() {
-                self.warning(&format!("{kind_name}(): Filename cannot be empty"))?;
-            } else {
-                self.include_warning(
-                    kind_name,
-                    name,
-                    "Failed to open stream: No such file or directory",
-                )?;
-            }
+            self.include_warning(
+                kind_name,
+                name,
+                "Failed to open stream: No such file or directory",
+            )?;
             return self.include_failed(kind, kind_name, &s, dst);
         };
         use std::os::unix::ffi::OsStrExt;
@@ -3419,7 +3668,7 @@ impl Vm {
         let ip = self
             .ini
             .get("include_path")
-            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .map(|v| php_runtime::message::text(v).into_owned())
             .unwrap_or_default();
         // `php_message_handler_for_zend`: ZMSG_FAILED_REQUIRE_FOPEN throws.
         if matches!(kind, IncludeKind::Require | IncludeKind::RequireOnce) {
@@ -3454,11 +3703,22 @@ impl Vm {
     ) {
         // An include a function on C's ops makes: its symbol table, `$this`
         // and scopes; its value is the run's (`Vm::execute`).
-        if let Some(ctx) = self.zend_include_ctx.take() {
-            let mut f = Frame::new(unit.main_code_to_run(), kind);
-            *f.this_mut() = ctx.this;
-            *f.scope_mut() = ctx.scope;
-            *f.called_mut() = ctx.called;
+        if let Some(ex) = self.zend_include_ctx.take() {
+            let code = unit.main_code_to_run();
+            // On C's ops already: it runs in a frame of theirs
+            // (`Vm::zend_include_in_function`), none is made here.
+            if code.zend.get().is_some() {
+                self.zend_include_code = Some(code);
+                return;
+            }
+            let mut f = Frame::new(code, kind);
+            // SAFETY: the frame `Vm::zend_include_in_function` is running
+            // the include for, which clears the field before it returns.
+            unsafe {
+                *f.this_mut() = crate::zend_execute::frame_this(ex).cloned();
+                *f.scope_mut() = crate::zend_execute::frame_scope(self, ex);
+                *f.called_mut() = crate::zend_execute::frame_called(self, ex);
+            }
             f.set_ret(RetTarget::Discard);
             *f.builtin_name_mut() = kind_name.map(ZStr::from);
             self.frames.push(f);
@@ -3598,19 +3858,12 @@ impl Vm {
         // frame, suspended in this op.
         unsafe {
             let t = crate::zend_execute::function_symbol_table(ex);
-            let this = crate::zend_execute::frame_this(ex).cloned();
-            let scope = crate::zend_execute::frame_scope(self, ex);
-            let called = crate::zend_execute::frame_called(self, ex);
             // (The function's frame stays attached to the table while the
             // file runs: the file's frame takes over the variables they
             // share, and the function's is attached again after it, as
             // `zend_leave_helper` does; a variable new to the table goes
             // after the function's, which keep their places.)
-            self.zend_include_ctx = Some(crate::zend_execute::ZendIncludeCtx {
-                this,
-                scope,
-                called,
-            });
+            self.zend_include_ctx = Some(ex);
             let r = (|| {
                 let was = std::mem::replace(&mut self.zend_including, true);
                 let opened = self.op_include(kind, v, 0);
@@ -3621,6 +3874,14 @@ impl Vm {
                 if !opened? {
                     self.zend_include_src = None;
                     return Ok(None);
+                }
+                // (The code, which holds the op array, kept while it runs.)
+                if let Some(code) = self.zend_include_code.take() {
+                    self.zend_include_src = None;
+                    self.zend_include_parse = None;
+                    if let Some(oa) = code.zend.get() {
+                        return crate::zend_execute::run_code_in_table(self, oa, t).map(Some);
+                    }
                 }
                 if let Some((oa, _unit)) = self.zend_include_op_array() {
                     // (The unit's code, which holds the op array, kept while
@@ -3662,6 +3923,8 @@ impl Vm {
     /// (`nested`) for [`Vm::execute_script_as_include`]: how far it got.
     fn run_file(&mut self, path: &str, nested: bool) -> FileRun {
         use std::os::unix::ffi::OsStrExt;
+        let path = php_runtime::message::bytes(path);
+        let path = std::ffi::OsStr::from_bytes(&path);
         let src = match std::fs::read(path) {
             Ok(s) => s,
             Err(_) => return FileRun::Done,
@@ -4026,6 +4289,16 @@ fn opened_path(path: &std::path::Path) -> std::path::PathBuf {
 /// `zend_include_or_eval` / `zend_eval_stringl` destroys after executing an
 /// included file or `eval()`'d string; keeping every such unit made each
 /// `eval()` call retain its op array for the rest of the request.
+fn include_name(kind: IncludeKind) -> &'static str {
+    match kind {
+        IncludeKind::Include => "include",
+        IncludeKind::IncludeOnce => "include_once",
+        IncludeKind::Require => "require",
+        IncludeKind::RequireOnce => "require_once",
+        IncludeKind::Eval => "eval",
+    }
+}
+
 fn declares_anything(unit: &CompiledUnit) -> bool {
     !unit.hoisted_functions.is_empty()
         || !unit.hoisted_classes.is_empty()
@@ -4083,21 +4356,6 @@ impl DeclSet {
     }
 }
 
-/// Whether the class table has `name` (any case), lower-casing it on the
-/// stack: the hoisted-class loop asks for every class of a unit, at least
-/// twice, and a fresh lower-case string per question cost an allocation.
-fn class_declared<V>(classes: &crate::class::NameMap<V>, name: &[u8]) -> bool {
-    let mut buf = [0u8; 64];
-    match buf.get_mut(..name.len()) {
-        Some(lc) => {
-            lc.copy_from_slice(name);
-            lc.make_ascii_lowercase();
-            classes.contains_key(&*lc)
-        }
-        None => classes.contains_key(name.to_ascii_lowercase().as_slice()),
-    }
-}
-
 impl CompiledUnit {
     /// The main code, for a frame about to run it: the unit has run in
     /// this request from here on (see [`CompiledUnit::clear_runtime_caches`]).
@@ -4130,41 +4388,128 @@ impl CompiledUnit {
     /// next request's clear empties what it filled.
     pub fn clear_runtime_caches(&self) {
         let keep = !self.note_seen();
-        clear_function(&self.main, keep);
+        let lens = (
+            self.decls.functions.borrow().len(),
+            self.decls.classes.borrow().len(),
+            self.decls.const_attributes.borrow().len(),
+        );
+        let mut list = self.clear_list.borrow_mut();
+        if list.entries.is_empty() || list.lens != lens {
+            list.entries.clear();
+            list.lens = lens;
+            self.collect_codes(&mut list.entries);
+        }
+        for e in &list.entries {
+            e.clear(keep);
+        }
+    }
+
+    /// Every code of the unit, in the order the clear visits them: the
+    /// main code, the functions, then each class's constants, properties
+    /// (defaults, attributes, hooks), methods and enum cases, then the
+    /// attributes of `const` statements.
+    fn collect_codes(&self, out: &mut Vec<ClearEntry>) {
+        function_codes(&self.main, out);
         for f in self.decls.functions.borrow().iter() {
-            clear_function(f, keep);
+            function_codes(f, out);
         }
         for c in self.decls.classes.borrow().iter() {
-            clear_attributes(&c.attributes, keep);
+            attribute_codes(&c.attributes, out);
             for k in &c.consts {
-                clear_expr(&k.value, keep);
-                clear_attributes(&k.attributes, keep);
+                expr_code(&k.value, out);
+                attribute_codes(&k.attributes, out);
             }
             for p in &c.props {
                 if let Some(e) = &p.default {
-                    clear_expr(e, keep);
+                    expr_code(e, out);
                 }
-                clear_attributes(&p.attributes, keep);
+                attribute_codes(&p.attributes, out);
                 if let Some(h) = &p.hooks {
                     for f in [&h.get, &h.set].into_iter().flatten() {
-                        clear_function(f, keep);
+                        function_codes(f, out);
                     }
                 }
             }
             for m in &c.methods {
-                clear_function(&m.func, keep);
+                function_codes(&m.func, out);
             }
             for (_, e, _) in &c.cases {
                 if let Some(e) = e {
-                    clear_expr(e, keep);
+                    expr_code(e, out);
                 }
             }
             for a in &c.case_attributes {
-                clear_attributes(a, keep);
+                attribute_codes(a, out);
             }
         }
         for a in self.decls.const_attributes.borrow().iter() {
-            clear_attributes(a, keep);
+            attribute_codes(a, out);
+        }
+    }
+}
+
+/// The codes of a unit [`CompiledUnit::clear_runtime_caches`] visits, and
+/// the lengths of the unit's declaration lists they were collected from.
+/// Walking the declarations themselves cost ~75 instructions a function on
+/// every include of a cached file (most of them never ran); the list costs
+/// a few.
+#[derive(Debug, Default)]
+pub(crate) struct ClearList {
+    lens: (usize, usize, usize),
+    entries: Vec<ClearEntry>,
+}
+
+/// One code to clear, with the function whose static variables go with it.
+#[derive(Debug)]
+struct ClearEntry {
+    code: Rc<crate::opcode::Code>,
+    func: Option<Rc<crate::func::UserFunction>>,
+}
+
+impl ClearEntry {
+    fn clear(&self, keep: bool) {
+        // Static variables are set only while the function runs (or through
+        // `Code::mark_used`): without a run since the last clear they are
+        // empty, and borrowing them would write to the function's page.
+        if !self.code.was_used() {
+            return;
+        }
+        if let Some(f) = &self.func {
+            f.statics.borrow_mut().clear();
+        }
+        self.code.clear_mark(keep);
+    }
+}
+
+/// [`CompiledUnit::collect_codes`] of a function: its code, its parameters'
+/// defaults and attributes and its own.
+fn function_codes(f: &Rc<crate::func::UserFunction>, out: &mut Vec<ClearEntry>) {
+    out.push(ClearEntry {
+        code: Rc::clone(&f.code),
+        func: Some(Rc::clone(f)),
+    });
+    for p in &f.params {
+        if let Some(e) = &p.default_expr {
+            expr_code(e, out);
+        }
+        attribute_codes(&p.attributes, out);
+    }
+    attribute_codes(&f.attributes, out);
+}
+
+fn expr_code(e: &crate::class::ConstExpr, out: &mut Vec<ClearEntry>) {
+    if let crate::class::ConstExpr::Code(code) = e {
+        out.push(ClearEntry {
+            code: Rc::clone(code),
+            func: None,
+        });
+    }
+}
+
+fn attribute_codes(attrs: &[crate::class::AttributeInfo], out: &mut Vec<ClearEntry>) {
+    for a in attrs {
+        for (_, e) in &a.args {
+            expr_code(e, out);
         }
     }
 }
@@ -4389,20 +4734,6 @@ mod tests {
             "a: C3,C4\nb: P1,Q1,R1,InnerA\nc: First,Poly,Nested,Second,Third\n\
              d: D1,D2,D3,E1,D4,D5\n"
         );
-    }
-
-    #[test]
-    fn class_declared_ignores_case_at_any_length() {
-        let mut classes: crate::class::NameMap<()> = crate::class::NameMap::default();
-        let long = "a".repeat(100);
-        for name in ["foo", long.as_str()] {
-            classes.insert(php_runtime::ZStr::from(name), ());
-        }
-        assert!(super::class_declared(&classes, b"FOO"));
-        assert!(super::class_declared(&classes, b"foo"));
-        assert!(super::class_declared(&classes, "A".repeat(100).as_bytes()));
-        assert!(!super::class_declared(&classes, b"bar"));
-        assert!(!super::class_declared(&classes, "A".repeat(99).as_bytes()));
     }
 
     #[test]

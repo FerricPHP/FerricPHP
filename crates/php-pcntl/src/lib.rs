@@ -1021,7 +1021,7 @@ impl<C> Pcntl<C> {
                 CpuArg::Str(s) => handle_numeric(s).ok_or_else(|| {
                     value_error(format!(
                         "Argument #2 ($cpu_ids) cpu id invalid value ({})",
-                        String::from_utf8_lossy(s)
+                        php_runtime::message::text(s)
                     ))
                 })?,
                 CpuArg::Invalid(t) => {

@@ -90,7 +90,7 @@ pub(crate) fn emit(vm: &mut Vm, diags: &[Diagnostic]) -> VmResult<()> {
 /// an unknown encoding is rejected with "Illegal encoding ignored".
 fn validate_encoding(vm: &mut Vm, name: &str, value: &[u8]) -> VmResult<bool> {
     let mut cfg = php_exif::ExifConfig::default();
-    let value = String::from_utf8_lossy(value);
+    let value = php_runtime::message::text(value);
     match cfg.set(name, &value, &convert::MbConverter) {
         Ok(_) => Ok(true),
         Err(d) => {

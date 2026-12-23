@@ -334,7 +334,7 @@ fn constant_class(vm: &mut Vm, name: &[u8], silent: bool) -> VmResult<Option<Rc<
 fn const_accessible(vm: &Vm, c: &crate::class::ClassConst) -> bool {
     match c.flags & flags::VISIBILITY {
         flags::PUBLIC => true,
-        vis => match (vm.scope(), vm.find_class(c.class.as_bytes())) {
+        vis => match (vm.scope(), vm.find_class_named(&c.class)) {
             (Some(s), Some(d)) if vis == flags::PRIVATE => Rc::ptr_eq(&s, &d),
             (Some(s), Some(d)) => s.is_subclass_of(&d) || d.is_subclass_of(&s),
             _ => false,
@@ -377,15 +377,12 @@ fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         // Trait constants are only reachable through a using class; the
         // undefined/visibility errors come first.
-        if c.is_trait()
-            && c.find_const(cn.as_bytes())
-                .is_some_and(|k| const_accessible(vm, k))
-        {
+        if c.is_trait() && c.find_const(&cn).is_some_and(|k| const_accessible(vm, k)) {
             return Err(vm.make_throw(
                 "Error",
                 &format!(
                     "Cannot access trait constant {}::{} directly",
-                    String::from_utf8_lossy(cb.strip_prefix(b"\\").unwrap_or(cb)),
+                    php_runtime::message::text(cb.strip_prefix(b"\\").unwrap_or(cb)),
                     cn.to_string_lossy()
                 ),
             ));
@@ -482,7 +479,7 @@ fn class_arg(vm: &mut Vm, v: &Value, autoload: bool) -> VmResult<Option<Rc<Class
             if autoload {
                 vm.lookup_class(s)
             } else {
-                Ok(vm.find_class(s.as_bytes()))
+                Ok(vm.find_class_named(s))
             }
         }
         _ => Ok(None),
@@ -1095,7 +1092,7 @@ fn class_exists_kind(vm: &mut Vm, a: &Args, pred: fn(&Class) -> bool) -> VmResul
     let c = if autoload {
         vm.lookup_class(&name)?
     } else {
-        vm.find_class(name.as_bytes())
+        vm.find_class_named(&name)
     };
     Ok(Value::Bool(c.is_some_and(|c| pred(&c))))
 }
@@ -1355,7 +1352,7 @@ fn error_clear_last(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 fn ini_get(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n = s(a, 0);
-    let name = String::from_utf8_lossy(n.as_bytes());
+    let name = php_runtime::message::text(n.as_bytes());
     Ok(match vm.ini.get(&name) {
         Some(v) => ini_value_str(v),
         None => Value::Bool(false),
@@ -1385,7 +1382,7 @@ fn ini_value_str(v: &[u8]) -> Value {
 
 fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n_z = s(a, 0);
-    let n = String::from_utf8_lossy(n_z.as_bytes());
+    let n = php_runtime::message::text(n_z.as_bytes());
     let v = a.at(1);
     // `Z_PARAM_ZVAL(new_value)` + `Z_TYPE_P(new_value) > IS_STRING`.
     if v.ty_in(
@@ -1500,7 +1497,7 @@ fn debug_print_backtrace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let limit = usize::try_from(i(a, 1).max(0)).unwrap_or(0);
     let t = vm.backtrace(true, opts & 2 != 0, false, limit);
     let s = vm.trace_to_string(&t, false);
-    vm.echo(s.as_bytes());
+    vm.echo(&crate::errors::undiag(&s));
     Ok(Value::Null)
 }
 
@@ -2037,7 +2034,7 @@ fn is_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     if a.has(2) {
         let name = vm.callable_name(&v);
-        a.set_ref(2, sv(name));
+        a.set_ref(2, Value::Str(ZStr::from_message(&name)));
     }
     Ok(Value::Bool(r))
 }

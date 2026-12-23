@@ -328,7 +328,7 @@ fn mb_send_mail(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     } else {
                         vm.php_warning(&format!(
                             "Unsupported charset \"{}\" - will be regarded as ascii",
-                            String::from_utf8_lossy(charset.unwrap_or_default())
+                            php_runtime::message::text(charset.unwrap_or_default())
                         ))?;
                         encoding::get(EncodingNo::Ascii)
                     };
@@ -350,7 +350,7 @@ fn mb_send_mail(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             _ => {
                 vm.php_warning(&format!(
                     "Unsupported transfer encoding \"{}\" - will be regarded as 8bit",
-                    String::from_utf8_lossy(cte)
+                    php_runtime::message::text(cte)
                 ))?;
                 body_enc = encoding::get(EncodingNo::EightBit);
             }

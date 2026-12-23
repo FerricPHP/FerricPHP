@@ -49,6 +49,62 @@ const G_UNSET: u8 = 3;
 /// cloned that was already re-initialized (`IS_PROP_REINITABLE` cleared).
 const G_REINIT: u8 = 4;
 
+/// Whether a property's declaring class name and a class's name are the
+/// same class: one string (both cloned from the declaration, the common
+/// case: a private property read in its own class), else compared as
+/// class names are, without case.
+#[inline]
+pub(crate) fn same_class_name(a: &ZStr, b: &ZStr) -> bool {
+    // (Declared names are interned: mostly one string.)
+    ZStr::ptr_eq(a, b) || same_class_name_bytes(a, b)
+}
+
+/// [`same_class_name`] of two strings.
+fn same_class_name_bytes(a: &ZStr, b: &ZStr) -> bool {
+    // Mostly the very spelling (two copies of the declared name): the
+    // word-wise `zend_string_equals` before the byte-wise case fold.
+    // Names of different classes mostly share a namespace prefix and
+    // differ at the end, so the last byte is compared before the rest.
+    a == b
+        || (a.len() == b.len()
+            && a.as_bytes()
+                .last()
+                .zip(b.as_bytes().last())
+                .is_none_or(|(x, y)| x.eq_ignore_ascii_case(y))
+            && a.eq_ignore_ascii_case(b.as_bytes()))
+}
+
+/// Whether the evaluated `defaults` of `cls` are the declaration's own
+/// literals, as every request that is handed the class again would find
+/// them: nothing was computed for them, and nothing else is evaluated with
+/// them (a static property, a constant's expression).
+fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
+    use crate::class::ConstExpr;
+    let same = |v: &Value, lit: &Value| match (v.as_str(), v.as_array()) {
+        (Some(s), _) => lit.as_str().is_some_and(|l| ZStr::ptr_eq(s, l)),
+        (_, Some(a)) => lit.as_array().is_some_and(|l| ZArray::ptr_eq(a, l)),
+        _ => false,
+    };
+    cls.flags & cflags::INTERNAL == 0
+        && cls.static_props.is_empty()
+        && cls
+            .consts
+            .iter()
+            .all(|k| !k.is_case && matches!(k.expr, ConstExpr::Value(_)))
+        && cls.props.len() == defaults.len()
+        && cls
+            .props
+            .iter()
+            .zip(defaults)
+            .all(|(p, v)| match &p.default {
+                None => true,
+                // (A refcounted value is the literal itself, held by the
+                // declaration, not a copy made in this request.)
+                Some(ConstExpr::Value(lit)) => !v.is_refcounted() || same(v, lit),
+                Some(ConstExpr::Code(_)) => false,
+            })
+}
+
 impl Vm {
     /// Whether an object is an instance of the (lower-case) class name.
     pub(crate) fn instance_of(&self, o: &Obj, lc: &[u8]) -> bool {
@@ -58,7 +114,12 @@ impl Vm {
     fn class_by_name(&self, name: &ZStr) -> Option<Rc<Class>> {
         // (Lower-cased on the stack: a protected property's access check
         // looks its declaring class up on every miss of the cache.)
-        crate::classlink::with_lc(name.as_bytes(), |lc| self.classes.get(lc).cloned())
+        if let Some(c) = self.classes.known(name) {
+            return Some(c.clone());
+        }
+        let c = crate::classlink::with_lc(name.as_bytes(), |lc| self.classes.get(lc).cloned())?;
+        self.classes.remember(name, &c);
+        Some(c)
     }
 
     /// Borrowed property visibility lookup (`zend_get_property_info` order):
@@ -77,7 +138,7 @@ impl Vm {
                     if let Some(pi) = s.prop_map.get(name) {
                         if pi.visibility() == flags::PRIVATE
                             && pi.flags & flags::STATIC == 0
-                            && pi.class.eq_ignore_ascii_case(s.name.as_bytes())
+                            && same_class_name(&pi.class, &s.name)
                             && cls.is_subclass_of(s)
                         {
                             return PropLookupRef::Found(pi);
@@ -94,8 +155,13 @@ impl Vm {
         }
         match pi.visibility() {
             flags::PUBLIC => PropLookupRef::Found(pi),
+            // From the object's own class: its declaration's root is an
+            // ancestor of the class or the class itself.
+            flags::PROTECTED if scope.is_some_and(|s| std::ptr::eq(s, cls)) => {
+                PropLookupRef::Found(pi)
+            }
             flags::PRIVATE => {
-                if scope.is_some_and(|s| pi.class.eq_ignore_ascii_case(s.name.as_bytes())) {
+                if scope.is_some_and(|s| same_class_name(&pi.class, &s.name)) {
                     PropLookupRef::Found(pi)
                 } else {
                     PropLookupRef::Inaccessible(pi)
@@ -103,9 +169,15 @@ impl Vm {
             }
             _ => {
                 // `is_protected_compatible_scope(prototype->ce, scope)`.
-                let ok = scope.is_some_and(|s| match self.prop_proto_class(pi) {
-                    Some(root) => s.is_subclass_of(&root) || root.is_subclass_of(s),
-                    None => true,
+                let ok = scope.is_some_and(|s| {
+                    let by_name;
+                    let root = if let Some(r) = prop_proto_in(cls, pi) {
+                        Some(r)
+                    } else {
+                        by_name = self.prop_proto_class(pi);
+                        by_name.as_deref()
+                    };
+                    root.is_none_or(|root| s.is_subclass_of(root) || root.is_subclass_of(s))
                 });
                 if ok {
                     PropLookupRef::Found(pi)
@@ -448,6 +520,43 @@ impl Vm {
         }
     }
 
+    /// `zend_std_has_property` of an object without handlers of its own,
+    /// for a public or dynamic property (one lookup in the class, then one
+    /// in the object's table): the answer of `isset()`, or of `empty()`.
+    /// `None`, for the general path, when the answer may take a scope, a
+    /// hook, `__isset()`, a reference or a conversion that runs code.
+    pub(crate) fn has_plain_property(data: &ObjectData, name: &ZStr, empty: bool) -> Option<bool> {
+        let answer = |v: &Value| {
+            Some(match v.kind() {
+                Kind::Undef | Kind::Reference(_) => return None,
+                Kind::Null => empty,
+                _ if !empty => true,
+                Kind::Bool(b) => !*b,
+                Kind::Int(i) => *i == 0,
+                Kind::Float(f) if !f.is_nan() => *f == 0.0,
+                Kind::Str(s) => s.is_empty() || s.as_bytes() == b"0",
+                Kind::Array(a) => a.is_empty(),
+                _ => return None,
+            })
+        };
+        let cls = &data.class;
+        if cls.flags & cflags::HAS_ANCESTOR_PRIVATE != 0 || cls.hooks.is_some() || !data.not_lazy()
+        {
+            return None;
+        }
+        if let Some(pi) = cls.prop_map.get(name) {
+            if pi.flags != flags::PUBLIC || pi.hooks.is_some() {
+                return None;
+            }
+            return answer(data.slots.borrow().get(pi.slot as usize)?);
+        }
+        let table = data.dynamic.borrow();
+        match table.as_ref().and_then(|t| t.get_str(name)) {
+            Some(v) => answer(v),
+            None => cls.magic.isset.is_none().then_some(empty),
+        }
+    }
+
     /// `$o->name .= $rhs` (a string or an int) on an existing dynamic
     /// property holding a string: `zend_std_get_property_ptr_ptr` returns
     /// its slot in `zobj->properties` (the table separated while shared),
@@ -782,7 +891,7 @@ impl Vm {
                 if std::ptr::eq(s, cls) || !cls.is_subclass_of(s) {
                     return None;
                 }
-                s.find_static(name.as_bytes())
+                s.find_static(&name)
                     .filter(|p| {
                         p.flags & flags::PRIVATE != 0
                             && p.class.eq_ignore_ascii_case(s.name.as_bytes())
@@ -792,10 +901,9 @@ impl Vm {
         } else {
             None
         };
-        let Some((sflags, sclass)) = parent_private.or_else(|| {
-            cls.find_static(name.as_bytes())
-                .map(|p| (p.flags, p.class.clone()))
-        }) else {
+        let Some((sflags, sclass)) =
+            parent_private.or_else(|| cls.find_static(&name).map(|p| (p.flags, p.class.clone())))
+        else {
             return Ok(false);
         };
         let in_scope = scope
@@ -960,7 +1068,7 @@ impl Vm {
         cell: &Rc<std::cell::RefCell<Value>>,
         sw: StaticWrite,
     ) -> VmResult<bool> {
-        let Some(sp) = cls.find_static(name.as_bytes()) else {
+        let Some(sp) = cls.find_static(&name) else {
             return Ok(false);
         };
         if sp.flags & flags::SET_MASK == 0 || self.static_has_set_access(sp) {
@@ -1004,7 +1112,7 @@ impl Vm {
             return true;
         }
         if sp.flags & flags::SET_PROTECTED != 0 {
-            if let Some(d) = self.find_class(sp.class.as_bytes()) {
+            if let Some(d) = self.find_class_named(&sp.class) {
                 return s.is_subclass_of(&d) || d.is_subclass_of(&s);
             }
         }
@@ -1105,8 +1213,23 @@ impl Vm {
         let Some(ty) = &pi.ty else {
             return Ok(v);
         };
-        let decl = self.class_by_name(&pi.class);
-        let called = o.map(|o| object::class_of(o).clone());
+        // The declaring class only for `self`/`parent`/`static` in the type
+        // (a lookup by name, ~280 instructions, on every typed write of an
+        // object; the error message names `pi.class` itself).
+        let refs = ty.class_refs();
+        let (decl, called) = if refs
+            .classes
+            .iter()
+            .chain(refs.intersections.iter().flatten())
+            .any(|c| !matches!(c, crate::types::ClassRef::Named(_)))
+        {
+            (
+                self.class_by_name(&pi.class),
+                o.map(|o| object::class_of(o).clone()),
+            )
+        } else {
+            (None, None)
+        };
         let ctx = TypeCtx {
             scope: decl.as_ref(),
             called: called.as_ref(),
@@ -1317,6 +1440,50 @@ impl Vm {
         )
     }
 
+    /// The first step of [`Vm::write_property_ex`]: `$o->name = v` stored
+    /// straight into a plain declared slot ([`Vm::plain_property_slot`]),
+    /// the result (a copy of `v`) when `need_result`; `Err(v)` when the
+    /// property needs the full write. Inlined into the `ASSIGN_OBJ`
+    /// handler, whose hot path it is.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn write_plain_property(
+        o: &Obj,
+        name: &ZStr,
+        v: Value,
+        need_result: bool,
+    ) -> Result<Option<Value>, Value> {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
+            return Err(v);
+        }
+        let data = object::data(o);
+        let Some(slot) = Self::plain_property_slot(data, name, true, None) else {
+            return Err(v);
+        };
+        let mut slots = data.slots.borrow_mut();
+        let Some(cell) = slots.get_mut(slot) else {
+            return Err(v);
+        };
+        let ret = if need_result { Some(v.clone()) } else { None };
+        let mut old = None;
+        match cell.as_opt_mut() {
+            Some(cur) => {
+                if cur.is_plain() && v.is_plain() {
+                    *cur = v;
+                } else {
+                    old = Some(std::mem::replace(cur, v));
+                }
+            }
+            None => {
+                *cell = v;
+            }
+        }
+        drop(slots);
+        drop(old);
+        data.set_slot_unset(slot, false);
+        Ok(ret)
+    }
+
     /// [`Vm::write_property`]; `caller_temps` counts the handles to `o`
     /// the caller holds only as temporaries; when `!need_result` the assigned
     /// value is moved directly into storage with no extra clone/drop.
@@ -1329,32 +1496,10 @@ impl Vm {
         caller_temps: usize,
         need_result: bool,
     ) -> VmResult<Option<Value>> {
-        if !v.ty_in(php_runtime::tymask::REFERENCE) {
-            let data = object::data(o);
-            if let Some(slot) = Self::plain_property_slot(data, name, true, None) {
-                let mut slots = data.slots.borrow_mut();
-                if let Some(cell) = slots.get_mut(slot) {
-                    let ret = if need_result { Some(v.clone()) } else { None };
-                    let mut old = None;
-                    match cell.as_opt_mut() {
-                        Some(cur) => {
-                            if cur.is_plain() && v.is_plain() {
-                                *cur = v;
-                            } else {
-                                old = Some(std::mem::replace(cur, v));
-                            }
-                        }
-                        None => {
-                            *cell = v;
-                        }
-                    }
-                    drop(slots);
-                    drop(old);
-                    data.set_slot_unset(slot, false);
-                    return Ok(ret);
-                }
-            }
-        }
+        let v = match Self::write_plain_property(o, name, v, need_result) {
+            Ok(ret) => return Ok(ret),
+            Err(v) => v,
+        };
         // The lazy-object init runs only for objects that can be lazy:
         // with the LAZY flag clear the state is stably `None` (every
         // writer brackets its change with the flag), so
@@ -1580,7 +1725,10 @@ impl Vm {
                         return Ok(need_result.then_some(r));
                     }
                     let temps = caller_temps + usize::from(caller_temps > 0 && !fast);
-                    self.check_dynamic_creation(o, name, temps)?;
+                    if let Some(t) = self.check_dynamic_creation(o, name, temps)? {
+                        self.add_dynamic_after_throw(o, key, v);
+                        return Err(t);
+                    }
                 }
                 if let Some(r) = crate::typed_refs::dynamic_typed_ref(o, &key) {
                     let res = self.assign_ref(&r, v)?;
@@ -1608,13 +1756,16 @@ impl Vm {
     /// the object (`GC_ADDREF`); when the error handler released the last
     /// real one, the property cannot be created ("Cannot create dynamic
     /// property"). `temps` counts the handles to `o` this call chain holds
-    /// only as temporaries (0 skips that check: unknown).
+    /// only as temporaries (0 skips that check: unknown). An exception the
+    /// handler throws does not stop the creation: it is `Ok(Some(_))`, the
+    /// caller's to return once the property is there
+    /// ([`Vm::add_dynamic_after_throw`]).
     pub(crate) fn check_dynamic_creation(
         &mut self,
         o: &Obj,
         name: &ZStr,
         temps: usize,
-    ) -> VmResult<()> {
+    ) -> VmResult<Option<crate::Throw>> {
         let cls = object::class_of(o).clone();
         if cls.flags & cflags::READONLY != 0 {
             std::hint::cold_path();
@@ -1640,13 +1791,19 @@ impl Vm {
         }
         if cls.flags & cflags::ALLOW_DYNAMIC == 0 {
             let rc_before = o.refcount();
-            self.deprecated(&format!(
+            let r = self.deprecated(&format!(
                 "Creation of dynamic property {}::${} is deprecated",
                 crate::errors::diag(cls.name.as_bytes()),
                 crate::errors::diag(name.as_bytes())
-            ))?;
+            ));
             let rc_after = o.refcount();
-            if temps > 0 && rc_after < rc_before && (rc_after as usize) <= temps {
+            let released = temps > 0 && rc_after < rc_before && (rc_after as usize) <= temps;
+            match r {
+                Ok(()) => {}
+                Err(t @ crate::Throw::Exception(_)) if !released => return Ok(Some(t)),
+                Err(t) => return Err(t),
+            }
+            if released {
                 std::hint::cold_path();
                 return Err(self.make_throw(
                     "Error",
@@ -1658,7 +1815,20 @@ impl Vm {
                 ));
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The new dynamic property `key` when the error handler threw at its
+    /// deprecation: added all the same (`zend_hash_add_new` after
+    /// `zend_deprecated_dynamic_property`), unless the handler did.
+    pub(crate) fn add_dynamic_after_throw(&mut self, o: &Obj, key: ArrayKey, v: Value) {
+        let mut dynp = object::data(o).dynamic.borrow_mut();
+        let t = dynp
+            .get_or_insert_with(php_runtime::ZArray::init)
+            .make_mut();
+        if !t.contains_key(&key) {
+            t.insert(key, v);
+        }
     }
 
     /// `zend_std_get_property_ptr_ptr` with `BP_VAR_RW` on a missing
@@ -1680,7 +1850,7 @@ impl Vm {
         if cls.hooks.is_some()
             || cls.prop_map.contains_key(name)
             || name.as_bytes().first() == Some(&0)
-            || cls.find_static(name.as_bytes()).is_some()
+            || cls.find_static(&name).is_some()
             || self.has_magic(o, name, G_GET)
             || !object::data(o).not_lazy()
         {
@@ -1702,7 +1872,9 @@ impl Vm {
         if exists {
             return Ok(None);
         }
-        self.check_dynamic_creation(o, name, temps)?;
+        if let Some(t) = self.check_dynamic_creation(o, name, temps)? {
+            return Err(t);
+        }
         self.undefined_property_warning(o, name)?;
         let d = object::data(o);
         let mut dynp = d.dynamic.borrow_mut();
@@ -1902,7 +2074,10 @@ impl Vm {
                     }
                     // The caller's temporaries and `lazy_target`.
                     let temps = caller_temps + usize::from(caller_temps > 0);
-                    self.check_dynamic_creation(o, name, temps)?;
+                    if let Some(t) = self.check_dynamic_creation(o, name, temps)? {
+                        self.add_dynamic_after_throw(o, key, Value::Null);
+                        return Err(t);
+                    }
                     if rw {
                         // `BP_VAR_RW` (`$o->a[0] .= v`); the walk then adds
                         // the property as null unless the handler set it.
@@ -2083,7 +2258,26 @@ impl Vm {
             drop(old);
             return Ok(r);
         }
-        match self.property_container(o, name, false, 0)? {
+        let container = match self.property_container(o, name, false, 0) {
+            Ok(c) => c,
+            Err(t) => {
+                // The new property's deprecation threw, the property is
+                // there as null: bound all the same (an existing dynamic
+                // property gives no error).
+                std::hint::cold_path();
+                let mut dynp = object::data(o).dynamic.borrow_mut();
+                if let Some(v) = dynp
+                    .as_mut()
+                    .and_then(|d| d.make_mut().get_mut(&ArrayKey::Str(name.clone())))
+                {
+                    if v.is_null() {
+                        v.set(r);
+                    }
+                }
+                return Err(t);
+            }
+        };
+        match container {
             PropContainer::Declared(idx) => {
                 self.bind_slot_ref(o, idx, &r)?;
                 let d = object::data(o);
@@ -2395,8 +2589,11 @@ impl Vm {
                         // `zend_std_get_property_ptr_ptr` (BP_VAR_UNSET)
                         // adds the missing dynamic property as null
                         // (bug78644).
-                        self.check_dynamic_creation(o, name, 0)?;
+                        let threw = self.check_dynamic_creation(o, name, 0)?;
                         self.write_dynamic_prop(o, name.clone(), Value::Null);
+                        if let Some(t) = threw {
+                            return Err(t);
+                        }
                         Ok(Some(Value::Null))
                     }
                 }
@@ -2602,8 +2799,10 @@ impl Vm {
         // class: the cached copy is not request memory the first `new`
         // allocates (cloning the values only shares them).
         let saved = php_memlimit::persistent(|| out.clone());
+        let last = defaults_last(cls, &saved);
         *cls.defaults.borrow_mut() = Some(saved);
         cls.sync_defaults_raw();
+        cls.defaults_last.set(last);
         Ok(out)
     }
 
@@ -3240,7 +3439,7 @@ impl Vm {
             };
             let s = crate::builtins::sig::parse_sig_borrowed(sig);
             let b = crate::func::Builtin::new(
-                ZStr::from(format!("${prop}::{}", if set { "set" } else { "get" })),
+                ZStr::from_message(&format!("${prop}::{}", if set { "set" } else { "get" })),
                 crate::func::Signature {
                     params: s.params,
                     defaults: s.defaults,
@@ -3265,4 +3464,28 @@ impl Vm {
         };
         Ok(call)
     }
+}
+
+/// [`Vm::prop_proto_class`] of a property `cls` has: its declaring class
+/// is `cls` or one of its parents, found along the chain by name (the
+/// lookup in the class table cost ~250 instructions on each access to a
+/// protected property from outside its class), then the topmost
+/// non-private declaration above it. `None` when the chain does not hold
+/// the declaring class.
+fn prop_proto_in<'c>(cls: &'c Class, pi: &PropInfo) -> Option<&'c Class> {
+    let mut c = cls;
+    while !same_class_name(&c.name, &pi.class) {
+        c = c.parent.as_deref()?;
+    }
+    while let Some(p) = c.parent.as_deref() {
+        if p.prop_map
+            .get(&pi.name)
+            .is_some_and(|x| x.visibility() != flags::PRIVATE && x.flags & flags::STATIC == 0)
+        {
+            c = p;
+        } else {
+            break;
+        }
+    }
+    Some(c)
 }

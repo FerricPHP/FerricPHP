@@ -275,7 +275,7 @@ impl Vm {
                             } else {
                                 self.lookup_class_or_error(&cn)?
                             };
-                            let mut c = self.method_call_on(&o, &cls, &mn)?;
+                            let mut c = self.method_call_on(&o, &cls, &mn, None)?;
                             c.called = Some(object::class_of(&o).clone());
                             return Ok(c);
                         }
@@ -350,7 +350,7 @@ impl Vm {
         }
         if name.eq_ignore_ascii_case(b"__invoke") {
             if let Some(mut call) = self.closure_user_call(o) {
-                call.set_magic_name(Some(ZStr::from("__invoke")));
+                call.set_invoked(o);
                 return Ok(call);
             }
         }
@@ -359,16 +359,28 @@ impl Vm {
         if let Some(m) = self.call_bufs.methods.get(&cls, scope.as_ref(), name) {
             return Ok(self.pending_for_method(&m, Some(o.clone()), cls));
         }
-        self.method_call_on(o, &cls, name)
+        self.method_call_on(o, &cls, name, None)
     }
 
-    fn method_call_on(&mut self, o: &Obj, cls: &Rc<Class>, name: &ZStr) -> VmResult<PendingCall> {
+    /// [`Vm::method_call`] past its hook, `__invoke` and cache checks: the
+    /// method `zend_std_get_method` finds for `name` on `o` (of class
+    /// `cls`) called from the current scope. `known_lc` is the name in
+    /// lower case when the caller has it (a call site's second literal).
+    pub(crate) fn method_call_on(
+        &mut self,
+        o: &Obj,
+        cls: &Rc<Class>,
+        name: &ZStr,
+        known_lc: Option<&ZStr>,
+    ) -> VmResult<PendingCall> {
         let scope = self.scope();
         // The name lower-cased on the stack (the method tables' keys): a
         // call `__call()` answers is never cached, so this runs on each one.
         let mut buf = [0u8; 64];
         let long;
-        let lc: &[u8] = if !name.as_bytes().iter().any(u8::is_ascii_uppercase) {
+        let lc: &[u8] = if let Some(lc) = known_lc {
+            lc.as_bytes()
+        } else if !name.as_bytes().iter().any(u8::is_ascii_uppercase) {
             name.as_bytes()
         } else if let Some(dst) = buf.get_mut(..name.len()) {
             for (d, s) in dst.iter_mut().zip(name.as_bytes()) {
@@ -382,8 +394,14 @@ impl Vm {
         // Only a lookup for the object's own class is cached: the private
         // method rule below depends on it.
         let cacheable = Rc::ptr_eq(cls, object::class_of(o));
-        // A private method of the calling scope takes precedence.
-        if let Some(s) = &scope {
+        let found = cls.methods.get(lc);
+        // A private method of the calling scope takes precedence. When the
+        // class's own entry is declared in that scope, the scope's entry
+        // is that method, so it is not looked up again.
+        if let Some(s) = scope
+            .as_ref()
+            .filter(|s| !found.is_some_and(|m| m.is_scope(s)))
+        {
             if let Some(m) = s.methods.get(lc) {
                 if m.visibility() == flags::PRIVATE
                     && Rc::ptr_eq(&m.scope(), s)
@@ -400,7 +418,7 @@ impl Vm {
                 }
             }
         }
-        if let Some(m) = cls.methods.get(lc).cloned() {
+        if let Some(m) = found.cloned() {
             if self.can_access_method(&m, scope.as_ref()) {
                 if cacheable {
                     self.call_bufs.methods.insert(cls, scope.as_ref(), name, &m);
@@ -431,8 +449,7 @@ impl Vm {
                 ),
             ));
         }
-        if let Some(mut c) = self.closure_method_call(o, lc) {
-            c.set_magic_name(Some(ZStr::from("__invoke")));
+        if let Some(c) = self.closure_method_call(o, lc) {
             return Ok(c);
         }
         if let Some(callm) = cls.magic.call.clone() {
@@ -963,7 +980,13 @@ impl Vm {
                 Func::User(uf) => {
                     let scope = call.scope.clone();
                     let suffix = self.deprecation_suffix(&uf.attributes, scope.as_ref())?;
-                    (suffix, scope, crate::errors::level::USER_DEPRECATED)
+                    // (A trampoline's closure is an internal function.)
+                    let code = if call.is_magic_closure() {
+                        crate::errors::level::DEPRECATED
+                    } else {
+                        crate::errors::level::USER_DEPRECATED
+                    };
+                    (suffix, scope, code)
                 }
                 Func::Builtin(b) => {
                     let suffix = self
@@ -977,9 +1000,18 @@ impl Vm {
                     (suffix, call.scope.clone(), crate::errors::level::DEPRECATED)
                 }
             };
+            // `$closure->__invoke()`: the internal method's notice first
+            // (`zend_get_closure_invoke_method` keeps the flag), then the
+            // closure's, which it calls.
+            let invoke = matches!(&call.func, Func::User(_)) && call.invoked().is_some();
+            if invoke {
+                let mut msg = b"Method Closure::__invoke() is deprecated".to_vec();
+                msg.extend_from_slice(&suffix);
+                self.error_bytes(crate::errors::level::DEPRECATED, &msg)?;
+            }
             let name = match (call.magic_name(), &scope) {
                 // The __call/__callStatic trampoline carries the called name.
-                (Some(m), Some(sc)) => {
+                (Some(m), Some(sc)) if !invoke || call.is_magic_trampoline() => {
                     format!(
                         "{}::{}",
                         crate::object::display_name(&sc.name),
@@ -993,7 +1025,8 @@ impl Vm {
             } else {
                 "Function"
             };
-            let mut msg = format!("{kind} {name}() is deprecated").into_bytes();
+            let mut msg =
+                php_runtime::message::bytes(&format!("{kind} {name}() is deprecated")).into_owned();
             msg.extend_from_slice(&suffix);
             self.error_bytes(code, &msg)?;
         }
@@ -1573,12 +1606,14 @@ impl Vm {
     /// name of a declared function (`array_map('intval', ...)`): it is
     /// callable without a deprecation or a scope, so the handler can
     /// resolve it itself (`Z_PARAM_FUNC` would accept it as it is), and the
-    /// call need not take the generic path for its check.
+    /// call need not take the generic path for its check. So is a method
+    /// [`crate::zend_execute::resolve_fast_callable`] knows.
     #[cold]
     #[inline(never)]
     fn function_name_callable(&self, v: &Value, mask: u32) -> bool {
         mask & crate::types::mask::CALLABLE != 0
-            && matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
+            && (matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
+                || crate::zend_execute::resolve_fast_callable(self, v).is_some())
     }
 
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
@@ -3012,6 +3047,9 @@ impl Vm {
                     }
                 };
                 if !accepted {
+                    if let Some(e) = self.earlier_arg_error(b, &call, i, &values) {
+                        return self.builtin_arg_error(depth, e);
+                    }
                     if let Err(e) =
                         self.coerce_builtin_arg(b, &call, strict, i, &mut v, depth, nframe_args)
                     {
@@ -3139,10 +3177,11 @@ impl Vm {
                 return self.builtin_arg_error(depth, e);
             }
             // Type coercion.
-            for (i, v) in values.iter_mut().enumerate() {
+            for i in 0..values.len() {
                 if !passed[i] {
                     continue;
                 }
+                let v = &values[i];
                 let p = if i < nparams {
                     &b.params[i]
                 } else if variadic {
@@ -3159,6 +3198,10 @@ impl Vm {
                 if ty.is_mixed() || accepts_without_coercion(ty.mask, v) {
                     continue;
                 }
+                if let Some(e) = self.earlier_arg_error(b, &call, i, &values[..i]) {
+                    return self.builtin_arg_error(depth, e);
+                }
+                let v = &mut values[i];
                 if let Err(e) = self.coerce_builtin_arg(b, &call, strict, i, v, depth, nframe_args)
                 {
                     return self.builtin_arg_error(depth, e);
@@ -3287,6 +3330,61 @@ impl Vm {
             Ok(()) => r,
             Err(e) => Err(e),
         }
+    }
+
+    /// The error of an argument before `i` that its function checks itself:
+    /// a by-reference array (`Z_PARAM_ARRAY_EX`) or a resource (no type in
+    /// the signature). `ZEND_PARSE_PARAMETERS_START` parses the arguments in
+    /// order and stops at the first failure, so that error comes before
+    /// anything argument `i` raises, a deprecation included. Only asked when
+    /// argument `i` does not have its type as it is.
+    #[cold]
+    #[inline(never)]
+    fn earlier_arg_error(
+        &mut self,
+        b: &Rc<Builtin>,
+        call: &PendingCall,
+        i: usize,
+        values: &[Value],
+    ) -> Option<Throw> {
+        use crate::types::mask;
+        let (n, param, value, ty) =
+            b.params
+                .iter()
+                .zip(values)
+                .take(i)
+                .enumerate()
+                .find_map(|(n, (param, value))| {
+                    let value = value.deref();
+                    let ty = match &param.ty {
+                        Some(ty) if param.by_ref && ty.mask == mask::ARRAY && !ty.has_classes() => {
+                            "array"
+                        }
+                        None if !param.by_ref
+                            && matches!(
+                                param.name.as_bytes(),
+                                b"stream" | b"from" | b"to" | b"socket" | b"process" | b"filter"
+                            ) =>
+                        {
+                            "resource"
+                        }
+                        _ => return None,
+                    };
+                    let ok = match value.kind() {
+                        Kind::Array(_) => ty == "array",
+                        Kind::Resource(_) => ty == "resource",
+                        _ => false,
+                    };
+                    (!ok).then_some((n, param, value, ty))
+                })?;
+        let msg = format!(
+            "{}(): Argument #{} (${}) must be of type {ty}, {} given",
+            self.func_display(&Func::Builtin(b.clone()), call.scope.as_ref()),
+            n + 1,
+            param.name.to_string_lossy(),
+            given_type(&value)
+        );
+        Some(self.make_throw("TypeError", &msg))
     }
 
     /// The zpp of builtin argument `i` (`v`) whose value does not already
@@ -3688,9 +3786,30 @@ impl Vm {
                     // trampoline, which has the called name ("Method
                     // C::name() is deprecated"), before the call is made
                     // the magic method's.
+                    if crate::zend_execute::calls_closure_invoke(self, &call) {
+                        std::hint::cold_path();
+                        return crate::zend_execute::in_closure_invoke_frame(
+                            self,
+                            call,
+                            |vm, call| vm.call_pending_ex(call, true),
+                        );
+                    }
                     let deprecated = uf.flags & flags::DEPRECATED != 0;
                     if deprecated {
                         self.check_deprecated_call(&call)?;
+                    }
+                    if call.take_magic_closure() {
+                        std::hint::cold_path();
+                        // (`__call` itself is called next, with its own
+                        // deprecation.)
+                        return crate::zend_execute::in_magic_closure_frame(
+                            self,
+                            call,
+                            |vm, mut call| {
+                                zend_call_trampoline(&mut call);
+                                vm.call_pending_ex(call, true)
+                            },
+                        );
                     }
                     zend_call_trampoline(&mut call);
                     self.trampoline_deprecation_raised = deprecated;
@@ -3842,6 +3961,15 @@ impl Vm {
         // `zend_handle_delayed_oom()`).
         if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
             self.raise_pending_oom()?;
+        }
+        if call.extra.is_some()
+            && cached_oa.is_some()
+            && crate::zend_execute::calls_closure_invoke(self, &call)
+        {
+            std::hint::cold_path();
+            return crate::zend_execute::in_closure_invoke_frame(self, call, |vm, call| {
+                vm.call_pending_ex_old(call, true, cached_oa)
+            });
         }
         // `zend_call_function` services pending interrupts (async signals)
         // before entering user code from internal code.
@@ -4219,6 +4347,26 @@ impl Vm {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Pushes the frame of the internal function `name` called with `args`,
+    /// for a method that runs it directly (`spl_array_method`):
+    /// backtraces show it until [`Vm::leave_internal_function`].
+    pub fn enter_internal_function(&mut self, name: &str, args: Vec<Value>) {
+        let b = match self.functions.get(name.as_bytes()) {
+            Some(Func::Builtin(b)) => Some(b.clone()),
+            _ => None,
+        };
+        let frame = match &b {
+            Some(b) => self.frames.push_builtin_for(&self.empty_code, b, true),
+            None => self.frames.push_builtin(&self.empty_code),
+        };
+        *frame.args_mut() = args;
+    }
+
+    /// Pops the frame [`Vm::enter_internal_function`] pushed.
+    pub fn leave_internal_function(&mut self) {
+        self.frames.release_top(&self.empty_code);
     }
 
     /// Calls a callable value with arguments: `zend_call_function()` for a
@@ -4606,6 +4754,36 @@ impl Vm {
         self.call_pending(call)
     }
 
+    /// The op array of method `m` when a call of it from native code needs
+    /// nothing but its frame (`zend_call_known_function`): a user's
+    /// instance method that takes nothing by reference and is not
+    /// deprecated, called while code on C's ops runs.
+    #[inline]
+    fn plain_method(&self, m: &Method) -> Option<*const crate::zend_execute::OpArray> {
+        let Func::User(uf) = &m.func else {
+            return None;
+        };
+        if self.current_execute_data.is_null()
+            || self.fake_scope.is_some()
+            || (m.flags | uf.flags) & (flags::STATIC | flags::DEPRECATED | flags::ABSTRACT) != 0
+            || uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+            || uf.hook_prop.is_some()
+        {
+            return None;
+        }
+        let oa = uf.zend_op_array()?;
+        if oa.ref_args != 0 {
+            return None;
+        }
+        let scope = m.scope.as_ptr() as usize;
+        match oa.scope_ptr.get() {
+            0 => oa.scope_ptr.set(scope),
+            s if s == scope => {}
+            _ => return None,
+        }
+        Some(std::ptr::from_ref(oa))
+    }
+
     /// Calls a method on an object.
     pub(crate) fn call_method(
         &mut self,
@@ -4613,6 +4791,10 @@ impl Vm {
         m: &Rc<Method>,
         mut args: Vec<Value>,
     ) -> VmResult<Value> {
+        if let Some(oa) = self.plain_method(m) {
+            // SAFETY: a method's op array, which its class holds.
+            return unsafe { crate::zend_execute::call_method_fast(self, &*oa, o, &mut args) };
+        }
         if let Func::Builtin(b) = &m.func {
             let b = Rc::clone(b);
             match self.call_builtin_method_native(o, m, &b, args) {
@@ -4638,8 +4820,12 @@ impl Vm {
         &mut self,
         o: &Obj,
         m: &Rc<Method>,
-        args: [Value; N],
+        mut args: [Value; N],
     ) -> VmResult<Value> {
+        if let Some(oa) = self.plain_method(m) {
+            // SAFETY: as in [`Vm::call_method`].
+            return unsafe { crate::zend_execute::call_method_fast(self, &*oa, o, &mut args) };
+        }
         let mut call = self.pending_for_method(m, Some(o.clone()), object::class_of(o).clone());
         if inline_args_fit(&call, N) {
             fill_inline_args(&mut call, args);
@@ -4934,7 +5120,7 @@ fn ready_plain_builtin_frame(frame: &mut Frame) {
 }
 
 /// Entries of a [`MethodCache`] (a power of two).
-const METHOD_CACHE_SIZE: usize = 64;
+const METHOD_CACHE_SIZE: usize = 512;
 
 /// Longest method name a [`MethodCache`] entry holds.
 const METHOD_CACHE_NAME: usize = 31;
@@ -4986,18 +5172,31 @@ impl MethodCache {
         scope: Option<&Rc<Class>>,
         name: &ZStr,
     ) -> Option<Rc<Method>> {
+        self.get_ref(cls, scope.map(Rc::as_ptr), name).cloned()
+    }
+
+    /// [`MethodCache::get`] with the calling scope by address, borrowing
+    /// the method (no count taken).
+    #[inline]
+    pub(crate) fn get_ref(
+        &self,
+        cls: &Rc<Class>,
+        scope: Option<*const Class>,
+        name: &ZStr,
+    ) -> Option<&Rc<Method>> {
         let e = self.entries.get(Self::slot(cls, name))?.as_ref()?;
         let same_scope = match (scope, &e.scope) {
             (None, None) => true,
-            (Some(s), Some(w)) => std::ptr::eq(Rc::as_ptr(s), w.as_ptr()),
+            (Some(s), Some(w)) => std::ptr::eq(s, w.as_ptr()),
             _ => false,
         };
         let hit = std::ptr::eq(Rc::as_ptr(cls), e.class.as_ptr())
             && same_scope
-            && e.name
-                .get(..usize::from(e.name_len))
-                .is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()));
-        hit.then(|| e.method.clone())
+            && e.name.get(..usize::from(e.name_len)).is_some_and(|n| {
+                // Mostly spelled as when it was cached.
+                n == name.as_bytes() || n.eq_ignore_ascii_case(name.as_bytes())
+            });
+        hit.then_some(&e.method)
     }
 
     /// Remembers that `name` on an object of class `cls` called from

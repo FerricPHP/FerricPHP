@@ -181,7 +181,7 @@ pub fn try_get_long(value: &Value) -> Option<i64> {
                             Severity::Deprecated,
                             format!(
                                 "Implicit conversion from float-string \"{}\" to int loses precision",
-                                String::from_utf8_lossy(bytes)
+                                php_runtime::message::text(bytes)
                             ),
                         ));
                     }

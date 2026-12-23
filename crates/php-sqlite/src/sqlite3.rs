@@ -61,7 +61,7 @@ fn sqlite_error(cx: &mut Cx<'_>, db: Option<&DbShared>, errcode: i32, msg: &str)
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 struct InCallback<'a>(&'a Cell<u32>);

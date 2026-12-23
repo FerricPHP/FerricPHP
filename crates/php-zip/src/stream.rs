@@ -82,7 +82,7 @@ impl std::fmt::Debug for ZipStreamOps {
             .field("cursor", &self.cursor)
             .field(
                 "path",
-                &self.path.as_ref().map(|p| String::from_utf8_lossy(p)),
+                &self.path.as_ref().map(|p| php_runtime::message::text(p)),
             )
             .finish_non_exhaustive()
     }

@@ -282,7 +282,7 @@ pub fn file_stat(filename: &[u8], kind: StatKind, executed: Option<&[u8]>) -> In
     InterceptStat::Warn(format!(
         "{}stat failed for {}",
         if kind.is_link_op() { "L" } else { "" },
-        String::from_utf8_lossy(filename)
+        php_runtime::message::text(filename)
     ))
 }
 

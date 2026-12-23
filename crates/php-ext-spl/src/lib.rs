@@ -40,6 +40,7 @@ impl Extension for Spl {
         // resources; it was registered earlier, and the hooks run in
         // reverse): see `files::shutdown`.
         m.on_request_shutdown(files::shutdown);
+        m.on_request_shutdown(|_| php_spl::functions::forget_autoloaders());
         // `PHP_RINIT(spl)`: the autoloader registry is the request's (a
         // server process runs many requests on one thread).
         // The class cache of the `create_object` hook too (class addresses

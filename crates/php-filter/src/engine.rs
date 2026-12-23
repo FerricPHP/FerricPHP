@@ -151,7 +151,7 @@ fn validation_failed(flags: i64) -> Value {
 /// The C string view of a PHP string (`%s` stops at the first NUL).
 fn c_str(s: &[u8]) -> String {
     let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
-    String::from_utf8_lossy(&s[..end]).into_owned()
+    php_runtime::message::text(&s[..end]).into_owned()
 }
 
 impl<H: FilterHost + ?Sized> Engine<'_, H> {

@@ -12,7 +12,25 @@ use crate::vm::{FrameKind, PendingCall, PlainClosure, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+
+thread_local! {
+    /// The functions whose statics hold the closure
+    /// [`Vm::zend_make_closure`] made for them in this request.
+    static CACHED_CLOSURES: RefCell<Vec<Weak<UserFunction>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The end of a request: the closures cached for their declarations are
+/// dropped, as C's go with the request's run-time caches. A kept script's
+/// functions are otherwise cleared when a later request first uses them,
+/// and the closure would then give back a handle of that request's.
+pub(crate) fn drop_cached_closures() {
+    let cached = CACHED_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    for f in cached.iter().filter_map(Weak::upgrade) {
+        let st = std::mem::take(&mut *f.statics.borrow_mut());
+        drop(st);
+    }
+}
 
 /// Internal state of a `Closure` object.
 #[derive(Debug, Clone)]
@@ -135,6 +153,7 @@ impl Drop for ClosureOpArray {
                 std::ptr::drop_in_place(&raw mut self.oa.scope_lc);
             }
             if self.own_cache {
+                crate::zend_execute::note_run_time_cache_freed();
                 std::ptr::drop_in_place(&raw mut self.oa.cache);
             }
         }
@@ -279,37 +298,44 @@ fn zend_closure_call_first(o: &Obj) -> Option<ZendClosureCall> {
         // (A generator's closure too: its generator holds the closure,
         // `ZEND_GENERATOR_CREATE`.)
         let base = u.code.zend.get()?;
-        // SAFETY: a bitwise copy whose borrowed fields are never
-        // released (`ManuallyDrop`); the declaration's op array lives
-        // as long as the closure's function, which the closure holds.
-        let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
-        let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
-        let same_scope = scope_lc == base.scope_lc;
-        // SAFETY: the copy's fields replaced without releasing the
-        // declaration's (`ptr::write`).
-        unsafe {
+        // (The copy shares the declaration's run-time cache: this request's
+        // before it is copied, or each closure's first call would clear it.)
+        crate::zend_execute::fresh_run_time_cache(base);
+        let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes());
+        let same_scope = scope_lc == base.scope_lc.as_deref();
+        let mut made = Box::<ClosureOpArray>::new_uninit();
+        // SAFETY: every field of the block is written before it is taken as
+        // made. The op array is a bitwise copy (`memcpy`) whose borrowed
+        // fields are never released (`ManuallyDrop`); the declaration's
+        // lives as long as the closure's function, which the closure holds.
+        // The fields the copy does not share are replaced without releasing
+        // the declaration's (`ptr::write`).
+        let made = unsafe {
+            let p = made.as_mut_ptr();
+            let oa = (&raw mut (*p).oa).cast::<crate::zend_execute::OpArray>();
+            std::ptr::copy_nonoverlapping(&raw const **base, oa, 1);
             if !same_scope {
-                std::ptr::write(&raw mut oa.scope_lc, scope_lc);
+                (&raw mut (*oa).scope_lc).write(scope_lc.map(<[u8]>::to_vec));
                 let cache: Box<[std::cell::Cell<u64>]> =
                     base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
-                std::ptr::write(&raw mut oa.cache, cache);
+                (&raw mut (*oa).cache).write(cache);
             }
-        }
-        oa.statics_of = std::ptr::null();
-        // (Its scope found again: it may not be the declaration's.)
-        oa.scope_ptr = std::cell::Cell::new(0);
-        oa.closure_data = std::ptr::from_ref(d);
-        oa.closure_obj = crate::zend_execute::obj_word(o);
-        let made = Box::new(ClosureOpArray {
-            oa,
-            own_scope: !same_scope,
-            own_cache: !same_scope,
-            this_word: d.this.as_ref().map_or(0, crate::zend_execute::obj_word),
-            called_word: d
-                .called
-                .as_ref()
-                .map_or(0, crate::zend_execute::called_scope_word),
-        });
+            (&raw mut (*oa).statics_of).write(std::ptr::null());
+            // (Its scope found again: it may not be the declaration's.)
+            (&raw mut (*oa).scope_ptr).write(std::cell::Cell::new(0));
+            (&raw mut (*oa).closure_data).write(std::ptr::from_ref(d));
+            (&raw mut (*oa).closure_obj).write(crate::zend_execute::obj_word(o));
+            (&raw mut (*p).own_scope).write(!same_scope);
+            (&raw mut (*p).own_cache).write(!same_scope);
+            (&raw mut (*p).this_word)
+                .write(d.this.as_ref().map_or(0, crate::zend_execute::obj_word));
+            (&raw mut (*p).called_word).write(
+                d.called
+                    .as_ref()
+                    .map_or(0, crate::zend_execute::called_scope_word),
+            );
+            made.assume_init()
+        };
         let _ = d.zend.0.set(made);
         let copy = d.zend.0.get()?;
         let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
@@ -480,6 +506,7 @@ impl Vm {
             let mut st = f.statics.borrow_mut();
             if st.is_empty() {
                 st.push(Some(PhpRef::new(Value::Object(o.clone()))));
+                CACHED_CLOSURES.with(|c| c.borrow_mut().push(Rc::downgrade(f)));
             }
         }
         o
@@ -550,7 +577,8 @@ impl Vm {
     /// fake closure of its function, bound to the call's `$this`, scope
     /// and called scope.
     pub(crate) fn closure_from_call(&mut self, call: PendingCall) -> Value {
-        if let Some(c) = &call.closure {
+        // (`$closure->__invoke(...)` too, a fake closure's.)
+        if let Some(c) = call.invoked().or(call.closure.as_ref()) {
             return Value::Object(c.clone());
         }
         if let Some(t) = &call.this {
@@ -587,7 +615,7 @@ impl Vm {
         let Some(cls) = cls else {
             return (self.closure_from_call(call), false);
         };
-        let key = ZStr::from(format!(
+        let key = ZStr::from_message(&format!(
             "\0fcc\0{}",
             call.func.name().to_string_lossy().to_ascii_lowercase()
         ));
@@ -631,6 +659,14 @@ impl Vm {
             Ok(call) => call,
             Err(reason) => return Ok(Err(reason)),
         };
+        // `[$closure, '__invoke']` needs no scope: kept, so that the call is
+        // made through `Closure::__invoke`.
+        if let Some(c) = call.invoked() {
+            return Ok(Ok(Value::Array(php_runtime::ZArray::from_values([
+                Value::Object(c.clone()),
+                Value::Str(ZStr::from("__invoke")),
+            ]))));
+        }
         Ok(Ok(match v.deref().into_owned() {
             Owned::Str(s) if !s.as_bytes().windows(2).any(|w| w == b"::") => v.deref(),
             Owned::Object(o) if object::has_internal::<ClosureData>(&o) => Value::Object(o),
@@ -777,7 +813,7 @@ impl Vm {
             return None;
         }
         if let Some(mut c) = self.closure_user_call(o) {
-            c.set_magic_name(Some(ZStr::from("__invoke")));
+            c.set_invoked(o);
             return Some(c);
         }
         let d = self.closure_data(o)?;
@@ -1271,7 +1307,7 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
     if d.fake {
         t.insert(
             str_key("function"),
-            Value::Str(ZStr::from(closure_callable_name(d))),
+            Value::Str(ZStr::from_message(&closure_callable_name(d))),
         );
     } else {
         t.insert(str_key("name"), Value::Str(d.func.name().clone()));
@@ -1330,7 +1366,10 @@ fn closure_debug_table(d: &ClosureData) -> HashTable {
                 } else {
                     "<required>"
                 };
-                pt.insert(ArrayKey::Str(ZStr::from(key)), Value::Str(ZStr::from(desc)));
+                pt.insert(
+                    ArrayKey::Str(ZStr::from_message(&key)),
+                    Value::Str(ZStr::from(desc)),
+                );
             }
             t.insert(str_key("parameter"), Value::Array(ZArray::from_table(pt)));
         }

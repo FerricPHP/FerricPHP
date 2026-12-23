@@ -9,7 +9,7 @@
 #   crates/servers/single-process/tests/smoke.sh target/debug/php-server [PORT]
 #
 # Build it with `cargo build -p php-cli --features fast --bin php-server`.
-# Two servers are started in a temporary document root (PORT and PORT+1; a
+# Four servers are started in a temporary document root (PORT to PORT+3; a
 # port above 20000 is picked when PORT is not given) and each is killed by
 # its own PID when the script ends. Exit status: 0 when every check passes,
 # 1 when one fails, 2 for a usage error.
@@ -124,6 +124,77 @@ if ($path === '/hello') {
 return false;
 PHP
 mkdir "$DOC/sub"
+mkdir "$DOC/.git" "$DOC/.well-known"
+echo secret | tee "$DOC/.env" "$DOC/.git/config" "$DOC/php.ini" >/dev/null
+echo public >"$DOC/.well-known/x"
+echo '<?php echo $_SERVER["HTTP_X_FORWARDED_FOR"];' >"$DOC/xff.php"
+cat >"$DOC/worker.php" <<'PHP'
+<?php
+function boot_error() { return true; }
+function boot_exception($e) {}
+set_error_handler('boot_error');
+set_exception_handler('boot_exception');
+date_default_timezone_set('Europe/Zurich');
+mb_internal_encoding('ISO-8859-1');
+putenv('BOOT=boot');
+setlocale(LC_NUMERIC, 'POSIX');
+umask(027);
+chdir('sub');
+libxml_set_external_entity_loader('boot_loader');
+function boot_loader() { return null; }
+$handler = function () {
+    if (str_starts_with($_SERVER['REQUEST_URI'], '/set')) {
+        ob_start();
+        ini_set('session.use_only_cookies', '0');
+        session_start();
+        $_SESSION['secret'] = 'S3';
+        strtok('one two', ' ');
+        file_get_contents('http://127.0.0.1:' . $_SERVER['SERVER_PORT'] . '/a.txt');
+        stream_context_set_default(['http' => ['header' => 'Authorization: secret']]);
+        libxml_use_internal_errors(true);
+        simplexml_load_string('<secret');
+        set_error_handler(function ($no, $text) { if (str_contains($text, 'Startup')) echo 'HANDLER'; return true; });
+        set_exception_handler(null);
+        date_default_timezone_set('Asia/Tokyo');
+        date_create('nonsense');
+        ini_set('default_charset', 'SJIS');
+        mb_internal_encoding('EUC-JP');
+        mb_substitute_character(0x3f);
+        mb_ereg_search_init('secret');
+        putenv('BOOT=request');
+        putenv('SECRET=S3');
+        setlocale(LC_ALL, 'POSIX');
+        umask(0);
+        chdir('/');
+        libxml_set_external_entity_loader(null);
+        ob_end_clean();
+        echo 'set';
+        flush();
+        return;
+    }
+    if (str_starts_with($_SERVER['REQUEST_URI'], '/slow')) {
+        putenv('SECRET=S3');
+        umask(0);
+        touch($_SERVER['DOCUMENT_ROOT'] . '/slow-started');
+        sleep(3);
+        echo getenv('SECRET');
+        return;
+    }
+    if (str_starts_with($_SERVER['REQUEST_URI'], '/state')) {
+        echo json_encode([get_error_handler(), get_exception_handler(), date_default_timezone_get(),
+            date_get_last_errors(), mb_internal_encoding(), mb_ereg_search_getpos(), getenv('BOOT'), getenv('SECRET'),
+            getenv()['SECRET'] ?? null, trim(shell_exec('echo $BOOT$SECRET')), setlocale(LC_CTYPE, 0), umask(),
+            basename(getcwd()), libxml_get_external_entity_loader(), libxml_use_internal_errors()]);
+        return;
+    }
+    echo json_encode(['session' => $_SESSION ?? null, 'id' => session_id(), 'strtok' => strtok(' '),
+        'http' => http_get_last_response_headers(),
+        'ctx' => stream_context_get_options(stream_context_get_default()),
+        'cookies_only' => ini_get('session.use_only_cookies'), 'xml' => count(libxml_get_errors()),
+        'sid' => defined('SID')]);
+};
+while (php_server_handle_request($handler));
+PHP
 echo '<?php echo "sub index\n";' >"$DOC/sub/index.php"
 
 start plain "$PORT"
@@ -143,6 +214,9 @@ ETAG=$(header etag "$BASE/a.txt")
 LASTMOD=$(header last-modified "$BASE/a.txt")
 if [ -n "$ETAG" ]; then pass "static: ETag sent ($ETAG)"; else fail "static: ETag sent"; fi
 if [ -n "$LASTMOD" ]; then pass "static: Last-Modified sent ($LASTMOD)"; else fail "static: Last-Modified sent"; fi
+
+check "TRACE: 405 for a file" 405 "$(code -X TRACE "$BASE/a.txt")"
+check "TRACE: 405 for a script" 405 "$(code -X TRACE "$BASE/hello.php")"
 
 echo "== Range"
 check "range 0-9: 206" 206 "$(code -H 'Range: bytes=0-9' "$BASE/a.txt")"
@@ -206,6 +280,53 @@ check "script: header()" yes "$(header x-smoke "$BASE/hello.php")"
 check "script: POST" "hello 3 -" "$(body -d a=b "$BASE/hello.php")"
 check "script with PATH_INFO" "hello 3 -" "$(body "$BASE/hello.php/extra")"
 check "directory index.php" "sub index" "$(body "$BASE/sub/")"
+
+echo "== what a client must not get or set"
+check "dot file: 404" 404 "$(code "$BASE/.env")"
+check "below a dot directory: 404" 404 "$(code "$BASE/.git/config")"
+check "php.ini: 404" 404 "$(code "$BASE/php.ini")"
+check ".well-known is served" 200 "$(code "$BASE/.well-known/x")"
+check "ambiguous header names are dropped" "real" "$(body -H 'X_Forwarded_For: evil' -H 'X-Forwarded-For: real' -H 'X.Forwarded.For: evil' "$BASE/xff.php")"
+check "malformed Host: 400" 400 "$(code -H 'Host: a/../b' "$BASE/a.txt")"
+check "Host with user info: 400" 400 "$(code -H 'Host: a@b' "$BASE/a.txt")"
+check "no Host: 400" 400 "$(code -H 'Host:' "$BASE/a.txt")"
+check "a target that is no path: 400" 400 "$(code --request-target 'x:admin' "$BASE/")"
+
+echo "== the server's own TLS key"
+if command -v openssl >/dev/null; then
+    TPORT=$((PORT + 2))
+    ln -s key.pem "$DOC/key.txt"
+    (cd "$DOC" && exec "$BIN" --secure --listen "127.0.0.1:$TPORT" >"$LOGS/tls.log" 2>&1) &
+    PIDS+=($!)
+    for _ in $(seq 100); do
+        [ "$(code -k "https://127.0.0.1:$TPORT/a.txt")" = 200 ] && break
+        sleep 0.1
+    done
+    check "https: static" 200 "$(code -k "https://127.0.0.1:$TPORT/a.txt")"
+    check "the key was made in the document root" yes "$([ -f "$DOC/key.pem" ] && echo yes)"
+    check "GET /key.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.pem")"
+    check "a link to the key: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.txt")"
+    check "GET /cert.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/cert.pem")"
+fi
+
+echo "== worker mode: nothing of one client's request reaches the next"
+WPORT=$((PORT + 3))
+WBASE="http://127.0.0.1:$WPORT"
+start worker "$WPORT" --worker "$DOC/worker.php" --php-threads 1 -d "session.save_path=$LOGS"
+check "worker: first client" "set" "$(body "$WBASE/set")"
+check "worker: second client" '{"session":null,"id":"","strtok":false,"http":null,"ctx":[],"cookies_only":"1","xml":0,"sid":false}' "$(body "$WBASE/probe")"
+STATE='["boot_error","boot_exception","Europe\/Zurich",false,"ISO-8859-1",0,"boot",false,null,"boot","C.UTF-8",23,"sub","boot_loader",false]'
+body "$WBASE/set" >/dev/null
+check "worker: what the worker script set up is back" "$STATE" "$(body "$WBASE/state")"
+check "worker: and stays" "$STATE" "$(body "$WBASE/state")"
+start worker2 "$((PORT + 4))" --worker "$DOC/worker.php" --php-threads 2 -d "session.save_path=$LOGS"
+body "http://127.0.0.1:$((PORT + 4))/slow" >"$LOGS/slow" &
+SLOW=$!
+for _ in $(seq 50); do [ -e "$DOC/slow-started" ] && break; sleep 0.1; done
+check "worker: another thread's request is not seen" "$STATE" "$(body "http://127.0.0.1:$((PORT + 4))/state")"
+wait "$SLOW"
+check "worker: which sees its own" S3 "$(cat "$LOGS/slow")"
+check "worker: startup warnings skip the error handler" no "$(body -H 'Content-Type: multipart/form-data' -d abc "$WBASE/probe" | grep -q HANDLER && echo yes || echo no)"
 
 echo "== router (php -S style)"
 start router "$RPORT" --router "$DOC/router.php"

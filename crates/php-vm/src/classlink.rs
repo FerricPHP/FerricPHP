@@ -76,6 +76,9 @@ pub(crate) fn build_magic(methods: &NameMap<Rc<Method>>) -> Magic {
 impl Vm {
     /// Looks up a class, autoloading it if needed.
     pub fn lookup_class(&mut self, name: &ZStr) -> VmResult<Option<Rc<Class>>> {
+        if let Some(c) = self.known_class(name) {
+            return Ok(Some(c));
+        }
         let bytes = name
             .as_bytes()
             .strip_prefix(b"\\")
@@ -85,6 +88,7 @@ impl Vm {
             note_lookup(lc, c.as_ref());
             c
         }) {
+            self.classes.remember(name, &c);
             return Ok(Some(c));
         }
         // `zend_lookup_class_ex`: a class being linked sits unlinked in the
@@ -97,13 +101,53 @@ impl Vm {
             with_lc(bytes, |lc| note_lookup(lc, None));
             return Ok(None);
         }
-        let lc = ZStr::from(bytes.to_ascii_lowercase());
-        if !self.declare_installing(&lc)? {
-            self.autoload(&ZStr::from(bytes), &lc)?;
+        // (The name as it is, unless it starts with a backslash.)
+        let bare = if bytes.len() == name.len() {
+            name.clone()
+        } else {
+            ZStr::from(bytes)
+        };
+        let lc = bare.to_ascii_lowercase();
+        let mut c = None;
+        if Self::installing_is_empty() || !self.declare_installing(&lc)? {
+            c = self.autoload(&bare, &lc)?;
         }
-        let c = self.classes.get(&lc).cloned();
+        if c.is_none() {
+            c = self.classes.get(&lc).cloned();
+        }
         note_lookup(&lc, c.as_ref());
         Ok(c)
+    }
+
+    /// The declared class of key `lc`, its name in lower case.
+    #[inline]
+    pub(crate) fn class_by_key(&self, lc: &ZStr) -> Option<Rc<Class>> {
+        let c = self.classes.get(lc)?;
+        note_lookup(lc.as_bytes(), Some(c));
+        Some(c.clone())
+    }
+
+    /// The class the table remembers for `name` ([`ClassTable::known`]):
+    /// not asked while the lookups of a link are recorded.
+    ///
+    /// [`ClassTable::known`]: crate::class_table::ClassTable::known
+    #[inline]
+    fn known_class(&self, name: &ZStr) -> Option<Rc<Class>> {
+        self.classes
+            .known(name)
+            .filter(|_| !logging_enabled())
+            .cloned()
+    }
+
+    /// [`Vm::find_class`] of a string: a class asked for again by the name
+    /// it was declared with is found without lower-casing it.
+    pub fn find_class_named(&self, name: &ZStr) -> Option<Rc<Class>> {
+        if let Some(c) = self.known_class(name) {
+            return Some(c);
+        }
+        let c = self.find_class(name.as_bytes())?;
+        self.classes.remember(name, &c);
+        Some(c)
     }
 
     /// Looks up a class without autoloading.
@@ -116,21 +160,27 @@ impl Vm {
         })
     }
 
-    fn autoload(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<()> {
+    /// Runs the class loaders for `name`: the class one of them declared.
+    fn autoload(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<Option<Rc<Class>>> {
         if self.autoloaders.is_empty() || self.autoloading.contains(lc) {
-            return Ok(());
+            // (`EG(in_autoload)`: a class is not autoloaded again while
+            // its own autoload runs.)
+            return Ok(None);
         }
         if !is_valid_class_name(name.as_bytes()) {
-            return Ok(());
+            return Ok(None);
         }
-        self.autoloading.insert(lc.clone());
+        self.autoloading.push(lc.clone());
         self.autoload_depths.push(self.frames.len());
         // `zend_lookup_class_ex`: no override while the loaders run.
         let previous = self.zend_filename_override.take();
         let r = self.run_class_loaders(name, lc);
         self.zend_filename_override = previous;
         self.autoload_depths.pop();
-        self.autoloading.remove(lc);
+        // Nested autoloads end innermost first.
+        if let Some(i) = self.autoloading.iter().rposition(|n| n == lc) {
+            self.autoloading.remove(i);
+        }
         r
     }
 
@@ -138,33 +188,68 @@ impl Vm {
     /// the class exists. The live table is walked, as loaders may be
     /// registered or unregistered by a running loader: one added at the
     /// end is still called for this class, a removed one is skipped.
-    fn run_class_loaders(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<()> {
+    fn run_class_loaders(&mut self, name: &ZStr, lc: &ZStr) -> VmResult<Option<Rc<Class>>> {
         // A link that ran a loader depended on what the loader did.
         LINK_IMPURE.with(|i| i.set(true));
         let mut pos = 0;
-        while let Some(loader) = self.autoloaders.get(pos).cloned() {
+        while let Some(loader) = self.autoloaders.get(pos) {
+            // The callable kept to find the loader again (`is_same`), the
+            // resolved call taken by the call: one copy of each.
+            let callable = loader.callable.clone();
             let arg = Value::Str(name.clone());
-            match loader.fcc.clone() {
-                Some(mut call) => {
-                    call.args = vec![arg].into();
-                    self.call_pending(call)?;
+            // A plain closure, function or public method on C's ops is
+            // called on C's frame at once (`zend_call_known_fcc`), without
+            // a copy of its resolved call.
+            let fast = match &loader.fcc {
+                Some(call) if !self.current_execute_data.is_null() => {
+                    crate::zend_execute::registered_fast_call(self, &callable, call)
+                        // (Only a closure is asked for here: a name could
+                        // mean another method in this scope than in the
+                        // registering one, a protected one for `__call`.)
+                        .or_else(|| {
+                            callable.as_object()?;
+                            crate::zend_execute::resolve_fast_callable(self, &callable)
+                        })
                 }
-                None => {
-                    self.call_value(&loader.callable, vec![arg])?;
+                _ => None,
+            };
+            if let Some((oa, this_word, has_this)) = fast {
+                // SAFETY: `callable` holds the closure or object while it
+                // runs (a function or class stays declared to the end of the
+                // request), and the op array takes nothing by reference.
+                unsafe {
+                    crate::zend_execute::call_plain_fast(
+                        self,
+                        &*oa,
+                        this_word,
+                        has_this,
+                        &mut [arg],
+                    )?;
                 }
+            } else if let Some(mut call) = self.autoloaders.get(pos).and_then(|l| l.fcc.clone()) {
+                call.args = std::iter::once(arg).collect();
+                self.call_pending(call)?;
+            } else {
+                self.call_value(&callable, vec![arg])?;
             }
-            if self.classes.contains_key(lc) {
-                break;
+            if let Some(c) = self.classes.get(lc) {
+                return Ok(Some(c.clone()));
             }
-            // Continue after the loader just called; when it unregistered
-            // itself, its successor now sits at its position.
+            // `zend_hash_move_forward_ex` from the slot called: past the
+            // successor of a loader that unregistered itself (its slot is
+            // empty, the move starts at the next live one), and to the same
+            // loader again when one was prepended. Only loaders removed
+            // before it leave its slot where it was.
             pos = self
                 .autoloaders
                 .iter()
-                .position(|l| l.is_same(&loader))
-                .map_or(pos, |i| i + 1);
+                .position(|l| {
+                    php_runtime::ops::is_identical(&l.callable, &callable).unwrap_or(false)
+                })
+                .map_or(pos, |i| i.min(pos))
+                + 1;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Looks up a class or throws `Class "X" not found`.
@@ -335,7 +420,7 @@ impl Vm {
         if name.as_bytes() == b"class" {
             return Ok(Value::Str(cls.name.clone()));
         }
-        let Some(c) = cls.find_const(name.as_bytes()).cloned() else {
+        let Some(c) = cls.find_const(&name).cloned() else {
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -348,7 +433,7 @@ impl Vm {
         // Visibility.
         if c.flags & flags::VISIBILITY != flags::PUBLIC {
             let scope = self.scope();
-            let decl = self.find_class(c.class.as_bytes());
+            let decl = self.find_class_named(&c.class);
             let ok = match (c.flags & flags::VISIBILITY, &scope, &decl) {
                 (flags::PRIVATE, Some(s), Some(d)) => Rc::ptr_eq(s, d),
                 (flags::PROTECTED, Some(s), Some(d)) => s.is_subclass_of(d) || d.is_subclass_of(s),
@@ -390,7 +475,7 @@ impl Vm {
             c.evaluating.set(true);
         }
         let decl = self
-            .find_class(c.class.as_bytes())
+            .find_class_named(&c.class)
             .unwrap_or_else(|| cls.clone());
         let r = self.eval_const_expr(&c.expr, Some(&decl));
         if mark {
@@ -446,7 +531,7 @@ impl Vm {
         if self.find_global_constant(key.as_bytes()).is_some() {
             self.warning(&format!(
                 "Constant {} already defined, this will be an error in PHP 9",
-                String::from_utf8_lossy(&constant_key(name.as_bytes()))
+                php_runtime::message::text(&constant_key(name.as_bytes()))
             ))?;
             return Ok(false);
         }
@@ -534,7 +619,7 @@ impl Vm {
     fn static_prop_miss(&mut self, cls: &Rc<Class>, name: &ZStr) -> VmResult<StaticProp> {
         if let Some(pi) = cls.prop_map.get(name) {
             let scope = self.scope();
-            let mut decl = self.find_class(pi.class.as_bytes());
+            let mut decl = self.find_class_named(&pi.class);
             if pi.flags & flags::PROTECTED != 0 {
                 while let Some(parent) = decl.as_ref().and_then(|d| d.parent.clone()) {
                     if parent.prop_map.get(name).is_some_and(|p| {
@@ -589,7 +674,7 @@ impl Vm {
         cls: &Rc<Class>,
         name: &ZStr,
     ) -> VmResult<Option<Rc<RefCell<Value>>>> {
-        if let Some(sp) = cls.find_static(name.as_bytes()) {
+        if let Some(sp) = cls.find_static(&name) {
             if sp.flags & flags::VISIBILITY == flags::PUBLIC {
                 return self.static_prop_slot(cls, name, sp).map(Some);
             }
@@ -605,7 +690,7 @@ impl Vm {
         name: &ZStr,
     ) -> VmResult<Option<Rc<RefCell<Value>>>> {
         let Some(sp) = cls
-            .find_static(name.as_bytes())
+            .find_static(&name)
             .cloned()
             .or_else(|| inherited_private_static(cls, name.as_bytes()))
         else {
@@ -613,7 +698,7 @@ impl Vm {
         };
         if sp.flags & flags::VISIBILITY != flags::PUBLIC {
             let scope = self.scope();
-            let decl = self.find_class(sp.class.as_bytes());
+            let decl = self.static_decl_class(cls, &sp.class);
             let ok = match (sp.flags & flags::VISIBILITY, &scope, &decl) {
                 (flags::PRIVATE, Some(s), Some(d)) => Rc::ptr_eq(s, d),
                 (flags::PROTECTED, Some(s), Some(d)) => s.is_subclass_of(d) || d.is_subclass_of(s),
@@ -636,6 +721,17 @@ impl Vm {
         self.static_prop_cell_flags(cls, name).map(|(cell, _)| cell)
     }
 
+    /// The class that declares a static property of `cls` named `class`
+    /// (`StaticProp::class`): `cls` or one of its parents, found along the
+    /// chain by name before the class table is asked (a lookup by name,
+    /// ~250 instructions, on each access to a non-public static).
+    fn static_decl_class(&self, cls: &Rc<Class>, class: &ZStr) -> Option<Rc<Class>> {
+        std::iter::successors(Some(cls), |c| c.parent.as_ref())
+            .find(|c| crate::props::same_class_name(&c.name, class))
+            .cloned()
+            .or_else(|| self.find_class(class.as_bytes()))
+    }
+
     /// [`Vm::static_prop_cell`] with the property's flags (for the set
     /// visibility check of a write).
     pub(crate) fn static_prop_cell_flags(
@@ -647,7 +743,7 @@ impl Vm {
         // caller, not the VM); misses (instance-property visibility errors,
         // ancestors' private statics, undeclared) are cold.
         let missed;
-        let sp = if let Some(sp) = cls.find_static(name.as_bytes()) {
+        let sp = if let Some(sp) = cls.find_static(&name) {
             sp
         } else {
             missed = self.static_prop_miss(cls, name)?;
@@ -655,7 +751,7 @@ impl Vm {
         };
         if sp.flags & flags::VISIBILITY != flags::PUBLIC {
             let scope = self.scope();
-            let decl = self.find_class(sp.class.as_bytes());
+            let decl = self.static_decl_class(cls, &sp.class);
             let ok = match (sp.flags & flags::VISIBILITY, &scope, &decl) {
                 (flags::PRIVATE, Some(s), Some(d)) => Rc::ptr_eq(s, d),
                 (flags::PROTECTED, Some(s), Some(d)) => s.is_subclass_of(d) || d.is_subclass_of(s),
@@ -704,7 +800,7 @@ impl Vm {
             sp.initialized.set(true);
             if let Some(d) = &sp.default {
                 let decl = self
-                    .find_class(sp.class.as_bytes())
+                    .find_class_named(&sp.class)
                     .unwrap_or_else(|| cls.clone());
                 let v = self.eval_const_expr(d, Some(&decl))?;
                 *sp.cell.borrow_mut() = v;
@@ -757,8 +853,8 @@ impl Vm {
         if let Some(c) = self.bound_decls.get(&key) {
             return Ok(c.clone());
         }
-        let lc = decl.name.to_ascii_lowercase();
-        if let Some(old) = self.classes.get(&lc) {
+        let lc = &decl.lc_name;
+        if let Some(old) = self.classes.get(lc) {
             // `zend_class_redeclaration_error(E_COMPILE_ERROR, ...)`: names
             // the class already declared under that name (its kind and
             // spelling).
@@ -775,19 +871,23 @@ impl Vm {
         // the declaration's count, a page a php-fpm worker shares).
         let mut guard = (!self.link_dependencies_loaded(decl)).then(|| LinkingGuard::enter(decl));
         self.fetch_link_dependencies(decl)?;
-        let (cls, recorded) = match self.reuse_linked_class(decl, is_anon, &mut guard)? {
-            Some(kept) => {
+        let (cls, recorded, declared) = match self.reuse_linked_class(decl, is_anon, &mut guard)? {
+            Some((cls, recorded)) => {
                 drop(guard);
-                kept
+                (cls, recorded, false)
             }
-            None => self.link_class_cached(decl, is_anon, guard)?,
+            None => {
+                let (cls, recorded) = self.link_class_cached(decl, is_anon, guard)?;
+                // (Already declared if it waited for variance dependencies.)
+                let declared = self.classes.get(&lc).is_some_and(|c| Rc::ptr_eq(c, &cls));
+                (cls, recorded, declared)
+            }
         };
         self.bound_decls.insert(key, cls.clone());
-        // (Already declared if it waited for variance dependencies.)
-        if !self.classes.get(&lc).is_some_and(|c| Rc::ptr_eq(c, &cls)) {
+        if !declared {
             self.register_class(cls.clone());
         }
-        self.observer_declared(&lc, true);
+        self.observer_declared(lc, true);
         // `zend_emit_recorded_errors`: warnings raised while linking are
         // emitted once the class is declared (an exception thrown by an
         // error handler then leaves the class declared).
@@ -875,7 +975,7 @@ impl Vm {
     /// Whether all dependencies of a declaration are available (for early
     /// binding).
     pub(crate) fn can_early_bind(&self, decl: &ClassDecl) -> bool {
-        let has = |n: &ZStr| self.find_class(n.as_bytes()).is_some();
+        let has = |n: &ZStr| self.find_class_named(n).is_some();
         decl.parent.as_ref().is_none_or(has)
             && decl.interfaces.iter().all(has)
             && decl.traits.iter().all(has)
@@ -889,9 +989,9 @@ impl Vm {
                 .iter()
                 .chain(decl.interfaces.iter())
                 .any(|base| {
-                    self.find_class(base.as_bytes()).is_some_and(|class| {
+                    self.find_class_named(base).is_some_and(|class| {
                         class
-                            .find_const(constant.name.as_bytes())
+                            .find_const(&constant.name)
                             .is_some_and(|proto| proto.ty.is_some())
                     })
                 });
@@ -904,7 +1004,7 @@ impl Vm {
                         .any(|name| {
                             !matches!(name.as_bytes(), b"self" | b"parent" | b"static")
                                 && !name.eq_ignore_ascii_case(own)
-                                && self.find_class(name.as_bytes()).is_none()
+                                && self.find_class_named(name).is_none()
                         })
                     {
                         return true;
@@ -936,8 +1036,29 @@ impl Vm {
                 }
             }
         }
-        let own = decl.name.as_bytes().to_ascii_lowercase();
-        if self.has_unresolved_constant_variance(decl, &own) {
+        // (The signatures compared in place: no name is copied.)
+        fn sig_iter<'a>(
+            params: &'a [crate::opcode::ParamInfo],
+            ret: Option<&'a crate::types::TypeDecl>,
+        ) -> impl Iterator<Item = &'a ZStr> + Clone {
+            params
+                .iter()
+                .filter_map(|p| p.ty.as_ref())
+                .chain(ret)
+                .flat_map(|t| t.classes.iter().chain(t.intersections.iter().flatten()))
+        }
+        fn names_ci<'a>(mut names: impl Iterator<Item = &'a ZStr>, n: &ZStr) -> bool {
+            names.any(|o| o.as_bytes().eq_ignore_ascii_case(n.as_bytes()))
+        }
+        // A class of its own, as most are: nothing to compare with.
+        if decl.parent.is_none()
+            && decl.interfaces.is_empty()
+            && decl.props.iter().all(|p| p.hooks.is_none())
+        {
+            return false;
+        }
+        let own = decl.lc_name.as_bytes();
+        if self.has_unresolved_constant_variance(decl, own) {
             return true;
         }
         for prop in &decl.props {
@@ -954,18 +1075,14 @@ impl Vm {
                 }
                 if required.iter().any(|name| {
                     !matches!(name.as_slice(), b"self" | b"parent" | b"static")
-                        && *name != own
+                        && name.as_slice() != own
                         && self.find_class(name).is_none()
                 }) {
                     return true;
                 }
             }
         }
-        let Some(parent) = decl
-            .parent
-            .as_ref()
-            .and_then(|p| self.find_class(p.as_bytes()))
-        else {
+        let Some(parent) = decl.parent.as_ref().and_then(|p| self.find_class_named(p)) else {
             return false;
         };
         for prop in &decl.props {
@@ -984,15 +1101,22 @@ impl Vm {
             if required
                 .filter(|name| {
                     !matches!(name.as_bytes(), b"self" | b"parent" | b"static")
-                        && !name.eq_ignore_ascii_case(&own)
+                        && !name.eq_ignore_ascii_case(own)
                 })
-                .any(|name| self.find_class(name.as_bytes()).is_none())
+                .any(|name| self.find_class_named(name).is_none())
             {
                 return true;
             }
         }
+        let special = |n: &[u8]| {
+            [&b"self"[..], b"parent", b"static"]
+                .iter()
+                .any(|k| n.eq_ignore_ascii_case(k))
+        };
         decl.methods.iter().any(|md| {
-            let Some(pm) = parent.find_method(&md.name.as_bytes().to_ascii_lowercase()) else {
+            // The table's key, made when the method was compiled: one
+            // lookup with its cached hash.
+            let Some(pm) = parent.methods.get(&md.lc_name) else {
                 return false;
             };
             if pm.visibility() == flags::PRIVATE {
@@ -1002,23 +1126,22 @@ impl Vm {
             if md.name.eq_ignore_ascii_case(b"__construct") && !pm.is_abstract() {
                 return false;
             }
-            let (mut a, mut b) = (Vec::new(), Vec::new());
-            names(&md.func, &mut a);
+            let a = sig_iter(&md.func.params, md.func.return_type.as_ref());
             // An internal parent's arginfo types count too (GH-13680:
             // `DateTime::createFromFormat()` overridden with an undeclared
             // return class).
-            match &pm.func {
-                Func::User(pf) => names(pf, &mut b),
-                Func::Builtin(pb) => sig_names(&pb.params, pb.return_type.as_ref(), &mut b),
-            }
-            a.iter()
-                .filter(|n| !b.contains(n))
-                .chain(b.iter().filter(|n| !a.contains(n)))
-                .any(|n| {
-                    !matches!(n.as_slice(), b"self" | b"parent" | b"static")
-                        && *n != own.as_slice()
-                        && self.find_class(n).is_none()
-                })
+            let b = match &pm.func {
+                Func::User(pf) => sig_iter(&pf.params, pf.return_type.as_ref()),
+                Func::Builtin(pb) => sig_iter(&pb.params, pb.return_type.as_ref()),
+            };
+            let missing = |n: &ZStr, other: bool| {
+                !other
+                    && !special(n.as_bytes())
+                    && !n.as_bytes().eq_ignore_ascii_case(own)
+                    && self.find_class_named(n).is_none()
+            };
+            a.clone().any(|n| missing(n, names_ci(b.clone(), n)))
+                || b.clone().any(|n| missing(n, names_ci(a.clone(), n)))
         })
     }
 
@@ -1031,7 +1154,7 @@ impl Vm {
         traits: &[Rc<Class>],
     ) -> Result<TraitRules, String> {
         let find = |n: &ZStr| -> Result<usize, String> {
-            let Some(t) = self.find_class(n.as_bytes()).filter(|c| c.linked.get()) else {
+            let Some(t) = self.find_class_named(n).filter(|c| c.linked.get()) else {
                 return Err(format!("Could not find trait {n}"));
             };
             // `zend_check_trait_usage`.
@@ -1204,7 +1327,7 @@ impl Vm {
             let Some(n) = next else {
                 return Ok(());
             };
-            if self.find_class(n.as_bytes()).is_none() && unlinked_decl(n.as_bytes()).is_none() {
+            if self.find_class_named(&n).is_none() && unlinked_decl(n.as_bytes()).is_none() {
                 match self.lookup_class(&n) {
                     Ok(_) => {}
                     Err(Throw::Exception(e)) => {
@@ -1319,7 +1442,7 @@ impl Vm {
     /// Whether the parent, traits and interfaces a declaration names are
     /// all loaded: its dependency fetch then autoloads nothing.
     fn link_dependencies_loaded(&self, decl: &ClassDecl) -> bool {
-        let has = |n: &ZStr| self.find_class(n.as_bytes()).is_some();
+        let has = |n: &ZStr| self.find_class_named(n).is_some();
         decl.parent.as_ref().is_none_or(has)
             && decl.traits.iter().all(has)
             && decl.interfaces.iter().all(has)
@@ -1346,7 +1469,6 @@ impl Vm {
                 ));
             }
         }
-        let display = object::display_name(&decl.name);
         for tn in &decl.traits {
             let Some(tc) = self.lookup_class(tn)? else {
                 return Err(self.make_throw(
@@ -1357,7 +1479,11 @@ impl Vm {
             if !tc.is_trait() {
                 return Err(self.make_throw(
                     "Error",
-                    &format!("{display} cannot use {} - it is not a trait", tc.name),
+                    &format!(
+                        "{} cannot use {} - it is not a trait",
+                        object::display_name(&decl.name),
+                        tc.name
+                    ),
                 ));
             }
             if tc
@@ -1373,8 +1499,12 @@ impl Vm {
                 } else {
                     crate::errors::level::USER_DEPRECATED
                 };
-                let mut msg =
-                    format!("Trait {} used by {display} is deprecated", tc.name).into_bytes();
+                let mut msg = php_runtime::message::bytes(&format!(
+                    "Trait {} used by {} is deprecated",
+                    tc.name,
+                    object::display_name(&decl.name)
+                ))
+                .into_owned();
                 msg.extend_from_slice(&suffix);
                 self.error_bytes(code, &msg)?;
             }
@@ -1843,10 +1973,7 @@ impl Vm {
                             .as_ref()
                             .and_then(|g| g.class_name.as_ref())
                             .unwrap_or(&h.class);
-                        if self
-                            .find_class(name.as_bytes())
-                            .is_some_and(|c| c.is_trait())
-                        {
+                        if self.find_class_named(name).is_some_and(|c| c.is_trait()) {
                             pi.class.to_string_lossy()
                         } else {
                             name.to_string_lossy()
@@ -2535,9 +2662,29 @@ fn inherited_proto_scope(parent: Option<&Rc<Class>>, lc: &ZStr, own: &Weak<Class
 }
 
 fn is_valid_class_name(n: &[u8]) -> bool {
-    !n.is_empty()
-        && n.iter()
-            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\\' || c >= 0x80)
+    /// The bytes a class name may hold: ASCII letters and digits, `_`,
+    /// `\\` and every byte from 0x80.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the loop's body
+    fn valid(c: u8) -> bool {
+        ((c | 0x20).wrapping_sub(b'a') < 26)
+            | (c.wrapping_sub(b'0') < 10)
+            | (c == b'_')
+            | (c == b'\\')
+            | (c >= 0x80)
+    }
+    /// Without a branch inside, so that it is done in one step.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the loop's body
+    fn all_valid(w: &[u8; 16]) -> bool {
+        w.iter().fold(true, |ok, &c| ok & valid(c))
+    }
+    // Sixteen bytes at a time, the last sixteen over again.
+    if let Some(last) = n.last_chunk::<16>() {
+        let (words, _) = n.as_chunks::<16>();
+        return words.iter().all(all_valid) && all_valid(last);
+    }
+    !n.is_empty() && n.iter().all(|&c| valid(c))
 }
 
 /// `inherit_property_hook`: a redeclared property keeps the parent's hooks
@@ -3676,9 +3823,7 @@ fn build_class(
         // (One probe of the class's table per name: `entry`, where
         // `contains_key` and then `insert` hashed the name twice.)
         for lc in &p.method_order {
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                binder.methods.entry(lc.clone())
-            {
+            if let crate::name_map::Entry::Vacant(slot) = binder.methods.entry(lc.clone()) {
                 if let Some(m) = p.methods.get(lc) {
                     binder.order.push(lc.clone());
                     slot.insert(m.clone());
@@ -3693,7 +3838,7 @@ fn build_class(
     // interface already holds every method it inherits).
     for i in direct_ifaces.iter().chain(&interfaces) {
         for lc in &i.method_order {
-            if let std::collections::hash_map::Entry::Vacant(slot) = methods.entry(lc.clone()) {
+            if let crate::name_map::Entry::Vacant(slot) = methods.entry(lc.clone()) {
                 if let Some(m) = i.methods.get(lc) {
                     method_order.push(lc.clone());
                     slot.insert(m.clone());
@@ -3748,6 +3893,7 @@ fn build_class(
         magic,
         defaults: crate::class::ResetCell::new(None),
         defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+        defaults_last: Cell::new(false),
         backing: decl.backing,
         enum_cases: crate::class::ResetCell::new(NameMap::default()),
         decl: Some(decl.clone()),
@@ -3768,13 +3914,72 @@ fn build_class(
 /// two buffers (the lower-case copy and the string made of it) for a
 /// key the table is searched by as bytes.
 pub(crate) fn with_lc<R>(name: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
-    let mut buf = [0u8; 128];
-    if let Some(lc) = buf.get_mut(..name.len()) {
-        lc.copy_from_slice(name);
-        lc.make_ascii_lowercase();
-        f(lc)
-    } else {
-        f(&name.to_ascii_lowercase())
+    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 128];
+    match buf.get_mut(..name.len()) {
+        Some(lc) => f(lower_into(name, lc)),
+        None => f(&name.to_ascii_lowercase()),
+    }
+}
+
+/// `name` lower-cased (ASCII) into `out`, eight bytes at a time.
+#[inline]
+fn lower_into<'b>(name: &[u8], out: &'b mut [std::mem::MaybeUninit<u8>]) -> &'b [u8] {
+    /// The letters `A` to `Z` of a word's bytes with bit 5 set.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the loop's body
+    fn lower_word(w: u64) -> u64 {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        let low = w & (0x7f * ONES);
+        // Bit 7 of each byte: at or above `A`, and not above `Z`.
+        let from_a = low + (0x80 - 0x41) * ONES;
+        let past_z = low + (0x80 - 0x5b) * ONES;
+        w | (((from_a & !past_z & !w) & (0x80 * ONES)) >> 2)
+    }
+    assert_eq!(name.len(), out.len());
+    let (words, rest) = name.as_chunks::<8>();
+    let (out_words, out_rest) = out.as_chunks_mut::<8>();
+    for (w, o) in words.iter().zip(out_words) {
+        *o = lower_word(u64::from_ne_bytes(*w))
+            .to_ne_bytes()
+            .map(std::mem::MaybeUninit::new);
+    }
+    for (c, o) in rest.iter().zip(out_rest) {
+        o.write(c.to_ascii_lowercase());
+    }
+    // SAFETY: every byte of `out` was written: it is as long as `name`.
+    unsafe { &*(std::ptr::from_ref::<[std::mem::MaybeUninit<u8>]>(out) as *const [u8]) }
+}
+
+#[cfg(test)]
+mod with_lc_tests {
+    /// Every byte value at every place of a word and of its rest, and names
+    /// at the ends of the stack buffer.
+    #[test]
+    fn lowers_as_ascii_lowercase() {
+        for c in 0..=255u8 {
+            for i in 0..11 {
+                let mut name = *b"Ab@[`{Zz\\x9";
+                name[i] = c;
+                super::with_lc(&name, |lc| assert_eq!(lc, name.to_ascii_lowercase()));
+            }
+        }
+        // `is_valid_class_name`: every byte, at every place of names of
+        // every length up to three words.
+        for c in 0..=255u8 {
+            let ok = c.is_ascii_alphanumeric() || c == b'_' || c == b'\\' || c >= 0x80;
+            for n in 1..=48 {
+                for i in 0..n {
+                    let mut name = vec![b'a'; n];
+                    name[i] = c;
+                    assert_eq!(super::is_valid_class_name(&name), ok, "{c} at {i} of {n}");
+                }
+            }
+        }
+        assert!(!super::is_valid_class_name(b""));
+        for n in [0, 7, 8, 127, 128, 129, 300] {
+            let name = b"Name\\Space_\xC3X".repeat(30)[..n].to_vec();
+            super::with_lc(&name, |lc| assert_eq!(lc, name.to_ascii_lowercase()));
+        }
     }
 }
 
@@ -3930,8 +4135,10 @@ impl FreshState {
                 k.evaluating.set(false);
             }
         }
-        cls.defaults.restore_with(|| self.defaults.clone());
-        cls.sync_defaults_raw();
+        if !cls.defaults_last.get() {
+            cls.defaults.restore_with(|| self.defaults.clone());
+            cls.sync_defaults_raw();
+        }
         cls.enum_cases.restore_with(NameMap::default);
         // Its trait methods' copies (`zend_add_trait_method`) are its own
         // code: their caches and static variables start the request empty,
@@ -4134,10 +4341,13 @@ impl Vm {
                 .as_ref()
                 .is_some_and(|h| h.interface_gets_implemented.is_some())
         });
+        if !hooked || cls.is_interface() {
+            return Ok(Some((cls, Vec::new())));
+        }
         // (What they report is recorded with the class, as linking
         // records it: [`Vm::link_error`].)
         let recorded = RecordedErrors::begin(decl.filename.clone(), Vec::new());
-        if hooked && !cls.is_interface() {
+        {
             if guard.is_none() {
                 *guard = Some(LinkingGuard::enter(decl));
             }

@@ -99,6 +99,13 @@ pub(crate) fn reset() {
     GLOBALS.with(|g| *g.borrow_mut() = RegexGlobals::default());
 }
 
+/// Forgets the `mb_ereg_search*()` subject and matches; the compiled
+/// patterns stay.
+pub(crate) fn forget_search() {
+    let gone = GLOBALS.with(|g| std::mem::take(&mut g.borrow_mut().search));
+    drop(gone);
+}
+
 /// `php_mb_mbchar_bytes`: the byte length of the character at `s[i..]`
 /// (`mblen_table`, else 2/4 for the fixed-width WCS encodings, else 1),
 /// clamped to the bytes left.

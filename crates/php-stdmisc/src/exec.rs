@@ -283,6 +283,8 @@ pub struct ExecResult {
 fn spawn_shell(cmd: &[u8]) -> std::io::Result<std::process::Child> {
     use std::os::unix::ffi::OsStrExt;
     let mut c = Command::new("/bin/sh");
+    // `popen()`: the shell's name is `sh`.
+    std::os::unix::process::CommandExt::arg0(&mut c, "sh");
     c.arg("-c")
         .arg(std::ffi::OsStr::from_bytes(cmd))
         .stdout(Stdio::piped());
@@ -290,6 +292,7 @@ fn spawn_shell(cmd: &[u8]) -> std::io::Result<std::process::Child> {
     if let Ok(cwd) = php_support::vcwd::current_dir() {
         c.current_dir(cwd);
     }
+    crate::system::set_command_env(&mut c);
     c.spawn()
 }
 
@@ -318,7 +321,7 @@ pub fn php_exec(
             &format!(
                 "{}(): Unable to fork [{}]",
                 mode_func(mode),
-                String::from_utf8_lossy(cmd)
+                php_runtime::message::text(cmd)
             ),
         )?;
         return Ok(ExecResult {
@@ -454,7 +457,7 @@ pub fn shell_exec(cmd: &[u8], ctx: &mut (impl RuntimeContext + ?Sized)) -> RtRes
             ErrorLevel::Warning,
             &format!(
                 "shell_exec(): Unable to execute '{}'",
-                String::from_utf8_lossy(cmd)
+                php_runtime::message::text(cmd)
             ),
         )?;
         return Ok(Value::Bool(false));

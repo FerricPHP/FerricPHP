@@ -135,7 +135,7 @@ pub fn check_function_name(name: &[u8]) -> XslResult<()> {
 }
 
 fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    php_runtime::message::text(bytes).into_owned()
 }
 
 impl<C: Clone> CallbackRegistry<C> {
@@ -300,7 +300,7 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps)]
     fn ok(name: &[u8]) -> Result<String, String> {
-        Ok(String::from_utf8_lossy(name).into_owned())
+        Ok(php_runtime::message::text(name).into_owned())
     }
 
     #[test]

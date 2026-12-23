@@ -53,6 +53,7 @@ impl Extension for Mbstring {
             ini::request_startup(vm);
             output::request_startup(vm);
         });
+        m.on_worker_request(|_, phase| state::worker_request(phase));
         m.on_request_shutdown(|_| {
             state::with(php_mbstring::MbState::request_shutdown);
             regex::reset();

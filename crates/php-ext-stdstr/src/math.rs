@@ -70,9 +70,16 @@ fn round_mode(vm: &mut Vm, a: &Args, v: &Value) -> VmResult<RoundingMode> {
                 .unwrap_or(RoundingMode::HalfUp));
         }
         Kind::Int(i) => Some(*i),
+        // `zend_parse_arg_obj_or_long`: null is a deprecated 0, a float
+        // with a fraction a deprecated conversion.
+        Kind::Null if !vm.zend_arg_uses_strict_types() => {
+            vm.php_deprecated(
+                "Passing null to parameter #3 ($mode) of type RoundingMode|int is deprecated",
+            )?;
+            Some(0)
+        }
+        Kind::Float(_) if !vm.zend_arg_uses_strict_types() => vm.parse_long_weak(v)?,
         Kind::Bool(b) => Some(i64::from(*b)),
-        #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
-        Kind::Float(f) if f.is_finite() && f.trunc() == *f => Some(*f as i64),
         Kind::Str(s) => match php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), false) {
             Some(n) => match n.value {
                 php_runtime::numeric::Number::Int(i) => Some(i),

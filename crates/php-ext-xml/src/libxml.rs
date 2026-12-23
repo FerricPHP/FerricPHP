@@ -44,20 +44,25 @@ use php_runtime::{Obj, Resource, Value, ZArray, ZStr};
 use php_streams::context::ContextRef;
 use php_streams::stream::Stream;
 use php_streams::wrapper::{self, REPORT_ERRORS, URL_STAT_QUIET};
+use php_vm::class::Class;
 use php_vm::ext::{acc, Args, ClassBuilder, ModuleBuilder, VmResult};
+use php_vm::func::Builtin;
 use php_vm::Vm;
 
 /// `E_NOTICE`.
 const E_NOTICE: i64 = 8;
+
+/// A native call: the function and the class it was called on.
+type ActiveCall = (Option<Rc<Builtin>>, Option<Rc<Class>>);
 
 thread_local! {
     /// The PHP callable given to `libxml_set_external_entity_loader()`.
     static LOADER: RefCell<Option<Value>> = const { RefCell::new(None) };
     /// The PHP value given to `libxml_set_streams_context()` (kept alive).
     static CONTEXT: RefCell<Option<Value>> = const { RefCell::new(None) };
-    /// Names of the native functions inside [`run`] (innermost last), for
-    /// messages built outside `php_error_docref`.
-    static ACTIVE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The native functions inside [`run`] (innermost last) with the class
+    /// each was called on, for messages built outside `php_error_docref`.
+    static ACTIVE: RefCell<Vec<ActiveCall>> = const { RefCell::new(Vec::new()) };
 }
 
 // ---------------------------------------------------------------------
@@ -124,19 +129,26 @@ fn emit(vm: &mut Vm, d: &Diagnostic) -> VmResult<()> {
 
 /// The active function's name as `get_active_function_or_method_name()`
 /// prints it: `Class::method` (declaring class) for methods.
-pub fn qualified_function_name(a: &Args) -> String {
-    let name = a.func_name();
-    let class = a
-        .this
+fn qualified_function_name((func, class): &ActiveCall) -> String {
+    let name = func
         .as_ref()
-        .map(|o| php_vm::object::class_of(o).clone())
-        .or_else(|| a.called.clone());
+        .map_or_else(String::new, |f| f.name.to_string_lossy());
     if let Some(c) = class {
         if let Some(m) = c.find_method(name.as_bytes()) {
             return format!("{}::{name}", m.scope().name.to_string_lossy());
         }
     }
     name
+}
+
+/// The native call `a` describes.
+fn active_call(a: &Args) -> ActiveCall {
+    let class = a
+        .this
+        .as_ref()
+        .map(|o| php_vm::object::class_of(o).clone())
+        .or_else(|| a.called.clone());
+    (a.func.clone(), class)
 }
 
 /// Runs a libxml2 operation of the native function described by `a`.
@@ -146,7 +158,7 @@ pub fn qualified_function_name(a: &Args) -> String {
 /// emitted and an exception thrown by a callback is returned as `Err`.
 pub fn run<R>(vm: &mut Vm, a: &Args, f: impl FnOnce() -> R) -> VmResult<R> {
     ensure_hooks();
-    ACTIVE.with(|s| s.borrow_mut().push(qualified_function_name(a)));
+    ACTIVE.with(|s| s.borrow_mut().push(active_call(a)));
     let r = bridge::run(vm, f);
     ACTIVE.with(|s| s.borrow_mut().pop());
     match r {
@@ -409,7 +421,7 @@ fn call_loader(vm: &mut Vm, callable: &Value, req: &EntityRequest) -> EntityLoad
             }
             _ => {
                 let func = ACTIVE
-                    .with(|s| s.borrow().last().cloned())
+                    .with(|s| s.borrow().last().map(qualified_function_name))
                     .unwrap_or_default();
                 let msg = format!(
                     "{func}(): The user entity loader callback \"{}\" has returned a resource, but it is not a stream",
@@ -513,6 +525,51 @@ fn reset_request(_vm: &mut Vm) {
     ensure_hooks();
 }
 
+/// What of libxml's settings a client's request found.
+#[derive(Default)]
+struct Settings {
+    internal_errors: bool,
+    loader_disabled: bool,
+    loader: Option<Value>,
+    context: Option<Value>,
+    streams_context: Option<Rc<dyn std::any::Any>>,
+}
+
+/// Worker mode: a client's stored errors, `libxml_use_internal_errors()`,
+/// entity loader and streams context go with its request; what the worker
+/// script set before stays.
+fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static BEFORE: RefCell<Settings> = RefCell::new(Settings::default());
+    }
+    match phase {
+        WorkerPhase::Begin => {
+            clear_errors();
+            BEFORE.set(Settings {
+                internal_errors: errors_enabled(),
+                loader_disabled: entity_loader_disabled(),
+                loader: LOADER.with(|l| l.borrow().clone()),
+                context: CONTEXT.with(|c| c.borrow().clone()),
+                streams_context: xio::streams_context(),
+            });
+        }
+        WorkerPhase::End => {
+            let before = BEFORE.take();
+            clear_errors();
+            xerr::use_internal_errors(Some(before.internal_errors));
+            xio::disable_entity_loader(before.loader_disabled);
+            if before.loader.is_some() || LOADER.with(|l| l.borrow().is_some()) {
+                install_loader(before.loader);
+            }
+            xio::set_streams_context(before.streams_context);
+            let gone = CONTEXT.replace(before.context);
+            drop(gone);
+        }
+        WorkerPhase::IniRestored => {}
+    }
+}
+
 /// Registers the `libxml` module.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     php_libxml::raw::ensure_init();
@@ -557,6 +614,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         get_external_entity_loader,
     )
     .on_request_startup(reset_request)
+    // The stored errors quote the document they are about.
+    .on_worker_request(|_, phase| worker_request(phase))
     .on_request_shutdown(reset_request);
 }
 

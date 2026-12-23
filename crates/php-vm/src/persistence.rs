@@ -81,7 +81,8 @@ thread_local! {
     static PRELOADED: RefCell<Option<Preloaded>> = const { RefCell::new(None) };
     /// While `install_persistent_declarations` runs: the image's classes
     /// not declared yet, by lowercase name.
-    static INSTALLING: RefCell<HashMap<ZStr, Rc<ClassDecl>>> = RefCell::new(HashMap::new());
+    static INSTALLING: RefCell<HashMap<ZStr, Rc<ClassDecl>, rustc_hash::FxBuildHasher>> =
+        RefCell::new(HashMap::default());
 }
 
 /// The name of a class as `%s` prints it: an anonymous class's name ends
@@ -89,7 +90,7 @@ thread_local! {
 fn printable_class_name(name: &ZStr) -> String {
     let bytes = name.as_bytes();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    php_runtime::message::text(&bytes[..end]).into_owned()
 }
 
 /// Whether `existing` (a declared class) is the one `decl` declares: the
@@ -349,6 +350,7 @@ impl ImageBuilder {
             anon_end: original.anon_end,
             meta: original.meta.clone(),
             in_script_cache: Cell::new(original.in_script_cache.get()),
+            clear_list: std::cell::RefCell::default(),
         })
     }
 
@@ -455,7 +457,7 @@ impl Vm {
     /// The first dependency of `decl` that is not declared
     /// (`preload_resolve_deps`): its kind and name.
     fn preload_missing_dependency(&self, decl: &ClassDecl) -> Option<(&'static str, ZStr)> {
-        let missing = |n: &ZStr| self.find_class(n.as_bytes()).is_none();
+        let missing = |n: &ZStr| self.find_class_named(n).is_none();
         if let Some(parent) = decl.parent.as_ref().filter(|&p| missing(p)) {
             return Some(("Unknown parent ", parent.clone()));
         }
@@ -497,7 +499,7 @@ impl Vm {
             }
             Err(_) => Some(match self.last_error.take() {
                 Some(e) => (
-                    String::from_utf8_lossy(&e.message).into_owned(),
+                    php_runtime::message::text(&e.message).into_owned(),
                     e.file,
                     e.line,
                 ),
@@ -833,7 +835,7 @@ impl Vm {
         // constructed (e.g. `enum RoundingMode`). This VM already declared
         // those; the preload request itself could not have redeclared them.
         for (name, function) in functions {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.functions.entry(name) {
+            if let crate::name_map::Entry::Vacant(e) = self.functions.entry(name) {
                 crate::builtins::info::note_user_function(e.key());
                 e.insert(Func::User(function));
                 crate::func::bump_func_table_version();
@@ -903,7 +905,7 @@ impl Vm {
                     if class.flags & crate::class::cflags::INTERNAL != 0 {
                         self.internal_class_gen += 1;
                     }
-                    self.classes.entry(alias.clone()).or_insert(class);
+                    self.classes.insert(alias.clone(), class);
                     // Listed by `get_declared_classes()` under its key,
                     // after the preloaded classes (as php-src's table).
                     self.class_order.push(alias.clone());

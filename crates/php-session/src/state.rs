@@ -286,7 +286,7 @@ pub(crate) fn headers_sent_error(h: &mut dyn SessionHost, level: ErrorLevel, msg
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 /// `PS(mod)->s_name` and `PS(save_path)` for messages.
@@ -1209,6 +1209,17 @@ pub fn request_shutdown(h: &mut dyn SessionHost) -> RtResult<()> {
     rshutdown_globals(h);
     h.session().user = UserHandlers::default();
     finish(h, ())
+}
+
+/// The end of one client's request in a long-running worker script: the
+/// session is written if still active and nothing of it is left, neither
+/// the ID nor `$_SESSION`. The save handler the worker installed stays.
+pub fn worker_request_end(h: &mut dyn SessionHost) {
+    if h.session().status == SessionStatus::Active {
+        flush(h, true);
+    }
+    rshutdown_globals(h);
+    h.bind_session_global(None);
 }
 
 /// `MINIT`: applies configuration values (`php.ini`, `-d`) to the session

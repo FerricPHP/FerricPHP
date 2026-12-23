@@ -135,7 +135,7 @@ impl Drop for DepthGuard<'_> {
 }
 
 fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    php_runtime::message::text(bytes).into_owned()
 }
 
 /// `zend_long` → C `int` as an implicit C conversion does.

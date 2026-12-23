@@ -845,3 +845,60 @@ fn root_buffer_growth_matches_zend_gc() {
     );
     assert_eq!(boundary_at, "32768,16384");
 }
+
+/// [`super::root_reusing`], [`super::root_in_new_slot`] and [`super::forget_quick`] leave the buffer the
+/// full paths leave: the same slots, unused list, positions and counts
+/// after a churn of objects, arrays and references, the same runs, and the
+/// destructors in the same order.
+#[test]
+fn quick_roots_leave_what_the_full_paths_leave() {
+    let src = r#"<?php
+        class N { public $o; public $a; function __construct(public int $n) {}
+            function me() { return $this; }
+            function __destruct() { if ($this->n % 97 == 0) echo $this->n, ' '; } }
+        $x = 12345; $live = [];
+        for ($i = 0; $i < 60000; $i++) {
+            $x = ($x * 1103515245 + 12345) & 0x7fffffff;
+            $k = ($x >> 8) % 400;
+            switch (($x >> 20) % 8) {
+                case 0: case 1: $live[$k] = new N($i); break;
+                case 2: unset($live[$k]); break;
+                case 3: $n = new N($i); $n->o = $n; $n = null; break;
+                case 4: if (isset($live[$k])) { $live[$k]->o = $live[($k + 7) % 400] ?? null; } break;
+                case 5: if (isset($live[$k])) { $live[$k]->me()->a = [$live[$k], [$i]]; } break;
+                case 6: $r = [new N($i)]; $q = &$r; $s = $r; unset($q, $s); $r[] = 1; unset($r); break;
+                case 7: (function ($p) { $t = [$p]; return $t; })($live[$k] ?? new N($i)); break;
+            }
+            if ($i % 5000 == 0) {
+                $g = gc_status(); echo "\n$i {$g['runs']} {$g['collected']} {$g['roots']}: ";
+            }
+            if ($i == 30000) gc_collect_cycles();
+        }
+        $live = []; echo gc_collect_cycles();"#;
+    let state = || {
+        super::with_state(|s| {
+            (
+                s.roots
+                    .slots
+                    .iter()
+                    .map(|r| r.as_ref().map(|r| (r.handle, r.pos)))
+                    .collect::<Vec<_>>(),
+                s.roots.unused.clone(),
+                (s.roots.num_roots, s.ref_pending, s.threshold, s.buf_size),
+            )
+        })
+        .unwrap_or_default()
+    };
+    let on_new_thread = |full: bool| {
+        std::thread::spawn(move || {
+            super::NO_QUICK.with(|q| q.set(full));
+            let out = run(src);
+            (out, state())
+        })
+        .join()
+        .unwrap()
+    };
+    let (quick, full) = (on_new_thread(false), on_new_thread(true));
+    assert!(quick.0.lines().count() > 10, "{}", quick.0);
+    assert_eq!(quick, full);
+}

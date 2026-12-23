@@ -156,7 +156,7 @@ impl ConnectError {
             } => {
                 format!(
                     "SQLSTATE[{sqlstate}] [{code}] {}",
-                    String::from_utf8_lossy(message)
+                    php_runtime::message::text(message)
                 )
             }
         }
@@ -497,7 +497,7 @@ impl PdoSqliteDbh {
                 ExceptionClass::PdoException,
                 format!(
                     "open_basedir prohibits opening {}",
-                    String::from_utf8_lossy(data_source)
+                    php_runtime::message::text(data_source)
                 ),
                 0,
             )));
@@ -797,7 +797,7 @@ impl PdoSqliteDbh {
                 ExceptionClass::PdoException,
                 format!(
                     "Unable to load extension \"{}\"",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 ),
                 0,
             ));
@@ -807,7 +807,7 @@ impl PdoSqliteDbh {
                 ExceptionClass::PdoException,
                 format!(
                     "Unable to load extension \"{}\"",
-                    String::from_utf8_lossy(&msg.unwrap_or_default())
+                    php_runtime::message::text(&msg.unwrap_or_default())
                 ),
                 0,
             )
@@ -835,7 +835,7 @@ impl PdoSqliteDbh {
         } else {
             let msg = format!(
                 "Unable to open blob: {}",
-                String::from_utf8_lossy(&self.h.conn.errmsg())
+                php_runtime::message::text(&self.h.conn.errmsg())
             );
             cx.error(php_runtime::ErrorLevel::Warning, &msg);
             None

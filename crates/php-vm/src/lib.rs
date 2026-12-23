@@ -29,6 +29,7 @@ pub mod bytecode_cache;
 mod call;
 mod callstats;
 pub mod class;
+pub mod class_table;
 mod classlink;
 mod closure;
 pub mod compiler;
@@ -56,6 +57,7 @@ pub mod include;
 pub mod interrupt;
 mod iter;
 mod lazy;
+pub mod name_map;
 pub mod object;
 mod observer;
 pub mod opcode;
@@ -280,6 +282,7 @@ impl Vm {
             })),
             zend_bridges: Vec::new(),
             zend_include_ctx: None,
+            zend_include_code: None,
             zend_include_value: None,
             zend_fe_iters: Vec::new(),
             zend_old_base: 0,
@@ -314,10 +317,12 @@ impl Vm {
             error_handlers: Vec::new(),
             exception_handlers: Vec::new(),
             included: Vec::new(),
-            included_set: HashSet::default(),
+            included_set: name_map::NameSet::default(),
             script_cache: HashMap::default(),
+            eval_cache: crate::include::EvalCache::default(),
+            eval_asked: None,
             autoloaders: Vec::new(),
-            autoloading: HashSet::new(),
+            autoloading: Vec::new(),
             autoload_depths: Vec::new(),
             attribute_call_sites: Vec::new(),
             exit_status: 0,
@@ -369,6 +374,7 @@ impl Vm {
             fibers: Vec::new(),
             loaded_extensions: Vec::new(),
             shutdown_hooks: Vec::new(),
+            worker_hooks: Vec::new(),
             request_time: current_epoch_secs(),
             bailouts: 0,
             startup_hooks: Vec::new(),
@@ -401,6 +407,7 @@ impl Vm {
             output_handler_conflicts: std::collections::HashMap::new(),
             output_handler_hooks: std::collections::HashMap::new(),
             include_opener: None,
+            url_openers_only: true,
             including: None,
             trampoline_entry: None,
             checked_callable: None,
@@ -422,9 +429,9 @@ impl Vm {
             const_deprecation_guard: std::collections::HashSet::new(),
             trampoline_deprecation_raised: false,
             zend_filename_override: None,
-            const_attributes: std::collections::HashMap::new(),
-            const_files: std::collections::HashMap::new(),
-            const_names: std::collections::HashMap::new(),
+            const_attributes: crate::class::NameMap::default(),
+            const_files: crate::class::NameMap::default(),
+            const_names: crate::class::NameMap::default(),
             deprecated_constants: std::collections::HashMap::new(),
             const_deprecation_filter: std::cell::RefCell::new((0, Vec::new())),
             ct_constants: None,
@@ -573,7 +580,7 @@ impl Vm {
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default();
             if !prepend.is_empty() {
-                r = self.include_file(&String::from_utf8_lossy(&prepend));
+                r = self.include_file(&php_runtime::message::text(&prepend));
             }
             if r.is_ok() {
                 r = self.run_main(src, &p);
@@ -585,7 +592,7 @@ impl Vm {
                     .map(<[u8]>::to_vec)
                     .unwrap_or_default();
                 if !append.is_empty() {
-                    r = self.include_file(&String::from_utf8_lossy(&append));
+                    r = self.include_file(&php_runtime::message::text(&append));
                 }
             }
         }
@@ -838,8 +845,8 @@ impl php_support::ini::IniParserCallback for DefineCollector {
     fn entry(&mut self, key: &[u8], value: Option<php_support::ini::IniScalar>) {
         let v = value.map(|v| v.to_bytes()).unwrap_or_default();
         self.0.push((
-            String::from_utf8_lossy(key).into_owned(),
-            String::from_utf8_lossy(&v).into_owned(),
+            php_runtime::message::text(key).into_owned(),
+            php_runtime::message::text(&v).into_owned(),
         ));
     }
     /// `name[offset]=value` keeps its offset in the name (`ary[a]`) for
@@ -878,8 +885,8 @@ pub fn parse_cli_define(arg: &[u8]) -> Vec<(String, String)> {
     let mut hooks = php_support::ini::FnHooks {
         constant: startup_ini_constant,
         variable: |n: &[u8]| {
-            std::env::var_os(String::from_utf8_lossy(n).as_ref())
-                .map(|v| v.to_string_lossy().into_owned().into_bytes())
+            std::env::var_os(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(n))
+                .map(std::os::unix::ffi::OsStringExt::into_vec)
         },
     };
     let mut out = DefineCollector(Vec::new());

@@ -682,7 +682,7 @@ impl Sockets {
             0 => {
                 self.warn(format!(
                     "No interface with name \"{}\" could be found",
-                    String::from_utf8_lossy(&sys::cstr(name).into_bytes())
+                    php_runtime::message::text(&sys::cstr(name).into_bytes())
                 ));
                 None
             }
@@ -1391,7 +1391,7 @@ impl Sockets {
                 let Key::Str(k) = k else {
                     return Err(keys_err());
                 };
-                let name = String::from_utf8_lossy(k).into_owned();
+                let name = php_runtime::message::text(k).into_owned();
                 if !["ai_flags", "ai_socktype", "ai_protocol", "ai_family"].contains(&name.as_str())
                 {
                     return Err(keys_err());

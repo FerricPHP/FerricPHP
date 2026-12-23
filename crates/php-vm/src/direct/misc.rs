@@ -66,7 +66,11 @@ fn get_debug_type(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 .map(|p| p.name.to_string_lossy())
                 .or_else(|| c.interfaces.first().map(|i| i.name.to_string_lossy()));
             return Some(str_value(
-                format!("{}@anonymous", parent.unwrap_or_else(|| "class".into())).into_bytes(),
+                php_runtime::message::bytes(&format!(
+                    "{}@anonymous",
+                    parent.unwrap_or_else(|| "class".into())
+                ))
+                .into_owned(),
             ));
         }
         _ => return None,
@@ -623,7 +627,7 @@ fn is_a_object(vm: &Vm, args: &[&Value], subclass_only: bool) -> Option<Value> {
     let cls = match first {
         Kind::Object(o) => crate::object::class_of(o),
         Kind::Str(name) if allow_string => {
-            let Some(c) = vm.find_class(name.as_bytes()) else {
+            let Some(c) = vm.find_class_named(name) else {
                 let bytes = name.as_bytes();
                 let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
                 if vm.autoloaders.is_empty()

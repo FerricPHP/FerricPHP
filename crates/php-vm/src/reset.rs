@@ -17,7 +17,7 @@ thread_local! {
     static CLEAN_FUNCTIONS: RefCell<Option<(Weak<crate::opcode::Code>, usize)>> =
         const { RefCell::new(None) };
     /// The same for the class table: what the last full pass left.
-    static CLEAN_CLASSES: RefCell<Option<(Weak<crate::opcode::Code>, usize)>> =
+    static CLEAN_CLASSES: RefCell<Option<(Weak<crate::opcode::Code>, usize, usize)>> =
         const { RefCell::new(None) };
 }
 
@@ -55,8 +55,10 @@ fn clear_user_class(c: &crate::class::Class) {
     for k in &c.consts {
         k.value.clear_with(|| None);
     }
-    c.defaults.clear_with(|| None);
-    c.clear_defaults_raw();
+    if !c.defaults_last.get() {
+        c.defaults.clear_with(|| None);
+        c.clear_defaults_raw();
+    }
     c.enum_cases.clear_with(Default::default);
 }
 
@@ -92,21 +94,29 @@ impl Vm {
     /// alias), so an equal length means none was added.
     fn classes_clean(&self) -> bool {
         CLEAN_CLASSES.with(|c| {
-            c.borrow().as_ref().is_some_and(|(vm, len)| {
+            c.borrow().as_ref().is_some_and(|(vm, len, _)| {
                 std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code))
                     && *len == self.classes.len()
             })
         })
     }
 
-    /// Whether the function table holds no user function: it has the
-    /// length the last full pass of [`Vm::request_reset`] left this VM's
-    /// table with (see there).
-    fn functions_clean(&self) -> bool {
+    /// The class table's and the declaration order's lengths the last
+    /// full pass of [`Vm::request_reset`] left this VM with.
+    fn clean_class_lens(&self) -> Option<(usize, usize)> {
+        CLEAN_CLASSES.with(|c| {
+            c.borrow().as_ref().and_then(|(vm, len, order)| {
+                std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code)).then_some((*len, *order))
+            })
+        })
+    }
+
+    /// The length the last pass of [`Vm::request_reset`] left this VM's
+    /// function table with, all of it internal functions (see there).
+    fn clean_functions_len(&self) -> Option<usize> {
         CLEAN_FUNCTIONS.with(|c| {
-            c.borrow().as_ref().is_some_and(|(vm, len)| {
-                std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code))
-                    && *len == self.functions.len()
+            c.borrow().as_ref().and_then(|(vm, len)| {
+                std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code)).then_some(*len)
             })
         })
     }
@@ -204,6 +214,13 @@ impl Vm {
         }
     }
 
+    /// Worker mode: runs the extensions' hooks for `phase`.
+    pub fn worker_run_hooks(&mut self, phase: crate::ext::WorkerPhase) {
+        for hook in self.worker_hooks.clone() {
+            hook(self, phase);
+        }
+    }
+
     /// Worker mode: runs the shutdown functions registered since the
     /// request started (`register_shutdown_function()` after the first
     /// `base` of them, which the worker script registered) in registration
@@ -292,15 +309,19 @@ impl Vm {
         // table. Nothing a drop runs here can reach the table: destructors
         // are off since the request's shutdown. php-src stops at the first
         // persistent function (`zend_hash_discard()` past
-        // `EG(persistent_functions_count)`); here the pass over the
-        // thousands of internal functions is skipped when the table has
-        // the length the previous reset of this VM left it with. Internal
-        // functions leave the table only at startup (`disable_functions`)
-        // or together with their own registration (the destructor
-        // fiber's), so a request that declared a function grows it, and
-        // one that registered an internal function too gets the pass.
-        if !self.functions_clean() {
-            self.functions.retain(|_, f| match f {
+        // `EG(persistent_functions_count)`); here the pass goes back to
+        // the length the previous reset of this VM left the table with.
+        // Internal functions leave the table only at startup
+        // (`disable_functions`) or together with their own registration
+        // (the destructor fiber's), so the first ones are still these.
+        let clean = self.clean_functions_len().unwrap_or(0);
+        debug_assert!(self
+            .functions
+            .values()
+            .take(clean)
+            .all(|f| matches!(f, Func::Builtin(_))));
+        if clean != self.functions.len() {
+            self.functions.retain_from(clean, |_, f| match f {
                 Func::User(u) => {
                     if u.code.was_used() {
                         u.statics.borrow_mut().clear();
@@ -323,9 +344,18 @@ impl Vm {
         // classes. Kept, it would make the next request's `class foo {}`
         // "Cannot redeclare class stdClass".
         let mut dropped = false;
+        let clean_lens = self.clean_class_lens();
         if !self.classes_clean() {
             let mut internal_alias_dropped = false;
-            self.classes.retain(|key, c| {
+            // (Internal classes leave the table only as they are registered:
+            // the hidden ones.)
+            let clean = clean_lens.map_or(0, |(len, _)| len);
+            debug_assert!(self
+                .classes
+                .values()
+                .take(clean)
+                .all(|c| c.flags & cflags::INTERNAL != 0));
+            self.classes.retain_from(clean, |key, c| {
                 if c.flags & cflags::INTERNAL != 0 {
                     // The lowercase name is usually the very key (one
                     // pointer compare); the case-insensitive compare is
@@ -343,7 +373,7 @@ impl Vm {
             if internal_alias_dropped {
                 self.internal_class_gen += 1;
             }
-            let stamp = (Rc::downgrade(&self.empty_code), self.classes.len());
+            let stamp = (Rc::downgrade(&self.empty_code), self.classes.len(), 0);
             CLEAN_CLASSES.with(|c| *c.borrow_mut() = Some(stamp));
         }
         // Then the internal classes' static properties go back to their
@@ -355,12 +385,33 @@ impl Vm {
         // The declaration order lists the table's names: with nothing
         // dropped (a request that declared no class) it still does.
         if dropped || self.class_order.len() != self.classes.len() {
-            self.class_order.retain(|name| {
-                self.classes
-                    .get(name)
-                    .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
-            });
+            // A request only appends to the order, so with the table back
+            // at the length the last pass left it (the same startup
+            // classes), the order's first names are theirs, as they were.
+            let n = self.classes.len();
+            let kept_whole = clean_lens == Some((n, n))
+                && self.class_order.len() >= n
+                && n.checked_sub(1).is_none_or(|last| {
+                    self.classes
+                        .get(&self.class_order[last])
+                        .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
+                });
+            if kept_whole {
+                self.class_order.truncate(n);
+            } else {
+                self.class_order.retain(|name| {
+                    self.classes
+                        .get(name)
+                        .is_some_and(|c| c.flags & cflags::INTERNAL != 0)
+                });
+            }
         }
+        let order_len = self.class_order.len();
+        CLEAN_CLASSES.with(|c| {
+            if let Some(stamp) = c.borrow_mut().as_mut() {
+                stamp.2 = order_len;
+            }
+        });
 
         // Clear bound class declarations, units, parsed sources, anonymous counter.
         self.bound_decls.clear();
@@ -489,6 +540,8 @@ impl Vm {
         // cycles is freed with it, then the collector starts over
         // (`gc_reset()`), without the roots those releases buffered.
         crate::object::free_object_storage();
+        #[cfg(debug_assertions)]
+        crate::object::assert_none_left();
         crate::gc::request_startup(self.ini.get_bool("zend.enable_gc"));
         crate::object::reset_store();
     }
@@ -684,6 +737,37 @@ echo g(), "\n";
         // A reset with no shutdown before it runs them.
         vm.request_reset();
         assert_eq!(HOOK_RUNS.with(std::cell::Cell::get), 2);
+    }
+
+    /// A VM serving several requests lists the same classes in each, in
+    /// the same order, also after a request aliased an internal class.
+    #[test]
+    fn declared_classes_are_the_same_in_each_request() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let script: &[u8] = b"<?php
+            $before = get_declared_classes();
+            class P {} class Q extends P {}
+            if (!class_exists('S', false)) { class_alias('stdClass', 'S'); }
+            $d = get_declared_classes();
+            echo count($before), ' ', count($d) - count($before), ' ',
+                implode(',', array_slice($d, -2)), ' ', md5(implode(',', $before)), \"\n\";";
+        let mut runs = Vec::new();
+        for i in 0..4 {
+            vm.run_script(script, &format!("req{i}.php"));
+            vm.request_reset();
+            runs.push(std::mem::take(&mut *sink.0.borrow_mut()));
+        }
+        // P and Q are hoisted (declared before the script runs); the
+        // alias, by its lower-case name, comes last.
+        let first = String::from_utf8_lossy(&runs[0]).into_owned();
+        assert!(first.contains(" 1 Q,s "), "{first:?}");
+        for r in &runs[1..] {
+            assert_eq!(
+                String::from_utf8_lossy(r),
+                String::from_utf8_lossy(&runs[0])
+            );
+        }
     }
 
     /// Two requests in a row on one VM, each declaring functions, classes

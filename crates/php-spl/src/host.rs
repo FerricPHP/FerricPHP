@@ -121,6 +121,18 @@ pub trait SplHost: ArrayContext {
     /// Calls a PHP callable value.
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value>;
 
+    /// What runs until [`SplHost::leave_function`] is the global function
+    /// `name` called with `args` (`call_user_function`): backtraces show it.
+    fn enter_function(&mut self, name: &str, args: Vec<Value>) {
+        let _ = (name, args);
+    }
+
+    /// The function entered last returns `result`; an error becomes the
+    /// exception it throws, made while it is still running.
+    fn leave_function(&mut self, result: RtResult<()>) -> RtResult<()> {
+        result
+    }
+
     /// `zend_is_callable_ex`: `Err(reason)` when not callable, where reason
     /// completes "must be a valid callback, ..." (e.g. `function "x" not
     /// found or invalid function name`).

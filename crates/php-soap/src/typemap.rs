@@ -41,12 +41,12 @@ pub fn create_typemap(
                 match k.as_bytes() {
                     b"type_name" => {
                         if let Owned::Str(s) = v.deref().into_owned() {
-                            type_name = Some(String::from_utf8_lossy(s.as_bytes()).into_owned());
+                            type_name = Some(php_runtime::message::text(s.as_bytes()).into_owned());
                         }
                     }
                     b"type_ns" => {
                         if let Owned::Str(s) = v.deref().into_owned() {
-                            type_ns = Some(String::from_utf8_lossy(s.as_bytes()).into_owned());
+                            type_ns = Some(php_runtime::message::text(s.as_bytes()).into_owned());
                         }
                     }
                     b"to_xml" => to_xml = Some(v.deref()),

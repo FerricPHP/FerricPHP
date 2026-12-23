@@ -92,6 +92,11 @@ pub struct FileState {
     pub stream_res: Option<Value>,
     /// The host's resource for the directory stream.
     pub dir_res: Option<Value>,
+    /// The object this is the state of, set by a host that parks streams:
+    /// how its access hook notes which object to come back to.
+    pub owner: std::rc::Weak<crate::object::SplObject>,
+    /// Whether the host has noted the object already.
+    pub noted: bool,
     /// The open mode.
     pub open_mode: Option<ZStr>,
     /// The current line.
@@ -134,8 +139,8 @@ impl FileState {
             orig_path: None,
             file_name: None,
             flags: 0,
-            file_class: ZStr::from("SplFileObject"),
-            info_class: ZStr::from("SplFileInfo"),
+            file_class: php_runtime::zstr!("SplFileObject"),
+            info_class: php_runtime::zstr!("SplFileInfo"),
             dirp: None,
             sub_path: None,
             index: 0,
@@ -143,6 +148,8 @@ impl FileState {
             stream: None,
             stream_res: None,
             dir_res: None,
+            owner: std::rc::Weak::new(),
+            noted: false,
             open_mode: None,
             current_line: None,
             current_zval: None,
@@ -294,11 +301,11 @@ fn diag_message(func: &str, d: &Diagnostic, param: Option<&[u8]>) -> String {
     let mut params: Vec<String> = d
         .params
         .iter()
-        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .map(|p| php_runtime::message::text(p).into_owned())
         .collect();
     if params.is_empty() {
         if let Some(p) = param {
-            params.push(String::from_utf8_lossy(p).into_owned());
+            params.push(php_runtime::message::text(p).into_owned());
         }
     }
     format!("{func}({}): {}", params.join(","), d.text())
@@ -360,7 +367,7 @@ fn dir_open(fs: &mut FileState, func: &str, path: &[u8]) -> RtResult<()> {
             "UnexpectedValueException",
             format!(
                 "Failed to open directory \"{}\"",
-                String::from_utf8_lossy(path)
+                php_runtime::message::text(path)
             ),
         ));
     }
@@ -919,8 +926,10 @@ pub(crate) fn call(
             ("SplFileInfo", "getlinktarget") => {
                 Args::none(func, args)?;
                 let fname = st.file(FileState::get_file_name)??;
-                match std::fs::read_link(std::ffi::OsStr::new(&fname.to_string_lossy())) {
-                    Ok(p) => Ok(Value::from(p.to_string_lossy().into_owned())),
+                match std::fs::read_link(
+                    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(fname.as_bytes()),
+                ) {
+                    Ok(p) => Ok(Value::Str(ZStr::from(p.as_os_str().as_encoded_bytes()))),
                     Err(e) => {
                         let msg = php_error_text(&e);
                         Err(runtime(format!(

@@ -37,7 +37,7 @@ fn ini_long(host: &mut dyn SoapHost, name: &str) -> i64 {
                 .map(|(_, d)| d.as_bytes().to_vec())
         })
         .unwrap_or_default();
-    let s = String::from_utf8_lossy(&v);
+    let s = php_runtime::message::text(&v);
     let t = s.trim();
     match t.to_ascii_lowercase().as_str() {
         "on" | "yes" | "true" => 1,
@@ -261,7 +261,7 @@ fn wsdl_context(host: &mut dyn SoapHost, client: Option<&Obj>, uri: &str) -> Val
         };
         if let (Some(ph), Some(pp)) = (proxy_host, proxy_port) {
             let ctx = context.get_or_insert_with(|| host.context_create()).clone();
-            let proxy = format!("tcp://{}:{pp}", String::from_utf8_lossy(&ph));
+            let proxy = format!("tcp://{}:{pp}", php_runtime::message::text(&ph));
             host.context_set_option(&ctx, "http", "proxy", Value::from(proxy.as_str()));
             if !uri.to_ascii_lowercase().starts_with("https://") {
                 host.context_set_option(&ctx, "http", "request_fulluri", Value::Bool(true));

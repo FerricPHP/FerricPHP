@@ -165,6 +165,97 @@ fn env_restore_puts_back_the_value_from_before_the_request() {
     ));
 }
 
+/// The environment is shared by the threads' requests: whichever ends
+/// first, no value of one stays behind.
+#[test]
+fn env_restore_with_overlapping_requests() {
+    let name = b"PHPRUST_STDMISC_OVERLAP";
+    let now = || export(&system::getenv(Some(name), false, None).unwrap());
+    let set = |st: &mut EnvState, v: &str| {
+        assert!(st
+            .putenv(format!("PHPRUST_STDMISC_OVERLAP={v}").as_bytes())
+            .unwrap());
+    };
+    let (mut a, mut b) = (EnvState::default(), EnvState::default());
+    set(&mut a, "a");
+    set(&mut b, "b");
+    a.request_shutdown();
+    assert_eq!(now(), "'b'");
+    b.request_shutdown();
+    assert_eq!(now(), "false");
+    set(&mut a, "a");
+    set(&mut b, "b");
+    b.request_shutdown();
+    assert_eq!(now(), "'a'");
+    a.request_shutdown();
+    assert_eq!(now(), "false");
+}
+
+/// A request sees its own `putenv()`, not that of one on another thread,
+/// and so do the commands it runs.
+#[test]
+fn env_of_another_thread_is_not_seen() {
+    let name = b"PHPRUST_STDMISC_OTHER";
+    let seen = || {
+        let listed = system::environment().into_iter().find(|(k, _)| k == name);
+        assert_eq!(system::variable(name), listed.map(|(_, v)| v));
+        assert_eq!(
+            system::child_environment()
+                .iter()
+                .any(|e| e.starts_with(b"PHPRUST_STDMISC_OTHER=")),
+            system::variable(name).is_some()
+        );
+        system::variable(name)
+    };
+    let mut st = EnvState::default();
+    let other = |value: &'static [u8]| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (ready, is_ready) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            let mut st = EnvState::default();
+            assert!(st.putenv(value).unwrap());
+            ready.send(()).unwrap();
+            rx.recv().unwrap();
+            st.request_shutdown();
+        });
+        is_ready.recv().unwrap();
+        (tx, t)
+    };
+    let (end, t) = other(b"PHPRUST_STDMISC_OTHER=secret");
+    assert_eq!(seen(), None);
+    assert!(st.putenv(b"PHPRUST_STDMISC_OTHER=mine").unwrap());
+    let (end2, t2) = other(b"PHPRUST_STDMISC_OTHER");
+    assert_eq!(seen().as_deref(), Some(&b"mine"[..]));
+    end.send(()).unwrap();
+    t.join().unwrap();
+    end2.send(()).unwrap();
+    t2.join().unwrap();
+    assert_eq!(seen().as_deref(), Some(&b"mine"[..]));
+    st.request_shutdown();
+    assert_eq!(seen(), None);
+}
+
+/// A worker's request puts back what the worker script had set, whether
+/// the request changed it, unset it or added to it.
+#[test]
+fn env_restore_to_a_snapshot() {
+    let get = |n: &[u8]| export(&system::getenv(Some(n), false, None).unwrap());
+    let mut st = EnvState::default();
+    assert!(st.putenv(b"PHPRUST_STDMISC_SNAP_A=boot").unwrap());
+    assert!(st.putenv(b"PHPRUST_STDMISC_SNAP_B=boot").unwrap());
+    let before = st.snapshot();
+    assert!(st.putenv(b"PHPRUST_STDMISC_SNAP_A=request").unwrap());
+    assert!(st.putenv(b"PHPRUST_STDMISC_SNAP_B").unwrap());
+    assert!(st.putenv(b"PHPRUST_STDMISC_SNAP_C=request").unwrap());
+    st.restore(&before);
+    assert_eq!(get(b"PHPRUST_STDMISC_SNAP_A"), "'boot'");
+    assert_eq!(get(b"PHPRUST_STDMISC_SNAP_B"), "'boot'");
+    assert_eq!(get(b"PHPRUST_STDMISC_SNAP_C"), "false");
+    st.request_shutdown();
+    assert_eq!(get(b"PHPRUST_STDMISC_SNAP_A"), "false");
+    assert_eq!(get(b"PHPRUST_STDMISC_SNAP_B"), "false");
+}
+
 #[test]
 fn env_put_get_restore() {
     let mut st = EnvState::default();

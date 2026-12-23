@@ -145,7 +145,7 @@ impl<'a> Checker<'a> {
             return Some(Found::Linked(self.linking.clone()));
         }
         self.vm
-            .find_class(n.as_bytes())
+            .find_class_named(n)
             .map(Found::Linked)
             .or_else(|| crate::classlink::variance_decl(n.as_bytes()).map(Found::Unlinked))
     }
@@ -599,7 +599,7 @@ fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
             Kind::Str(s) => {
                 let b = s.as_bytes();
                 let n = b.len().min(10);
-                let mut out = format!("'{}", String::from_utf8_lossy(&b[..n]));
+                let mut out = format!("'{}", php_runtime::message::text(&b[..n]));
                 if b.len() > 10 {
                     out.push_str("...");
                 }
@@ -938,7 +938,7 @@ fn check_constant_variance(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
             if proto.flags & flags::PRIVATE != 0 || proto.ty.is_none() {
                 continue;
             }
-            let Some(child) = cls.find_const(proto.name.as_bytes()) else {
+            let Some(child) = cls.find_const(&proto.name) else {
                 continue;
             };
             if Rc::ptr_eq(child, proto) {
@@ -1063,7 +1063,7 @@ fn check_property_variance(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
                 let setter_scope = setter
                     .class_name
                     .as_ref()
-                    .and_then(|name| vm.find_class(name.as_bytes()))
+                    .and_then(|name| vm.find_class_named(name))
                     .filter(|scope| !scope.is_trait())
                     .unwrap_or_else(|| cls.clone());
                 let ob = PropertyObligation {
@@ -1193,7 +1193,7 @@ fn named_interfaces(vm: &Vm, cls: &Rc<Class>) -> Option<Vec<Rc<Class>>> {
     let decl = cls.decl.as_ref()?;
     let mut out: Vec<Rc<Class>> = Vec::with_capacity(decl.interfaces.len() + 2);
     for n in &decl.interfaces {
-        out.push(vm.find_class(n.as_bytes())?);
+        out.push(vm.find_class_named(n)?);
     }
     if cls.is_enum() {
         out.push(vm.find_class(b"UnitEnum")?);

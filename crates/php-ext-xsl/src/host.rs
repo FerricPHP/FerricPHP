@@ -159,7 +159,7 @@ impl XslHost<Value> for BridgeHost<'_> {
             if let Some(Some(reason)) = invalid {
                 let msg = format!(
                     "Invalid callback {}, {reason}",
-                    String::from_utf8_lossy(ctx.function)
+                    php_runtime::message::text(ctx.function)
                 );
                 throw("Error", &msg);
                 return CallbackReturn::Undef;

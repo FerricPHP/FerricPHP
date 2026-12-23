@@ -345,6 +345,9 @@ pub struct ZendCompile {
     /// `ZEND_ACC_GENERATOR`: its `RETURN`s become `ZEND_GENERATOR_RETURN`
     /// (`pass_two`).
     pub is_generator: bool,
+    /// Locals whose value is known wherever an interpolation reads them
+    /// ([`folded_locals`]): such a read compiles to the string itself.
+    folded: Vec<(Box<[u8]>, Vec<u8>)>,
     /// The fetch type of the `new self`/`parent`/`static` being compiled.
     new_fetch_type: u32,
     /// The `ZEND_FETCH_CLASS` result of the `new $class` being compiled.
@@ -2011,7 +2014,7 @@ impl ZendCompile {
                                 return Err(cerr(
                                     format!(
                                         "'\\{}' is an invalid class name",
-                                        String::from_utf8_lossy(rest)
+                                        php_runtime::message::text(rest)
                                     ),
                                     x.span.line,
                                 ));
@@ -2078,7 +2081,7 @@ impl ZendCompile {
                     // `ZEND_FETCH_CLASS_NAME` of the fetch type, resolved
                     // (or an `Error`) at run time.
                     php_parser::ast::ClassRef::Name(n)
-                        if n.kind == php_parser::ast::NameKind::Unqualified
+                        if n.kind != php_parser::ast::NameKind::Qualified
                             && [&b"self"[..], b"parent", b"static"]
                                 .iter()
                                 .any(|k| n.name.eq_ignore_ascii_case(k)) =>
@@ -2129,8 +2132,27 @@ impl ZendCompile {
                 class,
                 name: php_parser::ast::MemberName::Ident(cn),
             } => {
-                // `zend_compile_class_const` of a named class.
-                let php_parser::ast::ClassRef::Name(n) = &**class else {
+                // `zend_compile_class_const` of a named class (or of a
+                // constant expression naming one, `zend_eval_const_expr`).
+                let named = match &**class {
+                    php_parser::ast::ClassRef::Expr(x) => match self.eval_const_expr(x) {
+                        Some(v) => {
+                            let Some(name) = v.as_str() else {
+                                return Err(cerr("Illegal class name", x.span.line));
+                            };
+                            let name = name.as_bytes();
+                            Some(php_parser::ast::ClassRef::Name(php_parser::ast::Name {
+                                kind: php_parser::ast::NameKind::FullyQualified,
+                                name: name.strip_prefix(b"\\").unwrap_or(name).to_vec(),
+                                span: x.span,
+                            }))
+                        }
+                        None => None,
+                    },
+                    php_parser::ast::ClassRef::Name(_) => None,
+                };
+                let class = named.as_ref().unwrap_or(class);
+                let php_parser::ast::ClassRef::Name(n) = class else {
                     // `$obj::NAME` (`zend_compile_class_ref`: the class
                     // fetched, `ZEND_FETCH_CLASS`), the name a literal, two
                     // cache slots.
@@ -2311,23 +2333,37 @@ impl ZendCompile {
                         | ZEND_FETCH_CLASS_SILENT;
                     let obj = self.compile_expr(expr)?;
                     if matches!(obj, Znode::Const(_)) {
-                        return Err(unsup());
+                        return Ok(Znode::Const(Value::Bool(false)));
                     }
-                    let op2 = if let Some(ft) = fetch_type {
-                        if self.class_lc.is_none() && !self.in_closure {
-                            return Err(unsup());
+                    let mut name = None;
+                    let op2 = match fetch_type {
+                        Some(ft) => {
+                            if self.class_lc.is_none() && !self.in_closure {
+                                return Err(unsup());
+                            }
+                            (IS_UNUSED, ft | FLAGS)
                         }
-                        (IS_UNUSED, ft | FLAGS)
-                    } else {
-                        let ClassNode::Var(v) = self.compile_class_ref_flags(class, FLAGS)? else {
-                            return Err(unsup());
-                        };
-                        (crate::zend_op::IS_VAR, v)
+                        None => {
+                            match self.compile_class_ref_flags(class, FLAGS)? {
+                                ClassNode::Var(v) => (crate::zend_op::IS_VAR, v),
+                                ClassNode::Fetch(ft) => (IS_UNUSED, ft | FLAGS),
+                                // (A constant naming a class,
+                                // `$x instanceof (self::class)`.)
+                                ClassNode::Name(n) => {
+                                    name = Some(n);
+                                    (IS_CONST, 0)
+                                }
+                            }
+                        }
                     };
                     // (On the line the class reference's compile left.)
                     let (at, r) = self.emit_op(op::INSTANCEOF, obj, Znode::Unused, true);
-                    let o = &mut self.ops[at];
-                    (o.op2_type, o.op2) = op2;
+                    if let Some(name) = name {
+                        self.set_instanceof_name(at, &name);
+                    } else {
+                        let o = &mut self.ops[at];
+                        (o.op2_type, o.op2) = op2;
+                    }
                     return Ok(r);
                 }
                 let php_parser::ast::ClassRef::Name(n) = &**class else {
@@ -2342,12 +2378,7 @@ impl ZendCompile {
                 }
                 // (On the line the object's compile left.)
                 let (at, r) = self.emit_op(op::INSTANCEOF, obj, Znode::Unused, true);
-                let lit = self.add_literal(Value::Str(ZStr::from(&name[..])));
-                self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
-                let slot = self.alloc_cache_slot();
-                let o = &mut self.ops[at];
-                (o.op2_type, o.op2) = (IS_CONST, lit);
-                o.extended_value = slot;
+                self.set_instanceof_name(at, &name);
                 Ok(r)
             }
             ExprKind::Conditional {
@@ -2840,9 +2871,7 @@ impl ZendCompile {
                 }
                 // (`zend_ast_create_1` gives the operand's line: keep the
                 // line compiling the operand left, no reset.)
-                Ok(self
-                    .emit_op(op::MUL, n, Znode::Const(Value::Int(sign)), true)
-                    .1)
+                Ok(self.emit_unary_pm(n, sign))
             }
             ExprKind::Cast { kind, expr } => {
                 // `zend_compile_cast`.
@@ -3484,7 +3513,7 @@ impl ZendCompile {
                 // (`assert()` called by name here is a plain call of the
                 // function: a partial application's closure calls it so.)
                 Some(info) if !info.refused || lc.as_slice() == b"assert" => {}
-                Some(_) => return Err(unsup_what(&String::from_utf8_lossy(&lc))),
+                Some(_) => return Err(unsup_what(&php_runtime::message::text(&lc))),
                 None => return Ok(false),
             }
             crate::vm_stack::CALL_FRAME_SLOT as u32 + num_args
@@ -3625,7 +3654,7 @@ impl ZendCompile {
         // (A partial application calls nothing here: the closure it makes
         // calls the function, `ZEND_ACC2_FORBID_DYN_CALLS` checked then.)
         if info.refused && lc.as_bytes() != b"assert" && !partial {
-            return Err(unsup_what(&String::from_utf8_lossy(lc.as_bytes())));
+            return Err(unsup_what(&php_runtime::message::text(lc.as_bytes())));
         }
         // A partial application: `ZEND_INIT_FCALL`, its frame sized when the
         // arguments are known (`zend_compile_call_partial`).
@@ -5403,11 +5432,36 @@ impl ZendCompile {
         Ok(Znode::Tmp(r))
     }
 
+    /// Makes the class `name` op2 of the `ZEND_INSTANCEOF` at `at`: its
+    /// name and the lower case as literals, a cache slot.
+    fn set_instanceof_name(&mut self, at: usize, name: &[u8]) {
+        let lit = self.add_literal(Value::Str(ZStr::from(name)));
+        self.add_literal(Value::Str(ZStr::from(name.to_ascii_lowercase())));
+        let slot = self.alloc_cache_slot();
+        let o = &mut self.ops[at];
+        (o.op2_type, o.op2) = (IS_CONST, lit);
+        o.extended_value = slot;
+    }
+
     /// `zend_compile_class_ref` (`ZEND_FETCH_CLASS_EXCEPTION`): a name
     /// (resolved), `self`/`parent`/`static` (their fetch type), or an
     /// expression's `ZEND_FETCH_CLASS` (an `IS_VAR`).
     fn compile_class_ref(&mut self, class: &php_parser::ast::ClassRef) -> R<ClassNode> {
         self.compile_class_ref_flags(class, ZEND_FETCH_CLASS_EXCEPTION)
+    }
+
+    /// The op of a unary plus (`sign` 1) or minus (-1) that is not folded:
+    /// `MUL` by ±1 (`zend_compile_unary_pm`); in a constant expression
+    /// `0 + x` or `-1 * x` (`zend_ast_evaluate`).
+    fn emit_unary_pm(&mut self, n: Znode, sign: i64) -> Znode {
+        let (opcode, a, b) = if !self.const_expr {
+            (op::MUL, n, Znode::Const(Value::Int(sign)))
+        } else if sign < 0 {
+            (op::MUL, Znode::Const(Value::Int(-1)), n)
+        } else {
+            (op::ADD, Znode::Const(Value::Int(0)), n)
+        };
+        self.emit_op(opcode, a, b, true).1
     }
 
     /// [`Self::compile_class_ref`] of the class of a static property or a
@@ -5599,7 +5653,7 @@ impl ZendCompile {
             MagicConst::Method => match &self.class_name {
                 // `Class::method` in a method (a closure's is its own name).
                 Some(c) if !self.function_name.is_empty() && !self.in_closure => {
-                    Value::Str(ZStr::from(format!(
+                    Value::Str(ZStr::from_message(&format!(
                         "{}::{}",
                         c.to_string_lossy(),
                         self.function_name.to_string_lossy()
@@ -6198,7 +6252,7 @@ impl ZendCompile {
             return n.clone();
         }
         if let Some(owner) = &self.attr_owner {
-            return ZStr::from(format!("{{closure:{owner}:{line}}}"));
+            return ZStr::from_message(&format!("{{closure:{owner}:{line}}}"));
         }
         let fn_name = if self.const_expr {
             self.function_const.as_ref().unwrap_or(&self.function_name)
@@ -6551,7 +6605,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) => {
                 return Err(unsup_what(&format!(
                     "base_{}",
-                    String::from_utf8_lossy(&n.name)
+                    php_runtime::message::text(&n.name)
                 )))
             }
             // Not a variable: the value of the expression (a call an inner
@@ -6757,6 +6811,22 @@ impl ZendCompile {
                 // the variable as written any other way. Their compile-time
                 // deprecation is the parser's, raised once the file is
                 // compiled, whichever ops run it.)
+                InterpPart::Expr {
+                    expr:
+                        Expr {
+                            kind: ExprKind::Var(VarName::Name(n)),
+                            ..
+                        },
+                    syntax:
+                        php_parser::ast::InterpSyntax::Simple | php_parser::ast::InterpSyntax::Braced,
+                } if self.folded.iter().any(|(f, _)| **f == *n.name) => {
+                    let v = self
+                        .folded
+                        .iter()
+                        .find(|(f, _)| **f == *n.name)
+                        .map(|(_, v)| v);
+                    Znode::Const(Value::Str(ZStr::from(v.map_or(&[][..], |v| &v[..]))))
+                }
                 InterpPart::Expr { expr, .. } => self.compile_expr(expr)?,
             };
             if let Znode::Const(v) = &elem {
@@ -6790,7 +6860,12 @@ impl ZendCompile {
             j += 1;
         }
         if j == 0 {
-            return Err(unsup());
+            // Every part was known (a folded local's): the string itself,
+            // as opcache's SCCP leaves it. (Its reserved op stays a NOP.)
+            return match last_const.take() {
+                Some(c) if !self.folded.is_empty() => Ok(Znode::Const(Value::Str(c))),
+                _ => Err(unsup()),
+            };
         }
         if let Some(c) = last_const.take() {
             last_op = reserved;
@@ -7675,7 +7750,7 @@ impl ZendCompile {
                 .filename
                 .as_ref()
                 .map_or_else(String::new, ZStr::to_string_lossy);
-            let dname = String::from_utf8_lossy(&name);
+            let dname = php_runtime::message::text(&name);
             return Err(cerr(
                 format!(
                     "Cannot redeclare function {dname}() (previously declared in {file}:{prev})"
@@ -7728,6 +7803,7 @@ impl ZendCompile {
                 }
                 f.emit_op(op::GENERATOR_CREATE, Znode::Unused, Znode::Unused, false);
             }
+            f.folded = folded_locals(&d.params, &d.body);
             for s in &d.body {
                 f.compile_stmt(s)?;
             }
@@ -7829,6 +7905,7 @@ impl ZendCompile {
                 }
                 f.emit_op(op::GENERATOR_CREATE, Znode::Unused, Znode::Unused, false);
             }
+            f.folded = folded_locals(&d.params, &d.body);
             for s in &d.body {
                 f.compile_stmt(s)?;
             }
@@ -8102,6 +8179,7 @@ impl ZendCompile {
             }
             f.emit_op(op::GENERATOR_CREATE, Znode::Unused, Znode::Unused, false);
         }
+        f.folded = folded_locals(&m.params, body);
         for s in body {
             f.compile_stmt(s)?;
         }
@@ -11095,12 +11173,12 @@ impl ZendCompile {
             let msg = if n.kind == php_parser::ast::NameKind::FullyQualified {
                 format!(
                     "'\\{}' is an invalid class name",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 )
             } else {
                 format!(
                     "Cannot use \"{}\" as class name, as it is reserved",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 )
             };
             return Err(cerr(msg, n.span.line));
@@ -13748,21 +13826,18 @@ pub(crate) fn mint_anon_class_name(
         || {
             decl.implements.first().map_or_else(
                 || "class".to_string(),
-                |i| String::from_utf8_lossy(&ns.resolve_class_name(i)).into_owned(),
+                |i| php_runtime::message::text(&ns.resolve_class_name(i)).into_owned(),
             )
         },
-        |p| String::from_utf8_lossy(p).into_owned(),
+        |p| php_runtime::message::text(p).into_owned(),
     );
-    let mut v = format!("{prefix}@anonymous").into_bytes();
+    let mut v = php_runtime::message::bytes(&format!("{prefix}@anonymous")).into_owned();
     v.push(0);
-    v.extend_from_slice(
-        format!(
-            "{}:{}${number:x}",
-            String::from_utf8_lossy(file),
-            decl.span.line
-        )
-        .as_bytes(),
-    );
+    v.extend_from_slice(&php_runtime::message::bytes(&format!(
+        "{}:{}${number:x}",
+        php_runtime::message::text(file),
+        decl.span.line
+    )));
     Ok((v, parent.map(|p| p.to_ascii_lowercase())))
 }
 
@@ -14858,6 +14933,189 @@ pub fn closure_key_index(key: &ZStr) -> Option<u32> {
 #[path = "decl_oracle_tests.rs"]
 mod decl_oracle_tests;
 
+/// The locals of a function body whose value an interpolation can take at
+/// compile time, as opcache's SCCP finds it (`"/$re/x"` after
+/// `$re = '...';` becomes one interned literal, so `preg_*()` find their
+/// compiled pattern without hashing and comparing a fresh string): a local
+/// assigned a string literal by a statement of the body itself (not
+/// nested: it runs before every later one, there being no `goto`), and
+/// otherwise only ever read as `"$v"` / `"{$v}"` in later statements.
+/// Anything that could reach a local another way (`$$`, `extract()`,
+/// `include`/`eval`, `global`, `static`, a closure's `use`, a parameter or
+/// `catch` of that name) keeps it out; so does any other mention.
+///
+/// Only the body's own statements are looked at for such assignments first
+/// (most bodies have none, and are compiled every request without an
+/// opcode cache); one walk then counts the mentions of their names alone.
+fn folded_locals(params: &[php_parser::ast::Param], body: &[Stmt]) -> Vec<(Box<[u8]>, Vec<u8>)> {
+    use php_parser::ast::{Callee, InterpPart, InterpSyntax};
+    use php_parser::visit::{walk_expr, walk_stmt, Visitor};
+    /// The name of a `"$v"` / `"{$v}"` part.
+    fn interp_name(p: &InterpPart) -> Option<&[u8]> {
+        match p {
+            InterpPart::Expr {
+                expr:
+                    Expr {
+                        kind: ExprKind::Var(VarName::Name(n)),
+                        ..
+                    },
+                syntax: InterpSyntax::Simple | InterpSyntax::Braced,
+            } => Some(&n.name),
+            _ => None,
+        }
+    }
+    /// The walk's count for a candidate: (the name, all
+    /// mentions, those in interpolations, the top-level statement of the
+    /// first mention, kept out).
+    type Use = (Box<[u8]>, usize, usize, usize, bool);
+    struct Uses {
+        names: Vec<Use>,
+        top: usize,
+        dynamic: bool,
+    }
+    impl Uses {
+        fn entry(&mut self, n: &[u8]) -> Option<&mut Use> {
+            self.names.iter_mut().find(|e| *e.0 == *n)
+        }
+        fn mention(&mut self, n: &[u8]) {
+            let top = self.top;
+            if let Some(e) = self.entry(n) {
+                if e.1 == 0 {
+                    e.3 = top;
+                }
+                e.1 += 1;
+            }
+        }
+        fn keep_out(&mut self, n: &[u8]) {
+            if let Some(e) = self.entry(n) {
+                e.4 = true;
+            }
+        }
+    }
+    impl Visitor for Uses {
+        fn visit_stmt(&mut self, s: &Stmt) {
+            match &s.kind {
+                StmtKind::Goto(_) | StmtKind::Label(_) => self.dynamic = true,
+                StmtKind::Static(vars) => {
+                    for v in vars {
+                        self.keep_out(&v.name.name);
+                    }
+                }
+                StmtKind::Try { catches, .. } => {
+                    for v in catches.iter().filter_map(|c| c.var.as_ref()) {
+                        self.keep_out(&v.name);
+                    }
+                }
+                _ => {}
+            }
+            walk_stmt(self, s);
+        }
+        fn visit_expr(&mut self, e: &Expr) {
+            match &e.kind {
+                ExprKind::Var(VarName::Name(n)) => self.mention(&n.name),
+                ExprKind::Var(VarName::Expr(_)) | ExprKind::Include { .. } => self.dynamic = true,
+                ExprKind::Call { callee, .. } => {
+                    if let Callee::Name(n) = &**callee {
+                        let last = n.name.rsplit(|&b| b == b'\\').next().unwrap_or(&[]);
+                        if [
+                            &b"extract"[..],
+                            b"parse_str",
+                            b"mb_parse_str",
+                            b"get_defined_vars",
+                        ]
+                        .iter()
+                        .any(|f| last.eq_ignore_ascii_case(f))
+                        {
+                            self.dynamic = true;
+                        }
+                    }
+                }
+                ExprKind::Closure(c) => {
+                    for u in &c.uses {
+                        self.keep_out(&u.name.name);
+                    }
+                }
+                ExprKind::Interpolated(parts) => {
+                    for n in parts.iter().filter_map(interp_name) {
+                        if let Some(e) = self.entry(n) {
+                            e.2 += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            walk_expr(self, e);
+        }
+        fn visit_param(&mut self, p: &php_parser::ast::Param) {
+            self.keep_out(&p.name.name);
+            php_parser::visit::walk_param(self, p);
+        }
+    }
+    // The candidates: `$v = '...';` statements of the body itself.
+    let mut cands: Vec<(usize, &[u8], &Vec<u8>)> = Vec::new();
+    for (i, s) in body.iter().enumerate() {
+        let StmtKind::Expr(Expr {
+            kind: ExprKind::Assign { target, value },
+            ..
+        }) = &s.kind
+        else {
+            continue;
+        };
+        let (ExprKind::Var(VarName::Name(n)), ExprKind::String(v)) = (&target.kind, &value.kind)
+        else {
+            continue;
+        };
+        let name: &[u8] = &n.name;
+        if params.iter().any(|p| *p.name.name == *name)
+            || matches!(
+                name,
+                b"this"
+                    | b"GLOBALS"
+                    | b"_GET"
+                    | b"_POST"
+                    | b"_COOKIE"
+                    | b"_FILES"
+                    | b"_SERVER"
+                    | b"_ENV"
+                    | b"_REQUEST"
+                    | b"_SESSION"
+            )
+            || cands.iter().any(|(_, o, _)| *o == name)
+        {
+            continue;
+        }
+        cands.push((i, name, v));
+    }
+    if cands.is_empty() {
+        return Vec::new();
+    }
+    let mut uses = Uses {
+        names: cands
+            .iter()
+            .map(|(_, n, _)| (Box::from(*n), 0, 0, 0, false))
+            .collect(),
+        top: 0,
+        dynamic: false,
+    };
+    for (i, s) in body.iter().enumerate() {
+        uses.top = i;
+        uses.visit_stmt(s);
+    }
+    if uses.dynamic {
+        return Vec::new();
+    }
+    // The assignment is the first mention (every read comes after it) and
+    // the only one besides the interpolations, of which there is one.
+    cands
+        .iter()
+        .zip(&uses.names)
+        .filter(|((i, _, _), (_, total, interp, at, out_of_it))| {
+            !out_of_it && at == i && *interp > 0 && *total == interp + 1
+        })
+        .map(|((_, n, v), _)| (Box::from(*n), (*v).clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14882,6 +15140,7 @@ mod tests {
             PassTwo {
                 last_var,
                 generator: false,
+                ..PassTwo::default()
             },
         );
         // SAFETY: the block's ops are written only through this view.

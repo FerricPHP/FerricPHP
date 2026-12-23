@@ -1,0 +1,26 @@
+<Plain>object(Plain)#2 (4) {
+  ["a"]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    string(6) "second"
+    [2]=>
+    int(3)
+  }
+  ["s"]=>
+  string(20) "text of some length."
+  ["f"]=>
+  float(2.5)
+  ["n"]=>
+  NULL
+  ["u"]=>
+  uninitialized(int)
+}
+[{"a":[1,"second"],"s":"text of some length","f":2,"n":null},{"v":"one","l":"one!"},3,{"a":[1,"second"],"s":"text of some length","f":2,"n":null,"u":null}]
+232
+22
+<No\Such>bool(false)
+bool(false)
+bool(false)
+<Utf8éName_with_letters9>bool(false)

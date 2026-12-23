@@ -179,7 +179,7 @@ pub(crate) fn docref(vm: &mut Vm, level: i64, message: &[u8]) -> Result<(), Thro
         },
         |f| format!("{f}()"),
     );
-    let mut m = format!("{prefix}: ").into_bytes();
+    let mut m = php_runtime::message::bytes(&format!("{prefix}: ")).into_owned();
     m.extend_from_slice(message);
     if phase() != Phase::Startup {
         return vm.error_at_bytes(level, &m, &ZStr::from("Unknown"), 0);
@@ -428,14 +428,19 @@ impl SessionHost for VmHost<'_> {
 
     fn emit_diagnostic(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
         self.parked(|vm| {
-            docref(vm, i64::from(level.bits()), message.as_bytes()).map_err(|t| to_rt(vm, t))
+            docref(
+                vm,
+                i64::from(level.bits()),
+                &php_runtime::message::bytes(message),
+            )
+            .map_err(|t| to_rt(vm, t))
         })
     }
 
     fn emit_diagnostic_after_bailout(&mut self, level: ErrorLevel, message: &str) -> RtResult<()> {
         self.parked(|vm| {
             let mut m = b"Unknown: ".to_vec();
-            m.extend_from_slice(message.as_bytes());
+            m.extend_from_slice(&php_runtime::message::bytes(message));
             vm.error_at_bytes(i64::from(level.bits()), &m, &ZStr::from("Unknown"), 0)
                 .map_err(|t| to_rt(vm, t))
         })
@@ -644,7 +649,13 @@ impl SessionHost for VmHost<'_> {
             &mut sink,
         );
         for d in sink {
-            let r = self.parked(|vm| docref(vm, i64::from(d.level.0), d.message.as_bytes()));
+            let r = self.parked(|vm| {
+                docref(
+                    vm,
+                    i64::from(d.level.0),
+                    &php_runtime::message::bytes(&d.message),
+                )
+            });
             if let Err(t) = r {
                 let e = to_rt(self.vm, t);
                 self.state().set_exception(e);

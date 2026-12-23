@@ -118,7 +118,7 @@ pub(crate) fn function_module(
     if let Some(m) = crate::builtins::info::function_origin(lc.as_bytes()) {
         return Some(m.to_string());
     }
-    let s = String::from_utf8_lossy(&lc).into_owned();
+    let s = php_runtime::message::text(&lc).into_owned();
     // Unattributed functions are the VM's own builtins.
     Some(if CORE_FUNCTIONS.contains(&s.as_str()) {
         "Core".into()
@@ -1524,6 +1524,7 @@ pub(crate) fn register_hook_type(vm: &mut Vm) {
             magic,
             defaults: crate::class::ResetCell::new(None),
             defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+            defaults_last: Cell::new(false),
             backing: Some(mask::STRING),
             enum_cases: crate::class::ResetCell::new(NameMap::default()),
             decl: None,

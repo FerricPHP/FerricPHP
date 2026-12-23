@@ -75,7 +75,7 @@ struct State {
 
 /// Starts the PHP threads, then serves on `cfg.network_threads` network
 /// threads (a listener each, with `SO_REUSEPORT`) until interrupted.
-pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
+pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
     // With `--secure`, generate self-signed cert/key via `openssl` if absent.
     if cfg.secure {
         if let Err(e) = tls::ensure_self_signed(&cfg.tls) {
@@ -92,6 +92,12 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
             return 1;
         }
     };
+    // Absolute: a script may change the working directory.
+    cfg.private_files = [&cfg.tls.key, &cfg.tls.cert]
+        .into_iter()
+        .flatten()
+        .filter_map(|p| std::path::absolute(p).ok())
+        .collect();
     let worker = cfg.worker.as_ref().map(|script| WorkerConfig {
         script_name: cfg.worker_name().unwrap_or_default(),
         script: script.clone(),
@@ -648,8 +654,8 @@ fn default_favicon_response(req: &http::request::Parts, cfg: &Config) -> Respons
     r
 }
 
-/// The `Allow` of a 405 for a static file: static files allow GET, HEAD and
-/// POST, refusing DELETE, PUT and PATCH.
+/// The `Allow` of a 405: static files allow GET, HEAD and POST, refusing
+/// DELETE, PUT and PATCH; TRACE is refused for everything.
 const fn allow_header() -> &'static str {
     "GET, HEAD, POST"
 }
@@ -698,8 +704,21 @@ async fn handle(
     let (parts, incoming) = req.into_parts();
     // LOSSYSTR-001: reject non-ASCII, duplicate, or URI-authority-mismatched
     // `Host` headers up front (RFC 9110 §7.2 / RFC 9112 §3.2).
-    if !crate::cache::valid_host(&parts) {
+    // HTTP/1.1 requires the header (RFC 9112 §3.2), and a target that is no
+    // path (`GET x:admin`, `GET *`, `CONNECT host:port`) maps to nothing here:
+    // it would reach the application as a `REQUEST_URI` no path rule of a
+    // proxy in front has seen.
+    let no_host = parts.version == Version::HTTP_11 && !parts.headers.contains_key(header::HOST);
+    let no_path = !parts.uri.path().starts_with('/')
+        && (parts.method != HttpMethod::OPTIONS || parts.uri.path() != "*");
+    if no_host || no_path || !crate::cache::valid_host(&parts) {
         return Ok(error_response_static(&state, StatusCode::BAD_REQUEST, &parts).await);
+    }
+    // As nginx: an answer that echoes a TRACE request shows a page's script
+    // the cookies and authorization it cannot read, and applications tend to
+    // take a method they don't know for a GET.
+    if parts.method == HttpMethod::TRACE {
+        return Ok(error_response_static(&state, StatusCode::METHOD_NOT_ALLOWED, &parts).await);
     }
     if parts.method.as_str() == "PURGE" {
         let secure = tls::is_secure(&parts);
@@ -766,6 +785,14 @@ async fn handle(
         }
     };
     let target = match target {
+        // `.git/config`, `.env`, `php.ini`: a document root often has them,
+        // the more so as it is the working directory by default. A router
+        // decides for itself, as with `php -S`.
+        Target::Static(_)
+            if walked.is_none() && !state.cfg.serve_hidden && route::is_private(&path) =>
+        {
+            Target::NotFound
+        }
         // In worker mode the worker is the index script: a path that
         // is no file is the application's.
         Target::NotFound if state.cfg.worker.is_some() => Target::Script {
@@ -915,6 +942,15 @@ async fn serve_static(
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(route::is_php)
+    {
+        return error_response_static(state, StatusCode::NOT_FOUND, req).await;
+    }
+    // Never the server's own key, wherever it lies and whatever it is
+    // called there (`--secure` writes `key.pem` to the working directory). A
+    // file in the cache has passed this.
+    if !state.cfg.private_files.is_empty()
+        && !state.statics.is_fresh_file(file)
+        && route::is_one_of(file, &state.cfg.private_files)
     {
         return error_response_static(state, StatusCode::NOT_FOUND, req).await;
     }

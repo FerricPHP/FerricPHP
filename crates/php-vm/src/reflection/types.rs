@@ -314,9 +314,8 @@ fn rt_allows_null(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn rt_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Str(ZStr::from(
-        this_type(vm, a)?.0.to_named_string(),
-    )))
+    let name = this_type(vm, a)?.0.to_named_string();
+    Ok(Value::Str(ZStr::from_message(&name)))
 }
 
 fn rt_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -324,7 +323,8 @@ fn rt_get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if legacy {
         z.mask &= !mask::NULL;
     }
-    Ok(Value::Str(ZStr::from(z.to_named_string())))
+    let name = z.to_named_string();
+    Ok(Value::Str(ZStr::from_message(&name)))
 }
 
 fn rt_is_builtin(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

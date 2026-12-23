@@ -63,7 +63,7 @@ pub(crate) fn set_default_locale_ini(vm: &mut Vm, value: &str) {
 /// Copies `intl.default_locale` into the library.
 pub(crate) fn sync_default_locale(vm: &Vm) {
     let v = vm.ini_string("intl.default_locale");
-    let v = v.map(|b| String::from_utf8_lossy(&b).into_owned());
+    let v = v.map(|b| php_runtime::message::text(&b).into_owned());
     php_intl::common::set_ini_default_locale(v.as_deref());
 }
 
@@ -73,7 +73,7 @@ fn on_update_default_locale(_vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
     if value.is_empty() {
         return Ok(false);
     }
-    php_intl::common::set_ini_default_locale(Some(&String::from_utf8_lossy(value)));
+    php_intl::common::set_ini_default_locale(Some(&php_runtime::message::text(value)));
     Ok(true)
 }
 

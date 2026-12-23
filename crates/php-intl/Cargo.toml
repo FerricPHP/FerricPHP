@@ -9,6 +9,7 @@ rust-version.workspace = true
 build = "build.rs"
 
 [dependencies]
+php-runtime = { path = "../php-runtime" }
 
 [build-dependencies]
 pkg-config = "0.3"

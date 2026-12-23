@@ -1092,6 +1092,10 @@ fn finish(vm: &mut Vm, ctx: &RequestCtx) {
     ctx.timer.disarm();
     apply_fatal_status(vm);
     php_header(vm);
+    // A callable registered after the headers went out never ran: it may
+    // not outlive the request.
+    let unused = ctx.header_callback.borrow_mut().take();
+    drop(unused);
     crate::multipart::cleanup(&std::mem::take(&mut vm.rfc1867_uploaded_files));
 }
 

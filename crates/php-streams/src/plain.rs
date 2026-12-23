@@ -19,7 +19,7 @@ use crate::stream::{
     flags, CastAs, OpFailed, Stream, StreamOps, StreamOption, StreamState, WrapperInfo, OPT_ERR,
     OPT_NOTIMPL, OPT_OK, SEEK_CUR, SEEK_END, SEEK_SET,
 };
-use crate::sys;
+use crate::sys::{self, ByteBuf};
 use crate::util::{os_path, starts_with_ci};
 use crate::wrapper::{
     wrapper_error, wrapper_warn, MetadataOp, OpenError, Wrapper, MKDIR_RECURSIVE, REPORT_ERRORS,
@@ -145,6 +145,41 @@ pub fn stream_from_stdio_file(file: File, mode: &str) -> Stream {
     s
 }
 
+/// What `php_stdiop_read` makes of the result `r` of a read of `asked` bytes.
+fn read_result(
+    st: &mut StreamState,
+    r: io::Result<usize>,
+    asked: usize,
+) -> Result<usize, OpFailed> {
+    state::clear_stat_cache();
+    match r {
+        Ok(0) => {
+            st.eof = true;
+            Ok(0)
+        }
+        Ok(n) => Ok(n),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(OpFailed),
+        Err(e) => {
+            let errno = sys::errno_of(&e);
+            if st.flags & flags::SUPPRESS_ERRORS == 0 {
+                st.notice(
+                    StreamErrorCode::ReadFailed,
+                    format!(
+                        "Read of {} bytes failed with errno={errno} {}",
+                        asked,
+                        sys::strerror(errno)
+                    ),
+                );
+            }
+            if errno != libc::EBADF {
+                st.eof = true;
+            }
+            Err(OpFailed)
+        }
+    }
+}
+
 impl StreamOps for StdioOps {
     fn label(&self) -> &'static str {
         "STDIO"
@@ -158,33 +193,23 @@ impl StreamOps for StdioOps {
         if matches!(&r, Err(e) if e.kind() == io::ErrorKind::Interrupted) {
             r = file.read(buf);
         }
-        state::clear_stat_cache();
-        match r {
-            Ok(0) => {
-                st.eof = true;
-                Ok(0)
-            }
-            Ok(n) => Ok(n),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(OpFailed),
-            Err(e) => {
-                let errno = sys::errno_of(&e);
-                if st.flags & flags::SUPPRESS_ERRORS == 0 {
-                    st.notice(
-                        StreamErrorCode::ReadFailed,
-                        format!(
-                            "Read of {} bytes failed with errno={errno} {}",
-                            buf.len(),
-                            sys::strerror(errno)
-                        ),
-                    );
-                }
-                if errno != libc::EBADF {
-                    st.eof = true;
-                }
-                Err(OpFailed)
-            }
+        read_result(st, r, buf.len())
+    }
+
+    fn read_into(
+        &mut self,
+        st: &mut StreamState,
+        out: &mut dyn ByteBuf,
+        n: usize,
+    ) -> Result<usize, OpFailed> {
+        let Some(file) = self.file.as_ref() else {
+            return Err(OpFailed);
+        };
+        let mut r = sys::read_into(file, out, n);
+        if matches!(&r, Err(e) if e.kind() == io::ErrorKind::Interrupted) {
+            r = sys::read_into(file, out, n);
         }
+        read_result(st, r, n)
     }
 
     fn write(&mut self, st: &mut StreamState, buf: &[u8]) -> Result<usize, OpFailed> {

@@ -86,6 +86,10 @@ impl StreamCell {
     pub fn replace_stream(self: &Rc<Self>, new: Stream) -> Option<Stream> {
         let new_id = new.id();
         let old = self.stream.try_borrow_mut().ok()?.replace(new);
+        if new_id == self.id.get() {
+            // Its own stream come back (`SplFileObject` between calls).
+            return old;
+        }
         STREAMS.with(|m| {
             let mut m = m.borrow_mut();
             m.remove(&self.id.get());
@@ -731,6 +735,23 @@ pub fn existing_default_context() -> Option<ContextRef> {
             .and_then(ctx_cell_of)
             .map(|c| Rc::clone(&c.ctx))
     })
+}
+
+/// Worker mode: a default context one client's request created goes with
+/// that request; one the worker script had made before stays.
+pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    match phase {
+        WorkerPhase::Begin => KEPT.set(existing_default_context().is_some()),
+        WorkerPhase::End if !KEPT.get() => {
+            let gone = DEFAULT_CONTEXT.with(|d| d.borrow_mut().take());
+            drop(gone);
+        }
+        WorkerPhase::End | WorkerPhase::IniRestored => {}
+    }
 }
 
 /// `FG(default_context)`, created on first use.

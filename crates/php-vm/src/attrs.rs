@@ -150,7 +150,7 @@ impl Vm {
     /// `#[\Deprecated]` notice (`zend_deprecated_class_constant`).
     pub(crate) fn fetch_class_constant(&mut self, cls: &Rc<Class>, name: &ZStr) -> VmResult<Value> {
         let v = self.class_constant(cls, name)?;
-        let Some(c) = cls.find_const(name.as_bytes()).cloned() else {
+        let Some(c) = cls.find_const(&name).cloned() else {
             return Ok(v);
         };
         if !c
@@ -166,7 +166,7 @@ impl Vm {
             return Ok(v);
         }
         let decl = self
-            .find_class(c.class.as_bytes())
+            .find_class_named(&c.class)
             .unwrap_or_else(|| cls.clone());
         let r = self.deprecation_suffix(&c.attributes, Some(&decl));
         self.const_deprecation_guard.remove(&key);
@@ -197,37 +197,44 @@ impl Vm {
     /// Whether fetching constant `name` may report something (a deprecated
     /// constant, or one with attributes): such a fetch is not cached.
     pub(crate) fn constant_is_deprecated(&self, name: &ZStr) -> bool {
-        self.deprecated_constants.contains_key(name) || self.const_attributes.contains_key(name)
+        self.const_filter_hit(name)
+            && (self.deprecated_constants.contains_key(name)
+                || self.const_attributes.contains_key(name))
+    }
+
+    /// Whether `name` may be a deprecated constant or one with attributes:
+    /// its hash among those of the two tables' names (a sorted index, made
+    /// again when the tables change size), so a constant that is neither
+    /// takes no lookup in either table.
+    pub(crate) fn const_filter_hit(&self, name: &ZStr) -> bool {
+        let total = self.deprecated_constants.len() + self.const_attributes.len();
+        if total == 0 {
+            return false;
+        }
+        let h = name.hash_value();
+        let mut f = self.const_deprecation_filter.borrow_mut();
+        if f.0 != total {
+            // php-src keeps the deprecation flag in the constant
+            // itself (`ZEND_ACC_DEPRECATED`), so this index is not
+            // request memory: building it on the first fetch must not
+            // move `memory_get_usage()` (Symfony's
+            // NativeSessionStorageTest, the first `STDERR` fetch).
+            php_memlimit::persistent(|| {
+                let mut hashes: Vec<u64> = self
+                    .deprecated_constants
+                    .keys()
+                    .chain(self.const_attributes.keys())
+                    .map(ZStr::hash_value)
+                    .collect();
+                hashes.sort_unstable();
+                *f = (total, hashes);
+            });
+        }
+        f.1.binary_search(&h).is_ok()
     }
 
     pub(crate) fn constant_deprecation(&mut self, name: &ZStr) -> VmResult<()> {
-        let total = self.deprecated_constants.len() + self.const_attributes.len();
-        if total == 0 {
-            return Ok(());
-        }
-        let h = name.hash_value();
-        let hit = {
-            let mut f = self.const_deprecation_filter.borrow_mut();
-            if f.0 != total {
-                // php-src keeps the deprecation flag in the constant
-                // itself (`ZEND_ACC_DEPRECATED`), so this index is not
-                // request memory: building it on the first fetch must not
-                // move `memory_get_usage()` (Symfony's
-                // NativeSessionStorageTest, the first `STDERR` fetch).
-                php_memlimit::persistent(|| {
-                    let mut hashes: Vec<u64> = self
-                        .deprecated_constants
-                        .keys()
-                        .chain(self.const_attributes.keys())
-                        .map(ZStr::hash_value)
-                        .collect();
-                    hashes.sort_unstable();
-                    *f = (total, hashes);
-                });
-            }
-            f.1.binary_search(&h).is_ok()
-        };
-        if !hit {
+        if !self.const_filter_hit(name) {
             return Ok(());
         }
         self.constant_deprecation_slow(name)
@@ -245,8 +252,11 @@ impl Vm {
             .cloned()
             .unwrap_or_else(|| name.clone());
         if let Some(suffix) = self.deprecated_constants.get(name).cloned() {
-            let mut msg =
-                format!("Constant {} is deprecated", shown.to_string_lossy()).into_bytes();
+            let mut msg = php_runtime::message::bytes(&format!(
+                "Constant {} is deprecated",
+                shown.to_string_lossy()
+            ))
+            .into_owned();
             msg.extend_from_slice(&suffix);
             return self.error_bytes(crate::errors::level::DEPRECATED, &msg);
         }
@@ -265,7 +275,11 @@ impl Vm {
         }
         let r = self.deprecation_suffix(&attrs, None);
         self.const_deprecation_guard.remove(&key);
-        let mut msg = format!("Constant {} is deprecated", shown.to_string_lossy()).into_bytes();
+        let mut msg = php_runtime::message::bytes(&format!(
+            "Constant {} is deprecated",
+            shown.to_string_lossy()
+        ))
+        .into_owned();
         msg.extend_from_slice(&r?);
         self.error_bytes(crate::errors::level::USER_DEPRECATED, &msg)
     }
@@ -358,12 +372,12 @@ pub(crate) fn check_override(cls: &Rc<Class>) -> Option<(String, u32)> {
             continue;
         }
         let in_parent = parent
-            .and_then(|p| p.find_const(c.name.as_bytes()))
+            .and_then(|p| p.find_const(&c.name))
             .is_some_and(|pc| pc.flags & flags::PRIVATE == 0);
         let in_iface = cls
             .interfaces
             .iter()
-            .any(|i| i.find_const(c.name.as_bytes()).is_some());
+            .any(|i| i.find_const(&c.name).is_some());
         if !in_parent && !in_iface {
             return Some((
                 format!(

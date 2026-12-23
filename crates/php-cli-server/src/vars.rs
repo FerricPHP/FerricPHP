@@ -896,13 +896,12 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
         // sapi_cgi_register_variables(): the environment, built once and
         // shared copy-on-write until it changes.
         cached_env(vm, &SERVER_ENV, &settings, |vm| {
-            use std::os::unix::ffi::OsStrExt;
             let mut a = ZArray::with_capacity(SERVER_CAPACITY);
             let mut cacheable = true;
-            for (k, v) in std::env::vars_os() {
-                cacheable &= !k.as_bytes().contains(&b'[');
-                let v = Value::Str(ZStr::from(v.as_bytes()));
-                register_with(vm, &settings, k.as_bytes(), v, &mut a, false);
+            for (k, v) in php_stdmisc::system::environment() {
+                cacheable &= !k.contains(&b'[');
+                let v = Value::Str(ZStr::from(v.as_slice()));
+                register_with(vm, &settings, &k, v, &mut a, false);
             }
             (a, cacheable)
         })
@@ -992,15 +991,14 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
     let mut env = ZArray::new();
     if has(b'E') {
         env = cached_env(vm, &PLAIN_ENV, &settings, |_| {
-            use std::os::unix::ffi::OsStrExt;
             // Sized for the environment, not grown entry by entry.
-            let vars: Vec<_> = std::env::vars_os().collect();
+            let vars = php_stdmisc::system::environment();
             let mut a = ZArray::with_capacity(vars.len());
             let t = a.make_mut();
             for (k, v) in vars {
                 t.insert(
-                    ArrayKey::from_bytes(k.as_bytes()),
-                    Value::Str(ZStr::from(v.as_bytes())),
+                    ArrayKey::from_bytes(&k),
+                    Value::Str(ZStr::from(v.as_slice())),
                 );
             }
             (a, true)

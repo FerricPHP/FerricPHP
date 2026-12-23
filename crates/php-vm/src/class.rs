@@ -3,33 +3,22 @@
 //! Classes: compiled declarations and linked runtime class entries.
 
 use crate::func::{Func, Method, UserFunction};
+pub use crate::name_map::{NameMap, NameQuery};
 use crate::opcode::Code;
 pub use crate::resetcell::ResetCell;
 use crate::types::TypeDecl;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-/// A member table of a class keyed by name: php-src's `zend_hash` of
-/// `function_table`, `properties_info` and `constants_table`, which hashes
-/// with the cheap `zend_inline_hash_func` (cached in the `zend_string`).
-/// The keys are declared names, not request data, so the unseeded
-/// [`rustc_hash::FxHasher`] needs no protection against chosen-key collisions; the
-/// standard `SipHash` cost about 280 instructions per lookup of a short
-/// name. Iteration order is fixed per build and, as with any hash map,
-/// means nothing: declaration order lives in [`Class::consts`],
-/// [`Class::props`], [`Class::static_props`] and [`Class::method_order`].
-pub type NameMap<V> = HashMap<ZStr, V, rustc_hash::FxBuildHasher>;
-
-/// A set of names hashed as [`NameMap`] hashes them.
+/// A set of names.
 pub type NameSet = std::collections::HashSet<ZStr, rustc_hash::FxBuildHasher>;
 
 /// An empty [`NameMap`] that holds `capacity` entries without regrowing.
 #[must_use]
 pub fn name_map_with_capacity<V>(capacity: usize) -> NameMap<V> {
-    HashMap::with_capacity_and_hasher(capacity, rustc_hash::FxBuildHasher)
+    NameMap::with_capacity(capacity)
 }
 
 /// Class flags (`ZEND_ACC_*` subset) stored in [`Class::flags`].
@@ -293,6 +282,8 @@ pub enum ClassKind {
 pub struct ClassDecl {
     /// Fully qualified name (generated for anonymous classes).
     pub name: ZStr,
+    /// The name in lower case, the class table's key.
+    pub lc_name: ZStr,
     /// Kind.
     pub kind: ClassKind,
     /// Class flags.
@@ -631,6 +622,10 @@ pub struct Class {
     /// and `all_plain` is true when every default is non-refcounted so
     /// `new_defaults_plain` can copy slots with a single `memcpy`.
     pub defaults_raw: Cell<(*const Value, usize, bool)>,
+    /// Whether [`Self::defaults`] are the same in every request, and stay
+    /// (`ZEND_ACC_CONSTANTS_UPDATED` of a class the script cache keeps):
+    /// see [`Vm::class_defaults`](crate::Vm).
+    pub defaults_last: Cell<bool>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.
@@ -848,12 +843,12 @@ impl Class {
         self.magic.destruct.is_some() || self.hooks.as_ref().is_some_and(|h| h.destruct.is_some())
     }
 
-    pub fn find_const(&self, name: &[u8]) -> Option<&Rc<ClassConst>> {
+    pub fn find_const<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&Rc<ClassConst>> {
         self.const_map.get(name).map(|&i| &self.consts[i])
     }
 
     /// Finds a static property.
-    pub fn find_static(&self, name: &[u8]) -> Option<&StaticProp> {
+    pub fn find_static<Q: NameQuery + ?Sized>(&self, name: &Q) -> Option<&StaticProp> {
         self.static_map.get(name).map(|&i| &self.static_props[i])
     }
 
@@ -880,11 +875,38 @@ mod tests {
     };
     use php_runtime::{Value, ZStr};
 
+    #[test]
+    fn name_maps_find_names_by_string_and_by_bytes() {
+        let names = [
+            "",
+            "x",
+            "getname",
+            "__construct",
+            "getdefaultsortkey",
+            "mediawiki\\config\\serviceoptions\\assertrequiredoptions",
+        ];
+        let mut m: NameMap<usize> = name_map_with_capacity(names.len());
+        for (i, n) in names.iter().enumerate() {
+            m.insert(ZStr::from(*n), i);
+        }
+        for (i, n) in names.iter().enumerate() {
+            assert_eq!(m.get(n.as_bytes()), Some(&i), "{n}");
+            assert_eq!(m.get(&ZStr::new(n.as_bytes())), Some(&i), "{n}");
+            assert!([ZStr::from(*n)]
+                .into_iter()
+                .collect::<super::NameSet>()
+                .contains(n.as_bytes()));
+        }
+        assert_eq!(m.get(b"getnam".as_slice()), None);
+        assert_eq!(m.get(b"getname\0".as_slice()), None);
+    }
+
     /// An enum declaring `consts` (name, cases declared before it) and
     /// `cases` cases.
     fn enum_decl(consts: &[(&str, u32)], cases: usize) -> ClassDecl {
         ClassDecl {
             name: ZStr::from("E"),
+            lc_name: ZStr::from("e"),
             kind: ClassKind::Enum,
             flags: 0,
             parent: None,

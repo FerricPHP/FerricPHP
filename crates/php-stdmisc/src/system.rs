@@ -12,6 +12,10 @@ use php_runtime::{
     ArrayKey, ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use crate::sys;
 
 fn value_err(func: &str, n: u32, name: &str, msg: &str) -> RuntimeError {
@@ -27,13 +31,144 @@ fn no_nul(func: &str, n: u32, name: &str, s: &[u8]) -> RtResult<()> {
 
 // ---------------------------------------------------------------- env
 
+/// A variable some request's `putenv()` changed. The environment is the
+/// process's, and requests on several threads change it: were each to
+/// restore what it found, one could put back another's value for good.
+#[derive(Debug)]
+struct Changed {
+    key: Vec<u8>,
+    /// The value before any of the requests changed it (`None`: not set).
+    original: Option<Vec<u8>>,
+    /// The [`EnvState`]s that have it changed and to what, in the order of
+    /// their calls: the last one's value is in the environment.
+    by: Vec<(u64, Option<Vec<u8>>)>,
+}
+
+static CHANGED: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// The [`EnvState`]s made on this thread: a request sees its own changes
+    /// and no other thread's.
+    static MINE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Changed {
+    /// The value this thread's request sees.
+    fn seen(&self) -> Option<&[u8]> {
+        MINE.with(|m| {
+            let mine = m.borrow();
+            match self.by.iter().rev().find(|(id, _)| mine.contains(id)) {
+                Some((_, value)) => value.as_deref(),
+                None => self.original.as_deref(),
+            }
+        })
+    }
+}
+
+/// An environment variable as this thread's request sees it. C libraries
+/// read the process's environment, where the last `putenv()` of any thread
+/// counts.
+#[must_use]
+pub fn variable(name: &[u8]) -> Option<Vec<u8>> {
+    let all = changed();
+    match all.iter().find(|c| c.key == name) {
+        Some(c) => c.seen().map(<[u8]>::to_vec),
+        None => sys::getenv(name),
+    }
+}
+
+/// The environment as this thread's request sees it ([`variable`]), as
+/// names and values.
+#[must_use]
+pub fn environment() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let all = changed();
+    let mut out: Vec<(Vec<u8>, Vec<u8>)> = sys::environ_entries()
+        .into_iter()
+        .filter_map(|mut e| {
+            // A name may start with `=`, as `std::env::vars_os()` has it.
+            let eq = 1 + e.get(1..)?.iter().position(|&c| c == b'=')?;
+            let value = e.split_off(eq + 1);
+            e.truncate(eq);
+            Some((e, value))
+        })
+        .collect();
+    for c in all.iter() {
+        let at = out.iter().position(|(k, _)| *k == c.key);
+        match (at, c.seen()) {
+            (Some(i), Some(v)) => {
+                if out[i].1 != v {
+                    out[i].1 = v.to_vec();
+                }
+            }
+            (Some(i), None) => {
+                out.remove(i);
+            }
+            (None, Some(v)) => out.push((c.key.clone(), v.to_vec())),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// [`environment`] as the `name=value` entries a child process gets.
+#[must_use]
+pub fn child_environment() -> Vec<Vec<u8>> {
+    environment()
+        .into_iter()
+        .map(|(mut k, v)| {
+            k.push(b'=');
+            k.extend_from_slice(&v);
+            k
+        })
+        .collect()
+}
+
+/// Gives `command` the environment of this thread's request.
+pub(crate) fn set_command_env(command: &mut std::process::Command) {
+    use std::os::unix::ffi::OsStringExt;
+    let os = std::ffi::OsString::from_vec;
+    command
+        .env_clear()
+        .envs(environment().into_iter().map(|(k, v)| (os(k), os(v))));
+}
+
+fn changed() -> MutexGuard<'static, Vec<Changed>> {
+    CHANGED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// `putenv()` bookkeeping (`BG(putenv_ht)`): previous values are restored
 /// at request shutdown.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EnvState {
-    /// Key → previous `name=value` entry (`None` if it was unset).
+    /// Tells this state's changes from other threads'.
+    id: u64,
+    /// What this request set: name → value (`None`: unset by it).
     entries: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
+
+impl Default for EnvState {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        MINE.with(|m| m.borrow_mut().push(id));
+        Self {
+            id,
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// A thread that ends without a request shutdown (a panic) leaves nothing
+/// behind either.
+impl Drop for EnvState {
+    fn drop(&mut self) {
+        self.request_shutdown();
+    }
+}
+
+/// What a request had changed at one point ([`EnvState::snapshot`]).
+#[derive(Debug, Default)]
+pub struct EnvSnapshot(Vec<(Vec<u8>, Option<Vec<u8>>)>);
 
 /// `getenv()` without arguments (`php_load_environment_variables`):
 /// well-formed entries whose names contain no ` `, `.`, `[`.
@@ -41,17 +176,11 @@ pub struct EnvState {
 pub fn getenv_all() -> ZArray {
     let mut out = ZArray::new();
     let t = out.make_mut();
-    for e in sys::environ_entries() {
-        let Some(p) = e.iter().position(|&c| c == b'=') else {
-            continue;
-        };
-        if p == 0 || e[..p].iter().any(|c| matches!(c, b' ' | b'.' | b'[')) {
+    for (k, v) in environment() {
+        if k.iter().any(|c| matches!(c, b'=' | b' ' | b'.' | b'[')) {
             continue;
         }
-        t.insert(
-            ArrayKey::from_bytes(&e[..p]),
-            Value::Str(ZStr::new(&e[p + 1..])),
-        );
+        t.insert(ArrayKey::from_bytes(&k), Value::Str(ZStr::new(&v)));
     }
     out
 }
@@ -68,7 +197,7 @@ pub fn getenv(name: Option<&[u8]>, local_only: bool, sapi_value: Option<&[u8]>) 
             return Ok(Value::Str(ZStr::new(v)));
         }
     }
-    Ok(sys::getenv(name).map_or(Value::Bool(false), |v| Value::Str(ZStr::new(v))))
+    Ok(variable(name).map_or(Value::Bool(false), |v| Value::Str(ZStr::new(v))))
 }
 
 impl EnvState {
@@ -85,52 +214,105 @@ impl EnvState {
         }
         let eq = setting.iter().position(|&c| c == b'=');
         let key = &setting[..eq.unwrap_or(setting.len())];
+        Ok(self.change(key, eq.map(|i| &setting[i + 1..])))
+    }
+
+    /// Sets `key` to `value` (`None` unsets it) for this request.
+    fn change(&mut self, key: &[u8], value: Option<&[u8]>) -> bool {
+        let mut all = changed();
         // `zend_hash_del(&BG(putenv_ht), pe.key)`: an earlier `putenv()` of
         // this name in the request is undone first
-        // (`php_putenv_destructor`), so the value recorded below is the
-        // one from before the request, whatever was set in between.
+        // (`php_putenv_destructor`), so the original is the value from
+        // before the request, whatever was set in between.
         if let Some(i) = self.entries.iter().position(|(k, _)| k == key) {
-            let (k, prev) = self.entries.remove(i);
-            restore(&k, prev.as_deref());
+            self.entries.remove(i);
+            release(&mut all, self.id, key);
         }
-        let previous = sys::getenv(key);
-        let ok = match eq {
-            None => {
-                sys::unsetenv(key);
-                true
-            }
-            Some(i) => sys::setenv(key, &setting[i + 1..]),
-        };
-        if ok {
-            self.entries.push((key.to_vec(), previous));
-            if key.eq_ignore_ascii_case(b"TZ") {
-                sys::tzset();
-            }
+        let original = sys::getenv(key);
+        if !apply(key, value) {
+            return false;
         }
-        Ok(ok)
+        let own = (self.id, value.map(<[u8]>::to_vec));
+        self.entries.push((key.to_vec(), own.1.clone()));
+        match all.iter_mut().find(|c| c.key == key) {
+            Some(c) => c.by.push(own),
+            None => all.push(Changed {
+                key: key.to_vec(),
+                original,
+                by: vec![own],
+            }),
+        }
+        true
     }
 
     /// Request shutdown: restores the variables changed by `putenv()`.
     pub fn request_shutdown(&mut self) {
-        for (key, prev) in self.entries.drain(..) {
-            restore(&key, prev.as_deref());
+        self.restore(&EnvSnapshot::default());
+    }
+
+    /// Worker mode: what is changed when a client's request starts, for
+    /// [`EnvState::restore`] at its end.
+    #[must_use]
+    pub fn snapshot(&self) -> EnvSnapshot {
+        EnvSnapshot(self.entries.clone())
+    }
+
+    /// Undoes the changes made since `snapshot`.
+    pub fn restore(&mut self, snapshot: &EnvSnapshot) {
+        if self.entries == snapshot.0 {
+            return;
+        }
+        let mut all = changed();
+        let id = self.id;
+        self.entries.retain(|e| {
+            let keep = snapshot.0.contains(e);
+            if !keep {
+                release(&mut all, id, &e.0);
+            }
+            keep
+        });
+        drop(all);
+        for (key, value) in &snapshot.0 {
+            if !self.entries.iter().any(|(k, _)| k == key) {
+                self.change(key, value.as_deref());
+            }
         }
     }
 }
 
-/// `php_putenv_destructor()`: puts back the value `key` had before the
-/// request's `putenv()` of it (`None`: it was not set), and has libc read
-/// `TZ` again when that is the variable.
-fn restore(key: &[u8], prev: Option<&[u8]>) {
-    match prev {
-        Some(v) => {
-            let _ = sys::setenv(key, v);
+/// `php_putenv_destructor()`: the change of `key` by the state `id` is
+/// over. The variable gets the value of the last request that still has it
+/// changed, or the original one when none has.
+fn release(all: &mut Vec<Changed>, id: u64, key: &[u8]) {
+    let Some(i) = all.iter().position(|c| c.key == key) else {
+        return;
+    };
+    let c = &mut all[i];
+    let was_last = c.by.last().is_some_and(|(by, _)| *by == id);
+    c.by.retain(|(by, _)| *by != id);
+    if let Some((_, value)) = c.by.last() {
+        if was_last {
+            apply(key, value.as_deref());
         }
-        None => sys::unsetenv(key),
+    } else {
+        apply(key, c.original.as_deref());
+        all.swap_remove(i);
     }
-    if key.eq_ignore_ascii_case(b"TZ") {
+}
+
+/// Sets or unsets (`None`) a variable of the process, and has libc read
+/// `TZ` again when that is the variable.
+fn apply(key: &[u8], value: Option<&[u8]>) -> bool {
+    let ok = if let Some(v) = value {
+        sys::setenv(key, v)
+    } else {
+        sys::unsetenv(key);
+        true
+    };
+    if ok && key.eq_ignore_ascii_case(b"TZ") {
         sys::tzset();
     }
+    ok
 }
 
 // ---------------------------------------------------------------- uname etc.

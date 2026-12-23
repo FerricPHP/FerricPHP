@@ -31,7 +31,7 @@ use crate::state::SoapObject;
 use crate::typemap::create_typemap;
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    php_runtime::message::text(b).into_owned()
 }
 
 fn opt(options: Option<&ZArray>, key: &str) -> Option<Value> {

@@ -45,7 +45,7 @@ fn out(vm: &mut Vm, line: &str) {
 fn c_str(s: &ZStr) -> String {
     let b = s.as_bytes();
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    String::from_utf8_lossy(&b[..end]).into_owned()
+    php_runtime::message::text(&b[..end]).into_owned()
 }
 
 /// `Class::name` / `name`.
@@ -428,7 +428,7 @@ fn module_startup(vm: &mut Vm) {
             .split(|&c| c == b' ' || c == b',')
             .filter(|n| !n.is_empty())
         {
-            let name = String::from_utf8_lossy(name);
+            let name = php_runtime::message::text(name);
             if !vm.set_user_opcode_handler(&name, show_opcode_in_user_handler) {
                 let _ = vm.php_warning(&format!("Invalid opcode name {name}"));
             }

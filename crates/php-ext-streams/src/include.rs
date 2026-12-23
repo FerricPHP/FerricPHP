@@ -25,33 +25,12 @@ const STREAM_OPEN_FOR_ZEND_STREAM: u32 = 0x0001_0000;
 
 thread_local! {
     static PREV: Cell<Option<IncludeOpenerFn>> = const { Cell::new(None) };
-    /// [`include_path_wrapped`]'s answer, with the INI generation it is for.
-    static WRAPPED_PATH: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
-}
-
-/// Whether `include_path` names a wrapper (holds `://`), remembered for the
-/// INI registry's generation, which changes with every value: every include
-/// asks, and the path an application builds can be long (one that adds its
-/// packages' directories).
-fn include_path_wrapped(vm: &Vm) -> bool {
-    let generation = vm.ini.generation();
-    if let Some((g, wrapped)) = WRAPPED_PATH.with(Cell::get) {
-        if g == generation {
-            return wrapped;
-        }
-    }
-    let wrapped = vm
-        .ini
-        .get("include_path")
-        .is_some_and(|ip| php_streams::util::find_bytes(ip, b"://").is_some());
-    WRAPPED_PATH.with(|c| c.set(Some((generation, wrapped))));
-    wrapped
 }
 
 /// Installs the opener, chaining one installed before.
 pub fn install(vm: &mut Vm) {
     PREV.with(|p| p.set(vm.include_opener));
-    vm.set_include_opener(opener);
+    vm.set_url_include_opener(opener);
     // `php_resolve_path()` resolves plain included files with
     // `tsrm_realpath()`, through the realpath cache.
     Vm::set_include_realpath_hook(php_streams::vcwd::tsrm_realpath);
@@ -66,7 +45,7 @@ fn is_url(p: &[u8]) -> bool {
 }
 
 fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
-    let wrapped_path = include_path_wrapped(vm);
+    let wrapped_path = vm.include_path_wrapped();
     // A plain path is the `file` wrapper's, and a script can put a class of
     // its own in that wrapper's place (`stream_wrapper_unregister('file')`,
     // `stream_wrapper_register('file', ...)`) or leave it removed: the

@@ -463,6 +463,13 @@ pub struct PendingCallExtra {
     pub named: Vec<(ZStr, Value)>,
     /// The original method name when calling `__call`/`__callStatic`.
     pub magic_name: Option<ZStr>,
+    /// The closure `Closure::__invoke` is called on (a fake closure's call
+    /// does not name it otherwise).
+    pub invoked: Option<Obj>,
+    /// Made through a closure of a `__call`/`__callStatic` trampoline
+    /// (`$o->name(...)`), whose own frame (`zend_closure_call_magic`) calls
+    /// the magic method.
+    pub magic_closure: bool,
     /// Placeholders of a partial application.
     pub pfa: Option<Box<crate::pfa::PfaArgs>>,
 }
@@ -478,11 +485,17 @@ impl PendingCallExtra {
         }))
     }
 
-    /// The cold part of a call whose `__call` name is `name`, if any
+    /// The cold part of a closure's call whose `__call` name is `name`, if any
     /// (`None` allocates nothing).
     #[must_use]
     pub fn magic_opt(name: Option<ZStr>) -> Option<Box<Self>> {
-        name.and_then(Self::magic)
+        name.map(|name| {
+            Box::new(Self {
+                magic_name: Some(name),
+                magic_closure: true,
+                ..Self::default()
+            })
+        })
     }
 
     /// The cold part holding extra named arguments `named` (`None` for an
@@ -876,6 +889,37 @@ impl PendingCall {
     #[inline]
     pub fn take_pfa(&mut self) -> Option<Box<crate::pfa::PfaArgs>> {
         self.extra.as_mut().and_then(|e| e.pfa.take())
+    }
+
+    /// Whether this is the call of a `__call`/`__callStatic` trampoline's
+    /// closure.
+    pub(crate) fn is_magic_closure(&self) -> bool {
+        self.extra.as_ref().is_some_and(|e| e.magic_closure)
+    }
+
+    /// Whether this is the call of a trampoline's closure, whose frame is
+    /// not there yet; not said again.
+    pub(crate) fn take_magic_closure(&mut self) -> bool {
+        self.extra
+            .as_mut()
+            .is_some_and(|e| std::mem::take(&mut e.magic_closure))
+    }
+
+    /// The closure this call is `Closure::__invoke` of.
+    pub(crate) fn invoked(&self) -> Option<&Obj> {
+        self.extra.as_ref().and_then(|e| e.invoked.as_ref())
+    }
+
+    /// Makes this call of the closure `o` one through `Closure::__invoke`.
+    pub(crate) fn set_invoked(&mut self, o: &Obj) {
+        // (A trampoline's closure keeps the called name for the magic
+        // method.)
+        let trampoline = self.is_magic_trampoline();
+        let extra = self.extra_mut();
+        if !trampoline {
+            extra.magic_name = Some(ZStr::from("__invoke"));
+        }
+        extra.invoked = Some(o.clone());
     }
 
     /// Whether this is a magic `__call` or `__callStatic` trampoline.
@@ -4554,11 +4598,13 @@ pub struct Vm {
     /// its first frame) and the frame on C's ops that made it. Errors and
     /// backtraces in the old frames go on into C's frames there.
     pub(crate) zend_bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
-    /// The context of an include a function on C's ops makes and the old
-    /// ops run: the function's symbol table, `$this`, scope and called
-    /// scope, which the next include frame takes
+    /// The frame on C's ops whose include is being set up: the next
+    /// include frame runs with its `$this`, scope and called scope
     /// (`Vm::push_include_frame`) instead of the frame below's.
-    pub(crate) zend_include_ctx: Option<crate::zend_execute::ZendIncludeCtx>,
+    pub(crate) zend_include_ctx: Option<*mut crate::vm_stack::ExecuteData>,
+    /// The code such an include runs, when it is on C's ops already (a
+    /// cached file): no frame was pushed for it.
+    pub(crate) zend_include_code: Option<std::rc::Rc<crate::opcode::Code>>,
     /// The value of such an include that ran nothing.
     pub(crate) zend_include_value: Option<Value>,
     /// The internal functions called on C's ops, their `zend_function`
@@ -4582,7 +4628,7 @@ pub struct Vm {
     pub functions: NameMap<Func>,
     /// Classes by lower-case name (`EG(class_table)`, a [`NameMap`]).
     /// Every change to it is counted ([`Versioned`]).
-    pub classes: Versioned<NameMap<Rc<Class>>>,
+    pub classes: Versioned<crate::class_table::ClassTable>,
     /// Class declaration order (lower-case names) for `get_declared_classes`.
     /// Every change to it is counted ([`Versioned`]).
     pub class_order: Versioned<Vec<ZStr>>,
@@ -4622,18 +4668,23 @@ pub struct Vm {
     /// not chosen keys an attacker can collide).
     ///
     /// [`FxHasher`]: rustc_hash::FxHasher
-    pub included_set: HashSet<ZStr, rustc_hash::FxBuildHasher>,
+    pub included_set: crate::name_map::NameSet,
     /// The VM's own script cache, used when no script-cache extension
     /// hooks includes: every file included while it was compiled is kept
     /// with the file's stat stamp, so re-including it (same request, or
     /// a later one on a persistent VM) skips the open, read, lex and
     /// compile until the file changes.
     pub(crate) script_cache: HashMap<ZStr, crate::include::CachedScript, rustc_hash::FxBuildHasher>,
+    /// The kept units of `eval()`'d code, for this request and later ones.
+    pub(crate) eval_cache: crate::include::EvalCache,
+    /// What the last eval's compile asked for.
+    pub(crate) eval_asked: Option<crate::include::Asked>,
     /// Registered class loaders, in call order
     /// (`zend_class_autoload_functions`).
     pub autoloaders: Vec<ClassLoader>,
-    /// Classes currently being autoloaded.
-    pub autoloading: HashSet<ZStr>,
+    /// Classes currently being autoloaded (`EG(in_autoload)`), innermost
+    /// last: as many as autoloads are nested, so a scan beats hashing.
+    pub autoloading: Vec<ZStr>,
     /// How many old frames there were as each autoload under way began
     /// (`zend_lookup_class_ex` clears `EG(filename_override)` for the
     /// autoload, whichever interpreter its loaders run on).
@@ -4808,6 +4859,9 @@ pub struct Vm {
     pub loaded_extensions: Vec<String>,
     /// Request shutdown hooks of extensions.
     pub shutdown_hooks: Vec<fn(&mut Vm)>,
+    /// Run around each request of a long-running worker script
+    /// ([`crate::ext::ModuleBuilder::on_worker_request`]).
+    pub worker_hooks: Vec<fn(&mut Vm, crate::ext::WorkerPhase)>,
     /// Unix timestamp in seconds when the current request started
     /// (`(time_t)sapi_get_request_time()`).
     pub request_time: i64,
@@ -4902,6 +4956,9 @@ pub struct Vm {
     pub output_handler_hooks: HashMap<ZStr, crate::ext::OutputHandlerHookFn>,
     /// `include` opener hook.
     pub include_opener: Option<crate::ext::IncludeOpenerFn>,
+    /// Whether every opener was installed with
+    /// [`Vm::set_url_include_opener`].
+    pub(crate) url_openers_only: bool,
     /// The include the opener hook is running (frame depth, kind, name):
     /// `php_verror` names `kind()` while the opline is on
     /// `ZEND_INCLUDE_OR_EVAL` and no function runs above it.
@@ -4971,13 +5028,13 @@ pub struct Vm {
     /// trampoline): the call of the magic method it became raises none.
     pub(crate) trampoline_deprecation_raised: bool,
     /// Attributes of user constants declared with `const` (by name).
-    pub const_attributes: HashMap<ZStr, Rc<Vec<crate::class::AttributeInfo>>>,
+    pub const_attributes: crate::class::NameMap<Rc<Vec<crate::class::AttributeInfo>>>,
     /// File that defined each user constant (`ReflectionConstant::getFileName`).
-    pub const_files: HashMap<ZStr, ZStr>,
+    pub const_files: crate::class::NameMap<ZStr>,
     /// `zend_constant.name` of user constants whose name differs from
     /// their `EG(zend_constants)` key (`define()` lowercases the key's
     /// namespace part only; GH-11423).
-    pub const_names: HashMap<ZStr, ZStr>,
+    pub const_names: crate::class::NameMap<ZStr>,
     /// Deprecated native constants: name → " since X, msg" suffix.
     pub deprecated_constants: HashMap<ZStr, Vec<u8>>,
     /// `(entries, sorted hashes)` of the names in `deprecated_constants`

@@ -50,7 +50,7 @@ use std::rc::Rc;
 /// the id they were given.
 #[derive(Default)]
 struct Ids {
-    map: HashMap<usize, u32>,
+    map: rustc_hash::FxHashMap<usize, u32>,
     next: u32,
 }
 
@@ -332,7 +332,7 @@ impl<'w> Encoder<'w> {
         scope_lc.encode(self.w)?;
         self.params(arg_info)?;
         self.w.bool(*has_type_hints);
-        return_type.encode(self.w)?;
+        return_type.as_deref().cloned().encode(self.w)?;
         self.w.u32(*return_mask);
         static_variables.encode(self.w)?;
         self.w.u64(*ref_args);
@@ -567,7 +567,7 @@ struct Decoder<'r, 'a> {
     /// C's op arrays whose static variables are their function's, by the
     /// address of the code that holds them: each attached when the
     /// function whose code it is has been read (`static_variables_ptr`).
-    zend_pending: HashMap<usize, Box<ZendOpArray>>,
+    zend_pending: rustc_hash::FxHashMap<usize, Box<ZendOpArray>>,
 }
 
 impl<'r, 'a> Decoder<'r, 'a> {
@@ -581,7 +581,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             attr_lists: Slots::default(),
             tables: Vec::new(),
             filled: Vec::new(),
-            zend_pending: HashMap::new(),
+            zend_pending: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -848,7 +848,8 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let scope_lc = Option::decode(self.r)?;
         let arg_info = self.params()?;
         let has_type_hints = self.r.bool()?;
-        let return_type = Option::decode(self.r)?;
+        let return_type: Option<crate::types::TypeDecl> = Option::decode(self.r)?;
+        let return_type = return_type.map(std::rc::Rc::new);
         let return_mask = self.r.u32()?;
         let static_variables = Vec::decode(self.r)?;
         let ref_args = self.r.u64()?;
@@ -1031,6 +1032,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             case_attributes.push(self.attributes()?);
         }
         let c = Rc::new(ClassDecl {
+            lc_name: name.to_ascii_lowercase(),
             name,
             kind,
             flags,
@@ -1109,6 +1111,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             },
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
+            clear_list: std::cell::RefCell::default(),
         };
         self.tables()?;
         self.zend_all_attached()?;
@@ -1239,7 +1242,7 @@ impl Codec for TypeDecl {
             pure_intersection: r.bool()?,
             members: Vec::decode(r)?,
             lc_cache: std::cell::OnceCell::new(),
-            alias_ok: std::cell::RefCell::new(None),
+            alias_ok: std::cell::RefCell::new([None, None]),
         })
     }
 }

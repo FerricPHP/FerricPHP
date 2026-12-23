@@ -68,10 +68,9 @@ fn strcspn(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn strcoll(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    // LC_COLLATE is "C" unless setlocale() changed it: glibc strcoll() is
-    // then strcmp(), whose result is the byte difference.
-    let r = compare::strcmp(a.zstr(0).as_bytes(), a.zstr(1).as_bytes());
-    Ok(Value::Int(r))
+    // The C library's result as it is, in the current `LC_COLLATE`.
+    let r = php_stdarr::compare::strcoll(a.zstr(0).as_bytes(), a.zstr(1).as_bytes());
+    Ok(Value::Int(i64::from(r)))
 }
 
 fn trim_impl(vm: &mut Vm, a: &Args, mode: TrimMode) -> VmResult<Value> {
@@ -688,6 +687,21 @@ fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             _ => to_str(vm, &from)?,
         };
+        // Z_PARAM_STRING(to, to_len), after `$from`.
+        let to = a.at(2);
+        match to.kind() {
+            Kind::Str(_) => {}
+            Kind::Undef | Kind::Null => {
+                vm.php_deprecated(
+                    "Passing null to parameter #3 ($to) of type ?string is deprecated",
+                )?;
+            }
+            Kind::Array(_) | Kind::Resource(_) => {
+                let msg = format!("must be of type string, {} given", crate::type_name(&to));
+                return Err(a.type_error(vm, 3, &msg));
+            }
+            _ => vm.coerce_unchecked_arg(a, 2)?,
+        }
         let to = a.str(2);
         if s.is_empty() {
             return Ok(bytes(ZStr::empty()));
@@ -1113,6 +1127,9 @@ fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(bytes(strip_tags::strip_tags(s_bytes, allowed.as_deref())))
 }
 
+/// `E_ERROR`.
+const E_ERROR: i64 = 1;
+
 /// Results up to this many bytes are built on the stack by `str_repeat()`.
 const STR_REPEAT_STACK: usize = 256;
 
@@ -1128,9 +1145,17 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Str(s));
     }
     if times > 0 {
-        let total = s
-            .len()
-            .saturating_mul(usize::try_from(times).unwrap_or(usize::MAX));
+        let count = usize::try_from(times).unwrap_or(usize::MAX);
+        let total = s.len().saturating_mul(count);
+        if total > usize::MAX - 32 {
+            // `safe_emalloc`.
+            std::hint::cold_path();
+            let msg = format!(
+                "Possible integer overflow in memory allocation ({} * {times} + 32)",
+                s.len()
+            );
+            return vm.error(E_ERROR, &msg).map(|()| Value::Null);
+        }
         mem::check(vm, mem::zstr(total))?;
         // A short result is written straight into one exactly sized
         // string (`zend_string_safe_alloc` + the copies), with no
@@ -1418,6 +1443,7 @@ fn reset_strtok(_vm: &mut Vm) {
 /// Registers the `string.c` functions.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     m.on_request_startup(reset_strtok);
+    m.on_worker_request(|vm, _| reset_strtok(vm));
     m.function_static("bin2hex(string $string): string", bin2hex)
         .function_static("hex2bin(string $string): string|false", hex2bin)
         .function_static("strspn(string $string, string $characters, int $offset = 0, ?int $length = null): int", strspn)
@@ -1457,7 +1483,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .function_static("ucfirst(string $string): string", ucfirst)
         .function_static("lcfirst(string $string): string", lcfirst)
         .function_static("ucwords(string $string, string $separators = \" \\t\\r\\n\\f\\v\"): string", ucwords)
-        .function_static("strtr(string $string, @unchecked string|array $from, @zpp-not-null ?string $to = null): string", strtr)
+        .function_static("strtr(string $string, @unchecked string|array $from, @unchecked ?string $to = null): string", strtr)
         .function_static("strrev(string $string): string", strrev)
         .function_static("similar_text(string $string1, string $string2, &$percent = null): int", similar_text)
         .function_static("addcslashes(string $string, string $characters): string", addcslashes)

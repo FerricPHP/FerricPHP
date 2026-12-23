@@ -1285,7 +1285,10 @@ impl Unserializer<'_> {
             Err(err) => {
                 return Err(vm.make_throw(
                     "Error",
-                    &format!("Invalid callback {}, {err}", String::from_utf8_lossy(&func)),
+                    &format!(
+                        "Invalid callback {}, {err}",
+                        php_runtime::message::text(&func)
+                    ),
                 ));
             }
         };
@@ -1298,7 +1301,7 @@ impl Unserializer<'_> {
                 E_WARNING,
                 &format!(
                     "Function {}() hasn't defined the class it was called for",
-                    String::from_utf8_lossy(&func)
+                    php_runtime::message::text(&func)
                 ),
             )?;
             Ok(incomplete(vm))
@@ -1507,7 +1510,7 @@ impl Unserializer<'_> {
                     } else if let Some(ty) = pi.ty.clone() {
                         let mut inner = v.deref();
                         let was_int = inner.ty_in(php_runtime::tymask::LONG);
-                        let decl = vm.find_class(pi.class.as_bytes());
+                        let decl = vm.find_class_named(&pi.class);
                         let ctx = TypeCtx {
                             scope: decl.as_ref(),
                             called: Some(&cls),
@@ -1646,7 +1649,7 @@ impl Unserializer<'_> {
             .as_ref()
             .is_some_and(|t| t.get(&ArrayKey::Str(key.clone())).is_some());
         if !exists && !is_incomplete(cls) && cls.lc_name.as_bytes() != b"stdclass" {
-            let shown = String::from_utf8_lossy(name).into_owned();
+            let shown = php_runtime::message::text(name).into_owned();
             // A readonly class is `ZEND_ACC_NO_DYNAMIC_PROPERTIES` (GH-9186).
             if cls.flags & (cflags::NO_DYNAMIC_PROPERTIES | cflags::READONLY) != 0 {
                 return Err(vm.make_throw(
@@ -1772,7 +1775,7 @@ impl Unserializer<'_> {
                 E_WARNING,
                 &format!(
                     "Invalid enum name '{}' (missing colon)",
-                    String::from_utf8_lossy(text)
+                    php_runtime::message::text(text)
                 ),
             )?;
             return Ok(None);
@@ -1797,7 +1800,7 @@ impl Unserializer<'_> {
             return Ok(None);
         }
         self.cur.pos = end + 2;
-        let Some(c) = cls.find_const(case.as_bytes()).cloned() else {
+        let Some(c) = cls.find_const(&case).cloned() else {
             vm.docref(
                 E_WARNING,
                 &format!(

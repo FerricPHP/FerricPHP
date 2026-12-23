@@ -144,7 +144,7 @@ fn open_options(mode: &[u8]) -> Result<std::fs::OpenOptions, String> {
             o.write(true).create(true).read(plus);
         }
         _ => {
-            let m = String::from_utf8_lossy(mode);
+            let m = php_runtime::message::text(mode);
             return Err(format!("`{m}' is not a valid mode for fopen"));
         }
     }

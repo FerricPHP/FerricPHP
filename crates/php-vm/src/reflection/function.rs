@@ -381,7 +381,7 @@ fn const_eval(vm: &Vm, e: &php_parser::ast::Expr, scope: Option<&Rc<Class>>) -> 
                 b"parent" => scope?.parent.clone()?,
                 _ => vm.find_class(&cn.name)?,
             };
-            let cc = cls.find_const(&id.name)?;
+            let cc = cls.find_const(&*id.name)?;
             let v = cc.value.borrow().clone();
             match v {
                 Some(v) => Some(v),
@@ -1031,6 +1031,9 @@ fn invoke_method(
                     let mut call = vm
                         .closure_call(&o)
                         .unwrap_or_else(|| PendingCall::new(f.func.clone()));
+                    // The method reflected is `Closure::__invoke`, which
+                    // calls the closure.
+                    call.set_invoked(&o);
                     bind_args(vm, &mut call, args, named)?;
                     return Ok(vm.call_pending(call)?.deref());
                 }

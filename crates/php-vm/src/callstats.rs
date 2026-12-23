@@ -45,7 +45,7 @@ pub(crate) fn note_native(name: &[u8]) {
 #[cold]
 #[inline(never)]
 fn note_native_slow(name: &[u8]) {
-    note(format!("native:{}", String::from_utf8_lossy(name)));
+    note(format!("native:{}", php_runtime::message::text(name)));
 }
 
 pub(crate) fn enabled() -> bool {

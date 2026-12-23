@@ -114,14 +114,14 @@ fn localtime_offset(vm: &mut Vm, ts: i64) -> Option<(i64, bool)> {
 /// (`DATEG(default_timezone)`), else `UTC`.
 fn valid_ini_timezone(vm: &Vm) -> String {
     vm.ini_string("date.timezone")
-        .map(|v| String::from_utf8_lossy(&v).into_owned())
+        .map(|v| php_runtime::message::text(&v).into_owned())
         .filter(|s| php_date::tz::is_valid_id(s))
         .unwrap_or_else(|| "UTC".to_string())
 }
 
 /// `OnUpdate_date_timezone`: rejects unknown identifiers with a warning.
 fn on_update_timezone(vm: &mut Vm, v: &[u8]) -> VmResult<bool> {
-    let name = String::from_utf8_lossy(v).into_owned();
+    let name = php_runtime::message::text(v).into_owned();
     if php_date::tz::is_valid_id(&name) {
         return Ok(true);
     }
@@ -141,7 +141,7 @@ fn check_startup_timezone(vm: &mut Vm) {
     let Some(v) = vm.ini_string("date.timezone") else {
         return;
     };
-    let name = String::from_utf8_lossy(&v).into_owned();
+    let name = php_runtime::message::text(&v).into_owned();
     if !php_date::tz::is_valid_id(&name) {
         let _ = vm.raise(
             common::E_WARNING,
@@ -237,6 +237,7 @@ impl Extension for Date {
         m.on_request_startup(check_startup_timezone);
         m.info(module_info);
 
+        m.on_worker_request(|_, phase| common::worker_request(phase));
         m.on_request_shutdown(|_| {
             common::reset_request_state();
             duration::reset_cache();

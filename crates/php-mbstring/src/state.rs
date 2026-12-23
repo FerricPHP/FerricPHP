@@ -723,7 +723,7 @@ impl MbState {
                 let shown = &v[..v.iter().position(|&b| b == 0).unwrap_or(v.len())];
                 self.warn(format!(
                     "Unknown encoding \"{}\" in ini setting",
-                    String::from_utf8_lossy(shown)
+                    php_runtime::message::text(shown)
                 ));
             }
             encoding::utf8()
@@ -886,7 +886,7 @@ impl MbState {
                 list.push(enc);
             } else {
                 // Printed with "%.*s", which stops at a NUL byte.
-                let shown = String::from_utf8_lossy(c_str(item));
+                let shown = php_runtime::message::text(c_str(item));
                 if arg_num == 0 {
                     self.warn(format!("INI setting contains invalid encoding \"{shown}\""));
                     return Err(None);
@@ -928,7 +928,7 @@ impl MbState {
                     arg_name,
                     format!(
                         "contains invalid encoding \"{}\"",
-                        String::from_utf8_lossy(item)
+                        php_runtime::message::text(item)
                     ),
                 ));
             }
@@ -968,7 +968,7 @@ impl MbState {
                 "language",
                 format!(
                     "must be a valid language, \"{}\" given",
-                    String::from_utf8_lossy(name)
+                    php_runtime::message::text(name)
                 ),
             ))
         }
@@ -1123,7 +1123,7 @@ impl MbState {
         } else {
             self.warn(format!(
                 "No MIME preferred name corresponding to \"{}\"",
-                String::from_utf8_lossy(c_str(name))
+                php_runtime::message::text(c_str(name))
             ));
             Ok(None)
         }

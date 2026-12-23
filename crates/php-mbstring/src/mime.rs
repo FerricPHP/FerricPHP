@@ -515,7 +515,7 @@ impl MbState {
                     "charset",
                     format!(
                         "\"{}\" cannot be used for MIME header encoding",
-                        String::from_utf8_lossy(name)
+                        php_runtime::message::text(name)
                     ),
                 ));
             }

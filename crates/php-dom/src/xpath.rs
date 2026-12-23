@@ -928,7 +928,7 @@ fn dispatch(
             None => {
                 return Err(DomError::Error(format!(
                     "No callback handler \"{}\" registered",
-                    String::from_utf8_lossy(function_name)
+                    php_runtime::message::text(function_name)
                 )))
             }
         },

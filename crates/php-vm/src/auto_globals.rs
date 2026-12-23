@@ -110,7 +110,7 @@ impl std::fmt::Debug for AutoGlobals {
             .iter()
             .zip(&self.armed)
             .filter(|(_, cb)| cb.is_some())
-            .map(|(n, _)| String::from_utf8_lossy(n).into_owned())
+            .map(|(n, _)| php_runtime::message::text(n).into_owned())
             .collect();
         f.debug_struct("AutoGlobals")
             .field("armed", &armed)

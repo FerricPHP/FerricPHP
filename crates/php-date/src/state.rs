@@ -47,6 +47,17 @@ pub fn set_override(name: &str) {
     });
 }
 
+/// Puts back what [`override_name`] returned earlier (worker mode).
+pub fn restore_override(name: Option<String>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.override_name != name {
+            s.override_name = name;
+            s.cache = None;
+        }
+    });
+}
+
 /// `DATEG(timezone)`, when one was set.
 #[must_use]
 pub fn override_name() -> Option<String> {
@@ -214,5 +225,14 @@ mod tests {
         );
         reset();
         assert!(override_name().is_none());
+        // A worker's request ends: back to the zone set before it.
+        let zone = || default_tz(Some(b"Europe/Amsterdam")).map(|t| t.name.clone());
+        set_override("Asia/Tokyo");
+        assert_eq!(zone().as_deref(), Some("Asia/Tokyo"));
+        restore_override(None);
+        assert_eq!(zone().as_deref(), Some("Europe/Amsterdam"));
+        restore_override(Some("America/New_York".to_string()));
+        assert_eq!(zone().as_deref(), Some("America/New_York"));
+        reset();
     }
 }

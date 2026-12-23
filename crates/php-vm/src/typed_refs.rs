@@ -420,7 +420,8 @@ fn coercion_possible(m: u32, v: &Value, strict: bool) -> Assignable {
 /// below `IS_TRUE` other than null as 0), else float 0.0 when it takes a
 /// float (`zend_parse_arg_double_weak()`); a conversion to string or bool
 /// fails on the exception the operation left pending, and a type without
-/// a scalar has none: `None`, the property keeps its value.
+/// a scalar has none: `None`, the property keeps its value. (PHP 8.5
+/// stores `""` and `false`: master added the `EG(exception)` tests.)
 pub(crate) fn failed_op_coercion(m: u32) -> Option<Value> {
     if m & mask::LONG != 0 {
         Some(Value::Int(0))
@@ -785,7 +786,7 @@ impl Vm {
             return;
         }
         let holder = Holder::Slot(o.downgrade(), idx);
-        let decl = self.find_class(pi.class.as_bytes());
+        let decl = self.find_class_named(&pi.class);
         add_source(r, holder, pi, decl);
     }
 
@@ -849,7 +850,7 @@ impl Vm {
         if !is_checked_type(pi) {
             return Ok(());
         }
-        let decl = self.find_class(pi.class.as_bytes());
+        let decl = self.find_class_named(&pi.class);
         let target = SourceProp {
             prop: pi.clone(),
             decl,
@@ -1071,7 +1072,7 @@ impl Vm {
             return Ok(());
         }
         take_incdec_overflow();
-        let decl = self.find_class(pi.class.as_bytes());
+        let decl = self.find_class_named(&pi.class);
         let src = SourceProp {
             prop: Rc::new(pi.clone()),
             decl,

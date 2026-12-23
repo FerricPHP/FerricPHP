@@ -8073,3 +8073,1831 @@ int(63)
 "#####
     );
 }
+
+#[test]
+fn array_diff_of_a_short_array_against_long_ones_matches_php() {
+    assert_eq!(
+        run(r#####"<?php
+$big = []; for ($i = 0; $i < 300; $i++) $big[] = $i % 3 ? "s$i" : $i;
+var_dump(array_diff(['s1', 'x', 'k' => 3, 4, '6', 's1', 'x', 1.5 => 's298'], $big));
+var_dump(array_diff([1, '01', 'a', 2], $big, ['a']), array_diff(['s1'], $big), array_diff(['z', 'y'], $big, [true]));
+var_dump(array_diff(['a', 'b'], array_fill(0, 40, 'a')), array_diff(['a', [1]], $big));
+var_dump(array_diff([5 => 'q', 'r'], [1, 2, 3, 'r', 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]));
+var_dump(array_diff(['s3', 's4'], array_merge($big, [new class { function __toString() { echo "toString\n"; return 's4'; } }])));
+"#####),
+        r#####"
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 3
+array(2) {
+  [2]=>
+  int(4)
+  [5]=>
+  string(1) "x"
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(2) "01"
+  [3]=>
+  int(2)
+}
+array(0) {
+}
+array(2) {
+  [0]=>
+  string(1) "z"
+  [1]=>
+  string(1) "y"
+}
+
+Warning: Array to string conversion in Standard input code on line 5
+array(1) {
+  [1]=>
+  string(1) "b"
+}
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(1) {
+  [5]=>
+  string(1) "q"
+}
+toString
+array(1) {
+  [0]=>
+  string(2) "s3"
+}
+"#####
+    );
+}
+
+#[test]
+fn spl_iterators_stepped_through_their_own_handlers_match_php() {
+    // ArrayIterator, the directory iterators, RecursiveIteratorIterator, the
+    // lists and heaps are stepped without a frame (no trace line names them),
+    // the others call their methods.
+    assert_eq!(
+        run(r#####"<?php
+function t($f) { try { var_dump($f()); } catch (Exception $e) { echo $e->getMessage(), "\n", $e->getTraceAsString(), "\n"; } }
+class RU implements RecursiveIterator {
+    private $i = 0;
+    function rewind(): void { $this->i = 0; }
+    function valid(): bool { return $this->i < 3; }
+    function current(): mixed { return $this->i; }
+    function key(): mixed { return $this->i; }
+    function next(): void { if (++$this->i == 2) throw new Exception("rnext"); }
+    function hasChildren(): bool { return false; }
+    function getChildren(): ?RecursiveIterator { return null; }
+}
+t(fn() => iterator_to_array(new RecursiveIteratorIterator(new RU)));
+class H extends SplMinHeap { function compare($a, $b): int { if ($a == 7 || $b == 7) throw new Exception("cmp"); return parent::compare($a, $b); } }
+$h = new H; $h->insert(1); $h->insert(3); $h->insert(2);
+t(function () use ($h) { $h->insert(7); return 0; });
+$h2 = new SplMinHeap; foreach ([5, 1, 3] as $x) $h2->insert($x);
+t(fn() => iterator_to_array(new IteratorIterator($h2), false));
+$q = new SplQueue; $q->push(1); $q->push(2);
+t(fn() => iterator_to_array(new LimitIterator($q, 1, 1), false));
+t(fn() => iterator_to_array(new CachingIterator(new ArrayIterator(['a' => 1, 'b' => 2]))));
+t(fn() => iterator_to_array(new RecursiveIteratorIterator(new RecursiveArrayIterator([1, [2, [3]], 4]), RecursiveIteratorIterator::SELF_FIRST), false));
+t(fn() => iterator_to_array(new IteratorIterator(new RecursiveTreeIterator(new RecursiveArrayIterator(['a' => ['b' => 1], 'c' => 2])))));
+class R extends RecursiveArrayIterator { function getChildren(): ?RecursiveArrayIterator { throw new Exception("kids"); } }
+t(fn() => iterator_to_array(new RecursiveIteratorIterator(new R([1, [2]]))));
+class MyAI extends ArrayIterator { function next(): void { echo "next\n"; parent::next(); } }
+t(fn() => iterator_to_array(new LimitIterator(new MyAI([1, 2, 3]), 0, 2)));
+$d = sys_get_temp_dir() . '/spl_frameless_' . getmypid();
+mkdir("$d/sub/deep", 0777, true);
+foreach (['a.json', 'b.txt', 'sub/c.json', 'sub/deep/d.JSON', 'sub/deep/e.php'] as $f) file_put_contents("$d/$f", 'x');
+$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS));
+$m = iterator_to_array(new RegexIterator($it, '/^.+\.json$/i', RecursiveRegexIterator::GET_MATCH));
+ksort($m);
+foreach ($m as $k => $v) echo substr($k, strlen($d)), ' ', substr($v[0], strlen($d)), "\n";
+$n = 0; foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d)) as $k => $f) $n++;
+echo $n, "\n";
+foreach (['sub/deep/d.JSON', 'sub/deep/e.php', 'sub/c.json', 'a.json', 'b.txt'] as $f) unlink("$d/$f");
+rmdir("$d/sub/deep"); rmdir("$d/sub"); rmdir($d);
+"#####),
+        r#####"rnext
+#0 [internal function]: RU->next()
+#1 Standard input code(13): iterator_to_array(Object(RecursiveIteratorIterator))
+#2 Standard input code(2): {closure:Standard input code:13}()
+#3 Standard input code(13): t(Object(Closure))
+#4 {main}
+cmp
+#0 [internal function]: H->compare(3, 7)
+#1 Standard input code(16): SplHeap->insert(7)
+#2 Standard input code(2): {closure:Standard input code:16}()
+#3 Standard input code(16): t(Object(Closure))
+#4 {main}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(3)
+  [2]=>
+  int(5)
+}
+array(1) {
+  [0]=>
+  int(2)
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+array(6) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    array(1) {
+      [0]=>
+      int(3)
+    }
+  }
+  [2]=>
+  int(2)
+  [3]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+  [4]=>
+  int(3)
+  [5]=>
+  int(4)
+}
+array(3) {
+  ["a"]=>
+  string(7) "|-Array"
+  ["b"]=>
+  string(5) "| \-1"
+  ["c"]=>
+  string(3) "\-2"
+}
+kids
+#0 [internal function]: R->getChildren()
+#1 Standard input code(25): iterator_to_array(Object(RecursiveIteratorIterator))
+#2 Standard input code(2): {closure:Standard input code:25}()
+#3 Standard input code(25): t(Object(Closure))
+#4 {main}
+next
+next
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+/a.json /a.json
+/sub/c.json /sub/c.json
+/sub/deep/d.JSON /sub/deep/d.JSON
+11
+"#####
+    );
+}
+
+#[test]
+fn interpolated_constant_locals_match_php() {
+    // A local assigned a string literal and only read inside interpolations
+    // is folded into the string at compile time; every other way of
+    // reaching it keeps it a variable.
+    assert_eq!(
+        run(r#####"<?php
+function hair($attr) {
+    if ('' === $attr) return [];
+    $regex = '(?:[_a-zA-Z][-_a-zA-Z0-9:.]*)(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\']+(?:\s|$))|(?:\s|$))\s*';
+    $validation = "/^($regex)+$/x";
+    $extraction = "/$regex/x";
+    if (1 === preg_match($validation, $attr)) { preg_match_all($extraction, $attr, $m); return $m[0]; }
+    return false;
+}
+var_dump(hair('a="b" c=d e'), hair(''), hair('"'));
+function later() { $a = 'x'; $s = "<$a>"; $a = 'y'; return $s . "<$a>"; }
+function byref() { $a = 'x'; $r = &$a; $r = 'z'; return "<$a>"; }
+function viaclosure() { $a = 'x'; $f = function () use (&$a) { $a = 'q'; }; $f(); return "<$a>"; }
+function viaextract() { $a = 'x'; extract(['a' => 'e']); return "<$a>"; }
+function viavarvar() { $a = 'x'; $n = 'a'; $$n = 'v'; return "<$a>"; }
+function viagoto() { goto l; $a = 'x'; l: return "<{$a}>"; }
+function viastatic() { static $a = 's'; $a = 'x'; return "<$a>"; }
+function nested() { if (true) { $a = 'x'; } return "<$a>"; }
+function beforeuse() { $s = "<$a>"; $a = 'x'; return $s; }
+function viainclude() { $a = 'x'; eval('$a = "ev";'); return "<$a>"; }
+function viaglobal() { $a = 'x'; global $a; return "<$a>"; }
+function dims() { $a = 'xyz'; return "<$a[1]> <{$a}> {$a}{$a}"; }
+function viaforeach() { $a = 'x'; foreach ([1, 2] as $a) {} return "<$a>"; }
+function onlyinterp() { $a = 'only'; $b = "$a"; return $b; }
+function heredoc() { $a = 'h'; return <<<EOT
+  [$a] {$a}
+  EOT; }
+class C { function m() { $p = 'meth'; return "<$p>" . self::class; } }
+$g = 'glob'; echo "<$g>\n";
+$fn = function () { $a = 'cl'; return "<$a>"; };
+foreach (['later', 'byref', 'viaclosure', 'viaextract', 'viavarvar', 'viastatic', 'nested', 'beforeuse', 'viainclude', 'viaglobal', 'dims', 'viaforeach', 'onlyinterp', 'heredoc'] as $f) { echo $f, ': ', @$f(), "\n"; }
+echo (new C)->m(), ' ', $fn(), "\n";
+try { echo viagoto(), "\n"; } catch (Throwable $e) { echo get_class($e), "\n"; }
+"#####),
+        r#####"array(3) {
+  [0]=>
+  string(6) "a="b" "
+  [1]=>
+  string(4) "c=d "
+  [2]=>
+  string(1) "e"
+}
+array(0) {
+}
+bool(false)
+<glob>
+later: <x><y>
+byref: <z>
+viaclosure: <q>
+viaextract: <e>
+viavarvar: <v>
+viastatic: <x>
+nested: <x>
+beforeuse: <>
+viainclude: <ev>
+viaglobal: <>
+dims: <y> <xyz> xyzxyz
+viaforeach: <2>
+onlyinterp: only
+heredoc: [h] h
+<meth>C <cl>
+
+Warning: Undefined variable $a in Standard input code on line 16
+<>
+"#####
+    );
+}
+
+#[test]
+fn class_typed_parameters_match_php() {
+    // The declaring class is looked up only for `self`/`parent` and for
+    // the message of a failed check.
+    assert_eq!(
+        run(r#####"<?php
+interface I {} class A implements I {} class B extends A { function s(self $x) { return 's'; } function p(parent $x) { return 'p'; } function i(I $x) { return 'i'; } function n(?A $x) { return 'n'; } function u(A|int $x) { return 'u'; } }
+class_alias('A', 'AA');
+function f(A $a) { return get_class($a); } function g(AA $a) { return 'g'; } function h(I&Countable $x) { return 'h'; }
+$b = new B; $a = new A;
+foreach ([fn() => f($b), fn() => f($a), fn() => g($b), fn() => $b->s($b), fn() => $b->s($a), fn() => $b->p($a), fn() => $b->p(new stdClass), fn() => $b->i($a), fn() => $b->n(null), fn() => $b->u('5'), fn() => $b->u(new stdClass), fn() => f(new stdClass), fn() => f(1), fn() => h($a)] as $i => $c) {
+    try { echo $i, ' ', $c(), "\n"; } catch (TypeError $e) { echo $i, ' ', $e->getMessage(), "\n"; }
+}
+"#####),
+        r#####"0 B
+1 A
+2 g
+3 s
+4 4 B::s(): Argument #1 ($x) must be of type B, A given, called in Standard input code on line 6
+5 p
+6 6 B::p(): Argument #1 ($x) must be of type A, stdClass given, called in Standard input code on line 6
+7 i
+8 n
+9 u
+10 10 B::u(): Argument #1 ($x) must be of type A|int, stdClass given, called in Standard input code on line 6
+11 11 f(): Argument #1 ($a) must be of type A, stdClass given, called in Standard input code on line 6
+12 12 f(): Argument #1 ($a) must be of type A, int given, called in Standard input code on line 6
+13 13 h(): Argument #1 ($x) must be of type I&Countable, A given, called in Standard input code on line 6
+"#####
+    );
+}
+
+#[test]
+fn static_property_visibility_matches_php() {
+    // The declaring class of a non-public static is found along the
+    // accessed class's parents.
+    assert_eq!(
+        run(r#####"<?php
+class A { private static $p = 'ap'; protected static $q = 'aq'; public static $r = 'ar'; static function get() { return [self::$p, static::$q, A::$p]; } }
+class B extends A { private static $p = 'bp'; static function mine() { return [self::$p, self::$q, parent::$q]; } static function theirs() { return A::$p; } }
+class C extends B { protected static $q = 'cq'; static function x() { return [static::$q, B::$q]; } }
+trait T { private static $t = 'tt'; static function tt() { return self::$t; } }
+class D { use T; static function d() { return self::$t; } }
+class_alias('A', 'AL');
+class E extends AL { static function e() { return self::$q; } }
+$tests = [fn() => A::get(), fn() => B::get(), fn() => C::get(), fn() => B::mine(), fn() => B::theirs(), fn() => C::x(), fn() => D::tt(), fn() => D::d(), fn() => E::e(), fn() => A::$p, fn() => B::$q, fn() => A::$r, fn() => C::$r];
+foreach ($tests as $i => $t) { try { echo $i, ' ', json_encode($t()), "\n"; } catch (Error $e) { echo $i, ' ', $e->getMessage(), "\n"; } }
+"#####),
+        r#####"0 ["ap","aq","ap"]
+1 ["ap","aq","ap"]
+2 ["ap","cq","ap"]
+3 ["bp","aq","aq"]
+4 4 Cannot access private property A::$p
+5 ["cq","aq"]
+6 "tt"
+7 "tt"
+8 "aq"
+9 9 Cannot access private property A::$p
+10 10 Cannot access protected property B::$q
+11 "ar"
+12 "ar"
+"#####
+    );
+}
+
+#[test]
+fn protected_property_access_matches_php() {
+    // The prototype class of a protected property is found along the
+    // object's class and its parents.
+    assert_eq!(
+        run(r#####"<?php
+class A { protected $x = 'ax'; protected $y = 'ay'; private $z = 'az'; public $w = 'aw'; function rd($o) { return [$o->x, $o->y]; } }
+class B extends A { protected $x = 'bx'; function rd2($o) { return $o->x; } }
+class C extends B { protected $y = 'cy'; }
+class S extends A { }
+class U { protected $x = 'ux'; function rd($o) { return $o->x; } }
+class V extends U {}
+$tests = [fn() => (new A)->rd(new C), fn() => (new C)->rd(new A), fn() => (new B)->rd2(new C), fn() => (new S)->rd(new B), fn() => (new C)->rd2(new S), fn() => (new U)->rd(new V), fn() => (new V)->rd(new A), fn() => (new A)->rd(new U), fn() => (new C)->x, fn() => (new C)->w];
+foreach ($tests as $i => $t) { try { echo $i, ' ', json_encode($t()), "\n"; } catch (Error $e) { echo $i, ' ', $e->getMessage(), "\n"; } }
+"#####),
+        r#####"0 ["bx","cy"]
+1 ["ax","ay"]
+2 "bx"
+3 ["bx","ay"]
+4 "ax"
+5 "ux"
+6 6 Cannot access protected property A::$x
+7 7 Cannot access protected property U::$x
+8 8 Cannot access protected property C::$x
+9 "aw"
+"#####
+    );
+}
+
+#[test]
+fn increments_of_fetched_places_match_php() {
+    // `$a[$k]++` and friends on a fetched (IS_VAR) operand: the in-place int
+    // path and every fallback (overflow, non-int, typed and readonly
+    // properties, references, ArrayAccess, __get).
+    assert_eq!(
+        run(r#####"<?php
+$a = ['n' => 1, 's' => 'a9', 'z' => null, 'f' => 1.5, 'm' => PHP_INT_MAX, 'k' => PHP_INT_MIN];
+$a['n']++; ++$a['n']; $a['n']--; --$a['n']; $x = $a['n']++; $y = ++$a['n']; $z = $a['n']--; $w = --$a['n'];
+$a['s']++; $a['z']++; $a['f']++; $a['m']++; $a['k']--; @$a['new']++; $a['nested']['c'] = 5; $a['nested']['c']++;
+$r = &$a['n']; $a['n']++; unset($r);
+var_dump($a, $x, $y, $z, $w);
+class T { public int $i = 1; public ?int $ni = null; public float $f = 1; public int $max = PHP_INT_MAX; public readonly int $ro; public static int $s = 7; private static $p = 1; public $plain = 3;
+  function __construct() { $this->ro = 1; } static function p() { return ++self::$p; } }
+$t = new T; $t->i++; ++$t->i; $t->i--; $t->ni++; $t->f++; $t->plain++; T::$s++; --T::$s; echo T::p(), T::p(), "\n";
+try { $t->max++; } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { $t->ro++; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$ri = &$t->i; $ri++; unset($ri);
+var_dump($t, T::$s);
+class AA implements ArrayAccess { public $d = ['q' => 1]; function offsetExists($o): bool { return true; } function offsetGet($o): mixed { echo "get $o\n"; return $this->d[$o]; } function offsetSet($o, $v): void { echo "set $o\n"; $this->d[$o] = $v; } function offsetUnset($o): void {} }
+$o = new AA; $o['q']++; var_dump($o->d);
+class M { private $v = ['c' => 1]; function __get($n) { echo "__get $n\n"; return $this->v[$n]; } function __set($n, $v) { echo "__set $n\n"; $this->v[$n] = $v; } }
+$m = new M; $m->c++; 
+$list = [1, 2, 3]; foreach ($list as $k => $_) { $list[$k]++; } echo implode(',', $list), "\n";
+$cnt = []; foreach (['a', 'b', 'a'] as $w) { $cnt[$w] = ($cnt[$w] ?? 0); $cnt[$w]++; } var_dump($cnt);
+"#####),
+        r#####"
+Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead in Standard input code on line 4
+array(8) {
+  ["n"]=>
+  int(2)
+  ["s"]=>
+  string(2) "b0"
+  ["z"]=>
+  int(1)
+  ["f"]=>
+  float(2.5)
+  ["m"]=>
+  float(9.223372036854776E+18)
+  ["k"]=>
+  float(-9.223372036854776E+18)
+  ["new"]=>
+  int(1)
+  ["nested"]=>
+  array(1) {
+    ["c"]=>
+    int(6)
+  }
+}
+int(1)
+int(3)
+int(3)
+int(1)
+23
+TypeError: Cannot increment property T::$max of type int past its maximal value
+Cannot modify readonly property T::$ro
+object(T)#1 (6) {
+  ["i"]=>
+  int(3)
+  ["ni"]=>
+  int(1)
+  ["f"]=>
+  float(2)
+  ["max"]=>
+  int(9223372036854775807)
+  ["ro"]=>
+  int(1)
+  ["plain"]=>
+  int(4)
+}
+int(7)
+get q
+
+Notice: Indirect modification of overloaded element of AA has no effect in Standard input code on line 15
+array(1) {
+  ["q"]=>
+  int(1)
+}
+__get c
+__set c
+2,3,4
+array(2) {
+  ["a"]=>
+  int(2)
+  ["b"]=>
+  int(1)
+}
+"#####
+    );
+}
+
+#[test]
+fn dynamic_property_names_match_php() {
+    // `$this->$k = v` / `$o->$k = v`: the direct store into a plain
+    // declared slot and every case that needs the full write.
+    assert_eq!(
+        run(r#####"<?php
+class P { public $a = 1; public $b; public int $t = 0; public readonly int $r; protected $p = 1; private $q = 2; public $u;
+  function set($k, $v) { $this->$k = $v; return $this; }
+  function setr($k, $v) { return $this->$k = $v; } }
+$p = new P; unset($p->u);
+foreach (['a' => 'x', 'b' => [1, 2], 'dyn' => 5, 'p' => 'pp', 'q' => 'qq', 'u' => 'back', 'a' => null] as $k => $v) { $p->set($k, $v); }
+echo $p->setr('a', 'res'), "\n";
+foreach ([['t', 'str'], ['t', '42'], ['r', 1], ['r', 2]] as [$k, $v]) { try { $p->set($k, $v); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+$o = new P; $k = 'a'; $o->$k = 'cv'; $k = 'zz'; $o->$k = 'dyn2'; $r = &$k; $o->$k = 'viaref'; unset($r);
+$k2 = 5; $o->$k2 = 'int'; $o->$undef = 'u';
+class D { function __destruct() { echo "destruct\n"; } }
+$o->a = new D; $k = 'a'; $o->$k = 1; echo "after\n";
+class M { public $x = 1; function __set($n, $v) { echo "__set $n\n"; } }
+$m = new M; unset($m->x); $k = 'x'; $m->$k = 3; $k = 'y'; $m->$k = 4; var_dump($m);
+class S { public $s; function __toString(): string { return 'a'; } } $o->{new S} = 'tostr';
+$arr = ['k' => 1]; $o->b = $arr; $o->b['k'] = 2; var_dump($arr, $p, $o);
+"#####),
+        r#####"
+Deprecated: Creation of dynamic property P::$dyn is deprecated in Standard input code on line 3
+res
+TypeError: Cannot assign string to property P::$t of type int
+Error: Cannot modify readonly property P::$r
+
+Deprecated: Creation of dynamic property P::$zz is deprecated in Standard input code on line 9
+
+Deprecated: Creation of dynamic property P::$5 is deprecated in Standard input code on line 10
+
+Warning: Undefined variable $undef in Standard input code on line 10
+
+Deprecated: Creation of dynamic property P::$ is deprecated in Standard input code on line 10
+destruct
+after
+__set x
+__set y
+object(M)#4 (0) {
+}
+array(1) {
+  ["k"]=>
+  int(1)
+}
+object(P)#1 (8) {
+  ["a"]=>
+  string(3) "res"
+  ["b"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["t"]=>
+  int(42)
+  ["r"]=>
+  int(1)
+  ["p":protected]=>
+  string(2) "pp"
+  ["q":"P":private]=>
+  string(2) "qq"
+  ["u"]=>
+  string(4) "back"
+  ["dyn"]=>
+  int(5)
+}
+object(P)#2 (9) {
+  ["a"]=>
+  string(5) "tostr"
+  ["b"]=>
+  array(1) {
+    ["k"]=>
+    int(2)
+  }
+  ["t"]=>
+  int(0)
+  ["r"]=>
+  uninitialized(int)
+  ["p":protected]=>
+  int(1)
+  ["q":"P":private]=>
+  int(2)
+  ["u"]=>
+  NULL
+  ["zz"]=>
+  string(6) "viaref"
+  ["5"]=>
+  string(3) "int"
+  [""]=>
+  string(1) "u"
+}
+"#####
+    );
+}
+
+#[test]
+fn isset_of_dynamic_properties_matches_php() {
+    // `isset()`/`empty()` of a dynamic property answered from the
+    // object's own table, and the cases that still walk (magic, private
+    // ancestors, lazy objects, cast handlers).
+    assert_eq!(
+        run(r#####"<?php
+$o = new stdClass; $o->a = 1; $o->n = null; $o->z = 0; $o->s = '0'; $o->e = []; $o->{'12'} = 'num'; $x = 5; $o->r = &$x; $o->rn = &$nul; $o->obj = new ArrayObject([]);
+foreach (['a', 'n', 'z', 's', 'e', '12', 'r', 'rn', 'obj', 'missing', 12] as $k) { var_dump([$k, isset($o->$k), empty($o->$k), isset($o?->$k)]); }
+$k = 'a'; var_dump(isset($o->$k) ? 'y' : 'n', !empty($o->$k) ? 'y' : 'n');
+class M { function __isset($n) { echo "__isset $n\n"; return true; } function __get($n) { echo "__get $n\n"; return 0; } }
+$m = new M; $m->d = null; $m->e = 1; foreach (['d', 'e', 'x'] as $k) var_dump(isset($m->$k), empty($m->$k));
+class W { public $data; function __construct() { $this->data = new stdClass; $this->data->ID = 3; } function has($k) { return isset($this->data->$k); } }
+$w = new W; var_dump($w->has('ID'), $w->has('no'));
+$x = simplexml_load_string('<r><a></a><b>t</b></r>'); $h = new stdClass; $h->sx = $x->a; $h->sb = $x->b; var_dump(empty($h->sx), empty($h->sb));
+class PP { private $p = 1; } class C2 extends PP {} $c = new C2; $c->dyn = 1; var_dump(isset($c->p), isset($c->dyn));
+$r = new ReflectionClass('stdClass'); $l = $r->newLazyGhost(function ($o) { echo "init\n"; $o->q = 1; }); $k = 'q'; var_dump(isset($l->$k));
+"#####),
+        r#####"array(4) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(1) "n"
+  [1]=>
+  bool(false)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(false)
+}
+array(4) {
+  [0]=>
+  string(1) "z"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(1) "s"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(1) "e"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(2) "12"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(1) "r"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(2) "rn"
+  [1]=>
+  bool(false)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(false)
+}
+array(4) {
+  [0]=>
+  string(3) "obj"
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+}
+array(4) {
+  [0]=>
+  string(7) "missing"
+  [1]=>
+  bool(false)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(false)
+}
+array(4) {
+  [0]=>
+  int(12)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+}
+string(1) "y"
+string(1) "y"
+
+Deprecated: Creation of dynamic property M::$d is deprecated in Standard input code on line 6
+
+Deprecated: Creation of dynamic property M::$e is deprecated in Standard input code on line 6
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+__isset x
+__isset x
+__get x
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+
+Deprecated: Creation of dynamic property C2::$dyn is deprecated in Standard input code on line 10
+bool(false)
+bool(true)
+bool(false)
+"#####
+    );
+}
+
+#[test]
+fn deprecated_constants_fetched_again_match_php() {
+    // A deprecated constant (internal, or `#[Deprecated]`) reports on every
+    // fetch; the others are cached in the op's slot after the first.
+    assert_eq!(
+        run(r#####"<?php
+namespace N;
+#[\Deprecated("use B")] const A = 1;
+const B = 2;
+#[\Deprecated] const C = 3;
+function f() { return [A, B, C, \E_ALL, PHP_VERSION_ID > 0, \N\B, SORT_STRING]; }
+for ($i = 0; $i < 3; $i++) var_dump(f());
+define('D', 4); function g() { return D; } echo g(), g(), "\n";
+echo \E_STRICT ?? '', "\n";
+function h() { return \MHASH_SHA1 ?? null; } var_dump(h(), h());
+"#####),
+        r#####"
+Deprecated: Constant N\A is deprecated, use B in Standard input code on line 6
+
+Deprecated: Constant N\C is deprecated in Standard input code on line 6
+array(7) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(30719)
+  [4]=>
+  bool(true)
+  [5]=>
+  int(2)
+  [6]=>
+  int(2)
+}
+
+Deprecated: Constant N\A is deprecated, use B in Standard input code on line 6
+
+Deprecated: Constant N\C is deprecated in Standard input code on line 6
+array(7) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(30719)
+  [4]=>
+  bool(true)
+  [5]=>
+  int(2)
+  [6]=>
+  int(2)
+}
+
+Deprecated: Constant N\A is deprecated, use B in Standard input code on line 6
+
+Deprecated: Constant N\C is deprecated in Standard input code on line 6
+array(7) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(30719)
+  [4]=>
+  bool(true)
+  [5]=>
+  int(2)
+  [6]=>
+  int(2)
+}
+44
+
+Deprecated: Constant E_STRICT is deprecated since 8.4, the error level was removed in Standard input code on line 9
+2048
+
+Deprecated: Constant MHASH_SHA1 is deprecated since 8.5, as the mhash*() functions were deprecated in Standard input code on line 10
+
+Deprecated: Constant MHASH_SHA1 is deprecated since 8.5, as the mhash*() functions were deprecated in Standard input code on line 10
+int(2)
+int(2)
+"#####
+    );
+}
+
+#[test]
+fn defined_answers_cached_per_site_match_php() {
+    // `defined('X')` (ZEND_DEFINED) cached in the op's slot with the
+    // constant table's size: a define, a `const` and the session's `SID`
+    // (defined, then removed) all change the answer.
+    assert_eq!(
+        run(r#####"<?php
+ini_set("session.use_cookies", 0); ini_set("session.use_only_cookies", 0); ini_set("session.use_trans_sid", 1); ini_set("session.save_path", sys_get_temp_dir());
+function s() { return defined('SID'); }
+$r = [s()]; @session_start(); $r[] = s(); $r[] = SID !== ''; session_write_close(); $r[] = s(); @session_start(); $r[] = s(); session_destroy(); $r[] = s();
+var_dump($r);
+function d($i) { return [defined('X'), defined('PHP_VERSION'), defined('Y'), defined('true'), defined('E_STRICT')]; }
+var_dump(d(0)); define('X', 1); var_dump(d(1)); const Y = 2; var_dump(d(2));
+for ($i = 0; $i < 3; $i++) { if (defined('Z')) echo "Z\n"; else { echo "no Z\n"; define('Z', $i); } }
+"#####),
+        r#####"
+Deprecated: ini_set(): Disabling session.use_only_cookies INI setting is deprecated in Standard input code on line 2
+
+Warning: ini_set(): Session ini settings cannot be changed after headers have already been sent (sent from Standard input code on line 2) in Standard input code on line 2
+
+Warning: ini_set(): Session ini settings cannot be changed after headers have already been sent (sent from Standard input code on line 2) in Standard input code on line 2
+
+Deprecated: Constant SID is deprecated since 8.4, as GET/POST sessions were deprecated in Standard input code on line 4
+
+Warning: session_destroy(): Trying to destroy uninitialized session in Standard input code on line 4
+array(6) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+  [4]=>
+  bool(true)
+  [5]=>
+  bool(true)
+}
+array(5) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+  [4]=>
+  bool(true)
+}
+array(5) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+  [3]=>
+  bool(true)
+  [4]=>
+  bool(true)
+}
+array(5) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+  [4]=>
+  bool(true)
+}
+no Z
+Z
+Z
+"#####
+    );
+}
+
+#[test]
+fn early_binding_with_class_typed_overrides_matches_php() {
+    // A child class overriding methods whose signatures name classes
+    // (same names, other case, its own name, `static`, a union with
+    // itself) is bound early, as in C.
+    assert_eq!(
+        run(r#####"<?php
+var_dump(class_exists('B1', false), class_exists('B3', false), class_exists('B4', false), class_exists('B5', false), class_exists('B7', false));
+class A { public function f(X $x): Y { return new Y; } public function g(int $i): ?A { return null; } public function h(Iface $i) {} public function k(): A|B7 { return $this; } }
+class B1 extends A { public function f(X $x): Y { return new Y; } }
+class B3 extends A { public function g(int $i): ?B3 { return null; } }
+class B4 extends A { public function h(IFACE $i) {} }
+class B5 extends A { public function g(int $i): ?static { return null; } }
+class B7 extends A { public function k(): B7 { return $this; } }
+class X {} class Y {} interface Iface {} class Q {}
+var_dump(get_class((new B7)->k()));
+"#####),
+        r#####"bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+string(2) "B7"
+"#####
+    );
+}
+
+#[test]
+fn object_cast_of_arrays_holding_lone_references_matches_php() {
+    // `(object) $array` unwraps a reference only the array holds (as
+    // `zend_symtable_to_proptable` and `zend_array_dup` do): writing the
+    // object's property leaves the array alone, keys all strings or not.
+    assert_eq!(
+        run(r#####"<?php
+function t($a) { $o = (object)$a; foreach ($o as $k => $_) { $o->$k = 'w'; } var_dump($a, $o); }
+$r = 1; $a = ['x' => &$r, 'y' => 2]; unset($r); t($a);
+$r = 1; $a = ['x' => &$r, 5 => 'five']; unset($r); t($a);
+$r = 1; $a = ['x' => &$r]; t($a); var_dump($r);
+$a = ['k' => [1, 2], 3 => new stdClass, 'n' => null]; $o = (object)$a; $o->k[] = 3; var_dump($a, $o, $o->{'3'});
+$a = []; var_dump((object)$a);
+$a = ['a' => 1]; unset($a['a']); $a['b'] = 2; $o = (object)$a; $o->c = 3; var_dump($o, $a);
+"#####),
+        r#####"array(2) {
+  ["x"]=>
+  int(1)
+  ["y"]=>
+  int(2)
+}
+object(stdClass)#1 (2) {
+  ["x"]=>
+  string(1) "w"
+  ["y"]=>
+  string(1) "w"
+}
+array(2) {
+  ["x"]=>
+  int(1)
+  [5]=>
+  string(4) "five"
+}
+object(stdClass)#1 (2) {
+  ["x"]=>
+  string(1) "w"
+  ["5"]=>
+  string(1) "w"
+}
+array(1) {
+  ["x"]=>
+  &string(1) "w"
+}
+object(stdClass)#1 (1) {
+  ["x"]=>
+  &string(1) "w"
+}
+string(1) "w"
+array(3) {
+  ["k"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [3]=>
+  object(stdClass)#1 (0) {
+  }
+  ["n"]=>
+  NULL
+}
+object(stdClass)#2 (3) {
+  ["k"]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+    [2]=>
+    int(3)
+  }
+  ["3"]=>
+  object(stdClass)#1 (0) {
+  }
+  ["n"]=>
+  NULL
+}
+object(stdClass)#1 (0) {
+}
+object(stdClass)#3 (0) {
+}
+object(stdClass)#3 (2) {
+  ["b"]=>
+  int(2)
+  ["c"]=>
+  int(3)
+}
+array(1) {
+  ["b"]=>
+  int(2)
+}
+"#####
+    );
+}
+
+#[test]
+fn return_types_of_objects_match_php() {
+    // Object returns take the declared type's class check: named classes,
+    // interfaces, `self`/`parent`/`static`, unions, references, coercion
+    // and the error messages (the declaring class found only when needed).
+    assert_eq!(
+        run(r#####"<?php
+interface I {} class A implements I { function me(): self { return $this; } function st(): static { return $this; } static function mk(): static { return new static; } }
+class B extends A { function par(): parent { return new A; } function bad(): parent { return new stdClass; } }
+function fa(): A { return new B; } function fi(): I { return new A; } function fu(): A|int { return new B; }
+function fn_(): ?A { return null; } function fo(): object { return new A; } function fx(): A { return new stdClass; }
+function fint(): int { return "42"; } function fstr(): string { return 5; } function fbad(): int { return "x"; }
+function &fr(): A { static $a; $a = new B; return $a; } function fref(): A { $x = new B; $y = &$x; return $y; }
+function fit(): iterable { return [1]; } function fcl(): Closure { return fn() => 1; } function fself_u(): A|B|null { return new B; }
+function fdt(): DateTimeInterface { return new DateTimeImmutable('2020-01-01'); }
+$b = new B;
+foreach (['me','st','par'] as $m) echo get_class($b->$m()), "\n";
+echo get_class(B::mk()), get_class(A::mk()), "\n";
+foreach (['fa','fi','fu','fn_','fo','fint','fstr','fr','fref','fit','fcl','fself_u','fdt'] as $f) { $r = $f(); var_dump(is_object($r) ? get_class($r) : $r); }
+foreach (['fx','fbad'] as $f) { try { $f(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+try { $b->bad(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+class C { function s(): static { return new A; } } class D extends C {}
+try { (new D)->s(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+function gen(): Generator { yield 1; } foreach (gen() as $v) echo $v, "\n";
+$o = new B; for ($i = 0; $i < 3000; $i++) { $o = $o->me(); fa(); fi(); } echo get_class($o), "\n";
+"#####),
+        r#####"B
+B
+A
+BA
+string(1) "B"
+string(1) "A"
+string(1) "B"
+NULL
+string(1) "A"
+int(42)
+string(1) "5"
+string(1) "B"
+string(1) "B"
+array(1) {
+  [0]=>
+  int(1)
+}
+string(7) "Closure"
+string(1) "B"
+string(17) "DateTimeImmutable"
+fx(): Return value must be of type A, stdClass returned
+fbad(): Return value must be of type int, string returned
+B::bad(): Return value must be of type A, stdClass returned
+C::s(): Return value must be of type D, A returned
+1
+B
+"#####
+    );
+    assert_eq!(
+        run(r#####"<?php declare(strict_types=1);
+function fint(): int { return "42"; } function ff(): float { return 1; }
+var_dump(ff()); try { fint(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"float(1)
+fint(): Return value must be of type int, string returned
+"#####
+    );
+}
+
+#[test]
+fn typed_property_writes_of_objects_match_php() {
+    // Writes to class-typed properties: named classes, interfaces, `self`,
+    // `parent`, nullable and union types, coercion, references and statics,
+    // with their error messages.
+    assert_eq!(
+        run(r#####"<?php
+interface I {} class A implements I { public ?self $me = null; public A $a; public I|int $u = 0; public ?A $n = null; public int $i = 0; public float $f = 0.0; public string $s = ''; }
+class B extends A { public parent $p; public ?B $b = null; }
+$b = new B; $b->me = $b; $b->a = new B; $b->u = new A; $b->u = 5; $b->n = null; $b->p = new A; $b->b = $b;
+$b->i = "12"; $b->f = 3; $b->s = 4.5; var_dump($b->i, $b->f, $b->s, get_class($b->me), get_class($b->p));
+foreach ([['me', new stdClass], ['a', new stdClass], ['u', 'x'], ['p', 1], ['b', new A], ['i', 'zz']] as [$k, $v]) {
+  try { $b->$k = $v; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$r = &$b->i; try { $r = "nope"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+class S { public static ?S $inst = null; public static int $c = 0; } S::$inst = new S; S::$c = "7"; var_dump(S::$c);
+try { S::$inst = new A; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+for ($k = 0; $k < 2000; $k++) { $b->a = new A; $b->me = $b; } echo "ok\n";
+"#####),
+        r#####"int(12)
+float(3)
+string(3) "4.5"
+string(1) "B"
+string(1) "A"
+Cannot assign stdClass to property A::$me of type ?A
+Cannot assign stdClass to property A::$a of type A
+Cannot assign string to property A::$u of type I|int
+Cannot assign int to property B::$p of type A
+Cannot assign A to property B::$b of type ?B
+Cannot assign string to property A::$i of type int
+Cannot assign string to reference held by property A::$i of type int
+int(7)
+Cannot assign A to property S::$inst of type ?S
+ok
+"#####
+    );
+}
+
+#[test]
+fn polymorphic_method_call_sites_match_php() {
+    // Call sites that see several classes: overridden, private (shadowed in
+    // subclasses), protected, trait, static-via-object, deprecated,
+    // `__call` and closure calls, resolved again on every class change.
+    assert_eq!(
+        run(r#####"<?php
+trait T { function t() { return 'T:' . static::class; } }
+class A { use T; private function p() { return 'A::p'; } protected function q() { return 'A::q'; } function m() { return 'A::m'; }
+  static function s() { return 'A::s ' . static::class; } #[\Deprecated] function d() { return 'A::d'; }
+  function callP(A $o) { return $o->p(); } function callQ(A $o) { return $o->q(); } }
+class B extends A { private function p() { return 'B::p'; } protected function q() { return 'B::q'; } function m() { return 'B::m'; } }
+class C extends B { function m() { return 'C::m'; } function __call($n, $a) { return "C::__call($n)"; } }
+class D { function __call($n, $a) { return "D::__call($n)"; } function m() { return 'D::m'; } }
+function run($objs) {
+  $out = [];
+  foreach ($objs as $o) { $out[] = $o->m(); $out[] = $o->t(); if ($o instanceof A) { $out[] = $o->s(); $out[] = $o->callP($o); $out[] = $o->callQ($o); } else { $out[] = $o->zz(); } }
+  return implode(',', $out);
+}
+$objs = [new A, new B, new C, new D, new A, new C, new B, new D];
+for ($i = 0; $i < 3; $i++) echo run($objs), "\n";
+foreach ($objs as $o) { try { echo $o->p(), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+foreach ([new A, new B, new A] as $o) { echo @$o->d(), "\n"; }
+set_error_handler(function ($n, $s) { echo "E: $s\n"; return true; }); foreach ([new A, new B] as $o) echo $o->d(), "\n";
+$f = fn() => 'closure'; $g = new class { function m() { return 'anon'; } };
+foreach ([$f, $g, $f] as $o) { echo $o instanceof Closure ? $o->__invoke() : $o->m(), "\n"; }
+for ($i = 0; $i < 2000; $i++) { $o = $objs[$i % 8]; $o->m(); }
+echo "done\n";
+"#####),
+        r#####"A::m,T:A,A::s A,A::p,A::q,B::m,T:B,A::s B,A::p,B::q,C::m,T:C,A::s C,A::p,B::q,D::m,D::__call(t),D::__call(zz),A::m,T:A,A::s A,A::p,A::q,C::m,T:C,A::s C,A::p,B::q,B::m,T:B,A::s B,A::p,B::q,D::m,D::__call(t),D::__call(zz)
+A::m,T:A,A::s A,A::p,A::q,B::m,T:B,A::s B,A::p,B::q,C::m,T:C,A::s C,A::p,B::q,D::m,D::__call(t),D::__call(zz),A::m,T:A,A::s A,A::p,A::q,C::m,T:C,A::s C,A::p,B::q,B::m,T:B,A::s B,A::p,B::q,D::m,D::__call(t),D::__call(zz)
+A::m,T:A,A::s A,A::p,A::q,B::m,T:B,A::s B,A::p,B::q,C::m,T:C,A::s C,A::p,B::q,D::m,D::__call(t),D::__call(zz),A::m,T:A,A::s A,A::p,A::q,C::m,T:C,A::s C,A::p,B::q,B::m,T:B,A::s B,A::p,B::q,D::m,D::__call(t),D::__call(zz)
+Call to private method A::p() from global scope
+Call to private method B::p() from global scope
+C::__call(p)
+D::__call(p)
+Call to private method A::p() from global scope
+C::__call(p)
+Call to private method B::p() from global scope
+D::__call(p)
+A::d
+A::d
+A::d
+E: Method A::d() is deprecated
+A::d
+E: Method A::d() is deprecated
+A::d
+closure
+anon
+closure
+done
+"#####
+    );
+}
+
+#[test]
+fn class_calls_of_instance_methods_match_php() {
+    // `parent::`/`self::`/`static::`/`A::` calls of methods that are not
+    // static, from subclasses' objects, an unrelated class, static context
+    // and rebound closures: the site's remembered method is used only with
+    // a `$this` that is an instance of the class.
+    assert_eq!(
+        run(r#####"<?php
+class A { public $n = 'A'; function __construct() { $this->n .= '+A'; } function who() { return 'A::who ' . static::class . ' ' . get_class($this); }
+  protected function prot() { return 'A::prot ' . static::class; } private function priv() { return 'A::priv'; }
+  function viaSelf() { return self::who() . '|' . self::prot() . '|' . self::priv(); } function viaStatic() { return static::who(); }
+  static function st() { return 'A::st ' . static::class; } function callA() { return A::who(); } }
+class B extends A { function __construct() { parent::__construct(); $this->n .= '+B'; } function who() { return 'B::who>' . parent::who(); } function viaParentProt() { return parent::prot(); } }
+class C extends B { function who() { return 'C::who>' . parent::who(); } }
+class X { function tryA() { try { return A::who(); } catch (Error $e) { return get_class($e) . ': ' . $e->getMessage(); } } }
+function run() {
+  $r = [];
+  foreach ([new A, new B, new C, new B, new A, new C] as $o) { $r[] = $o->n; $r[] = $o->who(); $r[] = $o->viaSelf(); $r[] = $o->viaStatic(); $r[] = $o->callA(); $r[] = $o->st(); if ($o instanceof B) $r[] = $o->viaParentProt(); }
+  return implode("\n", $r);
+}
+echo run(), "\n", run() === run() ? "stable\n" : "unstable\n";
+echo (new X)->tryA(), "\n", (new X)->tryA(), "\n";
+try { A::who(); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+$f = function () { return A::who(); }; $g = Closure::bind($f, new C, C::class); echo $g(), "\n";
+$h = Closure::bind($f, new X, X::class); try { echo $h(), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo $g(), "\n";
+for ($i = 0; $i < 3000; $i++) { (new C)->who(); } echo "done\n";
+"#####),
+        r#####"A+A
+A::who A A
+A::who A A|A::prot A|A::priv
+A::who A A
+A::who A A
+A::st A
+A+A+B
+B::who>A::who B B
+A::who B B|A::prot B|A::priv
+B::who>A::who B B
+A::who B B
+A::st B
+A::prot B
+A+A+B
+C::who>B::who>A::who C C
+A::who C C|A::prot C|A::priv
+C::who>B::who>A::who C C
+A::who C C
+A::st C
+A::prot C
+A+A+B
+B::who>A::who B B
+A::who B B|A::prot B|A::priv
+B::who>A::who B B
+A::who B B
+A::st B
+A::prot B
+A+A
+A::who A A
+A::who A A|A::prot A|A::priv
+A::who A A
+A::who A A
+A::st A
+A+A+B
+C::who>B::who>A::who C C
+A::who C C|A::prot C|A::priv
+C::who>B::who>A::who C C
+A::who C C
+A::st C
+A::prot C
+stable
+Error: Non-static method A::who() cannot be called statically
+Error: Non-static method A::who() cannot be called statically
+Error: Non-static method A::who() cannot be called statically
+A::who C C
+Non-static method A::who() cannot be called statically
+A::who C C
+done
+"#####
+    );
+}
+
+#[test]
+fn private_property_access_across_classes_matches_php() {
+    // Private and protected properties read and written from their own
+    // class, a subclass with a same-named private, an unrelated class,
+    // a class named in another case and rebound closures.
+    assert_eq!(
+        run(r#####"<?php
+class Base { private $p = 'Base:p'; protected $q = 'Base:q'; public $r = 'Base:r';
+  function readBase($o) { return [$o->p ?? 'unset', $o->q, $o->r]; } function setP($o, $v) { $o->p = $v; } }
+class Kid extends Base { private $p = 'Kid:p'; function readKid($o) { return [$o->p ?? 'unset', $o->q]; } }
+class Other { function read($o) { try { return $o->p; } catch (Error $e) { return $e->getMessage(); } } function readQ($o) { try { return $o->q; } catch (Error $e) { return $e->getMessage(); } } }
+class lowercase_name { private $x = 'lx'; function get(LOWERCASE_NAME $o) { return $o->x; } }
+$b = new Base; $k = new Kid;
+for ($i = 0; $i < 2; $i++) {
+  echo implode(',', $b->readBase($b)), ' | ', implode(',', $b->readBase($k)), ' | ', implode(',', $k->readKid($k)), "\n";
+  echo (new Other)->read($b), ' | ', (new Other)->read($k), ' | ', (new Other)->readQ($k), "\n";
+  $b->setP($k, "set$i"); echo implode(',', $b->readBase($k)), ' ', implode(',', $k->readKid($k)), "\n";
+  echo (new lowercase_name)->get(new LOWERCASE_NAME), "\n";
+  var_dump(isset($k->p), isset($k->q), $k->r);
+}
+$f = function () { return $this->p; }; echo Closure::bind($f, $k, Base::class)(), ' ', Closure::bind($f, $k, Kid::class)(), "\n";
+try { echo Closure::bind($f, $k, Other::class)(), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"Base:p,Base:q,Base:r | Base:p,Base:q,Base:r | Kid:p,Base:q
+Cannot access private property Base::$p | Cannot access private property Kid::$p | Cannot access protected property Kid::$q
+set0,Base:q,Base:r Kid:p,Base:q
+lx
+bool(false)
+bool(false)
+string(6) "Base:r"
+Base:p,Base:q,Base:r | set0,Base:q,Base:r | Kid:p,Base:q
+Cannot access private property Base::$p | Cannot access private property Kid::$p | Cannot access protected property Kid::$q
+set1,Base:q,Base:r Kid:p,Base:q
+lx
+bool(false)
+bool(false)
+string(6) "Base:r"
+set1 Kid:p
+Cannot access private property Kid::$p
+"#####
+    );
+}
+
+/// `$GLOBALS` is a copy of the symbol table: lone references unwrapped,
+/// unset variables left out, numeric names as integer keys, and writes to
+/// the copy reaching only what references share (php8.5's output; with no
+/// numeric name the copy takes the bucket-copying way).
+#[test]
+fn globals_array_copies_match_php() {
+    for (src, want) in [
+        (
+            r#####"<?php
+$a = 1; $b = [1, 2]; $c = "x"; $r = 5; $rr = &$r;
+${"12"} = "numeric"; $d = null; unset($c);
+$o = new stdClass; $o->p = 1;
+function f() {
+    $g = $GLOBALS;
+    $g['a'] = 99; $g['new'] = 1;
+    var_dump($GLOBALS['a'], isset($GLOBALS['new']), isset($g['c']), array_key_exists('d', $g));
+    $g['o']->p = 2;
+    $g['rr'] = 7;
+    var_dump($GLOBALS['r']);
+    $keys = array_keys($g);
+    var_dump(array_slice($keys, array_search('a', $keys, true)));
+    var_dump($g['12'] ?? 'none', $g[12] ?? 'none');
+}
+f();
+var_dump($o->p);
+unset($rr);
+function h() { $x = $GLOBALS; var_dump($x['r']); $x['r'] = 1; var_dump($GLOBALS['r']); }
+h();
+function k() { $n = 0; foreach ($GLOBALS as $k => $v) { if ($k === 'b') { var_dump($v); } $n++; } return $n > 5; }
+var_dump(k());
+"#####,
+            r#####"int(1)
+bool(false)
+bool(false)
+bool(true)
+int(7)
+array(8) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "r"
+  [3]=>
+  string(2) "rr"
+  [4]=>
+  int(12)
+  [5]=>
+  string(1) "d"
+  [6]=>
+  string(1) "o"
+  [7]=>
+  string(3) "new"
+}
+string(7) "numeric"
+string(7) "numeric"
+int(2)
+int(7)
+int(7)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+bool(true)
+"#####,
+        ),
+        (
+            r#####"<?php
+$a = 1; $b = [1, 2]; $c = "x"; $r = 5; $rr = &$r;
+$d = null; unset($c);
+$o = new stdClass; $o->p = 1;
+function f() {
+    $g = $GLOBALS;
+    $g['a'] = 99; $g['new'] = 1;
+    var_dump($GLOBALS['a'], isset($GLOBALS['new']), isset($g['c']), array_key_exists('d', $g));
+    $g['o']->p = 2;
+    $g['rr'] = 7;
+    var_dump($GLOBALS['r']);
+    $keys = array_keys($g);
+    var_dump(array_slice($keys, array_search('a', $keys, true)));
+    var_dump($g['12'] ?? 'none', $g[12] ?? 'none');
+}
+f();
+var_dump($o->p);
+unset($rr);
+function h() { $x = $GLOBALS; var_dump($x['r']); $x['r'] = 1; var_dump($GLOBALS['r']); }
+h();
+function k() { $n = 0; foreach ($GLOBALS as $k => $v) { if ($k === 'b') { var_dump($v); } $n++; } return $n > 5; }
+var_dump(k());
+"#####,
+            r#####"int(1)
+bool(false)
+bool(false)
+bool(true)
+int(7)
+array(7) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "r"
+  [3]=>
+  string(2) "rr"
+  [4]=>
+  string(1) "d"
+  [5]=>
+  string(1) "o"
+  [6]=>
+  string(3) "new"
+}
+string(4) "none"
+string(4) "none"
+int(2)
+int(7)
+int(7)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+bool(true)
+"#####,
+        ),
+    ] {
+        assert_eq!(run(src), want);
+    }
+}
+
+/// `${'name'}` with a literal name is the variable `$name` (C's parser
+/// builds the same `ZEND_AST_VAR` over the literal; `zend_try_compile_cv`
+/// makes it a compiled variable): it takes its place in the frame's
+/// variable order, and `${"this"} = 1` is the compile error `$this = 1` is
+/// (php8.5's output).
+#[test]
+fn braced_literal_variable_names_are_plain_variables() {
+    assert_eq!(
+        run(r#####"<?php
+function f() { ${"x y"} = 1; $q = 2; ${''} = 3; ${'z'} = 4; ${"q"}++; var_dump(get_defined_vars()); }
+f();
+$a = 1; ${"zz"} = 2; $b = 3; ${'12'} = 4;
+var_dump(array_slice(array_keys(get_defined_vars()), -4));
+class A { function m() { return ${"this"} instanceof A; } } var_dump((new A)->m());
+$g = function () { $k = ${"k"} ?? 'unset'; return $k; }; var_dump($g());
+"#####),
+        r#####"array(4) {
+  ["x y"]=>
+  int(1)
+  ["q"]=>
+  int(3)
+  [""]=>
+  int(3)
+  ["z"]=>
+  int(4)
+}
+array(4) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(2) "zz"
+  [2]=>
+  string(1) "b"
+  [3]=>
+  string(2) "12"
+}
+bool(true)
+string(5) "unset"
+"#####
+    );
+    assert_eq!(
+        run(r#####"<?php
+echo "never\n";
+function g() { ${"this"} = 1; }
+"#####),
+        r#####"
+Fatal error: Cannot re-assign $this in Standard input code on line 3
+Stack trace:
+#0 {main}
+"#####
+    );
+}
+
+/// `getTraceAsString()` and `debug_print_backtrace()` write the names in a
+/// trace as their bytes (a function named with byte 0xE9 stays 0xE9, not
+/// U+FFFD), with every argument kind, named arguments, the parameter length
+/// limit read from `zend.exception_string_param_max_len` (php8.5's output).
+#[test]
+fn trace_strings_keep_the_bytes_of_names_and_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+enum Suit { case Hearts; }
+class K { function m($a, ...$r) { return new Exception("x"); } static function s($x) { return (new K)->m($x, 1.0, 2.5e30, NAN, null, true, [1], Suit::Hearts, fopen("php://memory","r"), "0123456789abcdefghij", "a\nb\\c\xff", new ArrayObject([])); } }
+eval("function f\xe9t(\$v) { return K::s(\$v); }");
+$e = ("f\xe9t")("long string here ok");
+echo addcslashes($e->getTraceAsString(), "\x80..\xff"), "\n---\n";
+function named(int $a, string $b) { return new LogicException("n"); }
+echo named(b: "bee", a: 3)->getTraceAsString(), "\n---\n";
+class MyE extends Exception { }
+echo strlen((string) new MyE("m")), "\n";
+ini_set("zend.exception_string_param_max_len", "3");
+function g($s) { return new Exception; } echo g("abcdef")->getTraceAsString(), "\n";
+debug_print_backtrace();
+function dpb() { debug_print_backtrace(); } dpb("q\xfe");
+"#####),
+        r#####"#0 Standard input code(3): K->m('long string her...', 1.0, 2.5E+30, NAN, NULL, true, Array, Suit::Hearts, Resource id #5, '0123456789abcde...', 'a\nb\\c\xFF', Object(ArrayObject))
+#1 Standard input code(4) : eval()'d code(1): K::s('long string her...')
+#2 Standard input code(5): f\351t('long string her...')
+#3 {main}
+---
+#0 Standard input code(8): named(3, 'bee')
+#1 {main}
+---
+55
+#0 Standard input code(12): g('abc...')
+#1 {main}
+#0 Standard input code(14): dpb('q\xFE')
+"#####
+    );
+}
+
+/// An undefined variable assigned to or unset in a dimension whose warning
+/// handler throws: the assignment goes on with `null` (into an array, an
+/// `ArrayAccess` object, a `null` variable), an object without array access
+/// chains its "Cannot use object" error to the handler's exception, and a
+/// scalar container is refused before the value is read (php8.5's output).
+#[test]
+fn dimension_writes_go_on_after_a_throwing_undefined_variable_warning() {
+    assert_eq!(
+        run(r#####"<?php
+set_error_handler(function ($no, $msg) { throw new Exception("h: $msg"); });
+function show($t) { echo get_class($t), ': ', $t->getMessage(), ' / prev: ', $t->getPrevious() ? $t->getPrevious()->getMessage() : 'none', "\n"; }
+function f() {
+  $a = []; try { $a[1] = $undef; } catch (Throwable $t) { show($t); } var_dump($a);
+  $a = []; try { $a[] = $undef; } catch (Throwable $t) { show($t); } var_dump($a);
+  $o = new ArrayObject([]); try { $o[1] = $undef; } catch (Throwable $t) { show($t); } var_dump(count($o));
+  $o = new ArrayObject([]); try { $o[] = $undef; } catch (Throwable $t) { show($t); } var_dump(count($o));
+  $o = new ArrayObject([1]); try { unset($o[$undef]); } catch (Throwable $t) { show($t); } var_dump(count($o));
+  $s = new stdClass; try { $r = ($s[1] = $undef); } catch (Throwable $t) { show($t); }
+  $s = new stdClass; try { $s[] = $undef; } catch (Throwable $t) { show($t); }
+  $s = new stdClass; try { unset($s[$undef]); } catch (Throwable $t) { show($t); }
+  $n = null; try { $n[1] = $undef; } catch (Throwable $t) { show($t); } var_dump($n);
+  $i = 5; try { $i[1] = $undef; } catch (Throwable $t) { show($t); } var_dump($i);
+}
+f();
+$i = 5; try { $i[1] = $undef; } catch (Error $e) { echo $e->getMessage(), "\n"; } $i = 5; try { $i[] = $undef; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"Exception: h: Undefined variable $undef / prev: none
+array(1) {
+  [1]=>
+  NULL
+}
+Exception: h: Undefined variable $undef / prev: none
+array(1) {
+  [0]=>
+  NULL
+}
+Exception: h: Undefined variable $undef / prev: none
+int(1)
+Exception: h: Undefined variable $undef / prev: none
+int(1)
+Exception: h: Undefined variable $undef / prev: none
+int(1)
+Error: Cannot use object of type stdClass as array / prev: h: Undefined variable $undef
+Error: Cannot use object of type stdClass as array / prev: h: Undefined variable $undef
+Error: Cannot use object of type stdClass as array / prev: h: Undefined variable $undef
+Exception: h: Undefined variable $undef / prev: none
+array(1) {
+  [1]=>
+  NULL
+}
+Error: Cannot use a scalar value as an array / prev: none
+int(5)
+Cannot use a scalar value as an array
+Cannot use a scalar value as an array
+"#####
+    );
+}
+
+/// `$a[$a] = v`, `$a[$a][] = v` and `$a[$a] op= v`: C makes an undefined,
+/// `null` or `false` container an array before it reads the offset (an
+/// undefined one warned about first for `op=`), so the offset is that array
+/// (php8.5's output).
+#[test]
+fn a_container_used_as_its_own_offset_is_an_array_first() {
+    assert_eq!(
+        run(r#####"<?php
+function f() { $a = null; try { $a[$a] = 1; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } var_dump($a); $b = false; try { $b[$b] = 1; } catch (Error $e) { echo $e->getMessage(), "\n"; } var_dump($b); try { $c[$c][] = 1; } catch (Error $e) { echo $e->getMessage(), "\n"; } var_dump($c); $r = &$d; try { $d[$d] = 2; } catch (Error $e) { echo $e->getMessage(), "\n"; } var_dump($d); }
+f();
+function t2($f) { try { $f(); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+t2(function () { $a[$a] .= "x"; var_dump($a); });
+t2(function () { $a = null; $a[$a] += 1; var_dump($a); });
+t2(function () { $a[$a][$a] = 1; var_dump($a); });
+t2(function () { $a = null; $a[$a][] = 1; var_dump($a); });
+t2(function () { var_dump(isset($a[$a]), $a[$a] ?? "d"); });
+t2(function () { $a = []; $a[$a] = 1; });
+t2(function () { $a = "s"; $a[$a] = "q"; var_dump($a); });
+"#####),
+        r#####"TypeError: Cannot access offset of type array on array
+array(0) {
+}
+
+Deprecated: Automatic conversion of false to array is deprecated in Standard input code on line 2
+Cannot access offset of type array on array
+array(0) {
+}
+Cannot access offset of type array on array
+array(0) {
+}
+Cannot access offset of type array on array
+array(0) {
+}
+
+Warning: Undefined variable $a in Standard input code on line 5
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type array on array
+
+Warning: Undefined variable $a in Standard input code on line 9
+
+Warning: Undefined variable $a in Standard input code on line 9
+bool(false)
+string(1) "d"
+TypeError: Cannot access offset of type array on array
+TypeError: Cannot access offset of type string on string
+"#####
+    );
+}
+
+/// Class-typed parameters, return values and properties (a union, an
+/// alias, an intersection, a DNF type, `self` in a trait used by two
+/// classes) given objects of several classes in turn: each check answers as
+/// php8.5 does whatever class the type took before (the types remember the
+/// classes they last accepted).
+#[test]
+fn class_types_given_objects_of_several_classes_in_turn_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+interface I {} interface J {} class A implements I {} class B extends A implements J {} class C {}
+class_alias('C', 'CA');
+function r(I $x): I { return $x; } function rc(CA $x): CA { return $x; } function ij(I&J $x): I&J { return $x; }
+class P { public I $p; public ?CA $q = null; public (I&J)|C $u; }
+trait T { function me(self $x): self { return $x; } }
+class U1 { use T; } class U2 { use T; }
+$p = new P;
+foreach ([new A, new B, new C, new A, new C, new B] as $o) {
+  foreach (['r', 'rc', 'ij'] as $f) {
+    try { $f($o); echo "$f ok "; } catch (TypeError $e) { echo "$f no "; }
+  }
+  try { $p->p = $o; echo "p ok "; } catch (TypeError $e) { echo "p no "; }
+  try { $p->q = $o; echo "q ok "; } catch (TypeError $e) { echo "q no "; }
+  try { $p->u = $o; echo "u ok\n"; } catch (TypeError $e) { echo "u no\n"; }
+}
+$u1 = new U1; $u2 = new U2;
+foreach ([[$u1, $u1], [$u1, $u2], [$u2, $u2], [$u2, $u1]] as [$a, $b]) {
+  try { $a->me($b); echo "me ok\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+function ret(): I { return new C; }
+try { ret(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#####),
+        r#####"r ok rc no ij no p ok q no u no
+r ok rc no ij ok p ok q no u ok
+r no rc ok ij no p no q ok u ok
+r ok rc no ij no p ok q no u no
+r no rc ok ij no p no q ok u ok
+r ok rc no ij ok p ok q no u ok
+me ok
+U1::me(): Argument #1 ($x) must be of type U1, U2 given, called in Standard input code on line 19
+me ok
+U2::me(): Argument #1 ($x) must be of type U2, U1 given, called in Standard input code on line 19
+ret(): Return value must be of type I, C returned
+"#####
+    );
+}
+
+/// Property sites that see objects of several classes in turn (a parent's
+/// method on subclasses, private properties shadowed in a subclass), the
+/// same closure rebound to different scopes on one object, and `eval()`'d
+/// closures naming different properties made and freed in turn (a new
+/// run-time cache may take a freed one's address): each access resolves as
+/// php8.5 does.
+#[test]
+fn property_sites_seeing_several_classes_and_scopes_match_php() {
+    assert_eq!(
+        run(r#####"<?php
+class A { private $p = 'A'; protected $q = 'qA'; public int $n = 0; public readonly int $r;
+  function get() { return $this->p . $this->q; } function put($v) { $this->p = $v; $this->q = $v; $this->n++; }
+  function initR($v) { $this->r = $v; } }
+class B extends A { private $p = 'B'; function getB() { return $this->p; } }
+class C extends A { protected $q = 'qC'; public $extra; }
+class D extends B {}
+$objs = [new A, new B, new C, new D, new B, new A, new C];
+foreach ($objs as $i => $o) { $o->put("v$i"); echo get_class($o), ' ', $o->get(), ' ', $o->n, "\n"; }
+foreach ($objs as $i => $o) { if ($o instanceof B) echo $o->getB(), "\n"; }
+$f = function () { return $this->p; };
+$b = new B;
+for ($i = 0; $i < 3; $i++) { echo Closure::bind($f, $b, A::class)(), Closure::bind($f, $b, B::class)(), "\n"; }
+$g = function ($v) { $this->p = $v; };
+for ($i = 0; $i < 2; $i++) { Closure::bind($g, $b, A::class)("a$i"); Closure::bind($g, $b, B::class)("b$i"); echo $b->get(), $b->getB(), "\n"; }
+foreach ([new A, new C, new A] as $o) { $o->initR(1); try { $o->initR(2); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+foreach ([new A, new C, new B, new C] as $o) { try { $o->n = "x"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+class P1 { public $a = 'a1'; public $b = 'b1'; } class P2 extends P1 { public $c = 'c2'; public $a = 'a2'; }
+for ($i = 0; $i < 6; $i++) {
+  $n = ['a', 'b', 'c'][$i % 3];
+  $f = eval("return function () { return \$this->$n ?? '-'; };");
+  echo Closure::bind($f, new P1, $i % 2 ? P1::class : P2::class)(), Closure::bind($f, new P2, P2::class)(), Closure::bind($f, new P1, P1::class)(), "\n";
+  unset($f);
+}
+"#####),
+        r#####"A v0v0 1
+B v1v1 1
+C v2v2 1
+D v3v3 1
+B v4v4 1
+A v5v5 1
+C v6v6 1
+B
+B
+B
+AB
+AB
+AB
+a0qAb0
+a1qAb1
+Cannot modify readonly property A::$r
+Cannot modify readonly property A::$r
+Cannot modify readonly property A::$r
+Cannot assign string to property A::$n of type int
+Cannot assign string to property A::$n of type int
+Cannot assign string to property A::$n of type int
+Cannot assign string to property A::$n of type int
+a1a2a1
+b1b1b1
+-c2-
+a1a2a1
+b1b1b1
+-c2-
+"#####
+    );
+}
+
+/// `A::$p ?? d` reads the static property for `BP_VAR_IS`
+/// (`zend_compile_coalesce`): an undeclared, inaccessible or uninitialized
+/// typed one gives the default instead of an error, through a literal,
+/// variable or `self`/`static`/`parent` class and a variable name
+/// (php8.5's output).
+#[test]
+fn coalesce_reads_static_properties_quietly() {
+    assert_eq!(
+        run(r#####"<?php
+class A { private static $priv = 7; protected static $prot = 8; public static $pub = 9; public static ?int $typed; private $inst = 1;
+  static function inside() { var_dump(self::$priv ?? 0, static::$prot ?? 0, self::$typed ?? 'u'); } }
+class B extends A { static function viaParent() { var_dump(parent::$prot ?? 'x', parent::$priv ?? 'y'); } }
+var_dump(A::$priv ?? 'd1', A::$prot ?? 'd2', A::$pub ?? 'd3', A::$nope ?? 'd4', A::$typed ?? 'd5', A::$inst ?? 'd6');
+$c = 'A'; $n = 'priv';
+var_dump($c::$priv ?? 'e1', A::$$n ?? 'e2', $c::$pub ?? 'e3');
+A::inside(); B::viaParent();
+try { var_dump(Missing::$x ?? 'f'); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+A::$pub = null; var_dump(A::$pub ?? 'null-default');
+"#####),
+        r#####"string(2) "d1"
+string(2) "d2"
+int(9)
+string(2) "d4"
+string(2) "d5"
+string(2) "d6"
+string(2) "e1"
+string(2) "e2"
+int(9)
+int(7)
+int(8)
+string(1) "u"
+int(8)
+string(1) "y"
+Class "Missing" not found
+string(12) "null-default"
+"#####
+    );
+}
+
+/// Method calls whose sites miss their cache: the calling scope's private
+/// method before the object's own, the shared cache answering names spelled
+/// in another case, and the visibility errors (expected from php8.5).
+#[test]
+fn method_calls_missing_their_site_cache_find_the_method_php_finds() {
+    let out = run(r#####"<?php
+class P {
+    private function who() { return "P::who"; }
+    public function callWho() { return $this->who(); }
+    public function callWhoUpper() { return $this->WHO(); }
+    private function own() { return "P::own"; }
+    public function callOwn() { return $this->own() . "/" . $this->OWN(); }
+    protected function prot() { return "P::prot"; }
+    public function run($o) { return $o->prot(); }
+}
+class C extends P {
+    public function who() { return "C::who"; }
+    protected function prot() { return "C::prot"; }
+}
+class D extends C {}
+class Q { public function who() { return "Q::who"; } }
+foreach ([new P, new C, new D, new P, new C] as $o) {
+    echo $o->callWho(), " ", $o->callWhoUpper(), " ", $o->callOwn(), " ", $o->run($o), "\n";
+}
+foreach ([new C, new D, new Q, new C] as $o) {
+    echo $o->who(), " ", $o->Who(), "\n";
+}
+try { (new P)->who(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { (new D)->own(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { (new D)->prot(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#####);
+    assert_eq!(
+        out,
+        r#####"P::who P::who P::own/P::own P::prot
+P::who P::who P::own/P::own C::prot
+P::who P::who P::own/P::own C::prot
+P::who P::who P::own/P::own P::prot
+P::who P::who P::own/P::own C::prot
+C::who C::who
+C::who C::who
+Q::who Q::who
+C::who C::who
+Call to private method P::who() from global scope
+Call to private method P::own() from global scope
+Call to protected method C::prot() from global scope
+"#####
+    );
+}
+
+/// Methods a class's `get_method` handler knows (a closure's `__invoke`)
+/// are not in its method table.
+#[test]
+fn is_callable_of_methods_outside_the_method_table() {
+    assert_eq!(
+        run(
+            r##"<?php $c = fn() => 1; $fake = strlen(...); $a = new ArrayObject; class K { function __invoke() {} private function p() {} } $k = new K;
+foreach ([[$c, '__invoke'], [$c, '__INVOKE'], [$c, 'x'], [$c, 'bindTo'], [$fake, '__invoke'], ['Closure', '__invoke'], ['Closure', 'bind'], 'Closure::fromCallable', 'Closure::__invoke', [$a, 'x'], [$a, 'COUNT'], [$k, '__invoke'], [$k, 'p'], $k, $c, $a] as $f) echo is_callable($f) ? 'y' : 'n';
+echo "\n";
+"##
+        ),
+        "yynyynyynnyynyyn\n"
+    );
+}

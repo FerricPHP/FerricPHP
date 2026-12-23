@@ -109,6 +109,7 @@ impl Vm {
             }
             *c.defaults.borrow_mut() = None;
             c.clear_defaults_raw();
+            c.defaults_last.set(false);
             c.enum_cases.borrow_mut().clear();
         }
         // The user part of each table, which `zend_hash_discard()` unlinks:

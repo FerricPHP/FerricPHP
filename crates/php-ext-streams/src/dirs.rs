@@ -89,7 +89,18 @@ fn dir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `php_dir_get_directory_stream_from_user_arg`.
 fn dir_from_arg(vm: &mut Vm, a: &Args) -> VmResult<(Resource, Rc<StreamCell>)> {
-    if a.opt(0).is_some() {
+    if let Some(v) = a.opt(0) {
+        // PHP_Z_PARAM_STREAM_OR_NULL
+        if !matches!(v.kind(), Kind::Resource(_)) {
+            return Err(a.type_error(
+                vm,
+                1,
+                &format!(
+                    "must be of type resource or null, {} given",
+                    crate::bridge::given_type(&v)
+                ),
+            ));
+        }
         let pair = res::stream_arg_res(vm, a, 0)?;
         return dir_check(vm, a, pair);
     }

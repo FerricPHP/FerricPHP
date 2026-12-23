@@ -449,7 +449,7 @@ impl Sdl {
     /// `get_function`: by name (case-insensitive), then by request name.
     #[must_use]
     pub fn get_function(&self, name: &[u8]) -> Option<&Function> {
-        let lc = String::from_utf8_lossy(name).to_ascii_lowercase();
+        let lc = php_runtime::message::text(name).to_ascii_lowercase();
         if let Some(&i) = self.functions.get(&lc) {
             return Some(&self.function_list[i]);
         }
@@ -534,12 +534,12 @@ pub fn get_encoder_from_prefix(
     type_: &[u8],
 ) -> Option<EncRef> {
     let (prefix, local) = parse_qname(type_);
-    let local_s = String::from_utf8_lossy(local);
+    let local_s = php_runtime::message::text(local);
     if let Some(ns) = doc.search_ns(node, prefix) {
-        let href = String::from_utf8_lossy(&ns.href);
+        let href = php_runtime::message::text(&ns.href);
         get_encoder(sdl, Some(&href), &local_s).or_else(|| get_encoder_ex(sdl, &local_s))
     } else {
-        get_encoder_ex(sdl, &String::from_utf8_lossy(type_))
+        get_encoder_ex(sdl, &php_runtime::message::text(type_))
     }
 }
 
@@ -552,8 +552,8 @@ pub fn get_element(sdl: &Sdl, doc: &Doc, node: NodeId, type_: &[u8]) -> Option<T
     if let Some(ns) = doc.search_ns(node, prefix) {
         let nscat = format!(
             "{}:{}",
-            String::from_utf8_lossy(&ns.href),
-            String::from_utf8_lossy(local)
+            php_runtime::message::text(&ns.href),
+            php_runtime::message::text(local)
         );
         elements
             .get(&nscat)
@@ -561,11 +561,11 @@ pub fn get_element(sdl: &Sdl, doc: &Doc, node: NodeId, type_: &[u8]) -> Option<T
                 // `zend_hash_str_find_ptr(sdl->elements, type, type_len)`
                 // with the length of the local part: a prefix of the QName.
                 let t = &type_[..local.len().min(type_.len())];
-                elements.get(&String::from_utf8_lossy(t))
+                elements.get(&php_runtime::message::text(t))
             })
             .copied()
     } else {
-        elements.get(&String::from_utf8_lossy(type_)).copied()
+        elements.get(&php_runtime::message::text(type_)).copied()
     }
 }
 

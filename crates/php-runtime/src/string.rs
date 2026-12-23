@@ -723,15 +723,21 @@ pub fn bench_hash_slice(bytes: &[u8]) -> u64 {
 #[cold]
 #[inline(never)]
 fn too_long() -> ! {
-    // `zend_error_noreturn(E_ERROR, "String size overflow")`.
-    panic!("String size overflow");
+    // More than any allocation can be: refused by the memory limit ("Hard
+    // memory limit of ... exhausted"), else out of memory.
+    let size = isize::MAX as usize & !7;
+    // SAFETY: a non-zero multiple of 8, at most `isize::MAX`.
+    // (`black_box`: an allocation nothing uses is one the compiler drops.)
+    std::hint::black_box(unsafe { alloc::alloc(Layout::from_size_align_unchecked(size, 8)) });
+    out_of_memory()
 }
 
 #[cold]
 #[inline(never)]
-fn out_of_memory(size: usize) -> ! {
-    // SAFETY: `size` is what was asked for, a multiple of 8.
-    alloc::handle_alloc_error(unsafe { Layout::from_size_align_unchecked(size, 8) })
+fn out_of_memory() -> ! {
+    // `zend_out_of_memory`.
+    eprintln!("Out of memory");
+    std::process::exit(1)
 }
 
 #[inline(always)]
@@ -740,7 +746,7 @@ unsafe fn raw_alloc(size: usize) -> *mut u8 {
     unsafe {
         let p = alloc::alloc(Layout::from_size_align_unchecked(size, 8));
         if p.is_null() {
-            out_of_memory(size);
+            out_of_memory();
         }
         p
     }
@@ -1562,10 +1568,19 @@ impl ZStr {
         std::str::from_utf8(bytes).ok()
     }
 
-    /// The bytes as text, invalid UTF-8 replaced.
+    /// The string a text formatted from names stands for: the inverse of
+    /// [`ZStr::to_string_lossy`] (see [`crate::message::bytes`]).
+    #[must_use]
+    pub fn from_message(text: &str) -> ZStr {
+        ZStr::from(&*crate::message::bytes(text))
+    }
+
+    /// The bytes as text for a message: what is not valid UTF-8 is escaped
+    /// ([`crate::message::text`]), and comes back where the message is
+    /// reported.
     #[must_use]
     pub fn to_string_lossy(&self) -> String {
-        String::from_utf8_lossy(self.as_bytes()).into_owned()
+        crate::message::text(self.as_bytes()).into_owned()
     }
 
     /// The bytes, copied out.
@@ -1804,44 +1819,6 @@ impl ZStr {
         self.append_with(add, F_VALID_UTF8);
     }
 
-    /// `$s .= $s`. A block this handle alone holds grows in place
-    /// (`zend_string_extend`) and its first half is copied onto the second:
-    /// a second handle to it would make the append copy the whole string,
-    /// the old and the new block alive together.
-    #[inline]
-    pub fn append_self(&mut self) {
-        // SAFETY: a counted block with refcount 1 is ours alone; after the
-        // growth it has room for twice its length and a zero tail, and the
-        // two halves do not overlap. The repeated bytes keep the content
-        // flags (valid UTF-8 twice is valid UTF-8, lower case stays so); the
-        // hash field takes the capacity, which forgets a cached hash.
-        unsafe {
-            let mut p = self.0.as_ptr();
-            if self.is_counted() && rd32(p) == 1 {
-                let len = len_of(p);
-                if len == 0 {
-                    return;
-                }
-                if len > MAX_LEN - len {
-                    too_long();
-                }
-                let new_len = 2 * len;
-                let mut size = block_size(p);
-                if HDR + new_len + 1 > size {
-                    p = grow_block(p, size, new_len);
-                    size = block_size(p);
-                    self.0 = NonNull::new_unchecked(p);
-                }
-                ptr::copy_nonoverlapping(p.add(HDR), p.add(HDR + len), len);
-                wr64(p.add(OFF_LEN), new_len as u64);
-                wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
-                return;
-            }
-        }
-        let me = self.clone();
-        self.append_str(&me);
-    }
-
     /// [`append_str`](Self::append_str) (which keeps room for the next
     /// append).
     #[inline(always)]
@@ -2024,12 +2001,73 @@ impl ZStr {
     pub fn set_byte(&mut self, i: usize, c: u8) {
         let len = self.len();
         if i >= len {
-            let mut tail = vec![b' '; i - len];
-            tail.push(c);
-            self.append(&tail);
+            self.pad_and_push(i - len, c);
         } else {
             self.make_mut()[i] = c;
         }
+    }
+
+    /// Appends `pad` spaces and `c`, in place in a grown block
+    /// (`zend_string_extend`, then `memset`): the padding is not built
+    /// anywhere else first, which would count against `memory_limit` too.
+    #[cold]
+    #[inline(never)]
+    fn pad_and_push(&mut self, pad: usize, c: u8) {
+        const SPACES: [u8; 256] = [b' '; 256];
+        // From this much padding on, a huge block gets the size it needs
+        // (as in C) instead of a class with room to append.
+        const EXACT_PAD: usize = 4096;
+        let len = self.len();
+        if pad >= MAX_LEN - len {
+            too_long();
+        }
+        let new_len = len + pad + 1;
+        // SAFETY: a counted block with refcount 1 is ours alone, and its
+        // bytes after the string are zero up to its end.
+        unsafe {
+            let mut p = self.0.as_ptr();
+            if self.is_counted() && rd32(p) == 1 {
+                let size = block_size(p);
+                let need = HDR + new_len + 1;
+                let mut room = 0;
+                if need > HUGE_BLOCK && need > size && pad >= EXACT_PAD {
+                    // An exact block: class 0, its size told by its length,
+                    // so no capacity is noted. The word holding the NUL is
+                    // zeroed as `new_block` does.
+                    let new_size = exact_size(new_len);
+                    p = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
+                    if p.is_null() {
+                        out_of_memory();
+                    }
+                    ptr::write_bytes(p.add(HDR + new_len), 0, new_size - HDR - new_len);
+                    wr32(p.add(OFF_FLAGS), flags_of(p) & ((1 << CAP_SHIFT) - 1));
+                    self.0 = NonNull::new_unchecked(p);
+                } else {
+                    if need > size {
+                        p = grow_block(p, size, new_len);
+                        self.0 = NonNull::new_unchecked(p);
+                    }
+                    room = block_size(p) - HDR - 1;
+                }
+                ptr::write_bytes(p.add(HDR + len), b' ', pad);
+                *p.add(HDR + new_len - 1) = c;
+                wr64(p.add(OFF_LEN), new_len as u64);
+                wr64(p.add(OFF_HASH), room as u64);
+                wr32(p.add(OFF_FLAGS), flags_of(p) & !F_CONTENT);
+                return;
+            }
+        }
+        let s = ZStr::fill_exact(new_len, false, |w| {
+            w.push(self.as_bytes());
+            let mut left = pad;
+            while left > 0 {
+                let n = left.min(SPACES.len());
+                w.push(&SPACES[..n]);
+                left -= n;
+            }
+            w.push_byte(c);
+        });
+        *self = s;
     }
 
     /// [`hash_value`](Self::hash_value): computed once, then kept.
@@ -2093,12 +2131,20 @@ impl ZStr {
                 }
                 let new_len = len + n;
                 let mut size = block_size(p);
+                let mut from = add.as_ptr();
                 if HDR + new_len + 1 > size {
+                    // `$s .= $s` appends this very block, which moves: its
+                    // bytes are read where they are then (`concat_function`,
+                    // "the realloc is done").
+                    let own = from == p.add(HDR).cast_const();
                     p = grow_block(p, size, new_len);
                     size = block_size(p);
                     self.0 = NonNull::new_unchecked(p);
+                    if own {
+                        from = p.add(HDR);
+                    }
                 }
-                copy_bytes(add.as_ptr(), p.add(HDR + len), n);
+                copy_bytes(from, p.add(HDR + len), n);
                 wr64(p.add(OFF_LEN), new_len as u64);
                 wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
                 wr32(p.add(OFF_FLAGS), flags_of(p) & (!F_CONTENT | keep));
@@ -2263,8 +2309,14 @@ impl ZStr {
     #[must_use]
     pub fn begin_literal_generation() -> u32 {
         with_interner(|i| {
+            // (The list of a compile whose unit was not registered: nothing
+            // makes its strings permanent any more.)
+            if i.gens.last().is_some_and(|(_, _, registered)| !registered) {
+                i.gens.pop();
+            }
             i.gen += 1;
             i.gens.push((i.gen, Vec::new(), false));
+            i.compiling = true;
             i.gen
         })
     }
@@ -2277,6 +2329,13 @@ impl ZStr {
     /// declared nothing.
     pub fn permanentize_literals(gen: u32) {
         with_interner(|i| i.permanentize(gen));
+    }
+
+    /// The compilation that opened the current literal generation is over:
+    /// a string interned from here on that the request already had is no
+    /// literal of it. (The generation itself stays open.)
+    pub fn end_literal_compile() {
+        with_interner(|i| i.compiling = false);
     }
 
     /// Makes one interned string permanent: its memory (and every handle
@@ -2373,7 +2432,7 @@ unsafe fn grow_block(p: *mut u8, size: usize, new_len: usize) -> *mut u8 {
     unsafe {
         let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
         if q.is_null() {
-            out_of_memory(new_size);
+            out_of_memory();
         }
         ptr::write_bytes(q.add(size), 0, new_size - size);
         wr32(
@@ -2404,7 +2463,7 @@ unsafe fn extend_block(p: *mut u8, size: usize, new_len: usize) -> (*mut u8, usi
     unsafe {
         let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), new_size);
         if q.is_null() {
-            out_of_memory(new_size);
+            out_of_memory();
         }
         ptr::write_bytes(q.add(size), 0, new_size - size);
         wr32(
@@ -2720,9 +2779,10 @@ impl fmt::Debug for ZStr {
         write!(f, "\"{}\"", self.as_bytes().escape_ascii())
     }
 }
+/// As in a message ([`crate::message::text`]).
 impl fmt::Display for ZStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&String::from_utf8_lossy(self.as_bytes()))
+        f.write_str(&crate::message::text(self.as_bytes()))
     }
 }
 
@@ -3189,6 +3249,9 @@ struct Interner {
     /// and whether that generation's unit was registered (or fataled):
     /// its leftovers go permanent with the rest at scope end.
     gens: Vec<(u32, Vec<(u64, *mut u8)>, bool)>,
+    /// A compilation is running: the strings it finds in the request table
+    /// are recorded under its generation like those it adds.
+    compiling: bool,
     /// Addresses of request blocks a generation kept for good; the next
     /// `release_request` gives them to the permanent arena.
     kept: Vec<usize>,
@@ -3204,6 +3267,7 @@ impl Interner {
             depth: 0,
             gen: 0,
             gens: Vec::new(),
+            compiling: false,
             kept: Vec::new(),
         }
     }
@@ -3219,9 +3283,22 @@ impl Interner {
 
     #[inline(always)]
     fn intern(&mut self, hash: u64, bytes: &[u8], permanent: bool) -> *mut u8 {
-        let p = self.find(hash, bytes);
+        let p = self.perm.find(hash, bytes);
         if !p.is_null() {
             return p;
+        }
+        if self.req.len != 0 {
+            let p = self.req.find(hash, bytes);
+            if !p.is_null() {
+                // A literal of the code being compiled that the request had
+                // interned before: it must live as long as that code.
+                if permanent {
+                    self.promote(hash, p);
+                } else if self.compiling {
+                    self.note_generation(hash, p);
+                }
+                return p;
+            }
         }
         self.add(hash, bytes, permanent)
     }
@@ -3254,8 +3331,23 @@ impl Interner {
         }
     }
 
-    /// Records that the current literal generation first brought `bytes`
-    /// (at `p`) into the request table.
+    /// Makes `p`, a block of the request table, permanent where it is:
+    /// every handle to it outlives the request.
+    #[cold]
+    fn promote(&mut self, hash: u64, p: *mut u8) {
+        // SAFETY: `p` is a live block this interner handed out.
+        unsafe {
+            if rd32(p.add(OFF_FLAGS)) & F_PERMANENT != 0 {
+                return;
+            }
+            wr32(p.add(OFF_FLAGS), rd32(p.add(OFF_FLAGS)) | F_PERMANENT);
+        }
+        self.perm.insert(hash, p);
+        self.kept.push(p as usize);
+    }
+
+    /// Records that the current literal generation brought `bytes` (at
+    /// `p`) into the request table, or found it there while compiling.
     fn note_generation(&mut self, hash: u64, p: *mut u8) {
         if self.gen == 0 {
             return;
@@ -3288,6 +3380,10 @@ impl Interner {
         for (hash, p) in list {
             // SAFETY: `p` is a live block this interner handed out.
             unsafe {
+                // (Recorded twice, or by another generation too.)
+                if rd32(p.add(OFF_FLAGS)) & F_PERMANENT != 0 {
+                    continue;
+                }
                 wr32(p.add(OFF_FLAGS), rd32(p.add(OFF_FLAGS)) | F_PERMANENT);
             }
             self.perm.insert(hash, p);
@@ -3352,6 +3448,9 @@ impl Interner {
             for (hash, p) in list.drain(..) {
                 // SAFETY: `p` is a live block this interner handed out.
                 unsafe {
+                    if rd32(p.add(OFF_FLAGS)) & F_PERMANENT != 0 {
+                        continue;
+                    }
                     wr32(p.add(OFF_FLAGS), rd32(p.add(OFF_FLAGS)) | F_PERMANENT);
                 }
                 self.perm.insert(hash, p);
@@ -3369,6 +3468,7 @@ impl Interner {
         }
         self.gens.clear();
         self.gen = 0;
+        self.compiling = false;
     }
 
     /// Ends the request scope keeping its strings: they become permanent.
@@ -3384,6 +3484,7 @@ impl Interner {
         self.req_arena.end = ptr::null_mut();
         self.gens.clear();
         self.gen = 0;
+        self.compiling = false;
         self.kept.clear();
     }
 
@@ -4003,7 +4104,7 @@ impl ZStrBuilder {
             } else {
                 let q = alloc::realloc(self.block, Layout::from_size_align_unchecked(old, 8), size);
                 if q.is_null() {
-                    out_of_memory(size);
+                    out_of_memory();
                 }
                 q
             };
@@ -4031,6 +4132,29 @@ impl ZStrBuilder {
         if additional > self.cap - self.len {
             self.grow_by(additional, false);
         }
+    }
+
+    /// The free room after the bytes, for a caller that writes it itself
+    /// ([`advance`](Self::advance)).
+    #[inline]
+    pub fn spare(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
+        if self.block.is_null() {
+            return &mut [];
+        }
+        // SAFETY: the block has `cap` content bytes, `len` of them used.
+        unsafe {
+            slice::from_raw_parts_mut(self.block.add(HDR + self.len).cast(), self.cap - self.len)
+        }
+    }
+
+    /// Counts the first `n` bytes of [`spare`](Self::spare) in.
+    ///
+    /// # Safety
+    /// They are within it and initialised.
+    #[inline]
+    pub unsafe fn advance(&mut self, n: usize) {
+        debug_assert!(n <= self.cap - self.len);
+        self.len += n;
     }
 
     /// Drops the bytes from `len` on (`ZSTR_LEN(buf->s) = len`).
@@ -4118,7 +4242,7 @@ impl ZStrBuilder {
             let (p, size) = if exact * 2 < size || ((trim || classless) && exact < size) {
                 let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), exact);
                 if q.is_null() {
-                    out_of_memory(exact);
+                    out_of_memory();
                 }
                 (q, exact)
             } else {
@@ -4417,6 +4541,34 @@ mod tests {
     }
 
     #[test]
+    fn set_byte_past_the_end_pads_with_spaces() {
+        for old in [0usize, 1, 7, 8, 30, 300] {
+            for i in [0usize, 1, 9, 255, 256, 257, 600, 100_000, 3_000_000] {
+                for shared in [false, true] {
+                    let start = vec![b'a'; old];
+                    let mut want = start.clone();
+                    if i >= want.len() {
+                        want.resize(i + 1, b' ');
+                    }
+                    want[i] = b'x';
+                    let mut s = ZStr::new(&start);
+                    let other = shared.then(|| s.clone());
+                    s.set_byte(i, b'x');
+                    assert!(s.as_bytes() == want, "{old} {i} {shared}");
+                    // Still a string to append to, with a hash of its own.
+                    s.append(b"tail");
+                    want.extend_from_slice(b"tail");
+                    assert!(s == ZStr::new(&want), "{old} {i} {shared}");
+                    assert_eq!(s.hash_value(), ZStr::new(&want).hash_value());
+                    if let Some(o) = other {
+                        assert_eq!(o.as_bytes(), start);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn concat_and_append() {
         let mut r = Rng(99);
         for la in [0usize, 1, 3, 4, 7, 8, 13, 16, 40] {
@@ -4492,32 +4644,6 @@ mod tests {
         check(&s);
         // 20 kB appended a few bytes at a time: a handful of moves.
         assert!(moves < 40, "{moves} reallocations");
-    }
-
-    #[test]
-    fn append_self_doubles_in_place_and_separates_a_shared_string() {
-        // In the handle, and past what a handle holds.
-        let mut s = ZStr::from("abc");
-        s.append_self();
-        assert_eq!(s, "abcabc");
-        s.append_self();
-        assert_eq!(s, "abcabcabcabc");
-        // A block this handle alone holds, its hash cached first.
-        let mut b = ZStr::from("0123456789abcdef");
-        let h = b.hash_value();
-        for _ in 0..6 {
-            b.append_self();
-        }
-        assert_eq!(b.len(), 16 << 6);
-        assert_eq!(&b.as_bytes()[..32], b"0123456789abcdef0123456789abcdef");
-        assert_ne!(b.hash_value(), h);
-        assert_eq!(b.hash_value(), ZStr::from(b.as_bytes()).hash_value());
-        // A shared block: the other holder keeps its bytes.
-        let mut c = ZStr::from("shared string!!");
-        let other = c.clone();
-        c.append_self();
-        assert_eq!(c, "shared string!!shared string!!");
-        assert_eq!(other, "shared string!!");
     }
 
     #[test]
@@ -4986,6 +5112,24 @@ mod tests {
         assert!(
             ZStr::concat_str(&ZStr::from_ascii(b"seven77"), &ZStr::from_ascii(b"more"))
                 .is_valid_utf8()
+        );
+    }
+
+    /// A string the request interned first and something permanent asks for
+    /// next outlives the request, where it is.
+    #[test]
+    fn a_request_string_made_permanent_outlives_its_scope() {
+        let scope = InternScope::enter();
+        let a = ZStr::intern("interned by a request, then kept");
+        let b = ZStr::intern_permanent("interned by a request, then kept");
+        assert!(ZStr::ptr_eq(&a, &b));
+        drop(a);
+        // SAFETY: `b`, the only string left of the scope, is permanent.
+        unsafe { scope.leave() };
+        assert_eq!(b.as_bytes(), b"interned by a request, then kept");
+        assert_eq!(
+            ZStr::find_interned(b"interned by a request, then kept"),
+            Some(b)
         );
     }
 

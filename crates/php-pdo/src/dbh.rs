@@ -1329,7 +1329,7 @@ fn construct_driver(
             cx.throw_pdo(PdoException::new(
                 format!(
                     "invalid data source name (via INI: {})",
-                    String::from_utf8_lossy(&alt)
+                    php_runtime::message::text(&alt)
                 ),
                 0,
             ));

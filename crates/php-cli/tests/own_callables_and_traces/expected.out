@@ -1,0 +1,208 @@
+["sAasAb sAc",3,"sAab c",1,["sAq"],false,true]
+["AAaAAb",2,["AA1","AA2"],[3,2,1],"PAz","sAasAb","AAa",[1,0,2],false]
+["ABaABb",2,["AB1","AB2"],[3,2,1],"BP","sBasBb","BAa",[1,0,2],false]
+["sAasAb sAc",3,"sAab c",1,["sAq"],false,true]
+LogicException: x
+#0 [internal function]: A->thr(Array)
+#1 own.php(24): preg_replace_callback('~\\w~', Array, 'ab', -1, NULL)
+#2 own.php(39): A->thrown()
+#3 own.php(3): {closure:own.php:39}()
+#4 own.php(39): t(Object(Closure))
+#5 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, non-static method A::pr() cannot be called statically
+#0 own.php(25): preg_replace_callback('~\\w~', Array, 'ab', -1, NULL)
+#1 own.php(39): A::sthrown()
+#2 own.php(3): {closure:own.php:39}()
+#3 own.php(39): t(Object(Closure))
+#4 {main}
+
+Warning: A::rf(): Argument #1 ($m) must be passed by reference, value given in own.php on line 26
+"r"
+[true,false,true,false,"B"]
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access private method B::cmp()
+#0 own.php(32): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(40): B->subErr()
+#2 own.php(3): {closure:own.php:40}()
+#3 own.php(40): t(Object(Closure))
+#4 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access private method A::pr()
+#0 own.php(41): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:41}()
+#2 own.php(41): t(Object(Closure))
+#3 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access private method A::ps()
+#0 own.php(41): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:41}()
+#2 own.php(41): t(Object(Closure))
+#3 {main}
+["cs:hid"]
+["c:h2"]
+["hid"]
+["h2"]
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class "No" not found
+#0 own.php(43): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:43}()
+#2 own.php(43): t(Object(Closure))
+#3 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class A does not have a method "x"
+#0 own.php(43): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:43}()
+#2 own.php(43): t(Object(Closure))
+#3 {main}
+file line function args tr:4([])
+function class object type args A->bt:-{B}([1,2])
+file line function args array_map:27([[{"hook":"file line function args tr:5([])\nfunction class object type args A->$hook::get:-{B}([])\nfile line function args json_encode:2()\nfile line function args tr:4([])\nfunction class object type args A->bt:-{B}([1,2])\nfile line function args array_map:27()\nfile line function class object type args A->trace:44{B}([])\n"},"bt"],[1],{"k":2}])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:4([])
+file line function class object type args A->bt:27{B}([5])
+function class object type args A->{closure:A::trace():27}:-{B}([5])
+file line function args array_map:27([{},[5]])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:27([])
+function class object type args B->{closure:A::trace():27}:-{B}([3])
+file line function class object type args Closure->call:27{Closure}([{"hook":"file line function args tr:5([])\nfunction class object type args A->$hook::get:-{B}([])\nfile line function args json_encode:2()\nfile line function args tr:27([])\nfunction class object type args B->{closure:A::trace():27}:-{B}([3])\nfile line function class object type args Closure->call:27{Closure}()\nfile line function class object type args A->trace:44{B}([])\n"},3])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:5([])
+file line function class object type args A->$hook::get:27{B}([])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:2([])
+file line args function include:28(["inc.php"])
+file line function class object type args A->tracedInc:45{A}([])
+--
+["sAasAb sAc",3,"sAab c",1,["sAq"],false,true]
+["AAaAAb",2,["AA1","AA2"],[3,2,1],"PAz","sAasAb","AAa",[1,0,2],false]
+["ABaABb",2,["AB1","AB2"],[3,2,1],"BP","sBasBb","BAa",[1,0,2],false]
+["sAasAb sAc",3,"sAab c",1,["sAq"],false,true]
+LogicException: x
+#0 [internal function]: A->thr(Array)
+#1 own.php(24): preg_replace_callback('~\\w~', Array, 'ab', -1, NULL)
+#2 own.php(39): A->thrown()
+#3 own.php(3): {closure:own.php:39}()
+#4 own.php(39): t(Object(Closure))
+#5 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, non-static method A::pr() cannot be called statically
+#0 own.php(25): preg_replace_callback('~\\w~', Array, 'ab', -1, NULL)
+#1 own.php(39): A::sthrown()
+#2 own.php(3): {closure:own.php:39}()
+#3 own.php(39): t(Object(Closure))
+#4 {main}
+
+Warning: A::rf(): Argument #1 ($m) must be passed by reference, value given in own.php on line 26
+"r"
+[true,false,true,false,"B"]
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access private method B::cmp()
+#0 own.php(32): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(40): B->subErr()
+#2 own.php(3): {closure:own.php:40}()
+#3 own.php(40): t(Object(Closure))
+#4 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access private method A::pr()
+#0 own.php(41): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:41}()
+#2 own.php(41): t(Object(Closure))
+#3 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, cannot access private method A::ps()
+#0 own.php(41): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:41}()
+#2 own.php(41): t(Object(Closure))
+#3 {main}
+["cs:hid"]
+["c:h2"]
+["hid"]
+["h2"]
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class "No" not found
+#0 own.php(43): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:43}()
+#2 own.php(43): t(Object(Closure))
+#3 {main}
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class A does not have a method "x"
+#0 own.php(43): preg_replace_callback('~a~', Array, 'a', -1, NULL)
+#1 own.php(3): {closure:own.php:43}()
+#2 own.php(43): t(Object(Closure))
+#3 {main}
+file line function args tr:4([])
+function class object type args A->bt:-{B}([1,2])
+file line function args array_map:27([[{"hook":"file line function args tr:5([])\nfunction class object type args A->$hook::get:-{B}([])\nfile line function args json_encode:2()\nfile line function args tr:4([])\nfunction class object type args A->bt:-{B}([1,2])\nfile line function args array_map:27()\nfile line function class object type args A->trace:44{B}([])\n"},"bt"],[1],{"k":2}])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:4([])
+file line function class object type args A->bt:27{B}([5])
+function class object type args A->{closure:A::trace():27}:-{B}([5])
+file line function args array_map:27([{},[5]])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:27([])
+function class object type args B->{closure:A::trace():27}:-{B}([3])
+file line function class object type args Closure->call:27{Closure}([{"hook":"file line function args tr:5([])\nfunction class object type args A->$hook::get:-{B}([])\nfile line function args json_encode:2()\nfile line function args tr:27([])\nfunction class object type args B->{closure:A::trace():27}:-{B}([3])\nfile line function class object type args Closure->call:27{Closure}()\nfile line function class object type args A->trace:44{B}([])\n"},3])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:5([])
+file line function class object type args A->$hook::get:27{B}([])
+file line function class object type args A->trace:44{B}([])
+--
+file line function args tr:2([])
+file line args function include:28(["inc.php"])
+file line function class object type args A->tracedInc:45{A}([])
+--
+array(5) {
+  ["line"]=>
+  int(47)
+  ["function"]=>
+  string(1) "f"
+  ["class"]=>
+  string(1) "S"
+  ["type"]=>
+  string(2) "::"
+  ["args"]=>
+  array(4) {
+    [0]=>
+    object(SensitiveParameterValue)#3 (0) {
+    }
+    [1]=>
+    int(2)
+    [2]=>
+    object(SensitiveParameterValue)#1 (0) {
+    }
+    ["k"]=>
+    object(SensitiveParameterValue)#2 (0) {
+    }
+  }
+}
+["line","function","class","type","args"]
+array(0) {
+}
+string(6) "mone2z"
+string(4) "-120"
+string(4) "-520"
+string(1) "z"
+string(1) "0"
+string(1) "0"
+string(20) "m9223372z368547758z8"
+string(20) "-9223372036854775808"
+string(20) "-9223372036854775808"
+string(5) "one.5"
+string(3) "1.5"
+string(3) "5.5"
+string(3) "one"
+string(1) "1"
+string(1) "5"
+
+Deprecated: strtr(): Passing null to parameter #1 ($string) of type string is deprecated in own.php on line 49
+string(0) ""
+
+Deprecated: strtr(): Passing null to parameter #1 ($string) of type string is deprecated in own.php on line 49
+string(0) ""
+
+Deprecated: strtr(): Passing null to parameter #1 ($string) of type string is deprecated in own.php on line 49
+string(0) ""
+string(4) "aone"
+string(2) "a1"
+string(2) "a5"
+strtr(): Argument #1 ($string) must be of type string, array given
+strtr(): Argument #1 ($string) must be of type string, array given
+strtr(): Argument #1 ($string) must be of type string, array given
+strtr(): Argument #1 ($string) must be of type string, int given

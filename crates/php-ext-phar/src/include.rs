@@ -27,9 +27,6 @@ thread_local! {
     /// The construct of the include being opened (`include`,
     /// `require_once`...), for warnings raised by the source filter.
     static KIND: Cell<&'static str> = const { Cell::new("include") };
-    /// [`include_path_wrapped`]'s answer and the INI generation it holds
-    /// for.
-    static WRAPPED_PATH: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
 }
 
 fn kind_static(kind: &str) -> &'static str {
@@ -44,7 +41,7 @@ pub fn install(vm: &mut Vm) {
     PREV_OPENER.with(|c| c.set(vm.include_opener));
     PREV_FILTER.with(|c| c.set(vm.source_filter));
     PREV_PROBE.with(|c| c.set(vm.source_filter_probe));
-    vm.set_include_opener(opener);
+    vm.set_url_include_opener(opener);
     vm.set_source_filter(filter);
     vm.set_source_filter_probe(filter_probe);
 }
@@ -118,8 +115,8 @@ fn web_open_failed(vm: &mut Vm, url: &[u8]) -> Throw {
         "Error",
         &format!(
             "Failed opening required '{}' (include_path='{}')",
-            String::from_utf8_lossy(url),
-            String::from_utf8_lossy(&ip)
+            php_runtime::message::text(url),
+            php_runtime::message::text(&ip)
         ),
     )
 }
@@ -188,6 +185,7 @@ pub(crate) fn run_web_entry(vm: &mut Vm, url: &[u8]) -> bool {
 
 /// Opens `target` (with `include_path` resolution) and reads it.
 fn open(vm: &mut Vm, target: &[u8], kind: &str) -> VmResult<IncludeOpen> {
+    KIND.with(|k| k.set(kind_static(kind)));
     let r = bridge::enter(vm, || {
         let mut opened = None;
         let s = php_streams::open::open_wrapper(
@@ -221,7 +219,6 @@ fn open(vm: &mut Vm, target: &[u8], kind: &str) -> VmResult<IncludeOpen> {
 
 /// The include opener.
 fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
-    KIND.with(|k| k.set(kind_static(kind)));
     if name.is_empty() {
         return chain(vm, name, kind);
     }
@@ -236,7 +233,7 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
     // Neither needs a copy of the running file's name or of the include
     // path.
     let in_phar = vm.is_executing() && is_phar_url(vm.current_location().0.as_bytes());
-    if !in_phar && !include_path_wrapped(vm) {
+    if !in_phar && !vm.include_path_wrapped() {
         return chain(vm, name, kind);
     }
     let ex = executed(vm);
@@ -254,23 +251,6 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
         return open(vm, name, kind);
     }
     chain(vm, name, kind)
-}
-
-/// Whether `include_path` names a wrapper (holds `://`), remembered for
-/// the INI registry's generation, which changes with every value.
-fn include_path_wrapped(vm: &Vm) -> bool {
-    let generation = vm.ini.generation();
-    if let Some((g, wrapped)) = WRAPPED_PATH.with(Cell::get) {
-        if g == generation {
-            return wrapped;
-        }
-    }
-    let wrapped = vm
-        .ini
-        .get("include_path")
-        .is_some_and(|p| p.windows(3).any(|w| w == b"://"));
-    WRAPPED_PATH.with(|c| c.set(Some((generation, wrapped))));
-    wrapped
 }
 
 fn chain(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {

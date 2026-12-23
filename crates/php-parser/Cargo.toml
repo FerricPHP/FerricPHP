@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+php-runtime = { path = "../php-runtime" }
 php-lexer = { path = "../php-lexer" }
 php-mbstring = { path = "../php-mbstring" }
 rustc-hash = "2"

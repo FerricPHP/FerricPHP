@@ -113,6 +113,19 @@ enum Stream {
     Tls(Box<SslStream<Plain>>),
 }
 
+impl Stream {
+    /// Reads `n` bytes onto the end of `out`, fewer at the end of the
+    /// connection. (Asked of the socket itself: it fills `out`'s free room,
+    /// where a read through `Stream` would clear it first.)
+    fn append_to(&mut self, out: &mut Vec<u8>, n: u64) -> io::Result<usize> {
+        match self {
+            Stream::Plain(Plain::Tcp(s)) => Read::take(s, n).read_to_end(out),
+            Stream::Plain(Plain::Unix(s)) => Read::take(s, n).read_to_end(out),
+            Stream::Tls(t) => Read::take(t, n).read_to_end(out),
+        }
+    }
+}
+
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
@@ -439,6 +452,39 @@ impl Net {
         }
     }
 
+    /// How much is read ahead at a time (`net_read_buffer_size`).
+    fn read_chunk(&self) -> usize {
+        match self.opts.net_read_buffer_size {
+            0 => 8192,
+            n => n,
+        }
+    }
+
+    /// One read of up to `chunk` bytes into the empty read-ahead buffer;
+    /// `false` at the end of the connection.
+    fn fill_prefetch(&mut self, chunk: usize) -> bool {
+        let Some(s) = self.stream.as_mut() else {
+            return false;
+        };
+        if self.prefetch.len() < chunk {
+            // (A new block: it need not be cleared where it is fresh.)
+            self.prefetch = vec![0; chunk];
+        }
+        self.pre_pos = 0;
+        self.pre_len = 0;
+        loop {
+            match s.read(&mut self.prefetch[..chunk]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    self.pre_len = n;
+                    return true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// `mysqlnd_vio::network_read`: reads exactly `buf.len()` bytes.
     ///
     /// Like PHP's stream layer, data is read ahead in chunks of
@@ -455,32 +501,31 @@ impl Net {
                 done += n;
                 continue;
             }
+            let chunk = self.read_chunk();
             let Some(s) = self.stream.as_mut() else {
                 ok = false;
                 break;
             };
-            let chunk = if self.opts.net_read_buffer_size == 0 {
-                8192
-            } else {
-                self.opts.net_read_buffer_size
-            };
-            let want = chunk.max(buf.len() - done);
-            if self.prefetch.len() < want {
-                self.prefetch.resize(want, 0);
+            if buf.len() - done >= chunk {
+                // A read of a chunk or more could not leave anything ahead
+                // in the buffer: it goes straight to its destination.
+                match s.read(&mut buf[done..]) {
+                    Ok(0) => {
+                        ok = false;
+                        break;
+                    }
+                    Ok(n) => done += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+                continue;
             }
-            self.pre_pos = 0;
-            self.pre_len = 0;
-            match s.read(&mut self.prefetch[..want]) {
-                Ok(0) => {
-                    ok = false;
-                    break;
-                }
-                Ok(n) => self.pre_len = n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    ok = false;
-                    break;
-                }
+            if !self.fill_prefetch(chunk) {
+                ok = false;
+                break;
             }
         }
         inc_conn(stats, Stat::BytesReceived, done as u64);
@@ -493,6 +538,53 @@ impl Net {
             return false;
         };
         s.write_all(buf).and_then(|()| s.flush()).is_ok()
+    }
+
+    /// [`receive`](Self::receive) of `n` bytes appended to `out`: what the
+    /// read-ahead buffer holds is copied over without zero-filling `out`
+    /// first (a row packet's buffer was cleared, then overwritten).
+    pub fn receive_append(&mut self, out: &mut Vec<u8>, n: usize, stats: &mut Stats) -> bool {
+        if self.compressed {
+            let start = out.len();
+            out.resize(start + n, 0);
+            return self.receive(&mut out[start..], stats);
+        }
+        out.reserve(n);
+        let mut left = n;
+        let mut ok = true;
+        while left > 0 {
+            if self.pre_pos < self.pre_len {
+                let k = (self.pre_len - self.pre_pos).min(left);
+                out.extend_from_slice(&self.prefetch[self.pre_pos..self.pre_pos + k]);
+                self.pre_pos += k;
+                left -= k;
+                continue;
+            }
+            let chunk = self.read_chunk();
+            if left < chunk {
+                if !self.fill_prefetch(chunk) {
+                    ok = false;
+                    break;
+                }
+                continue;
+            }
+            // As in `network_read`: nothing would be left ahead, so it goes
+            // straight to its destination (which `read_to_end` does not
+            // clear first).
+            let Some(s) = self.stream.as_mut() else {
+                ok = false;
+                break;
+            };
+            let before = out.len();
+            let r = s.append_to(out, left as u64);
+            left -= out.len() - before;
+            if r.is_err() || left > 0 {
+                ok = false;
+                break;
+            }
+        }
+        inc_conn(stats, Stat::BytesReceived, (n - left) as u64);
+        ok
     }
 
     /// `mysqlnd_pfc::receive`: reads `buf.len()` payload bytes, transparently

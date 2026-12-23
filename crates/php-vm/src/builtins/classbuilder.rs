@@ -9,10 +9,10 @@ use crate::class::{
 };
 use crate::classlink::build_magic;
 use crate::func::{flags, Builtin, BuiltinFn, Func, Method};
+use crate::name_map::Entry;
 use crate::vm::Vm;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::Entry;
 use std::rc::{Rc, Weak};
 
 /// A builder for internal (native) classes.
@@ -580,6 +580,7 @@ impl ClassBuilder {
                 magic,
                 defaults: crate::class::ResetCell::new(None),
                 defaults_raw: Cell::new((std::ptr::null(), 0, false)),
+                defaults_last: Cell::new(false),
                 backing: self.enum_backing.mask(),
                 enum_cases: crate::class::ResetCell::new(NameMap::default()),
                 decl: None,

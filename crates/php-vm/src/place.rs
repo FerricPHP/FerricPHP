@@ -83,6 +83,9 @@ pub(crate) struct DeferredRead {
     /// The reference whose value is assigned.
     src: PhpRef,
     hit: DeferredHit,
+    /// The value replaced, kept until the walk is over (see
+    /// [`apply_final`]).
+    old: Value,
 }
 
 /// Where a [`WOp::AssignDeref`] walk left the assignment.
@@ -106,7 +109,7 @@ impl WOp {
     pub(crate) fn resolve_deferred(self) -> WOp {
         match self {
             WOp::AssignDeref(d) => {
-                let DeferredRead { src, hit } = *d;
+                let DeferredRead { src, hit, old: _ } = *d;
                 if let DeferredHit::Ref(r) = hit {
                     crate::gc::release_duplicate(Value::Reference(r));
                 }
@@ -752,6 +755,7 @@ fn assign_string_offset(
 }
 
 /// The walk inside one container.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn descend(
     v: &mut php_runtime::Slot,
     segs: &[RSeg],
@@ -760,37 +764,8 @@ pub(crate) fn descend(
     diags: &mut Diags,
     undef: bool,
 ) -> Step {
-    let step = descend_in(v, segs, i, wop, diags, undef);
-    release_replaced();
-    step
-}
-
-/// Releases what the walk just made replaced through a reference
-/// ([`DEFERRED_RELEASES`]), now that nothing of its containers is in use.
-#[inline]
-fn release_replaced() {
-    let released = DEFERRED_RELEASES.with(|d| {
-        let mut b = d.borrow_mut();
-        (!b.is_empty()).then(|| std::mem::take(&mut *b))
-    });
-    for old in released.into_iter().flatten() {
-        crate::gc::possible_root(&old);
-        old.release();
-    }
-}
-
-/// [`descend`], what it replaces through a reference not released yet.
-#[allow(clippy::too_many_lines)]
-fn descend_in(
-    v: &mut php_runtime::Slot,
-    segs: &[RSeg],
-    i: usize,
-    wop: &mut WOp,
-    diags: &mut Diags,
-    undef: bool,
-) -> Step {
     if i == segs.len() {
-        return apply_final_in(v, wop);
+        return apply_final(v, wop);
     }
     if matches!(segs[i], RSeg::Here) {
         return Step::Done(Value::indirect(std::ptr::from_mut(v).cast::<Value>()));
@@ -826,7 +801,7 @@ fn descend_in(
             }
             *b = Value::Array(ZArray::new());
         }
-        return descend_in(
+        return descend(
             php_runtime::Slot::from_mut(&mut b),
             segs,
             i,
@@ -973,7 +948,7 @@ fn descend_in(
                                         if matches!(wop, WOp::AssignOp(..)) {
                                             record_append(i, slot_key);
                                         }
-                                        apply_final_in(slot, wop)
+                                        apply_final(slot, wop)
                                     }
                                     Err(_) => Step::Err(WalkErr::Error(
                                         "Cannot add element to the array as the next element is already occupied".into(),
@@ -988,7 +963,7 @@ fn descend_in(
                                 if matches!(wop, WOp::AssignOp(..)) {
                                     record_append(i, slot_key);
                                 }
-                                descend_in(slot, segs, i + 1, wop, diags, true)
+                                descend(slot, segs, i + 1, wop, diags, true)
                             }
                             Err(_) => {
                                 Step::Err(WalkErr::Error(
@@ -1012,11 +987,12 @@ fn descend_in(
                             if arr.contains_key(&key) {
                                 // `zval_ptr_dtor` of the removed element:
                                 // a possible root when it stays referenced.
-                                let old = arr.make_mut().remove(&key);
-                                if let Some(v) = &old {
-                                    crate::gc::possible_root(v);
+                                // (Released once the walk is over, see
+                                // `apply_final`.)
+                                if let Some(old) = arr.make_mut().remove(&key) {
+                                    crate::gc::possible_root(&old);
+                                    *wop = WOp::Assign(old);
                                 }
-                                Value::release_opt(old);
                             }
                             return Step::Done(Value::Null);
                         }
@@ -1027,7 +1003,7 @@ fn descend_in(
                         let Some(slot) = t.get_mut(&key) else {
                             return Step::Done(Value::Null);
                         };
-                        return descend_in(slot, segs, i + 1, wop, diags, false);
+                        return descend(slot, segs, i + 1, wop, diags, false);
                     }
                     let t = arr.make_mut();
                     let rw = matches!(wop, WOp::FetchRw | WOp::AssignOp(..));
@@ -1053,10 +1029,8 @@ fn descend_in(
                         (slot, !inserted)
                     };
                     if last {
-                        if let WOp::AssignRef(r) = wop {
-                            let r = std::mem::take(r);
-                            slot.set(r.clone());
-                            Step::Done(r)
+                        if matches!(wop, WOp::AssignRef(_)) {
+                            apply_final(slot, wop)
                         } else {
                             if matches!(&wop, WOp::Assign(v) if v.is_null()) && reads_pending() {
                                 return value_site(&mut arr, segs, i, &key, wop, diags);
@@ -1071,14 +1045,14 @@ fn descend_in(
                                     return step;
                                 }
                             }
-                            let step = apply_final_in(slot, wop);
+                            let step = apply_final(slot, wop);
                             if !existed && rw {
                                 watch_rw_container(&arr);
                             }
                             step
                         }
                     } else {
-                        descend_in(slot, segs, i + 1, wop, diags, !existed)
+                        descend(slot, segs, i + 1, wop, diags, !existed)
                     }
                 }
                 RSeg::Prop(_) | RSeg::Here => Step::Done(Value::Null),
@@ -1319,10 +1293,6 @@ fn unwind_live(
 }
 
 thread_local! {
-    /// The arrays and objects a walk replaced through a reference, which
-    /// may hold the walk's own container ([`release_replaced`]).
-    static DEFERRED_RELEASES: std::cell::RefCell<Vec<Value>> =
-        const { std::cell::RefCell::new(Vec::new()) };
     /// Assignments through references that were borrowed by the walk that
     /// made them (see [`apply_final`]).
     static DEFERRED_REF_ASSIGNS: std::cell::RefCell<Vec<(PhpRef, Value)>> =
@@ -1507,17 +1477,15 @@ fn concats_in_place(op: BinaryOp, cur: &Value) -> bool {
     op == BinaryOp::Concat && cur.ty_in(php_runtime::tymask::STRING)
 }
 
+///
+/// The value replaced goes into `wop`, whose owner drops it after the walk:
+/// it may hold the last reference to the containers the walk still has open
+/// (`$c['k'][1] = 4` where `$c['k'][1]` is `&$c`). php-src likewise releases
+/// it (`garbage`) last.
 pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
-    let step = apply_final_in(v, wop);
-    release_replaced();
-    step
-}
-
-/// [`apply_final`], what it replaces through a reference not released yet.
-fn apply_final_in(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
     match wop {
-        WOp::Assign(val) => {
-            let val = std::mem::take(val);
+        WOp::Assign(held) => {
+            let val = std::mem::take(held);
             match v.kind() {
                 Kind::Reference(r) if crate::typed_refs::has_type_sources(r) => {
                     return Step::TypedRefAssign(r.clone(), val);
@@ -1531,41 +1499,31 @@ fn apply_final_in(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
                             .with(|d| d.borrow_mut().push((r.clone(), val.clone())));
                         return Step::Done(val);
                     }
-                    let old = r.replace(val.clone());
-                    // The value replaced may hold the container being
-                    // walked (`$a['j']['k'] = null` where the element is
-                    // `&$a`): released once the walk is over.
-                    if matches!(old.kind(), Kind::Array(_) | Kind::Object(_)) {
-                        DEFERRED_RELEASES.with(|d| d.borrow_mut().push(old));
-                    } else {
-                        old.release();
-                    }
+                    *held = r.replace(val.clone());
                 }
                 _ => {
                     // `zval_ptr_dtor` of the value replaced (an element, a
                     // static property): a possible root when it stays
                     // referenced, as when a variable holding it is
                     // overwritten.
-                    let old = v.replace(val.clone());
-                    crate::gc::possible_root(&old);
-                    old.release();
+                    *held = v.replace(val.clone());
                 }
             }
+            crate::gc::possible_root(held);
             Step::Done(val)
         }
         WOp::FetchRw | WOp::AssignOp(..) => Step::Done(v.deref()),
         WOp::MakeRef => Step::Done(Value::Reference(v.make_ref())),
-        WOp::AssignRef(r) => {
-            let r = std::mem::take(r);
-            let old = v.replace(r.clone());
-            crate::gc::possible_root(&old);
-            old.release();
+        WOp::AssignRef(held) => {
+            let r = std::mem::take(held);
+            *held = v.replace(r.clone());
+            crate::gc::possible_root(held);
             Step::Done(r)
         }
         WOp::Unset => {
             let old = v.take();
             crate::gc::possible_root(&old);
-            old.release();
+            *wop = WOp::Assign(old);
             Step::Done(Value::Null)
         }
         WOp::AssignDeref(d) => {
@@ -1574,13 +1532,17 @@ fn apply_final_in(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
                 // containers were fetched for writing.
                 let val = cur.clone();
                 drop(cur);
-                return apply_final_in(v, &mut WOp::Assign(val));
+                let mut assign = WOp::Assign(val);
+                let step = apply_final(v, &mut assign);
+                if let WOp::Assign(old) = assign {
+                    d.old = old;
+                }
+                return step;
             }
             if let Some(r) = v.as_php_ref() {
                 d.hit = DeferredHit::Ref(r.clone())
             } else {
-                let old = v.take();
-                old.release();
+                d.old = v.take();
                 d.hit = DeferredHit::Slot;
             }
             Step::Done(Value::Null)
@@ -2546,6 +2508,7 @@ impl Vm {
         let mut wop = WOp::AssignDeref(Box::new(DeferredRead {
             src,
             hit: DeferredHit::None,
+            old: Value::Null,
         }));
         let mut diags = Vec::new();
         // SAFETY: the caller's.
@@ -2643,6 +2606,15 @@ impl Vm {
         r
     }
 
+    /// The typed reference the declared public property `name` of `o` holds.
+    fn prop_typed_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
+        let pi = object::class_of(o).prop_map.get(name)?;
+        if pi.flags != crate::func::flags::PUBLIC || pi.hooks.is_some() || pi.ty.is_none() {
+            return None;
+        }
+        crate::typed_refs::slot_typed_ref(o, pi.slot as usize)
+    }
+
     /// Continues a write walk at an object.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn obj_walk(
@@ -2707,6 +2679,13 @@ impl Vm {
                                 }
                             };
                             cur.release();
+                            // `zend_binary_assign_op_typed_ref`: checked as
+                            // the reference's value, not the property's.
+                            if !native {
+                                if let Some(r) = Self::prop_typed_ref(&obj, name) {
+                                    return self.assign_ref(&r, nv);
+                                }
+                            }
                             self.write_property(&obj, name, nv)
                         }
                         WOp::MakeRef => self.property_ref(&obj, name).map(Value::Reference),
@@ -2845,10 +2824,16 @@ impl Vm {
                         }
                         return Err(self.native_dim_write_held(&obj, keyopt, &wop, t));
                     }
-                    if self.instance_of(&obj, b"arrayaccess") {
-                        return Err(t);
-                    }
                     let assign_op = last && matches!(wop, WOp::AssignOp(..));
+                    if self.instance_of(&obj, b"arrayaccess") {
+                        // `zend_std_read_dimension` calls no `offsetGet()`
+                        // with an exception pending and gives `NULL`.
+                        return Err(if assign_op {
+                            self.object_as_array_error(&obj, Some(t), false)
+                        } else {
+                            t
+                        });
+                    }
                     return Err(self.object_as_array_error(&obj, Some(t), assign_op));
                 }
                 let key = match seg {
@@ -2903,7 +2888,16 @@ impl Vm {
                                 let op_read_key =
                                     if keyopt.is_none() { Some(&key) } else { keyopt };
                                 if let (Some(f), Some(k)) = (h.read_dimension, op_read_key) {
-                                    if let Some(cur) = f(self, &obj, k)? {
+                                    let cur = match f(self, &obj, k) {
+                                        Ok(cur) => cur,
+                                        Err(t) => {
+                                            std::hint::cold_path();
+                                            return Err(
+                                                self.assign_op_read_threw(&obj, keyopt, &wop, t)
+                                            );
+                                        }
+                                    };
+                                    if let Some(cur) = cur {
                                         let nv = self.assign_op_value(*op, &cur.deref(), rhs)?;
                                         drop(cur);
                                         return self.obj_walk(
@@ -3004,7 +2998,11 @@ impl Vm {
                             if v.is_null() {
                                 self.take_pending_value_warning(segs)?;
                             }
-                            self.call_method_name_n(&obj, "offsetSet", [key, v.clone()])?;
+                            // (`zend_call_function()` with an exception
+                            // pending calls nothing.)
+                            if self.eg_exception_pending.is_none() {
+                                self.call_method_name_n(&obj, "offsetSet", [key, v.clone()])?;
+                            }
                             Ok(v)
                         }
                         // `zend_binary_assign_op_obj_dim`: `$o[] op= v` reads
@@ -3021,7 +3019,19 @@ impl Vm {
                             // `zend_std_read_dimension`/`write_dimension`
                             // (`$o[] op= v` passes a null offset to both).
                             let cur =
-                                self.call_method_name_raw_n(&obj, "offsetGet", [key.clone()])?;
+                                match self.call_method_name_raw_n(&obj, "offsetGet", [key.clone()])
+                                {
+                                    Ok(cur) => cur,
+                                    // (`zend_std_read_dimension` gave `NULL`.)
+                                    Err(t) => {
+                                        std::hint::cold_path();
+                                        return Err(self.object_as_array_error(
+                                            &obj,
+                                            Some(t),
+                                            false,
+                                        ));
+                                    }
+                                };
                             let nv = self.assign_op_value(op, &cur.deref(), &rhs)?;
                             drop(cur);
                             self.call_method_name_n(&obj, "offsetSet", [key, nv.clone()])?;
@@ -3218,36 +3228,92 @@ impl Vm {
         };
         let r = self.with_diagnostics_lost(|vm| match wop {
             WOp::Assign(v) if !user(b"offsetset") => match h.write_dimension {
-                Some(f) => f(vm, obj, key, v).map(|_| ()),
-                None => Ok(()),
+                Some(f) => f(vm, obj, key, v).map(|_| None),
+                None => Ok(None),
             },
-            WOp::AssignOp(op, rhs) if !user(b"offsetget") && !user(b"offsetset") => {
+            WOp::AssignOp(op, rhs) => {
                 // `zend_binary_assign_op_obj_dim`: read, operate, write.
                 let k = key.cloned().unwrap_or(Value::Null);
-                match (h.read_dimension, h.write_dimension) {
-                    (Some(read), Some(write)) => match read(vm, obj, &k) {
-                        Ok(Some(cur)) => match vm.assign_op_value(*op, &cur.deref(), rhs) {
+                let cur = match h.read_dimension {
+                    // A user `offsetGet()` is not called: the class's
+                    // handler gives null or none (`NULL`).
+                    _ if user(b"offsetget") => Ok(vm
+                        .dim_read_failure_is_null(obj, true)
+                        .then_some(Value::Null)),
+                    Some(read) => read(vm, obj, &k),
+                    None => Ok(None),
+                };
+                match (cur, h.write_dimension) {
+                    (Ok(Some(cur)), Some(write)) => {
+                        match vm.assign_op_value(*op, &cur.deref(), rhs) {
+                            Ok(_) if user(b"offsetset") => Ok(None),
                             Ok(nv) => {
                                 drop(cur);
-                                write(vm, obj, key, &nv).map(|_| ())
+                                write(vm, obj, key, &nv).map(|_| None)
                             }
                             Err(e) => Err(e),
-                        },
-                        Ok(None) => Ok(()),
-                        Err(e) => Err(e),
-                    },
-                    _ => Ok(()),
+                        }
+                    }
+                    (Ok(_), _) => {
+                        let held = Throw::Exception(prev.clone());
+                        Ok(Some(vm.object_as_array_error(obj, Some(held), false)))
+                    }
+                    (Err(Throw::Exception(new)), _) => {
+                        crate::exceptions::chain_previous(&new, prev);
+                        let new = Throw::Exception(new);
+                        Ok(Some(if vm.dim_read_failure_is_null(obj, false) {
+                            new
+                        } else {
+                            vm.object_as_array_error(obj, Some(new), false)
+                        }))
+                    }
+                    (Err(e), _) => Err(e),
                 }
             }
-            _ => Ok(()),
+            _ => Ok(None),
         });
         match r {
-            Ok(()) => held,
+            Ok(thrown) => thrown.unwrap_or(held),
             Err(Throw::Exception(new)) => {
                 crate::exceptions::chain_previous(&new, prev);
                 Throw::Exception(new)
             }
             Err(t) => t,
+        }
+    }
+
+    /// Whether the `read_dimension` handler of `obj` gives null when it
+    /// throws (`&EG(uninitialized_zval)`), so that `$o[k] op= v` goes on:
+    /// `ArrayObject` and `ArrayIterator` always, `SplFixedArray` after a
+    /// user `offsetGet()` (`user_get`). The others give `NULL`.
+    #[cold]
+    #[inline(never)]
+    fn dim_read_failure_is_null(&self, obj: &Obj, user_get: bool) -> bool {
+        self.instance_of(obj, b"arrayobject")
+            || self.instance_of(obj, b"arrayiterator")
+            || (user_get && self.instance_of(obj, b"splfixedarray"))
+    }
+
+    /// `zend_binary_assign_op_obj_dim` when reading the element threw
+    /// `t`: where the handler gives null all the same, the operation and
+    /// the write follow with the exception pending; elsewhere "Cannot use
+    /// object of type X as array" is thrown on top.
+    #[cold]
+    #[inline(never)]
+    fn assign_op_read_threw(
+        &mut self,
+        obj: &Obj,
+        key: Option<&Value>,
+        wop: &WOp,
+        t: Throw,
+    ) -> Throw {
+        let user_get = object::class_of(obj)
+            .find_method(b"offsetget")
+            .is_some_and(|m| matches!(m.func, crate::func::Func::User(_)));
+        if self.dim_read_failure_is_null(obj, user_get) {
+            self.native_dim_write_held(obj, key, wop, t)
+        } else {
+            self.object_as_array_error(obj, Some(t), false)
         }
     }
 
@@ -3346,6 +3412,24 @@ impl Vm {
             }
             Err(other) => other,
         }
+    }
+
+    /// An op whose operand read threw `first` (an error handler's exception
+    /// at an "Undefined variable" warning), gone on with as C's handlers do,
+    /// which look at `EG(exception)` only when they are done: `rest` is what
+    /// is left of it, its diagnostics lost. Returns the exception to throw.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn go_on_after_throw<T>(
+        &mut self,
+        first: Throw,
+        rest: impl FnOnce(&mut Self) -> VmResult<T>,
+    ) -> Throw {
+        if !matches!(first, Throw::Exception(_)) {
+            return first;
+        }
+        let r = self.with_diagnostics_lost(rest);
+        self.assign_op_after_failed_read(first, r.map(|_| Value::Null))
     }
 
     /// The error of an array access on an object without `ArrayAccess`:
