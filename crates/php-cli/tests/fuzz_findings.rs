@@ -245,6 +245,28 @@ foreach ($h as $handler) {
     assert_eq!(run(code), OF_FALSE);
 }
 
+/// An undefined property incremented or assigned to with an operator, or one
+/// assigned an undefined variable, whose object the warning's handler frees.
+/// PHP 8.5.12 crashes on these.
+#[test]
+fn an_undefined_property_whose_object_goes_away() {
+    let code = r#"
+set_error_handler(function ($n, $m) { echo $m[0]; $GLOBALS['i'] = null; });
+foreach ([
+    fn() => ++$GLOBALS['i']->p->q,
+    fn() => $GLOBALS['i']->p->q++,
+    fn() => ++$GLOBALS['i']->q,
+    fn() => $GLOBALS['i']->p->q .= 'x',
+    function () { $GLOBALS['i']->p->q['z'] .= 'e'; },
+    fn() => $GLOBALS['i']->p->q = $w,
+    fn() => $GLOBALS['i']->p->{$w} = 1,
+] as $f) { $i = new stdClass; $i->p = new stdClass; echo json_encode([$f(), $i]); }"#;
+    assert_eq!(
+        run(code),
+        r#"U[1,null]U[null,null]U[1,null]U["x",null]UU[null,null]U[null,null]U[1,null]"#
+    );
+}
+
 const OF_FALSE: &str = r#"ACannot assign by reference to an array dimension of an object0[null,null]
 A1[null,null]
 A2[null,null]

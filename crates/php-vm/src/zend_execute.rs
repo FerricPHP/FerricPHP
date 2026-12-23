@@ -2594,11 +2594,8 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
         let by_ref = !RW && (*opline).extended_value == 1;
         if T1 == IS_CV || (T1 == IS_VAR && (*op1).ty() == ty::INDIRECT) {
             let target = zval_deref(c);
-            if (*target).ty() == ty::FALSE
-                && (*c)
-                    .as_php_ref()
-                    .is_none_or(php_runtime::PhpRef::is_untyped)
-            {
+            // (One behind a reference is converted without the deprecation.)
+            if (*c).ty() == ty::FALSE {
                 return fetch_dim_w_of_false::<T1, T2, RW>(vm, ex, opline, op1, c);
             }
             let is_arr = (*target).ty() == ty::ARRAY;
@@ -3739,8 +3736,22 @@ unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
                 .cloned()
                 .unwrap_or_else(ZStr::empty)
         };
+        // The object held: the undefined property's warning may free it, and
+        // the array or object it was fetched from.
+        let object = if T1 == IS_UNUSED {
+            None
+        } else {
+            let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
+            match (*zval_deref(c)).kind() {
+                php_runtime::Kind::Object(o) => Some(o.clone()),
+                _ => None,
+            }
+        };
         let walk = |vm: &mut Vm, wop: crate::place::WOp| -> VmResult<Value> {
             let seg = vec![crate::place::RSeg::Prop(name.clone())];
+            if let Some(o) = &object {
+                return vm.zend_walk_obj(o.clone(), seg, wop);
+            }
             if T1 == IS_UNUSED {
                 return match frame_this(ex).cloned() {
                     Some(o) => vm.zend_walk_obj(o, seg, wop),
@@ -4008,6 +4019,16 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
                 }
                 let mut null = Value::Null;
                 vm.fetch_w_slot(&raw mut null, crate::place::RSeg::Prop(name), None, RW)
+            } else if let php_runtime::Kind::Object(o) = (*zval_deref(c)).kind() {
+                // Held: what the fetch warns about may free it, and there is
+                // no property to write to then.
+                let o = o.clone();
+                let r = vm.fetch_w_obj(o.clone(), name, RW);
+                if o.refcount() == 1 && matches!(&r, Ok(v) if v.as_indirect().is_some()) {
+                    Ok(Value::Null)
+                } else {
+                    r
+                }
             } else {
                 vm.fetch_w_slot(c, crate::place::RSeg::Prop(name), None, RW)
             }
@@ -10411,6 +10432,24 @@ unsafe fn zend_assign_obj_handler<const T1: u8, const T2: u8, const T3: u8>(
 ) -> Body {
     // SAFETY: the op's operands.
     unsafe {
+        if T1 == IS_VAR {
+            // An undefined value or name warns, a name that is no string is
+            // converted, before the write: the object, which that may free,
+            // in the operand itself then.
+            let data = opline.add(1);
+            if (T3 == IS_CV && (*operand::<T3>(ex, data, (*data).op1)).is_undef())
+                || (T2 != IS_CONST && (*ex_var(ex, (*opline).op2)).ty() != ty::STRING)
+            {
+                std::hint::cold_path();
+                let op1 = ex_var(ex, (*opline).op1);
+                if let Some(o) = (*op1)
+                    .as_indirect()
+                    .and_then(|c| (*zval_deref(c)).as_object().cloned())
+                {
+                    ptr::write(op1, Value::Object(o));
+                }
+            }
+        }
         let r = zend_assign_obj_to::<T1, T2, T3>(vm, ex, opline);
         if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `FREE_OP2()`.
