@@ -1195,7 +1195,8 @@ pub(crate) fn register_abstract(vm: &mut Vm) {
             cflags::ABSTRACT
                 | cflags::EXPLICIT_ABSTRACT
                 | cflags::NOT_SERIALIZABLE
-                | cflags::NO_CLONE,
+                | cflags::NO_CLONE
+                | cflags::NATIVE_STATE,
         )
         .implements(vm, &["Reflector"])
         .prop("name", RO, Some("string"), None)
@@ -1385,7 +1386,7 @@ fn rm_is_final_of(o: &Obj) -> Option<Value> {
 pub(crate) fn register_function(vm: &mut Vm) {
     ClassBuilder::new("ReflectionFunction")
         .extends(vm, "ReflectionFunctionAbstract")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .constant("IS_DEPRECATED", Value::Int(super::acc::DEPRECATED))
         .method("__construct(Closure|string $function)", PUB, rf_construct)
         .method("__toString(): string", PUB, rf_to_string)
@@ -1401,7 +1402,7 @@ pub(crate) fn register_function(vm: &mut Vm) {
 pub(crate) fn register_method(vm: &mut Vm) {
     let cls = ClassBuilder::new("ReflectionMethod")
         .extends(vm, "ReflectionFunctionAbstract")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("class", RO, Some("string"), None)
         .constant("IS_STATIC", Value::Int(16))
         .constant("IS_PUBLIC", Value::Int(1))

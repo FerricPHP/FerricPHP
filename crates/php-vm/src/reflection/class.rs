@@ -1188,7 +1188,7 @@ pub(crate) fn register(vm: &mut Vm) {
     let cls = ClassBuilder::new("ReflectionClass")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .constant("IS_IMPLICIT_ABSTRACT", Value::Int(16))
         .constant("IS_EXPLICIT_ABSTRACT", Value::Int(64))
@@ -1444,7 +1444,7 @@ pub(crate) fn register(vm: &mut Vm) {
     );
     ClassBuilder::new("ReflectionObject")
         .extends(vm, "ReflectionClass")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("__construct(object $object)", PUB, ro_construct)
         .register(vm);
 }
@@ -1453,7 +1453,7 @@ pub(crate) fn register(vm: &mut Vm) {
 pub(crate) fn register_enum(vm: &mut Vm) {
     ClassBuilder::new("ReflectionEnum")
         .extends(vm, "ReflectionClass")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method(
             "__construct(object|string $objectOrClass)",
             PUB,

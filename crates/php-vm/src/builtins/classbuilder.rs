@@ -559,6 +559,7 @@ impl ClassBuilder {
                 {
                     cflag |= cflags::HAS_ANCESTOR_PRIVATE;
                 }
+                cflag |= p.flags & cflags::NATIVE_STATE;
             }
             Class {
                 lc_name: name.to_ascii_lowercase(),

@@ -516,7 +516,8 @@ pub(crate) fn register(vm: &mut Vm) {
             cflags::ABSTRACT
                 | cflags::EXPLICIT_ABSTRACT
                 | cflags::NOT_SERIALIZABLE
-                | cflags::NO_CLONE,
+                | cflags::NO_CLONE
+                | cflags::NATIVE_STATE,
         )
         .implements(vm, &["Stringable"])
         .method("__clone(): void", PRIV, clone_error)
@@ -529,7 +530,7 @@ pub(crate) fn register(vm: &mut Vm) {
         .register(vm);
     ClassBuilder::new("ReflectionNamedType")
         .extends(vm, "ReflectionType")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method(
             "getName(): string",
             PUB | crate::func::flags::PURE,
@@ -543,12 +544,12 @@ pub(crate) fn register(vm: &mut Vm) {
         .register(vm);
     ClassBuilder::new("ReflectionUnionType")
         .extends(vm, "ReflectionType")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("getTypes(): array", PUB, rt_get_types)
         .register(vm);
     ClassBuilder::new("ReflectionIntersectionType")
         .extends(vm, "ReflectionType")
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .method("getTypes(): array", PUB, rt_get_types)
         .register(vm);
 }

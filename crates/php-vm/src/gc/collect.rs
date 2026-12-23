@@ -581,8 +581,8 @@ fn clear_object(d: &ObjectData, trash: &mut Vec<Value>, states: &mut Vec<Box<dyn
             trash.push(Value::Array(t));
         }
     }
-    if let Some(extra) = d.extra() {
-        if let Ok(mut state) = extra.internal.try_borrow_mut() {
+    if let Some(cell) = d.state_cell() {
+        if let Ok(mut state) = cell.try_borrow_mut() {
             if state.as_ref().is_some_and(|s| is_traversed(&**s)) {
                 states.extend(state.take());
             }

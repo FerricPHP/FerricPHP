@@ -33,7 +33,7 @@
 //! holder has — the same identity for `===` and recursion guards, and the
 //! same refcount — as php-src's one `zend_object *` per handle does.
 
-use crate::class::Class;
+use crate::class::{cflags, Class};
 use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpObject, Value, ZArray, ZStr};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -102,7 +102,29 @@ pub mod oflags {
     /// The object has an [`super::ObjectExtra`] in the side table
     /// [`super::EXTRAS`] (boxed internal state, lazy-object state).
     pub const EXTRA: u32 = 1 << 14;
+    /// The object's block (a [`super::TailBlock`]) has room after its
+    /// slots for the cell of its boxed internal state
+    /// ([`super::StateCell`]): an instance of a class with
+    /// `cflags::NATIVE_STATE`, as php-src allocates such an object inside
+    /// its `reflection_object` & co. (`zend_object_alloc`).
+    pub const TAIL_ROOM: u32 = 1 << 15;
+    /// The cell in that room is in use (written, and holding the state
+    /// unless it was taken out again): what [`EXTRA`] says of an object
+    /// whose state is in the side table.
+    pub const TAIL_STATE: u32 = 1 << 16;
 }
+
+/// The cell of an object's boxed internal state: in its [`ObjectExtra`],
+/// or in its block's own room ([`oflags::TAIL_ROOM`]).
+pub type StateCell = RefCell<Option<Box<dyn Any>>>;
+
+/// The slots' worth of room a [`StateCell`] takes after an object's slots.
+const TAIL_SLOTS: usize = 2;
+
+const _: () = assert!(
+    std::mem::size_of::<StateCell>() <= TAIL_SLOTS * std::mem::size_of::<Value>()
+        && std::mem::align_of::<StateCell>() <= std::mem::align_of::<Value>()
+);
 
 /// Rarely-used per-object state (lazy-object metadata and boxed `dyn Any`
 /// internal state for non-inline builtin classes), kept in the side table
@@ -111,8 +133,10 @@ pub mod oflags {
 /// `EG(lazy_objects_store)` by handle: no word of every object pays for it.
 #[derive(Debug)]
 pub struct ObjectExtra {
-    /// Internal state for builtin classes (non-inline).
-    pub internal: RefCell<Option<Box<dyn Any>>>,
+    /// Internal state for builtin classes (non-inline), unless the
+    /// object's block has room for it ([`oflags::TAIL_ROOM`]): read it
+    /// through [`ObjectData::state_cell`].
+    pub internal: StateCell,
     /// Lazy-object state (`ReflectionClass::newLazyGhost()` & co).
     pub lazy: RefCell<Option<Box<crate::lazy::LazyInfo>>>,
 }
@@ -298,7 +322,67 @@ impl ObjectData {
     #[inline]
     #[must_use]
     pub fn has_boxed_internal(&self) -> bool {
-        self.extra().is_some_and(|e| e.internal.borrow().is_some())
+        self.state_cell().is_some_and(|c| c.borrow().is_some())
+    }
+
+    /// Whether the object has state beside its properties: boxed internal
+    /// state (now or before it was taken out) or lazy-object state. The
+    /// shortcuts for objects with the standard handlers do not apply.
+    #[inline]
+    #[must_use]
+    pub fn has_side_state(&self) -> bool {
+        self.flags.get() & (oflags::EXTRA | oflags::TAIL_STATE) != 0
+    }
+
+    /// Where the cell of a block with [`oflags::TAIL_ROOM`] is: right
+    /// after its slots.
+    ///
+    /// # Safety
+    /// The block has that room (its slots are inline then).
+    #[inline]
+    unsafe fn tail_cell(&self) -> *mut StateCell {
+        // SAFETY: the room follows the inline slots in the same block,
+        // which the slot pointer reaches (see `Slots::first`).
+        unsafe {
+            self.slots
+                .first
+                .get()
+                .as_ptr()
+                .add(self.slots.len as usize)
+                .cast::<StateCell>()
+        }
+    }
+
+    /// The cell of the object's boxed internal state, if it has one: in
+    /// the block's own room or in its [`ObjectExtra`].
+    #[inline]
+    #[must_use]
+    pub fn state_cell(&self) -> Option<&StateCell> {
+        if self.flags.get() & oflags::TAIL_STATE != 0 {
+            // SAFETY: `TAIL_STATE` is only set on a block with the room,
+            // once the cell is written; it lives as long as the object.
+            return Some(unsafe { &*self.tail_cell() });
+        }
+        self.extra().map(|e| &e.internal)
+    }
+
+    /// [`Self::state_cell`], made on first use.
+    #[inline]
+    fn state_cell_or_init(&self) -> &StateCell {
+        let f = self.flags.get();
+        if f & oflags::TAIL_ROOM == 0 {
+            return &self.extra_or_init().internal;
+        }
+        // SAFETY: the block has the room (`TAIL_ROOM`); the cell is
+        // written before `TAIL_STATE` lets anything read it.
+        unsafe {
+            let cell = self.tail_cell();
+            if f & oflags::TAIL_STATE == 0 {
+                cell.write(RefCell::new(None));
+                self.flags.set(f | oflags::TAIL_STATE);
+            }
+            &*cell
+        }
     }
 
     /// The dynamic property table (`zobj->properties`), read without
@@ -789,6 +873,66 @@ impl<const N: usize> Drop for ObjectBlock<N> {
     }
 }
 
+/// An [`ObjectBlock`] of an instance of a class with
+/// `cflags::NATIVE_STATE` ([`oflags::TAIL_ROOM`]): the slots are always
+/// inline, and the [`TAIL_SLOTS`] of room after them are the cell of the
+/// object's boxed internal state ([`ObjectData::state_cell`]), written on
+/// first use ([`oflags::TAIL_STATE`]). A type of its own, so the free of
+/// every other object knows nothing of that cell.
+#[repr(C)]
+struct TailBlock<const N: usize> {
+    data: ObjectData,
+    /// As [`ObjectBlock`]'s.
+    inline: UnsafeCell<[MaybeUninit<Value>; N]>,
+}
+
+impl<const N: usize> PhpObject for TailBlock<N> {
+    #[inline]
+    fn handle(&self) -> u32 {
+        self.data.handle.get()
+    }
+    fn class_name(&self) -> ZStr {
+        display_name(&self.data.class.name)
+    }
+    #[inline]
+    fn as_any(&self) -> &dyn Any {
+        &self.data
+    }
+    #[inline]
+    fn release_last(&self, this: &Obj) {
+        self.data.release_last(this);
+    }
+}
+
+/// [`ObjectBlock`]'s free, with the state taken out of the block's cell
+/// first.
+impl<const N: usize> Drop for TailBlock<N> {
+    fn drop(&mut self) {
+        let cell = Obj::addr_of_payload::<Self>(self);
+        let len = self.data.slots.len();
+        let flags = self.data.flags.get();
+        let (inline, rest) = self.inline.get_mut().split_at_mut(len);
+        let state = if flags & oflags::TAIL_STATE == 0 {
+            None
+        } else {
+            self.data.flags.set(flags & !oflags::TAIL_STATE);
+            // SAFETY: with `TAIL_STATE` the room after the slots holds the
+            // written cell (`ObjectData::state_cell_or_init`); it is moved
+            // out through this drop's own exclusive reference and not read
+            // again (the flag is cleared).
+            unsafe { rest.as_mut_ptr().cast::<StateCell>().read() }.into_inner()
+        };
+        // SAFETY: as in `ObjectBlock`'s drop.
+        let slots: &mut [Value] =
+            unsafe { std::slice::from_raw_parts_mut(inline.as_mut_ptr().cast::<Value>(), len) };
+        if flags & oflags::GC_BUFFERED != 0 {
+            // As in `free_object`.
+            crate::gc::forget_root(cell, self.data.handle.get());
+        }
+        free_object_with(&mut self.data, slots, flags, false, state);
+    }
+}
+
 /// Static operations table for an inline [`NativeBlock<T>`], stored in
 /// `ObjectData::slots.first` (aligned to 8 bytes, `slots.len == 0`) while
 /// [`oflags::INLINE_NATIVE`] is set.
@@ -1221,13 +1365,12 @@ pub(crate) fn free_object_storage() {
             .map(|mut s| s.iter_mut().map(Value::take_undef).collect())
             .unwrap_or_default();
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
-        let (internal, lazy) = match d.extra() {
-            Some(e) => (
-                e.internal.try_borrow_mut().ok().and_then(|mut t| t.take()),
-                e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()),
-            ),
-            None => (None, None),
-        };
+        let internal = d
+            .state_cell()
+            .and_then(|c| c.try_borrow_mut().ok().and_then(|mut t| t.take()));
+        let lazy = d
+            .extra()
+            .and_then(|e| e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()));
         if d.flags.get() & oflags::INLINE_NATIVE != 0 {
             // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`.
             unsafe {
@@ -1362,7 +1505,21 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
     if bare && flags & oflags::WEAKLY_REF == 0 {
         return free_slots(handle, slots);
     }
-    free_object_with(d, slots, flags, plain);
+    free_object_with(d, slots, flags, plain, None);
+}
+
+/// The boxed internal state and the lazy state of an object being freed:
+/// `tail`, what the cell of its own block held ([`TailBlock`]'s drop took
+/// it out), or what its [`ObjectExtra`] has.
+fn take_side_state(
+    d: &mut ObjectData,
+    tail: Option<Box<dyn Any>>,
+) -> (Option<Box<dyn Any>>, Option<Box<crate::lazy::LazyInfo>>) {
+    let (internal, lazy) = match d.take_extra() {
+        Some(mut e) => (e.internal.get_mut().take(), e.lazy.get_mut().take()),
+        None => (None, None),
+    };
+    (tail.or(internal), lazy)
 }
 
 /// [`free_object`] of an object that holds nothing but its declared
@@ -1398,7 +1555,13 @@ fn anchor_since(seq: u32) -> Option<u32> {
 /// [`free_object`] of an object that holds something (not `plain`) or that
 /// a weak reference or map knows.
 #[inline(never)]
-fn free_object_with(d: &mut ObjectData, slots: &mut [Value], flags: u32, plain: bool) {
+fn free_object_with(
+    d: &mut ObjectData,
+    slots: &mut [Value],
+    flags: u32,
+    plain: bool,
+    tail: Option<Box<dyn Any>>,
+) {
     let handle = d.handle.get();
     let seq = PENDING_SEQ.try_with(Cell::get).unwrap_or(0);
     // `zend_weakrefs_notify`: purge WeakMap entries before the handle can
@@ -1412,13 +1575,12 @@ fn free_object_with(d: &mut ObjectData, slots: &mut [Value], flags: u32, plain: 
             && slots.iter().all(owns_nothing)
         {
             // Only native/lazy state (a `DateTimeZone`, an `IntlTimeZone`, ...).
-            if let Some(mut extra) = d.take_extra() {
-                if let Some(state) = extra.internal.get_mut().take() {
-                    crate::gc::root_native_state(&*state);
-                }
+            let (state, _lazy) = take_side_state(d, tail);
+            if let Some(state) = state {
+                crate::gc::root_native_state(&*state);
             }
         } else {
-            free_contents(d, slots, flags);
+            free_contents(d, slots, flags, tail);
         }
     }
     release_store_slot(handle, anchor_since(seq));
@@ -1431,13 +1593,9 @@ fn free_object_with(d: &mut ObjectData, slots: &mut [Value], flags: u32, plain: 
 /// dynamic table, the native state and the stale copies of a lazy
 /// object's slots, everything taken out before anything is released.
 #[inline(never)]
-fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32) {
+fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32, tail: Option<Box<dyn Any>>) {
     let dynamic = d.dynamic.get_mut().take();
-    let extra_box = d.take_extra();
-    let (internal, _lazy) = match extra_box {
-        Some(mut e) => (e.internal.get_mut().take(), e.lazy.get_mut().take()),
-        None => (None, None),
-    };
+    let (internal, _lazy) = take_side_state(d, tail);
     let stale = if flags & oflags::STALE_PROPS == 0 {
         None
     } else {
@@ -1570,23 +1728,88 @@ pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Value]) -> Obj {
 pub fn new_object_from_defaults_fast(class: Rc<Class>, defaults: &[Value], all_plain: bool) -> Obj {
     // The exact size classes of `create`, each with its own function.
     macro_rules! exact {
-        ($($n:literal)*) => {
+        ($new:ident: $($n:literal)*) => {
             match defaults.len() {
                 $($n => {
                     if let Ok(d) = <&[Value; $n]>::try_from(defaults) {
-                        return if all_plain {
-                            new_defaults_plain::<$n>(class, d)
-                        } else {
-                            new_defaults::<$n>(class, d)
-                        };
+                        return $new::<$n>(class, d);
                     }
                 })*
                 _ => {}
             }
         };
     }
-    exact!(0 1 2 3 4 5 6 7 8);
+    if all_plain {
+        exact!(new_defaults_plain: 0 1 2 3 4 5 6 7 8);
+    } else {
+        // (`Class::sync_defaults_raw` never says `all_plain` of such a
+        // class: the plain `new` does not pay for this test.)
+        if php_runtime::hint::unexpected(class.flags & cflags::NATIVE_STATE != 0) {
+            return new_with_state_room(class, defaults);
+        }
+        exact!(new_defaults: 0 1 2 3 4 5 6 7 8);
+    }
     create(class, Fill::Defaults(defaults))
+}
+
+/// [`new_object_from_defaults`] of a class whose instances carry boxed
+/// internal state (`cflags::NATIVE_STATE`): in a block with room for the
+/// state's cell after the slots ([`oflags::TAIL_ROOM`]), so the state
+/// costs no entry in the side table ([`EXTRAS`]). With more slots than
+/// the size classes here hold, a plain block: the state goes to the table.
+#[inline(never)]
+fn new_with_state_room(class: Rc<Class>, defaults: &[Value]) -> Obj {
+    match defaults.len() + TAIL_SLOTS {
+        2 => new_tail_block::<2>(class, defaults),
+        3 => new_tail_block::<3>(class, defaults),
+        4 => new_tail_block::<4>(class, defaults),
+        5 => new_tail_block::<5>(class, defaults),
+        6 => new_tail_block::<6>(class, defaults),
+        7 => new_tail_block::<7>(class, defaults),
+        8 => new_tail_block::<8>(class, defaults),
+        9..=10 => new_tail_block::<10>(class, defaults),
+        11..=12 => new_tail_block::<12>(class, defaults),
+        13..=16 => new_tail_block::<16>(class, defaults),
+        _ => create(class, Fill::Defaults(defaults)),
+    }
+}
+
+/// [`new_defaults`] in a block of `N` slots' room for fewer slots: the
+/// [`TAIL_SLOTS`] after them are the state cell's
+/// ([`ObjectData::state_cell_or_init`] writes it).
+#[inline(never)]
+fn new_tail_block<const N: usize>(class: Rc<Class>, defaults: &[Value]) -> Obj {
+    let len = defaults.len();
+    assert!(len + TAIL_SLOTS <= N);
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        let handle = s.take_handle();
+        // SAFETY: as in `new_defaults` (`TailBlock` is laid out as
+        // `ObjectBlock`), for the first `len` inline slots (which fit,
+        // asserted above); the room after them stays uninitialized until
+        // the cell is written.
+        let o = unsafe {
+            Obj::new_in_family_with::<TailBlock<N>, ObjectData>(|p| {
+                let block = p.as_ptr();
+                let inline = ptr::addr_of_mut!((*block).inline).cast::<Value>();
+                ptr::copy_nonoverlapping(defaults.as_ptr(), inline, len);
+                for (k, v) in defaults.iter().enumerate() {
+                    if !owns_nothing(v) {
+                        inline.add(k).write(v.clone());
+                    }
+                }
+                ptr::addr_of_mut!((*block).data).write(ObjectData {
+                    handle: Cell::new(handle),
+                    flags: Cell::new(oflags::TAIL_ROOM),
+                    class,
+                    slots: Slots::new(NonNull::new_unchecked(inline), len),
+                    dynamic: RefCell::new(None),
+                });
+            })
+        };
+        s.put(handle, &o);
+        o
+    })
 }
 
 /// Fast path of [`new_defaults`] when every default property is non-refcounted
@@ -2091,7 +2314,7 @@ pub fn clone_dynamic(d: &ObjectData) -> Option<ZArray> {
     if cls.props.is_empty()
         && cls.magic.clone.is_none()
         && cls.hooks.is_none()
-        && d.extra().is_none()
+        && !d.has_side_state()
     {
         return src.clone();
     }
@@ -2315,7 +2538,7 @@ pub(crate) unsafe fn internal_ref_unguarded<T: 'static>(d: &ObjectData) -> Optio
         return None;
     }
     // SAFETY: the caller's.
-    let b = unsafe { d.extra()?.internal.try_borrow_unguarded().ok()? };
+    let b = unsafe { d.state_cell()?.try_borrow_unguarded().ok()? };
     b.as_ref().and_then(|x| x.downcast_ref::<T>())
 }
 
@@ -2335,7 +2558,7 @@ pub fn internal_ref<T: 'static, R>(o: &Obj, f: impl FnOnce(&T) -> R) -> Option<R
         }
         return None;
     }
-    let b = d.extra()?.internal.try_borrow().ok()?;
+    let b = d.state_cell()?.try_borrow().ok()?;
     b.as_ref().and_then(|x| x.downcast_ref::<T>()).map(f)
 }
 
@@ -2393,7 +2616,7 @@ pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R
         }
         return None;
     }
-    let mut b = d.extra()?.internal.borrow_mut();
+    let mut b = d.state_cell()?.borrow_mut();
     b.as_mut().and_then(|x| x.downcast_mut::<T>()).map(f)
 }
 
@@ -2409,7 +2632,7 @@ pub fn set_internal<T: 'static>(o: &Obj, v: T) {
             return;
         }
     }
-    *d.extra_or_init().internal.borrow_mut() = Some(Box::new(v));
+    *d.state_cell_or_init().borrow_mut() = Some(Box::new(v));
 }
 
 /// Whether the object has internal state of type `T`.
@@ -2420,8 +2643,8 @@ pub fn has_internal<T: 'static>(o: &Obj) -> bool {
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
         return ops.type_id == TypeId::of::<T>() && unsafe { (ops.has_state)(d) };
     }
-    d.extra()
-        .is_some_and(|e| e.internal.borrow().as_ref().is_some_and(|x| x.is::<T>()))
+    d.state_cell()
+        .is_some_and(|c| c.borrow().as_ref().is_some_and(|x| x.is::<T>()))
 }
 
 /// A class name as PHP prints it with `%s` (anonymous class names are cut
@@ -2848,6 +3071,91 @@ mod tests {
             drop(copy);
             assert_eq!(shared.refcount(), 1);
         }
+        drop(vm);
+    }
+
+    /// An instance of a class with `cflags::NATIVE_STATE` keeps its boxed
+    /// state in its own block, with no entry in the side table, for every
+    /// number of slots a size class with the room holds; with more slots,
+    /// and for any other class, the state goes to the side table. Either
+    /// way it is read back, replaced, and dropped with the object, and the
+    /// slots beside it keep their values.
+    #[test]
+    fn boxed_state_lives_in_the_block_of_a_class_with_native_state() {
+        let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
+        let marked = vm.find_class(b"ReflectionClass").expect("ReflectionClass");
+        assert_ne!(marked.flags & cflags::NATIVE_STATE, 0);
+        let plain = vm.find_class(b"stdClass").expect("stdClass");
+        assert_eq!(plain.flags & cflags::NATIVE_STATE, 0);
+        let shared = php_runtime::ZArray::from_values([Value::Int(1)]);
+        for n in [0usize, 1, 2, 6, 7, 8, 9, 14, 15, 40, 70] {
+            let defaults: Vec<Value> = (0..n)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        Value::Int(i64::try_from(i).unwrap_or(0))
+                    } else {
+                        Value::Array(shared.clone())
+                    }
+                })
+                .collect();
+            let held = n / 2;
+            for (cls, in_block) in [(&marked, n + TAIL_SLOTS <= 16), (&plain, false)] {
+                let o = new_object_from_defaults(cls.clone(), &defaults);
+                let d = data(&o);
+                assert_eq!(d.slots.len(), n);
+                assert_eq!(d.flags.get() & oflags::TAIL_ROOM != 0, in_block, "{n}");
+                assert!(!d.has_side_state());
+                assert!(!d.has_boxed_internal());
+                assert!(!has_internal::<Rc<()>>(&o));
+                assert!(internal_ref::<Rc<()>, _>(&o, |_| ()).is_none());
+                let first = Rc::new(());
+                set_internal(&o, Rc::clone(&first));
+                assert_eq!(Rc::strong_count(&first), 2);
+                assert!(d.has_side_state());
+                assert_eq!(d.flags.get() & oflags::TAIL_STATE != 0, in_block, "{n}");
+                assert_eq!(d.flags.get() & oflags::EXTRA == 0, in_block, "{n}");
+                assert!(d.has_boxed_internal());
+                assert!(has_internal::<Rc<()>>(&o));
+                assert!(!has_internal::<u8>(&o));
+                assert!(internal_ref::<u8, _>(&o, |_| ()).is_none());
+                assert_eq!(internal_ref::<Rc<()>, _>(&o, Rc::strong_count), Some(2));
+                // Replaced: the state before is dropped.
+                let second = Rc::new(());
+                set_internal(&o, Rc::clone(&second));
+                assert_eq!(Rc::strong_count(&first), 1);
+                assert_eq!(internal::<Rc<()>, _>(&o, |t| Rc::strong_count(t)), Some(2));
+                // The slots beside the state.
+                assert_eq!(shared.refcount() as usize, 1 + 2 * held);
+                for (i, s) in d.slots.borrow().iter().enumerate() {
+                    if i % 2 == 0 {
+                        assert_eq!(s.as_int(), Some(i64::try_from(i).unwrap_or(0)));
+                    } else {
+                        assert!(s.ty_in(php_runtime::tymask::ARRAY));
+                    }
+                }
+                if n > 0 {
+                    d.slots.borrow_mut()[n - 1] = Value::Int(-7);
+                    assert_eq!(internal_ref::<Rc<()>, _>(&o, Rc::strong_count), Some(2));
+                }
+                drop(o);
+                assert_eq!(Rc::strong_count(&second), 1);
+                assert_eq!(shared.refcount() as usize, 1 + held);
+            }
+            drop(defaults);
+            assert_eq!(shared.refcount(), 1);
+        }
+        // The first instance of the class (its defaults not evaluated
+        // yet) has the room as well.
+        let mut vm = vm;
+        let Ok(first) = vm.instantiate_unchecked(&marked) else {
+            panic!("no instance");
+        };
+        assert_ne!(data(&first).flags.get() & oflags::TAIL_ROOM, 0);
+        let Ok(next) = vm.instantiate_unchecked(&marked) else {
+            panic!("no instance");
+        };
+        assert_ne!(data(&next).flags.get() & oflags::TAIL_ROOM, 0);
+        drop((first, next));
         drop(vm);
     }
 

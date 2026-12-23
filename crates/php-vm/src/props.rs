@@ -2886,7 +2886,13 @@ impl Vm {
             object::new_object_from_defaults_fast(cls.clone(), d, all_plain)
         } else {
             let slots = self.class_defaults(cls)?;
-            object::new_object(cls.clone(), slots)
+            if cls.flags & cflags::NATIVE_STATE != 0 {
+                // In a block with room for its native state, as every
+                // later instance is.
+                object::new_object_from_defaults(cls.clone(), &slots)
+            } else {
+                object::new_object(cls.clone(), slots)
+            }
         };
         if cls.internal == InternalKind::Throwable {
             self.init_throwable(&o)?;
@@ -3010,7 +3016,7 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        if d.class.hooks.is_none() && d.extra().is_none() {
+        if d.class.hooks.is_none() && !d.has_side_state() {
             return object::shared_property_table(d, true);
         }
         let arr = match d.dynamic.borrow().as_ref() {
@@ -3040,7 +3046,7 @@ impl Vm {
         let d = object::data(o);
         if d.class.props.is_empty()
             || d.class.hooks.is_some()
-            || d.extra().is_some()
+            || d.has_side_state()
             || !d.not_lazy()
             || d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) != 0
         {
@@ -3108,7 +3114,7 @@ impl Vm {
         let d = object::data(o);
         if d.class.props.is_empty()
             && d.class.hooks.is_none()
-            && d.extra().is_none()
+            && !d.has_side_state()
             && d.not_lazy()
             && d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) == 0
         {

@@ -684,7 +684,7 @@ pub(crate) fn register(vm: &mut Vm) {
     let cls = ClassBuilder::new("ReflectionParameter")
         .implements(vm, &["Reflector"])
         .hooks(super::constant::hooks())
-        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE)
+        .flags(cflags::NOT_SERIALIZABLE | cflags::NO_CLONE | cflags::NATIVE_STATE)
         .prop("name", RO, Some("string"), None)
         .method("__clone(): void", PRIV, clone_error)
         .method(

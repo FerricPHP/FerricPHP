@@ -637,7 +637,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // object's own table, shared (`zend_proptable_to_symtable`), built
     // empty when it has none; converted below when a name is numeric.
     let cls = object::class_of(&o);
-    if cls.props.is_empty() && cls.hooks.is_none() && object::data(&o).extra().is_none() {
+    if cls.props.is_empty() && cls.hooks.is_none() && !object::data(&o).has_side_state() {
         crate::lazy::mark_props_built(object::data(&o));
         if let Some(t) = object::shared_property_table(object::data(&o), true) {
             return Ok(Value::Array(t));

@@ -64,6 +64,11 @@ pub mod cflags {
     /// needs to probe an ancestor scope's map for hidden parent-private
     /// properties.
     pub const HAS_ANCESTOR_PRIVATE: u32 = 1 << 16;
+    /// Instances carry boxed internal state (`object::set_internal`): an
+    /// internal class that says so, and every class extending it (as
+    /// `create_object` is inherited). Their blocks have room for the
+    /// state's cell (`oflags::TAIL_ROOM`).
+    pub const NATIVE_STATE: u32 = 1 << 17;
 }
 
 /// An attribute applied to a declaration (for Reflection).
@@ -667,7 +672,10 @@ impl Class {
             } else {
                 v.as_ptr()
             };
-            let all_plain = v.iter().all(|x| !x.is_refcounted());
+            // (Never of a class with `NATIVE_STATE`: see
+            // `object::new_object_from_defaults_fast`.)
+            let all_plain =
+                self.flags & cflags::NATIVE_STATE == 0 && v.iter().all(|x| !x.is_refcounted());
             self.defaults_raw.set((ptr, v.len(), all_plain));
         } else {
             self.defaults_raw.set((std::ptr::null(), 0, false));

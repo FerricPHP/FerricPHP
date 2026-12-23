@@ -3888,6 +3888,7 @@ fn build_class(
         {
             cflag |= cflags::HAS_ANCESTOR_PRIVATE;
         }
+        cflag |= p.flags & cflags::NATIVE_STATE;
     }
     let magic = build_magic(&methods);
     let internal = if parent
