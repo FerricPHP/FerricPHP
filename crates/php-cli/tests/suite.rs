@@ -97,7 +97,6 @@ mod php_cli_tests {
     mod native_method_calls;
     mod new_dynamic;
     mod ns_calls;
-    mod static_prop_sites;
     mod object_numbers_after_destructors;
     mod objects_freed;
     mod oom_builtin_trace;
@@ -125,6 +124,8 @@ mod php_cli_tests {
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;
+    mod static_builtin_sites;
+    mod static_prop_sites;
     mod static_property_writes;
     mod static_props;
     mod std_stream_descriptors;

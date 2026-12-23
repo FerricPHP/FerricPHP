@@ -5398,7 +5398,14 @@ pub(crate) fn forget_unallocated<T>(v: Vec<T>) {
     }
 }
 
-fn forwarded_called(cur: Option<Rc<Class>>, cls: &Rc<Class>, forward: bool) -> Rc<Class> {
+/// The called scope of a static call through `cls`: the caller's (`cur`)
+/// for `self::` and `parent::` (`forward`) when it is a subclass of `cls`,
+/// else `cls`.
+pub(crate) fn forwarded_called(
+    cur: Option<Rc<Class>>,
+    cls: &Rc<Class>,
+    forward: bool,
+) -> Rc<Class> {
     if forward {
         cur.filter(|c| c.is_subclass_of(cls))
             .unwrap_or_else(|| cls.clone())
