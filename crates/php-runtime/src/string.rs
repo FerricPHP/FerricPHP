@@ -1571,7 +1571,12 @@ impl ZStr {
     /// The bytes as text, invalid UTF-8 replaced.
     #[must_use]
     pub fn to_string_lossy(&self) -> String {
-        String::from_utf8_lossy(self.as_bytes()).into_owned()
+        // Valid as a rule: checked whole (`from_utf8_lossy` takes the
+        // text apart character by character).
+        match self.to_str() {
+            Some(s) => s.to_owned(),
+            None => String::from_utf8_lossy(self.as_bytes()).into_owned(),
+        }
     }
 
     /// The bytes, copied out.

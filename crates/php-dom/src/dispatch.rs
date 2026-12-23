@@ -1427,7 +1427,10 @@ fn call_document(
 
 fn class_arg(a: &Args<'_>, i: usize) -> DomResult<String> {
     match a.get(i) {
-        Some(DomValue::Str(s)) => Ok(String::from_utf8_lossy(s).into_owned()),
+        Some(DomValue::Str(s)) => Ok(match std::str::from_utf8(s) {
+            Ok(s) => s.to_owned(),
+            Err(_) => String::from_utf8_lossy(s).into_owned(),
+        }),
         _ => Err(a.type_err(i, "string")),
     }
 }
