@@ -77,8 +77,9 @@ fn static_variables_of_evaluated_code() {
 class V { public $n = 1; }
 for ($i = 0; $i < 2; $i++) { eval('static $s = new V, $t = 4; $s->n++; $t++; echo $s->n, $t, " ";'); }
 function g() { eval('static $u = new V; $u->n += 2; echo $u->n, " ";'); } g(); g();
+function h() { function k() { eval(' static $k = array(10, 11, 12); echo $k[2], " ";'); } } h(); k(); k();
 try { eval('static $d = new V(...[1], nope: strlen());'); } catch (Error $e) { echo get_class($e); }"#;
-    assert_eq!(run(code), "25 25 3 3 ArgumentCountError");
+    assert_eq!(run(code), "25 25 3 3 12 12 ArgumentCountError");
 }
 
 /// A string offset of an array element or a property, the container freed,

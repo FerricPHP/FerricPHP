@@ -3306,7 +3306,7 @@ impl Vm {
                         let code = &unit.main.code;
                         if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
                             self.zend_include_ctx = None;
-                            self.zend_include_code = Some(code.clone());
+                            self.zend_include_code = Some((code.clone(), unit.clone()));
                         } else {
                             let name = Some(include_name(kind));
                             self.push_include_frame(&unit, FrameKind::Include, dst, name);
@@ -3708,7 +3708,7 @@ impl Vm {
             // On C's ops already: it runs in a frame of theirs
             // (`Vm::zend_include_in_function`), none is made here.
             if code.zend.get().is_some() {
-                self.zend_include_code = Some(code);
+                self.zend_include_code = Some((code, unit.clone()));
                 return;
             }
             let mut f = Frame::new(code, kind);
@@ -3875,8 +3875,9 @@ impl Vm {
                     self.zend_include_src = None;
                     return Ok(None);
                 }
-                // (The code, which holds the op array, kept while it runs.)
-                if let Some(code) = self.zend_include_code.take() {
+                // (The code, which holds the op array, kept while it runs, and
+                // its unit, as below.)
+                if let Some((code, _unit)) = self.zend_include_code.take() {
                     self.zend_include_src = None;
                     self.zend_include_parse = None;
                     if let Some(oa) = code.zend.get() {
