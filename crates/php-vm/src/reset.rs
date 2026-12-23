@@ -433,7 +433,12 @@ impl Vm {
             self.const_names.remove(&name);
         }
         self.const_deprecation_guard.clear();
-        self.ct_constants = None;
+        // The constants the compiler substitutes are listed again by the
+        // next request (no count of them is this one's); the table stays
+        // to be compared with (`Vm::ct_constants`).
+        if let Some((key, _)) = &mut self.ct_constants {
+            *key = (usize::MAX, usize::MAX);
+        }
         *self.const_deprecation_filter.borrow_mut() = (0, Vec::new());
 
         // 4. Superglobals: fresh symbol table.
@@ -617,6 +622,56 @@ echo g(), "\n";
         sink.0.borrow_mut().clear();
         vm.run_script(b"<?php class foo {} echo get_class(new foo);", "req2.php");
         assert_eq!(sink.0.borrow().as_slice(), b"foo");
+    }
+
+    /// The constants the compiler substitutes are listed again by each
+    /// request, and the table stays the one it was while nothing in it
+    /// changed: its fingerprint (a sort and a hash of some 2 700 names,
+    /// asked for by every request that stores or loads a cached script)
+    /// is then the one already taken. A table that did change is not the
+    /// kept one: code compiled after it has the new value.
+    #[test]
+    fn request_reset_keeps_an_unchanged_table_of_substituted_constants() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let first = vm.ct_constants();
+        let fingerprint = vm.compile_fingerprint();
+        assert!(fingerprint.is_some());
+        // A user constant is not in the table and leaves with its request.
+        vm.run_script(b"<?php define('MINE', 1); const OTHER = 'x';", "req1.php");
+        vm.request_reset();
+        let second = vm.ct_constants();
+        assert!(
+            first.shares_table(&second),
+            "an equal table was listed anew"
+        );
+        assert_eq!(vm.compile_fingerprint(), fingerprint);
+
+        // One more internal constant: another table and fingerprint.
+        vm.request_reset();
+        vm.constants
+            .insert(ZStr::from("BUZZS_CT_TEST"), php_runtime::Value::from(7_i64));
+        let third = vm.ct_constants();
+        assert!(!first.shares_table(&third), "a stale table was kept");
+        let with_one_more = vm.compile_fingerprint();
+        assert_ne!(with_one_more, fingerprint);
+        sink.0.borrow_mut().clear();
+        vm.run_script(b"<?php echo BUZZS_CT_TEST;", "req3.php");
+        assert_eq!(sink.0.borrow().as_slice(), b"7");
+
+        // The same names, one with another value.
+        vm.request_reset();
+        vm.constants
+            .insert(ZStr::from("BUZZS_CT_TEST"), php_runtime::Value::from(8_i64));
+        assert_ne!(vm.compile_fingerprint(), with_one_more);
+        sink.0.borrow_mut().clear();
+        vm.run_script(b"<?php echo BUZZS_CT_TEST;", "req4.php");
+        assert_eq!(sink.0.borrow().as_slice(), b"8");
+
+        // Back to the first request's constants: its fingerprint again.
+        vm.request_reset();
+        vm.constants.remove(&ZStr::from("BUZZS_CT_TEST"));
+        assert_eq!(vm.compile_fingerprint(), fingerprint);
     }
 
     /// `f(...)` of the next request's `func` is not the closure the cache

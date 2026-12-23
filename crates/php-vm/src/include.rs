@@ -557,8 +557,8 @@ impl Vm {
     /// The constants the compiler may substitute (`zend_try_ct_eval_const`,
     /// `can_ct_eval_const` in `Zend/zend_compile.c`): the internal (not
     /// user-defined) constants with a scalar value that are not deprecated.
-    /// Built once and rebuilt only when internal or deprecated constants
-    /// are added or removed.
+    /// Built once per request and rebuilt only when internal or deprecated
+    /// constants are added or removed.
     pub(crate) fn ct_constants(&mut self) -> CtConstants {
         let key = (
             self.constants
@@ -582,7 +582,15 @@ impl Vm {
         for name in self.deprecated_constants.keys() {
             table.remove(name);
         }
-        let c = CtConstants::new(table);
+        // A request nearly always lists what the last one did
+        // (`Vm::request_reset` only marks the table as to be listed
+        // again): then the table stays the one it was, and with it the
+        // fingerprint taken of it, a sort and a hash of all its names that
+        // every request storing or loading a cached script asks for.
+        let c = match self.ct_constants.take() {
+            Some((_, last)) if last.holds(&table) => last,
+            _ => CtConstants::new(table),
+        };
         self.ct_constants = Some((key, c.clone()));
         c
     }
