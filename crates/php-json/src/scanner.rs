@@ -446,6 +446,8 @@ impl<'a> Scanner<'a> {
         // Fast path: pure ASCII unescaped string (`0x20..=0x7F`, no `"` or `\`).
         while p + 8 <= len {
             // SAFETY: `p + 8 <= len`, unaligned load from input slice.
+            // (`first_chunk::<8>()` of the rest instead checks twice a word:
+            // `json_decode()` took 3 to 4% more instructions.)
             let w =
                 u64::from_ne_bytes(unsafe { s.as_ptr().add(p).cast::<[u8; 8]>().read_unaligned() });
             let hi = w & 0x8080_8080_8080_8080;

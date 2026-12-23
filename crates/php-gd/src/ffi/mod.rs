@@ -156,15 +156,13 @@ impl Image {
     /// `gdImageCreate`.
     pub fn new_palette(sx: i32, sy: i32) -> Option<Image> {
         errors::install();
-        // SAFETY: plain constructor; libgd validates the sizes.
-        wrap(unsafe { sys::gdImageCreate(sx, sy) })
+        wrap(sys::gdImageCreate(sx, sy))
     }
 
     /// `gdImageCreateTrueColor`.
     pub fn new_truecolor(sx: i32, sy: i32) -> Option<Image> {
         errors::install();
-        // SAFETY: plain constructor; libgd validates the sizes.
-        wrap(unsafe { sys::gdImageCreateTrueColor(sx, sy) })
+        wrap(sys::gdImageCreateTrueColor(sx, sy))
     }
 
     /// Decodes an image held in memory. `None` when libgd fails (its
@@ -1065,15 +1063,12 @@ impl std::fmt::Debug for Font {
 impl Font {
     /// `php_find_gd_font()` for an integer: 1..=5, clamped to tiny/giant.
     pub fn builtin(n: i64) -> Font {
-        // SAFETY: the getters return pointers to libgd's static fonts.
-        let p = unsafe {
-            match n {
-                i64::MIN..=1 => sys::gdFontGetTiny(),
-                2 => sys::gdFontGetSmall(),
-                3 => sys::gdFontGetMediumBold(),
-                4 => sys::gdFontGetLarge(),
-                _ => sys::gdFontGetGiant(),
-            }
+        let p = match n {
+            i64::MIN..=1 => sys::gdFontGetTiny(),
+            2 => sys::gdFontGetSmall(),
+            3 => sys::gdFontGetMediumBold(),
+            4 => sys::gdFontGetLarge(),
+            _ => sys::gdFontGetGiant(),
         };
         match NonNull::new(p) {
             Some(raw) => Font { raw, owned: None },

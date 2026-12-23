@@ -152,14 +152,12 @@ pub fn library_version() -> String {
 
 /// `SODIUM_LIBRARY_MAJOR_VERSION` (10 for 1.0.18).
 pub fn library_major_version() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { ffi::sodium_library_version_major() })
+    i64::from(ffi::sodium_library_version_major())
 }
 
 /// `SODIUM_LIBRARY_MINOR_VERSION` (3 for 1.0.18).
 pub fn library_minor_version() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { ffi::sodium_library_version_minor() })
+    i64::from(ffi::sodium_library_version_minor())
 }
 
 #[cfg(test)]
@@ -180,10 +178,7 @@ mod tests {
 
     #[test]
     fn match_the_library() {
-        // SAFETY: plain size queries.
-        unsafe {
-            assert_eq!(ffi::crypto_generichash_statebytes(), 384);
-            assert_eq!(ffi::crypto_secretstream_xchacha20poly1305_statebytes(), 52);
-        }
+        assert_eq!(ffi::crypto_generichash_statebytes(), 384);
+        assert_eq!(ffi::crypto_secretstream_xchacha20poly1305_statebytes(), 52);
     }
 }

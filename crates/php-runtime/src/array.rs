@@ -735,8 +735,16 @@ fn hash_layout(cap: u32) -> Layout {
 /// chain heads.
 #[inline(always)]
 const fn no_data() -> NonNull<u8> {
-    // SAFETY: one past the end of a static.
-    unsafe { NonNull::new_unchecked((&raw const EMPTY_HEADS).cast::<u8>().add(8).cast_mut()) }
+    // One past the end of the static.
+    const {
+        NonNull::new(
+            (&raw const EMPTY_HEADS)
+                .cast::<u8>()
+                .wrapping_add(8)
+                .cast_mut(),
+        )
+        .unwrap()
+    }
 }
 
 /// `zend_array_dup_value` for the 16 bytes at `p`, copied from a table
@@ -1909,12 +1917,14 @@ impl HashTable {
             if (k as u64) < u64::from(used) {
                 // SAFETY: slot `k` is below `used`.
                 let slot = unsafe { self.slots().add(k as usize) };
+                // SAFETY: as above; every slot below `used` is initialised.
                 if unsafe { (*slot).is_def() } {
                     return slot;
                 }
             } else if k as u64 == u64::from(used) && used < self.cap {
                 // SAFETY: slot `used` is inside the block and holds nothing.
                 let slot = unsafe { self.slots().add(used as usize) };
+                // SAFETY: as above.
                 unsafe { slot.write(Value::Null) };
                 self.used = used + 1;
                 self.count += 1;
@@ -3046,6 +3056,7 @@ impl HashTable {
     pub fn add_int_if_absent(&mut self, k: i64, value: &Value) {
         if self.is_packed() {
             if (k as u64) < u64::from(self.used)
+                // SAFETY: slot `k` is below `used`.
                 && unsafe { !(*self.slots().add(k as usize)).is_undef() }
             {
                 return;
@@ -3149,6 +3160,8 @@ impl HashTable {
     /// `b` is a live bucket in this hash-mode table at hash `h`.
     #[inline]
     unsafe fn unlink_and_take(&mut self, b: *mut Bucket, h: u64) -> Value {
+        // SAFETY: the caller's; a live bucket is on the chain of its hash, so
+        // the walk from the head meets `b` before the chain ends.
         unsafe {
             let i = b.offset_from(self.bucket(0)) as u32;
             let head = self.head(h as u32);
@@ -3260,9 +3273,9 @@ impl HashTable {
     pub fn values(&self) -> Values<'_> {
         let step = if self.is_packed() { 16 } else { 32 };
         let cur = self.data.as_ptr().cast_const();
-        // SAFETY: one past the last element stored.
         Values {
             cur,
+            // SAFETY: one past the last element stored, inside the block.
             end: unsafe { cur.add(self.used as usize * step) },
             step,
             life: PhantomData,
@@ -3731,6 +3744,7 @@ impl HashTable {
                 let ba = &*buckets.add(*a as usize);
                 (&ba.key, ba.val.as_opt().unwrap_unchecked())
             };
+            // SAFETY: as for `a`.
             let (kb, vb) = unsafe {
                 let bb = &*buckets.add(*b as usize);
                 (&bb.key, bb.val.as_opt().unwrap_unchecked())
@@ -3828,6 +3842,7 @@ impl HashTable {
                 Some(Kind::Int(v)) => *v,
                 _ => return false,
             };
+            // SAFETY: as above, `n` being at least 2.
             let v1 = match unsafe { &*self.value_at(1) }.as_opt().map(Value::kind) {
                 Some(Kind::Int(v)) => *v,
                 _ => return false,
@@ -3850,6 +3865,7 @@ impl HashTable {
                 }
                 return true;
             }
+            // SAFETY: as above, `n` being 3.
             let v2 = match unsafe { &*self.value_at(2) }.as_opt().map(Value::kind) {
                 Some(Kind::Int(v)) => *v,
                 _ => return false,
@@ -3884,8 +3900,8 @@ impl HashTable {
         }
         // A first value that is no integer settles it before the buffer
         // is set up.
-        // SAFETY: 0 is below `used` (at least 4) of a table without holes.
         if !matches!(
+            // SAFETY: 0 is below `used` (at least 4) of a table without holes.
             unsafe { &*self.value_at(0) }.as_opt().map(Value::kind),
             Some(Kind::Int(_))
         ) {
@@ -4040,6 +4056,7 @@ impl HashTable {
                 Some(Kind::Str(s)) => s.as_bytes(),
                 _ => return false,
             };
+            // SAFETY: as above, `n` being at least 2.
             let b1 = match unsafe { &*self.value_at(1) }.as_opt().map(Value::kind) {
                 Some(Kind::Str(s)) => s.as_bytes(),
                 _ => return false,
@@ -4062,6 +4079,7 @@ impl HashTable {
                 }
                 return true;
             }
+            // SAFETY: as above, `n` being 3.
             let b2 = match unsafe { &*self.value_at(2) }.as_opt().map(Value::kind) {
                 Some(Kind::Str(s)) => s.as_bytes(),
                 _ => return false,
@@ -4090,6 +4108,7 @@ impl HashTable {
         }
         // Check first value before setting up buffer.
         if !matches!(
+            // SAFETY: 0 is below `used` (at least 4) of a hole-free table.
             unsafe { &*self.value_at(0) }.as_opt().map(Value::kind),
             Some(Kind::Str(_))
         ) {
@@ -4120,10 +4139,12 @@ impl HashTable {
             }
             &mut heap_pairs
         };
-        // SAFETY: `self` is not mutated until after sorting finishes, so all
-        // inline and heap `ZStr` byte pointers stay valid during comparison.
         pairs.sort_unstable_by(|a, b| {
+            // SAFETY: `self` is not mutated until after sorting finishes, so
+            // all inline and heap `ZStr` byte pointers stay valid during
+            // comparison.
             let sa = unsafe { std::slice::from_raw_parts(a.0, a.1) };
+            // SAFETY: as above.
             let sb = unsafe { std::slice::from_raw_parts(b.0, b.1) };
             cmp(sa, sb).then(a.2.cmp(&b.2))
         });
@@ -4133,6 +4154,7 @@ impl HashTable {
             for (dst, &(_, _, pos)) in stack_idx[..n].iter_mut().zip(pairs.iter()) {
                 dst.write(pos);
             }
+            // SAFETY: all `n` slots initialized above.
             unsafe { std::slice::from_raw_parts_mut(stack_idx.as_mut_ptr().cast(), n) }
         } else {
             heap_idx = pairs.iter().map(|&(_, _, pos)| pos).collect();
@@ -4163,8 +4185,8 @@ impl HashTable {
         }
         // Fast path for 2-element associative arrays (no index buffer or sort).
         if n == 2 {
-            // SAFETY: hash table without holes, `used == 2`.
             let (b0, b1) = (self.bucket(0), self.bucket(1));
+            // SAFETY: hash table without holes, `used == 2`.
             let (s0, s1) = unsafe {
                 let (KeyRef::Str(s0), KeyRef::Str(s1)) = ((*b0).key.kind(), (*b1).key.kind())
                 else {
@@ -4233,6 +4255,7 @@ impl HashTable {
             // SAFETY: all key `ZStr`s remain alive and immovable in `self`
             // until `permute_buckets` runs below.
             let sa = unsafe { std::slice::from_raw_parts(a.0, a.1) };
+            // SAFETY: as above.
             let sb = unsafe { std::slice::from_raw_parts(b.0, b.1) };
             if reverse {
                 sb.cmp(sa)
@@ -4300,6 +4323,7 @@ impl HashTable {
         }
         // The chains linked the old positions: empty the heads and link
         // every bucket at its new one.
+        // SAFETY: a hash-mode table: `0..cap` are its heads.
         unsafe {
             for h in 0..self.cap {
                 *self.head(h) = INVALID;
@@ -5172,6 +5196,8 @@ impl HashTable {
             #[inline(always)]
             unsafe fn write_raw_zval(dst: *mut Value, payload: u64, type_info: u32) {
                 let words = dst.cast::<u64>();
+                // SAFETY: the callers pass a slot of `t`, room for the two words of a
+                // value.
                 unsafe {
                     words.write(payload);
                     words.add(1).write(u64::from(type_info));
@@ -5371,6 +5397,7 @@ impl HashTable {
             while p < used {
                 // SAFETY: `p < used <= cap`.
                 let v = unsafe { slots.add(p as usize) };
+                // SAFETY: as above; every slot below `used` is initialised.
                 if unsafe { !(*v).is_undef() } {
                     *pos = p + 1;
                     let key = if want_key {
@@ -5388,6 +5415,7 @@ impl HashTable {
         while p < used {
             // SAFETY: `p < used <= cap`.
             let b = unsafe { buckets.add(p as usize) };
+            // SAFETY: as above; every bucket below `used` is initialised.
             if unsafe { !(*b).val.is_undef() } {
                 *pos = p + 1;
                 let key = if want_key {
@@ -5431,6 +5459,7 @@ impl HashTable {
             while p < used {
                 // SAFETY: `p < used <= cap`.
                 let v = unsafe { slots.add(p as usize) };
+                // SAFETY: as above; every slot below `used` is initialised.
                 if unsafe { !(*v).is_undef() } {
                     *pos = p + 1;
                     if WANT_KEY {
@@ -5454,6 +5483,7 @@ impl HashTable {
         while p < used {
             // SAFETY: `p < used <= cap`.
             let b = unsafe { buckets.add(p as usize) };
+            // SAFETY: as above; every bucket below `used` is initialised.
             if unsafe { !(*b).val.is_undef() } {
                 *pos = p + 1;
                 if WANT_KEY {
@@ -6174,6 +6204,8 @@ impl HashTable {
         if new_used > self.cap {
             // Clear the already-moved/taken removed slots first so resize
             // copies only valid values if anything inspects `0..used`.
+            // SAFETY: the range is below `used`; its values were moved out or
+            // taken above, so nothing is overwritten that needs a drop.
             unsafe {
                 let base = self.slots();
                 for i in offset..offset + length {
@@ -7131,8 +7163,7 @@ impl ZArray {
     #[inline(always)]
     #[must_use]
     pub const fn new() -> ZArray {
-        // SAFETY: not null.
-        ZArray(unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(EMPTY_HANDLE)) })
+        ZArray(const { NonNull::new(ptr::without_provenance_mut(EMPTY_HANDLE)).unwrap() })
     }
 
     #[inline(always)]
@@ -7412,9 +7443,8 @@ impl ZArray {
             gc: Cell::new(0),
             table: out,
         });
-        let raw = Box::leak(b) as *mut ArrBox;
-        // SAFETY: `raw` is 8-byte aligned and non-null, so `addr | IMMUTABLE_TAG` is non-null.
-        let tagged = unsafe { NonNull::new_unchecked(raw.map_addr(|a| a | IMMUTABLE_TAG)) };
+        // (8-byte aligned, so the tag's bit is free.)
+        let tagged = NonNull::from(Box::leak(b)).map_addr(|a| a | IMMUTABLE_TAG);
         Some(ZArray(tagged))
     }
 
@@ -9529,6 +9559,7 @@ mod tests {
         // SAFETY: the boxes are freed; the table's entries were indirects,
         // which the table never releases.
         drop(unsafe { Box::from_raw(a) });
+        // SAFETY: as above.
         drop(unsafe { Box::from_raw(b) });
     }
 
@@ -9549,6 +9580,7 @@ mod tests {
         // A plain element is replaced where it stands; the written slot
         // is the bucket's value, and the old one abandoned, not released.
         let w = t.update_ind(ZStr::from("p"), Value::Int(9)).expect("p");
+        // SAFETY: the slot `update_ind` just wrote, in the live table.
         assert_eq!(unsafe { (*w).as_int() }, Some(9));
         assert_eq!(t.find_ind(&ZStr::from("p")), Some(w));
         // An absent key is appended with the plain value, not an indirect.
@@ -9588,6 +9620,7 @@ mod tests {
         assert_eq!(t.count, count - 1_u32);
         // SAFETY: the boxes are freed.
         drop(unsafe { Box::from_raw(a) });
+        // SAFETY: as above.
         drop(unsafe { Box::from_raw(p) });
     }
 
@@ -9608,8 +9641,8 @@ mod tests {
             // SAFETY: the slot is live.
             assert_eq!(unsafe { (*w).as_int() }, Some(i as i64));
         }
-        // SAFETY: the boxes are freed.
         for p in targets {
+            // SAFETY: made by `slot` (a leaked box), released once.
             drop(unsafe { Box::from_raw(p) });
         }
     }

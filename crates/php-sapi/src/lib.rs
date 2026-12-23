@@ -9,6 +9,8 @@
 //! the VM keeps it, and extensions read it instead of asking a particular
 //! SAPI.
 
+#![forbid(unsafe_code)]
+
 /// `sapi_request_info`: the request as the SAPI describes it. Strings are
 /// raw bytes; `None` is php-src's `NULL`. Fields a SAPI does not know stay
 /// at their default, as php-src leaves them zeroed.

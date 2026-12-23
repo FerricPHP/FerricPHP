@@ -159,9 +159,11 @@ unsafe fn read_cstr_table(mut ptr: *const *const c_char) -> Vec<String> {
         if entry.is_null() {
             break;
         }
+        // SAFETY: a static C string, as above.
         if let Some(s) = unsafe { ffi::cstr_to_string(entry) } {
             out.push(s);
         }
+        // SAFETY: not past the NULL that ends the array: `entry` is not it.
         ptr = unsafe { ptr.add(1) };
     }
     out
@@ -375,8 +377,7 @@ pub fn for_language_tag(tag: &str) -> Result<(String, i32), UErrorCode> {
 
 /// `uloc_countAvailable()` / `uloc_getAvailable()`.
 pub fn available() -> Vec<String> {
-    // SAFETY: no preconditions.
-    let n = unsafe { ffi::uloc_countAvailable() };
+    let n = ffi::uloc_countAvailable();
     (0..n)
         // SAFETY: i is within [0, count).
         .filter_map(|i| unsafe { ffi::cstr_to_string(ffi::uloc_getAvailable(i)) })

@@ -33,8 +33,8 @@ pub(crate) fn extract_file(za: *mut zip_t, dest: &[u8], file: &[u8], idx: i64) -
         return false;
     };
     let mut sb = std::mem::MaybeUninit::<ffi::zip_stat_t>::zeroed();
-    // SAFETY: open archive and zeroed output struct.
     if cleaned.len() >= MAXPATHLEN
+        // SAFETY: open archive and zeroed output struct.
         || unsafe { ffi::zip_stat_index(za, idx as u64, 0, sb.as_mut_ptr()) } != 0
     {
         return false;

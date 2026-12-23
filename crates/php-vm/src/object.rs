@@ -809,11 +809,13 @@ impl<T: 'static> NativeBlock<T> {
     }
 
     unsafe fn has_state_raw(d: *const ObjectData) -> bool {
+        // SAFETY: the caller's: `d` is the `data` field of a `NativeBlock<T>`.
         let b = unsafe { Self::from_data(d) };
         b.state.borrow().is_some()
     }
 
     unsafe fn visit_gc_raw(d: *const ObjectData, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        // SAFETY: the caller's: `d` is the `data` field of a `NativeBlock<T>`.
         let b = unsafe { Self::from_data(d) };
         match b.state.try_borrow() {
             Ok(s) => {
@@ -827,6 +829,7 @@ impl<T: 'static> NativeBlock<T> {
     }
 
     unsafe fn clear_gc_raw(d: *const ObjectData, states: &mut Vec<Box<dyn Any>>) {
+        // SAFETY: the caller's: `d` is the `data` field of a `NativeBlock<T>`.
         let b = unsafe { Self::from_data(d) };
         if let Ok(mut s) = b.state.try_borrow_mut() {
             if s.as_ref().is_some_and(|v| crate::gc::is_traversed(v)) {
@@ -838,6 +841,7 @@ impl<T: 'static> NativeBlock<T> {
     }
 
     unsafe fn clear_shutdown_raw(d: *const ObjectData) {
+        // SAFETY: the caller's: `d` is the `data` field of a `NativeBlock<T>`.
         let b = unsafe { Self::from_data(d) };
         let taken = b.state.try_borrow_mut().ok().and_then(|mut s| s.take());
         drop(taken);
@@ -1500,9 +1504,7 @@ pub fn new_unregistered_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
     let buf = if len == 0 {
         None
     } else {
-        let raw = Box::into_raw(slots.into_boxed_slice());
-        // SAFETY: `Box::into_raw` never returns null.
-        Some(unsafe { NonNull::new_unchecked(raw.cast::<Value>()) })
+        Some(NonNull::from(Box::leak(slots.into_boxed_slice())).cast::<Value>())
     };
     // SAFETY: `ObjectBlock` is `repr(C)` with its `ObjectData` first and
     // aligned like it; the closure initializes the whole block (the fixed
@@ -1735,12 +1737,8 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
     let (buf, fill) = if len <= N {
         (None, Some(fill))
     } else {
-        let raw = Box::into_raw(fill.into_boxed());
-        // SAFETY: `Box::into_raw` never returns null.
-        (
-            Some(unsafe { NonNull::new_unchecked(raw.cast::<Value>()) }),
-            None,
-        )
+        let slots = NonNull::from(Box::leak(fill.into_boxed()));
+        (Some(slots.cast::<Value>()), None)
     };
     STORE.with(|s| {
         let mut s = s.borrow_mut();
@@ -2300,6 +2298,7 @@ pub fn internal_ref<T: 'static, R>(o: &Obj, f: impl FnOnce(&T) -> R) -> Option<R
         // and `d` is the first field of `NativeBlock<T>` when `type_id` matches.
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
         if ops.type_id == TypeId::of::<T>() {
+            // SAFETY: the block is a `NativeBlock<T>`, as its `type_id` says.
             let block = unsafe { &*ptr::from_ref(d).cast::<NativeBlock<T>>() };
             let b = block.state.try_borrow().ok()?;
             return b.as_ref().map(f);
@@ -2342,6 +2341,7 @@ pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R
         // and `d` is the first field of `NativeBlock<T>` when `type_id` matches.
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
         if ops.type_id == TypeId::of::<T>() {
+            // SAFETY: the block is a `NativeBlock<T>`, as its `type_id` says.
             let block = unsafe { &*ptr::from_ref(d).cast::<NativeBlock<T>>() };
             let mut b = block.state.borrow_mut();
             return b.as_mut().map(f);
@@ -2359,6 +2359,7 @@ pub fn set_internal<T: 'static>(o: &Obj, v: T) {
         // SAFETY: as in `internal`.
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
         if ops.type_id == TypeId::of::<T>() {
+            // SAFETY: the block is a `NativeBlock<T>`, as its `type_id` says.
             let block = unsafe { &*ptr::from_ref(d).cast::<NativeBlock<T>>() };
             *block.state.borrow_mut() = Some(v);
             return;
@@ -2373,6 +2374,7 @@ pub fn has_internal<T: 'static>(o: &Obj) -> bool {
     if d.flags.get() & oflags::INLINE_NATIVE != 0 {
         // SAFETY: as in `internal`.
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
+        // SAFETY: `ops` is the block's own, made for its type.
         return ops.type_id == TypeId::of::<T>() && unsafe { (ops.has_state)(d) };
     }
     d.extra()

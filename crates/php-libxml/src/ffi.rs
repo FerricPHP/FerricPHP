@@ -588,7 +588,8 @@ extern "C" {
 }
 
 #[link(name = "xml2")]
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     // globals
     pub static xmlFree: xmlFreeFunc;
     pub static xmlParserVersion: *const c_char;
@@ -649,7 +650,7 @@ extern "C" {
 
     // URIs
     pub fn xmlParseURI(s: *const c_char) -> *mut xmlURI;
-    pub fn xmlCreateURI() -> *mut xmlURI;
+    pub safe fn xmlCreateURI() -> *mut xmlURI;
     pub fn xmlParseURIReference(uri: *mut xmlURI, s: *const c_char) -> c_int;
     pub fn xmlFreeURI(uri: *mut xmlURI);
     pub fn xmlURIUnescapeString(s: *const c_char, len: c_int, target: *mut c_char) -> *mut c_char;
@@ -663,7 +664,7 @@ extern "C" {
         size: c_int,
         filename: *const c_char,
     ) -> *mut xmlParserCtxt;
-    pub fn xmlNewParserCtxt() -> *mut xmlParserCtxt;
+    pub safe fn xmlNewParserCtxt() -> *mut xmlParserCtxt;
     pub fn xmlFreeParserCtxt(ctxt: *mut xmlParserCtxt);
     pub fn xmlCtxtUseOptions(ctxt: *mut xmlParserCtxt, options: c_int) -> c_int;
     pub fn xmlParseChunk(

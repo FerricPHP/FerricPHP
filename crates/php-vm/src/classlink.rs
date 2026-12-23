@@ -344,6 +344,7 @@ impl Vm {
                         Some(o) => Some(self.zend_filename_override.replace(o)),
                         None => None,
                     };
+                    // SAFETY: as above: `code` holds the op array while it runs.
                     let r = unsafe {
                         // (The cache's first use in a request clears the
                         // scope with it: made this request's first.)

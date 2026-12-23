@@ -730,9 +730,9 @@ impl Vm {
         {
             // `zend_generator_restore_call_stack`.
             let stack = self.vm_stack;
-            // SAFETY: the suspended frame; the current VM stack.
             with(g, |d| {
                 if let Some(zf) = d.zf.as_mut() {
+                    // SAFETY: the suspended frame; the current VM stack.
                     unsafe { zf.restore_calls(stack) };
                 }
             });

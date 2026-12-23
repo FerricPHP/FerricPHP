@@ -55,8 +55,7 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
         );
         return Ok(());
     }
-    // SAFETY: geteuid has no pointer arguments or side effects.
-    let uid = unsafe { libc::geteuid() };
+    let uid = php_support::process::geteuid();
     let mut run_as = None;
     if let Some(user) = cfg.get("opcache.preload_user").filter(|u| !u.is_empty()) {
         if uid != 0 {
@@ -164,7 +163,7 @@ fn preload_in_child(
 ) -> i32 {
     // SAFETY: plain libc credential calls; the name is NUL-terminated.
     unsafe {
-        if libc::setgid(user.gid) < 0 {
+        if php_support::process::setgid(user.gid) < 0 {
             accel_log(
                 AccelLog::Warning,
                 &format!("Preloading failed to setgid({})", user.gid),
@@ -182,7 +181,7 @@ fn preload_in_child(
             );
             return 1;
         }
-        if libc::setuid(user.uid) < 0 {
+        if php_support::process::setuid(user.uid) < 0 {
             accel_log(
                 AccelLog::Warning,
                 &format!("Preloading failed to setuid({})", user.uid),

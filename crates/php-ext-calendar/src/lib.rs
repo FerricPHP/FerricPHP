@@ -8,6 +8,7 @@
 //! time zone (C's `localtime_r`/`mktime`, which follow the `TZ`
 //! environment variable rather than `date.timezone`).
 
+#![forbid(unsafe_code)]
 // Native handlers share one signature even when they cannot fail.
 #![allow(clippy::unnecessary_wraps)]
 

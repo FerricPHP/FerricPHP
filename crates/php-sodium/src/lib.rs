@@ -186,13 +186,10 @@ pub fn init() {
         assert!(rc >= 0, "sodium_init() failed");
         // The opaque state strings mirror these C structs byte for byte; a
         // library with other layouts would make them unsound to use.
-        // SAFETY: plain size queries.
-        let sizes = unsafe {
-            (
-                ffi::crypto_generichash_statebytes(),
-                ffi::crypto_secretstream_xchacha20poly1305_statebytes(),
-            )
-        };
+        let sizes = (
+            ffi::crypto_generichash_statebytes(),
+            ffi::crypto_secretstream_xchacha20poly1305_statebytes(),
+        );
         assert_eq!(
             sizes,
             (hash::GENERICHASH_STATE_BYTES, secretstream::STATE_BYTES),

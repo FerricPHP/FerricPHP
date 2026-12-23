@@ -32,8 +32,8 @@ fn utf8_strndup(s: &std::ffi::CStr, len: i32) -> Option<Vec<u8>> {
 
 fn set_content(n: N, s: Option<&[u8]>) {
     match s {
-        // SAFETY: live node.
         None => {
+            // SAFETY: live node.
             unsafe { ffi::xmlNodeSetContent(n.p(), ptr::null()) };
         }
         Some(s) => {

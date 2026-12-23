@@ -138,12 +138,13 @@ pub fn loaded() -> bool {
     true
 }
 
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub fn gdSetErrorMethod(m: gdErrorMethod);
     pub fn gdFree(m: *mut c_void);
 
-    pub fn gdImageCreate(sx: c_int, sy: c_int) -> gdImagePtr;
-    pub fn gdImageCreateTrueColor(sx: c_int, sy: c_int) -> gdImagePtr;
+    pub safe fn gdImageCreate(sx: c_int, sy: c_int) -> gdImagePtr;
+    pub safe fn gdImageCreateTrueColor(sx: c_int, sy: c_int) -> gdImagePtr;
     pub fn gdImageDestroy(im: gdImagePtr);
     pub fn gdImageClone(src: gdImagePtr) -> gdImagePtr;
 
@@ -413,11 +414,11 @@ extern "C" {
         affine: *const c_double,
     ) -> c_int;
 
-    pub fn gdFontGetTiny() -> *mut gdFont;
-    pub fn gdFontGetSmall() -> *mut gdFont;
-    pub fn gdFontGetMediumBold() -> *mut gdFont;
-    pub fn gdFontGetLarge() -> *mut gdFont;
-    pub fn gdFontGetGiant() -> *mut gdFont;
+    pub safe fn gdFontGetTiny() -> *mut gdFont;
+    pub safe fn gdFontGetSmall() -> *mut gdFont;
+    pub safe fn gdFontGetMediumBold() -> *mut gdFont;
+    pub safe fn gdFontGetLarge() -> *mut gdFont;
+    pub safe fn gdFontGetGiant() -> *mut gdFont;
 }
 
 extern "C" {

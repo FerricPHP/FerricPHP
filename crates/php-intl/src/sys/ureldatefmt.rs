@@ -129,6 +129,6 @@ pub fn title_sentences(text: &[u16], locale: &str) -> Result<Vec<u16>, UErrorCod
 pub fn is_lower(c: u32) -> bool {
     // SAFETY: pure property lookup.
     #[allow(clippy::cast_possible_wrap)]
-    let r = unsafe { ffi::u_islower(c as i32) };
+    let r = ffi::u_islower(c as i32);
     r != 0
 }

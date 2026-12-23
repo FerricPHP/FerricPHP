@@ -549,8 +549,7 @@ impl Document {
         ) -> *mut ffi::xmlDoc,
     ) -> Result<Self, ParseError> {
         ensure_init();
-        // SAFETY: a fresh parser context, freed below.
-        let ctxt = unsafe { ffi::xmlNewParserCtxt() };
+        let ctxt = ffi::xmlNewParserCtxt();
         if ctxt.is_null() {
             return Err(ParseError::NoDocument);
         }

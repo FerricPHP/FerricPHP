@@ -1748,10 +1748,7 @@ impl Vm {
             return Ok(());
         };
         // `ZEND_ARG_USES_STRICT_TYPES()`: the frame below the builtin's own.
-        let (strict, scope) = if let Some(ex) = self.zend_internal_on_top() {
-            // SAFETY: `ex` is a live `ExecuteData` frame.
-            let prev = unsafe { (*ex).prev_execute_data };
-            let s = !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
+        let (strict, scope) = if let Some(s) = self.zend_internal_caller_strict() {
             (s, None)
         } else {
             let depth = self.frames.len();

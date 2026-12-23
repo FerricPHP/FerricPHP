@@ -151,8 +151,7 @@ pub fn bin2base64(bin: &[u8], variant: i64) -> Result<Vec<u8>> {
     if bin.len() >= ZSTR_MAX_LEN / 4 * 3 - 3 - 1 {
         return Err(overflow());
     }
-    // SAFETY: pure computation.
-    let encoded_len = unsafe { ffi::sodium_base64_encoded_len(bin.len(), v) };
+    let encoded_len = ffi::sodium_base64_encoded_len(bin.len(), v);
     let mut out = vec![0u8; encoded_len];
     // SAFETY: `out` has the size libsodium asked for (including the NUL).
     unsafe {

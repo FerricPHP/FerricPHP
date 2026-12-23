@@ -10,6 +10,7 @@
 //! their file descriptor through `php-ext-streams`), and turns
 //! [`PosixError`]s into PHP warnings, `ValueError`s or `false`.
 
+#![forbid(unsafe_code)]
 // Native handlers share one signature (`fn(&mut Vm, &mut Args) ->
 // VmResult<Value>`), so infallible ones still return `VmResult`.
 #![allow(clippy::unnecessary_wraps)]

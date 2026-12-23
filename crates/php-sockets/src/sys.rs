@@ -12,8 +12,9 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 
-extern "C" {
-    fn sockatmark(fd: c_int) -> c_int;
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
+    safe fn sockatmark(fd: c_int) -> c_int;
     fn gethostbyname_r(
         name: *const c_char,
         ret: *mut libc::hostent,
@@ -691,8 +692,7 @@ pub fn shutdown(fd: c_int, how: c_int) -> Result<(), i32> {
 
 /// `sockatmark(3)`.
 pub fn atmark(fd: c_int) -> Result<bool, i32> {
-    // SAFETY: no memory-safety preconditions.
-    check(unsafe { sockatmark(fd) }).map(|r| r > 0)
+    check(sockatmark(fd)).map(|r| r > 0)
 }
 
 /// Whether `fd` refers to a socket (`fstat` + `S_ISSOCK`).
@@ -747,8 +747,8 @@ pub fn select(
         out[i] = list
             .iter()
             .copied()
-            // SAFETY: the set is valid and fd is in range.
             .filter(|&fd| {
+                // SAFETY: the set is valid and fd is in range.
                 (0..FD_SETSIZE).contains(&fd) && unsafe { libc::FD_ISSET(fd, &raw const fds[i]) }
             })
             .collect();

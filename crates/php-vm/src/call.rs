@@ -1769,6 +1769,8 @@ impl Vm {
         } else if first_default.is_some() && upto <= 16 {
             let d0 = first_default.unwrap();
             if !bare
+                // SAFETY: `vm_stack` is the VM's live stack; `slots.add(n)` is
+                // one past the `n` sent arguments.
                 && unsafe {
                     (*self.vm_stack).top() == slots.add(n)
                         && (*self.vm_stack).has_room((upto - n) * std::mem::size_of::<Value>())
@@ -1793,6 +1795,8 @@ impl Vm {
                     }
                     (*self.vm_stack).set_top(slots.add(total).cast());
                 }
+                // SAFETY: `slots[..total]` are initialised (sent, then defaults)
+                // and below the stack's top, so they stay for the call.
                 let mut args = unsafe {
                     crate::func::Args::borrowed_on_stack(slots.cast_const(), n, total, b)
                 };
@@ -1834,6 +1838,8 @@ impl Vm {
                         }
                     }
                 }
+                // SAFETY: `buf_ptr[..total]` are initialised (sent, then
+                // defaults), in a buffer that outlives the call.
                 let mut args = unsafe {
                     crate::func::Args::borrowed_on_stack(buf_ptr.cast_const(), n, total, b)
                 };

@@ -13,6 +13,7 @@
 //! * `CURLOPT_FILE`/`INFILE`/`WRITEHEADER`/`STDERR` use php-ext-streams
 //!   stream resources.
 
+#![forbid(unsafe_code)]
 // Native function handlers share one signature (`VmResult` even when
 // infallible) and use PHP's short argument names.
 #![allow(clippy::unnecessary_wraps, clippy::many_single_char_names)]

@@ -1140,6 +1140,7 @@ impl Heap {
                     let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
                     (chunk, page)
                 } else {
+                    // SAFETY: as above.
                     unsafe { run_of(p) }
                 };
                 // SAFETY: `page` is a page of the live chunk.
@@ -1176,6 +1177,7 @@ impl Heap {
                     let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
                     (chunk, page)
                 } else {
+                    // SAFETY: as in the counting pass.
                     unsafe { run_of(p) }
                 };
                 // SAFETY: as in the counting pass.
@@ -1799,10 +1801,10 @@ mod tests {
         let heap = Heap::new();
         let bin = small_size_to_bin(1024); // 2-page runs
         let per_run = usize::from(BIN_ELEMENTS[bin]);
-        // SAFETY: this thread owns `heap`; `bin < BINS`.
         let runs: Vec<Vec<*mut u8>> = (0..3)
             .map(|_| {
                 (0..per_run)
+                    // SAFETY: this thread owns `heap`; `bin < BINS`.
                     .map(|_| unsafe { heap.alloc(&System, bin) })
                     .collect()
             })

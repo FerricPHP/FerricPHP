@@ -44,6 +44,8 @@
 //! malformed input yields the same warnings as php-src and never panics
 //! (see `tests/fuzz.rs`).
 
+#![forbid(unsafe_code)]
+
 mod avif;
 pub mod budget;
 pub mod diag;

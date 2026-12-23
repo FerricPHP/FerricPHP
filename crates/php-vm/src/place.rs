@@ -2505,8 +2505,8 @@ impl Vm {
             false,
         );
         let step = match (step, &mut wop) {
-            // SAFETY: as above; the walk's borrows are released.
             (Step::Done(v), WOp::AssignDeref(d)) => {
+                // SAFETY: as above; the walk's borrows are released.
                 finish_deferred_at(v, d, unsafe { &*slot }, segs)
             }
             (s, _) => s,

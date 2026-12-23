@@ -127,9 +127,9 @@ impl PhpRef {
             );
             b.set(b.get() + 1);
         }
-        // SAFETY: no writer is active (checked in debug builds, the caller's
-        // rule in release builds).
         RefBorrow {
+            // SAFETY: no writer is active (checked in debug builds, the
+            // caller's rule in release builds).
             value: unsafe { &*self.inner().value.get() },
             owner: self.inner(),
         }
@@ -149,8 +149,8 @@ impl PhpRef {
             );
             b.set(WRITING);
         }
-        // SAFETY: as in `borrow`.
         RefBorrowMut {
+            // SAFETY: nothing else has the value borrowed, as in `borrow`.
             value: unsafe { &mut *self.inner().value.get() },
             owner: self.inner(),
         }

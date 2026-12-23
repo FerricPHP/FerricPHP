@@ -19,27 +19,22 @@ fn cp(c: u32) -> i32 {
 
 /// `u_hasBinaryProperty()`.
 pub fn has_binary_property(c: u32, prop: i32) -> bool {
-    // SAFETY: any code point / property value is accepted.
-    unsafe { ffi::u_hasBinaryProperty(cp(c), prop) != 0 }
+    ffi::u_hasBinaryProperty(cp(c), prop) != 0
 }
 
 /// `u_isspace()`.
 pub fn is_space(c: u32) -> bool {
-    // SAFETY: any code point value is accepted.
-    unsafe { ffi::u_isspace(cp(c)) != 0 }
+    ffi::u_isspace(cp(c)) != 0
 }
 
 macro_rules! bool_fns {
     ($($name:ident => $f:ident;)*) => {
         /// The boolean `u_is*` predicates by PHP method name.
         pub fn bool_property(name: &str, c: i32) -> Option<bool> {
-            // SAFETY: the predicates accept any code point value.
-            Some(unsafe {
-                match name {
+            Some(match name {
                     $(stringify!($name) => ffi::$f(c) != 0,)*
                     _ => return None,
-                }
-            })
+                })
         }
     };
 }
@@ -77,75 +72,62 @@ bool_fns! {
 
 /// The integer-valued per-character functions by PHP method name.
 pub fn int_property(name: &str, c: i32) -> Option<i64> {
-    // SAFETY: all accept any code point value.
-    Some(unsafe {
-        match name {
-            "charDirection" => i64::from(ffi::u_charDirection(c)),
-            "charType" => i64::from(ffi::u_charType(c)),
-            "getCombiningClass" => i64::from(ffi::u_getCombiningClass(c)),
-            "charDigitValue" => i64::from(ffi::u_charDigitValue(c)),
-            "getBlockCode" => i64::from(ffi::ublock_getCode(c)),
-            _ => return None,
-        }
+    Some(match name {
+        "charDirection" => i64::from(ffi::u_charDirection(c)),
+        "charType" => i64::from(ffi::u_charType(c)),
+        "getCombiningClass" => i64::from(ffi::u_getCombiningClass(c)),
+        "charDigitValue" => i64::from(ffi::u_charDigitValue(c)),
+        "getBlockCode" => i64::from(ffi::ublock_getCode(c)),
+        _ => return None,
     })
 }
 
 /// The code-point mapping functions by PHP method name.
 pub fn char_mapping(name: &str, c: i32) -> Option<i32> {
-    // SAFETY: all accept any code point value.
-    Some(unsafe {
-        match name {
-            "charMirror" => ffi::u_charMirror(c),
-            "tolower" => ffi::u_tolower(c),
-            "toupper" => ffi::u_toupper(c),
-            "totitle" => ffi::u_totitle(c),
-            "getBidiPairedBracket" => ffi::u_getBidiPairedBracket(c),
-            _ => return None,
-        }
+    Some(match name {
+        "charMirror" => ffi::u_charMirror(c),
+        "tolower" => ffi::u_tolower(c),
+        "toupper" => ffi::u_toupper(c),
+        "totitle" => ffi::u_totitle(c),
+        "getBidiPairedBracket" => ffi::u_getBidiPairedBracket(c),
+        _ => return None,
     })
 }
 
 /// `u_getIntPropertyValue()`.
 pub fn int_property_value(c: i32, prop: i32) -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_getIntPropertyValue(c, prop) }
+    ffi::u_getIntPropertyValue(c, prop)
 }
 
 /// `u_getIntPropertyMinValue()`.
 pub fn int_property_min(prop: i32) -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_getIntPropertyMinValue(prop) }
+    ffi::u_getIntPropertyMinValue(prop)
 }
 
 /// `u_getIntPropertyMaxValue()`.
 pub fn int_property_max(prop: i32) -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_getIntPropertyMaxValue(prop) }
+    ffi::u_getIntPropertyMaxValue(prop)
 }
 
 /// `u_getNumericValue()`.
 pub fn numeric_value(c: i32) -> f64 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_getNumericValue(c) }
+    ffi::u_getNumericValue(c)
 }
 
 /// `u_foldCase()`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn fold_case(c: i32, options: i64) -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_foldCase(c, options as u32) }
+    ffi::u_foldCase(c, options as u32)
 }
 
 /// `u_digit()`.
 pub fn digit(c: i32, radix: i8) -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_digit(c, radix) }
+    ffi::u_digit(c, radix)
 }
 
 /// `u_forDigit()`.
 pub fn for_digit(d: i32, radix: i8) -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::u_forDigit(d, radix) }
+    ffi::u_forDigit(d, radix)
 }
 
 /// `u_charAge()`.

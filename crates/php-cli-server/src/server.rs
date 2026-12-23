@@ -604,7 +604,7 @@ pub fn startup_workers() -> Vec<libc::pid_t> {
     log::set_with_pid(true);
     // SAFETY: getpid has no preconditions.
     #[cfg(not(target_os = "emscripten"))]
-    let master = unsafe { libc::getpid() };
+    let master = php_support::process::getpid();
     let mut pids = Vec::new();
     for _ in 0..n {
         // SAFETY: the process is single-threaded at this point (no request
@@ -618,7 +618,7 @@ pub fn startup_workers() -> Vec<libc::pid_t> {
             // SAFETY: prctl/getppid have no memory-safety preconditions.
             unsafe {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                if libc::getppid() != master {
+                if php_support::process::getppid() != master {
                     libc::_exit(1);
                 }
             }

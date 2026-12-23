@@ -20,6 +20,7 @@
 //! The `mhash*()` functions and `MHASH_*` constants carry their
 //! `#[\Deprecated]` notices.
 
+#![forbid(unsafe_code)]
 // Native handlers and object hooks must match the VM's fn-pointer
 // signatures (`NativeFn`, `ClassHooks`), even when they cannot fail.
 #![allow(clippy::unnecessary_wraps)]

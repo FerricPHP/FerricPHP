@@ -1005,8 +1005,7 @@ impl Shm {
                 log(LogEvent::Warning(&format!(
                     "Attempting to kill locker {pid}"
                 )));
-                // SAFETY: a plain signal send to the reported lock holder.
-                if unsafe { libc::kill(pid, signal) } != 0 {
+                if php_support::process::kill(pid, signal) != 0 {
                     let errno = last_errno();
                     if errno == libc::ESRCH {
                         // The process died before the signal was sent.
@@ -1024,8 +1023,7 @@ impl Shm {
                 }
                 // Give it a chance to die.
                 std::thread::sleep(std::time::Duration::from_millis(20));
-                // SAFETY: signal 0 only checks that the process exists.
-                if unsafe { libc::kill(pid, 0) } != 0 {
+                if php_support::process::kill(pid, 0) != 0 {
                     let errno = last_errno();
                     if errno == libc::ESRCH {
                         // The locker no longer exists.

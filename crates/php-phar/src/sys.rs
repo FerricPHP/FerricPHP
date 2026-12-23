@@ -128,13 +128,10 @@ pub fn mktime_from_now(fields: Tm) -> i64 {
 
 /// The process umask (`mask = umask(0); umask(mask)`).
 pub fn umask() -> u32 {
-    // SAFETY: umask has no preconditions; the second call restores the
-    // original mask immediately.
-    unsafe {
-        let m = libc::umask(0);
-        libc::umask(m);
-        m
-    }
+    // The second call restores the original mask immediately.
+    let m = php_support::process::umask(0);
+    php_support::process::umask(m);
+    m
 }
 
 #[cfg(test)]

@@ -135,6 +135,10 @@ for h in HEADERS:
             continue
         seen.add(name)
         lines.append('    fn %s(%s)%s;' % (name, ', '.join(rargs), (' -> ' + rr) if rr else ''))
+# Those declared in ffi.rs's `icu_safe!` block (kept by hand) are left out.
+safe = re.search(r'^icu_safe! \{\n(.*?)^\}', open('src/ffi.rs').read(), re.S | re.M)
+skip = set(re.findall(r'fn (\w+)\(', safe.group(1))) if safe else set()
+lines = [l for l in lines if re.match(r'    fn (\w+)', l).group(1) not in skip]
 print('icu! {')
 print('\n'.join(lines))
 print('}')

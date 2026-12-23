@@ -66,6 +66,7 @@
 //! assert_eq!(err.flatten().unwrap().message, "Invalid numeric literal");
 //! ```
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod encoding;
