@@ -112,6 +112,7 @@ mod php_cli_tests {
     mod request_objects_end;
     mod server_client_abort;
     mod short_circuit_conditions;
+    mod short_merges;
     mod single_file_app;
     mod socket_peek;
     mod spl_constant_defaults;
