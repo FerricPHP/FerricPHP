@@ -121,46 +121,19 @@ pub(crate) fn sync_config(vm: &Vm) -> MatchConfig {
     })
 }
 
-/// The `LC_CTYPE` locale when it is not the C locale (`BG(ctype_string)`).
-///
-/// `setlocale()` is implemented over the C library, so the process locale
-/// is the source of truth. PHP itself switches `LC_CTYPE` to `C.UTF-8` at
-/// startup without recording it, and the character tables of `C.UTF-8`
-/// equal those of `C` for single bytes; all three spellings of the C
-/// locale therefore mean "no locale-specific tables".
+/// The `LC_CTYPE` locale when it is not the C locale (`BG(ctype_string)`),
+/// as the last `setlocale()` left it.
 pub(crate) fn ctype_locale() -> Option<Vec<u8>> {
-    // SAFETY: `setlocale` with a NULL locale only queries the current
-    // setting. The returned pointer is either NULL or a valid C string that
-    // stays valid until the next `setlocale` call; we copy it immediately
-    // and the VM is single-threaded.
-    let ptr = unsafe { libc::setlocale(libc::LC_CTYPE, std::ptr::null()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: non-NULL result of `setlocale` is a NUL-terminated string.
-    let name = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes();
-    if is_c_locale(name) {
-        None
-    } else {
-        Some(name.to_vec())
-    }
+    php_support::fmt::locale::ctype_name()
 }
 
 /// Whether `LC_CTYPE` is the C locale, i.e. [`ctype_locale`] is `None`.
 /// Cached in `php_support::fmt::locale` and refreshed on every PHP
 /// `setlocale()` call and request shutdown so `preg_*` avoids querying
-/// `libc::setlocale(LC_CTYPE, NULL)` on every call.
+/// the C library on every call.
 #[inline]
 pub(crate) fn ctype_is_c() -> bool {
     php_support::fmt::locale::ctype_is_c()
-}
-
-/// Whether `name` names the C locale.
-fn is_c_locale(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8" | b"C.UTF8" | b"C.utf-8"
-    )
 }
 
 /// Whether `pattern` is compiled and in the cache (a pattern that compiles
@@ -283,14 +256,6 @@ mod tests {
     use super::*;
     #[allow(unused_imports)]
     use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
-
-    #[test]
-    fn c_locale_spellings() {
-        assert!(is_c_locale(b"C"));
-        assert!(is_c_locale(b"C.UTF-8"));
-        assert!(is_c_locale(b"POSIX"));
-        assert!(!is_c_locale(b"de_DE.ISO-8859-1"));
-    }
 
     /// The hint is the subject's own `IS_STR_VALID_UTF8` flag: any size,
     /// any number of subjects, shared by every handle, kept across
