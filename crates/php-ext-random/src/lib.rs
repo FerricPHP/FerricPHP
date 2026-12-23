@@ -26,6 +26,7 @@
 //! let picked = php_ext_random::globals(vm).array_rand(&slots, num);
 //! ```
 
+#![forbid(unsafe_code)]
 // Native handlers and object hooks must match the VM's fn-pointer
 // signatures (`NativeFn`, `ClassHooks`), even when they cannot fail.
 #![allow(clippy::unnecessary_wraps)]

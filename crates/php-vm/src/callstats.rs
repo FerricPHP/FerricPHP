@@ -20,6 +20,8 @@ pub(crate) static ON: LazyLock<bool> = LazyLock::new(|| {
     extern "C" fn dump() {
         dump_stats();
     }
+    // SAFETY: registers a function that takes nothing and lives as long as
+    // the program.
     unsafe { atexit(dump) };
     true
 });

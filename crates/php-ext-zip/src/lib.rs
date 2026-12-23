@@ -25,6 +25,8 @@
 //!   not bailouts there; [`host`] holds back the library's warnings in that
 //!   case instead.
 
+#![forbid(unsafe_code)]
+
 pub mod class;
 mod host;
 pub mod procedural;

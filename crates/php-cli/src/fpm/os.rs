@@ -773,10 +773,10 @@ pub fn getpwnam(name: &str) -> Option<(u32, u32, String)> {
     }
     // SAFETY: `pw` points to a valid passwd entry.
     let pw = unsafe { &*pw };
-    // SAFETY: `pw_dir` is a valid C string or null.
     let dir = if pw.pw_dir.is_null() {
         String::new()
     } else {
+        // SAFETY: `pw_dir` is a valid C string when it is not null.
         unsafe { CStr::from_ptr(pw.pw_dir) }
             .to_string_lossy()
             .into_owned()

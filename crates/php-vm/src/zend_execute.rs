@@ -16119,6 +16119,7 @@ unsafe fn return_by_ref_free(vm: &mut Vm, ex: *mut ExecuteData, v: Value) -> VmR
     drop(v);
     // SAFETY: the caller's.
     if crate::object::has_pending_destructors()
+        // SAFETY: the caller's: the returning frame.
         && unsafe { (*ex).call_info() }
             & (crate::vm_stack::call_info::CODE | crate::vm_stack::call_info::TOP)
             == 0
@@ -30250,6 +30251,13 @@ pub const FLF_FUNCTIONS: [(&str, u8); 37] = [
 /// pointer table indexed by `opline->extended_value` (no `OnceLock`, no quick-id
 /// double switch, no `Args` record). Returns `None` to decline into
 /// [`flf_copy_path`] when coercion, autoloading, hooks, errors, or OOM apply.
+///
+/// # Safety
+/// The first pointers, as many as the handler's name says, are the call's
+/// operands: live, initialised values. The others may be null and are not
+/// read. The operands can be a frame's own variables, so a handler must not
+/// run PHP code (an autoloader, an error handler, `__toString()`), which
+/// could free what it is reading: it declines before anything that could.
 type FlfHandler = unsafe fn(&mut Vm, *const Value, *const Value, *const Value) -> Option<Value>;
 
 #[inline(always)]
@@ -30288,6 +30296,7 @@ unsafe fn flf_min_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
     if let (Some(l), Some(r)) = (a.as_int(), b.as_int()) {
         return Some(Value::Int(if l < r { l } else { r }));
@@ -30302,6 +30311,7 @@ unsafe fn flf_max_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
     if let (Some(l), Some(r)) = (a.as_int(), b.as_int()) {
         return Some(Value::Int(if l >= r { l } else { r }));
@@ -30316,6 +30326,7 @@ unsafe fn flf_clamp_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (v, lo, hi) = unsafe { (&*p0, &*p1, &*p2) };
     if let (Some(v), Some(lo), Some(hi)) = (v.as_int(), lo.as_int(), hi.as_int()) {
         if lo <= hi {
@@ -30342,6 +30353,7 @@ unsafe fn flf_in_array_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (needle, hay) = unsafe { (&*p0, (&*p1).as_array()?) };
     Some(Value::Bool(crate::special::in_array_loose(needle, hay)?))
 }
@@ -30352,6 +30364,7 @@ unsafe fn flf_in_array_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (needle, hay, strict) = unsafe { (&*p0, (&*p1).as_array()?, (&*p2).as_bool()?) };
     let hit = if strict {
         crate::special::in_array_identical(needle, hay)?
@@ -30367,6 +30380,7 @@ unsafe fn flf_trim_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let s = unsafe { (&*p0).as_str()? };
     Some(Value::Str(crate::special::trim_default(
         s,
@@ -30380,6 +30394,7 @@ unsafe fn flf_trim_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (s, chars) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     if crate::special::has_char_range(chars.as_bytes()) {
         std::hint::cold_path();
@@ -30398,6 +30413,7 @@ unsafe fn flf_rtrim_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let s = unsafe { (&*p0).as_str()? };
     Some(Value::Str(crate::special::trim_default(
         s,
@@ -30411,6 +30427,7 @@ unsafe fn flf_rtrim_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (s, chars) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     if crate::special::has_char_range(chars.as_bytes()) {
         std::hint::cold_path();
@@ -30429,6 +30446,7 @@ unsafe fn flf_ltrim_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let s = unsafe { (&*p0).as_str()? };
     Some(Value::Str(crate::special::trim_default(
         s,
@@ -30442,6 +30460,7 @@ unsafe fn flf_ltrim_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (s, chars) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     if crate::special::has_char_range(chars.as_bytes()) {
         std::hint::cold_path();
@@ -30460,6 +30479,7 @@ unsafe fn flf_implode_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let a = unsafe { &*p0 };
     if !flf_budget_ok(&[a]) {
         return None;
@@ -30473,6 +30493,7 @@ unsafe fn flf_implode_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
     if let (Some(_), Some(p)) = (a.as_str(), b.as_array()) {
         // No piece, or one string: nothing is joined.
@@ -30496,6 +30517,7 @@ unsafe fn flf_strtoupper_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let s = unsafe { (&*p0).as_str()? };
     Some(Value::Str(crate::special::case_quick(s, true)))
 }
@@ -30506,6 +30528,7 @@ unsafe fn flf_strtolower_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let s = unsafe { (&*p0).as_str()? };
     Some(Value::Str(crate::special::case_quick(s, false)))
 }
@@ -30516,8 +30539,10 @@ unsafe fn flf_dirname_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
-    let s = unsafe { (&*p0).as_str()? };
-    if !flf_budget_ok(&[unsafe { &*p0 }]) {
+    // SAFETY: the operands, as `FlfHandler` says.
+    let v = unsafe { &*p0 };
+    let s = v.as_str()?;
+    if !flf_budget_ok(&[v]) {
         return None;
     }
     let out = php_stdstr::transform::dirname(s.as_bytes(), 1).ok()?;
@@ -30530,8 +30555,10 @@ unsafe fn flf_dirname_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
-    let (s, lv) = unsafe { ((&*p0).as_str()?, (&*p1).as_int()?) };
-    if lv < 1 || !flf_budget_ok(&[unsafe { &*p0 }]) {
+    // SAFETY: the operands, as `FlfHandler` says.
+    let (v, lv) = unsafe { (&*p0, (&*p1).as_int()?) };
+    let s = v.as_str()?;
+    if lv < 1 || !flf_budget_ok(&[v]) {
         return None;
     }
     let out = php_stdstr::transform::dirname(s.as_bytes(), lv).ok()?;
@@ -30544,6 +30571,7 @@ unsafe fn flf_strstr_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (a, b) = unsafe { (&*p0, &*p1) };
     if !flf_budget_ok(&[a, b]) {
         return None;
@@ -30557,6 +30585,7 @@ unsafe fn flf_strstr_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (a, b, c) = unsafe { (&*p0, &*p1, &*p2) };
     if !flf_budget_ok(&[a, b, c]) {
         return None;
@@ -30570,6 +30599,7 @@ unsafe fn flf_strpos_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     Some(crate::special::quick_pos(
         php_stdstr::search::strpos_from_start(h.as_bytes(), n.as_bytes()),
@@ -30582,6 +30612,7 @@ unsafe fn flf_strpos_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (h, n, off) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?, (&*p2).as_int()?) };
     Some(crate::special::quick_pos(
         php_stdstr::search::strpos(h.as_bytes(), n.as_bytes(), off).ok()?,
@@ -30594,6 +30625,7 @@ unsafe fn flf_str_contains_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     Some(Value::Bool(php_stdstr::search::str_contains(
         h.as_bytes(),
@@ -30607,6 +30639,7 @@ unsafe fn flf_str_starts_with_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     Some(Value::Bool(php_stdstr::search::str_starts_with(
         h.as_bytes(),
@@ -30620,6 +30653,7 @@ unsafe fn flf_str_ends_with_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (h, n) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     Some(Value::Bool(php_stdstr::search::str_ends_with(
         h.as_bytes(),
@@ -30633,6 +30667,7 @@ unsafe fn flf_substr_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (s, off) = unsafe { ((&*p0).as_str()?, (&*p1).as_int()?) };
     Some(crate::special::quick_substr(s, off, None))
 }
@@ -30643,6 +30678,7 @@ unsafe fn flf_substr_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (s, off, third) = unsafe { ((&*p0).as_str()?, (&*p1).as_int()?, &*p2) };
     let length = if third.is_null() {
         None
@@ -30681,8 +30717,10 @@ unsafe fn flf_strtr_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
-    let (s, from, to) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?, (&*p2).as_str()?) };
-    if !flf_budget_ok(&[unsafe { &*p0 }]) {
+    // SAFETY: the operands, as `FlfHandler` says.
+    let (v, from, to) = unsafe { (&*p0, (&*p1).as_str()?, (&*p2).as_str()?) };
+    let s = v.as_str()?;
+    if !flf_budget_ok(&[v]) {
         return None;
     }
     // `php_strtr_ex()`: the subject itself when no byte changes.
@@ -30699,6 +30737,7 @@ unsafe fn flf_str_replace_3(
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (a, b, c) = unsafe { (&*p0, &*p1, &*p2) };
     if !flf_budget_ok(&[a, b, c]) {
         return None;
@@ -30712,6 +30751,7 @@ unsafe fn flf_dechex_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operand, as `FlfHandler` says.
     Some(Value::Str(crate::special::dechex_str(unsafe {
         (&*p0).as_int()?
     })))
@@ -30723,6 +30763,7 @@ unsafe fn flf_is_numeric_1(
     _: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     crate::direct::math::is_numeric(vm, &[unsafe { &*p0 }])
 }
 
@@ -30732,6 +30773,7 @@ unsafe fn flf_property_exists_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (target, prop) = unsafe { (&*p0, (&*p1).as_str()?) };
     match target.kind() {
         php_runtime::Kind::Object(o) => {
@@ -30790,6 +30832,7 @@ unsafe fn flf_class_exists_1(
     if crate::classlink::logging_enabled() {
         return None;
     }
+    // SAFETY: the operands, as `FlfHandler` says.
     let s = unsafe { (&*p0).as_str()? };
     let raw = s.as_bytes();
     if let Some(answer) = vm.class_exists_memo.get(vm.classes.version(), raw) {
@@ -30854,6 +30897,7 @@ unsafe fn flf_class_exists_2(
     if crate::classlink::logging_enabled() {
         return None;
     }
+    // SAFETY: the operands, as `FlfHandler` says.
     let (s, autoload) = unsafe { ((&*p0).as_str()?, (&*p1).as_bool()?) };
     let raw = s.as_bytes();
     if let Some(answer) = vm.class_exists_memo.get(vm.classes.version(), raw) {
@@ -30882,6 +30926,7 @@ unsafe fn flf_preg_match_2(
     p1: *const Value,
     _: *const Value,
 ) -> Option<Value> {
+    // SAFETY: the operands, as `FlfHandler` says.
     let (pat, subj) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?) };
     crate::ext::preg_match2_in_place(pat, subj)
 }
@@ -30894,6 +30939,7 @@ unsafe fn flf_preg_replace_3(
 ) -> Option<Value> {
     // Three strings or the copying path. The hook asks `memory_limit`
     // itself, about the sizes it knows, and declines when it is near.
+    // SAFETY: the operands, as `FlfHandler` says.
     let (pat, rep, subj) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?, (&*p2).as_str()?) };
     crate::ext::preg_replace_in_place(pat, rep, subj, -1)
 }

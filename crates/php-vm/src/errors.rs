@@ -172,18 +172,19 @@ impl Vm {
         // `zend_get_executed_lineno`: the innermost frame of user code. (A
         // constant expression has no frame in C: `zend_ast_evaluate` runs
         // in its caller's, at the op that asked for the value.)
-        // SAFETY: the chain of live frames on C's ops.
         while !ex.is_null() {
             // `zend_get_attribute_object`'s dummy frame, pushed above `ex`.
             if let Some(site) = self.attribute_call_sites.iter().rev().find(|s| s.3 == ex) {
                 return Some((site.1.clone(), site.2));
             }
+            // SAFETY: `ex` is a live frame in the VM's execute-data chain.
             if unsafe {
                 crate::zend_execute::is_user_code((*ex).func)
                     && !crate::zend_execute::is_const_expr_frame(ex)
             } {
                 break;
             }
+            // SAFETY: `ex` is non-null and live in the execute-data chain.
             ex = unsafe { (*ex).prev_execute_data };
         }
         if !ex.is_null() {
@@ -360,6 +361,7 @@ impl Vm {
         if let Some(ex) = self.zend_internal_on_top() {
             // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
             let prev = unsafe { (*ex).prev_execute_data };
+            // SAFETY: the frame that called it, live as well.
             return !prev.is_null() && unsafe { crate::zend_execute::is_user_code((*prev).func) };
         }
         let n = self.frames.len();
@@ -496,10 +498,12 @@ impl Vm {
             return self.trace_args_list(&args);
         }
         if let Some(ex) = self.zend_internal_on_top() {
-            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame with `num_args` slots.
+            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
             let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
             let params = &fbc.builtin.signature().params;
+            // SAFETY: as above.
             let n = unsafe { (*ex).num_args() as usize };
+            // SAFETY: its first `num_args` slots are its arguments.
             let raw: Vec<Value> = unsafe {
                 std::slice::from_raw_parts(
                     crate::vm_stack::ExecuteData::var_num(ex, 0).cast_const(),
