@@ -2186,7 +2186,7 @@ fn opcache_compile_hook(
             vm.call_registered_optimizer_passes();
             vm.compile_zend_ops_for_cache(unit, &src, filename);
             ZCG.with(|g| {
-                g.borrow_mut().local_units.insert(id, LocalUnit::new(&unit));
+                g.borrow_mut().local_units.insert(id, LocalUnit::new(unit));
             });
         }
         return Ok(res);
@@ -2248,7 +2248,7 @@ fn opcache_compile_hook(
                 vm.call_registered_optimizer_passes();
                 vm.compile_zend_ops_for_cache(unit, &src, filename);
                 ZCG.with(|g| {
-                    g.borrow_mut().local_units.insert(id, LocalUnit::new(&unit));
+                    g.borrow_mut().local_units.insert(id, LocalUnit::new(unit));
                 });
             }
             return Ok(res);
@@ -2398,7 +2398,7 @@ fn opcache_compile_hook(
                     ZCG.with(|g| {
                         g.borrow_mut()
                             .local_units
-                            .insert(s.id, LocalUnit::new(&unit));
+                            .insert(s.id, LocalUnit::new(unit));
                     });
                 }
             }

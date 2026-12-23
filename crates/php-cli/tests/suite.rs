@@ -40,6 +40,7 @@ mod php_cli_tests {
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
     mod cgi_startup_errors;
+    mod class_defaults_between_requests;
     mod class_operand;
     mod cli_options;
     mod closure_constructor;
@@ -47,6 +48,7 @@ mod php_cli_tests {
     mod concat_empty_literal;
     mod concat_peak_memory;
     mod constant_expression_evaluation;
+    mod constant_strings;
     mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
@@ -59,6 +61,7 @@ mod php_cli_tests {
     mod fast_value_builtins;
     mod fastcgi;
     mod fiber_callable_cycles;
+    mod file_contents_memory;
     mod filter_default_jit_globals;
     mod first_call_lookups;
     mod fork_threads;
@@ -76,6 +79,7 @@ mod php_cli_tests {
     mod ini_options;
     mod internal_callbacks;
     mod intl_timezone_param_type;
+    mod isset_by_name;
     mod isset_globals_free_shared;
     mod json_memory_limit;
     mod leaf_builtins;
@@ -84,20 +88,23 @@ mod php_cli_tests {
     mod multibyte;
     mod new_dynamic;
     mod object_numbers_after_destructors;
-    mod oom_location;
     mod oom_builtin_trace;
+    mod oom_location;
     mod opcache_echo_merge;
     mod opcache_multiprocess;
+    mod own_callables_and_traces;
     mod pack_conversions;
     mod partial_application;
     mod pfa_const_args_opt;
     mod preload_declared_classes;
     mod prop_refs;
     mod property_table_sharing;
+    mod quick_includes;
     mod release;
     mod release_roots;
     mod request_objects_end;
-mod server_client_abort;
+    mod server_client_abort;
+    mod short_circuit_conditions;
     mod single_file_app;
     mod socket_peek;
     mod spl_constant_defaults;
@@ -111,9 +118,9 @@ mod server_client_abort;
     mod temporary_release;
     mod trace_text;
     mod typed_param_plain_calls;
+    mod uconverter_callbacks;
     mod uninit_props;
     mod user_stream_stat_warning;
-    mod uconverter_callbacks;
     mod zts_threads;
 }
 
@@ -818,12 +825,3 @@ mod php_zip_tests {
 mod php_zlib_tests {
     mod oracle;
 }
-mod include_context;
-mod pack_conversions;
-mod constant_strings;
-mod file_contents_memory;
-mod quick_includes;
-mod class_defaults_between_requests;
-mod own_callables_and_traces;
-mod short_circuit_conditions;
-mod isset_by_name;

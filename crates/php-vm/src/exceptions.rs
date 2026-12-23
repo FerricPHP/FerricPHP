@@ -856,7 +856,7 @@ impl Vm {
 
     /// `zend_trace_to_string`.
     pub(crate) fn trace_to_string(&mut self, trace: &ZArray, include_main: bool) -> String {
-        String::from_utf8_lossy(&self.trace_to_bytes(trace, include_main)).into_owned()
+        crate::errors::diag(&self.trace_to_bytes(trace, include_main))
     }
 
     /// `zend_trace_to_string`: one line per frame, the names and strings
@@ -952,7 +952,7 @@ impl Vm {
         let maxlen = self.trace_param_max_len();
         let mut s = Vec::new();
         self.trace_args_into(&mut s, args, maxlen);
-        String::from_utf8_lossy(&s).into_owned()
+        crate::errors::diag(&s)
     }
 
     /// [`trace_args_list`](Self::trace_args_list) appended to `s`.
@@ -975,7 +975,7 @@ impl Vm {
         let maxlen = self.trace_param_max_len();
         let mut s = Vec::new();
         self.trace_arg_into(&mut s, v, maxlen);
-        String::from_utf8_lossy(&s).into_owned()
+        crate::errors::diag(&s)
     }
 
     /// `_build_trace_args`: one argument appended to `s`.
@@ -1081,7 +1081,9 @@ pub(crate) fn escape_bytes_into(s: &mut Vec<u8>, b: &[u8]) {
         return;
     }
     for &c in b {
-        if !plain(c) {
+        if plain(c) {
+            s.push(c);
+        } else {
             s.push(b'\\');
             match c {
                 b'\n' => s.push(b'n'),
@@ -1095,8 +1097,6 @@ pub(crate) fn escape_bytes_into(s: &mut Vec<u8>, b: &[u8]) {
                     let _ = write!(s, "x{c:02X}");
                 }
             }
-        } else {
-            s.push(c);
         }
     }
 }
@@ -1359,7 +1359,7 @@ fn observed_trace_as_string(vm: &mut Vm, o: &Obj) -> VmResult<Vec<u8>> {
 
 fn get_trace_as_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = trace_as_string(vm, &a.this_obj())?;
-    Ok(Value::Str(ZStr::from_message(&s)))
+    Ok(Value::Str(ZStr::from(s)))
 }
 
 /// `Exception::__toString`: the exception and its `previous` chain,

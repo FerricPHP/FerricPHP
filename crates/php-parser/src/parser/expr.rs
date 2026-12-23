@@ -300,7 +300,7 @@ fn class_operand(e: Expr) -> ClassRef {
 /// (`zend_ast_create_concat_op`).
 fn literal_string(e: &Expr) -> Option<Vec<u8>> {
     match &e.kind {
-        ExprKind::String(s) => Some(s.to_vec()),
+        ExprKind::String(s) => Some(s.clone()),
         ExprKind::Binary {
             op: BinaryOp::Concat,
             left,

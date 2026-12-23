@@ -351,3 +351,27 @@ closedir(): Argument #1 ($dir_handle) must be of type resource or null, array gi
 "#
     );
 }
+
+/// A function name with a byte that is not UTF-8 in the trace text the
+/// engine formats itself: `debug_print_backtrace()` and the stack trace of a
+/// fatal error (`zend_trace_to_string`), byte for byte (not U+FFFD).
+#[test]
+fn names_of_any_bytes_in_formatted_traces() {
+    let code = "eval(\"function f\\xe9(\\$a) { debug_print_backtrace(); \\$x = str_repeat('y', 1 << 22); \\$s = []; while (true) { \\$s[] = \\$x . count(\\$s); } }\"); \"f\\xe9\"(1);";
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=16M", "-r", code])
+        .output()
+        .expect("run the CLI");
+    let line = b"#0 Command line code(1): f\xe9(1)\n";
+    let mut want = line.to_vec();
+    want.extend_from_slice(
+        b"\nFatal error: Allowed memory size of 16777216 bytes exhausted (tried to allocate 4198400 bytes) in Command line code(1) : eval()'d code on line 1\nStack trace:\n",
+    );
+    want.extend_from_slice(line);
+    want.extend_from_slice(b"#1 {main}\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&want)
+    );
+    assert_eq!(out.stdout, want);
+}

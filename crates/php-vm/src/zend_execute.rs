@@ -19155,7 +19155,7 @@ unsafe fn zend_icall_call_user_func<const ARRAY: bool>(
                     to.write(icall_clone_val(v));
                 }
             } else {
-                heap.extend(sent.iter().map(|v| icall_clone_val(v)));
+                heap.extend(sent.iter().map(icall_clone_val));
             }
         }
         let args: &mut [Value] = if count <= INLINE {
