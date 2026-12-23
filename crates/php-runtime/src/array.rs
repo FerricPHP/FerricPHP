@@ -71,10 +71,12 @@ use std::alloc::{self, Layout};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, Ordering as Atomic};
+use std::sync::OnceLock;
 
 /// An array key: an integer or a string that is not integer-like.
 ///
@@ -462,6 +464,10 @@ impl<T: StrKey + ?Sized> StrKey for &T {
 const MIN_SIZE: u32 = 8;
 /// `HT_INVALID_IDX`.
 const INVALID: u32 = u32::MAX;
+/// In place of [`INVALID`] at the end of every chain of a [`KEYED`] table:
+/// a lookup that comes to it has not looked where the key would be. Larger
+/// than every index, as `INVALID` is.
+const KEYED_END: u32 = u32::MAX - 1;
 /// `HT_MAX_SIZE`.
 const MAX_SIZE: u32 = 0x4000_0000;
 /// `HT_MIN_MASK`: the mask of a table with two chain heads, both empty.
@@ -492,6 +498,11 @@ const INDEX_RESET: u32 = 1 << 16;
 /// refcounted element values (`IS_ARRAY_IMMUTABLE` fast path in `dup_into`
 /// and `free_array_with`). Cleared on any mutable access or `dup_into`.
 const IMMUTABLE_LEAF: u32 = 1 << 17;
+/// The chains are chosen by a hash with a random secret instead of the
+/// key's `h` ([`HashTable::append_to_chain`]). Never set on a list.
+const KEYED: u32 = 1 << 18;
+/// More buckets on one chain than keys nobody chose for it ever put there.
+const CHAIN_LIMIT: u32 = 64;
 /// The size asked for at creation, as a power of two, until the first
 /// element allocates the block.
 const HINT_SHIFT: u32 = 8;
@@ -647,6 +658,28 @@ unsafe fn b_set_val(b: *mut Bucket, v: Value) {
 #[inline(always)]
 fn str_h(s: &ZStr) -> u64 {
     s.hash_value()
+}
+
+/// The secret of the tables that are [`KEYED`]: one for the process, as
+/// arrays move between its threads.
+fn keyed_hasher() -> impl Hasher {
+    static SECRET: OnceLock<RandomState> = OnceLock::new();
+    SECRET.get_or_init(RandomState::new).build_hasher()
+}
+
+/// The chain of an integer key in a [`KEYED`] table.
+fn keyed_int(k: u64) -> u32 {
+    let mut h = keyed_hasher();
+    h.write_u64(k);
+    h.finish() as u32
+}
+
+/// The chain of a string key in a [`KEYED`] table: by its content, as
+/// strings of one hash are easy to make too (it is a CRC).
+fn keyed_bytes(key: &[u8]) -> u32 {
+    let mut h = keyed_hasher();
+    h.write(key);
+    h.finish() as u32
 }
 
 /// Returned by [`HashTable::push`] when the next index is taken
@@ -1053,11 +1086,134 @@ impl HashTable {
         }
     }
 
-    /// The whole hash of the key in bucket `b`.
+    /// The head of the chain bucket `b` belongs to, whose `h` is `h`.
+    ///
+    /// # Safety
+    ///
+    /// `b` is a bucket of this hash whose key is written and not released.
     #[inline(always)]
-    unsafe fn full_hash(b: *mut Bucket) -> u32 {
-        // SAFETY: a live bucket: `h` is the integer or the string's hash.
-        unsafe { *b_h(b) as u32 }
+    unsafe fn head_of(&self, b: *mut Bucket, h: u64) -> *mut u32 {
+        // SAFETY: the caller's.
+        unsafe {
+            if unexpected(self.flags & KEYED != 0) {
+                self.keyed_head_of(b)
+            } else {
+                self.head(h as u32)
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    unsafe fn keyed_head_of(&self, b: *mut Bucket) -> *mut u32 {
+        // SAFETY: as for `head_of`.
+        unsafe {
+            if *b_key(b) == 0 {
+                self.head(keyed_int(*b_h(b)))
+            } else {
+                self.head(keyed_bytes((*b_key(b).cast::<ZStr>()).as_bytes()))
+            }
+        }
+    }
+
+    /// Whether the chain bucket `i` was put on is to be looked at: one
+    /// append in 64. Which ones depends on where the block is, so that
+    /// nobody can put only harmless keys there.
+    #[inline(always)]
+    fn checks_chain_at(&self, i: u32) -> bool {
+        ((self.data.as_ptr() as usize >> 12) as u32 ^ i) % 64 == 0
+    }
+
+    /// The rest of `append_in_room` for bucket `i`, when its chain is
+    /// another in a [`KEYED`] table or is to be looked at.
+    ///
+    /// An integer key is its own hash and a string's is a CRC, so whoever
+    /// chooses the keys (of a JSON document, say) can put all of them on
+    /// one chain, and in php-src every lookup then compares its key with
+    /// all of them: a few megabytes take minutes. Once a chain is that
+    /// long, the table links its keys anew, into chains no one can tell in
+    /// advance. Lookups go the usual way first and pay for this only when
+    /// they miss (`keyed_find_*`). The buckets stay where they are.
+    ///
+    /// # Safety
+    ///
+    /// `i` is the last bucket, just linked at the head of the chain of its
+    /// `h`.
+    #[cold]
+    #[inline(never)]
+    unsafe fn append_to_chain(&mut self, i: u32) {
+        // SAFETY: chain indices are below `used`; `rechain` links every
+        // bucket again.
+        unsafe {
+            let b = self.bucket(i);
+            if self.flags & KEYED != 0 {
+                *self.head(*b_h(b) as u32) = *b_next(b);
+                let head = self.keyed_head_of(b);
+                *b_next(b) = *head;
+                *head = i;
+                return;
+            }
+            let mut at = i;
+            for _ in 0..CHAIN_LIMIT {
+                at = *b_next(self.bucket(at));
+                if at == INVALID {
+                    return;
+                }
+            }
+            self.flags |= KEYED;
+            self.rechain();
+        }
+    }
+
+    /// `find_int` in a [`KEYED`] table.
+    #[cold]
+    #[inline(never)]
+    fn keyed_find_int(&self, k: i64) -> *mut Bucket {
+        if self.is_packed() {
+            return ptr::null_mut();
+        }
+        // SAFETY: as in `find_int`.
+        unsafe {
+            let mut i = *self.head(keyed_int(k as u64));
+            while i < KEYED_END {
+                let b = self.bucket(i);
+                if *b_h(b) == k as u64 && *b_key(b) == 0 {
+                    return b;
+                }
+                i = *b_next(b);
+            }
+        }
+        ptr::null_mut()
+    }
+
+    /// `find_str` and `find_bytes` in a [`KEYED`] table.
+    #[cold]
+    #[inline(never)]
+    fn keyed_find_bytes(&self, key: &[u8], h: u64) -> *mut Bucket {
+        if self.is_packed() {
+            return ptr::null_mut();
+        }
+        // SAFETY: as in `find_int`.
+        unsafe {
+            let mut i = *self.head(keyed_bytes(key));
+            while i < KEYED_END {
+                let b = self.bucket(i);
+                if *b_h(b) == h && *b_key(b) != 0 && (*b_key(b).cast::<ZStr>()).eq_bytes(key) {
+                    return b;
+                }
+                i = *b_next(b);
+            }
+        }
+        ptr::null_mut()
+    }
+
+    /// `quick_find` in a [`KEYED`] table.
+    #[cold]
+    #[inline(never)]
+    fn keyed_quick_find(&self, s: &ZStr, h: u64) -> Option<Option<&Value>> {
+        let b = self.keyed_find_bytes(s.as_bytes(), h);
+        // SAFETY: a found bucket is live.
+        Some((!b.is_null()).then(|| unsafe { &*chained_val(b) }))
     }
 
     /// Fills `cap` empty hash heads (`INVALID` = `0xffff_ffff`) at `p`,
@@ -1083,7 +1239,7 @@ impl HashTable {
     fn ensure_hash(&mut self) {
         if self.flags & PACKED != 0 {
             if self.cap == 0 {
-                self.flags &= !PACKED;
+                self.flags &= !(PACKED | KEYED);
             } else {
                 self.packed_to_hash();
             }
@@ -1160,7 +1316,7 @@ impl HashTable {
         debug_assert!(self.is_packed());
         let (old, old_cap, used) = (self.slots(), self.cap, self.used);
         if old_cap == 0 {
-            self.flags &= !PACKED;
+            self.flags &= !(PACKED | KEYED);
             return;
         }
         let cap = if used >= old_cap {
@@ -1196,7 +1352,7 @@ impl HashTable {
             self.cap = cap;
             self.mask = mask;
         }
-        self.flags &= !PACKED;
+        self.flags &= !(PACKED | KEYED);
     }
 
     /// `zend_hash_do_resize`: makes room for one more bucket, by squeezing
@@ -1237,6 +1393,10 @@ impl HashTable {
 
     /// Links every live bucket into its chain; the heads are empty.
     unsafe fn rechain(&mut self) {
+        if unexpected(self.flags & KEYED != 0) {
+            // SAFETY: the caller's.
+            return unsafe { self.keyed_rechain() };
+        }
         // The 24 bits a bucket keeps are the whole chain index of a table
         // this small.
         // SAFETY: the caller guarantees initialised buckets and empty heads.
@@ -1246,9 +1406,29 @@ impl HashTable {
                 if (*b).val.is_undef() {
                     continue;
                 }
-                let head = self.head(Self::full_hash(b));
+                let head = self.head(*b_h(b) as u32);
                 *b_next(b) = *head;
                 *head = i;
+            }
+        }
+    }
+
+    /// `rechain` for a [`KEYED`] table.
+    #[cold]
+    #[inline(never)]
+    unsafe fn keyed_rechain(&mut self) {
+        // SAFETY: as for `rechain`.
+        unsafe {
+            for h in 0..self.cap {
+                *self.head(h) = KEYED_END;
+            }
+            for i in 0..self.used {
+                let b = self.bucket(i);
+                if (*b).val.is_def() {
+                    let head = self.keyed_head_of(b);
+                    *b_next(b) = *head;
+                    *head = i;
+                }
             }
         }
     }
@@ -1307,13 +1487,16 @@ impl HashTable {
         // reads the two empty heads.
         unsafe {
             let mut i = *self.head(k as u32);
-            while i != INVALID {
+            while i < KEYED_END {
                 let b = self.bucket(i);
                 // `p->h == h && !p->key`
                 if *b_h(b) == k as u64 && *b_key(b) == 0 {
                     return b;
                 }
                 i = *b_next(b);
+            }
+            if unexpected(i != INVALID) {
+                return self.keyed_find_int(k);
             }
         }
         ptr::null_mut()
@@ -1326,7 +1509,7 @@ impl HashTable {
         // SAFETY: as in `find_int`.
         unsafe {
             let mut i = *self.head(h as u32);
-            while i != INVALID {
+            while i < KEYED_END {
                 let b = self.bucket(i);
                 // `p->h == h && p->key`
                 if *b_h(b) == h && *b_key(b) != 0 {
@@ -1349,6 +1532,9 @@ impl HashTable {
                 }
                 i = *b_next(b);
             }
+            if unexpected(i != INVALID) {
+                return self.keyed_find_bytes(s.as_bytes(), h);
+            }
         }
         ptr::null_mut()
     }
@@ -1366,7 +1552,7 @@ impl HashTable {
         // SAFETY: as in `find_int`.
         unsafe {
             let mut i = *self.head(h as u32);
-            while i != INVALID {
+            while i < KEYED_END {
                 let b = self.bucket(i);
                 if *b_h(b) == h && *b_key(b) != 0 {
                     if (*b_key(b) ^ bits) & same == 0 {
@@ -1381,6 +1567,9 @@ impl HashTable {
                     }
                 }
                 i = *b_next(b);
+            }
+            if unexpected(i != INVALID) {
+                return Ok(self.keyed_find_bytes(s.as_bytes(), h));
             }
         }
         Ok(ptr::null_mut())
@@ -1430,11 +1619,15 @@ impl HashTable {
                     return b;
                 }
                 i = *b_next(b);
-                if i == INVALID {
-                    return ptr::null_mut();
+                if i >= KEYED_END {
+                    break;
                 }
             }
         }
+        if unexpected(i != INVALID) {
+            return self.keyed_find_bytes(s.as_bytes(), h);
+        }
+        ptr::null_mut()
     }
 
     /// `zend_hash_str_find_bucket`: the key as bytes.
@@ -1450,12 +1643,15 @@ impl HashTable {
         // SAFETY: as in `find_int`.
         unsafe {
             let mut i = *self.head(h as u32);
-            while i != INVALID {
+            while i < KEYED_END {
                 let b = self.bucket(i);
                 if *b_h(b) == h && *b_key(b) != 0 && (*b_key(b).cast::<ZStr>()).eq_bytes(key) {
                     return b;
                 }
                 i = *b_next(b);
+            }
+            if unexpected(i != INVALID) {
+                return self.keyed_find_bytes(key, h);
             }
         }
         ptr::null_mut()
@@ -1789,11 +1985,11 @@ impl HashTable {
             // SAFETY: a found bucket is live.
             return unsafe { (*b).val.replace(value) };
         }
-        // SAFETY: the key is not in the table.
-        unsafe { self.append(k as u64, 0, value) };
         if k >= self.next_free {
             self.next_free = k.saturating_add(1);
         }
+        // SAFETY: the key is not in the table.
+        unsafe { self.append(k as u64, 0, value) };
         None
     }
 
@@ -1817,14 +2013,18 @@ impl HashTable {
         unsafe {
             let b = self.bucket(i);
             ptr::write(&raw mut (*b).val, value);
-            let head = self.head(h as u32);
-            *b_next(b) = *head;
             *b_h(b) = h;
             *b_key(b) = key;
+            let head = self.head(h as u32);
+            let next = *head;
+            *b_next(b) = next;
             *head = i;
+            self.used = i + 1;
+            self.count += 1;
+            if next != INVALID && (self.flags & KEYED != 0 || self.checks_chain_at(i)) {
+                self.append_to_chain(i);
+            }
         }
-        self.used = i + 1;
-        self.count += 1;
     }
 
     /// Appends a string key that is not in the table.
@@ -2031,8 +2231,11 @@ impl HashTable {
                 }
                 return Ok(slot.replace(value));
             }
-            // The probe just missed: `k` is not in this hash.
-            self.insert_int_absent(k, value);
+            if k >= self.next_free {
+                self.next_free = k.saturating_add(1);
+            }
+            // SAFETY: the probe just missed: `k` is not in this hash.
+            unsafe { self.append(k as u64, 0, value) };
             return Ok(None);
         }
         Ok(self.insert_int_slow(k, value))
@@ -2137,80 +2340,6 @@ impl HashTable {
         let h = str_h(&s);
         // SAFETY: the caller's promise.
         unsafe { self.append_str(s, h, value) };
-    }
-
-    // -- integer keys that collide ------------------------------------------
-    //
-    // An integer key is its own hash, as in php-src, so whoever chooses the
-    // keys can put all of them on one chain (multiples of 65536, say), and
-    // each lookup walks it. A builder fed with keys from outside notices
-    // that with `int_chain_exceeds` and from then on finds its keys by other
-    // means: it adds new ones without a lookup and replaces by position.
-
-    /// Whether a lookup of `k` passes more than `limit` buckets.
-    #[must_use]
-    pub fn int_chain_exceeds(&self, k: i64, limit: u32) -> bool {
-        if self.flags & PACKED != 0 {
-            return false;
-        }
-        // SAFETY: as in `find_int`.
-        unsafe {
-            let mut i = *self.head(k as u32);
-            for _ in 0..limit {
-                if i == INVALID {
-                    return false;
-                }
-                i = *b_next(self.bucket(i));
-            }
-            i != INVALID
-        }
-    }
-
-    /// The integer keys with their positions ([`HashTable::replace_at`]);
-    /// empty for a list.
-    #[must_use]
-    pub fn int_key_positions(&self) -> Vec<(i64, u32)> {
-        if self.flags & PACKED != 0 {
-            return Vec::new();
-        }
-        (0..self.used)
-            .filter_map(|i| {
-                // SAFETY: `i` is below `used`; a removed bucket's value is
-                // undefined and its key is not looked at.
-                unsafe {
-                    let b = self.bucket(i);
-                    ((*b).val.is_def() && *b_key(b) == 0).then(|| (*b_h(b) as i64, i))
-                }
-            })
-            .collect()
-    }
-
-    /// `zend_hash_index_add_new`: appends an integer key the caller knows is
-    /// absent, without looking for it. Returns its position, which holds
-    /// until an element is removed.
-    pub fn add_new_int(&mut self, k: i64, value: Value) -> u32 {
-        self.ensure_hash();
-        // SAFETY: the caller's promise.
-        unsafe { self.append(k as u64, 0, value) };
-        if k >= self.next_free {
-            self.next_free = k.saturating_add(1);
-        }
-        self.used - 1
-    }
-
-    /// Replaces the value at a position of a hash; returns the old one, or
-    /// `None` (and drops `value`) when there is no element.
-    pub fn replace_at(&mut self, at: u32, value: Value) -> Option<Value> {
-        if self.flags & PACKED != 0 || at >= self.used {
-            return None;
-        }
-        // SAFETY: `at` is below `used`: an initialised bucket.
-        let slot = unsafe { &mut (*self.bucket(at)).val };
-        if slot.is_def() {
-            slot.replace(value)
-        } else {
-            None
-        }
     }
 
     // -- indirect entries (`zend_hash_*_ind`: the symbol table's) ----------
@@ -2336,7 +2465,7 @@ impl HashTable {
                 return true;
             }
             let i = b.offset_from(self.bucket(0)) as u32;
-            let head = self.head(h as u32);
+            let head = self.head_of(b, h);
             if *head == i {
                 *head = *b_next(b);
             } else {
@@ -2377,7 +2506,7 @@ impl HashTable {
         // SAFETY: the caller's.
         unsafe {
             let i = b.offset_from(self.bucket(0)) as u32;
-            let head = self.head(h as u32);
+            let head = self.head_of(b, h);
             if *head == i {
                 *head = *b_next(b);
             } else {
@@ -2813,7 +2942,7 @@ impl HashTable {
     /// # Safety
     /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
     unsafe fn symtab_dup(&self) -> Option<HashTable> {
-        if self.is_packed() || self.count == 0 {
+        if self.is_packed() || self.count == 0 || self.flags & KEYED != 0 {
             return None;
         }
         // SAFETY: buckets `0..self.used` are initialised; the copy's block
@@ -3151,7 +3280,7 @@ impl HashTable {
     unsafe fn unlink_and_take(&mut self, b: *mut Bucket, h: u64) -> Value {
         unsafe {
             let i = b.offset_from(self.bucket(0)) as u32;
-            let head = self.head(h as u32);
+            let head = self.head_of(b, h);
             if *head == i {
                 *head = *b_next(b);
             } else {
@@ -6290,7 +6419,7 @@ impl HashTable {
         // SAFETY: as in `find_int`; a found bucket is live.
         unsafe {
             let mut i = *self.head(h as u32);
-            while i != INVALID {
+            while i < KEYED_END {
                 let b = self.bucket(i);
                 if *b_h(b) == h && *b_key(b) != 0 {
                     if (*b_key(b) ^ bits) & same == 0 {
@@ -6305,6 +6434,9 @@ impl HashTable {
                     }
                 }
                 i = *b_next(b);
+            }
+            if unexpected(i != INVALID) {
+                return self.keyed_quick_find(s, h);
             }
         }
         Some(None)
@@ -6458,11 +6590,11 @@ impl HashTable {
             self.insert_int(k, value);
             return;
         }
-        // SAFETY: the key is not in the table (the caller's lookup).
-        unsafe { self.append(k as u64, 0, value) };
         if k >= self.next_free {
             self.next_free = k.saturating_add(1);
         }
+        // SAFETY: the key is not in the table (the caller's lookup).
+        unsafe { self.append(k as u64, 0, value) };
     }
 
     /// `zend_symtable_find`, writable.
@@ -8870,42 +9002,158 @@ mod tests {
         assert_eq!(keys[101], ArrayKey::Int(100));
     }
 
+    /// Strings of 24 bytes with one hash: a CRC is linear, so differences
+    /// it does not see can be combined at will.
+    fn same_hash_strings(n: usize) -> Vec<ZStr> {
+        let crc = |d: &[u8; 24]| {
+            d.iter().fold(0u32, |c, &b| {
+                (0..8).fold(c ^ u32::from(b), |c, _| {
+                    (c >> 1) ^ if c & 1 == 1 { 0x82f6_3b78 } else { 0 }
+                })
+            })
+        };
+        let xor = |a: &mut [u8; 24], b: &[u8; 24]| a.iter_mut().zip(b).for_each(|(a, b)| *a ^= b);
+        let mut basis: Vec<(u32, [u8; 24])> = Vec::new();
+        let mut unseen = Vec::new();
+        for bit in 0..96 {
+            let mut d = [0u8; 24];
+            d[bit / 4] = 1 << (bit % 4);
+            let mut c = crc(&d);
+            for (bc, bd) in &basis {
+                if c ^ bc < c {
+                    c ^= bc;
+                    xor(&mut d, bd);
+                }
+            }
+            if c == 0 {
+                unseen.push(d);
+            } else {
+                basis.push((c, d));
+                basis.sort_by_key(|b| std::cmp::Reverse(b.0));
+            }
+        }
+        (0..n)
+            .map(|i| {
+                let mut s = [b'@'; 24];
+                for (j, d) in unseen.iter().enumerate().take(32) {
+                    if i >> j & 1 == 1 {
+                        xor(&mut s, d);
+                    }
+                }
+                ZStr::new(&s)
+            })
+            .collect()
+    }
+
+    /// The longest chain of a table.
+    fn longest_chain(t: &HashTable) -> u32 {
+        let mut longest = 0;
+        for h in 0..t.cap {
+            // SAFETY: chain indices are below `used`.
+            unsafe {
+                let (mut n, mut i) = (0, *t.head(h));
+                while i < KEYED_END {
+                    n += 1;
+                    i = *b_next(t.bucket(i));
+                }
+                longest = longest.max(n);
+            }
+        }
+        longest
+    }
+
     #[test]
-    fn colliding_int_keys_by_position() {
+    fn colliding_keys_get_chains_of_their_own() {
+        let strings = same_hash_strings(3000);
+        assert!(strings.iter().all(|s| str_h(s) == str_h(&strings[0])));
         let mut t = HashTable::new();
-        t.insert(ArrayKey::from_bytes(b"x"), Value::Int(-1));
-        for i in 1..=100_i64 {
+        for (i, s) in (0_i64..).zip(&strings) {
             t.insert_int(i << 32, Value::Int(i));
+            t.insert_str_raw(s.clone(), Value::Int(-i));
         }
-        assert!(t.int_chain_exceeds(1 << 32, 64));
-        assert!(!t.int_chain_exceeds(1 << 32, 200));
-        assert!(!t.int_chain_exceeds(1, 64));
-        let at = t.int_key_positions();
-        assert_eq!(at.len(), 100);
-        assert_eq!(at[0], (1 << 32, 1));
-        let p = t.add_new_int(101 << 32, Value::Int(101));
-        assert_eq!(
-            t.replace_at(p, Value::Int(7)).and_then(|v| v.as_int()),
-            Some(101)
-        );
-        assert_eq!(
-            t.replace_at(1, Value::Int(8)).and_then(|v| v.as_int()),
-            Some(1)
-        );
-        assert!(t.replace_at(p + 1, Value::Null).is_none());
-        assert_eq!(t.len(), 102);
-        // An ordinary table from here on, across a growth.
-        for i in 102..=300_i64 {
-            t.insert_int(i << 32, Value::Int(i));
+        assert!(t.flags & KEYED != 0 && !t.is_packed());
+        assert!(longest_chain(&t) < 20);
+        // Every way to look a key up, in the table and its copy.
+        for t in [&t, &t.clone()] {
+            for (i, s) in (0_i64..).zip(&strings) {
+                let (int, neg) = (Some(i), Some(-i));
+                let is = |v: Option<&Value>, want| assert_eq!(v.and_then(Value::as_int), want);
+                is(t.get_int(i << 32), int);
+                is(t.lean_find(s, str_h(s)), neg);
+                is(t.get_str(s.as_bytes()), neg);
+                // Another block with the same content.
+                let twin = ZStr::new(s.as_bytes());
+                is(t.lean_find(&twin, str_h(&twin)), neg);
+                if let Some(v) = t.quick_find(&twin, str_h(&twin)) {
+                    is(v, neg);
+                }
+                if let Some(v) = t.get_str_fast(&twin) {
+                    is(v, neg);
+                }
+            }
+            assert!(t.get_int(5).is_none() && t.get_int(3000 << 32).is_none());
+            assert!(t.get_str(b"@".as_slice()).is_none());
+            assert!(t.get_str([b'@'; 25].as_slice()).is_none());
         }
-        assert_eq!(
-            t.insert_int(101 << 32, Value::Int(9))
-                .and_then(|v| v.as_int()),
-            Some(7)
-        );
-        assert_eq!(t.push(Value::Null).ok(), Some(()));
-        assert!(t.insert_int((300 << 32) + 1, Value::Null).is_some());
-        assert_eq!(t.len(), 302);
+        // The order is the insertion's.
+        let order: Vec<i64> = t.iter().take(4).filter_map(|(_, v)| v.as_int()).collect();
+        assert_eq!(order, [0, 0, 1, -1]);
+    }
+
+    /// Any sequence of operations on colliding keys leaves what it leaves
+    /// on a model: a vector searched from end to end.
+    #[test]
+    fn a_table_of_colliding_keys_behaves_as_any() {
+        let strings = same_hash_strings(700);
+        let key = |n: usize| match n % 3 {
+            0 => ArrayKey::Int((n as i64) << 32),
+            1 => ArrayKey::Int(n as i64),
+            _ => ArrayKey::Str(strings[n / 3].clone()),
+        };
+        let mut t = HashTable::new();
+        let mut model: Vec<(ArrayKey, i64)> = Vec::new();
+        let mut rnd = 1u64;
+        let mut keyed = 0;
+        for step in 0..12_000_i64 {
+            rnd = rnd.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11);
+            let n = (rnd >> 40) as usize;
+            let k = key(n % 2100);
+            let at = model.iter().position(|(m, _)| *m == k);
+            // Grows, then shrinks, twice.
+            if (n >> 12) % 10 < if step / 3000 % 2 == 0 { 9 } else { 2 } {
+                t.insert(k.clone(), Value::Int(step));
+                match at {
+                    Some(at) => model[at].1 = step,
+                    None => model.push((k, step)),
+                }
+            } else {
+                let old = t.remove(&k).and_then(|v| v.as_int());
+                assert_eq!(old, at.map(|at| model.remove(at).1));
+            }
+            if step % 1000 == 999 {
+                keyed += u32::from(t.flags & KEYED != 0);
+                if step % 2000 == 1999 {
+                    t = t.clone();
+                }
+                let now: Vec<(ArrayKey, i64)> = t
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_int().unwrap()))
+                    .collect();
+                assert!(now == model, "step {step}");
+                assert_eq!(t.len(), model.len());
+            }
+        }
+        assert!(keyed > 5);
+    }
+
+    #[test]
+    fn ordinary_keys_keep_their_chains() {
+        let mut t = HashTable::new();
+        for i in 0..50_000_i64 {
+            t.insert_int(i * 7 + 3, Value::Null);
+            t.insert_str_raw(ZStr::from(format!("key {i}").as_str()), Value::Null);
+        }
+        assert_eq!(t.flags & KEYED, 0);
     }
 
     #[test]
