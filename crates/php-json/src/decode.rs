@@ -7,7 +7,8 @@ use crate::error::{DecodeError, ErrorCode, JsonError};
 use crate::flags::OBJECT_AS_ARRAY;
 use crate::host::JsonHost;
 use crate::parser::{ActionError, ParseError, Parser, Scalar, Sink, ValidateSink};
-use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{ArrayKey, HashTable, KeyRef, Value, ZArray, ZStr};
+use std::collections::hash_map::{Entry, HashMap};
 
 /// The decoding sink (`default_parser_methods`).
 struct DecodeSink<'h> {
@@ -17,10 +18,53 @@ struct DecodeSink<'h> {
 
 /// An object under construction.
 enum ObjectBuilder {
-    /// `JSON_OBJECT_AS_ARRAY`: a symbol table.
-    Assoc(HashTable),
+    /// `JSON_OBJECT_AS_ARRAY`: a symbol table, and where its integer keys
+    /// are once too many collided ([`assoc_update`]).
+    Assoc(HashTable, Option<HashMap<i64, u32>>),
     /// A `stdClass` created by the host.
     Std(Value),
+}
+
+/// From this many members on, an object's integer keys are checked for
+/// collisions: below, walking them all each time costs little.
+const COLLISION_CHECK_FROM: usize = 1024;
+/// More colliding keys than ordinary ones ever have.
+const COLLISION_LIMIT: u32 = 64;
+
+/// `zend_symtable_update()` with a key from the document: numeric keys
+/// become integers. An integer key is its own hash, so a document can make
+/// all of them collide, and in php-src a megabyte of such keys takes seconds
+/// (each is compared with all before it). Once they do, a map with a random
+/// hash says which keys are there.
+fn assoc_update(
+    table: &mut HashTable,
+    ints: &mut Option<HashMap<i64, u32>>,
+    key: ZStr,
+    value: Value,
+) {
+    let key = ArrayKey::from_zstr_owned(key);
+    let k = match key.kind() {
+        KeyRef::Int(&k) if table.len() >= COLLISION_CHECK_FROM => k,
+        _ => {
+            table.insert(key, value);
+            return;
+        }
+    };
+    if ints.is_none() && table.int_chain_exceeds(k, COLLISION_LIMIT) {
+        *ints = Some(table.int_key_positions().into_iter().collect());
+    }
+    let Some(ints) = ints else {
+        table.insert_int(k, value);
+        return;
+    };
+    match ints.entry(k) {
+        Entry::Occupied(at) => {
+            table.replace_at(*at.get(), value);
+        }
+        Entry::Vacant(at) => {
+            at.insert(table.add_new_int(k, value));
+        }
+    }
 }
 
 impl Sink for DecodeSink<'_> {
@@ -65,7 +109,10 @@ impl Sink for DecodeSink<'_> {
 
     fn object_create(&mut self) -> Result<ObjectBuilder, ActionError> {
         if self.assoc {
-            Ok(ObjectBuilder::Assoc(HashTable::with_capacity_mixed(8)))
+            Ok(ObjectBuilder::Assoc(
+                HashTable::with_capacity_mixed(8),
+                None,
+            ))
         } else {
             self.host
                 .new_std_class()
@@ -81,9 +128,8 @@ impl Sink for DecodeSink<'_> {
         value: Value,
     ) -> Result<(), ActionError> {
         match object {
-            ObjectBuilder::Assoc(table) => {
-                // zend_symtable_update: numeric keys become integers.
-                table.insert(ArrayKey::from_zstr_owned(key), value);
+            ObjectBuilder::Assoc(table, ints) => {
+                assoc_update(table, ints, key, value);
                 Ok(())
             }
             ObjectBuilder::Std(obj) => {
@@ -99,7 +145,7 @@ impl Sink for DecodeSink<'_> {
 
     fn object_finish(&mut self, object: ObjectBuilder) -> Value {
         match object {
-            ObjectBuilder::Assoc(table) => Value::Array(ZArray::from_table(table)),
+            ObjectBuilder::Assoc(table, _) => Value::Array(ZArray::from_table(table)),
             ObjectBuilder::Std(obj) => obj,
         }
     }
@@ -177,4 +223,48 @@ pub fn validate(input: &[u8], depth: i64, flags: i64) -> Result<(), JsonError> {
             ParseError::Json(j) => j,
             ParseError::Exception(_) => JsonError::new(ErrorCode::Syntax),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table is the one plain updates make, whether the collisions are
+    /// noticed early, late or repeated, and it takes no quadratic time.
+    #[test]
+    fn colliding_integer_keys_make_the_same_table() {
+        let mut keys: Vec<String> = (1..=1500_i64).map(|i| i.to_string()).collect();
+        keys.push("name".into());
+        keys.extend((1..=3000_i64).map(|i| (i << 32).to_string()));
+        keys.extend((1..=3000_i64).rev().map(|i| (i << 32).to_string()));
+        keys.extend(["7".into(), "name".into(), "-5".into(), "007".into()]);
+        let (mut a, mut b, mut ints) = (HashTable::new(), HashTable::new(), None);
+        for (n, k) in (0_i64..).zip(&keys) {
+            let key = || ZStr::from(k.as_str());
+            assoc_update(&mut a, &mut ints, key(), Value::Int(n));
+            b.insert(ArrayKey::from_zstr_owned(key()), Value::Int(n));
+        }
+        assert!(ints.is_some());
+        let list = |t: HashTable| -> Vec<(ArrayKey, i64)> {
+            t.iter()
+                .map(|(k, v)| (k.clone(), v.as_int().unwrap()))
+                .collect()
+        };
+        assert_eq!(a.len(), 4503);
+        assert_eq!(list(a), list(b));
+    }
+
+    #[test]
+    fn a_large_document_of_colliding_keys_is_linear() {
+        let (mut t, mut ints) = (HashTable::new(), None);
+        for i in 0..400_000_i64 {
+            assoc_update(
+                &mut t,
+                &mut ints,
+                ZStr::from((i << 32).to_string()),
+                Value::Null,
+            );
+        }
+        assert_eq!(t.len(), 400_000);
+    }
 }

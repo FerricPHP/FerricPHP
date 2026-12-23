@@ -2139,6 +2139,80 @@ impl HashTable {
         unsafe { self.append_str(s, h, value) };
     }
 
+    // -- integer keys that collide ------------------------------------------
+    //
+    // An integer key is its own hash, as in php-src, so whoever chooses the
+    // keys can put all of them on one chain (multiples of 65536, say), and
+    // each lookup walks it. A builder fed with keys from outside notices
+    // that with `int_chain_exceeds` and from then on finds its keys by other
+    // means: it adds new ones without a lookup and replaces by position.
+
+    /// Whether a lookup of `k` passes more than `limit` buckets.
+    #[must_use]
+    pub fn int_chain_exceeds(&self, k: i64, limit: u32) -> bool {
+        if self.flags & PACKED != 0 {
+            return false;
+        }
+        // SAFETY: as in `find_int`.
+        unsafe {
+            let mut i = *self.head(k as u32);
+            for _ in 0..limit {
+                if i == INVALID {
+                    return false;
+                }
+                i = *b_next(self.bucket(i));
+            }
+            i != INVALID
+        }
+    }
+
+    /// The integer keys with their positions ([`HashTable::replace_at`]);
+    /// empty for a list.
+    #[must_use]
+    pub fn int_key_positions(&self) -> Vec<(i64, u32)> {
+        if self.flags & PACKED != 0 {
+            return Vec::new();
+        }
+        (0..self.used)
+            .filter_map(|i| {
+                // SAFETY: `i` is below `used`; a removed bucket's value is
+                // undefined and its key is not looked at.
+                unsafe {
+                    let b = self.bucket(i);
+                    ((*b).val.is_def() && *b_key(b) == 0).then(|| (*b_h(b) as i64, i))
+                }
+            })
+            .collect()
+    }
+
+    /// `zend_hash_index_add_new`: appends an integer key the caller knows is
+    /// absent, without looking for it. Returns its position, which holds
+    /// until an element is removed.
+    pub fn add_new_int(&mut self, k: i64, value: Value) -> u32 {
+        self.ensure_hash();
+        // SAFETY: the caller's promise.
+        unsafe { self.append(k as u64, 0, value) };
+        if k >= self.next_free {
+            self.next_free = k.saturating_add(1);
+        }
+        self.used - 1
+    }
+
+    /// Replaces the value at a position of a hash; returns the old one, or
+    /// `None` (and drops `value`) when there is no element.
+    pub fn replace_at(&mut self, at: u32, value: Value) -> Option<Value> {
+        if self.flags & PACKED != 0 || at >= self.used {
+            return None;
+        }
+        // SAFETY: `at` is below `used`: an initialised bucket.
+        let slot = unsafe { &mut (*self.bucket(at)).val };
+        if slot.is_def() {
+            slot.replace(value)
+        } else {
+            None
+        }
+    }
+
     // -- indirect entries (`zend_hash_*_ind`: the symbol table's) ----------
     //
     // A compiled scope binds its variables into `EG(symbol_table)` as
@@ -8794,6 +8868,44 @@ mod tests {
         assert_eq!(keys.len(), 102);
         assert_eq!(keys[100], k("name"));
         assert_eq!(keys[101], ArrayKey::Int(100));
+    }
+
+    #[test]
+    fn colliding_int_keys_by_position() {
+        let mut t = HashTable::new();
+        t.insert(ArrayKey::from_bytes(b"x"), Value::Int(-1));
+        for i in 1..=100_i64 {
+            t.insert_int(i << 32, Value::Int(i));
+        }
+        assert!(t.int_chain_exceeds(1 << 32, 64));
+        assert!(!t.int_chain_exceeds(1 << 32, 200));
+        assert!(!t.int_chain_exceeds(1, 64));
+        let at = t.int_key_positions();
+        assert_eq!(at.len(), 100);
+        assert_eq!(at[0], (1 << 32, 1));
+        let p = t.add_new_int(101 << 32, Value::Int(101));
+        assert_eq!(
+            t.replace_at(p, Value::Int(7)).and_then(|v| v.as_int()),
+            Some(101)
+        );
+        assert_eq!(
+            t.replace_at(1, Value::Int(8)).and_then(|v| v.as_int()),
+            Some(1)
+        );
+        assert!(t.replace_at(p + 1, Value::Null).is_none());
+        assert_eq!(t.len(), 102);
+        // An ordinary table from here on, across a growth.
+        for i in 102..=300_i64 {
+            t.insert_int(i << 32, Value::Int(i));
+        }
+        assert_eq!(
+            t.insert_int(101 << 32, Value::Int(9))
+                .and_then(|v| v.as_int()),
+            Some(7)
+        );
+        assert_eq!(t.push(Value::Null).ok(), Some(()));
+        assert!(t.insert_int((300 << 32) + 1, Value::Null).is_some());
+        assert_eq!(t.len(), 302);
     }
 
     #[test]
