@@ -9374,10 +9374,13 @@ impl ZendCompile {
                     // (In a function outside a class the compile error is
                     // the old compiler's; a file's own code and a constant
                     // expression (`function f($x = new self)`) fetch the
-                    // class at run time, `zend_compile_const_expr_new`.)
+                    // class at run time, `zend_compile_const_expr_new`, and
+                    // so does a closure, which may be bound to a class
+                    // later: `zend_is_scope_known`.)
                     if self.class_lc.is_none()
                         && fetch_type != ZEND_FETCH_CLASS_STATIC
                         && !self.function_name.is_empty()
+                        && !self.in_closure
                         && !self.const_expr
                     {
                         return Err(unsup());

@@ -23904,6 +23904,52 @@ impl OpBody for Catch {
         unsafe { zend_catch_handler(vm, ex, opline) }
     }
 }
+/// `zend_fetch_class(NULL, fetch_type)` of `self`, `parent` or `static`
+/// (`spec`, the fetch type's low bits) in the running user function, as
+/// the class's address: the function's scope, that scope's parent, or the
+/// called scope (the class of `$this`, else the class a static call was
+/// made through, else the scope). 0 when there is none (the error is the
+/// full handler's). Not for a frame under a fake scope
+/// (`EG(fake_scope)`), which the caller rules out.
+///
+/// # Safety
+/// `ex` is the running frame of a user function.
+#[inline(always)]
+// (A frame's `This` word is 8 bytes and holds a pointer; `func` points at
+// the op array the frame runs.)
+#[allow(clippy::cast_ptr_alignment, clippy::cast_possible_truncation)]
+unsafe fn fetched_class_ptr(ex: *mut ExecuteData, spec: u32) -> usize {
+    // SAFETY: the caller's; a frame's `This` word is an object, a class
+    // pointer or null, and a scope's class lives while its code runs.
+    unsafe {
+        let caller_oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        if spec == ZEND_FETCH_CLASS_SELF_RT {
+            caller_oa.scope_ptr.get()
+        } else if spec == ZEND_FETCH_CLASS_STATIC_RT {
+            if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT) {
+                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
+                std::rc::Rc::as_ptr(crate::object::class_of(o)) as usize
+            } else if (*ex).this.word != 0 {
+                (*ex).this.word as usize
+            } else {
+                caller_oa.scope_ptr.get()
+            }
+        } else if spec == ZEND_FETCH_CLASS_PARENT_RT {
+            let sp = caller_oa.scope_ptr.get();
+            if sp != 0 {
+                (*(sp as *const crate::class::Class))
+                    .parent
+                    .as_deref()
+                    .map_or(0, |p| std::ptr::from_ref(p) as usize)
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    }
+}
+
 struct New;
 impl OpBody for New {
     #[inline(always)]
@@ -23914,18 +23960,25 @@ impl OpBody for New {
         // clone, `RefCell::borrow()` on `cls.defaults`, `vm.instantiate`,
         // `vm.constructor_call`, and `PendingCall` construction/drop. The
         // same for `new $class(...)` (`Z_CE_P(EX_VAR(op1))`, the class
-        // `ZEND_FETCH_CLASS` found: see `class_of_var`).
+        // `ZEND_FETCH_CLASS` found: see `class_of_var`) and for
+        // `new static`, `new self` and `new parent` (`fetched_class_ptr`).
         // SAFETY: the trait's contract.
         unsafe {
             // `SAVE_OPLINE()`.
             (*ex).opline = opline.cast();
-            if (*opline).op1_type != IS_UNUSED {
+            {
                 let raw = if (*opline).op1_type == IS_CONST {
                     *(*ex)
                         .run_time_cache
                         .cast::<u8>()
                         .add((*opline).op2 as usize)
                         .cast::<usize>()
+                } else if (*opline).op1_type == IS_UNUSED {
+                    if vm.fake_scope.is_none() {
+                        fetched_class_ptr(ex, (*opline).op1 & 0x0f)
+                    } else {
+                        0
+                    }
                 } else {
                     *ex_var(ex, (*opline).op1).cast::<usize>()
                 };
@@ -26028,32 +26081,8 @@ impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
                             return next(opline);
                         }
                     } else if T1 == IS_UNUSED && vm.fake_scope.is_none() {
-                        let caller_oa: &OpArray = &*(*ex).func.cast::<OpArray>();
                         let spec = (*opline).op1 & 0x0f;
-                        let ce = if spec == ZEND_FETCH_CLASS_SELF_RT {
-                            caller_oa.scope_ptr.get()
-                        } else if spec == ZEND_FETCH_CLASS_STATIC_RT {
-                            if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT) {
-                                let o = &*ptr::addr_of!((*ex).this.word).cast::<php_runtime::Obj>();
-                                std::rc::Rc::as_ptr(crate::object::class_of(o)) as usize
-                            } else if (*ex).this.word != 0 {
-                                (*ex).this.word as usize
-                            } else {
-                                caller_oa.scope_ptr.get()
-                            }
-                        } else if spec == ZEND_FETCH_CLASS_PARENT_RT {
-                            let sp = caller_oa.scope_ptr.get();
-                            if sp != 0 {
-                                (*(sp as *const crate::class::Class))
-                                    .parent
-                                    .as_deref()
-                                    .map_or(0, |p| std::ptr::from_ref(p) as usize)
-                            } else {
-                                0
-                            }
-                        } else {
-                            0
-                        };
+                        let ce = fetched_class_ptr(ex, spec);
                         if ce == cached_ce {
                             let w1 = *cache.add(1);
                             let oa = &*((w1 & !1) as *const OpArray);

@@ -126,6 +126,7 @@ mod php_cli_tests {
     mod spl_many_files;
     mod static_builtin_sites;
     mod generator_walks;
+    mod new_fetched_class;
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;
