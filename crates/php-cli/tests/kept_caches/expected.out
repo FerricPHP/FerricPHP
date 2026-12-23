@@ -1,0 +1,504 @@
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 3
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev3L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-05"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a3",1,1]
+"1273"
+== 2
+<Two>[["two-a",2],"twoLeaf",2,"twoLeaf"]
+Error: Cannot access protected property Other::$prot @2
+Error: Cannot access protected property Other::$prot @2
+"magic dynmagic dyn"
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev2L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-04"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a2",1,1]
+"1273"
+== 2
+<Two>[["two-a",2],"twoLeaf",2,"twoLeaf"]
+Error: Cannot access protected property Other::$prot @2
+Error: Cannot access protected property Other::$prot @2
+"magic dynmagic dyn"
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev2L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-04"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a2",1,1]
+"1273"
+== 4
+<Two>[["two-a",2],"twoLeaf",2,"twoLeaf"]
+Error: Cannot access protected property Other::$prot @2
+Error: Cannot access protected property Other::$prot @2
+"magic dynmagic dyn"
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev4L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-06"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a4",1,1]
+"1273"
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 5
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev5L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-07"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a5",1,1]
+"1273"
+== 5
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev5L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-07"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a5",1,1]
+"1273"
+== 2
+<Two>[["two-a",2],"twoLeaf",2,"twoLeaf"]
+Error: Cannot access protected property Other::$prot @2
+Error: Cannot access protected property Other::$prot @2
+"magic dynmagic dyn"
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev2L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-04"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a2",1,1]
+"1273"
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"other"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1l1"
+"P2l2"
+"P1l1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"opened"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1bl1"
+"P2l2"
+"P1bl1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"opened"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1bl1"
+"P2l2"
+"P1bl1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 2
+<Two>[["two-a",2],"twoLeaf",2,"twoLeaf"]
+"opened"
+"set"
+"magic dynmagic dyn"
+"P1bl1"
+"P2l2"
+"P1bl1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev2L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-04"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a2",1,1]
+"1273"
+== 1
+<One>[["one-a",1],"One",1,"One"]
+"opened"
+"set"
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+
+Warning: Undefined property: Leaf::$dyn in main.php on line 12
+""
+"P1bl1"
+"P2l2"
+"P1bl1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev1L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-03"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a1",1,1]
+"1273"
+== 6
+<Two>[["two-a",2],"twoLeaf",2,"twoLeaf"]
+"opened"
+"set"
+"magic dynmagic dyn"
+"P1bl1"
+"P2l2"
+"P1bl1"
+
+Warning: Undefined property: Suit::$label in main.php on line 14
+"Hh"
+"Aanon"
+"Ev6L"
+Error: Cannot access protected property Ev::$y @21
+"s3cret|-"
+Error: Cannot access private property Owner::$secret @1
+["no zz","call1own",true,1]
+[2,1,"trT10","trT20"]
+["2ArrayIterator","3InternalIterator","11ArrayIterator"]
+"2020-01-08"
+"s3cret"
+"vault"
+Error: Cannot access private property Owner::$secret @32
+6
+TypeError: Cannot assign string to property Typed::$i of type int @36
+Error: Cannot modify readonly property Typed::$r @37
+Error: Typed property Typed::$i must not be accessed before initialization @38
+["a6",1,1]
+"1273"

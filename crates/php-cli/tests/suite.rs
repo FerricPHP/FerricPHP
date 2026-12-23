@@ -58,6 +58,7 @@ mod php_cli_tests {
     mod empty_array_results;
     mod exception_file_string;
     mod exception_leftovers;
+    mod extra_args;
     mod fast_value_builtins;
     mod fastcgi;
     mod fiber_callable_cycles;
@@ -82,6 +83,7 @@ mod php_cli_tests {
     mod isset_by_name;
     mod isset_globals_free_shared;
     mod json_memory_limit;
+    mod kept_caches;
     mod leaf_builtins;
     mod long_class_name_memory;
     mod memory_size_classes;
