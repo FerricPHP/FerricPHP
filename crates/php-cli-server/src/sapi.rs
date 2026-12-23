@@ -1503,9 +1503,11 @@ fn output_startup(vm: &mut Vm) {
 pub type OutputSlot = Rc<RefCell<Option<Rc<RequestCtx>>>>;
 
 /// To be called on each PHP thread of a server before its VM is made: what
-/// the system lets a thread have for itself becomes its own.
+/// the system lets a thread have for itself (umask, working directory, C
+/// library locale) becomes its own.
 pub fn thread_start() {
     php_streams::sys::own_umask();
+    php_stdmisc::sys::own_locale();
 }
 
 /// Worker mode, the request half of `frankenphp_handle_request()`: the

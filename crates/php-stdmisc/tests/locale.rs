@@ -206,4 +206,111 @@ fn locale_dependent_functions() {
     state.request_shutdown();
     assert!(!state.locale_changed);
     assert_eq!(locale::decimal_point(), b'.');
+
+    a_threads_own_locale();
+}
+
+/// Everything `setlocale()` answers and the C library then says, over a
+/// series of calls.
+fn locale_series() -> Vec<String> {
+    use php_stdmisc::sys;
+    // Installed or not, each must behave alike.
+    let names: [&[u8]; 12] = [
+        b"C",
+        b"de_DE.utf8",
+        b"POSIX",
+        b"en_US.UTF-8",
+        b"C.UTF-8",
+        b"de_CH.utf8",
+        b"fr_FR.UTF-8",
+        b"no_SUCH",
+        b"LC_CTYPE=C.UTF-8;LC_NUMERIC=de_DE.utf8;LC_TIME=C;LC_COLLATE=C;LC_MONETARY=C;LC_MESSAGES=en_US.utf8;LC_PAPER=C;LC_NAME=C;LC_ADDRESS=C;LC_TELEPHONE=C;LC_MEASUREMENT=C;LC_IDENTIFICATION=C",
+        b"LC_CTYPE=C;nonsense",
+        b"../../etc",
+        b"",
+    ];
+    let mut seen = Vec::new();
+    for category in [
+        libc::LC_ALL,
+        libc::LC_CTYPE,
+        libc::LC_NUMERIC,
+        libc::LC_TIME,
+        libc::LC_COLLATE,
+        libc::LC_MONETARY,
+        libc::LC_MESSAGES,
+        libc::LC_PAPER,
+        -1,
+        13,
+        99,
+    ] {
+        for name in names {
+            let set = sys::setlocale(category, Some(name));
+            seen.push(format!(
+                "{category} {:?}: {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                String::from_utf8_lossy(name),
+                set.map(String::from_utf8),
+                sys::setlocale(category, None).map(String::from_utf8),
+                sys::setlocale(libc::LC_ALL, None).map(String::from_utf8),
+                sys::localeconv(),
+                sys::nl_langinfo(libc::DAY_2),
+                sys::nl_langinfo(libc::CODESET),
+                locale::ctype_name(),
+            ));
+        }
+        sys::setlocale(libc::LC_ALL, Some(b"C"));
+    }
+    seen
+}
+
+/// `sys::own_locale()`: the same results as with the process's locale, and
+/// no effect on other threads. (Part of the one test here: it uses the
+/// process's locale.)
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn a_threads_own_locale() {
+    use php_stdmisc::sys;
+    let own = || {
+        std::thread::spawn(|| {
+            assert!(sys::own_locale() && sys::own_locale());
+            let seen = locale_series();
+            sys::setlocale(libc::LC_ALL, Some(b"de_DE.utf8"));
+            (seen, sys::setlocale(libc::LC_ALL, None))
+        })
+    };
+    let process = locale_series();
+    let before = sys::setlocale(libc::LC_ALL, None);
+    assert_eq!(before.as_deref(), Some(b"C".as_slice()));
+    let threads = [own(), own(), own()];
+    while !threads.iter().all(std::thread::JoinHandle::is_finished) {
+        assert_eq!(sys::setlocale(libc::LC_ALL, None), before);
+        assert_eq!(locale::decimal_point(), b'.');
+    }
+    for thread in threads {
+        let (seen, last) = thread.join().unwrap();
+        for (own, process) in seen.iter().zip(&process) {
+            assert_eq!(own, process);
+        }
+        assert_eq!(seen.len(), process.len());
+        assert!(last.is_some());
+    }
+    assert_eq!(sys::setlocale(libc::LC_ALL, None), before);
+
+    // A new thread's locale starts as the process's.
+    sys::setlocale(libc::LC_CTYPE, Some(b"C.UTF-8"));
+    let names = || {
+        (
+            sys::setlocale(libc::LC_ALL, None),
+            sys::setlocale(libc::LC_CTYPE, None),
+        )
+    };
+    let started = std::thread::spawn(move || {
+        assert!(sys::own_locale());
+        names()
+    });
+    assert_eq!(started.join().unwrap(), names());
+    sys::setlocale(libc::LC_ALL, Some(b"C"));
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn a_threads_own_locale() {
+    let _ = locale_series();
 }

@@ -12,7 +12,6 @@ php-runtime = { path = "../php-runtime" }
 php-pcre = { path = "../php-pcre" }
 php-support = { path = "../php-support", default-features = false }
 php-memlimit = { path = "../php-memlimit", default-features = false }
-libc = "0.2"
 
 [lints]
 workspace = true

@@ -4,7 +4,8 @@
 //! over the C library, plus the startup/shutdown locale handling of
 //! `main/main.c` (`zend_reset_lc_ctype_locale`).
 //!
-//! The locale is process-global state, exactly like in PHP.
+//! The locale is process-global state, exactly like in PHP, except on the
+//! PHP threads of a server, which each have their own ([`sys::own_locale`]).
 
 use php_runtime::{ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
@@ -135,7 +136,7 @@ impl LocaleState {
 
     /// Worker mode: goes back to `before`, the state when a client's request
     /// started. The locales are chosen again instead of put back as found:
-    /// the C library's locale is the process's, and may have been another
+    /// where threads share the process's locale, it may have been another
     /// thread's choice then. Returns whether anything changed.
     pub fn restore(&mut self, before: &Self) -> bool {
         if self.chosen == before.chosen {
@@ -330,11 +331,16 @@ pub fn decimal_point() -> u8 {
         .map_or(b'.', |(_, v)| v.first().copied().unwrap_or(0))
 }
 
-/// Whether `LC_CTYPE` is currently a C/POSIX locale.
+/// The `LC_CTYPE` locale's name when it is not the C locale.
+///
+/// PHP itself switches `LC_CTYPE` to `C.UTF-8` at startup without recording
+/// it (`BG(ctype_string)`), and the character tables of `C.UTF-8` equal
+/// those of `C` for single bytes; all spellings of the C locale therefore
+/// count as it.
 #[must_use]
-pub fn ctype_is_c() -> bool {
-    sys::setlocale(libc::LC_CTYPE, None).is_none_or(|name| {
-        matches!(
+pub fn ctype_name() -> Option<Vec<u8>> {
+    sys::setlocale(libc::LC_CTYPE, None).filter(|name| {
+        !matches!(
             name.as_slice(),
             b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8" | b"C.UTF8" | b"C.utf-8"
         )

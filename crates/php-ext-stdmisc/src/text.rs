@@ -598,10 +598,11 @@ fn worker_request(phase: php_vm::ext::WorkerPhase) {
 
 /// Publishes the C library's current `LC_NUMERIC` decimal point to the
 /// printf engine (`LCONV_DECIMAL_POINT` in `ext/standard/formatted_print.c`
-/// and `main/snprintf.c`) after the process locale may have changed.
+/// and `main/snprintf.c`) and its `LC_CTYPE` locale to `ext/pcre`, after
+/// this thread's locale may have changed.
 fn sync_decimal_point() {
     php_support::fmt::locale::set_decimal_point(locale::decimal_point());
-    php_support::fmt::locale::set_ctype_is_c(locale::ctype_is_c());
+    php_support::fmt::locale::set_ctype_name(locale::ctype_name());
 }
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature

@@ -196,6 +196,44 @@ $handler = function () {
 while (php_server_handle_request($handler));
 PHP
 echo '<?php echo "sub index\n";' >"$DOC/sub/index.php"
+# A request with a locale of its own while another one runs in the C locale.
+cat >"$DOC/locale.php" <<'PHP'
+<?php
+error_reporting(E_ALL & ~E_DEPRECATED); // SORT_LOCALE_STRING
+function seen(): string {
+    $words = ['a', 'B', 'c'];
+    sort($words, SORT_LOCALE_STRING);
+    return implode(' ', [sprintf('%.1f', 1.5), localeconv()['decimal_point'],
+        nl_langinfo(DAY_2) === 'Monday' ? 'C' : 'local', implode($words), dgettext('smoke', 'word')]);
+}
+function await(string $file): void {
+    for ($i = 0; $i < 500 && !file_exists(__DIR__ . "/$file"); $i++) {
+        usleep(10_000);
+        clearstatcache();
+    }
+}
+if (isset($_GET['other'])) {
+    await('locale-set');
+    echo setlocale(LC_ALL, 0) === setlocale(LC_ALL, 'C') ? 'all C, ' : 'C but ctype, ', seen();
+    touch(__DIR__ . '/locale-read');
+    exit;
+}
+$name = setlocale(LC_ALL, ['de_DE.UTF-8', 'fr_FR.UTF-8', 'es_ES.UTF-8', 'it_IT.UTF-8']);
+if ($name === false) {
+    touch(__DIR__ . '/locale-set');
+    exit('none');
+}
+// A message catalogue with the one message "word".
+$dir = __DIR__ . '/locale/' . substr($name, 0, 2) . '/LC_MESSAGES';
+mkdir($dir, recursive: true);
+file_put_contents("$dir/smoke.mo",
+    pack('V11', 0x950412de, 0, 1, 28, 36, 0, 44, 4, 44, 4, 49) . "word\0Wort\0");
+bindtextdomain('smoke', __DIR__ . '/locale');
+echo seen(), ', ';
+touch(__DIR__ . '/locale-set');
+await('locale-read');
+echo seen(), ', ', setlocale(LC_ALL, 0) === $name ? 'kept' : 'lost';
+PHP
 
 start plain "$PORT"
 
@@ -217,6 +255,19 @@ if [ -n "$LASTMOD" ]; then pass "static: Last-Modified sent ($LASTMOD)"; else fa
 
 check "TRACE: 405 for a file" 405 "$(code -X TRACE "$BASE/a.txt")"
 check "TRACE: 405 for a script" 405 "$(code -X TRACE "$BASE/hello.php")"
+
+echo "== locale"
+body "$BASE/locale.php" >"$LOGS/locale" &
+LOCALE=$!
+OTHER=$(body "$BASE/locale.php?other")
+wait "$LOCALE"
+if [ "$(cat "$LOGS/locale")" = none ]; then
+    echo "skip  locale: no locale with a decimal comma is installed"
+else
+    check "locale: another request's is not seen" "C but ctype, 1.5 . C Bac word" "$OTHER"
+    check "locale: and does not change this one's" \
+        "1,5 , local aBc Wort, 1,5 , local aBc Wort, kept" "$(cat "$LOGS/locale")"
+fi
 
 echo "== Range"
 check "range 0-9: 206" 206 "$(code -H 'Range: bytes=0-9' "$BASE/a.txt")"

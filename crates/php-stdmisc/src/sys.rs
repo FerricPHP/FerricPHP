@@ -409,19 +409,203 @@ pub fn nice(inc: i32) -> Result<(), i32> {
 
 // ------------------------------------------------------------- locale
 
-/// `setlocale(category, locale)` (`None` queries). Returns the resulting
 /// `locale_mutex` (`ext/standard/string.c`): serializes `setlocale()`,
-/// `localeconv()` and `nl_langinfo()` across threads while keeping the
-/// process-wide locale semantics of php-src ZTS.
+/// `localeconv()` (whose result the C library keeps in one place for all
+/// threads) and `nl_langinfo()` across threads.
 static LOCALE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// locale name, or `None` on failure.
-#[must_use]
-pub fn setlocale(category: i32, locale: Option<&[u8]>) -> Option<Vec<u8>> {
-    let loc = locale.map(cstring);
+/// The locale a thread has for itself (`uselocale(3)`), with the C
+/// library's `setlocale()` rebuilt on it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod thread_locale {
+    use super::{cstring, from_cstr};
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+
+    extern "C" {
+        fn nl_langinfo_l(item: libc::nl_item, locale: libc::locale_t) -> *mut libc::c_char;
+    }
+
+    /// `LC_GLOBAL_LOCALE` of <locale.h>: the process's locale.
+    const GLOBAL: libc::locale_t = -1_isize as libc::locale_t;
+
+    thread_local! {
+        /// The calling thread's locale, `None` while it uses the process's.
+        static OWN: RefCell<Option<Own>> = const { RefCell::new(None) };
+    }
+
+    /// The categories in the order `setlocale(LC_ALL, NULL)` names them,
+    /// which is that of their numbers.
+    const CATEGORIES: [(i32, &str); 12] = [
+        (libc::LC_CTYPE, "LC_CTYPE"),
+        (libc::LC_NUMERIC, "LC_NUMERIC"),
+        (libc::LC_TIME, "LC_TIME"),
+        (libc::LC_COLLATE, "LC_COLLATE"),
+        (libc::LC_MONETARY, "LC_MONETARY"),
+        (libc::LC_MESSAGES, "LC_MESSAGES"),
+        (libc::LC_PAPER, "LC_PAPER"),
+        (libc::LC_NAME, "LC_NAME"),
+        (libc::LC_ADDRESS, "LC_ADDRESS"),
+        (libc::LC_TELEPHONE, "LC_TELEPHONE"),
+        (libc::LC_MEASUREMENT, "LC_MEASUREMENT"),
+        (libc::LC_IDENTIFICATION, "LC_IDENTIFICATION"),
+    ];
+
+    /// A locale object in use by the thread that owns this value.
+    struct Own(libc::locale_t);
+
+    impl Own {
+        /// The thread's locale, starting as a copy of the process's.
+        fn new() -> Option<Self> {
+            // SAFETY: the process's locale may be copied; the caller holds
+            // LOCALE_MUTEX, so no `setlocale()` changes it meanwhile.
+            let copy = unsafe { libc::duplocale(GLOBAL) };
+            if copy.is_null() {
+                return None;
+            }
+            // SAFETY: `copy` is a valid locale object, freed only once the
+            // thread no longer uses it (`drop`).
+            unsafe { libc::uselocale(copy) };
+            Some(Self(copy))
+        }
+
+        /// `setlocale(category, locale)` for the thread; whether the
+        /// locale exists. A failure changes nothing.
+        fn set(&mut self, mask: i32, locale: &CStr) -> bool {
+            // The object in use must not be changed: a copy is.
+            // SAFETY: `self.0` is a valid locale object.
+            let copy = unsafe { libc::duplocale(self.0) };
+            if copy.is_null() {
+                return false;
+            }
+            // SAFETY: a valid mask, C string and locale object, which
+            // `newlocale` takes over when it succeeds.
+            let new = unsafe { libc::newlocale(mask, locale.as_ptr(), copy) };
+            if new.is_null() {
+                // SAFETY: a failed `newlocale` leaves `copy` to its owner,
+                // and nothing uses it.
+                unsafe { libc::freelocale(copy) };
+                return false;
+            }
+            // SAFETY: `new` is valid; the old object is out of use when it
+            // is freed.
+            unsafe {
+                libc::uselocale(new);
+                libc::freelocale(self.0);
+            }
+            self.0 = new;
+            true
+        }
+
+        /// The name of one category's locale.
+        fn name(&self, category: i32) -> Option<Vec<u8>> {
+            // `_NL_LOCALE_NAME(category)` of glibc's <langinfo.h>.
+            // SAFETY: a valid item and locale object; the result is copied.
+            from_cstr(unsafe { nl_langinfo_l((category << 16) | 0xffff, self.0) })
+        }
+
+        /// `setlocale(LC_ALL, NULL)`: one name when all categories have
+        /// the same, or a list of all.
+        fn all_names(&self) -> Option<Vec<u8>> {
+            let names = CATEGORIES
+                .iter()
+                .map(|&(category, _)| self.name(category))
+                .collect::<Option<Vec<_>>>()?;
+            if names.iter().all(|n| *n == names[0]) {
+                return names.into_iter().next();
+            }
+            let parts: Vec<Vec<u8>> = CATEGORIES
+                .iter()
+                .zip(names)
+                .map(|((_, label), name)| [label.as_bytes(), b"=", &name].concat())
+                .collect();
+            Some(parts.join(&b';'))
+        }
+    }
+
+    impl Drop for Own {
+        fn drop(&mut self) {
+            // SAFETY: the thread goes back to the process's locale before
+            // its own is freed.
+            unsafe {
+                libc::uselocale(GLOBAL);
+                libc::freelocale(self.0);
+            }
+        }
+    }
+
+    /// Gives the calling thread its own locale.
+    pub(super) fn start() -> bool {
+        OWN.with_borrow_mut(|own| {
+            if own.is_none() {
+                *own = Own::new();
+            }
+            own.is_some()
+        })
+    }
+
+    /// `setlocale()` of a thread with its own locale; the outer `None`
+    /// when it has none.
+    pub(super) fn setlocale(category: i32, locale: Option<&[u8]>) -> Option<Option<Vec<u8>>> {
+        OWN.with_borrow_mut(|own| {
+            let own = own.as_mut()?;
+            let all = category == libc::LC_ALL;
+            if !all && !CATEGORIES.iter().any(|&(c, _)| c == category) {
+                return Some(None);
+            }
+            if let Some(name) = locale {
+                // `newlocale` takes a list of all categories' names for a
+                // single one too; `setlocale` has no locale of such a name.
+                if !all && name.contains(&b';') {
+                    return Some(None);
+                }
+                let mask = if all {
+                    libc::LC_ALL_MASK
+                } else {
+                    1 << category
+                };
+                if !own.set(mask, &cstring(name)) {
+                    return Some(None);
+                }
+            }
+            Some(if all {
+                own.all_names()
+            } else {
+                own.name(category)
+            })
+        })
+    }
+}
+
+/// Gives the calling thread a C library locale of its own, a copy of the
+/// process's now, so that a `setlocale()` of one thread's request does not
+/// change how another one's formats, sorts and matches. The C library's
+/// functions, and the libraries that call them, follow it. Returns `false`
+/// where that is not implemented (not glibc): the locale then stays the
+/// process's, as in C's ZTS builds.
+pub fn own_locale() -> bool {
     let _g = LOCALE_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    return thread_locale::start();
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    false
+}
+
+/// `setlocale(category, locale)` (`None` queries), of the thread's own
+/// locale after [`own_locale`]. Returns the resulting locale name, or
+/// `None` on failure.
+#[must_use]
+pub fn setlocale(category: i32, locale: Option<&[u8]>) -> Option<Vec<u8>> {
+    let _g = LOCALE_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if let Some(result) = thread_locale::setlocale(category, locale) {
+        return result;
+    }
+    let loc = locale.map(cstring);
     // SAFETY: the locale argument is NULL or a valid C string; the result
     // is copied under LOCALE_MUTEX before any other locale call can invalidate it.
     let r = unsafe { libc::setlocale(category, loc.as_ref().map_or(ptr::null(), |c| c.as_ptr())) };
