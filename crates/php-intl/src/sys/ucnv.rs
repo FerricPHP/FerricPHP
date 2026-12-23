@@ -366,8 +366,7 @@ impl Drop for Converter {
 
 /// `ucnv_countAvailable()`/`ucnv_getAvailableName()`.
 pub fn available() -> Vec<String> {
-    // SAFETY: no preconditions.
-    let n = unsafe { ffi::ucnv_countAvailable() };
+    let n = ffi::ucnv_countAvailable();
     // SAFETY: i is in range; names are static.
     (0..n)
         .filter_map(|i| unsafe { ffi::cstr_to_string(ffi::ucnv_getAvailableName(i)) })

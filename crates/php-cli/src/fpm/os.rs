@@ -179,20 +179,17 @@ pub fn glob(pattern: &str) -> Result<Vec<String>, ()> {
 
 /// `geteuid()`.
 pub fn geteuid() -> u32 {
-    // SAFETY: no arguments.
-    unsafe { libc::geteuid() }
+    php_support::process::geteuid()
 }
 
 /// `getpid()`.
 pub fn getpid() -> i32 {
-    // SAFETY: no arguments.
-    unsafe { libc::getpid() }
+    php_support::process::getpid()
 }
 
 /// `isatty(fd)`.
 pub fn isatty(fd: RawFd) -> bool {
-    // SAFETY: plain integer argument.
-    unsafe { libc::isatty(fd) == 1 }
+    php_support::process::isatty(fd) == 1
 }
 
 /// `close(fd)`.
@@ -428,13 +425,11 @@ pub fn unix_listen(path: &str, backlog: i32, mode: u32) -> io::Result<RawFd> {
         return Err(io::Error::last_os_error());
     }
     let _ = std::fs::remove_file(path);
-    // SAFETY: umask(2) with an integer mode.
-    let saved = unsafe { libc::umask(0o777 ^ (mode & 0o777)) };
+    let saved = php_support::process::umask(0o777 ^ (mode & 0o777));
     // SAFETY: `sa` is a valid address of `len` bytes.
     let r = unsafe { libc::bind(sock, (&raw const sa).cast(), len) };
     let bind_err = io::Error::last_os_error();
-    // SAFETY: restores the previous mask.
-    unsafe { libc::umask(saved) };
+    php_support::process::umask(saved);
     if r < 0 {
         close(sock);
         return Err(bind_err);
@@ -535,8 +530,7 @@ pub fn reap() -> Option<(i32, Exit)> {
 
 /// `kill(pid, sig)`.
 pub fn kill(pid: i32, sig: i32) -> bool {
-    // SAFETY: plain integer arguments.
-    unsafe { libc::kill(pid, sig) == 0 }
+    php_support::process::kill(pid, sig) == 0
 }
 
 /// `fpm_signal_names[]`.
@@ -762,8 +756,7 @@ pub fn poll(fds: &[(RawFd, i16)], timeout_ms: i32) -> Option<Vec<i16>> {
 
 /// `setsid()`.
 pub fn setsid() {
-    // SAFETY: no arguments.
-    unsafe { libc::setsid() };
+    php_support::process::setsid();
 }
 
 // ---------------------------------------------------------------------
@@ -822,8 +815,7 @@ pub fn getgrnam(name: &str) -> Option<u32> {
 /// order (`fpm_unix_init_child()`).
 pub fn drop_privileges(user: Option<&str>, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
     if let Some(g) = gid {
-        // SAFETY: integer argument.
-        if unsafe { libc::setgid(g) } < 0 {
+        if php_support::process::setgid(g) < 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -835,8 +827,7 @@ pub fn drop_privileges(user: Option<&str>, uid: Option<u32>, gid: Option<u32>) -
         }
     }
     if let Some(u) = uid {
-        // SAFETY: integer argument.
-        if unsafe { libc::setuid(u) } < 0 {
+        if php_support::process::setuid(u) < 0 {
             return Err(io::Error::last_os_error());
         }
     }

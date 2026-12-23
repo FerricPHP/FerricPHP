@@ -1500,9 +1500,7 @@ pub fn new_unregistered_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
     let buf = if len == 0 {
         None
     } else {
-        let raw = Box::into_raw(slots.into_boxed_slice());
-        // SAFETY: `Box::into_raw` never returns null.
-        Some(unsafe { NonNull::new_unchecked(raw.cast::<Value>()) })
+        Some(NonNull::from(Box::leak(slots.into_boxed_slice())).cast::<Value>())
     };
     // SAFETY: `ObjectBlock` is `repr(C)` with its `ObjectData` first and
     // aligned like it; the closure initializes the whole block (the fixed
@@ -1735,12 +1733,8 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
     let (buf, fill) = if len <= N {
         (None, Some(fill))
     } else {
-        let raw = Box::into_raw(fill.into_boxed());
-        // SAFETY: `Box::into_raw` never returns null.
-        (
-            Some(unsafe { NonNull::new_unchecked(raw.cast::<Value>()) }),
-            None,
-        )
+        let slots = NonNull::from(Box::leak(fill.into_boxed()));
+        (Some(slots.cast::<Value>()), None)
     };
     STORE.with(|s| {
         let mut s = s.borrow_mut();

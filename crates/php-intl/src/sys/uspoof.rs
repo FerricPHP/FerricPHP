@@ -295,8 +295,7 @@ impl Drop for UnicodeSet {
 impl UnicodeSet {
     /// `uset_openEmpty()`.
     pub fn empty() -> Result<Self, UErrorCode> {
-        // SAFETY: no arguments.
-        let p = unsafe { ffi::uset_openEmpty() };
+        let p = ffi::uset_openEmpty();
         if p.is_null() {
             Err(UErrorCode::MEMORY_ALLOCATION_ERROR)
         } else {

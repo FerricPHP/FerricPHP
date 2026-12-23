@@ -330,10 +330,7 @@ extern "C" fn cleanup_handler(_signo: libc::c_int) {
     // `sigaction(SIGTERM, &old_term, 0)`: the handler before this one
     // was `fcgi_signal_handler`.
     set_handler(libc::SIGTERM, shutdown_handler);
-    // SAFETY: kill(2) is async-signal-safe; the group is our own.
-    unsafe {
-        libc::kill(-PGROUP.load(Ordering::SeqCst), libc::SIGTERM);
-    }
+    php_support::process::kill(-PGROUP.load(Ordering::SeqCst), libc::SIGTERM);
     if PARENT_WAITING.load(Ordering::SeqCst) {
         EXIT_SIGNAL.store(true, Ordering::SeqCst);
     } else {
@@ -356,12 +353,10 @@ pub enum Role {
 /// until SIGTERM, SIGINT or SIGQUIT (`fastcgi_cleanup`), which also stops
 /// the children.
 pub fn prefork(children: u32) -> Role {
-    // SAFETY: setsid/getpgrp take no arguments; setsid fails harmlessly
+    // setsid/getpgrp take no arguments; setsid fails harmlessly
     // when we already lead a process group.
-    unsafe {
-        libc::setsid();
-        PGROUP.store(libc::getpgrp(), Ordering::SeqCst);
-    }
+    php_support::process::setsid();
+    PGROUP.store(php_support::process::getpgrp(), Ordering::SeqCst);
     for signo in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT] {
         set_handler(signo, cleanup_handler);
     }

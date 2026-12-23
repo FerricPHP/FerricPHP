@@ -140,7 +140,7 @@ pub fn local_month_day() -> Option<(i32, i32)> {
 pub fn arg_max() -> i64 {
     // SAFETY: sysconf has no memory-safety preconditions.
     #[allow(clippy::useless_conversion)]
-    i64::from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) })
+    i64::from(php_support::process::sysconf(libc::_SC_ARG_MAX))
 }
 
 // ------------------------------------------------------------- fds
@@ -390,8 +390,7 @@ pub fn waitpid(pid: libc::pid_t, options: i32) -> Result<(libc::pid_t, i32), i32
 /// `kill(pid, sig) == 0`.
 #[must_use]
 pub fn kill(pid: libc::pid_t, sig: i32) -> bool {
-    // SAFETY: kill has no memory-safety preconditions.
-    unsafe { libc::kill(pid, sig) == 0 }
+    php_support::process::kill(pid, sig) == 0
 }
 
 /// `nice(inc)`: `Err(errno)` when errno was set.
@@ -1072,15 +1071,16 @@ pub fn getrusage(children: bool) -> Option<Vec<(&'static str, i64)>> {
 /// `getpid()`.
 #[must_use]
 pub fn getpid() -> i64 {
-    // SAFETY: no preconditions.
-    i64::from(unsafe { libc::getpid() })
+    i64::from(php_support::process::getpid())
 }
 
 /// `getuid()`/`getgid()`.
 #[must_use]
 pub fn getuid_gid() -> (i64, i64) {
-    // SAFETY: no preconditions.
-    unsafe { (i64::from(libc::getuid()), i64::from(libc::getgid())) }
+    (
+        i64::from(php_support::process::getuid()),
+        i64::from(php_support::process::getgid()),
+    )
 }
 
 /// `gettimeofday()` as `(sec, usec)`.
@@ -1114,10 +1114,7 @@ pub fn sleep(secs: u32) -> u32 {
 
 /// `usleep(usecs)`.
 pub fn usleep(usecs: u32) {
-    // SAFETY: no preconditions.
-    unsafe {
-        libc::usleep(usecs);
-    }
+    php_support::process::usleep(usecs);
 }
 
 /// `nanosleep(req, &rem)`: `Ok(())`, `Err(Some(rem))` on EINTR, or

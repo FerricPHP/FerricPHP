@@ -146,7 +146,8 @@ extern "C" {
     pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
 }
 
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub fn xsltParseStylesheetDoc(doc: *mut xmlDoc) -> *mut xsltStylesheet;
     pub fn xsltFreeStylesheet(style: *mut xsltStylesheet);
     pub fn xsltNewTransformContext(
@@ -168,7 +169,7 @@ extern "C" {
         value: *const xmlChar,
     ) -> c_int;
 
-    pub fn xsltNewSecurityPrefs() -> *mut xsltSecurityPrefs;
+    pub safe fn xsltNewSecurityPrefs() -> *mut xsltSecurityPrefs;
     pub fn xsltFreeSecurityPrefs(sec: *mut xsltSecurityPrefs);
     pub fn xsltSetSecurityPrefs(
         sec: *mut xsltSecurityPrefs,
@@ -219,11 +220,12 @@ extern "C" {
 }
 
 #[link(name = "xml2")]
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub fn xmlXPathFreeObject(obj: *mut xmlXPathObject);
     pub fn xmlXPathNewNodeSet(val: *mut xmlNode) -> *mut xmlXPathObject;
     pub fn xmlXPathNewString(val: *const xmlChar) -> *mut xmlXPathObject;
-    pub fn xmlXPathNewBoolean(val: c_int) -> *mut xmlXPathObject;
+    pub safe fn xmlXPathNewBoolean(val: c_int) -> *mut xmlXPathObject;
     pub fn xmlXPathCastToString(val: *mut xmlXPathObject) -> *mut xmlChar;
     pub fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int;
     pub fn xmlCopyDoc(doc: *mut xmlDoc, recursive: c_int) -> *mut xmlDoc;
@@ -235,17 +237,18 @@ extern "C" {
 }
 
 // The C glue (csrc/glue.c).
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub fn php_xsl_glue_install_xslt_error_handler();
     pub fn php_xsl_glue_push_libxml_generic(saved: *mut *mut c_void);
     pub fn php_xsl_glue_pop_libxml_generic(saved: *mut *mut c_void);
     pub fn php_xsl_glue_sanitize_globals(saved: *mut c_int);
     pub fn php_xsl_glue_restore_globals(saved: *const c_int);
 
-    pub fn php_xsl_glue_libxslt_version() -> c_int;
-    pub fn php_xsl_glue_libxslt_dotted_version() -> *const c_char;
-    pub fn php_xsl_glue_libexslt_version() -> c_int;
-    pub fn php_xsl_glue_libexslt_dotted_version() -> *const c_char;
+    pub safe fn php_xsl_glue_libxslt_version() -> c_int;
+    pub safe fn php_xsl_glue_libxslt_dotted_version() -> *const c_char;
+    pub safe fn php_xsl_glue_libexslt_version() -> c_int;
+    pub safe fn php_xsl_glue_libexslt_dotted_version() -> *const c_char;
 
     pub fn php_xsl_glue_sheet_doc(sheet: *mut xsltStylesheet) -> *mut xmlDoc;
     pub fn php_xsl_glue_ctxt_configure(

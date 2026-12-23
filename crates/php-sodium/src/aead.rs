@@ -210,8 +210,7 @@ impl Aead {
 /// AES-NI/PCLMUL (or `ARMv8` crypto) support libsodium requires.
 pub fn aes256gcm_is_available() -> bool {
     init();
-    // SAFETY: no preconditions after sodium_init().
-    unsafe { ffi::crypto_aead_aes256gcm_is_available() == 1 }
+    ffi::crypto_aead_aes256gcm_is_available() == 1
 }
 
 /// `sodium_crypto_aead_aes256gcm_encrypt($message, $additional_data, $nonce, $key)`.

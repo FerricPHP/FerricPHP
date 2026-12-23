@@ -327,8 +327,7 @@ impl Drop for Calendar {
 
 /// `ucal_getNow()`.
 pub fn now() -> f64 {
-    // SAFETY: no preconditions.
-    unsafe { ffi::ucal_getNow() }
+    ffi::ucal_getNow()
 }
 
 /// `ucal_getDefaultTimeZone()`.
@@ -534,8 +533,7 @@ pub fn keyword_values_for_locale(
 
 /// `ucal_countAvailable()` / `ucal_getAvailable()`.
 pub fn available_locales() -> Vec<String> {
-    // SAFETY: no preconditions.
-    let n = unsafe { ffi::ucal_countAvailable() };
+    let n = ffi::ucal_countAvailable();
     // SAFETY: i is within [0, count); results are static strings.
     (0..n)
         .filter_map(|i| unsafe { ffi::cstr_to_string(ffi::ucal_getAvailable(i)) })

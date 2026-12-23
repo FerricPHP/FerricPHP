@@ -23,6 +23,7 @@ pub type magic_t = *mut magic_set;
 include!(concat!(env!("OUT_DIR"), "/lazy_magic.rs"));
 
 unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub fn magic_open(flags: c_int) -> magic_t;
     pub fn magic_close(ms: magic_t);
     pub fn magic_descriptor(ms: magic_t, fd: c_int) -> *const c_char;
@@ -30,7 +31,7 @@ unsafe extern "C" {
     pub fn magic_error(ms: magic_t) -> *const c_char;
     pub fn magic_getflags(ms: magic_t) -> c_int;
     pub fn magic_setflags(ms: magic_t, flags: c_int) -> c_int;
-    pub fn magic_version() -> c_int;
+    pub safe fn magic_version() -> c_int;
     pub fn magic_load(ms: magic_t, path: *const c_char) -> c_int;
     pub fn magic_getpath(magicfile: *const c_char, action: c_int) -> *const c_char;
     pub fn magic_load_buffers(

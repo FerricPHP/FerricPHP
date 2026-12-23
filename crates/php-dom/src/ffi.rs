@@ -322,7 +322,8 @@ extern "C" {
 }
 
 #[link(name = "xml2")]
-extern "C" {
+unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     pub static xmlMalloc: xmlMallocFunc;
     pub static xmlFree: xmlFreeFunc;
     pub static xmlStringText: [xmlChar; 5];
@@ -351,7 +352,7 @@ extern "C" {
     pub fn xmlUTF8Strsub(utf: *const xmlChar, start: c_int, len: c_int) -> *mut xmlChar;
     pub fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar;
     pub fn xmlTextConcat(node: *mut xmlNode, content: *const xmlChar, len: c_int) -> c_int;
-    pub fn xmlDictCreate() -> *mut xmlDict;
+    pub safe fn xmlDictCreate() -> *mut xmlDict;
     pub fn xmlDictFree(dict: *mut xmlDict);
     pub fn xmlDictOwns(dict: *mut xmlDict, s: *const xmlChar) -> c_int;
     pub fn xmlDictLookup(dict: *mut xmlDict, name: *const xmlChar, len: c_int) -> *const xmlChar;
@@ -524,7 +525,7 @@ extern "C" {
     pub fn xmlEncodeSpecialChars(doc: *const xmlDoc, input: *const xmlChar) -> *mut xmlChar;
 
     // DOM wrap
-    pub fn xmlDOMWrapNewCtxt() -> *mut xmlDOMWrapCtxt;
+    pub safe fn xmlDOMWrapNewCtxt() -> *mut xmlDOMWrapCtxt;
     pub fn xmlDOMWrapFreeCtxt(ctxt: *mut xmlDOMWrapCtxt);
     pub fn xmlDOMWrapAdoptNode(
         ctxt: *mut xmlDOMWrapCtxt,
@@ -578,14 +579,14 @@ extern "C" {
     pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
     pub fn xmlBuildURI(uri: *const xmlChar, base: *const xmlChar) -> *mut xmlChar;
     pub fn xmlPathToURI(path: *const xmlChar) -> *mut xmlChar;
-    pub fn xmlCreateURI() -> *mut c_void;
+    pub safe fn xmlCreateURI() -> *mut c_void;
     pub fn xmlFreeURI(uri: *mut c_void);
     pub fn xmlParseURIReference(uri: *mut c_void, s: *const c_char) -> c_int;
     pub fn xmlURIEscapeStr(s: *const xmlChar, list: *const xmlChar) -> *mut xmlChar;
     pub fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut xmlCharEncodingHandler;
     pub fn xmlCharEncCloseFunc(handler: *mut xmlCharEncodingHandler) -> c_int;
     pub fn xmlParseCharEncoding(name: *const c_char) -> c_int;
-    pub fn xmlGetCharEncodingName(enc: c_int) -> *const c_char;
+    pub safe fn xmlGetCharEncodingName(enc: c_int) -> *const c_char;
 
     // HTML
     pub fn htmlCreateMemoryParserCtxt(buffer: *const c_char, size: c_int) -> *mut xmlParserCtxt;
@@ -674,7 +675,7 @@ extern "C" {
         encoding: *const c_char,
         format: c_int,
     ) -> c_int;
-    pub fn xmlBufferCreate() -> *mut xmlBuffer;
+    pub safe fn xmlBufferCreate() -> *mut xmlBuffer;
     pub fn xmlBufferFree(buf: *mut xmlBuffer);
     pub fn xmlBufferContent(buf: *const xmlBuffer) -> *const xmlChar;
     pub fn xmlBufferLength(buf: *const xmlBuffer) -> c_int;
@@ -739,15 +740,15 @@ extern "C" {
     pub fn xmlXPathNewNodeSet(val: *mut xmlNode) -> *mut xmlXPathObject;
     pub fn xmlXPathWrapNodeSet(val: *mut xmlNodeSet) -> *mut xmlXPathObject;
     pub fn xmlXPathNewString(val: *const xmlChar) -> *mut xmlXPathObject;
-    pub fn xmlXPathNewFloat(val: f64) -> *mut xmlXPathObject;
-    pub fn xmlXPathNewBoolean(val: c_int) -> *mut xmlXPathObject;
+    pub safe fn xmlXPathNewFloat(val: f64) -> *mut xmlXPathObject;
+    pub safe fn xmlXPathNewBoolean(val: c_int) -> *mut xmlXPathObject;
     pub fn xmlXPathCastToString(val: *mut xmlXPathObject) -> *mut xmlChar;
     pub fn xmlXPathCastNodeToString(node: *mut xmlNode) -> *mut xmlChar;
     pub fn xmlXPathErr(ctxt: *mut xmlXPathParserContext, error: c_int);
     pub fn xmlXPathRegisteredNsCleanup(ctxt: *mut xmlXPathContext);
 
     // validation
-    pub fn xmlNewValidCtxt() -> *mut xmlValidCtxt;
+    pub safe fn xmlNewValidCtxt() -> *mut xmlValidCtxt;
     pub fn xmlFreeValidCtxt(ctxt: *mut xmlValidCtxt);
     pub fn xmlValidateDocument(ctxt: *mut xmlValidCtxt, doc: *mut xmlDoc) -> c_int;
     pub fn xmlSchemaNewParserCtxt(url: *const c_char) -> *mut xmlSchemaParserCtxt;

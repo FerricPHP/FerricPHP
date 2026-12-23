@@ -348,14 +348,12 @@ pub fn class_constant(name: &str) -> Option<ClassConstant> {
 /// `ZipArchive::isCompressionMethodSupported()` minus the range check
 /// (`zip_compression_method_supported()`).
 pub fn compression_method_supported(method: i32, compress: bool) -> bool {
-    // SAFETY: a pure query function without pointer arguments.
-    unsafe { ffi::zip_compression_method_supported(method, i32::from(compress)) != 0 }
+    ffi::zip_compression_method_supported(method, i32::from(compress)) != 0
 }
 
 /// `zip_encryption_method_supported()`.
 pub fn encryption_method_supported(method: u16, encode: bool) -> bool {
-    // SAFETY: a pure query function without pointer arguments.
-    unsafe { ffi::zip_encryption_method_supported(method, i32::from(encode)) != 0 }
+    ffi::zip_encryption_method_supported(method, i32::from(encode)) != 0
 }
 
 /// The `phpinfo()` rows of the extension (`PHP_MINFO_FUNCTION(zip)`).

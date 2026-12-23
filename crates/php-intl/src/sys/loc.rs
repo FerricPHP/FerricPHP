@@ -375,8 +375,7 @@ pub fn for_language_tag(tag: &str) -> Result<(String, i32), UErrorCode> {
 
 /// `uloc_countAvailable()` / `uloc_getAvailable()`.
 pub fn available() -> Vec<String> {
-    // SAFETY: no preconditions.
-    let n = unsafe { ffi::uloc_countAvailable() };
+    let n = ffi::uloc_countAvailable();
     (0..n)
         // SAFETY: i is within [0, count).
         .filter_map(|i| unsafe { ffi::cstr_to_string(ffi::uloc_getAvailable(i)) })

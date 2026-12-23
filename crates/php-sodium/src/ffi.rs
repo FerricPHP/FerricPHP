@@ -25,11 +25,12 @@ pub type ull = u64;
 include!(concat!(env!("OUT_DIR"), "/lazy_sodium.rs"));
 
 unsafe extern "C" {
+    // `safe fn`: takes no pointer and accepts every argument value.
     // core / version / utils
     pub fn sodium_init() -> c_int;
-    pub fn sodium_version_string() -> *const c_char;
-    pub fn sodium_library_version_major() -> c_int;
-    pub fn sodium_library_version_minor() -> c_int;
+    pub safe fn sodium_version_string() -> *const c_char;
+    pub safe fn sodium_library_version_major() -> c_int;
+    pub safe fn sodium_library_version_minor() -> c_int;
     pub fn sodium_memzero(pnt: *mut u8, len: usize);
     pub fn sodium_memcmp(b1: *const u8, b2: *const u8, len: usize) -> c_int;
     pub fn sodium_compare(b1: *const u8, b2: *const u8, len: usize) -> c_int;
@@ -50,7 +51,7 @@ unsafe extern "C" {
         bin_len: *mut usize,
         hex_end: *mut *const c_char,
     ) -> c_int;
-    pub fn sodium_base64_encoded_len(bin_len: usize, variant: c_int) -> usize;
+    pub safe fn sodium_base64_encoded_len(bin_len: usize, variant: c_int) -> usize;
     pub fn sodium_bin2base64(
         b64: *mut c_char,
         b64_maxlen: usize,
@@ -84,7 +85,7 @@ unsafe extern "C" {
     pub fn randombytes_buf(buf: *mut u8, size: usize);
 
     // AEAD
-    pub fn crypto_aead_aes256gcm_is_available() -> c_int;
+    pub safe fn crypto_aead_aes256gcm_is_available() -> c_int;
     pub fn crypto_aead_aes256gcm_encrypt(
         c: *mut u8,
         clen_p: *mut ull,
@@ -186,7 +187,7 @@ unsafe extern "C" {
         key: *const u8,
         keylen: usize,
     ) -> c_int;
-    pub fn crypto_generichash_statebytes() -> usize;
+    pub safe fn crypto_generichash_statebytes() -> usize;
     pub fn crypto_generichash_init(
         state: *mut u8,
         key: *const u8,
@@ -274,7 +275,7 @@ unsafe extern "C" {
     ) -> c_int;
 
     // secretstream
-    pub fn crypto_secretstream_xchacha20poly1305_statebytes() -> usize;
+    pub safe fn crypto_secretstream_xchacha20poly1305_statebytes() -> usize;
     pub fn crypto_secretstream_xchacha20poly1305_init_push(
         state: *mut u8,
         header: *mut u8,

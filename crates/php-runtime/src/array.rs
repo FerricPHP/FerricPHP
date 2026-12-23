@@ -735,8 +735,16 @@ fn hash_layout(cap: u32) -> Layout {
 /// chain heads.
 #[inline(always)]
 const fn no_data() -> NonNull<u8> {
-    // SAFETY: one past the end of a static.
-    unsafe { NonNull::new_unchecked((&raw const EMPTY_HEADS).cast::<u8>().add(8).cast_mut()) }
+    // One past the end of the static.
+    const {
+        NonNull::new(
+            (&raw const EMPTY_HEADS)
+                .cast::<u8>()
+                .wrapping_add(8)
+                .cast_mut(),
+        )
+        .unwrap()
+    }
 }
 
 /// `zend_array_dup_value` for the 16 bytes at `p`, copied from a table
@@ -7131,8 +7139,7 @@ impl ZArray {
     #[inline(always)]
     #[must_use]
     pub const fn new() -> ZArray {
-        // SAFETY: not null.
-        ZArray(unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(EMPTY_HANDLE)) })
+        ZArray(const { NonNull::new(ptr::without_provenance_mut(EMPTY_HANDLE)).unwrap() })
     }
 
     #[inline(always)]
@@ -7412,9 +7419,8 @@ impl ZArray {
             gc: Cell::new(0),
             table: out,
         });
-        let raw = Box::leak(b) as *mut ArrBox;
-        // SAFETY: `raw` is 8-byte aligned and non-null, so `addr | IMMUTABLE_TAG` is non-null.
-        let tagged = unsafe { NonNull::new_unchecked(raw.map_addr(|a| a | IMMUTABLE_TAG)) };
+        // (8-byte aligned, so the tag's bit is free.)
+        let tagged = NonNull::from(Box::leak(b)).map_addr(|a| a | IMMUTABLE_TAG);
         Some(ZArray(tagged))
     }
 

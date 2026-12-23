@@ -107,6 +107,7 @@ mod ffi {
     ) -> c_int;
 
     unsafe extern "C" {
+        // `safe fn`: takes no pointer and accepts every argument value.
         pub safe static OnigEncodingASCII: OnigEncodingType;
         pub safe static OnigEncodingISO_8859_1: OnigEncodingType;
         pub safe static OnigEncodingISO_8859_2: OnigEncodingType;
@@ -146,7 +147,7 @@ mod ffi {
         pub safe static OnigSyntaxRuby: OnigSyntaxType;
 
         pub fn onig_init() -> c_int;
-        pub fn onig_version() -> *const c_char;
+        pub safe fn onig_version() -> *const c_char;
         pub fn onig_error_code_to_str(s: *mut u8, err_code: c_int, ...) -> c_int;
         pub fn onig_new(
             reg: *mut *mut OnigRegexType,
@@ -177,7 +178,7 @@ mod ffi {
             option: c_uint,
             mp: *mut OnigMatchParam,
         ) -> c_int;
-        pub fn onig_region_new() -> *mut OnigRegion;
+        pub safe fn onig_region_new() -> *mut OnigRegion;
         pub fn onig_region_free(region: *mut OnigRegion, free_self: c_int);
         pub fn onig_foreach_name(
             reg: *mut OnigRegexType,
@@ -187,7 +188,7 @@ mod ffi {
         pub fn onig_number_of_names(reg: *mut OnigRegexType) -> c_int;
         pub fn onig_noname_group_capture_is_active(reg: *mut OnigRegexType) -> c_int;
         pub fn onig_get_options(reg: *mut OnigRegexType) -> c_uint;
-        pub fn onig_new_match_param() -> *mut OnigMatchParam;
+        pub safe fn onig_new_match_param() -> *mut OnigMatchParam;
         pub fn onig_free_match_param(p: *mut OnigMatchParam);
         pub fn onig_initialize_match_param(mp: *mut OnigMatchParam) -> c_int;
         pub fn onig_set_match_stack_limit_size_of_match_param(
@@ -216,9 +217,7 @@ fn init() {
 /// The linked library's version (`onig_version()`, e.g. `"6.9.9"`), as
 /// `MB_ONIGURUMA_VERSION` reports it.
 pub fn version() -> String {
-    // SAFETY: `onig_version` returns a pointer to a static NUL-terminated
-    // string (or, defensively, null).
-    let p = unsafe { ffi::onig_version() };
+    let p = ffi::onig_version();
     if p.is_null() {
         return String::new();
     }
@@ -336,8 +335,7 @@ struct MatchParam(NonNull<ffi::OnigMatchParam>);
 
 impl MatchParam {
     fn new(limits: MatchLimits) -> Result<Self, OnigError> {
-        // SAFETY: no arguments; the result is checked for null.
-        let raw = unsafe { ffi::onig_new_match_param() };
+        let raw = ffi::onig_new_match_param();
         let mp = NonNull::new(raw).ok_or(OnigError(ffi::ONIGERR_MEMORY))?;
         // SAFETY: `mp` is a live match param owned by this function (and
         // then by the returned value, which frees it on drop).
@@ -366,8 +364,7 @@ struct Region(NonNull<ffi::OnigRegion>);
 
 impl Region {
     fn new() -> Result<Self, OnigError> {
-        // SAFETY: no arguments; the result is checked for null.
-        let raw = unsafe { ffi::onig_region_new() };
+        let raw = ffi::onig_region_new();
         NonNull::new(raw)
             .map(Self)
             .ok_or(OnigError(ffi::ONIGERR_MEMORY))

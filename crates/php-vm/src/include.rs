@@ -1523,16 +1523,16 @@ impl Vm {
         };
         self.declare_hoisted(&unit)?;
         // `zend_execute` of the file's op array, in the global symbol table.
-        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const **oa);
+        let cached_oa = unit.main.code.zend.get().map(|oa| &**oa);
         let fresh_oa = if cached_oa.is_none() {
             self.zend_compile_file(&src, path, &unit, false, None, false)
                 .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(&unit)))
         } else {
             None
         };
-        let oa_ptr: *const crate::zend_execute::OpArray = match (cached_oa, fresh_oa.as_deref()) {
-            (Some(p), _) => p,
-            (None, Some(r)) => &raw const *r,
+        // In the unit or in `fresh_oa`, both live while it runs.
+        let oa: &crate::zend_execute::OpArray = match (cached_oa, fresh_oa.as_deref()) {
+            (Some(oa), _) | (None, Some(oa)) => oa,
             (None, None) => {
                 let msg = format!(
                     "the code of {} does not run on C's ops yet",
@@ -1550,9 +1550,7 @@ impl Vm {
             .is_some_and(|f| f.kind() == FrameKind::Builtin)
             .then(|| self.frames.pop_box())
             .flatten();
-        // SAFETY: `oa_ptr` points into either `unit.main.code.zend` or
-        // `fresh_oa`, both live for the duration of `run_code`.
-        let r = crate::zend_execute::run_code(self, unsafe { &*oa_ptr }, true);
+        let r = crate::zend_execute::run_code(self, oa, true);
         drop(fresh_oa);
         if let Some(f) = own {
             self.frames.push_box(f);
@@ -1578,16 +1576,16 @@ impl Vm {
     ) -> VmResult<Value> {
         use crate::vm_stack::call_info;
         self.declare_hoisted(unit)?;
-        let cached_oa = unit.main.code.zend.get().map(|oa| &raw const **oa);
+        let cached_oa = unit.main.code.zend.get().map(|oa| &**oa);
         let fresh_oa = if cached_oa.is_none() {
             self.zend_compile_file(src, path, unit, false, Some(parsed), false)
                 .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(unit)))
         } else {
             None
         };
-        let oa_ptr: *const crate::zend_execute::OpArray = match (cached_oa, fresh_oa.as_deref()) {
-            (Some(p), _) => p,
-            (None, Some(r)) => &raw const *r,
+        // In the unit or in `fresh_oa`, both live while it runs.
+        let oa: &crate::zend_execute::OpArray = match (cached_oa, fresh_oa.as_deref()) {
+            (Some(oa), _) | (None, Some(oa)) => oa,
             (None, None) => {
                 let msg = format!(
                     "the code of {} does not run on C's ops yet",
@@ -1596,9 +1594,6 @@ impl Vm {
                 return Err(self.fatal(&msg));
             }
         };
-        // SAFETY: `oa_ptr` points into either `unit.main.code.zend` or
-        // `fresh_oa`, both live for the duration of this function.
-        let oa: &crate::zend_execute::OpArray = unsafe { &*oa_ptr };
         // The calling user code: `EG(current_execute_data)` out past the
         // internal function that compiled the string.
         let mut ex = self.current_execute_data;
@@ -1653,9 +1648,8 @@ impl Vm {
         // The op array the script cache keeps with the unit (compiled when
         // the script was cached), as opcache serves its persistent script.
         if let Some(oa) = unit.main.code.zend.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
-            // SAFETY: the unit (the caller's) holds the op array while it runs.
-            return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
+            // (The unit, the caller's, holds the op array while it runs.)
+            return Some(crate::zend_execute::run_code(self, oa, false));
         }
         let c = self.zend_compile_file(src, path, unit, false, None, is_eval)?;
         crate::zend_execute::run_main_with(self, c, path, Some(unit))
@@ -3972,9 +3966,8 @@ impl Vm {
         unit: &CompiledUnit,
     ) -> Option<VmResult<Value>> {
         if let Some(oa) = unit.main.code.zend.get() {
-            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
-            // SAFETY: the unit (the caller's) holds the op array while it runs.
-            return Some(crate::zend_execute::run_code_nested(self, unsafe { &*oa }));
+            // (The unit, the caller's, holds the op array while it runs.)
+            return Some(crate::zend_execute::run_code_nested(self, oa));
         }
         let c = self.zend_compile_file(src, path, unit, false, None, false)?;
         let oa = crate::zend_execute::build_unit_op_array(self, c, path, Some(unit))?;

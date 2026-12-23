@@ -90,8 +90,7 @@ impl Drop for Magic {
 
 /// `magic_version()` of the linked library (e.g. `545`).
 pub fn version() -> i32 {
-    // SAFETY: no arguments, no preconditions.
-    unsafe { ffi::magic_version() }
+    ffi::magic_version()
 }
 
 /// `magic_getpath(NULL, FILE_LOAD)`: the `:`-separated database list

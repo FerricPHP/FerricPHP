@@ -188,7 +188,7 @@ pub fn dtablesize() -> i64 {
     #[cfg(target_os = "emscripten")]
     {
         #[allow(clippy::useless_conversion)]
-        let n = i64::from(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) });
+        let n = i64::from(unsafe { php_support::process::sysconf(libc::_SC_OPEN_MAX) });
         if n > 0 {
             n
         } else {
@@ -226,8 +226,7 @@ pub fn umask(mask: u32) -> u32 {
     let _g = UMASK_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: umask has no preconditions.
-    unsafe { libc::umask(mask as libc::mode_t) }
+    php_support::process::umask(mask as libc::mode_t)
 }
 
 /// Gives the calling thread a umask of its own, so that a `umask()` of one
@@ -250,19 +249,16 @@ pub fn current_umask() -> u32 {
     let _g = UMASK_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: umask has no preconditions; held under UMASK_LOCK so no
-    // concurrent thread observes the temporary mask.
-    unsafe {
-        let old = libc::umask(0o022);
-        libc::umask(old);
-        old
-    }
+    // Held under UMASK_LOCK so no concurrent thread observes the temporary
+    // mask.
+    let old = php_support::process::umask(0o022);
+    php_support::process::umask(old);
+    old
 }
 
 /// `isatty(fd)`.
 pub fn isatty(fd: RawFd) -> bool {
-    // SAFETY: isatty has no memory-safety preconditions.
-    unsafe { libc::isatty(fd) == 1 }
+    php_support::process::isatty(fd) == 1
 }
 
 /// Returns whether `O_NONBLOCK` is clear (i.e. the fd blocks).
@@ -509,14 +505,12 @@ pub fn dev_minor(dev: u64) -> u64 {
 
 /// `getuid()`.
 pub fn uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    unsafe { libc::getuid() }
+    php_support::process::getuid()
 }
 
 /// `getgid()`.
 pub fn gid() -> u32 {
-    // SAFETY: getgid has no preconditions and cannot fail.
-    unsafe { libc::getgid() }
+    php_support::process::getgid()
 }
 
 /// Whether `gid` is the process' group or one of its supplementary groups.

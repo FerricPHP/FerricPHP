@@ -247,6 +247,27 @@ impl Vm {
         }
     }
 
+    /// The function of the frame [`Self::zend_internal_on_top`] finds.
+    #[inline]
+    #[allow(clippy::cast_ptr_alignment)] // a function record starts with its type
+    pub(crate) fn zend_internal_function(&self) -> Option<&crate::zend_execute::InternalFunction> {
+        // SAFETY: a live `ZEND_INTERNAL_FUNCTION` frame's `func` is an
+        // `InternalFunction`, which outlives the call.
+        self.zend_internal_on_top()
+            .map(|ex| unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() })
+    }
+
+    /// Whether the caller of the frame [`Self::zend_internal_on_top`] finds
+    /// is strict user code.
+    #[inline]
+    pub(crate) fn zend_internal_caller_strict(&self) -> Option<bool> {
+        // SAFETY: a live frame, and the live frame that called it.
+        self.zend_internal_on_top().map(|ex| unsafe {
+            let prev = (*ex).prev_execute_data;
+            !prev.is_null() && crate::zend_execute::frame_strict_pub(prev)
+        })
+    }
+
     /// `ZEND_ARG_USES_STRICT_TYPES()`: whether the immediate caller of the
     /// running builtin is user code compiled with `declare(strict_types=1)`.
     /// Calls from internal code are never strict.
@@ -257,10 +278,8 @@ impl Vm {
             // SAFETY: `current_execute_data` is the calling user frame.
             return unsafe { crate::zend_execute::frame_strict_pub(self.current_execute_data) };
         }
-        if let Some(ex) = self.zend_internal_on_top() {
-            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
-            let prev = unsafe { (*ex).prev_execute_data };
-            return !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
+        if let Some(strict) = self.zend_internal_caller_strict() {
+            return strict;
         }
         let n = self.frames.len();
         n >= 2
@@ -275,10 +294,8 @@ impl Vm {
     /// `declare(strict_types=1)`.
     #[must_use]
     pub fn current_code_strict_types(&self) -> bool {
-        if let Some(ex) = self.zend_internal_on_top() {
-            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
-            let prev = unsafe { (*ex).prev_execute_data };
-            return !prev.is_null() && unsafe { crate::zend_execute::frame_strict_pub(prev) };
+        if let Some(strict) = self.zend_internal_caller_strict() {
+            return strict;
         }
         if self.zend_on_top() && !self.current_execute_data.is_null() {
             // SAFETY: `current_execute_data` is a live `ExecuteData` frame.
@@ -321,9 +338,7 @@ impl Vm {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.clone() });
         }
-        if let Some(ex) = self.zend_internal_on_top() {
-            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
-            let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
+        if let Some(fbc) = self.zend_internal_function() {
             // A builtin method's record frame: `Class::method`, as the
             // old frame's readers name it.
             return Some(match &fbc.scope {
@@ -360,9 +375,7 @@ impl Vm {
             // SAFETY: the function outlives its call.
             return Some(unsafe { (*b).name.to_string_lossy() });
         }
-        if let Some(ex) = self.zend_internal_on_top() {
-            // SAFETY: `ex` is a live `ZEND_INTERNAL_FUNCTION` frame.
-            let fbc = unsafe { &*(*ex).func.cast::<crate::zend_execute::InternalFunction>() };
+        if let Some(fbc) = self.zend_internal_function() {
             // A builtin method's record frame: `Class::method`.
             return Some(match &fbc.scope {
                 Some(c) => format!(

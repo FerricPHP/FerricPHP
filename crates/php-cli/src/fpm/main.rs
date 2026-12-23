@@ -816,8 +816,7 @@ fn unix_conf_wp(p: &conf::Pool, run_as_root: bool) -> Option<Ident> {
             }
         }
         // "set up HOME and USER anyway".
-        // SAFETY: `getuid` has no preconditions.
-        let uid = unsafe { libc::getuid() };
+        let uid = php_support::process::getuid();
         if let Some(user) = os::user_name(uid) {
             id.home = os::getpwnam(&user).map(|(_, _, h)| h);
             id.user = Some(user);
