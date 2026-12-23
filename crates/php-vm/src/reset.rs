@@ -988,6 +988,43 @@ echo g(), "\n";
         assert_eq!(out, "31 21 12 yyn\n".repeat(3));
     }
 
+    /// The defaults of a class are told to be the same in every request
+    /// (`Class::defaults_last`) when they are literals and nothing is
+    /// computed with them: static properties with literal defaults, or
+    /// without one, do not change that (its own, a parent's, a trait's);
+    /// a static property, a constant or a default with an expression does.
+    #[test]
+    fn literal_static_properties_leave_a_class_its_lasting_defaults() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(
+            b"<?php
+            const N = 2;
+            trait Macros { protected static $macros = []; }
+            class Lit { use Macros; public $p = [1]; public int $n = 3; static $s = 1; static ?int $t; }
+            class Sub extends Lit { public $q = 'q'; }
+            class StatExpr { public $p = 1; static $s = N + 1; }
+            class SubExpr extends StatExpr { public $q = 'q'; }
+            class ConstExpr_ { const C = N * 2; public $p = 1; static $s = 1; }
+            class PropExpr { public $p = N; static $s = 1; }
+            foreach (['Lit', 'Sub', 'StatExpr', 'SubExpr', 'ConstExpr_', 'PropExpr'] as $c) { new $c; }
+            echo Lit::$s, StatExpr::$s, SubExpr::$s, ConstExpr_::C, (new PropExpr)->p;",
+            "defaults.php",
+        );
+        let last = |vm: &Vm, name: &str| {
+            let cls = vm.find_class(name.as_bytes()).expect("the class");
+            cls.defaults_last.get()
+        };
+        assert!(last(&vm, "lit"));
+        assert!(last(&vm, "sub"));
+        assert!(!last(&vm, "statexpr"));
+        assert!(!last(&vm, "subexpr"));
+        assert!(!last(&vm, "constexpr_"));
+        assert!(!last(&vm, "propexpr"));
+        // (`/usr/bin/php8.5` prints this for the script.)
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "13342");
+    }
+
     /// A reset after a request that declared no function skips its pass
     /// over the function table; a request declaring one after such
     /// requests still loses it (and its static variables) at the next

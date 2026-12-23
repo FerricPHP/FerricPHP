@@ -77,7 +77,12 @@ fn same_class_name_bytes(a: &ZStr, b: &ZStr) -> bool {
 /// Whether the evaluated `defaults` of `cls` are the declaration's own
 /// literals, as every request that is handed the class again would find
 /// them: nothing was computed for them, and nothing else is evaluated with
-/// them (a static property, a constant's expression).
+/// them (a static property's or a constant's expression). A static
+/// property with a literal default, or none, is no obstacle (`Macroable`'s
+/// `$macros = []` sits in most classes of a Laravel application): a
+/// request that finds the defaults in place gives it its value at its
+/// first use ([`Vm::static_prop_cell`]), as in a class that is never
+/// instantiated.
 fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
     use crate::class::ConstExpr;
     let same = |v: &Value, lit: &Value| match (v.as_str(), v.as_array()) {
@@ -86,7 +91,10 @@ fn defaults_last(cls: &Class, defaults: &[Value]) -> bool {
         _ => false,
     };
     cls.flags & cflags::INTERNAL == 0
-        && cls.static_props.is_empty()
+        && cls
+            .static_props
+            .iter()
+            .all(|sp| !matches!(sp.default, Some(ConstExpr::Code(_))))
         && cls
             .consts
             .iter()
