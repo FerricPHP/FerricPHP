@@ -41,6 +41,8 @@
 //!
 //! See `INTEGRATION.md` in this crate for how the VM and bindings use it.
 
+#![feature(cfg_sanitize)]
+
 mod counting;
 mod heap;
 mod huge_pages;

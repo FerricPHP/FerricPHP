@@ -41,7 +41,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ptr;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
 use std::sync::atomic::Ordering::Acquire;
 use std::sync::atomic::{
     AtomicBool, AtomicPtr,
@@ -53,7 +53,7 @@ pub const MAX_THREADS: usize = 128;
 
 // mimalloc v3's heap API (`mimalloc.h`), linked through `libmimalloc-sys`
 // with the rest of mimalloc.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
 unsafe extern "C" {
     fn mi_heap_new() -> *mut c_void;
     fn mi_heap_main() -> *mut c_void;
@@ -77,7 +77,7 @@ unsafe extern "C" {
 /// so that `mi_heap_of` tells its blocks from other threads').
 #[derive(Debug)]
 pub struct MiHeap {
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(any(target_arch = "wasm32", sanitize = "address"), allow(dead_code))]
     heap: AtomicPtr<c_void>,
 }
 
@@ -92,11 +92,11 @@ impl MiHeap {
     /// Gives this allocator a mimalloc heap of its own, once; it is kept
     /// for the allocator's life (a pool slot outlives its threads).
     fn own_heap(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
         {
             false
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
         {
             if !self.heap.load(Acquire).is_null() {
                 return true;
@@ -114,7 +114,7 @@ impl MiHeap {
     }
 
     /// Whether mimalloc's block `p` is this allocator's.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
     fn holds(&self, owner_heap: *mut c_void) -> bool {
         let h = self.heap.load(Relaxed);
         !h.is_null() && h == owner_heap
@@ -124,16 +124,17 @@ impl MiHeap {
 // SAFETY: every method forwards to mimalloc's aligned API for the same
 // layout (the heap variants allocate from this allocator's heap); `mi_free`
 // releases a block of any heap, from any thread. On wasm32, forwards to
-// `std::alloc::System` (Emscripten's allocator).
+// `std::alloc::System` (Emscripten's allocator); under AddressSanitizer
+// too, whose `malloc` replaces it (`fuzz/README.md`).
 unsafe impl GlobalAlloc for MiHeap {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
         // SAFETY: delegated to `std::alloc::System`.
         unsafe {
             std::alloc::System.alloc(layout)
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
         {
             let h = self.heap.load(Relaxed);
             // SAFETY: as the impl comment says.
@@ -149,12 +150,12 @@ unsafe impl GlobalAlloc for MiHeap {
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
         // SAFETY: delegated to `std::alloc::System`.
         unsafe {
             std::alloc::System.alloc_zeroed(layout)
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
         {
             let h = self.heap.load(Relaxed);
             // SAFETY: as the impl comment says.
@@ -170,12 +171,12 @@ unsafe impl GlobalAlloc for MiHeap {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
         // SAFETY: delegated to `std::alloc::System`.
         unsafe {
             std::alloc::System.dealloc(ptr, layout);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
         {
             let _ = layout;
             // SAFETY: `ptr` is a live mimalloc block (contract).
@@ -185,12 +186,12 @@ unsafe impl GlobalAlloc for MiHeap {
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
         // SAFETY: delegated to `std::alloc::System`.
         unsafe {
             std::alloc::System.realloc(ptr, layout, new_size)
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
         {
             let h = self.heap.load(Relaxed);
             // SAFETY: as the impl comment says.
@@ -375,11 +376,11 @@ fn owner_of(p: *mut u8, layout: Layout) -> &'static CountingAlloc<MiHeap> {
         let h = unsafe { heap::chunk_heap(p) };
         return all().find(|a| ptr::eq(a.heap_addr(), h)).unwrap_or(&GLOBAL);
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
     {
         &GLOBAL
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
     {
         // SAFETY: `p` is a live mimalloc block; `mi_heap_main` is a plain
         // accessor.
@@ -398,11 +399,11 @@ fn owns(cur: &CountingAlloc<MiHeap>, p: *mut u8, layout: Layout) -> bool {
         // SAFETY: a block of a live heap chunk, held by the caller.
         return ptr::eq(unsafe { heap::chunk_heap(p) }, cur.heap_addr());
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", sanitize = "address"))]
     {
         ptr::eq(cur, &raw const GLOBAL)
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", sanitize = "address")))]
     {
         // SAFETY: `p` is a live mimalloc block.
         let h = unsafe { mi_heap_of(p.cast()) };
