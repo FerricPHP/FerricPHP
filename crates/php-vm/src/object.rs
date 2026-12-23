@@ -1365,12 +1365,19 @@ pub(crate) fn free_object_storage() {
             .map(|mut s| s.iter_mut().map(Value::take_undef).collect())
             .unwrap_or_default();
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
-        let internal = d
-            .state_cell()
-            .and_then(|c| c.try_borrow_mut().ok().and_then(|mut t| t.take()));
-        let lazy = d
-            .extra()
-            .and_then(|e| e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()));
+        let (mut internal, lazy) = match d.extra() {
+            Some(e) => (
+                e.internal.try_borrow_mut().ok().and_then(|mut t| t.take()),
+                e.lazy.try_borrow_mut().ok().and_then(|mut t| t.take()),
+            ),
+            None => (None, None),
+        };
+        if d.flags.get() & oflags::TAIL_STATE != 0 {
+            // The state in the block's own cell.
+            internal = d
+                .state_cell()
+                .and_then(|c| c.try_borrow_mut().ok().and_then(|mut t| t.take()));
+        }
         if d.flags.get() & oflags::INLINE_NATIVE != 0 {
             // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`.
             unsafe {
@@ -1511,6 +1518,8 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
 /// The boxed internal state and the lazy state of an object being freed:
 /// `tail`, what the cell of its own block held ([`TailBlock`]'s drop took
 /// it out), or what its [`ObjectExtra`] has.
+#[inline(always)]
+#[allow(clippy::inline_always)] // two callers, both out of line: no call, no tuple in memory
 fn take_side_state(
     d: &mut ObjectData,
     tail: Option<Box<dyn Any>>,
@@ -1520,6 +1529,20 @@ fn take_side_state(
         None => (None, None),
     };
     (tail.or(internal), lazy)
+}
+
+/// `zval_ptr_dtor` of what the boxed state of an object being freed owns
+/// ([`crate::gc::root_native_state`]); state that was `in_block` (a
+/// reflection object's, nearly always) is not looked up in the registry
+/// of traversals first.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a flag test in front of one of two calls
+fn root_state(state: &dyn Any, in_block: bool) {
+    if in_block {
+        crate::gc::root_block_state(state);
+    } else {
+        crate::gc::root_native_state(state);
+    }
 }
 
 /// [`free_object`] of an object that holds nothing but its declared
@@ -1575,9 +1598,10 @@ fn free_object_with(
             && slots.iter().all(owns_nothing)
         {
             // Only native/lazy state (a `DateTimeZone`, an `IntlTimeZone`, ...).
+            let in_block = tail.is_some();
             let (state, _lazy) = take_side_state(d, tail);
             if let Some(state) = state {
-                crate::gc::root_native_state(&*state);
+                root_state(&*state, in_block);
             }
         } else {
             free_contents(d, slots, flags, tail);
@@ -1595,6 +1619,7 @@ fn free_object_with(
 #[inline(never)]
 fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32, tail: Option<Box<dyn Any>>) {
     let dynamic = d.dynamic.get_mut().take();
+    let in_block = tail.is_some();
     let (internal, _lazy) = take_side_state(d, tail);
     let stale = if flags & oflags::STALE_PROPS == 0 {
         None
@@ -1632,7 +1657,7 @@ fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32, tail: Opti
     // The native state (`free_obj` of the class: a closure's bound
     // variables, an `ArrayObject`'s storage).
     if let Some(state) = &internal {
-        crate::gc::root_native_state(&**state);
+        root_state(&**state, in_block);
     }
     drop((dynamic, internal, stale));
 }

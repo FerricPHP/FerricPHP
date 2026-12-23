@@ -177,19 +177,6 @@ pub(crate) fn root_native_state(state: &dyn Any) {
     // nothing): a thread's snapshot of the table is read, so an object with
     // native state freed costs no atomic read-modify-write.
     let t = state.type_id();
-    // A reflection object's state, the commonest boxed state by far and
-    // one that mostly holds nothing (only a `ReflectionObject`, a
-    // reflected closure, generator or fiber does): traversed directly,
-    // without the registry's lookup and its erased call.
-    if t == TypeId::of::<Refl>() {
-        if let Some(r) = state.downcast_ref::<Refl>() {
-            r.gc_traverse(&mut GcVisitor {
-                graph: None,
-                from: super::graph::NONE,
-            });
-        }
-        return;
-    }
     let run = |f: &TraverseFn| {
         let mut v = GcVisitor {
             graph: None,
@@ -215,6 +202,23 @@ pub(crate) fn root_native_state(state: &dyn Any) {
             }
         }
     }
+}
+
+/// [`root_native_state`] of state kept in its object's own block
+/// (`object::TailBlock`): a reflection object's, the commonest boxed state
+/// by far and one that mostly holds nothing (only a `ReflectionObject`, a
+/// reflected closure, generator or fiber does). It is traversed directly,
+/// without the registry's lookup and its erased call; other state takes
+/// the usual way.
+pub(crate) fn root_block_state(state: &dyn Any) {
+    if let Some(r) = state.downcast_ref::<Refl>() {
+        r.gc_traverse(&mut GcVisitor {
+            graph: None,
+            from: super::graph::NONE,
+        });
+        return;
+    }
+    root_native_state(state);
 }
 
 /// Native object state whose references the collector can enumerate (the
