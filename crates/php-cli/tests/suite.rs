@@ -86,6 +86,7 @@ mod php_cli_tests {
     mod isset_globals_free_shared;
     mod json_memory_limit;
     mod kept_caches;
+    mod kept_links;
     mod leaf_builtins;
     mod long_class_name_memory;
     mod memory_size_classes;
@@ -118,6 +119,7 @@ mod php_cli_tests {
     mod spl_constant_defaults;
     mod spl_many_files;
     mod static_property_writes;
+    mod static_props;
     mod std_stream_descriptors;
     mod stream_read_all_stats;
     mod string_result_sharing;
