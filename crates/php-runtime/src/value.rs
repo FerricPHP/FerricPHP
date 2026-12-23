@@ -31,7 +31,7 @@
 //! inlined calls, and the interpreter loop (`run_tape`), which inlines its
 //! handlers and through them these accessors, grew to a 256 KiB frame.
 
-pub use crate::reference::PhpRef;
+pub use crate::reference::{PhpRef, TemporaryRef};
 
 use crate::array::ZArray;
 use crate::string::ZStr;

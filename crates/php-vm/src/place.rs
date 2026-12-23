@@ -752,7 +752,6 @@ fn assign_string_offset(
 }
 
 /// The walk inside one container.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn descend(
     v: &mut php_runtime::Slot,
     segs: &[RSeg],
@@ -761,8 +760,37 @@ pub(crate) fn descend(
     diags: &mut Diags,
     undef: bool,
 ) -> Step {
+    let step = descend_in(v, segs, i, wop, diags, undef);
+    release_replaced();
+    step
+}
+
+/// Releases what the walk just made replaced through a reference
+/// ([`DEFERRED_RELEASES`]), now that nothing of its containers is in use.
+#[inline]
+fn release_replaced() {
+    let released = DEFERRED_RELEASES.with(|d| {
+        let mut b = d.borrow_mut();
+        (!b.is_empty()).then(|| std::mem::take(&mut *b))
+    });
+    for old in released.into_iter().flatten() {
+        crate::gc::possible_root(&old);
+        old.release();
+    }
+}
+
+/// [`descend`], what it replaces through a reference not released yet.
+#[allow(clippy::too_many_lines)]
+fn descend_in(
+    v: &mut php_runtime::Slot,
+    segs: &[RSeg],
+    i: usize,
+    wop: &mut WOp,
+    diags: &mut Diags,
+    undef: bool,
+) -> Step {
     if i == segs.len() {
-        return apply_final(v, wop);
+        return apply_final_in(v, wop);
     }
     if matches!(segs[i], RSeg::Here) {
         return Step::Done(Value::indirect(std::ptr::from_mut(v).cast::<Value>()));
@@ -798,7 +826,7 @@ pub(crate) fn descend(
             }
             *b = Value::Array(ZArray::new());
         }
-        return descend(
+        return descend_in(
             php_runtime::Slot::from_mut(&mut b),
             segs,
             i,
@@ -945,7 +973,7 @@ pub(crate) fn descend(
                                         if matches!(wop, WOp::AssignOp(..)) {
                                             record_append(i, slot_key);
                                         }
-                                        apply_final(slot, wop)
+                                        apply_final_in(slot, wop)
                                     }
                                     Err(_) => Step::Err(WalkErr::Error(
                                         "Cannot add element to the array as the next element is already occupied".into(),
@@ -960,7 +988,7 @@ pub(crate) fn descend(
                                 if matches!(wop, WOp::AssignOp(..)) {
                                     record_append(i, slot_key);
                                 }
-                                descend(slot, segs, i + 1, wop, diags, true)
+                                descend_in(slot, segs, i + 1, wop, diags, true)
                             }
                             Err(_) => {
                                 Step::Err(WalkErr::Error(
@@ -999,7 +1027,7 @@ pub(crate) fn descend(
                         let Some(slot) = t.get_mut(&key) else {
                             return Step::Done(Value::Null);
                         };
-                        return descend(slot, segs, i + 1, wop, diags, false);
+                        return descend_in(slot, segs, i + 1, wop, diags, false);
                     }
                     let t = arr.make_mut();
                     let rw = matches!(wop, WOp::FetchRw | WOp::AssignOp(..));
@@ -1043,14 +1071,14 @@ pub(crate) fn descend(
                                     return step;
                                 }
                             }
-                            let step = apply_final(slot, wop);
+                            let step = apply_final_in(slot, wop);
                             if !existed && rw {
                                 watch_rw_container(&arr);
                             }
                             step
                         }
                     } else {
-                        descend(slot, segs, i + 1, wop, diags, !existed)
+                        descend_in(slot, segs, i + 1, wop, diags, !existed)
                     }
                 }
                 RSeg::Prop(_) | RSeg::Here => Step::Done(Value::Null),
@@ -1291,6 +1319,10 @@ fn unwind_live(
 }
 
 thread_local! {
+    /// The arrays and objects a walk replaced through a reference, which
+    /// may hold the walk's own container ([`release_replaced`]).
+    static DEFERRED_RELEASES: std::cell::RefCell<Vec<Value>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// Assignments through references that were borrowed by the walk that
     /// made them (see [`apply_final`]).
     static DEFERRED_REF_ASSIGNS: std::cell::RefCell<Vec<(PhpRef, Value)>> =
@@ -1476,6 +1508,13 @@ fn concats_in_place(op: BinaryOp, cur: &Value) -> bool {
 }
 
 pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
+    let step = apply_final_in(v, wop);
+    release_replaced();
+    step
+}
+
+/// [`apply_final`], what it replaces through a reference not released yet.
+fn apply_final_in(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
     match wop {
         WOp::Assign(val) => {
             let val = std::mem::take(val);
@@ -1493,8 +1532,14 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
                         return Step::Done(val);
                     }
                     let old = r.replace(val.clone());
-                    crate::gc::possible_root(&old);
-                    old.release();
+                    // The value replaced may hold the container being
+                    // walked (`$a['j']['k'] = null` where the element is
+                    // `&$a`): released once the walk is over.
+                    if matches!(old.kind(), Kind::Array(_) | Kind::Object(_)) {
+                        DEFERRED_RELEASES.with(|d| d.borrow_mut().push(old));
+                    } else {
+                        old.release();
+                    }
                 }
                 _ => {
                     // `zval_ptr_dtor` of the value replaced (an element, a
@@ -1529,7 +1574,7 @@ pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
                 // containers were fetched for writing.
                 let val = cur.clone();
                 drop(cur);
-                return apply_final(v, &mut WOp::Assign(val));
+                return apply_final_in(v, &mut WOp::Assign(val));
             }
             if let Some(r) = v.as_php_ref() {
                 d.hit = DeferredHit::Ref(r.clone())
@@ -1727,13 +1772,21 @@ impl Vm {
             std::hint::cold_path();
             return Err(self.walk_err(WalkErr::StringOffsetObject));
         };
+        let owner = take_string_owner();
+        let gone = || owner.as_ref().is_some_and(StringOwner::gone);
         let s = self.to_zstr(&val.deref())?;
+        if gone() {
+            return Ok(Value::Null);
+        }
         let first = match s.as_bytes() {
             [] => ZStr::empty(),
             [c] => ZStr::from_byte(*c),
             [c, ..] => {
                 let c = *c;
                 self.warning("Only the first byte will be assigned to the string offset")?;
+                if gone() {
+                    return Ok(Value::Null);
+                }
                 ZStr::from_byte(c)
             }
         };
@@ -2117,6 +2170,10 @@ impl Vm {
             value,
             undef_value,
         } = p;
+        // Taken before anything of the script runs: it is this
+        // assignment's, not one's a handler makes.
+        let owner = take_string_owner();
+        let owner = owner.as_ref();
         let offset = if let Some(i) = dim.as_int() {
             i
         } else {
@@ -2127,7 +2184,7 @@ impl Vm {
             }
             let off = string_offset(&dim, &mut d, false);
             self.flush_diags(d)?;
-            if self.held_string_gone(seg, &held, segs, walk) {
+            if self.held_string_gone(owner, seg, &held, segs, walk) {
                 return Ok(Value::Null);
             }
             match off {
@@ -2157,7 +2214,7 @@ impl Vm {
                 Kind::Object(_) => self.to_zstr(&value)?.as_bytes().to_vec(),
                 _ => string_offset_value_bytes(&value),
             };
-            if self.held_string_gone(seg, &held, segs, walk) {
+            if self.held_string_gone(owner, seg, &held, segs, walk) {
                 return Ok(Value::Null);
             }
             bytes
@@ -2170,7 +2227,7 @@ impl Vm {
         };
         if bytes.len() > 1 {
             self.warning("Only the first byte will be assigned to the string offset")?;
-            if self.held_string_gone(seg, &held, segs, walk) {
+            if self.held_string_gone(owner, seg, &held, segs, walk) {
                 return Ok(Value::Null);
             }
         }
@@ -2195,11 +2252,15 @@ impl Vm {
     /// magic methods) it is taken as not freed.
     fn held_string_gone(
         &mut self,
+        owner: Option<&StringOwner>,
         seg: usize,
         held: &ZStr,
         segs: &[RSeg],
         walk: &mut dyn FnMut(&[RSeg], &mut WOp, &mut Diags) -> Step,
     ) -> bool {
+        if owner.is_some_and(StringOwner::gone) {
+            return true;
+        }
         if held.is_counted() {
             return held.refcount() == 1;
         }
@@ -3636,7 +3697,57 @@ pub(crate) mod propcache;
 #[cfg(test)]
 mod tests;
 
+/// What keeps the variable alive whose string a `ZEND_ASSIGN_DIM` writes
+/// to, when that is an array element or a property
+/// (`$a[0][$i] = 'b'`): an error handler or a `__toString()` the assignment
+/// runs can free the array or the object, or move its elements. (C keeps
+/// the string only and may then read a freed zval; what it does otherwise,
+/// giving the write up when the string is gone, is done here.)
+#[derive(Debug)]
+pub(crate) enum StringOwner {
+    /// The element, made a reference for the assignment. Two handles of it
+    /// are the assignment's own: this one and the container operand.
+    Element(php_runtime::TemporaryRef),
+    /// The same for one that was a reference already.
+    Reference(PhpRef),
+    /// The object whose declared property it is.
+    Object(php_runtime::Obj),
+}
+
+impl StringOwner {
+    /// The variable, when it is a reference.
+    pub(crate) fn reference(&self) -> Option<&PhpRef> {
+        match self {
+            StringOwner::Element(r) => Some(r.get()),
+            StringOwner::Reference(r) => Some(r),
+            StringOwner::Object(_) => None,
+        }
+    }
+
+    /// Whether nothing but the assignment holds the variable any more.
+    pub(crate) fn gone(&self) -> bool {
+        match self {
+            StringOwner::Element(r) => r.get().refcount() <= 2,
+            StringOwner::Reference(r) => r.refcount() <= 2,
+            StringOwner::Object(o) => o.refcount() <= 1,
+        }
+    }
+}
+
+/// Sets the owner of the string the next walk assigns to, which takes it.
+pub(crate) fn set_string_owner(owner: Option<StringOwner>) {
+    let old = STRING_OWNER.with(|o| o.replace(owner));
+    drop(old);
+}
+
+fn take_string_owner() -> Option<StringOwner> {
+    STRING_OWNER.with(std::cell::RefCell::take)
+}
+
 thread_local! {
+    /// [`set_string_owner`].
+    static STRING_OWNER: std::cell::RefCell<Option<StringOwner>> =
+        const { std::cell::RefCell::new(None) };
     /// The string the repeated walk of a string-offset assignment
     /// (`Vm::live_string_assign`) must find as the container of segment
     /// `.0`, set for that walk only.

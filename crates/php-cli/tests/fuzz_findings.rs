@@ -1,0 +1,157 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! Scripts `fuzz/engine.py` found to crash or to touch freed memory, shrunk.
+//! A read of freed memory often goes unnoticed in a plain build: run them
+//! under AddressSanitizer with `fuzz/engine.py check` too. Expected output:
+//! PHP 8.5.12.
+
+use std::process::Command;
+
+fn run(code: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-r", code])
+        .output()
+        .expect("run the CLI");
+    assert!(
+        out.status.code().is_some_and(|c| c != 101),
+        "{:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_constructor_call_abandoned_by_an_exception() {
+    let code = r#"
+$it = new RecursiveArrayIterator([]);
+class M extends RecursiveIteratorIterator {}
+foreach (['RecursiveIteratorIterator', 'M'] as $c) {
+    try { new $c($it, Nope::X, RecursiveIteratorIterator::CATCH_GET_CHILD); } catch (Error $e) { echo $e->getMessage(), '|'; }
+}
+try { new M($it, Nope::X, 1); } catch (Error $e) { echo $e->getMessage(); }"#;
+    assert_eq!(
+        run(code),
+        "Class \"Nope\" not found|Class \"Nope\" not found|Class \"Nope\" not found"
+    );
+}
+
+#[test]
+fn functions_of_one_name_keep_their_own_bodies() {
+    // One nested in a function declared before the top-level one.
+    let code = r#"
+function f() { function test($q) { return "inner"; } }
+function test($a) { $b = [$a]; $c = [$b]; $d = [$c]; $e = str_repeat("k", 20); $g = $e . "l"; return $g . count($d); }
+echo test(1), test(2);"#;
+    assert_eq!(run(code), "kkkkkkkkkkkkkkkkkkkkl1kkkkkkkkkkkkkkkkkkkkl1");
+    let code = r#"
+if (PHP_VERSION_ID > 1) { function c1($a) { return "first$a"; } } else { function c1($a, $b = 2) { return "second"; } }
+if (PHP_VERSION_ID < 1) { function c2($a) { return "first"; } } else { function c2($a, $b = 2) { return "second$a$b"; } }
+function o() { function c3() { return "in-o"; } }
+function p() { function c3($z = 5) { return "in-p$z"; } }
+echo c1(1), ' ', c2(1), ' '; p(); echo c3();"#;
+    assert_eq!(run(code), "first1 second12 in-p5");
+}
+
+#[test]
+fn endless_generator_recursion_throws() {
+    let code = r#"
+function gen() { $g = gen(); $g->current(); yield 1; }
+try { gen()->current(); } catch (Error $e) { echo get_class($e), ' ', substr($e->getMessage(), 0, 26); }
+function ok() { yield 7; } echo ' ', ok()->current();"#;
+    assert_eq!(run(code), "Error Maximum call stack size of 7");
+}
+
+#[test]
+fn an_array_replaced_through_a_reference_it_holds() {
+    let code = r#"
+$b["k1"]["k2"]["k3"] = &$b; $b["k1"]["k2"]["k3"] = null; var_dump($b);
+$a[1] = &$a; $a[1] = "x"; var_dump($a);
+$o = new stdClass; $o->l = []; $o->l['x']['y'] = &$o; $o->l['x']['y'] = 5; var_dump($o);"#;
+    assert_eq!(run(code), "NULL\nstring(1) \"x\"\nint(5)\n");
+}
+
+#[test]
+fn static_variables_of_evaluated_code() {
+    let code = r#"
+class V { public $n = 1; }
+for ($i = 0; $i < 2; $i++) { eval('static $s = new V, $t = 4; $s->n++; $t++; echo $s->n, $t, " ";'); }
+function g() { eval('static $u = new V; $u->n += 2; echo $u->n, " ";'); } g(); g();
+try { eval('static $d = new V(...[1], nope: strlen());'); } catch (Error $e) { echo get_class($e); }"#;
+    assert_eq!(run(code), "25 25 3 3 ArgumentCountError");
+}
+
+/// A string offset of an array element or a property, the container freed,
+/// overwritten or copied by the error handler or `__toString()` the
+/// assignment runs. In the first the handler makes the array grow, where
+/// PHP 8.5.12 reads freed memory and may crash; here the byte is written.
+#[test]
+fn a_string_offset_written_while_its_container_goes_away() {
+    let code = r#"
+$grow = function () { for ($i = 10; $i < 60; $i++) $GLOBALS['a'][$i] = 1; };
+set_error_handler($grow); $a = ['abc']; $a[0][$u] = 'Z'; restore_error_handler();
+echo $a[0], count($a);"#;
+    assert_eq!(run(code), "Zbc51");
+    let code = r#"
+class T { public string $p = 'abc'; public $u = 'abc'; }
+class Str { function __construct(public $h) {} function __toString() { ($this->h)(); return 'Q'; } }
+function t($h) {
+    global $a, $o, $c;
+    foreach ([
+        function () { global $a; return $a[0][$u] = 'Z'; },
+        function () { global $a; return $a['k']['x'][1] = 'ZZ'; },
+        function () { global $o; return $o->p[1.7] = 'Z'; },
+        function () { global $o; return $o->u[1] = 'ZZ'; },
+        function () use ($h) { global $a; return $a[0][1] = new Str($h); },
+    ] as $f) {
+        $a = ['abc', 'k' => ['x' => 'abcdefghijklmnop']]; $o = new T; $c = null;
+        set_error_handler($h);
+        $r = $f();
+        restore_error_handler();
+        echo json_encode([$r, $a, $o, $c]), "\n";
+    }
+    echo "\n";
+}
+t(function () { global $a, $o; $a = null; $o = null; });
+t(function () { global $a, $o; $a[0] = 5; $a['k']['x'] = 'abc'; $o->p = 'xyz'; $o->u = 7; });
+t(function () { global $a, $c; $c = $a; $a[0] .= '!'; });"#;
+    assert_eq!(run(code), WRITTEN);
+}
+
+/// The copy a handler makes of the array is its own.
+#[test]
+fn an_array_copied_during_a_string_offset_write() {
+    let code = r#"
+set_error_handler(function () { global $a, $c; var_dump($a); $c = $a; $a[1] = 2; });
+$a = ['abc', 1]; $a[0][1.5] = 'Z'; $a[0] = 'other'; echo $c[0], $a[0];"#;
+    assert_eq!(
+        run(code),
+        r#"array(2) {
+  [0]=>
+  string(3) "abc"
+  [1]=>
+  int(1)
+}
+aZcother"#
+    );
+}
+
+const WRITTEN: &str = r#"[null,null,null,null]
+[null,null,null,null]
+[null,null,null,null]
+[null,null,null,null]
+[null,null,null,null]
+
+[null,{"0":5,"k":{"x":"abc"}},{"p":"xyz","u":7},null]
+[null,{"0":5,"k":{"x":"abc"}},{"p":"xyz","u":7},null]
+[null,{"0":5,"k":{"x":"abc"}},{"p":"xyz","u":7},null]
+[null,{"0":5,"k":{"x":"abc"}},{"p":"xyz","u":7},null]
+[null,{"0":5,"k":{"x":"abc"}},{"p":"xyz","u":7},null]
+
+[null,{"0":"abc!!","k":{"x":"abcdefghijklmnop"}},{"p":"abc","u":"abc"},{"0":"abc!","k":{"x":"abcdefghijklmnop"}}]
+["Z",{"0":"abc!","k":{"x":"aZcdefghijklmnop"}},{"p":"abc","u":"abc"},{"0":"abc","k":{"x":"aZcdefghijklmnop"}}]
+["Z",{"0":"abc!","k":{"x":"abcdefghijklmnop"}},{"p":"aZc","u":"abc"},{"0":"abc","k":{"x":"abcdefghijklmnop"}}]
+["Z",{"0":"abc!","k":{"x":"abcdefghijklmnop"}},{"p":"abc","u":"aZc"},{"0":"abc","k":{"x":"abcdefghijklmnop"}}]
+["Q",{"0":"abc!","k":{"x":"abcdefghijklmnop"}},{"p":"abc","u":"abc"},{"0":"aQc","k":{"x":"abcdefghijklmnop"}}]
+
+"#;

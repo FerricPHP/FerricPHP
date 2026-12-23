@@ -240,6 +240,22 @@ impl PhpRef {
         self.inner().count.get()
     }
 
+    /// Whether an array copy takes the value rather than the reference
+    /// (`zend_array_dup`: one nothing else holds), or `var_dump()` shows
+    /// it as a plain value: also an element that is a reference only for
+    /// the time an operation needs it ([`TemporaryRef`]).
+    #[inline]
+    #[must_use]
+    pub fn is_lone(&self) -> bool {
+        let n = self.refcount();
+        n == 1 || (n > 2 && self.is_temporary())
+    }
+
+    #[inline(never)]
+    fn is_temporary(&self) -> bool {
+        TEMPORARY.with(|t| t.borrow().contains(&self.0.cast()))
+    }
+
     /// Whether the two handles are the same reference.
     #[inline(always)]
     #[must_use]
@@ -495,6 +511,45 @@ impl fmt::Debug for RefBorrowMut<'_> {
 impl fmt::Debug for PhpRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "PhpRef({:#x}, count {})", self.addr(), self.refcount())
+    }
+}
+
+thread_local! {
+    /// The references that are [`TemporaryRef`]s.
+    static TEMPORARY: std::cell::RefCell<Vec<NonNull<()>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A handle of an array element made a reference only so that an operation
+/// can hold on to it while the script's code runs. Until this is dropped, a
+/// copy of the array gets the plain value ([`PhpRef::is_lone`]).
+#[derive(Debug)]
+pub struct TemporaryRef(PhpRef);
+
+impl TemporaryRef {
+    /// Marks `r`, which nothing but the element and this handle holds.
+    #[must_use]
+    pub fn new(r: PhpRef) -> TemporaryRef {
+        TEMPORARY.with(|t| t.borrow_mut().push(r.0.cast()));
+        TemporaryRef(r)
+    }
+
+    /// The reference.
+    #[must_use]
+    pub fn get(&self) -> &PhpRef {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryRef {
+    fn drop(&mut self) {
+        let p = self.0 .0.cast();
+        TEMPORARY.with(|t| {
+            let mut t = t.borrow_mut();
+            if let Some(i) = t.iter().rposition(|q| *q == p) {
+                t.swap_remove(i);
+            }
+        });
     }
 }
 
