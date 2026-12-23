@@ -46,6 +46,7 @@ mod php_cli_tests {
     mod class_defaults_between_requests;
     mod class_operand;
     mod cli_options;
+    mod closure_call_kept;
     mod closure_constructor;
     mod closure_static_variables;
     mod concat_empty_literal;

@@ -76,7 +76,14 @@ impl ClosureData {
 /// [`ClosureData::zend`]: empty until the closure is first called on C's
 /// ops, and empty in a copy of the data (a new closure makes its own).
 #[derive(Default)]
-pub struct ZendClosureFunc(std::cell::OnceCell<Box<ClosureOpArray>>);
+pub struct ZendClosureFunc(
+    std::cell::OnceCell<Box<ClosureOpArray>>,
+    /// The closure `Closure::call` last ran this one as
+    /// ([`Vm::closure_call_kept`]), between two calls: bound to no object
+    /// and holding no variable, so nothing the collector would have to
+    /// know of. Taken out for the time of a call.
+    std::cell::Cell<Option<Obj>>,
+);
 
 impl Clone for ZendClosureFunc {
     fn clone(&self) -> Self {
@@ -781,6 +788,155 @@ impl Vm {
         Some(plain)
     }
 
+    /// `Closure::call` of a plain closure (`zend_closure_call_magic`'s
+    /// fake closure, `zend_closures.c`) without making that closure anew:
+    /// the one the last call made is kept with the closure it was made of
+    /// and run again, bound to this call's object, when that object is of
+    /// the same class. C copies the function and gives it a cleared
+    /// run-time cache on each call; a kept copy is the same function in
+    /// the same scope, as a closure bound once and called twice is.
+    ///
+    /// `None` (nothing done, no argument taken) for what the general way
+    /// handles: a closure that is not plain ([`closure_fast_call`]: a
+    /// generator, static variables, a parameter by reference or variadic),
+    /// a static, fake or partial one, and a binding that warns
+    /// ([`Vm::valid_closure_binding`]).
+    ///
+    /// The kept closure is this call's alone while it runs (it is taken
+    /// out of its place: a call of the same closure inside makes its own),
+    /// and is not kept when the call handed it out
+    /// (`Closure::getCurrent()`): it then stays a closure bound to the
+    /// object, as the one made for each call was.
+    fn closure_call_kept(&mut self, closure: &Obj, a: &Args) -> Option<VmResult<Value>> {
+        let Kind::Object(this) = a.values.first()?.kind() else {
+            return None;
+        };
+        let this = this.clone();
+        let cls = object::class_of(&this);
+        // SAFETY: the closure's state is read, and its place for the kept
+        // closure (a `Cell`) taken from; nothing borrows the state mutably
+        // meanwhile (no PHP code runs before the borrow ends).
+        let data = unsafe { object::internal_peek::<ClosureData>(closure) }?;
+        // The kept closure, when it is of this class and no one else's;
+        // else a new one, when the closure and the binding allow.
+        let tmp = match data.zend.1.take() {
+            // SAFETY: as above, of a closure no one else holds.
+            Some(t)
+                if t.refcount() == 1
+                    && unsafe { object::internal_peek::<ClosureData>(&t) }
+                        .is_some_and(|k| same_class(k.scope.as_ref(), Some(cls))) =>
+            {
+                t
+            }
+            other => {
+                drop(other);
+                self.closure_call_copy(data, cls)?
+            }
+        };
+        // Bound for this call: the object and the closure's variables.
+        let word = crate::zend_execute::obj_word(&this);
+        let oa = object::internal::<ClosureData, _>(&tmp, |k| {
+            k.vars.extend(data.vars.iter().cloned());
+            k.this = Some(this);
+            k.zend.0.get_mut().map(|copy| {
+                copy.this_word = word;
+                &raw const *copy.oa
+            })
+        })
+        .flatten();
+        let passed = a.values.len() - 1;
+        let result = if passed <= 4 {
+            let mut args = [Value::UNDEF, Value::UNDEF, Value::UNDEF, Value::UNDEF];
+            for (to, v) in args.iter_mut().zip(a.values.iter().skip(1)) {
+                *to = v.clone();
+            }
+            self.closure_call_run(&tmp, oa, word, &mut args[..passed])
+        } else {
+            let mut args: Vec<Value> = a.values.iter().skip(1).cloned().collect();
+            self.closure_call_run(&tmp, oa, word, &mut args)
+        };
+        if tmp.refcount() == 1 {
+            // Unbound again. (The variables are the closure's own, which
+            // holds them: none is released for good here.)
+            let this = object::internal::<ClosureData, _>(&tmp, |k| {
+                k.vars.clear();
+                if let Some(copy) = k.zend.0.get_mut() {
+                    copy.this_word = 0;
+                }
+                k.this.take()
+            })
+            .flatten();
+            if let Some(this) = this {
+                // `OBJ_RELEASE(Z_OBJ(EX(This)))` of the call's frame.
+                if this.refcount() >= 2 {
+                    crate::gc::possible_root_held_obj(&this);
+                    drop(this);
+                } else {
+                    crate::zend_execute::release_last_this(this);
+                }
+            }
+            // SAFETY: as above; the call is over.
+            if let Some(data) = unsafe { object::internal_peek::<ClosureData>(closure) } {
+                drop(data.zend.1.replace(Some(tmp)));
+            }
+        }
+        Some(result.map(|v| v.deref()))
+    }
+
+    /// [`Vm::closure_call_kept`]'s call of the bound copy `tmp`: on its op
+    /// array `oa` when a call before made it, else on the one this call
+    /// makes; the general way for a closure whose body has none.
+    #[inline]
+    fn closure_call_run(
+        &mut self,
+        tmp: &Obj,
+        oa: Option<*const crate::zend_execute::OpArray>,
+        word: u64,
+        args: &mut [Value],
+    ) -> VmResult<Value> {
+        let Some(oa) = oa.or_else(|| closure_fast_call(tmp).map(|(oa, _, _)| oa)) else {
+            let args = args.iter_mut().map(std::mem::take).collect();
+            return self.call_value_named(&Value::Object(tmp.clone()), args, Vec::new());
+        };
+        // SAFETY: `tmp` holds the op array and the object for the call; a
+        // plain closure takes nothing by reference.
+        unsafe { crate::zend_execute::call_plain_fast(self, &*oa, word, true, args) }
+    }
+
+    /// The closure [`Vm::closure_call_kept`] runs closure `d` as on an
+    /// object of class `cls`, bound to no object yet: `None` unless the
+    /// closure is plain and the binding one `zend_valid_closure_binding`
+    /// takes without a warning.
+    #[cold]
+    #[inline(never)]
+    fn closure_call_copy(&mut self, d: &ClosureData, cls: &Rc<Class>) -> Option<Obj> {
+        if d.fake || d.magic_name.is_some() || d.partial_inner.is_some() {
+            return None;
+        }
+        let Func::User(uf) = &d.func else { return None };
+        if uf.call_shape() <= crate::func::CallShape::NOT_PLAIN
+            || uf.flags & (flags::DEPRECATED | flags::STATIC) != 0
+            || uf.hook_prop.is_some()
+            || uf.name.as_bytes().starts_with(b"{closure:pfa:")
+            || (cls.flags & cflags::INTERNAL != 0 && !same_class(Some(cls), d.scope.as_ref()))
+        {
+            return None;
+        }
+        let data = ClosureData {
+            vars: Vec::with_capacity(d.vars.len()),
+            statics: d.statics.clone(),
+            this: None,
+            scope: Some(cls.clone()),
+            called: Some(cls.clone()),
+            func: d.func.clone(),
+            fake: false,
+            magic_name: None,
+            partial_inner: None,
+            zend: ZendClosureFunc::default(),
+        };
+        Some(self.new_unregistered_closure_object(data))
+    }
+
     /// The closure data of a `Closure` object.
     #[allow(clippy::unused_self)] // method-style API used across the VM
     pub(crate) fn closure_data(&self, o: &Obj) -> Option<ClosureData> {
@@ -1168,6 +1324,11 @@ fn closure_bind_to(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn closure_call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = a.this_obj();
+    if a.named.is_empty() && vm.fake_scope.is_none() {
+        if let Some(r) = vm.closure_call_kept(&c, a) {
+            return r;
+        }
+    }
     let Some(d) = vm.closure_data(&c) else {
         return Ok(Value::Null);
     };

@@ -537,7 +537,7 @@ unsafe fn release_this(ex: *mut ExecuteData) {
 /// [`release_this`] of an object's last handle.
 #[cold]
 #[inline(never)]
-fn release_last_this(o: php_runtime::Obj) {
+pub(crate) fn release_last_this(o: php_runtime::Obj) {
     crate::gc::possible_root_obj(&o);
     drop(o);
 }

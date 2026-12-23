@@ -1,0 +1,171 @@
+int(14)
+int(15)
+int(18)
+int(15)
+int(14)
+string(5) "aaccc"
+boom a
+#0 [internal function]: A->{closure:main.php:14}()
+#1 main.php(15): Closure->call(Object(A))
+#2 {main}
+int(7)
+Array
+(
+    [0] => A->{closure:main.php:18}@-
+    [1] => Closure->call@19
+    [2] => viaf@20
+)
+Array
+(
+    [0] => A->{closure:main.php:18}@-
+    [1] => Closure->call@19
+    [2] => viaf@20
+)
+Array
+(
+    [0] => A
+    [1] => A
+    [2] => A
+    [3] => A
+    [4] => A
+)
+Array
+(
+    [0] => B
+    [1] => B
+    [2] => B
+    [3] => B
+    [4] => B
+)
+Array
+(
+    [0] => B
+    [1] => B
+    [2] => B
+    [3] => B
+    [4] => B
+)
+Array
+(
+    [0] => 1
+    [1] => 2
+    [2] => a
+)
+Array
+(
+    [0] => 1
+    [1] => 2
+    [2] => a
+)
+Array
+(
+    [0] => 1
+    [1] => 2
+)
+int(3)
+ArgumentCountError: Too few arguments to function A::{closure:main.php:33}(), 0 passed and exactly 2 expected
+TypeError: A::{closure:main.php:33}(): Argument #1 ($i) must be of type int, string given
+int(6)
+int(3)
+Array
+(
+    [0] => 1
+    [1] => 2
+)
+Array
+(
+)
+in t1
+~A(t1)
+after t1
+in t2
+~A(t2)
+after t2
+string(1) "a"
+string(1) "a"
+string(1) "c"
+
+Warning: Cannot bind closure to scope of internal class stdClass, this will be an error in PHP 9 in main.php on line 52
+
+Warning: Cannot bind closure to scope of internal class ArrayObject, this will be an error in PHP 9 in main.php on line 52
+NULL
+NULL
+
+Warning: Cannot bind an instance to a static closure, this will be an error in PHP 9 in main.php on line 54
+NULL
+int(5)
+bool(true)
+bool(true)
+bool(true)
+collect: ~Cy
+yes
+string(5) "1-5-a"
+string(5) "1-2-a"
+boom a
+boom c
+int(14)
+int(15)
+int(16)
+int(14)
+int(14)
+int(16)
+int(45000)
+bool(true)
+string(2) "pa"
+string(2) "qc"
+string(3) "pa1"
+string(3) "qc2"
+string(2) "ra"
+string(2) "sa"
+string(3) "sa4"
+a0 a1 c0 c1 
+string(2) "1a"
+string(2) "2c"
+string(2) "3a"
+string(2) "4a"
+int(16)
+released
+~A(gone)
+string(4) "gone"
+after gone
+string(2) "2a"
+string(2) "0a"
+
+Warning: A::{closure:main.php:104}(): Argument #1 ($z) must be passed by reference, value given in main.php on line 105
+int(0)
+Array
+(
+    [0] => dp
+    [1] => pm1
+    [2] => ps
+    [3] => ps
+    [4] => 1
+    [5] => 1
+)
+Array
+(
+    [0] => dp
+    [1] => pm2
+    [2] => ps
+    [3] => ps
+    [4] => 1
+    [5] => 1
+)
+
+Warning: Undefined property: A::$p in main.php on line 108
+Error: Call to undefined method A::pm()
+Array
+(
+    [0] => dp
+    [1] => pm4
+    [2] => ps
+    [3] => ps
+    [4] => 1
+    [5] => 1
+)
+string(1) "a"
+string(2) "aa"
+string(2) "cc"
+end
+~A(a)
+~A(a)
