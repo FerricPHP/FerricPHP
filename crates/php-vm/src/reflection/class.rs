@@ -237,7 +237,7 @@ fn rc_is_cloneable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let uncloneable = c.flags & cflags::NO_CLONE != 0
         || matches!(
             c.lc_name.as_bytes(),
-            b"generator" | b"fiber" | b"weakreference" | b"weakmap"
+            b"generator" | b"fiber" | b"weakreference"
         )
         || c.instance_of_name(b"reflector")
         || c.instance_of_name(b"reflectiontype");

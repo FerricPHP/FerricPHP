@@ -134,6 +134,7 @@ mod php_cli_tests {
     mod trace_text;
     mod typed_param_plain_calls;
     mod uconverter_callbacks;
+    mod uncloneable_subclasses;
     mod uninit_props;
     mod user_stream_stat_warning;
     mod zts_threads;

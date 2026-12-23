@@ -559,7 +559,7 @@ impl ClassBuilder {
                 {
                     cflag |= cflags::HAS_ANCESTOR_PRIVATE;
                 }
-                cflag |= p.flags & cflags::NATIVE_STATE;
+                cflag |= p.flags & (cflags::NATIVE_STATE | cflags::NO_CLONE);
             }
             Class {
                 lc_name: name.to_ascii_lowercase(),

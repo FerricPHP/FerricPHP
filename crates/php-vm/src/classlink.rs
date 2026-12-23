@@ -3888,7 +3888,9 @@ fn build_class(
         {
             cflag |= cflags::HAS_ANCESTOR_PRIVATE;
         }
-        cflag |= p.flags & cflags::NATIVE_STATE;
+        // The object handlers are the parent's (`create_object` is
+        // inherited): its native state, and no `clone_obj`.
+        cflag |= p.flags & (cflags::NATIVE_STATE | cflags::NO_CLONE);
     }
     let magic = build_magic(&methods);
     let internal = if parent
