@@ -204,6 +204,15 @@ pub(crate) fn root_native_state(state: &dyn Any) {
     }
 }
 
+/// [`root_native_state`] of a closure's state, the commonest native state
+/// freed (every callback of a request): traversed directly.
+pub(crate) fn root_closure_state(c: &ClosureData) {
+    c.gc_traverse(&mut GcVisitor {
+        graph: None,
+        from: super::graph::NONE,
+    });
+}
+
 /// [`root_native_state`] of state kept in its object's own block
 /// (`object::TailBlock`): a reflection object's, the commonest boxed state
 /// by far and one that mostly holds nothing (only a `ReflectionObject`, a

@@ -1056,15 +1056,16 @@ impl<T: 'static> Drop for NativeBlock<T> {
         }
         if flags & oflags::NATIVE_NO_GC == 0 {
             if let Some(ref s) = state {
-                // A closure that binds nothing (no `$this`, no `use`d or
-                // `static` variables) offers nothing: the traversal's
-                // lookup by type is skipped. (A type check per `T`, folded
-                // away for every other state type.)
-                let holds_nothing = (s as &dyn std::any::Any)
-                    .downcast_ref::<crate::closure::ClosureData>()
-                    .is_some_and(crate::closure::ClosureData::holds_nothing);
-                if !holds_nothing {
-                    crate::gc::root_native_state(s);
+                // A closure, the commonest state by far, is traversed
+                // directly, without the lookup by type and its erased
+                // call; one that binds nothing (no `$this`, no `use`d or
+                // `static` variables) offers nothing and is not traversed
+                // at all. (A type check per `T`, folded away for every
+                // other state type.)
+                match (s as &dyn std::any::Any).downcast_ref::<crate::closure::ClosureData>() {
+                    Some(c) if c.holds_nothing() => {}
+                    Some(c) => crate::gc::root_closure_state(c),
+                    None => crate::gc::root_native_state(s),
                 }
             }
         }
