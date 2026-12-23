@@ -2116,6 +2116,10 @@ struct ObjBox<T: ?Sized> {
     weak: Cell<u32>,
     /// What every block holding a payload of this type shares.
     meta: &'static ObjMeta,
+    /// Where a pointer is 4 bytes (wasm32): the header is 16 bytes there
+    /// too, so every payload starts at [`PAYLOAD_OFFSET`].
+    #[cfg(target_pointer_width = "32")]
+    pad: u32,
     value: T,
 }
 
@@ -2221,6 +2225,8 @@ impl Obj {
                 strong: Cell::new(1),
                 weak: Cell::new(1),
                 meta: &MetaOf::<T, T>::META,
+                #[cfg(target_pointer_width = "32")]
+                pad: 0,
                 value,
             });
             Obj(NonNull::new_unchecked(p.cast()))
