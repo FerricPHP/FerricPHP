@@ -6969,15 +6969,40 @@ unsafe fn zend_fetch_static_prop_slow<const IS: bool>(
 /// callee takes by reference, else the property's value
 /// (`ZEND_FETCH_STATIC_PROP_R`).
 #[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // run-time cache slots are 8-byte words
 unsafe fn zend_fetch_static_prop_w_handler<const FUNC_ARG: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // SAFETY: the op's operands and result slot; the frame's pending call.
+    // SAFETY: the op's operands, result slot and cache slots; the frame's
+    // pending call.
     unsafe {
         (*ex).opline = opline.cast();
         let by_ref = !FUNC_ARG || func_arg_by_ref(ex);
+        // An argument the callee takes by value (`BP_VAR_R`): the cell
+        // cached as `ZEND_FETCH_STATIC_PROP_R` caches it
+        // (`CACHED_PTR(cache_slot + 1)`, [`zend_fetch_static_prop_slow`]),
+        // in the slots only this form of the op uses.
+        let tag = if by_ref {
+            0
+        } else {
+            static_prop_tag(ex, opline)
+        };
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add(((*opline).extended_value & !7) as usize)
+            .cast::<usize>();
+        if tag != 0 && *cache == tag {
+            let cell = &*(*cache.add(1) as *const std::cell::RefCell<Value>);
+            if let Ok(b) = cell.try_borrow() {
+                if !b.is_undef() && !b.is_reference() {
+                    zval_copy(ex_var(ex, (*opline).result), &raw const *b);
+                    return next(opline);
+                }
+            }
+        }
         let name = static_prop_name(vm, ex, opline)?;
         let result = ex_var(ex, (*opline).result);
         let r = (|| {
@@ -6994,6 +7019,12 @@ unsafe fn zend_fetch_static_prop_w_handler<const FUNC_ARG: bool>(
             }
             let cell = vm.static_prop_cell(&cls, &name)?;
             vm.typed_static_read_check(&cell, crate::opcode::FetchMode::Read)?;
+            // (A trait's is not cached: each access is deprecated. The
+            // class keeps the cell for the request.)
+            if tag != 0 && !cls.is_trait() {
+                *cache = tag;
+                *cache.add(1) = std::rc::Rc::as_ptr(&cell) as usize;
+            }
             let v = cell.borrow().deref();
             Ok(v)
         })();
@@ -7310,6 +7341,30 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
             }
         }
         (*ex).opline = opline.cast();
+        // The cached cell of a typed property with no set visibility
+        // (`cache_slot + 2` is 2): the value verified against the type
+        // and stored (`zend_assign_to_typed_prop`), the property not
+        // looked up again.
+        if cacheable && *cache == tag && *cache.add(2) == 2 && !(T3 == IS_CV && (*vp).is_undef()) {
+            let cell = *cache.add(1) as *const std::cell::RefCell<Value>;
+            // SAFETY: the slot holds `Rc::as_ptr` of the property's cell,
+            // stored below under this request's tag; the class keeps the
+            // cell for the request, so it is live, and the write gets a
+            // holder of its own.
+            std::rc::Rc::increment_strong_count(cell);
+            let cell = std::rc::Rc::from_raw(cell);
+            let v = if T3 == IS_TMP_VAR {
+                take_tmp(vp)
+            } else {
+                (*vp).deref()
+            };
+            let v = vm.zend_static_cell_assign(cell, v)?;
+            if (*opline).result_type != IS_UNUSED {
+                ptr::write(ex_var(ex, (*opline).result), v);
+            }
+            poll_destructors(vm)?;
+            return Ok(Flow::Next(opline.add(2)));
+        }
         let name = match static_prop_name(vm, ex, opline) {
             Ok(n) => n,
             Err(t) => {
@@ -7325,15 +7380,19 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 return Ok(Value::Null);
             };
             if cacheable && !cls.is_trait() {
-                // The cell, found and checked once (visibility), cached for
-                // the fast path when nothing more is checked on a write.
+                // The cell, found and checked once (visibility), cached:
+                // 1 for the fast path when nothing more is checked on a
+                // write, 2 when its type is (and nothing else).
                 let (cell, fl) = vm.static_prop_cell_flags(&cls, &name)?;
                 *cache = tag;
                 *cache.add(1) = std::rc::Rc::as_ptr(&cell) as usize;
-                *cache.add(2) = usize::from(
-                    fl & crate::func::flags::SET_MASK == 0
-                        && !crate::typed_refs::static_prop_is_typed(&cell),
-                );
+                *cache.add(2) = if fl & crate::func::flags::SET_MASK != 0 {
+                    0
+                } else if crate::typed_refs::static_prop_is_typed(&cell) {
+                    2
+                } else {
+                    1
+                };
             }
             let sw = if OP {
                 crate::place::StaticWrite::Indirect

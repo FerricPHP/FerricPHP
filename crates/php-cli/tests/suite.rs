@@ -97,6 +97,7 @@ mod php_cli_tests {
     mod native_method_calls;
     mod new_dynamic;
     mod ns_calls;
+    mod static_prop_sites;
     mod object_numbers_after_destructors;
     mod objects_freed;
     mod oom_builtin_trace;

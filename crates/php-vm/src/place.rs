@@ -2300,6 +2300,18 @@ impl Vm {
         unsafe { self.descend_slot(slot, &segs, wop) }
     }
 
+    /// The end of [`Vm::zend_static_prop_write`] for a plain assignment to
+    /// a property found before, one without set visibility: `value`
+    /// verified against the property's type and stored in its `cell`
+    /// (`zend_assign_to_typed_prop`); the value assigned.
+    pub(crate) fn zend_static_cell_assign(
+        &mut self,
+        cell: Rc<RefCell<Value>>,
+        value: Value,
+    ) -> VmResult<Value> {
+        self.write_place_inner(RBase::Cell(cell), &[], WOp::Assign(value), false)
+    }
+
     /// `zend_fetch_static_property_address` for a write on C's ops, then
     /// `value` (read after the property is found, as `OP_DATA` is) and the
     /// write walk of `A::$name` (`sw`: the set-visibility check's kind).
