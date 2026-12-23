@@ -12,6 +12,7 @@ use php_runtime::{
     ArrayKey, ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -45,6 +46,92 @@ struct Changed {
 
 static CHANGED: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
 
+thread_local! {
+    /// The [`EnvState`]s made on this thread: a request sees its own changes
+    /// and no other thread's.
+    static MINE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Changed {
+    /// The value this thread's request sees.
+    fn seen(&self) -> Option<&[u8]> {
+        MINE.with(|m| {
+            let mine = m.borrow();
+            match self.by.iter().rev().find(|(id, _)| mine.contains(id)) {
+                Some((_, value)) => value.as_deref(),
+                None => self.original.as_deref(),
+            }
+        })
+    }
+}
+
+/// An environment variable as this thread's request sees it. C libraries
+/// read the process's environment, where the last `putenv()` of any thread
+/// counts.
+#[must_use]
+pub fn variable(name: &[u8]) -> Option<Vec<u8>> {
+    let all = changed();
+    match all.iter().find(|c| c.key == name) {
+        Some(c) => c.seen().map(<[u8]>::to_vec),
+        None => sys::getenv(name),
+    }
+}
+
+/// The environment as this thread's request sees it ([`variable`]), as
+/// names and values.
+#[must_use]
+pub fn environment() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let all = changed();
+    let mut out: Vec<(Vec<u8>, Vec<u8>)> = sys::environ_entries()
+        .into_iter()
+        .filter_map(|mut e| {
+            // A name may start with `=`, as `std::env::vars_os()` has it.
+            let eq = 1 + e.get(1..)?.iter().position(|&c| c == b'=')?;
+            let value = e.split_off(eq + 1);
+            e.truncate(eq);
+            Some((e, value))
+        })
+        .collect();
+    for c in all.iter() {
+        let at = out.iter().position(|(k, _)| *k == c.key);
+        match (at, c.seen()) {
+            (Some(i), Some(v)) => {
+                if out[i].1 != v {
+                    out[i].1 = v.to_vec();
+                }
+            }
+            (Some(i), None) => {
+                out.remove(i);
+            }
+            (None, Some(v)) => out.push((c.key.clone(), v.to_vec())),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// [`environment`] as the `name=value` entries a child process gets.
+#[must_use]
+pub fn child_environment() -> Vec<Vec<u8>> {
+    environment()
+        .into_iter()
+        .map(|(mut k, v)| {
+            k.push(b'=');
+            k.extend_from_slice(&v);
+            k
+        })
+        .collect()
+}
+
+/// Gives `command` the environment of this thread's request.
+pub(crate) fn set_command_env(command: &mut std::process::Command) {
+    use std::os::unix::ffi::OsStringExt;
+    let os = std::ffi::OsString::from_vec;
+    command
+        .env_clear()
+        .envs(environment().into_iter().map(|(k, v)| (os(k), os(v))));
+}
+
 fn changed() -> MutexGuard<'static, Vec<Changed>> {
     CHANGED.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -62,10 +149,20 @@ pub struct EnvState {
 impl Default for EnvState {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        MINE.with(|m| m.borrow_mut().push(id));
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id,
             entries: Vec::new(),
         }
+    }
+}
+
+/// A thread that ends without a request shutdown (a panic) leaves nothing
+/// behind either.
+impl Drop for EnvState {
+    fn drop(&mut self) {
+        self.request_shutdown();
     }
 }
 
@@ -79,17 +176,11 @@ pub struct EnvSnapshot(Vec<(Vec<u8>, Option<Vec<u8>>)>);
 pub fn getenv_all() -> ZArray {
     let mut out = ZArray::new();
     let t = out.make_mut();
-    for e in sys::environ_entries() {
-        let Some(p) = e.iter().position(|&c| c == b'=') else {
-            continue;
-        };
-        if p == 0 || e[..p].iter().any(|c| matches!(c, b' ' | b'.' | b'[')) {
+    for (k, v) in environment() {
+        if k.iter().any(|c| matches!(c, b'=' | b' ' | b'.' | b'[')) {
             continue;
         }
-        t.insert(
-            ArrayKey::from_bytes(&e[..p]),
-            Value::Str(ZStr::new(&e[p + 1..])),
-        );
+        t.insert(ArrayKey::from_bytes(&k), Value::Str(ZStr::new(&v)));
     }
     out
 }
@@ -106,7 +197,7 @@ pub fn getenv(name: Option<&[u8]>, local_only: bool, sapi_value: Option<&[u8]>) 
             return Ok(Value::Str(ZStr::new(v)));
         }
     }
-    Ok(sys::getenv(name).map_or(Value::Bool(false), |v| Value::Str(ZStr::new(v))))
+    Ok(variable(name).map_or(Value::Bool(false), |v| Value::Str(ZStr::new(v))))
 }
 
 impl EnvState {

@@ -577,6 +577,25 @@ fn setlocale(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     r.vm(vm)
 }
 
+/// Worker mode: a client's `setlocale()` goes with its request; the locale
+/// the worker script chose before stays.
+fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static BEFORE: RefCell<LocaleState> = RefCell::new(LocaleState::default());
+    }
+    match phase {
+        WorkerPhase::Begin => BEFORE.set(LOCALE.with(|l| l.borrow().clone())),
+        WorkerPhase::End => {
+            let before = BEFORE.take();
+            if LOCALE.with(|l| l.borrow_mut().restore(&before)) {
+                sync_decimal_point();
+            }
+        }
+        WorkerPhase::IniRestored => {}
+    }
+}
+
 /// Publishes the C library's current `LC_NUMERIC` decimal point to the
 /// printf engine (`LCONV_DECIMAL_POINT` in `ext/standard/formatted_print.c`
 /// and `main/snprintf.c`) after the process locale may have changed.
@@ -624,6 +643,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     .function_static("setlocale(int $category, $locales, ...$rest): string|false", setlocale)
     .function_static("localeconv(): array", localeconv)
     .function_static("nl_langinfo(int $item): string|false", nl_langinfo)
+    .on_worker_request(|_, phase| worker_request(phase))
     .on_request_shutdown(|_| {
         LOCALE.with(|l| l.borrow_mut().request_shutdown());
         sync_decimal_point();

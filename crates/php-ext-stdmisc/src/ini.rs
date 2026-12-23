@@ -10,7 +10,6 @@ use php_support::ini::{self, IniHooks, IniKey, IniMap, IniScalar, IniValue, Scan
 use php_support::{Diagnostic, ErrorLevel};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// Emits a `php-support` diagnostic through the VM.
 fn emit(vm: &mut Vm, d: &Diagnostic) -> VmResult<()> {
@@ -104,7 +103,7 @@ impl IniHooks for VmHooks<'_> {
         if name.is_empty() || name.contains(&0) || name.contains(&b'=') {
             return None;
         }
-        std::env::var_os(std::ffi::OsStr::from_bytes(name)).map(OsStringExt::into_vec)
+        php_stdmisc::system::variable(name)
     }
 }
 

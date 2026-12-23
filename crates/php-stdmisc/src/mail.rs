@@ -528,12 +528,14 @@ pub fn php_mail_ex<C: RuntimeContext + ?Sized>(
         cmd.extend_from_slice(e);
     }
     let child = {
+        let mut c = Command::new("/bin/sh");
         // `popen()`: the shell's name is `sh`.
-        std::os::unix::process::CommandExt::arg0(&mut Command::new("/bin/sh"), "sh")
+        std::os::unix::process::CommandExt::arg0(&mut c, "sh")
             .arg("-c")
             .arg(std::ffi::OsStr::from_bytes(&cmd))
-            .stdin(Stdio::piped())
-            .spawn()
+            .stdin(Stdio::piped());
+        crate::system::set_command_env(&mut c);
+        c.spawn()
     };
     let Ok(mut child) = child else {
         ctx.diagnostic(

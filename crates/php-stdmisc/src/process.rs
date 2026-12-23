@@ -353,7 +353,7 @@ pub fn proc_open(
     }
     let envp = match env {
         Some(e) => Some(array_to_envp(e, ctx)?),
-        None => None,
+        None => Some(crate::system::child_environment()),
     };
 
     let mut descriptors: Vec<Descriptor> = Vec::new();

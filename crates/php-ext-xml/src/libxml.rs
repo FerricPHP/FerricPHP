@@ -525,6 +525,51 @@ fn reset_request(_vm: &mut Vm) {
     ensure_hooks();
 }
 
+/// What of libxml's settings a client's request found.
+#[derive(Default)]
+struct Settings {
+    internal_errors: bool,
+    loader_disabled: bool,
+    loader: Option<Value>,
+    context: Option<Value>,
+    streams_context: Option<Rc<dyn std::any::Any>>,
+}
+
+/// Worker mode: a client's stored errors, `libxml_use_internal_errors()`,
+/// entity loader and streams context go with its request; what the worker
+/// script set before stays.
+fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static BEFORE: RefCell<Settings> = RefCell::new(Settings::default());
+    }
+    match phase {
+        WorkerPhase::Begin => {
+            clear_errors();
+            BEFORE.set(Settings {
+                internal_errors: errors_enabled(),
+                loader_disabled: entity_loader_disabled(),
+                loader: LOADER.with(|l| l.borrow().clone()),
+                context: CONTEXT.with(|c| c.borrow().clone()),
+                streams_context: xio::streams_context(),
+            });
+        }
+        WorkerPhase::End => {
+            let before = BEFORE.take();
+            clear_errors();
+            xerr::use_internal_errors(Some(before.internal_errors));
+            xio::disable_entity_loader(before.loader_disabled);
+            if before.loader.is_some() || LOADER.with(|l| l.borrow().is_some()) {
+                install_loader(before.loader);
+            }
+            xio::set_streams_context(before.streams_context);
+            let gone = CONTEXT.replace(before.context);
+            drop(gone);
+        }
+        WorkerPhase::IniRestored => {}
+    }
+}
+
 /// Registers the `libxml` module.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     php_libxml::raw::ensure_init();
@@ -570,7 +615,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     )
     .on_request_startup(reset_request)
     // The stored errors quote the document they are about.
-    .on_worker_request(|_, _| clear_errors())
+    .on_worker_request(|_, phase| worker_request(phase))
     .on_request_shutdown(reset_request);
 }
 

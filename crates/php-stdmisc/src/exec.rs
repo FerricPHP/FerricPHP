@@ -292,6 +292,7 @@ fn spawn_shell(cmd: &[u8]) -> std::io::Result<std::process::Child> {
     if let Ok(cwd) = php_support::vcwd::current_dir() {
         c.current_dir(cwd);
     }
+    crate::system::set_command_env(&mut c);
     c.spawn()
 }
 

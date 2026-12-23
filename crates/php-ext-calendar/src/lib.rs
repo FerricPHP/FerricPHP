@@ -65,12 +65,12 @@ thread_local! {
 /// The zone `$TZ` names, else the system's (`/etc/timezone` or
 /// `/etc/localtime`), else UTC.
 fn resolve_system_tz() -> Option<Arc<TzInfo>> {
-    let raw = std::env::var_os("TZ").filter(|raw| !raw.is_empty());
+    let raw = php_stdmisc::system::variable(b"TZ").filter(|raw| !raw.is_empty());
     let Some(raw) = raw else {
         return os_default_tz().cloned();
     };
-    match raw
-        .to_str()
+    match std::str::from_utf8(&raw)
+        .ok()
         .map(|s| s.trim_start_matches(':'))
         .filter(|s| !s.is_empty())
     {

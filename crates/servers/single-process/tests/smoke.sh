@@ -137,6 +137,11 @@ set_exception_handler('boot_exception');
 date_default_timezone_set('Europe/Zurich');
 mb_internal_encoding('ISO-8859-1');
 putenv('BOOT=boot');
+setlocale(LC_NUMERIC, 'POSIX');
+umask(027);
+chdir('sub');
+libxml_set_external_entity_loader('boot_loader');
+function boot_loader() { return null; }
 $handler = function () {
     if (str_starts_with($_SERVER['REQUEST_URI'], '/set')) {
         ob_start();
@@ -158,14 +163,28 @@ $handler = function () {
         mb_ereg_search_init('secret');
         putenv('BOOT=request');
         putenv('SECRET=S3');
+        setlocale(LC_ALL, 'POSIX');
+        umask(0);
+        chdir('/');
+        libxml_set_external_entity_loader(null);
         ob_end_clean();
         echo 'set';
         flush();
         return;
     }
+    if (str_starts_with($_SERVER['REQUEST_URI'], '/slow')) {
+        putenv('SECRET=S3');
+        umask(0);
+        touch($_SERVER['DOCUMENT_ROOT'] . '/slow-started');
+        sleep(3);
+        echo getenv('SECRET');
+        return;
+    }
     if (str_starts_with($_SERVER['REQUEST_URI'], '/state')) {
         echo json_encode([get_error_handler(), get_exception_handler(), date_default_timezone_get(),
-            date_get_last_errors(), mb_internal_encoding(), mb_ereg_search_getpos(), getenv('BOOT'), getenv('SECRET')]);
+            date_get_last_errors(), mb_internal_encoding(), mb_ereg_search_getpos(), getenv('BOOT'), getenv('SECRET'),
+            getenv()['SECRET'] ?? null, trim(shell_exec('echo $BOOT$SECRET')), setlocale(LC_CTYPE, 0), umask(),
+            basename(getcwd()), libxml_get_external_entity_loader(), libxml_use_internal_errors()]);
         return;
     }
     echo json_encode(['session' => $_SESSION ?? null, 'id' => session_id(), 'strtok' => strtok(' '),
@@ -296,10 +315,17 @@ WBASE="http://127.0.0.1:$WPORT"
 start worker "$WPORT" --worker "$DOC/worker.php" --php-threads 1 -d "session.save_path=$LOGS"
 check "worker: first client" "set" "$(body "$WBASE/set")"
 check "worker: second client" '{"session":null,"id":"","strtok":false,"http":null,"ctx":[],"cookies_only":"1","xml":0,"sid":false}' "$(body "$WBASE/probe")"
-STATE='["boot_error","boot_exception","Europe\/Zurich",false,"ISO-8859-1",0,"boot",false]'
+STATE='["boot_error","boot_exception","Europe\/Zurich",false,"ISO-8859-1",0,"boot",false,null,"boot","C.UTF-8",23,"sub","boot_loader",false]'
 body "$WBASE/set" >/dev/null
 check "worker: what the worker script set up is back" "$STATE" "$(body "$WBASE/state")"
 check "worker: and stays" "$STATE" "$(body "$WBASE/state")"
+start worker2 "$((PORT + 4))" --worker "$DOC/worker.php" --php-threads 2 -d "session.save_path=$LOGS"
+body "http://127.0.0.1:$((PORT + 4))/slow" >"$LOGS/slow" &
+SLOW=$!
+for _ in $(seq 50); do [ -e "$DOC/slow-started" ] && break; sleep 0.1; done
+check "worker: another thread's request is not seen" "$STATE" "$(body "http://127.0.0.1:$((PORT + 4))/state")"
+wait "$SLOW"
+check "worker: which sees its own" S3 "$(cat "$LOGS/slow")"
 check "worker: startup warnings skip the error handler" no "$(body -H 'Content-Type: multipart/form-data' -d abc "$WBASE/probe" | grep -q HANDLER && echo yes || echo no)"
 
 echo "== router (php -S style)"

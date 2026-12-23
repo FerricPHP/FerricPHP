@@ -156,12 +156,14 @@ impl Extension for Streams {
                 m.constant(n, Value::Int(*v));
             }
         }
+        files::note_umask();
         m.on_request_shutdown(shutdown);
         // The headers of the last response, and the default context (which
         // may hold credentials) unless the worker script made it.
         m.on_worker_request(|_, phase| {
             http::shutdown();
             res::worker_request(phase);
+            files::worker_request(phase);
         });
         php_vm::ext::set_resource_refs_hook(res::context_refs_held);
         m.vm()

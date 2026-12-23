@@ -522,13 +522,28 @@ thread_local! {
     /// `BG(umask)`: the umask before the first `umask()` call, which every
     /// request end restores.
     static SAVED_UMASK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// The mask this thread's script set last.
+    static CHOSEN_UMASK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The umask the process started with: what is in force when a request first
+/// asks may be another thread's.
+static ORIGINAL_UMASK: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+/// Notes the umask before any script runs (`MINIT`).
+pub(crate) fn note_umask() {
+    ORIGINAL_UMASK.get_or_init(|| lib::umask(None));
 }
 
 fn umask(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let old = lib::umask(opt_int(a, 0));
+    let mask = opt_int(a, 0);
+    let old = lib::umask(mask);
+    if mask.is_some() {
+        CHOSEN_UMASK.set(mask);
+    }
     SAVED_UMASK.with(|s| {
         if s.get().is_none() {
-            s.set(Some(old));
+            s.set(Some(ORIGINAL_UMASK.get().copied().unwrap_or(old)));
         }
     });
     Ok(Value::Int(old))
@@ -540,6 +555,28 @@ fn umask(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub(crate) fn restore_umask() {
     if let Some(m) = SAVED_UMASK.with(std::cell::Cell::get) {
         lib::umask(Some(m));
+    }
+    CHOSEN_UMASK.set(None);
+}
+
+/// Worker mode: a client's `umask()` goes with its request; the mask the
+/// worker script set before stays.
+pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
+    use php_vm::ext::WorkerPhase;
+    thread_local! {
+        static BEFORE: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    }
+    match phase {
+        WorkerPhase::Begin => BEFORE.set(CHOSEN_UMASK.get()),
+        WorkerPhase::End => {
+            let before = BEFORE.take();
+            if CHOSEN_UMASK.replace(before) != before {
+                if let Some(m) = before.or_else(|| SAVED_UMASK.get()) {
+                    lib::umask(Some(m));
+                }
+            }
+        }
+        WorkerPhase::IniRestored => {}
     }
 }
 
