@@ -115,4 +115,25 @@ $once = function () use (&$once) { $once = null; return $this->n; };
 var_dump($once->call($a));
 function scoped($o) { $l = function () { return $this->n; }; return $l->call($o) . $l->call($o); }
 var_dump(scoped($a), scoped($c));
+// one declaration, a new closure for each call, with its own variable
+function priv(object $o, string $field, $extra) { return (function (string $f) use ($extra) { return $this->$f . $extra; })->call($o, $field); }
+var_dump(priv($a, 'n', 1), priv($c, 'n', 2), priv($a, 'n', 3), priv($dd, 'p', 4), priv($a, 'n', 5));
+function privref(object $o, &$out) { (function () use (&$out) { $out[] = $this->n; })->call($o); }
+$out = []; privref($a, $out); privref($c, $out); privref($a, $out); print_r($out);
+// one declaration bound here and there, and as a fake closure
+class E { public $n = 'e'; function m() { return $this->n; } function get() { return function () { return $this->n . static::class . self::class; }; } }
+class F2 extends E { public $n = 'f'; }
+$e = new E; $g1 = $e->get(); $g2 = $e->get(); $g3 = Closure::bind($g1, $c, C::class);
+var_dump($g1->call($a), $g2->call($a), $g3->call($a), $g1(), $g3(), $g2->call(new F2), $g1->call($e), $g3->call($c));
+$fm = Closure::fromCallable([$e, 'm']); $fm2 = $e->m(...);
+var_dump($fm->call($e), $fm2->call(new E), $fm->call(new F2), $fm->call($a), $fm->call($e));
+// more declarations than are kept, in turn
+$fs = [];
+for ($i = 0; $i < 11; $i++) { $fs[] = eval('return function ($x) { return $this->n . ' . $i . ' . $x; };'); }
+$acc = '';
+for ($round = 0; $round < 3; $round++) { foreach ($fs as $i => $fn) { $acc .= $fn->call($round % 2 ? $c : $a, $round) . ' '; } }
+echo $acc, "\n";
+// a call of the same declaration inside its own call
+function nest(object $o, int $d) { return (function () use ($d) { return $this->n . ($d > 0 ? nest($this, $d - 1) : ''); })->call($o); }
+var_dump(nest($a, 3), nest($c, 2));
 echo "end\n";
