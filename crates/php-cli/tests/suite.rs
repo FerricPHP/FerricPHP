@@ -127,6 +127,7 @@ mod php_cli_tests {
     mod superglobals;
     mod svg_probe_libxml_errors;
     mod temporary_release;
+    mod temporary_releases;
     mod trace_text;
     mod typed_param_plain_calls;
     mod uconverter_callbacks;
