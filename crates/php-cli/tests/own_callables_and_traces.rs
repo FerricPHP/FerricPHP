@@ -18,7 +18,11 @@ fn own_callables_and_traces_are_as_in_c() {
         .current_dir(&dir)
         .output()
         .expect("run php");
-    let shown = String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.display()), "");
+    // The directory, as it is and as JSON escapes it, is left out.
+    let prefix = format!("{}/", dir.display());
+    let shown = String::from_utf8_lossy(&out.stdout)
+        .replace(&prefix, "")
+        .replace(&prefix.replace('/', "\\/"), "");
     let expected = include_str!("own_callables_and_traces/expected.out");
     for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
         assert_eq!(a, b, "line {}", n + 1);

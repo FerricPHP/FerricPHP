@@ -70,7 +70,7 @@ file line function class object type args A->$hook::get:27{B}([])
 file line function class object type args A->trace:44{B}([])
 --
 file line function args tr:2([])
-file line args function include:28(["\/home\/agora\/key-wt\/crates\/php-cli\/tests\/own_callables_and_traces\/inc.php"])
+file line args function include:28(["inc.php"])
 file line function class object type args A->tracedInc:45{A}([])
 --
 ["sAasAb sAc",3,"sAab c",1,["sAq"],false,true]
@@ -145,7 +145,7 @@ file line function class object type args A->$hook::get:27{B}([])
 file line function class object type args A->trace:44{B}([])
 --
 file line function args tr:2([])
-file line args function include:28(["\/home\/agora\/key-wt\/crates\/php-cli\/tests\/own_callables_and_traces\/inc.php"])
+file line args function include:28(["inc.php"])
 file line function class object type args A->tracedInc:45{A}([])
 --
 array(5) {
