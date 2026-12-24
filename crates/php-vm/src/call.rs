@@ -4832,7 +4832,7 @@ impl Vm {
     /// instance method that takes nothing by reference and is not
     /// deprecated, called while code on C's ops runs.
     #[inline]
-    fn plain_method(&self, m: &Method) -> Option<*const crate::zend_execute::OpArray> {
+    pub(crate) fn plain_method(&self, m: &Method) -> Option<*const crate::zend_execute::OpArray> {
         let Func::User(uf) = &m.func else {
             return None;
         };

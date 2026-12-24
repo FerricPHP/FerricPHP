@@ -27,6 +27,75 @@ impl Vm {
         }
     }
 
+    /// One step of a `foreach` over the user `Iterator` `obj`
+    /// (`zend_user_it_move_forward`, `zend_user_it_valid`,
+    /// `zend_user_it_get_current_data`, `zend_user_it_get_current_key`):
+    /// `next()` when `advance`, then `valid()`, `current()` and, `want_key`,
+    /// `key()`; `None` when it is not valid. `plain` is the loop's note of
+    /// these methods.
+    pub(crate) fn user_iter_step(
+        &mut self,
+        obj: &Obj,
+        advance: bool,
+        want_key: bool,
+        plain: &mut crate::vm::IterPlain,
+    ) -> VmResult<Option<(Value, Option<Value>)>> {
+        if advance {
+            self.call_iter_step(obj, iter_funcs::NEXT, plain)?;
+        }
+        let valid = self.call_iter_step(obj, iter_funcs::VALID, plain)?;
+        let valid = match valid.as_bool() {
+            Some(b) => b,
+            None => self.to_bool(&valid)?,
+        };
+        if !valid {
+            return Ok(None);
+        }
+        let value = self.call_iter_step(obj, iter_funcs::CURRENT, plain)?;
+        let key = if want_key {
+            Some(self.call_iter_step(obj, iter_funcs::KEY, plain)?)
+        } else {
+            None
+        };
+        Ok(Some((value, key)))
+    }
+
+    /// [`Vm::call_iter_method`] of one of the methods a loop calls at
+    /// every step: a method whose call needs nothing but its frame
+    /// ([`Vm::plain_method`]) is looked up and asked about once, at its
+    /// first call, and then called by its op array; any other is called
+    /// as before. (Inlined into the step: `which` is a constant at each of
+    /// its four calls.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn call_iter_step(
+        &mut self,
+        o: &Obj,
+        which: usize,
+        plain: &mut crate::vm::IterPlain,
+    ) -> VmResult<Value> {
+        let Some(op) = plain.ops.get_mut(which) else {
+            return self.call_iter_method(o, which);
+        };
+        if plain.asked & (1 << which) == 0 {
+            plain.asked |= 1 << which;
+            *op = iter_funcs::method(object::class_of(o), which)
+                .and_then(|m| self.plain_method(&m))
+                .unwrap_or(std::ptr::null());
+        }
+        // (What `plain_method` asks of the VM is asked at every call: code
+        // on C's ops is running, no fake scope is set.)
+        if op.is_null() || self.current_execute_data.is_null() || self.fake_scope.is_some() {
+            return self.call_iter_method(o, which);
+        }
+        // SAFETY: the op array of a method of the object's class that
+        // takes nothing by reference (`plain_method` answered for it);
+        // the class holds it while the object lives, and the call holds
+        // the object.
+        let r = unsafe { crate::zend_execute::call_method_fast(self, &**op, o, &mut []) };
+        Ok(r?.deref())
+    }
+
     /// Resolves `IteratorAggregate::getIterator()` chains.
     pub(crate) fn get_iterator(&mut self, o: &Obj) -> VmResult<Obj> {
         let mut cur = o.clone();
@@ -244,6 +313,7 @@ impl Vm {
             obj: it,
             started: false,
             handle: object::HandleGuard::reserve(),
+            plain: crate::vm::IterPlain::NEW,
         };
         if let ForeachIter::Iterator { obj, .. } = &fe {
             self.call_iter_method(obj, iter_funcs::REWIND)?;
@@ -413,23 +483,15 @@ impl Vm {
             ForeachIter::PropsTable(walk) | ForeachIter::PropsSlots(walk) => {
                 Ok(self.props_walk_step(walk, want_key))
             }
-            ForeachIter::Iterator { obj, started, .. } => {
+            ForeachIter::Iterator {
+                obj,
+                started,
+                plain,
+                ..
+            } => {
                 let obj = obj.clone();
-                if *started {
-                    self.call_iter_method(&obj, iter_funcs::NEXT)?;
-                }
-                *started = true;
-                let valid = self.call_iter_method(&obj, iter_funcs::VALID)?;
-                if !self.to_bool(&valid)? {
-                    return Ok(None);
-                }
-                let v = self.call_iter_method(&obj, iter_funcs::CURRENT)?;
-                let k = if want_key {
-                    Some(self.call_iter_method(&obj, iter_funcs::KEY)?)
-                } else {
-                    None
-                };
-                Ok(Some((v, k)))
+                let advance = std::mem::replace(started, true);
+                self.user_iter_step(&obj, advance, want_key, plain)
             }
             ForeachIter::Generator { obj, started, .. } => {
                 let obj = obj.clone();

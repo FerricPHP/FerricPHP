@@ -945,6 +945,35 @@ impl PendingCall {
     }
 }
 
+// (`zend_fe_iters` holds one of these per running loop; a variant that
+// grows it past a cache line costs every loop.)
+const _: () = assert!(std::mem::size_of::<ForeachIter>() <= 64);
+
+/// The op arrays of the methods a loop over a user `Iterator` calls at
+/// every step (`current`, `key`, `next`, `valid`, by their
+/// [`crate::class::iter_funcs`] slot), for those a call of which needs
+/// nothing but its frame (`Vm::plain_method`). Each is asked for at its
+/// first call, so that the later ones neither look the method up nor ask
+/// again (`zend_user_it_*` call `ce->iterator_funcs_ptr->zf_*` as
+/// directly).
+#[derive(Debug, Clone, Copy)]
+pub struct IterPlain {
+    /// Bit `i`: slot `i` was asked for.
+    pub(crate) asked: u8,
+    /// The op array of slot `i`; null for a method that is called the
+    /// general way. The iterator's class holds it for as long as the loop
+    /// holds the iterator.
+    pub(crate) ops: [*const crate::zend_execute::OpArray; 4],
+}
+
+impl IterPlain {
+    /// Nothing asked yet.
+    pub(crate) const NEW: Self = IterPlain {
+        asked: 0,
+        ops: [std::ptr::null(); 4],
+    };
+}
+
 /// The walk of [`ForeachIter::PropsTable`] and [`ForeachIter::PropsSlots`]
 /// over what php-src has in one
 /// table, `zobj->properties`: the declared properties' slots in slot order
@@ -1035,6 +1064,9 @@ pub enum ForeachIter {
         started: bool,
         /// The `zend_object_iterator`'s own handle, released after `obj`.
         handle: crate::object::HandleGuard,
+        /// What the loop found out about the methods it calls at every
+        /// step.
+        plain: IterPlain,
     },
     /// A generator.
     Generator {

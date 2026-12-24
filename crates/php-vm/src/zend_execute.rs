@@ -5165,10 +5165,15 @@ unsafe fn fe_fetch_object(
 ) -> Body {
     // SAFETY: the callee's contract is this function's.
     unsafe {
+        // (A native iterator is asked for first, by itself: with it among
+        // the others its step costs 5 instructions more.)
+        if matches!(
+            vm.zend_fe_iters.get(idx),
+            Some(Some(crate::vm::ForeachIter::Native(..)))
+        ) {
+            return fe_fetch_native(vm, ex, opline, idx, by_ref);
+        }
         match vm.zend_fe_iters.get(idx) {
-            Some(Some(crate::vm::ForeachIter::Native(..))) => {
-                fe_fetch_native(vm, ex, opline, idx, by_ref)
-            }
             Some(Some(crate::vm::ForeachIter::PropsTable(..))) => {
                 fe_fetch_props(vm, ex, opline, idx, by_ref)
             }
@@ -5178,7 +5183,59 @@ unsafe fn fe_fetch_object(
             Some(Some(crate::vm::ForeachIter::Generator { .. })) if !by_ref => {
                 fe_fetch_generator(vm, ex, opline, idx)
             }
+            Some(Some(crate::vm::ForeachIter::Iterator { .. })) if !by_ref => {
+                fe_fetch_user_iter(vm, ex, opline, idx)
+            }
             _ => fe_fetch_general(vm, ex, opline, idx, by_ref),
+        }
+    }
+}
+
+/// [`fe_fetch_object`] of a user `Iterator`, by value: its step with the
+/// loop's iterator left where it is stored, the object held for the calls
+/// by a handle of its own. What the step finds out about the methods it
+/// calls goes back to the iterator (looked up again: a loop within a
+/// method may have moved the iterators).
+#[inline(never)]
+unsafe fn fe_fetch_user_iter(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    idx: usize,
+) -> Body {
+    // SAFETY: the op's operands, result slot and jump.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let want_key = (*opline).result_type != IS_UNUSED;
+        let (obj, advance, known) = match vm.zend_fe_iters.get_mut(idx) {
+            Some(Some(crate::vm::ForeachIter::Iterator {
+                obj,
+                started,
+                plain,
+                ..
+            })) => (obj.clone(), std::mem::replace(started, true), *plain),
+            _ => return fe_fetch_general(vm, ex, opline, idx, false),
+        };
+        let mut plain = known;
+        let step = vm.user_iter_step(&obj, advance, want_key, &mut plain);
+        // (An op array is only ever noted together with its bit.)
+        if plain.asked != known.asked {
+            if let Some(Some(crate::vm::ForeachIter::Iterator { plain: p, .. })) =
+                vm.zend_fe_iters.get_mut(idx)
+            {
+                *p = plain;
+            }
+        }
+        match step? {
+            Some((value, key)) => {
+                fe_fetch_bind(vm, ex, opline, false, value, key.unwrap_or(Value::Null))
+            }
+            None => Ok(Flow::Jump(
+                opline
+                    .cast::<u8>()
+                    .offset((*opline).extended_value.cast_signed() as isize)
+                    .cast(),
+            )),
         }
     }
 }
