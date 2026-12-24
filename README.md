@@ -34,41 +34,12 @@ list with the php-src files each one ports is in [CLAUDE.md](CLAUDE.md). The imp
 | `phpt-runner` | Rust port of `run-tests.php`; runs `.phpt` files and reports pass rates |
 | `php-*` (the rest) | one library per extension, each with its own oracle-driven test suite |
 
-## Installing Rust
+## Installing
 
-The project builds with the latest stable Rust. These are the steps of the official install
-page, https://rust-lang.org/tools/install/.
-
-Install (macOS, Linux, or another Unix-like OS):
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-Update an existing installation to the latest stable:
-
-```sh
-rustup --version
-rustup update
-```
-
-All tools are installed to the `~/.cargo/bin` directory: `rustc`, `cargo` and `rustup`.
-`rustup` tries to add that directory to your `PATH` during installation. The change may not
-take effect until the console is restarted or you log out and in again, and on some systems it
-does not succeed at all. If `rustc --version` fails after installing, this is the most likely
-reason.
-
-Versions:
-
-- **Minimum:** Rust 1.88 (`rust-version` in `Cargo.toml`; `cargo` refuses to build with an
-  older compiler).
-- **Maximum:** none.
-- **What CI builds with:** 1.95.0 in the gating jobs (`.github/matrix.php`), and the latest
-  stable in a nightly job of its own (`LATEST_STABLE_RUST`), so that a compiler change shows
-  up there first.
-
-The extension crates also link system C libraries (libxml2, ICU, libgd, OpenSSL and others);
-the package list CI installs on Ubuntu 24.04 is `.github/actions/apt-x64/action.yml`.
+[INSTALL.md](INSTALL.md) lists everything a build needs, and what some tasks need on top:
+rustup, which installs the project's pinned nightly Rust by itself, and one `apt install` line
+for the system libraries that the extension crates link, Oniguruma (`libonig5` and
+`libonig-dev`) among them.
 
 ## Building and running
 

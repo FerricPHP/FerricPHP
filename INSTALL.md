@@ -1,0 +1,87 @@
+# Installing what FerricPHP needs
+
+The package names below are Debian and Ubuntu ones. CI builds on Ubuntu 24.04, on x86-64 and
+AArch64. On another system, install the same libraries under that system's package names.
+
+## 1. Rust
+
+Install rustup, Rust's installer (the official page is https://rust-lang.org/tools/install/):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+That is the only part of Rust you install by hand. The project builds with a pinned nightly
+Rust, `nightly-2026-11-25` in `rust-toolchain.toml`, because php-vm uses two features that only
+nightly has: `explicit_tail_calls` and `rust_preserve_none_cc`, for the tail calls of its
+executor. The first `cargo` command in the repository makes rustup install that toolchain, with
+clippy, rustfmt and rust-src. Stable Rust cannot build the project.
+
+rustup installs `rustc`, `cargo` and `rustup` into `~/.cargo/bin` and tries to add that
+directory to your `PATH`. The change may not take effect until the console is restarted or you
+log out and in again, and on some systems it does not succeed at all. If `rustc --version`
+fails after installing, this is the most likely reason.
+
+## 2. System packages: mandatory
+
+The extension crates link system C libraries, and php-intl compiles a part written in C++, so
+building `php` needs a C and C++ compiler, pkg-config, and these libraries with their
+development packages:
+
+```sh
+sudo apt install build-essential pkg-config \
+    libonig5 libonig-dev \
+    libxml2-dev libxslt1-dev libicu-dev libgd-dev libzip-dev libsqlite3-dev \
+    libsodium-dev libmagic-dev libcurl4-openssl-dev libssl-dev \
+    libbz2-dev zlib1g-dev libpcre2-dev
+```
+
+| Package | Used by |
+|---|---|
+| `build-essential` | the C and C++ compiler: php-intl's C++ part, and php-cli links libstdc++ |
+| `pkg-config` | the build scripts, to find the libraries below |
+| `libonig5`, `libonig-dev` | php-mbstring: Oniguruma, the regular expressions of `mb_ereg*` |
+| `libxml2-dev` | php-libxml, php-dom |
+| `libxslt1-dev` | php-xsl |
+| `libicu-dev` | php-intl |
+| `libgd-dev` | php-gd |
+| `libzip-dev` | php-zip |
+| `libsqlite3-dev` | php-sqlite |
+| `libsodium-dev` | php-sodium |
+| `libmagic-dev` | php-fileinfo |
+| `libcurl4-openssl-dev` | php-curl |
+| `libssl-dev` | php-openssl |
+| `libbz2-dev` | php-bz2 |
+| `zlib1g-dev` | php-zlib |
+| `libpcre2-dev` | php-pcre |
+
+## 3. Optional: for extended testing
+
+None of these is needed to build. Each is needed only by the tests or benchmarks named beside
+it.
+
+| What | How to install it | Needed for |
+|---|---|---|
+| PHP 8.5, as `/usr/bin/php8.5` | on Ubuntu, from the ondrej/php PPA: `sudo add-apt-repository ppa:ondrej/php`, then `sudo apt install php8.5-cli php8.5-cgi php8.5-fpm php8.5-bcmath php8.5-bz2 php8.5-curl php8.5-gd php8.5-gmp php8.5-intl php8.5-mbstring php8.5-soap php8.5-sqlite3 php8.5-xml php8.5-zip` | the tests and benchmarks that compare our output with C PHP's |
+| The php-src tests | `scripts/fetch-phpt-tests.sh`, into `modules/php-src/` (see "Reference source" in the README) | the `.phpt` suite |
+| `strace`, `valgrind`, `language-pack-de` | `sudo apt install strace valgrind language-pack-de` | the request heap check (strace), benchmarking (valgrind), and tests that set a German locale |
+| MySQL or MariaDB | `sudo apt install mariadb-server` (or `mysql-server`) | `perf/bench/timing.py --apps`: the databases of the WordPress and MediaWiki pages it times (`perf/bench/timing_apps.py` says how to set them up) |
+| nginx | `sudo apt install nginx` | `perf/bench/timing.py --webservers`, which puts nginx and Caddy in front of php-fpm, and `crates/servers/bench/compare.py` |
+| Caddy | `sudo apt install caddy` (CI uses a release binary from https://github.com/caddyserver/caddy/releases) | `perf/bench/timing.py --webservers`, and the curl extension's tests, which start it with `modules/php-src/ext/curl/tests/Caddyfile` |
+| `ab` | `sudo apt install apache2-utils` | `perf/bench/timing.py --webservers`, which loads each server stack with it |
+| PostgreSQL | `sudo apt install postgresql` | nothing yet. pgsql is out of scope (`phpt-scope.txt`) and untested: the project tests against MySQL. A pull request that makes it work, with tests, is welcome |
+| `apache2-dev` | `sudo apt install apache2-dev` | php-sapi-apache2, the Apache module. Without it, that crate is skipped with a warning |
+
+## 4. Optional: for special builds
+
+| What | How to install it | Needed for |
+|---|---|---|
+| `bolt-21` | from LLVM's apt repository, https://apt.llvm.org | the BOLT layout of the standard release build (`scripts/bolt-build.sh`) |
+| `llvm-tools` | `rustup component add llvm-tools` | profile-guided builds (`scripts/pgo-build.sh`) |
+
+## Keeping this list current
+
+CI installs its packages in `.github/actions/apt-x64/action.yml`. Section 2 is that list
+without the test tools (`strace`, `valgrind`, `language-pack-de` and `apache2-dev`), plus
+`build-essential`, which the CI runners already have, and `libonig5`, which `libonig-dev`
+brings in. When a crate starts linking another system library, add its package to both.
