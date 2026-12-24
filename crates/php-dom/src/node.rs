@@ -1154,7 +1154,7 @@ impl Node {
     pub fn get_node_path(&self) -> DomResult<Option<Vec<u8>>> {
         let n = self.node()?;
         // SAFETY: live node.
-        let v = take(unsafe { ffi::xmlGetNodePath(n.p()) });
+        let v = unsafe { php_libxml::raw::tree::node_path(n.p().cast()) };
         if v.is_none() && self.family_is_modern() {
             return Err(DomError::dom(C::InvalidState));
         }

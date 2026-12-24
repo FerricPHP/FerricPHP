@@ -727,6 +727,13 @@ extern "C" {
     pub fn xmlIsCombining(ch: c_uint) -> c_int;
     pub fn xmlIsExtender(ch: c_uint) -> c_int;
     pub fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlReadMemory(
+        buffer: *const c_char,
+        size: c_int,
+        url: *const c_char,
+        encoding: *const c_char,
+        options: c_int,
+    ) -> *mut xmlDoc;
     pub fn xmlEncodeEntitiesReentrant(doc: *mut xmlDoc, input: *const xmlChar) -> *mut xmlChar;
     pub fn htmlNewDocNoDtD(uri: *const xmlChar, external_id: *const xmlChar) -> *mut xmlDoc;
 

@@ -48,6 +48,7 @@ use super::io::output_buffer_from_writer;
 use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
 use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
+use crate::port::tree::{get_node_path, PathNode};
 
 /// Node types (`xmlElementType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1451,8 +1452,8 @@ impl Node {
 
     /// `xmlGetNodePath` (e.g. `/root/child[2]`).
     pub fn path(&self) -> Option<Vec<u8>> {
-        // SAFETY: the node is live; result is a fresh allocation.
-        unsafe { take_xml_string(ffi::xmlGetNodePath(self.ptr.as_ptr())) }
+        // SAFETY: the node is live.
+        unsafe { node_path(self.ptr.as_ptr()) }
     }
 
     /// `xmlNodeGetBase`.
@@ -1487,4 +1488,57 @@ impl Node {
         guard::resume();
         out.take()
     }
+}
+
+/// A node as the port of `xmlGetNodePath` reads it. An attribute is read
+/// through the fields `xmlAttr` shares with `xmlNode`, and a document
+/// through its type alone, as C does.
+#[derive(Clone, Copy)]
+struct PathPtr(NonNull<ffi::xmlNode>);
+
+impl PathPtr {
+    fn get(&self) -> &ffi::xmlNode {
+        // SAFETY: built only from a live node (see `node_path`), and every
+        // pointer followed from it leads to a live node of the same tree.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl PathNode for PathPtr {
+    fn node_type(&self) -> i32 {
+        self.get().type_
+    }
+
+    fn name(&self) -> &[u8] {
+        // SAFETY: a node's name is NULL or a C string it owns.
+        unsafe { super::opt_slice(self.get().name) }.unwrap_or_default()
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(self.get().parent).map(Self)
+    }
+
+    fn prev(&self) -> Option<Self> {
+        NonNull::new(self.get().prev).map(Self)
+    }
+
+    fn next(&self) -> Option<Self> {
+        NonNull::new(self.get().next).map(Self)
+    }
+
+    fn ns(&self) -> Option<(usize, Option<&[u8]>)> {
+        let ns = self.get().ns;
+        // SAFETY: a node's namespace is NULL or live, with a NULL or owned
+        // C string prefix.
+        (!ns.is_null()).then(|| (ns as usize, unsafe { super::opt_slice((*ns).prefix) }))
+    }
+}
+
+/// `xmlGetNodePath(node)`, through the Rust port; `None` for NULL.
+///
+/// # Safety
+/// `node` must be NULL or a live node (or attribute, document or
+/// namespace declaration) of a tree nothing modifies during the call.
+pub unsafe fn node_path(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
+    get_node_path(&PathPtr(NonNull::new(node.cast_mut())?))
 }

@@ -46,3 +46,55 @@ pub(crate) fn split_qname3(s: &[u8]) -> Option<(usize, Vec<u8>)> {
         Some((usize::try_from(len).ok()?, local))
     }
 }
+
+/// A path from libxml2 and one from the port.
+pub(crate) type PathPair = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// `xmlGetNodePath` and the port's [`super::tree::node_path`] for every
+/// node of the document `xml` parses to: the document, each node below
+/// it outside the DTD and entity references, attributes and their
+/// children, and namespace declarations.
+pub(crate) fn node_paths(xml: &[u8]) -> Vec<PathPair> {
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the document is parsed, walked and freed here; every
+    // pointer followed is a live node of it.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), 0);
+        assert!(!doc.is_null(), "unparsable test document");
+        let mut out = Vec::new();
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            out.push((
+                take_xml_string(ffi::xmlGetNodePath(n)),
+                super::tree::node_path(n),
+            ));
+            let t = (*n).type_;
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+                let mut ns = (*n).nsDef;
+                while !ns.is_null() {
+                    let decl = ns.cast::<ffi::xmlNode>();
+                    out.push((
+                        take_xml_string(ffi::xmlGetNodePath(decl)),
+                        super::tree::node_path(decl),
+                    ));
+                    ns = (*ns).next;
+                }
+            }
+            if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}

@@ -318,8 +318,8 @@ pub(crate) unsafe fn node_content(node: NonNull<ffi::xmlNode>) -> Vec<u8> {
 /// # Safety
 /// `node` must be a live node.
 pub(crate) unsafe fn node_path(node: NonNull<ffi::xmlNode>) -> Option<Vec<u8>> {
-    // SAFETY: forwarded; the result is a fresh allocation.
-    unsafe { take_xml_string(ffi::xmlGetNodePath(node.as_ptr())) }
+    // SAFETY: forwarded.
+    unsafe { php_libxml::raw::tree::node_path(node.as_ptr().cast()) }
 }
 
 /// # Safety

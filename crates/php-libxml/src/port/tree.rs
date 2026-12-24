@@ -2,9 +2,9 @@
 //   Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved. Author: Daniel Veillard <daniel@veillard.com>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT
-//! The name checks and `QName` splitting of libxml2's `tree.c`:
-//! `xmlValidateName`, `xmlValidateNCName`, `xmlValidateQName`,
-//! `xmlSplitQName2` and `xmlSplitQName3`, with the context-free form of
+//! The name checks, `QName` splitting and node paths of libxml2's
+//! `tree.c`: `xmlValidateName`, `xmlValidateNCName`, `xmlValidateQName`,
+//! `xmlSplitQName2`, `xmlSplitQName3` and `xmlGetNodePath`, with the context-free form of
 //! `xmlStringCurrentChar` (`parserInternals.c`) they read characters with.
 //!
 //! As in C, a string ends at its first NUL byte, and malformed UTF-8 reads
@@ -275,6 +275,153 @@ pub fn split_qname3(name: &[u8]) -> Option<(usize, &[u8])> {
     split_qname2(name).map(|(prefix, local)| (prefix.len(), local))
 }
 
+/// `XML_ELEMENT_NODE` and the other node types `xmlGetNodePath` tells
+/// apart.
+mod kind {
+    pub const ELEMENT: i32 = 1;
+    pub const ATTRIBUTE: i32 = 2;
+    pub const TEXT: i32 = 3;
+    pub const CDATA_SECTION: i32 = 4;
+    pub const PI: i32 = 7;
+    pub const COMMENT: i32 = 8;
+    pub const DOCUMENT: i32 = 9;
+    pub const HTML_DOCUMENT: i32 = 13;
+    pub const NAMESPACE_DECL: i32 = 18;
+}
+
+/// What `xmlGetNodePath` reads of a node.
+pub trait PathNode: Sized + Clone {
+    /// `node->type`.
+    fn node_type(&self) -> i32;
+    /// `node->name` (empty when NULL).
+    fn name(&self) -> &[u8];
+    /// `node->parent` (an attribute's element).
+    fn parent(&self) -> Option<Self>;
+    /// `node->prev`.
+    fn prev(&self) -> Option<Self>;
+    /// `node->next`.
+    fn next(&self) -> Option<Self>;
+    /// `node->ns`: `None` without one, else something equal only for the
+    /// same `xmlNs`, and its prefix.
+    fn ns(&self) -> Option<(usize, Option<&[u8]>)>;
+}
+
+/// `sizeof(nametemp)` in `xmlGetNodePath`.
+const NAMETEMP: usize = 100;
+
+/// `snprintf(nametemp, sizeof(nametemp) - 1, ...)`: at most 98 bytes.
+fn nametemp(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out = parts.concat();
+    out.truncate(NAMETEMP - 2);
+    out
+}
+
+/// The "Thumbler index": 0 for the only sibling `same` accepts, else the
+/// position among them, counted from 1.
+fn occurrence<N: PathNode>(cur: &N, same: impl Fn(&N) -> bool) -> usize {
+    let mut occur = 0;
+    let mut tmp = cur.prev();
+    while let Some(t) = tmp {
+        if same(&t) {
+            occur += 1;
+        }
+        tmp = t.prev();
+    }
+    if occur > 0 {
+        return occur + 1;
+    }
+    let mut tmp = cur.next();
+    while let Some(t) = tmp {
+        if same(&t) {
+            return 1;
+        }
+        tmp = t.next();
+    }
+    0
+}
+
+/// `xmlGetNodePath(node)`: an `XPath` expression for the node, as in
+/// `/root/p:child[2]/@attr`; `None` for node types it has no step for.
+///
+/// As in C, a prefixed or processing-instruction step is cut at 98 bytes,
+/// and the whole path at one byte under a buffer that starts at 500 bytes
+/// and only grows as the path does, so very long names are cut.
+#[must_use]
+pub fn get_node_path<N: PathNode>(node: &N) -> Option<Vec<u8>> {
+    if node.node_type() == kind::NAMESPACE_DECL {
+        return None;
+    }
+    let mut buf_len: usize = 500;
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut cur = Some(node.clone());
+    while let Some(c) = cur {
+        let mut occur = 0;
+        let (sep, name, next): (&[u8], Vec<u8>, Option<N>) = match c.node_type() {
+            kind::DOCUMENT | kind::HTML_DOCUMENT => {
+                if buffer.first() == Some(&b'/') {
+                    break;
+                }
+                (b"/", Vec::new(), None)
+            }
+            kind::ELEMENT => {
+                let ns = c.ns();
+                let (name, generic) = match ns {
+                    Some((_, Some(prefix))) => (nametemp(&[prefix, b":", c.name()]), false),
+                    Some((_, None)) => (b"*".to_vec(), true),
+                    None => (c.name().to_vec(), false),
+                };
+                occur = occurrence(&c, |t| {
+                    t.node_type() == kind::ELEMENT
+                        && (generic
+                            || (t.name() == c.name()
+                                && match (t.ns(), ns) {
+                                    (None, None) => true,
+                                    (Some((a, pa)), Some((b, pb))) => a == b || pa == pb,
+                                    _ => false,
+                                }))
+                });
+                (b"/", name, c.parent())
+            }
+            kind::COMMENT => {
+                occur = occurrence(&c, |t| t.node_type() == kind::COMMENT);
+                (b"/", b"comment()".to_vec(), c.parent())
+            }
+            kind::TEXT | kind::CDATA_SECTION => {
+                occur = occurrence(&c, |t| {
+                    matches!(t.node_type(), kind::TEXT | kind::CDATA_SECTION)
+                });
+                (b"/", b"text()".to_vec(), c.parent())
+            }
+            kind::PI => {
+                occur = occurrence(&c, |t| t.node_type() == kind::PI && t.name() == c.name());
+                let name = nametemp(&[b"processing-instruction('", c.name(), b"')"]);
+                (b"/", name, c.parent())
+            }
+            kind::ATTRIBUTE => {
+                let name = match c.ns() {
+                    Some((_, Some(prefix))) => nametemp(&[prefix, b":", c.name()]),
+                    Some((_, None)) => nametemp(&[c.name()]),
+                    None => c.name().to_vec(),
+                };
+                (b"/@", name, c.parent())
+            }
+            _ => return None,
+        };
+        if buffer.len() + NAMETEMP + 20 > buf_len {
+            buf_len = 2 * buf_len + buffer.len() + NAMETEMP + 20;
+        }
+        let mut path = [sep, &name].concat();
+        if occur != 0 {
+            path.extend_from_slice(format!("[{occur}]").as_bytes());
+        }
+        path.extend_from_slice(&buffer);
+        path.truncate(buf_len - 1);
+        buffer = path;
+        cur = next;
+    }
+    Some(buffer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +548,78 @@ mod tests {
             let got = split_qname3(&name).map(|(n, l)| (n, l.to_vec()));
             assert_eq!(got, want, "xmlSplitQName3({name:?})");
         }
+    }
+
+    /// A document of elements in and out of namespaces (default ones
+    /// included), attributes, text, CDATA, comments, processing
+    /// instructions and entity references, with names past the 98-byte
+    /// step limit and the 500-byte buffer.
+    fn gen_doc(seed: &mut u64) -> Vec<u8> {
+        fn next(seed: &mut u64, n: usize) -> usize {
+            *seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((*seed >> 33) % n as u64).unwrap_or(0)
+        }
+        fn element(seed: &mut u64, depth: usize, out: &mut Vec<u8>) {
+            let long_a = "x".repeat(150);
+            let long_b = "y".repeat(600);
+            let long_p = format!("p:{}", "z".repeat(120));
+            let names = [
+                "a", "b", "p:a", "q:a", "p2:a", "p:b", &long_a, &long_b, &long_p,
+            ];
+            let name = names[next(seed, names.len())];
+            out.extend_from_slice(format!("<{name}").as_bytes());
+            if next(seed, 5) == 0 {
+                out.extend_from_slice(b" xmlns=\"urn:d\"");
+            }
+            let long_x = "w".repeat(130);
+            let prefixed_x = format!("p:{}", "v".repeat(110));
+            for attr in ["x", "p:x", "q:y", long_x.as_str(), prefixed_x.as_str()] {
+                if next(seed, 3) == 0 {
+                    out.extend_from_slice(format!(" {attr}=\"1\"").as_bytes());
+                }
+            }
+            out.push(b'>');
+            let children = if depth < 4 { next(seed, 6) } else { 0 };
+            for _ in 0..children {
+                match next(seed, 8) {
+                    0..=2 => element(seed, depth + 1, out),
+                    3 => out.extend_from_slice(b"t"),
+                    4 => out.extend_from_slice(b"<![CDATA[c]]>"),
+                    5 => out.extend_from_slice(b"<!--c-->"),
+                    6 => {
+                        let long = "u".repeat(120);
+                        let targets = ["pi", "pj", long.as_str()];
+                        let target = targets[next(seed, targets.len())];
+                        out.extend_from_slice(format!("<?{target} d?>").as_bytes());
+                    }
+                    _ => out.extend_from_slice(b"&e;"),
+                }
+            }
+            out.extend_from_slice(format!("</{name}>").as_bytes());
+        }
+        let mut out = b"<!DOCTYPE r [<!ENTITY e \"v\">]><!--top-->".to_vec();
+        out.extend_from_slice(b"<r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" xmlns:p2=\"urn:p\">");
+        for _ in 0..next(seed, 6) {
+            element(seed, 1, &mut out);
+        }
+        out.extend_from_slice(b"</r><?pi end?>");
+        out
+    }
+
+    #[test]
+    fn node_paths_match_libxml2() {
+        let mut seed: u64 = 7;
+        let mut nodes = 0;
+        for _ in 0..600 {
+            let doc = gen_doc(&mut seed);
+            for (want, got) in c::node_paths(&doc) {
+                assert_eq!(got, want, "in {}", String::from_utf8_lossy(&doc));
+                nodes += 1;
+            }
+        }
+        assert!(nodes > 10_000, "only {nodes} nodes compared");
     }
 
     /// With internal errors off, the error PHP shows as a warning reaches
