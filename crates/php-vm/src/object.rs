@@ -2489,6 +2489,11 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
     // its closure by value, two more copies of it on the way to the block
     // (nothing between the two reaches the store: the allocation ran
     // inside the borrow before).
+    // The state is not dropped on the way to its block (only a panic of
+    // the store's borrow or of the allocator could ask for that, and both
+    // end the process): with nothing to release on an unwind, it is copied
+    // once, into the block, instead of twice more onto the stack.
+    let state = std::mem::ManuallyDrop::new(state);
     let handle = STORE.with(|s| s.borrow_mut().take_handle());
     let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
         .cast::<Value>()
@@ -2506,7 +2511,9 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
                 slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
                 dynamic: RefCell::new(None),
             });
-            ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
+            ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(
+                std::mem::ManuallyDrop::into_inner(state),
+            )));
         })
     };
     STORE.with(|s| s.borrow_mut().put(handle, &o));
