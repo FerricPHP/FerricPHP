@@ -185,18 +185,14 @@ fn generate_prefix(
 fn check_char_production(content: &[u8]) -> Res {
     let mut rest = content;
     while !rest.is_empty() {
-        let len = rest.len().min(4);
-        let mut buf = [0u8; 5];
-        buf[..len].copy_from_slice(&rest[..len]);
-        let mut l = c_int::try_from(len).unwrap_or(4);
-        // SAFETY: `buf` is NUL-terminated and `l` bounds the read.
-        let c = unsafe { ffi::xmlGetUTF8Char(buf.as_ptr(), &raw mut l) };
-        let is_char = u32::try_from(c)
-            .is_ok_and(|c| matches!(c, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x1_0000..=0x10_FFFF));
-        if !is_char || l <= 0 {
+        let Some((c, l)) = php_libxml::port::xmlstring::get_utf8_char(&rest[..rest.len().min(4)])
+        else {
+            return Err(Fail::Failed);
+        };
+        if !matches!(c, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x1_0000..=0x10_FFFF) {
             return Err(Fail::Failed);
         }
-        rest = &rest[usize::try_from(l).unwrap_or(1).min(rest.len())..];
+        rest = &rest[l..];
     }
     Ok(())
 }

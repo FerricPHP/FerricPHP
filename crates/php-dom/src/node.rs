@@ -1368,13 +1368,9 @@ fn raw_addr(n: Option<N>) -> usize {
 
 /// `dom_has_feature`.
 pub(crate) fn has_feature(feature: &[u8], version: &[u8]) -> bool {
-    if (version == b"1.0" || version == b"2.0" || version.is_empty())
+    (version == b"1.0" || version == b"2.0" || version.is_empty())
         && (feature.eq_ignore_ascii_case(b"XML")
             || (feature.eq_ignore_ascii_case(b"Core") && version == b"1.0"))
-    {
-        return true;
-    }
-    false
 }
 
 /// `dom_replace_node_validity_checks`.

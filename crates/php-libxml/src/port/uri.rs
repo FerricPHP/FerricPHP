@@ -719,15 +719,24 @@ pub fn normalize_uri_path(path: &mut Vec<u8>) {
 /// The body of `xmlNormalizeURIPath` on a NUL-terminated buffer.
 fn normalize_nul_terminated(p: &mut [u8]) {
     // Skip the leading slashes, to the first non-empty segment.
-    let mut cur = 0;
-    while p[cur] == b'/' {
-        cur += 1;
+    let mut start = 0;
+    while p[start] == b'/' {
+        start += 1;
     }
-    if p[cur] == 0 {
+    if p[start] == 0 {
         return;
     }
-    let mut out = cur;
-    // c) "./" segments go; d) so does a final ".".
+    let out = remove_dot_segments(p, start);
+    remove_dot_dot_segments(p);
+    p[out] = 0;
+    drop_leading_dot_dots(p);
+}
+
+/// Steps c) and d): "./" segments go, and so does a final "."; `//`
+/// collapses. Returns where the shortened string ends.
+fn remove_dot_segments(p: &mut [u8], start: usize) -> usize {
+    let mut cur = start;
+    let mut out = start;
     'cd: while p[cur] != 0 {
         if p[cur] == b'.' && p[cur + 1] == b'/' {
             cur += 2;
@@ -755,10 +764,13 @@ fn normalize_nul_terminated(p: &mut [u8]) {
         cur += 1;
     }
     p[out] = 0;
+    out
+}
 
-    // e) "<segment>/../" goes, leftmost first, repeatedly; f) so does a
-    // final "<segment>/..".
-    cur = 0;
+/// Steps e) and f): "<segment>/../" goes, leftmost first, repeatedly, and
+/// so does a final "<segment>/..".
+fn remove_dot_dot_segments(p: &mut [u8]) {
+    let mut cur = 0;
     while p[cur] == b'/' {
         cur += 1;
     }
@@ -816,27 +828,29 @@ fn normalize_nul_terminated(p: &mut [u8]) {
             cur -= 1;
         }
     }
-    p[out] = 0;
+}
 
-    // g) Leading "/.." segments of an absolute path are dropped.
-    if p[0] == b'/' {
-        cur = 0;
-        while p[cur] == b'/'
-            && p[cur + 1] == b'.'
-            && p[cur + 2] == b'.'
-            && (p[cur + 3] == b'/' || p[cur + 3] == 0)
-        {
-            cur += 3;
+/// Step g): leading "/.." segments of an absolute path are dropped.
+fn drop_leading_dot_dots(p: &mut [u8]) {
+    if p[0] != b'/' {
+        return;
+    }
+    let mut cur = 0;
+    while p[cur] == b'/'
+        && p[cur + 1] == b'.'
+        && p[cur + 2] == b'.'
+        && (p[cur + 3] == b'/' || p[cur + 3] == 0)
+    {
+        cur += 3;
+    }
+    if cur != 0 {
+        let mut o = 0;
+        while p[cur] != 0 {
+            p[o] = p[cur];
+            o += 1;
+            cur += 1;
         }
-        if cur != 0 {
-            let mut o = 0;
-            while p[cur] != 0 {
-                p[o] = p[cur];
-                o += 1;
-                cur += 1;
-            }
-            p[o] = 0;
-        }
+        p[o] = 0;
     }
 }
 

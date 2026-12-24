@@ -661,6 +661,14 @@ extern "C" {
     pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
     pub fn xmlPathToURI(path: *const xmlChar) -> *mut xmlChar;
 
+    // UTF-8 strings
+    pub fn xmlGetUTF8Char(utf: *const u8, len: *mut c_int) -> c_int;
+    pub fn xmlUTF8Strlen(utf: *const xmlChar) -> c_int;
+    pub fn xmlUTF8Strsize(utf: *const xmlChar, len: c_int) -> c_int;
+    pub fn xmlUTF8Strndup(utf: *const xmlChar, len: c_int) -> *mut xmlChar;
+    pub fn xmlUTF8Strpos(utf: *const xmlChar, pos: c_int) -> *const xmlChar;
+    pub fn xmlUTF8Strsub(utf: *const xmlChar, start: c_int, len: c_int) -> *mut xmlChar;
+
     // parser contexts
     pub fn xmlCreatePushParserCtxt(
         sax: *mut xmlSAXHandler,

@@ -8,5 +8,7 @@
 //!
 //! * [`uri`] — `uri.c`: RFC 3986 parsing, serialization, escaping and
 //!   reference resolution.
+//! * [`xmlstring`] — `xmlstring.c`: the UTF-8 string helpers.
 
 pub mod uri;
+pub mod xmlstring;

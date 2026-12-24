@@ -418,7 +418,10 @@ mod generic_channel_tests {
         unsafe {
             fputs(c"generic message\n".as_ptr(), *__xmlGenericErrorContext());
         }
-        assert!(crate::error::take_diagnostics().is_empty());
+        assert_eq!(
+            crate::error::take_diagnostics(),
+            Vec::<crate::error::Diagnostic>::new()
+        );
         let errors = crate::error::get_errors();
         assert_eq!(
             errors.last().map(|e| e.message.clone()),

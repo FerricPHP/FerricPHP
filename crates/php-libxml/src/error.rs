@@ -448,7 +448,7 @@ mod tests {
         assert!(!use_internal_errors(Some(false)));
         assert!(!use_internal_errors(Some(true)));
         assert!(use_internal_errors(None));
-        assert!(get_errors().is_empty());
+        assert_eq!(get_errors(), Vec::<LibXmlError>::new());
         assert_eq!(get_last_error(), None);
         clear_errors();
         reset();
@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(errors[0].code, 1);
         assert_eq!(errors[0].level, 2);
         assert_eq!(errors[0].file_or_empty(), b"");
-        assert!(take_diagnostics().is_empty());
+        assert_eq!(take_diagnostics(), Vec::<Diagnostic>::new());
         reset();
     }
 
@@ -488,7 +488,7 @@ mod tests {
             Some(&pos),
             b"Call to user entity loader callback 'f' has failed",
         );
-        assert!(take_diagnostics().is_empty());
+        assert_eq!(take_diagnostics(), Vec::<Diagnostic>::new());
         ctx_error(Some(&pos), b"Failed to load external entity \"x\"\n");
         assert_eq!(
             take_diagnostics(),

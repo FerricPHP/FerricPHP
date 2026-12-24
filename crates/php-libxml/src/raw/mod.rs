@@ -29,6 +29,8 @@ pub mod tree;
 #[cfg(test)]
 pub(crate) mod uri_oracle;
 pub mod writer;
+#[cfg(test)]
+pub(crate) mod xmlstring_oracle;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};

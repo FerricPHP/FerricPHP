@@ -83,7 +83,7 @@ derives from.
 
 | Component | Copyright | License | License text | Crates derived from it |
 |---|---|---|---|---|
-| libxml2 2.9.14 (`uri.c`) | © 1998–2012 Daniel Veillard | MIT | [libxml2-MIT.txt](LICENSES/libxml2-MIT.txt) | `php-libxml` (`src/port`) |
+| libxml2 2.9.14 (`uri.c`, `xmlstring.c`) | © 1998–2012 Daniel Veillard | MIT | [libxml2-MIT.txt](LICENSES/libxml2-MIT.txt) | `php-libxml` (`src/port`) |
 
 ## Not ported, only used
 
