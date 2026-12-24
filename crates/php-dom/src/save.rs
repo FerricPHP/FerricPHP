@@ -308,12 +308,14 @@ pub(crate) fn html_save_file(doc: N, filename: &[u8], format: bool) -> i64 {
     let f = cs(filename);
     crate::parse::with_generic_errors(|| {
         // SAFETY: live document.
+        let enc = unsafe { php_libxml::raw::tree::meta_encoding(doc.as_doc().cast()) };
+        let enc = enc.map(|e| cs(&e));
+        // SAFETY: live document; the encoding is NULL or a C string.
         unsafe {
-            let enc = ffi::htmlGetMetaEncoding(doc.as_doc());
             i64::from(ffi::htmlSaveFileFormat(
                 f.as_ptr(),
                 doc.as_doc(),
-                enc.cast(),
+                enc.as_ref().map_or(std::ptr::null(), |e| e.as_ptr()),
                 c_int::from(format),
             ))
         }

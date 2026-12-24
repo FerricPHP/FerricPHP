@@ -12,11 +12,13 @@
 //! * [`chvalid`] — `chvalid.c`: the XML character classes.
 //! * [`encoding`] — `encoding.c`: `xmlParseCharEncoding`.
 //! * [`entities`] — `entities.c`: `xmlEncodeEntitiesReentrant`.
+//! * [`htmltree`] — `HTMLtree.c`: `htmlGetMetaEncoding`.
 //! * [`tree`] — `tree.c`: name validation and `QName` splitting.
 
 pub mod chvalid;
 pub mod encoding;
 pub mod entities;
+pub mod htmltree;
 pub mod tree;
 pub mod uri;
 pub mod xmlstring;

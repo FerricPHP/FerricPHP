@@ -29,6 +29,8 @@ pub(crate) mod encoding_oracle;
 #[cfg(test)]
 pub(crate) mod entities_oracle;
 pub mod errors;
+#[cfg(test)]
+pub(crate) mod htmltree_oracle;
 pub mod io;
 pub mod sax;
 pub mod tree;

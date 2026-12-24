@@ -48,6 +48,7 @@ use super::io::output_buffer_from_writer;
 use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
 use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
+use crate::port::htmltree::{get_meta_encoding, MetaNode};
 use crate::port::tree::{get_node_path, PathNode};
 
 /// Node types (`xmlElementType`).
@@ -1541,4 +1542,67 @@ impl PathNode for PathPtr {
 /// namespace declaration) of a tree nothing modifies during the call.
 pub unsafe fn node_path(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
     get_node_path(&PathPtr(NonNull::new(node.cast_mut())?))
+}
+
+/// A node as the port of `htmlGetMetaEncoding` reads it.
+#[derive(Clone, Copy)]
+struct MetaPtr(NonNull<ffi::xmlNode>);
+
+impl MetaPtr {
+    fn get(&self) -> &ffi::xmlNode {
+        // SAFETY: built only from live nodes of a live document (see
+        // `meta_encoding`); every pointer followed stays in it.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl MetaNode for MetaPtr {
+    fn node_type(&self) -> i32 {
+        self.get().type_
+    }
+
+    fn name(&self) -> Option<&[u8]> {
+        // SAFETY: a node's name is NULL or a C string it owns.
+        unsafe { super::opt_slice(self.get().name) }
+    }
+
+    fn children(&self) -> Option<Self> {
+        NonNull::new(self.get().children).map(Self)
+    }
+
+    fn next(&self) -> Option<Self> {
+        NonNull::new(self.get().next).map(Self)
+    }
+
+    fn text_attributes(&self) -> Vec<(&[u8], Option<&[u8]>)> {
+        let mut out = Vec::new();
+        if self.get().type_ != ffi::XML_ELEMENT_NODE {
+            return out;
+        }
+        let mut attr = self.get().properties;
+        // SAFETY: an element's attributes, their names and children are
+        // live parts of the same document.
+        unsafe {
+            while let Some(a) = attr.as_ref() {
+                if let Some(child) = a.children.as_ref() {
+                    if child.type_ == ffi::XML_TEXT_NODE && child.next.is_null() {
+                        let name = super::opt_slice(a.name).unwrap_or_default();
+                        out.push((name, super::opt_slice(child.content)));
+                    }
+                }
+                attr = a.next;
+            }
+        }
+        out
+    }
+}
+
+/// `htmlGetMetaEncoding(doc)`, through the Rust port.
+///
+/// # Safety
+/// `doc` must be a live document nothing modifies during the call.
+pub unsafe fn meta_encoding(doc: *const ffi::xmlDoc) -> Option<Vec<u8>> {
+    // SAFETY: per the contract.
+    let first = unsafe { (*doc).children };
+    get_meta_encoding(NonNull::new(first).map(MetaPtr))
 }
