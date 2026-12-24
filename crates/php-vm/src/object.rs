@@ -2484,31 +2484,33 @@ pub fn next_handle() -> u32 {
 pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -> Obj {
     debug_assert!(class.props.is_empty());
     let flags = oflags::INLINE_NATIVE | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
-    STORE.with(|s| {
-        let mut s = s.borrow_mut();
-        let handle = s.take_handle();
-        let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
-            .cast::<Value>()
-            .cast_mut();
-        // SAFETY: `NativeBlock<T>` is `repr(C)` starting with `ObjectData`,
-        // `ops_ptr` is non-null and 8-aligned (`InlineNativeOps` is align(8)),
-        // and the closure initializes every field of `NativeBlock<T>`.
-        let o = unsafe {
-            Obj::new_in_family_with::<NativeBlock<T>, ObjectData>(|p| {
-                let block = p.as_ptr();
-                ptr::addr_of_mut!((*block).data).write(ObjectData {
-                    handle: Cell::new(handle),
-                    flags: Cell::new(flags),
-                    class,
-                    slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
-                    dynamic: RefCell::new(None),
-                });
-                ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
-            })
-        };
-        s.put(handle, &o);
-        o
-    })
+    // The handle under a borrow of its own, the object registered under
+    // another: a borrow held across the allocation takes the state into
+    // its closure by value, two more copies of it on the way to the block
+    // (nothing between the two reaches the store: the allocation ran
+    // inside the borrow before).
+    let handle = STORE.with(|s| s.borrow_mut().take_handle());
+    let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
+        .cast::<Value>()
+        .cast_mut();
+    // SAFETY: `NativeBlock<T>` is `repr(C)` starting with `ObjectData`,
+    // `ops_ptr` is non-null and 8-aligned (`InlineNativeOps` is align(8)),
+    // and the closure initializes every field of `NativeBlock<T>`.
+    let o = unsafe {
+        Obj::new_in_family_with::<NativeBlock<T>, ObjectData>(|p| {
+            let block = p.as_ptr();
+            ptr::addr_of_mut!((*block).data).write(ObjectData {
+                handle: Cell::new(handle),
+                flags: Cell::new(flags),
+                class,
+                slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
+                dynamic: RefCell::new(None),
+            });
+            ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
+        })
+    };
+    STORE.with(|s| s.borrow_mut().put(handle, &o));
+    o
 }
 
 /// Like [`new_native_object`], for an unregistered object (handle 0,

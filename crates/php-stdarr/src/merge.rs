@@ -56,6 +56,11 @@ pub fn merge_two_shared<'a>(a: &'a ZArray, b: &'a ZArray) -> Option<&'a ZArray> 
     };
     let shared = if ret.is_packed_initialized() {
         ret.is_without_holes()
+    } else if ret.table().next_free_element() == i64::MIN {
+        // No integer key was ever put in (the next free index is still
+        // unset): every key is a string, without looking at each.
+        debug_assert!(ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))));
+        true
     } else {
         ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_)))
     };
@@ -406,4 +411,51 @@ pub fn array_replace(args: &[Value]) -> RtResult<ZArray> {
 /// `array_replace_recursive(array $array, array ...$replacements): array`.
 pub fn array_replace_recursive(args: &[Value]) -> RtResult<ZArray> {
     replace_wrapper("array_replace_recursive", args, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_two_shared;
+    use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+
+    fn hash(keys: &[&str]) -> ZArray {
+        let mut a = ZArray::new();
+        for k in keys {
+            a.make_mut()
+                .insert(ArrayKey::Str(ZStr::from(*k)), Value::Int(1));
+        }
+        a
+    }
+
+    /// One of two arrays empty: the other one itself when `array_merge`
+    /// would copy it key for key (a list without holes, a hash of string
+    /// keys only), whether or not the hash ever held an integer key.
+    #[test]
+    fn an_empty_array_and_another_share_the_other_when_no_key_is_renumbered() {
+        let empty = ZArray::new();
+        let strings = hash(&["a", "b", "c"]);
+        assert!(
+            merge_two_shared(&empty, &strings).is_some_and(|r| std::ptr::eq(r, &raw const strings))
+        );
+        assert!(
+            merge_two_shared(&strings, &empty).is_some_and(|r| std::ptr::eq(r, &raw const strings))
+        );
+        // An integer key among them is renumbered: a copy.
+        let mut mixed = hash(&["a"]);
+        mixed.make_mut().insert(ArrayKey::Int(7), Value::Int(1));
+        assert!(merge_two_shared(&empty, &mixed).is_none());
+        assert!(merge_two_shared(&mixed, &empty).is_none());
+        // The integer key gone again: string keys only, found by looking.
+        let _ = mixed.make_mut().remove(&ArrayKey::Int(7));
+        assert!(merge_two_shared(&mixed, &empty).is_some_and(|r| std::ptr::eq(r, &raw const mixed)));
+        // A list without holes.
+        let mut list = ZArray::new();
+        for i in 0..3 {
+            let _ = list.make_mut().push(Value::Int(i));
+        }
+        assert!(merge_two_shared(&empty, &list).is_some_and(|r| std::ptr::eq(r, &raw const list)));
+        // Two arrays with elements are merged, not shared.
+        assert!(merge_two_shared(&strings, &list).is_none());
+        assert!(merge_two_shared(&empty, &empty).is_some());
+    }
 }
