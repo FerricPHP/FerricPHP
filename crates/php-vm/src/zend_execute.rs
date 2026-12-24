@@ -24986,9 +24986,72 @@ impl<const T1: u8> OpBody for InitMethodCall<T1> {
                             );
                         }
                     }
+                    // The site's first call in the request (its cache is
+                    // filled once): the class's own method table asked.
+                    if *cache == 0 {
+                        return Ok(Flow::Tail(tc_cold::<InitMethodCallFirst<T1>> as Handler));
+                    }
                 }
             }
             Ok(Flow::Tail(tc_cold::<InitMethodCallFull<T1>> as Handler))
+        }
+    }
+}
+/// `INIT_METHOD_CALL` of a literal name on an object, at a site whose
+/// cache is still empty ([`InitMethodCall`] checked both): a plain method
+/// of the object's class ([`own_plain_method`], as `zend_std_get_method`
+/// finds it) is remembered for the site and its frame pushed, as the full
+/// handler does after reading its operands again. Anything else (a builtin
+/// method, `__call`, a method the scope may not call) is the full
+/// handler's.
+struct InitMethodCallFirst<const T1: u8>;
+impl<const T1: u8> OpBody for InitMethodCallFirst<T1> {
+    #[inline(always)]
+    #[allow(clippy::cast_ptr_alignment)] // run-time cache slots are 8-byte words; a slot's type word
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; `InitMethodCall` saw an object in
+        // op1 and saved the op.
+        unsafe {
+            let c: *mut Value = if T1 == IS_UNUSED {
+                ptr::addr_of_mut!((*ex).this).cast()
+            } else {
+                ex_var(ex, (*opline).op1)
+            };
+            let o = &*c.cast::<php_runtime::Obj>();
+            let cls = crate::object::class_of(o);
+            // The site's second literal: the name in lower case.
+            let lc = (*rt_constant(opline, (*opline).op2).add(1)).as_str();
+            let Some(oa) = lc.and_then(|lc| own_plain_method(vm, cls, lc)) else {
+                return Ok(Flow::Tail(tc_cold::<InitMethodCallFull<T1>> as Handler));
+            };
+            let cache = (*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add((*opline).result as usize)
+                .cast::<usize>();
+            *cache = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
+            *cache.add(1) = oa as usize;
+            let argc = (*opline).extended_value;
+            if T1 == IS_UNUSED {
+                // `$this->m()`: the frame borrows `$this`.
+                return init_method_frame::<true>(
+                    vm,
+                    ex,
+                    opline,
+                    ptr::read(c.cast::<php_runtime::Obj>()),
+                    oa,
+                    argc,
+                );
+            }
+            let obj = if T1 == IS_TMP_VAR || T1 == IS_VAR {
+                // The temporary's own handle, moved to the frame.
+                let moved = ptr::read(c.cast::<php_runtime::Obj>());
+                ptr::write(c.cast::<u8>().add(8).cast::<u32>(), u32::from(ty::UNDEF));
+                moved
+            } else {
+                o.clone()
+            };
+            init_method_frame::<false>(vm, ex, opline, obj, oa, argc)
         }
     }
 }
