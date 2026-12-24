@@ -75,14 +75,25 @@ Notes:
   advertising and acknowledgement clauses. Keep the acknowledgements from
   README.REDIST.BINS §9 and §10 in documentation that ships binaries.
 
+## Other libraries ported
+
+Libraries php-src links rather than bundles, ported to Rust to replace the
+C library (TODO.md section F). The ported files say which C file each one
+derives from.
+
+| Component | Copyright | License | License text | Crates derived from it |
+|---|---|---|---|---|
+| libxml2 2.9.14 (`uri.c`) | © 1998–2012 Daniel Veillard | MIT | [libxml2-MIT.txt](LICENSES/libxml2-MIT.txt) | `php-libxml` (`src/port`) |
+
 ## Not ported, only used
 
 The oracle and test tree under `modules/php-src` (gitignored, fetched by
 `scripts/fetch-phpt-tests.sh`) keeps php-src's own license. `tools/lcov` is
 GPL-2.0-or-later. System libraries linked at build or run time (libxml2,
 libxslt, OpenSSL, ICU, PCRE2, zlib, libbz2, libcurl, libzip, libgd,
-libmagic, libsodium, libsqlite3, and the rest) keep their own licenses. This
-repository contains none of their code.
+libmagic, libsodium, libsqlite3, and the rest) keep their own licenses. Apart
+from the ports listed in the section above, this repository contains none of
+their code.
 
 ## Keeping this file current
 

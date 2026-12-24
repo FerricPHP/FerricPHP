@@ -26,6 +26,8 @@ pub mod errors;
 pub mod io;
 pub mod sax;
 pub mod tree;
+#[cfg(test)]
+pub(crate) mod uri_oracle;
 pub mod writer;
 
 use std::any::Any;
@@ -226,10 +228,9 @@ pub(crate) fn parse_char_encoding(name: &[u8]) -> i32 {
     enc.max(ffi::XML_CHAR_ENCODING_NONE)
 }
 
-/// Thin RFC 3986 helpers backed by libxml2's URI module.
+/// RFC 3986 helpers, on the Rust port of libxml2's URI module.
 pub mod uri {
-    use super::{c_string, ensure_init, take_xml_string};
-    use crate::ffi;
+    use crate::port::uri as port;
 
     /// Result of `xmlParseURI`: whether it parsed and the scheme, if any.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,52 +240,26 @@ pub mod uri {
     }
 
     /// `xmlParseURI(s)`; `None` when libxml2 rejects the string.
+    #[must_use]
     pub fn parse(s: &[u8]) -> Option<ParsedUri> {
-        ensure_init();
-        let c = c_string(s);
-        // SAFETY: c is a valid C string; the returned URI is freed below.
-        unsafe {
-            let uri = ffi::xmlParseURI(c.as_ptr());
-            if uri.is_null() {
-                return None;
-            }
-            let scheme = super::opt_bytes((*uri).scheme);
-            ffi::xmlFreeURI(uri);
-            Some(ParsedUri { scheme })
-        }
+        port::parse_uri(s).map(|u| ParsedUri { scheme: u.scheme })
     }
 
-    /// Scheme detection used by `XMLWriter`'s path resolution: escapes the
-    /// source with `xmlURIEscapeStr(source, ":")` and parses it as a URI
-    /// reference.
+    /// Scheme detection used by `XMLWriter`'s and DOM's path resolution:
+    /// escapes the source with `xmlURIEscapeStr(source, ":")` and parses it
+    /// as a URI reference.
+    #[must_use]
     pub fn reference_scheme(s: &[u8]) -> Option<Vec<u8>> {
-        ensure_init();
-        let c = c_string(s);
-        // SAFETY: all pointers are checked for NULL; the escaped string
-        // and the URI are released before returning.
-        unsafe {
-            let uri = ffi::xmlCreateURI();
-            if uri.is_null() {
-                return None;
-            }
-            let esc = ffi::xmlURIEscapeStr(c.as_ptr().cast(), c":".as_ptr().cast());
-            if !esc.is_null() {
-                ffi::xmlParseURIReference(uri, esc.cast());
-                super::xml_free(esc.cast());
-            }
-            let scheme = super::opt_bytes((*uri).scheme);
-            ffi::xmlFreeURI(uri);
-            scheme
+        let mut uri = port::Uri::default();
+        if let Some(esc) = port::uri_escape_str(s, b":") {
+            port::parse_uri_reference(&mut uri, &esc);
         }
+        uri.scheme
     }
 
     /// `xmlURIUnescapeString(s, 0, NULL)`.
+    #[must_use]
     pub fn unescape(s: &[u8]) -> Option<Vec<u8>> {
-        ensure_init();
-        let c = c_string(s);
-        // SAFETY: the result is a fresh libxml2 allocation (or NULL).
-        unsafe {
-            take_xml_string(ffi::xmlURIUnescapeString(c.as_ptr(), 0, std::ptr::null_mut()).cast())
-        }
+        Some(port::uri_unescape_string(s, 0))
     }
 }

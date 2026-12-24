@@ -424,21 +424,7 @@ pub(crate) enum ParseOutcome {
 
 /// `dom_get_valid_file_path`: `None` when the path cannot be resolved.
 pub(crate) fn valid_file_path(source: &[u8]) -> Option<Vec<u8>> {
-    let c = cs(source);
-    // SAFETY: URI helpers on valid C strings; everything freed below.
-    let has_scheme = unsafe {
-        let uri = ffi::xmlCreateURI();
-        if uri.is_null() {
-            return None;
-        }
-        let esc = ffi::xmlURIEscapeStr(c.as_ptr().cast(), c":".as_ptr().cast());
-        ffi::xmlParseURIReference(uri, esc.cast());
-        crate::raw::xml_free(esc.cast());
-        let scheme = (*uri.cast::<php_libxml::ffi::xmlURI>()).scheme;
-        let has = !scheme.is_null();
-        ffi::xmlFreeURI(uri);
-        has
-    };
+    let has_scheme = php_libxml::raw::uri::reference_scheme(source).is_some();
     let mut src = source.to_vec();
     let mut is_file_uri = false;
     if has_scheme {
@@ -542,13 +528,14 @@ pub(crate) fn document_parser(
     }
     if !from_file {
         if let Some(dir) = cwd_directory() {
-            let d = cs(&dir);
-            // SAFETY: the context owns `directory` (freed with xmlFree).
+            let d = cs(&php_libxml::port::uri::canonic_path(&dir));
+            // SAFETY: the context owns `directory`, a libxml2 allocation
+            // (freed with xmlFree).
             unsafe {
                 if !(*ctxt).directory.is_null() {
                     crate::raw::xml_free((*ctxt).directory.cast());
                 }
-                (*ctxt).directory = ffi::xmlCanonicPath(d.as_ptr().cast()).cast();
+                (*ctxt).directory = ffi::xmlStrdup(d.as_ptr().cast()).cast();
             }
         }
     }

@@ -13,6 +13,7 @@
 //! * [`xml`] — `ext/xml`: the expat-compatible SAX parser.
 //! * [`xmlwriter`] — `ext/xmlwriter`: the `XMLWriter` class.
 //! * [`constants`] — the `LIBXML_*` constants.
+//! * [`port`] — parts of libxml2 itself, ported to safe Rust.
 //!
 //! All `unsafe` code is confined to [`ffi`] (declarations) and [`raw`]
 //! (sound wrappers); see their module documentation.
@@ -21,6 +22,7 @@ pub mod constants;
 pub mod error;
 pub mod ffi;
 pub mod io;
+pub mod port;
 pub mod raw;
 pub mod tree;
 pub mod xml;

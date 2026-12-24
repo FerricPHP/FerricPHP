@@ -277,10 +277,8 @@ pub(crate) fn create_from(
     drop(parser);
     let url = match &stream.plain_file_path {
         Some(path) => {
-            let p = cs(path);
-            // SAFETY: valid C string; result owned by us.
-            let converted = crate::raw::take(unsafe { ffi::xmlPathToURI(p.as_ptr().cast()) })
-                .unwrap_or_else(|| path.clone());
+            let converted =
+                php_libxml::port::uri::path_to_uri(path).unwrap_or_else(|| path.clone());
             if converted.starts_with(b"file:/") {
                 converted
             } else {

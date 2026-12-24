@@ -654,6 +654,12 @@ extern "C" {
     pub fn xmlFreeURI(uri: *mut xmlURI);
     pub fn xmlURIUnescapeString(s: *const c_char, len: c_int, target: *mut c_char) -> *mut c_char;
     pub fn xmlURIEscapeStr(s: *const xmlChar, list: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlParseURIRaw(s: *const c_char, raw: c_int) -> *mut xmlURI;
+    pub fn xmlSaveUri(uri: *mut xmlURI) -> *mut xmlChar;
+    pub fn xmlBuildURI(uri: *const xmlChar, base: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlNormalizeURIPath(path: *mut c_char) -> c_int;
+    pub fn xmlCanonicPath(path: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlPathToURI(path: *const xmlChar) -> *mut xmlChar;
 
     // parser contexts
     pub fn xmlCreatePushParserCtxt(
