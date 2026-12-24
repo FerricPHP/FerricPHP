@@ -2516,6 +2516,62 @@ impl HashTable {
         }
     }
 
+    /// Whether the table holds nothing but the entries of the compiled
+    /// variables `names`, in their order, each an `IS_INDIRECT`: what
+    /// [`append_ind`](Self::append_ind) of each leaves, and what a
+    /// function's symbol table is again when the code that ran with it
+    /// left no variable of its own behind. Such a table serves another
+    /// frame of the function once
+    /// [`symtab_point_at`](Self::symtab_point_at) has given it that
+    /// frame's slots (`EG(symtable_cache)` keeps emptied tables instead;
+    /// here the entries stay, so the next frame appends none).
+    #[must_use]
+    pub fn symtab_holds_only(&self, names: &[ZStr]) -> bool {
+        if self.is_packed()
+            || self.used as usize != names.len()
+            || self.count as usize != names.len()
+            || self.flags & ITER_MASK != 0
+        {
+            return false;
+        }
+        names.iter().zip(0..self.used).all(|(name, i)| {
+            // SAFETY: a bucket below `used`, which holds a value and a key.
+            unsafe {
+                let b = self.bucket(i);
+                // (The key is the name's own handle when the table was
+                // made for this function: seen without reading either.)
+                let (bits, same) = name.identity();
+                (*b).val.as_indirect().is_some()
+                    && ((*b_key(b) != 0 && (*b_key(b) ^ bits) & same == 0)
+                        || (*b)
+                            .key
+                            .key
+                            .as_ref()
+                            .is_some_and(|k| k.as_bytes() == name.as_bytes()))
+            }
+        })
+    }
+
+    /// Points the entries of a table that
+    /// [`symtab_holds_only`](Self::symtab_holds_only) `n` compiled
+    /// variables at the slots of another frame: entry `i` at `first + i`.
+    ///
+    /// # Safety
+    /// The table holds only those `n` entries; `first` is the first of `n`
+    /// slots that stay live as [`append_ind`](Self::append_ind)'s targets
+    /// must.
+    pub unsafe fn symtab_point_at(&mut self, first: *mut Value, n: usize) {
+        debug_assert!(self.used as usize == n && self.count as usize == n);
+        for i in 0..self.used {
+            // SAFETY: a bucket below `used`; an `IS_INDIRECT` owns nothing,
+            // so the old one is only overwritten (`u2`, the chain link, kept).
+            unsafe {
+                let b = self.bucket(i);
+                let _ = (*b).val.replace(Value::indirect(first.add(i as usize)));
+            }
+        }
+    }
+
     /// Zero-call fast-path probe for `ZEND_BIND_GLOBAL` when the cached
     /// bucket index hits by string identity (`p->key == varname`) and the
     /// bucket (and any `IS_INDIRECT` target) is defined.
@@ -9975,6 +10031,52 @@ mod tests {
         for p in targets {
             drop(unsafe { Box::from_raw(p) });
         }
+    }
+
+    #[test]
+    fn a_symbol_table_left_with_its_compiled_variables_serves_another_frame() {
+        let names = [ZStr::from("file"), ZStr::from("n")];
+        let (a0, a1) = (slot(Value::Int(1)), slot(Value::UNDEF));
+        let mut t = HashTable::with_capacity_mixed(names.len());
+        t.append_ind(names[0].clone(), a0);
+        t.append_ind(names[1].clone(), a1);
+        assert!(t.symtab_holds_only(&names));
+        assert!(!t.symtab_holds_only(&names[..1]));
+        assert!(!t.symtab_holds_only(&[names[1].clone(), names[0].clone()]));
+
+        // A variable of the code that ran with it: not while it is there,
+        // again once it is gone.
+        t.symtab_set(ZStr::from("extra"), Value::Int(5));
+        assert!(!t.symtab_holds_only(&names));
+        assert!(t.symtab_del(&ZStr::from("extra")).is_some());
+        assert!(t.symtab_holds_only(&names));
+
+        // An included file's variable of the same name takes the entry
+        // over and leaves a value in it, or takes it away.
+        let inc = slot(Value::UNDEF);
+        // SAFETY: the slots live through the test.
+        unsafe {
+            t.symtab_attach_cv(names[0].clone(), inc);
+            assert_eq!((*inc).as_int(), Some(1));
+            assert!(t.symtab_detach_cv(&names[0], inc).is_none());
+            assert!(!t.symtab_holds_only(&names), "a value, not an indirect");
+            t.symtab_attach_cv(names[0].clone(), a0);
+            assert!(t.symtab_holds_only(&names));
+
+            // The frame of the next call.
+            let (b0, b1) = (slot(Value::Int(7)), slot(Value::Int(8)));
+            let both = [std::ptr::read(b0), std::ptr::read(b1)];
+            let block = Box::leak(Box::new(both)).as_mut_ptr();
+            t.symtab_point_at(block, 2);
+            assert!(t.symtab_holds_only(&names));
+            assert_eq!(t.symtab_find_slot(&names[0]), Some(block));
+            assert_eq!(t.symtab_find_slot(&names[1]), Some(block.add(1)));
+            assert_eq!(t.symtab_get(b"n").and_then(Value::as_int), Some(8));
+            drop(Box::from_raw(block.cast::<[Value; 2]>()));
+        }
+        // No compiled variables at all.
+        let empty = HashTable::with_capacity_mixed(0);
+        assert!(empty.symtab_holds_only(&[]));
     }
 
     #[test]

@@ -12394,6 +12394,12 @@ unsafe fn static_store(
             return None;
         }
         let uf = &*oa.statics_of;
+        // What `CompiledUnit::clear_runtime_caches` goes by when it lists
+        // the functions that can be left holding a static variable.
+        debug_assert!(
+            uf.code.num_statics != 0 || uf.hook_prop.is_some() || uf.name.is_empty(),
+            "a function binding a static variable declares none"
+        );
         uf.code.mark_used();
         Some((&uf.statics, 0))
     }
@@ -21357,15 +21363,60 @@ pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *mut php_run
             return ptr::null_mut();
         }
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
-        let mut ht = php_runtime::HashTable::with_capacity_mixed(oa.vars.len());
-        for (i, name) in oa.vars.iter().enumerate() {
-            ht.append_ind(name.clone(), ExecuteData::var_num(ex, i));
-        }
-        let p = Box::into_raw(Box::new(ht));
+        // The table the last frame that had one left, when it was a frame
+        // of this function (or of one with the same variables): its
+        // entries only have to point at this frame's slots.
+        let p = match SPARE_SYMBOL_TABLE.with(std::cell::Cell::take) {
+            Some(mut ht) if ht.symtab_holds_only(&oa.vars) => {
+                ht.symtab_point_at(ExecuteData::var_num(ex, 0), oa.vars.len());
+                Box::into_raw(ht)
+            }
+            _ => {
+                let mut ht = php_runtime::HashTable::with_capacity_mixed(oa.vars.len());
+                for (i, name) in oa.vars.iter().enumerate() {
+                    ht.append_ind(name.clone(), ExecuteData::var_num(ex, i));
+                }
+                Box::into_raw(Box::new(ht))
+            }
+        };
         (*ex).symbol_table = p.cast();
         (*ex).add_call_flag(call_info::HAS_SYMBOL_TABLE);
         p
     }
+}
+
+thread_local! {
+    /// `EG(symtable_cache)`, one deep: the symbol table of the last
+    /// function frame that was left with one holding nothing but the
+    /// entries of its compiled variables. An include from a function makes
+    /// its frame a table (`zend_rebuild_symbol_table`), and a class loader
+    /// includes every file from the same small function; the next frame
+    /// of it takes the table as it is ([`function_symbol_table`]). The
+    /// entries point at slots of a frame that is gone and are never read
+    /// before they are pointed elsewhere. Dropped with the request
+    /// ([`drop_spare_symbol_table`]).
+    static SPARE_SYMBOL_TABLE: std::cell::Cell<Option<Box<php_runtime::HashTable>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// How many times code with compiled variables of its own was attached
+    /// to a symbol table ([`run_code_in_table_of`]) on this thread: what
+    /// an include from a function compares to know whether its function's
+    /// frame has to be attached again (`ZEND_CALL_NEEDS_REATTACH`).
+    static SYMTAB_TAKEOVERS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// [`SYMTAB_TAKEOVERS`] now.
+#[inline]
+pub(crate) fn symtab_takeovers() -> u64 {
+    SYMTAB_TAKEOVERS.with(std::cell::Cell::get)
+}
+
+/// The end of a request: the kept symbol table goes
+/// (`zend_shutdown_executor` empties `EG(symtable_cache)`).
+pub(crate) fn drop_spare_symbol_table() {
+    drop(SPARE_SYMBOL_TABLE.with(std::cell::Cell::take));
 }
 
 /// `zend_clean_and_cache_symbol_table` of a function frame `ex` that has
@@ -21383,9 +21434,17 @@ pub(crate) unsafe fn release_symbol_table(ex: *mut ExecuteData) {
         let ci = (*ex).call_info();
         if ci & (call_info::HAS_SYMBOL_TABLE | call_info::CODE) == call_info::HAS_SYMBOL_TABLE {
             (*ex).del_call_flag(call_info::HAS_SYMBOL_TABLE);
-            drop(Box::from_raw(
-                (*ex).symbol_table.cast::<php_runtime::HashTable>(),
-            ));
+            let ht = Box::from_raw((*ex).symbol_table.cast::<php_runtime::HashTable>());
+            // With no variable but the compiled ones it serves the next
+            // frame of the function (`zend_clean_and_cache_symbol_table`);
+            // the one kept before, if any, is dropped in its place.
+            let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+            let old = if ht.symtab_holds_only(&oa.vars) {
+                SPARE_SYMBOL_TABLE.with(|s| s.replace(Some(ht)))
+            } else {
+                Some(ht)
+            };
+            drop(old);
         }
     }
 }
@@ -31518,6 +31577,9 @@ unsafe fn run_code_in_table_of(
             ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
         }
         attach_symbol_table(&mut *t, ex);
+        if !oa.vars.is_empty() {
+            SYMTAB_TAKEOVERS.with(|c| c.set(c.get().wrapping_add(1)));
+        }
         (*ex).opline = oa.block.ops().as_ptr().cast();
         (*ex).return_value = &raw mut ret;
         fresh_run_time_cache(oa);

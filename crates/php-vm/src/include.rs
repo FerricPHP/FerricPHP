@@ -3863,6 +3863,14 @@ impl Vm {
             // share, and the function's is attached again after it, as
             // `zend_leave_helper` does; a variable new to the table goes
             // after the function's, which keep their places.)
+            //
+            // Attached again only when some code with compiled variables
+            // ran with a table meanwhile (`ZEND_CALL_NEEDS_REATTACH`, which
+            // code without any passes on to its includer): a file that only
+            // declares, as most a class loader includes, took nothing over,
+            // and nor did an `_once` that found the file included.
+            let takeovers = crate::zend_execute::symtab_takeovers();
+            let mut bridged = false;
             self.zend_include_ctx = Some(ex);
             let r = (|| {
                 let was = std::mem::replace(&mut self.zend_including, true);
@@ -3892,6 +3900,7 @@ impl Vm {
                     drop(code);
                     return r;
                 }
+                bridged = true;
                 let ex0 = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
                 let base = self.frames.len() - 1;
                 self.zend_bridges.push((base, ex0));
@@ -3900,7 +3909,9 @@ impl Vm {
                 self.current_execute_data = ex0;
                 r.map(Some)
             })();
-            crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            if bridged || crate::zend_execute::symtab_takeovers() != takeovers {
+                crate::zend_execute::attach_symbol_table(&mut *t, ex);
+            }
             r.map(|ran| {
                 ran.unwrap_or_else(|| self.zend_include_value.take().unwrap_or(Value::Bool(true)))
             })

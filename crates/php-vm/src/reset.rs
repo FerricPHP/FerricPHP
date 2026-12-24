@@ -501,6 +501,7 @@ impl Vm {
         // 12. Execution state.
         self.frames.clear();
         crate::include::forget_seen_units();
+        crate::zend_execute::drop_spare_symbol_table();
         self.included.clear();
         self.included_set.clear();
         self.attribute_call_sites.clear();
