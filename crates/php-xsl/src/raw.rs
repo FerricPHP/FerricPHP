@@ -428,7 +428,7 @@ unsafe fn sheet_uses_keys(sheet: NonNull<ffi::xsltStylesheet>) -> bool {
         if doc.is_null() {
             return false;
         }
-        let root = php_libxml::ffi::xmlDocGetRootElement(doc);
+        let root = php_libxml::raw::tree::doc_root_element(doc);
         if root.is_null() {
             return false;
         }

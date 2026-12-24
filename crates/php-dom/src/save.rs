@@ -376,7 +376,7 @@ pub(crate) fn canonicalize(
             ));
         }
         // SAFETY: live document.
-        if let Some(re) = N::new(unsafe { ffi::xmlDocGetRootElement(docp) }) {
+        if let Some(re) = N::new(unsafe { crate::raw::doc_root_element(docp) }) {
             links.relink(re);
         }
     } else if docp.is_null() {

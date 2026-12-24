@@ -479,7 +479,7 @@ impl Node {
         } else {
             // SAFETY: n.doc_ptr() may be NULL (returns NULL).
             n.parent()
-                .or_else(|| N::new(unsafe { ffi::xmlDocGetRootElement(n.doc_ptr()) }))
+                .or_else(|| N::new(unsafe { crate::raw::doc_root_element(n.doc_ptr()) }))
         };
         let prefix: Option<&[u8]> = if value.is_empty() { None } else { Some(value) };
         let Some(nns) = n.ns() else { return Ok(()) };
@@ -839,7 +839,7 @@ impl Node {
             let _ = newchild;
         } else if oldchild != newchild {
             // SAFETY: doc may be NULL.
-            let int_subset = unsafe { ffi::xmlGetIntSubset(nodep.doc_ptr()) };
+            let int_subset = unsafe { crate::raw::int_subset(nodep.doc_ptr()) };
             let replacedoctype = int_subset.cast::<ffi::xmlNode>() == oldchild.p();
             // SAFETY: live nodes.
             unsafe { ffi::xmlReplaceNode(oldchild.p(), newchild.p()) };
@@ -1073,7 +1073,7 @@ impl Node {
             ffi::XML_ELEMENT_NODE => Some(n),
             ffi::XML_DOCUMENT_NODE | ffi::XML_HTML_DOCUMENT_NODE => {
                 // SAFETY: live document.
-                N::new(unsafe { ffi::xmlDocGetRootElement(n.as_doc()) })
+                N::new(unsafe { crate::raw::doc_root_element(n.as_doc()) })
             }
             ffi::XML_ENTITY_NODE
             | ffi::XML_NOTATION_NODE
@@ -1108,7 +1108,7 @@ impl Node {
         if !uri.is_empty() {
             if n.is_doc() {
                 // SAFETY: live document.
-                match N::new(unsafe { ffi::xmlDocGetRootElement(n.as_doc()) }) {
+                match N::new(unsafe { crate::raw::doc_root_element(n.as_doc()) }) {
                     Some(r) => n = r,
                     None => return Ok(false),
                 }
@@ -1131,7 +1131,7 @@ impl Node {
         }
         if n.is_doc() {
             // SAFETY: live document.
-            match N::new(unsafe { ffi::xmlDocGetRootElement(n.as_doc()) }) {
+            match N::new(unsafe { crate::raw::doc_root_element(n.as_doc()) }) {
                 Some(r) => n = r,
                 None => return Ok(None),
             }
@@ -1166,7 +1166,7 @@ impl Node {
         let n = self.node()?;
         // SAFETY: live node.
         #[allow(clippy::useless_conversion)]
-        Ok(i64::from(unsafe { ffi::xmlGetLineNo(n.p()) }))
+        Ok(unsafe { crate::raw::line_no(n.p()) })
     }
 
     /// `contains($other)`.
@@ -1414,7 +1414,7 @@ fn replace_node_validity_checks(parent: N, node: N, child: N) -> DomResult<()> {
             ffi::XML_DOCUMENT_FRAG_NODE => tree::fragment_check_replace(parent, node, child)?,
             ffi::XML_ELEMENT_NODE => {
                 // SAFETY: live document.
-                let root = N::new(unsafe { ffi::xmlDocGetRootElement(parent.as_doc()) });
+                let root = N::new(unsafe { crate::raw::doc_root_element(parent.as_doc()) });
                 if root != Some(child) {
                     return Err(DomError::dom_msg(
                         C::HierarchyRequest,
@@ -1719,7 +1719,7 @@ pub(crate) fn locate_a_namespace(node: N, prefix: Option<&[u8]>) -> Option<Vec<u
         }
         ffi::XML_DOCUMENT_NODE | ffi::XML_HTML_DOCUMENT_NODE => {
             // SAFETY: live document.
-            let root = N::new(unsafe { ffi::xmlDocGetRootElement(node.as_doc()) })?;
+            let root = N::new(unsafe { crate::raw::doc_root_element(node.as_doc()) })?;
             locate_a_namespace(root, prefix)
         }
         ffi::XML_DTD_NODE | ffi::XML_DOCUMENT_FRAG_NODE => None,

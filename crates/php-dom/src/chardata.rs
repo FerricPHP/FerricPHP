@@ -390,7 +390,7 @@ impl Node {
     pub fn is_whitespace_in_element_content(&self) -> DomResult<bool> {
         let n = self.node()?;
         // SAFETY: live node.
-        Ok(unsafe { ffi::xmlIsBlankNode(n.p()) } != 0)
+        Ok(unsafe { crate::raw::is_blank_node(n.p()) })
     }
 
     /// `$target` of a processing instruction.
@@ -567,7 +567,7 @@ impl Node {
             return Ok(None);
         }
         // SAFETY: live document.
-        let Some(intsubset) = N::from_dtd(unsafe { ffi::xmlGetIntSubset(doc) }) else {
+        let Some(intsubset) = N::from_dtd(unsafe { crate::raw::int_subset(doc) }) else {
             return Ok(None);
         };
         let mut out: Option<Vec<u8>> = None;

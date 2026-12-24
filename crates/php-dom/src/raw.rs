@@ -444,3 +444,39 @@ pub(crate) unsafe fn search_ns_by_href(
     // SAFETY: forwarded, as above.
     unsafe { php_libxml::raw::tree::search_ns_by_href(doc.cast(), node.cast(), href).cast() }
 }
+
+/// `xmlDocGetRootElement`, in php-libxml's Rust.
+///
+/// # Safety
+/// `doc` must be NULL or a live document.
+pub(crate) unsafe fn doc_root_element(doc: *const ffi::xmlDoc) -> *mut ffi::xmlNode {
+    // SAFETY: forwarded; the two crates declare the same C structs.
+    unsafe { php_libxml::raw::tree::doc_root_element(doc.cast()).cast() }
+}
+
+/// `xmlGetIntSubset`, in php-libxml's Rust.
+///
+/// # Safety
+/// `doc` must be NULL or a live document.
+pub(crate) unsafe fn int_subset(doc: *const ffi::xmlDoc) -> *mut ffi::xmlDtd {
+    // SAFETY: forwarded, as above.
+    unsafe { php_libxml::raw::tree::int_subset(doc.cast()).cast() }
+}
+
+/// `xmlIsBlankNode`, in php-libxml's Rust.
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+pub(crate) unsafe fn is_blank_node(node: *const ffi::xmlNode) -> bool {
+    // SAFETY: forwarded, as above.
+    unsafe { php_libxml::raw::tree::is_blank_node(node.cast()) }
+}
+
+/// `xmlGetLineNo`, in php-libxml's Rust.
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+pub(crate) unsafe fn line_no(node: *const ffi::xmlNode) -> i64 {
+    // SAFETY: forwarded, as above.
+    unsafe { php_libxml::raw::tree::line_no(node.cast()) }
+}

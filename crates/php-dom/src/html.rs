@@ -374,7 +374,7 @@ pub(crate) fn template_count(n: &Node) -> i64 {
 
 fn document_element(doc: N) -> Option<N> {
     // SAFETY: live document.
-    N::new(unsafe { ffi::xmlDocGetRootElement(doc.as_doc()) })
+    N::new(unsafe { crate::raw::doc_root_element(doc.as_doc()) })
 }
 
 fn accept_body(name: &[u8]) -> bool {

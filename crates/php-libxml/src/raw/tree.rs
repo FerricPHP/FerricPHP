@@ -628,7 +628,7 @@ impl Document {
     /// The document element.
     pub fn root(&self) -> Option<Node> {
         // SAFETY: the document is live.
-        self.handle(unsafe { ffi::xmlDocGetRootElement(self.inner.doc()) })
+        self.handle(unsafe { doc_root_element(self.inner.doc()) })
     }
 
     /// Replaces (or sets) the document element. The previous root becomes
@@ -1452,7 +1452,9 @@ impl Node {
     pub fn line(&self) -> i64 {
         #[allow(clippy::useless_conversion)]
         // SAFETY: the node is live.
-        i64::from(unsafe { ffi::xmlGetLineNo(self.ptr.as_ptr()) })
+        unsafe {
+            line_no(self.ptr.as_ptr())
+        }
     }
 
     /// `xmlGetNodePath` (e.g. `/root/child[2]`).
@@ -1758,4 +1760,129 @@ pub unsafe fn search_ns_by_href(
         // SAFETY: per the contract.
         NsLookup::Xml => unsafe { ffi::xmlSearchNsByHref(doc, node, href) },
     }
+}
+
+/// `xmlDocGetRootElement(doc)` in Rust: the document's first element
+/// child, or NULL.
+///
+/// # Safety
+/// `doc` must be NULL or a live document.
+pub unsafe fn doc_root_element(doc: *const ffi::xmlDoc) -> *mut ffi::xmlNode {
+    // SAFETY: per the contract; children of a live document are live.
+    unsafe {
+        let Some(d) = doc.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let mut cur = d.children;
+        while let Some(c) = cur.as_ref() {
+            if c.type_ == ffi::XML_ELEMENT_NODE {
+                break;
+            }
+            cur = c.next;
+        }
+        cur
+    }
+}
+
+/// `xmlGetIntSubset(doc)` in Rust: the DTD among the document's children,
+/// else `doc->intSubset`.
+///
+/// # Safety
+/// `doc` must be NULL or a live document.
+pub unsafe fn int_subset(doc: *const ffi::xmlDoc) -> *mut ffi::xmlDtd {
+    // SAFETY: per the contract.
+    unsafe {
+        let Some(d) = doc.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let mut cur = d.children;
+        while let Some(c) = cur.as_ref() {
+            if c.type_ == ffi::XML_DTD_NODE {
+                return cur.cast();
+            }
+            cur = c.next;
+        }
+        d.intSubset
+    }
+}
+
+/// `xmlIsBlankNode(node)` in Rust: a text or CDATA node whose content is
+/// only spaces, tabs, newlines and carriage returns (or absent).
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+pub unsafe fn is_blank_node(node: *const ffi::xmlNode) -> bool {
+    // SAFETY: per the contract; content is NULL or a C string.
+    unsafe {
+        let Some(n) = node.as_ref() else {
+            return false;
+        };
+        if n.type_ != ffi::XML_TEXT_NODE && n.type_ != ffi::XML_CDATA_SECTION_NODE {
+            return false;
+        }
+        super::opt_slice(n.content)
+            .is_none_or(|c| c.iter().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')))
+    }
+}
+
+/// Whether `xmlGetLineNoInternal` reads a node's own line.
+fn has_line(t: c_int) -> bool {
+    matches!(
+        t,
+        ffi::XML_ELEMENT_NODE | ffi::XML_TEXT_NODE | ffi::XML_COMMENT_NODE | ffi::XML_PI_NODE
+    )
+}
+
+/// `xmlGetLineNoInternal(node, depth)`.
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+unsafe fn line_no_internal(node: *const ffi::xmlNode, depth: u32) -> i64 {
+    if depth >= 5 {
+        return -1;
+    }
+    // SAFETY: per the contract; the neighbours followed are live.
+    unsafe {
+        let Some(n) = node.as_ref() else {
+            return -1;
+        };
+        if has_line(n.type_) {
+            let mut result = -1;
+            if n.line == 65535 {
+                if n.type_ == ffi::XML_TEXT_NODE && !n.psvi.is_null() {
+                    // The parser's XML_PARSE_BIG_LINES stores the line here.
+                    result = n.psvi as i64;
+                } else if n.type_ == ffi::XML_ELEMENT_NODE && !n.children.is_null() {
+                    result = line_no_internal(n.children, depth + 1);
+                } else if !n.next.is_null() {
+                    result = line_no_internal(n.next, depth + 1);
+                } else if !n.prev.is_null() {
+                    result = line_no_internal(n.prev, depth + 1);
+                }
+            }
+            if result == -1 || result == 65535 {
+                result = i64::from(n.line);
+            }
+            result
+        } else if n.prev.as_ref().is_some_and(|p| has_line(p.type_)) {
+            line_no_internal(n.prev, depth + 1)
+        } else if n
+            .parent
+            .as_ref()
+            .is_some_and(|p| p.type_ == ffi::XML_ELEMENT_NODE)
+        {
+            line_no_internal(n.parent, depth + 1)
+        } else {
+            -1
+        }
+    }
+}
+
+/// `xmlGetLineNo(node)` in Rust.
+///
+/// # Safety
+/// `node` must be NULL or a live node.
+pub unsafe fn line_no(node: *const ffi::xmlNode) -> i64 {
+    // SAFETY: per the contract.
+    unsafe { line_no_internal(node, 0) }
 }

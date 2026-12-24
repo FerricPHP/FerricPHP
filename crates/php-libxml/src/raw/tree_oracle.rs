@@ -223,3 +223,59 @@ pub(crate) fn ns_searches(xml: &[u8]) -> Vec<NsSearch> {
         out
     }
 }
+
+/// `xmlDocGetRootElement`, `xmlGetIntSubset`, `xmlIsBlankNode` and
+/// `xmlGetLineNo` against their Rust versions, for every node of the
+/// document `xml` parses to with `options`: what was asked, C's answer
+/// and ours.
+pub(crate) fn small_helpers(xml: &[u8], options: c_int) -> Vec<(String, i64, i64)> {
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the document is parsed, walked and freed here.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), options);
+        assert!(!doc.is_null(), "unparsable test document");
+        let mut out = vec![
+            (
+                "xmlDocGetRootElement".to_string(),
+                ffi::xmlDocGetRootElement(doc) as i64,
+                super::tree::doc_root_element(doc) as i64,
+            ),
+            (
+                "xmlGetIntSubset".to_string(),
+                ffi::xmlGetIntSubset(doc) as i64,
+                super::tree::int_subset(doc) as i64,
+            ),
+        ];
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            let t = (*n).type_;
+            out.push((
+                format!("xmlIsBlankNode at type {t}"),
+                i64::from(ffi::xmlIsBlankNode(n)),
+                i64::from(super::tree::is_blank_node(n)),
+            ));
+            out.push((
+                format!("xmlGetLineNo at type {t}"),
+                ffi::xmlGetLineNo(n),
+                super::tree::line_no(n),
+            ));
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+            }
+            if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}

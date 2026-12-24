@@ -179,7 +179,7 @@ pub(crate) fn has_preceding_sibling_of_type(n: N, t: i32) -> bool {
 pub(crate) fn first_child_of_container(parent: N) -> Option<N> {
     if parent.is_doc() {
         // SAFETY: live document.
-        N::new(unsafe { ffi::xmlDocGetRootElement(parent.as_doc()) })
+        N::new(unsafe { crate::raw::doc_root_element(parent.as_doc()) })
     } else {
         parent.children()
     }

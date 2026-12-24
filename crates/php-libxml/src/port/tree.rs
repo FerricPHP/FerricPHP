@@ -834,6 +834,40 @@ mod tests {
         assert!(lookups > 50_000, "only {lookups} lookups compared");
     }
 
+    /// The tree readers ported in `raw::tree` (`xmlDocGetRootElement`,
+    /// `xmlGetIntSubset`, `xmlIsBlankNode`, `xmlGetLineNo`), on generated
+    /// documents spread over lines, and one past line 65535, parsed with
+    /// and without `XML_PARSE_BIG_LINES`.
+    #[test]
+    fn tree_readers_match_libxml2() {
+        let mut seed: u64 = 29;
+        let mut docs: Vec<Vec<u8>> = (0..200)
+            .map(|_| {
+                let doc = gen_doc(&mut seed);
+                let mut out = Vec::with_capacity(doc.len());
+                for (i, &b) in doc.iter().enumerate() {
+                    out.push(b);
+                    if b == b'>' && i % 3 == 0 {
+                        out.extend_from_slice(b"\n \t\r\n");
+                    }
+                }
+                out
+            })
+            .collect();
+        let mut big = b"<r>".to_vec();
+        big.extend(std::iter::repeat_n(b'\n', 70_000));
+        big.extend_from_slice(b"<a>t</a>\n<!--c--><?p x?>\n<b/>text\n<c><d/></c>\n</r>");
+        docs.push(big);
+        docs.push(b"<!--only--><!DOCTYPE r><r/>".to_vec());
+        for doc in &docs {
+            for options in [0, 1 << 22] {
+                for (what, want, got) in c::small_helpers(doc, options) {
+                    assert_eq!(got, want, "{what} with options {options}");
+                }
+            }
+        }
+    }
+
     /// With internal errors off, the error PHP shows as a warning reaches
     /// libxml's last error as it does from C.
     #[test]
