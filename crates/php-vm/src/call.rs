@@ -1626,6 +1626,20 @@ impl Vm {
             || crate::zend_execute::resolve_fast_callable(self, v).is_some())
     }
 
+    /// Whether `v` is a callback `Z_PARAM_FUNC` accepts as it is, with no
+    /// code run, no deprecation and no scope looked at: a `Closure`, or the
+    /// exact name of a declared function. For a handler that may answer
+    /// without ever calling it (`preg_replace_callback()` of a subject
+    /// without a match), where php-src has still checked the callback.
+    #[inline]
+    pub(crate) fn plainly_callable(&self, v: &Value) -> bool {
+        match v.kind() {
+            Kind::Str(s) => self.functions.contains_key(s.as_bytes()),
+            Kind::Object(o) => crate::object::class_of(o).lc_name.as_bytes() == b"closure",
+            _ => false,
+        }
+    }
+
     /// Direct `ExecuteData`-native internal call (`ZEND_DO_ICALL` generic
     /// fallback and `ZEND_FRAMELESS_ICALL_*` `bare` calls): borrows `slots[0..n]`
     /// directly without pushing an old `Frame`, and releases them with C's

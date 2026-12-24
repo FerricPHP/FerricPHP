@@ -305,6 +305,67 @@ function replace_args(): void {
     }
     show('replace loop', $acc, $n);
 }
+function shout(array $m): string { echo '[called with ', $m[0], ']'; return strtoupper($m[0]); }
+class Shouter {
+    static function stat(array $m): string { return '<' . $m[0] . '>'; }
+    function inst(array $m): string { return '{' . $m[0] . '}'; }
+    function __invoke(array $m): string { return '(' . $m[0] . ')'; }
+}
+function callbacks_without_a_match(): void {
+    // preg_replace_callback() gives the subject back when nothing matches, but
+    // only after the callback was found to be one.
+    $s = 'plain text';
+    $closure = function (array $m): string { echo '[closure called]'; return '!'; };
+    $all = [
+        'function name' => 'shout', 'other case' => 'SHOUT', 'leading backslash' => '\shout', 'builtin' => 'strrev',
+        'closure' => $closure, 'first-class callable' => shout(...), 'first-class method' => Shouter::stat(...), 'arrow function' => fn ($m) => '?',
+        'static method string' => 'Shouter::stat', 'static method pair' => ['Shouter', 'stat'],
+        'object method' => [new Shouter, 'inst'], 'invokable' => new Shouter,
+    ];
+    foreach ($all as $label => $cb) {
+        @preg_match('/(/', 'x');
+        $before = preg_last_error();
+        $r = preg_replace_callback('/[<>&]/', $cb, $s);
+        show("no match, $label", $r, $r === $s, $before, preg_last_error());
+        if (is_string($cb) && $cb === 'strrev') { continue; }
+        show("match, $label", preg_replace_callback('/t/', is_string($cb) && strtolower(ltrim($cb, '\\')) === 'shout' ? 'shout' : $cb, $s));
+    }
+    foreach (['no_such_function', 'Shouter::nope', ['Shouter', 'nope'], 7, null, 'shout::x', ''] as $bad) {
+        try {
+            show('not a callback', preg_replace_callback('/[<>&]/', $bad, $s));
+        } catch (\Throwable $e) {
+            show('not a callback', get_class($e), $e->getMessage());
+        }
+    }
+    // The other operands.
+    show('count', preg_replace_callback('/[<>&]/', 'shout', $s, -1, $count), $count);
+    show('limit', preg_replace_callback('/[<>&]/', 'shout', $s, 0), preg_replace_callback('/t/', 'shout', $s, 1));
+    show('flags', preg_replace_callback('/[<>&]/', 'shout', $s, -1, $count, PREG_OFFSET_CAPTURE));
+    show('subject kinds', preg_replace_callback('/x/', 'shout', 12), preg_replace_callback('/x/', 'shout', ['a', 'k' => 'b']), preg_replace_callback('/x/', 'shout', new Shouter instanceof Stringable ? 'n' : 'y'));
+    show('pattern array', preg_replace_callback(['/x/', '/y/'], 'shout', $s));
+    $rs = &$s; $rp = '/[<>&]/'; $ref = &$rp;
+    show('references', preg_replace_callback($rp, 'shout', $rs));
+    unset($rs, $ref);
+    show('bad pattern', @preg_replace_callback('/(/', 'shout', $s), preg_last_error_msg());
+    show('bad utf-8', preg_replace_callback('/x/u', 'shout', "\xff"), preg_last_error_msg(), preg_replace_callback('/x/u', 'shout', 'é'), preg_last_error_msg());
+    show('empty match is a match', preg_replace_callback('/^/', fn ($m) => '>', $s), preg_replace_callback('/$/', 'shout', ''));
+    // The subject comes back as it is, and the closure is released.
+    $weak = WeakReference::create($closure);
+    unset($closure, $all);
+    show('closure released', $weak->get() === null);
+    $made = 0;
+    $out = preg_replace_callback('/[<>&]/', (function () use (&$made) { $made++; return fn ($m) => ''; })(), $s);
+    show('operands are evaluated', $out, $made);
+    // Long enough for the JIT: mostly without a match.
+    $n = 0; $acc = '';
+    for ($i = 0; $i < 3000; $i++) {
+        $t = $i % 250 ? "item $i" : "<item $i>";
+        $r = preg_replace_callback('/[<>&]/', fn ($m) => '#', $t);
+        $n += strlen($r);
+        if ($r !== $t) { $acc .= $r . ','; }
+    }
+    show('callback loop', $n, $acc);
+}
 function long_loops(): void {
     // Long enough for the JIT.
     $hits = 0; $last = null; $out = '';
@@ -327,5 +388,6 @@ replaces();
 with_flags();
 with_offsets();
 replace_args();
+callbacks_without_a_match();
 long_loops();
 echo "done\n";

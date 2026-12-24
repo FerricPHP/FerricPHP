@@ -598,6 +598,34 @@ pub(crate) fn replace_in_place(
         .flatten()
 }
 
+/// [`php_vm::ext::PregNoMatchFn`]: whether `subject` has no match of the
+/// cached `pattern`, with `preg_last_error()` set as
+/// `preg_replace_callback()` leaves it then (`php_pcre_replace_func_impl()`
+/// goes to `not_matched:` at once and gives the subject back). `false`
+/// with nothing done for a match (the framed call finds it again), an
+/// error PCRE2 reports, a pattern not cached and settings to read again.
+pub(crate) fn no_match_in_place(pattern: &ZStr, subject: &ZStr) -> bool {
+    if state::config_stale() || !state::ctype_is_c() {
+        return false;
+    }
+    let utf_known = state::known_valid_utf8(subject);
+    state::try_with_mut(|p| {
+        let Some(re) = p.cached_ref(pattern.as_bytes(), pattern.hash_value()) else {
+            return false;
+        };
+        let cfg = p.config().with_known_valid_utf8(utf_known);
+        // With `capture`, so that a match is only reported: without it an
+        // empty one is looked at again, as `preg_match()` does.
+        let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), true, |_| ());
+        if !found.is_some_and(|f| f.result == Ok(0) && f.last_error == PregError::NoError) {
+            return false;
+        }
+        p.set_last_error(PregError::NoError);
+        true
+    })
+    .unwrap_or(false)
+}
+
 /// `preg_split($pattern, $subject [, $limit [, $flags]])` for a pattern
 /// already compiled, without `Args` or a call frame (see
 /// [`replace_in_place`] for when this declines).

@@ -17333,6 +17333,7 @@ pub(crate) unsafe fn zend_icall_resolve(
     let h: crate::func::ZendIcallFn = match b.name.as_bytes() {
         b"preg_match" => zend_icall_preg_match,
         b"preg_match_all" => zend_icall_preg_match_all,
+        b"preg_replace_callback" => zend_icall_preg_replace_callback,
         b"array_keys" => zend_icall_array_keys,
         b"array_values" => zend_icall_array_values,
         b"array_merge" => zend_icall_array_merge,
@@ -19019,6 +19020,35 @@ unsafe fn zend_icall_array_merge(
                 let slice = std::slice::from_raw_parts(refs.as_ptr().cast::<&Value>(), n);
                 if let Some(res) = crate::direct::arrays::array_merge(vm, slice) {
                     Vm::free_icall_slots(slots, n);
+                    return icall_done(vm, res, ret);
+                }
+            }
+        }
+        icall_direct(vm, b, slots, n, ret)
+    }
+}
+
+/// `preg_replace_callback($pattern, $callback, $subject)` of two strings
+/// and a callback that needs no check ([`Vm::plainly_callable`]): when the
+/// subject has no match, it is the answer, and nothing is set up for the
+/// callback. That is most calls: escaping and normalising functions run
+/// it over text with nothing to replace. A match, and every other shape,
+/// is the framed call's.
+unsafe fn zend_icall_preg_replace_callback(
+    vm: &mut Vm,
+    b: &std::rc::Rc<crate::func::Builtin>,
+    slots: *mut Value,
+    n: usize,
+    ret: *mut Value,
+) -> IcallRet {
+    // SAFETY: forwarded contract.
+    unsafe {
+        if n == 3 {
+            let (v0, v1, v2) = (&*slots, &*slots.add(1), &*slots.add(2));
+            if let (Some(pat), Some(subj)) = (v0.as_str(), v2.as_str()) {
+                if vm.plainly_callable(v1) && crate::ext::preg_no_match(pat, subj) {
+                    let res = Value::Str(subj.clone());
+                    Vm::free_icall_slots(slots, 3);
                     return icall_done(vm, res, ret);
                 }
             }

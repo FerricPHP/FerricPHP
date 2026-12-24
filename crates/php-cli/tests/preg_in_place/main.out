@@ -198,5 +198,47 @@ long subject: 8000 "f0b0cef902590cb356a25d5ef9c47e6e"
 bad pattern: null "Internal error" 
 bad utf-8: null "Malformed UTF-8 characters, possibly incorrectly encoded" "x" "No error" 
 replace loop: "v2999" 13890 
+no match, function name: "plain text" true 1 0 
+[called with t][called with t]match, function name: "plain TexT" 
+no match, other case: "plain text" true 1 0 
+[called with t][called with t]match, other case: "plain TexT" 
+no match, leading backslash: "plain text" true 1 0 
+[called with t][called with t]match, leading backslash: "plain TexT" 
+no match, builtin: "plain text" true 1 0 
+no match, closure: "plain text" true 1 0 
+[closure called][closure called]match, closure: "plain !ex!" 
+no match, first-class callable: "plain text" true 1 0 
+[called with t][called with t]match, first-class callable: "plain TexT" 
+no match, first-class method: "plain text" true 1 0 
+match, first-class method: "plain <t>ex<t>" 
+no match, arrow function: "plain text" true 1 0 
+match, arrow function: "plain ?ex?" 
+no match, static method string: "plain text" true 1 0 
+match, static method string: "plain <t>ex<t>" 
+no match, static method pair: "plain text" true 1 0 
+match, static method pair: "plain <t>ex<t>" 
+no match, object method: "plain text" true 1 0 
+match, object method: "plain {t}ex{t}" 
+no match, invokable: "plain text" true 1 0 
+match, invokable: "plain (t)ex(t)" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function \"no_such_function\" not found or invalid function name" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class Shouter does not have a method \"nope\"" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class Shouter does not have a method \"nope\"" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, no array or string given" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, no array or string given" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, class \"shout\" not found" 
+not a callback: "TypeError" "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function \"\" not found or invalid function name" 
+count: "plain text" 0 
+[called with t]limit: "plain text" "plain Text" 
+flags: "plain text" 
+subject kinds: "12" {"0":"a","k":"b"} "y" 
+[called with x]pattern array: "plain teXt" 
+references: "plain text" 
+bad pattern: null "Internal error" 
+bad utf-8: null "Malformed UTF-8 characters, possibly incorrectly encoded" "\u00e9" "No error" 
+[called with ]empty match is a match: ">plain text" "" 
+closure released: true 
+operands are evaluated: "plain text" 1 
+callback loop: 25914 "#item 0#,#item 250#,#item 500#,#item 750#,#item 1000#,#item 1250#,#item 1500#,#item 1750#,#item 2000#,#item 2250#,#item 2500#,#item 2750#," 
 loop: 2571 ["item-2999","item","2999"] ["item-2999","item","2999"] "nothing,item-###,item-####,item-####,item-####,item-####," 
 done

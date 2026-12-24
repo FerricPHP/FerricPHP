@@ -515,11 +515,37 @@ pub type PregReplaceInPlaceFn = fn(&ZStr, &ZStr, &ZStr, i64) -> Option<Value>;
 /// frame (see [`PregReplaceInPlaceFn`]).
 pub type PregSplitInPlaceFn = fn(&ZStr, &ZStr, i64, i64) -> Option<Value>;
 
+/// What `preg_replace_callback($pattern, $callback, $subject)` asks before
+/// anything is set up for the callback, installed by the PCRE extension:
+/// whether the subject has no match of the pattern, which makes the
+/// subject itself the call's answer. `true` only for a pattern compiled
+/// and cached for the current settings for which PCRE2 reports no match
+/// and no error; `preg_last_error()` is `PREG_NO_ERROR` then, as after the
+/// call. `false` (nothing done) leaves all of it to the framed call.
+pub type PregNoMatchFn = fn(&ZStr, &ZStr) -> bool;
+
 thread_local! {
+    static PREG_NO_MATCH_HOOK: std::cell::Cell<Option<PregNoMatchFn>> =
+        const { std::cell::Cell::new(None) };
     static PREG_REPLACE_HOOK: std::cell::Cell<Option<PregReplaceInPlaceFn>> =
         const { std::cell::Cell::new(None) };
     static PREG_SPLIT_HOOK: std::cell::Cell<Option<PregSplitInPlaceFn>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Installs the PCRE extension's [`PregNoMatchFn`].
+pub fn set_preg_no_match_hook(f: PregNoMatchFn) {
+    PREG_NO_MATCH_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`PregNoMatchFn`]'s answer; `false` without one.
+#[inline]
+pub(crate) fn preg_no_match(pattern: &ZStr, subject: &ZStr) -> bool {
+    PREG_NO_MATCH_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .is_some_and(|f| f(pattern, subject))
 }
 
 /// Installs the PCRE extension's [`PregReplaceInPlaceFn`].
