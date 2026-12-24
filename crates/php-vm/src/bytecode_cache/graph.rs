@@ -277,6 +277,7 @@ impl<'w> Encoder<'w> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: _,
         } = oa;
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
@@ -906,6 +907,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             fn_flags,
             strict_types,
             returns_ref,
+            code_scope: Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
         };
         Ok((Box::new(oa), statics))
     }

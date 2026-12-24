@@ -91,6 +91,7 @@ mod php_cli_tests {
     mod include_in_function;
     mod include_replaced_file_wrapper;
     mod include_reuse_memory;
+    mod include_scope_cache;
     mod ini_options;
     mod internal_callbacks;
     mod intl_timezone_param_type;
@@ -132,6 +133,7 @@ mod php_cli_tests {
     mod short_circuit_conditions;
     mod short_merges;
     mod single_file_app;
+    mod sites_between_requests;
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;

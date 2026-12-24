@@ -15168,6 +15168,7 @@ mod tests {
             return_type: None,
             strict_types: false,
             returns_ref: false,
+            code_scope: std::cell::Cell::new(crate::zend_execute::CODE_SCOPE_OPEN),
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,

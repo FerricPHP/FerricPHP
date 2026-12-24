@@ -111,7 +111,15 @@ pub struct OpArray {
     /// `ZEND_ACC_RETURN_REFERENCE`: the function returns by reference (a
     /// generator's refers to its yields).
     pub returns_ref: bool,
+    /// A file's code: the class scope the cache was filled in this request
+    /// (its first includer's; 0 for none), [`CODE_SCOPE_OPEN`] before its
+    /// first run. A run from another scope has a cache of its own
+    /// ([`code_run_time_cache`]).
+    pub code_scope: std::cell::Cell<usize>,
 }
+
+/// [`OpArray::code_scope`] of a cache no code has run on in this request.
+pub const CODE_SCOPE_OPEN: usize = usize::MAX;
 
 /// `zend_add_trait_method`'s copy of trait method `base` for the class
 /// `scope_lc` names, whose function `owner` is: the same ops (copied), the
@@ -159,6 +167,7 @@ pub(crate) fn trait_method_op_array(
         fn_flags: base.fn_flags,
         strict_types: base.strict_types,
         returns_ref: base.returns_ref,
+        code_scope: std::cell::Cell::new(CODE_SCOPE_OPEN),
     })
 }
 
@@ -30821,6 +30830,7 @@ fn build_op_array_with_decls(
         fn_flags: 0,
         strict_types: c.strict_types,
         returns_ref: c.returns_ref,
+        code_scope: std::cell::Cell::new(CODE_SCOPE_OPEN),
         cache: (0..c.cache_size / 8)
             .map(|_| std::cell::Cell::new(0))
             .collect(),
@@ -31698,8 +31708,7 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         main_attach(vm, ex);
         (*ex).opline = oa.block.ops().as_ptr().cast();
         (*ex).return_value = &raw mut ret;
-        fresh_run_time_cache(oa);
-        (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
+        let _cache = code_run_time_cache(vm, oa, ex);
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
         vm.zend_main = ex;
         // `zend_execute`: `ZEND_OBSERVER_FCALL_BEGIN(execute_data)`.
@@ -31821,8 +31830,7 @@ unsafe fn run_code_in_table_of(
         }
         (*ex).opline = oa.block.ops().as_ptr().cast();
         (*ex).return_value = &raw mut ret;
-        fresh_run_time_cache(oa);
-        (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
+        let _cache = code_run_time_cache(vm, oa, ex);
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
         if vm.observer.enabled {
             let cur = std::mem::replace(&mut vm.current_execute_data, ex);
@@ -31875,6 +31883,7 @@ mod tests {
             return_type: None,
             strict_types: false,
             returns_ref: false,
+            code_scope: std::cell::Cell::new(CODE_SCOPE_OPEN),
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,
@@ -31981,6 +31990,7 @@ mod tests {
             return_type: None,
             strict_types: false,
             returns_ref: false,
+            code_scope: std::cell::Cell::new(CODE_SCOPE_OPEN),
             return_mask: 0,
             closure_data: ptr::null(),
             scope_ptr: std::cell::Cell::new(0),
@@ -34852,7 +34862,60 @@ fn reset_run_time_cache(oa: &OpArray, e: usize) {
         c.set(0);
     }
     oa.scope_ptr.set(0);
+    oa.code_scope.set(CODE_SCOPE_OPEN);
     oa.cache_epoch.set(e);
+}
+
+/// The run-time cache of one run of a file's code in another class scope
+/// than the one its op array's cache was filled in: this run's alone,
+/// released with it.
+struct CodeCache(Option<Box<[std::cell::Cell<u64>]>>);
+
+impl Drop for CodeCache {
+    fn drop(&mut self) {
+        if self.0.as_ref().is_some_and(|c| !c.is_empty()) {
+            note_run_time_cache_freed();
+        }
+    }
+}
+
+/// `i_init_code_execute_data`'s run-time cache of the frame `ex` of the
+/// file's code `oa`. C gives every run of a file's code an empty cache: the
+/// code has its includer's scope (`new_op_array->scope =
+/// EX(func)->op_array.scope`), and what a slot holds is what that scope may
+/// see. Here the op array's cache serves the runs of one scope, the first
+/// that runs it in a request, and a run from another scope starts with an
+/// empty cache of its own, kept by the caller until the frame is gone.
+///
+/// # Safety
+/// `ex` is the new frame of `oa`, its `prev_execute_data` set.
+unsafe fn code_run_time_cache(vm: &Vm, oa: &OpArray, ex: *mut ExecuteData) -> CodeCache {
+    fresh_run_time_cache(oa);
+    // SAFETY: the caller's; the frames before `ex` are live.
+    unsafe {
+        let scope = frame_scope_ptr(vm, (*ex).prev_execute_data).map_or(0, |p| p as usize);
+        let filled_in = oa.code_scope.get();
+        let own = if filled_in == scope {
+            None
+        } else if filled_in == CODE_SCOPE_OPEN {
+            oa.code_scope.set(scope);
+            None
+        } else {
+            Some(
+                oa.cache
+                    .iter()
+                    .map(|_| std::cell::Cell::new(0))
+                    .collect::<Box<[_]>>(),
+            )
+        };
+        (*ex).run_time_cache = own
+            .as_deref()
+            .unwrap_or(&oa.cache)
+            .as_ptr()
+            .cast_mut()
+            .cast();
+        CodeCache(own)
+    }
 }
 
 #[inline(always)]
