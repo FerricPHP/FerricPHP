@@ -8024,15 +8024,20 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         // the full way.
         // Whether the shared cache was asked and had nothing: then
         // `method_call`'s own probe of it is skipped.
+        // A name that is not a literal (`$o->$name()`) has no site cache,
+        // here as in php-src, which resolves it at every call: the shared
+        // cache answers it the same way (the writes below then go to the
+        // two words nothing reads).
         let mut probed_miss = false;
-        if literal {
+        {
             let cls = crate::object::class_of(&o);
             if cls.hooks.as_ref().is_none_or(|h| h.get_method.is_none())
                 && !name.eq_ignore_ascii_case(b"__invoke")
             {
                 let scope = vm.scope_ptr();
                 let entry = vm.call_bufs.methods.get_ref(cls, scope, name);
-                probed_miss = entry.is_none();
+                // (`method_call_on` takes the literal's lower-case name.)
+                probed_miss = literal && entry.is_none();
                 let hit = entry.and_then(|m| {
                     let crate::func::Func::User(u) = &m.func else {
                         return None;
@@ -9032,6 +9037,78 @@ unsafe fn push_magic_call_frame(
     }
 }
 
+/// A `__callStatic` trampoline's frame on C's ops, as
+/// [`push_magic_call_frame`]'s for `__call`: the called name and the
+/// [`MagicCallRec`], the sent arguments staged in its slots, `EX(This)` the
+/// called scope. `false` (nothing pushed; the prepared trampoline stands)
+/// when the call is not one this frame can carry: not a magic trampoline,
+/// one on an object (`__call` reached through `Cls::name()`) or through a
+/// closure, the magic method not on C's ops, not static, nodiscard or
+/// deprecated, taking fewer than its two, the old frames' protocol, or
+/// observers.
+#[inline(never)]
+unsafe fn push_static_magic_call_frame(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    pending: &crate::vm::PendingCall,
+    cls: &std::rc::Rc<crate::class::Class>,
+    argc: u32,
+) -> bool {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // (One pointer test for the calls without a cold part.)
+    if pending.extra.is_none()
+        || pending.this.is_some()
+        || pending.closure.is_some()
+        || pending.is_magic_closure()
+        || pending.invoked().is_some()
+        || !pending.is_magic_trampoline()
+    {
+        return false;
+    }
+    let crate::func::Func::User(u) = &pending.func else {
+        return false;
+    };
+    let Some(oa) = u.zend_op_array() else {
+        return false;
+    };
+    if u.flags & crate::func::flags::STATIC == 0
+        || u.flags & (crate::func::flags::NODISCARD | crate::func::flags::DEPRECATED) != 0
+        || oa.num_args < 2
+        || vm.called_from_old_code()
+        || vm.has_observers()
+    {
+        return false;
+    }
+    let Some(name) = pending.magic_name() else {
+        return false;
+    };
+    let called = pending.called.as_ref().unwrap_or(cls);
+    // SAFETY: the caller's frame; the magic method's op array lives as long
+    // as its class.
+    unsafe {
+        // `zend_vm_calc_used_stack` of the two the trampoline packs, even
+        // when fewer arguments were sent.
+        let argc_eff = argc.max(2);
+        let room = (argc_eff as usize)
+            .saturating_add(oa.t as usize)
+            .saturating_add(oa.last_var as usize)
+            .saturating_sub(oa.num_args.min(argc_eff) as usize);
+        let mut rec = take_magic_rec(vm);
+        rec.name = name.clone();
+        rec.magic_oa = std::ptr::from_ref::<OpArray>(oa);
+        let frame = (*vm.vm_stack).push_call_frame(
+            CALL_FRAME_SLOT + room.min(usize::MAX >> 4),
+            call_info::NESTED,
+            Box::into_raw(rec).cast(),
+            argc,
+            called_scope_word(called),
+        );
+        (*frame).prev_execute_data = (*ex).call;
+        (*ex).call = frame;
+    }
+    true
+}
+
 /// The trampoline frame itself, given the resolved magic method's op array
 /// and the called name: a [`MagicCallRec`] from the pool carrying them, the
 /// sent arguments staged in its slots, `EX(This)` the receiver held.
@@ -9616,7 +9693,12 @@ unsafe fn zend_closure_from_frame(
                 let this = frame_this(call).cloned();
                 PendingCall {
                     scope: frame_scope(vm, call),
-                    called: this.as_ref().map(|o| crate::object::class_of(o).clone()),
+                    // (A `__callStatic` trampoline's frame holds the
+                    // called scope, not an object.)
+                    called: match &this {
+                        Some(o) => Some(crate::object::class_of(o).clone()),
+                        None => frame_called_ce(call),
+                    },
                     this,
                     extra: crate::vm::PendingCallExtra::magic(rec.name.clone()),
                     ..PendingCall::new(func)
@@ -10294,6 +10376,34 @@ unsafe fn ref_args_bit(call: *mut ExecuteData, arg_num: u32) -> Option<bool> {
         let func = (*call).func;
         let n = arg_num.wrapping_sub(1);
         (*func <= ZEND_USER_FUNCTION && n < 64).then(|| *func.add(8).cast::<u64>() >> n & 1 != 0)
+    }
+}
+
+/// Whether arguments `arg_num` to `arg_num + n - 1` of the pending call
+/// all go by value: [`ref_args_bit`] `Some(false)` for each, in one test of
+/// the mask (so a function on C's ops or an internal one, and arguments
+/// within its mask).
+///
+/// # Safety
+/// `call` is a pending call frame.
+#[inline(always)]
+#[allow(clippy::cast_ptr_alignment)] // `EX(call)->func` records
+unsafe fn args_sent_by_value(call: *mut ExecuteData, arg_num: u32, n: u32) -> bool {
+    // SAFETY: the caller's; the frame's `func` record, as `ref_args_bit`.
+    unsafe {
+        let func = (*call).func;
+        let first = arg_num.wrapping_sub(1);
+        let Some(end) = first.checked_add(n) else {
+            return false;
+        };
+        if *func > ZEND_USER_FUNCTION || end > 64 {
+            return false;
+        }
+        if n == 0 {
+            return true;
+        }
+        let mask = (u64::MAX >> (64 - n)) << first;
+        *func.add(8).cast::<u64>() & mask == 0
     }
 }
 
@@ -13912,6 +14022,12 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
             );
         let mut pending = vm.static_method_call(&cls, &mname, forward)?;
         vm.static_trait_method_deprecation(&cls, &mname, &pending)?;
+        // `Cls::undefined()` that `__callStatic` answers: the trampoline's
+        // frame on C's ops, as `__call`'s (`ZEND_CALL_TRAMPOLINE` at the
+        // call's `ZEND_DO_FCALL`).
+        if push_static_magic_call_frame(vm, ex, &pending, &cls, argc) {
+            return next(opline);
+        }
         if let crate::func::Func::User(u) = &pending.func {
             if let Some(oa) = u.zend_op_array() {
                 // A method that is not static, called with the caller's
@@ -20984,6 +21100,24 @@ unsafe fn zend_do_magic_call_handler<const OBS: bool>(
     // SAFETY: the caller's; the frame's record and argument slots.
     unsafe {
         let call = (*ex).call;
+        // `ZEND_DO_FCALL` enters the trampoline's frame, and the interrupt
+        // check comes before its `ZEND_CALL_TRAMPOLINE`: a `memory_limit`
+        // violation left by the arguments is the fatal error with the call
+        // still as written on top of the trace (`C::test(1, 2)`, not the
+        // magic method). The frame is the pending call again afterwards,
+        // for the unwinding.
+        if php_runtime::hint::unexpected(php_memlimit::is_pending()) {
+            (*ex).opline = opline.cast();
+            let pending = (*call).prev_execute_data;
+            (*ex).call = pending;
+            (*call).prev_execute_data = ex;
+            vm.current_execute_data = call;
+            let r = vm.raise_pending_oom();
+            vm.current_execute_data = ex;
+            (*call).prev_execute_data = pending;
+            (*ex).call = call;
+            r?;
+        }
         // The record's name and the magic method's op array, moved out; the
         // record itself goes back to the pool for the next magic call.
         let mut rec_box: Box<MagicCallRec> =
@@ -33824,6 +33958,32 @@ unsafe fn zend_send_unpack_handler(
                 zval_ptr_dtor_nogc(ptr::replace(p, Value::UNDEF));
             }
         };
+        // A list for parameters that all take a value (of a function on
+        // C's ops or an internal one): its elements copied to the frame's
+        // next slots in order (`ZVAL_COPY_DEREF`), which is what the loop
+        // below comes to when no key is a name and no parameter takes a
+        // reference.
+        if let php_runtime::Kind::Array(a) = args.kind() {
+            if let Ok(n) = u32::try_from(a.len()) {
+                if a.is_packed() && args_sent_by_value((*ex).call, arg_num, n) {
+                    let call = (*vm.vm_stack).extend_call_frame((*ex).call, arg_num - 1, n);
+                    (*ex).call = call;
+                    let mut top = ExecuteData::var_num(call, arg_num as usize - 1);
+                    let mut sent = 0;
+                    for pos in 0..a.used() {
+                        if let Some((v, _)) = a.entry_at(pos) {
+                            ptr::write(top, v.deref());
+                            top = top.add(1);
+                            sent += 1;
+                        }
+                    }
+                    (*call).set_num_args(arg_num - 1 + sent);
+                    drop(args);
+                    free_op1(p);
+                    return next(opline);
+                }
+            }
+        }
         let r: VmResult<()> = match args.kind() {
             php_runtime::Kind::Array(a) => {
                 let a = a.clone();

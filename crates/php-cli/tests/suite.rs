@@ -39,6 +39,7 @@ mod php_cli_tests {
     mod builtin_named_skips;
     mod builtin_new;
     mod call_plans;
+    mod call_shapes;
     mod casts_and_static_calls;
     mod cgi_requests;
     mod cgi_script_dir_and_preload;
