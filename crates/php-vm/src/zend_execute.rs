@@ -12950,9 +12950,9 @@ unsafe fn zend_bind_lexical_handler(
 ) -> Body {
     // SAFETY: the op's operands.
     unsafe {
-        let Some(closure) = (*ex_var(ex, (*opline).op1)).as_object().cloned() else {
+        if (*ex_var(ex, (*opline).op1)).as_object().is_none() {
             return next(opline);
-        };
+        }
         let mode = (*opline).extended_value;
         let idx = (mode >> 3) as usize;
         let var = ex_var(ex, (*opline).op2);
@@ -12976,7 +12976,11 @@ unsafe fn zend_bind_lexical_handler(
                 (*var).deref()
             }
         };
-        Vm::zend_closure_bind_var(&closure, idx, v);
+        // (Read once the warning's handler has run: the temporary holds the
+        // closure throughout, so no handle of its own is taken.)
+        if let Some(closure) = (*ex_var(ex, (*opline).op1)).as_object() {
+            Vm::zend_closure_bind_var(closure, idx, v);
+        }
         next(opline)
     }
 }
@@ -25819,6 +25823,44 @@ impl<const T2: u8> OpBody for BindStatic<T2> {
         unsafe { zend_bind_static_handler::<T2>(vm, ex, opline) }
     }
 }
+/// `ZEND_BIND_STATIC` without a computed value where it binds a closure's
+/// `use`d variable, which every call of such a closure runs once per
+/// variable: the value the closure was bound, found at its position (the
+/// variables are bound in the order they are declared; one an arrow
+/// function found undefined is left out and moves the later ones, which
+/// the general handler finds by their compiled variable). Anything else
+/// is the general handler's.
+struct BindStaticBound;
+impl OpBody for BindStaticBound {
+    #[inline(always)]
+    // (`func` is declared a byte pointer and holds an aligned `OpArray`.)
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe fn body(_vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the frame's op array, whose closure state lives as long
+        // as the call (the frame holds the closure) and is only read; the
+        // op's compiled variable.
+        unsafe {
+            let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+            let mode = (*opline).extended_value;
+            if !oa.closure_data.is_null() && mode & (BIND_IMPLICIT | BIND_EXPLICIT) != 0 {
+                let d = &*oa.closure_data;
+                if let crate::func::Func::User(u) = &d.func {
+                    let idx = static_var_index(mode);
+                    if let (Some(use_), Some((cv, v))) = (u.uses.get(idx), d.vars.get(idx)) {
+                        let var = ex_var(ex, (*opline).op1);
+                        // (A value to release first is the general
+                        // handler's: its destructor may run.)
+                        if *cv == use_.cv && !(*var).is_refcounted() {
+                            ptr::write(var, v.clone());
+                            return next(opline);
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<BindStatic<IS_UNUSED>> as Handler))
+        }
+    }
+}
 struct BindInitStaticOrJmp;
 impl OpBody for BindInitStaticOrJmp {
     #[inline(always)]
@@ -27861,7 +27903,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::BIND_STATIC if opline.op1_type == IS_CV => match opline.op2_type {
-            IS_UNUSED => Some(hc!(BindStatic<IS_UNUSED>)),
+            IS_UNUSED => Some(h!(BindStaticBound)),
             IS_CONST => Some(hc!(BindStatic<IS_CONST>)),
             IS_TMP_VAR => Some(hc!(BindStatic<IS_TMP_VAR>)),
             IS_VAR => Some(hc!(BindStatic<IS_VAR>)),

@@ -902,3 +902,22 @@ fn quick_roots_leave_what_the_full_paths_leave() {
     assert!(quick.0.lines().count() > 10, "{}", quick.0);
     assert_eq!(quick, full);
 }
+
+/// The index from handles to slots grows well past the handle asked for:
+/// the roots of the objects made next (rising handles) find their entry
+/// without growing it again.
+#[test]
+fn the_handle_index_grows_past_the_handle_asked_for() {
+    let mut b = super::RootBuffer::default();
+    b.set_index(5, 0);
+    assert_eq!(b.by_handle.len(), super::RootBuffer::INDEX_MIN);
+    b.set_index(5000, 7);
+    assert_eq!(b.by_handle.len(), 5001);
+    b.set_index(5001, 8);
+    assert_eq!(b.by_handle.len(), 10002);
+    assert_eq!(
+        (b.by_handle[5], b.by_handle[5000], b.by_handle[5001]),
+        (1, 8, 9)
+    );
+    assert_eq!(b.by_handle.iter().filter(|&&e| e != 0).count(), 3);
+}

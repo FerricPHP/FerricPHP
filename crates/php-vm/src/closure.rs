@@ -552,7 +552,13 @@ impl Vm {
             this,
             scope,
             called,
-            vars: Vec::new(),
+            // (Room for every variable `ZEND_BIND_LEXICAL` binds next; a
+            // closure that uses none asks for nothing.)
+            vars: if f.uses.is_empty() {
+                Vec::new()
+            } else {
+                Vec::with_capacity(f.uses.len())
+            },
             fake: false,
             magic_name: None,
             partial_inner: None,
