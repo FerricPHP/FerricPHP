@@ -174,8 +174,9 @@ pub struct CompiledUnit {
     /// compiled when it was cached (`Vm::compile_zend_ops_for_cache`), or
     /// it has none, never ones compiled later from a source read again.
     pub(crate) in_script_cache: std::cell::Cell<bool>,
-    /// The codes [`CompiledUnit::clear_runtime_caches`] visits, collected on
-    /// its first call (see [`crate::include::ClearList`]).
+    /// What [`CompiledUnit::clear_runtime_caches`] keeps: the request that
+    /// last saw the unit and the functions it visits, collected on its
+    /// first call (see [`crate::include::ClearList`]).
     pub(crate) clear_list: std::cell::RefCell<crate::include::ClearList>,
 }
 
