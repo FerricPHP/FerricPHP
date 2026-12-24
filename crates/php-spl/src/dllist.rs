@@ -326,6 +326,32 @@ pub(crate) fn quick_peek(st: &SplObject, tail: bool) -> Option<Value> {
     .flatten()
 }
 
+/// `push()` (`tail`) or `unshift()` of a value that is no reference, as
+/// [`list_method`] does it; `None`: nothing was done.
+pub(crate) fn quick_add(st: &SplObject, tail: bool, value: &Value) -> Option<Value> {
+    if value.is_reference() {
+        return None;
+    }
+    st.dllist(|d| {
+        if tail {
+            d.list.push(value.clone());
+        } else {
+            d.list.unshift(value.clone());
+        }
+    })
+    .ok()?;
+    Some(Value::Null)
+}
+
+/// `pop()` (`tail`) or `shift()` of a list that has an element, as
+/// [`list_method`] does it; `None` for an empty one (its exception is
+/// the handler's).
+pub(crate) fn quick_take(st: &SplObject, tail: bool) -> Option<Value> {
+    st.dllist(|d| if tail { d.list.pop() } else { d.list.shift() })
+        .ok()
+        .flatten()
+}
+
 /// `count()`, as [`list_method`] answers it.
 pub(crate) fn quick_count(st: &SplObject) -> Option<Value> {
     st.dllist(|d| Value::Int(to_long(d.list.count))).ok()

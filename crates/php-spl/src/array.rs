@@ -400,15 +400,94 @@ pub(crate) fn quick_element(a: &ArrayObject, offset: &Value) -> Option<Value> {
     let Kind::Array(array) = a.array.kind() else {
         return None;
     };
-    let key = match offset.kind() {
-        Kind::Int(n) => ArrayKey::Int(*n),
-        Kind::Str(s) => match handle_numeric_str(s.as_bytes()) {
+    let key = quick_key(offset)?;
+    array.get(&key).filter(|v| !v.is_reference()).cloned()
+}
+
+/// The key of an offset the state-only paths take: an integer, or a
+/// string (`"12"` being the integer 12). Every other type of offset has a
+/// diagnostic, a conversion or an error of its own
+/// ([`hash_key_going_on`]).
+#[inline]
+fn quick_key(offset: &Value) -> Option<ArrayKey> {
+    match offset.kind() {
+        Kind::Int(n) => Some(ArrayKey::Int(*n)),
+        Kind::Str(s) => Some(match handle_numeric_str(s.as_bytes()) {
             Some(n) => ArrayKey::Int(n),
             None => ArrayKey::Str(s.clone()),
-        },
-        _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// `$ao[$k] = $v` done on the state alone, as [`write_dimension_ex`] does
+/// it for an integer or string key of the object's own array, outside a
+/// sort, when the value is no reference. `old` gets what the element
+/// held, for the caller to drop once the state is released. `false`:
+/// nothing was done, the handler has to.
+pub(crate) fn quick_store(
+    a: &mut ArrayObject,
+    offset: &Value,
+    value: &Value,
+    old: &mut Option<Value>,
+) -> bool {
+    if a.flags & IS_SELF != 0 || a.apply_count > 0 || value.is_reference() {
+        return false;
+    }
+    if !matches!(a.array.kind(), Kind::Array(_)) {
+        return false;
+    }
+    let (Some(key), Some(ht)) = (quick_key(offset), a.array.as_array_mut()) else {
+        return false;
     };
-    array.get(&key).filter(|v| !v.is_reference()).cloned()
+    if let Some(slot) = ht.get_mut(&key) {
+        *old = Some(slot.replace(value.clone()));
+        return true;
+    }
+    match key.kind() {
+        KeyRef::Str(s) => {
+            ht.insert_str_raw(s.clone(), value.clone());
+        }
+        KeyRef::Int(_) => {
+            ht.insert(key.clone(), value.clone());
+        }
+    }
+    true
+}
+
+/// `$ao[] = $v` done on the state alone, under [`quick_store`]'s
+/// conditions; `None` (nothing done) also when the next index is taken.
+pub(crate) fn quick_append(a: &mut ArrayObject, value: &Value) -> Option<()> {
+    if a.flags & IS_SELF != 0 || a.apply_count > 0 || value.is_reference() {
+        return None;
+    }
+    if !matches!(a.array.kind(), Kind::Array(_)) {
+        return None;
+    }
+    a.array.as_array_mut()?.push(value.clone()).ok()
+}
+
+/// `isset($ao[$k])`, `!empty($ao[$k])` or `offsetExists($k)` answered
+/// from the state alone, as [`has_dimension_ex`] answers for an integer
+/// or string key of the object's own array; `None` where the answer
+/// takes more (a reference, a value whose truth needs the host).
+pub(crate) fn quick_has(a: &ArrayObject, offset: &Value, what: crate::QuickHas) -> Option<bool> {
+    if a.flags & IS_SELF != 0 {
+        return None;
+    }
+    let Kind::Array(array) = a.array.kind() else {
+        return None;
+    };
+    let key = quick_key(offset)?;
+    let Some(v) = array.get(&key) else {
+        return Some(false);
+    };
+    match what {
+        crate::QuickHas::Exists => Some(true),
+        crate::QuickHas::Isset if v.is_reference() => None,
+        crate::QuickHas::Isset => Some(!v.is_null()),
+        crate::QuickHas::NotEmpty => crate::plain_truth(v),
+    }
 }
 
 /// `spl_array_read_dimension_ex`.
@@ -476,25 +555,21 @@ fn write_dimension_ex(
     let (tgt, is_obj) = target(host, this, st)?;
     let offset = offset.map(Value::deref);
     let Some(offset) = offset.filter(|o| !o.is_null()) else {
-        let pushed = with_ht(host, &tgt, |ht| ht.push(value).is_ok())?;
-        if !pushed {
-            return Err(error(
-                "Cannot add element to the array as the next element is already occupied",
-            ));
-        }
+        // `zend_hash_next_index_insert()`, its result not looked at: with
+        // the next index taken nothing is added and nothing is reported.
+        with_ht(host, &tgt, |ht| {
+            let _ = ht.push(value);
+        })?;
         return Ok(());
     };
     let mut thrown = Ok(());
     let Some(key) = hash_key_going_on(host, &offset, is_obj, &mut thrown) else {
         return Err(illegal_offset(this, &offset, DimKind::Write));
     };
+    // `zend_hash_update_ind()` / `zend_hash_index_update()`: the element
+    // is replaced, also one that is a reference (the store does not go
+    // through it; whatever else shares the reference keeps its value).
     let garbage = with_ht(host, &tgt, |ht| match ht.get_mut(&key) {
-        Some(slot) if slot.is_reference() => {
-            let Kind::Reference(r) = slot.kind() else {
-                unreachable!("a reference")
-            };
-            Some(r.replace(value))
-        }
         Some(slot) => Some(slot.replace(value)),
         None => {
             match key.kind() {
@@ -732,6 +807,32 @@ pub(crate) fn quick_at<R>(st: &SplObject, f: impl FnOnce(&HashTable, u32) -> R) 
         let ht = a.array.as_array()?;
         let pos = ht.iterator_pos_here(id)?;
         Some(f(ht, ht.valid_pos(pos)))
+    })
+    .ok()
+    .flatten()
+}
+
+/// `next()` (or `rewind()`) of an `ArrayIterator` without a host, where
+/// [`next`] would only move the position ([`quick_at`]'s conditions);
+/// `None` otherwise, nothing done.
+pub(crate) fn quick_step(st: &SplObject, rewind: bool) -> Option<Value> {
+    st.array(|a| {
+        if a.flags & IS_SELF != 0 {
+            return None;
+        }
+        let id = a.ht_iter?;
+        if !matches!(a.array.kind(), Kind::Array(z) if z.refcount() == 1) {
+            return None;
+        }
+        let ht = a.array.as_array_mut()?;
+        let pos = ht.iterator_pos_here(id)?;
+        let np = if rewind {
+            ht.valid_pos(0)
+        } else {
+            ht.pos_forward(pos)
+        };
+        ht.iterator_set_pos(id, np);
+        Some(Value::Null)
     })
     .ok()
     .flatten()

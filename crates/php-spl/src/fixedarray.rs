@@ -301,6 +301,40 @@ pub(crate) fn quick_element(f: &FixedArray, offset: &Value) -> Option<Value> {
         .and_then(|i| f.elements.get(i).cloned())
 }
 
+/// `$fixed[$i] = $v` done on the state alone, as [`write_helper`] does it
+/// for an integer index in range and a value that is no reference.
+/// Returns what the element held, for the caller to drop once the state
+/// is released; `None`: nothing was done.
+pub(crate) fn quick_store(f: &mut FixedArray, offset: &Value, value: &Value) -> Option<Value> {
+    if value.is_reference() {
+        return None;
+    }
+    let Kind::Int(index) = offset.kind() else {
+        return None;
+    };
+    let slot = usize::try_from(*index)
+        .ok()
+        .and_then(|i| f.elements.get_mut(i))?;
+    Some(std::mem::replace(slot, value.clone()))
+}
+
+/// `isset($fixed[$i])`, `!empty($fixed[$i])` or `offsetExists($i)` (which
+/// is `isset` here) for an integer index, as [`has_helper`] answers;
+/// `None` where the answer takes more.
+pub(crate) fn quick_has(f: &FixedArray, offset: &Value, what: crate::QuickHas) -> Option<bool> {
+    let Kind::Int(index) = offset.kind() else {
+        return None;
+    };
+    let Some(v) = usize::try_from(*index).ok().and_then(|i| f.elements.get(i)) else {
+        return Some(false);
+    };
+    match what {
+        crate::QuickHas::NotEmpty => crate::plain_truth(v),
+        _ if v.is_reference() => None,
+        _ => Some(!v.is_null()),
+    }
+}
+
 /// `getSize()` / `count()`, as [`simple`] answers them.
 pub(crate) fn quick_size(st: &SplObject) -> Option<Value> {
     st.fixed(|f| Value::Int(i64::try_from(f.elements.len()).unwrap_or(i64::MAX)))

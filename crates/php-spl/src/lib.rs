@@ -143,6 +143,166 @@ pub fn quick_read(st: &SplObject, q: QuickRead) -> Option<Value> {
     }
 }
 
+/// What a state-only `isset`, `empty` or `offsetExists()` asks
+/// ([`SplObject::quick_has`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickHas {
+    /// `offsetExists()`: the element is there, whatever it holds.
+    Exists,
+    /// `isset($o[$k])`: there and not null.
+    Isset,
+    /// `!empty($o[$k])`: there and true.
+    NotEmpty,
+}
+
+/// Whether `v` is true, where finding out needs no host: null, booleans,
+/// numbers (NaN warns), strings and arrays; `None` for the rest (an
+/// object may convert through a handler).
+pub(crate) fn plain_truth(v: &Value) -> Option<bool> {
+    match v.kind() {
+        php_runtime::Kind::Null => Some(false),
+        php_runtime::Kind::Bool(b) => Some(*b),
+        php_runtime::Kind::Int(n) => Some(*n != 0),
+        php_runtime::Kind::Float(f) if !f.is_nan() => Some(*f != 0.0),
+        php_runtime::Kind::Str(s) => {
+            let b = s.as_bytes();
+            Some(!(b.is_empty() || b == b"0"))
+        }
+        php_runtime::Kind::Array(a) => Some(!a.is_empty()),
+        _ => None,
+    }
+}
+
+/// A method the object's state alone carries out for a call with plain
+/// arguments ([`quick_call`]): what the general handler does when the
+/// call needs no host (no diagnostic, no exception, no user code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickCall {
+    /// `ArrayObject::offsetGet()`, `ArrayIterator::offsetGet()`.
+    ArrayGet,
+    /// `offsetSet()` of the same.
+    ArraySet,
+    /// `offsetExists()` of the same.
+    ArrayExists,
+    /// `append()` of the same.
+    ArrayAppend,
+    /// `ArrayIterator::next()`.
+    ArrayNext,
+    /// `ArrayIterator::rewind()`.
+    ArrayRewind,
+    /// `SplFixedArray::offsetGet()`.
+    FixedGet,
+    /// `SplFixedArray::offsetSet()`.
+    FixedSet,
+    /// `SplFixedArray::offsetExists()`.
+    FixedExists,
+    /// `SplDoublyLinkedList::push()`, `SplQueue::enqueue()`.
+    ListPush,
+    /// `SplDoublyLinkedList::unshift()`.
+    ListUnshift,
+    /// `SplDoublyLinkedList::pop()`.
+    ListPop,
+    /// `SplDoublyLinkedList::shift()`, `SplQueue::dequeue()`.
+    ListShift,
+    /// `SplHeap::insert()`.
+    HeapInsert,
+    /// `SplHeap::extract()`.
+    HeapExtract,
+    /// `SplPriorityQueue::insert()`.
+    QueueInsert,
+    /// `SplPriorityQueue::extract()`.
+    QueueExtract,
+    /// `SplObjectStorage::offsetGet()`.
+    StorageGet,
+    /// `SplObjectStorage::offsetExists()`.
+    StorageExists,
+}
+
+impl QuickCall {
+    /// The method the call hands part of its work to when a subclass
+    /// declares it in user code (`append()` assigns through
+    /// `offsetSet()`, a heap orders by `compare()`, a storage keys by
+    /// `getHash()`): the quick call stands only while that method is the
+    /// class's own, which is the caller's to see to.
+    #[must_use]
+    pub fn native_method(self) -> Option<&'static str> {
+        match self {
+            QuickCall::ArrayAppend => Some("offsetSet"),
+            QuickCall::HeapInsert
+            | QuickCall::HeapExtract
+            | QuickCall::QueueInsert
+            | QuickCall::QueueExtract => Some("compare"),
+            QuickCall::StorageGet | QuickCall::StorageExists => Some("getHash"),
+            _ => None,
+        }
+    }
+}
+
+/// The [`QuickCall`] of method `method` (as declared) of SPL class
+/// `class` (the declaring one), if it is one.
+#[must_use]
+pub fn quick_caller(class: &str, method: &str) -> Option<QuickCall> {
+    Some(match (class, method) {
+        ("ArrayObject" | "ArrayIterator", "offsetGet") => QuickCall::ArrayGet,
+        ("ArrayObject" | "ArrayIterator", "offsetSet") => QuickCall::ArraySet,
+        ("ArrayObject" | "ArrayIterator", "offsetExists") => QuickCall::ArrayExists,
+        ("ArrayObject" | "ArrayIterator", "append") => QuickCall::ArrayAppend,
+        ("ArrayIterator", "next") => QuickCall::ArrayNext,
+        ("ArrayIterator", "rewind") => QuickCall::ArrayRewind,
+        ("SplFixedArray", "offsetGet") => QuickCall::FixedGet,
+        ("SplFixedArray", "offsetSet") => QuickCall::FixedSet,
+        ("SplFixedArray", "offsetExists") => QuickCall::FixedExists,
+        ("SplDoublyLinkedList", "push") | ("SplQueue", "enqueue") => QuickCall::ListPush,
+        ("SplDoublyLinkedList", "unshift") => QuickCall::ListUnshift,
+        ("SplDoublyLinkedList", "pop") => QuickCall::ListPop,
+        ("SplDoublyLinkedList", "shift") | ("SplQueue", "dequeue") => QuickCall::ListShift,
+        ("SplHeap", "insert") => QuickCall::HeapInsert,
+        ("SplHeap", "extract") => QuickCall::HeapExtract,
+        ("SplPriorityQueue", "insert") => QuickCall::QueueInsert,
+        ("SplPriorityQueue", "extract") => QuickCall::QueueExtract,
+        ("SplObjectStorage", "offsetGet") => QuickCall::StorageGet,
+        ("SplObjectStorage", "offsetExists") => QuickCall::StorageExists,
+        _ => return None,
+    })
+}
+
+/// Carries out the [`QuickCall`] method on the object of state `st` with
+/// the arguments as passed, and returns what the call returns, as
+/// [`call_method_named`] would; `None` where that call would do more
+/// (other arguments, a diagnostic, an exception, another kind of
+/// storage): nothing was done then, and the caller makes the call.
+#[inline]
+#[must_use]
+pub fn quick_call(st: &SplObject, q: QuickCall, args: &[Value]) -> Option<Value> {
+    match (q, args) {
+        (QuickCall::ArrayGet | QuickCall::FixedGet, [k]) => {
+            st.quick_dimension_read(k).filter(|v| !v.is_reference())
+        }
+        (QuickCall::ArraySet | QuickCall::FixedSet, [k, v]) => {
+            st.quick_dimension_write(Some(k), v).then_some(Value::Null)
+        }
+        (QuickCall::ArrayAppend, [v]) => st.quick_dimension_write(None, v).then_some(Value::Null),
+        (QuickCall::ArrayExists | QuickCall::FixedExists, [k]) => {
+            st.quick_has(k, QuickHas::Exists).map(Value::Bool)
+        }
+        (QuickCall::ArrayNext, []) => array::quick_step(st, false),
+        (QuickCall::ArrayRewind, []) => array::quick_step(st, true),
+        (QuickCall::ListPush, [v]) => dllist::quick_add(st, true, v),
+        (QuickCall::ListUnshift, [v]) => dllist::quick_add(st, false, v),
+        (QuickCall::ListPop, []) => dllist::quick_take(st, true),
+        (QuickCall::ListShift, []) => dllist::quick_take(st, false),
+        (QuickCall::HeapInsert, [v]) => heap::quick_insert(st, v, None),
+        (QuickCall::QueueInsert, [v, p]) => heap::quick_insert(st, v, Some(p)),
+        (QuickCall::HeapExtract, []) => heap::quick_extract(st, false),
+        (QuickCall::QueueExtract, []) => heap::quick_extract(st, true),
+        (QuickCall::StorageGet, [o]) => observer::quick_get(st, o),
+        (QuickCall::StorageExists, [o]) => {
+            observer::quick_has(st, o, QuickHas::Exists).map(Value::Bool)
+        }
+        _ => None,
+    }
+}
+
 use php_runtime::{Obj, RtResult, RuntimeError, Value};
 
 /// Calls the internal implementation of `class::method` (the declaring SPL
@@ -400,6 +560,67 @@ mod tests {
         assert_eq!(quick_reader("ArrayObject", "current"), None);
         assert_eq!(quick_reader("SplHeap", "top"), None);
         assert_eq!(quick_reader("SplDoublyLinkedList", "pop"), None);
+    }
+
+    #[test]
+    fn quick_callers_are_the_declared_methods() {
+        use super::{quick_caller, QuickCall};
+        assert_eq!(
+            quick_caller("ArrayObject", "offsetSet"),
+            Some(QuickCall::ArraySet)
+        );
+        assert_eq!(
+            quick_caller("ArrayIterator", "offsetGet"),
+            Some(QuickCall::ArrayGet)
+        );
+        assert_eq!(
+            quick_caller("ArrayIterator", "next"),
+            Some(QuickCall::ArrayNext)
+        );
+        assert_eq!(quick_caller("ArrayObject", "next"), None);
+        // A method is asked about under the class that declares it.
+        assert_eq!(
+            quick_caller("SplQueue", "enqueue"),
+            Some(QuickCall::ListPush)
+        );
+        assert_eq!(quick_caller("SplQueue", "push"), None);
+        assert_eq!(
+            quick_caller("SplHeap", "insert"),
+            Some(QuickCall::HeapInsert)
+        );
+        assert_eq!(quick_caller("SplMinHeap", "insert"), None);
+        assert_eq!(
+            quick_caller("SplPriorityQueue", "extract"),
+            Some(QuickCall::QueueExtract)
+        );
+        // Deprecated aliases and the classes sharing a state stay out.
+        assert_eq!(quick_caller("SplObjectStorage", "contains"), None);
+        assert_eq!(quick_caller("MultipleIterator", "offsetExists"), None);
+        assert_eq!(quick_caller("SplDoublyLinkedList", "top"), None);
+        assert_eq!(QuickCall::ArrayAppend.native_method(), Some("offsetSet"));
+        assert_eq!(QuickCall::QueueInsert.native_method(), Some("compare"));
+        assert_eq!(QuickCall::HeapExtract.native_method(), Some("compare"));
+        assert_eq!(QuickCall::StorageGet.native_method(), Some("getHash"));
+        assert_eq!(QuickCall::ListPop.native_method(), None);
+        assert_eq!(QuickCall::ArraySet.native_method(), None);
+    }
+
+    #[test]
+    fn plain_truth_is_what_needs_no_host() {
+        use super::plain_truth;
+        use php_runtime::Value;
+        assert_eq!(plain_truth(&Value::Null), Some(false));
+        assert_eq!(plain_truth(&Value::Bool(true)), Some(true));
+        assert_eq!(plain_truth(&Value::Int(0)), Some(false));
+        assert_eq!(plain_truth(&Value::Int(-1)), Some(true));
+        assert_eq!(plain_truth(&Value::Float(0.0)), Some(false));
+        assert_eq!(plain_truth(&Value::Float(0.5)), Some(true));
+        // NaN is true with a warning: the handler's.
+        assert_eq!(plain_truth(&Value::Float(f64::NAN)), None);
+        assert_eq!(plain_truth(&Value::from("")), Some(false));
+        assert_eq!(plain_truth(&Value::from("0")), Some(false));
+        assert_eq!(plain_truth(&Value::from("0.0")), Some(true));
+        assert_eq!(plain_truth(&Value::empty_array()), Some(false));
     }
 
     use super::lower_in;

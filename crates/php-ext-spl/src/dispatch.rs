@@ -776,6 +776,63 @@ pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::Q
     ))
 }
 
+/// SPL's [`php_vm::ext::QuickCallResolverFn`]: one native function per
+/// [`php_spl::QuickCall`] method, carried out on the object's state as
+/// the handler would with these arguments, or declining.
+pub(crate) fn quick_call_method(class: &[u8], method: &[u8]) -> Option<php_vm::ext::QuickCallFn> {
+    let q = php_spl::quick_caller(
+        std::str::from_utf8(class).ok()?,
+        std::str::from_utf8(method).ok()?,
+    )?;
+    macro_rules! callers {
+        ($($v:ident),* $(,)?) => {
+            match q {
+                $(php_spl::QuickCall::$v => {
+                    fn call(o: &php_runtime::Obj, args: &[Value]) -> Option<Value> {
+                        quick_call_on(o, php_spl::QuickCall::$v, args)
+                    }
+                    call
+                })*
+            }
+        };
+    }
+    Some(callers!(
+        ArrayGet,
+        ArraySet,
+        ArrayExists,
+        ArrayAppend,
+        ArrayNext,
+        ArrayRewind,
+        FixedGet,
+        FixedSet,
+        FixedExists,
+        ListPush,
+        ListUnshift,
+        ListPop,
+        ListShift,
+        HeapInsert,
+        HeapExtract,
+        QueueInsert,
+        QueueExtract,
+        StorageGet,
+        StorageExists,
+    ))
+}
+
+/// The [`php_spl::QuickCall`] `q` on `o`: not when a user class declares
+/// the method `q` would hand part of its work to
+/// ([`php_spl::QuickCall::native_method`]).
+#[inline]
+fn quick_call_on(o: &php_runtime::Obj, q: php_spl::QuickCall, args: &[Value]) -> Option<Value> {
+    if let Some(m) = q.native_method() {
+        if crate::host::is_user_method(php_vm::object::class_of(o), m) {
+            return None;
+        }
+    }
+    php_vm::object::internal::<Rc<php_spl::SplObject>, _>(o, |st| php_spl::quick_call(st, q, args))
+        .flatten()
+}
+
 fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(key) = a.func.as_ref().map(|f| Rc::as_ptr(f) as usize) else {
         return Err(vm.throw("Error", "SPL method called without a function"));

@@ -11,6 +11,13 @@
 //! `IteratorIterator` and the callback filters, `unserialize()`);
 //! subclasses that override a method and call the parent's; one call site
 //! calling different methods.
+//! `quick.php`: the calls and array accesses the object's state answers
+//! alone (`php_spl::QuickCall`, the state-only stores and `isset`/`empty`)
+//! for every kind of key and value, next to each case that has to take
+//! the handler: references, wrapped objects, subclasses with methods of
+//! their own, stores during a sort, heaps whose keys are not integers or
+//! whose `compare()` throws, what a replaced or popped object's
+//! destructor prints and when.
 //! Expected: `/usr/bin/php8.5 -n`.
 
 use std::path::Path;
@@ -33,6 +40,18 @@ fn spl_method_calls_answer_as_c_does() {
     let expected = include_str!("spl_method_calls/main.out");
     for jit in ["1", "0"] {
         let shown = run("main.php", jit);
+        for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(a, b, "BUZZS_JIT={jit}, line {}", n + 1);
+        }
+        assert_eq!(shown, expected, "BUZZS_JIT={jit}");
+    }
+}
+
+#[test]
+fn spl_state_only_calls_answer_as_c_does() {
+    let expected = include_str!("spl_method_calls/quick.out");
+    for jit in ["1", "0"] {
+        let shown = run("quick.php", jit);
         for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
             assert_eq!(a, b, "BUZZS_JIT={jit}, line {}", n + 1);
         }

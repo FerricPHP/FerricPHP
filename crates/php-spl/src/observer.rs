@@ -105,6 +105,51 @@ fn make_entry(obj: &Obj, inf: Value) -> Value {
     Value::Array(ZArray::from_values([Value::Object(obj.clone()), inf]))
 }
 
+/// The data kept with the object `offset` in a storage whose keys are
+/// the objects' handles (no `getHash()` of a subclass; the caller has
+/// seen to that): `f` gets `None` for an object that is not there.
+/// `None` from here: `offset` is no object, or the entry is not one.
+fn quick_info<R>(
+    st: &SplObject,
+    offset: &Value,
+    f: impl FnOnce(Option<&Value>) -> Option<R>,
+) -> Option<R> {
+    let Kind::Object(o) = offset.kind() else {
+        return None;
+    };
+    st.storage(|s| {
+        let Some(e) = s.storage.get_int(i64::from(o.handle())) else {
+            return f(None);
+        };
+        let Kind::Array(a) = e.kind() else {
+            return None;
+        };
+        if !matches!(a.get_int(0).map(Value::kind), Some(Kind::Object(_))) {
+            return None;
+        }
+        f(Some(a.get_int(1).unwrap_or(&Value::Null)))
+    })
+    .ok()
+    .flatten()
+}
+
+/// `$storage[$obj]` / `offsetGet($obj)` of an object that is there, as
+/// [`read_dimension`] answers; `None` otherwise (the handler throws).
+pub(crate) fn quick_get(st: &SplObject, offset: &Value) -> Option<Value> {
+    quick_info(st, offset, |inf| inf.map(Value::deref))
+}
+
+/// `isset($storage[$obj])`, `!empty($storage[$obj])` or
+/// `offsetExists($obj)`, as [`has_dimension`] answers; `None` where the
+/// answer takes more.
+pub(crate) fn quick_has(st: &SplObject, offset: &Value, what: crate::QuickHas) -> Option<bool> {
+    quick_info(st, offset, |inf| match (inf, what) {
+        (None, _) => Some(false),
+        (Some(inf), crate::QuickHas::NotEmpty) => crate::plain_truth(inf),
+        (Some(_), _) => Some(true),
+    })
+}
+
 /// `spl_object_hash` format.
 #[must_use]
 pub fn object_hash(obj: &Obj) -> ZStr {

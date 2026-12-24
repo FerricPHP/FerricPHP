@@ -206,6 +206,144 @@ pub fn heap_insert(
     cmp.err.map_or(Ok(()), Err)
 }
 
+/// The key [`compare`] looks at, when it is an integer.
+fn int_key(kind: HeapKind, e: &HeapElem) -> Option<i64> {
+    let v = if kind == HeapKind::PriorityQueue {
+        &e.priority
+    } else {
+        &e.data
+    };
+    match v.kind() {
+        php_runtime::Kind::Int(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// [`compare`] of two integer keys, without the host.
+fn int_cmp(kind: HeapKind, a: i64, b: i64) -> std::cmp::Ordering {
+    if kind == HeapKind::Min {
+        b.cmp(&a)
+    } else {
+        a.cmp(&b)
+    }
+}
+
+/// `insert()` done on the state alone: [`heap_insert`] for a heap in
+/// order whose keys along the way up are integers, as the new one is
+/// (their comparison needs no host and cannot throw). The class's
+/// `compare()` must be its own; the caller has seen to that. `None`:
+/// nothing was done.
+pub(crate) fn quick_insert(
+    st: &SplObject,
+    data: &Value,
+    priority: Option<&Value>,
+) -> Option<Value> {
+    st.heap(|h| {
+        let kind = h.kind;
+        if h.corrupted
+            || h.write_locked
+            || (kind == HeapKind::PriorityQueue) != priority.is_some()
+            || data.is_reference()
+            || priority.is_some_and(Value::is_reference)
+            || h.elems.len() < h.count
+        {
+            return None;
+        }
+        let php_runtime::Kind::Int(key) = priority.unwrap_or(data).kind() else {
+            return None;
+        };
+        // Where it goes, before anything moves.
+        let mut pos = h.count;
+        while pos > 0 {
+            let parent = (pos - 1) / 2;
+            if int_cmp(kind, int_key(kind, &h.elems[parent])?, *key).is_lt() {
+                pos = parent;
+            } else {
+                break;
+            }
+        }
+        h.elems.truncate(h.count);
+        h.elems.push(HeapElem {
+            data: data.clone(),
+            priority: priority.cloned().unwrap_or_default(),
+        });
+        let mut at = h.count;
+        while at != pos {
+            let parent = (at - 1) / 2;
+            h.elems.swap(at, parent);
+            at = parent;
+        }
+        h.count += 1;
+        Some(Value::Bool(true))
+    })
+    .ok()
+    .flatten()
+}
+
+/// `extract()` done on the state alone: [`heap_delete_top`] for a heap
+/// in order that has an element, when every key it compares is an
+/// integer. The class's `compare()` must be its own. `None`: nothing was
+/// done (an empty heap's exception is the handler's).
+pub(crate) fn quick_extract(st: &SplObject, pq: bool) -> Option<Value> {
+    let (top, flags) = st
+        .heap(|h| {
+            let kind = h.kind;
+            if h.corrupted
+                || h.write_locked
+                || h.count == 0
+                || h.elems.len() < h.count
+                || (kind == HeapKind::PriorityQueue) != pq
+            {
+                return None;
+            }
+            let n = h.count - 1;
+            // The way down of the hole the top leaves, before anything
+            // moves: a heap of `usize` elements is at most 64 deep.
+            let mut path = [0usize; 64];
+            let mut depth = 0;
+            if n > 0 {
+                let bottom = int_key(kind, &h.elems[n])?;
+                let limit = n / 2;
+                let mut parent = 0usize;
+                while parent < limit {
+                    let mut child = parent * 2 + 1;
+                    let mut ck = int_key(kind, &h.elems[child])?;
+                    if child != n {
+                        let c1 = int_key(kind, &h.elems[child + 1])?;
+                        if int_cmp(kind, c1, ck).is_gt() {
+                            child += 1;
+                            ck = c1;
+                        }
+                    }
+                    if int_cmp(kind, bottom, ck).is_lt() {
+                        *path.get_mut(depth)? = child;
+                        depth += 1;
+                        parent = child;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            h.elems.truncate(h.count);
+            let mut hole = 0;
+            for &child in &path[..depth] {
+                h.elems.swap(hole, child);
+                hole = child;
+            }
+            // The top is at `hole`: the bottom takes its place.
+            h.elems.swap(hole, n);
+            h.count = n;
+            Some((h.elems.pop()?, h.flags))
+        })
+        .ok()
+        .flatten()?;
+    Some(if pq {
+        extract_value(&top, flags)
+    } else {
+        top.data
+    })
+}
+
 /// `spl_ptr_heap_delete_top`: removes and returns the top element (`None`
 /// when empty).
 pub fn heap_delete_top(

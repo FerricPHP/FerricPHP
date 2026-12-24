@@ -161,6 +161,20 @@ pub fn string_in_state(o: &php_runtime::Obj) -> Option<php_runtime::ZStr> {
 /// (the declaring one), if it has one.
 pub type QuickMethodResolverFn = fn(class: &[u8], method: &[u8]) -> Option<QuickMethodFn>;
 
+/// A builtin method the module carries out on the object alone, given
+/// the call's arguments as passed (none of them by name): it may change
+/// the object's own state, and returns what the call returns. It must
+/// not raise, throw or call back into the VM. `None`: it did nothing and
+/// the VM makes the call as usual, which is how every case with a
+/// diagnostic, an exception, a conversion or user code is left to the
+/// method's handler. Unlike a [`QuickMethodFn`] it is only ever asked
+/// when the script makes that call.
+pub type QuickCallFn = fn(&php_runtime::Obj, &[php_runtime::Value]) -> Option<php_runtime::Value>;
+
+/// The [`QuickCallFn`] of method `method` (as declared) of class `class`
+/// (as declared), if the module has one.
+pub type QuickCallResolverFn = fn(class: &[u8], method: &[u8]) -> Option<QuickCallFn>;
+
 /// `zend_stream_open_function`: opens `include`/`require` targets
 /// (receives the name as written and "`include"/"require_once`"/...).
 pub type IncludeOpenerFn = fn(&mut Vm, &[u8], &str) -> VmResult<IncludeOpen>;
@@ -914,6 +928,12 @@ impl<'a> ModuleBuilder<'a> {
         crate::zend_execute::add_quick_method_resolver(f);
     }
 
+    /// Adds a [`QuickCallResolverFn`]: a call of one of the module's
+    /// methods then asks its [`QuickCallFn`] first.
+    pub fn quick_calls(&mut self, f: QuickCallResolverFn) {
+        crate::zend_execute::add_quick_call_resolver(f);
+    }
+
     pub(crate) fn new(vm: &'a mut Vm, name: &'static str) -> Self {
         ModuleBuilder {
             vm,
@@ -1253,6 +1273,22 @@ pub struct ClassHooks {
     pub write_dimension: Option<fn(&mut Vm, &Obj, Option<&Value>, &Value) -> VmResult<bool>>,
     /// `has_dimension` (`isset`/`empty`, with `check_empty`).
     pub has_dimension: Option<fn(&mut Vm, &Obj, &Value, bool) -> VmResult<Option<bool>>>,
+    /// `$o[$k] = $v` (key `None` for `$o[] = $v`) done on the object's
+    /// state alone, for a value that is no reference: `true` when it
+    /// stored what `write_dimension` would have, `false` when it did
+    /// nothing and `write_dimension` has to. It must not raise, throw or
+    /// call back into the VM, and it sees itself to it that no method of
+    /// a user class is due the call (subclasses inherit the hooks).
+    pub quick_write_dimension: Option<fn(&Obj, Option<&Value>, &Value) -> bool>,
+    /// `has_dimension` answered from the object's state alone, under
+    /// `quick_write_dimension`'s rules: `None` when `has_dimension` has
+    /// to answer.
+    pub quick_has_dimension: Option<fn(&Obj, &Value, bool) -> Option<bool>>,
+    /// A plain read `$o[$k]` (not `??`, not for writing) answered from
+    /// the object's state alone, under the same rules: the element's
+    /// value, never a reference; `None` when `read_dimension` has to
+    /// answer.
+    pub quick_read_dimension: Option<fn(&Obj, &Value) -> Option<Value>>,
     /// `unset_dimension`.
     pub unset_dimension: Option<fn(&mut Vm, &Obj, &Value) -> VmResult<bool>>,
     /// `get_iterator` for `foreach` (by-reference flag given).

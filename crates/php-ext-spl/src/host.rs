@@ -144,12 +144,19 @@ fn same_callable(a: &Value, b: &Value) -> bool {
 }
 
 /// Whether the method `lc` of `cls` is implemented in user code.
+#[inline]
 pub(crate) fn is_user_method(cls: &Rc<Class>, name: &str) -> bool {
     // An internal class has no user methods (most iterators asked about
     // on every step are `ArrayIterator`s themselves, not subclasses).
     if cls.flags & php_vm::class::cflags::INTERNAL != 0 {
         return false;
     }
+    declared_in_user_code(cls, name)
+}
+
+/// [`is_user_method`] of a class that is not internal: the lookup.
+#[inline(never)]
+fn declared_in_user_code(cls: &Rc<Class>, name: &str) -> bool {
     let b = name.as_bytes();
     let mut buf = [0u8; 32];
     let found = match buf.get_mut(..b.len()) {

@@ -567,6 +567,8 @@ pub struct InternalFunction {
     pub scope: Option<std::rc::Rc<crate::class::Class>>,
     /// The method's [`crate::ext::QuickMethodFn`], if its module gave one.
     pub quick: Option<crate::ext::QuickMethodFn>,
+    /// The method's [`crate::ext::QuickCallFn`], if its module gave one.
+    pub quick_call: Option<crate::ext::QuickCallFn>,
 }
 
 const _: () = {
@@ -4051,6 +4053,24 @@ unsafe fn fetch_dim_slow<const M: u8>(
 ) -> VmResult<Value> {
     // SAFETY: the caller's.
     unsafe {
+        // An object whose class reads from its state alone
+        // (`ClassHooks::quick_read_dimension`: `$ao[$k]`): an offset that
+        // is there and no reference, nothing held, no walk.
+        if M == DIM_R && !(t2 == IS_CV && (*dim).is_undef()) {
+            let target = zval_deref(container);
+            if let php_runtime::Kind::Object(o) = (*target).kind() {
+                if let Some(f) = crate::object::class_of(o)
+                    .hooks
+                    .as_ref()
+                    .and_then(|h| h.quick_read_dimension)
+                {
+                    let k = &*object_dim_dyn(t2, dim, &*target);
+                    if let Some(v) = (!k.is_reference()).then(|| f(o, k)).flatten() {
+                        return Ok(v);
+                    }
+                }
+            }
+        }
         let c = if t1 == IS_CV && (*container).is_undef() {
             if M != DIM_IS {
                 zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
@@ -4241,6 +4261,54 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
                             }
                         }
                     }
+                }
+            }
+        }
+        // An object whose class stores from its state alone
+        // (`ClassHooks::quick_write_dimension`: `$ao[$k] = $v`): a value
+        // and an offset that are there and no references, no walk. The
+        // hook runs no code of the script, so the operands stay where
+        // they are; when it declines, nothing happened.
+        if let php_runtime::Kind::Object(o) = (*zval_deref(c)).kind() {
+            if let Some(f) = crate::object::class_of(o)
+                .hooks
+                .as_ref()
+                .and_then(|h| h.quick_write_dimension)
+            {
+                let vp_raw = operand::<T3>(ex, data, (*data).op1);
+                let vp = if T3 == IS_VAR {
+                    var_ptr(vp_raw)
+                } else {
+                    vp_raw
+                };
+                let dp = if T2 == IS_UNUSED {
+                    ptr::null_mut()
+                } else {
+                    operand::<T2>(ex, opline, (*opline).op2)
+                };
+                let key: Option<&Value> = if T2 == IS_UNUSED || (T2 == IS_CV && (*dp).is_undef()) {
+                    None
+                } else {
+                    Some(&*object_dim::<T2>(dp, &*c))
+                };
+                let undef_value = T3 == IS_CV && (*vp).is_undef();
+                let plain_key = T2 == IS_UNUSED || key.is_some_and(|k| !k.is_reference());
+                let plain = plain_key && !undef_value && !(*vp).is_reference();
+                if plain && f(o, key, &*vp) {
+                    let result = ((*opline).result_type != IS_UNUSED).then(|| (*vp).clone());
+                    if T2 != IS_UNUSED {
+                        free_op::<T2>(dp);
+                    }
+                    if T3 == IS_TMP_VAR {
+                        drop(take_tmp(vp));
+                    } else if T3 == IS_VAR {
+                        free_var_ptr(vp_raw);
+                    }
+                    if let Some(r) = result {
+                        ptr::write(ex_var(ex, (*opline).result), r);
+                    }
+                    poll_destructors(vm)?;
+                    return Ok(Flow::Next(opline.add(2)));
                 }
             }
         }
@@ -5505,6 +5573,25 @@ unsafe fn zend_isset_isempty_dim_full_handler<const EMPTY: bool, const SB: u8>(
                 free_op_dyn(t1, cp);
                 poll_after_free(vm, tmp, Ok(()))?;
                 return smart_branch::<SB>(ex, opline, r);
+            }
+        }
+        // An object whose class answers from its state alone
+        // (`ClassHooks::quick_has_dimension`: `isset($ao[$k])`).
+        if c_ty == ty::OBJECT && !(t2 == IS_CV && (*dp).is_undef()) {
+            if let php_runtime::Kind::Object(o) = (*c_deref).kind() {
+                if let Some(f) = crate::object::class_of(o)
+                    .hooks
+                    .as_ref()
+                    .and_then(|h| h.quick_has_dimension)
+                {
+                    let k = &*object_dim_dyn(t2, dp, &*c_deref);
+                    if let Some(has) = (!k.is_reference()).then(|| f(o, k, EMPTY)).flatten() {
+                        free_op_dyn(t2, dp);
+                        free_op_dyn(t1, cp);
+                        poll_after_free(vm, tmp, Ok(()))?;
+                        return smart_branch::<SB>(ex, opline, has != EMPTY);
+                    }
+                }
             }
         }
         (*ex).opline = opline.cast();
@@ -7962,6 +8049,27 @@ pub(crate) fn quick_method(class: &[u8], method: &[u8]) -> Option<crate::ext::Qu
         .or_else(|| QUICK_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method))))
 }
 
+thread_local! {
+    /// The modules' [`crate::ext::QuickCallResolverFn`]s.
+    static QUICK_CALL_RESOLVERS: std::cell::RefCell<Vec<crate::ext::QuickCallResolverFn>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Adds a module's quick call resolver (once).
+pub(crate) fn add_quick_call_resolver(f: crate::ext::QuickCallResolverFn) {
+    QUICK_CALL_RESOLVERS.with(|r| {
+        let mut r = r.borrow_mut();
+        if !r.iter().any(|&g| std::ptr::fn_addr_eq(g, f)) {
+            r.push(f);
+        }
+    });
+}
+
+/// The [`crate::ext::QuickCallFn`] of method `method` of `class`.
+fn quick_call_fn(class: &[u8], method: &[u8]) -> Option<crate::ext::QuickCallFn> {
+    QUICK_CALL_RESOLVERS.with(|r| r.borrow().iter().find_map(|g| g(class, method)))
+}
+
 /// Drops the builtin method call records (request end).
 pub(crate) fn clear_method_recs() {
     let old = METHOD_RECS.with(|m| std::mem::take(&mut *m.borrow_mut()));
@@ -7992,6 +8100,14 @@ fn method_rec(
                         {
                             quick_method(m.scope().name.as_bytes(), b.name.as_bytes())
                                 .or(b.getter())
+                        } else {
+                            None
+                        },
+                        quick_call: if b.flags
+                            & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
+                            == 0
+                        {
+                            quick_call_fn(m.scope().name.as_bytes(), b.name.as_bytes())
                         } else {
                             None
                         },
@@ -8095,6 +8211,40 @@ unsafe fn zend_do_fcall_method(
             != 0;
         let f: &InternalFunction = &*(*call).func.cast::<InternalFunction>();
         let this = frame_this(call);
+        // A call the module carries out on the object alone, given the
+        // arguments where they were sent (`push()`, `offsetSet()` & co.):
+        // no handler, the frame never entered. It does nothing when it
+        // declines, and the call below is then made as ever.
+        if let (Some(q), Some(o), false) = (f.quick_call, this, named) {
+            if !vm.observer.enabled {
+                let n = (*call).num_args() as usize;
+                let args =
+                    std::slice::from_raw_parts(ExecuteData::var_num(call, 0).cast_const(), n);
+                if let Some(mut v) = q(o, args) {
+                    (*ex).opline = opline.cast();
+                    (*ex).call = (*call).prev_execute_data;
+                    for i in 0..n {
+                        ptr::drop_in_place(ExecuteData::var_num(call, i));
+                    }
+                    release_this(call);
+                    (*vm.vm_stack).free_call_frame(call);
+                    if php_runtime::hint::unexpected(crate::object::has_pending_destructors()) {
+                        v = icall_run_pending_destructors(vm, Ok(v))?;
+                    }
+                    vm.check_interrupt()?;
+                    if (*opline).result_type == IS_UNUSED {
+                        drop(v);
+                    } else {
+                        if (*opline).result_type == IS_TMP_VAR && v.is_reference() {
+                            v = v.deref();
+                        }
+                        ptr::write(ex_var(ex, (*opline).result), v);
+                    }
+                    poll_oom(vm)?;
+                    return next(opline);
+                }
+            }
+        }
         let called = match this {
             Some(o) => Some(std::rc::Rc::clone(crate::object::class_of(o))),
             None => frame_called_ce(call),
@@ -16523,6 +16673,7 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
         let f = Box::new(InternalFunction {
             scope: None,
             quick: None,
+            quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
             ref_args: builtin_ref_args(&b),
             builtin: b,
@@ -16549,6 +16700,7 @@ pub(crate) fn internal_function_for_builtin(
         let f = Box::new(InternalFunction {
             scope: None,
             quick: None,
+            quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
             ref_args: builtin_ref_args(b),
             builtin: b.clone(),
@@ -16635,6 +16787,7 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
         let f = Box::new(InternalFunction {
             scope: None,
             quick: None,
+            quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
             ref_args: builtin_ref_args(&b),
             builtin: b,
