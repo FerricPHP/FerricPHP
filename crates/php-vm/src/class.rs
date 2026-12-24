@@ -487,6 +487,32 @@ pub struct Magic {
     /// The methods extensions call by name over and over (SPL's
     /// iterators), worked out on first use ([`Class::named_method`]).
     pub named: NamedMethodCache,
+    /// Which of the traversal interfaces the class is an instance of,
+    /// worked out on first use ([`Class::traversal`]).
+    pub traversal: TraversalCache,
+}
+
+/// [`Magic::traversal`]: bits of [`traversal`], 0 until asked. A copy
+/// starts empty, like [`ArrayAccessCache`].
+#[derive(Debug, Default)]
+pub struct TraversalCache(Cell<u8>);
+
+impl Clone for TraversalCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The bits of [`Class::traversal`].
+pub mod traversal {
+    /// The class was asked (set with the answer).
+    pub const KNOWN: u8 = 1;
+    /// An instance of `Traversable` (`ce->get_iterator` is set).
+    pub const TRAVERSABLE: u8 = 1 << 1;
+    /// An instance of `Iterator`.
+    pub const ITERATOR: u8 = 1 << 2;
+    /// An instance of `IteratorAggregate`.
+    pub const AGGREGATE: u8 = 1 << 3;
 }
 
 /// [`Magic::array_access`]: filled on first use. A copy starts empty (a
@@ -782,6 +808,42 @@ impl Class {
         debug_assert_eq!(NAMED_METHODS.get(slot), Some(&name));
         cell.get_or_init(|| crate::call::class_method_lc(self, name))
             .as_ref()
+    }
+
+    /// Which of `Traversable`, `Iterator` and `IteratorAggregate` the
+    /// class is an instance of ([`traversal`] bits), asked of its names
+    /// once: `foreach` asks at every loop over an object
+    /// (`zend_class_entry.get_iterator` and `iterator_funcs_ptr` answer
+    /// it in C).
+    #[inline]
+    pub fn traversal(self: &Rc<Class>) -> u8 {
+        let known = self.magic.traversal.0.get();
+        if known != 0 {
+            return known;
+        }
+        self.traversal_asked()
+    }
+
+    #[cold]
+    fn traversal_asked(self: &Rc<Class>) -> u8 {
+        let mut bits = traversal::KNOWN;
+        for (lc, bit) in [
+            (&b"traversable"[..], traversal::TRAVERSABLE),
+            (b"iterator", traversal::ITERATOR),
+            (b"iteratoraggregate", traversal::AGGREGATE),
+        ] {
+            if self.instance_of_name(lc) {
+                bits |= bit;
+            }
+        }
+        self.magic.traversal.0.set(bits);
+        bits
+    }
+
+    /// Whether the class is an instance of `Traversable`.
+    #[inline]
+    pub fn is_traversable(self: &Rc<Class>) -> bool {
+        self.traversal() & traversal::TRAVERSABLE != 0
     }
 
     pub fn instance_of_name(self: &Rc<Class>, lc: &[u8]) -> bool {

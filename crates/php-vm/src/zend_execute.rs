@@ -1906,7 +1906,7 @@ unsafe fn zend_add_array_unpack_handler<const T1: u8>(
                 // them, as no code runs between an array's elements.
                 r.and_then(|()| poll_destructors(vm))
             }
-            php_runtime::Kind::Object(o) if vm.instance_of(o, b"traversable") => {
+            php_runtime::Kind::Object(o) if crate::object::class_of(o).is_traversable() => {
                 let o = o.clone();
                 vm.iterate_each(&o, &mut |vm: &mut Vm, key: Value, e: Value| {
                     unpack_add(vm, &mut *array, Some(key), e.deref())?;
@@ -33704,7 +33704,7 @@ unsafe fn zend_send_unpack_handler(
                 }
                 r
             }
-            php_runtime::Kind::Object(o) if vm.instance_of(o, b"traversable") => {
+            php_runtime::Kind::Object(o) if crate::object::class_of(o).is_traversable() => {
                 let o = o.clone();
                 let mut have_named = false;
                 vm.iterate_each(&o, &mut |vm: &mut Vm, key: Value, v: Value| {

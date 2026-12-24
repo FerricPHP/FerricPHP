@@ -3,7 +3,7 @@
 //! `foreach` (`FE_RESET_*`, `FE_FETCH_*`, `FE_FREE`) and generic iteration
 //! of `Traversable` objects.
 
-use crate::class::iter_funcs;
+use crate::class::{iter_funcs, traversal};
 use crate::func::flags;
 use crate::object;
 use crate::props::{PropLookup, PropLookupRef};
@@ -100,13 +100,14 @@ impl Vm {
     pub(crate) fn get_iterator(&mut self, o: &Obj) -> VmResult<Obj> {
         let mut cur = o.clone();
         for _ in 0..64 {
-            if self.instance_of(&cur, b"iterator") {
+            let kind = object::class_of(&cur).traversal();
+            if kind & traversal::ITERATOR != 0 {
                 return Ok(cur);
             }
-            if self.instance_of(&cur, b"iteratoraggregate") {
+            if kind & traversal::AGGREGATE != 0 {
                 let r = self.call_iter_method(&cur, iter_funcs::GET_ITERATOR)?;
                 match r.into_owned() {
-                    Owned::Object(n) if self.instance_of(&n, b"traversable") => {
+                    Owned::Object(n) if object::class_of(&n).is_traversable() => {
                         cur = n;
                         continue;
                     }
@@ -215,7 +216,7 @@ impl Vm {
         }
         // `ce->get_iterator` is only set for `Traversable` classes; other
         // classes with extension hooks (`SplFileInfo`) iterate properties.
-        let traversable = self.instance_of(&o, b"traversable");
+        let traversable = object::class_of(&o).is_traversable();
         if let Some(f) = crate::ext::hooks_of(&o)
             .and_then(|h| h.get_iterator)
             .filter(|_| traversable)
@@ -278,10 +279,11 @@ impl Vm {
             // `zend_user_it_get_new_iterator`: an IteratorAggregate
             // delegates to its iterator's own by-ref support (a
             // by-reference generator); user Iterators have none.
-            if !self.instance_of(&o, b"iterator") && self.instance_of(&o, b"iteratoraggregate") {
+            let kind = object::class_of(&o).traversal();
+            if kind & traversal::ITERATOR == 0 && kind & traversal::AGGREGATE != 0 {
                 let r = self.call_iter_method(&o, iter_funcs::GET_ITERATOR)?;
                 if let Owned::Object(n) = r.into_owned() {
-                    if self.instance_of(&n, b"traversable") {
+                    if object::class_of(&n).is_traversable() {
                         return self.object_iter(n, true);
                     }
                 }
@@ -947,7 +949,7 @@ impl Vm {
     fn object_to_vec(&mut self, o: &Obj) -> VmResult<Vec<(Value, Value)>> {
         let iterable = crate::ext::hooks_of(o).is_some_and(|h| h.get_iterator.is_some())
             || object::has_internal::<crate::generator::GenData>(o)
-            || self.instance_of(o, b"traversable");
+            || object::class_of(o).is_traversable();
         if iterable {
             let mut out = Vec::new();
             self.iterate_each(o, &mut |_: &mut Vm, key: Value, value: Value| {

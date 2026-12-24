@@ -192,6 +192,8 @@ pub enum QuickCall {
     ArrayNext,
     /// `ArrayIterator::rewind()`.
     ArrayRewind,
+    /// `ArrayObject::__construct()`, `ArrayIterator::__construct()`.
+    ArrayConstruct,
     /// `SplFixedArray::offsetGet()`.
     FixedGet,
     /// `SplFixedArray::offsetSet()`.
@@ -251,6 +253,7 @@ pub fn quick_caller(class: &str, method: &str) -> Option<QuickCall> {
         ("ArrayObject" | "ArrayIterator", "append") => QuickCall::ArrayAppend,
         ("ArrayIterator", "next") => QuickCall::ArrayNext,
         ("ArrayIterator", "rewind") => QuickCall::ArrayRewind,
+        ("ArrayObject" | "ArrayIterator", "__construct") => QuickCall::ArrayConstruct,
         ("SplFixedArray", "offsetGet") => QuickCall::FixedGet,
         ("SplFixedArray", "offsetSet") => QuickCall::FixedSet,
         ("SplFixedArray", "offsetExists") => QuickCall::FixedExists,
@@ -289,6 +292,7 @@ pub fn quick_call(st: &SplObject, q: QuickCall, args: &[Value]) -> Option<Value>
         }
         (QuickCall::ArrayNext, []) => array::quick_step(st, false),
         (QuickCall::ArrayRewind, []) => array::quick_step(st, true),
+        (QuickCall::ArrayConstruct, [array]) => array::quick_construct(st, array),
         (QuickCall::ListPush, [v]) => dllist::quick_add(st, true, v),
         (QuickCall::ListUnshift, [v]) => dllist::quick_add(st, false, v),
         (QuickCall::ListPop, []) => dllist::quick_take(st, true),

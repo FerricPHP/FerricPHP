@@ -65,6 +65,7 @@ pub(crate) fn magic_of(methods: &NameMap<Rc<Method>>) -> Magic {
         wakeup: g("__wakeup"),
         array_access: php_vm::class::ArrayAccessCache::default(),
         named: php_vm::class::NamedMethodCache::default(),
+        traversal: php_vm::class::TraversalCache::default(),
     }
 }
 

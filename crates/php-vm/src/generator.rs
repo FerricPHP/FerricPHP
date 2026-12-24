@@ -511,7 +511,7 @@ impl Vm {
                     d.do_init = true;
                 });
             }
-            Owned::Object(o) if self.instance_of(&o, b"traversable") => {
+            Owned::Object(o) if object::class_of(&o).is_traversable() => {
                 let it = self.get_iterator(&o)?;
                 self.call_method_name(&it, "rewind", Vec::new())?;
                 with(g, |d| d.values = Some(Delegate::Iter(it, 0)));

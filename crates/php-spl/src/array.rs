@@ -842,6 +842,37 @@ pub(crate) fn quick_step(st: &SplObject, rewind: bool) -> Option<Value> {
     .flatten()
 }
 
+/// `__construct()` of an `ArrayObject` or an `ArrayIterator` given one
+/// array and nothing else, without a host: what [`set_array`] does with
+/// it (`spl_array_set_array`: an array held elsewhere too is copied, the
+/// flags stay). `None` otherwise (an object, an array nothing else
+/// holds, a sort in progress), nothing done.
+pub(crate) fn quick_construct(st: &SplObject, array: &Value) -> Option<Value> {
+    let Kind::Array(src) = array.kind() else {
+        return None;
+    };
+    if src.refcount() == 1 {
+        return None;
+    }
+    let garbage = st
+        .array(|a| {
+            if a.apply_count > 0 {
+                return None;
+            }
+            let new_array = Value::Array(ZArray::from_table(src.table().clone()));
+            a.release_ht_iter();
+            let old = std::mem::replace(&mut a.array, new_array);
+            a.flags &= !IS_SELF & !USE_OTHER;
+            Some(old)
+        })
+        .ok()
+        .flatten()?;
+    // (After the state is let go: releasing the old storage may run
+    // destructors, as in `set_array`.)
+    drop(garbage);
+    Some(Value::Null)
+}
+
 /// The table a fresh `ArrayIterator` over `st`'s storage walks, when that
 /// is what iterating the `ArrayObject` amounts to: no `getIterator()` of
 /// user code (`overridden`), the default iterator class and an array of

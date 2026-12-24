@@ -803,6 +803,7 @@ pub(crate) fn quick_call_method(class: &[u8], method: &[u8]) -> Option<php_vm::e
         ArrayAppend,
         ArrayNext,
         ArrayRewind,
+        ArrayConstruct,
         FixedGet,
         FixedSet,
         FixedExists,

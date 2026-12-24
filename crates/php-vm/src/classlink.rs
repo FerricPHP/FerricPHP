@@ -70,6 +70,7 @@ pub(crate) fn build_magic(methods: &NameMap<Rc<Method>>) -> Magic {
         wakeup: g("__wakeup"),
         array_access: crate::class::ArrayAccessCache::default(),
         named: crate::class::NamedMethodCache::default(),
+        traversal: crate::class::TraversalCache::default(),
     }
 }
 
