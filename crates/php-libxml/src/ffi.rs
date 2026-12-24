@@ -736,6 +736,7 @@ extern "C" {
     ) -> *mut xmlDoc;
     pub fn xmlEncodeEntitiesReentrant(doc: *mut xmlDoc, input: *const xmlChar) -> *mut xmlChar;
     pub fn htmlGetMetaEncoding(doc: *mut xmlDoc) -> *const xmlChar;
+    pub fn xmlGetNsList(doc: *const xmlDoc, node: *const xmlNode) -> *mut *mut xmlNs;
     pub fn htmlNewDocNoDtD(uri: *const xmlChar, external_id: *const xmlChar) -> *mut xmlDoc;
 
     // tree

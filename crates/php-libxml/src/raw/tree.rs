@@ -49,7 +49,7 @@ use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
 use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
 use crate::port::htmltree::{get_meta_encoding, MetaNode};
-use crate::port::tree::{get_node_path, PathNode};
+use crate::port::tree::{get_node_path, get_ns_list, NsListNode, PathNode};
 
 /// Node types (`xmlElementType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1605,4 +1605,46 @@ pub unsafe fn meta_encoding(doc: *const ffi::xmlDoc) -> Option<Vec<u8>> {
     // SAFETY: per the contract.
     let first = unsafe { (*doc).children };
     get_meta_encoding(NonNull::new(first).map(MetaPtr))
+}
+
+/// A node as the port of `xmlGetNsList` reads it.
+#[derive(Clone, Copy)]
+struct NsListPtr(NonNull<ffi::xmlNode>);
+
+impl NsListNode for NsListPtr {
+    type Ns = *mut ffi::xmlNs;
+
+    fn node_type(&self) -> i32 {
+        // SAFETY: built only from live nodes (see `ns_list`).
+        unsafe { self.0.as_ref() }.type_
+    }
+
+    fn parent(&self) -> Option<Self> {
+        // SAFETY: as above; a parent is live too.
+        NonNull::new(unsafe { self.0.as_ref() }.parent).map(Self)
+    }
+
+    fn ns_defs(&self) -> Vec<(Self::Ns, Option<&[u8]>)> {
+        let mut out = Vec::new();
+        // SAFETY: only called for elements, whose `nsDef` list and its
+        // prefixes are live.
+        unsafe {
+            let mut ns = self.0.as_ref().nsDef;
+            while let Some(n) = ns.as_ref() {
+                out.push((ns, super::opt_slice(n.prefix)));
+                ns = n.next;
+            }
+        }
+        out
+    }
+}
+
+/// `xmlGetNsList(doc, node)`, through the Rust port: empty where C
+/// returns NULL.
+///
+/// # Safety
+/// `node` must be NULL or a live node of a tree nothing modifies during
+/// the call.
+pub unsafe fn ns_list(node: *const ffi::xmlNode) -> Vec<*mut ffi::xmlNs> {
+    NonNull::new(node.cast_mut()).map_or_else(Vec::new, |n| get_ns_list(NsListPtr(n)))
 }

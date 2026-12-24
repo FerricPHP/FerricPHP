@@ -26,7 +26,7 @@ use php_runtime::{
 };
 
 use crate::ffi_extra as fx;
-use crate::xnode::{c_string, cstr, xml_free, XNode};
+use crate::xnode::{c_string, cstr, XNode};
 
 /// What `SimpleXML` needs from the VM besides [`RuntimeContext`]
 /// (diagnostics, conversions).
@@ -2154,25 +2154,23 @@ fn eval_xpath(
     expression: &[u8],
 ) -> Result<Vec<Hit>, Option<i32>> {
     let query = c_string(expression);
-    let doc = node.document().clone();
     let mut hits = Vec::new();
     // SAFETY: the context belongs to the node's document; the node and the
     // namespace array are live during the evaluation; every result node is
     // pinned (located) before the result object is freed.
     unsafe {
         (*ctx).node = node.ptr();
-        let ns = fx::xmlGetNsList(doc.as_ptr(), node.ptr());
-        let mut count = 0;
-        if !ns.is_null() {
-            while !(*ns.add(count)).is_null() {
-                count += 1;
-            }
-        }
-        (*ctx).namespaces = ns;
+        let mut ns = php_libxml::raw::tree::ns_list(node.ptr().cast());
+        let count = ns.len();
+        (*ctx).namespaces = if count > 0 {
+            ns.push(std::ptr::null_mut());
+            ns.as_mut_ptr().cast()
+        } else {
+            std::ptr::null_mut()
+        };
         (*ctx).nsNr = i32::try_from(count).unwrap_or(0);
         let ret = fx::xmlXPathEval(query.as_ptr().cast(), ctx);
-        if !ns.is_null() {
-            xml_free(ns.cast());
+        if count > 0 {
             (*ctx).namespaces = std::ptr::null_mut();
             (*ctx).nsNr = 0;
         }

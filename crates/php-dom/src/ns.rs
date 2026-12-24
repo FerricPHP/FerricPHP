@@ -510,21 +510,11 @@ pub(crate) fn in_scope_ns(
 
 /// `php_dom_get_in_scope_ns_legacy` (`xmlGetNsList`).
 pub(crate) fn in_scope_ns_legacy(node: N) -> Vec<*mut ffi::xmlNs> {
-    let mut out = Vec::new();
-    // SAFETY: node is live; the returned array is NULL-terminated and freed.
-    unsafe {
-        let list = ffi::xmlGetNsList(node.doc_ptr(), node.p());
-        if list.is_null() {
-            return out;
-        }
-        let mut i = 0;
-        while !(*list.add(i)).is_null() {
-            out.push(*list.add(i));
-            i += 1;
-        }
-        crate::raw::xml_free(list.cast());
-    }
-    out
+    // SAFETY: node is live.
+    let list = unsafe { php_libxml::raw::tree::ns_list(node.p().cast()) };
+    list.into_iter()
+        .map(<*mut php_libxml::ffi::xmlNs>::cast)
+        .collect()
 }
 
 /// Temporarily materialised `nsDef` entries (`dom_relink_ns_decls`) so

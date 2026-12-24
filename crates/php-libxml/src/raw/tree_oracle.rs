@@ -98,3 +98,52 @@ pub(crate) fn node_paths(xml: &[u8]) -> Vec<PathPair> {
         out
     }
 }
+
+/// `xmlGetNsList` and the port's [`super::tree::ns_list`], as addresses,
+/// for every node and attribute of the document `xml` parses to.
+pub(crate) fn ns_lists(xml: &[u8]) -> Vec<(Vec<usize>, Vec<usize>)> {
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the document is parsed, walked and freed here; the C list
+    // is NULL-terminated and ours to free.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), 0);
+        assert!(!doc.is_null(), "unparsable test document");
+        let mut out = Vec::new();
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            let list = ffi::xmlGetNsList(doc, n);
+            let mut want = Vec::new();
+            if !list.is_null() {
+                let mut i = 0;
+                while !(*list.add(i)).is_null() {
+                    want.push(*list.add(i) as usize);
+                    i += 1;
+                }
+                super::xml_free(list.cast());
+            }
+            let got = super::tree::ns_list(n)
+                .into_iter()
+                .map(|ns| ns as usize)
+                .collect();
+            out.push((want, got));
+            let t = (*n).type_;
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+            }
+            if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}

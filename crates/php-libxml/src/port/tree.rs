@@ -422,6 +422,41 @@ pub fn get_node_path<N: PathNode>(node: &N) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
+/// What `xmlGetNsList` reads of a node.
+pub trait NsListNode: Sized {
+    /// A namespace declaration (`xmlNsPtr`).
+    type Ns: Copy;
+    /// `node->type`.
+    fn node_type(&self) -> i32;
+    /// `node->parent`.
+    fn parent(&self) -> Option<Self>;
+    /// An element's `nsDef` list, in order, with each prefix.
+    fn ns_defs(&self) -> Vec<(Self::Ns, Option<&[u8]>)>;
+}
+
+/// `xmlGetNsList(doc, node)`: the declarations in scope at `node`, the
+/// nearest first and one per prefix; empty where C returns NULL (no
+/// declarations, or `node` is itself one).
+#[must_use]
+pub fn get_ns_list<N: NsListNode>(node: N) -> Vec<N::Ns> {
+    let mut found: Vec<(N::Ns, Option<Vec<u8>>)> = Vec::new();
+    if node.node_type() == kind::NAMESPACE_DECL {
+        return Vec::new();
+    }
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if n.node_type() == kind::ELEMENT {
+            for (ns, prefix) in n.ns_defs() {
+                if !found.iter().any(|(_, p)| p.as_deref() == prefix) {
+                    found.push((ns, prefix.map(<[u8]>::to_vec)));
+                }
+            }
+        }
+        cur = n.parent();
+    }
+    found.into_iter().map(|(ns, _)| ns).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,6 +608,12 @@ mod tests {
             if next(seed, 5) == 0 {
                 out.extend_from_slice(b" xmlns=\"urn:d\"");
             }
+            if next(seed, 5) == 0 {
+                out.extend_from_slice(b" xmlns:p=\"urn:p3\"");
+            }
+            if next(seed, 7) == 0 {
+                out.extend_from_slice(b" xmlns:n=\"urn:n\"");
+            }
             let long_x = "w".repeat(130);
             let prefixed_x = format!("p:{}", "v".repeat(110));
             for attr in ["x", "p:x", "q:y", long_x.as_str(), prefixed_x.as_str()] {
@@ -620,6 +661,20 @@ mod tests {
             }
         }
         assert!(nodes > 10_000, "only {nodes} nodes compared");
+    }
+
+    #[test]
+    fn ns_lists_match_libxml2() {
+        let mut seed: u64 = 19;
+        let mut nodes = 0;
+        for _ in 0..400 {
+            let doc = gen_doc(&mut seed);
+            for (want, got) in c::ns_lists(&doc) {
+                assert_eq!(got, want, "in {}", String::from_utf8_lossy(&doc));
+                nodes += 1;
+            }
+        }
+        assert!(nodes > 5_000, "only {nodes} nodes compared");
     }
 
     /// With internal errors off, the error PHP shows as a warning reaches

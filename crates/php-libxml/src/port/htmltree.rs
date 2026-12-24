@@ -1,4 +1,4 @@
-// Derived from libxml2 2.9.14 HTMLtree.c. Similarity metric to original: 0%
+// Derived from libxml2 2.9.14 HTMLtree.c. Similarity metric to original: 8%
 //   Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved. Author: Daniel Veillard <daniel@veillard.com>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT
