@@ -5,6 +5,34 @@ The single priority-ordered work queue for the entire project, listing only unfi
 Status: [ ] open · [~] in progress · [-] blocked/awaiting.
 Last updated 18 Dec 2026.
 
+## F. Replacing the C libraries with Rust (owner, 24 Dec 2026: the current work)
+
+C libraries are a liability: null pointers, buffer overflows, memory safety unknown. Each one
+below is replaced by Rust code covering only what PHP can reach through it (the paths our
+crates call), not the whole library.
+
+Rule: each library gets 2 hours, timed. At the 2-hour mark, estimate its % done as
+done ÷ (done + remaining). Under 20%: mark it "not working: too complex", keep what was
+written, move to the next. 20% or more: keep working on it until it is bare minimum viable
+(the extension runs on the Rust code for PHP's used paths and its tests pass), then move on.
+
+Order: first the libraries `php` loads at every start, then the ones it loads on first use.
+liblzma has no row: only libxml2, libxslt, libgd and libmagic load it.
+
+| # | Library | Used by | Status | Started | Check at 2 h |
+|---|---|---|---|---|---|
+| 1 | libxml2 (and libxslt, which works on libxml2's trees) | php-libxml, php-dom, php-xsl, php-simplexml, php-xmlreader, php-soap | in progress | 24 Dec 16:13 | |
+| 2 | ICU | php-intl (and libxml2, libxslt) | | | |
+| 3 | PCRE2 | php-pcre | | | |
+| 4 | Oniguruma | php-mbstring (`mb_ereg*`) | | | |
+| 5 | SQLite | php-sqlite | | | |
+| 6 | OpenSSL | php-openssl, php-ext-openssl, php-cli, php-ftp, php-mysqlnd | | | |
+| 7 | zlib | php-zlib (and libxml2, libpng, libzip, libmagic, libcurl) | | | |
+| 8 | bzip2 | php-bz2, php-phar | | | |
+| 9 | libsodium | php-sodium | | | |
+| 10 | libmagic | php-fileinfo | | | |
+| 11 | libgd | php-gd | | | |
+
 ## A. Current Steering Priority (Track 1: Exceed C on user-experienced performance, no JIT)
 
 **Active rule (owner, 18 Dec):** Stay on Track 1 until general-purpose PHP runtime performance (measured via `perf/bench/timing.py` plus WordPress / MediaWiki as useful real-world metrics, **not** targets to overfit or PGO-train toward) **exceeds C PHP** (`< 1.00× C`) — **without a JIT compiler**. Once Track 1 crosses that bar, re-evaluate Sections B–D (several earlier conformance/community/opcache failures have already been fixed and must be re-measured before working them).
