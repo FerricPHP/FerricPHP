@@ -74,6 +74,19 @@ pub(crate) fn build_magic(methods: &NameMap<Rc<Method>>) -> Magic {
     }
 }
 
+/// Whether `a` and `b` are one array, one object or one string: what a
+/// registered callable is to a copy of it.
+#[inline]
+fn same_handle(a: &Value, b: &Value) -> bool {
+    use php_runtime::Kind;
+    match (a.kind(), b.kind()) {
+        (Kind::Array(x), Kind::Array(y)) => php_runtime::ZArray::ptr_eq(x, y),
+        (Kind::Object(x), Kind::Object(y)) => php_runtime::Obj::ptr_eq(x, y),
+        (Kind::Str(x), Kind::Str(y)) => x.identity() == y.identity(),
+        _ => false,
+    }
+}
+
 impl Vm {
     /// Looks up a class, autoloading it if needed.
     pub fn lookup_class(&mut self, name: &ZStr) -> VmResult<Option<Rc<Class>>> {
@@ -128,16 +141,16 @@ impl Vm {
         Some(c.clone())
     }
 
-    /// The class the table remembers for `name` ([`ClassTable::known`]):
-    /// not asked while the lookups of a link are recorded.
+    /// The class the table remembers for `name` ([`ClassTable::known`]).
+    /// While the lookups of a link are recorded it is recorded as the
+    /// lookup by its lower-case name is: that name found this class.
     ///
     /// [`ClassTable::known`]: crate::class_table::ClassTable::known
     #[inline]
     fn known_class(&self, name: &ZStr) -> Option<Rc<Class>> {
-        self.classes
-            .known(name)
-            .filter(|_| !logging_enabled())
-            .cloned()
+        let c = self.classes.known(name)?;
+        note_lookup(c.lc_name.as_bytes(), Some(c));
+        Some(c.clone())
     }
 
     /// [`Vm::find_class`] of a string: a class asked for again by the name
@@ -180,8 +193,10 @@ impl Vm {
         suspended.end();
         self.zend_filename_override = previous;
         self.autoload_depths.pop();
-        // Nested autoloads end innermost first.
-        if let Some(i) = self.autoloading.iter().rposition(|n| n == lc) {
+        // Nested autoloads end innermost first: it is the last one.
+        if self.autoloading.last() == Some(lc) {
+            self.autoloading.pop();
+        } else if let Some(i) = self.autoloading.iter().rposition(|n| n == lc) {
             self.autoloading.remove(i);
         }
         r
@@ -242,8 +257,11 @@ impl Vm {
             // loader again when one was prepended. Only loaders removed
             // before it leave its slot where it was.
             // (No two are the same: one still in its place is not looked for.)
+            // (The loader in its place holds the very array, object or
+            // string `callable` is a copy of: seen without comparing them.)
             let is_it = |l: &crate::vm::ClassLoader| {
-                php_runtime::ops::is_identical(&l.callable, &callable).unwrap_or(false)
+                same_handle(&l.callable, &callable)
+                    || php_runtime::ops::is_identical(&l.callable, &callable).unwrap_or(false)
             };
             if !self.autoloaders.get(pos).is_some_and(is_it) {
                 pos = self
