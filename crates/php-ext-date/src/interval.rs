@@ -4,8 +4,8 @@
 
 use php_date::api::{self, DateStringIntervalError, Interval, IntervalKind};
 use php_date::{RelTime, UNSET};
+use php_runtime::{ArrayKey, Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_runtime::{Kind, Owned};
-use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{acc, Args, ClassBuilder, ClassHooks, ModuleBuilder, PropCtx, VmResult};
 use php_vm::object;
 use php_vm::Vm;
@@ -15,8 +15,8 @@ use crate::datetime::{
     add_common_properties, clone_hook, obj_arg, restore_custom, wakeup_deprecation,
 };
 use crate::objects::{
-    class, instantiate, interval_of, new_interval, require_interval, set_interval, std_props,
-    sync_interval_props, IntervalObj,
+    class, instantiate, interval_entries, interval_of, new_interval, require_interval,
+    set_interval, std_props, sync_interval_props, IntervalObj,
 };
 
 /// The properties backed by the native interval.
@@ -78,11 +78,10 @@ fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `date_interval_object_to_hash()`.
 fn add_interval_props(props: &mut ZArray, iv: &Interval) {
-    if let Owned::Array(d) = to_php(&iv.props()).into_owned() {
-        for (k, v) in &d {
-            props.make_mut().insert(k.clone(), v.clone());
-        }
-    }
+    let t = props.make_mut();
+    interval_entries(iv, |k, v| {
+        t.insert(ArrayKey::Str(k.clone()), v);
+    });
 }
 
 /// `zval_get_long()` for the hash restore (silent).
