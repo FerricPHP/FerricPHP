@@ -6697,6 +6697,28 @@ impl HashTable {
         Some(p)
     }
 
+    /// `ZEND_FE_FETCH_R`'s step over an object's properties table for
+    /// iterator `id` when it is attached to this table: the position of
+    /// the next element, the iterator moved past it, or `Some(None)` at
+    /// the end. The table is only read, as php-src reads a properties
+    /// table others share. `None` for an iterator of another table, which
+    /// [`Self::iterator_fetch`] attaches to this one.
+    #[inline]
+    #[must_use]
+    pub fn iterator_fetch_here(&self, id: IterId) -> Option<Option<u32>> {
+        let ht = self.ident();
+        with_iters(|t| {
+            let it = t.get_mut(id.0 as usize).filter(|it| it.ht == ht)?;
+            let p = self.valid_pos(it.pos);
+            if p >= self.used {
+                return Some(None);
+            }
+            it.pos = p + 1;
+            Some(Some(p))
+        })
+        .flatten()
+    }
+
     /// Moves the iterators of `foreach` by reference registered with
     /// `other` over to this table, which takes `other`'s place (both are
     /// tables in their arrays' blocks, which do not move).
@@ -8927,6 +8949,41 @@ mod tests {
         a.iterator_del_in_place(mine);
         assert!(!a.has_iterators());
         other.make_mut().iterator_del(theirs);
+    }
+
+    /// The read-only step of a `foreach` over an object's properties
+    /// table: holes are passed over, what is appended after the end is
+    /// met, and an iterator of another table is left for
+    /// `iterator_fetch` to attach.
+    #[test]
+    fn iterator_fetch_here_steps_an_attached_iterator_only() {
+        let mut a = ZArray::new();
+        for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            let v = Value::Int(i64::try_from(i).unwrap_or(0));
+            a.make_mut().insert(ArrayKey::Str(ZStr::from(name)), v);
+        }
+        let id = a.make_mut().iterator_add(0);
+        let shared = a.clone();
+        assert_eq!(shared.iterator_fetch_here(id), Some(Some(0)));
+        drop(shared);
+        a.make_mut().remove(&ArrayKey::Str(ZStr::from("b")));
+        assert_eq!(a.iterator_fetch_here(id), Some(Some(2)));
+        assert_eq!(a.iterator_fetch_here(id), Some(Some(3)));
+        assert_eq!(a.iterator_fetch_here(id), Some(None));
+        assert_eq!(a.iterator_fetch_here(id), Some(None));
+        a.make_mut()
+            .insert(ArrayKey::Str(ZStr::from("e")), Value::Int(9));
+        assert_eq!(a.iterator_fetch_here(id), Some(Some(4)));
+        assert_eq!(a.iterator_fetch_here(id), Some(None));
+        // Another table: nothing is stepped until the iterator is
+        // attached to it, at its internal pointer.
+        let mut b = ZArray::from_list_sized(1, [Value::Int(3)]);
+        assert_eq!(b.iterator_fetch_here(id), None);
+        assert_eq!(b.make_mut().iterator_fetch(id), Some(0));
+        assert_eq!(b.iterator_fetch_here(id), Some(None));
+        assert_eq!(a.iterator_fetch_here(id), None);
+        b.make_mut().iterator_del(id);
+        assert!(!b.has_iterators());
     }
 
     #[test]

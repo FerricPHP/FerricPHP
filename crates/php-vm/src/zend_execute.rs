@@ -5165,13 +5165,53 @@ unsafe fn fe_fetch_object(
 ) -> Body {
     // SAFETY: the callee's contract is this function's.
     unsafe {
-        if matches!(
-            vm.zend_fe_iters.get(idx),
-            Some(Some(crate::vm::ForeachIter::Native(..)))
-        ) {
-            return fe_fetch_native(vm, ex, opline, idx, by_ref);
+        match vm.zend_fe_iters.get(idx) {
+            Some(Some(crate::vm::ForeachIter::Native(..))) => {
+                fe_fetch_native(vm, ex, opline, idx, by_ref)
+            }
+            Some(Some(crate::vm::ForeachIter::PropsTable(..))) => {
+                fe_fetch_props(vm, ex, opline, idx, by_ref)
+            }
+            _ => fe_fetch_general(vm, ex, opline, idx, by_ref),
         }
-        fe_fetch_general(vm, ex, opline, idx, by_ref)
+    }
+}
+
+/// [`fe_fetch_object`] of a walk over an object's properties table: the
+/// step taken where the walk is stored (it reads the table and moves the
+/// registered position, nothing of the VM); an object made lazy during
+/// the loop goes through the VM, which initializes it.
+#[inline(never)]
+unsafe fn fe_fetch_props(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    idx: usize,
+    by_ref: bool,
+) -> Body {
+    // SAFETY: the op's operands, result slot and jump.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let want_key = (*opline).result_type != IS_UNUSED;
+        let step = match vm.zend_fe_iters.get(idx) {
+            Some(Some(crate::vm::ForeachIter::PropsTable(walk)))
+                if crate::object::data(&walk.obj).not_lazy() =>
+            {
+                Vm::props_table_step(&walk.obj, walk.id, want_key)
+            }
+            _ => return fe_fetch_general(vm, ex, opline, idx, by_ref),
+        };
+        match step {
+            Some((value, key)) => {
+                fe_fetch_bind(vm, ex, opline, by_ref, value, key.unwrap_or(Value::Null))
+            }
+            None => Ok(Flow::Jump(
+                opline
+                    .cast::<u8>()
+                    .offset((*opline).extended_value.cast_signed() as isize)
+                    .cast(),
+            )),
+        }
     }
 }
 

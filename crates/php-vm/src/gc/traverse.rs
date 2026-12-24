@@ -380,6 +380,7 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
             ForeachIter::ArrayRef { r, .. } => v.reference(r),
             ForeachIter::Props { subject, .. } => v.value(subject),
             ForeachIter::Iterator { obj, .. } | ForeachIter::Generator { obj, .. } => v.obj(obj),
+            ForeachIter::PropsTable(walk) => v.obj(&walk.obj),
             // Native iterators keep their own handles.
             ForeachIter::Native(..) | ForeachIter::Empty => {}
         }

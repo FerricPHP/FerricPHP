@@ -70,12 +70,14 @@ mod php_cli_tests {
     mod file_contents_memory;
     mod filter_default_jit_globals;
     mod first_call_lookups;
+    mod foreach_object_props;
     mod fork_threads;
     mod fpm_e2e;
     mod frameless_calls;
     mod frameless_strtr;
     mod gc_array_owners;
     mod gc_run_memory;
+    mod generator_walks;
     mod globals_key_asked;
     mod globals_key_exists;
     mod implode_gc_roots;
@@ -96,6 +98,7 @@ mod php_cli_tests {
     mod multibyte;
     mod native_method_calls;
     mod new_dynamic;
+    mod new_fetched_class;
     mod ns_calls;
     mod object_numbers_after_destructors;
     mod objects_freed;
@@ -124,10 +127,8 @@ mod php_cli_tests {
     mod socket_peek;
     mod spl_constant_defaults;
     mod spl_many_files;
-    mod static_builtin_sites;
-    mod generator_walks;
-    mod new_fetched_class;
     mod spl_method_calls;
+    mod static_builtin_sites;
     mod static_prop_sites;
     mod static_property_writes;
     mod static_props;

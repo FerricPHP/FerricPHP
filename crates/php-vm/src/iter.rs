@@ -255,6 +255,7 @@ impl Vm {
     pub(crate) fn props_foreach(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
         // Iterating properties initializes a lazy object (a proxy iterates
         // its real instance).
+        let was_lazy = !object::data(&o).not_lazy();
         let o = self.lazy_object_for(&o, None)?;
         if let Some(f) = object::class_of(&o)
             .hooks
@@ -299,6 +300,20 @@ impl Vm {
         object::separate_dynamic(object::data(&o));
         if object::data(&o).flags.get() & object::oflags::STALE_PROPS != 0 {
             return self.frozen_props_foreach(&o, by_ref);
+        }
+        // An object that is its dynamic table and nothing else (a
+        // `stdClass`), by value: the table is walked by position, as
+        // `FE_FETCH_R` walks `zobj->properties`, so what the loop's body
+        // adds, removes and adds again is met the way php-src meets it.
+        if !by_ref && !was_lazy && Self::plain_dynamic_object(&o) {
+            let id = match object::data(&o).dynamic.borrow_mut().as_mut() {
+                Some(t) if !t.is_empty() => Some(t.make_mut().iterator_add(0)),
+                _ => None,
+            };
+            return Ok(match id {
+                Some(id) => ForeachIter::PropsTable(crate::vm::PropsWalk { obj: o, id }),
+                None => ForeachIter::Empty,
+            });
         }
         let keys = self.visible_props(&o)?;
         if keys.is_empty() {
@@ -399,6 +414,16 @@ impl Vm {
                 Ok(self
                     .fetch_next_prop(&obj, keys, pos, by_ref)?
                     .map(|(k, v)| (v, Some(k))))
+            }
+            ForeachIter::PropsTable(walk) => {
+                if object::data(&walk.obj).not_lazy() {
+                    return Ok(Self::props_table_step_here(&walk.obj, walk.id, want_key));
+                }
+                // `Z_OBJPROP_P(array)`: an object made lazy during the loop
+                // is initialized again (a proxy's instance is walked).
+                let (obj, id) = (walk.obj.clone(), walk.id);
+                let o = self.lazy_object_for(&obj, None)?;
+                Ok(Self::props_table_step_here(&o, id, want_key))
             }
             ForeachIter::Iterator { obj, started, .. } => {
                 let obj = obj.clone();
@@ -519,6 +544,90 @@ impl Vm {
             self.read_property(obj, &name, crate::opcode::FetchMode::Is)?
         };
         Ok(Some((k, v)))
+    }
+
+    /// Whether the properties of `o` are its dynamic table alone and are
+    /// read from it as they are: its class declares no property (none to
+    /// shadow a name, no hook), has no handlers of an extension, and the
+    /// object is neither lazy nor walked through a frozen table.
+    fn plain_dynamic_object(o: &Obj) -> bool {
+        let cls = object::class_of(o);
+        let d = object::data(o);
+        cls.hooks.is_none()
+            && cls.prop_map.is_empty()
+            && cls.props.is_empty()
+            && d.not_lazy()
+            && d.flags.get() & object::oflags::STALE_PROPS == 0
+    }
+
+    /// `zlo_is_iterating()`: whether a `foreach` is walking the properties
+    /// of `o` (php-src: its properties table has an iterator registered),
+    /// or those of the instance of an initialized proxy.
+    pub(crate) fn props_iterating(&self, o: &Obj) -> bool {
+        let table_walked = object::data(o)
+            .dynamic
+            .try_borrow()
+            .is_ok_and(|t| t.as_ref().is_some_and(|t| t.has_iterators()));
+        if table_walked {
+            return true;
+        }
+        let me = o.downgrade();
+        let walks = |it: &ForeachIter| {
+            matches!(it, ForeachIter::Props { target, .. }
+                if php_runtime::ObjWeak::ptr_eq(target, &me))
+        };
+        if self.zend_fe_iters.iter().flatten().any(walks)
+            || (&self.frames)
+                .into_iter()
+                .any(|f| f.iters().iter().flatten().any(walks))
+        {
+            return true;
+        }
+        let instance = crate::reflection::lazy::real(o);
+        !Obj::ptr_eq(&instance, o) && self.props_iterating(&instance)
+    }
+
+    /// `ZEND_FE_FETCH_R`'s step over the properties table of `obj` for the
+    /// position `id` (a [`ForeachIter::PropsTable`]): the next entry's
+    /// value, dereferenced, and, `want_key`, its key (of a name starting
+    /// with NUL the property part); `None` at the end. A table that took
+    /// the place of the one the position was registered with is walked
+    /// from where `zend_hash_iterator_pos()` says: a copy's position, else
+    /// the table's internal pointer.
+    ///
+    /// (Inlined into the op's function, its one hot caller; the others
+    /// call [`Self::props_table_step_here`].)
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn props_table_step(
+        obj: &Obj,
+        id: php_runtime::IterId,
+        want_key: bool,
+    ) -> Option<(Value, Option<Value>)> {
+        let mut table = object::data(obj).dynamic.try_borrow_mut().ok()?;
+        let table = table.as_mut()?;
+        let pos = match table.iterator_fetch_here(id) {
+            Some(pos) => pos?,
+            None => table.make_mut().iterator_fetch(id)?,
+        };
+        let (key, value) = table.at(pos)?;
+        let key = want_key.then(|| match key.kind() {
+            KeyRef::Str(name) if name.as_bytes().first() == Some(&0) => unmangled_key(name),
+            _ => key.to_value(),
+        });
+        Some((value.deref(), key))
+    }
+
+    /// [`Self::props_table_step`] as a function of its own, for the
+    /// callers a loop's step does not go through.
+    #[cold]
+    #[inline(never)]
+    fn props_table_step_here(
+        o: &Obj,
+        id: php_runtime::IterId,
+        want_key: bool,
+    ) -> Option<(Value, Option<Value>)> {
+        Self::props_table_step(o, id, want_key)
     }
 
     fn has_property_raw(o: &Obj, name: &ZStr) -> bool {

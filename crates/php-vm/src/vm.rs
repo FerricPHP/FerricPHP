@@ -945,6 +945,32 @@ impl PendingCall {
     }
 }
 
+/// The walk of [`ForeachIter::PropsTable`]: the object and the position
+/// registered with its properties table (`zend_hash_iterator_add`), which
+/// is released with the loop (`zend_hash_iterator_del`).
+#[derive(Debug)]
+pub struct PropsWalk {
+    /// The object the loop walks.
+    pub obj: Obj,
+    /// The registered position.
+    pub id: php_runtime::IterId,
+}
+
+impl Drop for PropsWalk {
+    fn drop(&mut self) {
+        // The iterator count of the object's table is lowered when the
+        // position is registered with it; one registered with another
+        // table (the object's was replaced) is only released.
+        if let Ok(table) = crate::object::data(&self.obj).dynamic.try_borrow() {
+            if let Some(t) = table.as_ref() {
+                t.iterator_del_in_place(self.id);
+                return;
+            }
+        }
+        php_runtime::array::iterator_del(self.id);
+    }
+}
+
 /// An active foreach loop.
 #[derive(Debug)]
 pub enum ForeachIter {
@@ -975,6 +1001,9 @@ pub enum ForeachIter {
         /// By reference.
         by_ref: bool,
     },
+    /// By value over the properties table of an object whose properties
+    /// are that table alone (`FE_FETCH_R` on `zobj->properties`).
+    PropsTable(PropsWalk),
     /// An `Iterator` object.
     Iterator {
         /// The iterator.
