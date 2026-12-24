@@ -140,12 +140,16 @@ impl Vm {
     /// (`zend_fe_reset_iterator`) for a `Traversable`, its properties
     /// table otherwise.
     pub(crate) fn object_iter(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
+        // A generator (asked first: no test of its class by name).
+        if object::has_internal::<crate::generator::GenData>(&o) {
+            return self.generator_foreach(o, by_ref);
+        }
         // `ce->get_iterator` is only set for `Traversable` classes; other
         // classes with extension hooks (`SplFileInfo`) iterate properties.
         let traversable = self.instance_of(&o, b"traversable");
         if let Some(f) = crate::ext::hooks_of(&o)
             .and_then(|h| h.get_iterator)
-            .filter(|_| traversable && !object::has_internal::<crate::generator::GenData>(&o))
+            .filter(|_| traversable)
         {
             let it = f(self, &o, by_ref)?;
             // The iterator holds its handle from here on (`zend_iterator_init`
@@ -161,9 +165,6 @@ impl Vm {
                 it.0.rewind(self)?;
             }
             return Ok(fe);
-        }
-        if object::has_internal::<crate::generator::GenData>(&o) {
-            return self.generator_foreach(o, by_ref);
         }
         if traversable {
             return self.traversable_foreach(o, by_ref);

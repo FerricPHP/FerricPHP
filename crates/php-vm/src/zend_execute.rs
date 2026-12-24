@@ -5175,7 +5175,42 @@ unsafe fn fe_fetch_object(
             Some(Some(crate::vm::ForeachIter::PropsSlots(..))) => {
                 fe_fetch_slots(vm, ex, opline, idx, by_ref)
             }
+            Some(Some(crate::vm::ForeachIter::Generator { .. })) if !by_ref => {
+                fe_fetch_generator(vm, ex, opline, idx)
+            }
             _ => fe_fetch_general(vm, ex, opline, idx, by_ref),
+        }
+    }
+}
+
+/// [`fe_fetch_object`] of a generator, by value: its step with the loop's
+/// iterator left where it is stored (the general step moves it out and
+/// back, as it must for iterators the VM steps through `&mut`); the
+/// generator is held for the run by a handle of its own.
+#[inline(never)]
+unsafe fn fe_fetch_generator(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    idx: usize,
+) -> Body {
+    // SAFETY: the op's operands, result slot and jump.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let (g, advance) = match vm.zend_fe_iters.get_mut(idx) {
+            Some(Some(crate::vm::ForeachIter::Generator { obj, started, .. })) => {
+                (obj.clone(), std::mem::replace(started, true))
+            }
+            _ => return fe_fetch_general(vm, ex, opline, idx, false),
+        };
+        match vm.gen_fetch(&g, advance)? {
+            Some((key, value)) => fe_fetch_bind(vm, ex, opline, false, value, key),
+            None => Ok(Flow::Jump(
+                opline
+                    .cast::<u8>()
+                    .offset((*opline).extended_value.cast_signed() as isize)
+                    .cast(),
+            )),
         }
     }
 }
@@ -31581,6 +31616,24 @@ impl ZendGenFrame {
         }
     }
 
+    /// Whether the suspended frame has calls frozen
+    /// ([`Self::restore_calls`] has something to do).
+    #[inline]
+    pub(crate) fn has_frozen_calls(&self) -> bool {
+        !self.frozen.is_empty()
+    }
+
+    /// Whether the frame has calls in preparation
+    /// ([`Self::freeze_calls`] has something to do).
+    ///
+    /// # Safety
+    /// The generator's frame is live.
+    #[inline]
+    pub(crate) unsafe fn has_calls(&self) -> bool {
+        // SAFETY: the caller's.
+        unsafe { !(*self.ex).call.is_null() }
+    }
+
     /// `zend_generator_freeze_call_stack`: the calls being prepared (`EX(call)`
     /// and on) copied off the VM stack, which is released.
     ///
@@ -31989,24 +32042,23 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let g = running_generator(ex).clone();
-        if crate::generator::is_forced_close(&g) {
-            // `zend_yield_in_closed_generator_helper`: the operands freed.
-            let t = vm.throw_error(
-                "Error",
-                "Cannot yield from finally in a force-closed generator",
-            );
-            if T2 != IS_UNUSED {
-                free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
-            }
-            if T1 != IS_UNUSED {
-                free_op::<T1>(operand::<T1>(ex, opline, (*opline).op1));
-            }
-            return Err(t);
+        // `ZEND_GENERATOR_FORCED_CLOSE` is asked before the operands are
+        // read where reading one can be seen (the warning of an undefined
+        // variable here, what a yield by reference reports below);
+        // elsewhere `zend_yielded` asks it with the state access that
+        // stores them.
+        let seen = (T1 == IS_CV && (*operand::<T1>(ex, opline, (*opline).op1)).is_undef())
+            || (T2 == IS_CV && (*operand::<T2>(ex, opline, (*opline).op2)).is_undef());
+        if seen && crate::generator::is_forced_close(&g) {
+            return zend_yield_in_closed::<T1, T2>(vm, ex, opline);
         }
         let value = if T1 == IS_UNUSED {
             Value::Null
         } else if (*(*ex).func.cast::<OpArray>()).returns_ref {
             std::hint::cold_path();
+            if crate::generator::is_forced_close(&g) {
+                return zend_yield_in_closed::<T1, T2>(vm, ex, opline);
+            }
             zend_yield_by_ref_value(vm, ex, opline)?
         } else {
             let p = operand::<T1>(ex, opline, (*opline).op1);
@@ -32033,16 +32085,49 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
             };
             Some(k)
         };
-        let send_target = if (*opline).result_type != IS_UNUSED {
-            ptr::write(ex_var(ex, (*opline).result), Value::Null);
-            Some((*opline).result)
-        } else {
-            None
-        };
-        crate::generator::zend_yielded(&g, value, key, send_target);
+        let send_target = ((*opline).result_type != IS_UNUSED).then_some((*opline).result);
+        if !crate::generator::zend_yielded(&g, value, key, send_target) {
+            // `zend_yield_in_closed_generator_helper` (the operands, read
+            // above without a trace, were released with the answer).
+            return Err(vm.throw_error(
+                "Error",
+                "Cannot yield from finally in a force-closed generator",
+            ));
+        }
+        if let Some(result) = send_target {
+            ptr::write(ex_var(ex, result), Value::Null);
+        }
         // `ZEND_VM_RETURN()`: `EX(opline)` stays on the yield (the resume
         // steps past it).
         Ok(Flow::Return)
+    }
+}
+
+/// `zend_yield_in_closed_generator_helper`: the `Error` of a yield in a
+/// force-closed generator, its operands freed unread.
+///
+/// # Safety
+/// The running generator frame and its yield op.
+#[cold]
+#[inline(never)]
+unsafe fn zend_yield_in_closed<const T1: u8, const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the caller's.
+    unsafe {
+        let t = vm.throw_error(
+            "Error",
+            "Cannot yield from finally in a force-closed generator",
+        );
+        if T2 != IS_UNUSED {
+            free_op::<T2>(operand::<T2>(ex, opline, (*opline).op2));
+        }
+        if T1 != IS_UNUSED {
+            free_op::<T1>(operand::<T1>(ex, opline, (*opline).op1));
+        }
+        Err(t)
     }
 }
 

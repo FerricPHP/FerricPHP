@@ -268,15 +268,30 @@ pub(crate) fn close_on_release(g: &Obj) -> bool {
     simple
 }
 
+/// What [`Vm::gen_step_plain`] did.
+enum Stepped {
+    /// Nothing: the step is not a plain one.
+    No,
+    /// The step, after which the generator exposes its own key and value;
+    /// `None` when it returned.
+    Own(Option<(Value, Value)>),
+    /// The step, after which the generator is to be asked in the general
+    /// way (it delegates, or has no value).
+    Other,
+    /// The step, which stopped at a `yield from` (within the function:
+    /// the delegation is resumed before it answers).
+    Chain,
+}
+
 /// Whether resuming the generator is one run of its own frame
 /// ([`Vm::gen_resume_plain`]): it delegates to nothing and is suspended
-/// at a plain `yield`, with nothing to initialise, no delegated values and
-/// no exception to throw in. Answering yes, it is no longer at its first
-/// `yield` (as `zend_generator_resume` clears
+/// at a plain `yield` or not started yet, with nothing to initialise, no
+/// delegated values and no exception to throw in. Answering yes, it is no
+/// longer at its first `yield` (as `zend_generator_resume` clears
 /// `ZEND_GENERATOR_AT_FIRST_YIELD` before the run).
 fn resumes_plainly(d: &mut GenData) -> bool {
     let plain = d.parent.is_none()
-        && d.state == GenState::Suspended
+        && matches!(d.state, GenState::Suspended | GenState::Created)
         && !d.do_init
         && d.values.is_none()
         && d.pending_exc.is_none()
@@ -294,8 +309,20 @@ pub(crate) fn is_forced_close(g: &Obj) -> bool {
 
 /// `ZEND_YIELD` on C's ops: the value and key (or the next integer key)
 /// and the send target (a variable of the frame) stored; suspended.
-pub(crate) fn zend_yielded(g: &Obj, value: Value, key: Option<Value>, send_target: Option<u32>) {
+/// `false`, with nothing stored, in a force-closed generator
+/// (`ZEND_GENERATOR_FORCED_CLOSE`: the yield throws), asked in the same
+/// state access.
+#[must_use]
+pub(crate) fn zend_yielded(
+    g: &Obj,
+    value: Value,
+    key: Option<Value>,
+    send_target: Option<u32>,
+) -> bool {
     let old = with(g, |d| {
+        if d.forced_close {
+            return (Some(value), key, false);
+        }
         let ok = match key {
             Some(k) => {
                 if let Some(i) = k.as_int() {
@@ -314,9 +341,11 @@ pub(crate) fn zend_yielded(g: &Obj, value: Value, key: Option<Value>, send_targe
         d.send_target = send_target;
         d.yield_from = None;
         d.state = GenState::Suspended;
-        (ok, ov)
+        (ok, ov, true)
     });
-    drop(old);
+    // (What the yield replaced, or its operands when it throws, released
+    // outside the state access.)
+    old.is_none_or(|(_, _, stored)| stored)
 }
 
 /// Marks a generator as finished (its frame was unwound by an exception).
@@ -367,7 +396,10 @@ impl Vm {
             }
             None => oa.function_name.clone(),
         };
-        let cls = self.find_class(b"Generator").expect("Generator class");
+        if self.generator_cls.is_none() {
+            self.generator_cls = self.classes.get(&b"generator"[..]).cloned();
+        }
+        let cls = self.generator_cls.clone().expect("Generator class");
         // In the object's own block, as `zend_generator` is.
         object::new_native_object(
             cls,
@@ -1258,12 +1290,97 @@ impl Vm {
             .deref())
     }
 
+    /// `Generator::next()` and what the generator then exposes, for the
+    /// common step: a generator on C's ops suspended at a plain `yield`
+    /// ([`resumes_plainly`]) that yields again or returns. Two state
+    /// accesses, one before and one after the run, where
+    /// [`Vm::gen_next`] and the reads after it make five (each is a type
+    /// check and a borrow).
+    fn gen_step_plain(&mut self, g: &Obj) -> VmResult<Stepped> {
+        if self.observer.enabled {
+            // (`gen_run` tells the observer of the run's end.)
+            return Ok(Stepped::No);
+        }
+        let stack = self.vm_stack;
+        let Some(gex) = with(g, |d| {
+            // (A generator not started yet is initialised first:
+            // `gen_ensure_initialized`.)
+            let started = d.value.is_some() || d.state == GenState::Finished || d.parent.is_some();
+            if !started || d.zf.is_none() || !resumes_plainly(d) {
+                return None;
+            }
+            let zf = d.zf.as_mut()?;
+            if zf.has_frozen_calls() {
+                // `zend_generator_restore_call_stack`.
+                // SAFETY: the suspended frame; the current VM stack.
+                unsafe { zf.restore_calls(stack) };
+            }
+            d.state = GenState::Running;
+            d.yield_from = None;
+            Some(zf.ex)
+        })
+        .flatten() else {
+            return Ok(Stepped::No);
+        };
+        // SAFETY: the suspended frame the generator owns; it stays while
+        // it runs (only its return or unwinding frees it).
+        let r = unsafe { crate::zend_execute::zend_generator_execute(self, gex, None, None) };
+        let stack = self.vm_stack;
+        let left = with(g, |d| {
+            if let Some(zf) = d.zf.as_mut() {
+                // `zend_generator_freeze_call_stack` of a frame that
+                // suspended with calls in preparation.
+                // SAFETY: the generator's frame, suspended again.
+                unsafe {
+                    if zf.has_calls() {
+                        zf.freeze_calls(stack);
+                    }
+                }
+            }
+            let finished = d.state == GenState::Finished;
+            if !finished && d.yield_from.is_some() {
+                return Stepped::Chain;
+            }
+            if d.parent.is_some() || (d.value.is_none() && !finished) {
+                return Stepped::Other;
+            }
+            Stepped::Own((!finished).then(|| {
+                (
+                    d.key.clone().unwrap_or_default().deref(),
+                    d.value.clone().unwrap_or_default(),
+                )
+            }))
+        });
+        if let Err(t) = r {
+            if state(g) != GenState::Finished {
+                // (Exit or a fatal error: the frame unwound.)
+                close(g);
+                self.free_closed_gen_frames();
+            }
+            return Err(t);
+        }
+        match left {
+            Some(Stepped::Chain) => {
+                // Suspended at a `yield from`: carry on as the general
+                // loop does after its first run.
+                self.gen_resume_chain(g)?;
+                Ok(Stepped::Other)
+            }
+            Some(left) => Ok(left),
+            None => Ok(Stepped::Other),
+        }
+    }
+
     /// One `foreach` step over a generator: `next()` when `advance`, then
     /// the current key and value (as [`Vm::gen_current`]), or `None` once
     /// it is no longer valid (as [`Vm::gen_valid`]).
     pub(crate) fn gen_fetch(&mut self, g: &Obj, advance: bool) -> VmResult<Option<(Value, Value)>> {
         if advance {
-            self.gen_next(g)?;
+            match self.gen_step_plain(g)? {
+                Stepped::Own(own) => return Ok(own),
+                Stepped::Other | Stepped::Chain => {}
+                Stepped::No => self.gen_next(g)?,
+            }
         }
         // Without a delegation parent and with a current value (or
         // finished), `gen_valid` and `gen_current` neither initialise nor

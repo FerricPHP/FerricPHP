@@ -25,14 +25,28 @@ fn run(script: &str, jit: &str) -> String {
     String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.display()), "")
 }
 
+fn check(script: &str, expected: &str) {
+    for jit in ["1", "0"] {
+        let shown = run(script, jit);
+        for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(a, b, "{script}, BUZZS_JIT={jit}, line {}", n + 1);
+        }
+        assert_eq!(shown, expected, "{script}, BUZZS_JIT={jit}");
+    }
+}
+
 #[test]
 fn a_generator_walk_sees_what_c_shows() {
-    let expected = include_str!("generator_walks/main.out");
-    for jit in ["1", "0"] {
-        let shown = run("main.php", jit);
-        for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
-            assert_eq!(a, b, "BUZZS_JIT={jit}, line {}", n + 1);
-        }
-        assert_eq!(shown, expected, "BUZZS_JIT={jit}");
-    }
+    check("main.php", include_str!("generator_walks/main.out"));
+}
+
+/// `foreach` over a generator: its plain step (a `yield`, then the next
+/// one or the return, in two accesses to the generator's state) and what
+/// is next to it: keys of every kind, a yield in the `finally` of a
+/// force-closed generator (with operands of every kind), calls in
+/// preparation at a yield, `yield from` within the loop, exceptions,
+/// `send()`/`next()` in the loop's body, loops by reference, destructors.
+#[test]
+fn a_generator_loop_steps_as_c_does() {
+    check("foreach.php", include_str!("generator_walks/foreach.out"));
 }

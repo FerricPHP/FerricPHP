@@ -4945,6 +4945,9 @@ pub struct Vm {
     pub(crate) magic_call_name: Option<ZStr>,
     /// The `Closure` class, found once (the class table never replaces it).
     pub(crate) closure_cls: Option<Rc<Class>>,
+    /// The `Generator` class, found once (as `closure_cls`): every call of
+    /// a generator function makes an object of it.
+    pub(crate) generator_cls: Option<Rc<Class>>,
     /// INI warnings raised while building the registry at startup (the
     /// SAPI reports them as "PHP Startup: ...").
     pub startup_diagnostics: Vec<php_support::Diagnostic>,
