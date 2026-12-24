@@ -10,9 +10,13 @@
 //!   reference resolution.
 //! * [`xmlstring`] — `xmlstring.c`: the UTF-8 string helpers.
 //! * [`chvalid`] — `chvalid.c`: the XML character classes.
+//! * [`encoding`] — `encoding.c`: `xmlParseCharEncoding`.
+//! * [`entities`] — `entities.c`: `xmlEncodeEntitiesReentrant`.
 //! * [`tree`] — `tree.c`: name validation and `QName` splitting.
 
 pub mod chvalid;
+pub mod encoding;
+pub mod entities;
 pub mod tree;
 pub mod uri;
 pub mod xmlstring;

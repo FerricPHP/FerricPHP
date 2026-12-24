@@ -415,17 +415,7 @@ impl XNode {
         if !self.is_mutable() || self.kind() == lx::XML_ENTITY_REF_NODE {
             return;
         }
-        let c = c_string(value);
-        // SAFETY: the document is live; the result is a fresh string.
-        let encoded = unsafe {
-            take_xml_string(fx::xmlEncodeEntitiesReentrant(
-                self.doc.as_ptr(),
-                c.as_ptr().cast(),
-            ))
-        };
-        if let Some(e) = encoded {
-            pin.set_content(&e);
-        }
+        pin.set_content(&self.doc.encode_entities(value));
     }
 
     /// `xmlNewTextChild(self, ns, name, content)` (content is raw text).

@@ -649,6 +649,8 @@ extern "C" {
     pub fn xmlCharEncCloseFunc(handler: *mut xmlCharEncodingHandler) -> c_int;
     pub fn xmlFindCharEncodingHandler(name: *const c_char) -> *mut xmlCharEncodingHandler;
     pub fn xmlParseCharEncoding(name: *const c_char) -> c_int;
+    /// The C library's (locale-dependent) `toupper`.
+    pub fn toupper(c: c_int) -> c_int;
 
     // URIs
     pub fn xmlParseURI(s: *const c_char) -> *mut xmlURI;
@@ -724,6 +726,9 @@ extern "C" {
     pub fn xmlIsDigit(ch: c_uint) -> c_int;
     pub fn xmlIsCombining(ch: c_uint) -> c_int;
     pub fn xmlIsExtender(ch: c_uint) -> c_int;
+    pub fn xmlStrdup(cur: *const xmlChar) -> *mut xmlChar;
+    pub fn xmlEncodeEntitiesReentrant(doc: *mut xmlDoc, input: *const xmlChar) -> *mut xmlChar;
+    pub fn htmlNewDocNoDtD(uri: *const xmlChar, external_id: *const xmlChar) -> *mut xmlDoc;
 
     // tree
     pub fn xmlNewDoc(version: *const xmlChar) -> *mut xmlDoc;

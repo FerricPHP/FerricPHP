@@ -24,6 +24,10 @@
 
 #[cfg(test)]
 pub(crate) mod chvalid_oracle;
+#[cfg(test)]
+pub(crate) mod encoding_oracle;
+#[cfg(test)]
+pub(crate) mod entities_oracle;
 pub mod errors;
 pub mod io;
 pub mod sax;
@@ -220,10 +224,17 @@ pub(crate) unsafe fn xml_free(p: *mut c_void) {
 /// `xmlParseCharEncoding(name)` mapped to PHP's sniffing rule
 /// (`<= XML_CHAR_ENCODING_NONE` collapses to `NONE`).
 pub(crate) fn parse_char_encoding(name: &[u8]) -> i32 {
-    let c = c_string(name);
-    // SAFETY: c is a valid C string.
-    let enc = unsafe { ffi::xmlParseCharEncoding(c.as_ptr()) };
-    enc.max(ffi::XML_CHAR_ENCODING_NONE)
+    crate::port::encoding::parse_char_encoding(name, c_toupper).max(ffi::XML_CHAR_ENCODING_NONE)
+}
+
+/// The C library's `toupper` of a `char`, as libxml2 calls it: the byte
+/// goes in sign-extended and comes back truncated to a byte.
+pub(crate) fn c_toupper(b: u8) -> u8 {
+    #[allow(clippy::cast_possible_wrap)]
+    let c = std::ffi::c_int::from(b as i8);
+    // SAFETY: toupper accepts any `char` value and EOF.
+    let u = unsafe { ffi::toupper(c) };
+    u.to_le_bytes()[0]
 }
 
 /// RFC 3986 helpers, on the Rust port of libxml2's URI module.

@@ -47,6 +47,7 @@ use super::errors::{CtxtRegistration, ParserChannels};
 use super::io::output_buffer_from_writer;
 use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
 use crate::ffi;
+use crate::port::entities::{encode_entities_reentrant, DocState};
 
 /// Node types (`xmlElementType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -731,6 +732,28 @@ impl Document {
     /// `doc->encoding`.
     pub fn encoding(&self) -> Option<Vec<u8>> {
         self.doc_str(|d| d.encoding)
+    }
+
+    /// `xmlEncodeEntitiesReentrant(doc, input)`, through the Rust port:
+    /// input that is not UTF-8 gives the document the encoding
+    /// `ISO-8859-1`, as in C.
+    pub fn encode_entities(&self, input: &[u8]) -> Vec<u8> {
+        let doc = self.inner.doc();
+        // SAFETY: the document is live.
+        let mut state = unsafe {
+            DocState {
+                html: (*doc).type_ == ffi::XML_HTML_DOCUMENT_NODE,
+                has_encoding: !(*doc).encoding.is_null(),
+            }
+        };
+        let had_encoding = state.has_encoding;
+        let out = encode_entities_reentrant(Some(&mut state), input);
+        if state.has_encoding && !had_encoding {
+            // SAFETY: the document is live and had no encoding string; it
+            // owns the copy from now on.
+            unsafe { (*doc).encoding = ffi::xmlStrdup(c"ISO-8859-1".as_ptr().cast()) };
+        }
+        out
     }
 
     /// `doc->URL`.
