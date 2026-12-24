@@ -184,9 +184,11 @@ pub fn call_method(
         "splqueue" => dllist::call(host, "SplQueue", m, this, args),
         "splobjectstorage" => observer::call(host, "SplObjectStorage", m, this, args),
         "multipleiterator" => observer::call(host, "MultipleIterator", m, this, args),
-        "arrayobject" => array::call(host, "ArrayObject", m, this, args),
-        "arrayiterator" => array::call(host, "ArrayIterator", m, this, args),
-        "recursivearrayiterator" => array::call(host, "RecursiveArrayIterator", m, this, args),
+        "arrayobject" => array::call(host, "ArrayObject", m, None, this, args),
+        "arrayiterator" => array::call(host, "ArrayIterator", m, None, this, args),
+        "recursivearrayiterator" => {
+            array::call(host, "RecursiveArrayIterator", m, None, this, args)
+        }
         lc => match classes::canonical_name(lc) {
             Some(c) if directory::is_file_class(c) => directory::call(host, c, m, this, args),
             Some(c) => iterators::call(host, c, m, this, args),
@@ -222,6 +224,89 @@ pub fn call_method_canonical(
         lowered = method.to_ascii_lowercase();
         &lowered
     };
+    call_declared(host, class, m, method, None, this, args)
+}
+
+/// The names of a method `php-ext-spl` registered, each made once per
+/// method and process ([`method_names`]) where every call lower-cased the
+/// method's name and looked its declaration up again for the name an
+/// argument error shows (~500 instructions of an
+/// `ArrayObject::offsetGet()` call).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MethodNames {
+    /// The declaring SPL class's canonical name.
+    pub class: &'static str,
+    /// The method's name as declared.
+    pub method: &'static str,
+    /// The method's name in lower case.
+    pub lower: &'static str,
+    /// `Class::method`, as an argument error names the function.
+    pub func: &'static str,
+}
+
+/// The [`MethodNames`] of `method` as `class` declares it (both as
+/// [`call_method_canonical`] takes them). They live for the process: one
+/// set per method, however many threads ask.
+///
+/// # Panics
+/// Never: a poisoned table is used as it is.
+#[must_use]
+pub fn method_names(class: &'static str, method: &'static str) -> &'static MethodNames {
+    type Table = rustc_hash::FxHashMap<(usize, usize), &'static MethodNames>;
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<Table>> = std::sync::OnceLock::new();
+    let mut table = NAMES
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // (The addresses of `'static` strings name their text for good.)
+    let key = (class.as_ptr() as usize, method.as_ptr() as usize);
+    if let Some(names) = table.get(&key).copied() {
+        return names;
+    }
+    let lower: &'static str = if method.bytes().any(|b| b.is_ascii_uppercase()) {
+        Box::leak(method.to_ascii_lowercase().into_boxed_str())
+    } else {
+        method
+    };
+    let names: &'static MethodNames = Box::leak(Box::new(MethodNames {
+        class,
+        method,
+        lower,
+        func: Box::leak(format!("{class}::{method}").into_boxed_str()),
+    }));
+    table.insert(key, names);
+    names
+}
+
+/// [`call_method_canonical`] of a method whose [`MethodNames`] are made.
+pub fn call_method_named(
+    host: &mut dyn SplHost,
+    names: &MethodNames,
+    this: Option<&Obj>,
+    args: &[Value],
+) -> RtResult<Value> {
+    call_declared(
+        host,
+        names.class,
+        names.lower,
+        names.method,
+        Some(names.func),
+        this,
+        args,
+    )
+}
+
+/// [`call_method_canonical`], the method's name lower-cased (`m`) and,
+/// when its [`MethodNames`] are made, the name its argument errors show.
+fn call_declared(
+    host: &mut dyn SplHost,
+    class: &'static str,
+    m: &str,
+    method: &'static str,
+    func: Option<&'static str>,
+    this: Option<&Obj>,
+    args: &[Value],
+) -> RtResult<Value> {
     let r = match class {
         "SplFixedArray" => fixedarray::call(host, m, this, args),
         "SplHeap" | "SplMinHeap" | "SplMaxHeap" | "SplPriorityQueue" => {
@@ -230,7 +315,7 @@ pub fn call_method_canonical(
         "SplDoublyLinkedList" | "SplQueue" => dllist::call(host, class, m, this, args),
         "SplObjectStorage" | "MultipleIterator" => observer::call(host, class, m, this, args),
         "ArrayObject" | "ArrayIterator" | "RecursiveArrayIterator" => {
-            array::call(host, class, m, this, args)
+            array::call(host, class, m, func, this, args)
         }
         c if directory::is_file_class(c) => directory::call(host, c, m, this, args),
         c => Some(iterators::call_named(host, c, m, method, this, args)),

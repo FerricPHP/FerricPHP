@@ -28,6 +28,88 @@ struct Target {
     deprecated: bool,
     /// Whether it is answered from the object's state alone.
     quick: Option<php_spl::QuickRead>,
+    /// The names a call passes on ([`php_spl::call_method_named`]), from
+    /// the first call that needs them ([`names_of`]).
+    names: Option<&'static php_spl::MethodNames>,
+    /// What the handler does for this method beyond the call ([`special`]):
+    /// none of it for most, which then compare no names.
+    special: u8,
+}
+
+/// [`Target::special`]: the methods [`method_handler`] treats apart, told
+/// once per method where every call compared its class and name with
+/// each of them.
+mod special {
+    /// An `ArrayObject`/`ArrayIterator` sort method (`disabled_sort`).
+    pub(super) const SORT: u8 = 1;
+    /// `SplFixedArray::offsetGet()`.
+    pub(super) const FIXED_OFFSET_GET: u8 = 1 << 1;
+    /// `SplFixedArray::getIterator()`.
+    pub(super) const FIXED_GET_ITERATOR: u8 = 1 << 2;
+    /// `IteratorIterator::__construct()`.
+    pub(super) const ITERATOR_CONSTRUCT: u8 = 1 << 3;
+    /// `CallbackFilterIterator::__construct()` and the recursive one's.
+    pub(super) const FILTER_CONSTRUCT: u8 = 1 << 4;
+    /// `unserialize()` of any class.
+    pub(super) const UNSERIALIZE: u8 = 1 << 5;
+    /// The methods whose arguments the handler rewrites before the call.
+    pub(super) const REWRITES_ARGS: u8 = ITERATOR_CONSTRUCT | FILTER_CONSTRUCT;
+
+    /// The bits of method `name` (as declared) of SPL class `class`.
+    pub(super) fn of(class: &str, name: &str) -> u8 {
+        let mut s = 0;
+        if matches!(class, "ArrayObject" | "ArrayIterator")
+            && super::SORTS.iter().any(|x| x.eq_ignore_ascii_case(name))
+        {
+            s |= SORT;
+        }
+        s |= match (class, name) {
+            ("SplFixedArray", "offsetGet") => FIXED_OFFSET_GET,
+            ("SplFixedArray", "getIterator") => FIXED_GET_ITERATOR,
+            ("IteratorIterator", "__construct") => ITERATOR_CONSTRUCT,
+            ("CallbackFilterIterator" | "RecursiveCallbackFilterIterator", "__construct") => {
+                FILTER_CONSTRUCT
+            }
+            _ => 0,
+        };
+        if name == "unserialize" {
+            s |= UNSERIALIZE;
+        }
+        s
+    }
+}
+
+/// The array functions the `ArrayObject`/`ArrayIterator` methods of the
+/// same name call (`spl_array_method`).
+const SORTS: &[&str] = &[
+    "asort",
+    "ksort",
+    "uasort",
+    "uksort",
+    "natsort",
+    "natcasesort",
+];
+
+/// The [`php_spl::MethodNames`] of target `t`, the method registered under
+/// `key`: made at its first call that needs them (not for every method at
+/// startup) and kept with the target.
+fn names_of(key: usize, t: Target) -> &'static php_spl::MethodNames {
+    if let Some(n) = t.names {
+        return n;
+    }
+    // (Per process, as the table of targets: not the request's memory.)
+    let n = php_memlimit::persistent(|| php_spl::method_names(t.class, t.def.name));
+    let t = Target {
+        names: Some(n),
+        ..t
+    };
+    METHODS.with(|m| {
+        if let Some(e) = m.borrow_mut().get_mut(&key) {
+            *e = t;
+        }
+    });
+    LAST_METHOD.with(|c| c.set((key, Some(t))));
+    n
 }
 
 /// A map keyed by `Builtin` addresses (no protection against chosen keys
@@ -419,6 +501,8 @@ fn register_class(vm: &mut Vm, idx: usize, c: &'static ClassDef) {
                             def: d,
                             deprecated: d.deprecated.is_some(),
                             quick: php_spl::quick_reader(c.name, d.name),
+                            names: None,
+                            special: special::of(c.name, d.name),
                         },
                     );
                 }
@@ -467,15 +551,35 @@ pub fn register_classes(vm: &mut Vm) -> Vec<&'static str> {
     skipped
 }
 
-/// The arguments as `php-spl` expects them: only the passed ones, with
-/// parameters skipped by named arguments filled with their defaults.
-fn collect_args(args: &Args, target: Target) -> Vec<Value> {
+/// How many arguments `php-spl` gets ([`collect_args`]): up to the last
+/// one passed, or all of a variadic method's.
+fn arg_count(args: &Args, target: Target) -> usize {
     let variadic = target.def.params.last().is_some_and(|p| p.variadic);
-    let count = if variadic {
+    if variadic {
         args.values.len()
     } else {
         args.passed.iter().rposition(|&p| p).map_or(0, |i| i + 1)
-    };
+    }
+}
+
+/// The call's own values when they are what [`collect_args`] would copy:
+/// every argument up to the last one passed was passed itself (no
+/// parameter skipped by a named argument needs its default). The usual
+/// call, which then copies no argument and allocates no list.
+fn args_as_passed(args: &Args, target: Target) -> Option<&[Value]> {
+    let count = arg_count(args, target);
+    let values: &[Value] = &args.values;
+    if args.passed.iter().take(count).all(|&p| p) {
+        values.get(..count)
+    } else {
+        None
+    }
+}
+
+/// The arguments as `php-spl` expects them: only the passed ones, with
+/// parameters skipped by named arguments filled with their defaults.
+fn collect_args(args: &Args, target: Target) -> Vec<Value> {
+    let count = arg_count(args, target);
     (0..count)
         .map(|i| {
             let value = args.values.get(i).cloned().unwrap_or_default();
@@ -496,14 +600,6 @@ fn collect_args(args: &Args, target: Target) -> Vec<Value> {
 /// `spl_array_method`: the `ArrayObject`/`ArrayIterator` sort methods
 /// call the array function of the same name, which may be disabled.
 fn disabled_sort(vm: &mut Vm, t: Target) -> Option<Throw> {
-    const SORTS: &[&str] = &[
-        "asort",
-        "ksort",
-        "uasort",
-        "uksort",
-        "natsort",
-        "natcasesort",
-    ];
     if !matches!(t.class, "ArrayObject" | "ArrayIterator") {
         return None;
     }
@@ -614,6 +710,8 @@ fn resolve_target(vm: &Vm, a: &Args, f: &php_vm::func::Builtin) -> Option<Target
                         def: d,
                         deprecated: d.deprecated.is_some(),
                         quick: php_spl::quick_reader(c.name, d.name),
+                        names: None,
+                        special: special::of(c.name, d.name),
                     });
                 }
             }
@@ -731,26 +829,37 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if let Some(v) = quick_read(t, a) {
         return Ok(v);
     }
-    if let Some(e) = disabled_sort(vm, t) {
-        return Err(e);
+    if t.special & special::SORT != 0 {
+        if let Some(e) = disabled_sort(vm, t) {
+            return Err(e);
+        }
     }
-    if t.class == "SplFixedArray"
-        && t.def.name == "offsetGet"
-        && a.at(0).is_null()
-        && !vm.zend_is_direct_call()
+    if t.special & special::FIXED_OFFSET_GET != 0 && a.at(0).is_null() && !vm.zend_is_direct_call()
     {
         // `$b = &$fa[]` / `f($fa[])`: the VM calls the `read_dimension`
         // hook only for intermediate appends and falls back to
         // `offsetGet(null)` for a final one.
         return Err(vm.throw("Error", "[] operator not supported for SplFixedArray"));
     }
-    let mut args = collect_args(a, t);
     let this = a.this.clone();
-    if t.class == "IteratorIterator" && t.def.name == "__construct" {
-        downcast_aggregate(vm, &mut args)?;
-    }
-    let callback_resolved = resolve_filter_callback(vm, t, &mut args)?;
-    if t.class == "SplFixedArray" && t.def.name == "getIterator" && args.is_empty() {
+    // The arguments: the call's own where they can be handed on as they
+    // are, else collected (and rewritten, for the two constructors).
+    let mut collected: Vec<Value>;
+    let mut callback_resolved = false;
+    let args: &[Value] = if t.special & special::REWRITES_ARGS != 0 {
+        collected = collect_args(a, t);
+        if t.special & special::ITERATOR_CONSTRUCT != 0 {
+            downcast_aggregate(vm, &mut collected)?;
+        }
+        callback_resolved = resolve_filter_callback(vm, t, &mut collected)?;
+        &collected
+    } else if let Some(own) = args_as_passed(a, t) {
+        own
+    } else {
+        collected = collect_args(a, t);
+        &collected
+    };
+    if t.special & special::FIXED_GET_ITERATOR != 0 && args.is_empty() {
         if let Some((obj, st)) = this
             .as_ref()
             .and_then(|o| Some((o.clone(), spl_state_of(o)?)))
@@ -770,6 +879,7 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // The "object not initialized" checks of `$obj->m()` run in the
     // `get_method` hook (see `hooks::get_method`).
     let _entry = crate::files::enter();
+    let names = names_of(key, t);
     let state = this.as_ref().and_then(spl_state_of);
     let file_obj = state
         .as_ref()
@@ -786,17 +896,17 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // Streams of SplFileObject & co. may be user wrappers: run with
         // the VM lent to the stream layer.
         return crate::files::run_bridged(vm, |host| {
-            php_spl::call_method_canonical(host, t.class, t.def.name, this.as_ref(), &args)
+            php_spl::call_method_named(host, names, this.as_ref(), args)
         });
     }
-    if t.def.name == "unserialize" {
+    if t.special & special::UNSERIALIZE != 0 {
         // `Serializable::unserialize()`: all parts of the payload share one
         // var_hash (`PHP_VAR_UNSERIALIZE_INIT`), joined with the active
         // `unserialize()` call's when there is one.
         return vm.with_unserialize_context(|vm| {
             let r = {
                 let mut host = VmHost::new(vm);
-                php_spl::call_method_canonical(&mut host, t.class, t.def.name, this.as_ref(), &args)
+                php_spl::call_method_named(&mut host, names, this.as_ref(), args)
             };
             crate::iter::finish(vm, r)
         });
@@ -807,7 +917,7 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         } else {
             VmHost::new(vm)
         };
-        php_spl::call_method_canonical(&mut host, t.class, t.def.name, this.as_ref(), &args)
+        php_spl::call_method_named(&mut host, names, this.as_ref(), args)
     };
     crate::iter::finish(vm, r)
 }

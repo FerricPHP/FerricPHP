@@ -99,6 +99,25 @@ macro_rules! accessor {
     };
 }
 
+impl SplObject {
+    /// A plain read of `$obj[$offset]` (`BP_VAR_R`) answered from the
+    /// state alone: an element that is there, of an `ArrayObject` or
+    /// `ArrayIterator` holding its own array or of an `SplFixedArray`.
+    /// `None` for all else (other classes, other storage, a key that
+    /// needs converting, no such element): the `read_dimension` handler
+    /// answers those, with their notices and errors. The caller has seen
+    /// to it that no `offsetGet()` of a subclass stands in the way.
+    #[must_use]
+    pub fn quick_dimension_read(&self, offset: &php_runtime::Value) -> Option<php_runtime::Value> {
+        let state = self.state.try_borrow().ok()?;
+        match &*state {
+            SplState::Array(a) => crate::array::quick_element(a, offset),
+            SplState::FixedArray(f) => crate::fixedarray::quick_element(f, offset),
+            _ => None,
+        }
+    }
+}
+
 accessor!(fixed, FixedArray, crate::fixedarray::FixedArray);
 accessor!(heap, Heap, crate::heap::Heap);
 accessor!(dllist, DlList, crate::dllist::DlList);

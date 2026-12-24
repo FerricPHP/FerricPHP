@@ -332,9 +332,29 @@ fn unset_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<bool> {
 }
 
 fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
-    if spl_state_of(o).is_none() {
+    let Some(st) = spl_state_of(o) else {
         return Ok(None);
+    };
+    // A plain read of an element that is there, from the state alone
+    // (`$ao[$k]`, `$fixed[$i]`): no host, no handler. Not when a user
+    // class declares `offsetGet()`, which the handler then calls
+    // (`spl_array_read_dimension_ex`'s `fptr_offset_get`): the class's
+    // method is looked at only once the element is found, so the other
+    // SPL classes pay a test of the state's kind and no more.
+    if matches!(vm.dimension_context(), DimensionCtx::Read) {
+        if let Some(v) = st.quick_dimension_read(k) {
+            let cls = php_vm::object::class_of(o);
+            let native_get = cls.decl.is_none()
+                || cls
+                    .methods
+                    .get(&b"offsetget"[..])
+                    .is_some_and(|m| matches!(m.func, php_vm::func::Func::Builtin(_)));
+            if native_get {
+                return Ok(Some(v));
+            }
+        }
     }
+    drop(st);
     // `read_dimension_is`: quiet reads arrive here directly (BP_VAR_IS).
     let (kind, offset) = match vm.dimension_context() {
         DimensionCtx::Read => (DimKind::Read, Some(k)),

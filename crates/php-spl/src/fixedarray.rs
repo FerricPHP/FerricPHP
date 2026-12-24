@@ -290,6 +290,17 @@ fn simple(host: &mut dyn SplHost, this: &Obj, args: &[Value], method: &str) -> R
     })
 }
 
+/// [`SplObject::quick_dimension_read`] of a fixed array: the element at
+/// an integer index inside it, as [`read_helper`] reads it.
+pub(crate) fn quick_element(f: &FixedArray, offset: &Value) -> Option<Value> {
+    let Kind::Int(index) = offset.kind() else {
+        return None;
+    };
+    usize::try_from(*index)
+        .ok()
+        .and_then(|i| f.elements.get(i).cloned())
+}
+
 /// `getSize()` / `count()`, as [`simple`] answers them.
 pub(crate) fn quick_size(st: &SplObject) -> Option<Value> {
     st.fixed(|f| Value::Int(i64::try_from(f.elements.len()).unwrap_or(i64::MAX)))

@@ -389,6 +389,28 @@ fn get_dimension(
     thrown.and(found)
 }
 
+/// [`SplObject::quick_dimension_read`] of an array object: the element
+/// under an integer or string key of its own array (not of an object's
+/// property table: `IS_SELF`, a wrapped object), unless it is a
+/// reference. As [`get_dimension`] finds it, without the host.
+pub(crate) fn quick_element(a: &ArrayObject, offset: &Value) -> Option<Value> {
+    if a.flags & IS_SELF != 0 {
+        return None;
+    }
+    let Kind::Array(array) = a.array.kind() else {
+        return None;
+    };
+    let key = match offset.kind() {
+        Kind::Int(n) => ArrayKey::Int(*n),
+        Kind::Str(s) => match handle_numeric_str(s.as_bytes()) {
+            Some(n) => ArrayKey::Int(n),
+            None => ArrayKey::Str(s.clone()),
+        },
+        _ => return None,
+    };
+    array.get(&key).filter(|v| !v.is_reference()).cloned()
+}
+
 /// `spl_array_read_dimension_ex`.
 fn read_dimension_ex(
     host: &mut dyn SplHost,
@@ -1312,6 +1334,7 @@ pub(crate) fn call(
     host: &mut dyn SplHost,
     class: &'static str,
     method: &str,
+    known: Option<&'static str>,
     this: Option<&Obj>,
     args: &[Value],
 ) -> Option<RtResult<Value>> {
@@ -1319,11 +1342,19 @@ pub(crate) fn call(
         Ok(t) => t,
         Err(e) => return Some(Err(e)),
     };
-    let name = crate::classes::find_method_static(class, method)
-        .filter(|(decl, _)| *decl == class)
-        .map(|(_, m)| m.name)?;
-    let func = crate::classes::func_name(class, name);
-    let func = &*func;
+    // `Class::method` for the argument errors: given (`known`) for a method
+    // `class` is known to declare (`crate::MethodNames::func`), else made
+    // from the declaration found by name.
+    let made;
+    let func: &str = if let Some(f) = known {
+        f
+    } else {
+        let name = crate::classes::find_method_static(class, method)
+            .filter(|(decl, _)| *decl == class)
+            .map(|(_, m)| m.name)?;
+        made = crate::classes::func_name(class, name);
+        &made
+    };
     Some((|| -> RtResult<Value> {
         let st = state_of(host, this)?;
         match method {
