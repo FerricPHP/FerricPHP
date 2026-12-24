@@ -8,7 +8,7 @@
 
 use crate::args::Args;
 use crate::exceptions::{error, invalid_argument, out_of_bounds, type_error};
-use crate::host::{ObjectIterator, SplHost};
+use crate::host::{ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::util::{this_obj, DimKind};
 use php_runtime::convert::dval_to_lval_safe;
@@ -677,5 +677,44 @@ impl ObjectIterator for FixedArrayIter {
     fn next(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         self.current += 1;
         Ok(())
+    }
+    fn supports_fetch(&self) -> bool {
+        true
+    }
+    fn quick_rewind(&mut self) -> bool {
+        self.current = 0;
+        true
+    }
+    /// The element at the next index, read where it is stored.
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        let Some(at) = self.current.checked_add(i64::from(advance)) else {
+            return QuickStep::No;
+        };
+        let Ok(found) =
+            self.st.fixed(
+                |f| match usize::try_from(at).ok().and_then(|i| f.elements.get(i)) {
+                    Some(v) => {
+                        *value = v.clone();
+                        true
+                    }
+                    None => false,
+                },
+            )
+        else {
+            return QuickStep::No;
+        };
+        self.current = at;
+        if !found {
+            return QuickStep::End;
+        }
+        if let Some(key) = key {
+            *key = Value::Int(at);
+        }
+        QuickStep::Item
     }
 }

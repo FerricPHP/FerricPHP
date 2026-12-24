@@ -18,6 +18,13 @@
 //! their own, stores during a sort, heaps whose keys are not integers or
 //! whose `compare()` throws, what a replaced or popped object's
 //! destructor prints and when.
+//! `foreach.php`: `foreach` over the SPL containers, whose steps the
+//! iterator's state answers alone (`php_spl::ObjectIterator::quick_fetch`,
+//! `SplObjectStorage`'s walk without its method calls): by value, with
+//! keys and by reference, writes and replaced storage during a loop,
+//! nested loops, loops left early and walked again, subclasses with
+//! iterator methods of their own, delete mode, heaps, what a destructor
+//! prints and when, loop variables that are no plain variable.
 //! Expected: `/usr/bin/php8.5 -n`.
 
 use std::path::Path;
@@ -52,6 +59,18 @@ fn spl_state_only_calls_answer_as_c_does() {
     let expected = include_str!("spl_method_calls/quick.out");
     for jit in ["1", "0"] {
         let shown = run("quick.php", jit);
+        for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(a, b, "BUZZS_JIT={jit}, line {}", n + 1);
+        }
+        assert_eq!(shown, expected, "BUZZS_JIT={jit}");
+    }
+}
+
+#[test]
+fn spl_foreach_answers_as_c_does() {
+    let expected = include_str!("spl_method_calls/foreach.out");
+    for jit in ["1", "0"] {
+        let shown = run("foreach.php", jit);
         for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
             assert_eq!(a, b, "BUZZS_JIT={jit}, line {}", n + 1);
         }

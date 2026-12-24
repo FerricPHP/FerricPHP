@@ -9,7 +9,7 @@
 
 use crate::args::Args;
 use crate::exceptions::{runtime, unexpected_value};
-use crate::host::{ObjectIterator, SplHost};
+use crate::host::{ObjectIterator, QuickStep, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long};
@@ -827,5 +827,50 @@ impl ObjectIterator for DlListIter {
         self.pos = pos;
         drop(garbage);
         Ok(())
+    }
+    fn supports_fetch(&self) -> bool {
+        true
+    }
+    fn quick_rewind(&mut self) -> bool {
+        let flags = self.flags;
+        let Ok((ptr, pos)) = self.st.dllist(|d| rewind_helper(&d.list, flags)) else {
+            return false;
+        };
+        self.ptr = ptr;
+        self.pos = pos;
+        true
+    }
+    /// The step on the list and the iterator's own node: nothing of it
+    /// needs a host.
+    fn quick_fetch(
+        &mut self,
+        advance: bool,
+        value: &mut Value,
+        key: Option<&mut Value>,
+    ) -> QuickStep {
+        if advance {
+            let flags = self.flags;
+            let mut ptr = self.ptr.take();
+            let mut pos = self.pos;
+            let garbage = self
+                .st
+                .dllist(|d| move_forward(&mut d.list, &mut ptr, &mut pos, flags));
+            // (A state that cannot be had now ran nothing: the node is the
+            // one it was.)
+            self.ptr = ptr;
+            let Ok(garbage) = garbage else {
+                return QuickStep::No;
+            };
+            self.pos = pos;
+            drop(garbage);
+        }
+        let Some(n) = self.ptr.as_ref() else {
+            return QuickStep::End;
+        };
+        *value = n.borrow().data.clone().unwrap_or_default();
+        if let Some(key) = key {
+            *key = Value::Int(self.pos);
+        }
+        QuickStep::Item
     }
 }

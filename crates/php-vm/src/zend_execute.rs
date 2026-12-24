@@ -5137,11 +5137,91 @@ unsafe fn fe_fetch_replace_slow(
     }
 }
 
+/// The value `foreach` binds to its variable: a reference's value, copied;
+/// anything else as it is, moved.
+#[inline(always)]
+fn fe_value(value: Value) -> Value {
+    if value.is_reference() {
+        value.deref()
+    } else {
+        value
+    }
+}
+
 /// `ZEND_FE_FETCH_R` of an object's iteration: its next value (and key)
 /// from the iterator `Z_FE_ITER` names, or the jump past the loop.
+///
+/// (Two functions behind one test, so that neither kind of step pays for
+/// the other's frame: with both in one, a user iterator's and a
+/// generator's step cost about 20 instructions more.)
 #[cold]
 #[inline(never)]
 unsafe fn fe_fetch_object(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    idx: usize,
+    by_ref: bool,
+) -> Body {
+    // SAFETY: the callee's contract is this function's.
+    unsafe {
+        if matches!(
+            vm.zend_fe_iters.get(idx),
+            Some(Some(crate::vm::ForeachIter::Native(..)))
+        ) {
+            return fe_fetch_native(vm, ex, opline, idx, by_ref);
+        }
+        fe_fetch_general(vm, ex, opline, idx, by_ref)
+    }
+}
+
+/// [`fe_fetch_object`] of a native iterator: its step on its own state
+/// when it has one, taken where the iterator is stored (`quick_fetch` gets
+/// no VM, so nothing in it can reach the loop's iterators); any other step
+/// through the VM.
+#[inline(never)]
+unsafe fn fe_fetch_native(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    idx: usize,
+    by_ref: bool,
+) -> Body {
+    // SAFETY: the op's operands, result slot and jump.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let want_key = (*opline).result_type != IS_UNUSED;
+        let mut value = Value::Null;
+        let mut key = Value::Null;
+        let quick = match vm.zend_fe_iters.get_mut(idx) {
+            Some(Some(crate::vm::ForeachIter::Native(native, started, _))) => {
+                let q = native
+                    .0
+                    .quick_fetch(*started, &mut value, want_key.then_some(&mut key));
+                if q != crate::ext::QuickFetch::No {
+                    *started = true;
+                }
+                q
+            }
+            _ => crate::ext::QuickFetch::No,
+        };
+        match quick {
+            crate::ext::QuickFetch::Item => fe_fetch_bind(vm, ex, opline, by_ref, value, key),
+            crate::ext::QuickFetch::End => Ok(Flow::Jump(
+                opline
+                    .cast::<u8>()
+                    .offset((*opline).extended_value.cast_signed() as isize)
+                    .cast(),
+            )),
+            crate::ext::QuickFetch::No => fe_fetch_general(vm, ex, opline, idx, by_ref),
+        }
+    }
+}
+
+/// [`fe_fetch_object`]'s step through the VM (any iterator, and a native
+/// one's step that is not for its state alone).
+#[inline(never)]
+unsafe fn fe_fetch_general(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -5170,7 +5250,7 @@ unsafe fn fe_fetch_object(
         if let Some(slot) = vm.zend_fe_iters.get_mut(idx) {
             *slot = Some(it);
         }
-        let Some((mut value, mut key)) = r? else {
+        let Some((mut value, key)) = r? else {
             return Ok(Flow::Jump(
                 opline
                     .cast::<u8>()
@@ -5181,16 +5261,31 @@ unsafe fn fe_fetch_object(
         if let Some(g) = generator {
             value = vm.gen_current_ref(&g)?;
         }
+        fe_fetch_bind(vm, ex, opline, by_ref, value, key.unwrap_or(Value::Null))
+    }
+}
+
+/// The element a step of [`fe_fetch_object`] found, bound to the loop's
+/// variables (`key` is `null` when the loop has no key variable).
+#[inline(always)]
+unsafe fn fe_fetch_bind(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    by_ref: bool,
+    value: Value,
+    mut key: Value,
+) -> Body {
+    // SAFETY: the op's operands and result slot.
+    unsafe {
+        let want_key = (*opline).result_type != IS_UNUSED;
         let key_is_cv = want_key && (*opline).result_type == IS_CV;
         if want_key && !key_is_cv {
-            ptr::write(
-                ex_var(ex, (*opline).result),
-                key.take().unwrap_or(Value::Null),
-            );
+            ptr::write(ex_var(ex, (*opline).result), std::mem::take(&mut key));
         }
         let variable_ptr = ex_var(ex, (*opline).op2);
         if !by_ref && (*opline).op2_type != IS_CV {
-            ptr::write(variable_ptr, value.deref());
+            ptr::write(variable_ptr, fe_value(value));
         } else if by_ref {
             // `ZEND_FE_FETCH_RW`: the value made a reference
             // (`ZVAL_MAKE_REF_EX`) and bound to the variable.
@@ -5205,19 +5300,13 @@ unsafe fn fe_fetch_object(
             }
         } else if let php_runtime::Kind::Reference(r) = (*variable_ptr).kind() {
             let r = r.clone();
-            vm.assign_ref(&r, value.deref())?;
+            vm.assign_ref(&r, fe_value(value))?;
         } else {
-            drop(ptr::replace(variable_ptr, value.deref()));
+            drop(ptr::replace(variable_ptr, fe_value(value)));
             poll_destructors(vm)?;
         }
         if key_is_cv {
-            fe_fetch_assign_key_cv(
-                vm,
-                ex,
-                opline,
-                ex_var(ex, (*opline).result),
-                key.unwrap_or(Value::Null),
-            )?;
+            fe_fetch_assign_key_cv(vm, ex, opline, ex_var(ex, (*opline).result), key)?;
         }
         next(opline)
     }

@@ -1181,6 +1181,18 @@ impl<'a> ModuleBuilder<'a> {
     }
 }
 
+/// What [`NativeIterator::quick_fetch`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickFetch {
+    /// Nothing: this step is not one for the iterator's state alone,
+    /// nothing has moved, and [`NativeIterator::fetch`] is called.
+    No,
+    /// The step, to the end of the iteration.
+    End,
+    /// The step, the element's value (and key) written.
+    Item,
+}
+
 /// A native iterator returned by [`ClassHooks::get_iterator`] (the
 /// `get_iterator` object handler) for `foreach` over native objects.
 pub trait NativeIterator {
@@ -1224,6 +1236,18 @@ pub trait NativeIterator {
         let v = self.current(vm)?;
         let k = if want_key { Some(self.key(vm)?) } else { None };
         Ok(Some((v, k)))
+    }
+    /// [`NativeIterator::fetch`] for a step that needs nothing of the VM
+    /// (it runs no PHP code and cannot fail): the element's value goes to
+    /// `value` and, when one is asked for, its key to `key`. `foreach`
+    /// takes such a step where the iterator is stored.
+    fn quick_fetch(
+        &mut self,
+        _advance: bool,
+        _value: &mut Value,
+        _key: Option<&mut Value>,
+    ) -> QuickFetch {
+        QuickFetch::No
     }
     /// The `dtor` handler, run when the `InternalIterator` wrapping the
     /// iterator is destroyed.

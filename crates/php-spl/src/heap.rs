@@ -790,6 +790,9 @@ impl ObjectIterator for HeapIter {
     fn rewind(&mut self, _host: &mut dyn SplHost) -> RtResult<()> {
         Ok(())
     }
+    fn quick_rewind(&mut self) -> bool {
+        true
+    }
     fn valid(&mut self, _host: &mut dyn SplHost) -> RtResult<bool> {
         self.st.heap(|h| h.count != 0)
     }
