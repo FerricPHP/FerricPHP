@@ -87,6 +87,16 @@ pub(crate) fn try_with_ref<R>(f: impl FnOnce(&Pcre) -> R) -> Option<R> {
         .flatten()
 }
 
+/// Runs `f` with the request's [`Pcre`] borrowed for writing; `None` when
+/// it is borrowed already (or the thread-local is gone). `f` must not call
+/// back into [`with`], [`try_with_ref`] or the setters here.
+pub(crate) fn try_with_mut<R>(f: impl FnOnce(&mut Pcre) -> R) -> Option<R> {
+    STATE
+        .try_with(|s| s.try_borrow_mut().ok().map(|mut p| f(&mut p)))
+        .ok()
+        .flatten()
+}
+
 /// Stores the value `preg_last_error()` returns.
 pub(crate) fn set_last_error(e: PregError) {
     with(|p| p.set_last_error(e));

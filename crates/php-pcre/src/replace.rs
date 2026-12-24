@@ -5,6 +5,7 @@
 //! `php_pcre_replace_func_impl`, `php_pcre_replace_array`).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::cache::{MatchConfig, Pcre};
@@ -338,7 +339,7 @@ fn replace_loop(
     subject: &[u8],
     mut limit: usize,
     sub: &mut dyn Substitute,
-    mut spare: Vec<u8>,
+    spare: &Cell<Vec<u8>>,
 ) -> ReplaceSplit {
     let mut replaced = 0usize;
     let num_subpats = re.capture_count() + 1;
@@ -373,7 +374,7 @@ fn replace_loop(
                 // and is cut to its length at the end.
                 let buf = out.get_or_insert_with(|| {
                     let new_len = (s - last_end.min(s)).saturating_add(sub.len_hint(&ex, n));
-                    let mut v = std::mem::take(&mut spare);
+                    let mut v = spare.take();
                     v.clear();
                     v.reserve(new_len.saturating_mul(2));
                     v
@@ -456,20 +457,21 @@ pub fn replace_split(
         subject,
         limit,
         &mut Static(replacement),
-        Vec::new(),
+        &Cell::new(Vec::new()),
     )
 }
 
-/// [`replace_split`] building its head in `spare` (cleared first; its
-/// capacity is reused, so a caller that keeps the buffer between calls
-/// allocates none for the head).
+/// [`replace_split`] building its head in the buffer it takes out of
+/// `spare` at the first match (cleared first; its capacity is reused, so a
+/// caller that puts the head back after the call allocates none for it).
+/// A call without a match leaves `spare` alone.
 pub fn replace_split_with(
     re: &Regex,
     cfg: &MatchConfig,
     subject: &[u8],
     replacement: &Replacement,
     limit: usize,
-    spare: Vec<u8>,
+    spare: &Cell<Vec<u8>>,
 ) -> ReplaceSplit {
     replace_loop(re, cfg, subject, limit, &mut Static(replacement), spare)
 }
@@ -518,7 +520,7 @@ where
         num_subpats: re.capture_count() + 1,
         flags,
     };
-    replace_loop(re, cfg, subject, limit, &mut cb, Vec::new())
+    replace_loop(re, cfg, subject, limit, &mut cb, &Cell::new(Vec::new()))
 }
 
 /// [`replace_callback_split`] for a callback that takes the match as a
@@ -541,7 +543,7 @@ where
         subject,
         limit,
         &mut RefCallback(callback),
-        Vec::new(),
+        &Cell::new(Vec::new()),
     )
 }
 

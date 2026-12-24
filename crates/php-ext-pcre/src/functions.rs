@@ -258,6 +258,9 @@ pub(crate) fn match_in_place(
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
+    if !global && offset == 0 && flags & !FIRST_FLAGS == 0 {
+        return in_place_first(pattern, subject, flags, utf_known, slot);
+    }
     let built = state::try_with_ref(|p| {
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
@@ -266,8 +269,6 @@ pub(crate) fn match_in_place(
                 return None;
             }
             in_place_all(re, &cfg, subject)
-        } else if flags == 0 && offset == 0 {
-            in_place_first(re, &cfg, subject)
         } else {
             in_place_first_with(re, &cfg, subject, flags, offset)
         }
@@ -331,42 +332,64 @@ fn value_drops_quietly(v: &Value, depth: u8) -> bool {
     }
 }
 
+/// The `$flags` of a single `preg_match()` the in-place paths build
+/// `$matches` for: they change what the array holds, not how the match runs.
+const FIRST_FLAGS: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
+
 /// The single match of [`do_match`]'s common `preg_match()`, read from the
 /// PCRE2 ovector into the table of `$matches`.
-fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace> {
-    let num_subpats = re.capture_count() + 1;
-    let utf = re.is_utf();
-    let names = (re.name_count() != 0).then(|| re.group_names());
-    let mut over = false;
-    let fits = memory::match_fits_cheaply(re, subject.len());
-    let found = php_pcre::match_first(re, cfg, subject.as_bytes(), true, |m| {
-        if fits || memory::try_check(memory::match_size(&m, re, 0)) {
-            Some(match names {
-                Some(names) => named_subpats_table(m, names, utf),
-                None => unnamed_subpats_table(m, num_subpats, 0, utf),
+///
+/// The pattern is looked up, the subject matched, the array stored in the
+/// variable `slot` and the last error noted under one borrow of the
+/// request's state: nothing of the program runs in between (the old value
+/// of the variable drops quietly, the caller has seen to that). The sizes
+/// `memory_limit` is asked about are only worked out for a match.
+fn in_place_first(
+    pattern: &ZStr,
+    subject: &ZStr,
+    flags: i64,
+    utf_known: bool,
+    slot: &mut Value,
+) -> Option<Value> {
+    state::try_with_mut(|p| {
+        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+        let cfg = p.config().with_known_valid_utf8(utf_known);
+        let utf = re.is_utf();
+        let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), true, |m| {
+            if !memory::match_fits_cheaply(re, subject.len(), flags)
+                && !memory::try_check(memory::match_size(&m, re, flags))
+            {
+                return None;
+            }
+            let num_subpats = re.capture_count() + 1;
+            Some(if re.name_count() == 0 {
+                unnamed_subpats_table(m, num_subpats, flags, utf)
+            } else if flags == 0 {
+                named_subpats_table(m, re.group_names(), utf)
+            } else {
+                named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
             })
-        } else {
-            over = true;
-            None
+        })?;
+        match found.visited {
+            Some(Some(table)) => store_table(slot, table),
+            // The array would not fit: the framed call reports that.
+            Some(None) => return None,
+            None => {
+                if !store_empty(slot) {
+                    return None;
+                }
+            }
         }
-    })?;
-    if over {
-        return None;
-    }
-    let matches = match found.visited.flatten() {
-        Some(m) => m,
-        None if memory::try_check(0) => HashTable::new(),
-        None => return None,
-    };
-    Some(InPlace {
-        matches,
-        result: match found.result {
+        if found.subject_valid_utf8 {
+            state::remember_valid_utf8(subject);
+        }
+        p.set_last_error(found.last_error);
+        Some(match found.result {
             Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
             Err(_) => Value::Bool(false),
-        },
-        last_error: Some(found.last_error),
-        valid_utf8: found.subject_valid_utf8,
+        })
     })
+    .flatten()
 }
 
 /// Single `preg_match()` with non-zero `$flags` (`PREG_OFFSET_CAPTURE` /
@@ -378,8 +401,7 @@ fn in_place_first_with(
     flags: i64,
     offset: i64,
 ) -> Option<InPlace> {
-    const ALLOWED: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHED_AS_NULL;
-    if flags & !ALLOWED != 0 || offset == i64::MIN {
+    if flags & !FIRST_FLAGS != 0 || offset == i64::MIN {
         return None;
     }
     let spans = php_pcre::match_one_spans(re, cfg, subject.as_bytes(), true, flags, offset);
@@ -493,6 +515,29 @@ fn store_table(slot: &mut Value, table: HashTable) {
     slot.set(Value::Array(ZArray::from(table)));
 }
 
+/// `$matches` after a call without a match: an empty array. A variable
+/// that is the only holder of its array keeps the block, and the table too
+/// when nothing was ever stored in it (the array an earlier call without a
+/// match left). `false`, nothing changed, when a new array would not fit
+/// in `memory_limit`.
+fn store_empty(slot: &mut Value) -> bool {
+    if let KindMut::Array(mut old) = slot.kind_mut() {
+        if old.refcount() == 1 && old.gc_root_mark() == 0 && !old.table().has_iterators() {
+            let t = old.table();
+            let untouched = t.is_empty() && t.used() == 0 && t.next_free_element() == i64::MIN;
+            if !untouched {
+                drop(old.make_mut().replace_contents(HashTable::new()));
+            }
+            return true;
+        }
+    }
+    if !memory::try_check(0) {
+        return false;
+    }
+    slot.set(Value::Array(ZArray::from(HashTable::new())));
+    true
+}
+
 thread_local! {
     /// The buffer `preg_replace()`'s result head is built in, kept between
     /// calls so each one does not allocate its own.
@@ -520,35 +565,38 @@ pub(crate) fn replace_in_place(
     if !memory::replace_fits(memory::literal_len(&repl), subject.len(), limit) {
         return None;
     }
-    let head = REPLACE_HEAD.try_with(Cell::take).unwrap_or_default();
-    let (value, head) = state::try_with_ref(|p| {
-        let Some(re) = p.cached_ref(pattern.as_bytes(), pattern.hash_value()) else {
-            return (None, head);
-        };
-        let cfg = p.config().with_known_valid_utf8(utf_known);
-        let out = php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), &repl, limit, head);
-        match out.result {
-            Err(_) => (None, Vec::new()),
-            Ok(None) => (Some(Value::Str(subject.clone())), Vec::new()),
-            Ok(Some((head, rest))) => {
-                let len = head.len() + subject.len().saturating_sub(rest);
-                if !memory::try_check(memory::string_size(len)) {
-                    return (None, head);
-                }
-                let tail = subject.as_bytes().get(rest..).unwrap_or_default();
-                (Some(Value::Str(ZStr::concat(&head, tail))), head)
-            }
-        }
-    })
-    .unwrap_or((None, Vec::new()));
-    // A runaway buffer is not kept around.
-    if head.capacity() <= 1 << 16 {
-        let _ = REPLACE_HEAD.try_with(|c| c.set(head));
-    }
-    if value.is_some() {
-        state::set_last_error(PregError::NoError);
-    }
-    value
+    // The head's buffer is only taken out of its cell for a match, and the
+    // last error noted under the borrow the pattern is looked up with.
+    REPLACE_HEAD
+        .try_with(|spare| {
+            state::try_with_mut(|p| {
+                let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+                let cfg = p.config().with_known_valid_utf8(utf_known);
+                let out =
+                    php_pcre::replace_split_with(re, &cfg, subject.as_bytes(), &repl, limit, spare);
+                let value = match out.result {
+                    Err(_) => return None,
+                    Ok(None) => Value::Str(subject.clone()),
+                    Ok(Some((head, rest))) => {
+                        let len = head.len() + subject.len().saturating_sub(rest);
+                        let value = memory::try_check(memory::string_size(len)).then(|| {
+                            let tail = subject.as_bytes().get(rest..).unwrap_or_default();
+                            Value::Str(ZStr::concat(&head, tail))
+                        });
+                        // A runaway buffer is not kept around.
+                        if head.capacity() <= 1 << 16 {
+                            spare.set(head);
+                        }
+                        value?
+                    }
+                };
+                p.set_last_error(PregError::NoError);
+                Some(value)
+            })
+            .flatten()
+        })
+        .ok()
+        .flatten()
 }
 
 /// `preg_split($pattern, $subject [, $limit [, $flags]])` for a pattern

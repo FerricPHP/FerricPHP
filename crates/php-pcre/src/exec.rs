@@ -28,6 +28,8 @@ impl<'a> Exec<'a> {
     /// Takes match data and a match context from the pool or allocates
     /// them (they go back to the pool when the match is done); `None` on
     /// allocation failure (PHP reports `PREG_INTERNAL_ERROR`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per `preg_*` call: no frame of its own
     pub(crate) fn new(re: &'a Regex, cfg: &MatchConfig, subject: &'a [u8]) -> Option<Self> {
         let pairs = re.capture_count() + 1;
         let limits = (cfg.backtrack_limit, cfg.recursion_limit, cfg.jit);
@@ -60,6 +62,7 @@ impl<'a> Exec<'a> {
     }
 
     /// `pcre2_match()` at `start` with `options`.
+    #[inline]
     pub(crate) fn run(&mut self, start: usize, options: u32) -> i32 {
         let subject = match &self.padded {
             Some(p) => &p[..self.subject.len()],

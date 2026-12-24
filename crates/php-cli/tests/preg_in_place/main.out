@@ -1,0 +1,116 @@
+next index after a miss: 0 ["first"] 
+next index after a miss, string keys: ["first"] 
+elements dropped by a miss: ["first"] 
+miss over #0: 0 [] 
+hit over #0: 1 ["b","b"] 
+miss over #1: 0 [] 
+hit over #1: 1 ["b","b"] 
+miss over #2: 0 [] 
+hit over #2: 1 ["b","b"] 
+miss over #3: 0 [] 
+hit over #3: 1 ["b","b"] 
+miss over #4: 0 [] 
+hit over #4: 1 ["b","b"] 
+miss over #5: 0 [] 
+hit over #5: 1 ["b","b"] 
+miss over #6: 0 [] 
+hit over #6: 1 ["b","b"] 
+miss over #7: 0 [] 
+hit over #7: 1 ["b","b"] 
+miss over #8: 0 [] 
+hit over #8: 1 ["b","b"] 
+miss over an object: 0 [] 
+seq 'none': 0 [] 0 
+seq 'ab12': 1 ["ab12","ab","12"] 0 
+seq '': 0 [] 0 
+seq 'zz': 0 [] 0 
+seq 'cd345': 1 ["cd345","cd","345"] 0 
+seq 'none again': 0 [] 0 
+seq 'ef6': 1 ["ef6","ef","6"] 0 
+named 'none': 0 [] 
+named 'ab12': 1 {"0":"ab12","word":"ab","1":"ab","num":"12","2":"12"} 
+named '': 0 [] 
+named 'zz': 0 [] 
+named 'cd345': 1 {"0":"cd345","word":"cd","1":"cd","num":"345","2":"345"} 
+named 'none again': 0 [] 
+named 'ef6': 1 {"0":"ef6","word":"ef","1":"ef","num":"6","2":"6"} 
+two variables: [] ["2","2"] 
+a copy keeps its elements after a miss: [] ["kept"] 
+a copy keeps its elements after a hit: ["b"] ["kept"] 
+two holders of an empty array: [1] [] 
+through a reference, miss: [] [] 
+through a reference, hit: ["b","b"] ["b","b"] 
+an element, miss: {"m":[]} 
+an element, hit: {"m":["b"]} 
+a property, miss: {"m":[]} 
+a property, hit: {"m":["b"]} 
+a static, miss: [] 
+a global, miss: [] [] 
+by-reference loop over the variable, miss: [1] [] 
+by-value loop over the variable, miss: [1,2,3] [] 
+an emptied, walked array: ["first"] 
+before
+  destruct in array, miss
+after
+before
+  destruct in array, hit
+after
+before
+  destruct object, miss
+after
+left: [] 
+backtrack limit, match: false [] 2 "Backtrack limit exhausted" 
+then a match: 1 ["o"] 0 
+backtrack limit, replace: null 2 "Backtrack limit exhausted" 
+then a replace without a match: "foo" 0 
+then a replace with a match: null "f00" 0 
+invalid UTF-8, match: false [] 4 "Malformed UTF-8 characters, possibly incorrectly encoded" 
+invalid UTF-8, replace: null 4 
+valid UTF-8 after it: 1 ["a"] 0 
+replace 'none': "none" "none" 0 
+replace 'a b  c': "a_b_c" "abc" 0 
+replace '': "" "" 0 
+replace 'tabs	and  spaces ': "tabs_and_spaces_" "tabsandspaces" 0 
+replace 'none again': "none_again" "noneagain" 0 
+replace ' x ': "_x_" "x" 0 
+limit 1 'none': "none" "none" 
+limit 1 'a b  c': "a-b  c" "a b  c" 
+limit 1 '': "" "" 
+limit 1 'tabs	and  spaces ': "tabs-and  spaces " "tabs\tand  spaces " 
+limit 1 'none again': "none-again" "none again" 
+limit 1 ' x ': "-x " " x " 
+references: "mail to example at admin\\ admin@example now" 
+empty matches: "-a-b-c-" "> a\n> b" 
+the subject of a miss is not written through: "unchanged" "unchanged!" 
+sizes: 160000 "b42225c438276503c06f83a905d6a8df" "a+b+c" 80000 "b36b514407dbf77bd53c7d9eae0aa9f1" "d+e+f" 
+in turn: ["none","0:[]","n#","1:[\"1\",\"1\"]","none","1:[\"2\",\"2\"]","n#","0:[]","none","1:[\"4\",\"4\"]","n#","1:[\"5\",\"5\"]"] 
+flags 256, trailing groups unset: 1 [["a",0],["a",0]] 
+flags 256, a middle group unset: 1 [["bc",1],["",-1],["b",1],["c",2]] 
+flags 256, named: 1 {"0":["ab",0],"first":["a",0],"1":["a",0],"gap":["",-1],"2":["",-1],"last":["b",1],"3":["b",1]} 
+flags 256, utf-8: 1 {"0":["\u00e9\u00e9",3],"w":["\u00e9\u00e9",3],"1":["\u00e9\u00e9",3]} 
+flags 256, empty match: 1 [["",0]] 
+flags 256, mark: 1 {"0":["b",1],"1":["b",1],"MARK":"here"} 
+flags 256, miss: 0 ["first"] "No error" 
+flags 256, bad utf-8: false [] "Malformed UTF-8 characters, possibly incorrectly encoded" 
+flags 256, shared and referenced: 1 [["b",1],["b",1]] ["kept"] [["b",1],["b",1]] "No error" 
+flags 512, trailing groups unset: 1 ["a","a",null,null] 
+flags 512, a middle group unset: 1 ["bc",null,"b","c",null] 
+flags 512, named: 1 {"0":"ab","first":"a","1":"a","gap":null,"2":null,"last":"b","3":"b","none":null,"4":null} 
+flags 512, utf-8: 1 {"0":"\u00e9\u00e9","w":"\u00e9\u00e9","1":"\u00e9\u00e9","2":null} 
+flags 512, empty match: 1 [""] 
+flags 512, mark: 1 {"0":"b","1":"b","2":null,"MARK":"here"} 
+flags 512, miss: 0 ["first"] "No error" 
+flags 512, bad utf-8: false [] "Malformed UTF-8 characters, possibly incorrectly encoded" 
+flags 512, shared and referenced: 1 ["b","b"] ["kept"] ["b","b"] "No error" 
+flags 768, trailing groups unset: 1 [["a",0],["a",0],[null,-1],[null,-1]] 
+flags 768, a middle group unset: 1 [["bc",1],[null,-1],["b",1],["c",2],[null,-1]] 
+flags 768, named: 1 {"0":["ab",0],"first":["a",0],"1":["a",0],"gap":[null,-1],"2":[null,-1],"last":["b",1],"3":["b",1],"none":[null,-1],"4":[null,-1]} 
+flags 768, utf-8: 1 {"0":["\u00e9\u00e9",3],"w":["\u00e9\u00e9",3],"1":["\u00e9\u00e9",3],"2":[null,-1]} 
+flags 768, empty match: 1 [["",0]] 
+flags 768, mark: 1 {"0":["b",1],"1":["b",1],"2":[null,-1],"MARK":"here"} 
+flags 768, miss: 0 ["first"] "No error" 
+flags 768, bad utf-8: false [] "Malformed UTF-8 characters, possibly incorrectly encoded" 
+flags 768, shared and referenced: 1 [["b",1],["b",1]] ["kept"] [["b",1],["b",1]] "No error" 
+flag loop: 3607200 [[["1",3],["1",3]],[["701",3],["701",3]],[["1401",3],["1401",3]],[["2101",3],["2101",3]],[["2801",3],["2801",3]],["2999",null,"2999"]] ["2999",null,"2999"] 
+loop: 2571 ["item-2999","item","2999"] ["item-2999","item","2999"] "nothing,item-###,item-####,item-####,item-####,item-####," 
+done

@@ -313,15 +313,17 @@ fn span_value_size(span: Option<(usize, usize)>, flags: i64) -> u64 {
 
 /// Whether the one match array of a `preg_match()` on a subject of
 /// `subject_len` bytes certainly fits: an upper bound on [`match_size`]
-/// (every group a string as long as the subject, every name and a mark
-/// keyed, a mark of PCRE2's longest name) well inside the limit, so the
+/// (every group a string as long as the subject, in its pair array under
+/// `PREG_OFFSET_CAPTURE`, every name and a mark keyed, a mark of PCRE2's
+/// longest name) well inside the limit, so the
 /// exact size need not be worked out. Never records a violation.
-pub(crate) fn match_fits_cheaply(re: &Regex, subject_len: usize) -> bool {
+pub(crate) fn match_fits_cheaply(re: &Regex, subject_len: usize, flags: i64) -> bool {
     let groups = re.capture_count() as u64 + 1;
     let keys = groups + re.name_count() as u64 + 1;
+    let value = span_value_size(Some((0, subject_len)), flags);
     let upper = ARRAY_HEADER
         + table_size(keys, true)
-        + groups.saturating_mul(string_size(subject_len))
+        + groups.saturating_mul(value)
         + string_size(MAX_MARK_LEN);
     upper <= 1 << 20 && fits(upper)
 }

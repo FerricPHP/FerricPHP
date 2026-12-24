@@ -112,6 +112,7 @@ mod php_cli_tests {
     mod pack_conversions;
     mod partial_application;
     mod pfa_const_args_opt;
+    mod preg_in_place;
     mod preload_declared_classes;
     mod prop_refs;
     mod property_table_sharing;
