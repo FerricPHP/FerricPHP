@@ -147,3 +147,79 @@ pub(crate) fn ns_lists(xml: &[u8]) -> Vec<(Vec<usize>, Vec<usize>)> {
         out
     }
 }
+
+/// One lookup: what was asked, libxml2's answer and the port's.
+pub(crate) type NsSearch = (String, usize, usize);
+
+/// `xmlSearchNs` and `xmlSearchNsByHref` against the ports, for every node
+/// and attribute of the document `xml` parses to and a set of prefixes
+/// and namespaces, `xml` and the XML namespace included.
+pub(crate) fn ns_searches(xml: &[u8]) -> Vec<NsSearch> {
+    const PREFIXES: [Option<&std::ffi::CStr>; 8] = [
+        None,
+        Some(c"p"),
+        Some(c"q"),
+        Some(c"p2"),
+        Some(c"n"),
+        Some(c"x"),
+        Some(c"xml"),
+        Some(c""),
+    ];
+    const HREFS: [&std::ffi::CStr; 7] = [
+        c"urn:p",
+        c"urn:q",
+        c"urn:p3",
+        c"urn:d",
+        c"urn:n",
+        c"urn:none",
+        c"http://www.w3.org/XML/1998/namespace",
+    ];
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the document is parsed, walked and freed here.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), 0);
+        assert!(!doc.is_null(), "unparsable test document");
+        let mut out = Vec::new();
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            for prefix in PREFIXES {
+                let p = prefix.map_or(ptr::null(), |p| p.as_ptr().cast::<u8>());
+                let want = ffi::xmlSearchNs(doc, n, p) as usize;
+                let got = super::tree::search_ns(doc, n, p) as usize;
+                out.push((
+                    format!("xmlSearchNs({prefix:?}) at type {}", (*n).type_),
+                    want,
+                    got,
+                ));
+            }
+            for href in HREFS {
+                let h = href.as_ptr().cast::<u8>();
+                let want = ffi::xmlSearchNsByHref(doc, n, h) as usize;
+                let got = super::tree::search_ns_by_href(doc, n, h) as usize;
+                out.push((
+                    format!("xmlSearchNsByHref({href:?}) at type {}", (*n).type_),
+                    want,
+                    got,
+                ));
+            }
+            let t = (*n).type_;
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+            }
+            if t != ffi::XML_DTD_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}

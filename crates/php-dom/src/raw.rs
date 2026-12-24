@@ -417,3 +417,30 @@ impl From<Option<N>> for Siblings {
         Siblings(start)
     }
 }
+
+/// `xmlSearchNs`, through php-libxml's Rust port.
+///
+/// # Safety
+/// As for `xmlSearchNs`: `doc` and `node` NULL or live, `prefix` NULL or
+/// a C string.
+pub(crate) unsafe fn search_ns(
+    doc: *mut ffi::xmlDoc,
+    node: *mut ffi::xmlNode,
+    prefix: *const u8,
+) -> *mut ffi::xmlNs {
+    // SAFETY: forwarded; the two crates declare the same C structs.
+    unsafe { php_libxml::raw::tree::search_ns(doc.cast(), node.cast(), prefix).cast() }
+}
+
+/// `xmlSearchNsByHref`, through php-libxml's Rust port.
+///
+/// # Safety
+/// As for [`search_ns`], with `href` NULL or a C string.
+pub(crate) unsafe fn search_ns_by_href(
+    doc: *mut ffi::xmlDoc,
+    node: *mut ffi::xmlNode,
+    href: *const u8,
+) -> *mut ffi::xmlNs {
+    // SAFETY: forwarded, as above.
+    unsafe { php_libxml::raw::tree::search_ns_by_href(doc.cast(), node.cast(), href).cast() }
+}

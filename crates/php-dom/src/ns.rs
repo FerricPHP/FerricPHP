@@ -384,7 +384,7 @@ pub(crate) fn reconcile_attribute_namespace_after_insertion(attr: N) {
     let Some(node) = attr.parent() else { return };
     // SAFETY: live nodes and namespace records.
     unsafe {
-        let matching = ffi::xmlSearchNs(node.doc_ptr(), node.p(), ans.prefix_ptr());
+        let matching = crate::raw::search_ns(node.doc_ptr(), node.p(), ans.prefix_ptr());
         if !matching.is_null() && ffi::xmlStrEqual((*matching).href, ans.href_ptr()) != 0 {
             attr.set_ns(matching);
         } else if !ans.prefix_ptr().is_null() {
@@ -614,7 +614,7 @@ impl NsLinks {
             if ns.prefix_ptr().is_null() {
                 self.saved_ns.push((node, ns.p()));
                 // SAFETY: live element.
-                let found = unsafe { ffi::xmlSearchNs(node.doc_ptr(), node.p(), ptr::null()) };
+                let found = unsafe { crate::raw::search_ns(node.doc_ptr(), node.p(), ptr::null()) };
                 node.set_ns(found);
             } else {
                 self.add_synthetic(node, ns);

@@ -1091,7 +1091,7 @@ impl Node {
         let u = cs(uri);
         // SAFETY: live node.
         let nsptr = Ns::new(unsafe {
-            ffi::xmlSearchNsByHref(lookupp.doc_ptr(), lookupp.p(), u.as_ptr().cast())
+            crate::raw::search_ns_by_href(lookupp.doc_ptr(), lookupp.p(), u.as_ptr().cast())
         });
         Ok(nsptr.and_then(Ns::prefix).map(<[u8]>::to_vec))
     }
@@ -1114,7 +1114,7 @@ impl Node {
                 }
             }
             // SAFETY: live node.
-            let nsptr = Ns::new(unsafe { ffi::xmlSearchNs(n.doc_ptr(), n.p(), ptr::null()) });
+            let nsptr = Ns::new(unsafe { crate::raw::search_ns(n.doc_ptr(), n.p(), ptr::null()) });
             if nsptr.is_some_and(|ns| ns.href() == uri) {
                 return Ok(true);
             }
@@ -1139,7 +1139,7 @@ impl Node {
         let p = prefix.map(cs);
         // SAFETY: live node.
         let nsptr = Ns::new(unsafe {
-            ffi::xmlSearchNs(
+            crate::raw::search_ns(
                 n.doc_ptr(),
                 n.p(),
                 p.as_ref().map_or(ptr::null(), |p| p.as_ptr().cast()),

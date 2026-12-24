@@ -49,7 +49,11 @@ use super::{c_string, ensure_init, guard, opt_slice, take_xml_string};
 use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
 use crate::port::htmltree::{get_meta_encoding, MetaNode};
-use crate::port::tree::{get_node_path, get_ns_list, NsListNode, PathNode};
+use crate::port::tree::{
+    get_node_path, get_ns_list, search_ns as port_search_ns,
+    search_ns_by_href as port_search_ns_by_href, NsListNode, NsLookup, NsSearchNode, NsView,
+    PathNode,
+};
 
 /// Node types (`xmlElementType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1335,7 +1339,7 @@ impl Node {
         let p = prefix.map(c_string);
         // SAFETY: node and document are live; the result is owned by the tree.
         unsafe {
-            let ns = ffi::xmlSearchNs(
+            let ns = search_ns(
                 self.doc.doc(),
                 self.ptr.as_ptr(),
                 p.as_ref().map_or(std::ptr::null(), |p| p.as_ptr().cast()),
@@ -1647,4 +1651,111 @@ impl NsListNode for NsListPtr {
 /// the call.
 pub unsafe fn ns_list(node: *const ffi::xmlNode) -> Vec<*mut ffi::xmlNs> {
     NonNull::new(node.cast_mut()).map_or_else(Vec::new, |n| get_ns_list(NsListPtr(n)))
+}
+
+/// A node as the ports of `xmlSearchNs` and `xmlSearchNsByHref` read it.
+#[derive(Clone, Copy)]
+struct NsSearchPtr(NonNull<ffi::xmlNode>);
+
+impl NsSearchPtr {
+    fn get(&self) -> &ffi::xmlNode {
+        // SAFETY: built only from live nodes (see `search_ns`); parents
+        // and namespaces followed from them are live too.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// # Safety
+    /// `ns` must be NULL or a live namespace.
+    unsafe fn view<'a>(ns: *mut ffi::xmlNs) -> Option<NsView<'a, *mut ffi::xmlNs>> {
+        // SAFETY: per the contract; prefix and href are NULL or C strings.
+        unsafe {
+            ns.as_ref().map(|n| NsView {
+                ns,
+                prefix: super::opt_slice(n.prefix),
+                href: super::opt_slice(n.href),
+            })
+        }
+    }
+}
+
+impl NsSearchNode for NsSearchPtr {
+    type Ns = *mut ffi::xmlNs;
+
+    fn node_type(&self) -> i32 {
+        self.get().type_
+    }
+
+    fn parent(&self) -> Option<Self> {
+        NonNull::new(self.get().parent).map(Self)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    fn ns_defs(&self) -> Vec<NsView<'_, Self::Ns>> {
+        let mut out = Vec::new();
+        let mut ns = self.get().nsDef;
+        // SAFETY: only called for elements, whose nsDef list is live.
+        while let Some(view) = unsafe { Self::view(ns) } {
+            out.push(view);
+            // SAFETY: `view` came from a live namespace.
+            ns = unsafe { (*ns).next };
+        }
+        out
+    }
+
+    fn ns(&self) -> Option<NsView<'_, Self::Ns>> {
+        // SAFETY: only called for elements, whose namespace is NULL or live.
+        unsafe { Self::view(self.get().ns) }
+    }
+}
+
+/// `xmlSearchNs(doc, node, prefix)`, through the Rust port; the `xml`
+/// prefix, whose declaration libxml2 allocates on first use, still goes
+/// to libxml2.
+///
+/// # Safety
+/// `doc` and `node` must be NULL or live, `node` in a tree nothing
+/// modifies during the call, and `prefix` NULL or a C string.
+pub unsafe fn search_ns(
+    doc: *mut ffi::xmlDoc,
+    node: *mut ffi::xmlNode,
+    prefix: *const u8,
+) -> *mut ffi::xmlNs {
+    let Some(n) = NonNull::new(node) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: per the contract.
+    match port_search_ns(NsSearchPtr(n), unsafe { super::opt_slice(prefix) }) {
+        NsLookup::Found(ns) => ns,
+        NsLookup::Missing => std::ptr::null_mut(),
+        // SAFETY: per the contract.
+        NsLookup::Xml => unsafe { ffi::xmlSearchNs(doc, node, prefix) },
+    }
+}
+
+/// `xmlSearchNsByHref(doc, node, href)`, through the Rust port; the XML
+/// namespace still goes to libxml2, as in [`search_ns`].
+///
+/// # Safety
+/// As for [`search_ns`], with `href` NULL or a C string.
+pub unsafe fn search_ns_by_href(
+    doc: *mut ffi::xmlDoc,
+    node: *mut ffi::xmlNode,
+    href: *const u8,
+) -> *mut ffi::xmlNs {
+    let Some(n) = NonNull::new(node) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: per the contract.
+    let Some(h) = (unsafe { super::opt_slice(href) }) else {
+        return std::ptr::null_mut();
+    };
+    match port_search_ns_by_href(&NsSearchPtr(n), h) {
+        NsLookup::Found(ns) => ns,
+        NsLookup::Missing => std::ptr::null_mut(),
+        // SAFETY: per the contract.
+        NsLookup::Xml => unsafe { ffi::xmlSearchNsByHref(doc, node, href) },
+    }
 }

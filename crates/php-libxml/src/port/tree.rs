@@ -1,4 +1,4 @@
-// Derived from libxml2 2.9.14 tree.c and parserInternals.c. Similarity metric to original: 9%
+// Derived from libxml2 2.9.14 tree.c and parserInternals.c. Similarity metric to original: 10%
 //   Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved. Author: Daniel Veillard <daniel@veillard.com>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT
@@ -280,6 +280,9 @@ pub fn split_qname3(name: &[u8]) -> Option<(usize, &[u8])> {
 mod kind {
     pub const ELEMENT: i32 = 1;
     pub const ATTRIBUTE: i32 = 2;
+    pub const ENTITY_REF: i32 = 5;
+    pub const ENTITY: i32 = 6;
+    pub const ENTITY_DECL: i32 = 17;
     pub const TEXT: i32 = 3;
     pub const CDATA_SECTION: i32 = 4;
     pub const PI: i32 = 7;
@@ -455,6 +458,146 @@ pub fn get_ns_list<N: NsListNode>(node: N) -> Vec<N::Ns> {
         cur = n.parent();
     }
     found.into_iter().map(|(ns, _)| ns).collect()
+}
+
+/// A namespace as the searches see it.
+#[derive(Debug, Clone, Copy)]
+pub struct NsView<'a, Ns> {
+    /// The declaration (`xmlNsPtr`).
+    pub ns: Ns,
+    /// `ns->prefix`.
+    pub prefix: Option<&'a [u8]>,
+    /// `ns->href`.
+    pub href: Option<&'a [u8]>,
+}
+
+/// What `xmlSearchNs` and `xmlSearchNsByHref` read of a node.
+pub trait NsSearchNode: Sized + Clone {
+    /// A namespace declaration (`xmlNsPtr`).
+    type Ns: Copy;
+    /// `node->type`.
+    fn node_type(&self) -> i32;
+    /// `node->parent`.
+    fn parent(&self) -> Option<Self>;
+    /// Whether `self` and `other` are the same node.
+    fn same(&self, other: &Self) -> bool;
+    /// An element's `nsDef` list, in order.
+    fn ns_defs(&self) -> Vec<NsView<'_, Self::Ns>>;
+    /// An element's own namespace, `node->ns`.
+    fn ns(&self) -> Option<NsView<'_, Self::Ns>>;
+}
+
+/// The outcome of a namespace search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NsLookup<Ns> {
+    /// The declaration found.
+    Found(Ns),
+    /// None in scope (C's NULL).
+    Missing,
+    /// The `xml` prefix or the XML namespace, whose declaration libxml2
+    /// holds on the document and allocates on first use: the caller asks
+    /// libxml2.
+    Xml,
+}
+
+/// The XML namespace, `XML_XML_NAMESPACE`.
+const XML_NAMESPACE: &[u8] = b"http://www.w3.org/XML/1998/namespace";
+
+/// Whether the walk stops at an entity (`XML_ENTITY_REF_NODE`,
+/// `XML_ENTITY_NODE`, `XML_ENTITY_DECL`).
+fn is_entity(t: i32) -> bool {
+    matches!(t, kind::ENTITY_REF | kind::ENTITY | kind::ENTITY_DECL)
+}
+
+/// `xmlSearchNs(doc, node, prefix)`: the nearest declaration of `prefix`
+/// (`None`: the default namespace), looking at each ancestor's
+/// declarations and then, above `node`, at its own namespace.
+#[must_use]
+pub fn search_ns<N: NsSearchNode>(node: N, prefix: Option<&[u8]>) -> NsLookup<N::Ns> {
+    if node.node_type() == kind::NAMESPACE_DECL {
+        return NsLookup::Missing;
+    }
+    if prefix == Some(b"xml") {
+        return NsLookup::Xml;
+    }
+    let matches = |d: &NsView<'_, N::Ns>| d.href.is_some() && d.prefix == prefix;
+    let orig = node.clone();
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if is_entity(n.node_type()) {
+            return NsLookup::Missing;
+        }
+        if n.node_type() == kind::ELEMENT {
+            if let Some(d) = n.ns_defs().iter().find(|d| matches(d)) {
+                return NsLookup::Found(d.ns);
+            }
+            if !n.same(&orig) {
+                if let Some(d) = n.ns().filter(|d| matches(d)) {
+                    return NsLookup::Found(d.ns);
+                }
+            }
+        }
+        cur = n.parent();
+    }
+    NsLookup::Missing
+}
+
+/// `xmlNsInScope(doc, node, ancestor, prefix)`: 1 when no element from
+/// `node` up to (not including) `ancestor` redeclares `prefix`, 0 when
+/// one does, -1 when an entity or the top of the tree comes first.
+fn ns_in_scope<N: NsSearchNode>(node: &N, ancestor: &N, prefix: Option<&[u8]>) -> i32 {
+    let mut cur = Some(node.clone());
+    while let Some(n) = cur {
+        if n.same(ancestor) {
+            return 1;
+        }
+        if is_entity(n.node_type()) {
+            return -1;
+        }
+        if n.node_type() == kind::ELEMENT && n.ns_defs().iter().any(|t| t.prefix == prefix) {
+            return 0;
+        }
+        cur = n.parent();
+    }
+    -1
+}
+
+/// `xmlSearchNsByHref(doc, node, href)`: the nearest declaration of
+/// `href` whose prefix is not redeclared in between; for an attribute,
+/// only a prefixed one.
+#[must_use]
+pub fn search_ns_by_href<N: NsSearchNode>(node: &N, href: &[u8]) -> NsLookup<N::Ns> {
+    if node.node_type() == kind::NAMESPACE_DECL {
+        return NsLookup::Missing;
+    }
+    if href == XML_NAMESPACE {
+        return NsLookup::Xml;
+    }
+    let is_attr = node.node_type() == kind::ATTRIBUTE;
+    let orig = node;
+    let usable = |d: &NsView<'_, N::Ns>, at: &N| {
+        d.href == Some(href)
+            && (!is_attr || d.prefix.is_some())
+            && ns_in_scope(orig, at, d.prefix) == 1
+    };
+    let mut cur = Some(node.clone());
+    while let Some(n) = cur {
+        if is_entity(n.node_type()) {
+            return NsLookup::Missing;
+        }
+        if n.node_type() == kind::ELEMENT {
+            if let Some(d) = n.ns_defs().iter().find(|d| usable(d, &n)) {
+                return NsLookup::Found(d.ns);
+            }
+            if !n.same(orig) {
+                if let Some(d) = n.ns().filter(|d| usable(d, &n)) {
+                    return NsLookup::Found(d.ns);
+                }
+            }
+        }
+        cur = n.parent();
+    }
+    NsLookup::Missing
 }
 
 #[cfg(test)]
@@ -675,6 +818,20 @@ mod tests {
             }
         }
         assert!(nodes > 5_000, "only {nodes} nodes compared");
+    }
+
+    #[test]
+    fn ns_searches_match_libxml2() {
+        let mut seed: u64 = 23;
+        let mut lookups = 0;
+        for _ in 0..300 {
+            let doc = gen_doc(&mut seed);
+            for (what, want, got) in c::ns_searches(&doc) {
+                assert_eq!(got, want, "{what} in {}", String::from_utf8_lossy(&doc));
+                lookups += 1;
+            }
+        }
+        assert!(lookups > 50_000, "only {lookups} lookups compared");
     }
 
     /// With internal errors off, the error PHP shows as a warning reaches

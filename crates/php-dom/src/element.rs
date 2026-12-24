@@ -301,7 +301,7 @@ impl Node {
             let prefix = cs(&name[..len]);
             // SAFETY: live element.
             let ns = Ns::new(unsafe {
-                ffi::xmlSearchNs(elem.doc_ptr(), elem.p(), prefix.as_ptr().cast())
+                crate::raw::search_ns(elem.doc_ptr(), elem.p(), prefix.as_ptr().cast())
             });
             if let Some(ns) = ns {
                 return has_ns_prop(elem, nq, Some(ns.href())).map(AttrOrNs::Attr);
@@ -879,7 +879,11 @@ impl Node {
                         let u = cs(uri);
                         // SAFETY: live element.
                         nsptr = unsafe {
-                            ffi::xmlSearchNsByHref(elemp.doc_ptr(), elemp.p(), u.as_ptr().cast())
+                            crate::raw::search_ns_by_href(
+                                elemp.doc_ptr(),
+                                elemp.p(),
+                                u.as_ptr().cast(),
+                            )
                         };
                         if let Some(found) = Ns::new(nsptr) {
                             if found.prefix_ptr().is_null() {

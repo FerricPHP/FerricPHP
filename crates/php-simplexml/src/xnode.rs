@@ -495,7 +495,13 @@ impl XNode {
     pub(crate) fn search_ns_by_href(&self, href: &[u8]) -> *mut lx::xmlNs {
         let h = c_string(href);
         // SAFETY: live node and document.
-        unsafe { lx::xmlSearchNsByHref(self.doc.as_ptr(), self.ptr.as_ptr(), h.as_ptr().cast()) }
+        unsafe {
+            php_libxml::raw::tree::search_ns_by_href(
+                self.doc.as_ptr(),
+                self.ptr.as_ptr(),
+                h.as_ptr().cast(),
+            )
+        }
     }
 
     /// `xmlNewNs(self, href, prefix)` (declared on this element).

@@ -195,7 +195,7 @@ fn reconcile_ns_internal(doc: *mut ffi::xmlDoc, node: N, search_parent: Option<N
         if !curns.href_ptr().is_null() {
             // SAFETY: live tree; search_parent may be NULL.
             let found = Ns::new(unsafe {
-                ffi::xmlSearchNsByHref(doc, crate::raw::raw(search_parent), curns.href_ptr())
+                crate::raw::search_ns_by_href(doc, crate::raw::raw(search_parent), curns.href_ptr())
             });
             if let Some(nsptr) = found {
                 if curns.prefix_ptr().is_null() || str_eq(nsptr.prefix(), curns.prefix()) {
@@ -343,7 +343,7 @@ pub(crate) fn get_ns_resolve_prefix_conflict(tree: N, uri: &[u8]) -> *mut ffi::x
     loop {
         let c = cs(&prefix);
         // SAFETY: live tree.
-        let found = unsafe { ffi::xmlSearchNs(doc, tree.p(), c.as_ptr().cast()) };
+        let found = unsafe { crate::raw::search_ns(doc, tree.p(), c.as_ptr().cast()) };
         if found.is_null() {
             break;
         }

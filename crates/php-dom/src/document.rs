@@ -570,7 +570,11 @@ impl Node {
                 let root = N::new(unsafe { ffi::xmlDocGetRootElement(docp.as_doc()) });
                 // SAFETY: live document; root may be NULL.
                 let mut nsptr = unsafe {
-                    ffi::xmlSearchNsByHref(docp.as_doc(), crate::raw::raw(root), nns.href_ptr())
+                    crate::raw::search_ns_by_href(
+                        docp.as_doc(),
+                        crate::raw::raw(root),
+                        nns.href_ptr(),
+                    )
                 };
                 if Ns::new(nsptr).is_none_or(|x| x.prefix_ptr().is_null()) {
                     nsptr = if let Some(r) = root {
@@ -657,7 +661,7 @@ impl Node {
                         let uc = cs(u);
                         // SAFETY: live node.
                         let mut nsptr = unsafe {
-                            ffi::xmlSearchNsByHref(n.doc_ptr(), n.p(), uc.as_ptr().cast())
+                            crate::raw::search_ns_by_href(n.doc_ptr(), n.p(), uc.as_ptr().cast())
                         };
                         if nsptr.is_null() {
                             match tree::get_ns(n, u, prefix.as_deref()) {
@@ -718,7 +722,11 @@ impl Node {
                 let uc = cs(u);
                 // SAFETY: live document; root may be NULL.
                 let mut nsptr = unsafe {
-                    ffi::xmlSearchNsByHref(docp.as_doc(), crate::raw::raw(root), uc.as_ptr().cast())
+                    crate::raw::search_ns_by_href(
+                        docp.as_doc(),
+                        crate::raw::raw(root),
+                        uc.as_ptr().cast(),
+                    )
                 };
                 if name == b"xmlns" || prefix.as_deref() == Some(b"xml") {
                     if nsptr.is_null() {
