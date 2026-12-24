@@ -7,7 +7,7 @@
 //! documented next to the type.  The rest of the crate only sees safe Rust.
 
 use core::ffi::c_void;
-use std::cell::{OnceCell, UnsafeCell};
+use std::cell::{Cell, OnceCell, UnsafeCell};
 use std::ptr::NonNull;
 
 use pcre2_sys as sys;
@@ -372,13 +372,54 @@ fn nonempty_ptr(bytes: &[u8]) -> *const u8 {
 /// The match data and match context every match of this thread uses in
 /// turn (php-src's `PCRE_G(mctx)` and `mdata`, with `mdata_used`).
 struct Pool {
-    /// A match is running with them: `md` and `ctx` stay as they are.
-    busy: bool,
     /// The context's limits and JIT flag.
     limits: (u32, u32, bool),
     ctx: Option<MatchContext>,
     /// Used by every pattern with as many groups or fewer.
     md: Option<MatchData>,
+}
+
+impl Drop for Pool {
+    /// The thread is ending: nothing is lent from here on.
+    fn drop(&mut self) {
+        let _ = LENT.try_with(|l| l.capacity.set(0));
+    }
+}
+
+/// What [`acquire`] lends of the [`Pool`], in plain cells: a match takes
+/// it with a few loads and no check of a thread-local's state (these have
+/// no destructor; the pool owns the blocks and frees them).
+struct Lent {
+    /// A match is running with the pool's blocks (`mdata_used`): they stay
+    /// as they are.
+    busy: Cell<bool>,
+    /// The pool's match data and how many pairs it holds; 0 pairs: there
+    /// is nothing to lend, and the pointers mean nothing.
+    md: Cell<*mut sys::pcre2_match_data_8>,
+    capacity: Cell<usize>,
+    /// The pool's match context and the limits it was made with: the match
+    /// and depth limits as one number ([`limits_key`]), and the JIT flag.
+    ctx: Cell<*mut sys::pcre2_match_context_8>,
+    limits: Cell<u64>,
+    jit: Cell<bool>,
+}
+
+/// The match limit and the depth limit as one number to compare.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a shift and an or, in `acquire`
+fn limits_key(limits: (u32, u32, bool)) -> u64 {
+    (u64::from(limits.0) << 32) | u64::from(limits.1)
+}
+
+/// This thread's [`Lent`].
+#[inline(always)]
+#[allow(clippy::inline_always)] // an address, in `acquire`
+fn lent() -> &'static Lent {
+    // SAFETY: `LENT` has no destructor, so it is there, at this address,
+    // for as long as the thread runs code, and a `&Lent` cannot leave the
+    // thread (`Cell`). Taking the address out of `with` lets the few loads
+    // of `acquire` sit in its caller instead of in a closure's own frame.
+    unsafe { &*LENT.with(std::ptr::from_ref) }
 }
 
 /// Minimum ovector capacity for pooled match data, matching C PHP's
@@ -389,11 +430,20 @@ const MIN_POOLED_PAIRS: usize = 32;
 thread_local! {
     static POOL: UnsafeCell<Pool> = const {
         UnsafeCell::new(Pool {
-            busy: false,
             limits: (0, 0, false),
             ctx: None,
             md: None,
         })
+    };
+    static LENT: Lent = const {
+        Lent {
+            busy: Cell::new(false),
+            md: Cell::new(std::ptr::null_mut()),
+            capacity: Cell::new(0),
+            ctx: Cell::new(std::ptr::null_mut()),
+            limits: Cell::new(0),
+            jit: Cell::new(false),
+        }
     };
 }
 
@@ -410,40 +460,78 @@ pub(crate) struct Acquired {
 /// `limits` (match limit, depth limit, JIT flag): the pool's, unless a
 /// match is running with them (this one starts in its callback), which
 /// makes its own. `None` on allocation failure.
-#[inline]
+#[inline(always)]
+#[allow(clippy::inline_always)] // a dozen instructions at the start of every match
 pub(crate) fn acquire(pairs: usize, limits: (u32, u32, bool)) -> Option<Acquired> {
-    POOL.with(|cell| {
-        // SAFETY: thread-local `POOL` is only accessed here, in `fill_pool`
-        // and in `Acquired::drop`, none of which runs inside another.
-        let p = unsafe { &mut *cell.get() };
-        if p.busy {
-            return Some(Acquired {
-                md: std::mem::ManuallyDrop::new(MatchData::with_capacity(pairs)?),
-                ctx: std::mem::ManuallyDrop::new(MatchContext::new(limits.0, limits.1, limits.2)?),
-                pooled: false,
-            });
-        }
-        if p.limits != limits || p.ctx.is_none() || p.md.as_ref().is_none_or(|m| m.capacity < pairs)
-        {
+    let l = lent();
+    if l.busy.get()
+        || l.capacity.get() < pairs
+        || l.limits.get() != limits_key(limits)
+        || l.jit.get() != limits.2
+    {
+        return acquire_slow(l, pairs, limits);
+    }
+    let (Some(md), Some(ctx)) = (NonNull::new(l.md.get()), NonNull::new(l.ctx.get())) else {
+        return acquire_slow(l, pairs, limits);
+    };
+    l.busy.set(true);
+    // Second handles of the pool's blocks: it neither frees nor replaces
+    // them while `busy` is set, and these are never dropped.
+    Some(Acquired {
+        md: std::mem::ManuallyDrop::new(MatchData {
+            ptr: md,
+            pairs,
+            capacity: l.capacity.get(),
+        }),
+        ctx: std::mem::ManuallyDrop::new(MatchContext { ptr: ctx }),
+        pooled: true,
+    })
+}
+
+/// [`acquire`] when the pool cannot lend its blocks as they are: a match
+/// is running with them (this one gets its own), or they are missing, too
+/// small or made with other limits (the pool makes them, then lends them).
+#[cold]
+#[inline(never)]
+fn acquire_slow(l: &Lent, pairs: usize, limits: (u32, u32, bool)) -> Option<Acquired> {
+    if !l.busy.get() {
+        // Nothing is lent while the pool changes its blocks.
+        l.capacity.set(0);
+        let filled = POOL.try_with(|cell| {
+            // SAFETY: thread-local `POOL` is only accessed here and when
+            // the thread ends, and nothing in here runs a match.
+            let p = unsafe { &mut *cell.get() };
             fill_pool(p, pairs, limits)?;
+            let (md, ctx) = (p.md.as_ref()?, p.ctx.as_ref()?);
+            Some((md.ptr, md.capacity, ctx.ptr))
+        });
+        match filled {
+            Ok(Some((md, capacity, ctx))) => {
+                l.md.set(md.as_ptr());
+                l.ctx.set(ctx.as_ptr());
+                l.limits.set(limits_key(limits));
+                l.jit.set(limits.2);
+                l.capacity.set(capacity);
+                l.busy.set(true);
+                return Some(Acquired {
+                    md: std::mem::ManuallyDrop::new(MatchData {
+                        ptr: md,
+                        pairs,
+                        capacity,
+                    }),
+                    ctx: std::mem::ManuallyDrop::new(MatchContext { ptr: ctx }),
+                    pooled: true,
+                });
+            }
+            Ok(None) => return None,
+            // The thread is ending and its pool is gone.
+            Err(_) => {}
         }
-        let (md, ctx) = (p.md.as_ref()?, p.ctx.as_ref()?);
-        // Second handles of the pool's blocks: it neither frees nor hands
-        // them out while `busy` is set, and these are never dropped.
-        let (md, ctx) = (
-            MatchData {
-                ptr: md.ptr,
-                pairs,
-                capacity: md.capacity,
-            },
-            MatchContext { ptr: ctx.ptr },
-        );
-        p.busy = true;
-        Some(Acquired {
-            md: std::mem::ManuallyDrop::new(md),
-            ctx: std::mem::ManuallyDrop::new(ctx),
-            pooled: true,
-        })
+    }
+    Some(Acquired {
+        md: std::mem::ManuallyDrop::new(MatchData::with_capacity(pairs)?),
+        ctx: std::mem::ManuallyDrop::new(MatchContext::new(limits.0, limits.1, limits.2)?),
+        pooled: false,
     })
 }
 
@@ -465,10 +553,7 @@ impl Drop for Acquired {
     #[inline]
     fn drop(&mut self) {
         if self.pooled {
-            POOL.with(|cell| {
-                // SAFETY: as in `acquire`.
-                unsafe { (*cell.get()).busy = false };
-            });
+            lent().busy.set(false);
         } else {
             // SAFETY: this match's own blocks, dropped once, here.
             unsafe {

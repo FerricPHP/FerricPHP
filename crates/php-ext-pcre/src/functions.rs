@@ -258,20 +258,19 @@ pub(crate) fn match_in_place(
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
-    if !global && offset == 0 && flags & !FIRST_FLAGS == 0 {
-        return in_place_first(pattern, subject, flags, utf_known, slot);
+    if !global {
+        if flags == 0 && offset == 0 {
+            return in_place_first::<true>(pattern, subject, 0, 0, utf_known, slot);
+        }
+        return in_place_first_any(pattern, subject, flags, offset, utf_known, slot);
+    }
+    if flags != 0 || offset != 0 {
+        return None;
     }
     let built = state::try_with_ref(|p| {
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
-        if global {
-            if flags != 0 || offset != 0 {
-                return None;
-            }
-            in_place_all(re, &cfg, subject)
-        } else {
-            in_place_first_with(re, &cfg, subject, flags, offset)
-        }
+        in_place_all(re, &cfg, subject)
     })??;
     if built.valid_utf8 {
         state::remember_valid_utf8(subject);
@@ -344,18 +343,26 @@ const FIRST_FLAGS: i64 = php_pcre::PREG_OFFSET_CAPTURE | php_pcre::PREG_UNMATCHE
 /// request's state: nothing of the program runs in between (the old value
 /// of the variable drops quietly, the caller has seen to that). The sizes
 /// `memory_limit` is asked about are only worked out for a match.
-fn in_place_first(
+///
+/// `PLAIN`: the call has no flags and starts at the subject's start
+/// (`flags` and `start` are not looked at). The common call gets a copy of
+/// this with both folded in, which is as small as it was before the other
+/// shapes came here, and small enough to run in [`match_in_place`]'s frame.
+#[inline]
+fn in_place_first<const PLAIN: bool>(
     pattern: &ZStr,
     subject: &ZStr,
     flags: i64,
+    start: usize,
     utf_known: bool,
     slot: &mut Value,
 ) -> Option<Value> {
+    let (flags, start) = if PLAIN { (0, 0) } else { (flags, start) };
     state::try_with_mut(|p| {
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config().with_known_valid_utf8(utf_known);
         let utf = re.is_utf();
-        let found = php_pcre::match_first(re, &cfg, subject.as_bytes(), true, |m| {
+        let found = php_pcre::match_first_at(re, &cfg, subject.as_bytes(), start, true, |m| {
             if !memory::match_fits_cheaply(re, subject.len(), flags)
                 && !memory::try_check(memory::match_size(&m, re, flags))
             {
@@ -392,45 +399,37 @@ fn in_place_first(
     .flatten()
 }
 
-/// Single `preg_match()` with non-zero `$flags` (`PREG_OFFSET_CAPTURE` /
-/// `PREG_UNMATCHED_AS_NULL`) or non-zero `$offset`, without `Args` framing.
-fn in_place_first_with(
-    re: &Regex,
-    cfg: &MatchConfig,
+/// [`in_place_first`] for a call with `$flags` or an `$offset`.
+#[inline(never)]
+fn in_place_first_any(
+    pattern: &ZStr,
     subject: &ZStr,
     flags: i64,
     offset: i64,
-) -> Option<InPlace> {
-    if flags & !FIRST_FLAGS != 0 || offset == i64::MIN {
+    utf_known: bool,
+    slot: &mut Value,
+) -> Option<Value> {
+    if flags & !FIRST_FLAGS != 0 {
         return None;
     }
-    let spans = php_pcre::match_one_spans(re, cfg, subject.as_bytes(), true, flags, offset);
-    if spans.warning().is_some() {
-        return None;
+    let start = first_start(offset, subject.len())?;
+    in_place_first::<false>(pattern, subject, flags, start, utf_known, slot)
+}
+
+/// `preg_match()`'s `$offset` as a position in a subject of `len` bytes, as
+/// `php_pcre_match_impl()` makes it: a negative one counts from the end and
+/// stops at the start. `None` for what the framed call reports: an offset
+/// past the end, and `PHP_INT_MIN`.
+fn first_start(offset: i64, len: usize) -> Option<usize> {
+    if offset >= 0 {
+        let start = usize::try_from(offset).ok()?;
+        (start <= len).then_some(start)
+    } else if offset == i64::MIN {
+        None
+    } else {
+        let back = usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX);
+        Some(len.saturating_sub(back))
     }
-    let res = match spans.result() {
-        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
-        Err(MatchFailure::Failed) => Value::Bool(false),
-        Err(MatchFailure::InvalidFlags | MatchFailure::InvalidOffset) => return None,
-    };
-    if !memory::try_check(memory::spans_size(&spans, re, false, flags)) {
-        return None;
-    }
-    let utf = re.is_utf();
-    let num_subpats = re.capture_count() + 1;
-    let matches = spans.matches().next().map_or_else(HashTable::new, |m| {
-        if re.name_count() == 0 {
-            unnamed_subpats_table(m, num_subpats, flags, utf)
-        } else {
-            named_subpats_table_with(m, re.group_names(), num_subpats, flags, utf)
-        }
-    });
-    Some(InPlace {
-        matches,
-        result: res,
-        last_error: spans.last_error(),
-        valid_utf8: spans.subject_valid_utf8(),
-    })
 }
 
 /// The `$matches` of a plain `preg_match_all()` (pattern order, no named

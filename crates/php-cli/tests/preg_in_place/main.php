@@ -225,6 +225,86 @@ function with_flags(): void {
     }
     show('flag loop', $sum, $kept, $m);
 }
+function with_offsets(): void {
+    // A tokenizer's calls: named groups, PREG_OFFSET_CAPTURE, a moving offset.
+    $doc = "<p>intro</p>\n<!-- wp:paragraph {\"align\":\"center\"} -->\n<p>Hello</p>\n<!-- /wp:paragraph -->\n<!-- wp:core/image {\"id\":12} /-->\n";
+    $re = '/<!--\s+(?P<closer>\/)?wp:(?P<namespace>[a-z][a-z0-9_-]*\/)?(?P<name>[a-z][a-z0-9_-]*)\s+(?P<attrs>{(?:(?:[^}]+|}+(?=})|(?!}\s+\/?-->).)*+)?}\s+)?(?P<void>\/)?-->/s';
+    $at = 0; $n = 0;
+    while (preg_match($re, $doc, $m, PREG_OFFSET_CAPTURE, $at)) {
+        show('block token ' . $n++, $m);
+        $at = $m[0][1] + strlen($m[0][0]);
+    }
+    show('after the last token', $m, $at);
+    foreach ([0, PREG_OFFSET_CAPTURE, PREG_UNMATCHED_AS_NULL, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL] as $f) {
+        foreach ([1, 3, 6, 7, -1, -3, -6, -100, 100] as $o) {
+            $m = 'before';
+            $r = preg_match('/(?<l>[a-c])(\d)?(?<t>x)?/', 'a1xb2c', $m, $f, $o);
+            show("flags $f, offset $o", $r, $m, preg_last_error_msg());
+        }
+        $r = preg_match('/(é)(x)?/u', 'aéé', $m, $f, 2);
+        show("flags $f, offset inside a character", $r, $m, preg_last_error_msg());
+        $r = preg_match('/(é)(x)?/u', 'aéé', $m, $f, 3);
+        show("flags $f, offset at a character", $r, $m, preg_last_error_msg());
+        $r = preg_match('/^b/', 'ab', $m, $f, 1);
+        show("flags $f, ^ at an offset", $r, $m);
+        $r = preg_match('/\Gb/', 'ab', $m, $f, 1);
+        show("flags $f, \\G at an offset", $r, $m);
+        $r = preg_match('/(?<=a)b/', 'ab', $m, $f, 1);
+        show("flags $f, lookbehind before the offset", $r, $m);
+        preg_match('/(?J)(?<n>a)|(?<n>b)/', 'b', $m, $f);
+        show("flags $f, one name twice, the second matched", $m);
+        preg_match('/(?J)(?<n>a)(?<n>b)?/', 'a', $m, $f);
+        show("flags $f, one name twice, the first matched", $m);
+        preg_match('/(?J)(?<n>a)(?<n>b)/', 'ab', $m, $f);
+        show("flags $f, one name twice, both matched", $m);
+    }
+    try {
+        preg_match('/a/', 'a', $m, 0, PHP_INT_MIN);
+    } catch (\Throwable $e) {
+        show('PHP_INT_MIN', get_class($e), $e->getMessage());
+    }
+    $bad = "a\xff" . str_repeat('b', 3);
+    show('a match from an offset does not vouch for the subject', preg_match('/b/u', $bad, $m, 0, 2), preg_last_error_msg(), preg_match('/b/u', $bad, $m), preg_last_error_msg());
+    // The next index after named groups, and writes to the pairs.
+    preg_match('/(?<a>x)(?<b>y)/', 'xy', $m);
+    $m[] = 'next';
+    show('appended after named groups', $m, array_keys($m));
+    preg_match('/(?<a>x)(?<b>y)?/', 'x', $m, PREG_OFFSET_CAPTURE);
+    $m[0][] = 'third'; $m['a'][0] = 'changed'; $m[1][1] = new stdClass;
+    show('pairs written to', $m);
+    preg_match('/(\d)/', 'a1', $m, PREG_OFFSET_CAPTURE, 1);
+    $copy = $m; $copy[1][1]++; $m[1][0] .= '!';
+    show('pairs copied and written to', $m, $copy);
+    // Long enough for the JIT.
+    $sum = 0; $last = null;
+    for ($i = 0; $i < 3000; $i++) {
+        $s = "k$i=v$i;";
+        if (preg_match('/(?<key>\w+)=(?<val>\w+)/', "skip;$s", $m, PREG_OFFSET_CAPTURE, 5)) { $sum += $m['val'][1] + strlen($m['key'][0]); $last = $m; }
+        if (preg_match('/=(\w)(z)?/', $s, $m, 0, -4)) { $sum += ord($m[1]); }
+    }
+    show('offset loop', $sum, $last, $m);
+}
+function replace_args(): void {
+    // preg_replace() of three operands that are not three plain strings.
+    $p = '/b+/'; $r = '<$0>'; $s = 'abbbc';
+    $rp = &$p; $rr = &$r; $rs = &$s;
+    show('references', preg_replace($p, $r, $s), preg_replace($rp, $rr, $rs));
+    show('other types', preg_replace('/1/', 2, 113), preg_replace('/\d/', true, 5.5));
+    show('array subject', preg_replace('/a/', 'b', ['xa', 'k' => 'aa']));
+    $o = new class { function __toString(): string { return 'a-a'; } };
+    show('object operands', preg_replace('/a/', 'b', $o), preg_replace('/-/', $o, 'x-y'));
+    $long = str_repeat('ab', 2000);
+    show('long subject', strlen(preg_replace('/b/', 'ccc', $long)), md5(preg_replace('/a(b)/', '$1$1', $long)));
+    show('bad pattern', @preg_replace('/(/', 'x', 'y'), preg_last_error_msg());
+    show('bad utf-8', preg_replace('/./u', 'x', "\xff"), preg_last_error_msg(), preg_replace('/./u', 'x', 'é'), preg_last_error_msg());
+    // Long enough for the JIT, with and without a match.
+    $acc = ''; $n = 0;
+    for ($i = 0; $i < 3000; $i++) {
+        $acc = preg_replace('/x+$/', '', "v{$i}xx");
+        $n += strlen(preg_replace('/q/', '', $acc));
+    }
+    show('replace loop', $acc, $n);
+}
 function long_loops(): void {
     // Long enough for the JIT.
     $hits = 0; $last = null; $out = '';
@@ -245,5 +325,7 @@ destructors();
 errors();
 replaces();
 with_flags();
+with_offsets();
+replace_args();
 long_loops();
 echo "done\n";

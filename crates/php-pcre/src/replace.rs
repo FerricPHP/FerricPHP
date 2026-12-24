@@ -333,12 +333,15 @@ impl<F: FnMut(MatchRef<'_>, &mut Vec<u8>) -> bool> Substitute for RefCallback<F>
 }
 
 /// The loop shared by `php_pcre_replace_impl` and `php_pcre_replace_func_impl`.
-fn replace_loop(
+///
+/// One copy for a replacement string ([`Static`], its expansion inline),
+/// and one for every callback (`dyn Substitute`).
+fn replace_loop<S: Substitute + ?Sized>(
     re: &Regex,
     cfg: &MatchConfig,
     subject: &[u8],
     mut limit: usize,
-    sub: &mut dyn Substitute,
+    sub: &mut S,
     spare: &Cell<Vec<u8>>,
 ) -> ReplaceSplit {
     let mut replaced = 0usize;
@@ -520,7 +523,7 @@ where
         num_subpats: re.capture_count() + 1,
         flags,
     };
-    replace_loop(re, cfg, subject, limit, &mut cb, &Cell::new(Vec::new()))
+    replace_loop::<dyn Substitute>(re, cfg, subject, limit, &mut cb, &Cell::new(Vec::new()))
 }
 
 /// [`replace_callback_split`] for a callback that takes the match as a
@@ -537,7 +540,7 @@ pub fn replace_callback_ref_split<F>(
 where
     F: FnMut(MatchRef<'_>, &mut Vec<u8>) -> bool,
 {
-    replace_loop(
+    replace_loop::<dyn Substitute>(
         re,
         cfg,
         subject,

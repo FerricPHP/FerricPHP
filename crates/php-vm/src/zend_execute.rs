@@ -29912,16 +29912,15 @@ unsafe fn flf_preg_match_2(
 }
 
 unsafe fn flf_preg_replace_3(
-    vm: &mut Vm,
+    _: &mut Vm,
     p0: *const Value,
     p1: *const Value,
     p2: *const Value,
 ) -> Option<Value> {
-    let (a, b, c) = unsafe { (&*p0, &*p1, &*p2) };
-    if !flf_budget_ok(&[a, b, c]) {
-        return None;
-    }
-    crate::direct::extra::preg_replace(vm, &[a, b, c])
+    // Three strings or the copying path. The hook asks `memory_limit`
+    // itself, about the sizes it knows, and declines when it is near.
+    let (pat, rep, subj) = unsafe { ((&*p0).as_str()?, (&*p1).as_str()?, (&*p2).as_str()?) };
+    crate::ext::preg_replace_in_place(pat, rep, subj, -1)
 }
 
 /// Compile-time table of frameless handlers (`zend_flf_handlers[]`), matching

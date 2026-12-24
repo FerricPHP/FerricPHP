@@ -377,6 +377,7 @@ pub struct FirstMatch<R> {
 /// `None` means the call was not handled (no match data could be made, or
 /// PCRE2 reported a match that ends before it starts): run
 /// [`match_one_spans`], which reports those in full.
+#[inline]
 pub fn match_first<R>(
     re: &Regex,
     cfg: &MatchConfig,
@@ -384,8 +385,30 @@ pub fn match_first<R>(
     capture: bool,
     visit: impl FnOnce(MatchRef<'_>) -> R,
 ) -> Option<FirstMatch<R>> {
+    match_first_at(re, cfg, subject, 0, capture, visit)
+}
+
+/// [`match_first`] from byte `start` of the subject: `preg_match()`'s
+/// `$offset` once it is a position (a negative one counted from the end).
+/// The result is that of [`match_one_spans`] for `(capture, 0, start)`;
+/// as there, the subject only counts as validated UTF-8 after a match
+/// from its start.
+///
+/// `None` as for [`match_first`], and for a `start` past the subject's
+/// end, which [`match_one_spans`] reports.
+pub fn match_first_at<R>(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    start: usize,
+    capture: bool,
+    visit: impl FnOnce(MatchRef<'_>) -> R,
+) -> Option<FirstMatch<R>> {
+    if start > subject.len() {
+        return None;
+    }
     let mut ex = Exec::new(re, cfg, subject)?;
-    let count = ex.run(0, ex.first_options(0));
+    let count = ex.run(start, ex.first_options(start));
     let mut matched = 0usize;
     let mut error = PregError::NoError;
     let mut visited = None;
@@ -419,7 +442,7 @@ pub fn match_first<R>(
             Err(MatchFailure::Failed)
         },
         last_error: error,
-        subject_valid_utf8: ok && re.is_utf(),
+        subject_valid_utf8: ok && re.is_utf() && start == 0,
         visited,
     })
 }
@@ -773,5 +796,28 @@ mod tests {
         assert!(!o.subject_valid_utf8);
         let o = match_one(&Regex::compile(b"/./").unwrap(), &base, b"a", false, 0, 0);
         assert!(!o.subject_valid_utf8);
+    }
+
+    #[test]
+    fn first_match_from_a_position() {
+        let re = Regex::compile(b"/(b)(c)?/").unwrap();
+        let cfg = MatchConfig::default();
+        let found =
+            match_first_at(&re, &cfg, b"abcab", 3, true, |m| (m.span(0), m.count())).unwrap();
+        assert_eq!(found.result, Ok(1));
+        assert_eq!(found.visited, Some((Some((4, 5)), 2)));
+        // Position 0 is `match_first`.
+        let first = match_first(&re, &cfg, b"abcab", true, |m| m.span(0)).unwrap();
+        assert_eq!(first.visited, Some(Some((1, 3))));
+        // No match from there: nothing is visited.
+        let none = match_first_at(&re, &cfg, b"abcab", 5, true, |m| m.count()).unwrap();
+        assert_eq!((none.result, none.visited), (Ok(0), None));
+        // Past the end: left to `match_one_spans`.
+        assert!(match_first_at(&re, &cfg, b"abcab", 6, true, |m| m.count()).is_none());
+        // Only a match from the start vouches for the subject's UTF-8.
+        let u = Regex::compile(b"/b/u").unwrap();
+        let from = |start| match_first_at(&u, &cfg, b"ab", start, true, |_| ()).unwrap();
+        assert!(from(0).subject_valid_utf8);
+        assert!(!from(1).subject_valid_utf8);
     }
 }
