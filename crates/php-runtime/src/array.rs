@@ -4704,6 +4704,33 @@ impl HashTable {
         }
     }
 
+    /// Whether iterator `id` is attached to this table or has a copy
+    /// registered for it (`iter->ht == ht`, else
+    /// `zend_hash_iterator_find_copy_pos`): [`Self::iterator_pos`] then
+    /// answers without php-src separating the array first.
+    #[must_use]
+    pub fn iterator_knows(&self, id: IterId) -> bool {
+        let ht = self.ident();
+        with_iters(|t| {
+            let Some(it) = t.get(id.0 as usize) else {
+                return false;
+            };
+            if it.ht == ht {
+                return true;
+            }
+            let mut next = it.next_copy;
+            while next != id.0 {
+                let c = t[next as usize];
+                if c.ht == ht {
+                    return true;
+                }
+                next = c.next_copy;
+            }
+            false
+        })
+        .unwrap_or(false)
+    }
+
     /// The position of iterator `id` when it is attached to this table;
     /// `None` where [`Self::iterator_pos`] would look for a copy's position
     /// or attach it.
@@ -7914,6 +7941,50 @@ impl ZArray {
         }
     }
 
+    /// The table, writable where it is, whoever else holds the array;
+    /// `None` for an uncounted (empty or immutable) one. A walk by
+    /// reference writes an array others share as long as its iterator is
+    /// attached to it: php-src's `zend_hash_iterator_pos_ex` separates only
+    /// an array the iterator knows nothing of.
+    ///
+    /// # Safety
+    /// No borrow of the table through another handle of the array is
+    /// alive, and none is taken while the returned one is.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[must_use]
+    pub unsafe fn table_mut_shared(&mut self) -> Option<&mut HashTable> {
+        if self.is_uncounted() {
+            return None;
+        }
+        // SAFETY: a counted handle's block is live; the caller's rule
+        // makes this the only borrow of its table.
+        let t = unsafe { &mut (*self.0.as_ptr()).table };
+        t.flags &= !IMMUTABLE_LEAF;
+        Some(t)
+    }
+
+    /// The table a walk by reference with iterator `id` writes
+    /// (`zend_hash_iterator_pos_ex`): where it is, whoever else holds the
+    /// array, when the iterator is attached to it or has a copy registered
+    /// for it; else this handle's own (`SEPARATE_ARRAY`), which
+    /// [`HashTable::iterator_pos`] then attaches the iterator to.
+    ///
+    /// # Safety
+    /// As [`Self::table_mut_shared`].
+    pub unsafe fn walk_table_mut(&mut self, id: IterId) -> &mut HashTable {
+        if !self.is_uncounted() {
+            // SAFETY: a counted handle's block is live; the caller's rule
+            // makes this the only borrow of its table.
+            let t = unsafe { &mut (*self.0.as_ptr()).table };
+            if t.iterator_knows(id) {
+                t.flags &= !IMMUTABLE_LEAF;
+                return t;
+            }
+        }
+        self.make_mut()
+    }
+
     /// The table, writable, if this handle is its only one (`Rc::get_mut`):
     /// never for uncounted (empty or immutable) arrays.
     #[inline(always)]
@@ -9055,6 +9126,59 @@ mod tests {
         c.make_mut().iterator_del(kept);
         b.make_mut().iterator_del(moved);
         assert!(!c.has_iterators());
+    }
+
+    /// A walk by reference writes the array where it is while its
+    /// iterator is attached to it or has a copy registered for it, whoever
+    /// else holds the array (`zend_hash_iterator_pos_ex`); only an array
+    /// the iterator knows nothing of is separated first.
+    #[test]
+    fn walk_table_mut_separates_only_an_array_the_iterator_does_not_know() {
+        let mut walked = ZArray::from_list_sized(3, [Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let id = walked.make_mut().iterator_add(0);
+        assert!(walked.table().iterator_knows(id));
+        // A second holder: the attached iterator's table is written in
+        // place, so the other holder sees the write.
+        let holder = walked.clone();
+        assert!(ZArray::ptr_eq(&walked, &holder));
+        // SAFETY: no borrow of the table is alive.
+        let t = unsafe { walked.walk_table_mut(id) };
+        assert_eq!(t.iterator_fetch(id), Some(0));
+        t.at_mut(0).unwrap().set(Value::Int(10));
+        assert!(ZArray::ptr_eq(&walked, &holder));
+        assert!(matches!(
+            holder.get_int(0).map(Value::kind),
+            Some(Kind::Int(10))
+        ));
+        // SAFETY: as above.
+        assert!(unsafe { walked.table_mut_shared() }.is_some());
+        // The holder that writes gets a copy, with a copy of the iterator
+        // registered for it: that one is walked in place too, from the
+        // position the iterator had.
+        let mut grown = walked.clone();
+        grown.make_mut().push(Value::Int(4)).unwrap();
+        assert!(!ZArray::ptr_eq(&walked, &grown) && grown.table().iterator_knows(id));
+        let keeper = grown.clone();
+        // SAFETY: as above.
+        let t = unsafe { grown.walk_table_mut(id) };
+        assert_eq!(t.iterator_fetch(id), Some(1));
+        assert!(ZArray::ptr_eq(&grown, &keeper));
+        assert!(!walked.table().iterator_knows(id));
+        // An array the iterator knows nothing of is this handle's own
+        // first, and walked from its internal pointer.
+        let mut fresh = ZArray::from_list_sized(2, [Value::Int(7), Value::Int(8)]);
+        let other = fresh.clone();
+        assert!(!fresh.table().iterator_knows(id));
+        // SAFETY: as above.
+        let t = unsafe { fresh.walk_table_mut(id) };
+        assert_eq!(t.iterator_fetch(id), Some(0));
+        assert!(!ZArray::ptr_eq(&fresh, &other));
+        // Nothing uncounted is written.
+        let mut empty = ZArray::new();
+        // SAFETY: as above.
+        assert!(unsafe { empty.table_mut_shared() }.is_none());
+        fresh.make_mut().iterator_del(id);
+        assert!(!fresh.has_iterators());
     }
 
     #[test]

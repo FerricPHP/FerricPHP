@@ -1295,14 +1295,13 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
                 var
             };
             // An op2 that is a reference: `add_function_slow` derefs this
-            // one too (`zend_operators.c`), the scalar copied out. A
-            // `TMP`/`VAR` operand keeps the generic path, which frees it
-            // (`FREE_OP2`); only `CV`/`CONST` operands need no free.
-            let mut bv;
-            let b: *mut Value = if T2 & (IS_TMP_VAR | IS_VAR) == 0 && (*value).ty() == ty::REFERENCE
-            {
-                bv = (*value).deref();
-                &mut bv
+            // one too (`zend_operators.c`). A number behind it is read
+            // where it is (nothing of the program runs between the read
+            // and the write below). A `TMP`/`VAR` operand keeps the
+            // generic path, which frees it (`FREE_OP2`); only `CV`/`CONST`
+            // operands need no free.
+            let b: *mut Value = if T2 & (IS_TMP_VAR | IS_VAR) == 0 {
+                zval_deref(value)
             } else {
                 value
             };
@@ -4928,7 +4927,8 @@ unsafe fn zend_fe_fetch_rw_handler(
             let mut other = false;
             let item = match b.kind_mut() {
                 php_runtime::KindMut::Array(mut a) => {
-                    let t = a.make_mut();
+                    // (Between two ops nothing else borrows the table.)
+                    let t = a.walk_table_mut(id);
                     t.iterator_fetch(id).and_then(|pos| {
                         let k = if want_key {
                             Some(t.key_value_at(pos)?)
@@ -4963,6 +4963,27 @@ unsafe fn zend_fe_fetch_rw_handler(
         if let Some(k) = k {
             ptr::write(ex_var(ex, (*opline).result), k);
         }
+        fe_bind_ref(vm, ex, opline, rf)
+    }
+}
+
+/// `ZEND_FE_FETCH_RW`'s binding of the element's reference `rf` to the
+/// loop's variable (`zend_assign_to_variable_reference`): a compiled
+/// variable's old value released after it, a `VAR` (a list's container)
+/// written.
+///
+/// # Safety
+/// The op's operands; nothing of the array's is borrowed any more (the
+/// old value's destructor may run).
+#[inline(always)]
+unsafe fn fe_bind_ref(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    rf: php_runtime::PhpRef,
+) -> Body {
+    // SAFETY: the caller's.
+    unsafe {
         let variable_ptr = ex_var(ex, (*opline).op2);
         if (*opline).op2_type != IS_CV {
             // A `VAR` (a list's container): the reference (`ZVAL_REF`).
@@ -14553,6 +14574,54 @@ unsafe fn zend_qm_assign_handler<const T1: u8>(
     }
 }
 
+/// `add_function_slow`'s first step for `+`, `-` and `*` (`opc`):
+/// `ZVAL_DEREF` of both operands, then `add_function_fast` and the like
+/// again. Two longs (a double on overflow), two doubles or one of each
+/// behind the references are read where they are: nothing of the program
+/// runs for two numbers, so no copy of either is held. `None` for
+/// anything else, and when neither operand is a reference.
+///
+/// # Safety
+/// `op1` and `op2` are an op's operands that need no freeing (compiled
+/// variables or literals).
+#[inline(always)]
+unsafe fn arith_behind_refs(opc: u8, op1: *mut Value, op2: *mut Value) -> Option<Value> {
+    // SAFETY: the caller's; a number's word is read as its type says.
+    unsafe {
+        if (*op1).ty() != ty::REFERENCE && (*op2).ty() != ty::REFERENCE {
+            return None;
+        }
+        let (lhs, rhs) = (zval_deref(op1), zval_deref(op2));
+        let (ta, tb) = ((*lhs).ty(), (*rhs).ty());
+        #[allow(clippy::cast_precision_loss)]
+        if ta == ty::LONG && tb == ty::LONG {
+            let (x, y) = (ptr::read(lhs.cast::<i64>()), ptr::read(rhs.cast::<i64>()));
+            let (fx, fy) = (x as f64, y as f64);
+            Some(match opc {
+                op::ADD => x.checked_add(y).map_or(Value::Float(fx + fy), Value::Int),
+                op::SUB => x.checked_sub(y).map_or(Value::Float(fx - fy), Value::Int),
+                _ => x.checked_mul(y).map_or(Value::Float(fx * fy), Value::Int),
+            })
+        } else if (ta == ty::LONG || ta == ty::DOUBLE) && (tb == ty::LONG || tb == ty::DOUBLE) {
+            let as_double = |tag: u8, at: *mut Value| {
+                if tag == ty::LONG {
+                    ptr::read(at.cast::<i64>()) as f64
+                } else {
+                    ptr::read(at.cast::<f64>())
+                }
+            };
+            let (x, y) = (as_double(ta, lhs), as_double(tb, rhs));
+            Some(Value::Float(match opc {
+                op::ADD => x + y,
+                op::SUB => x - y,
+                _ => x * y,
+            }))
+        } else {
+            None
+        }
+    }
+}
+
 /// `zend_add_helper`: `add_function` of the operands, undefined compiled
 /// variables reported first, the temporaries released after.
 #[cold]
@@ -16199,6 +16268,12 @@ impl<const T1: u8, const T2: u8> OpBody for ArithHelper<T1, T2> {
         unsafe {
             let op1 = operand::<T1>(ex, opline, (*opline).op1);
             let op2 = operand::<T2>(ex, opline, (*opline).op2);
+            if (T1 | T2) & (IS_TMP_VAR | IS_VAR) == 0 {
+                if let Some(r) = arith_behind_refs((*opline).opcode, op1, op2) {
+                    ptr::write(ex_var(ex, (*opline).result), r);
+                    return next(opline);
+                }
+            }
             let v = binary_helper::<T1, T2>(vm, ex, opline, op1, op2)?;
             ptr::write(ex_var(ex, (*opline).result), v);
             next(opline)
@@ -22669,6 +22744,12 @@ impl<const T1: u8, const T2: u8> OpBody for AddHelper<T1, T2> {
         unsafe {
             let op1 = operand::<T1>(ex, opline, (*opline).op1);
             let op2 = operand::<T2>(ex, opline, (*opline).op2);
+            if (T1 | T2) & (IS_TMP_VAR | IS_VAR) == 0 {
+                if let Some(r) = arith_behind_refs(op::ADD, op1, op2) {
+                    ptr::write(ex_var(ex, (*opline).result), r);
+                    return next(opline);
+                }
+            }
             zend_add_helper::<T1, T2>(vm, ex, opline, op1, op2)
         }
     }
@@ -24188,8 +24269,61 @@ impl<const T1: u8> OpBody for FeResetRw<T1> {
         unsafe { zend_fe_reset_rw_handler::<T1>(vm, ex, opline) }
     }
 }
+/// `ZEND_FE_FETCH_RW`'s common step, inline: the variable holds a
+/// reference to an array that the loop's iterator is attached to (which
+/// is then written where it is, whoever else holds it:
+/// `zend_hash_iterator_pos_ex` separates only an array the iterator knows
+/// nothing of). Anything else (an object, an iterator still attached to
+/// another table, a value that is no array any more) is
+/// [`zend_fe_fetch_rw_handler`]'s, tail-called on the same op.
 struct FeFetchRw;
 impl OpBody for FeFetchRw {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract: the op's operands, result slot and
+        // jump. The array is reached through the reference's block
+        // (`Z_REFVAL_P`), which the loop's variable holds, and is let go
+        // of before the binding runs anything of the program; between two
+        // ops nothing else borrows its table.
+        unsafe {
+            let array = ex_var(ex, (*opline).op1);
+            let id = php_runtime::IterId((*array).u2());
+            if let Some(r) = (*array).as_php_ref() {
+                if !is_fe_obj_ref(id.0) {
+                    if let Some(t) = (*r.as_ptr()).array_mut_shared() {
+                        if let Some(step) = t.iterator_fetch_here(id) {
+                            let want_key = (*opline).result_type != IS_UNUSED;
+                            let item = step.and_then(|pos| {
+                                let k = if want_key {
+                                    Some(t.key_value_at(pos)?)
+                                } else {
+                                    None
+                                };
+                                Some((k, t.at_mut(pos)?.make_ref()))
+                            });
+                            let Some((k, rf)) = item else {
+                                // Past the end: the jump in `extended_value`.
+                                return Ok(Flow::Jump(
+                                    opline
+                                        .cast::<u8>()
+                                        .offset((*opline).extended_value.cast_signed() as isize)
+                                        .cast(),
+                                ));
+                            };
+                            if let Some(k) = k {
+                                ptr::write(ex_var(ex, (*opline).result), k);
+                            }
+                            return fe_bind_ref(vm, ex, opline, rf);
+                        }
+                    }
+                }
+            }
+            Ok(Flow::Tail(tc_cold::<FeFetchRwFull> as Handler))
+        }
+    }
+}
+struct FeFetchRwFull;
+impl OpBody for FeFetchRwFull {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -27201,7 +27335,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::COUNT => by_t1!(Count),
         op::FE_RESET_R => by_t1!(FeResetR),
         op::FE_RESET_RW => by_t1_cold!(FeResetRw),
-        op::FE_FETCH_RW if matches!(opline.op2_type, IS_CV | IS_VAR) => Some(hc!(FeFetchRw)),
+        op::FE_FETCH_RW if matches!(opline.op2_type, IS_CV | IS_VAR) => Some(h!(FeFetchRw)),
         op::FETCH_LIST_W if opline.op1_type == IS_VAR => match opline.op2_type {
             IS_CONST => Some(hc!(FetchListW<IS_CONST>)),
             IS_TMP_VAR | IS_VAR => Some(hc!(FetchListW<IS_TMP_VAR>)),

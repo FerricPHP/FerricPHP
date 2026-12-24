@@ -515,7 +515,8 @@ impl Vm {
                 let KindMut::Array(mut a) = b.kind_mut() else {
                     return Ok(None);
                 };
-                let t = a.make_mut();
+                // SAFETY: a loop's step: nothing else borrows the table.
+                let t = unsafe { a.walk_table_mut(*id) };
                 Ok(t.iterator_fetch(*id).and_then(|pos| {
                     let k = if want_key {
                         Some(t.key_value_at(pos)?)
