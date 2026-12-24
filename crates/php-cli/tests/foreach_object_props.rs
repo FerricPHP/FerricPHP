@@ -47,3 +47,16 @@ fn property_loops_answer_as_c_does() {
 fn property_loops_follow_the_table_as_c_does() {
     check("walk.php", include_str!("foreach_object_props/walk.out"));
 }
+
+/// Classes with declared properties: which ones each scope sees (public,
+/// protected, private, a parent's private one behind a property of the
+/// same name), slots unset and set again, declared and dynamic properties
+/// together, lazy ghosts and proxies, more properties than the walk's
+/// mask holds.
+#[test]
+fn declared_property_loops_answer_as_c_does() {
+    check(
+        "declared.php",
+        include_str!("foreach_object_props/declared.out"),
+    );
+}

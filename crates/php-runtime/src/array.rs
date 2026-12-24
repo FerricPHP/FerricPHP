@@ -4499,6 +4499,16 @@ fn with_iters<R>(f: impl FnOnce(&mut Vec<HtIter>) -> R) -> Option<R> {
         .flatten()
 }
 
+/// [`with_iters`], inlined into its caller.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn with_iters_here<R>(f: impl FnOnce(&mut Vec<HtIter>) -> R) -> Option<R> {
+    ITERS
+        .try_with(|t| t.try_borrow_mut().ok().map(|mut t| f(&mut t)))
+        .ok()
+        .flatten()
+}
+
 /// `zend_hash_iterators_remove`: the iterators of the destroyed table at
 /// `ht` match nothing any more.
 #[cold]
@@ -6703,11 +6713,15 @@ impl HashTable {
     /// the end. The table is only read, as php-src reads a properties
     /// table others share. `None` for an iterator of another table, which
     /// [`Self::iterator_fetch`] attaches to this one.
-    #[inline]
+    ///
+    /// (Inlined with its access to the iterator table: it is a loop's
+    /// step, and as a call of its own it costs half of that again.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     #[must_use]
     pub fn iterator_fetch_here(&self, id: IterId) -> Option<Option<u32>> {
         let ht = self.ident();
-        with_iters(|t| {
+        with_iters_here(|t| {
             let it = t.get_mut(id.0 as usize).filter(|it| it.ht == ht)?;
             let p = self.valid_pos(it.pos);
             if p >= self.used {

@@ -199,7 +199,9 @@ impl Vm {
                     ForeachIter::Iterator { obj, .. } | ForeachIter::Generator { obj, .. } => {
                         super::root_live_obj(obj);
                     }
-                    ForeachIter::PropsTable(walk) => super::root_live_obj(&walk.obj),
+                    ForeachIter::PropsTable(walk) | ForeachIter::PropsSlots(walk) => {
+                        super::root_live_obj(&walk.obj);
+                    }
                     ForeachIter::Array { arr, .. } => super::root_live_array(arr),
                     ForeachIter::Native(..) | ForeachIter::Empty => {}
                 }

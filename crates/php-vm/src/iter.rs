@@ -6,10 +6,11 @@
 use crate::class::iter_funcs;
 use crate::func::flags;
 use crate::object;
-use crate::props::PropLookup;
+use crate::props::{PropLookup, PropLookupRef};
 use crate::vm::{ForeachIter, Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, PhpRef, Value, ZArray, ZStr};
 use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
+use std::rc::Rc;
 
 impl Vm {
     /// Calls the `Iterator` / `IteratorAggregate` method `which` (an
@@ -255,7 +256,6 @@ impl Vm {
     pub(crate) fn props_foreach(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
         // Iterating properties initializes a lazy object (a proxy iterates
         // its real instance).
-        let was_lazy = !object::data(&o).not_lazy();
         let o = self.lazy_object_for(&o, None)?;
         if let Some(f) = object::class_of(&o)
             .hooks
@@ -301,19 +301,13 @@ impl Vm {
         if object::data(&o).flags.get() & object::oflags::STALE_PROPS != 0 {
             return self.frozen_props_foreach(&o, by_ref);
         }
-        // An object that is its dynamic table and nothing else (a
-        // `stdClass`), by value: the table is walked by position, as
-        // `FE_FETCH_R` walks `zobj->properties`, so what the loop's body
-        // adds, removes and adds again is met the way php-src meets it.
-        if !by_ref && !was_lazy && Self::plain_dynamic_object(&o) {
-            let id = match object::data(&o).dynamic.borrow_mut().as_mut() {
-                Some(t) if !t.is_empty() => Some(t.make_mut().iterator_add(0)),
-                _ => None,
-            };
-            return Ok(match id {
-                Some(id) => ForeachIter::PropsTable(crate::vm::PropsWalk { obj: o, id }),
-                None => ForeachIter::Empty,
-            });
+        // By value, the properties are walked by position, as `FE_FETCH_R`
+        // walks `zobj->properties`, so what the loop's body adds, removes
+        // and adds again is met the way php-src meets it.
+        if !by_ref {
+            if let Some(walk) = self.props_walk(&o) {
+                return Ok(walk);
+            }
         }
         let keys = self.visible_props(&o)?;
         if keys.is_empty() {
@@ -415,15 +409,8 @@ impl Vm {
                     .fetch_next_prop(&obj, keys, pos, by_ref)?
                     .map(|(k, v)| (v, Some(k))))
             }
-            ForeachIter::PropsTable(walk) => {
-                if object::data(&walk.obj).not_lazy() {
-                    return Ok(Self::props_table_step_here(&walk.obj, walk.id, want_key));
-                }
-                // `Z_OBJPROP_P(array)`: an object made lazy during the loop
-                // is initialized again (a proxy's instance is walked).
-                let (obj, id) = (walk.obj.clone(), walk.id);
-                let o = self.lazy_object_for(&obj, None)?;
-                Ok(Self::props_table_step_here(&o, id, want_key))
+            ForeachIter::PropsTable(walk) | ForeachIter::PropsSlots(walk) => {
+                Ok(self.props_walk_step(walk, want_key))
             }
             ForeachIter::Iterator { obj, started, .. } => {
                 let obj = obj.clone();
@@ -546,18 +533,76 @@ impl Vm {
         Ok(Some((k, v)))
     }
 
-    /// Whether the properties of `o` are its dynamic table alone and are
-    /// read from it as they are: its class declares no property (none to
-    /// shadow a name, no hook), has no handlers of an extension, and the
-    /// object is neither lazy nor walked through a frozen table.
-    fn plain_dynamic_object(o: &Obj) -> bool {
-        let cls = object::class_of(o);
+    /// The walk by position over the properties of `o`
+    /// ([`ForeachIter::PropsTable`] without declared properties,
+    /// [`ForeachIter::PropsSlots`] with), for an object whose properties are
+    /// its slots and its dynamic table as they are: no handlers of an
+    /// extension, no hooks (the caller's), not lazy, no frozen table, no
+    /// order of its own, and few enough declared properties for the mask
+    /// of the visible ones. `None` for any other object.
+    ///
+    /// What the loop's scope may read of the declared properties is
+    /// settled here: the scope, the class and its properties are the same
+    /// at every step.
+    fn props_walk(&mut self, o: &Obj) -> Option<ForeachIter> {
         let d = object::data(o);
-        cls.hooks.is_none()
-            && cls.prop_map.is_empty()
-            && cls.props.is_empty()
-            && d.not_lazy()
-            && d.flags.get() & object::oflags::STALE_PROPS == 0
+        let cls = object::class_of(o);
+        let odd = object::oflags::STALE_PROPS | object::oflags::PROP_ORDER;
+        if cls.hooks.is_some() || !d.not_lazy() || d.flags.get() & odd != 0 || cls.props.len() > 64
+        {
+            return None;
+        }
+        if cls.props.is_empty() {
+            // Nothing but the dynamic table: its position is registered
+            // here (`zend_hash_num_elements(properties) == 0`: no loop).
+            let id = match d.dynamic.try_borrow_mut().ok()?.as_mut() {
+                Some(t) if !t.is_empty() => t.make_mut().iterator_add(0),
+                _ => return Some(ForeachIter::Empty),
+            };
+            return Some(ForeachIter::PropsTable(crate::vm::PropsWalk {
+                obj: o.clone(),
+                id,
+                slot: 0,
+                visible: 0,
+            }));
+        }
+        let simple = cls.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE == 0;
+        let mut scope = None;
+        let mut visible = 0u64;
+        for (i, pi) in cls.props.iter().enumerate() {
+            // A public property no ancestor's private one shadows is read
+            // from any scope.
+            let seen = (simple && pi.visibility() == flags::PUBLIC) || {
+                let scope = scope.get_or_insert_with(|| self.scope());
+                self.declared_prop_visible(cls, pi, scope.as_ref())
+            };
+            visible |= u64::from(seen) << i;
+        }
+        Some(ForeachIter::PropsSlots(crate::vm::PropsWalk {
+            obj: o.clone(),
+            id: crate::vm::PropsWalk::NO_ITER,
+            slot: 0,
+            visible,
+        }))
+    }
+
+    /// Whether `scope` may read the declared property `pi` of an object of
+    /// `cls` in a `foreach` (`zend_check_property_access()` of its
+    /// `INDIRECT` entry): the property its name gives from that scope is
+    /// this one, or it is a private property of the scope's class.
+    fn declared_prop_visible(
+        &self,
+        cls: &Rc<crate::class::Class>,
+        pi: &crate::class::PropInfo,
+        scope: Option<&Rc<crate::class::Class>>,
+    ) -> bool {
+        match self.lookup_prop_ref(cls, &pi.name, scope.map(Rc::as_ref)) {
+            PropLookupRef::Found(found) if found.slot == pi.slot => true,
+            _ => {
+                pi.visibility() == flags::PRIVATE
+                    && scope.is_some_and(|s| s.name.eq_ignore_ascii_case(pi.class.as_bytes()))
+            }
+        }
     }
 
     /// `zlo_is_iterating()`: whether a `foreach` is walking the properties
@@ -572,9 +617,12 @@ impl Vm {
             return true;
         }
         let me = o.downgrade();
-        let walks = |it: &ForeachIter| {
-            matches!(it, ForeachIter::Props { target, .. }
-                if php_runtime::ObjWeak::ptr_eq(target, &me))
+        let walks = |it: &ForeachIter| match it {
+            ForeachIter::Props { target, .. } => php_runtime::ObjWeak::ptr_eq(target, &me),
+            ForeachIter::PropsTable(walk) | ForeachIter::PropsSlots(walk) => {
+                Obj::ptr_eq(&walk.obj, o)
+            }
+            _ => false,
         };
         if self.zend_fe_iters.iter().flatten().any(walks)
             || (&self.frames)
@@ -587,47 +635,177 @@ impl Vm {
         !Obj::ptr_eq(&instance, o) && self.props_iterating(&instance)
     }
 
-    /// `ZEND_FE_FETCH_R`'s step over the properties table of `obj` for the
-    /// position `id` (a [`ForeachIter::PropsTable`]): the next entry's
-    /// value, dereferenced, and, `want_key`, its key (of a name starting
-    /// with NUL the property part); `None` at the end. A table that took
+    /// `ZEND_FE_FETCH_R`'s step of a [`ForeachIter::PropsTable`]: the next
+    /// entry of the dynamic table of an object without declared
+    /// properties, where every entry is shown, with its value
+    /// dereferenced and its key when `want_key`; `None` at the end. A
+    /// table that took the place of the one the position was registered
+    /// with is walked from where `zend_hash_iterator_pos()` says.
+    ///
+    /// (Inlined into the op's function, its one hot caller.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn props_table_quick(
+        walk: &crate::vm::PropsWalk,
+        want_key: bool,
+    ) -> Option<(Value, Option<Value>)> {
+        let mut table = object::data(&walk.obj).dynamic.try_borrow_mut().ok()?;
+        let table = table.as_mut()?;
+        let pos = match table.iterator_fetch_here(walk.id) {
+            Some(pos) => pos?,
+            None => table.make_mut().iterator_fetch(walk.id)?,
+        };
+        let (key, value) = table.at(pos)?;
+        Some((value.deref(), want_key.then(|| dynamic_key(key))))
+    }
+
+    /// `ZEND_FE_FETCH_R`'s step of a [`ForeachIter::PropsSlots`] where it
+    /// needs nothing of the VM: the next declared property that is
+    /// initialized and visible, then the next entry of the dynamic table.
+    /// The value comes dereferenced, with its key when `want_key`.
+    /// [`PropsStep::Scope`] when the step is [`Self::props_walk_step`]'s:
+    /// a dynamic entry of a class one of whose ancestors has private
+    /// properties, where the scope decides whether the entry is shown.
+    ///
+    /// (Inlined into the op's function, its one hot caller.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn props_walk_quick(walk: &mut crate::vm::PropsWalk, want_key: bool) -> PropsStep {
+        let data = object::data(&walk.obj);
+        let class = &data.class;
+        let props = &class.props;
+        if (walk.slot as usize) < props.len() {
+            let slots = data.slots.borrow();
+            while let Some(pi) = props.get(walk.slot as usize) {
+                let seen = walk.visible >> walk.slot & 1 != 0;
+                walk.slot += 1;
+                if !seen {
+                    continue;
+                }
+                if let Some(value) = slots.get(pi.slot as usize).filter(|v| v.is_def()) {
+                    let key = want_key.then(|| Value::Str(pi.name.clone()));
+                    return PropsStep::Item(value.deref(), key);
+                }
+            }
+        }
+        let Ok(mut table) = data.dynamic.try_borrow_mut() else {
+            return PropsStep::End;
+        };
+        let Some(table) = table.as_mut() else {
+            return PropsStep::End;
+        };
+        // `zend_check_property_access(.., is_dynamic = 1)` of a class with
+        // declared properties: without an ancestor's private properties
+        // the scope makes no difference to it.
+        let checked = !props.is_empty();
+        if checked && class.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE != 0 {
+            return if table.is_empty() {
+                PropsStep::End
+            } else {
+                PropsStep::Scope
+            };
+        }
+        loop {
+            let Some(pos) = Self::props_table_pos(table, &mut walk.id) else {
+                return PropsStep::End;
+            };
+            let Some((key, value)) = table.at(pos) else {
+                return PropsStep::End;
+            };
+            if checked && !Self::dynamic_entry_shown(class, key) {
+                continue;
+            }
+            return PropsStep::Item(value.deref(), want_key.then(|| dynamic_key(key)));
+        }
+    }
+
+    /// Whether a `foreach` shows the dynamic entry `key` of an object of
+    /// `class`, a class without private properties of ancestors: a mangled
+    /// name is shown, any other when it names no declared instance
+    /// property that is not public (`zend_check_property_access(..,
+    /// is_dynamic = 1)`, which no scope changes for such a class).
+    #[inline]
+    fn dynamic_entry_shown(class: &crate::class::Class, key: &ArrayKey) -> bool {
+        match key.kind() {
+            KeyRef::Str(name) if name.as_bytes().first() != Some(&0) => class
+                .prop_map
+                .get(name)
+                .is_none_or(|pi| pi.flags & flags::STATIC != 0 || pi.visibility() == flags::PUBLIC),
+            _ => true,
+        }
+    }
+
+    /// The position of the next entry of an object's dynamic `table` for
+    /// the loop's position `id`, which moves past it; `None` at the end.
+    /// A position not registered yet (the walk arrives from the declared
+    /// properties) is registered at the table's start. A table that took
     /// the place of the one the position was registered with is walked
     /// from where `zend_hash_iterator_pos()` says: a copy's position, else
     /// the table's internal pointer.
-    ///
-    /// (Inlined into the op's function, its one hot caller; the others
-    /// call [`Self::props_table_step_here`].)
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    pub(crate) fn props_table_step(
-        obj: &Obj,
-        id: php_runtime::IterId,
-        want_key: bool,
-    ) -> Option<(Value, Option<Value>)> {
-        let mut table = object::data(obj).dynamic.try_borrow_mut().ok()?;
-        let table = table.as_mut()?;
-        let pos = match table.iterator_fetch_here(id) {
-            Some(pos) => pos?,
-            None => table.make_mut().iterator_fetch(id)?,
-        };
-        let (key, value) = table.at(pos)?;
-        let key = want_key.then(|| match key.kind() {
-            KeyRef::Str(name) if name.as_bytes().first() == Some(&0) => unmangled_key(name),
-            _ => key.to_value(),
-        });
-        Some((value.deref(), key))
+    fn props_table_pos(table: &mut ZArray, id: &mut php_runtime::IterId) -> Option<u32> {
+        if id.0 == crate::vm::PropsWalk::NO_ITER.0 {
+            if table.is_empty() {
+                return None;
+            }
+            *id = Self::props_table_register(table);
+        }
+        match table.iterator_fetch_here(*id) {
+            Some(pos) => pos,
+            None => table.make_mut().iterator_fetch(*id),
+        }
     }
 
-    /// [`Self::props_table_step`] as a function of its own, for the
-    /// callers a loop's step does not go through.
+    /// `zend_hash_iterator_add(properties, ..)` at the first dynamic entry.
     #[cold]
     #[inline(never)]
-    fn props_table_step_here(
-        o: &Obj,
-        id: php_runtime::IterId,
+    fn props_table_register(table: &mut ZArray) -> php_runtime::IterId {
+        table.make_mut().iterator_add(0)
+    }
+
+    /// The step of a walk over an object's properties, whatever it is: what
+    /// [`Self::props_walk_quick`] does, and the dynamic entries of a class
+    /// with private properties of ancestors, each checked as
+    /// `zend_check_property_access(.., is_dynamic = 1)` checks it from the
+    /// loop's scope: a mangled name passes, any other must not name a
+    /// property the scope sees declared and not public.
+    #[cold]
+    #[inline(never)]
+    fn props_walk_step(
+        &mut self,
+        walk: &mut crate::vm::PropsWalk,
         want_key: bool,
     ) -> Option<(Value, Option<Value>)> {
-        Self::props_table_step(o, id, want_key)
+        match Self::props_walk_quick(walk, want_key) {
+            PropsStep::Item(value, key) => return Some((value, key)),
+            PropsStep::End => return None,
+            PropsStep::Scope => {}
+        }
+        let cls = object::class_of(&walk.obj).clone();
+        let scope = self.scope();
+        loop {
+            let (key, value) = {
+                let mut table = object::data(&walk.obj).dynamic.try_borrow_mut().ok()?;
+                let table = table.as_mut()?;
+                let pos = Self::props_table_pos(table, &mut walk.id)?;
+                let (key, value) = table.at(pos)?;
+                let shown = match key.kind() {
+                    KeyRef::Str(name) if name.as_bytes().first() != Some(&0) => {
+                        match self.lookup_prop_ref(&cls, name, scope.as_deref()) {
+                            PropLookupRef::NotFound => true,
+                            PropLookupRef::Found(pi) => pi.visibility() == flags::PUBLIC,
+                            PropLookupRef::Inaccessible(_) => false,
+                        }
+                    }
+                    _ => true,
+                };
+                (shown.then(|| dynamic_key(key)), value.deref())
+            };
+            if let Some(key) = key {
+                return Some((value, want_key.then_some(key)));
+            }
+        }
     }
 
     fn has_property_raw(o: &Obj, name: &ZStr) -> bool {
@@ -929,6 +1107,27 @@ impl crate::ext::NativeIterator for HookedPropsIter {
     fn next(&mut self, _vm: &mut Vm) -> VmResult<()> {
         self.item = None;
         Ok(())
+    }
+}
+
+/// What [`Vm::props_walk_quick`] found.
+pub(crate) enum PropsStep {
+    /// The next property's value and, when asked for, its key.
+    Item(Value, Option<Value>),
+    /// The end of the properties.
+    End,
+    /// Nothing yet: the next entry is one the loop's scope decides on.
+    Scope,
+}
+
+/// The key a `foreach` gives for an entry of an object's dynamic table: of
+/// a name starting with NUL the property part, any other as it is.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn dynamic_key(key: &ArrayKey) -> Value {
+    match key.kind() {
+        KeyRef::Str(name) if name.as_bytes().first() == Some(&0) => unmangled_key(name),
+        _ => key.to_value(),
     }
 }
 

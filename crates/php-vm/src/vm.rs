@@ -945,19 +945,36 @@ impl PendingCall {
     }
 }
 
-/// The walk of [`ForeachIter::PropsTable`]: the object and the position
-/// registered with its properties table (`zend_hash_iterator_add`), which
-/// is released with the loop (`zend_hash_iterator_del`).
+/// The walk of [`ForeachIter::PropsTable`] and [`ForeachIter::PropsSlots`]
+/// over what php-src has in one
+/// table, `zobj->properties`: the declared properties' slots in slot order
+/// (its `INDIRECT` entries), then the dynamic properties, at a position
+/// registered with their table (`zend_hash_iterator_add`) when the walk
+/// gets there and released with the loop (`zend_hash_iterator_del`).
 #[derive(Debug)]
 pub struct PropsWalk {
     /// The object the loop walks.
     pub obj: Obj,
-    /// The registered position.
+    /// The position registered with the dynamic table; [`PropsWalk::NO_ITER`]
+    /// before the walk reaches it.
     pub id: php_runtime::IterId,
+    /// The next declared property, an index into the class's `props`.
+    pub slot: u32,
+    /// The declared properties the loop's scope may read
+    /// (`zend_check_property_access`): bit `i` for `props[i]`.
+    pub visible: u64,
+}
+
+impl PropsWalk {
+    /// No position registered.
+    pub const NO_ITER: php_runtime::IterId = php_runtime::IterId(u32::MAX);
 }
 
 impl Drop for PropsWalk {
     fn drop(&mut self) {
+        if self.id.0 == Self::NO_ITER.0 {
+            return;
+        }
         // The iterator count of the object's table is lowered when the
         // position is registered with it; one registered with another
         // table (the object's was replaced) is only released.
@@ -1001,9 +1018,15 @@ pub enum ForeachIter {
         /// By reference.
         by_ref: bool,
     },
-    /// By value over the properties table of an object whose properties
-    /// are that table alone (`FE_FETCH_R` on `zobj->properties`).
+    /// By value over the properties of an object without declared ones by
+    /// position, as `FE_FETCH_R` walks `zobj->properties`: the dynamic
+    /// table, its position registered when the loop starts.
     PropsTable(PropsWalk),
+    /// The same for an object of a class with declared properties: its
+    /// slots, then the dynamic table. (A variant of its own so that the
+    /// step of each is a function of its own: in one, a plain object's
+    /// step costs about 30 instructions more.)
+    PropsSlots(PropsWalk),
     /// An `Iterator` object.
     Iterator {
         /// The iterator.

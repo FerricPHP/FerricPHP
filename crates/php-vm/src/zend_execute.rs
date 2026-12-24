@@ -5172,15 +5172,18 @@ unsafe fn fe_fetch_object(
             Some(Some(crate::vm::ForeachIter::PropsTable(..))) => {
                 fe_fetch_props(vm, ex, opline, idx, by_ref)
             }
+            Some(Some(crate::vm::ForeachIter::PropsSlots(..))) => {
+                fe_fetch_slots(vm, ex, opline, idx, by_ref)
+            }
             _ => fe_fetch_general(vm, ex, opline, idx, by_ref),
         }
     }
 }
 
-/// [`fe_fetch_object`] of a walk over an object's properties table: the
-/// step taken where the walk is stored (it reads the table and moves the
-/// registered position, nothing of the VM); an object made lazy during
-/// the loop goes through the VM, which initializes it.
+/// [`fe_fetch_object`] of a walk over the dynamic table of an object
+/// without declared properties: the step taken where the walk is stored
+/// (it reads the table and moves the registered position, nothing of the
+/// VM).
 #[inline(never)]
 unsafe fn fe_fetch_props(
     vm: &mut Vm,
@@ -5194,10 +5197,8 @@ unsafe fn fe_fetch_props(
         (*ex).opline = opline.cast();
         let want_key = (*opline).result_type != IS_UNUSED;
         let step = match vm.zend_fe_iters.get(idx) {
-            Some(Some(crate::vm::ForeachIter::PropsTable(walk)))
-                if crate::object::data(&walk.obj).not_lazy() =>
-            {
-                Vm::props_table_step(&walk.obj, walk.id, want_key)
+            Some(Some(crate::vm::ForeachIter::PropsTable(walk))) => {
+                Vm::props_table_quick(walk, want_key)
             }
             _ => return fe_fetch_general(vm, ex, opline, idx, by_ref),
         };
@@ -5211,6 +5212,44 @@ unsafe fn fe_fetch_props(
                     .offset((*opline).extended_value.cast_signed() as isize)
                     .cast(),
             )),
+        }
+    }
+}
+
+/// [`fe_fetch_object`] of a walk over the properties of an object of a
+/// class with declared ones: the step taken where the walk is stored (it
+/// reads a slot or the dynamic table and moves the position, nothing of
+/// the VM); the dynamic entries of a class with private properties of
+/// ancestors go through the VM, which checks them from the loop's scope.
+#[inline(never)]
+unsafe fn fe_fetch_slots(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    idx: usize,
+    by_ref: bool,
+) -> Body {
+    // SAFETY: the op's operands, result slot and jump.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let want_key = (*opline).result_type != IS_UNUSED;
+        let step = match vm.zend_fe_iters.get_mut(idx) {
+            Some(Some(crate::vm::ForeachIter::PropsSlots(walk))) => {
+                Vm::props_walk_quick(walk, want_key)
+            }
+            _ => crate::iter::PropsStep::Scope,
+        };
+        match step {
+            crate::iter::PropsStep::Item(value, key) => {
+                fe_fetch_bind(vm, ex, opline, by_ref, value, key.unwrap_or(Value::Null))
+            }
+            crate::iter::PropsStep::End => Ok(Flow::Jump(
+                opline
+                    .cast::<u8>()
+                    .offset((*opline).extended_value.cast_signed() as isize)
+                    .cast(),
+            )),
+            crate::iter::PropsStep::Scope => fe_fetch_general(vm, ex, opline, idx, by_ref),
         }
     }
 }
