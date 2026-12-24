@@ -205,7 +205,11 @@ fn skip_protected(ht: &HashTable, mut pos: u32) -> u32 {
 
 /// Runs `f` on the storage table and the iteration position
 /// (`spl_array_get_pos_ptr`, creating the registered iterator on first use,
-/// positioned at the first element); `f` returns the new position. All
+/// positioned at the first element); `f` returns the new position. The
+/// position is the iterator's own whatever the table: php-src reads
+/// `EG(ht_iterators)[ht_iter].pos` and never `zend_hash_iterator_pos()`,
+/// so an iterator over storage that was replaced goes on from the same
+/// index in the new one. All
 /// position work happens inside one table access, so copy-on-write
 /// separation cannot desynchronise positions and table layout.
 fn with_pos<R>(
@@ -218,7 +222,7 @@ fn with_pos<R>(
     let id = st.array(|a| a.ht_iter)?;
     let (r, new_id) = with_ht(host, tgt, |ht| {
         let (id, pos) = if let Some(id) = id {
-            (id, ht.iterator_pos(id))
+            (id, ht.iterator_pos_kept(id))
         } else {
             let mut p = ht.valid_pos(0);
             if is_obj {
@@ -1264,7 +1268,7 @@ fn rewind_at(ht: &mut HashTable, id: Option<php_runtime::IterId>) -> php_runtime
         Some(id) => {
             // (Asked for its position: an iterator of another table moves
             // to this one.)
-            let _ = ht.iterator_pos(id);
+            let _ = ht.iterator_pos_kept(id);
             ht.iterator_set_pos(id, first);
             id
         }
@@ -1283,7 +1287,7 @@ fn fetch_at(
     value: &mut Value,
     key: Option<&mut Value>,
 ) -> QuickStep {
-    let mut pos = ht.iterator_pos(id);
+    let mut pos = ht.iterator_pos_kept(id);
     if advance {
         pos = ht.pos_forward(pos);
     }

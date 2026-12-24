@@ -77,3 +77,20 @@ fn spl_foreach_answers_as_c_does() {
         assert_eq!(shown, expected, "BUZZS_JIT={jit}");
     }
 }
+
+/// `new ArrayObject($array)` / `new ArrayIterator($array)` (one array and
+/// nothing else is done on the object's state alone) next to every other
+/// way to construct one, and what a loop, `is_iterable()`, the spread and
+/// `yield from` ask of a class: whether it is `Traversable`, an
+/// `Iterator`, an `IteratorAggregate` (answered once per class).
+#[test]
+fn spl_array_construction_answers_as_c_does() {
+    let expected = include_str!("spl_method_calls/construct.out");
+    for jit in ["1", "0"] {
+        let shown = run("construct.php", jit);
+        for (n, (a, b)) in shown.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(a, b, "BUZZS_JIT={jit}, line {}", n + 1);
+        }
+        assert_eq!(shown, expected, "BUZZS_JIT={jit}");
+    }
+}

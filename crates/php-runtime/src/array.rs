@@ -4674,6 +4674,36 @@ impl HashTable {
         pos
     }
 
+    /// The position of iterator `id` for a caller that reads
+    /// `EG(ht_iterators)[idx].pos` itself instead of asking
+    /// `zend_hash_iterator_pos()` (`spl_array_get_pos_ptr`): the
+    /// iterator's own position, whichever table it was registered with.
+    /// An iterator of another table (this one is a copy of it, or took
+    /// its place) is attached to this one as [`Self::iterator_pos`]
+    /// attaches it, with the position it has.
+    pub fn iterator_pos_kept(&mut self, id: IterId) -> u32 {
+        let ht = self.ident();
+        let found = with_iters_here(|t| {
+            let it = t.get(id.0 as usize).copied()?;
+            if it.ht == ht {
+                return Some((it.pos, false));
+            }
+            remove_iterator_copies(t, id.0);
+            t[id.0 as usize].ht = ht;
+            Some((it.pos, true))
+        })
+        .flatten();
+        match found {
+            Some((pos, attached)) => {
+                if attached {
+                    self.iters_inc();
+                }
+                pos
+            }
+            None => self.valid_pos(self.pos),
+        }
+    }
+
     /// The position of iterator `id` when it is attached to this table;
     /// `None` where [`Self::iterator_pos`] would look for a copy's position
     /// or attach it.
@@ -8998,6 +9028,33 @@ mod tests {
         assert_eq!(a.iterator_fetch_here(id), None);
         b.make_mut().iterator_del(id);
         assert!(!b.has_iterators());
+    }
+
+    /// `iterator_pos_kept`: an iterator met by a table it was not
+    /// registered with keeps its position (`iterator_pos` moves it to that
+    /// table's internal pointer), and belongs to that table from then on.
+    #[test]
+    fn iterator_pos_kept_keeps_the_position_in_another_table() {
+        let mut a = ZArray::from_list_sized(3, [Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let kept = a.make_mut().iterator_add(2);
+        let moved = a.make_mut().iterator_add(2);
+        assert_eq!(a.make_mut().iterator_pos_kept(kept), 2);
+        let mut b = ZArray::from_list_sized(3, [Value::Int(7), Value::Int(8), Value::Int(9)]);
+        assert_eq!(b.make_mut().iterator_pos_kept(kept), 2);
+        assert_eq!(b.make_mut().iterator_pos(moved), 0);
+        assert_eq!(b.iterator_pos_here(kept), Some(2));
+        assert_eq!(a.iterator_pos_here(kept), None);
+        b.make_mut().iterator_set_pos(kept, 1);
+        assert_eq!(b.make_mut().iterator_pos_kept(kept), 1);
+        // A position past the end of the table it meets is kept as it is:
+        // the caller finds nothing there.
+        let mut c = ZArray::from_list_sized(1, [Value::Int(0)]);
+        b.make_mut().iterator_set_pos(kept, 2);
+        assert_eq!(c.make_mut().iterator_pos_kept(kept), 2);
+        assert!(c.table().valid_pos(2) >= c.table().used());
+        c.make_mut().iterator_del(kept);
+        b.make_mut().iterator_del(moved);
+        assert!(!c.has_iterators());
     }
 
     #[test]
