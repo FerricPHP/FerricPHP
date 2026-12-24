@@ -9,6 +9,7 @@ use crate::ffi;
 use crate::ns;
 use crate::object::{node_list_unlink, set_old_ns, DocRef, Node};
 use crate::raw::{cs, str_eq, take, Ns, N};
+use php_libxml::port::tree as qname;
 
 /// `php_dom_next_in_tree_order`.
 pub(crate) fn next_in_tree_order(node: N, base: Option<N>) -> Option<N> {
@@ -262,34 +263,23 @@ pub(crate) fn reconcile_ns_list(doc: *mut ffi::xmlDoc, first: N, last: N) {
 
 /// `xmlSplitQName2`: `(local, prefix)` or `None` when there is no prefix.
 pub(crate) fn split_qname2(qname: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let c = cs(qname);
-    let mut prefix: *mut u8 = ptr::null_mut();
-    // SAFETY: valid C string; outputs are freshly allocated.
-    let local = unsafe { ffi::xmlSplitQName2(c.as_ptr().cast(), &raw mut prefix) };
-    let local = take(local)?;
-    let prefix = take(prefix).unwrap_or_default();
-    Some((local, prefix))
+    let (prefix, local) = qname::split_qname2(qname)?;
+    Some((local.to_vec(), prefix.to_vec()))
 }
 
 /// `xmlValidateQName(name, 0) == 0`.
 pub(crate) fn valid_qname(q: &[u8]) -> bool {
-    let c = cs(q);
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlValidateQName(c.as_ptr().cast(), 0) == 0 }
+    qname::validate_qname(q, false)
 }
 
 /// `xmlValidateName(name, 0) == 0`.
 pub(crate) fn valid_name(q: &[u8]) -> bool {
-    let c = cs(q);
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlValidateName(c.as_ptr().cast(), 0) == 0 }
+    qname::validate_name(q, false)
 }
 
 /// `xmlValidateNCName(name, 0) == 0`.
 pub(crate) fn valid_ncname(q: &[u8]) -> bool {
-    let c = cs(q);
-    // SAFETY: valid C string.
-    unsafe { ffi::xmlValidateNCName(c.as_ptr().cast(), 0) == 0 }
+    qname::validate_ncname(q, false)
 }
 
 /// `dom_validate_and_extract`: `(local, prefix)` or an error code.

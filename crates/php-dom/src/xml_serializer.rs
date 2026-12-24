@@ -199,9 +199,7 @@ fn check_char_production(content: &[u8]) -> Res {
 
 /// `xmlValidateNCName(name, 0) == 0`.
 fn valid_ncname(name: &[u8]) -> bool {
-    let c = cs(name);
-    // SAFETY: NUL-terminated string.
-    unsafe { ffi::xmlValidateNCName(c.as_ptr().cast(), 0) == 0 }
+    php_libxml::port::tree::validate_ncname(name, false)
 }
 
 /// HTML void elements serialized as `<x />` (step 14).

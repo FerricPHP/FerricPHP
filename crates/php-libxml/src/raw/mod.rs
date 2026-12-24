@@ -22,10 +22,14 @@
 //! behaviour), stashed, and resumed once control is back in Rust (see
 //! [`guard`]).
 
+#[cfg(test)]
+pub(crate) mod chvalid_oracle;
 pub mod errors;
 pub mod io;
 pub mod sax;
 pub mod tree;
+#[cfg(test)]
+pub(crate) mod tree_oracle;
 #[cfg(test)]
 pub(crate) mod uri_oracle;
 pub mod writer;
@@ -211,14 +215,6 @@ pub(crate) unsafe fn xml_free(p: *mut c_void) {
             free(p);
         }
     }
-}
-
-/// `xmlValidateName(name, 0) == 0`: whether `name` is a valid XML Name.
-pub fn validate_name(name: &[u8]) -> bool {
-    ensure_init();
-    let c = c_string(name);
-    // SAFETY: c is a valid NUL-terminated string for the call's duration.
-    unsafe { ffi::xmlValidateName(c.as_ptr().cast(), 0) == 0 }
 }
 
 /// `xmlParseCharEncoding(name)` mapped to PHP's sniffing rule

@@ -395,6 +395,15 @@ fn ctx_format(text: &[u8], position: Option<&ParserPosition>, line: i32) -> Vec<
     out
 }
 
+/// Raises `error` as `__xmlRaiseError` does with no parser context, for
+/// the Rust ports of libxml2 code: it becomes libxml2's last error (with
+/// `int1` as the record's first integer), then goes where the structured
+/// handler sends such errors.
+pub(crate) fn raise(error: LibXmlError, int1: i32) {
+    raw::errors::set_last_error(&error, int1);
+    dispatch(error, ErrorOrigin::Other);
+}
+
 /// Entry point of the structured error trampoline.
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn dispatch(error: LibXmlError, origin: ErrorOrigin) {

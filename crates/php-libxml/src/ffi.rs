@@ -599,6 +599,9 @@ extern "C" {
     pub fn xmlSetGenericErrorFunc(ctx: *mut c_void, handler: xmlGenericErrorFunc);
     pub fn xmlGetLastError() -> *mut xmlError;
     pub fn xmlResetLastError();
+    /// The thread's `xmlLastError` record (never NULL).
+    pub fn __xmlLastError() -> *mut xmlError;
+    pub fn xmlCopyError(from: *mut xmlError, to: *mut xmlError) -> c_int;
     pub fn xmlCtxtGetLastError(ctx: *mut c_void) -> *mut xmlError;
 
     // entity loading / IO
@@ -710,6 +713,17 @@ extern "C" {
     // strings
     pub fn xmlStrlen(s: *const xmlChar) -> c_int;
     pub fn xmlValidateName(value: *const xmlChar, space: c_int) -> c_int;
+    pub fn xmlValidateNCName(value: *const xmlChar, space: c_int) -> c_int;
+    pub fn xmlValidateQName(value: *const xmlChar, space: c_int) -> c_int;
+    pub fn xmlSplitQName2(name: *const xmlChar, prefix: *mut *mut xmlChar) -> *mut xmlChar;
+    pub fn xmlSplitQName3(name: *const xmlChar, len: *mut c_int) -> *const xmlChar;
+    pub fn xmlIsChar(ch: c_uint) -> c_int;
+    pub fn xmlIsBlank(ch: c_uint) -> c_int;
+    pub fn xmlIsBaseChar(ch: c_uint) -> c_int;
+    pub fn xmlIsIdeographic(ch: c_uint) -> c_int;
+    pub fn xmlIsDigit(ch: c_uint) -> c_int;
+    pub fn xmlIsCombining(ch: c_uint) -> c_int;
+    pub fn xmlIsExtender(ch: c_uint) -> c_int;
 
     // tree
     pub fn xmlNewDoc(version: *const xmlChar) -> *mut xmlDoc;

@@ -287,17 +287,11 @@ impl Node {
         if self.is_modern() {
             return tree::get_attribute_node(elem, name).map(AttrOrNs::Attr);
         }
-        let c = cs(name);
-        let mut len: i32 = 0;
-        // SAFETY: valid C string; result points into it.
-        let nqname = unsafe { ffi::xmlSplitQName3(c.as_ptr().cast(), &raw mut len) };
-        if let Some(nq) = crate::raw::opt_cstr(nqname) {
-            let len = usize::try_from(len).unwrap_or(0);
-            let nq = nq.to_vec();
+        if let Some((len, nq)) = php_libxml::port::tree::split_qname3(name) {
             if len == 5 && name.starts_with(b"xmlns:") {
                 let mut ns = elem.ns_def();
                 while let Some(x) = ns {
-                    if x.prefix() == Some(&nq[..]) {
+                    if x.prefix() == Some(nq) {
                         return Some(AttrOrNs::Ns(x));
                     }
                     ns = x.next();
@@ -310,7 +304,7 @@ impl Node {
                 ffi::xmlSearchNs(elem.doc_ptr(), elem.p(), prefix.as_ptr().cast())
             });
             if let Some(ns) = ns {
-                return has_ns_prop(elem, &nq, Some(ns.href())).map(AttrOrNs::Attr);
+                return has_ns_prop(elem, nq, Some(ns.href())).map(AttrOrNs::Attr);
             }
         } else if name == b"xmlns" {
             let mut ns = elem.ns_def();
@@ -1323,17 +1317,18 @@ impl Node {
                         )
                     };
                 } else {
-                    let c = cs(&q);
-                    let mut len: i32 = 0;
-                    // SAFETY: valid C string.
-                    let split = unsafe { ffi::xmlSplitQName3(c.as_ptr().cast(), &raw mut len) };
-                    let len = usize::try_from(len).unwrap_or(0);
-                    if split.is_null() || !(len == 5 && q.starts_with(b"xmlns:")) {
-                        create_attribute(thisp, &q, b"");
-                    } else {
-                        let p = cs(&q[len + 1..]);
-                        // SAFETY: live element.
-                        unsafe { ffi::xmlNewNs(thisp.p(), c"".as_ptr().cast(), p.as_ptr().cast()) };
+                    let split = php_libxml::port::tree::split_qname3(&q);
+                    match split {
+                        Some((5, local)) if q.starts_with(b"xmlns:") => {
+                            let p = cs(local);
+                            // SAFETY: live element.
+                            unsafe {
+                                ffi::xmlNewNs(thisp.p(), c"".as_ptr().cast(), p.as_ptr().cast())
+                            };
+                        }
+                        _ => {
+                            create_attribute(thisp, &q, b"");
+                        }
                     }
                 }
                 return Ok(true);

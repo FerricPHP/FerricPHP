@@ -234,10 +234,7 @@ unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
 
 /// `xmlValidateNCName(name, 0) == 0`.
 pub(crate) fn is_ncname(name: &[u8]) -> bool {
-    ensure_init();
-    let c = c_string(name);
-    // SAFETY: c is a valid C string for the call.
-    unsafe { ffi::xmlValidateNCName(c.as_ptr().cast(), 0) == 0 }
+    php_libxml::port::tree::validate_ncname(name, false)
 }
 
 /// Compile-time and runtime library versions.

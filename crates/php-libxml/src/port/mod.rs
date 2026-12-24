@@ -9,6 +9,10 @@
 //! * [`uri`] — `uri.c`: RFC 3986 parsing, serialization, escaping and
 //!   reference resolution.
 //! * [`xmlstring`] — `xmlstring.c`: the UTF-8 string helpers.
+//! * [`chvalid`] — `chvalid.c`: the XML character classes.
+//! * [`tree`] — `tree.c`: name validation and `QName` splitting.
 
+pub mod chvalid;
+pub mod tree;
 pub mod uri;
 pub mod xmlstring;

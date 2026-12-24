@@ -26,7 +26,7 @@ use php_runtime::{
 };
 
 use crate::ffi_extra as fx;
-use crate::xnode::{c_string, cstr, take_xml_string, xml_free, XNode};
+use crate::xnode::{c_string, cstr, xml_free, XNode};
 
 /// What `SimpleXML` needs from the VM besides [`RuntimeContext`]
 /// (diagnostics, conversions).
@@ -2222,14 +2222,8 @@ fn eval_xpath(
 
 /// `xmlSplitQName2`: `(local, prefix)` for `prefix:local`, `None` otherwise.
 fn split_qname2(qname: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let q = c_string(qname);
-    let mut prefix: *mut u8 = std::ptr::null_mut();
-    // SAFETY: valid C string; both results are fresh allocations.
-    unsafe {
-        let local = take_xml_string(fx::xmlSplitQName2(q.as_ptr().cast(), &raw mut prefix));
-        let prefix = take_xml_string(prefix);
-        local.map(|l| (l, prefix.unwrap_or_default()))
-    }
+    let (prefix, local) = php_libxml::port::tree::split_qname2(qname)?;
+    Some((local.to_vec(), prefix.to_vec()))
 }
 
 fn split_qname(qname: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {

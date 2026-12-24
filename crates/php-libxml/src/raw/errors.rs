@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::ptr;
 
 use super::{guard, opt_bytes};
 use crate::error::{dispatch, Channel, ErrorOrigin, LibXmlError, ParserPosition};
@@ -331,6 +332,39 @@ pub fn last_error() -> Option<LibXmlError> {
         } else {
             Some(copy_error(&*e))
         }
+    }
+}
+
+/// Makes `error` libxml2's last error, as `__xmlRaiseError` does with
+/// `xmlCopyError(to, &xmlLastError)`, for errors the Rust ports raise
+/// without a parser context: `libxml_get_last_error()` reads that record
+/// when internal errors are off.
+pub(crate) fn set_last_error(error: &LibXmlError, int1: i32) {
+    super::ensure_init();
+    let message = super::c_string(&error.message);
+    let file = error.file.as_deref().map(super::c_string);
+    let mut from = ffi::xmlError {
+        domain: error.domain,
+        code: error.code,
+        message: message.as_ptr().cast_mut(),
+        level: error.level,
+        file: file
+            .as_ref()
+            .map_or(ptr::null_mut(), |f| f.as_ptr().cast_mut()),
+        line: error.line,
+        str1: ptr::null_mut(),
+        str2: ptr::null_mut(),
+        str3: ptr::null_mut(),
+        int1,
+        int2: error.column,
+        ctxt: ptr::null_mut(),
+        node: ptr::null_mut(),
+    };
+    // SAFETY: __xmlLastError returns the calling thread's record, which
+    // xmlCopyError fills with copies of `from`'s strings (freeing its old
+    // ones); `from`'s strings outlive the call.
+    unsafe {
+        ffi::xmlCopyError(&raw mut from, ffi::__xmlLastError());
     }
 }
 
