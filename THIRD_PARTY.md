@@ -131,7 +131,11 @@ vendored in `crates/php-pcre/pcre2-oxide` with its own notices and licence
 files, its parser patched to PCRE2 10.44's syntax and error offsets and its
 Unicode tables replaced with those of php-src's bundled PCRE2 10.44
 (`ext/pcre/pcre2lib/pcre2_ucd.c` and its companions, Unicode 15.0.0, same
-licence); its `PATCHES.md` lists the changes.
+licence); its `PATCHES.md` lists the changes. Its companion
+pcre2-oxide-jit 0.1.5 (`crates/pcre2-jit` of the same repository, under the
+same licence and notices), which gives common patterns machine code made
+with Cranelift (crates.io, Apache-2.0 WITH LLVM-exception), is vendored
+beside it in `crates/php-pcre/pcre2-oxide-jit`, with its own `PATCHES.md`.
 
 ## Keeping this file current
 
