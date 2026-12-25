@@ -35,7 +35,6 @@ pub struct xmlRelaxNGParserCtxt {
     _opaque: [u8; 0],
 }
 
-#[link(name = "xml2")]
 unsafe extern "C" {
     // Construction / destruction.
     pub fn xmlNewTextReader(

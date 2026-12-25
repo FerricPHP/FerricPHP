@@ -138,13 +138,16 @@ pub unsafe extern "C" fn php_xsl_rs_error_sink(replace: c_int, msg: *const c_cha
         return;
     }
     // SAFETY: guaranteed by the caller (the glue passes a formatted buffer).
-    let bytes = unsafe { std::slice::from_raw_parts(msg.cast::<u8>(), len) }.to_vec();
-    let bytes = if replace != 0 {
-        replace_option_names(bytes)
-    } else {
-        bytes
-    };
-    report_fragment(&bytes);
+    let msg = unsafe { std::slice::from_raw_parts(msg.cast::<u8>(), len) };
+    php_libxml::php_heap(|| {
+        let bytes = msg.to_vec();
+        let bytes = if replace != 0 {
+            replace_option_names(bytes)
+        } else {
+            bytes
+        };
+        report_fragment(&bytes);
+    });
 }
 
 /// Routes libxml2's generic error channel (`xmlGenericError`, used e.g.
@@ -892,17 +895,17 @@ impl<'c> XPathCall<'c> {
 
 unsafe extern "C" fn ext_function_string(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    unsafe { ext_function(ctxt, nargs, CallKind::PhpString) }
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::PhpString) })
 }
 
 unsafe extern "C" fn ext_function_object(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    unsafe { ext_function(ctxt, nargs, CallKind::PhpNodeset) }
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::PhpNodeset) })
 }
 
 unsafe extern "C" fn ext_function_trampoline(ctxt: *mut ffi::xmlXPathParserContext, nargs: c_int) {
     // SAFETY: called by libxslt with a live parser context.
-    unsafe { ext_function(ctxt, nargs, CallKind::Namespaced) }
+    php_libxml::php_heap(|| unsafe { ext_function(ctxt, nargs, CallKind::Namespaced) })
 }
 
 /// `xsl_ext_function_php` / `xsl_ext_function_trampoline`.

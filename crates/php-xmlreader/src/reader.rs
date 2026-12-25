@@ -205,7 +205,9 @@ unsafe extern "C" fn stream_read(ctx: *mut c_void, buf: *mut c_char, len: c_int)
             std::slice::from_raw_parts_mut(buf.cast::<u8>(), usize::try_from(len).unwrap_or(0)),
         )
     };
-    match catch_unwind(AssertUnwindSafe(|| stream.reader.read(out))) {
+    match catch_unwind(AssertUnwindSafe(|| {
+        php_libxml::php_heap(|| stream.reader.read(out))
+    })) {
         Ok(Ok(n)) => c_int::try_from(n).unwrap_or(-1),
         _ => -1,
     }
@@ -215,7 +217,7 @@ unsafe extern "C" fn stream_close(ctx: *mut c_void) -> c_int {
     if !ctx.is_null() {
         // SAFETY: ctx is the leaked StreamCtx box; libxml2 closes it once.
         let boxed = unsafe { Box::from_raw(ctx.cast::<StreamCtx>()) };
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(boxed)));
+        let _ = catch_unwind(AssertUnwindSafe(|| php_libxml::php_heap(|| drop(boxed))));
     }
     0
 }

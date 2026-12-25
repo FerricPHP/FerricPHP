@@ -714,6 +714,32 @@ fn uncounted_scope_hides_huge_blocks() {
 }
 
 #[test]
+fn counted_scope_inside_uncounted_counts_huge_blocks() {
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(64 * M)).expect("limit");
+    let base = a.usage();
+    let (outer, inner, after) = uncounted(|| {
+        let outer = alloc(&a, 8 * M);
+        let inner = counted(|| alloc(&a, 8 * M));
+        let after = alloc(&a, 8 * M);
+        (outer, inner, after)
+    });
+    assert_eq!(a.uncounted_bytes(), 16 * M, "the enclosing scope resumes");
+    assert!(a.usage() >= base + 8 * M, "the counted block is counted");
+    assert!(a.usage() < base + 9 * M);
+    drop(inner);
+    assert_eq!(a.usage(), base);
+    drop(outer);
+    drop(after);
+    assert_eq!(a.uncounted_bytes(), 0);
+    // Outside any scope it changes nothing.
+    let plain = counted(|| alloc(&a, 8 * M));
+    assert!(a.usage() >= base + 8 * M);
+    drop(plain);
+    assert_eq!(a.usage(), base);
+}
+
+#[test]
 fn uncounted_blocks_freed_outside_the_scope() {
     let a = CountingAlloc::new(System);
     let b = uncounted(|| alloc(&a, 8 * M));

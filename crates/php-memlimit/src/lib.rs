@@ -53,8 +53,8 @@ pub use mimalloc::MiMalloc;
 pub use threads::{attach_thread, current, Attached, MiHeap, ThreadAlloc, MAX_THREADS};
 
 pub use counting::{
-    fallible, uncounted, CountingAlloc, HardLimitHandler, HeapEvent, HeapObserver, PendingHook,
-    Stats,
+    counted, fallible, uncounted, CountingAlloc, HardLimitHandler, HeapEvent, HeapObserver,
+    PendingHook, Stats,
 };
 pub use heap::{zend_size, MAX_SMALL_ALIGN, MAX_SMALL_SIZE};
 pub use limit::{

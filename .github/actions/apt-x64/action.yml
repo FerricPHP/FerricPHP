@@ -24,8 +24,6 @@ runs:
           language-pack-de \
           apache2-dev \
           libssl-dev \
-          libxml2-dev \
-          libxslt1-dev \
           libicu-dev \
           libpng-dev \
           libjpeg-dev \

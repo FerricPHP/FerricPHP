@@ -269,7 +269,7 @@ pub(crate) fn guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
     if PENDING_PANIC.with(|x| x.borrow().is_some()) {
         return fallback;
     }
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| php_libxml::php_heap(f))) {
         Ok(r) => r,
         Err(p) => {
             PENDING_PANIC.with(|x| *x.borrow_mut() = Some(p));

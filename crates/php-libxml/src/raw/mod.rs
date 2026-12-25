@@ -162,7 +162,7 @@ pub(crate) mod guard {
         if pending() {
             return fallback;
         }
-        match catch_unwind(AssertUnwindSafe(f)) {
+        match catch_unwind(AssertUnwindSafe(|| crate::php_heap(f))) {
             Ok(r) => r,
             Err(payload) => {
                 PENDING_PANIC.with(|p| *p.borrow_mut() = Some(payload));

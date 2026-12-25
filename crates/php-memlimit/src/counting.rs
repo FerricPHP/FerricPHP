@@ -209,6 +209,23 @@ pub fn uncounted<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Runs `f` outside any enclosing [`uncounted`] scope: huge allocations
+/// made in `f` are counted and limited as usual, and the enclosing scope
+/// resumes when `f` returns. A library whose own allocations run
+/// [`uncounted`] uses it around its callbacks into PHP code (libxml2's SAX
+/// handlers, I/O callbacks and entity loader under `ext/xml`, `ext/dom`
+/// and the rest), which in C allocate from the Zend heap.
+pub fn counted<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(u32);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            UNCOUNTED_DEPTH.with(|d| d.set(self.0));
+        }
+    }
+    let _guard = Guard(UNCOUNTED_DEPTH.with(|d| d.replace(0)));
+    f()
+}
+
 fn in_scratch_scope() -> bool {
     SCRATCH_DEPTH.try_with(|d| d.get() > 0).unwrap_or(false)
 }

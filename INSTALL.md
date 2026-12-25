@@ -31,7 +31,7 @@ development packages:
 ```sh
 sudo apt install build-essential pkg-config \
     libonig5 libonig-dev \
-    libxml2-dev libxslt1-dev libicu-dev libzip-dev \
+    libicu-dev libzip-dev \
     libpng-dev libjpeg-dev libwebp-dev libxpm-dev libfreetype-dev \
     libcurl4-openssl-dev libssl-dev \
     libpcre2-dev
@@ -42,8 +42,6 @@ sudo apt install build-essential pkg-config \
 | `build-essential` | the C and C++ compiler: php-intl's C++ part, and php-cli links libstdc++ |
 | `pkg-config` | the build scripts, to find the libraries below |
 | `libonig5`, `libonig-dev` | php-mbstring: Oniguruma, the regular expressions of `mb_ereg*` |
-| `libxml2-dev` | php-libxml, php-dom |
-| `libxslt1-dev` | php-xsl |
 | `libicu-dev` | php-intl |
 | `libpng-dev`, `libjpeg-dev`, `libwebp-dev`, `libxpm-dev`, `libfreetype-dev` | php-gd: the image formats and the FreeType text that its Rust libgd hands to these libraries, which load on the first gd call that needs them |
 | `libzip-dev` | php-zip |

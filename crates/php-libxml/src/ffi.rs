@@ -609,7 +609,6 @@ extern "C" {
     pub fn setvbuf(stream: *mut c_void, buf: *mut c_char, mode: c_int, size: usize) -> c_int;
 }
 
-#[link(name = "xml2")]
 extern "C" {
     // globals
     pub static xmlFree: xmlFreeFunc;

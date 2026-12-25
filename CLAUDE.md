@@ -88,7 +88,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-posix`    — ext/posix over libc
 - `crates/php-openssl`  — OpenSSL binding with ext/openssl semantics
 - `crates/php-sqlite`   — ext/sqlite3 and ext/pdo_sqlite over Turso (`turso_core`), an in-process SQLite reimplementation in Rust
-- `crates/php-libxml`   — libxml2 FFI base + ext/xml (expat-style) + ext/xmlwriter; dom/simplexml/xmlreader/xsl build on it
+- `crates/php-libxml`   — libxml2 2.15.3 and libxslt 1.1.45 in Rust, exporting their C ABI and linked statically (`src/libxml2/`, our derived copy of libxml-rs 0.1.0-alpha.60; libxslt and libexslt in `src/libxml2/xslt/` and `exslt/`; the C headers its users' glue reads in `include/`), plus the FFI base, ext/libxml, ext/xml (expat-style) and ext/xmlwriter; dom/simplexml/xmlreader/xsl build on it
 - `crates/php-intl`     — ICU binding with ext/intl semantics; normalization, IDNA, grapheme breaks, IntlChar and the error names are in safe Rust (ref: ext/intl)
 - `crates/php-exif`     — EXIF/JPEG/TIFF metadata parser with ext/exif semantics (ref: ext/exif)
 - `crates/php-sockets`  — ext/sockets over libc
@@ -102,14 +102,14 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-zip`      — libzip binding with ext/zip semantics
 - `crates/php-fileinfo` — ext/fileinfo on a safe Rust port of libmagic 5.48 (`src/libmagic/`, with the magic database built in; ref: ext/fileinfo/libmagic, ext/fileinfo/php_libmagic.c)
 - `crates/php-sodium`   — ext/sodium (AEAD, box, sign, generichash, secretstream, pwhash, ristretto255) on a safe Rust port of libsodium 1.0.18 (`src/sodium/`; ref: libsodium crypto_*/, sodium/utils.c, sodium/codecs.c)
-- `crates/php-xsl`      — libxslt binding over php-libxml with ext/xsl semantics
+- `crates/php-xsl`      — ext/xsl over the libxslt and libexslt of php-libxml (`src/libxml2/xslt/`) with ext/xsl semantics
 - `crates/php-memlimit` — counting global allocator + memory_limit accounting for the "Allowed memory size exhausted" fatal (ref: Zend/zend_alloc.c semantics)
 - `crates/php-cli-server` — the CLI built-in web server (`php -S`) (ref: sapi/cli/php_cli_server.c)
 - `crates/php-curl` + `crates/php-ext-curl` — libcurl binding with ext/curl semantics (ref: ext/curl)
 - `crates/php-ftp` + `crates/php-ext-ftp` — FTP client protocol with ext/ftp semantics (ref: ext/ftp)
 - `crates/php-stdmisc`  — ext/standard: crypt/password, exec/proc_open, network/dns, env/info, highlight, getopt, http_build_query/parse_str, locale
 - `crates/php-phar`     — phar/tar/zip archive formats, manifest, signatures, stub, phar:// semantics (ref: ext/phar)
-- `crates/php-dom`      — ext/dom (legacy DOMDocument API + PHP 8.4 Dom\\* HTML5 API) over php-libxml (ref: ext/dom, ext/lexbor)
+- `crates/php-dom`      — ext/dom (legacy DOMDocument API + PHP 8.4 Dom\\* HTML5 API) over php-libxml's Rust libxml2 (ref: ext/dom, ext/lexbor)
 - `crates/php-simplexml` — SimpleXMLElement semantics over php-libxml (ref: ext/simplexml)
 - `crates/php-xmlreader` — XMLReader pull parser over php-libxml (ref: ext/xmlreader)
 - `crates/php-pdo`      — PDO core: PDO/PDOStatement semantics, fetch modes, error modes, driver trait (ref: ext/pdo)
