@@ -103,7 +103,8 @@ pub fn looks_like_php(path: &Path) -> bool {
 
 /// Whether the decoded request path names something no client should be
 /// sent as a file: a dot file or anything below a dot directory (`.env`,
-/// `.git/config`, `.htaccess`; not `.well-known`, RFC 8615), or a `php.ini`.
+/// `.git/config`, `.htaccess`; not `.well-known`, RFC 8615), a `php.ini`,
+/// or an editor's or a person's copy of a file ([`is_backup`]).
 #[must_use]
 pub fn is_private(path: &str) -> bool {
     segments(path).is_none_or(|segs| {
@@ -111,8 +112,25 @@ pub fn is_private(path: &str) -> bool {
             .any(|s| s.starts_with('.') && *s != ".well-known")
             || segs
                 .last()
-                .is_some_and(|s| s.eq_ignore_ascii_case("php.ini"))
+                .is_some_and(|s| s.eq_ignore_ascii_case("php.ini") || is_backup(s))
     })
+}
+
+/// Whether file name `name` is a copy an editor or a person left beside a
+/// file: `config.php~`, `#config.php#`, `config.php.bak` (also `.orig`,
+/// `.old`, `.save`, `.swp`, `.swo`), and any `*.php.*` (`config.php.dist`,
+/// `wp-config.php.1`). Served as a file, a script's copy shows its source,
+/// passwords included.
+#[must_use]
+pub fn is_backup(name: &str) -> bool {
+    const COPIES: [&str; 6] = ["bak", "orig", "old", "save", "swp", "swo"];
+    let lower = name.to_ascii_lowercase();
+    name.ends_with('~')
+        || (name.len() > 1 && name.starts_with('#') && name.ends_with('#'))
+        || lower.contains(".php.")
+        || lower
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && COPIES.contains(&ext))
 }
 
 /// Whether `file` is one of `files`, by device and inode: through a link,
@@ -459,6 +477,15 @@ mod tests {
             "/a/../.env",
             "/php.ini",
             "/x/PHP.INI",
+            "/config.php~",
+            "/#config.php#",
+            "/config.php.bak",
+            "/wp-config.php.orig",
+            "/a/settings.inc.OLD",
+            "/config.php.save",
+            "/config.php.swp",
+            "/config.php.dist",
+            "/wp-config.PHP.1",
         ] {
             assert!(is_private(p), "{p}");
         }
@@ -469,6 +496,12 @@ mod tests {
             "/a/./b.css",
             "/.git/../a.css",
             "/php.ini.html",
+            "/#",
+            "/bak",
+            "/.well-known/old",
+            "/notes.txt",
+            "/old/a.css",
+            "/phpinfo.html",
         ] {
             assert!(!is_private(p), "{p}");
         }

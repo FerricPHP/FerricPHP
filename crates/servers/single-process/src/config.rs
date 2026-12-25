@@ -77,9 +77,11 @@ usage: php-server [options]
                             Expires (and max-age) for static files: 30s, 10m,
                             2h, 7d, 1w, 1y, plain seconds, or 'off'
                             (repeatable; the first match wins)
-      --serve-hidden        serve dot files, what lies below dot directories, and
-                            php.ini as static files (default: 404, except for
-                            .well-known; with --router the script decides)
+      --serve-hidden        serve dot files, what lies below dot directories,
+                            php.ini and copies of files (name~, #name#, .bak,
+                            .orig, .old, .save, .swp, .swo, *.php.*) as static
+                            files (default: 404, except for .well-known; with
+                            --router the script decides)
   -h, --help                this text
 ";
 
@@ -101,7 +103,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// The document root, absolute.
     pub document_root: PathBuf,
-    /// `--serve-hidden`: static files may be dot files and `php.ini`.
+    /// `--serve-hidden`: static files may be dot files, `php.ini` and
+    /// copies of files.
     pub serve_hidden: bool,
     /// Files never served, absolute: the TLS key and certificate.
     pub private_files: Vec<PathBuf>,
