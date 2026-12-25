@@ -19,7 +19,7 @@ use crate::res::{self, path_arg, str_arg};
 thread_local! {
     /// Children of open `popen()` streams, by library stream id.
     static CHILDREN: RefCell<rustc_hash::FxHashMap<u64, Child>> =
-        RefCell::new(rustc_hash::FxHashMap::default());
+        const { RefCell::new(rustc_hash::FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
 }
 
 fn popen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

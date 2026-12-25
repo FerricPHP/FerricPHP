@@ -74,7 +74,15 @@ pub fn operation_context() -> Option<ContextRef> {
 
 /// Records the context of the running operation.
 pub fn set_operation_context(ctx: Option<ContextRef>) {
-    OP_CONTEXT.with(|c| *c.borrow_mut() = ctx);
+    let old = OP_CONTEXT.with(|c| {
+        // Most operations are on streams with no context, after another.
+        if ctx.is_none() && c.borrow().is_none() {
+            None
+        } else {
+            c.replace(ctx)
+        }
+    });
+    drop(old);
 }
 
 fn severity_level(s: Severity) -> i64 {

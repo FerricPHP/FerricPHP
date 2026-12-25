@@ -181,6 +181,10 @@ impl StreamOps for StdioOps {
         "STDIO"
     }
 
+    fn runs_no_php(&self) -> bool {
+        true
+    }
+
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {
         let Some(file) = self.file.as_mut() else {
             return Err(OpFailed);

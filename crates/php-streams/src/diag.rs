@@ -290,6 +290,7 @@ pub fn emit(mut diag: Diagnostic) {
 }
 
 /// Whether no diagnostic is queued.
+#[inline]
 pub fn is_empty() -> bool {
     QUEUE.with(|q| q.borrow().is_empty())
 }

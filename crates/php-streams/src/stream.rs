@@ -182,7 +182,16 @@ fn label_index(label: &'static str) -> u8 {
     if label == "stream" {
         return 0;
     }
-    // Labels are taken in order and never change: read them unlocked.
+    // Labels are taken in order and never change: read them unlocked,
+    // first by the literal's address (a wrapper passes the same literal on
+    // every open), then by their bytes.
+    for (i, l) in LABELS.iter().enumerate().skip(1) {
+        match l.get() {
+            Some(l) if std::ptr::eq(*l, label) => return u8::try_from(i).unwrap_or(0),
+            Some(_) => {}
+            None => break,
+        }
+    }
     for (i, l) in LABELS.iter().enumerate().skip(1) {
         match l.get() {
             Some(l) if std::ptr::eq(*l, label) || *l == label => {
@@ -286,6 +295,13 @@ impl StreamState {
 pub trait StreamOps: fmt::Debug + Any {
     /// The ops label shown as `stream_type` (`"STDIO"`, `"MEMORY"`, …).
     fn label(&self) -> &'static str;
+
+    /// Whether the ops run no PHP code and no other stream's operation:
+    /// plain files, memory and temp streams (not a user wrapper's, not
+    /// `php://output`'s, whose writes go through the output layer).
+    fn runs_no_php(&self) -> bool {
+        false
+    }
 
     /// Reads into `buf`. `Ok(0)` means no data (EOF or would block); set
     /// `st.eof` at end of file.
@@ -741,6 +757,11 @@ impl Stream {
     /// The ops label (`stream_type`).
     pub fn ops_label(&self) -> &'static str {
         self.ops.label()
+    }
+
+    /// [`StreamOps::runs_no_php`] of the stream's ops.
+    pub fn ops_run_no_php(&self) -> bool {
+        self.ops.runs_no_php()
     }
 
     /// Access to the ops implementation.
@@ -2060,11 +2081,15 @@ impl Stream {
         if ret == 0 {
             ret = flush_result;
         }
-        for mut f in self.read_filters.take_all() {
-            f.filter.close();
+        if !self.read_filters.is_empty() {
+            for mut f in self.read_filters.take_all() {
+                f.filter.close();
+            }
         }
-        for mut f in self.write_filters.take_all() {
-            f.filter.close();
+        if !self.write_filters.is_empty() {
+            for mut f in self.write_filters.take_all() {
+                f.filter.close();
+            }
         }
         self.readbuf = Box::default();
         self.readpos = 0;

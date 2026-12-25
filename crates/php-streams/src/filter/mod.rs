@@ -393,6 +393,7 @@ pub struct FilterChain {
 
 impl FilterChain {
     /// Whether the chain is empty.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.list.as_ref().is_none_or(|l| l.is_empty())
     }

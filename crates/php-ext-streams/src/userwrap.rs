@@ -52,7 +52,15 @@ pub fn live_factories() -> Vec<Resource> {
 
 /// Forgets the last instantiated object.
 pub fn clear_last_object() {
-    LAST_OBJECT.with(|l| *l.borrow_mut() = None);
+    // Every outermost stream operation ends here; most made no object.
+    let old = LAST_OBJECT.with(|l| {
+        if l.borrow().is_some() {
+            l.borrow_mut().take()
+        } else {
+            None
+        }
+    });
+    drop(old);
 }
 
 /// Takes the last instantiated object as a value.

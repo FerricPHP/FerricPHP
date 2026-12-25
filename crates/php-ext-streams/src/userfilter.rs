@@ -40,7 +40,7 @@ thread_local! {
     /// The brigade each tagged bucket was last attached to
     /// (`bucket->brigade`).
     static BUCKET_HOME: RefCell<rustc_hash::FxHashMap<u64, Weak<RefCell<Brigade>>>> =
-        RefCell::new(rustc_hash::FxHashMap::default());
+        const { RefCell::new(rustc_hash::FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     /// Generation of `BG(user_filter_map)`: bumped when the map is
     /// destroyed at request shutdown (`PHP_RSHUTDOWN(user_filters)`), so
     /// classes registered before that can no longer be instantiated while

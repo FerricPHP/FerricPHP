@@ -79,6 +79,10 @@ impl StreamOps for MemoryOps {
         "MEMORY"
     }
 
+    fn runs_no_php(&self) -> bool {
+        true
+    }
+
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {
         if self.fpos >= self.data.len() {
             st.eof = true;
@@ -306,6 +310,11 @@ impl StreamOps for TempOps {
         } else {
             "TEMP"
         }
+    }
+
+    /// The memory or plain-file stream it holds runs none either.
+    fn runs_no_php(&self) -> bool {
+        true
     }
 
     fn read(&mut self, st: &mut StreamState, buf: &mut [u8]) -> Result<usize, OpFailed> {

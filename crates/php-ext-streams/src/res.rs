@@ -223,9 +223,9 @@ pub struct CtxRes(pub Rc<CtxCell>);
 // multiply), not SipHash: every stream open and close touches them.
 thread_local! {
     static STREAMS: RefCell<FxHashMap<u64, Weak<StreamCell>>> =
-        RefCell::new(FxHashMap::default());
+        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     static CONTEXTS: RefCell<FxHashMap<usize, Weak<CtxCell>>> =
-        RefCell::new(FxHashMap::default());
+        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     static DEFERRED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
     /// Streams a fatal error left open (see [`park_bailed`]).
     static BAILED: RefCell<Vec<Stream>> = const { RefCell::new(Vec::new()) };
@@ -238,7 +238,8 @@ thread_local! {
     static DEFAULT_CONTEXT: RefCell<Option<(Resource, ContextRef)>> = const { RefCell::new(None) };
     /// The enclosed-stream resources ([`register_enclosed`]) by the library id of
     /// their enclosing stream.
-    static ENCLOSED: RefCell<FxHashMap<u64, Resource>> = RefCell::new(FxHashMap::default());
+    static ENCLOSED: RefCell<FxHashMap<u64, Resource>> =
+        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     /// [`ENCLOSED`] size at which entries of closed streams are pruned.
     static ENCLOSED_PRUNE_AT: Cell<usize> = const { Cell::new(16) };
 }
@@ -946,11 +947,12 @@ pub fn path_zstr(vm: &mut Vm, a: &Args, n: usize) -> VmResult<php_runtime::ZStr>
 /// or temp stream (no user wrapper, no `php://output`) with no filter (a
 /// user filter's callbacks) and no context (its notifier, called when the
 /// stream reaches EOF).
+#[inline]
 pub(crate) fn runs_no_php(s: &Stream) -> bool {
     s.context.is_none()
         && s.read_filters.is_empty()
         && s.write_filters.is_empty()
-        && matches!(s.ops_label(), "STDIO" | "MEMORY" | "TEMP")
+        && s.ops_run_no_php()
 }
 
 /// Runs `f` on the open stream of `cell` inside a library scope. Returns

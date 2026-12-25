@@ -91,7 +91,7 @@ struct HandleData(Option<Resource>);
 thread_local! {
     /// Watchers registered per stream id (`stream->poll_watchers`).
     static STREAM_WATCHERS: RefCell<FxHashMap<u64, Vec<Weak<RefCell<WatcherState>>>>> =
-        RefCell::new(FxHashMap::default());
+        const { RefCell::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher)) };
     static WATCHER_CLASS: RefCell<Option<Rc<Class>>> = const { RefCell::new(None) };
 }
 
