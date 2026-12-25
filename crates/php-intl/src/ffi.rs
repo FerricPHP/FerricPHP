@@ -57,8 +57,6 @@ opaque!(
     USpoofCheckResult,
     UConverter,
     UDateTimePatternGenerator,
-    UListFormatter,
-    UFormattedList,
     UIDNA,
     UNormalizer2,
     UPluralRules,
@@ -666,12 +664,6 @@ icu! {
     fn udatpg_openBaseSkeletons(dtpg: *const UDateTimePatternGenerator, pErrorCode: *mut UErrorCode) -> *mut UEnumeration;
     fn udatpg_getPatternForSkeleton(dtpg: *const UDateTimePatternGenerator, skeleton: *const UChar, skeletonLength: i32, pLength: *mut i32) -> *const UChar;
     fn udatpg_getDefaultHourCycle(dtpg: *const UDateTimePatternGenerator, pErrorCode: *mut UErrorCode) -> i32;
-    fn ulistfmt_open(locale: *const c_char, status: *mut UErrorCode) -> *mut UListFormatter;
-    fn ulistfmt_openForType(locale: *const c_char, type_: i32, width: i32, status: *mut UErrorCode) -> *mut UListFormatter;
-    fn ulistfmt_close(listfmt: *mut UListFormatter);
-    fn ulistfmt_openResult(ec: *mut UErrorCode) -> *mut UFormattedList;
-    fn ulistfmt_resultAsValue(uresult: *const UFormattedList, ec: *mut UErrorCode) -> *const UFormattedValue;
-    fn ulistfmt_closeResult(uresult: *mut UFormattedList);
     fn u_hasBinaryProperty(c: UChar32, which: i32) -> UBool;
     fn u_stringHasBinaryProperty(s: *const UChar, length: i32, which: i32) -> UBool;
     fn u_getBinaryPropertySet(property: i32, pErrorCode: *mut UErrorCode) -> *const USet;
@@ -1039,7 +1031,6 @@ icu! {
     fn ucasemap_close(csm: *mut UCaseMap);
     fn ucasemap_setBreakIterator(csm: *mut UCaseMap, iterToAdopt: *mut UBreakIterator, pErrorCode: *mut UErrorCode);
     fn ucasemap_toTitle(csm: *mut UCaseMap, dest: *mut UChar, destCapacity: i32, src: *const UChar, srcLength: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn ulistfmt_format(listfmt: *const UListFormatter, strings: *const *const UChar, stringLengths: *const i32, stringCount: i32, result: *mut UChar, resultCapacity: i32, status: *mut UErrorCode) -> i32;
 }
 
 // ---------------------------------------------------------------------------

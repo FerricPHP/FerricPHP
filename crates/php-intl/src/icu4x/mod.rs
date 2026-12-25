@@ -106,7 +106,10 @@
 //! * **`IntlRelativeDateTimeFormatter`** (19; `ureldatefmt_*` 5,
 //!   `ucasemap_*` 4): `icu_experimental::relativetime` — partial
 //!   (`combineDateAndTime` missing); title-casing: `icu_casemap` — ICU4X.
-//! * **`IntlListFormatter`** (9; `ulistfmt_*` 3): `icu_list` — ICU4X.
+//! * **`IntlListFormatter`** (9; `ulistfmt_*` 3): `icu_list` has its own
+//!   data and pattern conditions, so ICU 74.2's `ListFormatter` is ported
+//!   instead (`crate::listfmt`: the `listPattern` data, the bundle chain,
+//!   the Spanish and Hebrew handlers) — done.
 //! * **Transliterator** (18; `utrans_*` 8): `icu_experimental::transliterate`
 //!   (CLDR transforms, runtime rules through `RuleCollection`) — partial:
 //!   ICU ids (`Any-Latin; Latin-ASCII`), inverse, `toRules`, the id list —

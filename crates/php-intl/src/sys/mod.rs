@@ -20,7 +20,6 @@ pub mod ucnv;
 pub mod ucol;
 pub mod udat;
 pub mod udatpg;
-pub mod ulistfmt;
 pub mod umsg;
 #[cfg(test)]
 pub mod unorm;

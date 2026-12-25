@@ -31,6 +31,7 @@ pub mod icu4x;
 pub mod idn;
 pub mod idna;
 pub mod intlchar;
+pub mod listfmt;
 pub mod listformatter;
 pub mod locale;
 pub mod msgformat;

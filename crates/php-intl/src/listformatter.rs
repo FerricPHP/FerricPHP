@@ -11,7 +11,8 @@
 
 use crate::common::{default_locale, validate_locale_arg, INTL_MAX_LOCALE_LEN};
 use crate::error::{Error, Result};
-use crate::sys::ulistfmt::ListFormatter;
+use crate::listfmt::ListFormatter;
+use crate::sys::loc;
 use crate::ustr;
 
 /// `IntlListFormatter::TYPE_AND`
@@ -70,7 +71,15 @@ impl IntlListFormatter {
             ));
         }
         #[allow(clippy::cast_possible_truncation)]
-        let fmt = ListFormatter::open(&locale, kind as i32, width as i32)
+        // ListFormatter::createInstance(Locale(locale), ...): ures_open()
+        // of the Locale's name, canonicalized to its base name.
+        let fmt = loc::name(&locale)
+            .and_then(|name| {
+                let base = loc::base_name(&name)?;
+                let language = loc::language(&name).unwrap_or_default();
+                let default = loc::get_default();
+                ListFormatter::open(&base, &language, &default, kind as i32, width as i32)
+            })
             .map_err(|c| Error::IntlExceptionWithCode(c, "Constructor failed".into()))?;
         Ok(Self { fmt })
     }
@@ -87,10 +96,7 @@ impl IntlListFormatter {
                     .map_err(|c| Error::intl(c, "Failed to convert string to UTF-16"))?,
             );
         }
-        let out = self
-            .fmt
-            .format(&u)
-            .map_err(|c| Error::intl(c, "Failed to format list"))?;
+        let out = self.fmt.format(&u);
         ustr::from_u16(&out)
             .map(String::into_bytes)
             .map_err(|c| Error::intl(c, "Failed to convert result to UTF-8"))
