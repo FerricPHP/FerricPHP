@@ -68,6 +68,7 @@ pub fn secretbox_keygen() -> Vec<u8> {
 
 /// A keystream XOR from block counter 0 (over zeros: the keystream).
 type XorFn = fn(&mut [u8], &[u8; NONCEBYTES], u64, &[u8; KEYBYTES]);
+type XorIntoFn = fn(&[u8], &mut [u8], &[u8; NONCEBYTES], u64, &[u8; KEYBYTES]);
 
 fn keystream(
     f: &str,
@@ -97,7 +98,14 @@ fn keystream(
     Ok(out)
 }
 
-fn xor(f: &str, konst: &str, msg: &[u8], nonce: &[u8], key: &[u8], op: XorFn) -> Result<Vec<u8>> {
+fn xor(
+    f: &str,
+    konst: &str,
+    msg: &[u8],
+    nonce: &[u8],
+    key: &[u8],
+    op: XorIntoFn,
+) -> Result<Vec<u8>> {
     check_len(
         f,
         2,
@@ -107,8 +115,8 @@ fn xor(f: &str, konst: &str, msg: &[u8], nonce: &[u8], key: &[u8], op: XorFn) ->
         &format!("{konst}_NONCEBYTES"),
     )?;
     check_len(f, 3, "key", key, KEYBYTES, &format!("{konst}_KEYBYTES"))?;
-    let mut out = msg.to_vec();
-    op(&mut out, &fixed(nonce)?, 0, &fixed(key)?);
+    let mut out = vec![0u8; msg.len()];
+    op(msg, &mut out, &fixed(nonce)?, 0, &fixed(key)?);
     Ok(out)
 }
 
@@ -132,7 +140,7 @@ pub fn stream_xor(msg: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<u8>> {
         msg,
         nonce,
         key,
-        salsa20::xsalsa20_xor_ic,
+        salsa20::xsalsa20_xor_ic_into,
     )
 }
 
@@ -161,7 +169,7 @@ pub fn stream_xchacha20_xor(msg: &[u8], nonce: &[u8], key: &[u8]) -> Result<Vec<
         msg,
         nonce,
         key,
-        chacha20::xchacha20_xor_ic,
+        chacha20::xchacha20_xor_ic_into,
     )
 }
 
@@ -192,10 +200,10 @@ pub fn stream_xchacha20_xor_ic(
         KEYBYTES,
         "SODIUM_CRYPTO_STREAM_XCHACHA20_KEYBYTES",
     )?;
-    let mut out = msg.to_vec();
+    let mut out = vec![0u8; msg.len()];
     #[allow(clippy::cast_sign_loss)]
     let ic = counter as u64;
-    chacha20::xchacha20_xor_ic(&mut out, &fixed(nonce)?, ic, &fixed(key)?);
+    chacha20::xchacha20_xor_ic_into(msg, &mut out, &fixed(nonce)?, ic, &fixed(key)?);
     Ok(out)
 }
 

@@ -34,29 +34,84 @@ pub(super) enum Kernel {
     Ssse3,
 }
 
-/// `chacha20_encrypt_bytes()` with `kernel`, when the CPU has it: `x` is
-/// the `chacha_ctx` input block, advanced past every whole block of
-/// `data`. Returns `false`, having done nothing, when the CPU lacks it.
+/// `chacha20_encrypt_bytes()` in place with `kernel`, when the CPU has
+/// it: `x` is the `chacha_ctx` input block, advanced past every whole
+/// block of `data`. Returns `false`, having done nothing, when the CPU
+/// lacks it.
 pub(super) fn encrypt_with(kernel: Kernel, x: &mut [u32; 16], data: &mut [u8]) -> bool {
+    run::<false>(kernel, x, &[], data)
+}
+
+/// `chacha20_encrypt_bytes()` from `m` into `c`, as long as `m`, as C
+/// calls it with separate buffers; otherwise as `encrypt_with`.
+pub(super) fn xor_with(kernel: Kernel, x: &mut [u32; 16], m: &[u8], c: &mut [u8]) -> bool {
+    assert_eq!(m.len(), c.len(), "the output is as long as the message");
+    run::<true>(kernel, x, m, c)
+}
+
+/// The dispatcher of both: the message is `m` when the kernel copies
+/// (`COPY`), else `c` itself, and `m` is empty.
+fn run<const COPY: bool>(kernel: Kernel, x: &mut [u32; 16], m: &[u8], c: &mut [u8]) -> bool {
     match kernel {
         Kernel::Avx2 if is_x86_feature_detected!("avx2") => {
             // SAFETY: the CPU has AVX2, as was just checked.
-            unsafe { encrypt_avx2(x, data) };
+            unsafe { encrypt_avx2::<COPY>(x, m, c) };
             true
         }
         Kernel::Ssse3 if is_x86_feature_detected!("ssse3") => {
             // SAFETY: the CPU has SSSE3, as was just checked.
-            unsafe { encrypt_ssse3(x, data) };
+            unsafe { encrypt_ssse3::<COPY>(x, m, c) };
             true
         }
         _ => false,
     }
 }
 
-/// `chacha20_encrypt_bytes()` on the best kernel the CPU has; `false` when
-/// it has neither, and the portable code must run.
+/// `chacha20_encrypt_bytes()` in place on the best kernel the CPU has;
+/// `false` when it has neither, and the portable code must run.
 pub(super) fn encrypt_bytes(x: &mut [u32; 16], data: &mut [u8]) -> bool {
     encrypt_with(Kernel::Avx2, x, data) || encrypt_with(Kernel::Ssse3, x, data)
+}
+
+/// `encrypt_bytes` from `m` into `c`.
+pub(super) fn xor_bytes(x: &mut [u32; 16], m: &[u8], c: &mut [u8]) -> bool {
+    xor_with(Kernel::Avx2, x, m, c) || xor_with(Kernel::Ssse3, x, m, c)
+}
+
+/// `m` in `N`-byte chunks and the rest, as the output is split, when the
+/// kernel reads the message from it (`COPY`); nothing when it works in
+/// place.
+fn split<const COPY: bool, const N: usize>(m: &[u8]) -> (&[[u8; N]], &[u8]) {
+    if COPY {
+        m.as_chunks::<N>()
+    } else {
+        (&[], &[])
+    }
+}
+
+/// The `P`-byte pieces of chunk `i` of `m`, as `split` gave them.
+fn pieces<const COPY: bool, const N: usize, const P: usize>(m: &[[u8; N]], i: usize) -> &[[u8; P]] {
+    if COPY {
+        m[i].as_chunks::<P>().0
+    } else {
+        &[]
+    }
+}
+
+/// `c[i] ^= k`, or `c[i] = m[i] ^ k` when the kernel copies.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn xor16<const COPY: bool>(m: &[[u8; 16]], c: &mut [[u8; 16]], i: usize, k: __m128i) {
+    let v = load(if COPY { &m[i] } else { &c[i] });
+    store(&mut c[i], _mm_xor_si128(v, k));
+}
+
+/// `xor16` for 32-byte pieces.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn xor32<const COPY: bool>(m: &[[u8; 32]], c: &mut [[u8; 32]], i: usize, k: __m256i) {
+    let v = load256(if COPY { &m[i] } else { &c[i] });
+    store256(&mut c[i], _mm256_xor_si256(v, k));
 }
 
 /// `_mm_loadu_si128()` of 16 bytes.
@@ -147,38 +202,48 @@ macro_rules! round_seq {
 }
 
 /// Ten double rounds over word-sliced blocks (`$v[i]` is word `i` of
-/// every block).
+/// every block), two to a pass of the loop: the 16 vectors and the
+/// temporaries outnumber the registers, and each pass ends with moves
+/// that put them back where it started.
 macro_rules! rounds {
     ($v:ident, $add:ident, $xor:ident, $shuf:ident, $rotl:ident, $r16:ident, $r8:ident) => {
-        for _ in 0..10 {
-            round_seq!(
-                $v,
-                $add,
-                $xor,
-                $shuf,
-                $rotl,
-                $r16,
-                $r8,
-                [0, 4, 8, 12],
-                [1, 5, 9, 13],
-                [2, 6, 10, 14],
-                [3, 7, 11, 15]
-            );
-            round_seq!(
-                $v,
-                $add,
-                $xor,
-                $shuf,
-                $rotl,
-                $r16,
-                $r8,
-                [0, 5, 10, 15],
-                [1, 6, 11, 12],
-                [2, 7, 8, 13],
-                [3, 4, 9, 14]
-            );
+        for _ in 0..5 {
+            double_round!($v, $add, $xor, $shuf, $rotl, $r16, $r8);
+            double_round!($v, $add, $xor, $shuf, $rotl, $r16, $r8);
         }
     };
+}
+
+/// One double round: the columns, then the diagonals.
+macro_rules! double_round {
+    ($v:ident, $add:ident, $xor:ident, $shuf:ident, $rotl:ident, $r16:ident, $r8:ident) => {{
+        round_seq!(
+            $v,
+            $add,
+            $xor,
+            $shuf,
+            $rotl,
+            $r16,
+            $r8,
+            [0, 4, 8, 12],
+            [1, 5, 9, 13],
+            [2, 6, 10, 14],
+            [3, 7, 11, 15]
+        );
+        round_seq!(
+            $v,
+            $add,
+            $xor,
+            $shuf,
+            $rotl,
+            $r16,
+            $r8,
+            [0, 5, 10, 15],
+            [1, 6, 11, 12],
+            [2, 7, 8, 13],
+            [3, 4, 9, 14]
+        );
+    }};
 }
 
 /// The 64-bit block counter of words 12 and 13.
@@ -193,27 +258,30 @@ fn set_counter(x: &mut [u32; 16], c: u64) {
 
 /// The AVX2 kernel: `u8.h`, then the SSSE3 kernel for the rest.
 #[target_feature(enable = "avx2")]
-fn encrypt_avx2(x: &mut [u32; 16], data: &mut [u8]) {
-    let (blocks, rest) = data.as_chunks_mut::<512>();
+fn encrypt_avx2<const COPY: bool>(x: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
+    let (blocks, rest) = c.as_chunks_mut::<512>();
+    let (mblocks, mrest) = split::<COPY, 512>(m);
     if !blocks.is_empty() {
-        u8_blocks(x, blocks);
+        u8_blocks::<COPY>(x, mblocks, blocks);
     }
-    encrypt_ssse3(x, rest);
+    encrypt_ssse3::<COPY>(x, mrest, rest);
 }
 
 /// The SSSE3 kernel: `u4.h`, `u1.h` and `u0.h`.
 #[target_feature(enable = "ssse3")]
-fn encrypt_ssse3(x: &mut [u32; 16], data: &mut [u8]) {
-    let (blocks4, rest) = data.as_chunks_mut::<256>();
+fn encrypt_ssse3<const COPY: bool>(x: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
+    let (blocks4, rest) = c.as_chunks_mut::<256>();
+    let (m4, mrest) = split::<COPY, 256>(m);
     if !blocks4.is_empty() {
-        u4_blocks(x, blocks4);
+        u4_blocks::<COPY>(x, m4, blocks4);
     }
     let (blocks1, tail) = rest.as_chunks_mut::<64>();
-    for b in blocks1 {
-        let ks = block1(x);
+    let (m1, mtail) = split::<COPY, 64>(mrest);
+    for (i, b) in blocks1.iter_mut().enumerate() {
+        let mp = pieces::<COPY, 64, 16>(m1, i);
         let (p, _) = b.as_chunks_mut::<16>();
-        for (p, k) in p.iter_mut().zip(ks) {
-            store(p, _mm_xor_si128(load(p), k));
+        for (r, k) in block1(x).into_iter().enumerate() {
+            xor16::<COPY>(mp, p, r, k);
         }
         set_counter(x, counter(x).wrapping_add(1));
     }
@@ -222,8 +290,15 @@ fn encrypt_ssse3(x: &mut [u32; 16], data: &mut [u8]) {
         for (p, k) in partial.iter_mut().zip(block1(x)) {
             store(p, k);
         }
-        for (d, k) in tail.iter_mut().zip(partial.as_flattened()) {
-            *d ^= k;
+        let ks = partial.as_flattened();
+        if COPY {
+            for ((d, s), k) in tail.iter_mut().zip(mtail).zip(ks) {
+                *d = s ^ k;
+            }
+        } else {
+            for (d, k) in tail.iter_mut().zip(ks) {
+                *d ^= k;
+            }
         }
     }
 }
@@ -281,15 +356,18 @@ fn block1(x: &[u32; 16]) -> [__m128i; 4] {
 }
 
 /// `u4.h`: four blocks at a time, word-sliced, then transposed back
-/// (`ONEQUAD_TRANSPOSE()`) and XOR-ed into `chunks`.
+/// (`ONEQUAD_TRANSPOSE()`) and XOR-ed into `chunks` (from `m`, when the
+/// kernel copies).
 #[target_feature(enable = "ssse3")]
-fn u4_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
+fn u4_blocks<const COPY: bool>(x: &mut [u32; 16], m: &[[u8; 256]], chunks: &mut [[u8; 256]]) {
     let (rot16, rot8) = masks4();
     let mut orig = [_mm_set1_epi32(0); 16];
     for (o, &w) in orig.iter_mut().zip(x.iter()) {
         *o = _mm_set1_epi32(w as i32);
     }
-    for chunk in chunks {
+    // The message chunks beside the output ones when the kernel copies.
+    let mut mchunks = m.iter();
+    for chunk in chunks.iter_mut() {
         let c = counter(x);
         let ctr: [u64; 4] = [0, 1, 2, 3].map(|i| c.wrapping_add(i));
         orig[12] = _mm_set_epi32(ctr[3] as i32, ctr[2] as i32, ctr[1] as i32, ctr[0] as i32);
@@ -312,6 +390,10 @@ fn u4_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
             rot8
         );
 
+        let mp: &[[u8; 16]] = match mchunks.next() {
+            Some(mc) if COPY => mc.as_chunks::<16>().0,
+            _ => &[],
+        };
         let (p, _) = chunk.as_chunks_mut::<16>();
         for g in 0..4 {
             let a = _mm_add_epi32(v[4 * g], orig[4 * g]);
@@ -330,8 +412,7 @@ fn u4_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
             ];
             // Block `i`'s words 4g..4g+4 are bytes 64i + 16g.
             for (i, o) in out.into_iter().enumerate() {
-                let q = &mut p[4 * i + g];
-                store(q, _mm_xor_si128(load(q), o));
+                xor16::<COPY>(mp, p, 4 * i + g, o);
             }
         }
     }
@@ -339,13 +420,15 @@ fn u4_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
 
 /// `u8.h`: eight blocks at a time, transposed back with `ONEOCTO()`.
 #[target_feature(enable = "avx2")]
-fn u8_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 512]]) {
+fn u8_blocks<const COPY: bool>(x: &mut [u32; 16], m: &[[u8; 512]], chunks: &mut [[u8; 512]]) {
     let (rot16, rot8) = masks8();
     let mut orig = [_mm256_set1_epi32(0); 16];
     for (o, &w) in orig.iter_mut().zip(x.iter()) {
         *o = _mm256_set1_epi32(w as i32);
     }
-    for chunk in chunks {
+    // The message chunks beside the output ones when the kernel copies.
+    let mut mchunks = m.iter();
+    for chunk in chunks.iter_mut() {
         let c = counter(x);
         let ctr: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| c.wrapping_add(i));
         let lo = ctr.map(|c| c as i32);
@@ -368,6 +451,10 @@ fn u8_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 512]]) {
             *w = _mm256_add_epi32(*w, o);
         }
 
+        let mp: &[[u8; 32]] = match mchunks.next() {
+            Some(mc) if COPY => mc.as_chunks::<32>().0,
+            _ => &[],
+        };
         let (p, _) = chunk.as_chunks_mut::<32>();
         // `ONEOCTO(0..7)` then `ONEOCTO(8..15)`: block `i`'s words
         // 8h..8h+8 are bytes 64i + 32h.
@@ -377,10 +464,8 @@ fn u8_blocks(x: &mut [u32; 16], chunks: &mut [[u8; 512]]) {
             for i in 0..4 {
                 let lo = _mm256_permute2x128_si256::<0x20>(q[i], r[i]);
                 let hi = _mm256_permute2x128_si256::<0x31>(q[i], r[i]);
-                let s = &mut p[2 * i + h];
-                store256(s, _mm256_xor_si256(load256(s), lo));
-                let s = &mut p[2 * (i + 4) + h];
-                store256(s, _mm256_xor_si256(load256(s), hi));
+                xor32::<COPY>(mp, p, 2 * i + h, lo);
+                xor32::<COPY>(mp, p, 2 * (i + 4) + h, hi);
             }
         }
     }

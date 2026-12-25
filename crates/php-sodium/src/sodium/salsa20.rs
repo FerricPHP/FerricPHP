@@ -119,6 +119,17 @@ pub fn xor_ic(data: &mut [u8], n: &[u8; 8], ic: u64, k: &[u8; 32]) {
     xor_ic_ref(data, *n, ic, k);
 }
 
+/// `crypto_stream_salsa20_xor_ic()` from `m` into `c`, as long as `m`, as
+/// C calls it with separate buffers.
+pub fn xor_ic_into(m: &[u8], c: &mut [u8], n: &[u8; 8], ic: u64, k: &[u8; 32]) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if xmm6int::xor_bytes(&mut setup(&stream_input(*n, ic), k), m, c) {
+        return;
+    }
+    c.copy_from_slice(m);
+    xor_ic_ref(c, *n, ic, k);
+}
+
 /// `crypto_stream_salsa20_xor_ic()` of the reference code.
 fn xor_ic_ref(data: &mut [u8], n: [u8; 8], ic: u64, k: &[u8; 32]) {
     let mut input = stream_input(n, ic);
@@ -137,7 +148,7 @@ fn xor_ic_ref(data: &mut [u8], n: [u8; 8], ic: u64, k: &[u8; 32]) {
 }
 
 /// `HSalsa20` subkey and 8-byte nonce of `XSalsa20` for a 24-byte nonce.
-fn xsalsa_subkey(n: &[u8; 24], k: &[u8; 32]) -> ([u8; 32], [u8; 8]) {
+pub fn xsalsa_subkey(n: &[u8; 24], k: &[u8; 32]) -> ([u8; 32], [u8; 8]) {
     let mut n16 = [0u8; 16];
     n16.copy_from_slice(&n[..16]);
     let mut n8 = [0u8; 8];
@@ -149,6 +160,12 @@ fn xsalsa_subkey(n: &[u8; 24], k: &[u8; 32]) -> ([u8; 32], [u8; 8]) {
 pub fn xsalsa20_xor_ic(data: &mut [u8], n: &[u8; 24], ic: u64, k: &[u8; 32]) {
     let (k2, n2) = xsalsa_subkey(n, k);
     xor_ic(data, &n2, ic, &k2);
+}
+
+/// `crypto_stream_xsalsa20_xor_ic()` from `m` into `c`, as long as `m`.
+pub fn xsalsa20_xor_ic_into(m: &[u8], c: &mut [u8], n: &[u8; 24], ic: u64, k: &[u8; 32]) {
+    let (k2, n2) = xsalsa_subkey(n, k);
+    xor_ic_into(m, c, &n2, ic, &k2);
 }
 
 /// `crypto_stream_xsalsa20()`: the keystream into `out`.
@@ -217,14 +234,24 @@ mod tests {
                 let ic = counter(&mut rng, i);
                 let (n, k): ([u8; 8], [u8; 32]) = (rng.bytes(), rng.bytes());
                 let mut data = rng.vec(len);
+                let msg = data.clone();
                 let mut want = data.clone();
                 xor_ic_ref(&mut want, n, ic, &k);
                 let mut j = setup(&stream_input(n, ic), &k);
+                let mut copying = j;
                 if !xmm6int::encrypt_with(kernel, &mut j, &mut data) {
                     eprintln!("{kernel:?}: not on this CPU");
                     break;
                 }
                 assert_eq!(data, want, "{kernel:?}, {len} bytes, counter {ic:#x}");
+                // From a separate message, over output that is not zero.
+                let mut out = vec![0xa5; len];
+                assert!(xmm6int::xor_with(kernel, &mut copying, &msg, &mut out));
+                assert_eq!(
+                    out, want,
+                    "{kernel:?} copying, {len} bytes, counter {ic:#x}"
+                );
+                assert_eq!(copying, j, "{kernel:?} copying, {len} bytes");
                 let blocks = (len / 64) as u64;
                 let next = setup(&stream_input(n, ic.wrapping_add(blocks)), &k);
                 assert_eq!(j, next, "{kernel:?}, {len} bytes, counter {ic:#x}");
@@ -243,6 +270,9 @@ mod tests {
             let data = rng.vec(len);
             let mut got = data.clone();
             xsalsa20_xor_ic(&mut got, &n, ic, &k);
+            let mut copied = vec![0x5a; len];
+            xsalsa20_xor_ic_into(&data, &mut copied, &n, ic, &k);
+            assert_eq!(copied, got, "copying, {len} bytes, counter {ic:#x}");
             let (k2, n2) = xsalsa_subkey(&n, &k);
             let mut want = data;
             xor_ic_ref(&mut want, n2, ic, &k2);

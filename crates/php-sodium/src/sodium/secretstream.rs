@@ -93,12 +93,12 @@ pub fn push(st: &mut State, m: &[u8], ad: &[u8], tag: u8) -> Vec<u8> {
     let mut block = [0u8; 64];
     block[0] = tag;
     chacha20::ietf_xor_ic(&mut block, &n, 1, &k);
-    let mut out = Vec::with_capacity(ABYTES + m.len());
-    out.push(block[0]);
-    out.extend_from_slice(m);
-    chacha20::ietf_xor_ic(&mut out[1..], &n, 2, &k);
-    let tagmac = mac(st, ad, &block, &out[1..]);
-    out.extend_from_slice(&tagmac);
+    let mut out = vec![0u8; ABYTES + m.len()];
+    out[0] = block[0];
+    let (c, tail) = out[1..].split_at_mut(m.len());
+    chacha20::ietf_xor_ic_into(m, c, &n, 2, &k);
+    let tagmac = mac(st, ad, &block, c);
+    tail.copy_from_slice(&tagmac);
     advance(st, &tagmac, tag);
     out
 }
@@ -119,8 +119,8 @@ pub fn pull(st: &mut State, input: &[u8], ad: &[u8]) -> Option<(Vec<u8>, u8)> {
     if utils::memcmp(&computed, &input[1 + mlen..]) != 0 {
         return None;
     }
-    let mut m = c.to_vec();
-    chacha20::ietf_xor_ic(&mut m, &n, 2, &k);
+    let mut m = vec![0u8; mlen];
+    chacha20::ietf_xor_ic_into(c, &mut m, &n, 2, &k);
     advance(st, &computed, tag);
     Some((m, tag))
 }

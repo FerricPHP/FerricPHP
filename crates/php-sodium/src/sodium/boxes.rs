@@ -13,29 +13,36 @@ use super::{blake2b, ed25519, hmac, poly1305, salsa20};
 
 pub const MACBYTES: usize = 16;
 
-/// `crypto_secretbox_detached()`: encrypts `buf` in place, returns the tag.
-fn secretbox_detached(buf: &mut [u8], n: &[u8; 24], k: &[u8; 32]) -> [u8; 16] {
+/// `crypto_secretbox_detached()`: encrypts `m` into `c`, as long as `m`,
+/// and returns the tag.
+fn secretbox_detached(m: &[u8], c: &mut [u8], n: &[u8; 24], k: &[u8; 32]) -> [u8; 16] {
     // The first 32 keystream bytes are the Poly1305 key; the message is
     // XORed with the keystream from byte 32 on.
+    let (subkey, n8) = salsa20::xsalsa_subkey(n, k);
     let mut block0 = [0u8; 64];
-    let mlen0 = buf.len().min(32);
-    block0[32..32 + mlen0].copy_from_slice(&buf[..mlen0]);
-    salsa20::xsalsa20_xor_ic(&mut block0, n, 0, k);
+    let mlen0 = m.len().min(32);
+    block0[32..32 + mlen0].copy_from_slice(&m[..mlen0]);
+    salsa20::xor_ic(&mut block0[..32 + mlen0], &n8, 0, &subkey);
     let mut polykey = [0u8; 32];
     polykey.copy_from_slice(&block0[..32]);
-    buf[..mlen0].copy_from_slice(&block0[32..32 + mlen0]);
-    if buf.len() > mlen0 {
-        salsa20::xsalsa20_xor_ic(&mut buf[mlen0..], n, 1, k);
+    c[..mlen0].copy_from_slice(&block0[32..32 + mlen0]);
+    if m.len() > mlen0 {
+        salsa20::xor_ic_into(&m[mlen0..], &mut c[mlen0..], &n8, 1, &subkey);
     }
-    poly1305::onetimeauth(buf, &polykey)
+    poly1305::onetimeauth(c, &polykey)
+}
+
+/// `crypto_secretbox_easy()` into `out`, `MACBYTES` longer than `m`:
+/// MAC ‖ ciphertext.
+fn secretbox_easy_into(m: &[u8], n: &[u8; 24], k: &[u8; 32], out: &mut [u8]) {
+    let (mac, c) = out.split_at_mut(MACBYTES);
+    mac.copy_from_slice(&secretbox_detached(m, c, n, k));
 }
 
 /// `crypto_secretbox_easy()`: MAC ‖ ciphertext.
 pub fn secretbox_easy(m: &[u8], n: &[u8; 24], k: &[u8; 32]) -> Vec<u8> {
     let mut out = vec![0u8; MACBYTES + m.len()];
-    out[MACBYTES..].copy_from_slice(m);
-    let mac = secretbox_detached(&mut out[MACBYTES..], n, k);
-    out[..MACBYTES].copy_from_slice(&mac);
+    secretbox_easy_into(m, n, k, &mut out);
     out
 }
 
@@ -45,19 +52,20 @@ pub fn secretbox_open_easy(c: &[u8], n: &[u8; 24], k: &[u8; 32]) -> Option<Vec<u
         return None;
     }
     let (mac, ct) = c.split_at(MACBYTES);
-    let mut block0 = [0u8; 32];
-    salsa20::xsalsa20_stream(&mut block0, n, k);
-    if poly1305::onetimeauth_verify(mac, ct, &block0) != 0 {
+    let (subkey, n8) = salsa20::xsalsa_subkey(n, k);
+    let mut polykey = [0u8; 32];
+    salsa20::xor_ic(&mut polykey, &n8, 0, &subkey);
+    if poly1305::onetimeauth_verify(mac, ct, &polykey) != 0 {
         return None;
     }
-    let mut block = [0u8; 64];
+    let mut block0 = [0u8; 64];
     let mlen0 = ct.len().min(32);
-    block[32..32 + mlen0].copy_from_slice(&ct[..mlen0]);
-    salsa20::xsalsa20_xor_ic(&mut block, n, 0, k);
-    let mut m = ct.to_vec();
-    m[..mlen0].copy_from_slice(&block[32..32 + mlen0]);
-    if m.len() > mlen0 {
-        salsa20::xsalsa20_xor_ic(&mut m[mlen0..], n, 1, k);
+    block0[32..32 + mlen0].copy_from_slice(&ct[..mlen0]);
+    salsa20::xor_ic(&mut block0[..32 + mlen0], &n8, 0, &subkey);
+    let mut m = vec![0u8; ct.len()];
+    m[..mlen0].copy_from_slice(&block0[32..32 + mlen0]);
+    if ct.len() > mlen0 {
+        salsa20::xor_ic_into(&ct[mlen0..], &mut m[mlen0..], &n8, 1, &subkey);
     }
     Some(m)
 }
@@ -103,10 +111,11 @@ fn seal_nonce(pk1: &[u8; 32], pk2: &[u8; 32]) -> [u8; 24] {
 pub fn box_seal(m: &[u8], pk: &[u8; 32], esk: &[u8; 32]) -> Option<Vec<u8>> {
     let epk = ed25519::x25519_base(esk);
     let nonce = seal_nonce(&epk, pk);
-    let boxed = box_easy(m, &nonce, pk, esk)?;
-    let mut c = Vec::with_capacity(32 + boxed.len());
-    c.extend_from_slice(&epk);
-    c.extend_from_slice(&boxed);
+    // `crypto_box_easy()` straight after the ephemeral public key.
+    let k = box_beforenm(pk, esk)?;
+    let mut c = vec![0u8; 32 + MACBYTES + m.len()];
+    c[..32].copy_from_slice(&epk);
+    secretbox_easy_into(m, &nonce, &k, &mut c[32..]);
     Some(c)
 }
 

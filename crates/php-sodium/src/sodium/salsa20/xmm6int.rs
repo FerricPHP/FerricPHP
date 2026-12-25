@@ -32,29 +32,87 @@ pub(super) enum Kernel {
     Sse2,
 }
 
-/// `salsa20_encrypt_bytes()` with `kernel`, when the CPU has it: `j` is the
-/// input block, advanced past every whole block of `data`. Returns
-/// `false`, having done nothing, when the CPU lacks it.
+/// `salsa20_encrypt_bytes()` in place with `kernel`, when the CPU has it:
+/// `j` is the input block, advanced past every whole block of `data`.
+/// Returns `false`, having done nothing, when the CPU lacks it.
 pub(super) fn encrypt_with(kernel: Kernel, j: &mut [u32; 16], data: &mut [u8]) -> bool {
+    run::<false>(kernel, j, &[], data)
+}
+
+/// `salsa20_encrypt_bytes()` from `m` into `c`, as long as `m`, as C calls
+/// it with separate buffers; otherwise as `encrypt_with`.
+pub(super) fn xor_with(kernel: Kernel, j: &mut [u32; 16], m: &[u8], c: &mut [u8]) -> bool {
+    assert_eq!(m.len(), c.len(), "the output is as long as the message");
+    run::<true>(kernel, j, m, c)
+}
+
+/// The dispatcher of both: the message is `m` when the kernel copies
+/// (`COPY`), else `c` itself, and `m` is empty.
+fn run<const COPY: bool>(kernel: Kernel, j: &mut [u32; 16], m: &[u8], c: &mut [u8]) -> bool {
     match kernel {
         Kernel::Avx2 if is_x86_feature_detected!("avx2") => {
             // SAFETY: the CPU has AVX2, as was just checked.
-            unsafe { encrypt_avx2(j, data) };
+            unsafe { encrypt_avx2::<COPY>(j, m, c) };
             true
         }
         Kernel::Sse2 if is_x86_feature_detected!("sse2") => {
             // SAFETY: the CPU has SSE2, as was just checked (it is part of
             // the x86-64 baseline this module's `cfg` requires).
-            unsafe { encrypt_sse2(j, data) };
+            unsafe { encrypt_sse2::<COPY>(j, m, c) };
             true
         }
         _ => false,
     }
 }
 
-/// `salsa20_encrypt_bytes()` on the best kernel the CPU has.
+/// `salsa20_encrypt_bytes()` in place on the best kernel the CPU has.
 pub(super) fn encrypt_bytes(j: &mut [u32; 16], data: &mut [u8]) -> bool {
     encrypt_with(Kernel::Avx2, j, data) || encrypt_with(Kernel::Sse2, j, data)
+}
+
+/// `encrypt_bytes` from `m` into `c`.
+pub(super) fn xor_bytes(j: &mut [u32; 16], m: &[u8], c: &mut [u8]) -> bool {
+    xor_with(Kernel::Avx2, j, m, c) || xor_with(Kernel::Sse2, j, m, c)
+}
+
+/// `m` in `N`-byte chunks and the rest, as the output is split, when the
+/// kernel reads the message from it (`COPY`); nothing when it works in
+/// place.
+fn split<const COPY: bool, const N: usize>(m: &[u8]) -> (&[[u8; N]], &[u8]) {
+    if COPY {
+        m.as_chunks::<N>()
+    } else {
+        (&[], &[])
+    }
+}
+
+/// `c[i] ^= k`, or `c[i] = m[i] ^ k` when the kernel copies.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn xor16<const COPY: bool>(m: &[[u8; 16]], c: &mut [[u8; 16]], i: usize, k: __m128i) {
+    let v = load(if COPY { &m[i] } else { &c[i] });
+    store(&mut c[i], _mm_xor_si128(v, k));
+}
+
+/// `xor16` for 32-byte pieces.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn xor32<const COPY: bool>(m: &[[u8; 32]], c: &mut [[u8; 32]], i: usize, k: __m256i) {
+    let v = load256(if COPY { &m[i] } else { &c[i] });
+    store256(&mut c[i], _mm256_xor_si256(v, k));
+}
+
+/// `c ^= k`, or `c = m ^ k` when the kernel copies, byte by byte.
+fn xor_tail<const COPY: bool>(m: &[u8], c: &mut [u8], k: &[u8]) {
+    if COPY {
+        for ((d, s), k) in c.iter_mut().zip(m).zip(k) {
+            *d = s ^ k;
+        }
+    } else {
+        for (d, k) in c.iter_mut().zip(k) {
+            *d ^= k;
+        }
+    }
 }
 
 /// `_mm_loadu_si128()` of 16 bytes.
@@ -102,42 +160,52 @@ macro_rules! step {
     };
 }
 
-/// Ten double rounds in the amd64-xmm6 order of steps.
+/// One double round in the amd64-xmm6 order of steps.
+macro_rules! double_round {
+    ($z:ident, $add:ident, $xor:ident, $sl:ident, $sr:ident) => {{
+        step!($z, $add, $xor, $sl, $sr, 4, 12, 0, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 9, 1, 5, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 8, 0, 4, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 13, 5, 9, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 12, 4, 8, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 1, 9, 13, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 0, 8, 12, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 5, 13, 1, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 14, 6, 10, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 3, 11, 15, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 2, 10, 14, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 7, 15, 3, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 6, 14, 2, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 11, 3, 7, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 10, 2, 6, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 1, 3, 0, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 15, 7, 11, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 6, 4, 5, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 2, 0, 1, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 7, 5, 6, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 3, 1, 2, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 4, 6, 7, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 0, 2, 3, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 5, 7, 4, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 11, 9, 10, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 12, 14, 15, 7, 25);
+        step!($z, $add, $xor, $sl, $sr, 8, 10, 11, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 13, 15, 12, 9, 23);
+        step!($z, $add, $xor, $sl, $sr, 9, 11, 8, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 14, 12, 13, 13, 19);
+        step!($z, $add, $xor, $sl, $sr, 10, 8, 9, 18, 14);
+        step!($z, $add, $xor, $sl, $sr, 15, 13, 14, 18, 14);
+    }};
+}
+
+/// Ten double rounds, two to a pass of the loop: the 16 vectors and the
+/// temporaries outnumber the registers, and each pass ends with moves
+/// that put them back where it started.
 macro_rules! rounds {
     ($z:ident, $add:ident, $xor:ident, $sl:ident, $sr:ident) => {
-        for _ in 0..10 {
-            step!($z, $add, $xor, $sl, $sr, 4, 12, 0, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 9, 1, 5, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 8, 0, 4, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 13, 5, 9, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 12, 4, 8, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 1, 9, 13, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 0, 8, 12, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 5, 13, 1, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 14, 6, 10, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 3, 11, 15, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 2, 10, 14, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 7, 15, 3, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 6, 14, 2, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 11, 3, 7, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 10, 2, 6, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 1, 3, 0, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 15, 7, 11, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 6, 4, 5, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 2, 0, 1, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 7, 5, 6, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 3, 1, 2, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 4, 6, 7, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 0, 2, 3, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 5, 7, 4, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 11, 9, 10, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 12, 14, 15, 7, 25);
-            step!($z, $add, $xor, $sl, $sr, 8, 10, 11, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 13, 15, 12, 9, 23);
-            step!($z, $add, $xor, $sl, $sr, 9, 11, 8, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 14, 12, 13, 13, 19);
-            step!($z, $add, $xor, $sl, $sr, 10, 8, 9, 18, 14);
-            step!($z, $add, $xor, $sl, $sr, 15, 13, 14, 18, 14);
+        for _ in 0..5 {
+            double_round!($z, $add, $xor, $sl, $sr);
+            double_round!($z, $add, $xor, $sl, $sr);
         }
     };
 }
@@ -154,32 +222,32 @@ fn set_counter(j: &mut [u32; 16], c: u64) {
 
 /// The AVX2 kernel: `u8.h`, then the SSE2 kernel for the rest.
 #[target_feature(enable = "avx2")]
-fn encrypt_avx2(j: &mut [u32; 16], data: &mut [u8]) {
-    let (blocks, rest) = data.as_chunks_mut::<512>();
+fn encrypt_avx2<const COPY: bool>(j: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
+    let (blocks, rest) = c.as_chunks_mut::<512>();
+    let (mblocks, mrest) = split::<COPY, 512>(m);
     if !blocks.is_empty() {
-        u8_blocks(j, blocks);
+        u8_blocks::<COPY>(j, mblocks, blocks);
     }
-    encrypt_sse2(j, rest);
+    encrypt_sse2::<COPY>(j, mrest, rest);
 }
 
 /// The SSE2 kernel: `u4.h`, `u1.h` and `u0.h`.
 #[target_feature(enable = "sse2")]
-fn encrypt_sse2(j: &mut [u32; 16], data: &mut [u8]) {
-    let (blocks4, rest) = data.as_chunks_mut::<256>();
+fn encrypt_sse2<const COPY: bool>(j: &mut [u32; 16], m: &[u8], c: &mut [u8]) {
+    let (blocks4, rest) = c.as_chunks_mut::<256>();
+    let (m4, mrest) = split::<COPY, 256>(m);
     if !blocks4.is_empty() {
-        u4_blocks(j, blocks4);
+        u4_blocks::<COPY>(j, m4, blocks4);
     }
     let (blocks1, tail) = rest.as_chunks_mut::<64>();
-    for b in blocks1 {
-        for (d, k) in b.iter_mut().zip(block1(j)) {
-            *d ^= k;
-        }
+    let (m1, mtail) = split::<COPY, 64>(mrest);
+    for (i, b) in blocks1.iter_mut().enumerate() {
+        let mb: &[u8] = if COPY { &m1[i] } else { &[] };
+        xor_tail::<COPY>(mb, b, &block1(j));
         set_counter(j, counter(j).wrapping_add(1));
     }
     if !tail.is_empty() {
-        for (d, k) in tail.iter_mut().zip(block1(j)) {
-            *d ^= k;
-        }
+        xor_tail::<COPY>(mtail, tail, &block1(j));
     }
 }
 
@@ -241,14 +309,17 @@ fn block1(j: &[u32; 16]) -> [u8; 64] {
 }
 
 /// `u4.h`: four blocks at a time, word-sliced, then transposed back
-/// (`ONEQUAD_TRANSPOSE()`) and XOR-ed into `chunks`.
+/// (`ONEQUAD_TRANSPOSE()`) and XOR-ed into `chunks` (from `m`, when the
+/// kernel copies).
 #[target_feature(enable = "sse2")]
-fn u4_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
+fn u4_blocks<const COPY: bool>(j: &mut [u32; 16], m: &[[u8; 256]], chunks: &mut [[u8; 256]]) {
     let mut orig = [_mm_set1_epi32(0); 16];
     for (o, &w) in orig.iter_mut().zip(j.iter()) {
         *o = _mm_set1_epi32(w as i32);
     }
-    for chunk in chunks {
+    // The message chunks beside the output ones when the kernel copies.
+    let mut mchunks = m.iter();
+    for chunk in chunks.iter_mut() {
         let c = counter(j);
         let ctr: [u64; 4] = [0, 1, 2, 3].map(|i| c.wrapping_add(i));
         orig[8] = _mm_set_epi32(ctr[3] as i32, ctr[2] as i32, ctr[1] as i32, ctr[0] as i32);
@@ -269,6 +340,10 @@ fn u4_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
             _mm_srli_epi32
         );
 
+        let mp: &[[u8; 16]] = match mchunks.next() {
+            Some(mc) if COPY => mc.as_chunks::<16>().0,
+            _ => &[],
+        };
         let (p, _) = chunk.as_chunks_mut::<16>();
         for g in 0..4 {
             let a = _mm_add_epi32(z[4 * g], orig[4 * g]);
@@ -287,8 +362,7 @@ fn u4_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
             ];
             // Block `i`'s words 4g..4g+4 are bytes 64i + 16g.
             for (i, o) in out.into_iter().enumerate() {
-                let q = &mut p[4 * i + g];
-                store(q, _mm_xor_si128(load(q), o));
+                xor16::<COPY>(mp, p, 4 * i + g, o);
             }
         }
     }
@@ -296,12 +370,14 @@ fn u4_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 256]]) {
 
 /// `u8.h`: eight blocks at a time, transposed back with `ONEOCTO()`.
 #[target_feature(enable = "avx2")]
-fn u8_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 512]]) {
+fn u8_blocks<const COPY: bool>(j: &mut [u32; 16], m: &[[u8; 512]], chunks: &mut [[u8; 512]]) {
     let mut orig = [_mm256_set1_epi32(0); 16];
     for (o, &w) in orig.iter_mut().zip(j.iter()) {
         *o = _mm256_set1_epi32(w as i32);
     }
-    for chunk in chunks {
+    // The message chunks beside the output ones when the kernel copies.
+    let mut mchunks = m.iter();
+    for chunk in chunks.iter_mut() {
         let c = counter(j);
         let ctr: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| c.wrapping_add(i));
         let lo = ctr.map(|c| c as i32);
@@ -322,6 +398,10 @@ fn u8_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 512]]) {
             *w = _mm256_add_epi32(*w, o);
         }
 
+        let mp: &[[u8; 32]] = match mchunks.next() {
+            Some(mc) if COPY => mc.as_chunks::<32>().0,
+            _ => &[],
+        };
         let (p, _) = chunk.as_chunks_mut::<32>();
         // `ONEOCTO(0..7)` then `ONEOCTO(8..15)`: block `i`'s words
         // 8h..8h+8 are bytes 64i + 32h.
@@ -331,10 +411,8 @@ fn u8_blocks(j: &mut [u32; 16], chunks: &mut [[u8; 512]]) {
             for i in 0..4 {
                 let lo = _mm256_permute2x128_si256::<0x20>(q[i], r[i]);
                 let hi = _mm256_permute2x128_si256::<0x31>(q[i], r[i]);
-                let s = &mut p[2 * i + h];
-                store256(s, _mm256_xor_si256(load256(s), lo));
-                let s = &mut p[2 * (i + 4) + h];
-                store256(s, _mm256_xor_si256(load256(s), hi));
+                xor32::<COPY>(mp, p, 2 * i + h, lo);
+                xor32::<COPY>(mp, p, 2 * (i + 4) + h, hi);
             }
         }
     }

@@ -399,14 +399,32 @@ mod tests {
             let sha = |b: &[u8]| bin2hex(&Sha256::digest(b));
             let c = crate::sodium::boxes::secretbox_easy(&m, &n, &k);
             assert_eq!(sha(&c), secretbox.as_bytes(), "secretbox, {len} bytes");
+            let opened = crate::sodium::boxes::secretbox_open_easy(&c, &n, &k);
+            assert_eq!(
+                opened.as_deref(),
+                Some(&m[..]),
+                "secretbox open, {len} bytes"
+            );
             let c = crate::sodium::aead::xchacha20poly1305_ietf_encrypt(&m, b"ad", &n, &k);
             assert_eq!(
                 sha(&c),
                 xchacha.as_bytes(),
                 "XChaCha20-Poly1305, {len} bytes"
             );
+            let opened = crate::sodium::aead::xchacha20poly1305_ietf_decrypt(&c, b"ad", &n, &k);
+            assert_eq!(
+                opened.as_deref(),
+                Some(&m[..]),
+                "XChaCha20-Poly1305 open, {len} bytes"
+            );
             let c = crate::sodium::aead::chacha20poly1305_encrypt(&m, b"ad", &n8, &k);
             assert_eq!(sha(&c), chacha.as_bytes(), "ChaCha20-Poly1305, {len} bytes");
+            let opened = crate::sodium::aead::chacha20poly1305_decrypt(&c, b"ad", &n8, &k);
+            assert_eq!(
+                opened.as_deref(),
+                Some(&m[..]),
+                "ChaCha20-Poly1305 open, {len} bytes"
+            );
         }
     }
 }

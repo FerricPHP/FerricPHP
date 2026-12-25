@@ -94,6 +94,17 @@ impl Ctx {
         self.xor_portable(data);
     }
 
+    /// `chacha20_encrypt_bytes()` from `m` into `c`, as long as `m`, as C
+    /// calls it with separate buffers.
+    fn xor_into(&mut self, m: &[u8], c: &mut [u8]) {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if dolbeau::xor_bytes(&mut self.input, m, c) {
+            return;
+        }
+        c.copy_from_slice(m);
+        self.xor_portable(c);
+    }
+
     /// `chacha20_encrypt_bytes()` of the reference code.
     fn xor_portable(&mut self, data: &mut [u8]) {
         for chunk in data.chunks_mut(64) {
@@ -127,6 +138,16 @@ pub fn xor_ic(data: &mut [u8], n: &[u8; 8], ic: u64, k: &[u8; 32]) {
     ctx.xor(data);
 }
 
+/// `crypto_stream_chacha20_xor_ic()` from `m` into `c`, as long as `m`.
+pub fn xor_ic_into(m: &[u8], c: &mut [u8], n: &[u8; 8], ic: u64, k: &[u8; 32]) {
+    if m.is_empty() {
+        return;
+    }
+    let mut ctx = Ctx::new(k);
+    ctx.ivsetup(*n, ic);
+    ctx.xor_into(m, c);
+}
+
 /// `crypto_stream_chacha20()`: the keystream into `out`.
 pub fn stream(out: &mut [u8], n: &[u8; 8], k: &[u8; 32]) {
     out.fill(0);
@@ -141,6 +162,17 @@ pub fn ietf_xor_ic(data: &mut [u8], n: &[u8; 12], ic: u32, k: &[u8; 32]) {
     let mut ctx = Ctx::new(k);
     ctx.ietf_ivsetup(n, ic);
     ctx.xor(data);
+}
+
+/// `crypto_stream_chacha20_ietf_ext_xor_ic()` from `m` into `c`, as long
+/// as `m`.
+pub fn ietf_xor_ic_into(m: &[u8], c: &mut [u8], n: &[u8; 12], ic: u32, k: &[u8; 32]) {
+    if m.is_empty() {
+        return;
+    }
+    let mut ctx = Ctx::new(k);
+    ctx.ietf_ivsetup(n, ic);
+    ctx.xor_into(m, c);
 }
 
 /// `crypto_stream_chacha20_ietf_ext()`: the keystream into `out`.
@@ -179,6 +211,12 @@ pub fn xchacha_subkey(n: &[u8; 24], k: &[u8; 32]) -> ([u8; 32], [u8; 8]) {
 pub fn xchacha20_xor_ic(data: &mut [u8], n: &[u8; 24], ic: u64, k: &[u8; 32]) {
     let (k2, n2) = xchacha_subkey(n, k);
     xor_ic(data, &n2, ic, &k2);
+}
+
+/// `crypto_stream_xchacha20_xor_ic()` from `m` into `c`, as long as `m`.
+pub fn xchacha20_xor_ic_into(m: &[u8], c: &mut [u8], n: &[u8; 24], ic: u64, k: &[u8; 32]) {
+    let (k2, n2) = xchacha_subkey(n, k);
+    xor_ic_into(m, c, &n2, ic, &k2);
 }
 
 /// `crypto_stream_xchacha20()`: the keystream into `out`.
@@ -310,7 +348,9 @@ mod tests {
                 let mut ctx = Ctx::new(&rng.bytes());
                 ctx.ivsetup(rng.bytes(), ic);
                 let mut portable = Ctx { input: ctx.input };
+                let mut copying = ctx.input;
                 let mut data = rng.vec(len);
+                let msg = data.clone();
                 let mut want = data.clone();
                 portable.xor_portable(&mut want);
                 if !dolbeau::encrypt_with(kernel, &mut ctx.input, &mut data) {
@@ -318,6 +358,14 @@ mod tests {
                     break;
                 }
                 assert_eq!(data, want, "{kernel:?}, {len} bytes, counter {ic:#x}");
+                // From a separate message, over output that is not zero.
+                let mut out = vec![0xa5; len];
+                assert!(dolbeau::xor_with(kernel, &mut copying, &msg, &mut out));
+                assert_eq!(
+                    out, want,
+                    "{kernel:?} copying, {len} bytes, counter {ic:#x}"
+                );
+                assert_eq!(copying, ctx.input, "{kernel:?} copying, {len} bytes");
                 if len % 64 == 0 {
                     assert_eq!(ctx.input, portable.input, "{kernel:?}, {len} bytes");
                 }
@@ -338,6 +386,12 @@ mod tests {
             let n8: [u8; 8] = rng.bytes();
             let mut got = data.clone();
             xor_ic(&mut got, &n8, ic, &k);
+            let mut copied = vec![0x5a; len];
+            xor_ic_into(&data, &mut copied, &n8, ic, &k);
+            assert_eq!(
+                copied, got,
+                "original copying, {len} bytes, counter {ic:#x}"
+            );
             let mut want = data.clone();
             let mut ctx = Ctx::new(&k);
             ctx.ivsetup(n8, ic);
@@ -348,6 +402,9 @@ mod tests {
             let ic32 = ic as u32;
             let mut got = data.clone();
             ietf_xor_ic(&mut got, &n12, ic32, &k);
+            let mut copied = vec![0x5a; len];
+            ietf_xor_ic_into(&data, &mut copied, &n12, ic32, &k);
+            assert_eq!(copied, got, "IETF copying, {len} bytes, counter {ic32:#x}");
             let mut want = data.clone();
             let mut ctx = Ctx::new(&k);
             ctx.ietf_ivsetup(&n12, ic32);
@@ -357,6 +414,9 @@ mod tests {
             let n24: [u8; 24] = rng.bytes();
             let mut got = data.clone();
             xchacha20_xor_ic(&mut got, &n24, ic, &k);
+            let mut copied = vec![0x5a; len];
+            xchacha20_xor_ic_into(&data, &mut copied, &n24, ic, &k);
+            assert_eq!(copied, got, "X copying, {len} bytes, counter {ic:#x}");
             let (k2, n2) = xchacha_subkey(&n24, &k);
             let mut want = data.clone();
             let mut ctx = Ctx::new(&k2);
@@ -378,24 +438,27 @@ mod tests {
         std::hint::black_box(&c);
     }
 
-    /// `xsalsa20_xor_ic` alone over 16 MiB, the stream half of
+    /// `xsalsa20_xor_ic_into` over 16 MiB, from the message into a new buffer as
+    /// `sodium_crypto_stream_xor()` does: the stream half of
     /// `workload_secretbox_16mib`.
     #[test]
     #[ignore = "fixed workload for perf stat"]
     fn workload_xsalsa20_16mib() {
-        let mut m = vec![0x5a_u8; 16 << 20];
-        crate::sodium::salsa20::xsalsa20_xor_ic(&mut m, &[7; 24], 0, &[9; 32]);
-        std::hint::black_box(&m);
+        let m = vec![0x5a_u8; 16 << 20];
+        let mut c = vec![0u8; m.len()];
+        crate::sodium::salsa20::xsalsa20_xor_ic_into(&m, &mut c, &[7; 24], 0, &[9; 32]);
+        std::hint::black_box(&c);
     }
 
-    /// `xchacha20_xor_ic` alone over 16 MiB, the stream half of
-    /// `workload_xchacha20poly1305_16mib`.
+    /// `xchacha20_xor_ic_into` over 16 MiB, as `workload_xsalsa20_16mib`: the
+    /// stream half of `workload_xchacha20poly1305_16mib`.
     #[test]
     #[ignore = "fixed workload for perf stat"]
     fn workload_xchacha20_16mib() {
-        let mut m = vec![0x5a_u8; 16 << 20];
-        xchacha20_xor_ic(&mut m, &[7; 24], 0, &[9; 32]);
-        std::hint::black_box(&m);
+        let m = vec![0x5a_u8; 16 << 20];
+        let mut c = vec![0u8; m.len()];
+        xchacha20_xor_ic_into(&m, &mut c, &[7; 24], 0, &[9; 32]);
+        std::hint::black_box(&c);
     }
 
     /// Poly1305 alone over 16 MiB, the MAC half of both AEAD workloads.
@@ -404,6 +467,44 @@ mod tests {
     fn workload_poly1305_16mib() {
         let m = vec![0x5a_u8; 16 << 20];
         std::hint::black_box(crate::sodium::poly1305::onetimeauth(&m, &[9; 32]));
+    }
+
+    /// `crypto_box_easy()` over 16 MiB (X25519 and `HSalsa20`, then the
+    /// secretbox of `workload_secretbox_16mib`), with fixed keys: the
+    /// secret key of `sodium_crypto_box_seed_keypair(str_repeat("\1", 32))`
+    /// and the public key of the seed `str_repeat("\2", 32)`.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_box_16mib() {
+        let (sk, pk) = box_keys();
+        let m = vec![0x5a_u8; 16 << 20];
+        let c = crate::sodium::boxes::box_easy(&m, &[3; 24], &pk, &sk);
+        assert_eq!(c.map(|c| c.len()), Some(m.len() + 16));
+    }
+
+    /// The keys of `workload_box_16mib`.
+    fn box_keys() -> ([u8; 32], [u8; 32]) {
+        let key = |h: &str| -> [u8; 32] {
+            core::array::from_fn(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap_or(0))
+        };
+        (
+            key("5ce86efb75fa4e2c410f46e16de9f6acae1a1703528651b69bc176c088bef3ee"),
+            key("60346e7c911a5f6ba154129174cafe75b294ac3bbd5549632f48cec6266f8410"),
+        )
+    }
+
+    #[test]
+    fn box_matches_libsodium() {
+        // `sodium_crypto_box(str_repeat("Z", 1000), str_repeat("\3", 24),
+        // $kp)` with the keys of `workload_box_16mib`, from /usr/bin/php8.5.
+        use sha2::{Digest, Sha256};
+        let (sk, pk) = box_keys();
+        let c = crate::sodium::boxes::box_easy(&[b'Z'; 1000], &[3; 24], &pk, &sk);
+        let c = c.map(|c| bin2hex(&Sha256::digest(&c)));
+        assert_eq!(
+            c.as_deref(),
+            Some(&b"fb0cc7cf16c6ed5687a4fe4b304845bfcd41b3cb877585cd0075195c0fcb5896"[..])
+        );
     }
 
     /// XChaCha20-Poly1305 (IETF) over 16 MiB; see `workload_secretbox_16mib`.

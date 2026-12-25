@@ -54,11 +54,11 @@ fn polykey_ietf(npub: &[u8; 12], k: &[u8; 32]) -> [u8; 32] {
 
 /// `crypto_aead_chacha20poly1305_encrypt()`: ciphertext ‖ tag.
 pub fn chacha20poly1305_encrypt(m: &[u8], ad: &[u8], npub: &[u8; 8], k: &[u8; 32]) -> Vec<u8> {
-    let mut c = m.to_vec();
-    chacha20::xor_ic(&mut c, npub, 1, k);
-    let tag = tag_orig(&polykey_orig(*npub, k), ad, &c);
-    c.extend_from_slice(&tag);
-    c
+    let mut out = vec![0u8; m.len() + ABYTES];
+    let (c, tag) = out.split_at_mut(m.len());
+    chacha20::xor_ic_into(m, c, npub, 1, k);
+    tag.copy_from_slice(&tag_orig(&polykey_orig(*npub, k), ad, c));
+    out
 }
 
 /// `crypto_aead_chacha20poly1305_decrypt()`.
@@ -74,8 +74,8 @@ pub fn chacha20poly1305_decrypt(
     if utils::verify(&computed, mac) != 0 {
         return None;
     }
-    let mut m = ct.to_vec();
-    chacha20::xor_ic(&mut m, npub, 1, k);
+    let mut m = vec![0u8; ct.len()];
+    chacha20::xor_ic_into(ct, &mut m, npub, 1, k);
     Some(m)
 }
 
@@ -86,11 +86,11 @@ pub fn chacha20poly1305_ietf_encrypt(
     npub: &[u8; 12],
     k: &[u8; 32],
 ) -> Vec<u8> {
-    let mut c = m.to_vec();
-    chacha20::ietf_xor_ic(&mut c, npub, 1, k);
-    let tag = tag_ietf(&polykey_ietf(npub, k), ad, &c);
-    c.extend_from_slice(&tag);
-    c
+    let mut out = vec![0u8; m.len() + ABYTES];
+    let (c, tag) = out.split_at_mut(m.len());
+    chacha20::ietf_xor_ic_into(m, c, npub, 1, k);
+    tag.copy_from_slice(&tag_ietf(&polykey_ietf(npub, k), ad, c));
+    out
 }
 
 /// `crypto_aead_chacha20poly1305_ietf_decrypt()`.
@@ -106,8 +106,8 @@ pub fn chacha20poly1305_ietf_decrypt(
     if utils::verify(&computed, mac) != 0 {
         return None;
     }
-    let mut m = ct.to_vec();
-    chacha20::ietf_xor_ic(&mut m, npub, 1, k);
+    let mut m = vec![0u8; ct.len()];
+    chacha20::ietf_xor_ic_into(ct, &mut m, npub, 1, k);
     Some(m)
 }
 
