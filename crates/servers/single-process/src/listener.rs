@@ -157,6 +157,30 @@ pub struct Plan {
     pub grace: Duration,
 }
 
+/// Binds the listeners [`serve`] takes: one per network runtime, sharing
+/// the port with `SO_REUSEPORT` when there are several. Done before
+/// anything else starts, so a server started as root can give root up
+/// (`crate::user`) once its port is bound.
+///
+/// # Errors
+/// The address and the bind or listen error.
+pub fn bind_all(plan: &Plan) -> Result<Vec<std::net::TcpListener>, String> {
+    let (runtimes, _) = layout(plan.threads, plan.net.reuse_port);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        (0..runtimes)
+            .map(|_| {
+                bind(plan.addr, runtimes > 1, plan.net.backlog)
+                    .and_then(TcpListener::into_std)
+                    .map_err(|e| format!("{}: {e}", plan.addr))
+            })
+            .collect()
+    })
+}
+
 /// Accepts connections until `stop`, bounded by `limit`, then waits up to
 /// `grace` for them to end.
 async fn accept_loop(
@@ -214,7 +238,7 @@ async fn accept_loop(
 fn network_thread(
     plan: &Plan,
     runtime_threads: usize,
-    reuse_port: bool,
+    listener: std::net::TcpListener,
     on_conn: OnConn,
     stop: watch::Receiver<bool>,
     ready: &mpsc::UnboundedSender<Result<(), String>>,
@@ -239,7 +263,7 @@ fn network_thread(
         }
     };
     rt.block_on(async {
-        let listener = match bind(plan.addr, reuse_port, plan.net.backlog) {
+        let listener = match TcpListener::from_std(listener) {
             Ok(l) => l,
             Err(e) => {
                 let _ = ready.send(Err(format!("{}: {e}", plan.addr)));
@@ -254,9 +278,15 @@ fn network_thread(
     rt.shutdown_timeout(Duration::from_secs(2));
 }
 
-/// Starts the network threads and serves until SIGINT or SIGTERM; prints
-/// `banner` once every listener is bound. Returns the exit status.
-pub fn serve(plan: &Plan, on_conn: &OnConn, banner: &str) -> i32 {
+/// Starts the network threads on `listeners` (from [`bind_all`], one per
+/// runtime) and serves until SIGINT or SIGTERM; prints `banner` once every
+/// network thread runs. Returns the exit status.
+pub fn serve(
+    plan: &Plan,
+    on_conn: &OnConn,
+    banner: &str,
+    listeners: Vec<std::net::TcpListener>,
+) -> i32 {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -280,7 +310,14 @@ pub fn serve(plan: &Plan, on_conn: &OnConn, banner: &str) -> i32 {
         let (stop_tx, stop_rx) = watch::channel(false);
         let (ready_tx, mut ready_rx) = mpsc::unbounded_channel::<Result<(), String>>();
         let (ended_tx, mut ended_rx) = mpsc::unbounded_channel::<()>();
-        for i in 0..runtimes {
+        if listeners.len() != runtimes {
+            eprintln!(
+                "php-server: {} listeners for {runtimes} network runtimes",
+                listeners.len()
+            );
+            return 1;
+        }
+        for (i, listener) in listeners.into_iter().enumerate() {
             let (plan, on_conn, stop, limit) = (
                 plan.clone(),
                 on_conn.clone(),
@@ -294,7 +331,7 @@ pub fn serve(plan: &Plan, on_conn: &OnConn, banner: &str) -> i32 {
                     network_thread(
                         &plan,
                         runtime_threads,
-                        runtimes > 1,
+                        listener,
                         on_conn,
                         stop,
                         &ready,

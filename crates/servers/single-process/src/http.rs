@@ -73,9 +73,34 @@ struct State {
     body_budget: Arc<BodyBudget>,
 }
 
-/// Starts the PHP threads, then serves on `cfg.network_threads` network
-/// threads (a listener each, with `SO_REUSEPORT`) until interrupted.
+/// Binds the listeners, gives up root ([`crate::user`]), starts the PHP
+/// threads, then serves on `cfg.network_threads` network threads (a
+/// listener each, with `SO_REUSEPORT`) until interrupted.
+#[allow(clippy::too_many_lines)]
 pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
+    // Whom PHP runs as, settled first: root with no one to become is
+    // refused before anything is written or bound.
+    // SAFETY: `geteuid` has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let (sudo_user, sudo_group) = (
+        std::env::var("SUDO_UID").ok(),
+        std::env::var("SUDO_GID").ok(),
+    );
+    let run_as = match crate::user::plan(
+        cfg.user.as_deref(),
+        cfg.allow_root,
+        euid,
+        (sudo_user.as_deref(), sudo_group.as_deref()),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("php-server: {e}");
+            return 1;
+        }
+    };
+    if euid != 0 && cfg.user.is_some() {
+        eprintln!("php-server: --user is ignored when not started as root");
+    }
     // With `--secure`, generate self-signed cert/key via `openssl` if absent.
     if cfg.secure {
         if let Err(e) = tls::ensure_self_signed(&cfg.tls) {
@@ -98,6 +123,27 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
         .flatten()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
+    let plan = listener::Plan {
+        addr: cfg.listen,
+        threads: cfg.network_threads,
+        net: cfg.net.clone(),
+        grace: Duration::from_secs(cfg.grace),
+    };
+    // The port (443 needs root) is bound and the key read: root goes now,
+    // before any PHP thread starts.
+    let listeners = match listener::bind_all(&plan) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("php-server: {e}");
+            return 1;
+        }
+    };
+    if let Some(r) = &run_as {
+        if let Err(e) = crate::user::switch(r) {
+            eprintln!("php-server: cannot run as {}: {e}", r.describe());
+            return 1;
+        }
+    }
     let worker = cfg.worker.as_ref().map(|script| WorkerConfig {
         script_name: cfg.worker_name().unwrap_or_default(),
         script: script.clone(),
@@ -118,14 +164,8 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
             return 1;
         }
     };
-    let plan = listener::Plan {
-        addr: cfg.listen,
-        threads: cfg.network_threads,
-        net: cfg.net.clone(),
-        grace: Duration::from_secs(cfg.grace),
-    };
     let banner = format!(
-        "php-server: listening on {}://{} (document root {}, {} PHP threads{}{}, {} network threads{}{})",
+        "php-server: listening on {}://{} (document root {}, {} PHP threads{}{}{}, {} network threads{}{})",
         if acceptor.is_some() { "https" } else { "http" },
         cfg.listen,
         cfg.document_root.to_string_lossy(),
@@ -138,6 +178,9 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
             ", router {}",
             r.to_string_lossy()
         )),
+        run_as
+            .as_ref()
+            .map_or_else(String::new, |r| format!(", as {}", r.describe())),
         cfg.network_threads,
         if cfg.net.reuse_port && cfg.network_threads > 1 {
             ", SO_REUSEPORT"
@@ -164,7 +207,7 @@ pub fn run(mut cfg: Config, extensions: ExtensionFactory) -> i32 {
         pool,
     });
     let on_conn: OnConn = Arc::new(move |conn| spawn_conn(&state, conn));
-    listener::serve(&plan, &on_conn, &banner)
+    listener::serve(&plan, &on_conn, &banner, listeners)
 }
 
 /// HTTP/2 client connection preface (RFC 9113 §3.4).

@@ -21,6 +21,11 @@ usage: php-server [options]
                             (auto-generates self-signed certs via openssl if
                             missing)
   -t, --docroot DIR         document root (default: the current directory)
+  -u, --user USER[:GROUP]   started as root: the user (and group) PHP runs as,
+                            after the port is bound and the TLS files read
+                            (default under sudo: the user who ran sudo;
+                            otherwise root is refused)
+      --allow-root          let PHP run as root
   -d NAME=VALUE             an INI setting (repeatable)
       --index-page F        script for paths that are no file (default index.php;
                             'none' answers 404 instead)
@@ -158,6 +163,10 @@ pub struct Config {
     pub static_expires: Vec<statics::ExtRule<Option<statics::Expiry>>>,
     /// `-d` settings, after the SAPI's defaults.
     pub ini: Vec<(String, String)>,
+    /// `--user`: whom PHP runs as when the server starts as root.
+    pub user: Option<String>,
+    /// `--allow-root`: PHP may run as root.
+    pub allow_root: bool,
 }
 
 /// The command line's outcome.
@@ -217,6 +226,8 @@ impl Default for Config {
             static_cache_control: Vec::new(),
             static_expires: Vec::new(),
             ini: Vec::new(),
+            user: None,
+            allow_root: false,
         }
     }
 }
@@ -256,6 +267,8 @@ impl Config {
                 }
                 "--secure" => cfg.secure = true,
                 "-t" | "--docroot" => cfg.document_root = PathBuf::from(value(&arg)?),
+                "-u" | "--user" => cfg.user = Some(value(&arg)?),
+                "--allow-root" => cfg.allow_root = true,
                 "-d" => {
                     let v = value(&arg)?;
                     let (k, val) = v.split_once('=').unwrap_or((v.as_str(), "1"));

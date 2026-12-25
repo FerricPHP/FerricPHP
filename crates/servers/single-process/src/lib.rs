@@ -67,6 +67,7 @@ pub mod sendfile;
 pub mod statics;
 pub mod tls;
 pub mod tuning;
+pub mod user;
 
 pub use php_cli_server::ExtensionFactory;
 
