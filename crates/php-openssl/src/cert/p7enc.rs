@@ -70,7 +70,7 @@ fn oid(nid: i32) -> &'static [u8] {
 }
 
 /// A SET OF as `i2d` writes it: the encodings sorted.
-fn set_of(w: &mut Writer, items: &[Vec<u8>]) {
+pub(super) fn set_of(w: &mut Writer, items: &[Vec<u8>]) {
     let mut v: Vec<&Vec<u8>> = items.iter().collect();
     v.sort();
     w.cons(tag::SET, |w| {
@@ -80,11 +80,23 @@ fn set_of(w: &mut Writer, items: &[Vec<u8>]) {
     });
 }
 
-/// `EVP_CIPHER_get_type`: the NID whose OID the algorithm carries.
-fn cipher_type(c: Cipher) -> i32 {
+/// `EVP_CIPHER_get_type`: the NID whose OID the algorithm carries, the
+/// variants of RC2, RC4 and the CFB modes sharing one (triple DES's CFB
+/// taking single DES's, as in C); `NID_undef` for a cipher without an
+/// OID.
+pub(super) fn cipher_type(c: Cipher) -> i32 {
     match c.nid() {
-        NID_RC2_40_CBC | NID_RC2_64_CBC => NID_RC2_CBC,
-        n => n,
+        NID_RC2_CBC | NID_RC2_40_CBC | NID_RC2_64_CBC => NID_RC2_CBC,
+        // rc4, rc4-40.
+        5 | 97 => 5,
+        // aes-128-cfb, -cfb1, -cfb8, and the same for 192 and 256 bits.
+        421 | 650 | 653 => 421,
+        425 | 651 | 654 => 425,
+        429 | 652 | 655 => 429,
+        // des-cfb, -cfb1, -cfb8; des-ede3-cfb, -cfb1, -cfb8.
+        30 | 656 | 657 | 61 | 658 | 659 => 30,
+        n if n != 0 && crate::obj::nid2der(n).is_some_and(|d| !d.is_empty()) => n,
+        _ => 0,
     }
 }
 
@@ -186,7 +198,7 @@ impl Init {
 /// What the cipher BIO writes on as the content streams through it: each
 /// `EVP_CipherUpdate` of a write gives its whole blocks, and the flush
 /// gives the last, padded one.
-fn stream_pieces(encrypted: &[u8], content_len: usize, bs: usize) -> Vec<&[u8]> {
+pub(super) fn stream_pieces(encrypted: &[u8], content_len: usize, bs: usize) -> Vec<&[u8]> {
     let mut v = Vec::new();
     let (mut fed, mut done) = (0, 0);
     let bs = bs.max(1);
@@ -224,7 +236,7 @@ pub fn encrypt(
     content: Option<&[u8]>,
 ) -> Option<Enveloped> {
     // PKCS7_set_cipher.
-    if crate::obj::nid2der(cipher_type(cipher)).is_none() {
+    if cipher_type(cipher) == 0 {
         err::raise(LIB_PKCS7, reason::CIPHER_HAS_NO_OBJECT_IDENTIFIER);
         err::raise(LIB_PKCS7, reason::ERROR_SETTING_CIPHER);
         return None;
@@ -400,10 +412,10 @@ pub struct Received {
 
 /// An `X509_ALGOR` as read: its OID contents, its parameter's TLV and its
 /// `i2d` encoding.
-type Algor = (Vec<u8>, Option<Vec<u8>>, Vec<u8>);
+pub(super) type Algor = (Vec<u8>, Option<Vec<u8>>, Vec<u8>);
 
 /// An `X509_ALGOR`.
-fn algor(r: &mut Reader<'_>) -> Option<Algor> {
+pub(super) fn algor(r: &mut Reader<'_>) -> Option<Algor> {
     let mut a = r.sequence().ok()?;
     let o = a.oid().ok()?;
     if !object_ok(o) {
@@ -413,7 +425,12 @@ fn algor(r: &mut Reader<'_>) -> Option<Algor> {
         None
     } else {
         let t = a.any().ok()?;
-        let (used, enc) = spki::any(t.raw)?;
+        // The template decoder raises d2i's errors, which libcrypto raises
+        // again once this gives up.
+        let mark = err::set_mark();
+        let any = spki::any(t.raw);
+        err::pop_to_mark(mark);
+        let (used, enc) = any?;
         if used != t.raw.len() {
             return None;
         }
@@ -683,6 +700,34 @@ mod tests {
         assert_eq!(sizes(0, 16), [16]);
         assert_eq!(sizes(4096, 16), [4096, 16]);
         assert_eq!(sizes(4100, 16), [4096, 16]);
+    }
+
+    #[test]
+    fn cipher_types_as_evp_cipher_get_type() {
+        for (name, ty) in [
+            ("aes-128-cfb8", "AES-128-CFB"),
+            ("aes-192-cfb1", "AES-192-CFB"),
+            ("aes-256-cfb8", "AES-256-CFB"),
+            ("des-ede3-cfb8", "DES-CFB"),
+            ("des-cfb1", "DES-CFB"),
+            ("rc4-40", "RC4"),
+            ("aes-128-gcm", "id-aes128-GCM"),
+        ] {
+            let c = Cipher::by_name_quiet(name.as_bytes()).unwrap_or_else(|| panic!("{name}"));
+            let nid = crate::obj::sn2nid(ty);
+            assert!(nid != 0, "{ty}");
+            assert_eq!(cipher_type(c), nid, "{name}");
+        }
+        for name in [
+            "aes-128-ctr",
+            "chacha20-poly1305",
+            "aes-128-ocb",
+            "des-ede3",
+            "null",
+        ] {
+            let c = Cipher::by_name_quiet(name.as_bytes()).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(cipher_type(c), 0, "{name}");
+        }
     }
 
     #[test]

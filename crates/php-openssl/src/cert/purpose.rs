@@ -149,6 +149,16 @@ fn ext_d2i<T>(
     }
 }
 
+/// `X509_get0_subject_key_id(x)` of a certificate whose extensions
+/// `ossl_x509v3_cache_extensions` takes as valid: the key identifier, if
+/// any. `Err` for an invalid certificate, whose cache raises an error.
+pub(super) fn subject_key_id(x: &Cert) -> Result<Option<Vec<u8>>, super::Duplicate> {
+    if compute(x).ex & EXFLAG_INVALID != 0 {
+        return Err(super::Duplicate);
+    }
+    ext_d2i(x, ext::NID_SUBJECT_KEY_IDENTIFIER, ext::octet_string)
+}
+
 fn compute(x: &Cert) -> Flags {
     let mut f = Flags {
         pathlen: -1,

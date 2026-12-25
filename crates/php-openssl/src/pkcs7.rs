@@ -77,34 +77,6 @@ impl OpenSsl {
         true
     }
 
-    /// Builds the recipient stack of `openssl_{pkcs7,cms}_encrypt`.
-    pub(crate) fn recipient_stack(
-        &mut self,
-        recipients: &Recipients<'_>,
-    ) -> PhpResult<Option<X509Stack>> {
-        let Some(sk) = X509Stack::new() else {
-            return Ok(None);
-        };
-        let (list, is_array): (&[CertArg<'_>], bool) = match recipients {
-            Recipients::Many(v) => (v, true),
-            Recipients::One(c) => (std::slice::from_ref(c), false),
-        };
-        for c in list {
-            let Some(cert) = self.cert_from_arg_ex(*c, 3, is_array, None)? else {
-                return Ok(None);
-            };
-            let Some(owned) = cert.into_ffi() else {
-                self.store_errors();
-                return Ok(None);
-            };
-            if !sk.push(owned) {
-                self.store_errors();
-                return Ok(None);
-            }
-        }
-        Ok(Some(sk))
-    }
-
     /// Writes signer certificates (PEM) to `path`; `Some(false)` when a
     /// write failed, `None` when the file could not be opened.
     pub(crate) fn write_signers(
@@ -430,7 +402,7 @@ impl OpenSsl {
 
     /// The recipients of `openssl_{pkcs7,cms}_encrypt`, as
     /// [`Self::recipient_stack`] reads them.
-    fn recipient_certs<'c>(
+    pub(crate) fn recipient_certs<'c>(
         &mut self,
         recipients: &Recipients<'c>,
     ) -> PhpResult<Option<Vec<crate::args::CertRef<'c>>>> {
@@ -763,7 +735,7 @@ struct VerifyFiles<'a> {
 }
 
 /// The `$headers` lines `write_headers` writes.
-fn header_bytes(headers: &[Header]) -> Vec<u8> {
+pub(crate) fn header_bytes(headers: &[Header]) -> Vec<u8> {
     let mut out = Vec::new();
     for h in headers {
         if let Some(n) = &h.name {
@@ -848,7 +820,7 @@ pub(crate) fn cert_as_key(c: CertArg<'_>) -> KeyArg<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::error::Diagnostic;
 
@@ -883,7 +855,7 @@ mod tests {
     );
 
     /// The output with each boundary's random part masked.
-    fn masked(mut out: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn masked(mut out: Vec<u8>) -> Vec<u8> {
         let key = b"boundary=\"----";
         if let Some(i) = out.windows(key.len()).position(|w| w == key) {
             let start = i + key.len();
@@ -1280,7 +1252,7 @@ mod tests {
     /// Zeroes the contents of each primitive OCTET STRING (keys, IVs and
     /// encrypted content) of the BER encoding from `i` to `end` (or to
     /// its end-of-contents); returns where it stopped.
-    fn mask_octets(d: &mut [u8], mut i: usize, end: usize) -> usize {
+    pub(crate) fn mask_octets(d: &mut [u8], mut i: usize, end: usize) -> usize {
         while i < end && i + 1 < d.len() {
             if end == usize::MAX && d[i] == 0 && d[i + 1] == 0 {
                 return i + 2;
@@ -1318,7 +1290,7 @@ mod tests {
     }
 
     /// The base64 body of an S/MIME message, from its start.
-    fn smime_body(out: &[u8]) -> Option<(usize, Vec<u8>)> {
+    pub(crate) fn smime_body(out: &[u8]) -> Option<(usize, Vec<u8>)> {
         for key in [&b"base64\r\n\r\n"[..], b"base64\n\n"] {
             if let Some(i) = out.windows(key.len()).position(|w| w == key) {
                 let start = i + key.len();
@@ -1597,11 +1569,14 @@ mod tests {
                 d[i] = last;
             }));
         }
-        // The IV as a UTF8String.
-        messages.push(rewrapped(&des3, |d| {
-            let i = at(d, &tdes_oid) + 8;
-            d[i] = 0x0c;
-        }));
+        // The IV as a UTF8String, a NULL (which d2i refuses) and a
+        // SEQUENCE.
+        for t in [0x0c, 0x05, 0x30] {
+            messages.push(rewrapped(&des3, |d| {
+                let i = at(d, &tdes_oid) + 8;
+                d[i] = t;
+            }));
+        }
         // The last encrypted octet changed: the padding fails.
         messages.push(rewrapped(&aes, |d| {
             if let Some(b) = d.last_mut() {

@@ -31,6 +31,8 @@ pub mod flags {
     pub const PARTIAL: u32 = 0x4000;
     pub const REUSE_DIGEST: u32 = 0x8000;
     pub const NO_DUAL_CONTENT: u32 = 0x10000;
+    /// `CMS_USE_KEYID`, the same bit in the CMS flags.
+    pub const USE_KEYID: u32 = 0x10000;
     pub const ASCIICRLF: u32 = 0x80000;
 }
 

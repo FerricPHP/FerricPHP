@@ -201,6 +201,31 @@ pub fn read_cms(data: &[u8]) -> Option<Signed> {
     read_flavour(Flavour::Cms, data)
 }
 
+/// `PEM_read_bio_CMS` of `data` up to its `d2i`: the contents of the
+/// first block `check_pem` takes for CMS. `None`, raising nothing, leaves
+/// `data` to libcrypto: no such block, an encrypted one, or a block before
+/// it libcrypto stops at.
+#[must_use]
+pub fn cms_pem_block(data: &[u8]) -> Option<Vec<u8>> {
+    let mark = err::set_mark();
+    let r = cms_pem_block_inner(data);
+    if r.is_none() {
+        err::pop_to_mark(mark);
+    }
+    r
+}
+
+fn cms_pem_block_inner(data: &[u8]) -> Option<Vec<u8>> {
+    let mut lines = pem::Lines::new(data);
+    let block = loop {
+        let b = pem::read_block(&mut lines)?;
+        if block_name(Flavour::Cms, &b.name) {
+            break b;
+        }
+    };
+    matches!(pem::cipher_info(&block.header), Ok(None)).then_some(block.data)
+}
+
 /// `PEM_read_bio_X509`, and `PEM_ASN1_read_bio` with `d2i_X509` and
 /// `PEM_STRING_X509`: the first "CERTIFICATE" block of `data` (or one
 /// with the old name "X509 CERTIFICATE", which `check_pem` also takes),

@@ -11,6 +11,7 @@
 //! `BN_bn2hex` and `i2s_ASN1_INTEGER` print them, the extension printers
 //! ([`ext`]) and the purpose checks ([`purpose`]).
 
+pub mod cmsenv;
 pub mod ext;
 pub mod mbstr;
 pub mod newcert;

@@ -412,6 +412,29 @@ impl Cipher {
             Cipher::Provided(p) => p.nid,
         }
     }
+
+    /// What implements the cipher, when a loaded provider does.
+    pub fn alg(self) -> Option<Alg> {
+        self.implementation().map(|p| p.alg)
+    }
+
+    /// `EVP_CIPHER_get_flags(c) & EVP_CIPH_FLAG_AEAD_CIPHER`: the GCM,
+    /// CCM, OCB and SIV modes, ChaCha20-Poly1305 and the stitched
+    /// CBC-HMAC ciphers (and RC4-HMAC-MD5, which only the legacy provider
+    /// implements).
+    pub fn is_aead(self) -> bool {
+        match self.alg() {
+            Some(a) => matches!(
+                a,
+                Alg::Block(_, Mode::Gcm | Mode::Ccm)
+                    | Alg::Ocb(_)
+                    | Alg::Siv(_)
+                    | Alg::ChaCha20Poly1305
+                    | Alg::CbcHmac(_)
+            ),
+            None => self.name().eq_ignore_ascii_case("rc4-hmac-md5"),
+        }
+    }
 }
 
 /// `openssl_get_cipher_methods`'s names: each provided cipher's first
