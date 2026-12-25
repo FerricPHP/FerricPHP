@@ -26,6 +26,7 @@ mod two;
 
 use std::collections::HashMap;
 
+use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I32, I64};
 use cranelift_codegen::ir::{
@@ -250,7 +251,48 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
     em.backtracking()?;
     em.b.seal_all_blocks();
     em.b.finalize(isa.frontend_config());
+    // php-pcre: see `drop_dead_loads()`.
+    drop_dead_loads(&mut func);
     Some(func)
+}
+
+/// php-pcre: removes the loads whose values nothing uses, for which
+/// Cranelift makes code all the same: the fields of the `Ctx` that the
+/// entry reads and the pattern does not need. Every load of the code is
+/// of memory that cannot trap.
+pub(crate) fn drop_dead_loads(func: &mut Function) {
+    let mut used = vec![false; func.dfg.num_values()];
+    for block in func.layout.blocks() {
+        for inst in func.layout.block_insts(block) {
+            for v in func.dfg.inst_values(inst) {
+                if let Some(on) = used.get_mut(func.dfg.resolve_aliases(v).index()) {
+                    *on = true;
+                }
+            }
+        }
+    }
+    let dead: Vec<_> = func
+        .layout
+        .blocks()
+        .flat_map(|block| func.layout.block_insts(block))
+        .filter(|&inst| {
+            let data = &func.dfg.insts[inst];
+            let quiet = data
+                .memflags_data(&func.dfg)
+                .is_some_and(|flags| flags.notrap() && !flags.volatile());
+            data.opcode().can_load()
+                && !data.opcode().can_store()
+                && quiet
+                && func
+                    .dfg
+                    .inst_results(inst)
+                    .iter()
+                    .all(|v| !used.get(v.index()).copied().unwrap_or(true))
+        })
+        .collect();
+    for inst in dead {
+        func.layout.remove_inst(inst);
+    }
 }
 
 impl Emitter<'_, '_> {

@@ -1,5 +1,6 @@
 //! From a program to machine code in executable memory.
 
+use std::cell::RefCell;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
 
@@ -46,16 +47,36 @@ pub(crate) fn isa() -> Option<&'static OwnedTargetIsa> {
 /// on the interpreter, so a panic becomes an error. A build with
 /// `panic = "abort"` ends the process there.
 pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemory, JitError> {
-    let compiled = panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut ctx = Context::for_function(func);
-        let code = ctx
-            .compile(&**isa, &mut ControlPlane::default())
-            .map_err(|e| JitError::Codegen(format!("{:?}", e.inner)))?;
-        if !code.buffer.relocs().is_empty() {
-            return Err(JitError::Codegen("the code has relocations".into()));
+    // php-pcre: the thread keeps one `Context` from a pattern to the next,
+    // as Cranelift advises, so that the register allocator and the passes
+    // before it keep their buffers. A panic leaves a new one in its place.
+    thread_local! {
+        static CONTEXT: RefCell<Context> = RefCell::new(Context::new());
+    }
+    let compiled = CONTEXT.with(|cell| {
+        let mut kept = cell.try_borrow_mut().ok();
+        let mut own = None;
+        let ctx = match kept.as_deref_mut() {
+            Some(ctx) => ctx,
+            None => own.insert(Context::new()),
+        };
+        ctx.clear();
+        ctx.func = func;
+        let compiled = panic::catch_unwind(AssertUnwindSafe(|| {
+            let code = ctx
+                .compile(&**isa, &mut ControlPlane::default())
+                .map_err(|e| JitError::Codegen(format!("{:?}", e.inner)))?;
+            if !code.buffer.relocs().is_empty() {
+                return Err(JitError::Codegen("the code has relocations".into()));
+            }
+            Ok(code.code_buffer().to_vec())
+        }));
+        match compiled {
+            Ok(_) => ctx.clear(),
+            Err(_) => *ctx = Context::new(),
         }
-        Ok(code.code_buffer().to_vec())
-    }));
+        compiled
+    });
     let bytes = compiled.map_err(|_| JitError::Codegen("Cranelift panicked".into()))??;
     ExecMemory::new(&bytes).ok_or(JitError::Memory)
 }
@@ -87,10 +108,15 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
         maps.push(map);
     }
     maps.extend_from_slice(program.runs().0);
+    // php-pcre: the code reads a map as a byte for each code unit.
+    let tables: Box<[[u8; 256]]> = maps
+        .iter()
+        .map(|map| std::array::from_fn(|c| map[c / 8] >> (c % 8) & 1))
+        .collect();
     // SAFETY: the emitter made the code from `program`. Its classes, the
     // map of the first code units and those of the runs after them are the
     // maps of the code.
-    let native = unsafe { JitCode::new(mem, maps.into(), second) };
+    let native = unsafe { JitCode::new(mem, tables, second) };
     Ok(NativeCode::new(program, Box::new(native)))
 }
 

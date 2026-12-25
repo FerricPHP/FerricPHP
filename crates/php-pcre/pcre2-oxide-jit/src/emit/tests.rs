@@ -251,6 +251,65 @@ fn characters_repeats_and_anchors_match_as_in_the_interpreter() {
     }
 }
 
+/// php-pcre: runs of caseless characters compare as words with the case
+/// bit of each letter set. Units that differ from a character of the run in
+/// that bit alone are not its other case unless both are letters.
+#[test]
+fn caseless_runs_match_as_in_the_interpreter() {
+    const RUNS: &[&str] = &[
+        "(?i)ab",
+        "(?i)abc:",
+        "(?i)plugin name:",
+        "(?i)a@b`c",
+        "(?i)[x]a@b`c{2}d",
+        "(?i)ab1:cd_ef9x",
+        "(?i)ab1:cd_ef9xyz",
+        "(?i)\\xc0a",
+        "(?i)^a\\x7fz\\x1a",
+        "(?i)x(ab)c|abd",
+        "a(?i)bc(?-i)d",
+    ];
+    const TEXTS: &[&[u8]] = &[
+        b"",
+        b"ab",
+        b"AB",
+        b"abc:",
+        b"ABC\x1a",
+        b"Plugin Name: x",
+        b"PLUGIN NAME:",
+        b"plugin\x00name:",
+        b"a@b`c",
+        b"A`B@C",
+        b"a@B`c",
+        b"xa@b`ccd",
+        b"zAB1:Cd_eF9X",
+        b"ab\x111:cd_ef9x",
+        b"ab1:cd\x7fef9x",
+        b"AB1:CD_EF9XYZ!",
+        b"ab1:cd_ef9xY",
+        b"\xc0a",
+        b"\xe0a",
+        b"\xc0A",
+        b"A\x7fz\x1a",
+        b"a\x5fZ\x3a",
+        b"xabc",
+        b"xABd abd",
+        b"aBCd",
+        b"abcD",
+    ];
+    let mc = MatchContext::new();
+    for &pattern in RUNS {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for subject in TEXTS {
+            for offset in 0..=subject.len() {
+                for moptions in [0, PCRE2_ANCHORED, PCRE2_NOTEMPTY] {
+                    same(&code, subject, offset, moptions, &mc, pattern);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
     // The core counts a try that fails at its first characters without
@@ -1211,5 +1270,43 @@ fn native_code_runs_with_any_newline_convention() {
             let mc = MatchContext::new();
             ran(pattern, || same(&code, &subject, 0, 0, &mc, pattern));
         }
+    }
+}
+
+/// The instructions of a function in its layout, those that it runs.
+fn laid_out(func: &cranelift_codegen::ir::Function) -> usize {
+    let layout = &func.layout;
+    layout.blocks().map(|b| layout.block_insts(b).count()).sum()
+}
+
+/// php-pcre: a pattern gets its code inside a search, and Cranelift's time
+/// grows with the code, so the code of common patterns stays at most this
+/// large (in a debug build, whose checks of positions add to it). A change
+/// that makes more of it fails here.
+#[test]
+fn the_code_of_common_patterns_stays_small() {
+    use pcre2_oxide::raw::internal::Program;
+    use pcre2_oxide::raw::PCRE2_MULTILINE;
+    const IPV4: &str = r"^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|0?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|0?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|0?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|0?[0-9]?[0-9])$";
+    let header = r"^(?:[ \t]*<\?(?:php)?)?[ \t\/*#@]*Plugin Name:(.*)$";
+    let isa = crate::codegen::isa().unwrap();
+    for (pattern, options, most) in [
+        ("zz0", 0, 170),
+        ("[^a-z0-9_\\-]", 0, 82),
+        (header, PCRE2_MULTILINE | PCRE2_CASELESS, 337),
+        (IPV4, 0, 1490),
+    ] {
+        let code = compile(pattern.as_bytes(), options, None).unwrap();
+        let re = code.real_code();
+        let program = Program::build(&re).unwrap();
+        let convention = u32::from(re.header.newline_convention);
+        let newline = super::Newline::of_convention(convention).unwrap();
+        let two = super::second(isa, &program, newline, &re.tables[..]).unwrap();
+        let size = laid_out(&two.func);
+        println!("{size:>5} {pattern}");
+        assert!(
+            size <= most,
+            "{pattern}: {size} instructions, more than {most}"
+        );
     }
 }

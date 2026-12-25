@@ -242,6 +242,8 @@ pub(crate) fn second(
     };
     two.em.b.seal_all_blocks();
     two.em.b.finalize(isa.frontend_config());
+    // php-pcre: see `drop_dead_loads()`.
+    super::drop_dead_loads(&mut func);
     Some(Second { func, needs })
 }
 
@@ -564,12 +566,12 @@ impl<'p> Two<'p, '_> {
         self.at(check);
         let (e, s, len) = (self.get(self.eptr), self.get(self.start), self.em.e.len);
         let empty = self.cmp(IntCC::Equal, e, s);
+        // php-pcre: `flag()` gives a condition of 0 or 1, as `icmp` does, so
+        // the original's compares of it with zero are left out.
         let fails = self.em.flag(F_EMPTY_FAILS);
-        let fails = self.em.b.ins().icmp_imm_u(IntCC::NotEqual, fails, 0);
         let one = self.em.b.ins().band(empty, fails);
         let before = self.cmp(IntCC::UnsignedLessThan, e, len);
         let anchored = self.em.flag(F_END_ANCHORED);
-        let anchored = self.em.b.ins().icmp_imm_u(IntCC::NotEqual, anchored, 0);
         let two = self.em.b.ins().band(before, anchored);
         let bad = self.em.b.ins().bor(one, two);
         self.br(bad, fail, self.matched);
@@ -792,11 +794,12 @@ impl<'p> Two<'p, '_> {
     fn seq(&mut self, mut i: usize, end: usize, mut fail: Block) -> Option<Block> {
         while i < end {
             match *self.insts().get(i)? {
-                Inst::One(Item::Char(_)) => {
-                    let text: Vec<u8> = self.insts()[i..end]
+                // php-pcre: caseless characters join the runs (`masked()`).
+                Inst::One(item) if self.masked(item).is_some() => {
+                    let text: Vec<(u8, u8)> = self.insts()[i..end]
                         .iter()
                         .map_while(|inst| match *inst {
-                            Inst::One(Item::Char(c)) => Some(c),
+                            Inst::One(item) => self.masked(item),
                             _ => None,
                         })
                         .collect();
@@ -835,8 +838,33 @@ impl<'p> Two<'p, '_> {
         Some(fail)
     }
 
-    /// A run of characters, compared by words.
-    fn literal(&mut self, text: &[u8], fail: Block) {
+    /// php-pcre: a character as a code unit and a mask: a unit matches when
+    /// it is the unit with the bits of the mask set. A caseless letter whose two
+    /// cases differ in one bit has that bit as its mask. `None` for the
+    /// other items.
+    fn masked(&self, item: Item) -> Option<(u8, u8)> {
+        match item {
+            Item::Char(c) => Some((c, 0)),
+            Item::CharI(c) => {
+                let set = self.set_of(item, false)?;
+                let mut units = (0..=255u8).filter(|&u| set[usize::from(u)]);
+                let (one, other) = (units.next()?, units.next());
+                match (other, units.next()) {
+                    (None, _) => Some((c, 0)),
+                    (Some(other), None) if (one ^ other).is_power_of_two() => {
+                        let bit = one ^ other;
+                        Some((one | bit, bit))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A run of characters, each a code unit and a mask, compared by
+    /// words. php-pcre: the original takes characters without case alone.
+    fn literal(&mut self, text: &[(u8, u8)], fail: Block) {
         let (e, len) = (self.get(self.eptr), self.em.e.len);
         let after = self.add(e, text.len() as i64);
         let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, after, len);
@@ -853,18 +881,36 @@ impl<'p> Two<'p, '_> {
                 2.. => (2, I16),
                 _ => (1, I8),
             };
-            let mut word = [0u8; 8];
-            word[..size].copy_from_slice(&rest[..size]);
+            let (mut word, mut bits) = ([0u8; 8], [0u8; 8]);
+            for (j, &(unit, mask)) in rest[..size].iter().enumerate() {
+                (word[j], bits[j]) = (unit, mask);
+            }
             let want = u64::from_le_bytes(word) as i64;
+            let mask = u64::from_le_bytes(bits) as i64;
             let ok = if size == 1 {
                 let unit = self.em.b.ins().uload8(I64, flags, addr, k as i32);
+                let unit = match mask {
+                    0 => unit,
+                    _ => self.em.b.ins().bor_imm_u(unit, mask),
+                };
                 self.em.b.ins().icmp_imm_u(IntCC::Equal, unit, want)
             } else {
                 let units = self.em.b.ins().load(ty, flags, addr, k as i32);
                 if size == 8 {
+                    let units = match mask {
+                        0 => units,
+                        _ => {
+                            let mask = self.em.int(mask);
+                            self.em.b.ins().bor(units, mask)
+                        }
+                    };
                     let want = self.em.int(want);
                     self.cmp(IntCC::Equal, units, want)
                 } else {
+                    let units = match mask {
+                        0 => units,
+                        _ => self.em.b.ins().bor_imm_u(units, mask),
+                    };
                     self.em.b.ins().icmp_imm_u(IntCC::Equal, units, want)
                 }
             };

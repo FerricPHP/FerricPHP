@@ -54,6 +54,37 @@ Changes:
   `random_assertions_match_as_in_the_interpreter`), and
   `a_pattern_without_a_program_stays_on_the_interpreter` in `src/lib.rs`
   takes `(?=(a))b`, with a capture inside, in place of `(?=a)b`.
+- The code is smaller, so Cranelift takes less time to make it, which a
+  pattern pays for inside the search that makes it hot (WordPress's
+  plugins page makes the code of fourteen `get_file_data()` header
+  patterns in its requests):
+  - `literal()` in `src/emit/two.rs` takes caseless characters into its
+    runs (`masked()`). A letter whose two cases differ in one bit is
+    compared with that bit set in the word of the subject and in the one
+    it must equal, so `Plugin Name:` is two compares of words in place of
+    twelve tests of a unit. `caseless_runs_match_as_in_the_interpreter`
+    compares them with the interpreter, on units that differ from a
+    character in its case bit alone and are not its other case.
+  - The maps of the classes, of the first code units and of the runs are
+    tables of a byte for each code unit (`Ctx::classes`, `in_map()` in
+    `src/emit/char.rs`), so that a test is one load in place of a load,
+    two shifts and two masks.
+  - `drop_dead_loads()` in `src/emit/mod.rs` removes the loads whose
+    values nothing uses, the fields of the `Ctx` that the entry reads for
+    every pattern, as Cranelift makes code for every load.
+  - `assemble()` in `src/codegen.rs` keeps one Cranelift `Context` for each
+    thread.
+  - `end()` in `src/emit/two.rs` drops two compares of a condition with
+    zero.
+
+  On 33 patterns of WordPress, 14 of them header patterns, the code takes
+  21% fewer instructions to make (the header patterns 30%), and it runs in
+  the same time or less. `the_code_of_common_patterns_stays_small` bounds
+  the code of four patterns. The code calls nothing on its paths that run
+  often: a call to a search in Rust in place of the vector loops makes
+  every function save registers, and made `/needle/i` 3.6 times slower to
+  run. Cranelift's single-pass register allocator takes 28% less time and
+  made `/\s*,\s*/` 1.9 times slower.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

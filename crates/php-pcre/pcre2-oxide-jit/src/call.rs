@@ -66,8 +66,10 @@ pub(crate) struct Ctx {
     pub start_offset: usize,
     /// The character tables of the pattern.
     pub tables: *const u8,
-    /// The bitmaps of the classes, 32 bytes each, and after them the one of
-    /// the first code units.
+    /// The maps of the classes, and after them the one of the first code
+    /// units and those of the runs. php-pcre: each is a table of 256 bytes,
+    /// 1 for a code unit in the map and 0 for one outside, in place of a
+    /// bitmap of 32, so that a test is one load.
     pub classes: *const u8,
     /// The buffer of the frames. The code reads it again after each call
     /// of `room`.
@@ -207,7 +209,8 @@ pub(crate) struct Needs {
 /// The native code of a pattern and the data that it reads.
 pub(crate) struct JitCode {
     mem: ExecMemory,
-    classes: Box<[[u8; 32]]>,
+    /// php-pcre: tables of 256 bytes (`Ctx::classes`).
+    classes: Box<[[u8; 256]]>,
     /// What the code of the second scheme needs, or `None` for the code
     /// of the first one.
     second: Option<Needs>,
@@ -223,7 +226,7 @@ impl JitCode {
     /// its stack only between `stack` and `stack_end`.
     pub(crate) unsafe fn new(
         mem: ExecMemory,
-        classes: Box<[[u8; 32]]>,
+        classes: Box<[[u8; 256]]>,
         second: Option<Needs>,
     ) -> JitCode {
         JitCode {
