@@ -194,6 +194,12 @@ opt-level = 3
 # ext/sodium's argon2 password_hash() tests over the 60 s timeout.
 [profile.dev.package.php-sodium]
 opt-level = 3
+# php-openssl's RSA and DH key generation runs on these bignum and prime crates;
+# unoptimised, a 2048-bit openssl_pkey_new() takes tens of seconds.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
 [profile.dev.package.php-bcmath]
 opt-level = 3
 [profile.dev.package.php-mbstring]
