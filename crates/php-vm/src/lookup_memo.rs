@@ -330,7 +330,7 @@ mod tests {
     /// class's entries keep its memory but not the class.
     #[test]
     fn answers_by_class_and_name() {
-        let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(Vec::new()));
+        let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let class = |n: &[u8]| vm.classes.get(n).cloned().expect("a builtin class");
         let (a, b) = (class(b"exception"), class(b"error"));
         let long = ZStr::intern_permanent(b"a_method_name_in_a_block".as_slice());
