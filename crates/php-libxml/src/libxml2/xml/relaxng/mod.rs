@@ -326,6 +326,9 @@ pub struct RelaxNgSchema {
     /// library (upstream `xmlRelaxNGParserCtxt->idref`). When set, validation
     /// runs the final ID/IDREF check so an unresolved reference is reported.
     pub idref: bool,
+    /// The resolved URLs of the includes being loaded (upstream
+    /// `xmlRelaxNGParserCtxt->incTab`), for the recursion check.
+    pub inc_stack: Vec<String>,
 }
 
 impl RelaxNgSchema {
@@ -335,6 +338,7 @@ impl RelaxNgSchema {
             errors: Vec::new(),
             fatal: false,
             idref: false,
+            inc_stack: Vec::new(),
         }
     }
 }
@@ -754,7 +758,7 @@ unsafe fn rng_parse_doc(doc: *mut _xmlDoc) -> Result<RelaxNgSchema, String> {
             return Err("RELAX NG document has no root element".to_string());
         }
 
-        let base = unsafe { doc_url(doc) };
+        let base = doc_url(doc);
         let local_name = get_local_name(root_elem);
         let mut schema = RelaxNgSchema::new();
 
@@ -884,79 +888,120 @@ unsafe fn rng_parse_include(
     base: Option<&str>,
 ) -> Option<RelaxNgGrammar> {
     unsafe {
-        let href = get_attr(node, "href");
-        let mut grammar = if let Some(ref url) = href {
-            // UPSTREAM-PARITY (relaxng.c): resolve the href against the
-            // including document's base (xmlBuildURI) so relative includes
-            // resolve next to the schema file, not the process CWD.
-            let resolved = match base {
-                Some(base) => {
-                    let base_c = std::ffi::CString::new(base).ok()?;
-                    let href_c = std::ffi::CString::new(url.clone()).ok()?;
-                    let r = crate::libxml2::abi::exports_uri::xmlBuildURI(
-                        href_c.as_ptr(),
-                        base_c.as_ptr(),
-                    );
-                    if r.is_null() {
-                        url.clone()
-                    } else {
-                        let mut len = 0;
-                        while *r.add(len) != 0 {
-                            len += 1;
-                        }
-                        let slice = std::slice::from_raw_parts(r, len);
-                        let s = String::from_utf8_lossy(slice).to_string();
-                        crate::libxml2::abi::allocator::xmlFreeImpl(r as *mut core::ffi::c_void);
-                        s
-                    }
+        // libxml2 2.9.14 relaxng.c xmlRelaxNGCleanupTree / xmlRelaxNGLoadInclude:
+        // every failure is a parser error (the schema is then rejected), and
+        // the include is dropped after "Failed to load include".
+        let Some(url) = get_attr(node, "href") else {
+            schema
+                .errors
+                .push("xmlRelaxNGParse: include has no href attribute".to_string());
+            schema.fatal = true;
+            return None;
+        };
+        // Resolve the href against the including document's base
+        // (xmlBuildURI), so relative includes resolve next to the schema
+        // file, not the process CWD.
+        let resolved = match base {
+            Some(base) => {
+                let base_c = std::ffi::CString::new(base).ok()?;
+                let href_c = std::ffi::CString::new(url.clone()).ok()?;
+                let r =
+                    crate::libxml2::abi::exports_uri::xmlBuildURI(href_c.as_ptr(), base_c.as_ptr());
+                if r.is_null() {
+                    url.clone()
+                } else {
+                    let len = libc::strlen(r.cast());
+                    let s = String::from_utf8_lossy(std::slice::from_raw_parts(r, len)).to_string();
+                    crate::libxml2::abi::allocator::xmlFreeImpl(r as *mut core::ffi::c_void);
+                    s
                 }
-                None => url.clone(),
-            };
-            let url_c = std::ffi::CString::new(resolved.clone()).ok()?;
-            let doc = crate::libxml2::abi::exports_xml2::xmlParseFile(url_c.as_ptr());
-            if doc.is_null() {
-                return None;
             }
-            let mut inc_schema = RelaxNgSchema::new();
-            let grammar = rng_parse_grammar_node(
-                {
-                    let mut root = (*doc).children;
-                    while !root.is_null() && (*root).type_ != XML_ELEMENT_NODE as c_int {
-                        root = (*root).next;
-                    }
-                    root
-                },
-                &mut inc_schema,
-                doc_url(doc).as_deref(),
+            None => url.clone(),
+        };
+        let failed = |schema: &mut RelaxNgSchema, why: Option<String>| {
+            if let Some(why) = why {
+                schema.errors.push(why);
+            }
+            schema
+                .errors
+                .push(format!("Failed to load include {resolved}"));
+            schema.fatal = true;
+        };
+        if schema.inc_stack.contains(&resolved) {
+            failed(
+                schema,
+                Some(format!("Detected an Include recursion for {resolved}")),
             );
-            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
-            grammar
+            return None;
+        }
+        let url_c = std::ffi::CString::new(resolved.clone()).ok()?;
+        let doc = crate::libxml2::abi::exports_xml2::xmlParseFile(url_c.as_ptr());
+        if doc.is_null() {
+            failed(
+                schema,
+                Some(format!("xmlRelaxNG: could not load {resolved}")),
+            );
+            return None;
+        }
+        let mut root = (*doc).children;
+        while !root.is_null() && (*root).type_ != XML_ELEMENT_NODE as c_int {
+            root = (*root).next;
+        }
+        // The included document's own includes are processed (and their
+        // errors reported) before its root is checked.
+        schema.inc_stack.push(resolved.clone());
+        let parsed = if root.is_null() || get_local_name(root) != "grammar" {
+            None
         } else {
-            // Inline grammar in include
-            let mut inc_schema = RelaxNgSchema::new();
-            rng_parse_grammar_node(node, &mut inc_schema, base)
+            Some(rng_parse_grammar_node(
+                root,
+                schema,
+                doc_url(doc).as_deref(),
+            ))
+        };
+        schema.inc_stack.pop();
+        let root_missing = root.is_null();
+        crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
+        let Some(mut grammar) = parsed else {
+            failed(
+                schema,
+                Some(if root_missing {
+                    format!("xmlRelaxNG: included document is empty {resolved}")
+                } else {
+                    format!("xmlRelaxNG: included document {resolved} root is not a grammar")
+                }),
+            );
+            return None;
         };
 
-        // Apply the <include> element's own children (redefinitions) to the
-        // included grammar. For an href include, `node` is the <include>
-        // element itself; for an inline include, the grammar was parsed FROM
-        // it already, so re-parsing would double it — only the href case
-        // carries both an external grammar and inline redefinitions.
-        if href.is_some() {
-            let mut ovr_schema = RelaxNgSchema::new();
-            let ovr = rng_parse_grammar_node(node, &mut ovr_schema, base);
-            for def in ovr.defines {
-                if let Some(existing) = grammar.defines.iter_mut().find(|d| d.name == def.name) {
-                    *existing = def;
-                } else {
-                    grammar.defines.push(def);
+        // The <include> element's own children redefine the included
+        // grammar's start and defines (xmlRelaxNGRemoveRedefine): one the
+        // included grammar lacks is an error.
+        let ovr = rng_parse_grammar_node(node, schema, base);
+        for def in ovr.defines {
+            if let Some(existing) = grammar.defines.iter_mut().find(|d| d.name == def.name) {
+                *existing = def;
+            } else {
+                if grammar.lookup(&def.name).is_none() {
+                    schema.errors.push(format!(
+                        "xmlRelaxNG: include {resolved} has a define {} but not the included grammar",
+                        def.name
+                    ));
+                    schema.fatal = true;
                 }
+                grammar.defines.push(def);
             }
-            if ovr.start.is_some() {
-                grammar.start = ovr.start;
-            }
-            grammar.includes.extend(ovr.includes);
         }
+        if ovr.start.is_some() {
+            if grammar.start.is_none() {
+                schema.errors.push(format!(
+                    "xmlRelaxNG: include {resolved} has a start but not the included grammar"
+                ));
+                schema.fatal = true;
+            }
+            grammar.start = ovr.start;
+        }
+        grammar.includes.extend(ovr.includes);
         Some(grammar)
     }
 }
@@ -2440,7 +2485,7 @@ fn rng_validate_attribute_pattern(
                                 // registers it in the document's ID/ref
                                 // tables, which xmlValidateDocumentFinal
                                 // (relaxng.c xmlRelaxNGValidateDoc) then walks.
-                                unsafe {
+                                {
                                     rng_register_id_ref(
                                         node,
                                         &attr_name,
@@ -3171,13 +3216,12 @@ unsafe fn rng_register_id_ref(
         // Locate the attribute node (XSD registration happens on the attribute).
         let mut prop = (*node).properties;
         while !prop.is_null() {
-            if !(*prop).name.is_null()
-                && unsafe {
-                    crate::libxml2::abi::exports_xml2::xmlStrEqual(
-                        (*prop).name,
-                        attr_name.as_ptr() as *const xmlChar,
-                    )
-                } != 0
+            if !(*prop).name.is_null() && {
+                crate::libxml2::abi::exports_xml2::xmlStrEqual(
+                    (*prop).name,
+                    attr_name.as_ptr() as *const xmlChar,
+                )
+            } != 0
             {
                 rng_register_attr_id_ref(
                     prop as *mut crate::libxml2::abi::structs::_xmlAttr,
@@ -3605,14 +3649,11 @@ pub unsafe extern "C" fn xmlRelaxNGValidateDoc(ctxt: *mut c_void, doc: *mut _xml
                 ctxt.record_error(text);
             }
             // SAFETY: zeroed _xmlValidCtxt is a valid empty validation context.
-            let mut vctxt: crate::libxml2::abi::structs::_xmlValidCtxt =
-                unsafe { core::mem::zeroed() };
+            let mut vctxt: crate::libxml2::abi::structs::_xmlValidCtxt = core::mem::zeroed();
             vctxt.userData = &mut temp_ctxt as *mut RelaxNgValidCtxt as *mut c_void;
             vctxt.error = Some(rng_idref_error);
             vctxt.valid = 1;
-            let ok = unsafe {
-                crate::libxml2::xml::validation::validate_document_final(&mut vctxt, doc)
-            };
+            let ok = { crate::libxml2::xml::validation::validate_document_final(&mut vctxt, doc) };
             if ok == 0 {
                 valid = false;
             }
@@ -3767,6 +3808,68 @@ mod tests {
             assert_eq!(start.pattern_type, RelaxNgPatternType::Element);
             assert_eq!(start.name.as_deref(), Some("root"));
         }
+    }
+
+    /// Include failures as libxml2 2.9.14 reports them (messages from
+    /// PHP 8.5's DOMDocument::relaxNGValidateSource): each one rejects the
+    /// schema, and a self-include stops at the recursion check.
+    #[test]
+    fn test_include_failures_match_2_9_14() {
+        let dir = std::env::temp_dir().join(format!("rng-include-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).display().to_string();
+        let main = |href: &str| {
+            format!(
+                r#"<grammar xmlns="http://relaxng.org/ns/structure/1.0"><include href="{href}"/><start><element name="a"><empty/></element></start></grammar>"#
+            )
+        };
+        let selfp = path("self.rng");
+        std::fs::write(&selfp, main(&selfp)).unwrap();
+        let notg = path("notgrammar.rng");
+        std::fs::write(
+            &notg,
+            r#"<element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element>"#,
+        )
+        .unwrap();
+        let missing = path("missing.rng");
+
+        let schema = rng_parse(&main(&selfp)).unwrap();
+        assert!(schema.fatal);
+        assert_eq!(
+            schema.errors[..2],
+            [
+                format!("Detected an Include recursion for {selfp}"),
+                format!("Failed to load include {selfp}"),
+            ]
+        );
+        let schema = rng_parse(&main(&notg)).unwrap();
+        assert!(schema.fatal);
+        assert_eq!(
+            schema.errors,
+            [
+                format!("xmlRelaxNG: included document {notg} root is not a grammar"),
+                format!("Failed to load include {notg}"),
+            ]
+        );
+        let schema = rng_parse(&main(&missing)).unwrap();
+        assert!(schema.fatal);
+        assert_eq!(
+            schema.errors,
+            [
+                format!("xmlRelaxNG: could not load {missing}"),
+                format!("Failed to load include {missing}"),
+            ]
+        );
+        let schema = rng_parse(
+            r#"<grammar xmlns="http://relaxng.org/ns/structure/1.0"><include/><start><element name="a"><empty/></element></start></grammar>"#,
+        )
+        .unwrap();
+        assert!(schema.fatal);
+        assert_eq!(
+            schema.errors,
+            ["xmlRelaxNGParse: include has no href attribute"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
