@@ -248,7 +248,37 @@ mod imp {
         a.finish()
     }
 
-    /// `ZEND_RETURN` with a result wanted, and the leave of a plain frame
+    /// `i_free_compiled_variables` of `last_var` variables but the one at
+    /// `skip`: a count above one goes down (of an array or object only when
+    /// it is buffered already); the rest is the handler's, from that
+    /// variable on (`resumes`: the exit's label and the variable).
+    fn free_cvs(a: &mut Asm, last_var: u32, skip: Option<i32>, resumes: &mut Vec<(usize, i32)>) {
+        for i in 0..last_var {
+            let at = ((CALL_FRAME_SLOT + i as usize) * size_of::<Value>()) as i32;
+            if skip == Some(at) {
+                continue;
+            }
+            let (l_next, l_out) = (a.label(), a.label());
+            a.load32(RAX, R13, at + TI);
+            a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+            a.jcc(cc::E, l_next);
+            a.load64(RCX, R13, at);
+            a.load32(RDX, RCX, 0);
+            a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
+            a.jcc(cc::BE, l_out);
+            let l_dec = a.label();
+            a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]);
+            a.jcc(cc::E, l_dec);
+            buffered_or(a, true, l_out);
+            a.bind(l_dec);
+            a.raw(&[0xFF, 0xCA]); // dec edx
+            a.store32(RCX, 0, RDX);
+            a.bind(l_next);
+            resumes.push((l_out, at));
+        }
+    }
+
+    /// `ZEND_RETURN` (a result wanted or not), and the leave of a plain frame
     /// (`zend_leave_helper`'s fast path) with `last_var` compiled variables:
     /// what `Return` and `LeaveFast` do without a call. `slow` (the op's
     /// handler) while nothing is changed; then the leave's own exits.
@@ -260,11 +290,12 @@ mod imp {
         h: &Handlers,
     ) -> Option<Vec<u8>> {
         let mut a = Asm::default();
-        let (l_slow, l_resume, l_after) = (a.label(), a.label(), a.label());
+        let (l_slow, l_resume, l_after, l_noret_early) =
+            (a.label(), a.label(), a.label(), a.label());
         let src = op1 as i32;
         a.load64(RDX, R13, offset_of!(ExecuteData, return_value) as i32);
         a.raw(&[0x48, 0x85, 0xD2]); // test rdx, rdx
-        a.jcc(cc::E, l_slow);
+        a.jcc(cc::E, l_noret_early);
         a.test_mem32(
             R13,
             CALL_INFO,
@@ -307,34 +338,31 @@ mod imp {
         if kind != IS_CONST {
             a.zero_mem64(R13, src + TI);
         }
-        // `i_free_compiled_variables`: a count above one goes down; the
-        // rest is the handler's, from that variable on.
         let mut resumes = Vec::new();
-        for i in 0..last_var {
-            let at = ((CALL_FRAME_SLOT + i as usize) * size_of::<Value>()) as i32;
-            if kind == IS_CV && at == src {
-                continue;
-            }
-            let (l_next, l_out) = (a.label(), a.label());
-            a.load32(RAX, R13, at + TI);
-            a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
-            a.jcc(cc::E, l_next);
-            a.load64(RCX, R13, at);
-            a.load32(RDX, RCX, 0);
-            a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
-            a.jcc(cc::BE, l_out);
-            let l_dec = a.label();
-            a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]);
-            a.jcc(cc::E, l_dec);
-            buffered_or(&mut a, true, l_out);
-            a.bind(l_dec);
-            a.raw(&[0xFF, 0xCA]); // dec edx
-            a.store32(RCX, 0, RDX);
-            a.bind(l_next);
-            resumes.push((l_out, at));
-        }
+        let (l_cvs, l_tail, l_leave, l_noret) = (a.label(), a.label(), a.label(), a.label());
+        a.bind(l_cvs);
+        free_cvs(
+            &mut a,
+            last_var,
+            (kind == IS_CV).then_some(src),
+            &mut resumes,
+        );
+        a.bind(l_tail);
+        // `OBJ_RELEASE(Z_OBJ(EX(This)))` of an object that stays and is a
+        // possible root already; a closure's and the rest are the handler's.
         a.test_mem32(R13, CALL_INFO, call_info::RELEASE_THIS | call_info::CLOSURE);
+        a.jcc(cc::E, l_leave);
+        a.test_mem32(R13, CALL_INFO, call_info::CLOSURE);
         a.jcc(cc::NE, l_after);
+        a.load64(RCX, R13, offset_of!(ExecuteData, this) as i32);
+        a.load32(RDX, RCX, 0);
+        a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
+        a.jcc(cc::BE, l_after);
+        a.test_mem32(RCX, OBJ_FLAGS, crate::object::oflags::GC_ROOTED);
+        a.jcc(cc::E, l_after);
+        a.raw(&[0xFF, 0xCA]); // dec edx
+        a.store32(RCX, 0, RDX);
+        a.bind(l_leave);
         // `EG(current_execute_data) = EX(prev_execute_data)`, the block
         // popped, `LOAD_NEXT_OPLINE`, `ZEND_VM_LEAVE`.
         a.load64(RAX, R13, offset_of!(ExecuteData, prev_execute_data) as i32);
@@ -348,6 +376,39 @@ mod imp {
         a.raw(&[0x49, 0x89, 0xC5]); // mov r13, rax
         a.load64(R14, R13, offset_of!(ExecuteData, opline) as i32);
         a.next_op();
+        // No result wanted: nothing to store (a counted temporary is the
+        // handler's to release).
+        a.bind(l_noret_early);
+        a.jmp(l_noret);
+        a.bind(l_noret);
+        a.test_mem32(
+            R13,
+            CALL_INFO,
+            call_info::CODE
+                | call_info::TOP
+                | call_info::HAS_SYMBOL_TABLE
+                | call_info::FREE_EXTRA_ARGS
+                | call_info::ALLOCATED
+                | call_info::HAS_EXTRA_NAMED_PARAMS,
+        );
+        a.jcc(cc::NE, l_slow);
+        match kind {
+            IS_CV => {
+                a.load32(RAX, R13, src + TI);
+                a.raw(&[0x84, 0xC0]); // test al, al
+                a.jcc(cc::E, l_slow);
+                free_cvs(&mut a, last_var, None, &mut resumes);
+                a.jmp(l_tail);
+            }
+            IS_TMP_VAR => {
+                a.load32(RAX, R13, src + TI);
+                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+                a.jcc(cc::NE, l_slow);
+                a.zero_mem64(R13, src + TI);
+                a.jmp(l_cvs);
+            }
+            _ => a.jmp(l_cvs),
+        }
         for (l, at) in resumes {
             a.bind(l);
             a.lea(RAX, R13, at);
