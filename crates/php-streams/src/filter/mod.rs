@@ -8,8 +8,9 @@
 //! and user-space filters (`php_user_filter` subclasses) register factories
 //! through [`FilterRegistry`].
 
-use std::collections::VecDeque;
+use std::collections::{linked_list, LinkedList};
 use std::fmt;
+use std::ops::{Deref, DerefMut, Index, IndexMut};
 use std::rc::Rc;
 
 use crate::diag;
@@ -52,8 +53,136 @@ impl Bucket {
     }
 }
 
-/// A bucket brigade (`php_stream_bucket_brigade`).
-pub type Brigade = VecDeque<Bucket>;
+/// A bucket brigade (`php_stream_bucket_brigade`): a doubly linked list
+/// with one allocation per bucket, as `php_stream_bucket_new()` allocates a
+/// `php_stream_bucket` for each. A node (two links, then the [`Bucket`]) is
+/// 48 bytes, C's `sizeof(php_stream_bucket)`, so `memory_get_usage()` sees
+/// a brigade cost what C's does: nothing while empty, one 48-byte block a
+/// bucket (a ring buffer took 128 bytes for its first four).
+// A list, not a `VecDeque`: the per-bucket allocation is the point.
+#[allow(clippy::linkedlist)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Brigade(LinkedList<Bucket>);
+
+const _: () = assert!(size_of::<Bucket>() + 2 * size_of::<usize>() == 48);
+
+impl Brigade {
+    /// An empty brigade (`{ NULL, NULL }`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Brigade(LinkedList::new())
+    }
+
+    /// Unlinks and returns the bucket at `i` (`php_stream_bucket_unlink`).
+    pub fn remove(&mut self, i: usize) -> Option<Bucket> {
+        if i >= self.0.len() {
+            return None;
+        }
+        let mut rest = self.0.split_off(i);
+        let bucket = rest.pop_front();
+        self.0.append(&mut rest);
+        bucket
+    }
+
+    /// Keeps the first `len` buckets, dropping the others.
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.0.len() {
+            drop(self.0.split_off(len));
+        }
+    }
+
+    /// The bucket at `i`.
+    #[must_use]
+    pub fn get(&self, i: usize) -> Option<&Bucket> {
+        self.0.iter().nth(i)
+    }
+}
+
+impl Deref for Brigade {
+    type Target = LinkedList<Bucket>;
+
+    fn deref(&self) -> &LinkedList<Bucket> {
+        &self.0
+    }
+}
+
+impl DerefMut for Brigade {
+    fn deref_mut(&mut self) -> &mut LinkedList<Bucket> {
+        &mut self.0
+    }
+}
+
+impl Index<usize> for Brigade {
+    type Output = Bucket;
+
+    fn index(&self, i: usize) -> &Bucket {
+        match self.0.iter().nth(i) {
+            Some(b) => b,
+            None => panic!("bucket {i} of a brigade of {}", self.0.len()),
+        }
+    }
+}
+
+impl IndexMut<usize> for Brigade {
+    fn index_mut(&mut self, i: usize) -> &mut Bucket {
+        let len = self.0.len();
+        match self.0.iter_mut().nth(i) {
+            Some(b) => b,
+            None => panic!("bucket {i} of a brigade of {len}"),
+        }
+    }
+}
+
+impl FromIterator<Bucket> for Brigade {
+    fn from_iter<I: IntoIterator<Item = Bucket>>(iter: I) -> Self {
+        Brigade(iter.into_iter().collect())
+    }
+}
+
+impl Extend<Bucket> for Brigade {
+    fn extend<I: IntoIterator<Item = Bucket>>(&mut self, iter: I) {
+        self.0.extend(iter);
+    }
+}
+
+impl IntoIterator for Brigade {
+    type Item = Bucket;
+    type IntoIter = linked_list::IntoIter<Bucket>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Brigade {
+    type Item = &'a Bucket;
+    type IntoIter = linked_list::Iter<'a, Bucket>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Brigade {
+    type Item = &'a mut Bucket;
+    type IntoIter = linked_list::IterMut<'a, Bucket>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl From<Vec<Bucket>> for Brigade {
+    fn from(buckets: Vec<Bucket>) -> Self {
+        buckets.into_iter().collect()
+    }
+}
+
+impl<const N: usize> From<[Bucket; N]> for Brigade {
+    fn from(buckets: [Bucket; N]) -> Self {
+        buckets.into_iter().collect()
+    }
+}
 
 /// `php_stream_filter_status_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,11 +379,13 @@ pub struct AttachedFilter {
     pub filter: Box<dyn StreamFilter>,
 }
 
-/// A filter chain (`php_stream_filter_chain`).
+/// A filter chain (`php_stream_filter_chain`): a linked list, one node a
+/// filter, as C links its `php_stream_filter`s (`filter->next`/`prev`), so
+/// an empty chain holds no memory and a filter's node goes with it.
 #[derive(Debug, Default)]
 pub struct FilterChain {
     /// The filters, head first.
-    pub filters: Vec<AttachedFilter>,
+    pub filters: LinkedList<AttachedFilter>,
 }
 
 impl FilterChain {
@@ -271,21 +402,34 @@ impl FilterChain {
     /// Appends a filter, returning its id.
     pub fn push_back(&mut self, filter: Box<dyn StreamFilter>) -> FilterId {
         let id = FilterId::fresh();
-        self.filters.push(AttachedFilter { id, filter });
+        self.filters.push_back(AttachedFilter { id, filter });
         id
     }
 
     /// Prepends a filter, returning its id.
     pub fn push_front(&mut self, filter: Box<dyn StreamFilter>) -> FilterId {
         let id = FilterId::fresh();
-        self.filters.insert(0, AttachedFilter { id, filter });
+        self.filters.push_front(AttachedFilter { id, filter });
         id
     }
 
     /// Removes a filter by id.
     pub fn remove(&mut self, id: FilterId) -> Option<Box<dyn StreamFilter>> {
         let pos = self.filters.iter().position(|f| f.id == id)?;
-        Some(self.filters.remove(pos).filter)
+        let mut rest = self.filters.split_off(pos);
+        let f = rest.pop_front();
+        self.filters.append(&mut rest);
+        f.map(|f| f.filter)
+    }
+
+    /// The last filter.
+    pub fn last_mut(&mut self) -> Option<&mut Box<dyn StreamFilter>> {
+        self.filters.back_mut().map(|f| &mut f.filter)
+    }
+
+    /// Detaches every filter, head first (the chain is left empty).
+    pub fn take_all(&mut self) -> LinkedList<AttachedFilter> {
+        std::mem::take(&mut self.filters)
     }
 
     /// Position of a filter.
@@ -385,7 +529,7 @@ impl FilterRegistry {
         self.factories.iter().map(|(n, _)| n.clone()).collect()
     }
 
-    fn find(&self, name: &str) -> Option<Rc<dyn FilterFactory>> {
+    pub(crate) fn find(&self, name: &str) -> Option<Rc<dyn FilterFactory>> {
         self.factories
             .iter()
             .find(|(n, _)| n == name)
@@ -400,35 +544,51 @@ impl FilterRegistry {
         params: Option<&Value>,
         persistent: bool,
     ) -> Option<Box<dyn StreamFilter>> {
-        let mut factory = self.find(name);
-        let mut filter = None;
-        if let Some(f) = &factory {
-            filter = f.create(name, params, persistent);
-        } else if let Some(mut period) = name.rfind('.') {
-            loop {
-                let wild = format!("{}.*", &name[..period]);
-                if let Some(f) = self.find(&wild) {
-                    filter = f.create(name, params, persistent);
-                    factory = Some(f);
-                }
-                if filter.is_some() {
-                    break;
-                }
-                match name[..period].rfind('.') {
-                    Some(p) => period = p,
-                    None => break,
-                }
-            }
-        }
-        if filter.is_none() {
-            if factory.is_none() {
-                diag::warning(format!("Unable to locate filter \"{name}\""));
-            } else {
-                diag::warning(format!("Unable to create or locate filter \"{name}\""));
-            }
-        }
-        filter
+        create_with(name, params, persistent, |pattern| self.find(pattern))
     }
+}
+
+/// `php_stream_filter_create()` with the factory lookup `find`: the exact
+/// name, then wildcard patterns (`a.b.c` tries `a.b.*` then `a.*`), built
+/// in one buffer of the name's length plus 3 (`safe_emalloc(1, n, 3)`).
+/// Emits PHP's warnings on failure.
+pub fn create_with(
+    name: &str,
+    params: Option<&Value>,
+    persistent: bool,
+    find: impl Fn(&str) -> Option<Rc<dyn FilterFactory>>,
+) -> Option<Box<dyn StreamFilter>> {
+    let mut factory = find(name);
+    let mut filter = None;
+    if let Some(f) = &factory {
+        filter = f.create(name, params, persistent);
+    } else if let Some(mut period) = name.rfind('.') {
+        let mut wild = String::with_capacity(name.len() + 3);
+        loop {
+            wild.clear();
+            wild.push_str(&name[..period]);
+            wild.push_str(".*");
+            if let Some(f) = find(&wild) {
+                filter = f.create(name, params, persistent);
+                factory = Some(f);
+            }
+            if filter.is_some() {
+                break;
+            }
+            match name[..period].rfind('.') {
+                Some(p) => period = p,
+                None => break,
+            }
+        }
+    }
+    if filter.is_none() {
+        if factory.is_none() {
+            diag::warning(format!("Unable to locate filter \"{name}\""));
+        } else {
+            diag::warning(format!("Unable to create or locate filter \"{name}\""));
+        }
+    }
+    filter
 }
 
 #[cfg(test)]

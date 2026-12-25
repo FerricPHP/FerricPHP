@@ -132,6 +132,18 @@ pub fn memory_allows(n: usize) -> bool {
     php_memlimit::try_reserve(n).is_ok()
 }
 
+/// Runs `f` with what it allocates and frees, net, left out of
+/// `memory_get_usage()` when `persistent`: a persistent stream's filters
+/// (`php_stream_filter_alloc(.., persistent)`), their data and buckets are
+/// `pemalloc(.., 1)`ed in C, outside the Zend heap.
+pub fn persistent_if<R>(persistent: bool, f: impl FnOnce() -> R) -> R {
+    if persistent {
+        php_memlimit::persistent(f)
+    } else {
+        f()
+    }
+}
+
 impl ByteBuf for Vec<u8> {
     fn reserve(&mut self, additional: usize) -> bool {
         crate::util::reserve_more(self, additional)

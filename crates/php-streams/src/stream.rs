@@ -585,16 +585,33 @@ impl Stream {
         self.readpos = 0;
     }
 
-    fn append_to_readbuf(&mut self, data: &[u8]) {
+    /// Copies a filtered bucket into the read buffer, which grows by the
+    /// bucket's length exactly (`fperealloc(readbuf, readbuflen + buflen)`,
+    /// fallible): `false`, nothing copied, when that does not fit.
+    fn append_to_readbuf(&mut self, data: &[u8]) -> bool {
         if !self.readbuf.is_empty() && self.readbuf.len() - self.writepos < data.len() {
             self.compact();
         }
         if self.readbuf.len() - self.writepos < data.len() {
+            if !crate::util::reserve_more_exact(&mut self.readbuf, data.len()) {
+                return false;
+            }
             let newlen = self.readbuf.len() + data.len();
             self.readbuf.resize(newlen, 0);
         }
         self.readbuf[self.writepos..self.writepos + data.len()].copy_from_slice(data);
         self.writepos += data.len();
+        true
+    }
+
+    /// Passes a read chain's output into the read buffer; when it stops
+    /// fitting, the buckets left are dropped (`php_stream_bucket_delref()`).
+    fn append_buckets(&mut self, out: Brigade) {
+        for b in out {
+            if !self.append_to_readbuf(&b.data) {
+                break;
+            }
+        }
     }
 
     /// `php_stream_fill_read_buffer()`.
@@ -636,11 +653,7 @@ impl Stream {
                 let mut env = self.filter_env(ChainKind::Read);
                 let (status, out) = self.read_filters.run(0, &mut env, input, None, flags);
                 match status {
-                    FilterStatus::PassOn => {
-                        for b in out {
-                            self.append_to_readbuf(&b.data);
-                        }
-                    }
+                    FilterStatus::PassOn => self.append_buckets(out),
                     FilterStatus::FeedMe => {}
                     FilterStatus::ErrFatal => {
                         self.state.eof = true;
@@ -661,9 +674,9 @@ impl Stream {
                 self.compact();
             }
             if self.readbuf.len() - self.writepos < self.chunk_size {
-                // The buffer grows by a whole chunk (a huge chunk size can
-                // exceed memory_limit).
-                if !crate::util::reserve_more(&mut self.readbuf, self.chunk_size) {
+                // The buffer grows by a whole chunk, exactly (a huge chunk
+                // size can exceed memory_limit).
+                if !crate::util::reserve_more_exact(&mut self.readbuf, self.chunk_size) {
                     return Err(OpFailed);
                 }
                 let newlen = self.readbuf.len() + self.chunk_size;
@@ -1567,13 +1580,15 @@ impl Stream {
             ChainKind::Read => {
                 let id = self.read_filters.push_back(filter);
                 if self.writepos > self.readpos {
-                    let idx = self.read_filters.len() - 1;
                     let data = self.readbuf[self.readpos..self.writepos].to_vec();
                     let mut env = self.filter_env(ChainKind::Read);
                     let mut consumed = 0usize;
                     let mut input = Brigade::from(vec![Bucket::new(data.clone())]);
                     let mut out = Brigade::new();
-                    let f = &mut self.read_filters.filters[idx].filter;
+                    let f = self
+                        .read_filters
+                        .last_mut()
+                        .expect("the filter just appended");
                     let sid = env.stream_id;
                     let mut status = crate::diag::applying_chain(sid, || {
                         f.filter(
@@ -1605,9 +1620,7 @@ impl Stream {
                         FilterStatus::PassOn => {
                             self.readpos = 0;
                             self.writepos = 0;
-                            for b in out {
-                                self.append_to_readbuf(&b.data);
-                            }
+                            self.append_buckets(out);
                         }
                     }
                 }
@@ -1674,9 +1687,7 @@ impl Stream {
                 if self.readpos > 0 {
                     self.compact();
                 }
-                for b in inp {
-                    self.append_to_readbuf(&b.data);
-                }
+                self.append_buckets(inp);
             }
             ChainKind::Write => {
                 for b in inp {
@@ -1800,10 +1811,10 @@ impl Stream {
         if ret == 0 {
             ret = flush_result;
         }
-        for mut f in self.read_filters.filters.drain(..) {
+        for mut f in self.read_filters.take_all() {
             f.filter.close();
         }
-        for mut f in self.write_filters.filters.drain(..) {
+        for mut f in self.write_filters.take_all() {
             f.filter.close();
         }
         self.readbuf = Vec::new();

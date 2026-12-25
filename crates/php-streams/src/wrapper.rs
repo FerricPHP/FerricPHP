@@ -390,13 +390,8 @@ pub fn reset_volatile() {
 
 /// Runs `f` with the active filter registry.
 pub fn with_filters<R>(f: impl FnOnce(&crate::filter::FilterRegistry) -> R) -> R {
-    let reg = with_registry(|r| {
-        r.filters_volatile
-            .as_ref()
-            .unwrap_or(&r.filters_global)
-            .clone()
-    });
-    f(&reg)
+    // `f` runs under the registry's borrow: nothing it calls registers.
+    with_registry(|r| f(r.filters_volatile.as_ref().unwrap_or(&r.filters_global)))
 }
 
 /// `php_stream_filter_register_factory()` (startup).
@@ -431,7 +426,17 @@ pub fn create_filter(
     params: Option<&crate::value::Value>,
     persistent: bool,
 ) -> Option<Box<dyn crate::filter::StreamFilter>> {
-    with_filters(|r| r.create(name, params, persistent))
+    // Each factory is looked up under the registry's borrow and called
+    // outside it (a user filter's factory runs PHP code, which may register
+    // filters); nothing is copied (C looks names up in its hash in place).
+    crate::filter::create_with(name, params, persistent, |pattern| {
+        with_registry(|r| {
+            r.filters_volatile
+                .as_ref()
+                .unwrap_or(&r.filters_global)
+                .find(pattern)
+        })
+    })
 }
 
 /// Length of the scheme prefix (`[A-Za-z0-9+.-]*`).

@@ -544,6 +544,28 @@ fn fallible_scope_fails_soft_overruns() {
     );
 }
 
+/// A fallible allocation that would cross the hard limit fails like one
+/// over the soft limit: the soft limit's violation recorded, the process
+/// alive (`zend_mm_check_limit` skips the hard limit error when
+/// `heap->fallible`).
+#[test]
+fn fallible_scope_fails_hard_overruns_softly() {
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(4 * M)).expect("limit");
+    assert_eq!(a.set_hard_limit_percent(150), Ok(()));
+    let before = a.stats().current;
+    let b = fallible(|| alloc(&a, 8 * M));
+    assert!(b.p.is_null(), "refused, not fatal");
+    assert_eq!(a.stats().current, before, "nothing counted");
+    assert_eq!(
+        a.check(),
+        Some(OverLimit {
+            limit: 4 * M,
+            tried: 8 * M
+        })
+    );
+}
+
 #[test]
 fn request_lifecycle() {
     let a = CountingAlloc::new(System);
@@ -1637,6 +1659,31 @@ fn persistent_growth_and_release_leave_usage_and_peak_alone() {
     assert_eq!(a.usage(), start + 112);
     drop(c);
     assert_eq!(a.usage(), start);
+}
+
+/// A scope inside another is the outer one's: the inner one's bytes are
+/// left out once, not twice.
+#[test]
+fn nested_persistent_scopes_count_once() {
+    let a = CountingAlloc::new(System);
+    a.set_baseline();
+    let start = a.usage();
+    let peak = a.peak();
+    let (b, c) = a.persistent(|| {
+        let b = alloc(&a, 4096);
+        let c = a.persistent(|| alloc(&a, 1000));
+        (b, c)
+    });
+    assert_eq!(a.usage(), start);
+    assert_eq!(a.peak(), peak);
+    a.persistent(|| {
+        a.persistent(|| drop(c));
+        drop(b);
+    });
+    assert_eq!(a.usage(), start);
+    let d = alloc(&a, 100);
+    assert_eq!(a.usage(), start + 112, "the baseline is where it was");
+    drop(d);
 }
 
 #[test]

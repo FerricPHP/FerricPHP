@@ -404,6 +404,11 @@ pub fn stream_id_of(r: &Resource) -> Option<u64> {
     cell_of(r).map(|c| c.id())
 }
 
+/// The live stream cell with library id `id`.
+pub(crate) fn cell_by_id(id: u64) -> Option<Rc<StreamCell>> {
+    STREAMS.with(|m| m.borrow().get(&id).and_then(Weak::upgrade))
+}
+
 /// A resource value for the live stream with library id `id`.
 pub fn stream_value_by_id(id: u64) -> Option<Value> {
     let cell = STREAMS.with(|m| m.borrow().get(&id).and_then(Weak::upgrade))?;

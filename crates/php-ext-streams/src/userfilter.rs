@@ -63,11 +63,27 @@ fn in_user_filter_map(epoch: u64) -> bool {
     MAP_EPOCH.with(std::cell::Cell::get) == epoch
 }
 
-/// A filter attached with `stream_filter_append()`/`prepend()`.
+/// A filter attached with `stream_filter_append()`/`prepend()`: its id,
+/// its stream found through [`LISTED`]. One word, so the resource with the
+/// filter's chain node costs what C's `zend_resource` and
+/// `php_stream_filter` do.
 #[derive(Debug)]
-struct FilterRes {
-    stream: Weak<StreamCell>,
-    id: FilterId,
+struct FilterRes(FilterId);
+
+/// The live stream a listed filter belongs to.
+fn stream_of_filter(id: FilterId) -> Option<Rc<StreamCell>> {
+    let stream = LISTED.with(|l| {
+        l.borrow()
+            .iter()
+            .find(|(_, _, f)| *f == id)
+            .map(|(_, s, _)| *s)
+    })?;
+    res::cell_by_id(stream)
+}
+
+/// Whether listed stream `stream` is still open.
+fn is_open(stream: u64) -> bool {
+    res::cell_by_id(stream).is_some_and(|c| !c.is_closed())
 }
 
 #[derive(Debug)]
@@ -523,29 +539,26 @@ fn apply(vm: &mut Vm, a: &Args, append: bool) -> VmResult<Value> {
             if params.is_some() {
                 PENDING_PARAMS.with(|p| p.borrow_mut().clone_from(&params));
             }
-            let f = wrapper::create_filter(&name, lib_params.as_ref(), cell.persistent)?;
-            last = Some(if append {
-                s.append_filter(kind, f)?
-            } else {
-                s.prepend_filter(kind, f)
-            });
+            // A persistent stream's filter is the system allocator's in C.
+            last = Some(php_streams::sys::persistent_if(cell.persistent, || {
+                let f = wrapper::create_filter(&name, lib_params.as_ref(), cell.persistent)?;
+                Some(if append {
+                    s.append_filter(kind, f)?
+                } else {
+                    s.prepend_filter(kind, f)
+                })
+            })?);
         }
         last
     })?;
     PENDING_PARAMS.with(|p| *p.borrow_mut() = None);
     Ok(match r {
         Some(id) => {
-            let r = Resource::new(
-                FILTER,
-                Some(Box::new(FilterRes {
-                    stream: Rc::downgrade(&cell),
-                    id,
-                })),
-            );
+            let r = Resource::new(FILTER, Some(Box::new(FilterRes(id))));
             LISTED.with(|l| {
                 let mut l = l.borrow_mut();
-                l.retain(|(_, s, _)| s.upgrade().is_some_and(|c| !c.is_closed()));
-                l.push((r.handle(), Rc::downgrade(&cell), id));
+                l.retain(|(_, s, _)| is_open(*s));
+                l.push((r.handle(), cell.id(), id));
             });
             Value::Resource(r)
         }
@@ -558,9 +571,9 @@ thread_local! {
     /// filter: `apply_filter_to_stream()` (ext/standard/streamsfuncs.c)
     /// keeps an extra reference in `EG(regular_list)`, so `get_resources()`
     /// lists the filter until it is removed or its stream closed, whether
-    /// or not the script kept the resource.
-    static LISTED: RefCell<Vec<(i64, Weak<StreamCell>, FilterId)>> =
-        const { RefCell::new(Vec::new()) };
+    /// or not the script kept the resource. By stream id: a closed stream's
+    /// memory goes when it does.
+    static LISTED: RefCell<Vec<(i64, u64, FilterId)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Adds the live `stream filter` resources to a `get_resources()` list.
@@ -568,7 +581,7 @@ pub(crate) fn live_filters(out: &mut Vec<(i64, &'static str, Value)>) {
     LISTED.with(|l| {
         let mut l = l.borrow_mut();
         l.retain(|(_, s, id)| {
-            let Some(c) = s.upgrade() else {
+            let Some(c) = res::cell_by_id(*s) else {
                 return false;
             };
             if c.is_closed() {
@@ -578,12 +591,8 @@ pub(crate) fn live_filters(out: &mut Vec<(i64, &'static str, Value)>) {
             let attached = c.get().is_none_or(|st| st.filter_chain_of(*id).is_some());
             attached
         });
-        for (h, s, id) in l.iter() {
-            let data = FilterRes {
-                stream: Weak::clone(s),
-                id: *id,
-            };
-            let r = Resource::with_handle(*h, FILTER, Some(Box::new(data)));
+        for (h, _, id) in l.iter() {
+            let r = Resource::with_handle(*h, FILTER, Some(Box::new(FilterRes(*id))));
             out.push((*h, FILTER, Value::Resource(r)));
         }
     });
@@ -624,7 +633,7 @@ fn stream_filter_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         r.data()
             .as_ref()
             .and_then(|d| d.downcast_ref::<FilterRes>())
-            .map(|f| (f.stream.upgrade(), f.id))
+            .map(|f| (stream_of_filter(f.0), f.0))
     };
     let invalid = |vm: &mut Vm| {
         vm.throw(
@@ -653,8 +662,11 @@ fn stream_filter_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     REMOVING.with(|r| r.borrow_mut().push(stream_id));
     let ok = bridge::run(vm, || {
-        cell.get()
-            .is_some_and(|mut s| lib::stream_filter_remove(&mut s, id))
+        cell.get().is_some_and(|mut s| {
+            php_streams::sys::persistent_if(cell.persistent, || {
+                lib::stream_filter_remove(&mut s, id)
+            })
+        })
     });
     REMOVING.with(|r| {
         r.borrow_mut().pop();

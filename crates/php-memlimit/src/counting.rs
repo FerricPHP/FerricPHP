@@ -143,6 +143,9 @@ thread_local! {
     /// Nesting depth of [`crate::uncounted`] on this thread (same
     /// constraints as `FALLIBLE_DEPTH`).
     static UNCOUNTED_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Nesting depth of [`CountingAlloc::persistent`] on this thread (same
+    /// constraints as `FALLIBLE_DEPTH`).
+    static PERSISTENT_DEPTH: Cell<u32> = const { Cell::new(0) };
     /// Nesting depth of [`CountingAlloc::scratch`] on this thread (same
     /// constraints as `FALLIBLE_DEPTH`).
     static SCRATCH_DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -636,11 +639,26 @@ impl<A> CountingAlloc<A> {
     /// operation itself belongs inside `f`: anything else it allocates or
     /// frees (dropping a value that frees an object) would be hidden too.
     /// Bytes allocated here and freed outside it (or the reverse) do show,
-    /// as that change.
+    /// as that change. A scope inside another is part of the outer one: its
+    /// change is already in the outer one's, so only the outermost moves
+    /// the baseline (a persistent stream's filter, created in one, runs a
+    /// library's own persistent allocations).
     pub fn persistent<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                PERSISTENT_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            }
+        }
+        if PERSISTENT_DEPTH.with(Cell::get) > 0 {
+            return f();
+        }
+        PERSISTENT_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
+        let guard = Guard;
         let before = self.raw_usage();
         let peak = self.peak.load(Relaxed);
         let r = f();
+        drop(guard);
         let after = self.raw_usage();
         if after != before {
             let base = self.baseline.load(Relaxed);
@@ -1250,6 +1268,21 @@ impl<A> CountingAlloc<A> {
     fn admit_over_soft(&self, new: usize, size: usize, huge: bool, big: bool) -> bool {
         let in_handler = self.in_hard_handler.load(Relaxed);
         if new > self.hard_raw.load(Relaxed) && !in_handler {
+            if in_fallible_scope() {
+                // zend_mm_check_limit() raises the hard limit error only for
+                // `!heap->fallible`: a fallible allocation past the hard limit
+                // fails as one past the soft limit does, the soft limit's
+                // error queued (bzcompress() of a buffer that would cross it:
+                // "Allowed memory size of N bytes exhausted").
+                let limit = self.limit.load(Relaxed);
+                if limit != UNLIMITED {
+                    self.record(OverLimit {
+                        limit,
+                        tried: zend_tried(size, huge, self.is_tracked()),
+                    });
+                }
+                return false;
+            }
             if let Some(handler) = self.hard_handler.get() {
                 if !self.in_hard_handler.swap(true, Relaxed) {
                     let hard_limit = self.hard_limit().unwrap_or(LIMIT_MAX);

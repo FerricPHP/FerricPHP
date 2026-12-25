@@ -56,6 +56,24 @@ pub fn lossy(s: &[u8]) -> String {
     php_runtime::message::text(s).into_owned()
 }
 
+/// Grows `v` to exactly `additional` more bytes than its length, as
+/// `perealloc(buf, len + additional)` does (C's stream read buffer grows by
+/// a chunk, or by a filtered bucket, and no more), under `memory_limit` as
+/// [`reserve_more`]: `false`, nothing allocated, when the block does not fit.
+pub fn reserve_more_exact(v: &mut Vec<u8>, additional: usize) -> bool {
+    let Some(needed) = v.len().checked_add(additional) else {
+        return false;
+    };
+    if needed <= v.capacity() {
+        return true;
+    }
+    if php_memlimit::try_reserve(needed).is_err() {
+        return false;
+    }
+    v.reserve_exact(additional);
+    true
+}
+
 /// Grows `v` for `additional` more bytes like PHP's `erealloc()` under
 /// `memory_limit`: the new block is reserved first and, when it does not
 /// fit, nothing is allocated and `false` is returned (the violation stays
