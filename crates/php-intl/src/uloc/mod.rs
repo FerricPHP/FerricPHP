@@ -671,36 +671,60 @@ fn read_entry(s: &[u8], start: usize, check_value: bool) -> Result<Entry, UError
 
 /// `ulocimp_getKeywordValue`: empty when the keyword is absent.
 pub fn keyword_value(id: &[u8], keyword: &[u8]) -> Result<Vec<u8>, UErrorCode> {
+    let (value, status) = keyword_value_sink(id, keyword);
+    if status.is_failure() {
+        Err(status)
+    } else {
+        Ok(value)
+    }
+}
+
+/// `ulocimp_getKeywordValue` into a sink: what it appended, and the status.
+/// ICU appends the value byte by byte as it checks it, so a value with a
+/// bad byte leaves the bytes before it behind its error.
+pub fn keyword_value_sink(id: &[u8], keyword: &[u8]) -> (Vec<u8>, UErrorCode) {
     let keyword = head(keyword);
     if keyword.is_empty() {
-        return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+        return (Vec::new(), UErrorCode::ILLEGAL_ARGUMENT_ERROR);
     }
-    let name = canon_keyword_name(keyword)?;
+    let name = match canon_keyword_name(keyword) {
+        Ok(n) => n,
+        Err(e) => return (Vec::new(), e),
+    };
     let id = head(id);
     // A failed conversion leaves the ID, which has no `@`: nothing is found,
     // and the error stays.
     let s = if has_bcp47_extension(id) {
-        from_language_tag(id)?
+        match from_language_tag(id) {
+            Ok(s) => s,
+            Err(e) => return (Vec::new(), e),
+        }
     } else {
         id.to_vec()
     };
     let mut start = find(&s, 0, b'@');
     while let Some(k) = start {
-        let e = read_entry(&s, k, false)?;
+        let e = match read_entry(&s, k, false) {
+            Ok(e) => e,
+            Err(err) => return (Vec::new(), err),
+        };
         if e.key == name {
             let (v, vtail) = e.value;
             if v == vtail {
-                return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
+                return (Vec::new(), UErrorCode::ILLEGAL_ARGUMENT_ERROR);
             }
             let value = &s[v..vtail];
-            if value.iter().any(|&c| !is_alnum(c) && !ok_value_punct(c)) {
-                return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
-            }
-            return Ok(value.to_vec());
+            return match value
+                .iter()
+                .position(|&c| !is_alnum(c) && !ok_value_punct(c))
+            {
+                Some(bad) => (value[..bad].to_vec(), UErrorCode::ILLEGAL_ARGUMENT_ERROR),
+                None => (value.to_vec(), UErrorCode::ZERO),
+            };
         }
         start = e.next;
     }
-    Ok(Vec::new())
+    (Vec::new(), UErrorCode::ZERO)
 }
 
 /// `uloc_setKeywordValue(keyword, value, buffer, capacity)` on the locale ID
@@ -815,7 +839,12 @@ pub fn set_keyword_value(
 /// `uloc_openKeywords`: the sorted keyword names, `None` where ICU returns
 /// no enumeration (no `@`, or an error, which the caller does not see).
 pub fn keywords(id: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let s = parsed_id(head(id)).ok()?;
+    open_keywords(id).ok().flatten()
+}
+
+/// `uloc_openKeywords` with its status: `Ok(None)` for no `@`.
+pub fn open_keywords(id: &[u8]) -> Result<Option<Vec<Vec<u8>>>, UErrorCode> {
+    let s = parsed_id(head(id))?;
     let s = &s[..];
     let (_, mut p) = get_language(s, 0);
     if is_sep(at(s, p)) {
@@ -827,15 +856,17 @@ pub fn keywords(id: &[u8]) -> Option<Vec<Vec<u8>>> {
             p = get_country(s, p + 1).1;
         }
     }
-    let k = find(s, p, b'@')?;
+    let Some(k) = find(s, p, b'@') else {
+        return Ok(None);
+    };
     let mut list = Vec::new();
-    get_keywords(&s[k + 1..], &mut list, false).ok()?;
-    Some(
+    get_keywords(&s[k + 1..], &mut list, false)?;
+    Ok(Some(
         list.split(|&c| c == 0)
             .filter(|k| !k.is_empty())
             .map(<[u8]>::to_vec)
             .collect(),
-    )
+    ))
 }
 
 /// `uloc_getISO3Language`: empty when the language has no entry.

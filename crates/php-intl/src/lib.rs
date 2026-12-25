@@ -34,6 +34,7 @@ pub mod intlchar;
 pub mod listfmt;
 pub mod listformatter;
 pub mod locale;
+pub mod locdisp;
 pub mod msgformat;
 pub mod msgpattern;
 pub mod norm;

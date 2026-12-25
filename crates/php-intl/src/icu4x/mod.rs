@@ -75,7 +75,10 @@
 //!   parser is ported instead ([`crate::uloc`]: the getters, `getName`,
 //!   `getBaseName`, `canonicalize`, `getParent`, keywords, the ISO
 //!   tables and `Locale::init`); IDs with a BCP 47 extension still pass
-//!   through ICU4C's `uloc_forLanguageTag` first, as ICU does.
+//!   through ICU4C's `uloc_forLanguageTag` first, as ICU does.  The
+//!   display names are ICU 74.2's too ([`crate::locdisp`], over ICU's
+//!   `lang`, `region` and `curr` bundles): ICU4X's are CLDR 46+ and have
+//!   no keyword names, ICU's fallback chains or its capacity effects.
 //! * **`NumberFormatter`** (52; `unum_*` 24, `ufmt_*` 6, `ucurr_*`,
 //!   `unumsys_*`): `icu_decimal` (grouping, numbering systems),
 //!   `fixed_decimal` (rounding modes, digit limits),

@@ -5,7 +5,8 @@
 use std::ffi::c_char;
 
 use crate::error::UErrorCode;
-use crate::ffi::{self, cstring, fill_c, fill_u16};
+use crate::ffi::{self, cstring, fill_c};
+use crate::locdisp;
 use crate::uloc;
 
 /// `uloc_getDefault()`.
@@ -234,9 +235,6 @@ pub fn keywords(locale: &str) -> Result<Option<Vec<(String, String)>>, UErrorCod
     Ok(Some(out))
 }
 
-type DisplayFn =
-    unsafe extern "C" fn(*const c_char, *const c_char, *mut u16, i32, *mut UErrorCode) -> i32;
-
 /// Which `uloc_getDisplay*` function to call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -252,31 +250,26 @@ pub enum Display {
     Variant,
 }
 
-/// `uloc_getDisplay*(locale, in_locale)` returning UTF-16 and the status
-/// (warnings such as `U_USING_DEFAULT_WARNING` are reported).
+/// `uloc_getDisplay*(locale, in_locale)` (`crate::locdisp`), called as
+/// php-src master's `locale_icu_ustring()` calls it, with the status.
 pub fn display(kind: Display, locale: &str, in_locale: &str) -> (Vec<u16>, UErrorCode) {
-    let f: DisplayFn = match kind {
-        Display::Name => ffi::uloc_getDisplayName,
-        Display::Language => ffi::uloc_getDisplayLanguage,
-        Display::Script => ffi::uloc_getDisplayScript,
-        Display::Region => ffi::uloc_getDisplayCountry,
-        Display::Variant => ffi::uloc_getDisplayVariant,
+    let f = match kind {
+        Display::Name => locdisp::display_name,
+        Display::Language => locdisp::display_language,
+        Display::Script => locdisp::display_script,
+        Display::Region => locdisp::display_country,
+        Display::Variant => locdisp::display_variant,
     };
-    let l = cstring(locale);
-    let d = cstring(in_locale);
-    ffi::fill_u16_status(|b, cap, st| {
-        // SAFETY: b has `cap` UChars; l and d are NUL-terminated.
-        unsafe { f(l.as_ptr(), d.as_ptr(), b, cap, st) }
-    })
+    match locdisp::preflighted(|b, st| f(locale.as_bytes(), in_locale.as_bytes(), b, st)) {
+        Ok(v) => (v, UErrorCode::ZERO),
+        Err(e) => (Vec::new(), e),
+    }
 }
 
 /// `uloc_getDisplayKeyword(keyword, displayLocale)`.
 pub fn display_keyword(keyword: &str, in_locale: &str) -> Result<Vec<u16>, UErrorCode> {
-    let k = cstring(keyword);
-    let d = cstring(in_locale);
-    fill_u16(|b, cap, st| {
-        // SAFETY: b has `cap` UChars; k and d are NUL-terminated.
-        unsafe { ffi::uloc_getDisplayKeyword(k.as_ptr(), d.as_ptr(), b, cap, st) }
+    locdisp::preflighted(|b, st| {
+        locdisp::display_keyword(keyword.as_bytes(), in_locale.as_bytes(), b, st)
     })
 }
 
@@ -286,12 +279,14 @@ pub fn display_keyword_value(
     keyword: &str,
     in_locale: &str,
 ) -> Result<Vec<u16>, UErrorCode> {
-    let l = cstring(locale);
-    let k = cstring(keyword);
-    let d = cstring(in_locale);
-    fill_u16(|b, cap, st| {
-        // SAFETY: b has `cap` UChars; all strings are NUL-terminated.
-        unsafe { ffi::uloc_getDisplayKeywordValue(l.as_ptr(), k.as_ptr(), d.as_ptr(), b, cap, st) }
+    locdisp::preflighted(|b, st| {
+        locdisp::display_keyword_value(
+            locale.as_bytes(),
+            keyword.as_bytes(),
+            in_locale.as_bytes(),
+            b,
+            st,
+        )
     })
 }
 
