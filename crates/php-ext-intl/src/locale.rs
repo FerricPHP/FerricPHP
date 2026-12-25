@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `Locale` (all static) and the `locale_*()` functions.
 
+use php_intl::common::INTL_MAX_LOCALE_LEN;
 use php_intl::locale::{self as lib, LookupEntry, Subtag};
 use php_intl::Result;
 use php_runtime::{KeyRef, Owned};
@@ -146,7 +147,15 @@ fn keywords(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Ok(Value::Array(arr))
         }
         Ok(None) => Ok(Value::Null),
-        Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+        // `INTL_CHECK_LOCALE_LEN` returns null; the other failures false.
+        Err(e) => {
+            let ret = if loc.len() > INTL_MAX_LOCALE_LEN {
+                Value::Null
+            } else {
+                Value::Bool(false)
+            };
+            core::fail_with(vm, a, None, e, 0, ret)
+        }
     }
 }
 
@@ -279,7 +288,15 @@ fn filter_matches(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let range = path(vm, a, 1)?;
     match lib::filter_matches(&tag, &range, a.bool(2)) {
         Ok(b) => Ok(Value::Bool(b)),
-        Err(e) => core::fail_with(vm, a, None, e, 0, Value::Bool(false)),
+        // `INTL_CHECK_LOCALE_LEN` returns null; the other failures false.
+        Err(e) => {
+            let ret = if tag.len() > INTL_MAX_LOCALE_LEN || range.len() > INTL_MAX_LOCALE_LEN {
+                Value::Null
+            } else {
+                Value::Bool(false)
+            };
+            core::fail_with(vm, a, None, e, 0, ret)
+        }
     }
 }
 
@@ -313,14 +330,7 @@ fn lookup(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `icu::Locale(name).isBogus()`: `uloc_getName()` fails or the language
 /// field does not fit ICU's 12-byte buffer.
 fn is_bogus_locale(name: &[u8]) -> bool {
-    let name = php_runtime::message::text(name);
-    match php_intl::sys::loc::name(&name) {
-        Err(_) => true,
-        Ok(full) => full
-            .split(['_', '-', '@', '.'])
-            .next()
-            .is_some_and(|l| l.len() >= 12),
-    }
+    php_intl::uloc::locale_init(name).is_none()
 }
 
 fn accept_from_http(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

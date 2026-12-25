@@ -106,7 +106,7 @@ pub fn canonicalize_locale_string(locale: &str) -> Option<String> {
 /// `IntlDateFormatter`: `icu::Locale(locale).getISO3Language()` must be
 /// non-empty, otherwise `ValueError: Argument #N ($locale) "x" is invalid`.
 pub fn validate_locale_arg(locale: &str, arg: u32) -> crate::Result<()> {
-    if crate::sys::loc::iso3_language(locale).is_empty() {
+    if crate::uloc::locale_iso3_language(locale.as_bytes()).is_empty() {
         // `"%s"` of the `char*`: the name up to its first NUL.
         let shown = locale.split('\0').next().unwrap_or_default();
         return Err(crate::Error::arg_value(
@@ -118,15 +118,9 @@ pub fn validate_locale_arg(locale: &str, arg: u32) -> crate::Result<()> {
 }
 
 /// `icu::Locale::createFromName(name).isBogus()`: `uloc_getName()` fails or
-/// a subtag exceeds ICU's fixed field capacities (`ULOC_LANG_CAPACITY = 12`).
+/// the language field does not fit ICU's `ULOC_LANG_CAPACITY` (12).
 pub fn is_bogus_locale(name: &str) -> bool {
-    match crate::sys::loc::name(name) {
-        Err(_) => true,
-        Ok(full) => full
-            .split(['_', '-', '@', '.'])
-            .next()
-            .is_some_and(|l| l.len() >= 12),
-    }
+    crate::uloc::locale_init(name.as_bytes()).is_none()
 }
 
 /// `uloc_getKeywordValue(locale, keyword)`; `None` when absent.

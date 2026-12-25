@@ -33,55 +33,6 @@ pub fn default_script(language: &str, region: &str) -> &'static str {
         .unwrap_or("Latn")
 }
 
-/// The language, script and region of a base name, as
-/// `ulocimp_getLanguage`, `ulocimp_getScript` and `ulocimp_getCountry`
-/// read them, and whether a variant follows.
-struct Parts<'a> {
-    language: &'a str,
-    script: &'a str,
-    region: &'a str,
-    variant: bool,
-}
-
-fn is_script(s: &str) -> bool {
-    s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic())
-}
-
-fn is_region(s: &str) -> bool {
-    (s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
-        || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn parts(name: &str) -> Parts<'_> {
-    let mut it = name.split('_');
-    let language = it.next().unwrap_or("");
-    let rest: Vec<&str> = it.collect();
-    let mut i = 0;
-    let script = match rest.first() {
-        Some(s) if is_script(s) => {
-            i = 1;
-            *s
-        }
-        _ => "",
-    };
-    let region = match rest.get(i) {
-        Some(s) if is_region(s) => {
-            i += 1;
-            *s
-        }
-        _ => "",
-    };
-    // `uloc_getVariant()`: anything after the region, or a subtag that
-    // is neither script nor region (`de__PHONEBOOK`, `en_POSIX`).
-    let variant = rest[i..].iter().any(|s| !s.is_empty()) || rest.len() > i + 1;
-    Parts {
-        language,
-        script,
-        region,
-        variant,
-    }
-}
-
 /// `chopLocale()`: drop the last `_` subtag.
 fn chop(name: &str) -> Option<String> {
     name.rfind('_').map(|i| name[..i].to_owned())
@@ -92,36 +43,36 @@ fn chop(name: &str) -> Option<String> {
 /// to root.
 #[must_use]
 pub fn parent_locale_id(name: &str, orig: &str, default_root: bool) -> Option<String> {
-    let p = parts(name);
-    if name.is_empty() || name.ends_with('_') || p.variant {
+    // `hasVariant()`: `uloc_getVariant()` finds one.
+    let has_variant = crate::uloc::variant(name.as_bytes()).is_ok_and(|v| !v.is_empty());
+    if name.is_empty() || name.ends_with('_') || has_variant {
         return chop(name);
     }
+    let (lang, script, region) = crate::uloc::parent_subtags(name.as_bytes());
+    let lossy = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
+    let (lang, script, region) = (lossy(&lang), lossy(&script), lossy(&region));
     if default_root {
         if let Some(parent) = lookup(PARENT_LOCALE, name) {
             return Some(parent.to_owned());
         }
     }
-    let lang = p.language;
-    if !p.script.is_empty() && !p.region.is_empty() {
-        Some(if default_script(lang, p.region) == p.script {
-            format!("{lang}_{}", p.region)
+    if !script.is_empty() && !region.is_empty() {
+        Some(if default_script(&lang, &region) == script {
+            format!("{lang}_{region}")
         } else {
-            format!("{lang}_{}", p.script)
+            format!("{lang}_{script}")
         })
-    } else if !p.region.is_empty() {
-        // ICU reads the original ID's script from its start, so it is
-        // only ever found when the ID begins with four letters.
-        let orig_script = orig.split('_').next().filter(|s| is_script(s)).map(|s| {
-            let mut t = s.to_ascii_lowercase();
-            t[..1].make_ascii_uppercase();
-            t
-        });
-        Some(match orig_script {
-            Some(s) => format!("{lang}_{s}"),
-            None => format!("{lang}_{}", default_script(lang, p.region)),
+    } else if !region.is_empty() {
+        // ICU reads the original ID's script from its start
+        // (`ulocimp_getScript(origName, nullptr)`).
+        let orig_script = crate::uloc::leading_script(orig.as_bytes());
+        Some(if orig_script.is_empty() {
+            format!("{lang}_{}", default_script(&lang, &region))
+        } else {
+            format!("{lang}_{}", lossy(&orig_script))
         })
-    } else if !p.script.is_empty() {
-        (!default_root || default_script(lang, "") == p.script).then(|| lang.to_owned())
+    } else if !script.is_empty() {
+        (!default_root || default_script(&lang, "") == script).then_some(lang)
     } else {
         None
     }

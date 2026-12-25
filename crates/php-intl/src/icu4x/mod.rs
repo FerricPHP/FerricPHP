@@ -71,7 +71,11 @@
 //!   names) — partial: ICU's legacy IDs (`de_DE@collation=phonebook`,
 //!   `uloc_getName`, `uloc_canonicalize`, keyword APIs,
 //!   `toLegacyKey/Type`), `getISO3*`, `getLCID`, `acceptLanguage`,
-//!   `getAvailable`, keyword display names — missing.
+//!   `getAvailable`, keyword display names — missing.  ICU 74.2's ID
+//!   parser is ported instead ([`crate::uloc`]: the getters, `getName`,
+//!   `getBaseName`, `canonicalize`, `getParent`, keywords, the ISO
+//!   tables and `Locale::init`); IDs with a BCP 47 extension still pass
+//!   through ICU4C's `uloc_forLanguageTag` first, as ICU does.
 //! * **`NumberFormatter`** (52; `unum_*` 24, `ufmt_*` 6, `ucurr_*`,
 //!   `unumsys_*`): `icu_decimal` (grouping, numbering systems),
 //!   `fixed_decimal` (rounding modes, digit limits),

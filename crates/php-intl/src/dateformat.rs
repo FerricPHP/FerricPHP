@@ -230,11 +230,11 @@ impl IntlDateFormatter {
         };
         let canonical = common::canonicalize_locale_string(&locale_str);
         let final_locale = canonical.clone().unwrap_or_else(|| locale_str.clone());
-        let bogus = crate::sys::loc::name(&final_locale).is_err();
-        if bogus
-            || (given.len() == 1 && given != "C")
-            || (given.len() > 1 && crate::sys::loc::iso3_language(&final_locale).is_empty())
-        {
+        // `Locale::createFromName(final_locale)`: bogus, or no ISO 639-2
+        // code for its name's language.
+        let iso3 = crate::uloc::locale_iso3_language(final_locale.as_bytes());
+        let bogus = crate::uloc::locale_init(final_locale.as_bytes()).is_none();
+        if bogus || (given.len() == 1 && given != "C") || (given.len() > 1 && iso3.is_empty()) {
             // `"%s"` of the `char*` (dateformat_create.cpp): up to the first NUL.
             let shown = locale_str.split('\0').next().unwrap_or_default();
             return Err(Error::arg_value(1, format!("\"{shown}\" is invalid")));
@@ -615,8 +615,40 @@ impl IntlDateFormatter {
     }
 }
 
+/// The locale to give `ucal_open(UCAL_GREGORIAN)` for C's `new
+/// GregorianCalendar(Locale(locale))`.  `ucal_open` first adds
+/// `calendar=gregorian` with `uloc_setKeywordValue`, which rejects a
+/// keyword entry that `Locale` accepts (a key that is not alphanumeric,
+/// an empty key or value); ICU's calendar code cannot read the entries
+/// from that one on either (`getKeywordValue` fails there), so they are
+/// left out.
+fn gregorian_locale(locale: &str) -> &str {
+    let Some(at) = locale.find('@') else {
+        return locale;
+    };
+    let well_formed = |entry: &str| {
+        let Some((k, v)) = entry.split_once('=') else {
+            return false;
+        };
+        let k = k.trim_matches(' ');
+        !k.is_empty()
+            && k.len() < 25
+            && k.bytes().all(|c| c.is_ascii_alphanumeric())
+            && !v.trim_matches(' ').is_empty()
+    };
+    let mut keep = at;
+    for entry in locale[at + 1..].split(';') {
+        if !well_formed(entry) {
+            break;
+        }
+        keep += 1 + entry.len();
+    }
+    &locale[..keep]
+}
+
 /// `datefmt_process_calendar_arg()` → `(calendar, type, owned)`.
 fn process_calendar_arg(arg: CalendarArg<'_>, locale: &str) -> Result<(Calendar, i64, bool)> {
+    let gregorian = gregorian_locale(locale);
     let fail = |_| {
         Error::intl(
             UErrorCode::ILLEGAL_ARGUMENT_ERROR,
@@ -625,15 +657,15 @@ fn process_calendar_arg(arg: CalendarArg<'_>, locale: &str) -> Result<(Calendar,
     };
     match arg {
         CalendarArg::Null => {
-            let c = Calendar::open(None, Some(locale), caltype::GREGORIAN).map_err(fail)?;
+            let c = Calendar::open(None, Some(gregorian), caltype::GREGORIAN).map_err(fail)?;
             Ok((c, caltypes::GREGORIAN, true))
         }
         CalendarArg::Type(v) => {
             let c = match v {
                 caltypes::TRADITIONAL => Calendar::open(None, Some(locale), caltype::TRADITIONAL).map_err(fail)?,
-                caltypes::GREGORIAN => Calendar::open(None, Some(locale), caltype::GREGORIAN).map_err(fail)?,
+                caltypes::GREGORIAN => Calendar::open(None, Some(gregorian), caltype::GREGORIAN).map_err(fail)?,
                 caltypes::PROLEPTIC_GREGORIAN => {
-                    let mut c = Calendar::open(None, Some(locale), caltype::GREGORIAN).map_err(fail)?;
+                    let mut c = Calendar::open(None, Some(gregorian), caltype::GREGORIAN).map_err(fail)?;
                     c.set_gregorian_change(f64::NEG_INFINITY).map_err(fail)?;
                     c
                 }
@@ -805,6 +837,27 @@ pub fn format_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gregorian_calendar_locales() {
+        assert_eq!(gregorian_locale("de_DE"), "de_DE");
+        assert_eq!(gregorian_locale("de@a_b=c"), "de");
+        assert_eq!(gregorian_locale("de@fw=mon;z_z=1"), "de@fw=mon");
+        assert_eq!(
+            gregorian_locale("de@ fw = mon ;rg=atzzzz"),
+            "de@ fw = mon ;rg=atzzzz"
+        );
+        assert_eq!(gregorian_locale("de@"), "de");
+        // C (`new GregorianCalendar(Locale(...))`) accepts these; php8.5
+        // formats the epoch as "01.01.70" and "1/1/70".
+        for (loc, want) in [
+            ("de@a_b=c", "01.01.70"),
+            ("en_Hant__USA@a,b_arevela.utf-8@k=v+w/x-y_z", "1/1/70"),
+        ] {
+            let f = fmt(loc, 3, -1, "UTC", None);
+            assert_eq!(f.format(DateArg::Int(0)).unwrap(), want, "{loc}");
+        }
+    }
 
     fn fmt(loc: &str, d: i64, t: i64, tz: &str, pattern: Option<&str>) -> IntlDateFormatter {
         IntlDateFormatter::new(

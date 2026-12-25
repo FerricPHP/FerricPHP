@@ -49,6 +49,7 @@ pub mod spoofchecker;
 pub mod sys;
 pub mod timezone;
 pub mod transliterator;
+pub mod uloc;
 pub mod uprops;
 
 pub use error::{Error, ErrorState, IntlError, IntlSettings, Notice, Result, Scope, UErrorCode};

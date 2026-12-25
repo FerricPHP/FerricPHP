@@ -6,6 +6,7 @@ use std::ffi::c_char;
 
 use crate::error::UErrorCode;
 use crate::ffi::{self, cstring, fill_c, fill_u16};
+use crate::uloc;
 
 /// `uloc_getDefault()`.
 pub fn get_default() -> String {
@@ -33,25 +34,6 @@ fn get_c(f: CharGetter, locale: &str) -> Result<String, UErrorCode> {
     Ok(String::from_utf8_lossy(&v).into_owned())
 }
 
-/// Runs a `uloc_get*`-style function with a fixed buffer of `cap` bytes
-/// (php-src often uses fixed-size buffers; overflow is then an error).
-fn get_c_fixed(f: CharGetter, locale: &str, cap: usize) -> (String, UErrorCode) {
-    let c = cstring(locale);
-    let mut buf = vec![0u8; cap];
-    let mut st = UErrorCode::ZERO;
-    // SAFETY: buf has `cap` bytes, c is NUL-terminated.
-    let n = unsafe {
-        f(
-            c.as_ptr(),
-            buf.as_mut_ptr().cast(),
-            ffi::len32(&buf),
-            &mut st,
-        )
-    };
-    let n = usize::try_from(n).unwrap_or(0).min(cap);
-    (String::from_utf8_lossy(&buf[..n]).into_owned(), st)
-}
-
 macro_rules! getter {
     ($($(#[$m:meta])* $name:ident => $f:ident;)*) => {
         $(
@@ -64,26 +46,54 @@ macro_rules! getter {
 }
 
 getter! {
-    /// `uloc_getLanguage()`.
-    language => uloc_getLanguage;
-    /// `uloc_getScript()`.
-    script => uloc_getScript;
-    /// `uloc_getCountry()`.
-    country => uloc_getCountry;
-    /// `uloc_getVariant()`.
-    variant => uloc_getVariant;
-    /// `uloc_getName()`.
-    name => uloc_getName;
-    /// `uloc_canonicalize()`.
-    canonicalize => uloc_canonicalize;
-    /// `uloc_getBaseName()`.
-    base_name => uloc_getBaseName;
-    /// `uloc_getParent()`.
-    parent => uloc_getParent;
     /// `uloc_addLikelySubtags()`.
     add_likely_subtags => uloc_addLikelySubtags;
     /// `uloc_minimizeSubtags()`.
     minimize_subtags => uloc_minimizeSubtags;
+}
+
+fn lossy(v: &[u8]) -> String {
+    String::from_utf8_lossy(v).into_owned()
+}
+
+/// `uloc_getLanguage()`.
+pub fn language(locale: &str) -> Result<String, UErrorCode> {
+    Ok(lossy(&uloc::language(locale.as_bytes())))
+}
+
+/// `uloc_getScript()`.
+pub fn script(locale: &str) -> Result<String, UErrorCode> {
+    Ok(lossy(&uloc::script(locale.as_bytes())))
+}
+
+/// `uloc_getCountry()`.
+pub fn country(locale: &str) -> Result<String, UErrorCode> {
+    Ok(lossy(&uloc::country(locale.as_bytes())))
+}
+
+/// `uloc_getVariant()`.
+pub fn variant(locale: &str) -> Result<String, UErrorCode> {
+    uloc::variant(locale.as_bytes()).map(|v| lossy(&v))
+}
+
+/// `uloc_getName()`.
+pub fn name(locale: &str) -> Result<String, UErrorCode> {
+    uloc::name(locale.as_bytes()).map(|v| lossy(&v))
+}
+
+/// `uloc_canonicalize()`.
+pub fn canonicalize(locale: &str) -> Result<String, UErrorCode> {
+    uloc::canonicalize(locale.as_bytes()).map(|v| lossy(&v))
+}
+
+/// `uloc_getBaseName()`.
+pub fn base_name(locale: &str) -> Result<String, UErrorCode> {
+    uloc::base_name(locale.as_bytes()).map(|v| lossy(&v))
+}
+
+/// `uloc_getParent()`.
+pub fn parent(locale: &str) -> Result<String, UErrorCode> {
+    Ok(lossy(&uloc::parent(locale.as_bytes())))
 }
 
 /// The getters by tag, using a fixed-size buffer like php-src does.
@@ -105,78 +115,52 @@ pub enum Part {
 /// raw length-truncated value and the status (php-src's
 /// `get_icu_value_internal` loop semantics are implemented by the caller).
 pub fn get_part_raw(part: Part, locale: &str, cap: usize) -> (String, i32, UErrorCode) {
-    let f: CharGetter = match part {
-        Part::Language => ffi::uloc_getLanguage,
-        Part::Script => ffi::uloc_getScript,
-        Part::Country => ffi::uloc_getCountry,
-        Part::Variant => ffi::uloc_getVariant,
-        Part::Canonicalize => ffi::uloc_canonicalize,
+    let id = locale.as_bytes();
+    let value = match part {
+        Part::Language => Ok(uloc::language(id)),
+        Part::Script => Ok(uloc::script(id)),
+        Part::Country => Ok(uloc::country(id)),
+        Part::Variant => uloc::variant(id),
+        Part::Canonicalize => uloc::canonicalize(id),
     };
-    let c = cstring(locale);
-    let mut buf = vec![0u8; cap];
-    let mut st = UErrorCode::ZERO;
-    // SAFETY: buf has `cap` bytes, c is NUL-terminated.
-    let n = unsafe {
-        f(
-            c.as_ptr(),
-            buf.as_mut_ptr().cast(),
-            ffi::len32(&buf),
-            &mut st,
-        )
-    };
-    let m = usize::try_from(n).unwrap_or(0).min(cap);
-    (String::from_utf8_lossy(&buf[..m]).into_owned(), n, st)
+    match value {
+        Ok(v) => {
+            let (got, n, st) = uloc::extract(&v, cap);
+            (lossy(got), n, st)
+        }
+        Err(e) => (String::new(), 0, e),
+    }
 }
 
 /// `uloc_canonicalize` into a fixed buffer (php's `canonicalize_locale_string`).
 pub fn canonicalize_fixed(locale: &str, cap: usize) -> (String, UErrorCode) {
-    get_c_fixed(ffi::uloc_canonicalize, locale, cap)
+    match uloc::canonicalize(locale.as_bytes()) {
+        Ok(v) => {
+            let (got, _, st) = uloc::extract(&v, cap);
+            (lossy(got), st)
+        }
+        Err(e) => (String::new(), e),
+    }
 }
 
 /// `uloc_getISO3Language()`.
 pub fn iso3_language(locale: &str) -> String {
-    let c = cstring(locale);
-    // SAFETY: c is NUL-terminated; the result is static.
-    unsafe { ffi::cstr_to_string(ffi::uloc_getISO3Language(c.as_ptr())) }.unwrap_or_default()
+    uloc::iso3_language(locale.as_bytes()).to_owned()
 }
 
 /// `uloc_getISO3Country()`.
 pub fn iso3_country(locale: &str) -> String {
-    let c = cstring(locale);
-    // SAFETY: c is NUL-terminated; the result is static.
-    unsafe { ffi::cstr_to_string(ffi::uloc_getISO3Country(c.as_ptr())) }.unwrap_or_default()
-}
-
-/// Drains a NULL-terminated static `const char *const *` table from ICU.
-unsafe fn read_cstr_table(mut ptr: *const *const c_char) -> Vec<String> {
-    let mut out = Vec::new();
-    if ptr.is_null() {
-        return out;
-    }
-    loop {
-        // SAFETY: caller guarantees NULL-terminated pointer array of static C strings.
-        let entry = unsafe { *ptr };
-        if entry.is_null() {
-            break;
-        }
-        if let Some(s) = unsafe { ffi::cstr_to_string(entry) } {
-            out.push(s);
-        }
-        ptr = unsafe { ptr.add(1) };
-    }
-    out
+    uloc::iso3_country(locale.as_bytes()).to_owned()
 }
 
 /// `uloc_getISOLanguages()`.
 pub fn iso_languages() -> Vec<String> {
-    // SAFETY: returns a static NULL-terminated array of static C strings.
-    unsafe { read_cstr_table(ffi::uloc_getISOLanguages()) }
+    uloc::iso_languages().map(str::to_owned).collect()
 }
 
 /// `uloc_getISOCountries()`.
 pub fn iso_countries() -> Vec<String> {
-    // SAFETY: returns a static NULL-terminated array of static C strings.
-    unsafe { read_cstr_table(ffi::uloc_getISOCountries()) }
+    uloc::iso_countries().map(str::to_owned).collect()
 }
 
 /// `uloc_toLegacyKey()`.
@@ -207,39 +191,18 @@ pub fn set_keywords(base: &str, keywords: &[(&str, &str)]) -> Result<String, UEr
             .and_then(|c| c.checked_add(2))
             .ok_or(UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
     }
-    let cap32 = i32::try_from(cap).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
-    let mut buf = vec![0u8; cap];
-    buf[..base.len()].copy_from_slice(base.as_bytes());
-    let mut st = UErrorCode::ZERO;
-    let mut len = i32::try_from(base.len()).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+    i32::try_from(cap).map_err(|_| UErrorCode::ILLEGAL_ARGUMENT_ERROR)?;
+    let mut buf = base.as_bytes().to_vec();
     for (k, v) in keywords {
-        let ck = cstring(k);
-        let cv = cstring(v);
-        // SAFETY: buf holds a NUL-terminated locale ID with `cap32` bytes capacity.
-        len = unsafe {
-            ffi::uloc_setKeywordValue(
-                ck.as_ptr(),
-                cv.as_ptr(),
-                buf.as_mut_ptr().cast(),
-                cap32,
-                &mut st,
-            )
-        };
+        let (_, st) = uloc::set_keyword_value(k.as_bytes(), Some(v.as_bytes()), &mut buf, cap);
         st.check()?;
     }
-    let n = usize::try_from(len).unwrap_or(0).min(buf.len());
-    Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
+    Ok(lossy(&buf))
 }
 
 /// `uloc_getKeywordValue()`; `Ok("")` when absent.
 pub fn keyword_value(locale: &str, keyword: &str) -> Result<String, UErrorCode> {
-    let l = cstring(locale);
-    let k = cstring(keyword);
-    let v = fill_c(|b, cap, st| {
-        // SAFETY: b has `cap` bytes; l and k are NUL-terminated.
-        unsafe { ffi::uloc_getKeywordValue(l.as_ptr(), k.as_ptr(), b, cap, st) }
-    })?;
-    Ok(String::from_utf8_lossy(&v).into_owned())
+    uloc::keyword_value(locale.as_bytes(), keyword.as_bytes()).map(|v| lossy(&v))
 }
 
 /// `uloc_setKeywordValue()` on `locale` (returns the new locale ID).
@@ -248,43 +211,23 @@ pub fn set_keyword_value(
     keyword: &str,
     value: Option<&str>,
 ) -> Result<String, UErrorCode> {
-    let k = cstring(keyword);
-    let v = value.map(cstring);
-    let mut buf = vec![0u8; locale.len() + keyword.len() + value.map_or(0, str::len) + 64];
-    buf[..locale.len()].copy_from_slice(locale.as_bytes());
-    let mut st = UErrorCode::ZERO;
-    // SAFETY: buf holds a NUL-terminated locale and has room for the
-    // keyword and value; the capacity passed is the buffer length.
-    let n = unsafe {
-        ffi::uloc_setKeywordValue(
-            k.as_ptr(),
-            v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
-            buf.as_mut_ptr().cast(),
-            ffi::len32(&buf),
-            &mut st,
-        )
-    };
+    let cap = locale.len() + keyword.len() + value.map_or(0, str::len) + 64;
+    let mut buf = locale.as_bytes().to_vec();
+    let (_, st) =
+        uloc::set_keyword_value(keyword.as_bytes(), value.map(str::as_bytes), &mut buf, cap);
     st.check()?;
-    let n = usize::try_from(n).unwrap_or(0).min(buf.len());
-    Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
+    Ok(lossy(&buf))
 }
 
 /// `uloc_openKeywords()` drained into `(keyword, value)` pairs.  `Ok(None)`
 /// when ICU returns no enumeration (no keywords, or a malformed list).
 pub fn keywords(locale: &str) -> Result<Option<Vec<(String, String)>>, UErrorCode> {
-    let l = cstring(locale);
-    let mut st = UErrorCode::ZERO;
-    // SAFETY: l is NUL-terminated; ownership of the enumeration is taken.
-    let p = unsafe { ffi::uloc_openKeywords(l.as_ptr(), &mut st) };
-    if p.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: p comes from uloc_openKeywords and is owned from here on.
-    let Ok(e) = (unsafe { ffi::Enumeration::from_raw(p, st) }) else {
+    let Some(keys) = uloc::keywords(locale.as_bytes()) else {
         return Ok(None);
     };
     let mut out = Vec::new();
-    for k in e.collect_strings()? {
+    for k in keys {
+        let k = lossy(&k);
         let v = keyword_value(locale, &k)?;
         out.push((k, v));
     }

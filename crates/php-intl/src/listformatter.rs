@@ -70,15 +70,23 @@ impl IntlListFormatter {
                  or IntlListFormatter::WIDTH_NARROW",
             ));
         }
-        #[allow(clippy::cast_possible_truncation)]
         // ListFormatter::createInstance(Locale(locale), ...): ures_open()
-        // of the Locale's name, canonicalized to its base name.
-        let fmt = loc::name(&locale)
-            .and_then(|name| {
-                let base = loc::base_name(&name)?;
-                let language = loc::language(&name).unwrap_or_default();
+        // of the Locale's name (empty for a bogus one: root), canonicalized
+        // to its base name; the contextual "and" goes by its language.
+        let (name, language) = crate::uloc::locale_init(locale.as_bytes()).unwrap_or_default();
+        let lossy = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
+        // The type and width were checked against the constants above.
+        #[allow(clippy::cast_possible_truncation)]
+        let fmt = loc::base_name(&lossy(&name))
+            .and_then(|base| {
                 let default = loc::get_default();
-                ListFormatter::open(&base, &language, &default, kind as i32, width as i32)
+                ListFormatter::open(
+                    &base,
+                    &lossy(&language),
+                    &default,
+                    kind as i32,
+                    width as i32,
+                )
             })
             .map_err(|c| Error::IntlExceptionWithCode(c, "Constructor failed".into()))?;
         Ok(Self { fmt })

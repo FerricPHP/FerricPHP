@@ -81,45 +81,6 @@ fn entries(bundle: &str) -> Option<&'static [(&'static str, &'static str)]> {
         .or_else(|| EMPTY_BUNDLES.contains(&bundle).then_some(&[][..]))
 }
 
-/// A locale ID split as ICU's `Locale` holds it: the base name and the
-/// keywords (lower-cased keys).  After one separator just before the
-/// `@` ("en_@ss=standard"), ICU reads the keywords as a variant, so
-/// there are none.
-fn split_keywords(id: &str) -> (String, Vec<(String, String)>) {
-    let (base, mut kw) = id.split_once('@').unwrap_or((id, ""));
-    let sep = |c: char| c == '_' || c == '-';
-    let mut tail = base.chars().rev();
-    if tail.next().is_some_and(sep) && !tail.next().is_some_and(sep) {
-        kw = "";
-    }
-    let mut base = base.replace('-', "_");
-    // Case of each subtag, as uloc_getName() leaves it.
-    let mut out = Vec::new();
-    for (i, s) in base.split('_').enumerate() {
-        out.push(match (i, s.len()) {
-            (0, _) => s.to_ascii_lowercase(),
-            (1, 4) => {
-                let mut t = s.to_ascii_lowercase();
-                t[..1].make_ascii_uppercase();
-                t
-            }
-            _ => s.to_ascii_uppercase(),
-        });
-    }
-    base = out.join("_");
-    while base.ends_with('_') {
-        base.pop();
-    }
-    let keywords = kw
-        .split(';')
-        .filter_map(|item| {
-            let (k, v) = item.split_once('=')?;
-            Some((k.trim().to_ascii_lowercase(), v.trim().to_owned()))
-        })
-        .collect();
-    (base, keywords)
-}
-
 /// What `BreakIterator::makeInstance()` resolves a kind and locale to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
@@ -149,24 +110,27 @@ impl Resolved {
 }
 
 /// The `brkitr` type `makeInstance()` looks up for a kind, or `None` for
-/// a kind it rejects.
-fn type_name(kind: i32, language: &str, keywords: &[(String, String)]) -> Option<String> {
-    let kw = |k: &str| {
-        keywords
-            .iter()
-            .find(|(key, _)| key == k)
-            .map(|(_, v)| v.as_str())
-    };
+/// a kind it rejects; `kw` is `Locale::getKeywordValue()`.
+fn type_name(
+    kind: i32,
+    language: &str,
+    kw: impl Fn(&str) -> Result<Vec<u8>, crate::UErrorCode>,
+) -> Option<String> {
     Some(match kind {
         0 => "grapheme".to_owned(),
         1 => "word".to_owned(),
         2 => {
             let mut t = "line".to_owned();
-            if let Some(v @ ("strict" | "normal" | "loose")) = kw("lb") {
+            let lb = kw("lb");
+            if let Ok(v @ (b"strict" | b"normal" | b"loose")) = lb.as_deref() {
                 t.push('_');
-                t.push_str(v);
+                t.push_str(&String::from_utf8_lossy(v));
             }
-            if (language == "ja" || language == "ko") && kw("lw") == Some("phrase") {
+            // The `lw` lookup shares the `lb` one's status.
+            if lb.is_ok()
+                && (language == "ja" || language == "ko")
+                && kw("lw").is_ok_and(|v| v == b"phrase")
+            {
                 t.push_str("_phrase");
             }
             t
@@ -181,9 +145,13 @@ fn type_name(kind: i32, language: &str, keywords: &[(String, String)]) -> Option
 /// as the empty string.
 #[must_use]
 pub fn resolve(kind: i32, locale: &str) -> Option<Resolved> {
-    let (base, keywords) = split_keywords(locale);
-    let language = base.split('_').next().unwrap_or("");
-    let ty = type_name(kind, language, &keywords)?;
+    // Locale::createFromName(locale): its name (empty when bogus), its
+    // language and its keywords; ures_openNoDefault() opens the base name.
+    let lossy = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
+    let (full, language) = crate::uloc::locale_init(locale.as_bytes()).unwrap_or_default();
+    let kw = |k: &str| crate::uloc::keyword_value(&full, k.as_bytes());
+    let ty = type_name(kind, &lossy(&language), kw)?;
+    let base = lossy(&crate::uloc::base_name(&full).ok()?);
     let valid = locale_fallback::first_existing(&base, |n| entries(n).is_some());
     // The bundle chain from the valid locale: truncation, then root.
     let mut chain = Vec::new();
@@ -211,7 +179,7 @@ pub fn resolve(kind: i32, locale: &str) -> Option<Resolved> {
     // root (U_USING_DEFAULT_WARNING), the builder stays empty; otherwise
     // it needs exceptions/SentenceBreak in the bundle chain, and fails
     // (no filtering) without one, as it does for root itself.
-    let ss_standard = kind == 3 && keywords.iter().any(|(k, v)| k == "ss" && v == "standard");
+    let ss_standard = kind == 3 && kw("ss").is_ok_and(|v| v == b"standard");
     let requested_root = matches!(base.as_str(), "" | "root" | "und");
     let (filtered, exceptions) = match &valid {
         _ if !ss_standard || requested_root => (false, None),
