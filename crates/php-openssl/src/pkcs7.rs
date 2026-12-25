@@ -285,7 +285,7 @@ impl OpenSsl {
             },
             None => None,
         };
-        let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 4)? else {
+        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 4)? else {
             self.warn("Error getting private key");
             return Ok(false);
         };
@@ -341,7 +341,8 @@ impl OpenSsl {
             return Ok(false);
         };
         let as_key = cert_as_key(certificate);
-        let Some(key) = self.pkey_from_arg(private_key.unwrap_or(&as_key), false, Some(b""), 4)?
+        let Some(key) =
+            self.pkey_from_arg_ffi(private_key.unwrap_or(&as_key), false, Some(b""), 4)?
         else {
             self.warn("Unable to get private key");
             return Ok(false);

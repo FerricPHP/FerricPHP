@@ -65,8 +65,11 @@ pub mod config;
 pub mod constants;
 pub mod csr;
 pub mod error;
+mod errstr;
 pub mod evp;
 pub mod ffi;
+pub mod obj;
+pub mod pk;
 pub mod pkcs12;
 pub mod pkcs7;
 pub mod pkey;
@@ -230,7 +233,7 @@ impl OpenSsl {
         // Sign-extend like C's `int` → `unsigned long` conversion.
         #[allow(clippy::cast_sign_loss)]
         let wide = i64::from(code) as u64;
-        Some(ffi::err_error_string(wide))
+        Some(errstr::error_string_n(wide))
     }
 }
 

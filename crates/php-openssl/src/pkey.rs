@@ -1,9 +1,9 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Asymmetric keys: `openssl_pkey_*`, `openssl_dh_compute_key`,
-//! `openssl_pkey_derive`.
+//! `openssl_pkey_derive`, over the Rust keys of [`crate::pk`].
 
-use std::ffi::CStr;
+use std::rc::Rc;
 
 use crate::args::{AsymmetricKey, KeyArg};
 use crate::config::ConfigArgs;
@@ -12,15 +12,27 @@ use crate::constants::{
     OPENSSL_KEYTYPE_ED448, OPENSSL_KEYTYPE_RSA, OPENSSL_KEYTYPE_X25519, OPENSSL_KEYTYPE_X448,
 };
 use crate::error::{PhpResult, Throw};
-use crate::ffi::{self, pkey_id, Bio, Bn, BnCtx, EcGroup, ParamBld, Pkey, PkeyCtx};
+use crate::ffi;
+use crate::pk::bn::{self as pbn, Bn};
+use crate::pk::ec::{self as pec, EcKey, Group, Point};
+use crate::pk::ecx::{EcxKey, EcxKind};
+use crate::pk::err::{self as perr, lib};
+use crate::pk::ffc::{self, FfcKey, FfcParams};
+use crate::pk::rsa::RsaKey;
+use crate::pk::{Key, Pkey};
 use crate::value::{PhpArray, PhpValue};
 use crate::OpenSsl;
+
+/// `NID_sm2`.
+const NID_SM2: i32 = 1172;
+/// `EVP_R_NO_KEY_SET`.
+const EVP_R_NO_KEY_SET: u32 = 154;
 
 /// `OPENSSL_PKEY_SET_BN`: a BIGNUM from a string entry.
 fn bn(data: &PhpArray, name: &str) -> Option<Bn> {
     data.get_str(name)
         .and_then(PhpValue::as_str)
-        .and_then(Bn::from_bin)
+        .map(pbn::from_be)
 }
 
 /// A non-empty string entry.
@@ -34,13 +46,67 @@ fn lossy(b: &[u8]) -> String {
     php_runtime::message::text(b).into_owned()
 }
 
+/// `EVP_PKEY_check`'s EC validation (`ec_validate`, keypair, full).
+fn ec_check_full(k: &EcKey) -> bool {
+    ec_check_public(k, true) && ec_check_private(k) && ec_check_pairwise(k)
+}
+
+/// `ossl_ec_key_public_check` (`full`) / `ossl_ec_key_public_check_quick`.
+fn ec_check_public(k: &EcKey, full: bool) -> bool {
+    let Some(q) = &k.pub_key else {
+        perr::raise(lib::EC, perr::R_PASSED_NULL_PARAMETER);
+        return false;
+    };
+    if !k.group.is_on_curve(q) {
+        perr::raise(lib::EC, pec::reason::POINT_IS_NOT_ON_CURVE);
+        return false;
+    }
+    if full && k.group.mul_point(&k.group.order, q).is_some() {
+        perr::raise(lib::EC, 130); // EC_R_WRONG_ORDER
+        return false;
+    }
+    true
+}
+
+/// `ossl_ec_key_private_check`.
+fn ec_check_private(k: &EcKey) -> bool {
+    let Some(d) = &k.priv_key else {
+        perr::raise(lib::EC, perr::R_PASSED_NULL_PARAMETER);
+        return false;
+    };
+    if pbn::is_zero(d) || pbn::cmp(d, &k.group.order) != std::cmp::Ordering::Less {
+        perr::raise(lib::EC, pec::reason::INVALID_PRIVATE_KEY);
+        return false;
+    }
+    true
+}
+
+/// `ossl_ec_key_pairwise_check`.
+fn ec_check_pairwise(k: &EcKey) -> bool {
+    let (Some(d), Some(q)) = (&k.priv_key, &k.pub_key) else {
+        return false;
+    };
+    if k.group.mul_generator(d).as_ref() != Some(q) {
+        perr::raise(lib::EC, pec::reason::INVALID_PRIVATE_KEY);
+        return false;
+    }
+    true
+}
+
+/// `BN_bn2bin`.
+fn bin(v: &Bn) -> Vec<u8> {
+    pbn::to_be(v)
+}
+
 impl OpenSsl {
     /// `openssl_pkey_new()`. `Ok(None)` = `false`.
     pub fn pkey_new(&mut self, options: Option<&PhpArray>) -> PhpResult<Option<AsymmetricKey>> {
         if let Some(opts) = options {
             let sub = |k: &str| opts.get_str(k).and_then(PhpValue::as_array);
             if let Some(d) = sub("rsa") {
-                return Ok(self.pkey_init_rsa(d).map(|pkey| AsymmetricKey {
+                let key = Self::pkey_init_rsa(d);
+                self.store_errors();
+                return Ok(key.map(|pkey| AsymmetricKey {
                     pkey,
                     is_private: true,
                 }));
@@ -51,13 +117,13 @@ impl OpenSsl {
             } else if let Some(d) = sub("ec") {
                 return Ok(self.pkey_init_ec(d));
             } else if let Some(d) = sub("x25519") {
-                return Ok(self.pkey_init_curve_25519_448("X25519", d));
+                return Ok(self.pkey_init_curve_25519_448(EcxKind::X25519, d));
             } else if let Some(d) = sub("ed25519") {
-                return Ok(self.pkey_init_curve_25519_448("ED25519", d));
+                return Ok(self.pkey_init_curve_25519_448(EcxKind::Ed25519, d));
             } else if let Some(d) = sub("x448") {
-                return Ok(self.pkey_init_curve_25519_448("X448", d));
+                return Ok(self.pkey_init_curve_25519_448(EcxKind::X448, d));
             } else if let Some(d) = sub("ed448") {
-                return Ok(self.pkey_init_curve_25519_448("ED448", d));
+                return Ok(self.pkey_init_curve_25519_448(EcxKind::Ed448, d));
             }
         }
         let args = options.map(ConfigArgs::from_array);
@@ -70,109 +136,104 @@ impl OpenSsl {
         }))
     }
 
-    /// `php_openssl_pkey_init_rsa`.
-    fn pkey_init_rsa(&mut self, data: &PhpArray) -> Option<Pkey> {
-        let key = (|| {
-            let ctx = PkeyCtx::from_name("RSA");
-            let mut bld = ParamBld::new();
-            let n = bn(data, "n");
-            let e = bn(data, "e");
-            let d = bn(data, "d");
-            let p = bn(data, "p");
-            let q = bn(data, "q");
-            let dmp1 = bn(data, "dmp1");
-            let dmq1 = bn(data, "dmq1");
-            let iqmp = bn(data, "iqmp");
-            let (Some(ctx), Some(bld), Some(n), Some(d)) = (ctx, bld.as_mut(), n, d) else {
-                return None;
-            };
-            bld.push_bn(c"n", n);
-            bld.push_bn(c"d", d);
-            for (name, v) in [
-                (c"e", e),
-                (c"rsa-factor1", p),
-                (c"rsa-factor2", q),
-                (c"rsa-exponent1", dmp1),
-                (c"rsa-exponent2", dmq1),
-                (c"rsa-coefficient1", iqmp),
-            ] {
-                if let Some(v) = v {
-                    bld.push_bn(name, v);
+    /// `php_openssl_pkey_init_rsa`: `EVP_PKEY_fromdata` of `n`, `e`, `d`
+    /// and whatever factors and CRT values are given (`ossl_rsa_fromdata`).
+    fn pkey_init_rsa(data: &PhpArray) -> Option<Pkey> {
+        let (Some(n), Some(d)) = (bn(data, "n"), bn(data, "d")) else {
+            return None;
+        };
+        // RSA_set0_key refuses a key without e.
+        let e = bn(data, "e")?;
+        let factors: Vec<Bn> = [bn(data, "p"), bn(data, "q")]
+            .into_iter()
+            .flatten()
+            .collect();
+        let exps: Vec<Bn> = [bn(data, "dmp1"), bn(data, "dmq1")]
+            .into_iter()
+            .flatten()
+            .collect();
+        let coeffs: Vec<Bn> = bn(data, "iqmp").into_iter().collect();
+        let mut key = RsaKey {
+            n,
+            e,
+            d: Some(d),
+            p: None,
+            q: None,
+            dmp1: None,
+            dmq1: None,
+            iqmp: None,
+        };
+        match factors.len() {
+            0 => {}
+            1 => return None,
+            _ => {
+                key.p = Some(factors[0].clone());
+                key.q = Some(factors[1].clone());
+                if exps.len() == 2 && coeffs.len() == 1 {
+                    key.dmp1 = Some(exps[0].clone());
+                    key.dmq1 = Some(exps[1].clone());
+                    key.iqmp = Some(coeffs[0].clone());
                 }
             }
-            let params = bld.to_param()?;
-            ctx.fromdata(&params)
-        })();
-        self.store_errors();
-        key
+        }
+        Some(Pkey::new(Key::Rsa(key)))
     }
 
     /// `php_openssl_pkey_init_dsa` / `php_openssl_pkey_init_dh`.
     fn pkey_init_ffc(&mut self, data: &PhpArray, is_dh: bool) -> Option<AsymmetricKey> {
         let key = (|| {
-            let ctx = PkeyCtx::from_name(if is_dh { "DH" } else { "DSA" });
-            let mut bld = ParamBld::new();
-            let p = bn(data, "p");
-            let q = bn(data, "q");
-            let g = bn(data, "g");
-            let priv_key = bn(data, "priv_key");
-            let mut pub_key = bn(data, "pub_key");
-            let (Some(ctx), Some(bld), Some(p), Some(g)) = (ctx, bld.as_mut(), p, g) else {
+            let (Some(p), Some(g)) = (bn(data, "p"), bn(data, "g")) else {
                 return None;
             };
+            let q = bn(data, "q");
             if !is_dh && q.is_none() {
                 return None;
             }
+            let priv_key = bn(data, "priv_key");
+            let mut pub_key = bn(data, "pub_key");
+            let params = FfcParams { p, q, g, length: 0 };
             let has_priv = priv_key.is_some();
-            let mut has_pub = pub_key.is_some();
             if is_dh {
-                if let Some(priv_key) = &priv_key {
+                if let Some(x) = &priv_key {
                     if pub_key.is_none() {
-                        pub_key = Some(ffi::dh_pub_from_priv(priv_key, &g, &p)?);
+                        pub_key = Some(ffc::pub_from_priv(x, &params.g, &params.p)?);
                     }
                 }
-                bld.push_bn(c"p", p);
-                bld.push_bn(c"g", g);
-                if let Some(q) = q {
-                    bld.push_bn(c"q", q);
+                if pub_key.is_some() || has_priv {
+                    return Some(AsymmetricKey {
+                        pkey: Pkey::new(Key::Dh {
+                            key: FfcKey {
+                                params,
+                                pub_key,
+                                priv_key,
+                            },
+                            dhx: false,
+                        }),
+                        is_private: has_priv,
+                    });
                 }
-                if let Some(k) = priv_key {
-                    bld.push_bn(c"priv", k);
-                }
-                if let Some(k) = pub_key {
-                    bld.push_bn(c"pub", k);
-                    has_pub = true;
-                }
-            } else {
-                bld.push_bn(c"p", p);
-                bld.push_bn(c"q", q?);
-                bld.push_bn(c"g", g);
-                // PHP silently ignores priv_key without pub_key for DSA.
-                if let Some(k) = pub_key {
-                    bld.push_bn(c"pub", k);
-                    if let Some(k) = priv_key {
-                        bld.push_bn(c"priv", k);
-                    }
-                }
-            }
-            let params = bld.to_param()?;
-            let param_key = ctx.fromdata(&params)?;
-            let explicit = if is_dh { has_pub || has_priv } else { has_pub };
-            if explicit {
-                Some(AsymmetricKey {
-                    pkey: param_key,
-                    is_private: has_priv,
-                })
-            } else {
-                let kctx = PkeyCtx::from_pkey(&param_key)?;
-                if !kctx.keygen_init() {
-                    return None;
-                }
-                kctx.keygen().map(|pkey| AsymmetricKey {
-                    pkey,
+                let k = ffc::dh_keygen(&params, None)?;
+                return Some(AsymmetricKey {
+                    pkey: Pkey::new(Key::Dh { key: k, dhx: false }),
                     is_private: true,
-                })
+                });
             }
+            // PHP silently ignores priv_key without pub_key for DSA.
+            if pub_key.is_some() {
+                return Some(AsymmetricKey {
+                    pkey: Pkey::new(Key::Dsa(FfcKey {
+                        params,
+                        pub_key,
+                        priv_key,
+                    })),
+                    is_private: has_priv,
+                });
+            }
+            let k = ffc::dsa_keygen(&params)?;
+            Some(AsymmetricKey {
+                pkey: Pkey::new(Key::Dsa(k)),
+                is_private: true,
+            })
         })();
         self.store_errors();
         key
@@ -186,14 +247,9 @@ impl OpenSsl {
     }
 
     fn pkey_init_ec_inner(&mut self, data: &PhpArray) -> Option<AsymmetricKey> {
-        let ctx = PkeyCtx::from_name("EC");
-        let bctx = BnCtx::new();
-        let mut bld = ParamBld::new();
-        let (Some(mut ctx), Some(bctx), Some(bld)) = (ctx, bctx, bld.as_mut()) else {
-            return None;
-        };
         let nid;
-        let group;
+        let group: Rc<Group>;
+        let explicit;
         if let Some(curve) = nonempty_str(data, "curve_name") {
             nid = ffi::sn2nid(curve);
             if nid == 0 {
@@ -203,10 +259,8 @@ impl OpenSsl {
                 ));
                 return None;
             }
-            group = EcGroup::by_curve_name(nid)?;
-            if !bld.push_utf8(c"group", curve) {
-                return None;
-            }
+            group = Group::by_nid(nid)?;
+            explicit = false;
         } else {
             let p = bn(data, "p");
             let a = bn(data, "a");
@@ -223,140 +277,112 @@ impl OpenSsl {
                 });
                 return None;
             };
-            group = EcGroup::curve_gfp(&p, &a, &b, &bctx)?;
-            let order_copy = Bn::from_bin(&order.to_vec())?;
-            if !bld.push_bn(c"p", p)
-                || !bld.push_bn(c"a", a)
-                || !bld.push_bn(c"b", b)
-                || !bld.push_bn(c"order", order)
-                || !bld.push_utf8(c"field-type", b"prime-field")
-            {
-                return None;
-            }
-            let point_g = group.new_point()?;
-            if let Some(gen) = nonempty_str(data, "generator") {
-                if !group.oct2point(&point_g, gen, &bctx) || !bld.push_octet(c"generator", gen) {
-                    return None;
-                }
+            let zero = pbn::from_u64(0);
+            let mut g = Group::custom(p, a, b, (zero.clone(), zero), order, None, None)?;
+            let gen = if let Some(gen) = nonempty_str(data, "generator") {
+                g.decode_point(gen)?
             } else {
                 let (Some(gx), Some(gy)) = (bn(data, "g_x"), bn(data, "g_y")) else {
                     self.warn("Missing params: generator or g_x and g_y");
                     return None;
                 };
-                if !group.set_affine(&point_g, &gx, &gy, &bctx) {
+                let pt = Point { x: gx, y: gy };
+                if !g.is_on_curve(&pt) {
+                    perr::raise(lib::EC, pec::reason::POINT_IS_NOT_ON_CURVE);
                     return None;
                 }
-                let buf = group.point2buf_compressed(&point_g, &bctx)?;
-                if !bld.push_octet(c"generator", &buf) {
-                    return None;
-                }
-            }
+                pt
+            };
+            g.gx = gen.x;
+            g.gy = gen.y;
             if let Some(seed) = nonempty_str(data, "seed") {
-                if !group.set_seed(seed) || !bld.push_octet(c"seed", seed) {
-                    return None;
-                }
+                g.seed = Some(seed.to_vec());
             }
-            let cofactor = bn(data, "cofactor");
-            let cof_copy = cofactor.as_ref().and_then(|c| Bn::from_bin(&c.to_vec()));
-            if let Some(c) = cofactor {
-                if !bld.push_bn(c"cofactor", c) {
-                    return None;
-                }
+            // Without one, the cofactor stays the one Group::custom guessed,
+            // as EC_GROUP_set_generator guesses it.
+            if let Some(c) = bn(data, "cofactor") {
+                g.cofactor = Some(c);
             }
-            if !group.set_generator(&point_g, &order_copy, cof_copy.as_ref()) {
+            if pbn::bits(&g.order) < 2 {
+                perr::raise(lib::EC, 122); // EC_R_INVALID_GROUP_ORDER
                 return None;
             }
-            nid = group.check_named_curve(&bctx);
+            nid = g.check_named_curve();
+            // EC_GROUP_new_from_params names a built-in curve but keeps
+            // the explicit encoding.
+            g.nid = nid;
+            group = Rc::new(g);
+            explicit = true;
         }
 
+        let mut key = None;
         let mut d_present = false;
-        let mut xy_present = false;
-        if nid != ffi::NID_SM2 {
-            let d = bn(data, "d");
-            let x = bn(data, "x");
-            let y = bn(data, "y");
-            let mut point_q = None;
-            if let Some(d) = d {
+        if nid != NID_SM2 {
+            if let Some(d) = bn(data, "d") {
                 d_present = true;
-                let q = group.new_point()?;
-                if !group.mul_generator(&q, &d, &bctx) || !bld.push_bn(c"priv", d) {
+                let q = group.mul_generator(&d)?;
+                key = Some(EcKey {
+                    group: group.clone(),
+                    pub_key: Some(q),
+                    priv_key: Some(d),
+                });
+            } else if let (Some(x), Some(y)) = (bn(data, "x"), bn(data, "y")) {
+                let pt = Point { x, y };
+                if !group.is_on_curve(&pt) {
+                    perr::raise(lib::EC, pec::reason::POINT_IS_NOT_ON_CURVE);
                     return None;
                 }
-                point_q = Some(q);
-            } else if let (Some(x), Some(y)) = (&x, &y) {
-                xy_present = true;
-                let q = group.new_point()?;
-                if !group.set_affine(&q, x, y, &bctx) {
-                    return None;
-                }
-                point_q = Some(q);
+                key = Some(EcKey {
+                    group: group.clone(),
+                    pub_key: Some(pt),
+                    priv_key: None,
+                });
             }
-            if let Some(q) = point_q {
-                let buf = group.point2buf_compressed(&q, &bctx)?;
-                if !bld.push_octet(c"pub", &buf) {
-                    return None;
-                }
+        }
+        // EVP_PKEY_check(ctx) || EVP_PKEY_public_check_quick(ctx).
+        if let Some(k) = key {
+            if ec_check_full(&k) || ec_check_public(&k, false) {
+                return Some(AsymmetricKey {
+                    pkey: Pkey::new(Key::Ec { key: k, explicit }),
+                    is_private: d_present,
+                });
             }
+        } else {
+            perr::raise(lib::EVP, EVP_R_NO_KEY_SET);
+            perr::raise(lib::EVP, EVP_R_NO_KEY_SET);
         }
-        let params = bld.to_param()?;
-        let mut param_key = None;
-        if d_present || xy_present {
-            let k = ctx.fromdata(&params)?;
-            ctx = PkeyCtx::new(&k)?;
-            param_key = Some(k);
-        }
-        if ctx.check_or_public_check_quick() {
-            // PHP up-refs `param_key` (NULL when no key data was given).
-            return param_key.map(|pkey| AsymmetricKey {
-                pkey,
-                is_private: d_present,
-            });
-        }
-        if !ctx.keygen_init() || !ctx.set_params(&params) {
-            return None;
-        }
-        ctx.generate().map(|pkey| AsymmetricKey {
-            pkey,
+        let k = EcKey::generate(group)?;
+        Some(AsymmetricKey {
+            pkey: Pkey::new(Key::Ec { key: k, explicit }),
             is_private: true,
         })
     }
 
     /// `php_openssl_pkey_object_curve_25519_448`.
-    fn pkey_init_curve_25519_448(&mut self, name: &str, data: &PhpArray) -> Option<AsymmetricKey> {
-        let r = (|| {
-            let mut bld = ParamBld::new()?;
-            if let Some(k) = nonempty_str(data, "priv_key") {
-                if !bld.push_octet(c"priv", k) {
-                    return None;
-                }
-            }
-            if let Some(k) = nonempty_str(data, "pub_key") {
-                if !bld.push_octet(c"pub", k) {
-                    return None;
-                }
-            }
-            let params = bld.to_param();
-            let ctx = PkeyCtx::from_name(name);
-            let (Some(params), Some(ctx)) = (params, ctx) else {
-                return None;
-            };
-            let has_priv = data.get_str("priv_key").is_some();
-            let has_pub = data.get_str("pub_key").is_some();
-            if has_priv || has_pub {
-                ctx.fromdata(&params).map(|pkey| AsymmetricKey {
-                    pkey,
+    fn pkey_init_curve_25519_448(
+        &mut self,
+        kind: EcxKind,
+        data: &PhpArray,
+    ) -> Option<AsymmetricKey> {
+        let priv_key = nonempty_str(data, "priv_key");
+        let pub_key = nonempty_str(data, "pub_key");
+        let has_priv = data.get_str("priv_key").is_some();
+        let has_pub = data.get_str("pub_key").is_some();
+        let r = if has_priv || has_pub {
+            if priv_key.is_none() && pub_key.is_none() {
+                None
+            } else {
+                EcxKey::from_raw(kind, priv_key, pub_key).map(|k| AsymmetricKey {
+                    pkey: Pkey::new(Key::Ecx(k)),
                     is_private: has_priv,
                 })
-            } else {
-                if !ctx.keygen_init() {
-                    return None;
-                }
-                ctx.keygen().map(|pkey| AsymmetricKey {
-                    pkey,
-                    is_private: true,
-                })
             }
-        })();
+        } else {
+            EcxKey::generate(kind).map(|k| AsymmetricKey {
+                pkey: Pkey::new(Key::Ecx(k)),
+                is_private: true,
+            })
+        };
         self.store_errors();
         r
     }
@@ -384,31 +410,49 @@ impl OpenSsl {
         let Some(req) = self.parse_config(args.as_ref())? else {
             return Ok(None);
         };
-        let bio = match &file_path {
-            Some(fp) => Bio::file(fp, "w"),
-            None => Bio::mem(),
+        // BIO_new_file(filename, "w") comes first.
+        let mut file = None;
+        if let Some(fp) = &file_path {
+            let Some(f) = perr::create_file(fp) else {
+                self.store_errors();
+                return Ok(None);
+            };
+            file = Some(f);
+        }
+        let cipher = match passphrase {
+            Some(pass) if req.priv_key_encrypt => {
+                let c = req
+                    .priv_key_encrypt_cipher
+                    .or_else(|| crate::evp::Cipher::by_name(b"DES-EDE3-CBC"));
+                let Some(c) = c else {
+                    self.store_errors();
+                    return Ok(None);
+                };
+                Some((c, pass))
+            }
+            _ => None,
         };
-        let Some(bio) = bio else {
+        if let Some((c, _)) = cipher {
+            if !c.is_provided() {
+                // Every encoder fails to fetch the cipher.
+                for _ in 0..10 {
+                    perr::raise(lib::EVP, perr::R_UNSUPPORTED);
+                }
+                self.store_errors();
+                return Ok(None);
+            }
+        }
+        let Some(pem) = pkey.private_pem(cipher) else {
             self.store_errors();
             return Ok(None);
         };
-        let default_cipher;
-        let cipher = if passphrase.is_some() && req.priv_key_encrypt {
-            if let Some(c) = &req.priv_key_encrypt_cipher {
-                Some(c)
-            } else {
-                default_cipher = ffi::cipher_by_name(b"DES-EDE3-CBC");
-                default_cipher.as_ref()
+        if let Some(mut f) = file {
+            use std::io::Write;
+            if f.write_all(&pem).is_err() {
+                return Ok(None);
             }
-        } else {
-            None
-        };
-        if pkey.write_private(&bio, cipher, passphrase) {
-            Ok(Some(bio.contents()))
-        } else {
-            self.store_errors();
-            Ok(None)
         }
+        Ok(Some(pem))
     }
 
     /// `openssl_pkey_export()`: the PEM to assign to `$output`, or `None`
@@ -474,91 +518,80 @@ impl OpenSsl {
         let mut out = PhpArray::new();
         out.set("bits", PhpValue::Int(i64::from(pkey.bits())));
         out.set("key", PhpValue::Str(pem));
-        let bn_params = |names: &[(&CStr, &str)]| {
-            let mut a = PhpArray::new();
-            for (param, name) in names {
-                if let Some(v) = pkey.bn_param(param) {
-                    a.set(*name, PhpValue::Str(v));
-                }
-            }
-            a
-        };
-        let curve = |a: &mut PhpArray| {
-            if let Some(v) = pkey.octet_param(c"priv") {
-                a.set("priv_key", PhpValue::Str(v));
-            }
-            if let Some(v) = pkey.octet_param(c"pub") {
-                a.set("pub_key", PhpValue::Str(v));
+        let set = |a: &mut PhpArray, name: &str, v: Option<&Bn>| {
+            if let Some(v) = v {
+                a.set(name, PhpValue::Str(bin(v)));
             }
         };
-        let ktype = match pkey.details_base_id() {
-            pkey_id::RSA => {
-                let a = bn_params(&[
-                    (c"n", "n"),
-                    (c"e", "e"),
-                    (c"d", "d"),
-                    (c"rsa-factor1", "p"),
-                    (c"rsa-factor2", "q"),
-                    (c"rsa-exponent1", "dmp1"),
-                    (c"rsa-exponent2", "dmq1"),
-                    (c"rsa-coefficient1", "iqmp"),
-                ]);
+        let ktype = match pkey.key() {
+            Key::Rsa(k) => {
+                let mut a = PhpArray::new();
+                set(&mut a, "n", Some(&k.n));
+                set(&mut a, "e", Some(&k.e));
+                set(&mut a, "d", k.d.as_ref());
+                set(&mut a, "p", k.p.as_ref());
+                set(&mut a, "q", k.q.as_ref());
+                set(&mut a, "dmp1", k.dmp1.as_ref());
+                set(&mut a, "dmq1", k.dmq1.as_ref());
+                set(&mut a, "iqmp", k.iqmp.as_ref());
                 out.set("rsa", PhpValue::Array(a));
                 OPENSSL_KEYTYPE_RSA
             }
-            pkey_id::DSA => {
-                let a = bn_params(&[
-                    (c"p", "p"),
-                    (c"q", "q"),
-                    (c"g", "g"),
-                    (c"priv", "priv_key"),
-                    (c"pub", "pub_key"),
-                ]);
+            Key::Dsa(k) => {
+                let mut a = PhpArray::new();
+                set(&mut a, "p", Some(&k.params.p));
+                set(&mut a, "q", k.params.q.as_ref());
+                set(&mut a, "g", Some(&k.params.g));
+                set(&mut a, "priv_key", k.priv_key.as_ref());
+                set(&mut a, "pub_key", k.pub_key.as_ref());
                 out.set("dsa", PhpValue::Array(a));
                 OPENSSL_KEYTYPE_DSA
             }
-            pkey_id::DH => {
-                let a = bn_params(&[
-                    (c"p", "p"),
-                    (c"g", "g"),
-                    (c"priv", "priv_key"),
-                    (c"pub", "pub_key"),
-                ]);
+            Key::Dh { key: k, dhx: false } => {
+                let mut a = PhpArray::new();
+                set(&mut a, "p", Some(&k.params.p));
+                set(&mut a, "g", Some(&k.params.g));
+                set(&mut a, "priv_key", k.priv_key.as_ref());
+                set(&mut a, "pub_key", k.pub_key.as_ref());
                 out.set("dh", PhpValue::Array(a));
                 OPENSSL_KEYTYPE_DH
             }
-            pkey_id::EC => {
+            Key::Dh { dhx: true, .. } => -1,
+            Key::Ec { key: k, .. } => {
                 let mut a = PhpArray::new();
-                if let Some(name) = pkey.utf8_param(c"group") {
-                    let nid = ffi::sn2nid(&name);
-                    a.set("curve_name", PhpValue::Str(name));
-                    if nid != 0 {
-                        if let Some(oid) = ffi::nid2oid(nid) {
-                            a.set("curve_oid", PhpValue::str(oid));
-                        }
+                let nid = k.group.nid;
+                if let Some(name) = pec::curve_sn(nid).filter(|_| nid != 0) {
+                    a.set("curve_name", PhpValue::str(name));
+                    if let Some(oid) = pec::oid_bytes(nid)
+                        .filter(|o| !o.is_empty())
+                        .and_then(crate::pk::asn1::oid_to_dotted)
+                    {
+                        a.set("curve_oid", PhpValue::str(oid));
                     }
                 }
-                for (param, name) in [(c"qx", "x"), (c"qy", "y"), (c"priv", "d")] {
-                    if let Some(v) = pkey.bn_param(param) {
-                        a.set(name, PhpValue::Str(v));
-                    }
+                if let Some(q) = &k.pub_key {
+                    set(&mut a, "x", Some(&q.x));
+                    set(&mut a, "y", Some(&q.y));
                 }
+                set(&mut a, "d", k.priv_key.as_ref());
                 out.set("ec", PhpValue::Array(a));
                 OPENSSL_KEYTYPE_EC
             }
-            id @ (pkey_id::X25519 | pkey_id::ED25519 | pkey_id::X448 | pkey_id::ED448) => {
-                let (name, t) = match id {
-                    pkey_id::X25519 => ("x25519", OPENSSL_KEYTYPE_X25519),
-                    pkey_id::ED25519 => ("ed25519", OPENSSL_KEYTYPE_ED25519),
-                    pkey_id::X448 => ("x448", OPENSSL_KEYTYPE_X448),
-                    _ => ("ed448", OPENSSL_KEYTYPE_ED448),
+            Key::Ecx(k) => {
+                let (name, t) = match k.kind {
+                    EcxKind::X25519 => ("x25519", OPENSSL_KEYTYPE_X25519),
+                    EcxKind::Ed25519 => ("ed25519", OPENSSL_KEYTYPE_ED25519),
+                    EcxKind::X448 => ("x448", OPENSSL_KEYTYPE_X448),
+                    EcxKind::Ed448 => ("ed448", OPENSSL_KEYTYPE_ED448),
                 };
                 let mut a = PhpArray::new();
-                curve(&mut a);
+                if let Some(p) = &k.priv_key {
+                    a.set("priv_key", PhpValue::Str(p.clone()));
+                }
+                a.set("pub_key", PhpValue::Str(k.pub_key.clone()));
                 out.set(name, PhpValue::Array(a));
                 t
             }
-            _ => -1,
         };
         out.set("type", PhpValue::Int(ktype));
         Some(out)
@@ -566,20 +599,7 @@ impl OpenSsl {
 
     /// `php_openssl_pkey_derive`.
     fn derive_shared(&mut self, key: &Pkey, peer: &Pkey, requested: usize) -> Option<Vec<u8>> {
-        let ctx = PkeyCtx::new(key)?;
-        let mut size = requested;
-        if !ctx.derive_init(peer) {
-            self.store_errors();
-            return None;
-        }
-        if size == 0 {
-            let Some(s) = ctx.derive_size() else {
-                self.store_errors();
-                return None;
-            };
-            size = s;
-        }
-        let r = ctx.derive(size);
+        let r = derive(key, peer, requested);
         if r.is_none() {
             self.store_errors();
         }
@@ -592,18 +612,19 @@ impl OpenSsl {
         public_key: &[u8],
         private_key: &AsymmetricKey,
     ) -> Option<Vec<u8>> {
-        let pkey = &private_key.pkey;
-        if pkey.base_id() != pkey_id::DH {
-            return None;
-        }
-        let peer = Pkey::empty();
-        let Some(peer) =
-            peer.filter(|p| p.copy_parameters(pkey) && p.set_encoded_public_key(public_key))
-        else {
-            self.store_errors();
+        let Key::Dh { key, dhx: false } = private_key.pkey.key() else {
             return None;
         };
-        self.derive_shared(pkey, &peer, 0)
+        // EVP_PKEY_copy_parameters + EVP_PKEY_set1_encoded_public_key.
+        let peer = Pkey::new(Key::Dh {
+            key: FfcKey {
+                params: key.params.clone(),
+                pub_key: Some(pbn::from_be(public_key)),
+                priv_key: None,
+            },
+            dhx: false,
+        });
+        self.derive_shared(&private_key.pkey, &peer, 0)
     }
 
     /// `openssl_pkey_derive()`; `key_length` is `Some` when the deprecated
@@ -632,4 +653,75 @@ impl OpenSsl {
         };
         Ok(self.derive_shared(&pkey, &peer, usize::try_from(key_len).unwrap_or(0)))
     }
+}
+
+/// `PROV_R_OUTPUT_BUFFER_TOO_SMALL`.
+const PROV_R_OUTPUT_BUFFER_TOO_SMALL: u32 = 106;
+
+/// `EVP_PKEY_derive_init` + `EVP_PKEY_derive_set_peer` + `EVP_PKEY_derive`
+/// with a buffer of `requested` bytes (the key's size when 0).
+fn derive(key: &Pkey, peer: &Pkey, requested: usize) -> Option<Vec<u8>> {
+    match (key.key(), peer.key()) {
+        (Key::Dh { key: k, .. }, Key::Dh { key: pk, .. }) => {
+            if !same_ffc(&k.params, &pk.params) {
+                perr::raise(lib::EVP, 153); // EVP_R_DIFFERENT_PARAMETERS
+                return None;
+            }
+            let y = pk.pub_key.as_ref()?;
+            if !ffc::dh_check_pub(&k.params, y) {
+                perr::raise(lib::DH, 102); // DH_R_INVALID_PUBKEY
+                return None;
+            }
+            let size = pbn::bytes(&k.params.p);
+            let want = if requested == 0 { size } else { requested };
+            if want < size {
+                perr::raise(lib::PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
+                return None;
+            }
+            ffc::dh_compute(k, y)
+        }
+        (Key::Ec { key: k, .. }, Key::Ec { key: pk, .. }) => {
+            if !same_group(&k.group, &pk.group) {
+                perr::raise(lib::PROV, 203); // PROV_R_MISMATCHING_DOMAIN_PARAMETERS
+                return None;
+            }
+            let q = pk.pub_key.as_ref()?;
+            let z = k.derive(q)?;
+            let want = if requested == 0 { z.len() } else { requested };
+            Some(z[..want.min(z.len())].to_vec())
+        }
+        (Key::Ecx(k), Key::Ecx(pk)) if k.kind == pk.kind => {
+            if k.kind == EcxKind::Ed25519 || k.kind == EcxKind::Ed448 {
+                perr::raise(lib::EVP, 150); // EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE
+                return None;
+            }
+            let size = k.kind.key_len();
+            let want = if requested == 0 { size } else { requested };
+            if want < size {
+                perr::raise(lib::PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
+                return None;
+            }
+            k.derive(pk)
+        }
+        // EVP_PKEY_derive_set_peer_ex: a peer that cannot be exported to
+        // the key's own key manager falls to the legacy path, which a
+        // provider key has none of.
+        _ => {
+            perr::raise(lib::EVP, 150); // EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE
+            None
+        }
+    }
+}
+
+fn same_ffc(a: &FfcParams, b: &FfcParams) -> bool {
+    pbn::cmp(&a.p, &b.p).is_eq() && pbn::cmp(&a.g, &b.g).is_eq()
+}
+
+fn same_group(a: &Group, b: &Group) -> bool {
+    pbn::cmp(&a.p, &b.p).is_eq()
+        && pbn::cmp(&a.a, &b.a).is_eq()
+        && pbn::cmp(&a.b, &b.b).is_eq()
+        && pbn::cmp(&a.gx, &b.gx).is_eq()
+        && pbn::cmp(&a.gy, &b.gy).is_eq()
+        && pbn::cmp(&a.order, &b.order).is_eq()
 }

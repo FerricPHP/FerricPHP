@@ -263,3 +263,86 @@ fn seal_open() {
     assert_eq!(o.error_string(), None);
     assert!(warnings(&mut o).is_empty());
 }
+
+/// The provider rules for digests, paddings and mismatches, with the
+/// error queue `/usr/bin/php8.5` (OpenSSL 3.0.13) leaves.
+#[test]
+fn provider_rules_match_php() {
+    let mut o = OpenSsl::new();
+    let rsa = fixture_url("private_rsa_1024.key");
+    let rsa_pub = fixture_url("public.key");
+    let ec = fixture_url("private_ec.key");
+    let ec_pub = fixture_url("public_ec.key");
+    let dsa = fixture_url("bug41033.pem");
+    let dsa_pub = fixture_url("bug41033pub.pem");
+    let (rsa, rsa_pub) = (KeyArg::Str(&rsa), KeyArg::Str(&rsa_pub));
+    let (ec, ec_pub) = (KeyArg::Str(&ec), KeyArg::Str(&ec_pub));
+    let (dsa, dsa_pub) = (KeyArg::Str(&dsa), KeyArg::Str(&dsa_pub));
+    let md = DigestAlgo::Name;
+    // DSA and ECDSA take any provided digest; a mismatch is 0, no error.
+    for (k, p) in [(&ec, &ec_pub), (&dsa, &dsa_pub)] {
+        for name in [&b"md5"[..], b"sm3", b"shake128", b"blake2b512", b"md5-sha1"] {
+            let s = o.sign(b"hello", k, md(name), 0, -2).unwrap().unwrap();
+            assert_eq!(o.verify(b"hello", &s, p, md(name), 0, -2).unwrap(), Some(1));
+            assert_eq!(o.verify(b"hellx", &s, p, md(name), 0, -2).unwrap(), Some(0));
+            assert_eq!(errors(&mut o), Vec::<String>::new());
+        }
+        assert_eq!(o.sign(b"hello", k, md(b"md4"), 0, -2).unwrap(), None);
+        assert_eq!(
+            errors(&mut o),
+            [
+                "error:0308010C:digital envelope routines::unsupported",
+                "error:1C80007A:Provider routines::invalid digest"
+            ]
+        );
+    }
+    // RSA: only digests with an RSA signature NID.
+    for name in [&b"sm3"[..], b"blake2b512", b"shake128"] {
+        assert_eq!(o.sign(b"hello", &rsa, md(name), 0, -2).unwrap(), None);
+        assert_eq!(
+            errors(&mut o),
+            ["error:1C8000AE:Provider routines::digest not allowed"]
+        );
+    }
+    assert_eq!(o.sign(b"hello", &rsa, md(b"whirlpool"), 0, -2).unwrap(), None);
+    assert_eq!(
+        errors(&mut o),
+        [
+            "error:0308010C:digital envelope routines::unsupported",
+            "error:1C80007A:Provider routines::invalid digest",
+            "error:1C8000AE:Provider routines::digest not allowed"
+        ]
+    );
+    // An out-of-range r: ECDSA raises "bad signature", DSA nothing.
+    let bad = b"\x30\x06\x02\x01\x00\x02\x01\x01";
+    assert_eq!(o.verify(b"hello", bad, &dsa_pub, md(b"sha1"), 0, -2).unwrap(), Some(0));
+    assert_eq!(errors(&mut o), Vec::<String>::new());
+    assert_eq!(o.verify(b"hello", bad, &ec_pub, md(b"sha1"), 0, -2).unwrap(), Some(0));
+    assert_eq!(
+        errors(&mut o),
+        ["error:0800009C:elliptic curve routines::bad signature"]
+    );
+    // PSS through openssl_private_encrypt signs a SHA-1-sized input.
+    assert_eq!(o.private_encrypt(b"data", &rsa, 6).unwrap(), None);
+    assert_eq!(
+        errors(&mut o),
+        ["error:1C8000A6:Provider routines::invalid digest length"]
+    );
+    let c = o.private_encrypt(&[b'a'; 20], &rsa, 6).unwrap().unwrap();
+    let em = o.public_decrypt(&c, &rsa_pub, 3).unwrap().unwrap();
+    assert_eq!((em.len(), em[127]), (128, 0xBC));
+    // OAEP failures leave only the OAEP error.
+    assert_eq!(o.private_decrypt(b"data", &rsa, 4, None).unwrap(), None);
+    assert_eq!(
+        errors(&mut o),
+        ["error:02000079:rsa routines::oaep decoding error"]
+    );
+    // A peer of another key type cannot be exported to the key's manager.
+    for (p, k) in [(&rsa_pub, &ec), (&ec_pub, &dsa)] {
+        assert_eq!(o.pkey_derive(p, k, None).unwrap(), None);
+        assert_eq!(
+            errors(&mut o),
+            ["error:03000096:digital envelope routines::operation not supported for this keytype"]
+        );
+    }
+}

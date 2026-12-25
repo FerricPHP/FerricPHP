@@ -244,8 +244,12 @@ impl OpenSsl {
             key = self.generate_private_key(&req);
             we_made_the_key = true;
         }
-        let Some(key) = key else {
+        let Some(rkey) = key else {
             self.warn("Unable to generate a private key");
+            return Ok(result);
+        };
+        let Some(key) = rkey.to_ffi() else {
+            self.store_errors();
             return Ok(result);
         };
         let Some(csr) = X509Req::new() else {
@@ -271,7 +275,7 @@ impl OpenSsl {
         }
         if we_made_the_key {
             result.generated_key = Some(AsymmetricKey {
-                pkey: key,
+                pkey: rkey,
                 is_private: true,
             });
         }
@@ -305,7 +309,7 @@ impl OpenSsl {
             }
             None => None,
         };
-        let Some(priv_key) = self.pkey_from_arg(private_key, false, Some(b""), 3)? else {
+        let Some(priv_key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 3)? else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
@@ -424,8 +428,7 @@ impl OpenSsl {
         };
         let pubkey = c.get().public_key().and_then(|k| {
             let pem = k.public_pem()?;
-            let bio = Bio::mem_buf(&pem)?;
-            Pkey::read_public(&bio)
+            crate::pk::Pkey::read_public(&pem)
         });
         let Some(pkey) = pubkey else {
             self.store_errors();

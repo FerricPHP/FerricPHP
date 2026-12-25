@@ -24,7 +24,7 @@ pub struct CertificateSigningRequest {
 /// `OpenSSLAsymmetricKey`.
 #[derive(Debug, Clone)]
 pub struct AsymmetricKey {
-    pub(crate) pkey: Pkey,
+    pub(crate) pkey: crate::pk::Pkey,
     pub(crate) is_private: bool,
 }
 
@@ -288,7 +288,7 @@ impl OpenSsl {
         public_key: bool,
         passphrase: Option<&[u8]>,
         arg_num: u32,
-    ) -> PhpResult<Option<Pkey>> {
+    ) -> PhpResult<Option<crate::pk::Pkey>> {
         let mut passphrase = passphrase.map(<[u8]>::to_vec);
         let mut val = arg;
         if let KeyArg::Array {
@@ -310,7 +310,7 @@ impl OpenSsl {
             val = k;
         }
 
-        let mut key: Option<Pkey> = None;
+        let mut key: Option<crate::pk::Pkey> = None;
         let mut cert: Option<CertRef<'_>> = None;
         match val {
             KeyArg::Key(obj) => {
@@ -341,23 +341,23 @@ impl OpenSsl {
                         cert = Some(CertRef::Owned(c));
                     } else {
                         self.errors_restore_mark();
-                        let bio = match &file_path {
-                            Some(p) => Bio::file(p, "r"),
-                            None => Bio::mem_buf(s),
+                        let data = match &file_path {
+                            Some(p) => crate::pk::err::read_file(p),
+                            None => Some(s.to_vec()),
                         };
-                        let Some(bio) = bio else {
+                        let Some(data) = data else {
                             self.store_errors();
                             return Ok(None);
                         };
-                        key = Pkey::read_public(&bio);
+                        key = crate::pk::Pkey::read_public(&data);
                     }
                 } else {
-                    let bio = match &file_path {
-                        Some(p) => Bio::file(p, "r"),
-                        None => Bio::mem_buf(s),
+                    let data = match &file_path {
+                        Some(p) => crate::pk::err::read_file(p),
+                        None => Some(s.to_vec()),
                     };
-                    let Some(bio) = bio else { return Ok(None) };
-                    key = Pkey::read_private(&bio, passphrase.as_deref());
+                    let Some(data) = data else { return Ok(None) };
+                    key = crate::pk::Pkey::read_private(&data, passphrase.as_deref());
                 }
             }
         }
@@ -366,7 +366,10 @@ impl OpenSsl {
             self.store_errors();
             if public_key {
                 if let Some(c) = &cert {
-                    key = c.get().public_key();
+                    key = c
+                        .get()
+                        .public_key()
+                        .and_then(|k| crate::pk::Pkey::from_ffi(&k));
                     if key.is_none() {
                         self.store_errors();
                     }
@@ -374,6 +377,20 @@ impl OpenSsl {
             }
         }
         Ok(key)
+    }
+
+    /// [`Self::pkey_from_arg`] for the code still on libcrypto: the same
+    /// key as an `EVP_PKEY`.
+    pub(crate) fn pkey_from_arg_ffi(
+        &mut self,
+        arg: &KeyArg<'_>,
+        public_key: bool,
+        passphrase: Option<&[u8]>,
+        arg_num: u32,
+    ) -> PhpResult<Option<Pkey>> {
+        Ok(self
+            .pkey_from_arg(arg, public_key, passphrase, arg_num)?
+            .and_then(|k| k.to_ffi()))
     }
 
     /// `php_openssl_load_all_certs_from_file`.

@@ -174,8 +174,14 @@ thread_local! {
 /// `ERR_raise(lib, reason)`: `ERR_PACK(lib, 0, reason)` joins the queue.
 /// libcrypto's own queue is moved in first, so the order of all errors
 /// stays the order they were raised in.
-fn raise(lib: u32, reason: u32) {
+pub(crate) fn raise(lib: u32, reason: u32) {
     let packed = (u64::from(lib & 0xff) << 23) | u64::from(reason & 0x7f_ffff);
+    raise_packed(packed);
+}
+
+/// Queues an already packed error code (`ERR_PACK`, or a system error
+/// with `ERR_SYSTEM_FLAG`).
+pub(crate) fn raise_packed(packed: u64) {
     ERRORS.with(|q| {
         let mut q = q.borrow_mut();
         move_libcrypto_errors(&mut q);
@@ -191,6 +197,42 @@ fn move_libcrypto_errors(q: &mut VecDeque<u64>) {
         }
         q.push_back(code);
     }
+}
+
+/// `ERR_set_mark()` over both queues: the position to pop back to.
+pub(crate) fn err_set_mark() -> usize {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.len()
+    })
+}
+
+/// `ERR_pop_to_mark()`: drops what was raised after `mark`.
+pub(crate) fn err_pop_to_mark(mark: usize) {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.truncate(mark);
+    });
+}
+
+/// `ERR_peek_last_error()`: the newest error, or 0.
+pub(crate) fn err_peek_last_error() -> u64 {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.back().copied().unwrap_or(0)
+    })
+}
+
+/// The error at position `i` of the queue, if any.
+pub(crate) fn err_at(i: usize) -> Option<u64> {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.get(i).copied()
+    })
 }
 
 /// `ERR_get_error()` over both queues: the oldest error, or 0.
@@ -268,6 +310,29 @@ impl Cipher {
         }
         evp_err(reason::UNSUPPORTED);
         None
+    }
+
+    /// `EVP_get_cipherbyname`: the legacy name table, then the provided
+    /// names, raising nothing.
+    pub fn by_name_quiet(name: &[u8]) -> Option<Cipher> {
+        let name = String::from_utf8_lossy(name);
+        legacy_by_name(&name)
+            .map(Cipher::Legacy)
+            .or_else(|| provided_by_name(&name).map(Cipher::Provided))
+    }
+
+    /// `EVP_CIPHER_get0_name`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cipher::Legacy(l) => l.name,
+            Cipher::Provided(p) => p.name,
+        }
+    }
+
+    /// Whether a loaded provider implements the cipher (the legacy table
+    /// also names ciphers only the legacy provider has, such as RC2).
+    pub fn is_provided(self) -> bool {
+        self.implementation().is_some()
     }
 
     /// The provider implementation `EVP_CipherInit_ex` uses.

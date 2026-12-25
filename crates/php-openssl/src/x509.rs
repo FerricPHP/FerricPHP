@@ -319,7 +319,7 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(false);
         };
-        let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 2)? else {
+        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 2)? else {
             return Ok(false);
         };
         Ok(c.get().check_private_key(&key))
@@ -330,7 +330,7 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(-1);
         };
-        let Some(key) = self.pkey_from_arg(public_key, true, None, 2)? else {
+        let Some(key) = self.pkey_from_arg_ffi(public_key, true, None, 2)? else {
             return Ok(-1);
         };
         let r = c.get().verify(&key);

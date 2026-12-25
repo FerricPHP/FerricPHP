@@ -1400,6 +1400,13 @@ extern "C" {
         u: *mut c_void,
     ) -> *mut EVP_PKEY;
     fn PEM_write_bio_PUBKEY(b: *mut BIO, k: *const EVP_PKEY) -> c_int;
+    fn d2i_AutoPrivateKey(
+        a: *mut *mut EVP_PKEY,
+        pp: *mut *const c_uchar,
+        length: c_long,
+    ) -> *mut EVP_PKEY;
+    fn d2i_PUBKEY(a: *mut *mut EVP_PKEY, pp: *mut *const c_uchar, length: c_long) -> *mut EVP_PKEY;
+    fn i2d_PUBKEY(a: *const EVP_PKEY, pp: *mut *mut c_uchar) -> c_int;
     fn PEM_write_bio_PrivateKey(
         b: *mut BIO,
         k: *const EVP_PKEY,
@@ -1663,6 +1670,33 @@ impl Pkey {
                 ptr::addr_of_mut!(ctx).cast(),
             )
         })
+    }
+
+    /// `d2i_AutoPrivateKey` of a DER private key (PKCS#8 here).
+    pub fn from_der_private(der: &[u8]) -> Option<Pkey> {
+        let mut p = der.as_ptr();
+        let len = c_long::try_from(der.len()).ok()?;
+        // SAFETY: `p` points at `len` readable bytes.
+        Self::from_raw(unsafe { d2i_AutoPrivateKey(ptr::null_mut(), &raw mut p, len) })
+    }
+
+    /// `d2i_PUBKEY` of a `SubjectPublicKeyInfo`.
+    pub fn from_der_public(der: &[u8]) -> Option<Pkey> {
+        let mut p = der.as_ptr();
+        let len = c_long::try_from(der.len()).ok()?;
+        // SAFETY: `p` points at `len` readable bytes.
+        Self::from_raw(unsafe { d2i_PUBKEY(ptr::null_mut(), &raw mut p, len) })
+    }
+
+    /// `i2d_PUBKEY`: the key's `SubjectPublicKeyInfo`.
+    pub fn public_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a length query, then a write into a buffer of that size.
+        let n = unsafe { i2d_PUBKEY(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes `i2d_PUBKEY` writes.
+        let m = unsafe { i2d_PUBKEY(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
     }
 
     /// `PEM_write_bio_PUBKEY`.

@@ -47,7 +47,7 @@ impl OpenSsl {
     ) -> PhpResult<Option<Vec<u8>>> {
         // PHP passes the challenge as the (unused) passphrase.
         let Some(pkey) =
-            self.pkey_from_arg(&KeyArg::Key(private_key), false, Some(challenge), 1)?
+            self.pkey_from_arg_ffi(&KeyArg::Key(private_key), false, Some(challenge), 1)?
         else {
             self.warn("Unable to use supplied private key");
             return Ok(None);

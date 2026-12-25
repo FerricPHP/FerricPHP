@@ -5,14 +5,16 @@
 //! `openssl_verify`, `openssl_seal`, `openssl_open`.
 
 use crate::args::KeyArg;
-use crate::config::md_from_algo;
+use crate::config::md_alg_from_algo;
 use crate::constants::{
     OPENSSL_PKCS1_OAEP_PADDING, OPENSSL_PKCS1_PADDING, OPENSSL_PKCS1_PSS_PADDING,
     OPENSSL_RSA_PSS_SALTLEN_AUTO,
 };
 use crate::error::{PhpResult, Throw};
 use crate::evp;
-use crate::ffi::{self, pkey_id, Md, Pkey, PkeyCtx, PkeyCtxRef, PkeyOp, VerifyInit};
+use crate::evp::digest::{Md, MdAlg};
+use crate::pk::err::{self as perr, lib};
+use crate::pk::{self, ffc, rsa, Key, Pkey};
 use crate::OpenSsl;
 
 /// A `string|int $algorithm` argument.
@@ -51,12 +53,88 @@ pub struct SealOutputs {
     pub iv: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RsaOp {
     PrivateEncrypt,
     PrivateDecrypt,
     PublicEncrypt,
     PublicDecrypt,
+}
+
+/// `EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE`.
+const EVP_R_OPERATION_NOT_SUPPORTED: u32 = 150;
+/// `PROV_R_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE`.
+const PROV_R_ILLEGAL_PADDING: u32 = 165;
+/// `ERR_R_RSA_LIB`, as the signature provider raises it after a failure.
+const PROV_R_RSA_LIB: u32 = 4 | (0x2 << 18);
+/// `PROV_R_INVALID_DIGEST`.
+const PROV_R_INVALID_DIGEST: u32 = 122;
+/// `PROV_R_DIGEST_NOT_ALLOWED`.
+const PROV_R_DIGEST_NOT_ALLOWED: u32 = 174;
+/// `PROV_R_INVALID_DIGEST_LENGTH`.
+const PROV_R_INVALID_DIGEST_LENGTH: u32 = 166;
+
+/// The provider's RSA operation (`rsa_sig.c` for sign and verify-recover,
+/// `rsa_enc.c` for encrypt and decrypt) under `pad`, with the OAEP digest
+/// when one was set.
+fn rsa_provider_op(
+    pkey: &Pkey,
+    op: RsaOp,
+    pad: i32,
+    oaep_md: Option<MdAlg>,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let Key::Rsa(k) = pkey.key() else {
+        perr::raise(lib::EVP, EVP_R_OPERATION_NOT_SUPPORTED);
+        return None;
+    };
+    match op {
+        RsaOp::PrivateEncrypt | RsaOp::PublicDecrypt => {
+            // rsa_set_ctx_params (signature): OAEP never, PSS only for
+            // sign and verify, PKCS#1, none and X9.31 always.
+            let ok = match pad {
+                rsa::padding::PKCS1 | rsa::padding::NONE | rsa::padding::X931 => true,
+                rsa::padding::PKCS1_PSS => op == RsaOp::PrivateEncrypt,
+                _ => false,
+            };
+            if !ok {
+                perr::raise(lib::PROV, PROV_R_ILLEGAL_PADDING);
+                return None;
+            }
+            let r = if op == RsaOp::PrivateEncrypt && pad == rsa::padding::PKCS1_PSS {
+                // rsa_set_ctx_params gives PSS the default SHA-1; rsa_sign
+                // then takes the data as a SHA-1 digest.
+                if data.len() != MdAlg::Sha1.size() {
+                    perr::raise(lib::PROV, PROV_R_INVALID_DIGEST_LENGTH);
+                    return None;
+                }
+                k.sign_pss(MdAlg::Sha1, data, rsa::saltlen::AUTO)
+            } else if op == RsaOp::PrivateEncrypt {
+                k.private_encrypt(data, pad)
+            } else {
+                k.public_decrypt(data, pad)
+            };
+            if r.is_none() {
+                perr::raise(lib::PROV, PROV_R_RSA_LIB);
+            }
+            r
+        }
+        RsaOp::PublicEncrypt | RsaOp::PrivateDecrypt => {
+            // rsa_set_ctx_params (cipher): PSS is refused without an error.
+            if pad == rsa::padding::PKCS1_PSS {
+                return None;
+            }
+            let oaep = (pad == rsa::padding::PKCS1_OAEP).then(|| {
+                let md = oaep_md.unwrap_or(MdAlg::Sha1);
+                rsa::OaepParams { md, mgf1: md }
+            });
+            if op == RsaOp::PublicEncrypt {
+                k.public_encrypt(data, pad, oaep)
+            } else {
+                k.private_decrypt(data, pad, oaep)
+            }
+        }
+    }
 }
 
 impl OpenSsl {
@@ -85,63 +163,40 @@ impl OpenSsl {
             });
             return Ok(None);
         };
-        let pop = match op {
-            RsaOp::PrivateEncrypt => PkeyOp::Sign,
-            RsaOp::PrivateDecrypt => PkeyOp::Decrypt,
-            RsaOp::PublicEncrypt => PkeyOp::Encrypt,
-            RsaOp::PublicDecrypt => PkeyOp::VerifyRecover,
-        };
         #[allow(clippy::cast_possible_truncation)]
         let pad = padding as i32;
-        let ctx = PkeyCtx::new(&pkey);
-        let ok_init = ctx.as_ref().is_some_and(|c| c.op_init(pop));
-        let ok = ok_init
-            && ctx.as_ref().is_some_and(|c| match op {
-                RsaOp::PrivateDecrypt | RsaOp::PublicEncrypt => {
-                    self.set_rsa_padding_and_digest(c, padding, digest_algo)
+        let mut oaep_md = None;
+        if matches!(op, RsaOp::PrivateDecrypt | RsaOp::PublicEncrypt) {
+            if !matches!(pkey.key(), Key::Rsa(_)) {
+                perr::raise(lib::EVP, EVP_R_OPERATION_NOT_SUPPORTED);
+                self.store_errors();
+                return Ok(None);
+            }
+            // php_openssl_set_rsa_padding_and_digest.
+            if let Some(name) = digest_algo {
+                let Some(md) = Md::by_name(name) else {
+                    self.warn(format!(
+                        "Unknown digest algorithm: {}",
+                        php_runtime::message::text(name)
+                    ));
+                    self.store_errors();
+                    return Ok(None);
+                };
+                if padding == OPENSSL_PKCS1_OAEP_PADDING && pad != rsa::padding::PKCS1_PSS {
+                    let Md::Provided(alg) = md else {
+                        perr::raise(lib::EVP, perr::R_UNSUPPORTED);
+                        self.store_errors();
+                        return Ok(None);
+                    };
+                    oaep_md = Some(alg);
                 }
-                _ => c.set_rsa_padding(pad),
-            });
-        let size = if ok {
-            ctx.as_ref().and_then(|c| c.op_size(pop, data))
-        } else {
-            None
-        };
-        let (Some(ctx), Some(size)) = (ctx, size) else {
-            self.store_errors();
-            return Ok(None);
-        };
-        let out = ctx.op_run(pop, data, size);
+            }
+        }
+        let out = rsa_provider_op(&pkey, op, pad, oaep_md, data);
         if out.is_none() {
             self.store_errors();
         }
         Ok(out)
-    }
-
-    /// `php_openssl_set_rsa_padding_and_digest`.
-    fn set_rsa_padding_and_digest(
-        &mut self,
-        ctx: &PkeyCtx,
-        padding: i64,
-        digest_algo: Option<&[u8]>,
-    ) -> bool {
-        #[allow(clippy::cast_possible_truncation)]
-        if !ctx.set_rsa_padding(padding as i32) {
-            return false;
-        }
-        if let Some(name) = digest_algo {
-            let Some(md) = ffi::md_by_name(name) else {
-                self.warn(format!(
-                    "Unknown digest algorithm: {}",
-                    php_runtime::message::text(name)
-                ));
-                return false;
-            };
-            if padding == OPENSSL_PKCS1_OAEP_PADDING && !ctx.set_rsa_oaep_md(&md) {
-                return false;
-            }
-        }
-        true
     }
 
     /// `openssl_private_encrypt()`: `$encrypted_data` or `None` (false).
@@ -195,8 +250,8 @@ impl OpenSsl {
     /// Digest lookup for sign/verify; `Err(())` = "Unknown digest algorithm".
     fn sign_md(algo: DigestAlgo<'_>) -> Result<Option<Md>, ()> {
         let (md, id) = match algo {
-            DigestAlgo::Name(n) => (ffi::md_by_name(n), crate::constants::OPENSSL_ALGO_SHA1),
-            DigestAlgo::Id(i) => (md_from_algo(i), i),
+            DigestAlgo::Name(n) => (Md::by_name(n), crate::constants::OPENSSL_ALGO_SHA1),
+            DigestAlgo::Id(i) => (md_alg_from_algo(i), i),
         };
         if md.is_none() && id != 0 {
             return Err(());
@@ -204,43 +259,37 @@ impl OpenSsl {
         Ok(md)
     }
 
-    /// `php_openssl_setup_rsa_padding` + `php_openssl_setup_rsa_pss_salt_length`.
-    fn setup_rsa(
-        &mut self,
-        pctx: &PkeyCtxRef,
-        pkey: &Pkey,
-        padding: i64,
-        salt_length: i32,
-    ) -> bool {
+    /// `php_openssl_setup_rsa_padding` + `php_openssl_setup_rsa_pss_salt_length`:
+    /// the PSS salt length, `Some(None)` for PKCS#1 v1.5, `None` on failure.
+    #[allow(clippy::option_option)] // None: failed; Some(None): PKCS#1 v1.5
+    fn setup_rsa(&mut self, pkey: &Pkey, padding: i64, salt_length: i32) -> Option<Option<i32>> {
+        let mut pss = false;
         if padding != 0 {
-            if pkey.type_of_id() != pkey_id::RSA {
+            if pkey.type_of_id() != pk::id::RSA {
                 self.warn("Padding parameter is only supported for RSA keys");
-                return false;
+                return None;
             }
             if padding == OPENSSL_PKCS1_PSS_PADDING {
-                if pctx.set_rsa_padding(6) <= 0 {
-                    self.store_errors();
-                    return false;
-                }
+                pss = true;
             } else if padding != OPENSSL_PKCS1_PADDING {
                 self.warn("Unknown padding type");
-                return false;
+                return None;
             }
         }
-        if padding != OPENSSL_PKCS1_PSS_PADDING
-            || i64::from(salt_length) == OPENSSL_RSA_PSS_SALTLEN_AUTO
-        {
-            return true;
+        if !pss {
+            return Some(None);
         }
-        if pkey.base_id() != pkey_id::RSA && pkey.base_id() != pkey_id::RSA_PSS {
-            return true;
+        if i64::from(salt_length) == OPENSSL_RSA_PSS_SALTLEN_AUTO {
+            return Some(Some(rsa::saltlen::AUTO));
         }
-        if pctx.set_rsa_pss_saltlen(salt_length) <= 0 {
+        // rsa_set_ctx_params: below -3 is refused.
+        if salt_length < rsa::saltlen::MAX {
+            perr::raise(lib::PROV, 112); // PROV_R_INVALID_SALT_LENGTH
             self.store_errors();
             self.warn("Could not set RSA-PSS salt length");
-            return false;
+            return None;
         }
-        true
+        Some(Some(salt_length))
     }
 
     /// `openssl_sign()`: `$signature` or `None` (false).
@@ -264,9 +313,11 @@ impl OpenSsl {
             self.warn("Unknown digest algorithm");
             return Ok(None);
         };
-        let sig = ffi::digest_sign(md.as_ref(), &pkey, data, &mut |pctx| {
-            self.setup_rsa(pctx, &pkey, padding, salt)
-        });
+        let sig = (|| {
+            let md = sign_init(md, &pkey)?;
+            let pss = self.setup_rsa(&pkey, padding, salt)?;
+            digest_sign(md, &pkey, data, pss)
+        })();
         if sig.is_none() {
             self.store_errors();
         }
@@ -295,21 +346,19 @@ impl OpenSsl {
             self.warn("Supplied key param cannot be coerced into a public key");
             return Ok(None);
         };
-        let r = ffi::digest_verify(md.as_ref(), &pkey, signature, data, &mut |pctx| {
-            self.setup_rsa(pctx, &pkey, padding, salt)
-        });
-        Ok(Some(match r {
-            VerifyInit::NoCtx | VerifyInit::InitFailed => {
-                self.store_errors();
-                -1
-            }
-            VerifyInit::Result(e) => {
-                if e < 0 {
-                    self.store_errors();
-                }
-                i64::from(e)
-            }
-        }))
+        let Some(md) = sign_init(md, &pkey) else {
+            self.store_errors();
+            return Ok(Some(-1));
+        };
+        let Some(pss) = self.setup_rsa(&pkey, padding, salt) else {
+            self.store_errors();
+            return Ok(Some(-1));
+        };
+        let r = digest_verify(md, &pkey, signature, data, pss);
+        if r < 0 {
+            self.store_errors();
+        }
+        Ok(Some(i64::from(r)))
     }
 
     /// `openssl_seal()`. `iv_passed` tells whether the `$iv` argument was
@@ -417,9 +466,14 @@ struct SealParts {
     iv: Vec<u8>,
 }
 
+/// `EVP_PKEY_encrypt_init` + `EVP_PKEY_encrypt` of a session key.
+fn seal_key(pkey: &Pkey, key: &[u8]) -> Option<Vec<u8>> {
+    rsa_provider_op(pkey, RsaOp::PublicEncrypt, rsa::padding::PKCS1, None, key)
+}
+
 /// `EVP_SealInit` + `EVP_SealUpdate` + `EVP_SealFinal` as `openssl_seal`
-/// drives them: the Rust cipher under a random key and IV, the key
-/// encrypted under each public key by libcrypto.
+/// drives them: a random key and IV, the key encrypted under each public
+/// key.
 fn seal_with(cipher: evp::Cipher, keys: &[Pkey], data: &[u8]) -> Option<SealParts> {
     let mut ctx = evp::CipherCtx::new();
     if !ctx.init(Some(cipher), None, None, true) {
@@ -434,7 +488,7 @@ fn seal_with(cipher: evp::Cipher, keys: &[Pkey], data: &[u8]) -> Option<SealPart
     }
     let eks = keys
         .iter()
-        .map(|k| ffi::seal_key(k, &key))
+        .map(|k| seal_key(k, &key))
         .collect::<Option<Vec<_>>>()?;
     let mut out = ctx.update(data)?;
     // EVP_SealFinal re-initialises the context once finished.
@@ -449,7 +503,7 @@ fn seal_with(cipher: evp::Cipher, keys: &[Pkey], data: &[u8]) -> Option<SealPart
 }
 
 /// `EVP_OpenInit` + `EVP_OpenUpdate` + `EVP_OpenFinal` as `openssl_open`
-/// drives them: libcrypto decrypts the key, the Rust cipher the data.
+/// drives them.
 fn open_with(
     cipher: evp::Cipher,
     ek: &[u8],
@@ -461,7 +515,7 @@ fn open_with(
     if !ctx.init(Some(cipher), None, None, false) {
         return None;
     }
-    let key = ffi::open_key(pkey, ek)?;
+    let key = rsa_provider_op(pkey, RsaOp::PrivateDecrypt, rsa::padding::PKCS1, None, ek)?;
     if !ctx.set_key_length(i32::try_from(key.len()).ok()?) || !ctx.init(None, Some(&key), iv, false)
     {
         return None;
@@ -472,4 +526,107 @@ fn open_with(
         return None;
     }
     Some(out)
+}
+
+/// `EVP_DigestSignInit`/`EVP_DigestVerifyInit`: the digest the key's
+/// signature implementation accepts (its default when none is given), or
+/// `None` with the error raised. Ed25519 and Ed448 take none.
+#[allow(clippy::option_option)] // None: failed; Some(None): no digest (EdDSA)
+fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
+    let alg = match md {
+        None => None,
+        Some(Md::Provided(a)) => Some(a),
+        Some(Md::Unprovided) => {
+            // The signature's setup_md fetch fails: PROV_R_INVALID_DIGEST,
+            // and rsa_setup_md's nid check adds PROV_R_DIGEST_NOT_ALLOWED.
+            perr::raise(lib::EVP, perr::R_UNSUPPORTED);
+            match pkey.key() {
+                Key::Rsa(_) => {
+                    perr::raise(lib::PROV, PROV_R_INVALID_DIGEST);
+                    perr::raise(lib::PROV, PROV_R_DIGEST_NOT_ALLOWED);
+                }
+                Key::Dsa(_) | Key::Ec { .. } => perr::raise(lib::PROV, PROV_R_INVALID_DIGEST),
+                _ => {}
+            }
+            return None;
+        }
+    };
+    match pkey.key() {
+        Key::Rsa(_) => {
+            let a = alg.unwrap_or(MdAlg::Sha256);
+            // ossl_digest_rsa_sign_get_md_nid: MD5, MD5-SHA1, MD2, MD4,
+            // MDC2, RIPEMD-160, SHA-1, SHA-2 and SHA-3 only (SM3 has a
+            // DigestInfo but is not on the list).
+            if a == MdAlg::Sm3 || (rsa::digest_oid(a).is_none() && a != MdAlg::Md5Sha1) {
+                perr::raise(lib::PROV, PROV_R_DIGEST_NOT_ALLOWED);
+                return None;
+            }
+            Some(Some(a))
+        }
+        // dsa_setup_md/ecdsa_setup_md take any digest that fetches: the
+        // default provider's security checks are off, so
+        // ossl_digest_get_approved_nid_with_sha1 never refuses one.
+        Key::Dsa(_) | Key::Ec { .. } => Some(Some(alg.unwrap_or(MdAlg::Sha256))),
+        Key::Ecx(k) if matches!(k.kind, pk::ecx::EcxKind::Ed25519 | pk::ecx::EcxKind::Ed448) => {
+            if alg.is_some() {
+                perr::raise(lib::PROV, PROV_R_INVALID_DIGEST);
+                return None;
+            }
+            Some(None)
+        }
+        Key::Dh { .. } | Key::Ecx(_) => {
+            perr::raise(lib::EVP, EVP_R_OPERATION_NOT_SUPPORTED);
+            None
+        }
+    }
+}
+
+/// `EVP_DigestSign` once initialised.
+fn digest_sign(md: Option<MdAlg>, pkey: &Pkey, data: &[u8], pss: Option<i32>) -> Option<Vec<u8>> {
+    let digest = |a: MdAlg| Md::Provided(a).digest(data);
+    match (pkey.key(), md) {
+        (Key::Rsa(k), Some(a)) => {
+            let h = digest(a)?;
+            let r = match pss {
+                Some(salt) => k.sign_pss(a, &h, salt),
+                None => k.sign_pkcs1(a, &h),
+            };
+            if r.is_none() {
+                perr::raise(lib::PROV, PROV_R_RSA_LIB);
+            }
+            r
+        }
+        (Key::Dsa(k), Some(a)) => ffc::dsa_sign(k, &digest(a)?),
+        (Key::Ec { key, .. }, Some(a)) => key.sign(&digest(a)?),
+        (Key::Ecx(k), None) => k.sign(data),
+        _ => None,
+    }
+}
+
+/// `EVP_DigestVerify` once initialised: 1, 0 or -1.
+fn digest_verify(md: Option<MdAlg>, pkey: &Pkey, sig: &[u8], data: &[u8], pss: Option<i32>) -> i32 {
+    let digest = |a: MdAlg| Md::Provided(a).digest(data);
+    match (pkey.key(), md) {
+        (Key::Rsa(k), Some(a)) => {
+            let Some(h) = digest(a) else { return -1 };
+            let ok = match pss {
+                Some(salt) => k.verify_pss(a, &h, sig, salt),
+                None => k.verify_pkcs1(a, &h, sig),
+            };
+            if !ok {
+                perr::raise(lib::PROV, PROV_R_RSA_LIB);
+            }
+            i32::from(ok)
+        }
+        (Key::Dsa(k), Some(a)) => {
+            let Some(h) = digest(a) else { return -1 };
+            ffc::dsa_verify(k, &h, sig)
+        }
+        (Key::Ec { key, .. }, Some(a)) => {
+            let Some(h) = digest(a) else { return -1 };
+            key.verify(&h, sig)
+        }
+        (Key::Ecx(k), None) => k.verify(data, sig),
+        _ => -1,
+    }
 }

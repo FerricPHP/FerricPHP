@@ -32,7 +32,7 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 3)? else {
+        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 3)? else {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };

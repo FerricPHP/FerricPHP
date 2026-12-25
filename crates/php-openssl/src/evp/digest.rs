@@ -299,6 +299,28 @@ impl Keccak {
         self.num = inp.len();
     }
 
+    /// [`Keccak::finish`] for any output length.
+    fn squeeze(mut self) -> Vec<u8> {
+        let bsz = self.block_size;
+        self.buf[self.num..bsz].fill(0);
+        self.buf[self.num] = self.pad;
+        self.buf[bsz - 1] |= 0x80;
+        let block = self.buf;
+        Self::absorb(&mut self.a, &block[..bsz]);
+        let mut out = Vec::with_capacity(self.md_size);
+        loop {
+            for lane in &self.a[..bsz / 8] {
+                for b in lane.to_le_bytes() {
+                    if out.len() == self.md_size {
+                        return out;
+                    }
+                    out.push(b);
+                }
+            }
+            keccak::f1600(&mut self.a);
+        }
+    }
+
     /// `ossl_sha3_final`: pad, absorb, squeeze `md_size` bytes.
     fn finish(mut self, out: &mut [u8; MAX_MD_SIZE]) -> usize {
         let bsz = self.block_size;
@@ -321,6 +343,16 @@ impl Keccak {
             keccak::f1600(&mut self.a);
         }
     }
+}
+
+/// SHAKE256 of `parts`, squeezed to `len` bytes (`EVP_DigestFinalXOF`).
+#[must_use]
+pub fn shake256(parts: &[&[u8]], len: usize) -> Vec<u8> {
+    let mut k = Keccak::new(0x1f, 256, len);
+    for p in parts {
+        k.update(p);
+    }
+    k.squeeze()
 }
 
 /// What `php_openssl_get_evp_md_by_name` returns.
