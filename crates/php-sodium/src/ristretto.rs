@@ -3,10 +3,9 @@
 //! `sodium_crypto_core_ristretto255_*` and
 //! `sodium_crypto_scalarmult_ristretto255*`.
 
-#![allow(unsafe_code)]
-
 use crate::error::{arg, check_len, exc, internal, Result};
-use crate::{ffi, init};
+use crate::fixed;
+use crate::sodium::{ed25519 as ed, randombytes_buf};
 
 const BYTES: usize = 32;
 const HASHBYTES: usize = 64;
@@ -23,188 +22,135 @@ fn binary(
     x: &[u8],
     y: &[u8],
     (len, konst): (usize, &str),
-    op: impl FnOnce(*mut u8, *const u8, *const u8) -> i32,
+    op: impl FnOnce(&[u8; 32], &[u8; 32]) -> Option<[u8; 32]>,
 ) -> Result<Vec<u8>> {
-    init();
     let f = format!("{P}_{name}");
     check_len(&f, 1, n1, x, len, konst)?;
     check_len(&f, 2, n2, y, len, konst)?;
-    let mut r = vec![0u8; len];
-    if op(r.as_mut_ptr(), x.as_ptr(), y.as_ptr()) != 0 {
-        return Err(internal());
-    }
-    Ok(r)
+    op(&fixed(x)?, &fixed(y)?)
+        .map(|r| r.to_vec())
+        .ok_or_else(internal)
 }
 
-fn unary(
+fn unary<const N: usize>(
     name: &str,
     s: &[u8],
-    (len, konst): (usize, &str),
-    op: impl FnOnce(*mut u8, *const u8) -> i32,
+    konst: &str,
+    op: impl FnOnce(&[u8; N]) -> Option<[u8; 32]>,
 ) -> Result<Vec<u8>> {
-    init();
-    check_len(&format!("{P}_{name}"), 1, "s", s, len, konst)?;
-    let mut r = vec![0u8; 32];
-    if op(r.as_mut_ptr(), s.as_ptr()) != 0 {
-        return Err(internal());
-    }
-    Ok(r)
+    check_len(&format!("{P}_{name}"), 1, "s", s, N, konst)?;
+    op(&fixed(s)?).map(|r| r.to_vec()).ok_or_else(internal)
 }
 
 /// `sodium_crypto_core_ristretto255_add($p, $q)`.
 pub fn add(p: &[u8], q: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte buffers, lengths checked by `binary`.
-    binary("add", ("p", "q"), p, q, (BYTES, POINT), |r, a, b| unsafe {
-        ffi::crypto_core_ristretto255_add(r, a, b)
-    })
+    binary("add", ("p", "q"), p, q, (BYTES, POINT), ed::ristretto_add)
 }
 
 /// `sodium_crypto_core_ristretto255_sub($p, $q)`.
 pub fn sub(p: &[u8], q: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) as for `add`.
-    binary("sub", ("p", "q"), p, q, (BYTES, POINT), |r, a, b| unsafe {
-        ffi::crypto_core_ristretto255_sub(r, a, b)
-    })
+    binary("sub", ("p", "q"), p, q, (BYTES, POINT), ed::ristretto_sub)
 }
 
 /// `sodium_crypto_core_ristretto255_from_hash($s)`.
 pub fn from_hash(s: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 64-byte input, 32-byte output.
     unary(
         "from_hash",
         s,
-        (HASHBYTES, "SODIUM_CRYPTO_CORE_RISTRETTO255_HASHBYTES"),
-        // SAFETY: as for the closure (see the note above the call).
-        |r, a| unsafe { ffi::crypto_core_ristretto255_from_hash(r, a) },
+        "SODIUM_CRYPTO_CORE_RISTRETTO255_HASHBYTES",
+        |h: &[u8; HASHBYTES]| Some(ed::ristretto_from_hash(h)),
     )
 }
 
 /// `sodium_crypto_core_ristretto255_is_valid_point($s)`.
 pub fn is_valid_point(s: &[u8]) -> Result<bool> {
-    init();
     check_len(&format!("{P}_is_valid_point"), 1, "s", s, BYTES, POINT)?;
-    // SAFETY: 32-byte input.
-    Ok(unsafe { ffi::crypto_core_ristretto255_is_valid_point(s.as_ptr()) } == 1)
+    Ok(ed::ristretto_is_valid_point(&fixed(s)?))
 }
 
 /// `sodium_crypto_core_ristretto255_random()`.
 pub fn random() -> Vec<u8> {
-    init();
-    let mut r = vec![0u8; BYTES];
-    // SAFETY: 32-byte output.
-    unsafe { ffi::crypto_core_ristretto255_random(r.as_mut_ptr()) };
-    r
+    // crypto_core_ristretto255_random(): the point of 64 random bytes.
+    let mut h = [0u8; HASHBYTES];
+    randombytes_buf(&mut h);
+    ed::ristretto_from_hash(&h).to_vec()
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_random()`.
 pub fn scalar_random() -> Vec<u8> {
-    init();
-    let mut r = vec![0u8; SCALARBYTES];
-    // SAFETY: 32-byte output.
-    unsafe { ffi::crypto_core_ristretto255_scalar_random(r.as_mut_ptr()) };
-    r
+    ed::scalar_random(&mut randombytes_buf).to_vec()
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_add($x, $y)`.
 pub fn scalar_add(x: &[u8], y: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte scalars.
     binary(
         "scalar_add",
         ("x", "y"),
         x,
         y,
         (SCALARBYTES, SCALAR),
-        |r, a, b| {
-            // SAFETY: as for the closure (see the note above the call).
-            unsafe { ffi::crypto_core_ristretto255_scalar_add(r, a, b) };
-            0
-        },
+        |a, b| Some(ed::scalar_add(a, b)),
     )
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_sub($x, $y)`.
 pub fn scalar_sub(x: &[u8], y: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte scalars.
     binary(
         "scalar_sub",
         ("x", "y"),
         x,
         y,
         (SCALARBYTES, SCALAR),
-        |r, a, b| {
-            // SAFETY: as for the closure (see the note above the call).
-            unsafe { ffi::crypto_core_ristretto255_scalar_sub(r, a, b) };
-            0
-        },
+        |a, b| Some(ed::scalar_sub(a, b)),
     )
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_mul($x, $y)`.
 pub fn scalar_mul(x: &[u8], y: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte scalars.
     binary(
         "scalar_mul",
         ("x", "y"),
         x,
         y,
         (SCALARBYTES, SCALAR),
-        |r, a, b| {
-            // SAFETY: as for the closure (see the note above the call).
-            unsafe { ffi::crypto_core_ristretto255_scalar_mul(r, a, b) };
-            0
-        },
+        |a, b| Some(ed::sc_mul(a, b)),
     )
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_invert($s)`.
 pub fn scalar_invert(s: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte scalars.
-    unary("scalar_invert", s, (SCALARBYTES, SCALAR), |r, a| unsafe {
-        ffi::crypto_core_ristretto255_scalar_invert(r, a)
+    unary("scalar_invert", s, SCALAR, |a: &[u8; SCALARBYTES]| {
+        let (r, rc) = ed::scalar_invert(a);
+        (rc == 0).then_some(r)
     })
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_negate($s)`.
 pub fn scalar_negate(s: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte scalars.
-    unary("scalar_negate", s, (SCALARBYTES, SCALAR), |r, a| {
-        // SAFETY: as for the closure (see the note above the call).
-        unsafe { ffi::crypto_core_ristretto255_scalar_negate(r, a) };
-        0
+    unary("scalar_negate", s, SCALAR, |a: &[u8; SCALARBYTES]| {
+        Some(ed::scalar_negate(a))
     })
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_complement($s)`.
 pub fn scalar_complement(s: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 32-byte scalars.
-    unary("scalar_complement", s, (SCALARBYTES, SCALAR), |r, a| {
-        // SAFETY: as for the closure (see the note above the call).
-        unsafe { ffi::crypto_core_ristretto255_scalar_complement(r, a) };
-        0
+    unary("scalar_complement", s, SCALAR, |a: &[u8; SCALARBYTES]| {
+        Some(ed::scalar_complement(a))
     })
 }
 
 /// `sodium_crypto_core_ristretto255_scalar_reduce($s)`.
 pub fn scalar_reduce(s: &[u8]) -> Result<Vec<u8>> {
-    // SAFETY: (closure) 64-byte input, 32-byte output.
     unary(
         "scalar_reduce",
         s,
-        (
-            NONREDUCEDSCALARBYTES,
-            "SODIUM_CRYPTO_CORE_RISTRETTO255_NONREDUCEDSCALARBYTES",
-        ),
-        |r, a| {
-            // SAFETY: as for the closure (see the note above the call).
-            unsafe { ffi::crypto_core_ristretto255_scalar_reduce(r, a) };
-            0
-        },
+        "SODIUM_CRYPTO_CORE_RISTRETTO255_NONREDUCEDSCALARBYTES",
+        |a: &[u8; NONREDUCEDSCALARBYTES]| Some(ed::sc_reduce(a)),
     )
 }
 
 /// `sodium_crypto_scalarmult_ristretto255($n, $p)`.
 pub fn scalarmult(n: &[u8], p: &[u8]) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_scalarmult_ristretto255";
     check_len(
         f,
@@ -222,17 +168,13 @@ pub fn scalarmult(n: &[u8], p: &[u8]) -> Result<Vec<u8>> {
         BYTES,
         "SODIUM_CRYPTO_SCALARMULT_RISTRETTO255_BYTES",
     )?;
-    let mut q = vec![0u8; BYTES];
-    // SAFETY: 32-byte buffers.
-    if unsafe { ffi::crypto_scalarmult_ristretto255(q.as_mut_ptr(), n.as_ptr(), p.as_ptr()) } != 0 {
-        return Err(exc("Result is identity element"));
-    }
-    Ok(q)
+    ed::scalarmult_ristretto255(&fixed(n)?, &fixed(p)?)
+        .map(|q| q.to_vec())
+        .ok_or_else(|| exc("Result is identity element"))
 }
 
 /// `sodium_crypto_scalarmult_ristretto255_base($n)`.
 pub fn scalarmult_base(n: &[u8]) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_scalarmult_ristretto255_base";
     check_len(
         f,
@@ -242,10 +184,7 @@ pub fn scalarmult_base(n: &[u8]) -> Result<Vec<u8>> {
         SCALARBYTES,
         "SODIUM_CRYPTO_SCALARMULT_RISTRETTO255_SCALARBYTES",
     )?;
-    let mut q = vec![0u8; BYTES];
-    // SAFETY: 32-byte buffers.
-    if unsafe { ffi::crypto_scalarmult_ristretto255_base(q.as_mut_ptr(), n.as_ptr()) } != 0 {
-        return Err(arg(f, 1, "n", "must not be zero"));
-    }
-    Ok(q)
+    ed::scalarmult_ristretto255_base(&fixed(n)?)
+        .map(|q| q.to_vec())
+        .ok_or_else(|| arg(f, 1, "n", "must not be zero"))
 }

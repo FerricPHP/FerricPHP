@@ -101,7 +101,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-sapi-apache2` — mod_php: Apache 2.4 module SAPI (ref: sapi/apache2handler)
 - `crates/php-zip`      — libzip binding with ext/zip semantics
 - `crates/php-fileinfo` — libmagic binding with ext/fileinfo semantics
-- `crates/php-sodium`   — libsodium binding with ext/sodium semantics
+- `crates/php-sodium`   — ext/sodium (AEAD, box, sign, generichash, secretstream, pwhash, ristretto255) on a safe Rust port of libsodium 1.0.18 (`src/sodium/`; ref: libsodium crypto_*/, sodium/utils.c, sodium/codecs.c)
 - `crates/php-xsl`      — libxslt binding over php-libxml with ext/xsl semantics
 - `crates/php-memlimit` — counting global allocator + memory_limit accounting for the "Allowed memory size exhausted" fatal (ref: Zend/zend_alloc.c semantics)
 - `crates/php-cli-server` — the CLI built-in web server (`php -S`) (ref: sapi/cli/php_cli_server.c)

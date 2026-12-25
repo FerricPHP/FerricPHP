@@ -3,27 +3,19 @@
 //! `sodium_memzero/increment/add/memcmp/compare`, hex/base64 codecs and
 //! ISO/IEC 7816-4 padding.
 
-#![allow(unsafe_code)]
-
-use std::ffi::c_char;
-
 use crate::error::{arg, exc, overflow, Error, Result};
-use crate::{c_string, ffi, init, ZSTR_MAX_LEN};
+use crate::sodium::utils;
+use crate::ZSTR_MAX_LEN;
 
 /// `sodium_memzero(&$string)`: wipes the buffer.  PHP then sets the
 /// variable to `null` (and skips the wipe for shared/interned strings).
-pub fn memzero(buf: &mut Vec<u8>) {
-    if !buf.is_empty() {
-        // SAFETY: `buf` is valid for `len` writable bytes.
-        unsafe { ffi::sodium_memzero(buf.as_mut_ptr(), buf.len()) };
-    }
+pub fn memzero(buf: &mut [u8]) {
+    buf.fill(0);
 }
 
 /// `sodium_increment(&$string)`: little-endian, constant-time `+1`.
 pub fn increment(buf: &mut [u8]) {
-    init();
-    // SAFETY: `buf` is valid for `len` writable bytes.
-    unsafe { ffi::sodium_increment(buf.as_mut_ptr(), buf.len()) };
+    utils::increment(buf);
 }
 
 fn same_length(func: &str) -> Error {
@@ -38,82 +30,50 @@ fn same_length(func: &str) -> Error {
 /// `sodium_add(&$string1, $string2)`: little-endian addition modulo
 /// 2^(8·len).
 pub fn add(a: &mut [u8], b: &[u8]) -> Result<()> {
-    init();
     if a.len() != b.len() {
         return Err(same_length("sodium_add"));
     }
-    // SAFETY: both buffers hold `a.len()` bytes.
-    unsafe { ffi::sodium_add(a.as_mut_ptr(), b.as_ptr(), a.len()) };
+    utils::add(a, b);
     Ok(())
 }
 
 /// `sodium_memcmp()`: 0 when equal, -1 otherwise (constant time).
 pub fn memcmp(a: &[u8], b: &[u8]) -> Result<i64> {
-    init();
     if a.len() != b.len() {
         return Err(same_length("sodium_memcmp"));
     }
-    // SAFETY: both buffers hold `a.len()` bytes.
-    Ok(i64::from(unsafe {
-        ffi::sodium_memcmp(a.as_ptr(), b.as_ptr(), a.len())
-    }))
+    Ok(i64::from(utils::memcmp(a, b)))
 }
 
 /// `sodium_compare()`: -1/0/1 comparing little-endian numbers.
 pub fn compare(a: &[u8], b: &[u8]) -> Result<i64> {
-    init();
     if a.len() != b.len() {
         return Err(same_length("sodium_compare"));
     }
-    // SAFETY: both buffers hold `a.len()` bytes.
-    Ok(i64::from(unsafe {
-        ffi::sodium_compare(a.as_ptr(), b.as_ptr(), a.len())
-    }))
+    Ok(i64::from(utils::compare(a, b)))
 }
 
 /// `sodium_bin2hex()` (lowercase, constant time).
 pub fn bin2hex(bin: &[u8]) -> Result<Vec<u8>> {
-    init();
     if bin.len() >= ZSTR_MAX_LEN / 2 {
         return Err(overflow());
     }
-    let mut hex = vec![0u8; bin.len() * 2 + 1];
-    // SAFETY: `hex` has room for 2·len digits plus the NUL.
-    unsafe {
-        ffi::sodium_bin2hex(
-            hex.as_mut_ptr().cast::<c_char>(),
-            hex.len(),
-            bin.as_ptr(),
-            bin.len(),
-        );
-    }
-    hex.pop();
-    Ok(hex)
+    Ok(utils::bin2hex(bin))
+}
+
+/// The `$ignore` of the decoders: a C string (cut at the first NUL), or
+/// `None` when the argument was not passed. libsodium's `strchr()` test
+/// also finds the terminator, so any passed `$ignore`, even `""`, skips
+/// NUL bytes, while an omitted one rejects them.
+fn ignore_set(ignore: Option<&[u8]>) -> Option<&[u8]> {
+    ignore.map(|i| i.iter().position(|&b| b == 0).map_or(i, |n| &i[..n]))
 }
 
 /// `sodium_hex2bin($string, $ignore)`: `$ignore` lists characters skipped
 /// between digit pairs (as a C string: cut at the first NUL).
-pub fn hex2bin(hex: &[u8], ignore: &[u8]) -> Result<Vec<u8>> {
-    init();
-    let mut bin = vec![0u8; hex.len() / 2];
-    let ignore = c_string(ignore);
-    let mut real_len = 0usize;
-    let mut end: *const c_char = std::ptr::null();
-    // SAFETY: `bin` has `hex.len() / 2` writable bytes, `hex` is readable
-    // for its length, `ignore` is NUL-terminated, the out-pointers are live.
-    let rc = unsafe {
-        ffi::sodium_hex2bin(
-            bin.as_mut_ptr(),
-            bin.len(),
-            hex.as_ptr().cast::<c_char>(),
-            hex.len(),
-            ignore.as_ptr().cast::<c_char>(),
-            &raw mut real_len,
-            &raw mut end,
-        )
-    };
-    let consumed = end as usize - hex.as_ptr() as usize;
-    if rc != 0 || consumed != hex.len() {
+pub fn hex2bin(hex: &[u8], ignore: Option<&[u8]>) -> Result<Vec<u8>> {
+    let d = utils::hex2bin(hex.len() / 2, hex, ignore_set(ignore));
+    if d.ret != 0 || d.end != hex.len() {
         return Err(arg(
             "sodium_hex2bin",
             1,
@@ -121,11 +81,7 @@ pub fn hex2bin(hex: &[u8], ignore: &[u8]) -> Result<Vec<u8>> {
             "must be a valid hexadecimal string",
         ));
     }
-    if real_len > bin.len() {
-        return Err(overflow());
-    }
-    bin.truncate(real_len);
-    Ok(bin)
+    Ok(d.bin)
 }
 
 /// Validates a `SODIUM_BASE64_VARIANT_*` identifier (argument #2).
@@ -146,51 +102,18 @@ fn check_variant(func: &str, variant: i64) -> Result<i32> {
 
 /// `sodium_bin2base64($string, $id)`.
 pub fn bin2base64(bin: &[u8], variant: i64) -> Result<Vec<u8>> {
-    init();
     let v = check_variant("sodium_bin2base64", variant)?;
     if bin.len() >= ZSTR_MAX_LEN / 4 * 3 - 3 - 1 {
         return Err(overflow());
     }
-    // SAFETY: pure computation.
-    let encoded_len = unsafe { ffi::sodium_base64_encoded_len(bin.len(), v) };
-    let mut out = vec![0u8; encoded_len];
-    // SAFETY: `out` has the size libsodium asked for (including the NUL).
-    unsafe {
-        ffi::sodium_bin2base64(
-            out.as_mut_ptr().cast::<c_char>(),
-            out.len(),
-            bin.as_ptr(),
-            bin.len(),
-            v,
-        );
-    }
-    out.pop();
-    Ok(out)
+    Ok(utils::bin2base64(bin, v))
 }
 
 /// `sodium_base642bin($string, $id, $ignore)`.
-pub fn base642bin(b64: &[u8], variant: i64, ignore: &[u8]) -> Result<Vec<u8>> {
-    init();
+pub fn base642bin(b64: &[u8], variant: i64, ignore: Option<&[u8]>) -> Result<Vec<u8>> {
     let v = check_variant("sodium_base642bin", variant)?;
-    let mut bin = vec![0u8; b64.len() / 4 * 3 + 2];
-    let ignore = c_string(ignore);
-    let mut real_len = 0usize;
-    let mut end: *const c_char = std::ptr::null();
-    // SAFETY: as for `hex2bin`.
-    let rc = unsafe {
-        ffi::sodium_base642bin(
-            bin.as_mut_ptr(),
-            bin.len(),
-            b64.as_ptr().cast::<c_char>(),
-            b64.len(),
-            ignore.as_ptr().cast::<c_char>(),
-            &raw mut real_len,
-            &raw mut end,
-            v,
-        )
-    };
-    let consumed = end as usize - b64.as_ptr() as usize;
-    if rc != 0 || consumed != b64.len() {
+    let d = utils::base642bin(b64.len() / 4 * 3 + 2, b64, ignore_set(ignore), v);
+    if d.ret != 0 || d.end != b64.len() {
         return Err(arg(
             "sodium_base642bin",
             1,
@@ -198,11 +121,7 @@ pub fn base642bin(b64: &[u8], variant: i64, ignore: &[u8]) -> Result<Vec<u8>> {
             "must be a valid base64 string",
         ));
     }
-    if real_len > bin.len() {
-        return Err(overflow());
-    }
-    bin.truncate(real_len);
-    Ok(bin)
+    Ok(d.bin)
 }
 
 fn check_block_size(func: &str, block_size: i64) -> Result<usize> {
@@ -215,7 +134,6 @@ fn check_block_size(func: &str, block_size: i64) -> Result<usize> {
 /// `sodium_pad($string, $block_size)`: ISO/IEC 7816-4 padding to a
 /// multiple of `block_size` (always adding at least one byte).
 pub fn pad(data: &[u8], block_size: i64) -> Result<Vec<u8>> {
-    init();
     let block = check_block_size("sodium_pad", block_size)?;
     let mut xpadlen = block - 1;
     if block.is_power_of_two() {
@@ -229,18 +147,7 @@ pub fn pad(data: &[u8], block_size: i64) -> Result<Vec<u8>> {
     let xpadded_len = data.len() + xpadlen;
     let mut padded = vec![0u8; xpadded_len + 1];
     padded[..data.len()].copy_from_slice(data);
-    let mut out_len = 0usize;
-    // SAFETY: `padded` holds `xpadded_len + 1` bytes, the maximum passed.
-    let rc = unsafe {
-        ffi::sodium_pad(
-            &raw mut out_len,
-            padded.as_mut_ptr(),
-            data.len(),
-            block,
-            padded.len(),
-        )
-    };
-    if rc != 0 {
+    if utils::pad(&mut padded, data.len(), block).is_none() {
         return Err(crate::error::internal());
     }
     Ok(padded)
@@ -248,7 +155,6 @@ pub fn pad(data: &[u8], block_size: i64) -> Result<Vec<u8>> {
 
 /// `sodium_unpad($string, $block_size)`.
 pub fn unpad(padded: &[u8], block_size: i64) -> Result<Vec<u8>> {
-    init();
     let block = check_block_size("sodium_unpad", block_size)?;
     if padded.len() < block {
         return Err(arg(
@@ -258,14 +164,10 @@ pub fn unpad(padded: &[u8], block_size: i64) -> Result<Vec<u8>> {
             "must be at least as long as the block size",
         ));
     }
-    let mut unpadded_len = 0usize;
-    // SAFETY: `padded` is readable for its length.
-    let rc =
-        unsafe { ffi::sodium_unpad(&raw mut unpadded_len, padded.as_ptr(), padded.len(), block) };
-    if rc != 0 || i64::try_from(unpadded_len).is_err() {
-        return Err(exc("invalid padding"));
+    match utils::unpad(padded, block) {
+        Some(n) if i64::try_from(n).is_ok() => Ok(padded[..n].to_vec()),
+        _ => Err(exc("invalid padding")),
     }
-    Ok(padded[..unpadded_len].to_vec())
 }
 
 #[cfg(test)]
@@ -327,19 +229,19 @@ mod tests {
     #[test]
     fn hex() {
         assert_eq!(bin2hex(b"\x00\xffA").unwrap(), b"00ff41");
-        assert_eq!(hex2bin(b"00FFa1", b"").unwrap(), b"\x00\xff\xa1");
-        assert_eq!(hex2bin(b"[00ff]", b"[]").unwrap(), b"\x00\xff");
-        assert_eq!(hex2bin(b"", b"").unwrap(), b"");
+        assert_eq!(hex2bin(b"00FFa1", None).unwrap(), b"\x00\xff\xa1");
+        assert_eq!(hex2bin(b"[00ff]", Some(b"[]")).unwrap(), b"\x00\xff");
+        assert_eq!(hex2bin(b"", None).unwrap(), b"");
         for bad in [&b"0"[..], b"zz", b"00 11", b"0g"] {
             assert_eq!(
-                hex2bin(bad, b"").unwrap_err(),
+                hex2bin(bad, None).unwrap_err(),
                 Error::Sodium(
                     "sodium_hex2bin(): Argument #1 ($string) must be a valid hexadecimal string"
                         .into()
                 )
             );
         }
-        assert_eq!(hex2bin(b"00 11", b" \0x").unwrap(), b"\x00\x11");
+        assert_eq!(hex2bin(b"00 11", Some(b" \0x")).unwrap(), b"\x00\x11");
     }
 
     #[test]
@@ -349,13 +251,16 @@ mod tests {
         assert_eq!(bin2base64(b"abcd", 3).unwrap(), b"YWJjZA");
         assert_eq!(bin2base64(b"\xfb\xff", 5).unwrap(), b"-_8=");
         assert_eq!(bin2base64(b"\xfb\xff", 7).unwrap(), b"-_8");
-        assert_eq!(base642bin(b"YWJjZA", 3, b"").unwrap(), b"abcd");
-        assert_eq!(base642bin(b" YWJjZA==\n", 1, b" \n").unwrap(), b"abcd");
+        assert_eq!(base642bin(b"YWJjZA", 3, None).unwrap(), b"abcd");
+        assert_eq!(
+            base642bin(b" YWJjZA==\n", 1, Some(b" \n")).unwrap(),
+            b"abcd"
+        );
         for bad in [&b"O1R"[..], b"O1", b"O"] {
-            assert!(base642bin(bad, 3, b"").is_err(), "{bad:?}");
+            assert!(base642bin(bad, 3, None).is_err(), "{bad:?}");
         }
         assert_eq!(
-            base642bin(b"YWJjZA==", 3, b"").unwrap_err().message(),
+            base642bin(b"YWJjZA==", 3, None).unwrap_err().message(),
             "sodium_base642bin(): Argument #1 ($string) must be a valid base64 string"
         );
         for bad in [0, 2, 8, -1, 0x1_0000_0001] {
@@ -372,7 +277,7 @@ mod tests {
             );
         }
         assert_eq!(
-            base642bin(b"", 0, b"").unwrap_err().message(),
+            base642bin(b"", 0, None).unwrap_err().message(),
             "sodium_base642bin(): Argument #2 ($id) must be a valid base64 variant identifier"
         );
     }

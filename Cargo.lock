@@ -2575,6 +2575,13 @@ dependencies = [
 [[package]]
 name = "php-sodium"
 version = "0.1.0"
+dependencies = [
+ "aes",
+ "getrandom 0.3.4",
+ "ghash",
+ "php-memlimit",
+ "sha2",
+]
 
 [[package]]
 name = "php-spl"

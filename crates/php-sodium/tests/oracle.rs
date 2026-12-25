@@ -153,10 +153,10 @@ fn matches_php() {
 
     // utils
     o.t("bin2hex", || util::bin2hex(b"\x00\x01\xfe\xff"));
-    o.t("hex2bin", || util::hex2bin(b"00:01:fe:ff", b":"));
-    o.t("hex2bin_bad", || util::hex2bin(b"0g", b""));
-    o.t("hex2bin_odd", || util::hex2bin(b"abc", b""));
-    o.t("hex2bin_ignore_nul", || util::hex2bin(b"ab cd", b" \0x"));
+    o.t("hex2bin", || util::hex2bin(b"00:01:fe:ff", Some(b":")));
+    o.t("hex2bin_bad", || util::hex2bin(b"0g", None));
+    o.t("hex2bin_odd", || util::hex2bin(b"abc", None));
+    o.t("hex2bin_ignore_nul", || util::hex2bin(b"ab cd", Some(b" \0x")));
     for v in [1, 3, 5, 7] {
         let long = [&b"\xfb\xff\xfe"[..], msg].concat();
         o.t(&format!("bin2base64_{v}"), || util::bin2base64(&long, v));
@@ -165,20 +165,20 @@ fn matches_php() {
         });
         let src = [&b"\xfb\xff"[..], msg].concat();
         o.t(&format!("base642bin_{v}"), || {
-            util::base642bin(&util::bin2base64(&src, v)?, v, b"")
+            util::base642bin(&util::bin2base64(&src, v)?, v, None)
         });
     }
     o.t("bin2base64_badvariant", || util::bin2base64(b"x", 2));
-    o.t("base642bin_badvariant", || util::base642bin(b"x", 0, b""));
-    o.t("base642bin_bad", || util::base642bin(b"Zm9v!", 1, b""));
+    o.t("base642bin_badvariant", || util::base642bin(b"x", 0, None));
+    o.t("base642bin_bad", || util::base642bin(b"Zm9v!", 1, None));
     o.t("base642bin_ignore", || {
-        util::base642bin(b" Zm9v\nYmFy ", 1, b" \n")
+        util::base642bin(b" Zm9v\nYmFy ", 1, Some(b" \n"))
     });
     o.t("base642bin_nopad_given_pad", || {
-        util::base642bin(b"Zm8=", 3, b"")
+        util::base642bin(b"Zm8=", 3, None)
     });
     o.t("base642bin_pad_missing", || {
-        util::base642bin(b"Zm8", 1, b"")
+        util::base642bin(b"Zm8", 1, None)
     });
     o.t("pad_xyz_16", || util::pad(b"xyz", 16));
     o.t("pad_empty_1", || util::pad(b"", 1));

@@ -4,16 +4,12 @@
 //! (SipHash-2-4), `sodium_crypto_generichash*` (`BLAKE2b`) and
 //! `sodium_crypto_kdf*`.
 
-#![allow(unsafe_code)]
-
-use std::ffi::c_char;
-
 use crate::error::{arg, check_len, exc, internal, Result};
-use crate::{ffi, init, ptr, random};
+use crate::sodium::{blake2b, boxes, hmac};
+use crate::{fixed, random};
 
 const AUTH_BYTES: usize = 32;
 const AUTH_KEYBYTES: usize = 32;
-const SHORTHASH_BYTES: usize = 8;
 const SHORTHASH_KEYBYTES: usize = 16;
 const GENERICHASH_BYTES_MIN: i64 = 16;
 const GENERICHASH_BYTES_MAX: i64 = 64;
@@ -29,8 +25,7 @@ const KDF_KEYBYTES: usize = 32;
 /// strings `sodium_crypto_generichash_init()` returns.
 pub const GENERICHASH_STATE_BYTES: usize = 384;
 
-/// `crypto_generichash_state` with its 64-byte alignment.
-#[repr(C, align(64))]
+/// A `crypto_generichash_state`.
 struct State([u8; GENERICHASH_STATE_BYTES]);
 
 impl State {
@@ -38,14 +33,12 @@ impl State {
         Self([0; GENERICHASH_STATE_BYTES])
     }
     fn wipe(&mut self) {
-        // SAFETY: the array is valid for its size.
-        unsafe { ffi::sodium_memzero(self.0.as_mut_ptr(), GENERICHASH_STATE_BYTES) };
+        self.0.fill(0);
     }
 }
 
 /// `sodium_crypto_auth($message, $key)`.
 pub fn auth(msg: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-    init();
     check_len(
         "sodium_crypto_auth",
         2,
@@ -54,18 +47,11 @@ pub fn auth(msg: &[u8], key: &[u8]) -> Result<Vec<u8>> {
         AUTH_KEYBYTES,
         "SODIUM_CRYPTO_AUTH_KEYBYTES",
     )?;
-    let mut mac = vec![0u8; AUTH_BYTES];
-    // SAFETY: sizes checked/allocated per the primitive's constants.
-    if unsafe { ffi::crypto_auth(mac.as_mut_ptr(), ptr(msg), msg.len() as u64, key.as_ptr()) } != 0
-    {
-        return Err(internal());
-    }
-    Ok(mac)
+    Ok(hmac::auth(msg, &fixed(key)?).to_vec())
 }
 
 /// `sodium_crypto_auth_verify($mac, $message, $key)`.
 pub fn auth_verify(mac: &[u8], msg: &[u8], key: &[u8]) -> Result<bool> {
-    init();
     let f = "sodium_crypto_auth_verify";
     check_len(
         f,
@@ -76,11 +62,7 @@ pub fn auth_verify(mac: &[u8], msg: &[u8], key: &[u8]) -> Result<bool> {
         "SODIUM_CRYPTO_AUTH_KEYBYTES",
     )?;
     check_len(f, 1, "mac", mac, AUTH_BYTES, "SODIUM_CRYPTO_AUTH_BYTES")?;
-    // SAFETY: sizes checked.
-    Ok(
-        unsafe { ffi::crypto_auth_verify(mac.as_ptr(), ptr(msg), msg.len() as u64, key.as_ptr()) }
-            == 0,
-    )
+    Ok(hmac::auth_verify(mac, msg, &fixed(key)?) == 0)
 }
 
 /// `sodium_crypto_auth_keygen()`.
@@ -90,7 +72,6 @@ pub fn auth_keygen() -> Vec<u8> {
 
 /// `sodium_crypto_shorthash($message, $key)`.
 pub fn shorthash(msg: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-    init();
     check_len(
         "sodium_crypto_shorthash",
         2,
@@ -99,14 +80,7 @@ pub fn shorthash(msg: &[u8], key: &[u8]) -> Result<Vec<u8>> {
         SHORTHASH_KEYBYTES,
         "SODIUM_CRYPTO_SHORTHASH_KEYBYTES",
     )?;
-    let mut out = vec![0u8; SHORTHASH_BYTES];
-    // SAFETY: sizes checked/allocated.
-    if unsafe { ffi::crypto_shorthash(out.as_mut_ptr(), ptr(msg), msg.len() as u64, key.as_ptr()) }
-        != 0
-    {
-        return Err(internal());
-    }
-    Ok(out)
+    Ok(boxes::shorthash(msg, &fixed(key)?).to_vec())
 }
 
 /// `sodium_crypto_shorthash_keygen()`.
@@ -133,26 +107,10 @@ fn check_key(key: &[u8]) -> Result<()> {
 
 /// `sodium_crypto_generichash($message, $key = "", $length = 32)`.
 pub fn generichash(msg: &[u8], key: &[u8], length: i64) -> Result<Vec<u8>> {
-    init();
     let len = check_output_length(length)?;
     check_key(key)?;
     let mut out = vec![0u8; len];
-    // SAFETY: `out` holds `len` bytes; key length is in range (or 0).
-    let rc = unsafe {
-        ffi::crypto_generichash(
-            out.as_mut_ptr(),
-            len,
-            ptr(msg),
-            msg.len() as u64,
-            if key.is_empty() {
-                std::ptr::null()
-            } else {
-                key.as_ptr()
-            },
-            key.len(),
-        )
-    };
-    if rc != 0 {
+    if blake2b::generichash(&mut out, msg, key) != 0 {
         return Err(internal());
     }
     Ok(out)
@@ -166,24 +124,10 @@ pub fn generichash_keygen() -> Vec<u8> {
 /// `sodium_crypto_generichash_init($key = "", $length = 32)`: the opaque
 /// [`GENERICHASH_STATE_BYTES`]-byte state string.
 pub fn generichash_init(key: &[u8], length: i64) -> Result<Vec<u8>> {
-    init();
     let len = check_output_length(length)?;
     check_key(key)?;
     let mut state = State::zeroed();
-    // SAFETY: `state` is a correctly aligned crypto_generichash_state.
-    let rc = unsafe {
-        ffi::crypto_generichash_init(
-            state.0.as_mut_ptr(),
-            if key.is_empty() {
-                std::ptr::null()
-            } else {
-                key.as_ptr()
-            },
-            key.len(),
-            len,
-        )
-    };
-    if rc != 0 {
+    if blake2b::generichash_init(&mut state.0, key, len) != 0 {
         return Err(internal());
     }
     let out = state.0.to_vec();
@@ -202,12 +146,8 @@ fn load_state(bytes: &[u8]) -> Result<State> {
 
 /// `sodium_crypto_generichash_update(&$state, $message)`.
 pub fn generichash_update(state: &mut [u8], msg: &[u8]) -> Result<()> {
-    init();
     let mut tmp = load_state(state)?;
-    // SAFETY: `tmp` is an aligned state copy.
-    let rc =
-        unsafe { ffi::crypto_generichash_update(tmp.0.as_mut_ptr(), ptr(msg), msg.len() as u64) };
-    if rc != 0 {
+    if blake2b::generichash_update(&mut tmp.0, msg) != 0 {
         tmp.wipe();
         return Err(internal());
     }
@@ -219,18 +159,15 @@ pub fn generichash_update(state: &mut [u8], msg: &[u8]) -> Result<()> {
 /// `sodium_crypto_generichash_final(&$state, $length = 32)`: on success
 /// the state is wiped (PHP then sets the variable to `null`).
 pub fn generichash_final(state: &mut [u8], length: i64) -> Result<Vec<u8>> {
-    init();
     let mut tmp = load_state(state)?;
     let len = check_output_length(length)?;
     let mut out = vec![0u8; len];
-    // SAFETY: `tmp` is an aligned state copy; `out` holds `len` bytes.
-    let rc = unsafe { ffi::crypto_generichash_final(tmp.0.as_mut_ptr(), out.as_mut_ptr(), len) };
+    let rc = blake2b::generichash_final(&mut tmp.0, &mut out);
     tmp.wipe();
     if rc != 0 {
         return Err(internal());
     }
-    // SAFETY: `state` is valid for its length.
-    unsafe { ffi::sodium_memzero(state.as_mut_ptr(), state.len()) };
+    state.fill(0);
     Ok(out)
 }
 
@@ -241,7 +178,6 @@ pub fn kdf_derive_from_key(
     context: &[u8],
     key: &[u8],
 ) -> Result<Vec<u8>> {
-    init();
     let f = "sodium_crypto_kdf_derive_from_key";
     if subkey_length < KDF_BYTES_MIN {
         return Err(arg(
@@ -274,16 +210,12 @@ pub fn kdf_derive_from_key(
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     let len = subkey_length as usize;
     let mut out = vec![0u8; len];
-    // SAFETY: lengths checked; `out` holds `len` bytes.
-    unsafe {
-        ffi::crypto_kdf_derive_from_key(
-            out.as_mut_ptr(),
-            len,
-            subkey_id.unsigned_abs(),
-            context.as_ptr().cast::<c_char>(),
-            key.as_ptr(),
-        );
-    }
+    blake2b::kdf_derive_from_key(
+        &mut out,
+        subkey_id.unsigned_abs(),
+        &fixed(context)?,
+        &fixed(key)?,
+    );
     Ok(out)
 }
 

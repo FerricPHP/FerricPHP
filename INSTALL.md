@@ -32,7 +32,7 @@ development packages:
 sudo apt install build-essential pkg-config \
     libonig5 libonig-dev \
     libxml2-dev libxslt1-dev libicu-dev libgd-dev libzip-dev \
-    libsodium-dev libmagic-dev libcurl4-openssl-dev libssl-dev \
+    libmagic-dev libcurl4-openssl-dev libssl-dev \
     libpcre2-dev
 ```
 
@@ -46,7 +46,6 @@ sudo apt install build-essential pkg-config \
 | `libicu-dev` | php-intl |
 | `libgd-dev` | php-gd |
 | `libzip-dev` | php-zip |
-| `libsodium-dev` | php-sodium |
 | `libmagic-dev` | php-fileinfo |
 | `libcurl4-openssl-dev` | php-curl |
 | `libssl-dev` | php-openssl |
