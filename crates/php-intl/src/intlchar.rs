@@ -209,13 +209,13 @@ pub fn get_fc_nfkc_closure(arg: CodePoint<'_>) -> Result<String> {
 /// `IntlChar::charName($codepoint, $type)`.
 pub fn char_name(arg: CodePoint<'_>, choice: i64) -> Result<Vec<u8>> {
     let c = convert_cp(arg)?;
-    uchar::char_name(c, i32_of(choice))
+    uprops::char_name(c, i32_of(choice))
         .map_err(|e| Error::global(e, "Failure getting character name"))
 }
 
 /// `IntlChar::charFromName($name, $type)` (errors set only the code).
 pub fn char_from_name(name: &[u8], choice: i64) -> Result<i64> {
-    uchar::char_from_name(i32_of(choice), name)
+    uprops::char_from_name(i32_of(choice), name)
         .map(i64::from)
         .map_err(Error::code)
 }
@@ -241,7 +241,7 @@ pub fn enum_char_names(
 ) -> Result<()> {
     let s = convert_cp(start)?;
     let l = convert_cp(limit)?;
-    uchar::enum_char_names(s, l, i32_of(choice), &mut |c, n, name| {
+    uprops::enum_char_names(s, l, i32_of(choice), &mut |c, n, name| {
         f(i64::from(c), i64::from(n), name)
     })
     .map_err(Error::code)

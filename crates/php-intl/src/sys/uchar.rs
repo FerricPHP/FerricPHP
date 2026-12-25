@@ -184,7 +184,7 @@ pub fn char_name(c: i32, choice: i32) -> Result<Vec<u8>, UErrorCode> {
 
 /// `u_charFromName()`.
 pub fn char_from_name(choice: i32, name: &[u8]) -> Result<i32, UErrorCode> {
-    let n = std::ffi::CString::new(name.to_vec()).map_err(|_| UErrorCode::INVALID_CHAR_FOUND)?;
+    let n = c_string(name);
     let mut st = UErrorCode::ZERO;
     // SAFETY: n is NUL-terminated.
     let r = unsafe { ffi::u_charFromName(choice, n.as_ptr(), &mut st) };

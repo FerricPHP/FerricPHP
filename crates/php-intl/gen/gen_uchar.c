@@ -8,8 +8,10 @@
  * u_getNumericValue, u_charAge, and the property and value names
  * (u_getPropertyName, u_getPropertyValueName), as tables in a Rust source
  * file.
+ * With the argument "names", it dumps the character names (u_charName)
+ * instead.
  * Build: cc gen_uchar.c $(pkg-config --cflags --libs icu-uc)
- * Run: ./a.out > ../src/uprops/props.rs */
+ * Run: ./a.out > ../src/uprops/props.rs; ./a.out names > ../src/uprops/names.rs */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,7 +158,123 @@ static int candidates(int p, int *out) {
     return n;
 }
 
-int main(void) {
+/* The name of c for a choice, "" for none. */
+static const char *name_of(UChar32 c, int choice) {
+    static char b[256];
+    UErrorCode st = U_ZERO_ERROR;
+    if (u_charName(c, (UCharNameChoice)choice, b, sizeof b, &st) <= 0 || U_FAILURE(st)) b[0] = 0;
+    return b;
+}
+
+/* Whether c's modern name is a prefix and its own hex code point; *plen
+ * gets the prefix length. */
+static int hex_named(UChar32 c, size_t *plen) {
+    const char *n = name_of(c, U_UNICODE_CHAR_NAME);
+    char hex[16];
+    snprintf(hex, sizeof hex, "-%04X", c);
+    size_t nl = strlen(n), hl = strlen(hex);
+    if (nl <= hl || strcmp(n + nl - hl, hex)) return 0;
+    *plen = nl - hl + 1;
+    return 1;
+}
+
+static int dump_names(void) {
+    UVersionInfo uv;
+    u_getUnicodeVersion(uv);
+    printf("// Generated from ICU %s's character names (Unicode %d.%d) by\n", U_ICU_VERSION, uv[0], uv[1]);
+    printf("// crates/php-intl/gen/gen_uchar.c names; do not edit.\n");
+    printf("//   Copyright © 2016-2023 Unicode, Inc.\n");
+    printf("// SPDX-License-Identifier: Unicode-3.0\n");
+    printf("//! The character names `IntlChar` reads, for [`super`].\n\n");
+
+    printf("/// The code points named by a prefix and their own hex code point:\n"
+           "/// (first, last, prefix).\n");
+    printf("pub(super) static HEX_RANGES: &[(u32, u32, &str)] = &[\n");
+    {
+        char pfx[128] = "";
+        UChar32 first = -1, last = -1;
+        for (UChar32 c = 0; c <= MAXCP; c++) {
+            size_t pl;
+            int h = c < MAXCP && hex_named(c, &pl);
+            const char *n = h ? name_of(c, 0) : "";
+            if (first >= 0 && (!h || c != last + 1 || strncmp(n, pfx, strlen(pfx)) || strlen(pfx) != pl)) {
+                printf("    (0x%X, 0x%X, \"%s\"),\n", first, last, pfx);
+                first = -1;
+            }
+            if (h) {
+                if (first < 0) {
+                    first = c;
+                    memcpy(pfx, n, pl);
+                    pfx[pl] = 0;
+                }
+                last = c;
+            }
+        }
+    }
+    printf("];\n\n");
+
+    /* The explicit names: neither hex-numbered nor Hangul syllables. */
+    printf("/// Each run of code points with explicit names: (first, last, index of\n"
+           "/// the first's name in `NAMES`).\n");
+    printf("pub(super) static NAME_RUNS: &[(u32, u32, u32)] = &[");
+    long count = 0;
+    {
+        UChar32 first = -1, last = -1;
+        long at = 0;
+        int col = 0;
+        for (UChar32 c = 0; c <= MAXCP; c++) {
+            size_t pl;
+            int named = c < MAXCP && !(c >= 0xAC00 && c <= 0xD7A3) && !hex_named(c, &pl) && *name_of(c, 0);
+            if (first >= 0 && (!named || c != last + 1)) {
+                printf("%s(0x%X, 0x%X, %ld),", col++ % 5 ? " " : "\n    ", first, last, at);
+                first = -1;
+            }
+            if (named) {
+                if (first < 0) { first = c; at = count; }
+                last = c;
+                count++;
+            }
+        }
+    }
+    printf("\n];\n\n");
+
+    printf("/// The explicit names in code point order, each ending in a newline.\n");
+    printf("pub(super) static NAMES: &str = \"\\\n");
+    long marks[65536], nmarks = 0, off = 0, k = 0;
+    for (UChar32 c = 0; c < MAXCP; c++) {
+        size_t pl;
+        if ((c >= 0xAC00 && c <= 0xD7A3) || hex_named(c, &pl)) continue;
+        const char *n = name_of(c, 0);
+        if (!*n) continue;
+        if (k++ % 64 == 0) marks[nmarks++] = off;
+        printf("%s\\n\\\n", n);
+        off += (long)strlen(n) + 1;
+    }
+    printf("\";\n\n");
+    printf("/// The byte offset in `NAMES` of every 64th name.\n");
+    printf("pub(super) static NAME_MARKS: &[u32] = &[");
+    for (long i = 0; i < nmarks; i++) printf("%s%ld,", i % 10 ? " " : "\n    ", marks[i]);
+    printf("\n];\n\n");
+    printf("/// The number of explicit names.\n#[cfg(test)]\npub(super) const NAME_COUNT: usize = %ld;\n\n", count);
+
+    printf("/// `U_CHAR_NAME_ALIAS`: the code points with a correction alias.\n");
+    printf("pub(super) static ALIASES: &[(u32, &str)] = &[\n");
+    for (UChar32 c = 0; c < MAXCP; c++) {
+        const char *n = name_of(c, U_CHAR_NAME_ALIAS);
+        if (*n) printf("    (0x%X, \"%s\"),\n", c, n);
+    }
+    printf("];\n");
+    /* No Unicode 1.0 names are left in ICU's data. */
+    for (UChar32 c = 0; c < MAXCP; c++)
+        if (*name_of(c, U_UNICODE_10_CHAR_NAME)) {
+            fprintf(stderr, "U+%04X has a Unicode 1.0 name\n", c);
+            return 1;
+        }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "names")) return dump_names();
     UVersionInfo uv;
     u_getUnicodeVersion(uv);
     printf("// Generated from ICU %s's character properties (Unicode %d.%d) by\n", U_ICU_VERSION, uv[0], uv[1]);
