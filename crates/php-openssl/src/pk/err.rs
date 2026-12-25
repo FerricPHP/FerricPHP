@@ -132,15 +132,52 @@ pub fn read_file(path: &[u8]) -> Option<Vec<u8>> {
     match std::fs::read(p) {
         Ok(d) => Some(d),
         Err(e) => {
-            let errno = e.raw_os_error().unwrap_or(0);
-            raise_sys(errno);
-            // BIO_R_NO_SUCH_FILE for ENOENT, else ERR_R_SYS_LIB.
-            if errno == 2 || errno == 6 {
-                raise(lib::BIO, 128);
-            } else {
-                raise(lib::BIO, 2 | COMMON);
-            }
+            raise_fopen(&e);
             None
+        }
+    }
+}
+
+/// The errors `BIO_new_file` raises when `fopen` fails with `e`.
+fn raise_fopen(e: &std::io::Error) {
+    let errno = e.raw_os_error().unwrap_or(0);
+    raise_sys(errno);
+    // BIO_R_NO_SUCH_FILE for ENOENT and ENXIO, else ERR_R_SYS_LIB.
+    if errno == 2 || errno == 6 {
+        raise(lib::BIO, 128);
+    } else {
+        raise(lib::BIO, 2 | COMMON);
+    }
+}
+
+/// `BIO_new_file(path, mode)` for a mode of `"r"`/`"rb"` (`write` false)
+/// or `"w"`/`"wb"`: the file, or `None` with its errors raised.
+pub fn fopen(path: &[u8], write: bool) -> Option<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt;
+    let p = std::ffi::OsStr::from_bytes(path);
+    let r = if write {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(p)
+    } else {
+        std::fs::File::open(p)
+    };
+    r.map_err(|e| raise_fopen(&e)).ok()
+}
+
+/// What `BIO_read` reads from a file until it stops: a read error ends
+/// the input as the end of the file does.
+pub fn read_rest(f: &mut std::fs::File) -> Vec<u8> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match f.read(&mut chunk) {
+            Ok(n) if n > 0 => data.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return data,
         }
     }
 }

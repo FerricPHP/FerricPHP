@@ -7,6 +7,7 @@ use crate::config::cipher_from_algo;
 use crate::constants::PKCS7_DETACHED;
 use crate::error::PhpResult;
 use crate::ffi::{Bio, Pkcs7, X509Stack};
+use crate::pk::err;
 use crate::value::BoolOrInt;
 use crate::OpenSsl;
 
@@ -296,12 +297,21 @@ impl OpenSsl {
             },
             None => None,
         };
-        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 4)? else {
+        let Some(rkey) = self.pkey_from_arg(private_key, false, Some(b""), 4)? else {
             self.warn("Error getting private key");
             return Ok(false);
         };
         let Some(cert) = self.cert_from_arg(certificate, 3)? else {
             self.warn("X.509 Certificate cannot be retrieved");
+            return Ok(false);
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let iflags = flags as i32;
+        if let Some(plan) = sign_plan(&cert, &rkey, others.as_ref(), iflags) {
+            return self.pkcs7_sign_rust(input_filename, output_filename, &plan, headers);
+        }
+        let Some(key) = rkey.to_ffi() else {
+            self.warn("Error getting private key");
             return Ok(false);
         };
         let Some(infile) = self.bio_new_file(input_filename, 1, mode_r(flags))? else {
@@ -318,8 +328,6 @@ impl OpenSsl {
             ));
             return Ok(false);
         };
-        #[allow(clippy::cast_possible_truncation)]
-        let iflags = flags as i32;
         let Some(p7) = cert
             .get()
             .and_then(|x| Pkcs7::sign(x, &key, others.as_ref(), &infile, iflags))
@@ -335,6 +343,80 @@ impl OpenSsl {
             }
         }
         if !p7.smime_write(&outfile, &infile, iflags) {
+            self.store_errors();
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// `openssl_pkcs7_sign()` once [`sign_plan`] has found the signing
+    /// ported: the files opened, `PKCS7_sign` and `SMIME_write_PKCS7`.
+    fn pkcs7_sign_rust(
+        &mut self,
+        input_filename: &[u8],
+        output_filename: &[u8],
+        plan: &SignPlan<'_>,
+        headers: Option<&[Header]>,
+    ) -> PhpResult<bool> {
+        use crate::cert::smime::{self, flags as f, Source};
+        use std::io::{Seek, SeekFrom, Write};
+        #[cfg(test)]
+        tests::RUST_SIGNED.with(|n| n.set(n.get() + 1));
+        let Some(mut infile) = self.file_new(input_filename, 1, false)? else {
+            self.warn(format!(
+                "Error opening input file {}!",
+                lossy(input_filename)
+            ));
+            return Ok(false);
+        };
+        let Some(mut outfile) = self.file_new(output_filename, 2, true)? else {
+            self.warn(format!(
+                "Error opening output file {}!",
+                lossy(output_filename)
+            ));
+            return Ok(false);
+        };
+        let flags = plan.flags;
+        let now = crate::cert::newcert::now();
+        let content = smime::crlf_copy(Source::File, &err::read_rest(&mut infile), flags);
+        let Some(mut p7) =
+            crate::cert::p7::sign(plan.cert, plan.key, &plan.others, &content, flags, now)
+        else {
+            self.store_errors();
+            self.warn("Error creating PKCS7 structure!");
+            return Ok(false);
+        };
+        // BIO_reset: a file that does not seek reads on from where it is.
+        let _ = infile.seek(SeekFrom::Start(0));
+        let mut out = match headers {
+            Some(h) => header_bytes(h),
+            None => Vec::new(),
+        };
+        // SMIME_write_PKCS7: the old MIME types unless asked otherwise.
+        let wflags = flags ^ f::OLDMIME;
+        let ok = if wflags & f::DETACHED != 0 {
+            // asn1_output_data: the content written through
+            // PKCS7_dataInit's digest, then PKCS7_dataFinal again.
+            out.extend(smime::multipart_head(wflags, &p7.md_nids(), &plan.random));
+            let content = smime::crlf_copy(Source::File, &err::read_rest(&mut infile), wflags);
+            out.extend_from_slice(&content);
+            let ok = p7.final_(&content, now);
+            if ok {
+                out.extend(smime::multipart_tail(wflags, &p7.to_der(), &plan.random));
+            }
+            ok
+        } else {
+            out.extend(smime::opaque(
+                wflags,
+                Some("signed-data"),
+                "smime.p7m",
+                &p7.to_der(),
+            ));
+            true
+        };
+        // The BIO_printf results are not checked.
+        let _ = outfile.write_all(&out);
+        if !ok {
             self.store_errors();
             return Ok(false);
         }
@@ -384,10 +466,307 @@ impl OpenSsl {
     }
 }
 
+/// The `$headers` lines `write_headers` writes.
+fn header_bytes(headers: &[Header]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for h in headers {
+        if let Some(n) = &h.name {
+            out.extend_from_slice(c_str(n));
+            out.extend_from_slice(b": ");
+        }
+        out.extend_from_slice(c_str(&h.value));
+        out.push(b'\n');
+    }
+    out
+}
+
+/// What `openssl_pkcs7_sign` signs with here.
+struct SignPlan<'a> {
+    cert: &'a crate::cert::Cert,
+    key: &'a crate::pk::Pkey,
+    others: Vec<Vec<u8>>,
+    flags: u32,
+    random: [u8; 32],
+}
+
+/// The signing ported for these arguments, or `None` for libcrypto: a
+/// key [`crate::cert::p7::signer_supported`] takes, a certificate and
+/// untrusted certificates this crate decodes, and no streaming, partial
+/// or digest-reusing flags.
+fn sign_plan<'a>(
+    cert: &'a crate::args::CertRef<'_>,
+    key: &'a crate::pk::Pkey,
+    others: Option<&X509Stack>,
+    flags: i32,
+) -> Option<SignPlan<'a>> {
+    use crate::cert::smime::flags as f;
+    #[cfg(test)]
+    if tests::FFI_ONLY.with(std::cell::Cell::get) {
+        return None;
+    }
+    #[allow(clippy::cast_sign_loss)]
+    let flags = flags as u32;
+    if flags & (f::STREAM | f::PARTIAL | f::REUSE_DIGEST) != 0
+        || !crate::cert::p7::signer_supported(key)
+    {
+        return None;
+    }
+    let rc = cert.rust()?;
+    let mark = err::set_mark();
+    let decodes = crate::pk::Pkey::from_spki(&rc.spki).is_some();
+    err::pop_to_mark(mark);
+    if !decodes {
+        return None;
+    }
+    let others = match others {
+        Some(sk) => sk.ders()?,
+        None => Vec::new(),
+    };
+    Some(SignPlan {
+        cert: rc,
+        key,
+        others,
+        flags,
+        random: crate::cert::smime::boundary_random()?,
+    })
+}
+
 /// The certificate zval reinterpreted as a key argument.
 pub(crate) fn cert_as_key(c: CertArg<'_>) -> KeyArg<'_> {
     match c {
         CertArg::Object(o) => KeyArg::Cert(o),
         CertArg::Str(s) => KeyArg::Str(s),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Diagnostic;
+
+    thread_local! {
+        /// Sends `openssl_pkcs7_*` to libcrypto, for the comparison.
+        pub(super) static FFI_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The signatures `pkcs7_sign_rust` made.
+        pub(super) static RUST_SIGNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    const CERT: &[u8] = include_bytes!("../tests/fixtures/cert.crt");
+    const KEY: &[u8] = include_bytes!("../tests/fixtures/private_rsa_1024.key");
+    const KEY_2048: &[u8] = include_bytes!("../tests/fixtures/private_rsa_2048.key");
+    const EC_KEY: &[u8] = include_bytes!("../tests/fixtures/private_ec.key");
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+
+    type Outcome = (bool, Vec<u8>, Vec<Diagnostic>, Vec<String>);
+    /// Input, certificate, key, headers, flags and untrusted file.
+    type SignCase<'a> = (
+        &'a [u8],
+        CertArg<'a>,
+        &'a [u8],
+        Option<&'a [Header]>,
+        i64,
+        Option<&'a str>,
+    );
+
+    /// The output with each boundary's random part masked.
+    fn masked(mut out: Vec<u8>) -> Vec<u8> {
+        let key = b"boundary=\"----";
+        if let Some(i) = out.windows(key.len()).position(|w| w == key) {
+            let start = i + key.len();
+            let bound = out[start..start + 32].to_vec();
+            let mut j = 0;
+            while let Some(k) = out[j..].windows(32).position(|w| w == bound) {
+                out[j + k..j + k + 32].fill(b'X');
+                j += k + 32;
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sign(
+        dir: &std::path::Path,
+        input: &[u8],
+        cert: CertArg<'_>,
+        key: &[u8],
+        headers: Option<&[Header]>,
+        flags: i64,
+        others: Option<&str>,
+        ffi_only: bool,
+    ) -> Outcome {
+        let inp = dir.join("in.txt");
+        let out = dir.join("out.txt");
+        std::fs::write(&inp, input).unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_file(&out);
+        FFI_ONLY.with(|f| f.set(ffi_only));
+        let mut o = OpenSsl::new();
+        let others = others.map(|f| format!("{FIXTURES}{f}"));
+        let r = o
+            .pkcs7_sign(
+                inp.to_string_lossy().as_bytes(),
+                out.to_string_lossy().as_bytes(),
+                cert,
+                &KeyArg::Str(key),
+                headers,
+                flags,
+                others.as_deref().map(str::as_bytes),
+            )
+            .unwrap_or_else(|_| panic!("throw"));
+        FFI_ONLY.with(|f| f.set(false));
+        let errors = std::iter::from_fn(|| o.error_string()).collect();
+        let written = std::fs::read(&out).unwrap_or_default();
+        (r, masked(written), o.take_diagnostics(), errors)
+    }
+
+    /// Signatures made here encode, warn and fail as libcrypto's: the same
+    /// bytes (RSA signatures are deterministic) when both sign within the
+    /// same second, boundaries aside.
+    #[test]
+    fn signatures_as_libcrypto() {
+        use crate::constants::*;
+        crate::ffi::init();
+        let dir = std::env::temp_dir().join(format!("p7sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let mut long = vec![b'x'; 1500];
+        long.extend_from_slice(b" \r\n\n  \ntrailing  \n\0after\n");
+        let inputs: [&[u8]; 4] = [b"hello\nworld\r\n\nlast", b"", &long, b"a\rb\r\r\nc\n\n"];
+        let headers = [
+            Header {
+                name: Some(b"To".to_vec()),
+                value: b"a@b".to_vec(),
+            },
+            Header {
+                name: None,
+                value: b"plain".to_vec(),
+            },
+        ];
+        let all_flags = [
+            0,
+            PKCS7_DETACHED,
+            PKCS7_TEXT,
+            PKCS7_TEXT | PKCS7_DETACHED,
+            PKCS7_BINARY,
+            PKCS7_BINARY | PKCS7_DETACHED,
+            PKCS7_NOCERTS,
+            PKCS7_NOATTR,
+            PKCS7_NOATTR | PKCS7_DETACHED,
+            PKCS7_NOSMIMECAP,
+            PKCS7_NOOLDMIMETYPE | PKCS7_DETACHED,
+            PKCS7_CRLFEOL | PKCS7_DETACHED,
+            0x80000 | PKCS7_DETACHED,
+            0x80000,
+            PKCS7_NOVERIFY | PKCS7_NOCHAIN,
+        ];
+        let mut cases: Vec<SignCase<'_>> = Vec::new();
+        for &f in &all_flags {
+            for input in inputs {
+                cases.push((input, CertArg::Str(CERT), KEY, Some(&headers), f, None));
+            }
+        }
+        cases.push((
+            inputs[0],
+            CertArg::Str(CERT),
+            KEY,
+            None,
+            0,
+            Some("bug37820cert.pem"),
+        ));
+        cases.push((
+            inputs[0],
+            CertArg::Str(CERT),
+            KEY,
+            None,
+            PKCS7_DETACHED,
+            Some("cve-2013-6420.crt"),
+        ));
+        cases.push((
+            inputs[0],
+            CertArg::Str(CERT),
+            KEY,
+            None,
+            PKCS7_NOCERTS,
+            Some("bug37820cert.pem"),
+        ));
+        // A key that is not the certificate's, a missing untrusted file.
+        cases.push((inputs[0], CertArg::Str(CERT), KEY_2048, None, 0, None));
+        cases.push((
+            inputs[0],
+            CertArg::Str(CERT),
+            KEY,
+            None,
+            0,
+            Some("missing.pem"),
+        ));
+        for (i, &(input, cert, key, headers, flags, others)) in cases.iter().enumerate() {
+            let mut tries = 0;
+            loop {
+                let before = RUST_SIGNED.with(std::cell::Cell::get);
+                let ours = sign(&dir, input, cert, key, headers, flags, others, false);
+                // Every case but the missing file is signed here.
+                let here = RUST_SIGNED.with(std::cell::Cell::get) > before;
+                assert_eq!(here, others != Some("missing.pem"), "case {i}");
+                let theirs = sign(&dir, input, cert, key, headers, flags, others, true);
+                if ours == theirs {
+                    break;
+                }
+                tries += 1;
+                assert!(
+                    tries < 3,
+                    "case {i}: {:?} != {:?}",
+                    String::from_utf8_lossy(&ours.1),
+                    String::from_utf8_lossy(&theirs.1)
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An ECDSA signature made here verifies under libcrypto.
+    #[test]
+    fn ec_signatures_verify() {
+        crate::ffi::init();
+        let dir = std::env::temp_dir().join(format!("p7ec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let mut o = OpenSsl::new();
+        let mut dn = crate::value::PhpArray::new();
+        dn.set("CN", crate::value::PhpValue::str("ec"));
+        let Ok(crate::csr::CsrNewReturn::Csr(csr)) = o
+            .csr_new(&dn, Some(&KeyArg::Str(EC_KEY)), None, None)
+            .map(|r| r.ret)
+        else {
+            panic!("csr")
+        };
+        let cert = o
+            .csr_sign(
+                crate::args::CsrArg::Object(&csr),
+                None,
+                &KeyArg::Str(EC_KEY),
+                30,
+                None,
+                1,
+                None,
+            )
+            .unwrap_or_else(|_| panic!("throw"))
+            .unwrap_or_else(|| panic!("cert"));
+        for flags in [0, crate::constants::PKCS7_DETACHED] {
+            let (ok, out, diags, _) = sign(
+                &dir,
+                b"ec\ncontent\n",
+                CertArg::Object(&cert),
+                EC_KEY,
+                None,
+                flags,
+                None,
+                false,
+            );
+            assert!(ok && diags.is_empty(), "{diags:?}");
+            let bio = Bio::mem_buf(&out).unwrap_or_else(|| panic!("bio"));
+            let p7 = Pkcs7::smime_read(&bio).unwrap_or_else(|| panic!("read"));
+            let store = crate::ffi::X509Store::new().unwrap_or_else(|| panic!("store"));
+            #[allow(clippy::cast_possible_truncation)]
+            let nv = crate::constants::PKCS7_NOVERIFY as i32;
+            assert!(p7.obj.verify(None, &store, p7.content.as_ref(), None, nv));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

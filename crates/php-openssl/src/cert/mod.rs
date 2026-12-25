@@ -14,11 +14,13 @@
 pub mod ext;
 pub mod mbstr;
 pub mod newcert;
+pub mod p7;
 pub mod pkcs12;
 pub mod pkcs7;
 pub mod print;
 pub mod purpose;
 pub mod req;
+pub mod smime;
 pub mod spki;
 pub mod text;
 pub mod v3conf;

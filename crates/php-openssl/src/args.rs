@@ -264,6 +264,25 @@ impl OpenSsl {
         Ok(b)
     }
 
+    /// `php_openssl_bio_new_file` here: the file opened as `BIO_new_file`
+    /// opens it (`write` for a `"w"` mode), its errors stored when it
+    /// cannot be.
+    pub(crate) fn file_new(
+        &mut self,
+        path: &[u8],
+        arg_num: u32,
+        write: bool,
+    ) -> PhpResult<Option<std::fs::File>> {
+        let Some(real) = self.check_plain_path(path, arg_num)? else {
+            return Ok(None);
+        };
+        let f = crate::pk::err::fopen(&real, write);
+        if f.is_none() {
+            self.store_errors();
+        }
+        Ok(f)
+    }
+
     /// `php_openssl_x509_from_str`.
     pub(crate) fn x509_from_str(
         &mut self,
