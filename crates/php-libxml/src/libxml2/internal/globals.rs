@@ -26,10 +26,11 @@
 //!
 //! # Conceptual behavior
 //!
-//! All real state lives in `crate::libxml2::xml::globals`: an initialization
-//! reference count (INIT_REF_COUNT) that bumps on `init_parser`, drops on
-//! `cleanup_parser`, and only runs the full subsystem init/cleanup on the
-//! 0-boundary crossings; plus the threading initializer. This module is a
+//! All real state lives in `crate::libxml2::xml::globals`: libxml2
+//! 2.9.14's `xmlParserInitialized` flag, which `init_parser` sets after the
+//! subsystems are initialised (later calls return at once) and
+//! `cleanup_parser` clears after cleaning them up; plus the threading
+//! initializer. This module is a
 //! thin delegation layer that keeps the ABI membrane (src/abi) from
 //! reaching directly into the implementation, so the membrane calls stable
 //! internal names and the implementation can be refactored freely.

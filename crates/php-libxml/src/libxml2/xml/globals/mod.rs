@@ -144,11 +144,22 @@ static ERROR_HANDLER_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 pub(crate) static ERROR_HANDLER_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Initialization Reference Counting
+// Initialization
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Reference count for xmlInitParser / xmlCleanupParser.
-static INIT_REF_COUNT: AtomicI32 = AtomicI32::new(0);
+/// libxml2 2.9.14's `xmlParserInitialized` (parser.c): set once
+/// `xmlInitParser` has run, cleared by `xmlCleanupParser`. There is no
+/// count: any number of initialisations is undone by one cleanup.
+static PARSER_INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// `__xmlGlobalInitMutexLock`: initialisation and cleanup run one at a
+/// time. Reentrant, so a subsystem that initialises the parser while it
+/// is being initialised does not deadlock.
+static PARSER_INIT_LOCK: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+
+/// How many times the initialisation has run, for the tests.
+#[cfg(test)]
+static PARSER_INIT_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Whether threading has been initialized.
 static THREADS_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -828,22 +839,24 @@ pub fn set_catalog_defaults(val: c_int) {
 /// Initialize the parser library.
 ///
 /// Must be called before any other libxml2 functions.
-/// Safe to call multiple times (reference-counted in modern libxml2).
+/// Safe to call multiple times.
 ///
 /// # UPSTREAM-PARITY
 ///
-/// In modern libxml2 (2.12+), `xmlInitParser` is reference-counted.
-/// The first call initializes all subsystems; subsequent calls
-/// increment a counter. `xmlCleanupParser` decrements the counter
-/// and only performs cleanup when it reaches zero.
+/// libxml2 2.9.14 parser.c `xmlInitParser`: the first call initialises
+/// the subsystems and sets `xmlParserInitialized`; later calls return at
+/// once. `xmlCleanupParser` cleans up whenever the parser is initialised.
 ///
 /// # SAFETY
 ///
 /// Not fully thread-safe during the first call; callers should
 /// call `xmlInitParser` before creating threads.
 pub unsafe fn init_parser() {
-    let prev = INIT_REF_COUNT.fetch_add(1, Ordering::AcqRel);
-    if prev == 0 {
+    if PARSER_INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    let _guard = PARSER_INIT_LOCK.lock();
+    if !PARSER_INITIALIZED.load(Ordering::Acquire) {
         // First initialization — initialize all subsystems.
         // 1. Initialize memory subsystem.
         allocator::xmlInitMemory();
@@ -856,6 +869,10 @@ pub unsafe fn init_parser() {
 
         // 4. Initialize thread support.
         init_threads();
+
+        #[cfg(test)]
+        PARSER_INIT_RUNS.fetch_add(1, Ordering::Relaxed);
+        PARSER_INITIALIZED.store(true, Ordering::Release);
     }
 }
 
@@ -869,8 +886,8 @@ pub unsafe fn init_parser() {
 /// Must not be called while other libxml2 functions are executing
 /// in any thread.
 pub unsafe fn cleanup_parser() {
-    let prev = INIT_REF_COUNT.fetch_sub(1, Ordering::AcqRel);
-    if prev <= 1 {
+    let _guard = PARSER_INIT_LOCK.lock();
+    if PARSER_INITIALIZED.load(Ordering::Acquire) {
         // Last cleanup — clean up all subsystems.
         // 1. Clean up catalog.
         crate::libxml2::xml::catalog::cleanup();
@@ -881,10 +898,9 @@ pub unsafe fn cleanup_parser() {
         // 3. Clean up memory.
         allocator::xmlCleanupMemory();
 
-        // 3. Reset initialization state.
-        // Note: we do NOT reset the initialized flag in case
-        // some code checks it after cleanup. This matches
-        // upstream behavior where xmlCleanupParser is best-effort.
+        // 4. Reset initialization state (2.9.14: xmlParserInitialized = 0),
+        // so the next xmlInitParser initialises again.
+        PARSER_INITIALIZED.store(false, Ordering::Release);
     }
 }
 
@@ -917,8 +933,14 @@ pub fn threads_initialized() -> bool {
 }
 
 /// Get the current initialization reference count.
-pub fn init_ref_count() -> c_int {
-    INIT_REF_COUNT.load(Ordering::Relaxed)
+pub fn parser_initialized() -> bool {
+    PARSER_INITIALIZED.load(Ordering::Acquire)
+}
+
+/// How many times the initialisation has run in this process.
+#[cfg(test)]
+fn parser_init_runs() -> usize {
+    PARSER_INIT_RUNS.load(Ordering::Relaxed)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -972,20 +994,21 @@ mod tests {
     ///   calls so the library is left in a clean state, and the reference
     ///   count is only read between calls.
     #[test]
-    fn test_init_cleanup_ref_count() {
-        // Reset for test
+    fn test_init_parser_runs_once() {
+        // libxml2 2.9.14 parser.c: xmlInitParser does its work once, under
+        // xmlParserInitialized; later calls (every xmlNewParserCtxt makes
+        // one) return at once, and nothing is counted. xmlCleanupParser is
+        // not called here: it frees the encoding handlers, which the tests
+        // running beside this one are using.
         unsafe {
             init_parser();
-            assert_eq!(init_ref_count(), 1);
-
+            assert!(parser_initialized());
+            let runs = parser_init_runs();
+            assert!(runs >= 1);
             init_parser();
-            assert_eq!(init_ref_count(), 2);
-
-            cleanup_parser();
-            assert!(init_ref_count() == 1 || init_ref_count() == 0);
-
-            // Final cleanup
-            cleanup_parser();
+            init_parser();
+            assert!(parser_initialized());
+            assert_eq!(parser_init_runs(), runs);
         }
     }
 
