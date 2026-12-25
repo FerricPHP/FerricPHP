@@ -84,21 +84,14 @@ liblzma has no row: only libxml2 and libxslt load it.
 ## C. Conformance and features
 
 - [ ] **php-cli's `suite` test, found 26 Dec 04:40 by the coordinator:** it did not compile
-  (fixed in 64aa16939); now it builds, segfaults in its XML tests, and 32 tests fail that
-  passed in 23-DEC-2026.full-test-run.log (29 in the full run before the crash, and xsl's 3
-  in a run filtered to them). No §F integration since then ran the suite.
-  - Segfault: in the php_xsl/php_dom/php_simplexml/php_xmlreader/php_libxml tests, in
-    process, so about 230 tests after it never run (row 12, libxml-rs; also check whether PHP
-    code can reach it).
-  - XML, 20: php_xsl_tests 3 (profiling_writes_a_report, bug71540_unknown_xpath_function,
-    whose runtime error names the directory, not the .xsl file; read_file_security_pref_blocks_document),
-    php_simplexml_tests 7 (t001_load_file, bug24392_items, simplexml_import_old_dom,
-    simplexml_load_file_book, t000_isset_bool_count_dump, t001_mb_filename,
-    sxe::add_attribute_basic), php_xmlreader_tests 7 (bug73053_schema_with_huge,
-    open_error_missing_file, static_constructors, t002_open_file, t003_attributes,
-    t007_relaxng, t008_dtd_validation), php_libxml_tests 3 (disable_entity_loader: the
-    external entity does not load; entity_loading_disabled_by_default;
-    resolver_returning_a_path). Most load files through the harnesses' stream hooks (row 12).
+  (fixed in 64aa16939) and then segfaulted in its XML tests (fixed in 164626738: XMLReader's
+  lookupNamespace). At 52b1d8e3f (26 Dec 05:04) it runs to the end: 2,861 pass, 15 fail,
+  109 ignored. All 15 passed in 23-DEC-2026.full-test-run.log.
+  - XML, 3 (row 12): php_xsl_tests profiling_writes_a_report (libxslt's profile report is
+    empty) and bug71540_unknown_xpath_function (2.9.14 reports "xmlXPathCompOpEval: function
+    test not found" before "Unregistered function"); php_libxml_tests disable_entity_loader
+    (the "failed to load external entity" warning goes through the parser context, where
+    2.9.14 formats it as "I/O warning : ..."; PHP's own output matches C's).
   - SQLite on Turso (since 853d87884, 25 Dec), 7 + 1: the authorizer callback never sees READ,
     DELETE or DROP_TABLE (pdo::authorizer, sqlite3_40_setauthorizer); EXPLAIN modes are
     refused (statement_attributes_and_explain, explain_modes); openBlob errors read
