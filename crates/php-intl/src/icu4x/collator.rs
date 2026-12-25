@@ -462,6 +462,8 @@ pub struct Collator {
 /// condition.
 #[derive(Debug, Clone, Copy)]
 struct UnsafeBackward {
+    /// Root's set, a bit per code unit.
+    root: &'static [u64; 1024],
     /// Code units the tailoring's set adds to root's.
     extra: &'static [(u16, u16)],
     /// The digits from U+0660 the data tags as digits.
@@ -512,12 +514,14 @@ impl UnsafeBackward {
             })
             .map_or(
                 Self {
+                    root: root_bits(),
                     extra: &[],
                     digits: ROOT_DIGITS,
                     prefixed: ROOT_PREFIXED,
                     prefixes: ROOT_PREFIXES,
                 },
                 |i| Self {
+                    root: root_bits(),
                     extra: TAILORINGS[i].1,
                     digits: TAILORINGS[i].2,
                     prefixed: TAILORINGS[i].3,
@@ -528,7 +532,7 @@ impl UnsafeBackward {
 
     /// `isUnsafeBackward(u, numeric)`.
     fn contains(self, u: u16, numeric: bool) -> bool {
-        root_bits()[usize::from(u >> 6)] >> (u & 63) & 1 != 0
+        self.root[usize::from(u >> 6)] >> (u & 63) & 1 != 0
             || (!self.extra.is_empty() && in_ranges(self.extra, u))
             || (numeric
                 && ((0x30..=0x39).contains(&u) || (u >= 0x660 && in_ranges(self.digits, u))))
@@ -641,10 +645,19 @@ fn decomposed(s: &[u16]) -> Vec<i32> {
 /// second one's lccc, which is not 0), so each run between them is FCD,
 /// which ICU4C collates the same with or without normalization; and before
 /// a Tibetan composite vowel (U+0F73, U+0F75, U+0F81) after a non-starter.
+#[inline]
 fn raw_order(text: &[u16]) -> Cow<'_, [u16]> {
-    if text.iter().all(|&u| u < 0x300) {
-        return Cow::Borrowed(text);
+    // Nothing below U+0300 has an lccc.
+    if text.iter().fold(0, |m, &u| m.max(u)) < 0x300 {
+        Cow::Borrowed(text)
+    } else {
+        raw_order_marks(text)
     }
+}
+
+/// [`raw_order`] of text with a code unit from U+0300.
+#[inline(never)]
+fn raw_order_marks(text: &[u16]) -> Cow<'_, [u16]> {
     let mut out: Option<Vec<u16>> = None;
     let mut prev = 0u32;
     let mut at = 0;
