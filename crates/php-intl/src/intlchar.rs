@@ -61,6 +61,11 @@ pub fn convert_cp(arg: CodePoint<'_>) -> Result<i32> {
     Ok(v as i32)
 }
 
+/// The code point argument, checked as [`convert_cp`] does.
+fn cp_u32(arg: CodePoint<'_>) -> Result<u32> {
+    Ok(convert_cp(arg)?.cast_unsigned())
+}
+
 fn utf8_of(c: i32) -> Vec<u8> {
     u32::try_from(c).ok().and_then(char::from_u32).map_or_else(
         || {
@@ -118,20 +123,19 @@ pub fn get_int_property_max_value(prop: i64) -> i64 {
 
 /// `IntlChar::getNumericValue($codepoint)`.
 pub fn get_numeric_value(arg: CodePoint<'_>) -> Result<f64> {
-    Ok(uchar::numeric_value(convert_cp(arg)?))
+    Ok(uprops::numeric_value(cp_u32(arg)?))
 }
 
 /// The boolean predicates (`isalpha`, `isUAlphabetic`, …) by method name.
 pub fn bool_method(name: &str, arg: CodePoint<'_>) -> Result<bool> {
-    let c = u32::try_from(convert_cp(arg)?).unwrap_or(0);
-    uprops::predicate(name, c)
+    uprops::predicate(name, cp_u32(arg)?)
         .ok_or_else(|| Error::Thrown(format!("Call to undefined method IntlChar::{name}()")))
 }
 
 /// The integer methods (`charDirection`, `charType`,
 /// `getCombiningClass`, `charDigitValue`, `getBlockCode`).
 pub fn int_method(name: &str, arg: CodePoint<'_>) -> Result<i64> {
-    let c = u32::try_from(convert_cp(arg)?).unwrap_or(0);
+    let c = cp_u32(arg)?;
     let which = match name {
         "charDirection" => prop::BIDI_CLASS,
         "charType" => prop::GENERAL_CATEGORY,
@@ -148,21 +152,21 @@ pub fn int_method(name: &str, arg: CodePoint<'_>) -> Result<i64> {
 /// The mapping methods (`charMirror`, `tolower`, `toupper`, `totitle`,
 /// `getBidiPairedBracket`), returning a string when given a string.
 pub fn char_method(name: &str, arg: CodePoint<'_>) -> Result<CharOrInt> {
-    let c = convert_cp(arg)?;
-    let r = uchar::char_mapping(name, c)
+    let r = uprops::char_mapping(name, cp_u32(arg)?)
         .ok_or_else(|| Error::Thrown(format!("Call to undefined method IntlChar::{name}()")))?;
     Ok(match arg {
-        CodePoint::Str(_) => CharOrInt::Str(utf8_of(r)),
+        CodePoint::Str(_) => CharOrInt::Str(utf8_of(r.cast_signed())),
         CodePoint::Int(_) => CharOrInt::Int(i64::from(r)),
     })
 }
 
 /// `IntlChar::foldCase($codepoint, $options)`.
 pub fn fold_case(arg: CodePoint<'_>, options: i64) -> Result<CharOrInt> {
-    let c = convert_cp(arg)?;
-    let r = uchar::fold_case(c, options);
+    // ICU takes the options as a `uint32_t`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let r = uprops::fold_case(cp_u32(arg)?, options as u32);
     Ok(match arg {
-        CodePoint::Str(_) => CharOrInt::Str(utf8_of(r)),
+        CodePoint::Str(_) => CharOrInt::Str(utf8_of(r.cast_signed())),
         CodePoint::Int(_) => CharOrInt::Int(i64::from(r)),
     })
 }
@@ -170,9 +174,9 @@ pub fn fold_case(arg: CodePoint<'_>, options: i64) -> Result<CharOrInt> {
 /// `IntlChar::digit($codepoint, $base)` (`Err` with "Invalid digit" →
 /// `false`).
 pub fn digit(arg: CodePoint<'_>, radix: i64) -> Result<i64> {
-    let c = convert_cp(arg)?;
+    // ICU takes the radix as an `int8_t`.
     #[allow(clippy::cast_possible_truncation)]
-    let r = uchar::digit(c, radix as i8);
+    let r = uprops::digit(cp_u32(arg)?, radix as i8);
     if r < 0 {
         return Err(ill("Invalid digit"));
     }
@@ -182,17 +186,17 @@ pub fn digit(arg: CodePoint<'_>, radix: i64) -> Result<i64> {
 /// `IntlChar::forDigit($digit, $base)`.
 #[allow(clippy::cast_possible_truncation)]
 pub fn for_digit(d: i64, radix: i64) -> i64 {
-    i64::from(uchar::for_digit(d as i32, radix as i8))
+    i64::from(uprops::for_digit(d as i32, radix as i8))
 }
 
 /// `IntlChar::charAge($codepoint)`.
 pub fn char_age(arg: CodePoint<'_>) -> Result<[i64; 4]> {
-    Ok(uchar::char_age(convert_cp(arg)?).map(i64::from))
+    Ok(uprops::char_age(cp_u32(arg)?).map(i64::from))
 }
 
 /// `IntlChar::getUnicodeVersion()`.
 pub fn get_unicode_version() -> [i64; 4] {
-    uchar::unicode_version().map(i64::from)
+    uprops::unicode_version().map(i64::from)
 }
 
 /// `IntlChar::getFC_NFKC_Closure($codepoint)` (`Err` → `false`).
