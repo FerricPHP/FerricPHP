@@ -21,7 +21,10 @@
 //! The functions take the bytes before the first NUL, as the C functions
 //! see a `char *`, and return the bytes ICU would append to its sink.
 
+mod default;
 mod tables;
+
+pub use default::default_locale;
 
 use crate::error::UErrorCode;
 use tables::{

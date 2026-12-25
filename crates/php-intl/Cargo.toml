@@ -19,6 +19,8 @@ icu_locale_fallback = { version = "2.4.0", default-features = false, features = 
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_provider = { version = "2.4.0", default-features = false, features = ["baked"] }
 zerovec = { version = "0.11.9", default-features = false }
+# setlocale(LC_MESSAGES, NULL) for ICU's default locale (uloc/default.rs).
+libc = "0.2"
 
 [build-dependencies]
 pkg-config = "0.3"

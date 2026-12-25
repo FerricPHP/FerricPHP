@@ -2751,6 +2751,7 @@ dependencies = [
  "icu_locale_fallback",
  "icu_normalizer",
  "icu_provider",
+ "libc",
  "php-runtime",
  "pkg-config",
  "zerovec",

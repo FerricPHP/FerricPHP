@@ -11,8 +11,17 @@ use crate::uloc;
 
 /// `uloc_getDefault()`.
 pub fn get_default() -> String {
-    // SAFETY: returns a static NUL-terminated string.
-    unsafe { ffi::cstr_to_string(ffi::uloc_getDefault()) }.unwrap_or_default()
+    uloc::default_locale().to_owned()
+}
+
+/// `setlocale(LC_MESSAGES, NULL)`: the process's message locale.
+pub fn lc_messages() -> Option<Vec<u8>> {
+    // SAFETY: a null locale only queries setlocale; the string it returns
+    // is copied before any other locale call.
+    unsafe {
+        let p = libc::setlocale(libc::LC_MESSAGES, std::ptr::null());
+        (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_bytes().to_vec())
+    }
 }
 
 /// `uloc_setDefault()`.
