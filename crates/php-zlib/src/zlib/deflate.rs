@@ -115,13 +115,18 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-/// Zero bytes after the window, never read by deflate: with them a 32K
-/// window (the size PHP uses by default) is `BIG_WINDOW` bytes long, and
-/// every index `longest_match` forms from a chain entry (at most 65535)
-/// plus a match offset (at most 257) is in it, so the compiler drops the
-/// bounds checks of the hot loop.
-const WIN_PAD: usize = 260;
-const BIG_WINDOW: usize = 2 * 32768 + WIN_PAD;
+/// The window of a 32K history (the size PHP uses by default): C's
+/// `2 * w_size` bytes, no more, so that `memory_get_usage()` is C's.
+/// `longest_match` runs over it as an array of this length.
+const BIG_WINDOW: usize = 2 * 32768;
+
+/// The highest position `longest_match` scans from or matches at in a
+/// `BIG_WINDOW`: zlib keeps `strstart <= window_size - MIN_LOOKAHEAD`
+/// (`longest_match()` asserts it), and every candidate is below
+/// `strstart`. Clamping a position to it changes nothing and bounds every
+/// index the chain walk forms (position + at most `MAX_MATCH`), so the
+/// compiler drops the bounds checks of the hot loop.
+const BIG_LAST: usize = BIG_WINDOW - MIN_LOOKAHEAD as usize;
 
 /// The two window bytes at `i` and `i + 1` as one word (C's
 /// `*(ushf*)(window + i)`), with one bounds check.
@@ -146,12 +151,11 @@ struct MatchArgs {
 /// The chain walk of `longest_match()`: returns the best length and sets
 /// `a.match_start`. `best_len` is at least 1 here.
 #[inline]
-fn match_chain(w: &[u8], prev: &[u16], wmask: usize, a: &mut MatchArgs) -> usize {
-    let scan = a.scan;
+fn match_chain(w: &[u8; BIG_WINDOW], prev: &[u16; BIG_WINDOW / 2], a: &mut MatchArgs) -> usize {
+    debug_assert!(a.scan <= BIG_LAST && (a.cur_match as usize) < a.scan);
+    let scan = a.scan.min(BIG_LAST);
     let mut chain_length = a.chain_length;
-    // Chain entries are 16-bit; offsets are below MAX_MATCH. Saying so
-    // lets the compiler bound every index below.
-    let mut cur_match = a.cur_match & 0xffff;
+    let mut cur_match = a.cur_match;
     let mut off = (a.best_len - 1).min(MAX_MATCH - 1);
     let strend = scan + MAX_MATCH;
     // As zlib built with UNALIGNED_OK (Ubuntu's is) compares: the two
@@ -160,7 +164,7 @@ fn match_chain(w: &[u8], prev: &[u16], wmask: usize, a: &mut MatchArgs) -> usize
     let mut scan_end = pair(w, scan + off);
     let scan_start = pair(w, scan);
     loop {
-        let m = cur_match as usize;
+        let m = (cur_match as usize).min(BIG_LAST);
         if pair(w, m + off) == scan_end && pair(w, m) == scan_start {
             // C compares bytes 3 to 258, stopping at the first difference
             // (byte 2 is equal through the hash, and is not compared); the
@@ -183,7 +187,7 @@ fn match_chain(w: &[u8], prev: &[u16], wmask: usize, a: &mut MatchArgs) -> usize
         if chain_length == 0 {
             break;
         }
-        cur_match = u32::from(prev[cur_match as usize & wmask]);
+        cur_match = u32::from(prev[cur_match as usize & (BIG_WINDOW / 2 - 1)]);
         if cur_match <= a.limit {
             break;
         }
@@ -303,7 +307,7 @@ impl State {
             w_size,
             w_bits,
             w_mask: w_size - 1,
-            window: vec![0; 2 * w_size as usize + WIN_PAD],
+            window: vec![0; 2 * w_size as usize],
             window_size: 0,
             prev: vec![0; w_size as usize],
             head: vec![0; hash_size as usize],
@@ -820,8 +824,11 @@ impl State {
         // masked by wmask needs no bounds check.
         let wmask = self.w_mask as usize;
         let prev = &self.prev[..=wmask];
+        // A 32K window has 32K chain entries: the walk masks with a
+        // constant.
         let big = <&[u8; BIG_WINDOW]>::try_from(&w[..]);
-        if let (true, Ok(big)) = (best_len > 0, big) {
+        let big_prev = <&[u16; BIG_WINDOW / 2]>::try_from(&self.prev[..]);
+        if let (true, Ok(big), Ok(big_prev)) = (best_len > 0, big, big_prev) {
             if self.prev_length >= self.good_match {
                 chain_length >>= 2;
             }
@@ -837,7 +844,7 @@ impl State {
                 limit,
                 match_start: self.match_start,
             };
-            let best = match_chain(big, prev, wmask, &mut a) as u32;
+            let best = match_chain(big, big_prev, &mut a) as u32;
             self.match_start = a.match_start;
             return best.min(self.lookahead);
         }

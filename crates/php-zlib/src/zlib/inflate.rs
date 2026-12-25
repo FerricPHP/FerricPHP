@@ -125,7 +125,10 @@ static ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
-/// `inflate_state` together with the `z_stream` fields it owns.
+/// `inflate_state` together with the `z_stream` fields it owns: one
+/// allocation, the code table inside it, as C's `codes[ENOUGH]` is, so
+/// that `memory_get_usage()` is C's (the window comes with the first
+/// output, as C's does).
 #[derive(Debug)]
 pub(super) struct State {
     mode: Mode,
@@ -157,7 +160,7 @@ pub(super) struct State {
     next: usize,
     lens: [u16; 320],
     work: [u16; 288],
-    codes: Box<[Code; ENOUGH]>,
+    codes: [Code; ENOUGH],
     sane: bool,
     back: i32,
     was: u32,
@@ -201,7 +204,7 @@ impl State {
             next: 0,
             lens: [0; 320],
             work: [0; 288],
-            codes: Box::new([Code::default(); ENOUGH]),
+            codes: [Code::default(); ENOUGH],
             sane: true,
             back: -1,
             was: 0,

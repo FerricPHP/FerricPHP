@@ -44,3 +44,8 @@ pub use codec::{
 pub use constants::{constants, z_error, zlib_vernum, zlib_version, ConstValue};
 pub use context::{DeflateContext, InflateContext};
 pub use error::{Error, Result};
+
+// The unit tests measure what PHP's allocator is charged, as the binaries
+// count it.
+#[cfg(test)]
+php_memlimit::install_global_allocator!();

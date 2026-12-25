@@ -24,45 +24,105 @@ const Z_SYNC_FLUSH: i32 = 2;
 const Z_FULL_FLUSH: i32 = 3;
 const Z_FINISH: i32 = 4;
 
-/// Size of the filters' input and output buffers.
+/// Size of the filters' input and output buffers (`inbuf_len`,
+/// `outbuf_len`).
 const BUF_LEN: usize = 0x8000;
+
+/// `sizeof(php_zlib_filter_data)` on LP64 targets: the 112-byte
+/// `z_stream`, the two buffers and their lengths, `windowBits`,
+/// `persistent` and `finished`. C allocates one with `pecalloc()` for each
+/// filter, then its two buffers, then zlib's state; each filter's box here
+/// takes its place and is padded to its size, so that `memory_get_usage()`
+/// with a filter open is C's.
+const FILTER_DATA_SIZE: usize = 152;
 
 /// Registers the `zlib.*` filter factory (`PHP_MINIT_FUNCTION(zlib)`).
 pub fn register_filters(reg: &mut FilterRegistry) -> bool {
     reg.register("zlib.*", Rc::new(ZlibFilterFactory))
 }
 
+/// `php_zlib_filter_data`, less what C keeps only to free with the right
+/// allocator. Its fields drop in the dtors' order: zlib's state, then the
+/// buffers.
+#[derive(Debug)]
+struct Data {
+    z: ZStream,
+    /// Input is copied here before each `inflate()`/`deflate()` call, as C
+    /// copies each bucket's bytes into `inbuf`.
+    inbuf: Vec<u8>,
+    outbuf: Vec<u8>,
+    window_bits: i32,
+    finished: bool,
+    write_seekable: Seekable,
+}
+
+impl Data {
+    /// `php_zlib_filter_data_new()`: the data, then `inbuf`, then
+    /// `outbuf`. zlib's state comes after, from the caller.
+    fn alloc<T>(
+        window_bits: i32,
+        write_seekable: Seekable,
+        wrap: impl FnOnce(Data) -> T,
+    ) -> Box<T> {
+        Box::new(wrap(Data {
+            z: ZStream::ended(),
+            inbuf: Vec::new(),
+            outbuf: Vec::new(),
+            window_bits,
+            finished: false,
+            write_seekable,
+        }))
+    }
+
+    fn buffers(&mut self) {
+        self.inbuf = vec![0; BUF_LEN];
+        self.outbuf = vec![0; BUF_LEN];
+    }
+
+    /// Copies up to `BUF_LEN` bytes of `src` into `inbuf` and runs one
+    /// `inflate()` or `deflate()` call on them into `outbuf`; the output,
+    /// if any, goes to `out` as one bucket.
+    fn step(
+        &mut self,
+        src: &[u8],
+        flush: i32,
+        inflate: bool,
+        out: &mut Brigade,
+    ) -> (i32, usize, bool) {
+        let n = src.len().min(BUF_LEN);
+        self.inbuf[..n].copy_from_slice(&src[..n]);
+        let step = if inflate {
+            self.z.inflate(&self.inbuf[..n], &mut self.outbuf, flush)
+        } else {
+            self.z.deflate(&self.inbuf[..n], &mut self.outbuf, flush)
+        };
+        let emitted = step.produced > 0;
+        if emitted {
+            out.push_back(Bucket::new(&self.outbuf[..step.produced]));
+        }
+        (step.status, step.consumed, emitted)
+    }
+}
+
 /// The `zlib.inflate` filter.
 #[derive(Debug)]
 pub struct InflateFilter {
-    z: ZStream,
-    window_bits: i32,
-    finished: bool,
-    outbuf: Vec<u8>,
-    write_seekable: Seekable,
+    d: Data,
+    /// Pads the box to C's `php_zlib_filter_data`.
+    _c_size: [u8; FILTER_DATA_SIZE - std::mem::size_of::<Data>()],
 }
 
 impl InflateFilter {
     /// Creates the filter with the given `windowBits` (`-15` = raw deflate,
     /// `15` zlib, `31` gzip, `47` auto-detect).
-    pub fn new(window_bits: i32, write_seekable: Seekable) -> Option<Self> {
-        let z = ZStream::inflate_init(window_bits).ok()?;
-        Some(InflateFilter {
-            z,
-            window_bits,
-            finished: false,
-            outbuf: vec![0; BUF_LEN],
-            write_seekable,
-        })
-    }
-
-    fn emit(&self, produced: usize, out: &mut Brigade) -> bool {
-        if produced > 0 {
-            out.push_back(Bucket::new(&self.outbuf[..produced]));
-            true
-        } else {
-            false
-        }
+    pub fn new(window_bits: i32, write_seekable: Seekable) -> Option<Box<Self>> {
+        let mut f = Data::alloc(window_bits, write_seekable, |d| InflateFilter {
+            d,
+            _c_size: [0; FILTER_DATA_SIZE - std::mem::size_of::<Data>()],
+        });
+        f.d.buffers();
+        f.d.z = ZStream::inflate_init(window_bits).ok()?;
+        Some(f)
     }
 }
 
@@ -79,6 +139,7 @@ impl StreamFilter for InflateFilter {
         consumed: Option<&mut usize>,
         flags: FilterFlags,
     ) -> FilterStatus {
+        let d = &mut self.d;
         let mut exit = FilterStatus::FeedMe;
         let mut total = 0usize;
         let flush = if flags.is_closing() {
@@ -89,41 +150,35 @@ impl StreamFilter for InflateFilter {
         while let Some(bucket) = input.pop_front() {
             let data = bucket.data;
             let mut bin = 0usize;
-            while bin < data.len() && !self.finished {
+            while bin < data.len() && !d.finished {
                 // Output is unbounded relative to the input: stop once a
                 // memory_limit violation is pending (`ZEND_HAS_OOM()`).
                 if php_memlimit::is_pending() {
                     break;
                 }
-                let desired = (data.len() - bin).min(BUF_LEN);
-                let mut outbuf = std::mem::take(&mut self.outbuf);
-                let step = self
-                    .z
-                    .inflate(&data[bin..bin + desired], &mut outbuf, flush);
-                self.outbuf = outbuf;
-                if step.status == Z_STREAM_END {
-                    self.z.end();
-                    self.finished = true;
+                let (status, used, emitted) = d.step(&data[bin..], flush, true, output);
+                if status == Z_STREAM_END {
+                    d.z.end();
+                    d.finished = true;
                     exit = FilterStatus::PassOn;
-                } else if step.status != Z_OK && step.status != Z_BUF_ERROR {
-                    diag::notice(format!("zlib: {}", z_error(step.status)));
+                } else if status != Z_OK && status != Z_BUF_ERROR {
+                    drop(data);
+                    diag::notice(format!("zlib: {}", z_error(status)));
                     return FilterStatus::ErrFatal;
                 }
-                bin += step.consumed;
-                if self.emit(step.produced, output) {
+                bin += used;
+                if emitted {
                     exit = FilterStatus::PassOn;
                 }
             }
             total += data.len();
         }
-        if !self.finished && flags.is_closing() {
+        if !d.finished && flags.is_closing() {
             let mut status = Z_OK;
             while status == Z_OK && !php_memlimit::is_pending() {
-                let mut outbuf = std::mem::take(&mut self.outbuf);
-                let step = self.z.inflate(&[], &mut outbuf, Z_FINISH);
-                self.outbuf = outbuf;
-                status = step.status;
-                if self.emit(step.produced, output) {
+                let (st, _, emitted) = d.step(&[], Z_FINISH, true, output);
+                status = st;
+                if emitted {
                     exit = FilterStatus::PassOn;
                 }
             }
@@ -135,16 +190,17 @@ impl StreamFilter for InflateFilter {
     }
 
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
-        if self.finished {
-            if self.z.inflate_reinit(self.window_bits) != Z_OK {
+        let d = &mut self.d;
+        if d.finished {
+            if d.z.inflate_reinit(d.window_bits) != Z_OK {
                 diag::warning("zlib.inflate: failed to reinitialize inflation state");
                 return false;
             }
-        } else if self.z.reset() != Z_OK {
+        } else if d.z.reset() != Z_OK {
             diag::warning("zlib.inflate: failed to reset inflation state");
             return false;
         }
-        self.finished = false;
+        d.finished = false;
         true
     }
 
@@ -153,18 +209,17 @@ impl StreamFilter for InflateFilter {
     }
 
     fn write_seekable(&self) -> Seekable {
-        self.write_seekable
+        self.d.write_seekable
     }
 }
 
 /// The `zlib.deflate` filter.
 #[derive(Debug)]
 pub struct DeflateFilter {
-    z: ZStream,
-    /// No flush is pending.
-    finished: bool,
-    outbuf: Vec<u8>,
-    write_seekable: Seekable,
+    /// Its `finished` says no flush is pending.
+    d: Data,
+    /// Pads the box to C's `php_zlib_filter_data`.
+    _c_size: [u8; FILTER_DATA_SIZE - std::mem::size_of::<Data>()],
 }
 
 impl DeflateFilter {
@@ -175,25 +230,15 @@ impl DeflateFilter {
         window_bits: i32,
         mem_level: i32,
         write_seekable: Seekable,
-    ) -> Option<Self> {
-        let z = ZStream::deflate_init(level, window_bits, mem_level, 0).ok()?;
-        Some(DeflateFilter {
-            z,
-            finished: true,
-            outbuf: vec![0; BUF_LEN],
-            write_seekable,
-        })
-    }
-
-    fn step(&mut self, input: &[u8], flush: i32, output: &mut Brigade) -> (i32, usize, bool) {
-        let mut outbuf = std::mem::take(&mut self.outbuf);
-        let step = self.z.deflate(input, &mut outbuf, flush);
-        let emitted = step.produced > 0;
-        if emitted {
-            output.push_back(Bucket::new(&outbuf[..step.produced]));
-        }
-        self.outbuf = outbuf;
-        (step.status, step.consumed, emitted)
+    ) -> Option<Box<Self>> {
+        let mut f = Data::alloc(window_bits, write_seekable, |d| DeflateFilter {
+            d,
+            _c_size: [0; FILTER_DATA_SIZE - std::mem::size_of::<Data>()],
+        });
+        f.d.buffers();
+        f.d.z = ZStream::deflate_init(level, window_bits, mem_level, 0).ok()?;
+        f.d.finished = true;
+        Some(f)
     }
 }
 
@@ -210,6 +255,7 @@ impl StreamFilter for DeflateFilter {
         consumed: Option<&mut usize>,
         flags: FilterFlags,
     ) -> FilterStatus {
+        let d = &mut self.d;
         let mut exit = FilterStatus::FeedMe;
         let mut total = 0usize;
         let flush_mode = match flags {
@@ -221,10 +267,8 @@ impl StreamFilter for DeflateFilter {
             let data = bucket.data;
             let mut bin = 0usize;
             while bin < data.len() {
-                let desired = (data.len() - bin).min(BUF_LEN);
-                self.finished = flush_mode != Z_NO_FLUSH;
-                let (status, used, emitted) =
-                    self.step(&data[bin..bin + desired], flush_mode, output);
+                d.finished = flush_mode != Z_NO_FLUSH;
+                let (status, used, emitted) = d.step(&data[bin..], flush_mode, false, output);
                 if status != Z_OK {
                     return FilterStatus::ErrFatal;
                 }
@@ -235,7 +279,7 @@ impl StreamFilter for DeflateFilter {
             }
             total += data.len();
         }
-        if flags.is_closing() || (flags == FilterFlags::FlushInc && !self.finished) {
+        if flags.is_closing() || (flags == FilterFlags::FlushInc && !d.finished) {
             let flush = if flags.is_closing() {
                 Z_FINISH
             } else {
@@ -243,9 +287,9 @@ impl StreamFilter for DeflateFilter {
             };
             let mut status = Z_OK;
             while status == Z_OK {
-                let (st, _, emitted) = self.step(&[], flush, output);
+                let (st, _, emitted) = d.step(&[], flush, false, output);
                 status = st;
-                self.finished = true;
+                d.finished = true;
                 if emitted {
                     exit = FilterStatus::PassOn;
                 }
@@ -258,11 +302,11 @@ impl StreamFilter for DeflateFilter {
     }
 
     fn seek(&mut self, _env: &mut FilterEnv, _offset: i64, _whence: i32) -> bool {
-        if self.z.reset() != Z_OK {
+        if self.d.z.reset() != Z_OK {
             diag::warning("zlib.deflate: failed to reset deflation state");
             return false;
         }
-        self.finished = true;
+        self.d.finished = true;
         true
     }
 
@@ -271,7 +315,7 @@ impl StreamFilter for DeflateFilter {
     }
 
     fn write_seekable(&self) -> Seekable {
-        self.write_seekable
+        self.d.write_seekable
     }
 }
 
@@ -353,8 +397,7 @@ impl FilterFactory for ZlibFilterFactory {
                     }
                 }
             }
-            InflateFilter::new(window_bits, write_seekable)
-                .map(|f| Box::new(f) as Box<dyn StreamFilter>)
+            InflateFilter::new(window_bits, write_seekable).map(|f| f as Box<dyn StreamFilter>)
         } else if name.eq_ignore_ascii_case("zlib.deflate") {
             let mut write_seekable = Seekable::Always;
             let mut level = -1i32;
@@ -437,7 +480,7 @@ impl FilterFactory for ZlibFilterFactory {
                 }
             }
             DeflateFilter::new(level, window_bits, mem_level, write_seekable)
-                .map(|f| Box::new(f) as Box<dyn StreamFilter>)
+                .map(|f| f as Box<dyn StreamFilter>)
         } else {
             None
         }
@@ -605,6 +648,87 @@ mod tests {
             hex,
             "ca48cdc9c95728cf2fca495100000000ffffcb00b313d31333f300"
         );
+    }
+
+    /// Runs `f` on a thread with an allocator of its own, so that the
+    /// other tests' allocations do not show in its counts.
+    fn on_own_heap<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let _attached = php_memlimit::attach_thread().expect("a free memlimit slot");
+                php_memlimit::request_start(None).expect("no limit");
+                let r = f();
+                php_memlimit::request_end();
+                r
+            })
+            .join()
+            .expect("the test thread")
+        })
+    }
+
+    /// Each filter allocates C's `php_zlib_filter_data` (152 bytes on
+    /// x86-64, served from the 160-byte bin), `inbuf` and `outbuf` (32 KiB
+    /// each) and zlib's state. Inflate's window comes with its first
+    /// output, and `inflateEnd()` at the end of the stream frees it with
+    /// the state. The creation figures are PHP 8.5's `memory_get_usage()`
+    /// deltas for `stream_filter_append()` on `php://temp`, less the 112
+    /// bytes any filter costs there (the `string.rot13` control).
+    #[test]
+    fn filters_allocate_as_c() {
+        use php_memlimit::usage;
+        let text = b"I am the very model of a modern major general. ".repeat(2000);
+        let packed =
+            crate::codec::gzdeflate(&text, -1, crate::constants::ZLIB_ENCODING_RAW).unwrap();
+        let level9_mem1 = Value::Array(vec![
+            (Key::str("window"), Value::Int(15)),
+            (Key::str("level"), Value::Int(9)),
+            (Key::str("memory"), Value::Int(1)),
+        ]);
+        let window9 = Value::Array(vec![
+            (Key::str("window"), Value::Int(-9)),
+            (Key::str("memory"), Value::Int(8)),
+        ]);
+        on_own_heap(|| {
+            assert_eq!(std::mem::size_of::<InflateFilter>(), FILTER_DATA_SIZE);
+            assert_eq!(std::mem::size_of::<DeflateFilter>(), FILTER_DATA_SIZE);
+            let base = usage();
+            for (params, cost) in [
+                (None, 467_104),
+                (Some(&level9_mem1), 205_984),
+                (Some(&window9), 207_008),
+            ] {
+                let mut d = create("zlib.deflate", params).unwrap();
+                assert_eq!(usage() - base, cost);
+                let (_, out) = run(d.as_mut(), &[&text], FilterFlags::FlushClose);
+                drop(out);
+                assert_eq!(usage() - base, cost);
+                drop(d);
+                assert_eq!(usage(), base);
+            }
+
+            let mut i = create("zlib.inflate", None).unwrap();
+            assert_eq!(usage() - base, 73_888);
+            let (_, first) = run(
+                i.as_mut(),
+                &[&packed[..packed.len() / 2]],
+                FilterFlags::Normal,
+            );
+            let first_len = first.len();
+            assert!(first_len > 0);
+            drop(first);
+            assert_eq!(usage() - base, 73_888 + 32_768);
+            let (_, rest) = run(
+                i.as_mut(),
+                &[&packed[packed.len() / 2..]],
+                FilterFlags::Normal,
+            );
+            assert_eq!(first_len + rest.len(), text.len());
+            drop(rest);
+            // The stream ended: the state and the window are gone.
+            assert_eq!(usage() - base, 160 + 2 * 32_768);
+            drop(i);
+            assert_eq!(usage(), base);
+        });
     }
 
     #[test]

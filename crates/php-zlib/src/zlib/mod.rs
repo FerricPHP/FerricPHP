@@ -99,17 +99,28 @@ pub struct Step {
     pub produced: usize,
 }
 
+/// The `z_stream` fields that outlive `deflateEnd()`/`inflateEnd()`,
+/// which free the state and leave these.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ended {
+    total_in: u64,
+    total_out: u64,
+    adler: u32,
+    msg: Option<&'static str>,
+}
+
 #[derive(Debug)]
 enum Inner {
     Deflate(Box<deflate::State>),
     Inflate(Box<inflate::State>),
+    /// After `*End()`: the state is freed, as C's is.
+    Ended(Ended),
 }
 
 /// A deflate or inflate stream (`z_stream` plus its init/end bookkeeping).
 #[derive(Debug)]
 pub struct ZStream {
     inner: Inner,
-    live: bool,
 }
 
 impl ZStream {
@@ -123,7 +134,6 @@ impl ZStream {
         let s = deflate::State::new(level, Z_DEFLATED, window_bits, mem_level, strategy)?;
         Ok(ZStream {
             inner: Inner::Deflate(s),
-            live: true,
         })
     }
 
@@ -132,18 +142,18 @@ impl ZStream {
         let s = inflate::State::new(window_bits)?;
         Ok(ZStream {
             inner: Inner::Inflate(s),
-            live: true,
         })
     }
 
-    fn run(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
-        if !self.live {
-            return Step {
-                status: Z_STREAM_ERROR,
-                consumed: 0,
-                produced: 0,
-            };
+    /// A stream with no state, as a `z_stream` is before `*Init()` and
+    /// after `*End()`: every call on it but `inflate_reinit()` fails.
+    pub fn ended() -> Self {
+        ZStream {
+            inner: Inner::Ended(Ended::default()),
         }
+    }
+
+    fn run(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
         let input = &input[..clamp(input.len())];
         let olen = clamp(output.len());
         let mut io = Io {
@@ -155,6 +165,7 @@ impl ZStream {
         let status = match &mut self.inner {
             Inner::Deflate(s) => s.deflate(&mut io, flush),
             Inner::Inflate(s) => s.inflate(&mut io, flush),
+            Inner::Ended(_) => Z_STREAM_ERROR,
         };
         Step {
             status,
@@ -165,33 +176,28 @@ impl ZStream {
 
     /// One `deflate()` call.
     pub fn deflate(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
-        debug_assert!(matches!(self.inner, Inner::Deflate(_)));
+        debug_assert!(!matches!(self.inner, Inner::Inflate(_)));
         self.run(input, output, flush)
     }
 
     /// One `inflate()` call.
     pub fn inflate(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> Step {
-        debug_assert!(matches!(self.inner, Inner::Inflate(_)));
+        debug_assert!(!matches!(self.inner, Inner::Deflate(_)));
         self.run(input, output, flush)
     }
 
     /// `deflateReset()` / `inflateReset()`.
     pub fn reset(&mut self) -> i32 {
-        if !self.live {
-            return Z_STREAM_ERROR;
-        }
         match &mut self.inner {
             Inner::Deflate(s) => s.reset(),
             Inner::Inflate(s) => s.reset(),
+            Inner::Ended(_) => Z_STREAM_ERROR,
         }
     }
 
     /// `deflateParams()`, with no output space (as `gzsetparams()` calls it
     /// after flushing with `Z_BLOCK`).
     pub fn deflate_params(&mut self, level: i32, strategy: i32) -> i32 {
-        if !self.live {
-            return Z_STREAM_ERROR;
-        }
         let Inner::Deflate(s) = &mut self.inner else {
             return Z_STREAM_ERROR;
         };
@@ -207,37 +213,50 @@ impl ZStream {
 
     /// `deflateSetDictionary()` / `inflateSetDictionary()`.
     pub fn set_dictionary(&mut self, dict: &[u8]) -> i32 {
-        if !self.live {
-            return Z_STREAM_ERROR;
-        }
         match &mut self.inner {
             Inner::Deflate(s) => s.set_dictionary(dict),
             Inner::Inflate(s) => s.set_dictionary(dict),
+            Inner::Ended(_) => Z_STREAM_ERROR,
         }
     }
 
-    /// `deflateEnd()` / `inflateEnd()`; idempotent.
-    pub fn end(&mut self) -> i32 {
-        if !self.live {
-            return Z_STREAM_ERROR;
-        }
-        self.live = false;
+    /// The `z_stream` fields: the state's, or what `*End()` left.
+    fn fields(&self) -> Ended {
         match &self.inner {
-            Inner::Deflate(s) => s.end(),
-            // inflateEnd() only frees the state.
-            Inner::Inflate(_) => Z_OK,
+            Inner::Deflate(s) => Ended {
+                total_in: s.total_in,
+                total_out: s.total_out,
+                adler: s.adler,
+                msg: s.msg,
+            },
+            Inner::Inflate(s) => Ended {
+                total_in: s.total_in,
+                total_out: s.total_out,
+                adler: s.adler,
+                msg: s.msg,
+            },
+            Inner::Ended(e) => *e,
         }
+    }
+
+    /// `deflateEnd()` / `inflateEnd()`: frees the state (and with it the
+    /// window and buffers), as C's do; idempotent.
+    pub fn end(&mut self) -> i32 {
+        let status = match &self.inner {
+            Inner::Deflate(s) => s.end(),
+            Inner::Inflate(_) => Z_OK,
+            Inner::Ended(_) => return Z_STREAM_ERROR,
+        };
+        self.inner = Inner::Ended(self.fields());
+        status
     }
 
     /// Re-runs `inflateInit2()` on an ended inflate stream.
     pub fn inflate_reinit(&mut self, window_bits: i32) -> i32 {
-        if self.live {
-            self.end();
-        }
+        self.end();
         match inflate::State::new(window_bits) {
             Ok(s) => {
                 self.inner = Inner::Inflate(s);
-                self.live = true;
                 Z_OK
             }
             Err(e) => e,
@@ -246,35 +265,22 @@ impl ZStream {
 
     /// `total_in`.
     pub fn total_in(&self) -> u64 {
-        match &self.inner {
-            Inner::Deflate(s) => s.total_in,
-            Inner::Inflate(s) => s.total_in,
-        }
+        self.fields().total_in
     }
 
     /// `total_out`.
     pub fn total_out(&self) -> u64 {
-        match &self.inner {
-            Inner::Deflate(s) => s.total_out,
-            Inner::Inflate(s) => s.total_out,
-        }
+        self.fields().total_out
     }
 
     /// `adler`: the running check value.
     pub fn adler(&self) -> u32 {
-        match &self.inner {
-            Inner::Deflate(s) => s.adler,
-            Inner::Inflate(s) => s.adler,
-        }
+        self.fields().adler
     }
 
     /// `strm->msg`, if one was set.
     pub fn msg(&self) -> Option<String> {
-        let m = match &self.inner {
-            Inner::Deflate(s) => s.msg,
-            Inner::Inflate(s) => s.msg,
-        };
-        m.map(str::to_owned)
+        self.fields().msg.map(str::to_owned)
     }
 }
 
