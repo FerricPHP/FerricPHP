@@ -29,7 +29,6 @@ runs:
           libicu-dev \
           libgd-dev \
           libzip-dev \
-          libsqlite3-dev \
           libsodium-dev \
           libmagic-dev \
           libcurl4-openssl-dev \

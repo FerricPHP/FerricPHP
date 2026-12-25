@@ -1,63 +1,152 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Safe wrappers over the system `libsqlite3` C API.
+// The result-code texts of `errstr` and the quoting of `escape_q` follow
+// SQLite 3.45.1 (`src/main.c` `sqlite3ErrStr`, `src/printf.c` `%q`), which
+// its authors dedicated to the public domain.
+//! The database engine under `SQLite3` and the PDO `SQLite` driver: Turso
+//! (`turso_core`), an in-process reimplementation of `SQLite` in Rust, behind
+//! the handles and result codes of the `SQLite` C API that `ext/sqlite3` and
+//! `ext/pdo_sqlite` are written against.
 //!
-//! This is the only module of the crate containing `unsafe` code. Everything
-//! above it works with the owned, reference-counted handles defined here:
+//! * [`Connection`] — a database connection (`sqlite3*`);
+//! * [`RawStatement`] — a prepared statement (`sqlite3_stmt*`) that keeps its
+//!   connection alive;
+//! * [`RawBlob`] — an incremental BLOB handle (`sqlite3_blob*`).
 //!
-//! * [`Connection`] — a `sqlite3*` (closed with `sqlite3_close_v2()` on drop,
-//!   or explicitly with `sqlite3_close()`);
-//! * [`RawStatement`] — a `sqlite3_stmt*` that keeps its connection alive;
-//! * [`RawBlob`] — a `sqlite3_blob*` (incremental BLOB I/O).
+//! Every call keeps the `SQLite` contract the extensions rely on: result codes,
+//! the last error of the connection (`sqlite3_errcode()` /
+//! `sqlite3_errmsg()`), `SQLITE_MISUSE` for calls on finalized or busy
+//! objects, a NULL statement for SQL without any statement.
 //!
-//! User-defined functions, aggregates, collations and the authorizer are
-//! registered as Rust trait objects ([`ScalarFunction`],
-//! [`AggregateFunction`], [`CollationFunction`], [`AuthorizerFunction`]);
-//! the `extern "C"` trampolines below convert the C arguments into owned Rust
-//! values and dispatch to them.
-//!
-//! Callbacks need the PHP host (to call user callables). `SQLite` only invokes
-//! them synchronously from inside `sqlite3_prepare/step/exec`, so every such
-//! call is wrapped in [`enter`], which publishes the current call context
-//! ([`Cx`]) in a thread-local stack for the duration of the call; handlers
-//! fetch it back with [`with_scope`].
+//! User-defined functions, aggregates and collations are Rust trait objects
+//! ([`ScalarFunction`], [`AggregateFunction`], [`CollationFunction`])
+//! registered as Turso native functions and collations. They need the PHP
+//! host (to call user callables). Turso only invokes them synchronously from
+//! inside `prepare`/`step`, so every such call is wrapped in [`enter`], which
+//! publishes the current call context ([`Cx`]) in a thread-local stack for
+//! the duration of the call; handlers fetch it back with [`with_scope`].
 
 use crate::host::Cx;
-use libsqlite3_sys as sys;
 use php_runtime::Value;
 use std::cell::{Cell, RefCell};
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::c_int;
+use std::num::NonZero;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::ptr;
 use std::rc::Rc;
+use std::sync::Arc;
+use turso_core as tc;
+use turso_core::types::IOResultOr;
+use turso_core::{IOResult, LimboError, Numeric};
 
-pub(crate) use sys::{
-    SQLITE_BLOB, SQLITE_BUSY, SQLITE_CONSTRAINT, SQLITE_DONE, SQLITE_ERROR, SQLITE_FLOAT,
-    SQLITE_INTEGER, SQLITE_INTERRUPT, SQLITE_LOCKED, SQLITE_MISUSE, SQLITE_NOLFS, SQLITE_NOMEM,
-    SQLITE_NOTFOUND, SQLITE_NULL, SQLITE_OK, SQLITE_OPEN_URI, SQLITE_ROW, SQLITE_TEXT,
-    SQLITE_TOOBIG, SQLITE_UTF8,
-};
+/// `SQLITE_OK`.
+pub(crate) const SQLITE_OK: i32 = 0;
+/// `SQLITE_ERROR`.
+pub(crate) const SQLITE_ERROR: i32 = 1;
+/// `SQLITE_ABORT`.
+const SQLITE_ABORT: i32 = 4;
+/// `SQLITE_BUSY`.
+pub(crate) const SQLITE_BUSY: i32 = 5;
+/// `SQLITE_LOCKED`.
+pub(crate) const SQLITE_LOCKED: i32 = 6;
+/// `SQLITE_NOMEM`.
+pub(crate) const SQLITE_NOMEM: i32 = 7;
+/// `SQLITE_READONLY`.
+const SQLITE_READONLY: i32 = 8;
+/// `SQLITE_INTERRUPT`.
+pub(crate) const SQLITE_INTERRUPT: i32 = 9;
+/// `SQLITE_NOTFOUND`.
+pub(crate) const SQLITE_NOTFOUND: i32 = 12;
+/// `SQLITE_CANTOPEN`.
+const SQLITE_CANTOPEN: i32 = 14;
+/// `SQLITE_TOOBIG`.
+pub(crate) const SQLITE_TOOBIG: i32 = 18;
+/// `SQLITE_CONSTRAINT`.
+pub(crate) const SQLITE_CONSTRAINT: i32 = 19;
+/// `SQLITE_MISUSE`.
+pub(crate) const SQLITE_MISUSE: i32 = 21;
+/// `SQLITE_NOLFS`.
+pub(crate) const SQLITE_NOLFS: i32 = 22;
+/// `SQLITE_AUTH`.
+const SQLITE_AUTH: i32 = 23;
+/// `SQLITE_RANGE`.
+const SQLITE_RANGE: i32 = 25;
+/// `SQLITE_NOTADB`.
+const SQLITE_NOTADB: i32 = 26;
+/// `SQLITE_ROW`.
+pub(crate) const SQLITE_ROW: i32 = 100;
+/// `SQLITE_DONE`.
+pub(crate) const SQLITE_DONE: i32 = 101;
+/// `SQLITE_ABORT_ROLLBACK` (`SQLITE_ABORT | (2<<8)`).
+const SQLITE_ABORT_ROLLBACK: i32 = SQLITE_ABORT | (2 << 8);
+
+/// `SQLITE_INTEGER`.
+pub(crate) const SQLITE_INTEGER: i32 = 1;
+/// `SQLITE_FLOAT`.
+pub(crate) const SQLITE_FLOAT: i32 = 2;
+/// `SQLITE_TEXT`.
+pub(crate) const SQLITE_TEXT: i32 = 3;
+/// `SQLITE_BLOB`.
+pub(crate) const SQLITE_BLOB: i32 = 4;
+/// `SQLITE_NULL`.
+pub(crate) const SQLITE_NULL: i32 = 5;
+/// `SQLITE_UTF8`.
+pub(crate) const SQLITE_UTF8: i32 = 1;
+/// `SQLITE_DETERMINISTIC` (a function flag).
+const SQLITE_DETERMINISTIC: i64 = 0x800;
+
+/// `SQLITE_OPEN_READONLY`.
+const SQLITE_OPEN_READONLY: i32 = 0x1;
+/// `SQLITE_OPEN_CREATE`.
+const SQLITE_OPEN_CREATE: i32 = 0x4;
+/// `SQLITE_OPEN_URI`.
+pub(crate) const SQLITE_OPEN_URI: i32 = 0x40;
+/// `SQLITE_OPEN_MEMORY`.
+const SQLITE_OPEN_MEMORY: i32 = 0x80;
 
 /// `SQLITE_ATTACH` authorizer action code.
-pub(crate) const SQLITE_ATTACH: i32 = sys::SQLITE_ATTACH;
+pub(crate) const SQLITE_ATTACH: i32 = 24;
 /// `SQLITE_DENY` authorizer result.
-pub(crate) const SQLITE_DENY: i32 = sys::SQLITE_DENY;
+pub(crate) const SQLITE_DENY: i32 = 1;
 /// `SQLITE_IGNORE` authorizer result.
-pub(crate) const SQLITE_IGNORE: i32 = sys::SQLITE_IGNORE;
+pub(crate) const SQLITE_IGNORE: i32 = 2;
 
-extern "C" {
-    // Added in SQLite 3.43; not part of the pre-generated 3.34 bindings.
-    fn sqlite3_stmt_explain(stmt: *mut sys::sqlite3_stmt, mode: c_int) -> c_int;
-    // Not part of the pre-generated bindings either (available since 3.7.14).
-    fn sqlite3_close_v2(db: *mut sys::sqlite3) -> c_int;
-}
+/// `SQLITE_MAX_LENGTH`, the largest string `sqlite3_mprintf()` builds.
+const SQLITE_MAX_LENGTH: usize = 1_000_000_000;
 
 thread_local! {
     /// The stack of active call contexts (innermost last).
     static SCOPES: RefCell<Vec<*mut Cx<'static>>> = const { RefCell::new(Vec::new()) };
+    /// Alive until thread-local teardown reaches it; see [`engine_tls_alive`].
+    static ENGINE_TLS_MARK: TlsMark = const { TlsMark };
 }
 
-/// Runs `f` (which performs `SQLite` calls that may invoke user callbacks)
+/// The value of [`ENGINE_TLS_MARK`]: it only needs a destructor, so that
+/// teardown destroys it.
+struct TlsMark;
+
+impl Drop for TlsMark {
+    fn drop(&mut self) {}
+}
+
+/// Registers the engine's buffer cache thread-local (an engine buffer
+/// returns itself to it when dropped), then [`ENGINE_TLS_MARK`]. Thread-local
+/// teardown runs in the reverse order of registration, so it destroys the
+/// mark before the cache.
+fn prime_engine_tls() {
+    drop(tc::Buffer::new_temporary(1));
+    let _ = ENGINE_TLS_MARK.try_with(|_| ());
+}
+
+/// Whether engine objects can still be dropped. Persistent PDO handles live
+/// in a thread-local and are dropped by thread-local teardown at process
+/// exit, possibly after the engine's buffer cache is gone, when dropping an
+/// engine object would panic. Once teardown has passed the mark, engine
+/// objects are leaked instead; the process is ending.
+fn engine_tls_alive() -> bool {
+    ENGINE_TLS_MARK.try_with(|_| ()).is_ok()
+}
+
+/// Runs `f` (which performs database calls that may invoke user callbacks)
 /// with `cx` published as the current call context.
 pub(crate) fn enter<R>(cx: &mut Cx<'_>, f: impl FnOnce() -> R) -> R {
     struct Pop;
@@ -78,7 +167,7 @@ pub(crate) fn enter<R>(cx: &mut Cx<'_>, f: impl FnOnce() -> R) -> R {
 }
 
 /// Gives a callback handler access to the innermost call context (`None` when
-/// `SQLite` invokes a callback outside any [`enter`], e.g. from a destructor).
+/// a callback runs outside any [`enter`], e.g. from a destructor).
 pub(crate) fn with_scope<R>(f: impl for<'s, 'h> FnOnce(Option<&'s mut Cx<'h>>) -> R) -> R {
     let top = SCOPES.with(|s| s.borrow().last().copied());
     match top {
@@ -86,97 +175,397 @@ pub(crate) fn with_scope<R>(f: impl for<'s, 'h> FnOnce(Option<&'s mut Cx<'h>>) -
         // whose borrow outlives the `enter` call, and it is popped before
         // `enter` returns. `enter`'s closure never touches that `Cx` itself
         // (it is mutably borrowed by `enter`), so this is the only live
-        // access path while SQLite runs the callback. Nested `enter` calls
-        // push reborrows derived from this reference and pop them before
-        // control returns here.
+        // access path while the engine runs the callback. Nested `enter`
+        // calls push reborrows derived from this reference and pop them
+        // before control returns here.
         Some(raw) => f(Some(unsafe { &mut *raw })),
         None => f(None),
     }
 }
 
-/// Builds a C string from PHP bytes, truncating at the first NUL byte like
-/// C code receiving a `char *` does.
-fn c_string(bytes: &[u8]) -> CString {
+/// The bytes of PHP text up to the first NUL byte, as C code receiving a
+/// `char *` sees them.
+fn until_nul(bytes: &[u8]) -> &[u8] {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    CString::new(&bytes[..end]).unwrap_or_default()
+    &bytes[..end]
 }
 
-/// Copies a possibly-NULL C string.
-fn opt_bytes(p: *const c_char) -> Option<Vec<u8>> {
-    if p.is_null() {
-        None
-    } else {
-        // SAFETY: SQLite returns either NULL or a valid NUL-terminated
-        // string that stays valid until the next call on the same object;
-        // we copy it immediately.
-        Some(unsafe { CStr::from_ptr(p) }.to_bytes().to_vec())
-    }
+/// PHP bytes as engine text. The engine keeps text as UTF-8, so invalid
+/// sequences become U+FFFD.
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Copies `len` bytes at `p` (NULL or zero length gives an empty vector).
-fn bytes_at(p: *const c_void, len: c_int) -> Vec<u8> {
-    let Ok(len) = usize::try_from(len) else {
-        return Vec::new();
-    };
-    if p.is_null() || len == 0 {
-        return Vec::new();
-    }
-    // SAFETY: SQLite guarantees `p` points to at least `len` bytes (the
-    // value of `sqlite3_*_bytes()` called right after the pointer was
-    // obtained); the slice is copied before any other SQLite call.
-    unsafe { std::slice::from_raw_parts(p.cast::<u8>(), len) }.to_vec()
-}
-
-/// Length of a byte buffer as a C `int`, saturating (`SQLite` rejects lengths
-/// above its limits with `SQLITE_TOOBIG` anyway).
-fn c_len(len: usize) -> c_int {
-    c_int::try_from(len).unwrap_or(c_int::MAX)
-}
-
-/// `sqlite3_libversion()`.
+/// `sqlite3_libversion()`: the `SQLite` version the engine is compatible with.
 pub(crate) fn libversion() -> String {
-    // SAFETY: returns a pointer to a static NUL-terminated string.
-    let p = unsafe { sys::sqlite3_libversion() };
-    opt_bytes(p).map_or_else(String::new, |b| php_runtime::message::text(&b).into_owned())
+    turso_sqlite::SQLITE_VERSION.to_string()
 }
 
 /// `sqlite3_libversion_number()`.
 pub(crate) fn libversion_number() -> i32 {
-    // SAFETY: no preconditions.
-    unsafe { sys::sqlite3_libversion_number() }
+    turso_sqlite::SQLITE_VERSION_NUMBER
 }
 
-/// `sqlite3_errstr(rc)`.
+/// `sqlite3_errstr(rc)` (`sqlite3ErrStr()`).
 pub(crate) fn errstr(rc: i32) -> Vec<u8> {
-    // SAFETY: returns a static string for any code.
-    opt_bytes(unsafe { sys::sqlite3_errstr(rc) }).unwrap_or_default()
+    const MESSAGES: [Option<&str>; 29] = [
+        Some("not an error"),
+        Some("SQL logic error"),
+        None,
+        Some("access permission denied"),
+        Some("query aborted"),
+        Some("database is locked"),
+        Some("database table is locked"),
+        Some("out of memory"),
+        Some("attempt to write a readonly database"),
+        Some("interrupted"),
+        Some("disk I/O error"),
+        Some("database disk image is malformed"),
+        Some("unknown operation"),
+        Some("database or disk is full"),
+        Some("unable to open database file"),
+        Some("locking protocol"),
+        None,
+        Some("database schema has changed"),
+        Some("string or blob too big"),
+        Some("constraint failed"),
+        Some("datatype mismatch"),
+        Some("bad parameter or other API misuse"),
+        None,
+        Some("authorization denied"),
+        None,
+        Some("column index out of range"),
+        Some("file is not a database"),
+        Some("notification message"),
+        Some("warning message"),
+    ];
+    let text = match rc {
+        SQLITE_ABORT_ROLLBACK => "abort due to ROLLBACK",
+        SQLITE_ROW => "another row available",
+        SQLITE_DONE => "no more rows available",
+        _ => usize::try_from(rc & 0xff)
+            .ok()
+            .and_then(|i| MESSAGES.get(i).copied().flatten())
+            .unwrap_or("unknown error"),
+    };
+    text.as_bytes().to_vec()
 }
 
 /// `sqlite3_errmsg(NULL)` ("out of memory").
 pub(crate) fn errmsg_null() -> Vec<u8> {
-    // SAFETY: sqlite3_errmsg accepts a NULL handle.
-    opt_bytes(unsafe { sys::sqlite3_errmsg(ptr::null_mut()) }).unwrap_or_default()
+    errstr(SQLITE_NOMEM)
 }
 
-/// `sqlite3_errcode(NULL)`.
+/// `sqlite3_errcode(NULL)` (`SQLITE_NOMEM`).
 pub(crate) fn errcode_null() -> i32 {
-    // SAFETY: sqlite3_errcode accepts a NULL handle.
-    unsafe { sys::sqlite3_errcode(ptr::null_mut()) }
+    SQLITE_NOMEM
 }
 
-/// `sqlite3_mprintf("%q", s)`: doubles single quotes (stops at NUL).
+/// The single quotes in `s`.
+fn bytecount_quotes(s: &[u8]) -> usize {
+    s.split(|&b| b == b'\'').count() - 1
+}
+
+/// `sqlite3_mprintf("%q", s)`: doubles single quotes (stops at NUL). `None`
+/// when the result would exceed `SQLITE_MAX_LENGTH`, where `SQLite` gives a
+/// NULL pointer.
 pub(crate) fn escape_q(s: &[u8]) -> Option<Vec<u8>> {
-    let arg = c_string(s);
-    // SAFETY: the format string and argument are valid NUL-terminated
-    // strings; the result is freed with sqlite3_free after copying.
-    unsafe {
-        let p = sys::sqlite3_mprintf(c"%q".as_ptr(), arg.as_ptr());
-        if p.is_null() {
-            return None;
+    let s = until_nul(s);
+    let quotes = bytecount_quotes(s);
+    // printf.c sizes its buffer as length + quotes + 3 and refuses one
+    // larger than the accumulator's limit.
+    if s.len() + quotes + 3 > SQLITE_MAX_LENGTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() + quotes);
+    for &b in s {
+        out.push(b);
+        if b == b'\'' {
+            out.push(b'\'');
         }
-        let out = CStr::from_ptr(p).to_bytes().to_vec();
-        sys::sqlite3_free(p.cast());
-        Some(out)
+    }
+    Some(out)
+}
+
+/// The engine's refusal of a write on a `query_only` connection, which is
+/// how a connection opened read-only on a database that is open read-write
+/// elsewhere in the process refuses writes.
+const QUERY_ONLY_REFUSAL: &str = "Cannot execute write statement in query_only mode";
+
+/// The code and message an engine error leaves on the connection: the
+/// extended result code (which `sqlite3_errcode()` masks to the primary
+/// one) and `SQLite`'s text. `SQLITE_BUSY`, `SQLITE_INTERRUPT` and
+/// `SQLITE_READONLY` carry `SQLite`'s standard texts.
+fn error_state(err: LimboError) -> (i32, Option<Vec<u8>>) {
+    match &err {
+        LimboError::ParseError(m) if m == QUERY_ONLY_REFUSAL => return (SQLITE_READONLY, None),
+        LimboError::Busy | LimboError::Interrupt | LimboError::ReadOnly => {
+            return (err.sqlite_extended_result_code(), None);
+        }
+        _ => {}
+    }
+    let code = err.sqlite_extended_result_code();
+    (code, Some(err.into_sqlite_error().to_string().into_bytes()))
+}
+
+/// Runs `stmt` to its next row (`true`) or its end (`false`), driving the
+/// engine's I/O. Constraint violations keep their kind, for the extended
+/// result code.
+fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
+    loop {
+        match stmt.step_with_structured_errors()? {
+            tc::StepResult::Row => return Ok(true),
+            tc::StepResult::Done => return Ok(false),
+            tc::StepResult::Interrupt => return Err(LimboError::Interrupt),
+            tc::StepResult::Busy => return Err(LimboError::Busy),
+            tc::StepResult::IO | tc::StepResult::Yield | tc::StepResult::Sleep { .. } => {
+                stmt._io().step()?;
+            }
+        }
+    }
+}
+
+/// Whether `sql` starts with the keyword `kw` (lowercase), after whitespace
+/// and comments.
+fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
+    let mut i = 0;
+    loop {
+        while sql.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        if sql[i..].starts_with(b"--") {
+            i += sql[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(sql.len() - i, |n| n + 1);
+        } else if sql[i..].starts_with(b"/*") {
+            i += sql[i + 2..]
+                .windows(2)
+                .position(|w| w == b"*/")
+                .map_or(sql.len() - i, |n| n + 4);
+        } else {
+            break;
+        }
+    }
+    let rest = &sql[i..];
+    rest.len() >= kw.len()
+        && rest[..kw.len()].eq_ignore_ascii_case(kw)
+        && !rest
+            .get(kw.len())
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80)
+}
+
+/// The text of a quoted SQL string literal.
+fn dequote(s: &str) -> String {
+    s.strip_prefix('\'')
+        .and_then(|t| t.strip_suffix('\''))
+        .map_or_else(|| s.to_string(), |t| t.replace("''", "'"))
+}
+
+/// One authorizer call: the action code and its four arguments.
+type AuthCall = (i32, [Option<String>; 4]);
+
+/// The text of a file-name or name expression (`codeAttach`: a string
+/// literal or a bare name; `NULL` otherwise).
+fn name_argument(expr: &turso_core::ast::Expr) -> Option<String> {
+    use turso_core::ast::{Expr, Literal};
+    match expr {
+        Expr::Literal(Literal::String(s)) => Some(dequote(s)),
+        Expr::Id(n) | Expr::Name(n) => Some(n.as_str().to_string()),
+        _ => None,
+    }
+}
+
+/// The schema database name of a qualified name (`main` by default) and
+/// whether it is `temp`.
+fn schema_db(q: &turso_core::ast::QualifiedName) -> (String, bool) {
+    let db = q
+        .namespace
+        .as_ref()
+        .map_or_else(|| "main".to_string(), |n| n.as_str().to_string());
+    let temp = db.eq_ignore_ascii_case("temp");
+    (db, temp)
+}
+
+/// The first authorizer calls of `DROP TABLE` / `DROP VIEW` (`sqlite3DropTable`).
+fn drop_calls(q: &turso_core::ast::QualifiedName, view: bool) -> Vec<AuthCall> {
+    const DELETE: i32 = 9;
+    const DROP_TABLE: i32 = 11;
+    const DROP_TEMP_TABLE: i32 = 13;
+    const DROP_TEMP_VIEW: i32 = 15;
+    const DROP_VIEW: i32 = 17;
+    let (db, temp) = schema_db(q);
+    let code = match (view, temp) {
+        (false, false) => DROP_TABLE,
+        (false, true) => DROP_TEMP_TABLE,
+        (true, false) => DROP_VIEW,
+        (true, true) => DROP_TEMP_VIEW,
+    };
+    let name = Some(q.name.as_str().to_string());
+    let schema = Some(
+        if temp {
+            "sqlite_temp_master"
+        } else {
+            "sqlite_master"
+        }
+        .to_string(),
+    );
+    vec![
+        (DELETE, [schema, None, Some(db.clone()), None]),
+        (code, [name.clone(), None, Some(db.clone()), None]),
+        (DELETE, [name, None, Some(db), None]),
+    ]
+}
+
+/// The authorizer calls `SQLite` makes first while compiling the statement
+/// at the start of `sql`, before any that depend on name resolution (the
+/// `SQLITE_READ` of each column, for one): the statement's own action and,
+/// for schema changes, the write to the schema table. With `all` false,
+/// only an `ATTACH` is reported.
+#[allow(clippy::too_many_lines)] // one arm per statement kind
+fn authorizer_calls(sql: &[u8], all: bool) -> Vec<AuthCall> {
+    use turso_core::ast::{Cmd, PragmaBody, Stmt};
+    const CREATE_INDEX: i32 = 1;
+    const CREATE_TABLE: i32 = 2;
+    const CREATE_TEMP_INDEX: i32 = 3;
+    const CREATE_TEMP_TABLE: i32 = 4;
+    const CREATE_TEMP_VIEW: i32 = 6;
+    const CREATE_VIEW: i32 = 8;
+    const DELETE: i32 = 9;
+    const INSERT: i32 = 18;
+    const PRAGMA: i32 = 19;
+    const SELECT: i32 = 21;
+    const TRANSACTION: i32 = 22;
+    const UPDATE: i32 = 23;
+    const DETACH: i32 = 25;
+    const SAVEPOINT: i32 = 32;
+    if !all && !starts_with_keyword(sql, b"attach") {
+        return Vec::new();
+    }
+    let Some(Ok(cmd)) = turso_parser::parser::Parser::new(sql).next() else {
+        return Vec::new();
+    };
+    let (Cmd::Stmt(stmt) | Cmd::Explain(stmt) | Cmd::ExplainQueryPlan { stmt, .. }) = cmd;
+    let s = |t: &str| Some(t.to_string());
+    let schema_table = |temp: bool| {
+        s(if temp {
+            "sqlite_temp_master"
+        } else {
+            "sqlite_master"
+        })
+    };
+    let call = |code: i32, a: Option<String>, b: Option<String>, db: Option<String>| {
+        (code, [a, b, db, None])
+    };
+    match stmt {
+        Stmt::Attach { expr, .. } => vec![call(SQLITE_ATTACH, name_argument(&expr), None, None)],
+        _ if !all => Vec::new(),
+        Stmt::Select(_) => vec![call(SELECT, None, None, None)],
+        Stmt::Insert { tbl_name, .. } => {
+            let (db, _) = schema_db(&tbl_name);
+            vec![call(INSERT, s(tbl_name.name.as_str()), None, Some(db))]
+        }
+        Stmt::Delete { tbl_name, .. } => {
+            let (db, _) = schema_db(&tbl_name);
+            vec![call(DELETE, s(tbl_name.name.as_str()), None, Some(db))]
+        }
+        Stmt::Update(u) => {
+            let (db, _) = schema_db(&u.tbl_name);
+            u.sets
+                .iter()
+                .flat_map(|set| set.col_names.iter())
+                .map(|c| {
+                    call(
+                        UPDATE,
+                        s(u.tbl_name.name.as_str()),
+                        s(c.as_str()),
+                        Some(db.clone()),
+                    )
+                })
+                .collect()
+        }
+        Stmt::CreateTable {
+            temporary,
+            tbl_name,
+            ..
+        } => {
+            let (db, temp) = schema_db(&tbl_name);
+            let temp = temp || temporary;
+            let db = if temporary { "temp".to_string() } else { db };
+            vec![
+                call(INSERT, schema_table(temp), None, Some(db.clone())),
+                call(
+                    if temp {
+                        CREATE_TEMP_TABLE
+                    } else {
+                        CREATE_TABLE
+                    },
+                    s(tbl_name.name.as_str()),
+                    None,
+                    Some(db),
+                ),
+            ]
+        }
+        Stmt::CreateView {
+            temporary,
+            view_name,
+            ..
+        } => {
+            let (db, temp) = schema_db(&view_name);
+            let temp = temp || temporary;
+            let db = if temporary { "temp".to_string() } else { db };
+            vec![
+                call(INSERT, schema_table(temp), None, Some(db.clone())),
+                call(
+                    if temp { CREATE_TEMP_VIEW } else { CREATE_VIEW },
+                    s(view_name.name.as_str()),
+                    None,
+                    Some(db),
+                ),
+            ]
+        }
+        Stmt::CreateIndex {
+            idx_name, tbl_name, ..
+        } => {
+            let (db, temp) = schema_db(&idx_name);
+            vec![
+                call(INSERT, schema_table(temp), None, Some(db.clone())),
+                call(
+                    if temp {
+                        CREATE_TEMP_INDEX
+                    } else {
+                        CREATE_INDEX
+                    },
+                    s(idx_name.name.as_str()),
+                    s(tbl_name.as_str()),
+                    Some(db),
+                ),
+            ]
+        }
+        Stmt::DropTable { tbl_name: q, .. } => drop_calls(&q, false),
+        Stmt::DropView { view_name: q, .. } => drop_calls(&q, true),
+        Stmt::Pragma { name, body } => {
+            let value = body.map(|b| match b {
+                PragmaBody::Equals(v) | PragmaBody::Call(v) => {
+                    name_argument(&v).unwrap_or_else(|| v.to_string())
+                }
+            });
+            let db = name.namespace.as_ref().map(|n| n.as_str().to_string());
+            vec![call(PRAGMA, s(name.name.as_str()), value, db)]
+        }
+        Stmt::Begin { .. } => vec![call(TRANSACTION, s("BEGIN"), None, None)],
+        Stmt::Commit { .. } => vec![call(TRANSACTION, s("COMMIT"), None, None)],
+        Stmt::Rollback {
+            savepoint_name: Some(n),
+            ..
+        } => {
+            vec![call(SAVEPOINT, s("ROLLBACK"), s(n.as_str()), None)]
+        }
+        Stmt::Rollback { .. } => vec![call(TRANSACTION, s("ROLLBACK"), None, None)],
+        Stmt::Savepoint { name } => vec![call(SAVEPOINT, s("BEGIN"), s(name.as_str()), None)],
+        Stmt::Release { name } => vec![call(SAVEPOINT, s("RELEASE"), s(name.as_str()), None)],
+        Stmt::Detach { name } => vec![call(DETACH, name_argument(&name), None, None)],
+        _ => Vec::new(),
     }
 }
 
@@ -194,7 +583,7 @@ pub(crate) enum ArgValue {
     Text(Vec<u8>),
 }
 
-/// The result a user-defined function hands back to `SQLite`.
+/// The result a user-defined function hands back to the engine.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FnResult {
     /// `sqlite3_result_int64`.
@@ -207,7 +596,7 @@ pub(crate) enum FnResult {
     Text(Vec<u8>),
     /// `sqlite3_result_error(ctx, msg, len)` with an explicit length.
     Error(Vec<u8>, i32),
-    /// Leave the result untouched (`SQLite` then yields NULL).
+    /// Leave the result untouched (the call then yields NULL).
     Unset,
 }
 
@@ -243,6 +632,10 @@ pub(crate) trait CollationFunction {
 
 /// The authorizer callback.
 pub(crate) trait AuthorizerFunction {
+    /// Whether every action is to be authorized (a user callback is set);
+    /// otherwise only `SQLITE_ATTACH` is asked about.
+    fn wants_all(&self) -> bool;
+
     /// Returns `SQLITE_OK`, `SQLITE_DENY` or `SQLITE_IGNORE`.
     fn authorize(&self, action: i32, args: [Option<&[u8]>; 4]) -> i32;
 }
@@ -255,40 +648,171 @@ pub(crate) enum UserFunction {
     Aggregate(Box<dyn AggregateFunction>),
 }
 
+/// A value the engine requires to be `Send + Sync`, used on one thread only.
+struct OneThread<T>(T);
+
+// SAFETY: a `OneThread` is only created by a `Connection`, which lives in an
+// `Rc` and so never leaves the thread that opened it. The engine runs the
+// functions and collations registered on a connection synchronously, from
+// `prepare` and `step` called on that connection's statements, so on that
+// same thread; the wrapped value is never reached from another one.
+unsafe impl<T> Send for OneThread<T> {}
+// SAFETY: as for `Send`: the value is only ever used from one thread.
+unsafe impl<T> Sync for OneThread<T> {}
+
+/// A PHP scalar function as a Turso native function.
+struct NativeScalar(OneThread<Rc<UserFunction>>);
+
+impl std::fmt::Debug for NativeScalar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeScalar")
+    }
+}
+
+impl tc::native_ext::ScalarFunction for NativeScalar {
+    type Call = ScalarCall;
+
+    fn create_call(&self) -> tc::Result<ScalarCall> {
+        Ok(ScalarCall(OneThread(Rc::clone(&self.0 .0))))
+    }
+}
+
+/// One evaluation of a [`NativeScalar`].
+struct ScalarCall(OneThread<Rc<UserFunction>>);
+
+impl tc::native_ext::ScalarCall for ScalarCall {
+    type Output = tc::Value;
+
+    fn step(
+        &mut self,
+        _context: &tc::dialect::ScalarFuncContext<'_>,
+        args: &[tc::Register],
+    ) -> IOResultOr<tc::Value> {
+        let args = args.iter().map(|r| arg_value(r.get_value())).collect();
+        let r = catch_unwind(AssertUnwindSafe(|| match &*self.0 .0 {
+            UserFunction::Scalar(f) => f.call(args),
+            UserFunction::Aggregate(_) => FnResult::Unset,
+        }))
+        .unwrap_or_else(|_| FnResult::Error(b"failed to invoke callback".to_vec(), 0));
+        result_value(r).map(IOResult::Done)
+    }
+}
+
+/// A PHP aggregate as a Turso native aggregate.
+struct NativeAggregate(OneThread<Rc<UserFunction>>);
+
+impl std::fmt::Debug for NativeAggregate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeAggregate")
+    }
+}
+
+impl tc::native_ext::AggregateFunction for NativeAggregate {
+    type Accumulator = Accumulator;
+
+    fn create_accumulator(&self) -> tc::Result<Accumulator> {
+        Ok(Accumulator {
+            func: OneThread(Rc::clone(&self.0 .0)),
+            state: OneThread(AggregateState::default()),
+        })
+    }
+}
+
+/// The state of one group of a [`NativeAggregate`].
+struct Accumulator {
+    func: OneThread<Rc<UserFunction>>,
+    state: OneThread<AggregateState>,
+}
+
+impl std::fmt::Debug for Accumulator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Accumulator")
+    }
+}
+
+impl tc::native_ext::Aggregate for Accumulator {
+    fn step(&mut self, args: &[tc::Value]) -> IOResultOr<()> {
+        let args = args.iter().map(arg_value).collect();
+        let state = &mut self.state.0;
+        let r = catch_unwind(AssertUnwindSafe(|| match &*self.func.0 {
+            UserFunction::Aggregate(f) => f.step(state, args),
+            UserFunction::Scalar(_) => FnResult::Unset,
+        }))
+        .unwrap_or(FnResult::Unset);
+        result_value(r).map(|_| IOResult::Done(()))
+    }
+
+    fn finalize(&mut self) -> IOResultOr<tc::Value> {
+        let state = &mut self.state.0;
+        let r = catch_unwind(AssertUnwindSafe(|| match &*self.func.0 {
+            UserFunction::Aggregate(f) => f.finalize(state),
+            UserFunction::Scalar(_) => FnResult::Unset,
+        }))
+        .unwrap_or(FnResult::Unset);
+        *state = AggregateState::default();
+        result_value(r).map(IOResult::Done)
+    }
+}
+
+/// Converts an engine value into a function argument.
+fn arg_value(v: &tc::Value) -> ArgValue {
+    match v {
+        tc::Value::Null => ArgValue::Null,
+        tc::Value::Numeric(Numeric::Integer(i)) => ArgValue::Int(*i),
+        tc::Value::Numeric(Numeric::Float(f)) => ArgValue::Float(f64::from(*f)),
+        tc::Value::Text(t) => ArgValue::Text(t.as_str().as_bytes().to_vec()),
+        tc::Value::Blob(b) => ArgValue::Text(b.clone()),
+    }
+}
+
+/// Converts a function result into an engine value or error.
+fn result_value(r: FnResult) -> Result<tc::Value, Box<LimboError>> {
+    Ok(match r {
+        FnResult::Int(i) => tc::Value::from_i64(i),
+        FnResult::Float(f) => tc::Value::Numeric(Numeric::Float(tc::Double::new(f))),
+        FnResult::Null | FnResult::Unset => tc::Value::Null,
+        FnResult::Text(t) => tc::Value::build_text(text_of(&t)),
+        FnResult::Error(msg, len) => {
+            let len = usize::try_from(len).map_or(msg.len(), |n| n.min(msg.len()));
+            return Err(Box::new(LimboError::SqlError(text_of(&msg[..len]))));
+        }
+    })
+}
+
+/// The last error of a connection (`db->errCode` and `db->pErr`).
+#[derive(Debug, Default)]
+struct LastError {
+    code: i32,
+    message: Option<Vec<u8>>,
+}
+
 /// An open database connection.
 pub(crate) struct Connection {
-    db: Cell<*mut sys::sqlite3>,
-    /// Number of `SQLite` calls in progress that may re-enter PHP; closing is
-    /// refused while non-zero (closing from inside a callback would free the
-    /// handle under the running statement).
+    conn: RefCell<Option<Arc<tc::Connection>>>,
+    /// Number of calls in progress that may re-enter PHP; closing is refused
+    /// while non-zero (closing from inside a callback would pull the
+    /// connection from under the running statement).
     busy: Cell<u32>,
-    authorizer: RefCell<Option<Box<Box<dyn AuthorizerFunction>>>>,
+    /// Statements and blobs not yet finalized or closed (`sqlite3_close()`
+    /// refuses to close while there are any).
+    live: Cell<u32>,
+    last: RefCell<LastError>,
+    extended: Cell<bool>,
+    /// The private database file of a connection opened with an empty name,
+    /// deleted on close.
+    temp_path: Option<std::path::PathBuf>,
+    authorizer: RefCell<Option<Rc<dyn AuthorizerFunction>>>,
+    /// Whether the database is a shared in-memory one (`cache=shared`):
+    /// lock conflicts there are `SQLITE_LOCKED` and never wait.
+    shared: bool,
 }
 
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
-            .field("open", &!self.db.get().is_null())
+            .field("open", &self.conn.borrow().is_some())
             .finish_non_exhaustive()
     }
-}
-
-/// Process-wide SQLite configuration, applied once before the library
-/// initialises (`sqlite3_config` is refused afterwards): memory statistics
-/// off (`SQLITE_CONFIG_MEMSTATUS`). With them on, every SQLite allocation
-/// and free takes the library's global memory mutex to keep counters that
-/// only `sqlite3_memory_used()`, `sqlite3_status()` and the soft/hard heap
-/// limits read, none of which PHP exposes.
-fn configure_library() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: `SQLITE_CONFIG_MEMSTATUS` takes one `int` argument. If the
-        // library is already initialised the call fails with
-        // `SQLITE_MISUSE` and changes nothing, which is harmless.
-        unsafe {
-            sys::sqlite3_config(sys::SQLITE_CONFIG_MEMSTATUS, c_int::from(0u8));
-        }
-    });
 }
 
 /// The error of a failed [`Connection::open`].
@@ -296,8 +820,17 @@ fn configure_library() {
 pub(crate) struct OpenError {
     /// The result code of `sqlite3_open_v2()`.
     pub code: i32,
-    /// `sqlite3_errmsg()` of the half-open handle, or `sqlite3_errstr()`.
+    /// `sqlite3_errmsg()` of the half-open handle.
     pub message: Vec<u8>,
+}
+
+impl OpenError {
+    fn new(code: i32) -> Self {
+        OpenError {
+            code,
+            message: errstr(code),
+        }
+    }
 }
 
 struct BusyGuard<'a>(&'a Cell<u32>);
@@ -315,253 +848,422 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+/// Where and how a database name opens.
+struct Target {
+    /// The engine path (`:memory:` for a private in-memory database).
+    path: String,
+    memory: bool,
+    /// The shared in-memory database of this name (`cache=shared`).
+    shared: Option<String>,
+    readonly: bool,
+}
+
+/// Decodes `%XX` escapes of a URI component.
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                #[allow(clippy::cast_possible_truncation)]
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Resolves the file name and flags of `sqlite3_open_v2()` (`sqlite3ParseUri`
+/// for `file:` names when `SQLITE_OPEN_URI` is set).
+fn resolve_target(filename: &str, flags: i32) -> Result<Target, i32> {
+    let mut readonly = flags & SQLITE_OPEN_READONLY != 0;
+    let mut memory = flags & SQLITE_OPEN_MEMORY != 0;
+    let mut shared = false;
+    let mut path = filename.to_string();
+    if flags & SQLITE_OPEN_URI != 0 && filename.starts_with("file:") {
+        let rest = &filename[5..];
+        let (body, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let body = body.split_once('#').map_or(body, |(b, _)| b);
+        let body = match body.strip_prefix("//") {
+            Some(after) => {
+                let (authority, p) = after.find('/').map_or((after, ""), |i| after.split_at(i));
+                if !authority.is_empty() && authority != "localhost" {
+                    return Err(SQLITE_ERROR);
+                }
+                p
+            }
+            None => body,
+        };
+        path = String::from_utf8_lossy(&percent_decode(body)).into_owned();
+        let query = query.split_once('#').map_or(query, |(q, _)| q);
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match (key, value) {
+                ("mode", "memory") => memory = true,
+                ("mode", "ro") => readonly = true,
+                ("mode", "rw" | "rwc") => {}
+                ("mode", _) => return Err(SQLITE_ERROR),
+                ("cache", "shared") => shared = true,
+                _ => {}
+            }
+        }
+    }
+    if path == ":memory:" {
+        memory = true;
+    }
+    if memory {
+        let shared = shared.then(|| path.clone());
+        return Ok(Target {
+            path: ":memory:".to_string(),
+            memory: true,
+            shared,
+            readonly: false,
+        });
+    }
+    Ok(Target {
+        path,
+        memory: false,
+        shared: None,
+        readonly,
+    })
+}
+
+/// A fresh name for the private database of an empty file name.
+fn temp_database_path() -> std::path::PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("phprust-sqlite-{}-{n}.db", std::process::id()))
+}
+
+/// The engine features a `SQLite` database has.
+fn database_opts() -> tc::DatabaseOpts {
+    tc::DatabaseOpts::new()
+        .with_vacuum(true)
+        .with_without_rowid(true)
+        .with_attach(true)
+        .with_autovacuum(true)
+}
+
 impl Connection {
     /// `sqlite3_open_v2(filename, &db, flags, NULL)`.
-    ///
-    /// The handle is opened with `SQLITE_OPEN_NOMUTEX` unless the caller
-    /// asked for `SQLITE_OPEN_FULLMUTEX`: a [`Connection`] lives in an `Rc`,
-    /// so only the thread that opened it can use it, and the connection
-    /// mutex of SQLite's default serialized mode would be taken and released
-    /// around every API call for nothing (about 1.7% of a Laravel test run
-    /// on an in-memory database). The library's own global mutexes stay.
     pub fn open(filename: &[u8], flags: i32) -> Result<Rc<Connection>, OpenError> {
-        configure_library();
-        let flags = if flags & sys::SQLITE_OPEN_FULLMUTEX == 0 {
-            flags | sys::SQLITE_OPEN_NOMUTEX
-        } else {
-            flags
+        prime_engine_tls();
+        let name = until_nul(filename);
+        let Ok(name) = std::str::from_utf8(name) else {
+            return Err(OpenError::new(SQLITE_CANTOPEN));
         };
-        let name = c_string(filename);
-        let mut db: *mut sys::sqlite3 = ptr::null_mut();
-        // SAFETY: valid C string and out pointer.
-        let rc = unsafe { sys::sqlite3_open_v2(name.as_ptr(), &raw mut db, flags, ptr::null()) };
-        if rc != SQLITE_OK {
-            let message = if db.is_null() {
-                errstr(rc)
+        let mut target = resolve_target(name, flags).map_err(OpenError::new)?;
+        let mut temp_path = None;
+        if !target.memory && target.path.is_empty() {
+            let p = temp_database_path();
+            target.path = p.to_string_lossy().into_owned();
+            temp_path = Some(p);
+        }
+        let dialect: Arc<dyn tc::dialect::Dialect> = Arc::new(turso_sqlite::SqliteDialect);
+        let db = if let Some(shared) = &target.shared {
+            tc::Database::open_shared_memory(shared, dialect)
+                .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?
+        } else {
+            let io: Arc<dyn tc::IO> = if target.memory {
+                Arc::new(tc::MemoryIO::new())
             } else {
-                // SAFETY: `db` is a (failed) handle that must still be closed.
-                let m = opt_bytes(unsafe { sys::sqlite3_errmsg(db) }).unwrap_or_default();
-                // SAFETY: closing the handle returned by sqlite3_open_v2.
-                unsafe { sys::sqlite3_close(db) };
-                m
+                let exists = std::path::Path::new(&target.path).exists();
+                if !exists && (target.readonly || flags & SQLITE_OPEN_CREATE == 0) {
+                    return Err(OpenError::new(SQLITE_CANTOPEN));
+                }
+                if std::path::Path::new(&target.path).is_dir() {
+                    return Err(OpenError::new(SQLITE_CANTOPEN));
+                }
+                let writable =
+                    std::fs::metadata(&target.path).map_or(true, |m| !m.permissions().readonly());
+                if !writable {
+                    target.readonly = true;
+                }
+                Arc::new(tc::PlatformIO::new().map_err(|_| OpenError::new(SQLITE_CANTOPEN))?)
             };
-            return Err(OpenError { code: rc, message });
+            let open_flags = if target.readonly {
+                tc::OpenFlags::ReadOnly
+            } else {
+                tc::OpenFlags::Create
+            };
+            tc::Database::open(
+                io,
+                &target.path,
+                tc::OpenOptions::new(dialect)
+                    .flags(open_flags)
+                    .db_opts(database_opts()),
+            )
+            .map_err(|e| match e {
+                LimboError::NotADB => OpenError::new(SQLITE_NOTADB),
+                _ => OpenError::new(SQLITE_CANTOPEN),
+            })?
+        };
+        let conn = db
+            .connect(tc::ConnectOpts::new(tc::SessionRole::Superuser))
+            .map_err(|_| OpenError::new(SQLITE_CANTOPEN))?;
+        if target.readonly {
+            // The process shares one engine database per file, which may be
+            // open read-write already; this connection refuses writes itself.
+            conn.set_query_only(true);
         }
         Ok(Rc::new(Connection {
-            db: Cell::new(db),
+            conn: RefCell::new(Some(conn)),
             busy: Cell::new(0),
+            live: Cell::new(0),
+            last: RefCell::new(LastError::default()),
+            extended: Cell::new(false),
+            temp_path,
             authorizer: RefCell::new(None),
+            shared: target.shared.is_some(),
         }))
     }
 
-    fn raw(&self) -> *mut sys::sqlite3 {
-        self.db.get()
+    /// The engine connection (`None` once closed).
+    fn engine(&self) -> Option<Arc<tc::Connection>> {
+        self.conn.borrow().clone()
     }
 
-    /// `sqlite3_close()` (fails with `SQLITE_BUSY` while statements, blobs
-    /// or backups are unfinalized). On success the handle becomes closed.
+    /// Records the last error (`sqlite3Error` / `sqlite3ErrorWithMsg`).
+    fn set_error(&self, code: i32, message: Option<Vec<u8>>) {
+        *self.last.borrow_mut() = LastError { code, message };
+    }
+
+    /// Records an engine error and returns its result code.
+    fn fail(&self, err: LimboError) -> i32 {
+        let (code, message) = self.error_state(err);
+        self.set_error(code, message);
+        code
+    }
+
+    /// [`error_state`] on this connection: a lock conflict on a shared
+    /// in-memory database is `SQLITE_LOCKED`, as in `SQLite`'s shared cache.
+    fn error_state(&self, err: LimboError) -> (i32, Option<Vec<u8>>) {
+        let (code, message) = error_state(err);
+        if self.shared && code & 0xff == SQLITE_BUSY {
+            (SQLITE_LOCKED, None)
+        } else {
+            (code, message)
+        }
+    }
+
+    /// `sqlite3_close()` (fails with `SQLITE_BUSY` while statements or blobs
+    /// are unfinalized). On success the handle becomes closed.
     pub fn close(&self) -> i32 {
-        let db = self.raw();
-        if db.is_null() {
+        if self.conn.borrow().is_none() {
             return SQLITE_OK;
         }
         if self.busy.get() > 0 {
             return SQLITE_BUSY;
         }
-        // SAFETY: valid open handle not currently executing a callback.
-        let rc = unsafe { sys::sqlite3_close(db) };
-        if rc == SQLITE_OK {
-            self.db.set(ptr::null_mut());
+        if self.live.get() > 0 {
+            self.set_error(
+                SQLITE_BUSY,
+                Some(
+                    b"unable to close due to unfinalized statements or unfinished backups".to_vec(),
+                ),
+            );
+            return SQLITE_BUSY;
         }
-        rc
+        self.shut();
+        SQLITE_OK
+    }
+
+    /// Closes the engine connection and removes a private database file.
+    fn shut(&self) {
+        if let Some(conn) = self.conn.borrow_mut().take() {
+            if engine_tls_alive() {
+                let _ = conn.close();
+            } else {
+                std::mem::forget(conn);
+            }
+        }
+        if let Some(p) = &self.temp_path {
+            let _ = std::fs::remove_file(p);
+            let mut wal = p.clone().into_os_string();
+            wal.push("-wal");
+            let _ = std::fs::remove_file(wal);
+        }
     }
 
     /// `sqlite3_errcode()` (or `sqlite3_errcode(NULL)` once closed).
     pub fn errcode(&self) -> i32 {
-        // SAFETY: valid handle or NULL (both accepted).
-        unsafe { sys::sqlite3_errcode(self.raw()) }
+        if self.conn.borrow().is_none() {
+            return errcode_null();
+        }
+        let code = self.last.borrow().code;
+        if self.extended.get() {
+            code
+        } else {
+            code & 0xff
+        }
     }
 
     /// `sqlite3_extended_errcode()`.
     pub fn extended_errcode(&self) -> i32 {
-        // SAFETY: valid handle or NULL.
-        unsafe { sys::sqlite3_extended_errcode(self.raw()) }
+        if self.conn.borrow().is_none() {
+            return errcode_null();
+        }
+        self.last.borrow().code
     }
 
     /// `sqlite3_errmsg()`.
     pub fn errmsg(&self) -> Vec<u8> {
-        // SAFETY: valid handle or NULL; the message is copied immediately.
-        opt_bytes(unsafe { sys::sqlite3_errmsg(self.raw()) }).unwrap_or_default()
+        if self.conn.borrow().is_none() {
+            return errmsg_null();
+        }
+        let last = self.last.borrow();
+        match &last.message {
+            Some(m) if last.code != SQLITE_OK => m.clone(),
+            _ => errstr(last.code),
+        }
     }
 
     /// `sqlite3_exec(db, sql, NULL, NULL, &errmsg)`; on failure returns the
-    /// result code and the error text (`None` when `SQLite` gave none).
+    /// result code and the error text (`None` when there was none).
     pub fn exec(&self, sql: &[u8]) -> Result<(), (i32, Option<Vec<u8>>)> {
-        let db = self.raw();
-        if db.is_null() {
+        if self.conn.borrow().is_none() {
             return Err((SQLITE_MISUSE, None));
         }
-        let sql = c_string(sql);
-        let mut err: *mut c_char = ptr::null_mut();
         let _busy = BusyGuard::new(&self.busy);
-        // SAFETY: valid handle, C string and out pointer; the error string
-        // is copied and released with sqlite3_free.
-        let rc =
-            unsafe { sys::sqlite3_exec(db, sql.as_ptr(), None, ptr::null_mut(), &raw mut err) };
-        if rc == SQLITE_OK {
-            return Ok(());
+        self.set_error(SQLITE_OK, None);
+        let mut rest: &[u8] = until_nul(sql);
+        while !rest.is_empty() {
+            let (stmt, used) = match self.prepare_engine(rest) {
+                Ok(v) => v,
+                Err(rc) => return Err((rc, Some(self.errmsg()))),
+            };
+            rest = &rest[used..];
+            let Some(mut stmt) = stmt else {
+                continue;
+            };
+            loop {
+                match step_blocking(&mut stmt) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(err) => {
+                        let rc = self.fail(err);
+                        drop(stmt);
+                        return Err((rc, Some(self.errmsg())));
+                    }
+                }
+            }
+            drop(stmt);
+            while rest.first().is_some_and(u8::is_ascii_whitespace) {
+                rest = &rest[1..];
+            }
         }
-        let msg = opt_bytes(err);
-        if !err.is_null() {
-            // SAFETY: allocated by SQLite.
-            unsafe { sys::sqlite3_free(err.cast()) };
+        self.set_error(SQLITE_OK, None);
+        Ok(())
+    }
+
+    /// Prepares the first statement of `sql`, returning it (`None` when the
+    /// text holds no statement) and the number of bytes it used.
+    fn prepare_engine(&self, sql: &[u8]) -> Result<(Option<tc::Statement>, usize), i32> {
+        let Some(conn) = self.engine() else {
+            return Err(SQLITE_MISUSE);
+        };
+        let text = match std::str::from_utf8(sql) {
+            Ok(t) => std::borrow::Cow::Borrowed(t),
+            Err(_) => std::borrow::Cow::Owned(String::from_utf8_lossy(sql).into_owned()),
+        };
+        self.authorize(sql)?;
+        let prepared = {
+            let _busy = BusyGuard::new(&self.busy);
+            conn.prepare(&*text)
+        };
+        match prepared {
+            Ok(stmt) => {
+                let used = tail_of(text.as_bytes(), stmt.tail_offset()).min(sql.len());
+                self.set_error(SQLITE_OK, None);
+                Ok((Some(stmt), used))
+            }
+            Err(LimboError::InvalidArgument(msg))
+                if msg == "The supplied SQL string contains no statements" =>
+            {
+                self.set_error(SQLITE_OK, None);
+                Ok((None, sql.len()))
+            }
+            Err(err) => Err(self.fail(err)),
         }
-        Err((rc, msg))
     }
 
     /// `sqlite3_prepare_v2(db, sql, len, &stmt, NULL)`. An SQL text without
     /// any statement (empty, whitespace, comments) succeeds with a NULL
     /// statement, exactly like the C API.
     pub fn prepare(self: &Rc<Self>, sql: &[u8]) -> Result<RawStatement, i32> {
-        let db = self.raw();
-        if db.is_null() {
-            return Err(SQLITE_MISUSE);
-        }
-        let mut stmt: *mut sys::sqlite3_stmt = ptr::null_mut();
-        let _busy = BusyGuard::new(&self.busy);
-        // SAFETY: `sql` is valid for `len` bytes (SQLite stops at a NUL).
-        let rc = unsafe {
-            sys::sqlite3_prepare_v2(
-                db,
-                sql.as_ptr().cast(),
-                c_len(sql.len()),
-                &raw mut stmt,
-                ptr::null_mut(),
-            )
-        };
-        if rc != SQLITE_OK {
-            if !stmt.is_null() {
-                // SAFETY: never happens per the API, but finalize defensively.
-                unsafe { sys::sqlite3_finalize(stmt) };
-            }
-            return Err(rc);
+        let (stmt, _) = self.prepare_engine(until_nul(sql))?;
+        if stmt.is_some() {
+            self.live.set(self.live.get() + 1);
         }
         Ok(RawStatement {
-            stmt: Cell::new(stmt),
+            stmt: RefCell::new(stmt),
             conn: Rc::clone(self),
             stepping: Cell::new(0),
             finalize_pending: Cell::new(false),
+            state: Cell::new(StepState::Ready),
+            result: RefCell::new(LastError::default()),
         })
     }
 
     /// `sqlite3_changes()`.
     pub fn changes(&self) -> i64 {
-        if self.raw().is_null() {
-            return 0;
-        }
-        // SAFETY: valid handle.
-        i64::from(unsafe { sys::sqlite3_changes(self.raw()) })
+        self.engine().map_or(0, |c| c.changes())
     }
 
     /// `sqlite3_last_insert_rowid()`.
     pub fn last_insert_rowid(&self) -> i64 {
-        if self.raw().is_null() {
-            return 0;
-        }
-        // SAFETY: valid handle.
-        unsafe { sys::sqlite3_last_insert_rowid(self.raw()) }
+        self.engine().map_or(0, |c| c.last_insert_rowid())
     }
 
     /// `sqlite3_busy_timeout()` (the millisecond count is truncated to a C
-    /// `int` like the C extension does implicitly).
+    /// `int` like the C extension does implicitly; zero or less turns the
+    /// handler off).
     pub fn busy_timeout(&self, ms: i64) -> i32 {
-        if self.raw().is_null() {
+        let Some(conn) = self.engine() else {
             return SQLITE_MISUSE;
-        }
+        };
         #[allow(clippy::cast_possible_truncation)]
         let ms = ms as c_int;
-        // SAFETY: valid handle.
-        unsafe { sys::sqlite3_busy_timeout(self.raw(), ms) }
+        let ms = if self.shared {
+            0
+        } else {
+            u64::try_from(ms).unwrap_or(0)
+        };
+        conn.set_busy_timeout(std::time::Duration::from_millis(ms));
+        SQLITE_OK
     }
 
     /// `sqlite3_extended_result_codes()`.
     pub fn extended_result_codes(&self, on: i64) -> i32 {
-        if self.raw().is_null() {
+        if self.conn.borrow().is_none() {
             return SQLITE_MISUSE;
         }
         #[allow(clippy::cast_possible_truncation)]
         let on = on as c_int;
-        // SAFETY: valid handle.
-        unsafe { sys::sqlite3_extended_result_codes(self.raw(), on) }
+        self.extended.set(on != 0);
+        SQLITE_OK
     }
 
     /// `sqlite3_get_autocommit()`.
     pub fn get_autocommit(&self) -> bool {
-        if self.raw().is_null() {
-            return true;
-        }
-        // SAFETY: valid handle.
-        unsafe { sys::sqlite3_get_autocommit(self.raw()) != 0 }
+        self.engine().is_none_or(|c| c.get_auto_commit())
     }
 
-    /// `sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, on, NULL)`.
-    pub fn set_defensive(&self, on: bool) {
-        if self.raw().is_null() {
-            return;
-        }
-        // SAFETY: valid handle; this op takes (int, int*) varargs.
-        unsafe {
-            sys::sqlite3_db_config(
-                self.raw(),
-                sys::SQLITE_DBCONFIG_DEFENSIVE,
-                c_int::from(on),
-                ptr::null_mut::<c_int>(),
-            );
-        }
-    }
-
-    /// `sqlite3_load_extension(db, path, 0, &err)`, enabling extension
-    /// loading only around the call. `c_api_only` uses
-    /// `SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION` (PDO) instead of
-    /// `sqlite3_enable_load_extension()` (`SQLite3`).
-    pub fn load_extension(&self, path: &[u8], c_api_only: bool) -> Result<(), Option<Vec<u8>>> {
-        let db = self.raw();
-        if db.is_null() {
+    /// `sqlite3_load_extension()`. The engine cannot load `SQLite` C
+    /// extensions.
+    pub fn load_extension(&self, path: &[u8], _c_api_only: bool) -> Result<(), Option<Vec<u8>>> {
+        if self.conn.borrow().is_none() {
             return Err(None);
         }
-        let path = c_string(path);
-        let toggle = |on: c_int| {
-            if c_api_only {
-                // SAFETY: valid handle; (int, int*) varargs.
-                unsafe {
-                    sys::sqlite3_db_config(
-                        db,
-                        sys::SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION,
-                        on,
-                        ptr::null_mut::<c_int>(),
-                    );
-                }
-            } else {
-                // SAFETY: valid handle.
-                unsafe { sys::sqlite3_enable_load_extension(db, on) };
-            }
-        };
-        toggle(1);
-        let mut err: *mut c_char = ptr::null_mut();
-        // SAFETY: valid handle and C strings; the error is freed after copy.
-        let rc =
-            unsafe { sys::sqlite3_load_extension(db, path.as_ptr(), ptr::null(), &raw mut err) };
-        let msg = opt_bytes(err);
-        if !err.is_null() {
-            // SAFETY: allocated by SQLite.
-            unsafe { sys::sqlite3_free(err.cast()) };
-        }
-        toggle(0);
-        if rc == SQLITE_OK {
-            Ok(())
-        } else {
-            Err(msg)
-        }
+        let mut msg = until_nul(path).to_vec();
+        msg.extend_from_slice(b": loading SQLite extensions is not supported");
+        Err(Some(msg))
     }
 
     /// `sqlite3_create_function_v2()`; `None` removes the function.
@@ -572,120 +1274,105 @@ impl Connection {
         flags: i64,
         func: Option<UserFunction>,
     ) -> i32 {
-        let db = self.raw();
-        if db.is_null() {
+        let Some(conn) = self.engine() else {
+            return SQLITE_MISUSE;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let argc = nargs as c_int;
+        let name = text_of(until_nul(name));
+        // sqlite3CreateFunc: a name longer than 255 bytes or an argument
+        // count outside -1..=127 is SQLITE_MISUSE.
+        if name.is_empty() || name.len() > 255 || !(-1..=127).contains(&argc) {
             return SQLITE_MISUSE;
         }
-        let name = c_string(name);
-        #[allow(clippy::cast_possible_truncation)]
-        let (nargs, flags) = (nargs as c_int, flags as c_int);
+        let key = name.to_ascii_lowercase();
         let Some(func) = func else {
-            // SAFETY: valid handle; all callbacks NULL deletes the function.
-            return unsafe {
-                sys::sqlite3_create_function_v2(
-                    db,
-                    name.as_ptr(),
-                    nargs,
-                    flags,
-                    ptr::null_mut(),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            };
-        };
-        let is_scalar = matches!(func, UserFunction::Scalar(_));
-        let data = Box::into_raw(Box::new(func)).cast::<c_void>();
-        // SAFETY: valid handle and name; `data` is a leaked Box released by
-        // `destroy_function`, which SQLite calls when the function is
-        // replaced, deleted, the connection closes, or this call fails.
-        unsafe {
-            if is_scalar {
-                sys::sqlite3_create_function_v2(
-                    db,
-                    name.as_ptr(),
-                    nargs,
-                    flags,
-                    data,
-                    Some(scalar_trampoline),
-                    None,
-                    None,
-                    Some(destroy_function),
-                )
-            } else {
-                sys::sqlite3_create_function_v2(
-                    db,
-                    name.as_ptr(),
-                    nargs,
-                    flags,
-                    data,
-                    None,
-                    Some(step_trampoline),
-                    Some(final_trampoline),
-                    Some(destroy_function),
-                )
+            let removed = Arc::make_mut(&mut conn.syms.write().functions)
+                .remove(&key)
+                .is_some();
+            if removed {
+                conn.bump_prepare_context_generation();
             }
+            return SQLITE_OK;
+        };
+        let func = Rc::new(func);
+        let made = if matches!(*func, UserFunction::Scalar(_)) {
+            let arity = usize::try_from(argc).map_or(
+                tc::native_ext::FunctionArity::Variadic,
+                tc::native_ext::FunctionArity::Exact,
+            );
+            tc::ExternalFunc::new_native_scalar(
+                key.clone(),
+                arity,
+                flags & SQLITE_DETERMINISTIC != 0,
+                NativeScalar(OneThread(func)),
+            )
+        } else {
+            tc::ExternalFunc::new_native_aggregate(
+                key.clone(),
+                argc,
+                NativeAggregate(OneThread(func)),
+            )
+        };
+        match made {
+            Ok(f) => {
+                Arc::make_mut(&mut conn.syms.write().functions).insert(key, Arc::new(f));
+                conn.bump_prepare_context_generation();
+                SQLITE_OK
+            }
+            Err(err) => self.fail(err),
         }
     }
 
     /// `sqlite3_create_collation_v2()`; `None` removes the collation.
     pub fn create_collation(&self, name: &[u8], func: Option<Box<dyn CollationFunction>>) -> i32 {
-        let db = self.raw();
-        if db.is_null() {
+        let Some(conn) = self.engine() else {
             return SQLITE_MISUSE;
-        }
-        let name = c_string(name);
+        };
+        let name = text_of(until_nul(name));
         let Some(func) = func else {
-            // SAFETY: valid handle; a NULL comparator deletes the collation.
-            return unsafe {
-                sys::sqlite3_create_collation_v2(
-                    db,
-                    name.as_ptr(),
-                    SQLITE_UTF8,
-                    ptr::null_mut(),
-                    None,
-                    None,
-                )
-            };
+            conn.unregister_external_collation(&name);
+            return SQLITE_OK;
         };
         let data = Box::into_raw(Box::new(func));
-        // SAFETY: valid handle and name; `data` is a leaked Box released by
-        // `destroy_collation` when SQLite drops the collation.
-        let rc = unsafe {
-            sys::sqlite3_create_collation_v2(
-                db,
-                name.as_ptr(),
-                SQLITE_UTF8,
-                data.cast(),
-                Some(collation_trampoline),
-                Some(destroy_collation),
-            )
-        };
-        if rc != SQLITE_OK {
-            // SAFETY: on failure SQLite does not call xDestroy (documented
-            // exception for this interface), so we reclaim the Box.
-            drop(unsafe { Box::from_raw(data) });
-        }
-        rc
+        // The engine owns `data` from here on and releases it through
+        // `destroy_collation` when the collation is replaced or removed or
+        // the connection goes away.
+        conn.register_external_collation(
+            name,
+            data as usize,
+            collation_trampoline,
+            Some(destroy_collation),
+        );
+        SQLITE_OK
     }
 
-    /// Installs the authorizer (`sqlite3_set_authorizer`). The handler lives
-    /// as long as the connection.
+    /// Installs the authorizer (`sqlite3_set_authorizer`). The engine has no
+    /// authorizer hook: before a statement is prepared the handler is asked
+    /// about the actions [`authorizer_calls`] finds in it (only `ATTACH`,
+    /// the check `open_basedir` relies on, unless it wants all).
     pub fn set_authorizer(&self, func: Box<dyn AuthorizerFunction>) {
-        let db = self.raw();
-        if db.is_null() {
+        if self.conn.borrow().is_none() {
             return;
         }
-        let boxed = Box::new(func);
-        let data: *const Box<dyn AuthorizerFunction> = &raw const *boxed;
-        // SAFETY: valid handle; `data` points into a Box stored in `self`
-        // (heap address stable) that is only dropped after the handle is
-        // closed (see `Drop`) or replaced after re-registration below.
-        unsafe {
-            sys::sqlite3_set_authorizer(db, Some(authorizer_trampoline), data.cast_mut().cast());
+        *self.authorizer.borrow_mut() = Some(Rc::from(func));
+    }
+
+    /// Asks the authorizer about the statement at the start of `sql`; `Err`
+    /// with the result code when an action is denied ("not authorized").
+    /// `SQLITE_IGNORE` lets the statement run.
+    fn authorize(&self, sql: &[u8]) -> Result<(), i32> {
+        let Some(auth) = self.authorizer.borrow().clone() else {
+            return Ok(());
+        };
+        for (code, args) in authorizer_calls(sql, auth.wants_all()) {
+            let argv = args.each_ref().map(|v| v.as_deref().map(str::as_bytes));
+            if auth.authorize(code, argv) == SQLITE_DENY {
+                self.set_error(SQLITE_AUTH, Some(b"not authorized".to_vec()));
+                return Err(SQLITE_AUTH);
+            }
         }
-        *self.authorizer.borrow_mut() = Some(boxed);
+        Ok(())
     }
 
     /// `sqlite3_blob_open()`; on failure returns the result code.
@@ -697,428 +1384,625 @@ impl Connection {
         rowid: i64,
         writable: bool,
     ) -> Result<RawBlob, i32> {
-        let db = self.raw();
-        if db.is_null() {
+        let Some(conn) = self.engine() else {
             return Err(SQLITE_MISUSE);
-        }
-        let (dbname, table, column) = (c_string(dbname), c_string(table), c_string(column));
-        let mut blob: *mut sys::sqlite3_blob = ptr::null_mut();
-        // SAFETY: valid handle, C strings and out pointer.
-        let rc = unsafe {
-            sys::sqlite3_blob_open(
-                db,
-                dbname.as_ptr(),
-                table.as_ptr(),
-                column.as_ptr(),
-                rowid,
-                c_int::from(writable),
-                &raw mut blob,
-            )
         };
-        if rc != SQLITE_OK {
-            if !blob.is_null() {
-                // SAFETY: release a partially opened handle.
-                unsafe { sys::sqlite3_blob_close(blob) };
-            }
-            return Err(rc);
+        let dbname = text_of(until_nul(dbname));
+        let table = text_of(until_nul(table));
+        if !dbname.eq_ignore_ascii_case("main") {
+            self.set_error(
+                SQLITE_ERROR,
+                Some(format!("no such table: {dbname}.{table}").into_bytes()),
+            );
+            return Err(SQLITE_ERROR);
         }
-        Ok(RawBlob {
-            blob: Cell::new(blob),
-            _conn: Rc::clone(self),
-        })
+        let column = text_of(until_nul(column));
+        match conn.blob_open(&table, &column, rowid, writable) {
+            Ok(blob) => {
+                self.set_error(SQLITE_OK, None);
+                self.live.set(self.live.get() + 1);
+                Ok(RawBlob {
+                    blob: RefCell::new(Some(blob)),
+                    conn: Rc::clone(self),
+                })
+            }
+            Err(err) => Err(self.fail(err)),
+        }
     }
 
-    /// Copies `source_name` of `self` into `dest_name` of `dest` with
-    /// `sqlite3_backup_init/step(-1)/finish`, returning the final result
-    /// code exactly like `SQLite3::backup()` computes it.
-    pub fn backup_to(&self, dest: &Connection, dest_name: &[u8], source_name: &[u8]) -> i32 {
-        let (src, dst) = (self.raw(), dest.raw());
-        if src.is_null() || dst.is_null() {
+    /// Copies database `source_name` of `self` into `dest_name` of `dest`,
+    /// returning the result code `SQLite3::backup()` reports. The engine has
+    /// no backup API, so the copy is made in SQL: within one transaction of
+    /// the destination, every table, view, index and trigger there is dropped
+    /// and those of the source are created again, with the rows of each
+    /// table.
+    pub fn backup_to(
+        self: &Rc<Self>,
+        dest: &Rc<Connection>,
+        dest_name: &[u8],
+        source_name: &[u8],
+    ) -> i32 {
+        if self.conn.borrow().is_none() || dest.conn.borrow().is_none() {
             return SQLITE_MISUSE;
         }
-        let (dn, sn) = (c_string(dest_name), c_string(source_name));
-        // SAFETY: valid handles and names; the backup handle is finished
-        // before returning.
-        unsafe {
-            let b = sys::sqlite3_backup_init(dst, dn.as_ptr(), src, sn.as_ptr());
-            if b.is_null() {
-                return sys::sqlite3_errcode(dst);
+        let main = |n: &[u8]| until_nul(n).eq_ignore_ascii_case(b"main");
+        if !main(dest_name) || !main(source_name) {
+            let bad = if main(source_name) {
+                dest_name
+            } else {
+                source_name
+            };
+            let msg = format!("unknown database {}", text_of(until_nul(bad)));
+            let rc = SQLITE_ERROR;
+            dest.set_error(rc, Some(msg.into_bytes()));
+            return rc;
+        }
+        if Rc::ptr_eq(self, dest) {
+            dest.set_error(
+                SQLITE_ERROR,
+                Some(b"source and destination must be distinct".to_vec()),
+            );
+            return SQLITE_ERROR;
+        }
+        if dest.live.get() > 0 && !dest.get_autocommit() {
+            dest.set_error(
+                SQLITE_ERROR,
+                Some(b"destination database is in use".to_vec()),
+            );
+            return SQLITE_ERROR;
+        }
+        // A source in a write transaction cannot be read consistently.
+        if self.engine().is_some_and(|c| {
+            matches!(
+                c.get_tx_state(),
+                tc::connection::TransactionState::Write { .. }
+            )
+        }) {
+            return SQLITE_BUSY;
+        }
+        match backup_copy(self, dest) {
+            Ok(()) => {
+                dest.set_error(SQLITE_OK, None);
+                SQLITE_OK
             }
-            let mut rc;
-            loop {
-                rc = sys::sqlite3_backup_step(b, -1);
-                if rc != SQLITE_OK {
-                    break;
+            Err((rc, msg)) => {
+                if !dest.get_autocommit() {
+                    let _ = dest.exec(b"ROLLBACK");
                 }
+                dest.set_error(rc, Some(msg));
+                rc
             }
-            let _ = rc;
-            sys::sqlite3_backup_finish(b)
         }
     }
 }
 
+/// The schema objects of the main database of `conn`, as (type, name,
+/// table, SQL), tables first.
+fn schema_objects(conn: &Rc<Connection>) -> Result<Vec<[Vec<u8>; 4]>, i32> {
+    let stmt = conn.prepare(
+        b"SELECT type, name, tbl_name, sql FROM sqlite_schema \
+          WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+          ORDER BY type <> 'table', rowid",
+    )?;
+    let mut out = Vec::new();
+    loop {
+        match stmt.step() {
+            SQLITE_ROW => {
+                let col = |i| stmt.column_text(i).unwrap_or_default();
+                out.push([col(0), col(1), col(2), col(3)]);
+            }
+            SQLITE_DONE => break,
+            rc => return Err(rc),
+        }
+    }
+    Ok(out)
+}
+
+/// A quoted SQL identifier.
+fn quote_ident(name: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'"'];
+    for &b in name {
+        out.push(b);
+        if b == b'"' {
+            out.push(b'"');
+        }
+    }
+    out.push(b'"');
+    out
+}
+
+/// The body of [`Connection::backup_to`]; on failure the result code and
+/// the message of the connection that failed.
+fn backup_copy(src: &Rc<Connection>, dest: &Rc<Connection>) -> Result<(), (i32, Vec<u8>)> {
+    let on_src = |rc: i32| (rc, src.errmsg());
+    let on_dest = |rc: i32| (rc, dest.errmsg());
+    let exec = |sql: &[u8]| {
+        dest.exec(sql)
+            .map_err(|(rc, m)| (rc, m.unwrap_or_default()))
+    };
+    let source = schema_objects(src).map_err(on_src)?;
+    exec(b"BEGIN")?;
+    for [kind, name, _, _] in schema_objects(dest).map_err(on_dest)? {
+        if kind == b"table" || kind == b"view" {
+            let mut sql = b"DROP ".to_vec();
+            sql.extend_from_slice(if kind == b"table" {
+                b"TABLE "
+            } else {
+                b"VIEW "
+            });
+            sql.extend(quote_ident(&name));
+            exec(&sql)?;
+        }
+    }
+    for [kind, name, _, sql] in &source {
+        if kind.as_slice() != b"table" {
+            continue;
+        }
+        exec(sql)?;
+        let mut select = b"SELECT * FROM ".to_vec();
+        select.extend(quote_ident(name));
+        let rows = src.prepare(&select).map_err(on_src)?;
+        let n = rows.column_count();
+        let mut insert = b"INSERT INTO ".to_vec();
+        insert.extend(quote_ident(name));
+        insert.extend_from_slice(b" VALUES (");
+        for i in 0..n {
+            if i > 0 {
+                insert.push(b',');
+            }
+            insert.push(b'?');
+        }
+        insert.push(b')');
+        let ins = dest.prepare(&insert).map_err(on_dest)?;
+        loop {
+            match rows.step() {
+                SQLITE_ROW => {}
+                SQLITE_DONE => break,
+                rc => return Err(on_src(rc)),
+            }
+            ins.reset();
+            for i in 0..n {
+                let idx = i64::from(i) + 1;
+                let rc = match rows.column_type(i) {
+                    SQLITE_INTEGER => ins.bind_int(idx, rows.column_int64(i)),
+                    SQLITE_FLOAT => ins.bind_double(idx, rows.column_double(i)),
+                    SQLITE_TEXT => ins.bind_text(idx, &rows.column_text(i).unwrap_or_default()),
+                    SQLITE_BLOB => ins.bind_blob(idx, &rows.column_blob(i).unwrap_or_default()),
+                    _ => ins.bind_null(idx),
+                };
+                if rc != SQLITE_OK {
+                    return Err(on_dest(rc));
+                }
+            }
+            let rc = ins.step();
+            if rc != SQLITE_DONE {
+                return Err(on_dest(rc));
+            }
+        }
+    }
+    for [kind, _, _, sql] in &source {
+        if kind.as_slice() != b"table" {
+            exec(sql)?;
+        }
+    }
+    exec(b"COMMIT")
+}
+
 impl Drop for Connection {
     fn drop(&mut self) {
-        let db = self.db.get();
-        if !db.is_null() {
-            // SAFETY: valid handle; all statements and blobs hold an `Rc` to
-            // this connection, so none is alive any more.
-            unsafe { sqlite3_close_v2(db) };
-            self.db.set(ptr::null_mut());
-        }
+        // Every statement and blob holds an `Rc` to this connection, so none
+        // is alive any more (`sqlite3_close_v2()`).
+        self.shut();
+    }
+}
+
+/// Where the statement stands (the VDBE's `eVdbeState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepState {
+    /// Prepared or reset, not stepped since.
+    Ready,
+    /// Stepped, with a row available.
+    Row,
+    /// Run to completion or failed.
+    Halted,
+}
+
+/// The offset where the next statement of `sql` starts, from the engine's
+/// consumed-bytes position: just past the terminating `;`, without the
+/// whitespace after it.
+fn tail_of(sql: &[u8], consumed: usize) -> usize {
+    let consumed = consumed.min(sql.len());
+    let mut p = consumed;
+    while p > 0 && sql[p - 1].is_ascii_whitespace() {
+        p -= 1;
+    }
+    if p > 0 && sql[p - 1] == b';' {
+        p
+    } else {
+        consumed
     }
 }
 
 /// A prepared statement. A NULL statement (SQL without any statement) is
 /// represented too; it behaves like the C API with a NULL pointer.
 pub(crate) struct RawStatement {
-    stmt: Cell<*mut sys::sqlite3_stmt>,
+    stmt: RefCell<Option<tc::Statement>>,
     conn: Rc<Connection>,
     stepping: Cell<u32>,
     finalize_pending: Cell<bool>,
+    state: Cell<StepState>,
+    /// The outcome of the last run (`p->rc`, `p->zErrMsg`), reported again
+    /// by `reset` and `finalize`.
+    result: RefCell<LastError>,
 }
 
 impl std::fmt::Debug for RawStatement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RawStatement")
-            .field("null", &self.stmt.get().is_null())
+            .field("null", &self.is_null())
             .finish_non_exhaustive()
     }
 }
 
 impl RawStatement {
-    fn raw(&self) -> *mut sys::sqlite3_stmt {
-        self.stmt.get()
+    /// Runs `f` on the engine statement, unless it is NULL or borrowed (a
+    /// callback reaching back into the statement it runs from).
+    fn with<R>(&self, f: impl FnOnce(&mut tc::Statement) -> R) -> Option<R> {
+        let mut guard = self.stmt.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    }
+
+    /// Runs `f` on the current row, if any.
+    fn with_value<R>(&self, col: i32, f: impl FnOnce(&tc::Value) -> R) -> Option<R> {
+        if self.state.get() != StepState::Row {
+            return None;
+        }
+        let col = usize::try_from(col).ok()?;
+        let guard = self.stmt.try_borrow().ok()?;
+        let row = guard.as_ref()?.row()?;
+        if col >= row.len() {
+            return None;
+        }
+        Some(f(row.get_value(col)))
     }
 
     /// Whether the statement pointer is NULL (never prepared or finalized).
     pub fn is_null(&self) -> bool {
-        self.raw().is_null()
+        self.stmt.try_borrow().is_ok_and(|s| s.is_none())
     }
 
     /// `sqlite3_step()`.
     pub fn step(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
+        if self.is_null() {
             return SQLITE_MISUSE;
+        }
+        let Ok(mut guard) = self.stmt.try_borrow_mut() else {
+            return SQLITE_MISUSE;
+        };
+        let Some(stmt) = guard.as_mut() else {
+            return SQLITE_MISUSE;
+        };
+        // A halted statement is reset before it runs again (SQLite's
+        // auto-reset).
+        if self.state.get() == StepState::Halted {
+            let _ = stmt.reset();
+            self.state.set(StepState::Ready);
         }
         let _busy = BusyGuard::new(&self.conn.busy);
         self.stepping.set(self.stepping.get() + 1);
-        // SAFETY: valid statement; re-entrant finalization is deferred via
-        // `stepping` / `finalize_pending`.
-        let rc = unsafe { sys::sqlite3_step(s) };
+        let res = step_blocking(stmt);
         self.stepping.set(self.stepping.get() - 1);
+        drop(guard);
+        let rc = match res {
+            Ok(true) => {
+                self.state.set(StepState::Row);
+                self.conn.set_error(SQLITE_ROW, None);
+                SQLITE_ROW
+            }
+            Ok(false) => {
+                self.state.set(StepState::Halted);
+                *self.result.borrow_mut() = LastError::default();
+                self.conn.set_error(SQLITE_DONE, None);
+                SQLITE_DONE
+            }
+            Err(err) => {
+                self.state.set(StepState::Halted);
+                let (code, message) = self.conn.error_state(err);
+                *self.result.borrow_mut() = LastError {
+                    code,
+                    message: message.clone(),
+                };
+                self.conn.set_error(code, message);
+                code
+            }
+        };
         if self.stepping.get() == 0 && self.finalize_pending.get() {
             self.finalize();
         }
         rc
     }
 
+    /// Ends the current run (`sqlite3VdbeReset`): the outcome of the run
+    /// becomes the connection's last error and is returned.
+    fn end_run(&self) -> i32 {
+        if self.state.get() == StepState::Ready {
+            return SQLITE_OK;
+        }
+        let last = std::mem::take(&mut *self.result.borrow_mut());
+        let rc = last.code;
+        self.conn.set_error(last.code, last.message);
+        self.state.set(StepState::Ready);
+        rc
+    }
+
     /// `sqlite3_reset()`.
     pub fn reset(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
+        if self.is_null() {
             return SQLITE_OK;
         }
         if self.stepping.get() > 0 {
             return SQLITE_MISUSE;
         }
         let _busy = BusyGuard::new(&self.conn.busy);
-        // SAFETY: valid statement not currently being stepped.
-        unsafe { sys::sqlite3_reset(s) }
+        let Some(res) = self.with(tc::Statement::reset) else {
+            return SQLITE_MISUSE;
+        };
+        let rc = self.end_run();
+        match res {
+            Err(err) if rc == SQLITE_OK => self.conn.fail(err),
+            Ok(()) | Err(_) => rc,
+        }
     }
 
     /// `sqlite3_finalize()`; the statement becomes NULL.
     pub fn finalize(&self) {
-        let s = self.raw();
-        if s.is_null() {
+        if self.is_null() {
             return;
         }
         if self.stepping.get() > 0 {
             self.finalize_pending.set(true);
             return;
         }
-        self.stmt.set(ptr::null_mut());
+        let Ok(mut guard) = self.stmt.try_borrow_mut() else {
+            self.finalize_pending.set(true);
+            return;
+        };
+        let stmt = guard.take();
+        drop(guard);
         self.finalize_pending.set(false);
-        // SAFETY: valid statement, finalized exactly once.
-        unsafe { sys::sqlite3_finalize(s) };
+        if let Some(mut stmt) = stmt {
+            let _busy = BusyGuard::new(&self.conn.busy);
+            stmt.reset_best_effort();
+            drop(stmt);
+            self.end_run();
+            self.conn.live.set(self.conn.live.get().saturating_sub(1));
+        }
     }
 
     /// `sqlite3_clear_bindings()`.
     pub fn clear_bindings(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
+        self.with(tc::Statement::clear_bindings)
+            .map_or(SQLITE_MISUSE, |()| SQLITE_OK)
+    }
+
+    /// Binds `value` to parameter `idx` (`vdbeUnbind` checks included).
+    fn bind(&self, idx: i64, value: tc::Value) -> i32 {
+        if self.is_null() {
             return SQLITE_MISUSE;
         }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_clear_bindings(s) }
+        if self.state.get() != StepState::Ready {
+            self.conn.set_error(SQLITE_MISUSE, None);
+            return SQLITE_MISUSE;
+        }
+        let count = self.bind_parameter_count();
+        #[allow(clippy::cast_possible_truncation)]
+        let idx = idx as c_int;
+        let Some(index) = usize::try_from(idx)
+            .ok()
+            .filter(|&i| i <= usize::try_from(count).unwrap_or(0))
+            .and_then(NonZero::new)
+        else {
+            self.conn.set_error(SQLITE_RANGE, None);
+            return SQLITE_RANGE;
+        };
+        match self.with(|s| s.bind_at(index, value)) {
+            Some(Ok(())) => SQLITE_OK,
+            Some(Err(err)) => self.conn.fail(err),
+            None => SQLITE_MISUSE,
+        }
     }
 
     /// `sqlite3_bind_null()`.
     pub fn bind_null(&self, idx: i64) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return SQLITE_MISUSE;
-        }
-        // SAFETY: valid statement; SQLite range-checks the index.
-        unsafe { sys::sqlite3_bind_null(s, c_index(idx)) }
+        self.bind(idx, tc::Value::Null)
     }
 
     /// `sqlite3_bind_int64()`.
     pub fn bind_int(&self, idx: i64, v: i64) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return SQLITE_MISUSE;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_bind_int64(s, c_index(idx), v) }
+        self.bind(idx, tc::Value::from_i64(v))
     }
 
     /// `sqlite3_bind_double()`.
     pub fn bind_double(&self, idx: i64, v: f64) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return SQLITE_MISUSE;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_bind_double(s, c_index(idx), v) }
+        self.bind(idx, tc::Value::Numeric(Numeric::Float(tc::Double::new(v))))
     }
 
     /// `sqlite3_bind_text(..., SQLITE_TRANSIENT)`.
     pub fn bind_text(&self, idx: i64, v: &[u8]) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return SQLITE_MISUSE;
-        }
-        // SAFETY: valid statement and buffer; SQLite copies the data.
-        unsafe {
-            sys::sqlite3_bind_text(
-                s,
-                c_index(idx),
-                v.as_ptr().cast(),
-                c_len(v.len()),
-                sys::SQLITE_TRANSIENT(),
-            )
-        }
+        self.bind(idx, tc::Value::build_text(text_of(v)))
     }
 
     /// `sqlite3_bind_blob(..., SQLITE_TRANSIENT)`.
     pub fn bind_blob(&self, idx: i64, v: &[u8]) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return SQLITE_MISUSE;
-        }
-        // SAFETY: valid statement and buffer; SQLite copies the data.
-        unsafe {
-            sys::sqlite3_bind_blob(
-                s,
-                c_index(idx),
-                v.as_ptr().cast(),
-                c_len(v.len()),
-                sys::SQLITE_TRANSIENT(),
-            )
+        if let Ok(value) = tc::Value::from_slice(v) {
+            self.bind(idx, value)
+        } else {
+            self.conn.set_error(SQLITE_NOMEM, None);
+            SQLITE_NOMEM
         }
     }
 
     /// `sqlite3_bind_parameter_count()`.
     pub fn bind_parameter_count(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_bind_parameter_count(s) }
+        self.with(|s| c_int::try_from(s.parameters_count()).unwrap_or(c_int::MAX))
+            .unwrap_or(0)
     }
 
     /// `sqlite3_bind_parameter_index()` (0 when unknown).
     pub fn bind_parameter_index(&self, name: &[u8]) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0;
-        }
-        let name = c_string(name);
-        // SAFETY: valid statement and C string.
-        unsafe { sys::sqlite3_bind_parameter_index(s, name.as_ptr()) }
+        let name = text_of(until_nul(name));
+        self.with(|s| {
+            s.parameter_index(&name)
+                .map_or(0, |i| c_int::try_from(i.get()).unwrap_or(0))
+        })
+        .unwrap_or(0)
     }
 
     /// `sqlite3_column_count()`.
     pub fn column_count(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_column_count(s) }
+        self.with(|s| c_int::try_from(s.num_columns()).unwrap_or(c_int::MAX))
+            .unwrap_or(0)
     }
 
     /// `sqlite3_data_count()`.
     pub fn data_count(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0;
+        if self.state.get() == StepState::Row {
+            self.column_count()
+        } else {
+            0
         }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_data_count(s) }
     }
 
     /// `sqlite3_column_type()` (`SQLITE_NULL` out of range).
     pub fn column_type(&self, col: i32) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return SQLITE_NULL;
-        }
-        // SAFETY: valid statement; SQLite handles out-of-range columns.
-        unsafe { sys::sqlite3_column_type(s, col) }
+        self.with_value(col, |v| match v {
+            tc::Value::Null => SQLITE_NULL,
+            tc::Value::Numeric(Numeric::Integer(_)) => SQLITE_INTEGER,
+            tc::Value::Numeric(Numeric::Float(_)) => SQLITE_FLOAT,
+            tc::Value::Text(_) => SQLITE_TEXT,
+            tc::Value::Blob(_) => SQLITE_BLOB,
+        })
+        .unwrap_or(SQLITE_NULL)
     }
 
     /// `sqlite3_column_int64()`.
     pub fn column_int64(&self, col: i32) -> i64 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_column_int64(s, col) }
+        self.with_value(col, |v| match v {
+            tc::Value::Numeric(n) => numeric_int(*n),
+            tc::Value::Text(t) => numeric_int(Numeric::from(t.as_str())),
+            tc::Value::Blob(b) => numeric_int(Numeric::from(&*String::from_utf8_lossy(b))),
+            tc::Value::Null => 0,
+        })
+        .unwrap_or(0)
     }
 
     /// `sqlite3_column_double()`.
     pub fn column_double(&self, col: i32) -> f64 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0.0;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_column_double(s, col) }
+        self.with_value(col, |v| match v {
+            tc::Value::Numeric(n) => numeric_float(*n),
+            tc::Value::Text(t) => numeric_float(Numeric::from(t.as_str())),
+            tc::Value::Blob(b) => numeric_float(Numeric::from(&*String::from_utf8_lossy(b))),
+            tc::Value::Null => 0.0,
+        })
+        .unwrap_or(0.0)
     }
 
     /// `sqlite3_column_text()` + `sqlite3_column_bytes()` (`None` for a NULL
     /// pointer).
     pub fn column_text(&self, col: i32) -> Option<Vec<u8>> {
-        let s = self.raw();
-        if s.is_null() {
-            return None;
-        }
-        // SAFETY: valid statement; text pointer is read before any other
-        // call and copied (bytes() after text() as documented).
-        unsafe {
-            let p = sys::sqlite3_column_text(s, col);
-            if p.is_null() {
-                return None;
-            }
-            let n = sys::sqlite3_column_bytes(s, col);
-            Some(bytes_at(p.cast(), n))
-        }
+        self.with_value(col, |v| match v {
+            tc::Value::Null => None,
+            tc::Value::Text(t) => Some(t.as_str().as_bytes().to_vec()),
+            tc::Value::Blob(b) => Some(b.clone()),
+            tc::Value::Numeric(_) => Some(v.to_string().into_bytes()),
+        })
+        .flatten()
     }
 
     /// `sqlite3_column_blob()` + `sqlite3_column_bytes()` (`None` for a NULL
     /// pointer, which includes zero-length BLOBs).
     pub fn column_blob(&self, col: i32) -> Option<Vec<u8>> {
-        let s = self.raw();
-        if s.is_null() {
-            return None;
-        }
-        // SAFETY: as for column_text.
-        unsafe {
-            let p = sys::sqlite3_column_blob(s, col);
-            if p.is_null() {
-                return None;
-            }
-            let n = sys::sqlite3_column_bytes(s, col);
-            Some(bytes_at(p, n))
-        }
+        self.with_value(col, |v| {
+            let bytes = match v {
+                tc::Value::Null => return None,
+                tc::Value::Text(t) => t.as_str().as_bytes().to_vec(),
+                tc::Value::Blob(b) => b.clone(),
+                tc::Value::Numeric(_) => v.to_string().into_bytes(),
+            };
+            (!bytes.is_empty()).then_some(bytes)
+        })
+        .flatten()
+    }
+
+    /// The column number `col` names, if it is in range.
+    fn column_index(&self, col: i32) -> Option<usize> {
+        let col = usize::try_from(col).ok()?;
+        (col < usize::try_from(self.column_count()).unwrap_or(0)).then_some(col)
     }
 
     /// `sqlite3_column_name()`.
     pub fn column_name(&self, col: i32) -> Option<Vec<u8>> {
-        let s = self.raw();
-        if s.is_null() {
-            return None;
-        }
-        // SAFETY: valid statement; NULL for out-of-range columns.
-        opt_bytes(unsafe { sys::sqlite3_column_name(s, col) })
+        let col = self.column_index(col)?;
+        self.with(|s| s.get_column_name(col).as_bytes().to_vec())
     }
 
     /// `sqlite3_column_decltype()`.
     pub fn column_decltype(&self, col: i32) -> Option<Vec<u8>> {
-        let s = self.raw();
-        if s.is_null() {
-            return None;
-        }
-        // SAFETY: valid statement.
-        opt_bytes(unsafe { sys::sqlite3_column_decltype(s, col) })
+        let col = self.column_index(col)?;
+        self.with(|s| s.get_column_decltype(col).map(String::into_bytes))
+            .flatten()
     }
 
     /// `sqlite3_column_table_name()`.
     pub fn column_table_name(&self, col: i32) -> Option<Vec<u8>> {
-        let s = self.raw();
-        if s.is_null() {
-            return None;
-        }
-        // SAFETY: valid statement (the system library is built with
-        // SQLITE_ENABLE_COLUMN_METADATA).
-        opt_bytes(unsafe { sys::sqlite3_column_table_name(s, col) })
+        let col = self.column_index(col)?;
+        self.with(|s| s.get_column_table_name(col).map(|t| t.as_bytes().to_vec()))
+            .flatten()
     }
 
     /// `sqlite3_sql()`.
     pub fn sql(&self) -> Vec<u8> {
-        let s = self.raw();
-        if s.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: valid statement.
-        opt_bytes(unsafe { sys::sqlite3_sql(s) }).unwrap_or_default()
+        self.with(|s| s.get_sql().as_bytes().to_vec())
+            .unwrap_or_default()
     }
 
     /// `sqlite3_expanded_sql()`.
     pub fn expanded_sql(&self) -> Vec<u8> {
-        let s = self.raw();
-        if s.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: valid statement; the result is copied and freed.
-        unsafe {
-            let p = sys::sqlite3_expanded_sql(s);
-            let out = opt_bytes(p).unwrap_or_default();
-            if !p.is_null() {
-                sys::sqlite3_free(p.cast());
-            }
-            out
-        }
+        self.with(|s| turso_sqlite::expanded_sql(s).into_bytes())
+            .unwrap_or_default()
     }
 
     /// `sqlite3_stmt_readonly()`.
     pub fn readonly(&self) -> bool {
-        let s = self.raw();
-        // SAFETY: valid statement or NULL (accepted, returns true).
-        s.is_null() || unsafe { sys::sqlite3_stmt_readonly(s) != 0 }
+        self.with(|s| s.get_program().is_readonly()).unwrap_or(true)
     }
 
     /// `sqlite3_stmt_busy()`.
     pub fn busy(&self) -> bool {
-        let s = self.raw();
-        // SAFETY: valid statement (NULL returns 0).
-        !s.is_null() && unsafe { sys::sqlite3_stmt_busy(s) != 0 }
+        !self.is_null() && self.state.get() == StepState::Row
     }
 
     /// `sqlite3_stmt_isexplain()`.
     pub fn isexplain(&self) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
-            return 0;
-        }
-        // SAFETY: valid statement.
-        unsafe { sys::sqlite3_stmt_isexplain(s) }
+        self.with(|s| match s.get_query_mode() {
+            tc::QueryMode::Normal => 0,
+            tc::QueryMode::Explain => 1,
+            tc::QueryMode::ExplainQueryPlan { .. } => 2,
+        })
+        .unwrap_or(0)
     }
 
-    /// `sqlite3_stmt_explain()`.
+    /// `sqlite3_stmt_explain()`. The engine fixes the mode of a statement
+    /// when it prepares it, so only the current mode is accepted.
     pub fn explain(&self, mode: i32) -> i32 {
-        let s = self.raw();
-        if s.is_null() {
+        if self.is_null() {
             return SQLITE_MISUSE;
         }
-        // SAFETY: valid statement; available since SQLite 3.43 (system
-        // library is 3.45).
-        unsafe { sqlite3_stmt_explain(s, mode) }
+        if mode == self.isexplain() {
+            SQLITE_OK
+        } else {
+            SQLITE_ERROR
+        }
     }
 
     /// `sqlite3_errcode(sqlite3_db_handle(stmt))`.
@@ -1140,32 +2024,44 @@ impl RawStatement {
 
 impl Drop for RawStatement {
     fn drop(&mut self) {
-        let s = self.stmt.get();
-        if !s.is_null() {
-            // SAFETY: valid statement finalized exactly once.
-            unsafe { sys::sqlite3_finalize(s) };
-            self.stmt.set(ptr::null_mut());
+        if let Some(stmt) = self.stmt.get_mut().take() {
+            if !engine_tls_alive() {
+                std::mem::forget(stmt);
+            }
+            self.conn.live.set(self.conn.live.get().saturating_sub(1));
         }
     }
 }
 
-/// `int` conversion of a parameter number as C does it (implicit
-/// truncation of a `zend_long`).
+/// `sqlite3VdbeIntValue()` of a number: a REAL is truncated toward zero,
+/// saturating (`doubleToInt64`).
 #[allow(clippy::cast_possible_truncation)]
-fn c_index(idx: i64) -> c_int {
-    idx as c_int
+fn numeric_int(n: Numeric) -> i64 {
+    match n {
+        Numeric::Integer(i) => i,
+        Numeric::Float(f) => f64::from(f) as i64,
+    }
+}
+
+/// `sqlite3VdbeRealValue()` of a number.
+#[allow(clippy::cast_precision_loss)]
+fn numeric_float(n: Numeric) -> f64 {
+    match n {
+        Numeric::Integer(i) => i as f64,
+        Numeric::Float(f) => f64::from(f),
+    }
 }
 
 /// An open BLOB handle.
 pub(crate) struct RawBlob {
-    blob: Cell<*mut sys::sqlite3_blob>,
-    _conn: Rc<Connection>,
+    blob: RefCell<Option<tc::Blob>>,
+    conn: Rc<Connection>,
 }
 
 impl std::fmt::Debug for RawBlob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RawBlob")
-            .field("open", &!self.blob.get().is_null())
+            .field("open", &self.blob.borrow().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1173,43 +2069,57 @@ impl std::fmt::Debug for RawBlob {
 impl RawBlob {
     /// `sqlite3_blob_bytes()`.
     pub fn bytes(&self) -> usize {
-        let b = self.blob.get();
-        if b.is_null() {
-            return 0;
-        }
-        // SAFETY: valid blob handle.
-        usize::try_from(unsafe { sys::sqlite3_blob_bytes(b) }).unwrap_or(0)
+        self.blob.borrow().as_ref().map_or(0, tc::Blob::bytes)
     }
 
     /// `sqlite3_blob_read(blob, buf, len, offset)`.
     pub fn read(&self, buf: &mut [u8], offset: usize) -> i32 {
-        let b = self.blob.get();
-        if b.is_null() {
+        let mut guard = self.blob.borrow_mut();
+        let Some(blob) = guard.as_mut() else {
             return SQLITE_MISUSE;
+        };
+        if offset
+            .checked_add(buf.len())
+            .is_none_or(|end| end > blob.bytes())
+        {
+            self.conn.set_error(SQLITE_ERROR, None);
+            return SQLITE_ERROR;
         }
-        // SAFETY: valid handle; `buf` is writable for its length.
-        unsafe {
-            sys::sqlite3_blob_read(b, buf.as_mut_ptr().cast(), c_len(buf.len()), c_len(offset))
+        match blob.read(offset, buf) {
+            Ok(()) => SQLITE_OK,
+            Err(err) => self.conn.fail(err),
         }
     }
 
     /// `sqlite3_blob_write(blob, buf, len, offset)`.
     pub fn write(&self, buf: &[u8], offset: usize) -> i32 {
-        let b = self.blob.get();
-        if b.is_null() {
+        let mut guard = self.blob.borrow_mut();
+        let Some(blob) = guard.as_mut() else {
             return SQLITE_MISUSE;
+        };
+        if offset
+            .checked_add(buf.len())
+            .is_none_or(|end| end > blob.bytes())
+        {
+            self.conn.set_error(SQLITE_ERROR, None);
+            return SQLITE_ERROR;
         }
-        // SAFETY: valid handle; `buf` is readable for its length.
-        unsafe { sys::sqlite3_blob_write(b, buf.as_ptr().cast(), c_len(buf.len()), c_len(offset)) }
+        match blob.write(offset, buf) {
+            Ok(()) => SQLITE_OK,
+            Err(err) => self.conn.fail(err),
+        }
     }
 
     /// `sqlite3_blob_close()`.
     pub fn close(&self) {
-        let b = self.blob.get();
-        if !b.is_null() {
-            self.blob.set(ptr::null_mut());
-            // SAFETY: valid handle closed exactly once.
-            unsafe { sys::sqlite3_blob_close(b) };
+        let blob = self.blob.borrow_mut().take();
+        if let Some(blob) = blob {
+            if engine_tls_alive() {
+                let _ = blob.close();
+            } else {
+                std::mem::forget(blob);
+            }
+            self.conn.live.set(self.conn.live.get().saturating_sub(1));
         }
     }
 }
@@ -1220,210 +2130,120 @@ impl Drop for RawBlob {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Callback trampolines
-// ---------------------------------------------------------------------------
-
-/// Reads the arguments of a user-defined function call.
+/// Calls a registered [`CollationFunction`].
 ///
 /// # Safety
-/// `argv` must point to `argc` valid `sqlite3_value*` (as passed by `SQLite`).
-unsafe fn read_args(argc: c_int, argv: *mut *mut sys::sqlite3_value) -> Vec<ArgValue> {
-    let n = usize::try_from(argc).unwrap_or(0);
-    let mut out = Vec::with_capacity(n);
-    if argv.is_null() {
-        return out;
-    }
-    for i in 0..n {
-        // SAFETY: guaranteed by the caller.
-        let v = unsafe { *argv.add(i) };
-        // SAFETY: `v` is a valid protected value for the call's duration.
-        let arg = unsafe {
-            match sys::sqlite3_value_type(v) {
-                SQLITE_INTEGER => ArgValue::Int(sys::sqlite3_value_int64(v)),
-                SQLITE_FLOAT => ArgValue::Float(sys::sqlite3_value_double(v)),
-                SQLITE_NULL => ArgValue::Null,
-                _ => {
-                    let p = sys::sqlite3_value_text(v);
-                    let len = sys::sqlite3_value_bytes(v);
-                    ArgValue::Text(bytes_at(p.cast(), len))
-                }
-            }
-        };
-        out.push(arg);
-    }
-    out
-}
-
-/// Applies a function result.
-///
-/// # Safety
-/// `ctx` must be the context passed by `SQLite` to the running callback.
-unsafe fn set_result(ctx: *mut sys::sqlite3_context, r: FnResult) {
-    // SAFETY: guaranteed by the caller; buffers are copied (TRANSIENT).
-    unsafe {
-        match r {
-            FnResult::Int(i) => sys::sqlite3_result_int64(ctx, i),
-            FnResult::Float(f) => sys::sqlite3_result_double(ctx, f),
-            FnResult::Null => sys::sqlite3_result_null(ctx),
-            FnResult::Text(t) => {
-                sys::sqlite3_result_text(
-                    ctx,
-                    t.as_ptr().cast(),
-                    c_len(t.len()),
-                    sys::SQLITE_TRANSIENT(),
-                );
-            }
-            FnResult::Error(msg, len) => {
-                let len = len.min(c_len(msg.len()));
-                sys::sqlite3_result_error(ctx, msg.as_ptr().cast(), len);
-            }
-            FnResult::Unset => {}
-        }
-    }
-}
-
-unsafe extern "C" fn scalar_trampoline(
-    ctx: *mut sys::sqlite3_context,
-    argc: c_int,
-    argv: *mut *mut sys::sqlite3_value,
-) {
-    // SAFETY: user data is the `UserFunction` registered in
-    // `create_function`, alive until `destroy_function`.
-    let func = unsafe { &*sys::sqlite3_user_data(ctx).cast::<UserFunction>() };
-    // SAFETY: argv/argc come from SQLite.
-    let args = unsafe { read_args(argc, argv) };
-    let r = catch_unwind(AssertUnwindSafe(|| match func {
-        UserFunction::Scalar(f) => f.call(args),
-        UserFunction::Aggregate(_) => FnResult::Unset,
-    }))
-    .unwrap_or_else(|_| FnResult::Error(b"failed to invoke callback".to_vec(), 0));
-    // SAFETY: ctx from SQLite.
-    unsafe { set_result(ctx, r) };
-}
-
-/// Fetches (allocating on first use) the aggregate state of the group.
-///
-/// # Safety
-/// `ctx` must be the context of a running aggregate callback.
-unsafe fn agg_state<'a>(ctx: *mut sys::sqlite3_context) -> Option<&'a mut AggregateState> {
-    // SAFETY: SQLite returns zeroed per-group memory of the requested size
-    // (or NULL on OOM) that lives until xFinal returns; we store one
-    // pointer to a leaked Box in it.
-    unsafe {
-        let slot =
-            sys::sqlite3_aggregate_context(ctx, c_len(std::mem::size_of::<*mut AggregateState>()))
-                .cast::<*mut AggregateState>();
-        if slot.is_null() {
-            return None;
-        }
-        if (*slot).is_null() {
-            *slot = Box::into_raw(Box::default());
-        }
-        Some(&mut **slot)
-    }
-}
-
-unsafe extern "C" fn step_trampoline(
-    ctx: *mut sys::sqlite3_context,
-    argc: c_int,
-    argv: *mut *mut sys::sqlite3_value,
-) {
-    // SAFETY: see scalar_trampoline.
-    let func = unsafe { &*sys::sqlite3_user_data(ctx).cast::<UserFunction>() };
-    // SAFETY: argv/argc come from SQLite.
-    let args = unsafe { read_args(argc, argv) };
-    // SAFETY: ctx is an aggregate context.
-    let Some(state) = (unsafe { agg_state(ctx) }) else {
-        return;
-    };
-    let r = catch_unwind(AssertUnwindSafe(|| match func {
-        UserFunction::Aggregate(f) => f.step(state, args),
-        UserFunction::Scalar(_) => FnResult::Unset,
-    }))
-    .unwrap_or(FnResult::Unset);
-    // SAFETY: ctx from SQLite.
-    unsafe { set_result(ctx, r) };
-}
-
-unsafe extern "C" fn final_trampoline(ctx: *mut sys::sqlite3_context) {
-    // SAFETY: see scalar_trampoline.
-    let func = unsafe { &*sys::sqlite3_user_data(ctx).cast::<UserFunction>() };
-    // SAFETY: ctx is an aggregate context; the slot is read and cleared so
-    // the Box is reclaimed exactly once.
-    let boxed = unsafe {
-        let slot =
-            sys::sqlite3_aggregate_context(ctx, c_len(std::mem::size_of::<*mut AggregateState>()))
-                .cast::<*mut AggregateState>();
-        if slot.is_null() {
-            None
-        } else {
-            let p = *slot;
-            *slot = ptr::null_mut();
-            if p.is_null() {
-                Some(Box::<AggregateState>::default())
-            } else {
-                Some(Box::from_raw(p))
-            }
-        }
-    };
-    let Some(mut state) = boxed else {
-        return;
-    };
-    let r = catch_unwind(AssertUnwindSafe(|| match func {
-        UserFunction::Aggregate(f) => f.finalize(&mut state),
-        UserFunction::Scalar(_) => FnResult::Unset,
-    }))
-    .unwrap_or(FnResult::Unset);
-    drop(state);
-    // SAFETY: ctx from SQLite.
-    unsafe { set_result(ctx, r) };
-}
-
-unsafe extern "C" fn destroy_function(data: *mut c_void) {
-    if !data.is_null() {
-        // SAFETY: `data` is the Box leaked in `create_function`; SQLite
-        // calls this exactly once.
-        drop(unsafe { Box::from_raw(data.cast::<UserFunction>()) });
-    }
-}
-
+/// `context` must be the pointer `create_collation` registered, not yet
+/// released, and each pointer must be valid for its length.
 unsafe extern "C" fn collation_trampoline(
-    data: *mut c_void,
-    a_len: c_int,
-    a: *const c_void,
-    b_len: c_int,
-    b: *const c_void,
-) -> c_int {
-    // SAFETY: `data` is the Box registered in `create_collation`.
-    let func = unsafe { &*data.cast::<Box<dyn CollationFunction>>() };
-    let (a, b) = (bytes_at(a, a_len), bytes_at(b, b_len));
-    catch_unwind(AssertUnwindSafe(|| func.compare(&a, &b))).unwrap_or(0)
+    context: usize,
+    left_ptr: *const u8,
+    left_len: usize,
+    right_ptr: *const u8,
+    right_len: usize,
+) -> i32 {
+    // SAFETY: `context` is the Box registered in `create_collation`, alive
+    // until `destroy_collation`.
+    let func = unsafe { &*(context as *const Box<dyn CollationFunction>) };
+    let bytes = |p: *const u8, len: usize| {
+        if p.is_null() || len == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the engine passes the bytes of a live text value.
+            unsafe { std::slice::from_raw_parts(p, len) }
+        }
+    };
+    let (a, b) = (bytes(left_ptr, left_len), bytes(right_ptr, right_len));
+    catch_unwind(AssertUnwindSafe(|| func.compare(a, b))).unwrap_or(0)
 }
 
-unsafe extern "C" fn destroy_collation(data: *mut c_void) {
-    if !data.is_null() {
+/// Releases a registered [`CollationFunction`].
+///
+/// # Safety
+/// `context` must be the pointer `create_collation` registered; the engine
+/// calls this once.
+unsafe extern "C" fn destroy_collation(context: usize) {
+    if context != 0 {
         // SAFETY: the Box leaked in `create_collation`, released once.
-        drop(unsafe { Box::from_raw(data.cast::<Box<dyn CollationFunction>>()) });
+        drop(unsafe { Box::from_raw(context as *mut Box<dyn CollationFunction>) });
     }
 }
 
-unsafe extern "C" fn authorizer_trampoline(
-    data: *mut c_void,
-    action: c_int,
-    a1: *const c_char,
-    a2: *const c_char,
-    a3: *const c_char,
-    a4: *const c_char,
-) -> c_int {
-    // SAFETY: `data` points to the Box owned by the Connection.
-    let func = unsafe { &*data.cast::<Box<dyn AuthorizerFunction>>() };
-    let (a1, a2, a3, a4) = (opt_bytes(a1), opt_bytes(a2), opt_bytes(a3), opt_bytes(a4));
-    catch_unwind(AssertUnwindSafe(|| {
-        func.authorize(
-            action,
-            [a1.as_deref(), a2.as_deref(), a3.as_deref(), a4.as_deref()],
-        )
-    }))
-    .unwrap_or(SQLITE_DENY)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open() -> Rc<Connection> {
+        Connection::open(b":memory:", 0x2 | SQLITE_OPEN_CREATE).expect("open")
+    }
+
+    #[test]
+    fn errstr_is_sqlite_s() {
+        assert_eq!(errstr(SQLITE_OK), b"not an error");
+        assert_eq!(errstr(SQLITE_ERROR), b"SQL logic error");
+        assert_eq!(errstr(2), b"unknown error");
+        assert_eq!(errstr(SQLITE_CANTOPEN), b"unable to open database file");
+        assert_eq!(errstr(SQLITE_NOLFS), b"unknown error");
+        assert_eq!(errstr(SQLITE_RANGE), b"column index out of range");
+        assert_eq!(errstr(28), b"warning message");
+        assert_eq!(errstr(29), b"unknown error");
+        assert_eq!(errstr(SQLITE_ROW), b"another row available");
+        assert_eq!(errstr(SQLITE_DONE), b"no more rows available");
+        assert_eq!(errstr(SQLITE_ABORT_ROLLBACK), b"abort due to ROLLBACK");
+        assert_eq!(errstr(SQLITE_CONSTRAINT | (8 << 8)), b"constraint failed");
+        assert_eq!(errstr(-1), b"unknown error"); // -1 & 0xff is past the table
+    }
+
+    #[test]
+    fn escape_q_doubles_quotes_and_stops_at_nul() {
+        assert_eq!(escape_q(b"it's").as_deref(), Some(&b"it''s"[..]));
+        assert_eq!(escape_q(b"a\0'b").as_deref(), Some(&b"a"[..]));
+        assert_eq!(escape_q(b"").as_deref(), Some(&b""[..]));
+    }
+
+    #[test]
+    fn statements_run_and_report_sqlite_codes() {
+        let db = open();
+        assert_eq!(
+            db.exec(b"CREATE TABLE t(a INTEGER, b TEXT); INSERT INTO t VALUES (1, 'x')"),
+            Ok(())
+        );
+        let s = db.prepare(b"SELECT a, b FROM t").expect("prepare");
+        assert_eq!(s.column_count(), 2);
+        assert_eq!(s.column_name(1).as_deref(), Some(&b"b"[..]));
+        assert_eq!(s.step(), SQLITE_ROW);
+        assert_eq!(s.column_type(0), SQLITE_INTEGER);
+        assert_eq!(s.column_int64(0), 1);
+        assert_eq!(s.column_text(1).as_deref(), Some(&b"x"[..]));
+        assert_eq!(s.step(), SQLITE_DONE);
+        assert_eq!(db.errcode(), SQLITE_DONE);
+        assert!(db.prepare(b"  -- nothing").expect("empty").is_null());
+        let err = db.prepare(b"SELECT * FROM missing").expect_err("no table");
+        assert_eq!(err, SQLITE_ERROR);
+        assert_eq!(db.errmsg(), b"no such table: missing");
+    }
+
+    #[test]
+    fn bind_checks_range_and_busy() {
+        let db = open();
+        let s = db.prepare(b"SELECT ?1 + 1").expect("prepare");
+        assert_eq!(s.bind_parameter_count(), 1);
+        assert_eq!(s.bind_int(2, 5), SQLITE_RANGE);
+        assert_eq!(s.bind_int(1, 41), SQLITE_OK);
+        assert_eq!(s.step(), SQLITE_ROW);
+        assert_eq!(s.column_int64(0), 42);
+        assert_eq!(s.bind_int(1, 1), SQLITE_MISUSE);
+        assert_eq!(s.reset(), SQLITE_OK);
+        assert_eq!(s.bind_int(1, 1), SQLITE_OK);
+    }
+
+    #[test]
+    fn close_is_refused_while_statements_live() {
+        let db = open();
+        let s = db.prepare(b"SELECT 1").expect("prepare");
+        assert_eq!(db.close(), SQLITE_BUSY);
+        s.finalize();
+        assert_eq!(db.close(), SQLITE_OK);
+        assert_eq!(db.errcode(), SQLITE_NOMEM);
+    }
 }

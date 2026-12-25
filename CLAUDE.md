@@ -87,7 +87,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-iconv`    — glibc iconv binding with ext/iconv semantics
 - `crates/php-posix`    — ext/posix over libc
 - `crates/php-openssl`  — OpenSSL binding with ext/openssl semantics
-- `crates/php-sqlite`   — libsqlite3 binding behind ext/sqlite3 and ext/pdo_sqlite
+- `crates/php-sqlite`   — ext/sqlite3 and ext/pdo_sqlite over Turso (`turso_core`), an in-process SQLite reimplementation in Rust
 - `crates/php-libxml`   — libxml2 FFI base + ext/xml (expat-style) + ext/xmlwriter; dom/simplexml/xmlreader/xsl build on it
 - `crates/php-intl`     — ICU binding with ext/intl semantics; normalization, IDNA, grapheme breaks, IntlChar and the error names are in safe Rust (ref: ext/intl)
 - `crates/php-exif`     — EXIF/JPEG/TIFF metadata parser with ext/exif semantics (ref: ext/exif)
