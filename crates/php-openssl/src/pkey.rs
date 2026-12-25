@@ -12,7 +12,6 @@ use crate::constants::{
     OPENSSL_KEYTYPE_ED448, OPENSSL_KEYTYPE_RSA, OPENSSL_KEYTYPE_X25519, OPENSSL_KEYTYPE_X448,
 };
 use crate::error::{PhpResult, Throw};
-use crate::ffi;
 use crate::pk::bn::{self as pbn, Bn};
 use crate::pk::ec::{self as pec, EcKey, Group, Point};
 use crate::pk::ecx::{EcxKey, EcxKind};
@@ -252,7 +251,7 @@ impl OpenSsl {
         let group: Rc<Group>;
         let explicit;
         if let Some(curve) = nonempty_str(data, "curve_name") {
-            nid = ffi::sn2nid(curve);
+            nid = crate::obj::sn2nid_bytes(curve);
             if nid == 0 {
                 self.warn(format!(
                     "Unknown elliptic curve (short) name {}",

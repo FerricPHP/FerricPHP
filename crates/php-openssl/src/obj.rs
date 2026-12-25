@@ -7,7 +7,8 @@
 //! libcrypto's built-in object table: `OBJ_nid2sn`, `OBJ_nid2ln`,
 //! `OBJ_sn2nid`, `OBJ_ln2nid`, `OBJ_obj2nid` and the dotted form of
 //! `OBJ_obj2txt`. Generated from `obj_dat.h`; the three index arrays keep C's
-//! orders (`sn_cmp`, `ln_cmp`, `obj_cmp`) for binary search.
+//! orders (`sn_cmp`, `ln_cmp`, `obj_cmp`) for binary search. The objects
+//! `OBJ_create` adds (`obj_dat.c`'s `added` table) are found too.
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -5925,8 +5926,56 @@ static OBJ: &[u16] = &[
     1056, 1057, 1159, 1160, 1161, 1162, 1163, 1164, 1165, 1166, 1167, 1168, 1169,
 ];
 
-fn entry(nid: i32) -> Option<&'static (Option<&'static str>, Option<&'static str>, &'static [u8])> {
-    OBJS.get(usize::try_from(nid).ok()?)
+type Obj = (Option<&'static str>, Option<&'static str>, &'static [u8]);
+
+/// The objects `OBJ_create` added, by NID (`obj_dat.c`'s `added` table),
+/// and the first NID not looked at yet. They live as long as the process,
+/// as libcrypto's do.
+static ADDED: std::sync::RwLock<(i32, Vec<(i32, Obj)>)> = std::sync::RwLock::new((0, Vec::new()));
+
+fn added_find(f: impl Fn(&(i32, Obj)) -> bool) -> Option<(i32, Obj)> {
+    let t = ADDED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    t.1.iter().find(|o| f(o)).copied()
+}
+
+/// `NUM_NID`: the NID `OBJ_new_nid` gives the first added object.
+pub fn num_nid() -> i32 {
+    i32::try_from(OBJS.len()).unwrap_or(i32::MAX)
+}
+
+/// The NIDs of `[from, to)` not taken yet, for [`add_object`]: the range
+/// still to be looked at after the last call.
+pub fn added_range(to: i32) -> std::ops::Range<i32> {
+    let mut t = ADDED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let from = t.0.max(num_nid());
+    t.0 = to.max(from);
+    from..to
+}
+
+/// `OBJ_add_object` of an object libcrypto added as `nid`.
+pub fn add_object(nid: i32, sn: Option<String>, ln: Option<String>, der: Vec<u8>) {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let obj = (
+        sn.map(leak),
+        ln.map(leak),
+        &*Box::leak(der.into_boxed_slice()),
+    );
+    ADDED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .1
+        .push((nid, obj));
+}
+
+fn entry(nid: i32) -> Option<Obj> {
+    match OBJS.get(usize::try_from(nid).ok()?) {
+        Some(e) => Some(*e),
+        None => added_find(|o| o.0 == nid).map(|o| o.1),
+    }
 }
 
 /// `OBJ_nid2sn`.
@@ -5942,7 +5991,11 @@ pub fn nid2ln(nid: i32) -> Option<&'static str> {
 /// The OID contents of `nid` (`OBJ_nid2obj`), empty for `NID_undef`.
 pub fn nid2der(nid: i32) -> Option<&'static [u8]> {
     let e = entry(nid)?;
-    e.0.map(|_| e.2)
+    if usize::try_from(nid).is_ok_and(|n| n < OBJS.len()) {
+        e.0.map(|_| e.2)
+    } else {
+        Some(e.2)
+    }
 }
 
 /// `OBJ_bsearch_ex_` with no flags: the probe order decides which of two
@@ -5961,14 +6014,39 @@ fn search(index: &[u16], cmp: impl Fn(&(Option<&str>, Option<&str>, &[u8])) -> O
     0
 }
 
-/// `OBJ_sn2nid`: 0 (`NID_undef`) when unknown.
+/// `OBJ_sn2nid`: 0 (`NID_undef`) when unknown. C reads the name up to
+/// its first NUL. An added object never shares a built-in one's name or
+/// OID (`OBJ_create` refuses it), so which table is searched first makes
+/// no difference.
 pub fn sn2nid(sn: &str) -> i32 {
-    search(SN, |e| e.0.unwrap_or("").as_bytes().cmp(sn.as_bytes()))
+    sn2nid_bytes(sn.as_bytes())
+}
+
+/// [`sn2nid`] of a name that may not be UTF-8.
+pub fn sn2nid_bytes(sn: &[u8]) -> i32 {
+    let sn = until_nul(sn);
+    match search(SN, |e| e.0.unwrap_or("").as_bytes().cmp(sn)) {
+        0 => added_find(|o| o.1 .0.is_some_and(|s| s.as_bytes() == sn)).map_or(0, |o| o.0),
+        n => n,
+    }
 }
 
 /// `OBJ_ln2nid`.
 pub fn ln2nid(ln: &str) -> i32 {
-    search(LN, |e| e.1.unwrap_or("").as_bytes().cmp(ln.as_bytes()))
+    ln2nid_bytes(ln.as_bytes())
+}
+
+/// [`ln2nid`] of a name that may not be UTF-8.
+pub fn ln2nid_bytes(ln: &[u8]) -> i32 {
+    let ln = until_nul(ln);
+    match search(LN, |e| e.1.unwrap_or("").as_bytes().cmp(ln)) {
+        0 => added_find(|o| o.1 .1.is_some_and(|s| s.as_bytes() == ln)).map_or(0, |o| o.0),
+        n => n,
+    }
+}
+
+fn until_nul(s: &[u8]) -> &[u8] {
+    s.iter().position(|&b| b == 0).map_or(s, |i| &s[..i])
 }
 
 /// `OBJ_obj2nid` over OID contents.
@@ -5976,9 +6054,12 @@ pub fn obj2nid(der: &[u8]) -> i32 {
     if der.is_empty() {
         return 0;
     }
-    search(OBJ, |e| {
+    match search(OBJ, |e| {
         e.2.len().cmp(&der.len()).then_with(|| e.2.cmp(der))
-    })
+    }) {
+        0 => added_find(|o| !o.1 .2.is_empty() && o.1 .2 == der).map_or(0, |o| o.0),
+        n => n,
+    }
 }
 
 /// The dotted-decimal form of OID contents (`OBJ_obj2txt` with
@@ -6073,6 +6154,32 @@ pub fn txt2nid(text: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn created_objects_are_found_as_libcrypto_finds_them() {
+        crate::ffi::init();
+        let nid = crate::ffi::obj_create(b"1.3.6.1.4.1.99999.78", b"rustObjCreateTest");
+        assert!(nid >= num_nid(), "{nid}");
+        let der = dotted_to_der("1.3.6.1.4.1.99999.78").unwrap();
+        assert_eq!(obj2nid(&der), nid);
+        assert_eq!(sn2nid("rustObjCreateTest"), nid);
+        assert_eq!(ln2nid("rustObjCreateTest"), nid);
+        assert_eq!(sn2nid_bytes(b"rustObjCreateTest\0x"), nid);
+        assert_eq!(txt2nid("rustObjCreateTest"), nid);
+        assert_eq!(txt2nid("1.3.6.1.4.1.99999.78"), nid);
+        assert_eq!(nid2sn(nid), Some("rustObjCreateTest"));
+        assert_eq!(nid2ln(nid), Some("rustObjCreateTest"));
+        assert_eq!(nid2der(nid), Some(&der[..]));
+        assert_eq!(crate::ffi::sn2nid(b"rustObjCreateTest"), nid);
+        // A second create of the name fails in libcrypto and adds nothing.
+        assert_eq!(
+            crate::ffi::obj_create(b"1.3.6.1.4.1.99999.79", b"rustObjCreateTest"),
+            0
+        );
+        crate::ffi::err_clear();
+        assert_eq!(obj2nid(&dotted_to_der("1.3.6.1.4.1.99999.79").unwrap()), 0);
+        assert_eq!(nid2sn(nid + 1000), None);
+    }
 
     /// Every built-in object resolves both ways as libcrypto's table does.
     #[test]

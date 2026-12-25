@@ -57,34 +57,19 @@ const X509_R_NAME_TOO_LONG: u32 = 134;
 const NAME_ONELINE_MAX: usize = 1024 * 1024;
 
 /// `OBJ_obj2nid`: the built-in table, then the objects `openssl.cnf`'s
-/// `oid_section` added, which libcrypto's table still holds.
+/// `oid_section` added.
 pub fn obj2nid(der: &[u8]) -> i32 {
-    match crate::obj::obj2nid(der) {
-        0 => crate::obj::dotted(der).map_or(0, |d| crate::ffi::txt2nid(d.as_bytes())),
-        n => n,
-    }
-}
-
-fn added(nid: i32) -> bool {
-    usize::try_from(nid).is_ok_and(|n| n >= crate::obj::OBJS.len())
+    crate::obj::obj2nid(der)
 }
 
 /// `OBJ_nid2sn`, added objects included.
 pub fn nid2sn(nid: i32) -> Option<String> {
-    if added(nid) {
-        crate::ffi::nid2sn(nid)
-    } else {
-        crate::obj::nid2sn(nid).map(str::to_owned)
-    }
+    crate::obj::nid2sn(nid).map(str::to_owned)
 }
 
 /// `OBJ_nid2ln`, added objects included.
 pub fn nid2ln(nid: i32) -> Option<String> {
-    if added(nid) {
-        crate::ffi::nid2ln(nid)
-    } else {
-        crate::obj::nid2ln(nid).map(str::to_owned)
-    }
+    crate::obj::nid2ln(nid).map(str::to_owned)
 }
 
 /// `OBJ_obj2txt(buf, size, obj, no_name)`, truncated as a `size`-byte

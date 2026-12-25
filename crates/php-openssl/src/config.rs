@@ -277,7 +277,7 @@ impl OpenSsl {
 
         let mut curve_name = 0;
         if let Some(c) = &a.curve_name {
-            curve_name = ffi::sn2nid(c);
+            curve_name = crate::obj::sn2nid_bytes(c);
             if curve_name == 0 {
                 self.warn(format!("Unknown elliptic curve (short) name {}", lossy(c)));
                 return Ok(None);
@@ -357,8 +357,8 @@ impl OpenSsl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for v in values {
-            if ffi::sn2nid(&v.name) == 0
-                && ffi::ln2nid(&v.name) == 0
+            if crate::obj::sn2nid_bytes(&v.name) == 0
+                && crate::obj::ln2nid_bytes(&v.name) == 0
                 && ffi::obj_create(&v.value, &v.name) == 0
             {
                 self.store_errors();
@@ -426,6 +426,13 @@ impl OpenSsl {
             OPENSSL_KEYTYPE_DH => ffc::dh_paramgen(bits)
                 .and_then(|p| ffc::dh_keygen(&p, None))
                 .map(|k| Key::Dh { key: k, dhx: false }),
+            // EVP_PKEY_CTX_set_ec_paramgen_curve_nid names the group by its
+            // NID's short name, which the provider's ossl_ec_curve_name2nid
+            // refuses unless it is a curve's (one oid_section added, say).
+            OPENSSL_KEYTYPE_EC if ec::curve_sn(req.curve_name).is_none() => {
+                crate::pk::err::raise(crate::pk::err::lib::EC, ec::reason::INVALID_CURVE);
+                None
+            }
             OPENSSL_KEYTYPE_EC => ec::Group::by_nid(req.curve_name)
                 .and_then(ec::EcKey::generate)
                 .map(|k| Key::Ec {

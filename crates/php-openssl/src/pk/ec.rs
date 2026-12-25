@@ -31,6 +31,7 @@ pub mod reason {
     pub const POINT_IS_NOT_ON_CURVE: u32 = 107;
     pub const INVALID_POINT: u32 = 155;
     pub const UNKNOWN_GROUP: u32 = 129;
+    pub const INVALID_CURVE: u32 = 141;
     pub const MISSING_PRIVATE_KEY: u32 = 125;
     pub const INVALID_PRIVATE_KEY: u32 = 123;
     pub const BAD_SIGNATURE: u32 = 156;

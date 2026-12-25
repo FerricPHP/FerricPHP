@@ -211,7 +211,9 @@ extern "C" {
     fn OBJ_obj2txt(buf: *mut c_char, len: c_int, a: *const ASN1_OBJECT, no_name: c_int) -> c_int;
     fn OBJ_create(oid: *const c_char, sn: *const c_char, ln: *const c_char) -> c_int;
     fn OBJ_create_objects(b: *mut BIO) -> c_int;
-    fn ASN1_OBJECT_free(o: *mut ASN1_OBJECT);
+    fn OBJ_new_nid(num: c_int) -> c_int;
+    fn OBJ_length(o: *const ASN1_OBJECT) -> usize;
+    fn OBJ_get0_data(o: *const ASN1_OBJECT) -> *const u8;
 
     // ciphers
     fn EVP_CIPHER_fetch(
@@ -488,6 +490,8 @@ pub fn init() {
         unsafe {
             OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, ptr::null());
         }
+        // The configuration may add objects (its oid_section module).
+        sync_added_objects();
     });
 }
 
@@ -1245,26 +1249,47 @@ pub fn obj_create(oid: &[u8], name: &[u8]) -> i32 {
     let o = to_cstring(oid);
     let n = to_cstring(name);
     // SAFETY: valid C strings.
-    unsafe { OBJ_create(o.as_ptr(), n.as_ptr(), n.as_ptr()) }
+    let nid = unsafe { OBJ_create(o.as_ptr(), n.as_ptr(), n.as_ptr()) };
+    sync_added_objects();
+    nid
 }
 
 /// `OBJ_create_objects(bio)`.
 pub fn obj_create_objects(bio: &Bio<'_>) -> i32 {
     // SAFETY: valid BIO.
-    unsafe { OBJ_create_objects(bio.as_ptr()) }
+    let n = unsafe { OBJ_create_objects(bio.as_ptr()) };
+    sync_added_objects();
+    n
 }
 
-/// Dotted OID of a NID (`OBJ_obj2txt(OBJ_nid2obj(nid), 1)`).
-pub fn nid2oid(nid: i32) -> Option<String> {
-    // SAFETY: OBJ_nid2obj returns a (possibly static) object we free.
-    unsafe {
-        let obj = OBJ_nid2obj(nid);
+/// Copies the objects libcrypto added since the last call into the Rust
+/// table ([`crate::obj::add_object`]), with the NIDs `OBJ_new_nid` gave
+/// them, so that the Rust lookups find them.
+pub fn sync_added_objects() {
+    // SAFETY: OBJ_new_nid(0) only reads the counter.
+    let next = unsafe { OBJ_new_nid(0) };
+    for nid in crate::obj::added_range(next) {
+        // A NID whose object was not added (an allocation failure) raises
+        // OBJ_R_UNKNOWN_NID here, which is not the caller's.
+        err_set_mark();
+        // SAFETY: the object, if any, is libcrypto's table entry, which
+        // lives as long as the process; it is only read, never freed.
+        let obj = unsafe { OBJ_nid2obj(nid) };
+        err_pop_to_mark();
         if obj.is_null() {
-            return None;
+            continue;
         }
-        let s = obj2txt(obj, true);
-        ASN1_OBJECT_free(obj);
-        Some(s)
+        // SAFETY: as above; OBJ_get0_data points at OBJ_length bytes.
+        let der = unsafe {
+            let p = OBJ_get0_data(obj);
+            let n = OBJ_length(obj);
+            if p.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(p, n).to_vec()
+            }
+        };
+        crate::obj::add_object(nid, nid2sn(nid), nid2ln(nid), der);
     }
 }
 
