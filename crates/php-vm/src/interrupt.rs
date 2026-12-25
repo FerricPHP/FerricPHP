@@ -761,8 +761,13 @@ impl Vm {
     pub(crate) fn check_interrupt(&mut self) -> VmResult<()> {
         #[cfg(not(feature = "zts"))]
         let pending = INTERRUPT.load(Ordering::Relaxed);
+        // (Under ZTS every store of the request raises this thread's `DUE`
+        // as well, and `resync_safe_point` keeps it up while the request
+        // stands: the flag the executor polls is tested first, one load off
+        // the thread pointer, where the signals' thread-local is a call.)
         #[cfg(feature = "zts")]
-        let pending = THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Relaxed));
+        let pending =
+            safe_point_due() && THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Relaxed));
         if php_runtime::hint::unexpected(pending) {
             self.handle_interrupt()?;
         }

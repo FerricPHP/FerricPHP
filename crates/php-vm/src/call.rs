@@ -1487,7 +1487,8 @@ impl Vm {
     /// # Safety
     /// `slots` are the call frame's `n` argument slots; the frame is
     /// `self.current_execute_data`.
-    #[inline(never)]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one caller, `zend_do_fcall_method`: a frame and a result copy less
     pub(crate) unsafe fn zend_mcall_direct(
         &mut self,
         b: &Rc<Builtin>,
