@@ -11875,6 +11875,22 @@ unsafe fn prop_cache_fill_at(
         let cls = crate::object::class_of(o);
         let cls_word = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
         let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
+        // What a site found before for the class and the name
+        // ([`remember_prop`]): one cache line, where the class, its table
+        // and the property's description are five.
+        if let Some(e) = vm.prop_memo.get(cls, name) {
+            use crate::lookup_memo::{ANY_SCOPE, WRITE};
+            if (!write || e.has(WRITE))
+                && (e.has(ANY_SCOPE) || frame_scope_ptr(vm, ex) == Some(e.scope()))
+            {
+                #[allow(clippy::cast_possible_truncation)] // its two halves
+                let (slot, accept) = (e.answer() as u32 as usize, (e.answer() >> 32) as u32);
+                *pair = cls_word;
+                *pair.add(1) = slot;
+                *pair.add(2) = accept as usize;
+                return Some((slot, accept));
+            }
+        }
         let scope = frame_scope_ptr(vm, ex);
         let own = scope == Some(std::rc::Rc::as_ptr(cls));
         // The usual property: the class's own entry settles it, being
@@ -11900,6 +11916,7 @@ unsafe fn prop_cache_fill_at(
                     *pair = cls_word;
                     *pair.add(1) = info.slot as usize;
                     *pair.add(2) = accept as usize;
+                    remember_prop(vm, cls, name, info, accept, scope);
                     return Some((info.slot as usize, accept));
                 }
             }
@@ -11943,6 +11960,7 @@ unsafe fn prop_cache_fill_at(
                 let accept = info.ty.as_ref().map_or(u32::MAX, |t| t.mask);
                 *pair.add(2) = accept as usize;
                 prop_poly_put(pair, cls_word, info.slot as usize, accept);
+                remember_prop(vm, cls, name, info, accept, scope);
                 Some((info.slot as usize, accept))
             }
             crate::props::PropLookupRef::Inaccessible(_) => None,
@@ -11989,6 +12007,46 @@ unsafe fn prop_cache_fill_at(
             }
         }
     }
+}
+
+/// Remembers in the VM's memo ([`crate::lookup_memo`]) the slot
+/// [`prop_cache_fill_at`] found for `name` on objects of class `cls`:
+/// declared property `info` (not static, virtual or hooked), which the code
+/// of `scope` may read. It holds for every scope when the property is
+/// public and no ancestor has private ones, else for `scope`, if that is
+/// the class or an ancestor (so that the class keeps it, and its address).
+/// Not for a class with native handlers, which are asked first.
+#[cold]
+#[inline(never)]
+fn remember_prop(
+    vm: &Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    name: &ZStr,
+    info: &crate::class::PropInfo,
+    accept: u32,
+    scope: Option<*const crate::class::Class>,
+) {
+    use crate::func::flags;
+    use crate::lookup_memo::{ANY_SCOPE, WRITE};
+    if cls.hooks.is_some() || !name.is_permanent() {
+        return;
+    }
+    let mut word = if info.visibility() == flags::PUBLIC
+        && cls.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE == 0
+    {
+        ANY_SCOPE
+    } else {
+        match scope {
+            // SAFETY: the running scope, a class of the class table.
+            Some(s) if cls.is_subclass_of(unsafe { &*s }) => s as usize,
+            _ => return,
+        }
+    };
+    if info.flags & (flags::READONLY | flags::SET_MASK) == 0 {
+        word |= WRITE;
+    }
+    let answer = u64::from(info.slot) | (u64::from(accept) << 32);
+    vm.prop_memo.put(cls, name, answer, word);
 }
 
 /// The dynamic branch of [`prop_cache_fill_at`]: the pair takes the class
