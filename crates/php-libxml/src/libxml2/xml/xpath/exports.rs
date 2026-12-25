@@ -5062,16 +5062,11 @@ pub unsafe extern "C" fn xmlXPathCompiledEval(
         // (lxml's compiled XPath evaluator) set xpathCtxt->doc/node per
         // evaluation — so mirror them into the internal context before
         // evaluating, exactly like xmlXPathEvalExpression does.
-        internal.document = (*ctx).doc;
-        internal.set_context_node((*ctx).node);
-        internal.context_position = (*ctx).proximityPosition;
-        internal.context_size = (*ctx).contextSize;
-        internal.proximity_position = (*ctx).proximityPosition;
-        crate::libxml2::abi::exports_xml2::sync_xpath_context_namespaces(ctx, internal);
+        let state = crate::libxml2::abi::exports_xml2::enter_xpath_eval(ctx, internal);
         internal.clear_error();
         let registry = crate::libxml2::abi::exports_xml2::xpath_compiled_registry();
         let map = registry.lock();
-        match map.get(&(comp as u64)) {
+        let result = match map.get(&(comp as u64)) {
             Some(compiled) => match crate::libxml2::xml::xpath::evaluate(compiled, internal) {
                 Some(mut val) => {
                     crate::libxml2::xml::xpath::sort_result(&mut val);
@@ -5092,7 +5087,10 @@ pub unsafe extern "C" fn xmlXPathCompiledEval(
                 }
             },
             None => ptr::null_mut(),
-        }
+        };
+        drop(map);
+        crate::libxml2::abi::exports_xml2::leave_xpath_eval(internal, state);
+        result
     })
 }
 

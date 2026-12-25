@@ -7089,22 +7089,17 @@ pub unsafe extern "C" fn xmlXPathEvalExpression(
         // `/c` must resolve against `ctxt->doc`, not the document the context was
         // created with. Without this, `ElementTree(c).xpath('/c')` selected from
         // the real document and returned an empty node-set.
-        internal.document = (*ctxt).doc;
-        internal.set_context_node((*ctxt).node);
-        internal.context_position = (*ctxt).proximityPosition;
-        internal.context_size = (*ctxt).contextSize;
-        internal.proximity_position = (*ctxt).proximityPosition;
-        // Mirror the C context's namespace array (upstream xmlXPathNsLookup
+        // Mirror the C context's namespace array too (upstream xmlXPathNsLookup
         // consults ctxt->namespaces/nsNr first). PHP's DOMXPath fills the array
         // with the CONTEXT NODE's in-scope namespaces before evaluating
         // (ext/dom xpath.c php_dom_get_in_scope_ns*), so prefixed tests resolve
         // without an explicit registerNamespace when the document declares them.
-        crate::libxml2::abi::exports_xml2::sync_xpath_context_namespaces(ctxt, internal);
+        let state = enter_xpath_eval(ctxt, internal);
         // Clear any stale error so a fresh evaluation either succeeds or records
         // its own failure message (the XSLT layer surfaces it verbatim).
         internal.clear_error();
 
-        match crate::libxml2::xml::xpath::evaluate_str(expr_str, internal) {
+        let result = match crate::libxml2::xml::xpath::evaluate_str(expr_str, internal) {
             Some(mut val) => {
                 crate::libxml2::xml::xpath::sort_result(&mut val);
                 xpath_to_object(val)
@@ -7117,7 +7112,9 @@ pub unsafe extern "C" fn xmlXPathEvalExpression(
                 raise_internal_xpath_error(ctxt, internal, expr_str);
                 ptr::null_mut()
             }
-        }
+        };
+        leave_xpath_eval(internal, state);
+        result
     })
 }
 
@@ -7155,47 +7152,100 @@ pub(crate) unsafe fn raise_internal_xpath_error(
     unsafe { raise_xpath_error(ctxt, xpath_code, message, expr) }
 }
 
-/// Mirror the C-visible context's `namespaces[0..nsNr]` array into the
-/// internal XPath context's prefix map (upstream xmlXPathNsLookup consults
-/// the array before nsHash). PHP's DOMXPath fills the array with the context
-/// node's in-scope namespaces (ext/dom xpath.c), which is how prefixed
-/// location steps resolve against the document's declarations.
+/// The internal context's evaluation state, saved by [`enter_xpath_eval`]
+/// and put back by [`leave_xpath_eval`].
+///
+/// UPSTREAM-PARITY (xpath.c xmlXPathEvalExpression, xmlXPathNsLookup): the
+/// C context's node, position, size and `namespaces[0..nsNr]` array belong to
+/// one evaluation; the array is consulted before `nsHash` but never merged
+/// into it. A PHP callback of a DOMXPath evaluation that runs a second query
+/// on the same context (ext/dom xpath.c restores `node`, `namespaces` and
+/// `nsNr` afterwards) must find the outer evaluation's state intact, and a
+/// later query must not see an earlier one's in-scope prefixes.
+pub(crate) struct XPathEvalState {
+    document: *mut _xmlDoc,
+    context_node: *mut _xmlNode,
+    context_list: Vec<*mut _xmlNode>,
+    context_position: c_int,
+    context_size: c_int,
+    proximity_position: c_int,
+    /// Each prefix the namespace array overlaid: its previous binding and
+    /// the URI the overlay gave it.
+    overlay: Vec<(String, Option<String>, String)>,
+}
+
+/// Save `internal`'s evaluation state, then mirror the C context's document,
+/// node, position, size and namespace array into it.
 ///
 /// # Safety
 ///
 /// - `ctxt` must be a valid `_xmlXPathContext`; `internal` its internal
 ///   Rust context (may be shared).
-pub(crate) unsafe fn sync_xpath_context_namespaces(
+pub(crate) unsafe fn enter_xpath_eval(
     ctxt: *mut _xmlXPathContext,
-    internal: &mut crate::libxml2::xml::xpath::context::XPathContext,
-) {
-    if ctxt.is_null() {
-        return;
-    }
+    internal: &mut XPathContext,
+) -> XPathEvalState {
+    let mut state = XPathEvalState {
+        document: internal.document,
+        context_node: internal.context_node,
+        context_list: core::mem::take(&mut internal.context_list),
+        context_position: internal.context_position,
+        context_size: internal.context_size,
+        proximity_position: internal.proximity_position,
+        overlay: Vec::new(),
+    };
     unsafe {
+        internal.document = (*ctxt).doc;
+        internal.set_context_node((*ctxt).node);
+        internal.context_position = (*ctxt).proximityPosition;
+        internal.context_size = (*ctxt).contextSize;
+        internal.proximity_position = (*ctxt).proximityPosition;
         let tab = (*ctxt).namespaces;
+        let count = usize::try_from((*ctxt).nsNr).unwrap_or(0);
         if tab.is_null() {
-            return;
+            return state;
         }
-        let count = (*ctxt).nsNr;
-        if count <= 0 {
-            return;
-        }
-        let mut i = 0;
-        while i < count {
-            let ns = *tab.add(i as usize);
-            if !ns.is_null() && !(*ns).prefix.is_null() && !(*ns).href.is_null() {
-                let prefix_len = libc::strlen((*ns).prefix as *const libc::c_char) as usize;
-                let href_len = libc::strlen((*ns).href as *const libc::c_char) as usize;
-                let prefix =
-                    String::from_utf8_lossy(core::slice::from_raw_parts((*ns).prefix, prefix_len))
-                        .into_owned();
-                let href =
-                    String::from_utf8_lossy(core::slice::from_raw_parts((*ns).href, href_len))
-                        .into_owned();
-                internal.register_namespace(&prefix, &href);
+        for i in 0..count {
+            let ns = *tab.add(i);
+            if ns.is_null() || (*ns).prefix.is_null() || (*ns).href.is_null() {
+                continue;
             }
-            i += 1;
+            let prefix = String::from_utf8_lossy(CStr::from_ptr((*ns).prefix.cast()).to_bytes())
+                .into_owned();
+            // xmlXPathNsLookup returns the first entry with the prefix.
+            if state.overlay.iter().any(|(p, _, _)| *p == prefix) {
+                continue;
+            }
+            let href =
+                String::from_utf8_lossy(CStr::from_ptr((*ns).href.cast()).to_bytes()).into_owned();
+            let previous = internal.namespaces.insert(prefix.clone(), href.clone());
+            state.overlay.push((prefix, previous, href));
+        }
+    }
+    state
+}
+
+/// Put back the evaluation state [`enter_xpath_eval`] saved. A prefix the
+/// overlay bound is restored only if the evaluation did not register it
+/// again itself (xmlXPathRegisterNs from a callback keeps its effect).
+pub(crate) fn leave_xpath_eval(internal: &mut XPathContext, state: XPathEvalState) {
+    internal.document = state.document;
+    internal.context_node = state.context_node;
+    internal.context_list = state.context_list;
+    internal.context_position = state.context_position;
+    internal.context_size = state.context_size;
+    internal.proximity_position = state.proximity_position;
+    for (prefix, previous, href) in state.overlay.into_iter().rev() {
+        if internal.namespaces.get(&prefix) != Some(&href) {
+            continue;
+        }
+        match previous {
+            Some(uri) => {
+                internal.namespaces.insert(prefix, uri);
+            }
+            None => {
+                internal.namespaces.remove(&prefix);
+            }
         }
     }
 }
@@ -10282,6 +10332,79 @@ mod tests {
             super::xmlXPathFreeObject(res);
             super::xmlXPathFreeContext(ctxt);
             crate::libxml2::xml::tree::free_doc(doc);
+        }
+    }
+
+    /// UPSTREAM-PARITY (xpath.c xmlXPathNsLookup): the context's
+    /// `namespaces[0..nsNr]` array is consulted before the registered
+    /// prefixes, for that evaluation only. PHP's DOMXPath::query passes the
+    /// context node's in-scope namespaces this way; a later query without
+    /// them, or with registerNodeNamespaces off, resolves against the
+    /// registered prefixes alone (the values are /usr/bin/php8.5's).
+    ///
+    /// # Safety
+    ///
+    /// - doc and ctxt are created and freed exactly once; every pointer is
+    ///   asserted non-NULL before it is dereferenced.
+    #[test]
+    fn test_xpath_namespace_array_lasts_one_evaluation() {
+        use crate::libxml2::abi::callbacks::xmlGenericErrorFunc;
+        use crate::libxml2::abi::structs::_xmlXPathContext;
+        use core::ffi::{c_char, c_int, c_void};
+        let _guard = crate::libxml2::xml::globals::ERROR_HANDLER_TEST_LOCK.lock();
+        unsafe {
+            unsafe extern "C" fn discard(_ctx: *mut c_void, _msg: *const c_char) {}
+            super::xmlSetGenericErrorFunc(
+                core::ptr::null_mut(),
+                Some(discard as xmlGenericErrorFunc),
+            );
+            let xml = b"<r xmlns:q=\"urn:q\"><q:x/></r>";
+            let doc = super::xmlReadMemory(
+                xml.as_ptr().cast(),
+                xml.len() as c_int,
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let root = (*doc).children;
+            assert!(!root.is_null() && !(*root).nsDef.is_null());
+            let ctxt = super::xmlXPathNewContext(doc);
+            assert!(!ctxt.is_null());
+            (*ctxt).error = None;
+            (*ctxt).node = root;
+            let mut in_scope = [(*root).nsDef];
+            let count = |ctxt: *mut _xmlXPathContext| -> Option<f64> {
+                let obj = super::xmlXPathEvalExpression(c"count(q:x)".as_ptr().cast(), ctxt);
+                if obj.is_null() {
+                    return None;
+                }
+                let n = (*obj).floatval;
+                super::xmlXPathFreeObject(obj);
+                Some(n)
+            };
+
+            (*ctxt).namespaces = in_scope.as_mut_ptr();
+            (*ctxt).nsNr = 1;
+            assert_eq!(count(ctxt), Some(1.0));
+            (*ctxt).namespaces = core::ptr::null_mut();
+            (*ctxt).nsNr = 0;
+            assert_eq!(count(ctxt), None, "q is undefined without the array");
+
+            assert_eq!(
+                super::xmlXPathRegisterNs(ctxt, c"q".as_ptr().cast(), c"urn:other".as_ptr().cast()),
+                0
+            );
+            (*ctxt).namespaces = in_scope.as_mut_ptr();
+            (*ctxt).nsNr = 1;
+            assert_eq!(count(ctxt), Some(1.0), "the array wins over nsHash");
+            (*ctxt).namespaces = core::ptr::null_mut();
+            (*ctxt).nsNr = 0;
+            assert_eq!(count(ctxt), Some(0.0), "the registered binding is back");
+
+            super::xmlSetGenericErrorFunc(core::ptr::null_mut(), None);
+            super::xmlXPathFreeContext(ctxt);
+            super::xmlFreeDoc(doc);
         }
     }
 }
