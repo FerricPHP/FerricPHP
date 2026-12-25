@@ -73,6 +73,9 @@ pub struct Server {
     post_max_size: i64,
     /// Runs the PHP requests.
     php: Option<PhpThread>,
+    /// Where a read of a client's socket lands (C's `char buf[16383]` on
+    /// the stack): kept, so that no read pays for clearing it.
+    read_buf: Box<[u8]>,
 }
 
 /// `php_cli_server_parse_addr()`: `host:port` or `[host]:port`.
@@ -170,6 +173,7 @@ impl Server {
             config,
             post_max_size,
             php,
+            read_buf: vec![0u8; 16383].into_boxed_slice(),
         }
     }
 
@@ -259,12 +263,11 @@ impl Server {
     }
 
     /// `php_cli_server_client_read_request()`.
-    fn read_request(c: &mut Client) -> ReadResult {
+    fn read_request(c: &mut Client, buf: &mut [u8]) -> ReadResult {
         if c.reader.request_read {
             return ReadResult::Complete;
         }
-        let mut buf = vec![0u8; 16383];
-        let n = match c.stream.read(&mut buf) {
+        let n = match c.stream.read(buf) {
             Ok(0) => return ReadResult::Failed(Some("Unexpected EOF".to_string())),
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::WouldBlock => return ReadResult::Pending,
@@ -298,7 +301,7 @@ impl Server {
         let Some(c) = self.clients.get_mut(&fd) else {
             return;
         };
-        match Self::read_request(c) {
+        match Self::read_request(c, &mut self.read_buf) {
             ReadResult::Pending => {}
             ReadResult::Failed(err) => {
                 if let Some(err) = err {

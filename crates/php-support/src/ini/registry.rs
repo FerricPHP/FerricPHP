@@ -302,6 +302,8 @@ struct Entry {
     orig_modifiable: Access,
     modified: bool,
     typed: IniTyped,
+    /// Index of the directive's module in [`IniRegistry::modules`].
+    module: usize,
 }
 
 /// One row of `ini_get_all()` with details.
@@ -372,6 +374,9 @@ pub struct IniRegistry {
     config: NameMap<Vec<u8>>,
     modified: Vec<String>,
     modules: Vec<String>,
+    /// Per module (indexed like `modules`): changes whenever one of its
+    /// directives may have changed (see [`IniRegistry::module_generation`]).
+    module_generations: Vec<u64>,
     /// Current memory usage reported by `memory_limit` failures
     /// (`zend_memory_usage(true)`; PHP's heap starts with one 2 MiB chunk).
     pub memory_usage: u64,
@@ -409,6 +414,7 @@ impl IniRegistry {
             config: NameMap::default(),
             modified: Vec::new(),
             modules: Vec::new(),
+            module_generations: Vec::new(),
             memory_usage: 2 * 1024 * 1024,
             generation: next_generation(),
         }
@@ -422,6 +428,31 @@ impl IniRegistry {
     /// [`IniRegistry::set_error_reporting`], whose value the VM keeps.)
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// [`IniRegistry::generation`] narrowed to the directives `module`
+    /// registered: it changes whenever one of them may have changed and
+    /// stays while only other modules' directives do, so a mirror of one
+    /// extension's values survives the `ini_set()` calls and the
+    /// end-of-request restores that do not concern it. A module without a
+    /// stamp of its own answers with the registry's.
+    pub fn module_generation(&self, module: &str) -> u64 {
+        self.modules
+            .iter()
+            .position(|m| m.eq_ignore_ascii_case(module))
+            .and_then(|i| self.module_generations.get(i).copied())
+            .unwrap_or(self.generation)
+    }
+
+    /// A directive of module `module` may have changed: a new generation
+    /// for the registry and for that module. (The fields come one by one
+    /// so that a caller may hold a borrow of an entry.)
+    fn touch(generation: &mut u64, module_generations: &mut [u64], module: usize) {
+        let g = next_generation();
+        *generation = g;
+        if let Some(m) = module_generations.get_mut(module) {
+            *m = g;
+        }
     }
 
     /// A registry with PHP's core directives registered, applying
@@ -454,6 +485,12 @@ impl IniRegistry {
 
     /// Declares that an extension exists (for `ini_get_all($ext)`).
     pub fn register_module(&mut self, module: &str) {
+        self.module_index(module);
+    }
+
+    /// The index of `module` in the module list, listing it first if it is
+    /// new.
+    fn module_index(&mut self, module: &str) -> usize {
         // A module registers its directives one after another, so the last
         // module listed answers almost every call before the list is scanned.
         if self
@@ -461,11 +498,18 @@ impl IniRegistry {
             .last()
             .is_some_and(|m| m.eq_ignore_ascii_case(module))
         {
-            return;
+            return self.modules.len() - 1;
         }
-        if !self.modules.iter().any(|m| m.eq_ignore_ascii_case(module)) {
-            self.modules.push(module.to_string());
+        if let Some(i) = self
+            .modules
+            .iter()
+            .position(|m| m.eq_ignore_ascii_case(module))
+        {
+            return i;
         }
+        self.modules.push(module.to_string());
+        self.module_generations.push(next_generation());
+        self.modules.len() - 1
     }
 
     /// Registers several directives.
@@ -485,11 +529,12 @@ impl IniRegistry {
         if self.entries.contains_key(&def.name) {
             return false;
         }
-        self.generation = next_generation();
-        self.register_module(&def.module);
+        let module = self.module_index(&def.module);
+        Self::touch(&mut self.generation, &mut self.module_generations, module);
         let name = def.name.clone();
         let mut entry = Entry {
             modifiable: def.access,
+            module,
             def,
             value: None,
             orig_value: None,
@@ -530,7 +575,7 @@ impl IniRegistry {
         let Some(e) = self.entries.get_mut(name) else {
             return false;
         };
-        self.generation = next_generation();
+        Self::touch(&mut self.generation, &mut self.module_generations, e.module);
         e.value.clone_from(&e.def.default);
         e.typed = IniTyped::None;
         true
@@ -622,8 +667,9 @@ impl IniRegistry {
         let allowed = force || modifiable.allows(modify_type);
         // (The handler looks at the directive and its typed value alone,
         // which nothing below has changed yet.)
+        let module = entry.module;
         let result = allowed.then(|| self.on_modify(entry, Some(new_value), stage, diag));
-        self.generation = next_generation();
+        Self::touch(&mut self.generation, &mut self.module_generations, module);
         // The entry is changed in place: `error_reporting()` around a call
         // (`@` as a function) is made hundreds of times a request.
         let Some(entry) = self.entries.get_mut(name) else {
@@ -722,7 +768,11 @@ impl IniRegistry {
             return true;
         }
         let entry = entry.clone();
-        self.generation = next_generation();
+        Self::touch(
+            &mut self.generation,
+            &mut self.module_generations,
+            entry.module,
+        );
         let result = self.on_modify(&entry, entry.orig_value.as_deref(), stage, diag);
         // "runtime failure is OK": the entry stays modified; without an
         // on_modify the result stays FAILURE.
@@ -772,6 +822,7 @@ impl IniRegistry {
             if let Some(e) = self.entries.get(&name) {
                 let mut e = e.clone();
                 if e.modified {
+                    Self::touch(&mut self.generation, &mut self.module_generations, e.module);
                     if let Ok((typed, _)) =
                         self.on_modify(&e, e.orig_value.as_deref(), Stage::Deactivate, diag)
                     {
@@ -1462,6 +1513,65 @@ mod tests {
         r.deactivate(&mut d);
         assert_ne!(r.generation(), g3);
         assert_eq!(r.get("include_path"), Some(&b".:/usr/share/php"[..]));
+    }
+
+    #[test]
+    fn module_generation_follows_only_the_modules_directives() {
+        let mut r = core();
+        let mut d: Vec<Diagnostic> = Vec::new();
+        r.register(
+            IniDirective::new(
+                "demo.value",
+                Some("1"),
+                Access::ALL,
+                ModifyHandler::None,
+                "demo",
+            ),
+            &mut d,
+        );
+        let demo = r.module_generation("demo");
+        assert_eq!(r.module_generation("DEMO"), demo, "module names fold case");
+        assert_ne!(demo, r.module_generation("core"));
+        assert_eq!(r.clone().module_generation("demo"), demo);
+        // Another module's directive: set, restored, and the request's end.
+        r.ini_set("precision", b"6", &mut d);
+        r.ini_restore("precision", &mut d);
+        r.ini_set("include_path", b"/x", &mut d);
+        let g = r.generation();
+        r.deactivate(&mut d);
+        assert_ne!(r.generation(), g);
+        assert_eq!(r.module_generation("demo"), demo);
+        // Its own: every kind of change takes a new one.
+        r.ini_set("demo.value", b"2", &mut d);
+        let set = r.module_generation("demo");
+        assert_ne!(set, demo);
+        r.ini_restore("demo.value", &mut d);
+        let restored = r.module_generation("demo");
+        assert_ne!(restored, set);
+        assert!(r.restore("demo.value", Stage::Deactivate, &mut d));
+        assert_eq!(r.module_generation("demo"), restored, "nothing to restore");
+        r.ini_set("demo.value", b"3", &mut d);
+        let again = r.module_generation("demo");
+        r.deactivate(&mut d);
+        let ended = r.module_generation("demo");
+        assert_ne!(ended, again);
+        assert_eq!(r.get("demo.value"), Some(&b"1"[..]));
+        assert!(r.reset_to_default("demo.value"));
+        assert_ne!(r.module_generation("demo"), ended);
+        let before = r.module_generation("demo");
+        r.register(
+            IniDirective::new(
+                "demo.other",
+                Some("x"),
+                Access::ALL,
+                ModifyHandler::None,
+                "demo",
+            ),
+            &mut d,
+        );
+        assert_ne!(r.module_generation("demo"), before);
+        // A module the registry does not know answers with its own stamp.
+        assert_eq!(r.module_generation("no_such_module"), r.generation());
     }
 
     #[test]
