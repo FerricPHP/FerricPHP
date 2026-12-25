@@ -5,9 +5,9 @@
  * (u_getIntPropertyValue) with its minimum and maximum, the u_is*
  * predicates, u_charDigitValue, the simple mappings (u_tolower, u_toupper,
  * u_totitle, u_charMirror, u_getBidiPairedBracket, u_foldCase),
- * u_getNumericValue, u_charAge, and the property and value names
- * (u_getPropertyName, u_getPropertyValueName), as tables in a Rust source
- * file.
+ * u_getNumericValue, u_charAge, u_getFC_NFKC_Closure, and the property
+ * and value names (u_getPropertyName, u_getPropertyValueName), as tables
+ * in a Rust source file.
  * With the argument "names", it dumps the character names (u_charName)
  * instead.
  * Build: cc gen_uchar.c $(pkg-config --cflags --libs icu-uc)
@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unicode/uchar.h>
+#include <unicode/ustring.h>
 #include <unicode/uversion.h>
 
 #define MAXCP 0x110000
@@ -402,6 +403,27 @@ int main(int argc, char **argv) {
             }
     }
     printf("];\n\n");
+
+    printf("/// `u_getFC_NFKC_Closure(c)`: the code points whose closure is not\n"
+           "/// empty, and the closure.\n");
+    printf("pub(super) static FC_NFKC_CLOSURE: &[(u32, &str)] = &[");
+    {
+        int col = 0;
+        for (UChar32 c = 0; c < MAXCP; c++) {
+            UChar u[64];
+            UErrorCode st = U_ZERO_ERROR;
+            int32_t n = u_getFC_NFKC_Closure(c, u, 64, &st);
+            if (U_FAILURE(st) || n <= 0) continue;
+            printf("%s(0x%X, \"", col++ % 4 ? " " : "\n    ", c);
+            for (int32_t i = 0; i < n;) {
+                UChar32 x;
+                U16_NEXT(u, i, n, x);
+                printf("\\u{%X}", x);
+            }
+            printf("\"),");
+        }
+    }
+    printf("\n];\n\n");
 
     printf("/// `u_getUnicodeVersion()`.\n");
     printf("pub(super) const UNICODE_VERSION: [u8; 4] = [%d, %d, %d, %d];\n", uv[0], uv[1], uv[2], uv[3]);

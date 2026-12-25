@@ -6,9 +6,9 @@
 //! `u_getIntPropertyValue` (so `u_charType`, `u_charDirection`,
 //! `uscript_getScript` and the rest), the `u_is*` predicates,
 //! `u_charDigitValue`, the simple case, mirror and bracket mappings,
-//! `u_getNumericValue`, `u_charAge`, the property and value name functions
-//! and the character name functions return, and the classes of ICU's
-//! grapheme cluster rules.
+//! `u_getNumericValue`, `u_charAge`, `u_getFC_NFKC_Closure`, the property
+//! and value name functions and the character name functions return, and
+//! the classes of ICU's grapheme cluster rules.
 
 // Generated: rustfmt would put each entry on a line of its own.
 #[rustfmt::skip]
@@ -246,6 +246,14 @@ pub fn char_age(c: u32) -> [u8; 4] {
     t.get(i.wrapping_sub(1))
         .map_or(0, |&(_, v)| v)
         .to_be_bytes()
+}
+
+/// `u_getFC_NFKC_Closure(c)`: the `FC_NFKC_Closure` string, empty for
+/// most code points.
+#[must_use]
+pub fn fc_nfkc_closure(c: u32) -> &'static str {
+    let t = props::FC_NFKC_CLOSURE;
+    t.binary_search_by_key(&c, |e| e.0).map_or("", |i| t[i].1)
 }
 
 /// `u_getUnicodeVersion()`.
@@ -541,6 +549,11 @@ mod tests {
             }
         }
         assert_eq!(unicode_version(), uchar::unicode_version());
+        for c in 0..=0x10_FFFF_u32 {
+            let icu = uchar::fc_nfkc_closure(c.cast_signed()).unwrap_or_default();
+            let ours: Vec<u16> = fc_nfkc_closure(c).encode_utf16().collect();
+            assert_eq!(ours, icu, "FC_NFKC_Closure U+{c:04X}");
+        }
     }
 
     /// `u_digit` and `u_forDigit` for every `int8_t` radix.

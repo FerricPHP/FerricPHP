@@ -10,7 +10,6 @@
 //! noted).
 
 use crate::error::{Error, Result, UErrorCode};
-use crate::sys::uchar;
 use crate::uprops::{self, prop};
 use crate::ustr;
 
@@ -201,9 +200,7 @@ pub fn get_unicode_version() -> [i64; 4] {
 
 /// `IntlChar::getFC_NFKC_Closure($codepoint)` (`Err` → `false`).
 pub fn get_fc_nfkc_closure(arg: CodePoint<'_>) -> Result<String> {
-    let c = convert_cp(arg)?;
-    let v = uchar::fc_nfkc_closure(c).map_err(|e| Error::global(e, "Failed getting closure"))?;
-    ustr::from_u16(&v).map_err(|e| Error::global(e, "Failed converting output to UTF8"))
+    Ok(uprops::fc_nfkc_closure(cp_u32(arg)?).to_owned())
 }
 
 /// `IntlChar::charName($codepoint, $type)`.
