@@ -3041,3 +3041,127 @@ fn test_attr_serialize_non_ascii_matches_2_9_14() {
         tree::free_doc(doc);
     }
 }
+
+/// The children of `node`'s attribute `name`, as (type, content) pairs.
+///
+/// # Safety
+///
+/// - `node` must be a live element.
+unsafe fn attr_kids(node: *mut _xmlNode, name: &[u8]) -> Option<Vec<(c_int, Vec<u8>)>> {
+    unsafe {
+        let mut a = (*node).properties;
+        while !a.is_null() {
+            if crate::libxml2::xml::string::xmlstr_to_bytes((*a).name) == name {
+                let mut out = Vec::new();
+                let mut c = (*a).children;
+                while !c.is_null() {
+                    let content = if (*c).content.is_null() {
+                        Vec::new()
+                    } else {
+                        crate::libxml2::xml::string::xmlstr_to_bytes((*c).content).to_vec()
+                    };
+                    out.push(((*c).type_, content));
+                    c = (*c).next;
+                }
+                return Some(out);
+            }
+            a = (*a).next;
+        }
+        None
+    }
+}
+
+/// libxml2 2.9.14 (C PHP's): an empty attribute value — written, defaulted
+/// by the DTD, or normalized to nothing — is one empty text node; a
+/// reference to an entity declared `""` substitutes to it; a non-CDATA
+/// default is space-normalized; the first declaration of an attribute
+/// supplies its default. Values from php8.5's DOM.
+///
+/// # Safety
+///
+/// - The static buffers are valid for the parse; each doc is freed.
+#[test]
+fn test_empty_attribute_values_as_2_9_14() {
+    use crate::libxml2::abi::types::{XML_PARSE_DTDATTR, XML_PARSE_NOENT};
+    let text = |s: &[u8]| vec![(3, s.to_vec())];
+    unsafe {
+        for options in [0, XML_PARSE_NOENT] {
+            let (doc, wf, _) = read_memory_ctx(b"<r x=\"\" xmlns:p=\"u\" p:y=\"\"/>", options);
+            assert_eq!(wf, 1);
+            let root = tree::doc_get_root_element(doc);
+            assert_eq!(attr_kids(root, b"x"), Some(text(b"")), "options {options}");
+            assert_eq!(attr_kids(root, b"y"), Some(text(b"")), "options {options}");
+            tree::free_doc(doc);
+        }
+        let src = b"<!DOCTYPE r [<!ENTITY z \"\"><!ATTLIST r d CDATA \"\" t NMTOKENS #IMPLIED \
+                    n NMTOKENS '  p   q  ' a CDATA 'x' a CDATA 'y'>]><r x=\"&z;\" y=\"a&z;\" t=\"  \"/>";
+        let (doc, wf, _) = read_memory_ctx(src, XML_PARSE_DTDATTR | XML_PARSE_NOENT);
+        assert_eq!(wf, 1);
+        let root = tree::doc_get_root_element(doc);
+        assert_eq!(attr_kids(root, b"x"), Some(text(b"")));
+        assert_eq!(attr_kids(root, b"y"), Some(text(b"a")));
+        assert_eq!(attr_kids(root, b"t"), Some(text(b"")));
+        assert_eq!(attr_kids(root, b"d"), Some(text(b"")));
+        assert_eq!(attr_kids(root, b"n"), Some(text(b"p q")));
+        assert_eq!(attr_kids(root, b"a"), Some(text(b"x")));
+        tree::free_doc(doc);
+    }
+}
+
+/// libxml2 2.9.14 valid.c xmlAddAttributeDecl: a default its type rejects
+/// is an error (element name first: "Attribute r of f") and leaves the
+/// declaration without a default while elements still get it; a
+/// `NOTATION (n)` type is read whole. Values from php8.5.
+///
+/// # Safety
+///
+/// - The static buffers are valid for the parse; the doc and context are
+///   freed.
+#[test]
+fn test_attlist_default_checks_as_2_9_14() {
+    use crate::libxml2::abi::exports_parser::{xmlCtxtReadMemory, xmlNewParserCtxt};
+    use crate::libxml2::abi::types::XML_PARSE_DTDATTR;
+    unsafe {
+        let src = b"<!DOCTYPE r [<!ATTLIST r f NMTOKEN ' ' b NOTATION (n) 'k'>]><r/>";
+        let ctxt = xmlNewParserCtxt();
+        assert!(!ctxt.is_null());
+        let doc = xmlCtxtReadMemory(
+            ctxt,
+            src.as_ptr().cast(),
+            src.len() as c_int,
+            ptr::null(),
+            ptr::null(),
+            XML_PARSE_DTDATTR,
+        );
+        assert!(!doc.is_null());
+        assert_eq!((*ctxt).wellFormed, 1);
+        assert_eq!((*ctxt).valid, 0);
+        let last = &(*ctxt).lastError;
+        assert_eq!((last.domain, last.code, last.level as c_int), (23, 500, 2));
+        assert_eq!(
+            crate::libxml2::xml::string::xmlstr_to_bytes(last.message.cast()),
+            b"Attribute r of f: invalid default value\n"
+        );
+        let root = tree::doc_get_root_element(doc);
+        assert_eq!(attr_kids(root, b"f"), Some(vec![(3, Vec::new())]));
+        assert_eq!(attr_kids(root, b"b"), Some(vec![(3, b"k".to_vec())]));
+        let dtd = (*doc).intSubset;
+        let mut decl = (*dtd).children;
+        let mut seen = Vec::new();
+        while !decl.is_null() {
+            let a = decl as *mut _xmlAttribute;
+            seen.push((
+                crate::libxml2::xml::string::xmlstr_to_bytes((*a).name).to_vec(),
+                (*a).atype,
+                (*a).defaultValue.is_null(),
+            ));
+            decl = (*decl).next;
+        }
+        assert_eq!(
+            seen,
+            vec![(b"f".to_vec(), 7, true), (b"b".to_vec(), 10, false)]
+        );
+        tree::free_doc(doc);
+        crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
+    }
+}

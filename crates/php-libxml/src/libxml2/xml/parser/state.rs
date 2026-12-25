@@ -974,6 +974,7 @@ impl XmlParser {
                 XmlToken::DocType {
                     content,
                     unterminated,
+                    start,
                 } => {
                     // A DOCTYPE body cut off by the end of the available
                     // input (no closing `>` yet) may complete on a later push
@@ -986,7 +987,7 @@ impl XmlParser {
                         self.set_truncated();
                         return Err(());
                     }
-                    self.parse_dtd(&content)?;
+                    self.parse_dtd(&content, start)?;
                     unsafe {
                         (*self.ctxt).instate = XML_PARSER_PROLOG;
                     }
@@ -1205,10 +1206,10 @@ impl XmlParser {
     ///   `sax` pointer is a valid `_xmlSAXHandler` and whose `userData`
     ///   matches the SAX handler's expectations; `content` is a byte slice
     ///   owned by the caller and live for the call.
-    fn parse_dtd(&mut self, content: &[u8]) -> Result<(), ()> {
+    fn parse_dtd(&mut self, content: &[u8], start: usize) -> Result<(), ()> {
         let (root_name, ext_id, sys_id, has_internal) = self.parse_doctype_decl(content)?;
         if has_internal {
-            self.parse_internal_subset(content, None)?;
+            self.parse_internal_subset(content, Some(start))?;
         }
         self.finish_doctype(&root_name, ext_id.as_deref(), sys_id.as_deref())
     }
@@ -1948,7 +1949,14 @@ impl XmlParser {
                 // the `attributeDecl` callback fires regardless: upstream's
                 // xmlParseAttributeListDecl needs nothing beyond the SAX handler
                 // (a pure-SAX push parse has no document to register into).
-                self.parse_attlist_decl(dtd.unwrap_or(ptr::null_mut()), args);
+                // The declaration's arguments start right after the keyword
+                // (when no parameter entity was expanded into them).
+                let args_abs = if expanded.is_none() {
+                    abs_base.map(|b| b + i + 2 + kw_end)
+                } else {
+                    None
+                };
+                self.parse_attlist_decl(dtd.unwrap_or(ptr::null_mut()), args, args_abs);
                 // UPSTREAM-PARITY (parser.c xmlParseAttributeListDecl):
                 // defaults land in ctxt->attsDefault regardless of a
                 // document tree (SP-14.3.1-4, bug35447).
@@ -2994,9 +3002,25 @@ impl XmlParser {
             // Record the declared type for value normalization (non-CDATA
             // declared types collapse whitespace — c14n inC14N4 NMTOKENS/ID).
             types.push((attr_name.to_vec(), attr_type));
-            if let Some(v) = default_val {
+            // UPSTREAM-PARITY (libxml2 2.9.14 parser.c xmlParseStartTag2):
+            // the defaults of an element apply in declaration order and an
+            // attribute already given is skipped, so the FIRST declaration of
+            // an attribute supplies its default.
+            let known = defaults.iter().any(|(n, _)| n.as_slice() == attr_name)
+                || self.dtd_attr_defaults.iter().any(|(n, d)| {
+                    n == &elem_name && d.iter().any(|(a, _)| a.as_slice() == attr_name)
+                });
+            if let (Some(v), false) = (default_val, known) {
                 let noent = (self.options & XML_PARSE_NOENT) != 0;
-                defaults.push((attr_name.to_vec(), decode_attr_default(v, noent)));
+                let mut value = decode_attr_default(v, noent);
+                // UPSTREAM-PARITY (parser.c xmlParseAttributeListDecl): a
+                // non-CDATA default is space-normalized before it is stored.
+                if attr_type
+                    != crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_CDATA as c_int
+                {
+                    value = attr_normalize_space(&value);
+                }
+                defaults.push((attr_name.to_vec(), value));
             }
         }
         if !types.is_empty() {
@@ -3033,7 +3057,8 @@ impl XmlParser {
     ///   `dtd::get_element_decl_created`) must be NULL or a valid `_xmlElement`
     ///   declaration; the enumeration tree from `parse_attr_type` (if any) is
     ///   handed to `dtd::add_attribute_decl`.
-    fn parse_attlist_decl(&mut self, dtd: *mut _xmlDtd, args: &[u8]) {
+    fn parse_attlist_decl(&mut self, dtd: *mut _xmlDtd, args: &[u8], args_abs: Option<usize>) {
+        let origin = args.as_ptr() as usize;
         let args = trim_ascii(args);
         if args.is_empty() {
             return;
@@ -3076,8 +3101,25 @@ impl XmlParser {
                 // Default declaration.
                 let (def, default_val, consumed2) = parse_attr_default(rest);
                 rest = trim_ascii(&rest[consumed2..]);
+                // Upstream reports from here: past the default and the blanks
+                // after it (xmlParseAttributeListDecl's SKIP_BLANKS).
+                let at = args_abs.map(|a| a + (rest.as_ptr() as usize - origin));
                 let noent = (self.options & XML_PARSE_NOENT) != 0;
-                let default_val = default_val.map(|v| decode_attr_default(v, noent));
+                // UPSTREAM-PARITY (libxml2 2.9.14 parser.c
+                // xmlParseAttributeListDecl): a non-CDATA default is
+                // space-normalized (xmlAttrNormalizeSpace) before the SAX
+                // event and the defaults table see it.
+                let default_val = default_val.map(|v| {
+                    let d = decode_attr_default(v, noent);
+                    if atype
+                        == crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_CDATA
+                            as c_int
+                    {
+                        d
+                    } else {
+                        attr_normalize_space(&d)
+                    }
+                });
                 // UPSTREAM-PARITY (SAX2.c xmlSAX2AttributeDecl): the
                 // declaration is keyed by the attribute's LOCAL name plus its
                 // PREFIX (valid.c xmlAddAttributeDecl: xmlHashAdd3(name, ns,
@@ -3112,6 +3154,120 @@ impl XmlParser {
                 if dtd.is_null() && !delivered && !tree.is_null() {
                     // Nowhere to store it and nobody to hand it to.
                     crate::libxml2::xml::dtd::free_enumeration(tree);
+                }
+                let mut dv = dv;
+                if !dtd.is_null()
+                    && attr_name == b"xml:id"
+                    && atype
+                        != crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_ID as c_int
+                {
+                    // UPSTREAM-PARITY (libxml2 2.9.14 SAX2.c
+                    // xmlSAX2AttributeDecl): reported, the validity flag kept.
+                    let valid = (*self.ctxt).valid;
+                    self.raise_attlist_valid(
+                        crate::libxml2::abi::types::XML_FROM_DTD,
+                        540,
+                        crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+                        "xml:id : attribute type should be ID\n".to_owned(),
+                        at,
+                    );
+                    (*self.ctxt).valid = valid;
+                }
+                if !dtd.is_null() {
+                    // UPSTREAM-PARITY (libxml2 2.9.14 valid.c
+                    // xmlAddAttributeDecl): a default the type rejects is
+                    // reported (element name first, as the C format has it)
+                    // and the declaration keeps no default; the parser's
+                    // defaults table still holds it.
+                    let checked = default_val.as_ref().map(|d| {
+                        let mut z = d.clone();
+                        z.push(0);
+                        crate::libxml2::xml::validation::validate_attribute_value(atype, z.as_ptr())
+                    });
+                    if checked == Some(0) {
+                        (*self.ctxt).valid = 0;
+                        self.raise_attlist_valid(
+                            crate::libxml2::abi::types::XML_FROM_VALID,
+                            500,
+                            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+                            format!(
+                                "Attribute {} of {}: invalid default value\n",
+                                String::from_utf8_lossy(elem_name),
+                                crate::libxml2::xml::string::xmlstr_to_string(local_cstr),
+                            ),
+                            at,
+                        );
+                        if !dv.is_null() {
+                            crate::libxml2::abi::allocator::xmlFreeImpl(dv as *mut c_void);
+                        }
+                        dv = ptr::null();
+                    }
+                    // UPSTREAM-PARITY (valid.c xmlAddAttributeDecl): a second
+                    // declaration of the attribute is a warning and is
+                    // dropped.
+                    let table = (*dtd).attributes as *mut crate::libxml2::xml::hash::HashTable;
+                    let elem_key = if elem_decl.is_null() {
+                        ptr::null()
+                    } else {
+                        (*elem_decl).name
+                    };
+                    let redefined = !table.is_null()
+                        && !crate::libxml2::xml::hash::hash_lookup3(
+                            table,
+                            local_cstr,
+                            prefix_cstr,
+                            elem_key,
+                        )
+                        .is_null();
+                    if !redefined
+                        && atype
+                            == crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_ID
+                                as c_int
+                        && !elem_decl.is_null()
+                    {
+                        // UPSTREAM-PARITY (valid.c xmlAddAttributeDecl,
+                        // xmlScanIDAttributeDecl): a second ID attribute of
+                        // the element; "too may" is C's spelling.
+                        let mut a = (*elem_decl).attributes;
+                        let mut has_id = false;
+                        while !a.is_null() {
+                            if (*a).atype
+                                == crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_ID
+                                    as c_int
+                            {
+                                has_id = true;
+                                break;
+                            }
+                            a = (*a).nexth;
+                        }
+                        if has_id {
+                            (*self.ctxt).valid = 0;
+                            self.raise_attlist_valid(
+                                crate::libxml2::abi::types::XML_FROM_VALID,
+                                520,
+                                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+                                format!(
+                                    "Element {} has too may ID attributes defined : {}\n",
+                                    String::from_utf8_lossy(elem_name),
+                                    crate::libxml2::xml::string::xmlstr_to_string(local_cstr),
+                                ),
+                                at,
+                            );
+                        }
+                    }
+                    if redefined {
+                        self.raise_attlist_valid(
+                            crate::libxml2::abi::types::XML_FROM_VALID,
+                            501,
+                            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_WARNING as c_int,
+                            format!(
+                                "Attribute {} of element {}: already defined\n",
+                                crate::libxml2::xml::string::xmlstr_to_string(local_cstr),
+                                String::from_utf8_lossy(elem_name),
+                            ),
+                            at,
+                        );
+                    }
                 }
                 crate::libxml2::xml::dtd::add_attribute_decl(
                     dtd,
@@ -4960,7 +5116,14 @@ impl XmlParser {
                                         let content = unsafe {
                                             crate::libxml2::xml::entities::get_entity_content(ent)
                                         };
-                                        if !content.is_null() {
+                                        if content.is_null() {
+                                            // UPSTREAM-PARITY (libxml2 2.9.14
+                                            // entities.c xmlCreateEntity): an
+                                            // entity declared `""` has the
+                                            // empty string as its content,
+                                            // which the reference becomes.
+                                            replaced = Some(Vec::new());
+                                        } else {
                                             let len = unsafe {
                                                 crate::libxml2::xml::tree::xml_strlen(content)
                                             };
@@ -7173,6 +7336,23 @@ impl XmlParser {
         }
     }
 
+    /// Raise one validity error of an `<!ATTLIST>` declaration (upstream
+    /// xmlErrValidNode / xmlErrValidWarning from xmlAddAttributeDecl) at
+    /// `at`, or at the current position.
+    fn raise_attlist_valid(
+        &mut self,
+        domain: c_int,
+        code: c_int,
+        level: c_int,
+        msg: String,
+        at: Option<usize>,
+    ) {
+        match at {
+            Some(pos) => self.raise_error_at(domain, code, level, msg, None, None, None, 0, pos),
+            None => self.raise_error_now(domain, code, level, msg, None, None, None, 0),
+        }
+    }
+
     /// Raise one parse-time DTD validity error at the end-tag position.
     fn raise_end_element_valid_error(&mut self, code: c_int, msg: String) {
         unsafe {
@@ -8877,6 +9057,30 @@ fn read_quoted(s: &[u8]) -> Option<&[u8]> {
     Some(&s[1..1 + end])
 }
 
+/// libxml2 2.9.14 parser.c `xmlAttrNormalizeSpace`: leading and trailing
+/// spaces dropped, each inner run of spaces made one.
+fn attr_normalize_space(v: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len());
+    let mut i = 0;
+    while i < v.len() && v[i] == 0x20 {
+        i += 1;
+    }
+    while i < v.len() {
+        if v[i] == 0x20 {
+            while i < v.len() && v[i] == 0x20 {
+                i += 1;
+            }
+            if i < v.len() {
+                out.push(0x20);
+            }
+        } else {
+            out.push(v[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// The value libxml2 2.9.14's `xmlParseDefaultDecl` stores for an ATTLIST
 /// default (parser.c `xmlParseAttValueComplex`, `normalize` 0): tab, LF and
 /// CR become spaces; character references and the predefined entities are
@@ -9066,10 +9270,13 @@ fn parse_attr_type(
         return (t, ptr::null_mut(), kw_len);
     }
     if kw.eq_ignore_ascii_case(b"NOTATION") {
-        let after = trim_ascii(&rest[kw_len..]);
+        let tail = &rest[kw_len..];
+        let after = trim_ascii(tail);
         if after.starts_with(b"(") {
+            // The blanks between the keyword and `(` are consumed too.
+            let lead = kw_len + (tail.len() - after.len());
             let (tree, consumed) = parse_enumeration(after);
-            return (XML_ATTRIBUTE_NOTATION as c_int, tree, kw_len + consumed);
+            return (XML_ATTRIBUTE_NOTATION as c_int, tree, lead + consumed);
         }
         return (XML_ATTRIBUTE_NOTATION as c_int, ptr::null_mut(), kw_len);
     }

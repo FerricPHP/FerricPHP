@@ -81,6 +81,8 @@ pub(crate) enum XmlToken {
     DocType {
         content: Vec<u8>,
         unterminated: bool,
+        /// The input position of `content`'s first byte.
+        start: usize,
     },
 
     /// The HEAD of a `<!DOCTYPE` declaration, scanned the way upstream
@@ -2899,6 +2901,7 @@ impl XmlTokenizer {
         XmlToken::DocType {
             content,
             unterminated: !closed,
+            start: content_start,
         }
     }
 

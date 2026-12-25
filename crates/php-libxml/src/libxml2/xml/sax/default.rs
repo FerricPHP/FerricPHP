@@ -496,7 +496,24 @@ pub(crate) mod default_sax_handler {
         len: c_int,
         had_ref: bool,
     ) {
-        if attr.is_null() || value.is_null() || len <= 0 {
+        if attr.is_null() || value.is_null() || len < 0 {
+            return;
+        }
+        // UPSTREAM-PARITY (libxml2 2.9.14 SAX2.c xmlSAX2AttributeNs): an
+        // empty value, written (`x=""`), defaulted by the DTD or normalized
+        // to nothing, is one empty text node from xmlSAX2TextNode, with
+        // entity substitution or without. 2.15 leaves the attribute
+        // childless; PHP sees the child (`$attr->firstChild`).
+        if len == 0 {
+            let text = unsafe { parser_new_text_node(ctxt, value, 0, false) };
+            if !text.is_null() {
+                unsafe {
+                    (*attr).children = text;
+                    (*attr).last = text;
+                    (*text).parent = attr as *mut _xmlNode;
+                    (*text).doc = (*ctxt).myDoc;
+                }
+            }
             return;
         }
         let bytes = unsafe { core::slice::from_raw_parts(value, len as usize) };
