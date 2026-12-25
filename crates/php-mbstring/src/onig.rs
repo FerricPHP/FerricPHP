@@ -1042,6 +1042,32 @@ mod tests {
         );
     }
 
+    /// Under `i` a positive class gains one alternative for each source of a
+    /// multi-character fold it holds (ß and ẞ both give "ss"), each a retry
+    /// of its own (ferroni/PATCHES.md 11). The smallest
+    /// `mbstring.regex_retry_limit` that lets each search finish, from C PHP
+    /// 8.5 with libonig 6.9.9.
+    #[test]
+    fn case_fold_alternatives_count_as_c() {
+        let retry = |n| MatchLimits {
+            stack: None,
+            retry: Some(n),
+        };
+        for (p, s, least) in [
+            (r"(?~[[^q]])", &b"abc ABC"[..], 106),
+            (r"(?~ [[^q]])", b"abc ABC", 109),
+            (r"[[^q]]*x", b"xxxx", 210),
+        ] {
+            let r = Regex::new(p.as_bytes(), OPTION_IGNORECASE, utf8(), Syntax::Ruby).unwrap();
+            assert_eq!(
+                r.search(s, 0, retry(least - 1)).map(|_| ()),
+                Err(OnigError::RETRY_LIMIT_IN_MATCH_OVER),
+                "{p}"
+            );
+            assert!(r.search(s, 0, retry(least)).is_ok(), "{p}");
+        }
+    }
+
     /// A search whose optimizer is a start-character map (ferroni makes its
     /// attempts in the VM, PATCHES.md 8) under the limits PHP always sets:
     /// both limits trip where they trip in C (values from C PHP 8.5 with

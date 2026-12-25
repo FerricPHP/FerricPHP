@@ -246,5 +246,11 @@ differences, each fixed to C:
   yet filled, so 0): `((:)|(?=\2\g<0>))` compiles, `((:?)|(?=\2\g<0>))` and
   `(a|\k<1>\g<1>)` are never-ending recursion.
 
+- Under ignore-case a positive class gains one alternative for each source of a multi-character
+  fold it holds, as C's `i_apply_case_fold` adds them, once the single-character folds are in the
+  class: ß and ẞ both give "ss", as do the Greek iota-subscript pairs, ΐ, ΰ and ſt/st. Ferroni's
+  `fold_cclass` gave one per fold, so `(?~[[^q]])` under `i` counted 75 retries on "abc ABC" where
+  C counts 106, and "İstanbul ı i I" stayed under the default retry limit where C goes over it.
+
 After these, none of the 156,000 result lines (12,000 patterns from 3 seeds, each under up to 5
 option sets over 9 subjects) differs from C.

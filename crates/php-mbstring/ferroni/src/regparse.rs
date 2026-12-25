@@ -5312,14 +5312,38 @@ fn fold_cclass(
             code_ranges_contain(&mb_ranges, cp)
         }
     };
+    // PATCH (php-mbstring, PATCHES.md 11): C's i_apply_case_fold adds one
+    // alternative for each source of a multi-character fold in the class,
+    // as the class stands once the single-character folds are in it (ß and
+    // ẞ both give "ss"), each a retry of its own.
+    let php = crate::regcomp::php_onig();
+    let mut added = if php {
+        codes_to_add.clone()
+    } else {
+        Vec::new()
+    };
+    added.sort_unstable();
+    added.dedup();
+    let copies = |unfolds: &[OnigCodePoint]| -> usize {
+        if php {
+            unfolds
+                .iter()
+                .filter(|&&uf| is_in_cc(uf) || added.binary_search(&uf).is_ok())
+                .count()
+        } else {
+            usize::from(unfolds.iter().any(|&uf| is_in_cc(uf)))
+        }
+    };
 
     // FOLDS2
     crate::unicode::for_each_folds2_group(flag, |fold, unfolds| {
-        let any_in_class = unfolds.iter().any(|&uf| is_in_cc(uf));
-        if any_in_class {
+        let n = copies(unfolds);
+        if n > 0 {
             // C: multi-character alternatives are only valid for positive classes.
             if !negated {
-                multi_char_alts.push(fold.to_vec());
+                for _ in 0..n {
+                    multi_char_alts.push(fold.to_vec());
+                }
             }
             for &uf in unfolds {
                 codes_to_add.push(uf);
@@ -5329,11 +5353,13 @@ fn fold_cclass(
 
     // FOLDS3
     crate::unicode::for_each_folds3_group(flag, |fold, unfolds| {
-        let any_in_class = unfolds.iter().any(|&uf| is_in_cc(uf));
-        if any_in_class {
+        let n = copies(unfolds);
+        if n > 0 {
             // C: multi-character alternatives are only valid for positive classes.
             if !negated {
-                multi_char_alts.push(fold.to_vec());
+                for _ in 0..n {
+                    multi_char_alts.push(fold.to_vec());
+                }
             }
             for &uf in unfolds {
                 codes_to_add.push(uf);
