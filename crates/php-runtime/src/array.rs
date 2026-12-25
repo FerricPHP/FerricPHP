@@ -7860,6 +7860,12 @@ impl ZArray {
     /// The offset of `GC_INFO` in an array's block, which the JIT tests.
     pub const GC_ROOT_OFFSET: usize = std::mem::offset_of!(ArrBox, gc);
 
+    /// Byte offset of `GC_INFO` in an array's block and the bits of it
+    /// that say the array is buffered, for generated code.
+    pub const GC_INFO_OFFSET: usize = std::mem::offset_of!(ArrBox, gc);
+    /// See [`Self::GC_INFO_OFFSET`].
+    pub const GC_INFO_BUFFERED: u32 = !WATCHED;
+
     /// Whether a refcounted (non-empty) `ZArray` whose `ArrBox` pointer is
     /// `block` needs no GC root buffering when decremented while shared
     /// (already buffered, or empty: the shared `zend_empty_array` is

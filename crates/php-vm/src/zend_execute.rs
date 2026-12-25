@@ -29036,10 +29036,7 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
 /// The machine-code templates of `ops` ([`crate::jit_templates`]), once
 /// its handlers are final.
 pub(crate) fn install_templates(ops: &mut [ZendOp], last_var: u32) {
-    if crate::observer::spec_observer()
-        || crate::observer::has_user_opcode_handler(op::RECV)
-        || crate::observer::has_user_opcode_handler(op::RETURN)
-    {
+    if crate::observer::spec_observer() {
         return;
     }
     crate::jit_templates::install(

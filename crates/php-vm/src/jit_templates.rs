@@ -48,6 +48,7 @@ mod imp {
         pub(super) const E: u8 = 4;
         pub(super) const NE: u8 = 5;
         pub(super) const BE: u8 = 6;
+        pub(super) const A: u8 = 7;
     }
 
     /// A small assembler: memory operands are `[base + disp32]`.
@@ -119,6 +120,11 @@ mod imp {
             self.fix.push((self.c.len(), l));
             self.raw(&[0; 4]);
         }
+        fn jmp(&mut self, l: usize) {
+            self.raw(&[0xE9]);
+            self.fix.push((self.c.len(), l));
+            self.raw(&[0; 4]);
+        }
         /// `jmp` to an absolute address, through a literal after the code.
         fn jmp_abs(&mut self, to: usize) {
             self.raw(&[0xFF, 0x25]);
@@ -152,14 +158,41 @@ mod imp {
     const TI: i32 = TYPE_OFFSET as i32;
     const CALL_INFO: i32 = (offset_of!(ExecuteData, this) + offset_of!(RawZval, type_info)) as i32;
     const _: () = assert!(size_of::<ZendOp>() == 32 && size_of::<Value>() == 16);
+    /// `GC_INFO` of an array's block.
+    const ARR_GC: i32 = php_runtime::ZArray::GC_INFO_OFFSET as i32;
+    /// An object's `oflags`: the block's 16-byte header, then its `ObjectData`.
+    const OBJ_FLAGS: i32 = 16 + offset_of!(crate::object::ObjectData, flags) as i32;
+    const _: () = assert!(align_of::<crate::object::ObjectData>() <= 16);
+
+    /// With a collectable value's type in `al` and its block in `rcx`:
+    /// to `l_no` unless it is an array that is buffered already (and, with
+    /// `objects`, an object that is a possible root already).
+    fn buffered_or(a: &mut Asm, objects: bool, l_no: usize) {
+        let (l_obj, l_ok) = (a.label(), a.label());
+        a.raw(&[0x3C, ty::ARRAY]);
+        a.jcc(cc::NE, l_obj);
+        a.test_mem32(RCX, ARR_GC, php_runtime::ZArray::GC_INFO_BUFFERED);
+        a.jcc(cc::E, l_no);
+        a.jmp(l_ok);
+        a.bind(l_obj);
+        if objects {
+            a.raw(&[0x3C, ty::OBJECT]);
+            a.jcc(cc::NE, l_no);
+            a.test_mem32(RCX, OBJ_FLAGS, crate::object::oflags::GC_ROOTED);
+            a.jcc(cc::E, l_no);
+        } else {
+            a.jmp(l_no);
+        }
+        a.bind(l_ok);
+    }
 
     /// The code area: one mapping, filled from the start, never freed.
     struct Area {
         base: *mut u8,
         len: usize,
         used: usize,
-        /// Templates by (opcode, operand kind, two baked operands, fallback).
-        made: HashMap<(u8, u8, u32, u32, usize), usize>,
+        /// Templates by (opcode, operand kind, baked operands, fallback).
+        made: HashMap<(u8, u8, [u32; 3], usize), usize>,
     }
     // SAFETY: the mapping is only written under the mutex.
     unsafe impl Send for Area {}
@@ -252,8 +285,12 @@ mod imp {
                 a.raw(&[0x3C, ty::REFERENCE]); // cmp al, IS_REFERENCE
                 a.jcc(cc::E, l_slow);
                 // (An array or object may have to become a possible root.)
+                let l_ok = a.label();
                 a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]); // test ah, ..
-                a.jcc(cc::NE, l_slow);
+                a.jcc(cc::E, l_ok);
+                a.load64(RCX, R13, src);
+                buffered_or(&mut a, false, l_slow);
+                a.bind(l_ok);
             }
             IS_TMP_VAR => {
                 a.raw(&[0x3C, ty::REFERENCE]);
@@ -282,14 +319,17 @@ mod imp {
             a.load32(RAX, R13, at + TI);
             a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
             a.jcc(cc::E, l_next);
-            a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]);
-            a.jcc(cc::NE, l_out);
             a.load64(RCX, R13, at);
-            a.load32(RAX, RCX, 0);
-            a.raw(&[0x83, 0xF8, 0x01]); // cmp eax, 1
+            a.load32(RDX, RCX, 0);
+            a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
             a.jcc(cc::BE, l_out);
-            a.raw(&[0xFF, 0xC8]); // dec eax
-            a.store32(RCX, 0, RAX);
+            let l_dec = a.label();
+            a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]);
+            a.jcc(cc::E, l_dec);
+            buffered_or(&mut a, true, l_out);
+            a.bind(l_dec);
+            a.raw(&[0xFF, 0xCA]); // dec edx
+            a.store32(RCX, 0, RDX);
             a.bind(l_next);
             resumes.push((l_out, at));
         }
@@ -311,9 +351,7 @@ mod imp {
         for (l, at) in resumes {
             a.bind(l);
             a.lea(RAX, R13, at);
-            a.raw(&[0xE9]);
-            a.fix.push((a.c.len(), l_resume));
-            a.raw(&[0; 4]);
+            a.jmp(l_resume);
         }
         a.bind(l_resume);
         a.store64(R13, offset_of!(ExecuteData, opline) as i32, RAX);
@@ -325,28 +363,117 @@ mod imp {
         a.finish()
     }
 
+    /// `ZEND_SEND_VAL` of a literal that is not counted or of a temporary,
+    /// `ZEND_SEND_VAR` of a compiled variable that is defined and no
+    /// reference, and `ZEND_SEND_VAR_EX` of one for a parameter `arg_num`
+    /// the callee's `ref_args` word says is by value; else `slow`.
+    fn send_code(
+        opcode: u8,
+        kind: u8,
+        op1: u32,
+        result: u32,
+        arg_num: u32,
+        slow: usize,
+    ) -> Option<Vec<u8>> {
+        let mut a = Asm::default();
+        let l_slow = a.label();
+        let (src, dst) = (op1 as i32, result as i32);
+        a.load64(RDX, R13, offset_of!(ExecuteData, call) as i32);
+        if opcode == op::SEND_VAR_EX {
+            a.load64(RAX, RDX, offset_of!(ExecuteData, func) as i32);
+            a.mem(false, &[0x80], 7, RAX, 0); // cmp byte [rax], ZEND_USER_FUNCTION
+            a.raw(&[crate::zend_execute::ZEND_USER_FUNCTION]);
+            a.jcc(cc::A, l_slow);
+            a.load64(RCX, RAX, 8);
+            a.raw(&[
+                0x48,
+                0x0F,
+                0xBA,
+                0xE1,
+                u8::try_from(arg_num.checked_sub(1)?).ok()?,
+            ]); // bt rcx, n
+            a.jcc(cc::B, l_slow);
+        }
+        match (opcode, kind) {
+            (op::SEND_VAL, IS_CONST) => {
+                a.load32(RAX, R14, src + TI);
+                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+                a.jcc(cc::NE, l_slow);
+                a.load64(RCX, R14, src);
+                a.store64(RDX, dst, RCX);
+                a.store32(RDX, dst + TI, RAX);
+            }
+            (op::SEND_VAL, _) => {
+                a.load64(RAX, R13, src + TI);
+                a.load64(RCX, R13, src);
+                a.store64(RDX, dst, RCX);
+                a.store64(RDX, dst + TI, RAX);
+                a.zero_mem64(R13, src + TI);
+            }
+            _ => {
+                let l_done = a.label();
+                a.load32(RAX, R13, src + TI);
+                a.raw(&[0x84, 0xC0]); // test al, al
+                a.jcc(cc::E, l_slow);
+                a.raw(&[0x3C, ty::REFERENCE]);
+                a.jcc(cc::E, l_slow);
+                a.load64(RCX, R13, src);
+                a.store64(RDX, dst, RCX);
+                a.store32(RDX, dst + TI, RAX);
+                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+                a.jcc(cc::E, l_done);
+                a.raw(&[0xFF, 0x01]); // inc dword [rcx]
+                a.bind(l_done);
+            }
+        }
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     pub(super) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
         let Some(area) = area() else { return };
         let Ok(mut a) = area.lock() else { return };
         for o in ops.iter_mut() {
-            let (kind, x, y) = match o.opcode {
-                op::RECV => (0, o.op1, o.result),
+            if crate::observer::has_user_opcode_handler(o.opcode) {
+                continue;
+            }
+            let (kind, v) = match o.opcode {
+                op::RECV => (0, [o.op1, o.result, 0]),
                 op::RETURN if last_var <= 16 => match o.op1_type {
-                    IS_CONST => (IS_CONST, o.op1, last_var),
-                    IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, o.op1, last_var),
-                    IS_CV => (IS_CV, o.op1, last_var),
+                    IS_CONST => (IS_CONST, [o.op1, last_var, 0]),
+                    IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, [o.op1, last_var, 0]),
+                    IS_CV => (IS_CV, [o.op1, last_var, 0]),
                     _ => continue,
                 },
+                // (A named argument has its name in `op2`.)
+                op::SEND_VAL if o.op2_type != IS_CONST => match o.op1_type {
+                    IS_CONST => (IS_CONST, [o.op1, o.result, 0]),
+                    IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, [o.op1, o.result, 0]),
+                    _ => continue,
+                },
+                op::SEND_VAR if o.op1_type == IS_CV && o.op2_type != IS_CONST => {
+                    (IS_CV, [o.op1, o.result, 0])
+                }
+                op::SEND_VAR_EX
+                    if o.op1_type == IS_CV
+                        && o.op2_type != IS_CONST
+                        && (1..=63).contains(&o.op2) =>
+                {
+                    (IS_CV, [o.op1, o.result, o.op2])
+                }
                 _ => continue,
             };
-            let key = (o.opcode, kind, x, y, o.handler);
+            let key = (o.opcode, kind, v, o.handler);
             if let Some(&at) = a.made.get(&key) {
                 o.handler = at;
                 continue;
             }
             let code = match o.opcode {
-                op::RECV => recv_code(x, y, o.handler),
-                _ => return_code(kind, x, last_var, o.handler, h),
+                op::RECV => recv_code(v[0], v[1], o.handler),
+                op::RETURN => return_code(kind, v[0], last_var, o.handler, h),
+                _ => send_code(o.opcode, kind, v[0], v[1], v[2], o.handler),
             };
             let Some(code) = code else { continue };
             if a.used + code.len() > a.len {
