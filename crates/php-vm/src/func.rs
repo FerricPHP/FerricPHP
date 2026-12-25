@@ -205,6 +205,9 @@ pub struct UserFunction {
 #[derive(Debug, Default)]
 pub struct CallShape {
     kind: Cell<u8>,
+    /// [`UserFunction::has_statics`], worked out once: unknown,
+    /// [`CallShape::NO_STATICS`] or [`CallShape::STATICS`].
+    statics: Cell<u8>,
 }
 
 impl CallShape {
@@ -218,6 +221,10 @@ impl CallShape {
     pub const UNTYPED: u8 = 2;
     /// Plain, with a parameter whose type each argument must pass.
     pub const TYPED: u8 = 3;
+    /// The function declares no static variables.
+    const NO_STATICS: u8 = 1;
+    /// It declares some.
+    const STATICS: u8 = 2;
 }
 
 impl fmt::Debug for UserFunction {
@@ -290,6 +297,23 @@ impl UserFunction {
         } else {
             CallShape::UNTYPED
         }
+    }
+
+    /// Whether the function declares static variables (`static $x`). The
+    /// count is two pointers away (its code's op array, cold lines both
+    /// when a closure is only made, not called), so the answer, which never
+    /// changes, is kept in the function's own line.
+    #[inline]
+    pub(crate) fn has_statics(&self) -> bool {
+        let known = &self.call_shape.statics;
+        if known.get() == CallShape::UNKNOWN {
+            known.set(if self.code.num_statics == 0 {
+                CallShape::NO_STATICS
+            } else {
+                CallShape::STATICS
+            });
+        }
+        known.get() == CallShape::STATICS
     }
 
     /// Whether the function is a generator.
