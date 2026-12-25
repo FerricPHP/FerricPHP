@@ -4112,65 +4112,6 @@ pub unsafe extern "C" fn htmlGetMetaEncoding(doc: *mut _xmlDoc) -> *const xmlCha
     })
 }
 
-/// Build the updated charset value for an existing meta tag
-/// (upstream `htmlUpdateMetaEncoding`).
-unsafe fn html_update_meta_encoding(
-    attr_value: *const xmlChar,
-    start: usize,
-    end: usize,
-    size: usize,
-    encoding: &[u8],
-) -> *mut xmlChar {
-    // The pseudo "HTML" encoding only produces ASCII.
-    let enc: &[u8] = if encoding.eq_ignore_ascii_case(b"HTML") {
-        b"ASCII"
-    } else {
-        encoding
-    };
-    let bytes = unsafe { xmlstr_to_bytes(attr_value) };
-    let e = end.min(bytes.len()).min(size);
-    let s = start.min(e);
-    let total = size - (e - s) + enc.len();
-    let new_val = xmlMallocImpl(total + 1) as *mut xmlChar;
-    if new_val.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe {
-        let mut p = new_val;
-        ptr::copy_nonoverlapping(bytes.as_ptr(), p, s);
-        p = p.add(s);
-        ptr::copy_nonoverlapping(enc.as_ptr(), p, enc.len());
-        p = p.add(enc.len());
-        ptr::copy_nonoverlapping(bytes.as_ptr().add(e), p, size - e);
-        *new_val.add(total) = 0;
-    }
-    new_val
-}
-
-/// Replace the content of an attribute's single text child
-/// (upstream `xmlNodeSetContent` on the attribute node).
-unsafe fn html_set_attr_content(attr: *mut _xmlAttr, content: *const xmlChar) -> c_int {
-    if attr.is_null() {
-        return -1;
-    }
-    unsafe {
-        if !(*attr).children.is_null() {
-            tree::free_node_list((*attr).children);
-            (*attr).children = ptr::null_mut();
-            (*attr).last = ptr::null_mut();
-        }
-        let text = tree::new_text(content);
-        if text.is_null() {
-            return -1;
-        }
-        (*text).parent = attr as *mut _xmlNode;
-        (*text).doc = (*attr).doc;
-        (*attr).children = text;
-        (*attr).last = text;
-    }
-    0
-}
-
 /// Creates or updates a meta tag with an encoding declaration.
 ///
 /// # UPSTREAM-PARITY
@@ -4178,94 +4119,175 @@ unsafe fn html_set_attr_content(attr: *mut _xmlAttr, content: *const xmlChar) ->
 /// ```c
 /// int htmlSetMetaEncoding(xmlDoc *doc, const xmlChar *encoding);
 /// ```
+///
+/// The libxml2 2.9.14 algorithm (HTMLtree.c), which php 8.5 sees on the
+/// system library: only a `<meta http-equiv="Content-Type" content=...>`
+/// counts. Its content becomes `text/html; charset=<encoding>` unless it
+/// already names the encoding; a NULL encoding removes it. Without one, a
+/// new `<meta http-equiv="Content-Type">` is inserted as the first child of
+/// `<head>`; a document without `<head>` is left alone (-1). The name "html"
+/// is libxml2's entity pseudo-encoding and changes nothing.
+///
+/// # Safety
+///
+/// - `doc` is NULL or a valid document; `encoding` is NULL or a C string.
 #[no_mangle]
 pub unsafe extern "C" fn htmlSetMetaEncoding(doc: *mut _xmlDoc, encoding: *const xmlChar) -> c_int {
-    crate::libxml2::c_heap(|| {
-        if encoding.is_null() {
-            return 1;
+    use crate::libxml2::abi::exports_string::xmlStrcasestr;
+    use crate::libxml2::abi::exports_tree::{xmlAddPrevSibling, xmlNewDocNode, xmlNewProp};
+    use crate::libxml2::abi::exports_xml2::{
+        xmlAddChild, xmlFreeNode, xmlSetProp, xmlStrcasecmp, xmlUnlinkNode,
+    };
+    /// Case-insensitive name test on an element node.
+    unsafe fn named(node: *mut _xmlNode, name: &core::ffi::CStr) -> bool {
+        unsafe { xmlStrcasecmp((*node).name, name.as_ptr().cast()) == 0 }
+    }
+    crate::libxml2::c_heap(|| unsafe {
+        if doc.is_null() {
+            return -1;
         }
-        let head = unsafe { html_find_head(doc) };
-        if head.is_null() {
-            return 1;
+        if xmlStrcasecmp(encoding, c"html".as_ptr().cast()) == 0 {
+            return -1;
         }
-        let enc_bytes = unsafe { xmlstr_to_bytes(encoding) }.to_vec();
+        let mut newcontent: Vec<u8> = Vec::new();
+        if !encoding.is_null() {
+            newcontent.extend_from_slice(b"text/html; charset=");
+            newcontent.extend_from_slice(xmlstr_to_bytes(encoding));
+            // snprintf into char newcontent[100].
+            newcontent.truncate(99);
+        }
+        newcontent.push(0);
 
-        let mut found = 0;
-        let mut meta = unsafe { (*head).children };
-        while !meta.is_null() {
-            let (attr, is_content_type) = unsafe { html_find_meta_encoding_attr(meta) };
-            if !attr.is_null() {
-                let a = unsafe { &*attr };
-                let val = if !a.children.is_null()
-                    && unsafe { (*(a.children)).type_ } == XML_TEXT_NODE as c_int
-                    && unsafe { (*(a.children)).next }.is_null()
-                    && !unsafe { (*(a.children)).content }.is_null()
-                {
-                    unsafe { (*(a.children)).content }
-                } else {
-                    b"\0" as *const u8 as *const xmlChar
-                };
-                found = 1;
-                let off = if is_content_type {
-                    unsafe { html_parse_content_type(val) }
-                } else {
-                    let bytes = unsafe { xmlstr_to_bytes(val) };
-                    let mut start = 0usize;
-                    let mut end = bytes.len();
-                    while start < end && is_ws_html(bytes[start]) {
-                        start += 1;
-                    }
-                    while end > start && is_ws_html(bytes[end - 1]) {
-                        end -= 1;
-                    }
-                    Some((start, end, bytes.len()))
-                };
-                if let Some((start, end, size)) = off {
-                    let new_val =
-                        unsafe { html_update_meta_encoding(val, start, end, size, &enc_bytes) };
-                    if new_val.is_null() {
-                        return -1;
-                    }
-                    let ret = unsafe { html_set_attr_content(attr, new_val) };
-                    unsafe { xmlFreeImpl(new_val as *mut c_void) };
-                    if ret < 0 {
-                        return -1;
-                    }
-                } else {
-                    return -1;
+        let is_elem =
+            |n: *mut _xmlNode| (*n).type_ == XML_ELEMENT_NODE as c_int && !(*n).name.is_null();
+        let mut head: *mut _xmlNode = ptr::null_mut();
+        // Where the meta search starts: the children of <head>, or the
+        // <meta> found on the way down (upstream's found_meta label).
+        let mut cur = (*doc).children;
+        let mut search: *mut _xmlNode = ptr::null_mut();
+        let mut create_now = false;
+        let mut at_head = false;
+        let mut at_meta = false;
+        // Search the html element.
+        while !cur.is_null() {
+            if is_elem(cur) {
+                if named(cur, c"html") {
+                    break;
+                }
+                if named(cur, c"head") {
+                    at_head = true;
+                    break;
+                }
+                if named(cur, c"meta") {
+                    at_meta = true;
+                    break;
                 }
             }
-            meta = unsafe { (*meta).next };
+            cur = (*cur).next;
         }
-
-        if found != 0 {
-            return 0;
-        }
-
-        // No meta found: create one and insert it as the first child of head.
-        let meta_node =
-            unsafe { tree::new_node(ptr::null_mut(), b"meta\0" as *const u8 as *const xmlChar) };
-        if meta_node.is_null() {
+        if cur.is_null() {
             return -1;
         }
-        unsafe {
-            (*meta_node).doc = (*head).doc;
+        if !at_head && !at_meta {
+            // Search the head inside html.
+            cur = (*cur).children;
+            while !cur.is_null() {
+                if is_elem(cur) {
+                    if named(cur, c"head") {
+                        break;
+                    }
+                    if named(cur, c"meta") {
+                        head = (*cur).parent;
+                        at_meta = true;
+                        break;
+                    }
+                }
+                cur = (*cur).next;
+            }
+            if cur.is_null() {
+                return -1;
+            }
+            if !at_meta {
+                at_head = true;
+            }
         }
-        let prop = unsafe {
-            tree::set_prop(
-                meta_node,
-                b"charset\0" as *const u8 as *const xmlChar,
-                encoding,
-            )
-        };
-        if prop.is_null() {
-            unsafe { tree::free_node(meta_node) };
-            return -1;
-        }
-        if unsafe { (*head).children }.is_null() {
-            unsafe { tree::add_child(head, meta_node) };
+        if at_head {
+            head = cur;
+            if (*cur).children.is_null() {
+                create_now = true;
+            } else {
+                search = (*cur).children;
+            }
         } else {
-            unsafe { tree::add_sibling_before((*head).children, meta_node) };
+            search = cur;
+        }
+
+        let mut meta: *mut _xmlNode = ptr::null_mut();
+        let mut content: *const xmlChar = ptr::null();
+        if !create_now {
+            // Find the first meta carrying encoding information.
+            cur = search;
+            while !cur.is_null() {
+                if is_elem(cur) && named(cur, c"meta") {
+                    let mut attr = (*cur).properties;
+                    let mut http = false;
+                    content = ptr::null();
+                    while !attr.is_null() {
+                        let ch = (*attr).children;
+                        if !ch.is_null()
+                            && (*ch).type_ == XML_TEXT_NODE as c_int
+                            && (*ch).next.is_null()
+                        {
+                            let value = (*ch).content as *const xmlChar;
+                            if xmlStrcasecmp((*attr).name, c"http-equiv".as_ptr().cast()) == 0
+                                && xmlStrcasecmp(value, c"Content-Type".as_ptr().cast()) == 0
+                            {
+                                http = true;
+                            } else if !value.is_null()
+                                && xmlStrcasecmp((*attr).name, c"content".as_ptr().cast()) == 0
+                            {
+                                content = value;
+                            }
+                            if http && !content.is_null() {
+                                break;
+                            }
+                        }
+                        attr = (*attr).next;
+                    }
+                    if http && !content.is_null() {
+                        meta = cur;
+                        break;
+                    }
+                }
+                cur = (*cur).next;
+            }
+        }
+
+        if meta.is_null() {
+            if !encoding.is_null() && !head.is_null() {
+                meta = xmlNewDocNode(doc, ptr::null_mut(), c"meta".as_ptr().cast(), ptr::null());
+                if meta.is_null() {
+                    return 0;
+                }
+                if (*head).children.is_null() {
+                    xmlAddChild(head, meta);
+                } else {
+                    xmlAddPrevSibling((*head).children, meta);
+                }
+                xmlNewProp(
+                    meta,
+                    c"http-equiv".as_ptr().cast(),
+                    c"Content-Type".as_ptr().cast(),
+                );
+                xmlNewProp(meta, c"content".as_ptr().cast(), newcontent.as_ptr());
+            }
+        } else if encoding.is_null() {
+            // A NULL encoding removes the meta.
+            xmlUnlinkNode(meta);
+            xmlFreeNode(meta);
+        } else if xmlStrcasestr(content, encoding).is_null() {
+            // Change the document only for a real encoding change.
+            xmlSetProp(meta, c"content".as_ptr().cast(), newcontent.as_ptr());
         }
         0
     })
@@ -4712,10 +4734,20 @@ pub unsafe extern "C" fn htmlSaveFileFormat(
         if cur.is_null() || filename.is_null() {
             return -1;
         }
-        // UPSTREAM-PARITY (HTMLtree.c htmlSaveFileFormat): the caller's encoding
-        // string is passed through to htmlNodeDumpInternal, which inserts a
-        // <meta charset> when it is non-NULL. The file open funnels through the
-        // registered default create-filename callback when present (php streams).
+        // UPSTREAM-PARITY (HTMLtree.c htmlSaveFileFormat, libxml2 2.9.14): the
+        // document's <meta> charset is set to the encoding, or to UTF-8 when
+        // none is given, before it is written, and the document keeps it
+        // (DOMDocument::saveHTMLFile on a meta-less document writes
+        // `<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">`).
+        let meta = if encoding.is_null() {
+            c"UTF-8".as_ptr()
+        } else {
+            encoding
+        };
+        unsafe { htmlSetMetaEncoding(cur, meta.cast()) };
+        // The caller's encoding string is passed through to the serializer.
+        // The file open funnels through the registered default
+        // create-filename callback when present (php streams).
         let enc: Option<&[u8]> = if encoding.is_null() {
             None
         } else {
