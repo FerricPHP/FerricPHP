@@ -11,7 +11,8 @@
 //! methods then return `true`.
 
 use crate::error::{Error, Result, UErrorCode};
-use crate::sys::uspoof::{self, SpoofChecker as Raw, UnicodeSet};
+use crate::spoof::{self, SpoofChecker as Raw};
+use crate::sys::uspoof::UnicodeSet;
 use crate::ustr;
 
 /// Check flags (`USpoofChecks`).
@@ -384,7 +385,7 @@ impl Spoofchecker {
             ));
         }
         set.compact();
-        self.raw.set_allowed_chars(&set, &mut self.status);
+        self.raw.set_allowed_chars(set.items(), &mut self.status);
         Ok(self.report())
     }
 
@@ -414,7 +415,7 @@ impl Spoofchecker {
             self.status = UErrorCode::BUFFER_OVERFLOW_ERROR;
             return Err(Error::intl(self.status, CONVERT));
         }
-        uspoof::utf16_preflight(text, &mut self.status);
+        spoof::utf16_preflight(text, &mut self.status);
         if self.status.is_failure() && self.status != UErrorCode::BUFFER_OVERFLOW_ERROR {
             return Err(Error::intl(self.status, CONVERT));
         }

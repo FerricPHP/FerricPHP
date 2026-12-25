@@ -285,6 +285,16 @@ pub fn char_type_runs() -> impl Iterator<Item = (u32, u32, u8)> {
     })
 }
 
+/// The maximal runs of one script (`UCHAR_SCRIPT`): (start, limit,
+/// `UScriptCode`).
+pub fn script_runs() -> impl Iterator<Item = (u32, u32, u8)> {
+    let t = int_table(prop::SCRIPT).unwrap_or(&[]);
+    t.iter().enumerate().map(move |(i, &(start, v))| {
+        let limit = t.get(i + 1).map_or(0x11_0000, |n| n.0);
+        (start, limit, u8::try_from(v).unwrap_or(0))
+    })
+}
+
 /// An enumerated property's value as a `u8`, for the ones that fit.
 fn small(c: u32, which: i32) -> u8 {
     u8::try_from(int_property_value(c, which)).unwrap_or(0)

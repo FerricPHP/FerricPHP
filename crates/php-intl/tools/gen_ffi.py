@@ -6,14 +6,13 @@ import re, sys
 
 INC = '/usr/include/unicode/'
 HEADERS = ['utypes', 'uversion', 'uenum', 'uloc', 'unum', 'udat', 'ucal', 'ucol', 'unorm2', 'uidna',
-           'ubrk', 'utrans', 'ures', 'uspoof', 'ucnv', 'ucnv_cb', 'udatpg', 'ulistformatter', 'uchar',
+           'ubrk', 'utrans', 'ures', 'ucnv', 'ucnv_cb', 'udatpg', 'uchar',
            'ustring', 'upluralrules', 'unumberformatter', 'unumberrangeformatter', 'ureldatefmt',
            'usearch', 'uset', 'uscript', 'ucurr', 'ufieldpositer', 'uformattedvalue', 'uldnames',
            'unumsys', 'umsg', 'ucasemap', 'uiter', 'ucoleitr', 'putil', 'uclean', 'udisplaycontext',
            'icudataver', 'ulocdata', 'uformattednumber', 'uformattable', 'ustring', 'utext']
 OPAQUE = set('''UNumberFormat UDateFormat UCollator UEnumeration UCalendar UBreakIterator UTransliterator
-UResourceBundle USpoofChecker USpoofCheckResult UConverter UDateTimePatternGenerator UListFormatter
-UFormattedList UIDNA UNormalizer2 UPluralRules UNumberFormatter UFormattedNumber UNumberRangeFormatter
+UResourceBundle UConverter UDateTimePatternGenerator UIDNA UNormalizer2 UPluralRules UNumberFormatter UFormattedNumber UNumberRangeFormatter
 UFormattedNumberRange URelativeDateTimeFormatter UStringSearch USet UFieldPositionIterator
 ULocaleDisplayNames UFormattedValue UConstrainedFieldPosition UCharsetDetector UNumberingSystem UText'''.split())
 STRUCTS = {'UParseError', 'UFieldPosition', 'UIDNAInfo', 'UTransPosition', 'UConverterFromUnicodeArgs',

@@ -44,6 +44,7 @@ pub mod rangeformatter;
 pub mod rbbi;
 pub mod reldateformatter;
 pub mod resourcebundle;
+pub mod spoof;
 pub mod spoofchecker;
 pub mod sys;
 pub mod timezone;

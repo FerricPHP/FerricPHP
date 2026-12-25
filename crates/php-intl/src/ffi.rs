@@ -45,6 +45,7 @@ macro_rules! opaque {
 }
 
 opaque!(
+    UBiDi,
     UNumberFormat,
     UDateFormat,
     UCollator,
@@ -53,8 +54,6 @@ opaque!(
     UBreakIterator,
     UTransliterator,
     UResourceBundle,
-    USpoofChecker,
-    USpoofCheckResult,
     UConverter,
     UDateTimePatternGenerator,
     UIDNA,
@@ -542,39 +541,6 @@ icu! {
     fn ures_getStringByKey(resB: *const UResourceBundle, key: *const c_char, len: *mut i32, status: *mut UErrorCode) -> *const UChar;
     fn ures_getUTF8StringByKey(resB: *const UResourceBundle, key: *const c_char, dest: *mut c_char, pLength: *mut i32, forceCopy: UBool, status: *mut UErrorCode) -> *const c_char;
     fn ures_openAvailableLocales(packageName: *const c_char, status: *mut UErrorCode) -> *mut UEnumeration;
-    fn uspoof_open(status: *mut UErrorCode) -> *mut USpoofChecker;
-    fn uspoof_openFromSerialized(data: *const c_void, length: i32, pActualLength: *mut i32, pErrorCode: *mut UErrorCode) -> *mut USpoofChecker;
-    fn uspoof_openFromSource(confusables: *const c_char, confusablesLen: i32, confusablesWholeScript: *const c_char, confusablesWholeScriptLen: i32, errType: *mut i32, pe: *mut UParseError, status: *mut UErrorCode) -> *mut USpoofChecker;
-    fn uspoof_close(sc: *mut USpoofChecker);
-    fn uspoof_clone(sc: *const USpoofChecker, status: *mut UErrorCode) -> *mut USpoofChecker;
-    fn uspoof_setChecks(sc: *mut USpoofChecker, checks: i32, status: *mut UErrorCode);
-    fn uspoof_getChecks(sc: *const USpoofChecker, status: *mut UErrorCode) -> i32;
-    fn uspoof_setRestrictionLevel(sc: *mut USpoofChecker, restrictionLevel: i32);
-    fn uspoof_getRestrictionLevel(sc: *const USpoofChecker) -> i32;
-    fn uspoof_setAllowedLocales(sc: *mut USpoofChecker, localesList: *const c_char, status: *mut UErrorCode);
-    fn uspoof_getAllowedLocales(sc: *mut USpoofChecker, status: *mut UErrorCode) -> *const c_char;
-    fn uspoof_setAllowedChars(sc: *mut USpoofChecker, chars: *const USet, status: *mut UErrorCode);
-    fn uspoof_getAllowedChars(sc: *const USpoofChecker, status: *mut UErrorCode) -> *const USet;
-    fn uspoof_check(sc: *const USpoofChecker, id: *const UChar, length: i32, position: *mut i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_checkUTF8(sc: *const USpoofChecker, id: *const c_char, length: i32, position: *mut i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_check2(sc: *const USpoofChecker, id: *const UChar, length: i32, checkResult: *mut USpoofCheckResult, status: *mut UErrorCode) -> i32;
-    fn uspoof_check2UTF8(sc: *const USpoofChecker, id: *const c_char, length: i32, checkResult: *mut USpoofCheckResult, status: *mut UErrorCode) -> i32;
-    fn uspoof_openCheckResult(status: *mut UErrorCode) -> *mut USpoofCheckResult;
-    fn uspoof_closeCheckResult(checkResult: *mut USpoofCheckResult);
-    fn uspoof_getCheckResultChecks(checkResult: *const USpoofCheckResult, status: *mut UErrorCode) -> i32;
-    fn uspoof_getCheckResultRestrictionLevel(checkResult: *const USpoofCheckResult, status: *mut UErrorCode) -> i32;
-    fn uspoof_getCheckResultNumerics(checkResult: *const USpoofCheckResult, status: *mut UErrorCode) -> *const USet;
-    fn uspoof_areConfusable(sc: *const USpoofChecker, id1: *const UChar, length1: i32, id2: *const UChar, length2: i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_areBidiConfusable(sc: *const USpoofChecker, direction: i32, id1: *const UChar, length1: i32, id2: *const UChar, length2: i32, status: *mut UErrorCode) -> u32;
-    fn uspoof_areConfusableUTF8(sc: *const USpoofChecker, id1: *const c_char, length1: i32, id2: *const c_char, length2: i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_areBidiConfusableUTF8(sc: *const USpoofChecker, direction: i32, id1: *const c_char, length1: i32, id2: *const c_char, length2: i32, status: *mut UErrorCode) -> u32;
-    fn uspoof_getSkeleton(sc: *const USpoofChecker, type_: u32, id: *const UChar, length: i32, dest: *mut UChar, destCapacity: i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_getBidiSkeleton(sc: *const USpoofChecker, direction: i32, id: *const UChar, length: i32, dest: *mut UChar, destCapacity: i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_getSkeletonUTF8(sc: *const USpoofChecker, type_: u32, id: *const c_char, length: i32, dest: *mut c_char, destCapacity: i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_getBidiSkeletonUTF8(sc: *const USpoofChecker, direction: i32, id: *const c_char, length: i32, dest: *mut c_char, destCapacity: i32, status: *mut UErrorCode) -> i32;
-    fn uspoof_getInclusionSet(status: *mut UErrorCode) -> *const USet;
-    fn uspoof_getRecommendedSet(status: *mut UErrorCode) -> *const USet;
-    fn uspoof_serialize(sc: *mut USpoofChecker, data: *mut c_void, capacity: i32, status: *mut UErrorCode) -> i32;
     fn ucnv_compareNames(name1: *const c_char, name2: *const c_char) -> i32;
     fn ucnv_open(converterName: *const c_char, err: *mut UErrorCode) -> *mut UConverter;
     fn ucnv_openU(name: *const UChar, err: *mut UErrorCode) -> *mut UConverter;
@@ -1031,6 +997,11 @@ icu! {
     fn ucasemap_close(csm: *mut UCaseMap);
     fn ucasemap_setBreakIterator(csm: *mut UCaseMap, iterToAdopt: *mut UBreakIterator, pErrorCode: *mut UErrorCode);
     fn ucasemap_toTitle(csm: *mut UCaseMap, dest: *mut UChar, destCapacity: i32, src: *const UChar, srcLength: i32, pErrorCode: *mut UErrorCode) -> i32;
+    fn ubidi_open() -> *mut UBiDi;
+    fn ubidi_close(pBiDi: *mut UBiDi);
+    fn ubidi_setPara(pBiDi: *mut UBiDi, text: *const UChar, length: i32, paraLevel: u8, embeddingLevels: *mut u8, pErrorCode: *mut UErrorCode);
+    fn ubidi_getProcessedLength(pBiDi: *const UBiDi) -> i32;
+    fn ubidi_writeReordered(pBiDi: *mut UBiDi, dest: *mut UChar, destSize: i32, options: u16, pErrorCode: *mut UErrorCode) -> i32;
 }
 
 // ---------------------------------------------------------------------------

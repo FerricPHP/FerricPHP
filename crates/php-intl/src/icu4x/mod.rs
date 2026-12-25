@@ -115,8 +115,11 @@
 //!   ICU ids (`Any-Latin; Latin-ASCII`), inverse, `toRules`, the id list —
 //!   missing.
 //! * **Spoofchecker** (24; `uspoof_*` 19, `uset_*` 6): missing (outside
-//!   ICU4X's charter); `UnicodeSet` patterns: `icu_experimental::unicodeset_parse`
-//!   — partial.
+//!   ICU4X's charter), so ICU 74.2's spoof checker is ported instead
+//!   (`crate::spoof`, over ICU's `confusables.cfu` and `Script_Extensions`
+//!   data); the `setAllowedChars()` pattern parser (`uset_applyPattern`)
+//!   and the bidi skeletons' reordering (`ubidi_writeReordered`) stay on
+//!   ICU4C.
 //! * **`UConverter`** (26; `ucnv_*` 17): missing (ICU's converters, aliases
 //!   and callbacks).
 //! * **`ResourceBundle`** (16; `ures_*` 15): missing (ICU's binary `.res`

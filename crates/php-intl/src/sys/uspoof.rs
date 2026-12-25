@@ -1,285 +1,10 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `uspoof_*` and the `uset_*` calls needed to build an allowed set.
-//!
-//! The ext/intl Spoofchecker threads a single, never-reset object status
-//! through every ICU call, so these wrappers take the status by reference
-//! instead of starting from `U_ZERO_ERROR`.
+//! The `uset_*` calls `Spoofchecker::setAllowedChars()` parses its
+//! pattern with; the checker itself is [`crate::spoof`].
 
 use crate::error::UErrorCode;
-use crate::ffi::{self, USet, USpoofCheckResult, USpoofChecker};
-
-/// An owned `USpoofChecker*` plus the (optional) extended check result
-/// used by `uspoof_check2UTF8()`.
-#[derive(Debug)]
-pub struct SpoofChecker {
-    sc: *mut USpoofChecker,
-    res: *mut USpoofCheckResult,
-}
-
-impl Drop for SpoofChecker {
-    fn drop(&mut self) {
-        // SAFETY: both pointers are owned by self (or null, which the
-        // close functions accept).
-        unsafe {
-            if !self.res.is_null() {
-                ffi::uspoof_closeCheckResult(self.res);
-            }
-            ffi::uspoof_close(self.sc);
-        }
-    }
-}
-
-/// Convert a byte length to ICU's `int32_t`; callers reject longer input.
-fn ilen(s: &[u8]) -> i32 {
-    ffi::len32(s)
-}
-
-impl SpoofChecker {
-    /// `uspoof_open()`.  Returns `None` when ICU hands back no checker.
-    pub fn open(st: &mut UErrorCode) -> Option<Self> {
-        // SAFETY: st is a valid out-pointer.
-        let sc = unsafe { ffi::uspoof_open(st) };
-        if sc.is_null() {
-            return None;
-        }
-        Some(Self {
-            sc,
-            res: std::ptr::null_mut(),
-        })
-    }
-
-    /// `intl_icu_compat_uspoof_init_checker()`: highly restrictive level
-    /// plus a freshly opened check result.
-    pub fn init_default(&mut self, st: &mut UErrorCode) {
-        // SAFETY: self.sc is a live checker; st is a valid out-pointer.
-        unsafe {
-            ffi::uspoof_setRestrictionLevel(self.sc, RESTRICTION_HIGHLY_RESTRICTIVE);
-            let res = ffi::uspoof_openCheckResult(st);
-            if !self.res.is_null() {
-                ffi::uspoof_closeCheckResult(self.res);
-            }
-            self.res = res;
-        }
-    }
-
-    /// `uspoof_clone()`; the copy has no check result (as in PHP's
-    /// clone handler).
-    pub fn try_clone(&self) -> Result<Self, UErrorCode> {
-        let mut st = UErrorCode::ZERO;
-        // SAFETY: self.sc is live; st is a valid out-pointer.
-        let sc = unsafe { ffi::uspoof_clone(self.sc, &mut st) };
-        if sc.is_null() {
-            return Err(if st.is_failure() {
-                st
-            } else {
-                UErrorCode::MEMORY_ALLOCATION_ERROR
-            });
-        }
-        let out = Self {
-            sc,
-            res: std::ptr::null_mut(),
-        };
-        st.check()?;
-        Ok(out)
-    }
-
-    /// `uspoof_check2UTF8()` (with the stored check result).
-    pub fn check_utf8(&self, text: &[u8], st: &mut UErrorCode) -> i32 {
-        // SAFETY: text is a live slice; res may be null (allowed).
-        unsafe { ffi::uspoof_check2UTF8(self.sc, text.as_ptr().cast(), ilen(text), self.res, st) }
-    }
-
-    /// `uspoof_getCheckResultChecks()` on the stored result.
-    pub fn result_checks(&self, st: &mut UErrorCode) -> i32 {
-        if st.is_failure() {
-            return 0;
-        }
-        if self.res.is_null() {
-            *st = UErrorCode::ILLEGAL_ARGUMENT_ERROR;
-            return 0;
-        }
-        // SAFETY: res is a live check result.
-        unsafe { ffi::uspoof_getCheckResultChecks(self.res, st) }
-    }
-
-    /// `uspoof_areConfusableUTF8()`.
-    pub fn are_confusable(&self, a: &[u8], b: &[u8], st: &mut UErrorCode) -> i32 {
-        // SAFETY: a and b are live slices.
-        unsafe {
-            ffi::uspoof_areConfusableUTF8(
-                self.sc,
-                a.as_ptr().cast(),
-                ilen(a),
-                b.as_ptr().cast(),
-                ilen(b),
-                st,
-            )
-        }
-    }
-
-    /// `uspoof_areBidiConfusableUTF8()`.
-    pub fn are_bidi_confusable(&self, dir: i32, a: &[u8], b: &[u8], st: &mut UErrorCode) -> u32 {
-        // SAFETY: a and b are live slices; dir was validated by the caller.
-        unsafe {
-            ffi::uspoof_areBidiConfusableUTF8(
-                self.sc,
-                dir,
-                a.as_ptr().cast(),
-                ilen(a),
-                b.as_ptr().cast(),
-                ilen(b),
-                st,
-            )
-        }
-    }
-
-    /// `uspoof_setAllowedLocales()`.
-    pub fn set_allowed_locales(&mut self, locales: &[u8], st: &mut UErrorCode) {
-        // Like ZSTR_VAL, the string ends at its first NUL.
-        let end = locales
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(locales.len());
-        let c = std::ffi::CString::new(&locales[..end]).unwrap_or_default();
-        // SAFETY: c is NUL-terminated and outlives the call.
-        unsafe { ffi::uspoof_setAllowedLocales(self.sc, c.as_ptr(), st) }
-    }
-
-    /// `uspoof_getAllowedLocales()`.
-    pub fn allowed_locales(&mut self, st: &mut UErrorCode) -> Option<String> {
-        // SAFETY: self.sc is live; ICU returns a pointer owned by the checker.
-        let p = unsafe { ffi::uspoof_getAllowedLocales(self.sc, st) };
-        if st.is_failure() {
-            return None;
-        }
-        // SAFETY: p is NUL-terminated (or null).
-        unsafe { ffi::cstr_to_string(p) }
-    }
-
-    /// `uspoof_setChecks()`.
-    pub fn set_checks(&mut self, checks: i32, st: &mut UErrorCode) {
-        // SAFETY: self.sc is live.
-        unsafe { ffi::uspoof_setChecks(self.sc, checks, st) }
-    }
-
-    /// `uspoof_getChecks()`.
-    pub fn checks(&self, st: &mut UErrorCode) -> i32 {
-        // SAFETY: self.sc is live.
-        unsafe { ffi::uspoof_getChecks(self.sc, st) }
-    }
-
-    /// `uspoof_setRestrictionLevel()`.
-    pub fn set_restriction_level(&mut self, level: i32) {
-        // SAFETY: self.sc is live; level was validated by the caller.
-        unsafe { ffi::uspoof_setRestrictionLevel(self.sc, level) }
-    }
-
-    /// `uspoof_getRestrictionLevel()`.
-    pub fn restriction_level(&self) -> i32 {
-        // SAFETY: self.sc is live.
-        unsafe { ffi::uspoof_getRestrictionLevel(self.sc) }
-    }
-
-    /// `uspoof_setAllowedChars()`.
-    pub fn set_allowed_chars(&mut self, set: &UnicodeSet, st: &mut UErrorCode) {
-        // SAFETY: both handles are live; ICU copies the set.
-        unsafe { ffi::uspoof_setAllowedChars(self.sc, set.0, st) }
-    }
-
-    /// Exports the allowed character set as an escaped UTF-16 `UnicodeSet`
-    /// pattern, rebuilding a fresh `USet` from the elements so ICU does not
-    /// return a cached pattern whose meaning depends on original options.
-    pub fn allowed_chars_pattern(&self, st: &mut UErrorCode) -> Option<Vec<u16>> {
-        // SAFETY: self.sc is live; returned USet* is owned by the checker.
-        let allowed = unsafe { ffi::uspoof_getAllowedChars(self.sc, st) };
-        if st.is_failure() || allowed.is_null() {
-            if !st.is_failure() {
-                *st = UErrorCode::MEMORY_ALLOCATION_ERROR;
-            }
-            return None;
-        }
-        let Ok(copy) = UnicodeSet::empty() else {
-            *st = UErrorCode::MEMORY_ALLOCATION_ERROR;
-            return None;
-        };
-        // SAFETY: both handles are live.
-        unsafe { ffi::uset_addAll(copy.0, allowed) };
-        match ffi::fill_u16(|b, cap, s| {
-            // SAFETY: copy.0 is live; b has `cap` UChars; escapeUnprintable = 1.
-            unsafe { ffi::uset_toPattern(copy.0, b, cap, 1, s) }
-        }) {
-            Ok(v) => Some(v),
-            Err(c) => {
-                *st = c;
-                None
-            }
-        }
-    }
-
-    /// `uspoof_getSkeletonUTF8(sc, 0, …)` into `dest` (null/0 to
-    /// preflight).
-    pub fn skeleton_into(&self, text: &[u8], dest: &mut [u8], st: &mut UErrorCode) -> i32 {
-        let (p, cap) = dest_ptr(dest);
-        // SAFETY: text is live; p/cap describe a writable buffer (or null/0).
-        unsafe {
-            ffi::uspoof_getSkeletonUTF8(self.sc, 0, text.as_ptr().cast(), ilen(text), p, cap, st)
-        }
-    }
-
-    /// `uspoof_getBidiSkeletonUTF8()` into `dest`.
-    pub fn bidi_skeleton_into(
-        &self,
-        dir: i32,
-        text: &[u8],
-        dest: &mut [u8],
-        st: &mut UErrorCode,
-    ) -> i32 {
-        let (p, cap) = dest_ptr(dest);
-        // SAFETY: as in skeleton_into.
-        unsafe {
-            ffi::uspoof_getBidiSkeletonUTF8(
-                self.sc,
-                dir,
-                text.as_ptr().cast(),
-                ilen(text),
-                p,
-                cap,
-                st,
-            )
-        }
-    }
-}
-
-fn dest_ptr(dest: &mut [u8]) -> (*mut std::os::raw::c_char, i32) {
-    if dest.is_empty() {
-        (std::ptr::null_mut(), 0)
-    } else {
-        (dest.as_mut_ptr().cast(), ffi::len32(dest))
-    }
-}
-
-/// `u_strFromUTF8(NULL, 0, NULL, s, len, st)`: the UTF-16 length
-/// preflight (reports `U_BUFFER_OVERFLOW_ERROR` for non-empty input and
-/// `U_INVALID_CHAR_FOUND` for ill-formed UTF-8).
-pub fn utf16_preflight(s: &[u8], st: &mut UErrorCode) -> i32 {
-    let mut len = 0;
-    // SAFETY: s is live; a null destination with capacity 0 is allowed.
-    unsafe {
-        ffi::u_strFromUTF8(
-            std::ptr::null_mut(),
-            0,
-            &mut len,
-            s.as_ptr().cast(),
-            ilen(s),
-            st,
-        );
-    }
-    len
-}
-
-/// `USPOOF_HIGHLY_RESTRICTIVE`.
-pub const RESTRICTION_HIGHLY_RESTRICTIVE: i32 = 0x3000_0000;
+use crate::ffi::{self, USet};
 
 /// An owned `USet*`.
 #[derive(Debug)]
@@ -316,5 +41,54 @@ impl UnicodeSet {
     pub fn compact(&mut self) {
         // SAFETY: owned live set.
         unsafe { ffi::uset_compact(self.0) }
+    }
+
+    /// The set's ranges and strings (`uset_getItem`), as the Rust spoof
+    /// checker holds them.
+    pub fn items(&self) -> crate::spoof::CharSet {
+        let mut ranges = Vec::new();
+        let mut strings = Vec::new();
+        // SAFETY: owned live set.
+        let n = unsafe { ffi::uset_getItemCount(self.0) };
+        for i in 0..n {
+            // A range sets start and end; a string (the empty one too)
+            // returns its length and leaves them.
+            let (mut start, mut end) = (-1, -1);
+            let mut st = UErrorCode::ZERO;
+            // SAFETY: a null string buffer with capacity 0 preflights.
+            let len = unsafe {
+                ffi::uset_getItem(
+                    self.0,
+                    i,
+                    &mut start,
+                    &mut end,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut st,
+                )
+            };
+            if start >= 0 {
+                if let (Ok(s), Ok(e)) = (u32::try_from(start), u32::try_from(end)) {
+                    ranges.push((s, e));
+                }
+                continue;
+            }
+            let mut buf = vec![0u16; usize::try_from(len).unwrap_or(0)];
+            let mut st = UErrorCode::ZERO;
+            // SAFETY: buf has `len` units.
+            unsafe {
+                ffi::uset_getItem(
+                    self.0,
+                    i,
+                    &mut start,
+                    &mut end,
+                    buf.as_mut_ptr(),
+                    len,
+                    &mut st,
+                );
+            }
+            strings.push(buf);
+        }
+        crate::spoof::CharSet::from_items(ranges, strings)
     }
 }

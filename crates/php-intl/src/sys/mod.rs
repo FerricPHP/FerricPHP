@@ -14,6 +14,7 @@ pub mod ucal;
 // ICU's character properties and names, normalization and IDNA are in
 // safe Rust (`uprops`, `norm`, `idna`); their bindings are the oracles
 // those ports' tests compare with.
+pub mod ubidi;
 #[cfg(test)]
 pub mod uchar;
 pub mod ucnv;
@@ -28,6 +29,7 @@ pub mod unumf;
 pub mod uplrules;
 pub mod ureldatefmt;
 pub mod ures;
+pub mod uscript;
 pub mod usearch;
 pub mod uspoof;
 pub mod utext;
