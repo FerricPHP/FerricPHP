@@ -83,11 +83,21 @@ pub fn clean_relative(path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Whether `name` is a PHP script by its extension.
+/// Whether `name` is a PHP script by its extension: `.php` exactly, as
+/// nginx's `location ~ \.php$` and php-fpm's `security.limit_extensions`
+/// (`strcmp`) have it. `shell.PHP` is not run: an upload filter that refuses
+/// `.php` must not be one capital letter from code execution. (With
+/// `--router`, `php -S`'s rule applies: it takes any case.)
 #[must_use]
 pub fn is_php(name: &str) -> bool {
-    Path::new(name)
-        .extension()
+    Path::new(name).extension().is_some_and(|e| e == "php")
+}
+
+/// Whether `path` has `.php` in any case: never sent as a file, so that
+/// `config.PHP` is neither run nor shown (404).
+#[must_use]
+pub fn looks_like_php(path: &Path) -> bool {
+    path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("php"))
 }
 
@@ -312,6 +322,27 @@ mod tests {
             std::fs::write(dir.join(f), body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn only_lower_case_php_is_a_script() {
+        let root = tree("case");
+        std::fs::write(root.join("shell.PHP"), "<?php").unwrap();
+        std::fs::write(root.join("x.Php"), "<?php").unwrap();
+        assert!(is_php("a.php") && !is_php("a.PHP") && !is_php("a.Php") && !is_php("a.phtml"));
+        assert!(looks_like_php(Path::new("a.PHP")) && looks_like_php(Path::new("/d/a.php")));
+        assert!(!looks_like_php(Path::new("a.phps")) && !looks_like_php(Path::new("php")));
+        for name in ["shell.PHP", "x.Php"] {
+            assert_eq!(
+                resolve(&root, &format!("/{name}"), None),
+                Target::Static(root.join(name)),
+                "{name} is a file, which serve_static refuses"
+            );
+        }
+        assert!(matches!(
+            resolve(&root, "/info.php", None),
+            Target::Script { .. }
+        ));
     }
 
     #[test]

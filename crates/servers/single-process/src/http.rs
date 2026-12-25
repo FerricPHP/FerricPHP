@@ -594,7 +594,7 @@ async fn error_response_static(
     req: &http::request::Parts,
 ) -> Response<Body> {
     if let Some(rel) = state.cfg.error_page.as_deref() {
-        if !route::is_php(rel) {
+        if !route::looks_like_php(Path::new(rel)) {
             let file = state.cfg.document_root.join(rel);
             if let Some(found) = state.statics.get(&file, false, None).await {
                 if let Served::Memory(entry) = found.served {
@@ -980,12 +980,9 @@ async fn serve_static(
     req: &http::request::Parts,
     file: &Path,
 ) -> Response<Body> {
-    // TOCTOU-001 defense-in-depth: never serve raw `.php` source files statically.
-    if file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(route::is_php)
-    {
+    // TOCTOU-001 defense-in-depth: never serve raw `.php` source files
+    // statically, in any case (`shell.PHP` is not run either: 404).
+    if route::looks_like_php(file) {
         return error_response_static(state, StatusCode::NOT_FOUND, req).await;
     }
     // Never the server's own key, wherever it lies and whatever it is
