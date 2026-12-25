@@ -647,30 +647,219 @@ unsafe fn pi_current_char(ctxt: *mut _xmlParserCtxt) -> (c_int, usize) {
     }
 }
 
-/// `xmlCurrentCharRecover` — maps EOF/invalid to 0xFFFD.
+/// `xmlCurrentCharRecover` — a NUL byte inside the input reads as 0xFFFD;
+/// the end of the input stays 0, so the loops over it stop there.
 unsafe fn pi_current_char_recover(ctxt: *mut _xmlParserCtxt) -> (c_int, usize) {
     let (c, l) = unsafe { pi_current_char(ctxt) };
     if c == 0 {
-        (0xFFFD, 1)
+        let input = unsafe { pi_input(ctxt) };
+        if input.is_null() || unsafe { (*input).cur >= (*input).end } {
+            (0, 0)
+        } else {
+            (0xFFFD, 1)
+        }
     } else {
         (c, l)
     }
 }
 
-/// `PARSER_STOPPED`.
+/// `PARSER_STOPPED`, as the DTD loops here use it: any recorded error ends
+/// them.
 #[inline]
 unsafe fn pi_stopped(ctxt: *mut _xmlParserCtxt) -> bool {
     unsafe { (*ctxt).errNo != XML_ERR_OK || (*ctxt).disableSAX != 0 }
 }
 
-/// `xmlFatalErr` equivalent: record the error and stop the parser.
-unsafe fn pi_fatal_err(ctxt: *mut _xmlParserCtxt, code: c_int) {
+/// libxml2 2.9.14's stop condition for content: only a halted parser
+/// (`instate == XML_PARSER_EOF`, or a catastrophic `disableSAX` above 1)
+/// stops; an error only disables SAX and parsing goes on.
+#[inline]
+unsafe fn pi_halted(ctxt: *mut _xmlParserCtxt) -> bool {
     unsafe {
-        let c = &mut *ctxt;
-        if c.errNo == XML_ERR_OK {
-            c.errNo = code;
+        (*ctxt).instate == xmlParserInputState::XML_PARSER_EOF as c_int || (*ctxt).disableSAX > 1
+    }
+}
+
+/// `xmlFatalErr` (parser.c, libxml2 2.9.14): raise `code` with the message
+/// of its table, at fatal level.
+unsafe fn pi_fatal_err(ctxt: *mut _xmlParserCtxt, code: c_int) {
+    unsafe { pi_fatal_err_msg(ctxt, code, &format!("{}\n", pi_fatal_err_text(code))) };
+}
+
+/// The message table of libxml2 2.9.14's `xmlFatalErr`.
+fn pi_fatal_err_text(code: c_int) -> &'static str {
+    match code {
+        XML_ERR_INVALID_HEX_CHARREF => "CharRef: invalid hexadecimal value",
+        XML_ERR_INVALID_DEC_CHARREF => "CharRef: invalid decimal value",
+        XML_ERR_INVALID_CHARREF => "CharRef: invalid value",
+        XML_ERR_INTERNAL_ERROR => "internal error",
+        XML_ERR_PEREF_AT_EOF => "PEReference at end of document",
+        XML_ERR_PEREF_IN_PROLOG => "PEReference in prolog",
+        XML_ERR_PEREF_IN_EPILOG => "PEReference in epilog",
+        XML_ERR_PEREF_NO_NAME => "PEReference: no name",
+        XML_ERR_PEREF_SEMICOL_MISSING => "PEReference: expecting ';'",
+        XML_ERR_ENTITY_LOOP => "Detected an entity reference loop",
+        XML_ERR_ENTITY_NOT_STARTED | XML_ERR_ENTITY_NOT_FINISHED => "EntityValue: \" or ' expected",
+        XML_ERR_ENTITY_PE_INTERNAL => "PEReferences forbidden in internal subset",
+        XML_ERR_ATTRIBUTE_NOT_STARTED => "AttValue: \" or ' expected",
+        XML_ERR_LT_IN_ATTRIBUTE => "Unescaped '<' not allowed in attributes values",
+        XML_ERR_LITERAL_NOT_STARTED => "SystemLiteral \" or ' expected",
+        XML_ERR_LITERAL_NOT_FINISHED => "Unfinished System or Public ID \" or ' expected",
+        XML_ERR_MISPLACED_CDATA_END => "Sequence ']]>' not allowed in content",
+        XML_ERR_URI_REQUIRED => "SYSTEM or PUBLIC, the URI is missing",
+        XML_ERR_PUBID_REQUIRED => "PUBLIC, the Public Identifier is missing",
+        XML_ERR_HYPHEN_IN_COMMENT => "Comment must not contain '--' (double-hyphen)",
+        XML_ERR_PI_NOT_STARTED => "xmlParsePI : no target name",
+        XML_ERR_RESERVED_XML_NAME => "Invalid PI name",
+        XML_ERR_NOTATION_NOT_STARTED => "NOTATION: Name expected here",
+        XML_ERR_NOTATION_NOT_FINISHED => "'>' required to close NOTATION declaration",
+        XML_ERR_VALUE_REQUIRED => "Entity value required",
+        XML_ERR_URI_FRAGMENT => "Fragment not allowed",
+        XML_ERR_ATTLIST_NOT_STARTED => "'(' required to start ATTLIST enumeration",
+        XML_ERR_NMTOKEN_REQUIRED => "NmToken expected in ATTLIST enumeration",
+        XML_ERR_ATTLIST_NOT_FINISHED => "')' required to finish ATTLIST enumeration",
+        XML_ERR_MIXED_NOT_STARTED => "MixedContentDecl : '|' or ')*' expected",
+        XML_ERR_PCDATA_REQUIRED => "MixedContentDecl : '#PCDATA' expected",
+        XML_ERR_ELEMCONTENT_NOT_STARTED => "ContentDecl : Name or '(' expected",
+        XML_ERR_ELEMCONTENT_NOT_FINISHED => "ContentDecl : ',' '|' or ')' expected",
+        XML_ERR_PEREF_IN_INT_SUBSET => {
+            "PEReference: forbidden within markup decl in internal subset"
         }
-        c.wellFormed = 0;
+        XML_ERR_GT_REQUIRED => "expected '>'",
+        XML_ERR_CONDSEC_INVALID => "XML conditional section '[' expected",
+        XML_ERR_EXT_SUBSET_NOT_FINISHED => "Content error in the external subset",
+        XML_ERR_CONDSEC_INVALID_KEYWORD => "conditional section INCLUDE or IGNORE keyword expected",
+        XML_ERR_CONDSEC_NOT_FINISHED => "XML conditional section not closed",
+        XML_ERR_XMLDECL_NOT_STARTED => "Text declaration '<?xml' required",
+        XML_ERR_XMLDECL_NOT_FINISHED => "parsing XML declaration: '?>' expected",
+        XML_ERR_EXT_ENTITY_STANDALONE => "external parsed entities cannot be standalone",
+        XML_ERR_ENTITYREF_SEMICOL_MISSING => "EntityRef: expecting ';'",
+        XML_ERR_DOCTYPE_NOT_FINISHED => "DOCTYPE improperly terminated",
+        XML_ERR_LTSLASH_REQUIRED => "EndTag: '</' not found",
+        XML_ERR_EQUAL_REQUIRED => "expected '='",
+        XML_ERR_STRING_NOT_CLOSED => "String not closed expecting \" or '",
+        XML_ERR_STRING_NOT_STARTED => "String not started expecting ' or \"",
+        XML_ERR_ENCODING_NAME => "Invalid XML encoding name",
+        XML_ERR_STANDALONE_VALUE => "standalone accepts only 'yes' or 'no'",
+        XML_ERR_DOCUMENT_EMPTY => "Document is empty",
+        XML_ERR_DOCUMENT_END => "Extra content at the end of the document",
+        XML_ERR_NOT_WELL_BALANCED => "chunk is not well balanced",
+        XML_ERR_EXTRA_CONTENT => "extra content at the end of well balanced chunk",
+        XML_ERR_VERSION_MISSING => "Malformed declaration expecting version",
+        // XML_ERR_NAME_TOO_LONG
+        110 => "Name too long use XML_PARSE_HUGE option",
+        _ => "Unregistered error message",
+    }
+}
+
+/// `xmlFatalErrMsg` and its `Str`/`Int` variants (parser.c, libxml2 2.9.14):
+/// raise `code` at fatal level with an already formatted message.
+unsafe fn pi_fatal_err_msg(ctxt: *mut _xmlParserCtxt, code: c_int, msg: &str) {
+    unsafe { pi_raise(ctxt, code, xmlErrorLevel::XML_ERR_FATAL as c_int, msg) };
+}
+
+/// The bookkeeping of libxml2 2.9.14's `xmlFatalErr*` / `xmlErrMsgStr` and
+/// the delivery of `__xmlRaiseError` for the parser primitives: `errNo`, a
+/// fatal error clears `wellFormed` and, outside recovery, disables SAX; the
+/// error carries the current input's file, line and column (its parent's
+/// for a nameless nested input) and its source line for the context lines.
+unsafe fn pi_raise(ctxt: *mut _xmlParserCtxt, code: c_int, level: c_int, msg: &str) {
+    unsafe {
+        if ctxt.is_null() {
+            return;
+        }
+        let c = &mut *ctxt;
+        if c.disableSAX != 0 && c.instate == xmlParserInputState::XML_PARSER_EOF as c_int {
+            return;
+        }
+        c.errNo = code;
+        if level == xmlErrorLevel::XML_ERR_FATAL as c_int {
+            c.wellFormed = 0;
+            if c.recovery == 0 {
+                c.disableSAX = 1;
+            }
+        }
+        c.nbErrors = c.nbErrors.wrapping_add(1);
+        let mut input = c.input;
+        if !input.is_null() && (*input).filename.is_null() && c.inputNr > 1 && !c.inputTab.is_null()
+        {
+            input = *c.inputTab.add((c.inputNr - 2) as usize);
+        }
+        let (file, line, col) = if input.is_null() {
+            (ptr::null(), 0, 0)
+        } else {
+            ((*input).filename, (*input).line, (*input).col)
+        };
+        let window = pi_error_window(input);
+        let msg_c = std::ffi::CString::new(msg).unwrap_or_default();
+        let delivery = crate::libxml2::xml::errors::parser_delivery(ctxt);
+        crate::libxml2::xml::errors::raise_error_streamed(
+            ctxt as *mut c_void,
+            XML_FROM_PARSER,
+            code,
+            level,
+            file,
+            line,
+            col,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            msg_c.as_ptr(),
+            window.as_ref().map(|(w, caret)| (w.as_slice(), *caret)),
+            None,
+            delivery,
+            None,
+        );
+    }
+}
+
+/// The source line and caret column of libxml2 2.9.14's
+/// `xmlParserPrintFileContextInternal`: back from `cur` over end-of-lines to
+/// the line start (at most 80 bytes), then forward to the line end.
+unsafe fn pi_error_window(input: *const _xmlParserInput) -> Option<(Vec<u8>, usize)> {
+    unsafe {
+        if input.is_null() || (*input).cur.is_null() || (*input).base.is_null() {
+            return None;
+        }
+        let base = (*input).base;
+        let end = if (*input).end.is_null() {
+            (*input).cur
+        } else {
+            (*input).end
+        };
+        let at = |p: *const xmlChar| if p < end { *p } else { 0 };
+        let mut cur = (*input).cur;
+        while cur > base && (at(cur) == b'\n' || at(cur) == b'\r') {
+            cur = cur.sub(1);
+        }
+        let mut n = 0;
+        while n < 80 && cur > base && at(cur) != b'\n' && at(cur) != b'\r' {
+            n += 1;
+            cur = cur.sub(1);
+        }
+        if at(cur) == b'\n' || at(cur) == b'\r' {
+            cur = cur.add(1);
+        }
+        let col = ((*input).cur as usize).saturating_sub(cur as usize);
+        let mut content = Vec::new();
+        while at(cur) != 0 && at(cur) != b'\n' && at(cur) != b'\r' && content.len() < 80 {
+            content.push(at(cur));
+            cur = cur.add(1);
+        }
+        Some((content, col))
+    }
+}
+
+/// `xmlFatalErrMsgStr(ctxt, XML_ERR_TAG_NAME_MISMATCH, ...)` and friends
+/// take a name for `%s`; a NULL one prints as "(null)" in C's printf.
+unsafe fn pi_name_str(name: *const xmlChar) -> String {
+    if name.is_null() {
+        "(null)".to_string()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(name as *const c_char) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -723,7 +912,7 @@ unsafe fn pi_skip_blanks(ctxt: *mut _xmlParserCtxt) -> c_int {
     let mut res: c_int = 0;
     unsafe {
         loop {
-            if pi_stopped(ctxt) {
+            if pi_halted(ctxt) {
                 break;
             }
             let input = pi_input(ctxt);
@@ -820,7 +1009,7 @@ unsafe fn pi_skip_blanks_pe(ctxt: *mut _xmlParserCtxt) -> c_int {
     unsafe {
         let mut res: c_int = 0;
         loop {
-            if pi_stopped(ctxt) {
+            if pi_halted(ctxt) {
                 break;
             }
             let input = pi_input(ctxt);
@@ -1520,7 +1709,7 @@ unsafe fn pi_parse_char_ref(ctxt: *mut _xmlParserCtxt) -> c_int {
         let mut count: c_int = 0;
         if pi_raw(ctxt) == b'&' && pi_nxt(ctxt, 1) == b'#' && pi_nxt(ctxt, 2) == b'x' {
             pi_skip(ctxt, 3);
-            while pi_raw(ctxt) != b';' && !pi_stopped(ctxt) {
+            while pi_raw(ctxt) != b';' && !pi_halted(ctxt) {
                 if count > 20 {
                     count = 0;
                 }
@@ -1575,14 +1764,25 @@ unsafe fn pi_parse_char_ref(ctxt: *mut _xmlParserCtxt) -> c_int {
             pi_fatal_err(ctxt, XML_ERR_INVALID_CHARREF);
         }
 
-        // [WFC: Legal Character]
+        // [WFC: Legal Character] (libxml2 2.9.14: an illegal value reads as
+        // 0, nothing is substituted)
         if val >= 0x110000 {
-            pi_fatal_err(ctxt, XML_ERR_INVALID_CHAR);
-            val = 0xFFFD;
-        } else if !pi_is_char(val) {
-            pi_fatal_err(ctxt, XML_ERR_INVALID_CHAR);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_INVALID_CHAR,
+                "xmlParseCharRef: character reference out of bounds\n",
+            );
+            0
+        } else if pi_is_char(val) {
+            val
+        } else {
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_INVALID_CHAR,
+                &format!("xmlParseCharRef: invalid xmlChar value {val}\n"),
+            );
+            0
         }
-        val
     }
 }
 
@@ -1611,7 +1811,7 @@ unsafe fn pi_parse_entity_ref_name(ctxt: *mut _xmlParserCtxt) -> *const xmlChar 
         pi_next1(ctxt);
         let name = pi_parse_name(ctxt);
         if name.is_null() {
-            pi_fatal_err(ctxt, XML_ERR_ENTITYREF_NO_NAME);
+            pi_fatal_err_msg(ctxt, XML_ERR_NAME_REQUIRED, "xmlParseEntityRef: no name\n");
             return ptr::null();
         }
         if pi_raw(ctxt) != b';' {
@@ -1687,7 +1887,7 @@ unsafe fn pi_parse_att_value(ctxt: *mut _xmlParserCtxt) -> *mut xmlChar {
         let replace_entities = (*ctxt).replaceEntities != 0;
         let mut out: Vec<u8> = Vec::new();
         loop {
-            if pi_stopped(ctxt) {
+            if pi_halted(ctxt) {
                 return ptr::null_mut();
             }
             let input = pi_input(ctxt);
@@ -1761,7 +1961,12 @@ unsafe fn pi_parse_att_value(ctxt: *mut _xmlParserCtxt) -> *mut xmlChar {
                 }
             } else {
                 if c == b'<' {
+                    // UPSTREAM-PARITY (parser.c xmlParseAttValueComplex,
+                    // libxml2 2.9.14): the value ends at the '<', which is
+                    // left for the start tag to trip over.
                     pi_fatal_err(ctxt, XML_ERR_LT_IN_ATTRIBUTE);
+                    out.push(0);
+                    return pi_strndup_bytes(out.as_ptr(), out.len() - 1);
                 }
                 if c < 0x20 {
                     // Whitespace is converted to space; CRLF collapses.
@@ -1884,7 +2089,11 @@ unsafe fn pi_parse_external_id(
             }
             if strict != 0 {
                 if pi_skip_blanks(ctxt) == 0 {
-                    pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_SPACE_REQUIRED,
+                        "Space required after the Public Identifier\n",
+                    );
                 }
             } else {
                 if pi_skip_blanks(ctxt) == 0 {
@@ -1946,7 +2155,11 @@ unsafe fn pi_parse_pi(ctxt: *mut _xmlParserCtxt) {
                     return;
                 }
                 if pi_skip_blanks(ctxt) == 0 {
-                    pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_SPACE_REQUIRED,
+                        &format!("ParsePI: PI {} space expected\n", pi_name_str(target)),
+                    );
                 }
                 let mut buf: Vec<u8> = Vec::new();
                 loop {
@@ -1958,7 +2171,11 @@ unsafe fn pi_parse_pi(ctxt: *mut _xmlParserCtxt) {
                     pi_nextl(ctxt, l);
                 }
                 if pi_raw(ctxt) != b'?' {
-                    pi_fatal_err(ctxt, XML_ERR_PI_NOT_FINISHED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_PI_NOT_FINISHED,
+                        &format!("ParsePI: PI {} never end ...\n", pi_name_str(target)),
+                    );
                 } else {
                     pi_skip(ctxt, 2);
                     pi_sax_pi(ctxt, target, &buf);
@@ -1986,13 +2203,21 @@ unsafe fn pi_parse_comment(ctxt: *mut _xmlParserCtxt) {
         let mut buf: Vec<u8> = Vec::new();
         let (mut q, ql) = pi_current_char_recover(ctxt);
         if q == 0 {
-            pi_fatal_err(ctxt, XML_ERR_COMMENT_NOT_FINISHED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_COMMENT_NOT_FINISHED,
+                "Comment not terminated\n",
+            );
             return;
         }
         pi_nextl(ctxt, ql);
         let (mut r, rl) = pi_current_char_recover(ctxt);
         if r == 0 {
-            pi_fatal_err(ctxt, XML_ERR_COMMENT_NOT_FINISHED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_COMMENT_NOT_FINISHED,
+                "Comment not terminated\n",
+            );
             return;
         }
         pi_nextl(ctxt, rl);
@@ -2011,11 +2236,19 @@ unsafe fn pi_parse_comment(ctxt: *mut _xmlParserCtxt) {
             l = l2;
         }
         if cur == 0 {
-            pi_fatal_err(ctxt, XML_ERR_COMMENT_NOT_FINISHED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_COMMENT_NOT_FINISHED,
+                "Comment not terminated\n",
+            );
             return;
         }
         if !pi_is_char(cur) {
-            pi_fatal_err(ctxt, XML_ERR_INVALID_CHAR);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_INVALID_CHAR,
+                &format!("xmlParseComment: invalid xmlChar value {cur}\n"),
+            );
             return;
         }
         pi_next1(ctxt);
@@ -2028,7 +2261,7 @@ unsafe fn pi_parse_char_data(ctxt: *mut _xmlParserCtxt, _cdata: c_int) {
     unsafe {
         let mut buf: Vec<u8> = Vec::new();
         loop {
-            if pi_stopped(ctxt) {
+            if pi_halted(ctxt) {
                 break;
             }
             let input = pi_input(ctxt);
@@ -2044,6 +2277,10 @@ unsafe fn pi_parse_char_data(ctxt: *mut _xmlParserCtxt, _cdata: c_int) {
             }
             buf.push(c);
             pi_next1(ctxt);
+            if c == b'\n' {
+                (*input).line += 1;
+                (*input).col = 1;
+            }
         }
         if buf.is_empty() {
             return;
@@ -2093,7 +2330,14 @@ unsafe fn pi_parse_cd_sect(ctxt: *mut _xmlParserCtxt) {
             l = l2;
         }
         if cur != b'>' as c_int {
-            pi_fatal_err(ctxt, XML_ERR_CDATA_NOT_FINISHED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_CDATA_NOT_FINISHED,
+                &format!(
+                    "CData section not finished\n{}\n",
+                    String::from_utf8_lossy(&buf[..buf.len().min(50)])
+                ),
+            );
             return;
         }
         pi_nextl(ctxt, l);
@@ -2140,15 +2384,27 @@ unsafe fn pi_parse_reference(ctxt: *mut _xmlParserCtxt) {
         }
         let ent = pi_lookup_general_entity(ctxt, name);
         if ent.is_null() {
-            // Reference to undeclared entity.
+            // UPSTREAM-PARITY (parser.c xmlParseEntityRef, libxml2 2.9.14)
+            // [WFC: Entity Declared]: fatal in a standalone document or one
+            // with neither an external subset nor parameter-entity
+            // references; otherwise an error, and the reference is kept.
+            let msg = format!("Entity '{}' not defined\n", pi_name_str(name));
             let c = &*ctxt;
-            if c.replaceEntities == 0
-                && !c.sax.is_null()
-                && c.disableSAX == 0
-                && (*c.sax).reference.is_some()
-            {
-                SaxDispatcher::reference(&*c.sax, c.userData, name);
+            if c.standalone == 1 || (c.hasExternalSubset == 0 && c.hasPErefs == 0) {
+                pi_fatal_err_msg(ctxt, XML_ERR_UNDECLARED_ENTITY, &msg);
+            } else {
+                pi_raise(
+                    ctxt,
+                    XML_WAR_UNDECLARED_ENTITY,
+                    xmlErrorLevel::XML_ERR_ERROR as c_int,
+                    &msg,
+                );
+                let c = &*ctxt;
+                if c.inSubset == 0 && !c.sax.is_null() && (*c.sax).reference.is_some() {
+                    SaxDispatcher::reference(&*c.sax, c.userData, name);
+                }
             }
+            (*ctxt).valid = 0;
             xmlFreeImpl(name as *mut c_void);
             return;
         }
@@ -2468,7 +2724,11 @@ unsafe fn pi_parse_notation_decl(ctxt: *mut _xmlParserCtxt) {
         if pi_cmp8(ctxt, b"NOTATION") {
             pi_skip(ctxt, 8);
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after '<!NOTATION'\n",
+                );
                 return;
             }
             let name = pi_parse_name(ctxt);
@@ -2477,7 +2737,11 @@ unsafe fn pi_parse_notation_decl(ctxt: *mut _xmlParserCtxt) {
                 return;
             }
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after the NOTATION name'\n",
+                );
                 xmlFreeImpl(name as *mut c_void);
                 return;
             }
@@ -2514,23 +2778,31 @@ unsafe fn pi_parse_entity_decl(ctxt: *mut _xmlParserCtxt) {
         if pi_cmp6(ctxt, b"ENTITY") {
             pi_skip(ctxt, 6);
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after '<!ENTITY'\n",
+                );
             }
             let mut is_parameter = false;
             if pi_raw(ctxt) == b'%' {
                 pi_next1(ctxt);
                 if pi_skip_blanks_pe(ctxt) == 0 {
-                    pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                    pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "Space required after '%'\n");
                 }
                 is_parameter = true;
             }
             let name = pi_parse_name(ctxt);
             if name.is_null() {
-                pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+                pi_fatal_err_msg(ctxt, XML_ERR_NAME_REQUIRED, "xmlParseEntityDecl: no name\n");
                 return;
             }
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after the entity name\n",
+                );
             }
 
             let mut value: *mut xmlChar = ptr::null_mut();
@@ -2658,12 +2930,20 @@ unsafe fn pi_parse_entity_decl(ctxt: *mut _xmlParserCtxt) {
                 } else {
                     uri = pi_parse_external_id(ctxt, &mut literal, 1);
                     if pi_raw(ctxt) != b'>' && pi_skip_blanks_pe(ctxt) == 0 {
-                        pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                        pi_fatal_err_msg(
+                            ctxt,
+                            XML_ERR_SPACE_REQUIRED,
+                            "Space required before 'NDATA'\n",
+                        );
                     }
                     if pi_cmp5(ctxt, b"NDATA") {
                         pi_skip(ctxt, 5);
                         if pi_skip_blanks_pe(ctxt) == 0 {
-                            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                            pi_fatal_err_msg(
+                                ctxt,
+                                XML_ERR_SPACE_REQUIRED,
+                                "Space required after 'NDATA'\n",
+                            );
                         }
                         ndata = pi_parse_name(ctxt);
                         let c = &*ctxt;
@@ -2752,7 +3032,11 @@ unsafe fn pi_parse_default_decl(ctxt: *mut _xmlParserCtxt, value: *mut *mut xmlC
             pi_skip(ctxt, 6);
             val = XML_ATTRIBUTE_FIXED;
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after '#FIXED'\n",
+                );
             }
         }
         let ret = pi_parse_att_value(ctxt);
@@ -2815,7 +3099,11 @@ unsafe fn pi_parse_notation_type(ctxt: *mut _xmlParserCtxt) -> *mut _xmlEnumerat
             pi_skip_blanks_pe(ctxt);
             let name = pi_parse_name(ctxt);
             if name.is_null() {
-                pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_NAME_REQUIRED,
+                    "Name expected in NOTATION declaration\n",
+                );
                 pi_free_enumeration(ret);
                 return ptr::null_mut();
             }
@@ -2902,7 +3190,11 @@ unsafe fn pi_parse_enumerated_type(
         if pi_cmp8(ctxt, b"NOTATION") {
             pi_skip(ctxt, 8);
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after 'NOTATION'\n",
+                );
                 return 0;
             }
             *tree = pi_parse_notation_type(ctxt);
@@ -2929,11 +3221,19 @@ unsafe fn pi_parse_attribute_list_decl(ctxt: *mut _xmlParserCtxt) {
         if pi_cmp7(ctxt, b"ATTLIST") {
             pi_skip(ctxt, 7);
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after '<!ATTLIST'\n",
+                );
             }
             let elem_name = pi_parse_name(ctxt);
             if elem_name.is_null() {
-                pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_NAME_REQUIRED,
+                    "ATTLIST: no name for Element\n",
+                );
                 return;
             }
             pi_skip_blanks_pe(ctxt);
@@ -2941,11 +3241,19 @@ unsafe fn pi_parse_attribute_list_decl(ctxt: *mut _xmlParserCtxt) {
                 let mut tree: *mut _xmlEnumeration = ptr::null_mut();
                 let attr_name = pi_parse_name(ctxt);
                 if attr_name.is_null() {
-                    pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_NAME_REQUIRED,
+                        "ATTLIST: no name for Attribute\n",
+                    );
                     break;
                 }
                 if pi_skip_blanks_pe(ctxt) == 0 {
-                    pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_SPACE_REQUIRED,
+                        "Space required after the attribute name\n",
+                    );
                     xmlFreeImpl(attr_name as *mut c_void);
                     break;
                 }
@@ -2955,7 +3263,11 @@ unsafe fn pi_parse_attribute_list_decl(ctxt: *mut _xmlParserCtxt) {
                     break;
                 }
                 if pi_skip_blanks_pe(ctxt) == 0 {
-                    pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_SPACE_REQUIRED,
+                        "Space required after the attribute type\n",
+                    );
                     if !tree.is_null() {
                         pi_free_enumeration(tree);
                     }
@@ -2975,7 +3287,11 @@ unsafe fn pi_parse_attribute_list_decl(ctxt: *mut _xmlParserCtxt) {
                     break;
                 }
                 if pi_raw(ctxt) != b'>' && pi_skip_blanks_pe(ctxt) == 0 {
-                    pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_SPACE_REQUIRED,
+                        "Space required after the attribute default value\n",
+                    );
                     if !default_value.is_null() {
                         xmlFreeImpl(default_value as *mut c_void);
                     }
@@ -3159,7 +3475,11 @@ unsafe fn pi_parse_element_mixed_content_decl(
                 pi_skip_blanks_pe(ctxt);
                 elem = pi_parse_name(ctxt);
                 if elem.is_null() {
-                    pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+                    pi_fatal_err_msg(
+                        ctxt,
+                        XML_ERR_NAME_REQUIRED,
+                        "xmlParseElementMixedContentDecl : Name expected\n",
+                    );
                     free_content_model(ret);
                     return ptr::null_mut();
                 }
@@ -3422,16 +3742,28 @@ unsafe fn pi_parse_element_decl(ctxt: *mut _xmlParserCtxt) -> c_int {
         if pi_cmp7(ctxt, b"ELEMENT") {
             pi_skip(ctxt, 7);
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after 'ELEMENT'\n",
+                );
                 return -1;
             }
             let name = pi_parse_name(ctxt);
             if name.is_null() {
-                pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_NAME_REQUIRED,
+                    "xmlParseElementDecl: no name for Element\n",
+                );
                 return -1;
             }
             if pi_skip_blanks_pe(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_SPACE_REQUIRED,
+                    "Space required after the element name\n",
+                );
             }
             let mut content: *mut _xmlElementContent = ptr::null_mut();
             if pi_cmp5(ctxt, b"EMPTY") {
@@ -3549,14 +3881,14 @@ unsafe fn pi_parse_text_decl(ctxt: *mut _xmlParserCtxt) {
             return;
         }
         if pi_skip_blanks_pe(ctxt) == 0 {
-            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+            pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "Space needed after '<?xml'\n");
         }
         let mut version = pi_parse_version_info(ctxt);
         if version.is_null() {
             version =
                 crate::libxml2::abi::exports_xml2::xmlStrdup(c"1.0".as_ptr() as *const xmlChar);
         } else if pi_skip_blanks_pe(ctxt) == 0 {
-            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+            pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "Space needed here\n");
         }
         let input = pi_input(ctxt);
         if !input.is_null() {
@@ -3947,7 +4279,7 @@ unsafe fn pi_parse_xml_decl(ctxt: *mut _xmlParserCtxt) {
         (*ctxt).standalone = -2;
         pi_skip(ctxt, 5);
         if !pi_is_blank_ch(pi_raw(ctxt)) {
-            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+            pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "Blank needed after '<?xml'\n");
         }
         pi_skip_blanks(ctxt);
         let version = pi_parse_version_info(ctxt);
@@ -3972,7 +4304,7 @@ unsafe fn pi_parse_xml_decl(ctxt: *mut _xmlParserCtxt) {
                 pi_skip(ctxt, 2);
                 return;
             }
-            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+            pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "Blank needed here\n");
         }
         pi_parse_encoding_decl(ctxt);
         if !(*ctxt).encoding.is_null() && !pi_is_blank_ch(pi_raw(ctxt)) {
@@ -3980,7 +4312,7 @@ unsafe fn pi_parse_xml_decl(ctxt: *mut _xmlParserCtxt) {
                 pi_skip(ctxt, 2);
                 return;
             }
-            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+            pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "Blank needed here\n");
         }
         pi_skip_blanks(ctxt);
         (*ctxt).standalone = pi_parse_sd_decl(ctxt);
@@ -4025,10 +4357,13 @@ unsafe fn pi_parse_misc(ctxt: *mut _xmlParserCtxt) {
 
 /// `xmlParseContent` — parse a content sequence.
 #[allow(clippy::while_immutable_condition)]
-unsafe fn pi_parse_content(ctxt: *mut _xmlParserCtxt) {
+/// Returns whether the content left an element open (its end event
+/// suppressed by an error) before the clean-up pops it: upstream's
+/// `ctxt->node` is still that element afterwards.
+unsafe fn pi_parse_content(ctxt: *mut _xmlParserCtxt) -> bool {
     unsafe {
         if ctxt.is_null() || pi_input(ctxt).is_null() {
-            return;
+            return false;
         }
         pi_ctxt_late_init(ctxt);
         let old_name_nr = (*ctxt).nameNr;
@@ -4039,10 +4374,17 @@ unsafe fn pi_parse_content(ctxt: *mut _xmlParserCtxt) {
             if input.is_null() {
                 break;
             }
-            if (*input).cur >= (*input).end || pi_stopped(ctxt) {
+            // UPSTREAM-PARITY (parser.c xmlParseContentInternal, libxml2
+            // 2.9.14): the loop runs to the end of the input; an error only
+            // disables SAX, and only a halt (instate EOF) stops it.
+            if (*input).cur >= (*input).end
+                || (*ctxt).disableSAX > 1
+                || (*ctxt).instate == xmlParserInputState::XML_PARSER_EOF as c_int
+            {
                 break;
             }
             let cur = (*input).cur;
+            let progress_from = (input, cur);
             if *cur == b'<' {
                 if cur.add(1) < (*input).end && *cur.add(1) == b'?' {
                     pi_parse_pi(ctxt);
@@ -4067,7 +4409,7 @@ unsafe fn pi_parse_content(ctxt: *mut _xmlParserCtxt) {
                     if (*ctxt).nameNr <= old_name_nr {
                         break;
                     }
-                    pi_parse_end_tag(ctxt);
+                    pi_parse_end_tag(ctxt, 0);
                 } else {
                     pi_parse_element(ctxt);
                 }
@@ -4076,15 +4418,37 @@ unsafe fn pi_parse_content(ctxt: *mut _xmlParserCtxt) {
             } else {
                 pi_parse_char_data(ctxt, 0);
             }
+            // UPSTREAM-PARITY (xmlParseContentInternal): an item that
+            // consumed nothing halts the parser.
+            let input = pi_input(ctxt);
+            if !input.is_null() && (input, (*input).cur) == progress_from {
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_INTERNAL_ERROR,
+                    "detected an error in element content\n",
+                );
+                (*ctxt).instate = xmlParserInputState::XML_PARSER_EOF as c_int;
+                (*ctxt).disableSAX = 1;
+                break;
+            }
         }
-        // Premature end of data in tag.
+        // Premature end of data in tag (upstream xmlParseContent), reported
+        // once for the innermost open element.
         if (*ctxt).nameNr > old_name_nr
             && !pi_input(ctxt).is_null()
             && (*(*ctxt).input).cur >= (*(*ctxt).input).end
-            && (*ctxt).wellFormed != 0
+            && (*ctxt).errNo != XML_ERR_TAG_NOT_FINISHED
         {
-            pi_fatal_err(ctxt, XML_ERR_TAG_NOT_FINISHED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_TAG_NOT_FINISHED,
+                &format!(
+                    "Premature end of data in tag {} line 0\n",
+                    pi_name_str((*ctxt).name)
+                ),
+            );
         }
+        let open_left = (*ctxt).nodeNr > old_node_nr;
         // Clean up in error case.
         while (*ctxt).nodeNr > old_node_nr {
             pi_node_pop(ctxt);
@@ -4095,6 +4459,7 @@ unsafe fn pi_parse_content(ctxt: *mut _xmlParserCtxt) {
         while (*ctxt).spaceNr > old_space_nr {
             pi_space_pop(ctxt);
         }
+        open_left
     }
 }
 
@@ -4107,7 +4472,11 @@ unsafe fn pi_parse_attribute(
         *value = ptr::null_mut();
         let name = pi_parse_name(ctxt);
         if name.is_null() {
-            pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_NAME_REQUIRED,
+                "error parsing attribute name\n",
+            );
             return ptr::null();
         }
         pi_skip_blanks(ctxt);
@@ -4117,7 +4486,14 @@ unsafe fn pi_parse_attribute(
             pi_skip_blanks(ctxt);
             val = pi_parse_att_value(ctxt);
         } else {
-            pi_fatal_err(ctxt, XML_ERR_ATTRIBUTE_WITHOUT_VALUE);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_ATTRIBUTE_WITHOUT_VALUE,
+                &format!(
+                    "Specification mandates value for attribute {}\n",
+                    pi_name_str(name)
+                ),
+            );
             return name;
         }
         // xml:space / xml:lang checks (only when space stack is set up).
@@ -4142,7 +4518,15 @@ unsafe fn pi_parse_start_tag(ctxt: *mut _xmlParserCtxt) -> *const xmlChar {
         pi_next1(ctxt);
         let name = pi_parse_name(ctxt);
         if name.is_null() {
-            pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_NAME_REQUIRED,
+                if (*ctxt).sax2 != 0 {
+                    "StartTag: invalid element name\n"
+                } else {
+                    "xmlParseStartTag: invalid element name\n"
+                },
+            );
             return ptr::null();
         }
         let c0 = &mut *ctxt;
@@ -4154,7 +4538,7 @@ unsafe fn pi_parse_start_tag(ctxt: *mut _xmlParserCtxt) -> *const xmlChar {
         pi_skip_blanks(ctxt);
         while !(pi_raw(ctxt) == b'>' || (pi_raw(ctxt) == b'/' && pi_nxt(ctxt, 1) == b'>'))
             && pi_is_byte_char(pi_raw(ctxt))
-            && !pi_stopped(ctxt)
+            && !pi_halted(ctxt)
         {
             let mut attvalue: *mut xmlChar = ptr::null_mut();
             let attname = pi_parse_attribute(ctxt, &mut attvalue);
@@ -4214,7 +4598,8 @@ unsafe fn pi_parse_start_tag(ctxt: *mut _xmlParserCtxt) -> *const xmlChar {
                 break;
             }
             if pi_skip_blanks(ctxt) == 0 {
-                pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
+                pi_fatal_err_msg(ctxt, XML_ERR_SPACE_REQUIRED, "attributes construct error\n");
+                break;
             }
         }
 
@@ -4236,8 +4621,10 @@ unsafe fn pi_parse_start_tag(ctxt: *mut _xmlParserCtxt) -> *const xmlChar {
     }
 }
 
-/// `xmlParseEndTag` — parse `</name>`.
-unsafe fn pi_parse_end_tag(ctxt: *mut _xmlParserCtxt) {
+/// `xmlParseEndTag` — parse `</name>`. `line` is the start tag's line, for
+/// the mismatch message (0 from the SAX1 entry point, as upstream's
+/// `xmlParseEndTag1(ctxt, 0)`).
+unsafe fn pi_parse_end_tag(ctxt: *mut _xmlParserCtxt, line: c_int) {
     unsafe {
         if pi_raw(ctxt) != b'<' || pi_nxt(ctxt, 1) != b'/' {
             pi_fatal_err(ctxt, XML_ERR_LTSLASH_REQUIRED);
@@ -4253,11 +4640,25 @@ unsafe fn pi_parse_end_tag(ctxt: *mut _xmlParserCtxt) {
             pi_next1(ctxt);
         }
         if name != std::ptr::dangling::<xmlChar>() {
-            if name.is_null() {
-                // "unparsable" name
-                pi_fatal_err(ctxt, XML_ERR_TAG_NAME_MISMATCH);
+            // UPSTREAM-PARITY (parser.c xmlParseEndTag1/2, libxml2 2.9.14):
+            // "Opening and ending tag mismatch: %s line %d and %s", an
+            // unparsable name printing as "unparsable".
+            let close = if name.is_null() {
+                "unparsable".to_string()
             } else {
-                pi_fatal_err(ctxt, XML_ERR_TAG_NAME_MISMATCH);
+                pi_name_str(name)
+            };
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_TAG_NAME_MISMATCH,
+                &format!(
+                    "Opening and ending tag mismatch: {} line {} and {}\n",
+                    pi_name_str((*ctxt).name),
+                    line,
+                    close
+                ),
+            );
+            if !name.is_null() {
                 xmlFreeImpl(name as *mut c_void);
             }
         }
@@ -4310,7 +4711,19 @@ unsafe fn pi_parse_element(ctxt: *mut _xmlParserCtxt) {
         if pi_raw(ctxt) == b'>' {
             pi_next1(ctxt);
         } else {
-            pi_fatal_err(ctxt, XML_ERR_GT_REQUIRED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_GT_REQUIRED,
+                &format!(
+                    "Couldn't find end of Start Tag {} line {}\n",
+                    pi_name_str(name),
+                    line
+                ),
+            );
+            // Upstream pops the node either way: the element's own when its
+            // start was delivered, else the parent's (ctxt->node then no
+            // longer matches, "chunk is not well balanced").
+            pi_node_pop(ctxt);
             pi_name_pop(ctxt);
             pi_space_pop(ctxt);
             return;
@@ -4322,12 +4735,20 @@ unsafe fn pi_parse_element(ctxt: *mut _xmlParserCtxt) {
         // End tag.
         let input = pi_input(ctxt);
         if input.is_null() || (*input).cur >= (*input).end {
-            if (*ctxt).wellFormed != 0 {
-                pi_fatal_err(ctxt, XML_ERR_TAG_NOT_FINISHED);
+            if (*ctxt).errNo != XML_ERR_TAG_NOT_FINISHED {
+                pi_fatal_err_msg(
+                    ctxt,
+                    XML_ERR_TAG_NOT_FINISHED,
+                    &format!(
+                        "Premature end of data in tag {} line {}\n",
+                        pi_name_str((*ctxt).name),
+                        line
+                    ),
+                );
             }
             return;
         }
-        pi_parse_end_tag(ctxt);
+        pi_parse_end_tag(ctxt, line);
     }
 }
 
@@ -4335,12 +4756,16 @@ unsafe fn pi_parse_element(ctxt: *mut _xmlParserCtxt) {
 unsafe fn pi_parse_doc_type_decl(ctxt: *mut _xmlParserCtxt) {
     unsafe {
         pi_skip(ctxt, 9);
-        if pi_skip_blanks(ctxt) == 0 {
-            pi_fatal_err(ctxt, XML_ERR_SPACE_REQUIRED);
-        }
+        // libxml2 2.9.14 skips the blanks after '<!DOCTYPE' without requiring
+        // any (2.11 added "Space required after 'DOCTYPE'").
+        pi_skip_blanks(ctxt);
         let name = pi_parse_name(ctxt);
         if name.is_null() {
-            pi_fatal_err(ctxt, XML_ERR_NAME_REQUIRED);
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_NAME_REQUIRED,
+                "xmlParseDocTypeDecl : no DOCTYPE name !\n",
+            );
             return;
         }
         (*ctxt).intSubName = name;
@@ -4609,10 +5034,22 @@ unsafe fn pi_parse_content_node_list(
             pi_parse_text_decl(ctxt);
         }
 
-        pi_parse_content(ctxt);
+        let open_left = pi_parse_content(ctxt);
 
+        // UPSTREAM-PARITY (parser.c xmlParseBalancedChunkMemoryRecover,
+        // libxml2 2.9.14): an end tag left over is "not well balanced", any
+        // other leftover "extra content"; an element still open (its end
+        // event suppressed by an earlier fatal error, so ctxt->node is not
+        // the root) is "not well balanced" too.
         let cur = pi_input(ctxt);
         if !cur.is_null() && (*cur).cur < (*cur).end {
+            if pi_raw(ctxt) == b'<' && pi_nxt(ctxt, 1) == b'/' {
+                pi_fatal_err(ctxt, XML_ERR_NOT_WELL_BALANCED);
+            } else {
+                pi_fatal_err(ctxt, XML_ERR_EXTRA_CONTENT);
+            }
+        }
+        if open_left || (*ctxt).node != root {
             pi_fatal_err(ctxt, XML_ERR_NOT_WELL_BALANCED);
         }
 
@@ -5318,7 +5755,7 @@ pub unsafe extern "C" fn xmlParseStartTag(ctxt: *mut _xmlParserCtxt) -> *const x
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlParseEndTag(ctxt: *mut _xmlParserCtxt) {
-    crate::libxml2::c_heap(|| pi_parse_end_tag(ctxt))
+    crate::libxml2::c_heap(|| pi_parse_end_tag(ctxt, 0))
 }
 
 /// `xmlParseElement`.
@@ -5338,7 +5775,9 @@ pub unsafe extern "C" fn xmlParseElement(ctxt: *mut _xmlParserCtxt) {
 /// ```
 #[no_mangle]
 pub unsafe extern "C" fn xmlParseContent(ctxt: *mut _xmlParserCtxt) {
-    crate::libxml2::c_heap(|| pi_parse_content(ctxt))
+    crate::libxml2::c_heap(|| {
+        pi_parse_content(ctxt);
+    })
 }
 
 /// `xmlParseMisc`.
