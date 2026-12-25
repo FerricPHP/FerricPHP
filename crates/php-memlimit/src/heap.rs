@@ -295,13 +295,20 @@ const MAP_WORDS: usize = 1 << (ADDRESS_BITS - CHUNK_SHIFT - 6);
 /// [`Heap::gc`] gives a chunk without live blocks back (module docs).
 static CHUNK_MAP: [AtomicU64; MAP_WORDS] = [const { AtomicU64::new(0) }; MAP_WORDS];
 
+/// `std::hint::cold_path()` for the crate's MSRV (the hint is stable from
+/// 1.95): a call to an empty `#[cold]` function marks the path that makes
+/// it as unlikely, and the branch is laid out as the hint lays it out.
+#[cold]
+#[inline]
+pub(crate) fn cold_path() {}
+
 /// Whether `p` lies in a heap chunk.
 #[inline]
 pub fn is_heap_block(p: *const u8) -> bool {
     let chunk = p.addr() >> CHUNK_SHIFT;
     let word_idx = chunk >> 6;
     if word_idx >= MAP_WORDS {
-        std::hint::cold_path();
+        cold_path();
         return false;
     }
     // SAFETY: `word_idx < MAP_WORDS`.
@@ -1136,6 +1143,10 @@ impl Heap {
                 // covering bins 0..16, 18, 19) always live on their run's first
                 // page, avoiding the `IS_LRUN` branch in `run_of`.
                 let (chunk, page) = if single_page {
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "a chunk's address is CHUNK_SIZE-aligned"
+                    )]
                     let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
                     let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
                     (chunk, page)
@@ -1166,12 +1177,16 @@ impl Heap {
                 continue;
             }
             let mut new_head: *mut u8 = ptr::null_mut();
-            let mut tail_next: *mut *mut u8 = &mut new_head;
+            let mut tail_next: *mut *mut u8 = &raw mut new_head;
             let mut p = head;
             while !p.is_null() {
                 // SAFETY: as in the counting pass.
                 let next = unsafe { read_next(p) };
                 let (chunk, page) = if single_page {
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "a chunk's address is CHUNK_SIZE-aligned"
+                    )]
                     let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
                     let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
                     (chunk, page)
@@ -1182,6 +1197,10 @@ impl Heap {
                 if info_count(unsafe { (*chunk).map[page] }) != elements {
                     // SAFETY: `tail_next` points to either `new_head` or the
                     // `next` word of the previous retained free block.
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "heap blocks are 8-aligned, see above"
+                    )]
                     unsafe {
                         *tail_next = p;
                         tail_next = p.cast::<*mut u8>();
@@ -1634,7 +1653,7 @@ mod tests {
         assert!(first != second && second != third && first != third);
         // SAFETY: as above. Nothing is free yet, so nothing is collected.
         assert_eq!(unsafe { heap.gc(&log) }, 0);
-        assert!(log.chunks_given_back().is_empty());
+        assert_eq!(log.chunks_given_back(), [] as [(usize, bool); 0]);
         // The middle chunk's blocks are freed: its runs come back and the
         // chunk goes back; the list now runs from the first to the third.
         let middle = runs_per_chunk * per_run..2 * runs_per_chunk * per_run;
@@ -1651,7 +1670,7 @@ mod tests {
             vec![(second, false)],
             "unmarked before it went back"
         );
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         // Then everything else: the third chunk goes too, the first stays.
         for (i, &p) in blocks.iter().enumerate() {
             if !middle.contains(&i) {
@@ -1738,8 +1757,8 @@ mod tests {
         }
         // SAFETY: as above.
         assert_eq!(unsafe { heap.gc(&System) }, 4 * PAGE_SIZE);
-        assert!(free_list(&heap, bin).is_empty());
-        assert!(free_list(&heap, other).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
+        assert_eq!(free_list(&heap, other), [] as [*mut u8; 0]);
     }
 
     /// The request-end collection runs once the heap grew past what the
@@ -1774,7 +1793,7 @@ mod tests {
         // The next request takes them before it carves a run.
         let again = alloc_runs(2);
         assert!(again.iter().all(|p| small.contains(p)));
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         free_all(&again);
         // A request past the slack is collected (its first runs are the
         // listed blocks again).
@@ -1784,7 +1803,7 @@ mod tests {
         // SAFETY: as above.
         let freed = unsafe { heap.gc_at_request_end(&System) };
         assert_eq!(freed, runs * pages * PAGE_SIZE);
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         assert_eq!(heap.chunks(), 1);
         // After a collection, another small request within slack stays listed.
         let small2 = alloc_runs(2);
@@ -1850,7 +1869,7 @@ mod tests {
         assert_eq!(free_list(&heap, bin).len(), per_run / 2);
         // SAFETY: this thread owns `heap`.
         assert_eq!(unsafe { heap.gc(&System) }, PAGE_SIZE);
-        assert!(free_list(&heap, bin).is_empty());
+        assert_eq!(free_list(&heap, bin), [] as [*mut u8; 0]);
         assert!(heap.remote[bin].load(Relaxed).is_null());
         // Remote frees of a run that stays in use join the owner's list.
         // SAFETY: as above.

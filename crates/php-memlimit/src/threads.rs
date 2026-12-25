@@ -465,6 +465,10 @@ unsafe impl GlobalAlloc for ThreadAlloc {
         if let Some(info) = heap::small_layout_info(layout) {
             if heap::is_heap_block(ptr) {
                 // SAFETY: a block of a live heap chunk, held by the caller.
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "a chunk's home is an allocator's address"
+                )]
                 let home = unsafe { heap::chunk_home(ptr) }.cast::<CountingAlloc<MiHeap>>();
                 let a = owned();
                 if ptr::eq(home, a) {

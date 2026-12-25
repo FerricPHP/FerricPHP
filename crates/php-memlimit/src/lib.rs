@@ -28,7 +28,7 @@
 //!   aborts the process — the backstop against runaway memory use;
 //! * a [heap observer](set_heap_observer) can be told about each
 //!   allocation and free of the request thread while
-//!   [observing](observe_heap) is on (`ext/zend_test`'s custom ZendMM
+//!   [observing](observe_heap) is on (`ext/zend_test`'s custom `ZendMM`
 //!   handlers); while it is off the fast paths do no extra work.
 //!
 //! The memory itself comes from a port of `zend_mm`'s small-block heap for
@@ -266,10 +266,13 @@ pub fn try_reserve_n(count: usize, elem_size: usize, extra: usize) -> Result<(),
     current().try_reserve_n(count, elem_size, extra)
 }
 
-/// [`CountingAlloc::would_fit`] on the calling thread's allocator ([`current`]).
-/// Returns `true` when the calling thread's allocator has no memory limit
-/// (`memory_limit = -1`).
+/// [`CountingAlloc::is_unlimited`] on the calling thread's allocator
+/// ([`current`]): whether it enforces no memory limit (`memory_limit = -1`).
 #[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "two loads, before every direct builtin's result"
+)]
 pub fn is_unlimited() -> bool {
     current().is_unlimited()
 }

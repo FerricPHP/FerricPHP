@@ -1277,40 +1277,43 @@ fn shrinking_realloc_moves_to_the_smaller_bin() {
 fn owner_fast_path_accounts_like_the_general_one() {
     // Small heap blocks of the owner take the call-free fast path; its
     // figures must be the ones the general path produces.
-    let a = CountingAlloc::new(System);
-    assert!(a.bind_to_current_thread());
-    let x = alloc(&a, 24);
-    let y = alloc(&a, 1000);
-    assert!(is_heap_block(x.p) && is_heap_block(y.p));
-    let s = a.stats();
+    let counter = CountingAlloc::new(System);
+    assert!(counter.bind_to_current_thread());
+    let small = alloc(&counter, 24);
+    let mid = alloc(&counter, 1000);
+    assert!(is_heap_block(small.p) && is_heap_block(mid.p));
+    let st = counter.stats();
     // 24 bytes and the 1024-byte bin.
-    assert_eq!((s.current, s.peak, s.allocs, s.frees), (1048, 1048, 2, 0));
-    let y_addr = y.p.addr();
-    drop(y);
-    let s = a.stats();
+    assert_eq!(
+        (st.current, st.peak, st.allocs, st.frees),
+        (1048, 1048, 2, 0)
+    );
+    let mid_addr = mid.p.addr();
+    drop(mid);
+    let st = counter.stats();
     // The fast path counts bytes only, as `zend_mm_free_small`.
-    assert_eq!((s.current, s.peak, s.frees), (24, 1048, 0));
-    let z = alloc(&a, 500);
-    assert_eq!(a.stats().peak, 1048, "below the peak: unchanged");
-    let w = alloc(&a, 1000);
-    assert_eq!(w.p.addr(), y_addr, "the freed block is reused");
-    assert_eq!(a.stats().current, 24 + 512 + 1024);
-    assert_eq!(a.stats().peak, 1560, "a new high-water mark");
+    assert_eq!((st.current, st.peak, st.frees), (24, 1048, 0));
+    let half = alloc(&counter, 500);
+    assert_eq!(counter.stats().peak, 1048, "below the peak: unchanged");
+    let again = alloc(&counter, 1000);
+    assert_eq!(again.p.addr(), mid_addr, "the freed block is reused");
+    assert_eq!(counter.stats().current, 24 + 512 + 1024);
+    assert_eq!(counter.stats().peak, 1560, "a new high-water mark");
     // A large block (the inner allocator, through the general path) joins
     // the same counters.
-    let big = alloc(&a, MAX_SMALL_SIZE + 1);
+    let big = alloc(&counter, MAX_SMALL_SIZE + 1);
     assert!(!is_heap_block(big.p));
-    assert_eq!(a.stats().current, 1560 + PAGE_SIZE);
-    assert_eq!(a.stats().peak, 1560 + PAGE_SIZE);
+    assert_eq!(counter.stats().current, 1560 + PAGE_SIZE);
+    assert_eq!(counter.stats().peak, 1560 + PAGE_SIZE);
     drop(big);
-    drop(w);
-    drop(z);
-    drop(x);
-    let s = a.stats();
-    // `w` reused `y`'s block on the fast path; only `big` was freed on the
-    // general path.
-    assert_eq!((s.current, s.allocs, s.frees), (0, 4, 1));
-    a.unbind_current_thread();
+    drop(again);
+    drop(half);
+    drop(small);
+    let st = counter.stats();
+    // `again` reused `mid`'s block on the fast path; only `big` was freed on
+    // the general path.
+    assert_eq!((st.current, st.allocs, st.frees), (0, 4, 1));
+    counter.unbind_current_thread();
 }
 
 #[test]

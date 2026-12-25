@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! [`CountingAlloc`]: the accounting [`GlobalAlloc`] wrapper.
 //!
-//! ref: Zend/zend_alloc.c (`zend_mm_alloc_small`, `zend_mm_free_small`,
+//! ref: `Zend/zend_alloc.c` (`zend_mm_alloc_small`, `zend_mm_free_small`,
 //! `zend_mm_free_heap`, `_emalloc`, `_efree`): the small-block fast paths
 //! keep what `ZEND_MM_STAT` keeps (`heap->size`, `heap->peak`) and
 //! nothing more.
@@ -422,6 +422,16 @@ pub struct CountingAlloc<A> {
     /// Whether [`observe`](Self::observe) took ownership away from the
     /// observed thread (to give it back when observing stops).
     observed_owner: AtomicBool,
+}
+
+/// Lowers `counter` by `n`, stopping at zero: the compare-exchange loop
+/// `fetch_update()` (`try_update()` from Rust 1.95) runs.
+fn saturating_sub(counter: &AtomicUsize, n: usize) {
+    let mut cur = counter.load(Relaxed);
+    while let Err(now) = counter.compare_exchange_weak(cur, cur.saturating_sub(n), Relaxed, Relaxed)
+    {
+        cur = now;
+    }
 }
 
 impl<A> CountingAlloc<A> {
@@ -868,9 +878,12 @@ impl<A> CountingAlloc<A> {
         }
     }
 
-    /// Whether `bytes` more would still fit under the soft limit.
-    /// Returns `true` when no memory limit is enforced (`memory_limit = -1`).
+    /// Whether no memory limit is enforced (`memory_limit = -1`).
     #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "two loads, before every direct builtin's result"
+    )]
     pub fn is_unlimited(&self) -> bool {
         self.limit().is_none()
     }
@@ -1334,9 +1347,7 @@ impl<A> CountingAlloc<A> {
         if add >= sub {
             self.huge.fetch_add(add - sub, Relaxed);
         } else {
-            let _ = self
-                .huge
-                .try_update(Relaxed, Relaxed, |h| Some(h.saturating_sub(sub - add)));
+            saturating_sub(&self.huge, sub - add);
         }
         self.update_thresholds();
     }
@@ -1355,9 +1366,7 @@ impl<A> CountingAlloc<A> {
         if add > sub {
             self.big.fetch_add(add - sub, Relaxed);
         } else if sub > add {
-            let _ = self
-                .big
-                .try_update(Relaxed, Relaxed, |b| Some(b.saturating_sub(sub - add)));
+            saturating_sub(&self.big, sub - add);
         }
     }
 
@@ -2156,7 +2165,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         let head = unsafe { self.heap.free_head(heap::size_info_bin(info)) };
         let p = head.load(Relaxed);
         if p.is_null() {
-            std::hint::cold_path();
+            heap::cold_path();
             return p;
         }
         let owned = self
@@ -2167,7 +2176,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         if new > self.soft_raw.load(Relaxed) {
             // Over the soft threshold: the general path decides (and pops
             // this block itself).
-            std::hint::cold_path();
+            heap::cold_path();
             return ptr::null_mut();
         }
         // SAFETY: `p` heads the bin's free list, which only the owner (the
@@ -2325,7 +2334,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
                 return;
             }
         }
-        std::hint::cold_path();
+        heap::cold_path();
         // SAFETY: caller upholds `GlobalAlloc::dealloc`'s contract.
         unsafe { self.dealloc_general(ptr, layout) }
     }
