@@ -1414,9 +1414,11 @@ fn test_push_wf1_context_substitutes_entity_content() {
 
 /// The endElement SAX event reports the input position one byte past the end
 /// tag's closing '>' — xml_get_current_line_number/column/byte_index at the
-/// end callback (bug26614: `</DATA> at line 9, col %d (byte 96)` for the
-/// CDATA/comment/text variants; upstream xmlParseEndTag1/2 fire the callback
-/// after the tag was consumed).
+/// end callback; upstream xmlParseEndTag1/2 fire the callback after the tag
+/// was consumed. libxml2 2.9.14's byte index leaves out the 41 bytes read
+/// before the switch to the declared encoding, so it is 55, not 96
+/// (ext/xml bug26614_libxml_pre2_11.phpt: `</DATA> at line 9, col %d (byte
+/// 55)`; 2.11 and later count them).
 ///
 /// # Safety
 ///
@@ -1456,8 +1458,9 @@ fn test_push_end_element_locator_is_one_past_gt() {
         assert_eq!(ends.len(), 1, "one endElement (</data>)");
         assert_eq!(ends[0].0, 9, "line of the </data> end tag");
         assert_eq!(
-            ends[0].1, 96,
-            "byte index one past the '>' of </data> (bug26614 oracle value)"
+            ends[0].1, 55,
+            "byte index one past the '>' of </data>, less the pre-switch prefix \
+             (bug26614_libxml_pre2_11 oracle value)"
         );
         crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
         drop(Box::from_raw(sax_ptr));
