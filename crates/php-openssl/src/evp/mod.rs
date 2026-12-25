@@ -2,7 +2,9 @@
 // providers/implementations/ciphers/ciphercommon.c, ciphercommon_block.c,
 // ciphercommon_gcm.c, ciphercommon_ccm.c, cipher_chacha20.c,
 // cipher_chacha20_poly1305.c, cipher_aes_wrp.c, cipher_aes_xts.c,
-// cipher_aes_siv.c, cipher_aes_ocb.c and cipher_null.c.
+// cipher_aes_siv.c, cipher_aes_ocb.c, cipher_aes_cbc_hmac_sha.c,
+// cipher_aes_cbc_hmac_sha1_hw.c, cipher_aes_cbc_hmac_sha256_hw.c and
+// cipher_null.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -99,6 +101,9 @@ pub enum Alg {
     Siv(BlockAlg),
     /// AES-OCB; ported here.
     Ocb(BlockAlg),
+    /// AES-CBC-HMAC-SHA1 and -SHA256, the stitched TLS ciphers; ported
+    /// here as PHP drives them, with no TLS AAD.
+    CbcHmac(BlockAlg),
     /// Not ported: the caller uses libcrypto.
     Libcrypto,
 }
@@ -796,6 +801,69 @@ impl OcbCtx {
     }
 }
 
+/// `PROV_AES_HMAC_SHA_CTX`. With no TLS AAD set (`payload_length` is
+/// `NO_PAYLOAD_LENGTH`), `aesni_cbc_hmac_sha1_cipher` and its SHA-256
+/// twin are AES-CBC over whole blocks, unpadded; the running hash of the
+/// data only ever reaches a TLS MAC, which PHP never asks for.
+#[derive(Debug)]
+struct CbcHmacCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    enc: bool,
+    /// The key schedule once `key_set`.
+    cipher: Option<BlockCipher>,
+    /// `ctx->oiv` once `iv_set`.
+    oiv: Option<[u8; 16]>,
+    iv: [u8; 16],
+}
+
+impl CbcHmacCtx {
+    /// `aes_einit` / `aes_dinit`: `cipher_generic_init_internal`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(iv) = iv {
+            // ossl_cipher_generic_initiv
+            let Ok(v) = <[u8; 16]>::try_from(iv) else {
+                prov_err(reason::PROV_INVALID_IV_LENGTH);
+                return false;
+            };
+            self.oiv = Some(v);
+            self.iv = v;
+        } else if let Some(v) = self.oiv {
+            // A CBC IV starts over.
+            self.iv = v;
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            let Some(c) = BlockCipher::new(self.alg, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            self.cipher = Some(c);
+        }
+        true
+    }
+
+    /// `ossl_cipher_generic_stream_update` over the stitched cipher: input
+    /// that is not whole blocks fails.
+    fn cipher(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        if input.is_empty() {
+            return true;
+        }
+        let Some(c) = self.cipher.as_ref().filter(|_| input.len() % 16 == 0) else {
+            prov_err(reason::PROV_CIPHER_OPERATION_FAILED);
+            return false;
+        };
+        let mut buf = input.to_vec();
+        modes::block_mode(c, Mode::Cbc, self.enc, &mut self.iv, &mut buf);
+        out.extend_from_slice(&buf);
+        true
+    }
+}
+
 /// An algorithm context (`ctx->algctx`).
 #[derive(Debug)]
 enum ProvCtx {
@@ -808,6 +876,7 @@ enum ProvCtx {
     Xts(Box<XtsCtx>),
     Siv(Box<SivCtx>),
     Ocb(Box<OcbCtx>),
+    CbcHmac(Box<CbcHmacCtx>),
     Null { enc: bool },
 }
 
@@ -906,6 +975,14 @@ impl ProvCtx {
                 aad_buf: Vec::new(),
                 data_buf: Vec::new(),
             }))),
+            Alg::CbcHmac(alg) => Some(ProvCtx::CbcHmac(Box::new(CbcHmacCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                enc: false,
+                cipher: None,
+                oiv: None,
+                iv: [0; 16],
+            }))),
             Alg::Null => Some(ProvCtx::Null { enc: false }),
             Alg::Libcrypto => None,
         }
@@ -922,6 +999,7 @@ impl ProvCtx {
             ProvCtx::Xts(c) => c.keylen,
             ProvCtx::Siv(c) => c.keylen,
             ProvCtx::Ocb(c) => c.keylen,
+            ProvCtx::CbcHmac(c) => c.keylen,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -932,7 +1010,7 @@ impl ProvCtx {
             ProvCtx::Generic(c) => c.ivlen,
             ProvCtx::Gcm(c) => c.ivlen,
             ProvCtx::Ccm(c) => 15 - c.l,
-            ProvCtx::ChaCha(_) | ProvCtx::Xts(_) => 16,
+            ProvCtx::ChaCha(_) | ProvCtx::Xts(_) | ProvCtx::CbcHmac(_) => 16,
             ProvCtx::ChaChaPoly(_) => 12,
             ProvCtx::Wrap(c) => c.ivlen,
             ProvCtx::Ocb(c) => c.ivlen,
@@ -952,6 +1030,7 @@ impl ProvCtx {
             ProvCtx::Xts(c) => c.init(key, iv, enc),
             ProvCtx::Siv(c) => c.init(key, enc),
             ProvCtx::Ocb(c) => c.init(key, iv, enc),
+            ProvCtx::CbcHmac(c) => c.init(key, iv, enc),
             ProvCtx::Null { enc: e } => {
                 // null_einit sets enc; null_dinit leaves it.
                 if enc {
@@ -1647,16 +1726,16 @@ impl CipherCtx {
     }
 
     /// `EVP_CIPHER_CTX_set_key_length`: of the ciphers ported here only
-    /// `ChaCha20`, OCB, XTS and SIV list the key length as settable, and
-    /// they take only their own. `ChaCha20` and OCB raise an error; the
-    /// others refuse silently.
+    /// `ChaCha20`, OCB, CBC-HMAC, XTS and SIV list the key length as
+    /// settable, and they take only their own. `ChaCha20`, OCB and
+    /// CBC-HMAC raise an error; the others refuse silently.
     pub fn set_key_length(&mut self, len: i32) -> bool {
         let current = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
         if usize::try_from(len).is_ok_and(|l| l == current) {
             return true;
         }
         match self.algctx {
-            Some(ProvCtx::ChaCha(_) | ProvCtx::Ocb(_)) => {
+            Some(ProvCtx::ChaCha(_) | ProvCtx::Ocb(_) | ProvCtx::CbcHmac(_)) => {
                 prov_err(reason::PROV_INVALID_KEY_LENGTH);
                 return false;
             }
@@ -1749,6 +1828,7 @@ impl CipherCtx {
             Some(ProvCtx::Xts(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Siv(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Ocb(c)) => c.update(input, Some(&mut out)),
+            Some(ProvCtx::CbcHmac(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Null { .. }) => {
                 out.extend_from_slice(input);
                 true
@@ -1780,6 +1860,13 @@ impl CipherCtx {
             }
             Some(ProvCtx::ChaChaPoly(c)) => c.cipher(None, None),
             Some(ProvCtx::Ocb(c)) => c.finalize(out),
+            // ossl_cipher_generic_stream_final
+            Some(ProvCtx::CbcHmac(c)) => {
+                if c.cipher.is_none() {
+                    prov_err(reason::PROV_NO_KEY_SET);
+                }
+                c.cipher.is_some()
+            }
             // siv_stream_final: a message must have gone through.
             Some(ProvCtx::Siv(c)) => c.siv.as_ref().is_some_and(|s| s.final_ret == 0),
             // aes_wrap_final and aes_xts_stream_final: no output.

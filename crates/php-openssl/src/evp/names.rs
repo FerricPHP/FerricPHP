@@ -2232,7 +2232,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-128-CBC-HMAC-SHA1"],
-        alg: Alg::Libcrypto,
+        alg: Alg::CbcHmac(BlockAlg::Aes128),
     },
     Provided {
         name: "AES-256-CBC-HMAC-SHA1",
@@ -2242,7 +2242,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-256-CBC-HMAC-SHA1"],
-        alg: Alg::Libcrypto,
+        alg: Alg::CbcHmac(BlockAlg::Aes256),
     },
     Provided {
         name: "AES-128-CBC-HMAC-SHA256",
@@ -2252,7 +2252,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-128-CBC-HMAC-SHA256"],
-        alg: Alg::Libcrypto,
+        alg: Alg::CbcHmac(BlockAlg::Aes128),
     },
     Provided {
         name: "AES-256-CBC-HMAC-SHA256",
@@ -2262,7 +2262,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-256-CBC-HMAC-SHA256"],
-        alg: Alg::Libcrypto,
+        alg: Alg::CbcHmac(BlockAlg::Aes256),
     },
     Provided {
         name: "ARIA-256-CFB1",
