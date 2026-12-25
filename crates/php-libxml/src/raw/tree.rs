@@ -50,10 +50,12 @@ use crate::ffi;
 use crate::port::entities::{encode_entities_reentrant, DocState};
 use crate::port::htmltree::{get_meta_encoding, MetaNode};
 use crate::port::tree::{
-    get_node_path, get_ns_list, node_get_content as port_node_get_content,
+    get_no_ns_prop as port_get_no_ns_prop, get_node_path, get_ns_list,
+    get_ns_prop as port_get_ns_prop, get_prop as port_get_prop, has_ns_prop as port_has_ns_prop,
+    has_prop as port_has_prop, node_get_content as port_node_get_content,
     node_list_get_string as port_node_list_get_string, search_ns as port_search_ns,
-    search_ns_by_href as port_search_ns_by_href, ContentNode, NsListNode, NsLookup, NsSearchNode,
-    NsView, PathNode,
+    search_ns_by_href as port_search_ns_by_href, ContentNode, NsListNode, NsLookup, NsRef,
+    NsSearchNode, NsView, PathNode, Prop, PropNode,
 };
 
 /// Node types (`xmlElementType`).
@@ -1237,9 +1239,8 @@ impl Node {
         if !self.is_element() {
             return None;
         }
-        let n = c_string(name);
-        // SAFETY: element is live; result is a fresh allocation.
-        unsafe { take_xml_string(ffi::xmlGetProp(self.ptr.as_ptr(), n.as_ptr().cast())) }
+        // SAFETY: element is live.
+        unsafe { get_prop(self.ptr.as_ptr(), name) }
     }
 
     /// Attribute value by local name and namespace URI.
@@ -1247,16 +1248,8 @@ impl Node {
         if !self.is_element() {
             return None;
         }
-        let n = c_string(name);
-        let u = uri.map(c_string);
-        // SAFETY: element is live; result is a fresh allocation.
-        unsafe {
-            take_xml_string(ffi::xmlGetNsProp(
-                self.ptr.as_ptr(),
-                n.as_ptr().cast(),
-                u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr().cast()),
-            ))
-        }
+        // SAFETY: element is live.
+        unsafe { get_ns_prop(self.ptr.as_ptr(), name, uri) }
     }
 
     /// The attribute node `name` of an element.
@@ -1264,9 +1257,8 @@ impl Node {
         if !self.is_element() {
             return None;
         }
-        let n = c_string(name);
         // SAFETY: element is live; the attribute belongs to it.
-        self.handle(unsafe { ffi::xmlHasProp(self.ptr.as_ptr(), n.as_ptr().cast()) }.cast())
+        self.handle(unsafe { has_prop(self.ptr.as_ptr(), name) }.cast())
     }
 
     /// Sets (or replaces the value of) an attribute without namespace.
@@ -1279,7 +1271,7 @@ impl Node {
         // SAFETY: element is live; an existing attribute's children are
         // about to be freed by xmlSetProp, so referenced ones are rescued.
         unsafe {
-            let existing = ffi::xmlHasProp(self.ptr.as_ptr(), n.as_ptr().cast());
+            let existing = has_prop(self.ptr.as_ptr(), name);
             if !existing.is_null() {
                 self.doc.rescue_descendants(existing.cast());
             }
@@ -1962,4 +1954,157 @@ pub unsafe fn node_get_content(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
 /// the call.
 pub unsafe fn node_list_get_string(list: *const ffi::xmlNode) -> Option<Vec<u8>> {
     port_node_list_get_string(NonNull::new(list.cast_mut()).map(ContentPtr))
+}
+
+impl ContentPtr {
+    /// The document's external (`ext`) or internal subset, if any.
+    fn subset(&self, ext: bool) -> Option<*mut ffi::xmlDtd> {
+        // SAFETY: a node's document is NULL or live.
+        let doc = unsafe { self.get().doc.as_ref() }?;
+        let dtd = if ext { doc.extSubset } else { doc.intSubset };
+        (!dtd.is_null()).then_some(dtd)
+    }
+}
+
+impl PropNode for ContentPtr {
+    type Decl = NonNull<ffi::xmlAttribute>;
+
+    fn name(&self) -> &[u8] {
+        // SAFETY: a node's name is NULL or a C string it owns.
+        unsafe { opt_slice(self.get().name) }.unwrap_or_default()
+    }
+
+    fn properties(&self) -> Option<Self> {
+        // Only read for elements, whose attribute list is live; an
+        // `xmlAttr` is read through the fields it shares with `xmlNode`.
+        NonNull::new(self.get().properties.cast()).map(Self)
+    }
+
+    fn ns(&self) -> Option<NsRef<'_>> {
+        // SAFETY: a node's namespace is NULL or live, with NULL or owned
+        // C strings.
+        unsafe {
+            let ns = self.get().ns.as_ref()?;
+            Some((opt_slice(ns.href), opt_slice(ns.prefix)))
+        }
+    }
+
+    fn has_int_subset(&self) -> bool {
+        self.subset(false).is_some()
+    }
+
+    fn dtd_qattr_desc(
+        &self,
+        ext: bool,
+        elem: &[u8],
+        name: &[u8],
+        prefix: Option<&[u8]>,
+    ) -> Option<Self::Decl> {
+        let dtd = self.subset(ext)?;
+        let (elem, name, prefix) = (c_string(elem), c_string(name), prefix.map(c_string));
+        let prefix = prefix
+            .as_ref()
+            .map_or(std::ptr::null(), |p| p.as_ptr().cast());
+        // SAFETY: a live DTD and C strings that outlive the call.
+        NonNull::new(unsafe {
+            ffi::xmlGetDtdQAttrDesc(dtd, elem.as_ptr().cast(), name.as_ptr().cast(), prefix)
+        })
+    }
+
+    fn dtd_attr_desc(&self, ext: bool, elem: &[u8], name: &[u8]) -> Option<Self::Decl> {
+        let dtd = self.subset(ext)?;
+        let (elem, name) = (c_string(elem), c_string(name));
+        // SAFETY: as above.
+        NonNull::new(unsafe {
+            ffi::xmlGetDtdAttrDesc(dtd, elem.as_ptr().cast(), name.as_ptr().cast())
+        })
+    }
+
+    fn decl_default<'a>(&'a self, decl: &'a Self::Decl) -> Option<&'a [u8]> {
+        // SAFETY: a declaration of a live DTD, whose default value is
+        // NULL or a C string it owns.
+        unsafe { opt_slice(decl.as_ref().defaultValue) }
+    }
+
+    fn ns_list(&self) -> Vec<NsRef<'_>> {
+        get_ns_list(NsListPtr(self.0))
+            .into_iter()
+            .filter_map(|ns| {
+                // SAFETY: the namespaces in scope of a live node are live,
+                // with NULL or owned C strings.
+                unsafe {
+                    ns.as_ref()
+                        .map(|ns| (opt_slice(ns.href), opt_slice(ns.prefix)))
+                }
+            })
+            .collect()
+    }
+}
+
+/// A lookup's hit as C returns it: the attribute, or the declaration cast
+/// to `xmlAttrPtr`.
+fn prop_ptr(hit: Option<&Prop<ContentPtr, NonNull<ffi::xmlAttribute>>>) -> *mut ffi::xmlAttr {
+    match hit {
+        Some(Prop::Attr(a)) => a.0.as_ptr().cast(),
+        Some(Prop::Decl(d)) => d.as_ptr().cast(),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// `xmlHasProp(node, name)`, through the Rust port: the attribute, or the
+/// DTD declaration giving it a default, as an `xmlAttrPtr`.
+///
+/// # Safety
+/// `node` must be NULL or a live node in a tree nothing modifies during
+/// the call.
+pub unsafe fn has_prop(node: *const ffi::xmlNode, name: &[u8]) -> *mut ffi::xmlAttr {
+    prop_ptr(
+        NonNull::new(node.cast_mut())
+            .and_then(|n| port_has_prop(&ContentPtr(n), name))
+            .as_ref(),
+    )
+}
+
+/// `xmlHasNsProp(node, name, ns)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn has_ns_prop(
+    node: *const ffi::xmlNode,
+    name: &[u8],
+    ns: Option<&[u8]>,
+) -> *mut ffi::xmlAttr {
+    prop_ptr(
+        NonNull::new(node.cast_mut())
+            .and_then(|n| port_has_ns_prop(&ContentPtr(n), name, ns))
+            .as_ref(),
+    )
+}
+
+/// `xmlGetProp(node, name)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn get_prop(node: *const ffi::xmlNode, name: &[u8]) -> Option<Vec<u8>> {
+    port_get_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name)
+}
+
+/// `xmlGetNsProp(node, name, ns)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn get_ns_prop(
+    node: *const ffi::xmlNode,
+    name: &[u8],
+    ns: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    port_get_ns_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name, ns)
+}
+
+/// `xmlGetNoNsProp(node, name)`, through the Rust port.
+///
+/// # Safety
+/// As for [`has_prop`].
+pub unsafe fn get_no_ns_prop(node: *const ffi::xmlNode, name: &[u8]) -> Option<Vec<u8>> {
+    port_get_no_ns_prop(&ContentPtr(NonNull::new(node.cast_mut())?), name)
 }

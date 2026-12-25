@@ -341,3 +341,95 @@ pub(crate) fn contents(xml: &[u8], options: c_int) -> Vec<ContentCheck> {
         out
     }
 }
+
+/// The attribute lookups against their Rust versions on every element of
+/// the document `xml` parses to: what was asked (prefixed "decl" when C
+/// found a DTD declaration), C's answer and ours. A hit is compared by
+/// address.
+pub(crate) fn props(xml: &[u8]) -> Vec<ContentCheck> {
+    const NAMES: [&std::ffi::CStr; 8] = [c"x", c"y", c"d", c"i", c"lang", c"p:x", c"nope", c""];
+    const NSES: [Option<&std::ffi::CStr>; 7] = [
+        None,
+        Some(c"urn:p"),
+        Some(c"urn:q"),
+        Some(c"urn:p3"),
+        Some(c"urn:d"),
+        Some(c"http://www.w3.org/XML/1998/namespace"),
+        Some(c"urn:none"),
+    ];
+    fn addr(p: *mut ffi::xmlAttr) -> Option<Vec<u8>> {
+        (!p.is_null()).then(|| (p as usize).to_le_bytes().to_vec())
+    }
+    ensure_init();
+    let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the document is parsed, walked and freed here.
+    unsafe {
+        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), 0);
+        assert!(!doc.is_null(), "unparsable test document");
+        let mut out = Vec::new();
+        let mut stack = vec![doc.cast::<ffi::xmlNode>()];
+        while let Some(n) = stack.pop() {
+            let t = (*n).type_;
+            for name in NAMES {
+                let (cn, bn) = (name.as_ptr().cast::<u8>(), name.to_bytes());
+                let want = ffi::xmlHasProp(n, cn);
+                let tag = |what: &str, hit: *mut ffi::xmlAttr| {
+                    let decl = !hit.is_null() && (*hit).type_ != ffi::XML_ATTRIBUTE_NODE;
+                    format!(
+                        "{}{what}({name:?}) at type {t}",
+                        if decl { "decl " } else { "" }
+                    )
+                };
+                out.push((
+                    tag("xmlHasProp", want),
+                    addr(want),
+                    addr(super::tree::has_prop(n, bn)),
+                ));
+                out.push((
+                    tag("xmlGetProp", want),
+                    take_xml_string(ffi::xmlGetProp(n, cn)),
+                    super::tree::get_prop(n, bn),
+                ));
+                out.push((
+                    tag("xmlGetNoNsProp", ptr::null_mut()),
+                    take_xml_string(ffi::xmlGetNoNsProp(n, cn)),
+                    super::tree::get_no_ns_prop(n, bn),
+                ));
+                for ns in NSES {
+                    let cs = ns.map_or(ptr::null(), |s| s.as_ptr().cast::<u8>());
+                    let bs = ns.map(std::ffi::CStr::to_bytes);
+                    let want = ffi::xmlHasNsProp(n, cn, cs);
+                    let what = format!("xmlHasNsProp(.., {ns:?})");
+                    out.push((
+                        tag(&what, want),
+                        addr(want),
+                        addr(super::tree::has_ns_prop(n, bn, bs)),
+                    ));
+                    out.push((
+                        tag(&format!("xmlGetNsProp(.., {ns:?})"), want),
+                        take_xml_string(ffi::xmlGetNsProp(n, cn, cs)),
+                        super::tree::get_ns_prop(n, bn, bs),
+                    ));
+                }
+            }
+            if t == ffi::XML_ELEMENT_NODE {
+                let mut a = (*n).properties;
+                while !a.is_null() {
+                    stack.push(a.cast());
+                    a = (*a).next;
+                }
+            }
+            // An entity reference's children are its entity declaration,
+            // whose siblings and content can lead back to it: not a tree.
+            if t != ffi::XML_DTD_NODE && t != ffi::XML_ENTITY_REF_NODE {
+                let mut c = (*n).children;
+                while !c.is_null() {
+                    stack.push(c);
+                    c = (*c).next;
+                }
+            }
+        }
+        ffi::xmlFreeDoc(doc);
+        out
+    }
+}

@@ -457,7 +457,8 @@ pub(crate) fn set_attribute_value(
         } else {
             (*ns).href
         };
-        let existing = ffi::xmlHasNsProp(element.p(), n.as_ptr().cast(), href);
+        let uri = (!href.is_null()).then(|| std::ffi::CStr::from_ptr(href.cast()).to_bytes());
+        let existing = php_libxml::raw::tree::has_ns_prop(element.p(), name, uri);
         if let Some(e) = N::from_attr(existing) {
             if e.t() != ffi::XML_ATTRIBUTE_DECL {
                 node_list_unlink(e.children());

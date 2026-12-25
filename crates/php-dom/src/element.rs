@@ -14,29 +14,20 @@ use crate::lists::{new_list, MapKind, NodeList};
 use crate::node::set_document_ref_pointers_attr;
 use crate::ns::{self, ns_is_fast, ns_is_fast_ex, HTML_TOKEN, XMLNS_TOKEN};
 use crate::object::{node_list_unlink, remove_all_children, set_old_ns, DocRef, Node};
-use crate::raw::{c_len, cs, str_eq, take, Ns, N};
+use crate::raw::{c_len, cs, str_eq, Ns, N};
 use crate::tree::{self, NodeOrString};
 use crate::value::{DomValue, NamespaceInfo};
 
 /// `xmlHasNsProp(node, name, ns)`.
 pub(crate) fn has_ns_prop(node: N, name: &[u8], ns: Option<&[u8]>) -> Option<N> {
-    let n = cs(name);
-    let u = ns.map(cs);
-    // SAFETY: live node; strings valid.
-    N::from_attr(unsafe {
-        ffi::xmlHasNsProp(
-            node.p(),
-            n.as_ptr().cast(),
-            u.as_ref().map_or(ptr::null(), |u| u.as_ptr().cast()),
-        )
-    })
+    // SAFETY: live node.
+    N::from_attr(unsafe { php_libxml::raw::tree::has_ns_prop(node.p(), name, ns) })
 }
 
 /// `xmlHasProp(node, name)`.
 pub(crate) fn has_prop(node: N, name: &[u8]) -> Option<N> {
-    let n = cs(name);
     // SAFETY: live node.
-    N::from_attr(unsafe { ffi::xmlHasProp(node.p(), n.as_ptr().cast()) })
+    N::from_attr(unsafe { php_libxml::raw::tree::has_prop(node.p(), name) })
 }
 
 /// The position argument of `insertAdjacent*()`.
@@ -386,9 +377,8 @@ impl Node {
 
     fn reflected_read(&self, name: &[u8]) -> DomResult<Vec<u8>> {
         let n = self.prop_node()?;
-        let c = cs(name);
         // SAFETY: live node.
-        Ok(take(unsafe { ffi::xmlGetNoNsProp(n.p(), c.as_ptr().cast()) }).unwrap_or_default())
+        Ok(unsafe { php_libxml::raw::tree::get_no_ns_prop(n.p(), name) }.unwrap_or_default())
     }
 
     fn reflected_write(&self, name: &[u8], value: &[u8]) -> DomResult<Option<N>> {
@@ -771,16 +761,8 @@ impl Node {
         } else {
             uri
         };
-        let n = cs(name);
-        let u = uri.map(cs);
         // SAFETY: live element.
-        let strattr = take(unsafe {
-            ffi::xmlGetNsProp(
-                elemp.p(),
-                n.as_ptr().cast(),
-                u.as_ref().map_or(ptr::null(), |u| u.as_ptr().cast()),
-            )
-        });
+        let strattr = unsafe { php_libxml::raw::tree::get_ns_prop(elemp.p(), name, uri) };
         if strattr.is_some() {
             return strattr;
         }

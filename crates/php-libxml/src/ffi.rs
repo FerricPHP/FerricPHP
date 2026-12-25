@@ -373,6 +373,28 @@ pub struct xmlDtd {
     pub pentities: *mut c_void,
 }
 
+/// `xmlAttribute` (an attribute declaration of a DTD).
+#[repr(C)]
+#[derive(Debug)]
+pub struct xmlAttribute {
+    pub _private: *mut c_void,
+    pub type_: c_int,
+    pub name: *const xmlChar,
+    pub children: *mut xmlNode,
+    pub last: *mut xmlNode,
+    pub parent: *mut xmlDtd,
+    pub next: *mut xmlNode,
+    pub prev: *mut xmlNode,
+    pub doc: *mut xmlDoc,
+    pub nexth: *mut xmlAttribute,
+    pub atype: c_int,
+    pub def: c_int,
+    pub defaultValue: *const xmlChar,
+    pub tree: *mut c_void,
+    pub prefix: *const xmlChar,
+    pub elem: *const xmlChar,
+}
+
 /// `xmlEntity`.
 #[repr(C)]
 #[derive(Debug)]
@@ -711,6 +733,18 @@ extern "C" {
     // entities
     pub fn xmlGetPredefinedEntity(name: *const xmlChar) -> *mut xmlEntity;
     pub fn xmlGetDocEntity(doc: *const xmlDoc, name: *const xmlChar) -> *mut xmlEntity;
+    pub fn xmlGetDtdAttrDesc(
+        dtd: *mut xmlDtd,
+        elem: *const xmlChar,
+        name: *const xmlChar,
+    ) -> *mut xmlAttribute;
+    pub fn xmlGetDtdQAttrDesc(
+        dtd: *mut xmlDtd,
+        elem: *const xmlChar,
+        name: *const xmlChar,
+        prefix: *const xmlChar,
+    ) -> *mut xmlAttribute;
+    pub fn xmlGetNoNsProp(node: *const xmlNode, name: *const xmlChar) -> *mut xmlChar;
 
     // strings
     pub fn xmlStrlen(s: *const xmlChar) -> c_int;

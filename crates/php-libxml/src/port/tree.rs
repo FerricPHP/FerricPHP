@@ -2,11 +2,14 @@
 //   Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved. Author: Daniel Veillard <daniel@veillard.com>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT
-//! The name checks, `QName` splitting, node paths, namespace lookups and
-//! text content of libxml2's `tree.c`: `xmlValidateName`,
-//! `xmlValidateNCName`, `xmlValidateQName`, `xmlSplitQName2`,
-//! `xmlSplitQName3`, `xmlGetNodePath`, `xmlGetNsList`, `xmlSearchNs`,
-//! `xmlSearchNsByHref`, `xmlNodeGetContent` and `xmlNodeListGetString`,
+//! The name checks, `QName` splitting, node paths, namespace lookups,
+//! text content and attribute lookups of libxml2's `tree.c`:
+//! `xmlValidateName`, `xmlValidateNCName`, `xmlValidateQName`,
+//! `xmlSplitQName2`, `xmlSplitQName3`, `xmlGetNodePath`, `xmlGetNsList`,
+//! `xmlSearchNs`, `xmlSearchNsByHref`, `xmlNodeGetContent`,
+//! `xmlNodeListGetString`, `xmlHasProp`, `xmlHasNsProp`, `xmlGetProp`,
+//! `xmlGetNsProp` and `xmlGetNoNsProp` (the DTD's attribute declarations
+//! are still looked up in libxml2's hash tables),
 //! with the context-free form of `xmlStringCurrentChar`
 //! (`parserInternals.c`) the name checks read characters with.
 //!
@@ -774,6 +777,179 @@ pub fn node_get_content<N: ContentNode>(cur: &N) -> Option<Vec<u8>> {
     }
 }
 
+/// A namespace as the attribute lookups read it: its `href` and `prefix`.
+pub type NsRef<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+
+/// What the attribute lookups (`xmlHasProp`, `xmlHasNsProp`, `xmlGetProp`,
+/// `xmlGetNsProp`, `xmlGetNoNsProp`) read of an element, its attributes
+/// and its document's DTDs.
+pub trait PropNode: ContentNode {
+    /// An attribute declaration (`xmlAttribute`) of a DTD.
+    type Decl;
+    /// `node->name` (empty when NULL).
+    fn name(&self) -> &[u8];
+    /// `node->properties`: an element's first attribute.
+    fn properties(&self) -> Option<Self>;
+    /// `node->ns`: `None` without one, else its `href` and `prefix`.
+    fn ns(&self) -> Option<NsRef<'_>>;
+    /// Whether the node has a document with an internal subset.
+    fn has_int_subset(&self) -> bool;
+    /// `xmlGetDtdQAttrDesc(subset, elem, name, prefix)` on the document's
+    /// external (`ext`) or internal subset; `None` when that subset is
+    /// NULL.
+    fn dtd_qattr_desc(
+        &self,
+        ext: bool,
+        elem: &[u8],
+        name: &[u8],
+        prefix: Option<&[u8]>,
+    ) -> Option<Self::Decl>;
+    /// `xmlGetDtdAttrDesc(subset, elem, name)`, likewise.
+    fn dtd_attr_desc(&self, ext: bool, elem: &[u8], name: &[u8]) -> Option<Self::Decl>;
+    /// A declaration's `defaultValue`.
+    fn decl_default<'a>(&'a self, decl: &'a Self::Decl) -> Option<&'a [u8]>;
+    /// `xmlGetNsList(node->doc, node)`: the `href` and `prefix` of each
+    /// namespace in scope.
+    fn ns_list(&self) -> Vec<NsRef<'_>>;
+}
+
+/// An attribute lookup's hit: an attribute of the element, or a DTD
+/// attribute declaration with a default value.
+#[derive(Debug)]
+pub enum Prop<N, D> {
+    /// `xmlAttr`.
+    Attr(N),
+    /// `xmlAttribute`, returned in C as the `xmlAttrPtr`.
+    Decl(D),
+}
+
+/// A declaration with a default value (`#FIXED` included) is a hit.
+fn with_default<N: PropNode>(node: &N, decl: Option<N::Decl>) -> Option<Prop<N, N::Decl>> {
+    decl.filter(|d| node.decl_default(d).is_some())
+        .map(Prop::Decl)
+}
+
+/// `xmlGetDtdQAttrDesc` on the internal subset, then on the external one.
+fn qattr_both<N: PropNode>(
+    node: &N,
+    elem: &[u8],
+    name: &[u8],
+    prefix: Option<&[u8]>,
+) -> Option<N::Decl> {
+    node.dtd_qattr_desc(false, elem, name, prefix)
+        .or_else(|| node.dtd_qattr_desc(true, elem, name, prefix))
+}
+
+/// `xmlGetPropNodeInternal(node, name, nsName, 1)`: the attribute named
+/// `name` in no namespace (`ns_name` `None`) or in `ns_name`, else a DTD
+/// declaration of it with a default value.
+fn get_prop_node<N: PropNode>(
+    node: &N,
+    name: &[u8],
+    ns_name: Option<&[u8]>,
+) -> Option<Prop<N, N::Decl>> {
+    let (name, ns_name) = (cstr(name), ns_name.map(cstr));
+    if node.node_type() != kind::ELEMENT {
+        return None;
+    }
+    let mut prop = node.properties();
+    while let Some(p) = prop {
+        let hit = match (ns_name, p.ns()) {
+            (None, None) => p.name() == name,
+            (Some(want), Some((href, _))) => p.name() == name && href == Some(want),
+            _ => false,
+        };
+        if hit {
+            return Some(Prop::Attr(p));
+        }
+        prop = p.next();
+    }
+    if !node.has_int_subset() {
+        return None;
+    }
+    // The element's QName, for the DTD lookup.
+    let elem: Vec<u8> = match node.ns() {
+        Some((_, Some(prefix))) => [prefix, b":", node.name()].concat(),
+        _ => node.name().to_vec(),
+    };
+    let decl = match ns_name {
+        None => qattr_both(node, &elem, name, None),
+        // The XML namespace is bound to the prefix "xml".
+        Some(XML_NAMESPACE) => qattr_both(node, &elem, name, Some(b"xml")),
+        // Every in-scope prefix bound to `ns_name`.
+        Some(want) => node
+            .ns_list()
+            .into_iter()
+            .filter(|(href, _)| *href == Some(want))
+            .find_map(|(_, prefix)| qattr_both(node, &elem, name, prefix)),
+    };
+    with_default(node, decl)
+}
+
+/// `xmlHasProp(node, name)`: the element's first attribute named `name`,
+/// in any namespace, else the DTD's declaration of `name` on the
+/// element's local name, if it has a default value.
+pub fn has_prop<N: PropNode>(node: &N, name: &[u8]) -> Option<Prop<N, N::Decl>> {
+    let name = cstr(name);
+    if node.node_type() != kind::ELEMENT {
+        return None;
+    }
+    let mut prop = node.properties();
+    while let Some(p) = prop {
+        if p.name() == name {
+            return Some(Prop::Attr(p));
+        }
+        prop = p.next();
+    }
+    if !node.has_int_subset() {
+        return None;
+    }
+    let elem = node.name();
+    let decl = node
+        .dtd_attr_desc(false, elem, name)
+        .or_else(|| node.dtd_attr_desc(true, elem, name));
+    with_default(node, decl)
+}
+
+/// `xmlHasNsProp(node, name, nameSpace)`: the attribute `name` in
+/// namespace `ns` (`None`: in no namespace), else a DTD declaration of it
+/// with a default value.
+pub fn has_ns_prop<N: PropNode>(
+    node: &N,
+    name: &[u8],
+    ns: Option<&[u8]>,
+) -> Option<Prop<N, N::Decl>> {
+    get_prop_node(node, name, ns)
+}
+
+/// `xmlGetPropNodeValueInternal(prop)`.
+fn prop_value<N: PropNode>(node: &N, prop: &Prop<N, N::Decl>) -> Option<Vec<u8>> {
+    match prop {
+        Prop::Attr(a) => prop_node_value(a),
+        Prop::Decl(d) => node.decl_default(d).map(<[u8]>::to_vec),
+    }
+}
+
+/// `xmlGetProp(node, name)`: the value of [`has_prop`]'s hit.
+#[must_use]
+pub fn get_prop<N: PropNode>(node: &N, name: &[u8]) -> Option<Vec<u8>> {
+    prop_value(node, &has_prop(node, name)?)
+}
+
+/// `xmlGetNsProp(node, name, nameSpace)`: the value of [`has_ns_prop`]'s
+/// hit.
+#[must_use]
+pub fn get_ns_prop<N: PropNode>(node: &N, name: &[u8], ns: Option<&[u8]>) -> Option<Vec<u8>> {
+    prop_value(node, &get_prop_node(node, name, ns)?)
+}
+
+/// `xmlGetNoNsProp(node, name)`: the value of the attribute `name` in no
+/// namespace, or of its DTD default.
+#[must_use]
+pub fn get_no_ns_prop<N: PropNode>(node: &N, name: &[u8]) -> Option<Vec<u8>> {
+    get_ns_prop(node, name, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,8 +1136,12 @@ mod tests {
             }
             out.extend_from_slice(format!("</{name}>").as_bytes());
         }
-        let mut out =
-            b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY e2 \"<b>x</b>&e;y\">]><!--top-->".to_vec();
+        let mut out = b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY e2 \"<b>x</b>&e;y\">\
+              <!ATTLIST a d CDATA \"dv\" p:d CDATA #FIXED \"fx\" i CDATA #IMPLIED \
+              xml:lang CDATA \"en\">\
+              <!ATTLIST p:a d CDATA \"pd&e;\" q:d CDATA \"qd\" p2:y CDATA \"py\">\
+              <!ATTLIST b x CDATA \"bx\">]><!--top-->"
+            .to_vec();
         out.extend_from_slice(b"<r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" xmlns:p2=\"urn:p\">");
         for _ in 0..next(seed, 6) {
             element(seed, 1, &mut out);
@@ -1010,6 +1190,28 @@ mod tests {
             }
         }
         assert!(lookups > 50_000, "only {lookups} lookups compared");
+    }
+
+    /// `xmlHasProp`, `xmlHasNsProp`, `xmlGetProp`, `xmlGetNsProp` and
+    /// `xmlGetNoNsProp` on every element, for attributes present and
+    /// defaulted by the DTD, in no namespace, in a bound one (through any
+    /// prefix) and in the XML namespace.
+    #[test]
+    fn prop_lookups_match_libxml2() {
+        let mut seed: u64 = 31;
+        let (mut compared, mut decls) = (0, 0);
+        for _ in 0..300 {
+            let doc = gen_doc(&mut seed);
+            for (what, want, got) in c::props(&doc) {
+                assert_eq!(got, want, "{what} in {}", String::from_utf8_lossy(&doc));
+                compared += 1;
+                if what.starts_with("decl") {
+                    decls += 1;
+                }
+            }
+        }
+        assert!(compared > 50_000, "only {compared} lookups compared");
+        assert!(decls > 500, "only {decls} DTD defaults found");
     }
 
     /// `xmlNodeGetContent` and `xmlNodeListGetString`, with entity

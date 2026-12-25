@@ -496,15 +496,9 @@ impl XNode {
 
     /// `xmlHasNsProp(self, name, uri)` is an attribute (not a DTD default).
     pub(crate) fn has_ns_prop(&self, name: &[u8], uri: Option<&[u8]>) -> bool {
-        let n = c_string(name);
-        let u = uri.map(c_string);
         // SAFETY: live node; the result is only inspected.
         unsafe {
-            let a = lx::xmlHasNsProp(
-                self.ptr.as_ptr(),
-                n.as_ptr().cast(),
-                u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr().cast()),
-            );
+            let a = php_libxml::raw::tree::has_ns_prop(self.ptr.as_ptr(), name, uri);
             !a.is_null() && (*a).type_ != lx::XML_ATTRIBUTE_DECL
         }
     }
