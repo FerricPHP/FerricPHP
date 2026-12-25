@@ -1,6 +1,6 @@
 // Derived from OpenSSL 3.0.13 crypto/modes/cbc128.c, cfb128.c, ofb128.c,
-// ctr128.c, gcm128.c, ccm128.c, wrap128.c and xts128.c, crypto/des/cfb_enc.c
-// and crypto/chacha/chacha_enc.c.
+// ctr128.c, gcm128.c, ccm128.c, wrap128.c and xts128.c, crypto/des/cfb_enc.c,
+// crypto/chacha/chacha_enc.c and providers/implementations/ciphers/cipher_cts.c.
 //   Copyright 1995-2021 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -190,7 +190,7 @@ pub(super) fn stream_mode(c: &BlockCipher, mode: Mode, enc: bool, iv: &mut [u8],
                 increment_be(iv);
             }
         }
-        Mode::Ecb | Mode::Cbc | Mode::Gcm | Mode::Ccm => {}
+        Mode::Ecb | Mode::Cbc | Mode::Gcm | Mode::Ccm | Mode::CbcCts => {}
     }
 }
 
@@ -897,4 +897,70 @@ pub(super) fn xts128(
         out[pos..pos + 16].copy_from_slice(&scratch);
     }
     Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// CBC ciphertext stealing, CS1: cipher_cts.c
+// ---------------------------------------------------------------------------
+
+/// `CTS_BLOCK_SIZE`.
+const CTS_BLOCK: usize = 16;
+
+/// `ctx->hw->cipher` for CBC: `data` in place, `iv` following the chain.
+fn cbc(c: &BlockCipher, enc: bool, iv: &mut [u8], data: &mut [u8]) {
+    block_mode(c, Mode::Cbc, enc, iv, data);
+}
+
+/// `cts128_cs1_encrypt` (at least one block of input).
+pub(super) fn cts128_cs1_encrypt(c: &BlockCipher, iv: &mut [u8], inp: &[u8]) -> Vec<u8> {
+    let residue = inp.len() % CTS_BLOCK;
+    let len = inp.len() - residue;
+    let mut out = inp[..len].to_vec();
+    cbc(c, true, iv, &mut out);
+    if residue == 0 {
+        return out;
+    }
+    let mut tmp_in = [0u8; CTS_BLOCK];
+    tmp_in[..residue].copy_from_slice(&inp[len..]);
+    cbc(c, true, iv, &mut tmp_in);
+    // The last full block keeps only its first `residue` bytes, followed
+    // by the stolen block.
+    out.truncate(len - CTS_BLOCK + residue);
+    out.extend_from_slice(&tmp_in);
+    out
+}
+
+/// `cts128_cs1_decrypt` (at least one block of input).
+pub(super) fn cts128_cs1_decrypt(c: &BlockCipher, iv: &mut [u8], inp: &[u8]) -> Vec<u8> {
+    let residue = inp.len() % CTS_BLOCK;
+    if residue == 0 {
+        let mut out = inp.to_vec();
+        cbc(c, false, iv, &mut out);
+        return out;
+    }
+    let len = inp.len() - CTS_BLOCK - residue;
+    let mut out = vec![0u8; inp.len()];
+    if len > 0 {
+        out[..len].copy_from_slice(&inp[..len]);
+        cbc(c, false, iv, &mut out[..len]);
+    }
+    let inp = &inp[len..];
+    let mid_iv = iv.to_vec();
+    let mut cn = [0u8; CTS_BLOCK];
+    cn.copy_from_slice(&inp[residue..residue + CTS_BLOCK]);
+    iv.fill(0);
+    let mut pt_last = cn;
+    cbc(c, false, iv, &mut pt_last);
+    let mut ct_mid = [0u8; CTS_BLOCK];
+    ct_mid[..residue].copy_from_slice(&inp[..residue]);
+    ct_mid[residue..].copy_from_slice(&pt_last[residue..]);
+    let tail = &mut out[len + CTS_BLOCK..];
+    for ((o, m), p) in tail.iter_mut().zip(&ct_mid[..residue]).zip(&pt_last) {
+        *o = m ^ p;
+    }
+    iv.copy_from_slice(&mid_iv);
+    cbc(c, false, iv, &mut ct_mid);
+    out[len..len + CTS_BLOCK].copy_from_slice(&ct_mid);
+    iv.copy_from_slice(&cn);
+    out
 }

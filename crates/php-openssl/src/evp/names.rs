@@ -1968,7 +1968,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-128-CBC-CTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aes128, Mode::CbcCts),
     },
     Provided {
         name: "AES-192-CBC-CTS",
@@ -1978,7 +1978,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-192-CBC-CTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aes192, Mode::CbcCts),
     },
     Provided {
         name: "AES-256-CBC-CTS",
@@ -1988,7 +1988,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["AES-256-CBC-CTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Aes256, Mode::CbcCts),
     },
     Provided {
         name: "AES-256-CFB1",
@@ -2332,7 +2332,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["CAMELLIA-128-CBC-CTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Camellia128, Mode::CbcCts),
     },
     Provided {
         name: "CAMELLIA-192-CBC-CTS",
@@ -2342,7 +2342,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["CAMELLIA-192-CBC-CTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Camellia192, Mode::CbcCts),
     },
     Provided {
         name: "CAMELLIA-256-CBC-CTS",
@@ -2352,7 +2352,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 16,
         block_size: 16,
         names: &["CAMELLIA-256-CBC-CTS"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Block(BlockAlg::Camellia256, Mode::CbcCts),
     },
     Provided {
         name: "CAMELLIA-256-CFB1",

@@ -70,6 +70,9 @@ pub enum Mode {
     Ctr,
     Gcm,
     Ccm,
+    /// CBC with ciphertext stealing, variant CS1 (the default; PHP has no
+    /// way to choose another).
+    CbcCts,
 }
 
 /// What implements a provided cipher.
@@ -360,6 +363,8 @@ struct GenericCtx {
     iv: Vec<u8>,
     /// Input `update` has not yet passed to `final` (the C `buf`).
     pending: Vec<u8>,
+    /// `ctx->updated`: CTS takes a single update.
+    updated: bool,
 }
 
 /// `PROV_GCM_CTX`.
@@ -660,6 +665,7 @@ impl ProvCtx {
                 cipher: None,
                 iv: Vec::new(),
                 pending: Vec::new(),
+                updated: false,
             }))),
             Alg::Wrap { alg, pad, inverse } => Some(ProvCtx::Wrap(Box::new(WrapCtx {
                 alg,
@@ -734,6 +740,7 @@ impl GenericCtx {
     /// `cipher_generic_init_internal`.
     fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
         self.pending.clear();
+        self.updated = false;
         self.enc = enc;
         if let Some(iv) = iv.filter(|_| self.mode != Mode::Ecb) {
             // ossl_cipher_generic_initiv: EVP passes the context's length.
@@ -777,6 +784,20 @@ impl GenericCtx {
                 modes::block_mode(cipher, self.mode, self.enc, &mut self.iv, &mut blocks);
                 out.extend_from_slice(&blocks);
             }
+            Mode::CbcCts => {
+                // ossl_cipher_cbc_cts_block_update: at least one block, one
+                // update only; both refusals raise nothing.
+                if input.len() < 16 || self.updated {
+                    return false;
+                }
+                let r = if self.enc {
+                    modes::cts128_cs1_encrypt(cipher, &mut self.iv, input)
+                } else {
+                    modes::cts128_cs1_decrypt(cipher, &mut self.iv, input)
+                };
+                out.extend_from_slice(&r);
+                self.updated = true;
+            }
             _ => {
                 let mut data = input.to_vec();
                 modes::stream_mode(cipher, self.mode, self.enc, &mut self.iv, &mut data);
@@ -792,6 +813,7 @@ impl GenericCtx {
             prov_err(reason::PROV_NO_KEY_SET);
             return false;
         };
+        // Stream modes, and ossl_cipher_cbc_cts_block_final, output nothing.
         if !matches!(self.mode, Mode::Ecb | Mode::Cbc) {
             return true;
         }
