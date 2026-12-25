@@ -147,3 +147,36 @@ impl Extension for OpenSsl {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_info_is_php_minfo_function_openssl() {
+        // phpinfo()'s openssl section of PHP 8.5 over OpenSSL 3.0.13.
+        let mut vm = php_vm::Vm::with_extensions(
+            &php_vm::VmOptions::default(),
+            Box::new(std::io::sink()),
+            &[],
+        );
+        let conf =
+            state::with_lib(|o| String::from_utf8_lossy(o.default_config_file()).into_owned());
+        let row = |a: &str, b: &str| InfoItem::Row(vec![a.to_owned(), b.to_owned()]);
+        assert_eq!(
+            module_info(&mut vm),
+            [
+                InfoItem::TableStart,
+                row("OpenSSL support", "enabled"),
+                row("OpenSSL Library Version", "OpenSSL 3.0.13 30 Jan 2024"),
+                row("OpenSSL Header Version", "OpenSSL 3.0.13 30 Jan 2024"),
+                row("Openssl default config", &conf),
+                InfoItem::TableEnd,
+                InfoItem::IniEntries,
+            ]
+        );
+        if std::env::var_os("OPENSSL_CONF").is_none() && std::env::var_os("SSLEAY_CONF").is_none() {
+            assert_eq!(conf, "/usr/lib/ssl/openssl.cnf");
+        }
+    }
+}
