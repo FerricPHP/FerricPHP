@@ -2126,6 +2126,11 @@ impl InputBuffer {
         }
     }
 
+    /// Peek the raw byte `off` bytes past the next one (None past the end).
+    pub(crate) fn peek_raw_at(&self, off: usize) -> Option<u8> {
+        self.data.get(self.pos + off).copied()
+    }
+
     /// Skip `n` raw bytes without decoding (used to step past invalid
     /// UTF-8 bytes; those are never line breaks, so each skipped byte
     /// advances the column by 1 like upstream `NEXTL(1)`).
@@ -3177,6 +3182,12 @@ impl InputStack {
     pub fn peek_raw(&mut self) -> Option<u8> {
         self.pop_exhausted();
         self.inputs[self.current].peek_raw()
+    }
+
+    /// Peek the raw byte `off` bytes past the next one of the current input.
+    pub(crate) fn peek_raw_at(&mut self, off: usize) -> Option<u8> {
+        self.pop_exhausted();
+        self.inputs[self.current].peek_raw_at(off)
     }
 
     /// Skip `n` raw bytes of the current input (invalid UTF-8 handling).

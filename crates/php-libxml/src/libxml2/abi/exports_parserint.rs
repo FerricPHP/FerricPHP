@@ -3522,13 +3522,17 @@ unsafe fn pi_parse_element_children_content_decl_priv(
     depth: c_int,
 ) -> *mut _xmlElementContent {
     unsafe {
-        let max_depth = if (*ctxt).options & XML_PARSE_HUGE != 0 {
-            2048
-        } else {
-            256
-        };
-        if depth > max_depth {
-            pi_fatal_err(ctxt, XML_ERR_RESOURCE_LIMIT);
+        // UPSTREAM-PARITY (parser.c 2.9.14
+        // xmlParseElementChildrenContentDeclPriv): 128 levels, 2048 with
+        // XML_PARSE_HUGE.
+        if (depth > 128 && (*ctxt).options & XML_PARSE_HUGE == 0) || depth > 2048 {
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_ELEMCONTENT_NOT_FINISHED,
+                &format!(
+                    "xmlParseElementChildrenContentDecl : depth {depth} too deep, use XML_PARSE_HUGE\n"
+                ),
+            );
             return ptr::null_mut();
         }
         pi_skip_blanks_pe(ctxt);
@@ -4673,13 +4677,20 @@ unsafe fn pi_parse_end_tag(ctxt: *mut _xmlParserCtxt, line: c_int) {
 /// `xmlParseElement` — parse `<name ...>content</name>`.
 unsafe fn pi_parse_element(ctxt: *mut _xmlParserCtxt) {
     unsafe {
-        let max_depth = if (*ctxt).options & XML_PARSE_HUGE != 0 {
-            2048
-        } else {
-            256
-        };
-        if (*ctxt).nameNr > max_depth {
-            pi_fatal_err(ctxt, XML_ERR_RESOURCE_LIMIT);
+        // UPSTREAM-PARITY (parser.c 2.9.14 xmlParseElementStart): past
+        // xmlParserMaxDepth open elements, without XML_PARSE_HUGE (which
+        // lifts the limit), "Excessive depth in document" and xmlHaltParser.
+        if std::os::raw::c_uint::try_from((*ctxt).nameNr).unwrap_or(0)
+            > crate::libxml2::xml::parser::state::parser_max_depth()
+            && (*ctxt).options & XML_PARSE_HUGE == 0
+        {
+            pi_fatal_err_msg(
+                ctxt,
+                XML_ERR_INTERNAL_ERROR,
+                &crate::libxml2::xml::parser::state::excessive_depth_msg(),
+            );
+            (*ctxt).instate = xmlParserInputState::XML_PARSER_EOF as c_int;
+            (*ctxt).disableSAX = 1;
             return;
         }
         // spacePush

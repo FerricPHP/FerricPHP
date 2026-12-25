@@ -63,7 +63,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_uint};
 
 use crate::libxml2::abi::allocator;
 use crate::libxml2::abi::callbacks::*;
@@ -1189,6 +1189,21 @@ pub(crate) mod default_sax_handler {
                 (*node).ns = own_ns;
             }
 
+            // UPSTREAM-PARITY (parser.c 2.9.14 nodePush, called here before
+            // the node is linked and its attributes built): with more than
+            // xmlParserMaxDepth nodes on the stack and no XML_PARSE_HUGE,
+            // "Excessive depth in document" (XML_ERR_INTERNAL_ERROR, int1 the
+            // limit) is raised at the parser's position, the tag's closing
+            // `>`, the parser halts, and the node is freed unlinked.
+            if c_uint::try_from(c.nodeNr).unwrap_or(0)
+                > crate::libxml2::xml::parser::state::parser_max_depth()
+                && (c.options & crate::libxml2::abi::types::XML_PARSE_HUGE) == 0
+            {
+                tree::free_node(node);
+                raise_excessive_depth(ctxt);
+                return;
+            }
+
             // Process attributes.
             if effective_nb_attributes > 0 && !attributes.is_null() {
                 let mut i: c_int = 0;
@@ -1351,78 +1366,6 @@ pub(crate) mod default_sax_handler {
 
             // Push the node onto the element stack.
             c.node = node;
-            // UPSTREAM-PARITY (parser.c nodePush): hard depth cap —
-            // "Excessive depth in document" with XML_ERR_RESOURCE_LIMIT,
-            // lifted to 2048 by XML_PARSE_HUGE (2.15 default 256).
-            let max_depth = if (c.options & crate::libxml2::abi::types::XML_PARSE_HUGE) != 0 {
-                2048
-            } else {
-                256
-            };
-            if c.nodeNr >= max_depth {
-                // UPSTREAM-PARITY (parserInternals.c nodePush): stream the
-                // error through the parser's fragment channel with the
-                // current input's file/line/col and source window
-                // (HOSTILE-FAILURE F1).
-                let msg = format!(
-                    "Excessive depth in document: {}, use XML_PARSE_HUGE option\n",
-                    c.nodeNr
-                );
-                let msg_c = std::ffi::CString::new(msg).unwrap_or_default();
-                let mut file_ptr = ptr::null();
-                let mut line = 0i32;
-                let mut col = 0i32;
-                let mut window: Option<(Vec<u8>, usize)> = None;
-                if !c.input.is_null() {
-                    let inp = &*c.input;
-                    file_ptr = inp.filename;
-                    line = inp.line;
-                    col = inp.col;
-                    if !inp.base.is_null()
-                        && !inp.end.is_null()
-                        && (inp.end as usize) >= (inp.base as usize)
-                    {
-                        // SAFETY: the input's base/end point into the live
-                        // parser InputBuffer (alive for the whole parse).
-                        let len = inp.end.offset_from(inp.base) as usize;
-                        let data = core::slice::from_raw_parts(inp.base, len);
-                        let byte_pos = if !inp.cur.is_null() {
-                            inp.cur.offset_from(inp.base) as usize
-                        } else {
-                            0
-                        };
-                        window =
-                            crate::libxml2::xml::parser::tokenizer::window_at_data(data, byte_pos);
-                    }
-                }
-                c.errNo = crate::libxml2::abi::types::XML_ERR_RESOURCE_LIMIT;
-                c.wellFormed = 0;
-                c.nbErrors = c.nbErrors.wrapping_add(1);
-                // UPSTREAM-PARITY (xmlCtxtVErr): RESOURCE_LIMIT is a
-                // catastrophic error — disableSAX = 2 really stops the parser.
-                c.disableSAX = 2;
-                let delivery = crate::libxml2::xml::errors::parser_delivery(ctxt);
-                let window_ref = window.as_ref().map(|(w, caret)| (w.as_slice(), *caret));
-                crate::libxml2::xml::errors::raise_error_streamed(
-                    ctxt as *mut c_void,
-                    crate::libxml2::abi::types::XML_FROM_PARSER,
-                    crate::libxml2::abi::types::XML_ERR_RESOURCE_LIMIT,
-                    crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
-                    file_ptr,
-                    line,
-                    col,
-                    ptr::null(),
-                    ptr::null(),
-                    ptr::null(),
-                    0,
-                    msg_c.as_ptr(),
-                    window_ref,
-                    None,
-                    delivery,
-                    None,
-                );
-                return;
-            }
             // Extend nodeTab if needed.
             if c.nodeNr >= c.nodeMax {
                 let new_max = if c.nodeMax == 0 { 8 } else { c.nodeMax * 2 };
@@ -1491,6 +1434,75 @@ pub(crate) mod default_sax_handler {
     /// # Safety
     ///
     /// - `ctxt` must be a valid parser context; `node` a live node of `type_`.
+    /// The error half of libxml2 2.9.14 `nodePush`'s depth limit:
+    /// `xmlFatalErrMsgInt(ctxt, XML_ERR_INTERNAL_ERROR, "Excessive depth in
+    /// document: %d use XML_PARSE_HUGE option\n", xmlParserMaxDepth)`, then
+    /// `xmlHaltParser` (disableSAX = 2 is this parser's stop). The error is
+    /// streamed with the current input's file, line, column and window.
+    ///
+    /// # Safety
+    ///
+    /// `ctxt` must be a valid parser context whose `input` is NULL or a valid
+    /// input over the live parser buffer.
+    unsafe fn raise_excessive_depth(ctxt: *mut _xmlParserCtxt) {
+        unsafe {
+            let c = &mut *ctxt;
+            let max_depth = crate::libxml2::xml::parser::state::parser_max_depth().cast_signed();
+            let msg_c =
+                std::ffi::CString::new(crate::libxml2::xml::parser::state::excessive_depth_msg())
+                    .unwrap_or_default();
+            let mut file_ptr = ptr::null();
+            let mut line = 0i32;
+            let mut col = 0i32;
+            let mut window: Option<(Vec<u8>, usize)> = None;
+            if !c.input.is_null() {
+                let inp = &*c.input;
+                file_ptr = inp.filename;
+                line = inp.line;
+                col = inp.col;
+                if !inp.base.is_null()
+                    && !inp.end.is_null()
+                    && (inp.end as usize) >= (inp.base as usize)
+                {
+                    // SAFETY: the input's base/end point into the live
+                    // parser InputBuffer (alive for the whole parse).
+                    let len = inp.end.offset_from(inp.base) as usize;
+                    let data = core::slice::from_raw_parts(inp.base, len);
+                    let byte_pos = if inp.cur.is_null() {
+                        0
+                    } else {
+                        inp.cur.offset_from(inp.base) as usize
+                    };
+                    window = crate::libxml2::xml::parser::tokenizer::window_at_data(data, byte_pos);
+                }
+            }
+            c.errNo = crate::libxml2::abi::types::XML_ERR_INTERNAL_ERROR;
+            c.wellFormed = 0;
+            c.nbErrors = c.nbErrors.wrapping_add(1);
+            c.disableSAX = 2;
+            let delivery = crate::libxml2::xml::errors::parser_delivery(ctxt);
+            let window_ref = window.as_ref().map(|(w, caret)| (w.as_slice(), *caret));
+            crate::libxml2::xml::errors::raise_error_streamed(
+                ctxt.cast::<c_void>(),
+                crate::libxml2::abi::types::XML_FROM_PARSER,
+                crate::libxml2::abi::types::XML_ERR_INTERNAL_ERROR,
+                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+                file_ptr,
+                line,
+                col,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                max_depth,
+                msg_c.as_ptr(),
+                window_ref,
+                None,
+                delivery,
+                None,
+            );
+        }
+    }
+
     unsafe fn set_text_node_line(ctxt: *mut _xmlParserCtxt, node: *mut _xmlNode, type_: c_int) {
         if node.is_null() || ctxt.is_null() || (*ctxt).input.is_null() {
             return;

@@ -627,6 +627,27 @@ impl XmlTokenizer {
         self.input.pop()
     }
 
+    /// Whether the next token would reach libxml2 2.9.14's
+    /// `xmlParseElementStart` from `xmlParseContentInternal`: a `<` that
+    /// opens no end tag, PI, comment or CDATA section (`<!x` counts: C hands
+    /// it to xmlParseElementStart, which reports it).
+    pub(crate) fn at_element_start(&mut self) -> bool {
+        if self.push_back.is_some() || self.input.peek_raw() != Some(b'<') {
+            return false;
+        }
+        match self.input.peek_raw_at(1) {
+            Some(b'/' | b'?') => false,
+            Some(b'!') => {
+                let mut tail = [0u8; 7];
+                for (i, b) in tail.iter_mut().enumerate() {
+                    *b = self.input.peek_raw_at(i + 2).unwrap_or(0);
+                }
+                !(tail.starts_with(b"--") || tail == *b"[CDATA[")
+            }
+            _ => true,
+        }
+    }
+
     /// Return the current position as `(line, col, byte_offset)`.
     pub fn current_pos(&self) -> (usize, usize, usize) {
         self.input.current_pos()

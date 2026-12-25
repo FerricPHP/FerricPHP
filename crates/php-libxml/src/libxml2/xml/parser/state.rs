@@ -85,7 +85,7 @@ use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
 use crate::libxml2::xml::parser::tokenizer::{dtd_col_lag_at, XmlText, XmlToken, XmlTokenizer};
 use crate::libxml2::xml::sax::dispatch::SaxDispatcher;
 use core::ptr;
-use std::os::raw::{c_char, c_int, c_ulong, c_void};
+use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Parser constants (parser states)
@@ -145,6 +145,23 @@ const fn ncname_start(b: u8) -> bool {
 /// the name, drops the prefix and reports XML_NS_ERR_QNAME. `name-colon.xml`
 /// (`<a:b:c/>`) pins this: the oracle's element is `local=[a:b:c] prefix=`
 /// after one code-202 error.
+/// libxml2 2.9.14 `unsigned int xmlParserMaxDepth` (256): the element depth
+/// past which, without `XML_PARSE_HUGE`, the parser stops.
+pub(crate) fn parser_max_depth() -> c_uint {
+    // SAFETY: a plain read of the exported global, which nothing in this
+    // process writes concurrently with a parse.
+    unsafe { crate::libxml2::abi::data_globals::xmlParserMaxDepth }.cast_unsigned()
+}
+
+/// libxml2 2.9.14's text for the depth limit (`nodePush` and
+/// `xmlParseElementStart`), `%d` of `xmlParserMaxDepth`.
+pub(crate) fn excessive_depth_msg() -> String {
+    format!(
+        "Excessive depth in document: {} use XML_PARSE_HUGE option\n",
+        parser_max_depth().cast_signed()
+    )
+}
+
 fn split_qname_bytes(name: &[u8]) -> (Option<Vec<u8>>, Vec<u8>, bool) {
     match name.iter().position(|&b| b == b':') {
         None => (None, name.to_vec(), false),
@@ -3755,6 +3772,9 @@ impl XmlParser {
                 }
                 continue;
             }
+            if self.element_depth_exceeded() {
+                continue;
+            }
             let next = self.tokenizer.next_token_raw();
             self.raise_pending_errors();
             match next {
@@ -4076,6 +4096,38 @@ impl XmlParser {
     ///   the byte-slice inputs are owned by the caller and live for the
     ///   call.
     #[allow(clippy::too_many_arguments)]
+    /// libxml2 2.9.14 `xmlParseElementStart`'s depth check, made before the
+    /// start tag is parsed: with more than `xmlParserMaxDepth` elements open
+    /// and no `XML_PARSE_HUGE`, it reports "Excessive depth in document"
+    /// (`XML_ERR_INTERNAL_ERROR`) at the `<` and halts the parser
+    /// (`xmlHaltParser`; disableSAX = 2 is this parser's stop). Only the pull
+    /// parser (`xmlParseDocument`, `pull_document`) has this check: C's push
+    /// parser (`xmlParseTryOrFinish`: ext/xml, XMLReader) relies on
+    /// `nodePush` in the SAX2 tree builder alone (sax/default.rs
+    /// `startElementNs`), so a SAX-only push parse has no limit.
+    fn element_depth_exceeded(&mut self) -> bool {
+        let (name_nr, options) = unsafe { ((*self.ctxt).nameNr, (*self.ctxt).options) };
+        if !self.pull_document
+            || c_uint::try_from(name_nr).unwrap_or(0) <= parser_max_depth()
+            || options & crate::libxml2::abi::types::XML_PARSE_HUGE != 0
+            || !self.tokenizer.at_element_start()
+        {
+            return false;
+        }
+        self.raise_error_now(
+            XML_FROM_PARSER,
+            crate::libxml2::abi::types::XML_ERR_INTERNAL_ERROR,
+            xmlErrorLevel::XML_ERR_FATAL as c_int,
+            excessive_depth_msg(),
+            None,
+            None,
+            None,
+            parser_max_depth().cast_signed(),
+        );
+        unsafe { (*self.ctxt).disableSAX = 2 };
+        true
+    }
+
     pub(crate) fn parse_element_start(
         &mut self,
         name: Vec<u8>,
@@ -7699,12 +7751,21 @@ impl XmlParser {
     /// report `consumed + byte_pos` instead of `byte_pos` — the
     /// `bug26614_libxml_gte2_11` divergence for an `iso-8859-1`-declared
     /// document. Subtract the window base so the identity holds.
+    ///
+    /// `col` moves back with `cur`: libxml2 2.9.14's xmlParseStartTag2 calls
+    /// the start-element callback before the tag's `>` or `/>` is consumed,
+    /// so `input->col` (PHP `xml_get_current_column_number`, and the column
+    /// of an error the callback raises) is that byte's column. The bytes from
+    /// `byte_pos` to the tokenizer's position are that tag end, one line.
     fn sync_cur_at(&mut self, byte_pos: usize) {
         let wb = self.tokenizer.input().current_ref().window_base_abs();
+        let (_, _, pos) = self.tokenizer.current_pos();
+        let back = c_int::try_from(pos.saturating_sub(byte_pos)).unwrap_or(0);
         unsafe {
             let ctxt = &mut *self.ctxt;
             if !ctxt.input.is_null() && !(*ctxt.input).base.is_null() {
                 (*ctxt.input).cur = (*ctxt.input).base.add(byte_pos.saturating_sub(wb));
+                (*ctxt.input).col = ((*ctxt.input).col - back).max(1);
             }
         }
     }

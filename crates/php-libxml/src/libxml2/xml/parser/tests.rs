@@ -2411,3 +2411,287 @@ fn test_push_noent_entity_substitution_all_shapes() {
         }
     }
 }
+
+// ── libxml2 2.9.14 depth limit and start-element column ──
+
+thread_local! {
+    /// (domain, code, level, line, col, int1, message) of each structured
+    /// error, for the depth-limit tests.
+    static DEPTH_ERRORS: std::cell::RefCell<Vec<(c_int, c_int, c_int, c_int, c_int, c_int, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// (line, col, byte index) of each startElement event.
+    static START_COLS: std::cell::RefCell<Vec<(c_int, c_int, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Structured error handler recording each error (PHP's
+/// `libxml_use_internal_errors` route).
+///
+/// # Safety
+///
+/// - `error` is NULL or a valid error record whose `message` is NULL or a
+///   NUL-terminated string.
+unsafe extern "C" fn depth_error_sink(
+    _ctx: *mut c_void,
+    error: *const crate::libxml2::abi::structs::_xmlError,
+) {
+    if error.is_null() {
+        return;
+    }
+    let e = unsafe { &*error };
+    let msg = if e.message.is_null() {
+        String::new()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(e.message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    DEPTH_ERRORS.with(|l| {
+        l.borrow_mut()
+            .push((e.domain, e.code, e.level, e.line, e.int2, e.int1, msg));
+    });
+}
+
+/// Run `f` with [`depth_error_sink`] installed, returning the errors it saw.
+///
+/// # Safety
+///
+/// - `f` must be safe to call; the handler is removed afterwards.
+unsafe fn with_depth_errors(
+    f: impl FnOnce(),
+) -> Vec<(c_int, c_int, c_int, c_int, c_int, c_int, String)> {
+    DEPTH_ERRORS.with(|l| l.borrow_mut().clear());
+    unsafe {
+        crate::libxml2::abi::exports_xml2::xmlSetStructuredErrorFunc(
+            ptr::null_mut(),
+            Some(depth_error_sink),
+        );
+    }
+    f();
+    unsafe { crate::libxml2::abi::exports_xml2::xmlSetStructuredErrorFunc(ptr::null_mut(), None) };
+    DEPTH_ERRORS.with(|l| l.borrow().clone())
+}
+
+/// `<a>` nested `n` deep.
+fn nested_doc(n: usize) -> Vec<u8> {
+    let mut d = b"<a>".repeat(n);
+    d.extend(b"</a>".repeat(n));
+    d
+}
+
+/// The element depth of a document: its root's first-child chain length.
+///
+/// # Safety
+///
+/// - `doc` is a valid document.
+unsafe fn first_child_depth(doc: *mut _xmlDoc) -> usize {
+    let mut depth = 0;
+    let mut cur = unsafe { (*doc).children };
+    while !cur.is_null() {
+        depth += 1;
+        cur = unsafe { (*cur).children };
+    }
+    depth
+}
+
+const DEPTH_MSG: &str = "Excessive depth in document: 256 use XML_PARSE_HUGE option\n";
+
+/// libxml2 2.9.14's depth limit for a pull parse (DOMDocument::loadXML):
+/// xmlParseElementStart refuses the 258th nested element (nameNr 257 >
+/// xmlParserMaxDepth 256) with XML_ERR_INTERNAL_ERROR (1) at its `<` (1:772)
+/// and halts; XML_PARSE_HUGE lifts the limit entirely; XML_PARSE_RECOVER
+/// keeps the 257 elements built. Values from /usr/bin/php8.5 (libxml2
+/// 2.9.14): `loadXML(str_repeat('<a>', $n) . str_repeat('</a>', $n))`.
+///
+/// # Safety
+///
+/// - `read_memory_ctx` frees the context; each returned doc is freed here.
+#[test]
+fn test_depth_limit_pull_matches_2_9_14() {
+    use crate::libxml2::abi::types::{XML_PARSE_HUGE, XML_PARSE_RECOVER};
+    unsafe {
+        let mut got = (ptr::null_mut(), 0, 0);
+        let errs = with_depth_errors(|| got = read_memory_ctx(&nested_doc(257), 0));
+        assert!(!got.0.is_null(), "257 levels parse");
+        assert_eq!((got.1, got.2), (1, 0));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(first_child_depth(got.0), 257);
+        tree::free_doc(got.0);
+
+        for n in [258, 300, 2100] {
+            let errs = with_depth_errors(|| got = read_memory_ctx(&nested_doc(n), 0));
+            assert!(got.0.is_null(), "{n} levels fail");
+            assert_eq!((got.1, got.2), (0, 1), "wellFormed, errNo for {n}");
+            assert_eq!(
+                errs,
+                vec![(1, 1, 3, 1, 772, 256, DEPTH_MSG.to_string())],
+                "{n} levels"
+            );
+        }
+
+        for n in [258, 2100] {
+            let errs = with_depth_errors(|| got = read_memory_ctx(&nested_doc(n), XML_PARSE_HUGE));
+            assert!(!got.0.is_null(), "{n} levels parse with XML_PARSE_HUGE");
+            assert!(errs.is_empty(), "{errs:?}");
+            assert_eq!(first_child_depth(got.0), n);
+            tree::free_doc(got.0);
+        }
+
+        let errs = with_depth_errors(|| got = read_memory_ctx(&nested_doc(300), XML_PARSE_RECOVER));
+        assert!(!got.0.is_null(), "recovery keeps the document");
+        assert_eq!(errs, vec![(1, 1, 3, 1, 772, 256, DEPTH_MSG.to_string())]);
+        assert_eq!(first_child_depth(got.0), 257);
+        tree::free_doc(got.0);
+
+        // The check is made at the `<` of an element on any line.
+        let mut d = b"<r>\n  ".to_vec();
+        d.extend(b"<a x=\"1\">".repeat(300));
+        d.extend(b"</a>".repeat(300));
+        d.extend(b"</r>");
+        let errs = with_depth_errors(|| got = read_memory_ctx(&d, 0));
+        assert!(got.0.is_null());
+        assert_eq!(errs, vec![(1, 1, 3, 2, 2307, 256, DEPTH_MSG.to_string())]);
+    }
+}
+
+/// libxml2 2.9.14's XMLReader (a push parse) has no xmlParseElementStart
+/// check: nodePush in the SAX2 tree builder refuses the 258th element
+/// (nodeNr 257 > 256) when its callback runs, with the parser at the tag's
+/// `>` (1:774). Values from /usr/bin/php8.5: `XMLReader::XML($x)` then
+/// read() until it fails.
+///
+/// # Safety
+///
+/// - The reader is created over a live buffer and freed here.
+#[test]
+fn test_depth_limit_reader_matches_2_9_14() {
+    use crate::libxml2::abi::types::XML_PARSE_HUGE;
+    unsafe fn read_all(doc: &[u8], options: c_int) -> usize {
+        unsafe {
+            let r = crate::libxml2::xml::reader::xmlReaderForMemory(
+                doc.as_ptr().cast(),
+                c_int::try_from(doc.len()).unwrap_or(0),
+                ptr::null(),
+                ptr::null(),
+                options,
+            );
+            assert!(!r.is_null());
+            let mut reads = 0;
+            while crate::libxml2::xml::reader::xmlTextReaderRead(r) == 1 {
+                reads += 1;
+            }
+            crate::libxml2::xml::reader::xmlFreeTextReader(r);
+            reads
+        }
+    }
+    unsafe {
+        let mut reads = 0;
+        let errs = with_depth_errors(|| reads = read_all(&nested_doc(257), 0));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(reads, 514);
+        let errs = with_depth_errors(|| reads = read_all(&nested_doc(300), 0));
+        assert_eq!(errs, vec![(1, 1, 3, 1, 774, 256, DEPTH_MSG.to_string())]);
+        let errs = with_depth_errors(|| reads = read_all(&nested_doc(2100), XML_PARSE_HUGE));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(reads, 4200);
+    }
+}
+
+/// SAX1 startElement callback recording `input->line`, `input->col` and the
+/// byte index `consumed + (cur - base)`.
+///
+/// # Safety
+///
+/// - `ctx` is the parser context (NULL userData); its input is valid.
+unsafe extern "C" fn sax1_start_col(
+    ctx: *mut c_void,
+    _name: *const xmlChar,
+    _atts: *mut *const xmlChar,
+) {
+    let input = unsafe { (*ctx.cast::<_xmlParserCtxt>()).input };
+    if input.is_null() || unsafe { (*input).base.is_null() } {
+        return;
+    }
+    let (line, col, consumed, byte) = unsafe {
+        (
+            (*input).line,
+            (*input).col,
+            (*input).consumed as usize,
+            (*input).cur.offset_from((*input).base) as usize,
+        )
+    };
+    START_COLS.with(|p| p.borrow_mut().push((line, col, consumed + byte)));
+}
+
+/// libxml2 2.9.14's xmlParseStartTag2/xmlParseStartTag call startElement
+/// before the tag's `>` or `/>` is consumed, so the column a start handler
+/// sees is that byte's, while the end handler's is one past the `>`. Values
+/// from /usr/bin/php8.5 (`xml_get_current_line_number`/`column_number`/
+/// `byte_index` in an xml_set_element_handler start handler): ROOT 1:20 19,
+/// X 2:5 25, Y 2:16 36.
+///
+/// # Safety
+///
+/// - As `test_push_end_element_locator_is_one_past_gt`.
+#[test]
+fn test_start_element_column_is_the_tag_end() {
+    unsafe {
+        START_COLS.with(|p| p.borrow_mut().clear());
+        let doc = b"<root a='1'  b=\"2\" >\n  <x/>t<y z='3'></y>\n</root>";
+        let mut h = crate::libxml2::abi::structs::_xmlSAXHandler {
+            ..std::mem::zeroed()
+        };
+        h.initialized = 1;
+        h.startElement = Some(sax1_start_col);
+        let (ctxt, sax_ptr) = push_ctxt_boxed(h);
+        let rc = crate::libxml2::abi::exports_xml2::xmlParseChunk(
+            ctxt,
+            doc.as_ptr().cast(),
+            c_int::try_from(doc.len()).unwrap_or(0),
+            1,
+        );
+        assert_eq!(rc, 0);
+        let starts = START_COLS.with(|p| p.borrow().clone());
+        assert_eq!(starts, vec![(1, 20, 19), (2, 5, 25), (2, 16, 36)]);
+        crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
+        drop(Box::from_raw(sax_ptr));
+    }
+}
+
+/// A SAX-only push parse (PHP ext/xml's `xml_parse`) builds no tree, so
+/// libxml2 2.9.14's nodePush never runs and xmlParseTryOrFinish has no depth
+/// check of its own: 2100 levels parse without an error (/usr/bin/php8.5:
+/// `xml_parse($p, $x, true)` returns 1 after 2100 start events).
+///
+/// # Safety
+///
+/// - As `test_push_end_element_locator_is_one_past_gt`.
+#[test]
+fn test_depth_unlimited_for_sax_push() {
+    unsafe {
+        reset_push_capture();
+        let doc = nested_doc(2100);
+        let mut h = crate::libxml2::abi::structs::_xmlSAXHandler {
+            ..std::mem::zeroed()
+        };
+        h.initialized = 1;
+        h.startElement = Some(sax1_start);
+        h.endElement = Some(sax1_end);
+        let (ctxt, sax_ptr) = push_ctxt_boxed(h);
+        let errs = with_depth_errors(|| {
+            let rc = crate::libxml2::abi::exports_xml2::xmlParseChunk(
+                ctxt,
+                doc.as_ptr().cast(),
+                c_int::try_from(doc.len()).unwrap_or(0),
+                1,
+            );
+            assert_eq!(rc, 0);
+        });
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!((*ctxt).errNo, 0);
+        assert_eq!(SAX1_STARTS.with(std::cell::Cell::get), 2100);
+        assert_eq!(SAX1_ENDS.with(std::cell::Cell::get), 2100);
+        crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
+        drop(Box::from_raw(sax_ptr));
+    }
+}
