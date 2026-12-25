@@ -659,7 +659,7 @@ impl OpenSsl {
 
     /// `openssl_get_curve_names()`.
     pub fn get_curve_names(&mut self) -> Vec<String> {
-        ffi::builtin_curve_names()
+        crate::pk::ec::curve_names()
     }
 
     /// `openssl_get_cert_locations()`.

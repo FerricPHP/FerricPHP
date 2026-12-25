@@ -105,12 +105,6 @@ struct OBJ_NAME {
 }
 
 #[repr(C)]
-struct EC_builtin_curve {
-    nid: c_int,
-    comment: *const c_char,
-}
-
-#[repr(C)]
 struct GENERAL_NAME {
     type_: c_int,
     d: *mut ASN1_STRING,
@@ -348,9 +342,6 @@ extern "C" {
         keylen: c_int,
         out: *mut c_uchar,
     ) -> c_int;
-
-    // EC curves
-    fn EC_get_builtin_curves(r: *mut EC_builtin_curve, n: usize) -> usize;
 
     // default locations
     fn X509_get_default_cert_file() -> *const c_char;
@@ -1214,22 +1205,6 @@ pub fn pbkdf2(pass: &[u8], salt: &[u8], iter: i32, md: &Md, keylen: usize) -> Op
         )
     };
     (ok == 1).then_some(out)
-}
-
-/// Short names of all built-in curves (`openssl_get_curve_names`).
-pub fn builtin_curve_names() -> Vec<String> {
-    // SAFETY: NULL/0 queries the count.
-    let n = unsafe { EC_get_builtin_curves(ptr::null_mut(), 0) };
-    let mut v: Vec<EC_builtin_curve> = (0..n)
-        .map(|_| EC_builtin_curve {
-            nid: 0,
-            comment: ptr::null(),
-        })
-        .collect();
-    // SAFETY: buffer has room for `n` entries.
-    let got = unsafe { EC_get_builtin_curves(v.as_mut_ptr(), n) };
-    v.truncate(got);
-    v.iter().filter_map(|c| nid2sn(c.nid)).collect()
 }
 
 /// `OBJ_nid2sn`.

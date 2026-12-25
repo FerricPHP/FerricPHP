@@ -766,6 +766,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn curve_names_are_openssl_get_curve_names() {
+        // `openssl_get_curve_names()` of PHP 8.5 over OpenSSL 3.0.13.
+        let c: Vec<&str> = include_str!("testdata/curve_names.txt").lines().collect();
+        assert_eq!(curve_names(), c);
+    }
+
+    #[test]
     fn named_curves_parse_and_sign() {
         for name in ["prime256v1", "secp384r1", "secp224r1", "secp256k1", "SM2"] {
             let nid = curve_nid(name.as_bytes());
