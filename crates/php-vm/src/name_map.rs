@@ -90,7 +90,7 @@ struct Slot<V> {
 /// What a [`Slot`] keeps of its name's hash, and all of it the index uses.
 #[inline(always)]
 #[allow(clippy::cast_possible_truncation)] // the low half is meant
-fn tag_of(hash: u64) -> u32 {
+pub(crate) fn tag_of(hash: u64) -> u32 {
     hash as u32
 }
 
@@ -175,6 +175,24 @@ impl<V> NameMap<V> {
     #[inline(never)]
     fn slot_by_bytes<Q: NameQuery + ?Sized>(&self, name: &Q, hash: u64) -> Option<&Slot<V>> {
         self.find(name, hash).map(|i| &self.slots[i])
+    }
+
+    /// Whether no name of the table has the tag `tag` ([`tag_of`] its
+    /// hash): then no name with that tag is in it, which is known without
+    /// the name.
+    #[inline]
+    pub(crate) fn lacks(&self, tag: u32) -> bool {
+        let Some(&first) = self.index.get(self.place(tag)) else {
+            return true;
+        };
+        let mut at = first;
+        while let Some(slot) = self.slots.get(at as usize) {
+            if slot.tag == tag {
+                return false;
+            }
+            at = slot.next;
+        }
+        true
     }
 
     /// Adds `key`, which is not in the table.
@@ -554,6 +572,21 @@ mod tests {
         assert!(!m.contains_key(&ZStr::from("name_1")));
         m.retain(|k, _| k.as_bytes().is_empty());
         assert_eq!(m.keys().count(), 1);
+    }
+
+    /// A tag is lacking only when no name has it.
+    #[test]
+    fn lacks_the_tags_of_no_name() {
+        let tag = |n: &str| tag_of(ZStr::from(n).hash_value());
+        let mut m: NameMap<usize> = NameMap::default();
+        assert!(m.lacks(tag("strlen")));
+        for (i, n) in ["strlen", "count", "a_name_in_a_block"].iter().enumerate() {
+            m.insert(ZStr::from(*n), i);
+        }
+        assert!(!m.lacks(tag("strlen")) && !m.lacks(tag("a_name_in_a_block")));
+        assert!(m.lacks(tag("app\\strlen")));
+        m.remove(b"strlen");
+        assert!(m.lacks(tag("strlen")) && !m.lacks(tag("count")));
     }
 
     /// Any mix of additions, removals, sweeps and clears leaves what

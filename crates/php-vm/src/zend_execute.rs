@@ -7996,7 +7996,8 @@ fn own_plain_method(
 #[allow(clippy::cast_possible_truncation)] // the answer is an address
 unsafe fn remembered_method(e: &crate::lookup_memo::Entry) -> *const OpArray {
     // SAFETY: the caller's; a class keeps its methods and they their code.
-    ready_method(unsafe { &*(e.answer() as usize as *const OpArray) }, e.scope())
+    let oa = unsafe { &*(e.answer() as usize as *const OpArray) };
+    ready_method(oa, e.scope())
 }
 
 /// `init_func_run_time_cache` of a method's op array, with its scope, the
@@ -17616,13 +17617,14 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             let php_runtime::Kind::Str(name) = (*lc).kind() else {
                 unreachable!("INIT_FCALL_BY_NAME names its function");
             };
-            let mut found = site_callee(vm, name);
-            if NS && matches!(found, Callee::Missing) {
-                let php_runtime::Kind::Str(name) = (*lc.add(1)).kind() else {
+            let found = if NS {
+                let php_runtime::Kind::Str(global) = (*lc.add(1)).kind() else {
                     unreachable!("INIT_NS_FCALL_BY_NAME names the global function");
                 };
-                found = site_callee(vm, name);
-            }
+                site_callee_ns(vm, name, global)
+            } else {
+                site_callee(vm, name)
+            };
             fbc = match found {
                 Callee::Ops(f) => f,
                 found => {
@@ -17972,9 +17974,48 @@ enum Callee {
 /// `zend_hash_find_known_hash(EG(function_table), lc)` for a call site: the
 /// name looked up once, and an internal function's record found by the
 /// function itself ([`internal_function_for_builtin`]'s table), not by its
-/// name again.
+/// name again. An internal function's name is remembered over requests
+/// ([`crate::lookup_memo::FunctionMemo`]): one cache line for its string's,
+/// the two of each table and those of the names compared.
 #[inline]
 fn site_callee(vm: &mut Vm, lc: &ZStr) -> Callee {
+    if let Some(e) = vm.function_memo.get(lc, vm.internal_fn_gen) {
+        if !e.is_fallback() {
+            return Callee::Internal(e.record());
+        }
+    }
+    let found = site_callee_lookup(vm, lc);
+    if let Callee::Internal(f) = found {
+        vm.function_memo.put(lc, vm.internal_fn_gen, f, false);
+    }
+    found
+}
+
+/// [`site_callee`] of a namespaced name `lc`, else of the `global` one
+/// when there is no function of that name (`ZEND_INIT_NS_FCALL_BY_NAME`).
+/// That it is an internal function is remembered; that the request has
+/// declared none of the namespaced name is asked of the table each time,
+/// by the name's tag.
+#[inline]
+fn site_callee_ns(vm: &mut Vm, lc: &ZStr, global: &ZStr) -> Callee {
+    if let Some(e) = vm.function_memo.get(lc, vm.internal_fn_gen) {
+        if e.is_fallback() && vm.functions.lacks(e.tag()) {
+            return Callee::Internal(e.record());
+        }
+    }
+    let found = site_callee(vm, lc);
+    if !matches!(found, Callee::Missing) {
+        return found;
+    }
+    let found = site_callee(vm, global);
+    if let Callee::Internal(f) = found {
+        vm.function_memo.put(lc, vm.internal_fn_gen, f, true);
+    }
+    found
+}
+
+/// [`site_callee`] asked of the function table.
+fn site_callee_lookup(vm: &mut Vm, lc: &ZStr) -> Callee {
     let b = match vm.functions.get(lc) {
         None => return Callee::Missing,
         Some(crate::func::Func::User(u)) => {

@@ -4707,6 +4707,8 @@ pub struct Vm {
     /// The declared slots the property sites found, by class and name: the
     /// slot in the answer's low half, the accepted type bits in the high.
     pub(crate) prop_memo: crate::lookup_memo::LookupMemo,
+    /// The internal functions the call sites' names were found to be.
+    pub(crate) function_memo: crate::lookup_memo::FunctionMemo,
     /// The callees of string callables (`call_user_func('name', ...)`),
     /// by name: see
     /// [`crate::zend_execute::CallableByName`].

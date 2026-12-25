@@ -281,6 +281,7 @@ impl Vm {
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
             method_memo: lookup_memo::LookupMemo::default(),
             prop_memo: lookup_memo::LookupMemo::default(),
+            function_memo: lookup_memo::FunctionMemo::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),

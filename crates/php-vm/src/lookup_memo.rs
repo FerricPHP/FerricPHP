@@ -23,6 +23,7 @@
 //!   in the entry, for the reader to test.
 
 use crate::class::Class;
+use crate::zend_execute::InternalFunction;
 use php_runtime::ZStr;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
@@ -132,7 +133,8 @@ impl LookupMemo {
         if !name.is_permanent() {
             return;
         }
-        let sets: &Sets = self.0.get_or_init(new_sets);
+        // SAFETY: zeros are empty entries, cells of integers.
+        let sets: &Sets = self.0.get_or_init(|| unsafe { zeroed_table() });
         let (class, name) = (Rc::as_ptr(cls) as usize, name.identity().0);
         let [newest, oldest] = &sets.0[Self::place(class, name)].0;
         if let Some(e) = [newest, oldest].into_iter().find(|e| e.is(class, name)) {
@@ -169,14 +171,17 @@ fn release(class: usize) {
 
 /// An empty table, outside the request's memory; its pages are touched only
 /// as entries are made.
+///
+/// # Safety
+/// `T` has a size, and zeros are a value of it.
 #[allow(clippy::cast_ptr_alignment)] // allocated with the table's layout
-fn new_sets() -> Box<Sets> {
-    let layout = std::alloc::Layout::new::<Sets>();
+unsafe fn zeroed_table<T>() -> Box<T> {
+    let layout = std::alloc::Layout::new::<T>();
     php_memlimit::persistent(|| {
-        // SAFETY: the layout has a size; zeros are empty entries (cells of
-        // integers); the box frees the block with the same layout.
+        // SAFETY: the caller's; the box frees the block with the same
+        // layout.
         unsafe {
-            let p = std::alloc::alloc_zeroed(layout).cast::<Sets>();
+            let p = std::alloc::alloc_zeroed(layout).cast::<T>();
             if p.is_null() {
                 std::alloc::handle_alloc_error(layout);
             }
@@ -195,6 +200,100 @@ impl Drop for LookupMemo {
     }
 }
 
+/// The number of [`FunctionMemo`]'s entries, a power of two.
+const FUNCTIONS: usize = 1 << FUNCTIONS_LOG2;
+const FUNCTIONS_LOG2: u32 = 10;
+
+/// The internal function a name of the scripts stands for.
+#[derive(Debug)]
+#[repr(C)]
+pub(crate) struct FunctionEntry {
+    /// The name's word ([`ZStr::identity`]); 0 (no string's) while empty.
+    name: Cell<usize>,
+    /// The function's record, which lives as long as the VM.
+    record: Cell<*const InternalFunction>,
+    /// `Vm::internal_fn_gen` when it was found.
+    generation: Cell<u64>,
+    /// The name's tag in the function table (`name_map::tag_of`).
+    tag: Cell<u32>,
+    /// The function is the global one a namespaced name falls back to,
+    /// while there is no function of the name itself.
+    fallback: Cell<bool>,
+}
+
+impl FunctionEntry {
+    /// The function's record.
+    #[inline(always)]
+    pub(crate) fn record(&self) -> *const InternalFunction {
+        self.record.get()
+    }
+
+    /// The name's tag in the function table.
+    #[inline(always)]
+    pub(crate) fn tag(&self) -> u32 {
+        self.tag.get()
+    }
+
+    /// Whether the function is the global one for a namespaced name.
+    #[inline(always)]
+    pub(crate) fn is_fallback(&self) -> bool {
+        self.fallback.get()
+    }
+}
+
+/// The internal functions the call sites' names were found to be, kept from
+/// one request to the next like [`LookupMemo`]'s answers and found by the
+/// name's address alone. An entry holds as long as no internal function
+/// came or went (`Vm::internal_fn_gen`: a user function takes no internal
+/// one's name); of a namespaced name, the reader asks the table whether the
+/// request declared a function of it.
+#[derive(Debug, Default)]
+pub(crate) struct FunctionMemo(OnceCell<Box<[FunctionEntry; FUNCTIONS]>>);
+
+impl FunctionMemo {
+    #[inline(always)]
+    #[allow(clippy::cast_possible_truncation)] // `FUNCTIONS_LOG2` bits are left
+    fn place(name: usize) -> usize {
+        ((name as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - FUNCTIONS_LOG2)) as usize
+    }
+
+    /// What was remembered of `name` in `generation`.
+    #[inline(always)]
+    pub(crate) fn get(&self, name: &ZStr, generation: u64) -> Option<&FunctionEntry> {
+        let table: &[FunctionEntry; FUNCTIONS] = self.0.get()?;
+        let name = name.identity().0;
+        let e = &table[Self::place(name)];
+        (e.name.get() == name && e.generation.get() == generation).then_some(e)
+    }
+
+    /// Remembers that `name` is the function of `record`, itself or (with
+    /// `fallback`) for want of a function of its own. A name that is not
+    /// permanent is not kept.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn put(
+        &self,
+        name: &ZStr,
+        generation: u64,
+        record: *const InternalFunction,
+        fallback: bool,
+    ) {
+        if !name.is_permanent() {
+            return;
+        }
+        // SAFETY: zeros are empty entries: cells of integers, a null
+        // pointer and `false`.
+        let table: &[FunctionEntry; FUNCTIONS] = self.0.get_or_init(|| unsafe { zeroed_table() });
+        let word = name.identity().0;
+        let e = &table[Self::place(word)];
+        e.name.set(word);
+        e.record.set(record);
+        e.generation.set(generation);
+        e.tag.set(crate::name_map::tag_of(name.hash_value()));
+        e.fallback.set(fallback);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,7 +303,27 @@ mod tests {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<Entry>(), 32);
         assert_eq!(size_of::<Set>(), 64);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<FunctionEntry>(), 32);
+        assert!(FunctionMemo::place(usize::MAX) < FUNCTIONS);
         assert!(LookupMemo::place(usize::MAX, usize::MAX) < SETS);
+    }
+
+    /// A function is found by its name while no internal function changes.
+    #[test]
+    fn functions_by_name() {
+        let memo = FunctionMemo::default();
+        let name = ZStr::intern_permanent(b"app\\strlen".as_slice());
+        let record = std::ptr::without_provenance::<InternalFunction>(8);
+        assert!(memo.get(&name, 1).is_none());
+        memo.put(&name, 1, record, true);
+        let e = memo.get(&name, 1).expect("there");
+        assert!(e.is_fallback() && std::ptr::eq(e.record(), record));
+        assert_eq!(e.tag(), crate::name_map::tag_of(name.hash_value()));
+        assert!(memo.get(&name, 2).is_none());
+        let counted = ZStr::new(b"app\\a_counted_name".as_slice());
+        memo.put(&counted, 1, record, false);
+        assert!(memo.get(&counted, 1).is_none());
     }
 
     /// Answers are found by class and name, the newest for a pair, and a
