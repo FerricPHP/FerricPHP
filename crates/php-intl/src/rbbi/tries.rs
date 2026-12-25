@@ -8,7 +8,8 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Unicode-3.0
 //! ICU's string tries, read only: `BytesTrie` and `UCharsTrie` as the
-//! dictionary matchers walk them (`first`, `next`, `getValue`).
+//! dictionary matchers walk them (`first`, `next`, `getValue`), and the
+//! saved states (`getState64`, `resetToState64`) likely subtags use.
 
 /// `UStringTrieResult`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,6 +322,35 @@ impl<'a> BytesTrie<'a> {
         let pos = self.pos.unwrap_or(0);
         self.read_value(pos + 1, self.at(pos) >> 1)
     }
+
+    /// `getState64()`.
+    pub fn state(&self) -> TrieState {
+        TrieState {
+            pos: self.pos,
+            remaining_match_length: self.remaining_match_length,
+        }
+    }
+
+    /// `resetToState64(state)`.
+    pub fn reset_to_state(&mut self, state: TrieState) -> &mut Self {
+        self.pos = state.pos;
+        self.remaining_match_length = state.remaining_match_length;
+        self
+    }
+
+    /// `reset()`.
+    pub fn reset(&mut self) -> &mut Self {
+        self.pos = Some(0);
+        self.remaining_match_length = -1;
+        self
+    }
+}
+
+/// A saved `BytesTrie` position (`getState64()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrieState {
+    pos: Option<usize>,
+    remaining_match_length: i32,
 }
 
 /// A `UCharsTrie` over serialized trie units.

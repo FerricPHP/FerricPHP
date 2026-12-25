@@ -776,13 +776,7 @@ impl SpoofChecker {
                 break;
             }
             count += 1;
-            match script_codes(&list[start..trimmed]) {
-                Ok(scripts) => allowed.add_all(&CharSet::of_scripts(&scripts)),
-                Err(c) => {
-                    *st = c;
-                    break;
-                }
-            }
+            allowed.add_all(&CharSet::of_scripts(&script_codes(&list[start..trimmed])));
             start = loc_end + 1;
             if start >= list.len() {
                 break;
@@ -885,20 +879,15 @@ impl SpoofChecker {
     }
 }
 
-/// `uscript_getCode(locale)` as `addScriptChars()` reads it.
-fn script_codes(locale: &[u8]) -> Result<Vec<u8>, UErrorCode> {
-    let mut st = UErrorCode::ZERO;
-    let codes = crate::sys::uscript::code(locale, &mut st);
-    if st.is_failure() {
-        return Err(st);
-    }
-    if st == UErrorCode::USING_DEFAULT_WARNING {
-        return Err(UErrorCode::ILLEGAL_ARGUMENT_ERROR);
-    }
-    Ok(codes
+/// `uscript_getCode(locale, scripts[30], 30, &status)` as
+/// `addScriptChars()` reads it.  With room for 30 codes it neither fails
+/// nor warns (a locale yields at most three), so the status checks after
+/// it never fire.
+fn script_codes(locale: &[u8]) -> Vec<u8> {
+    crate::uloc::script_codes(locale)
         .into_iter()
         .filter_map(|c| u8::try_from(c).ok())
-        .collect())
+        .collect()
 }
 
 /// The `USPOOF_INVISIBLE` test: a non-spacing mark repeated within one

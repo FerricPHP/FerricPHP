@@ -29,7 +29,6 @@ pub mod unumf;
 pub mod uplrules;
 pub mod ureldatefmt;
 pub mod ures;
-pub mod uscript;
 pub mod usearch;
 pub mod uspoof;
 pub mod utext;

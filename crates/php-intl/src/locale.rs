@@ -1088,7 +1088,10 @@ pub fn is_right_to_left(locale: &str) -> bool {
     loc::is_right_to_left(&common::locale_or_default(locale))
 }
 
-fn fixed_subtags(locale: &str, add: bool) -> Result<String> {
+/// `uloc_addLikelySubtags`/`uloc_minimizeSubtags` into
+/// `char[ULOC_FULLNAME_CAPACITY]`: the result and the status left after a
+/// success, `U_STRING_NOT_TERMINATED_WARNING` when it fills the buffer.
+fn fixed_subtags(locale: &str, add: bool) -> Result<(String, UErrorCode)> {
     let loc = common::locale_or_default(locale);
     let r = if add {
         loc::add_likely_subtags(&loc)
@@ -1096,7 +1099,10 @@ fn fixed_subtags(locale: &str, add: bool) -> Result<String> {
         loc::minimize_subtags(&loc)
     };
     match r {
-        Ok(v) if v.len() < ULOC_FULLNAME_CAPACITY => Ok(v),
+        Ok(v) if v.len() < ULOC_FULLNAME_CAPACITY => Ok((v, UErrorCode::ZERO)),
+        Ok(v) if v.len() == ULOC_FULLNAME_CAPACITY => {
+            Ok((v, UErrorCode::STRING_NOT_TERMINATED_WARNING))
+        }
         Ok(_) => Err(Error::global(
             UErrorCode::BUFFER_OVERFLOW_ERROR,
             "invalid locale",
@@ -1105,19 +1111,41 @@ fn fixed_subtags(locale: &str, add: bool) -> Result<String> {
     }
 }
 
-/// `Locale::addLikelySubtags($locale)`.
-pub fn add_likely_subtags(locale: &str) -> Result<String> {
+/// `Locale::addLikelySubtags($locale)`: the result and the status
+/// `INTL_CHECK_STATUS` records.
+pub fn add_likely_subtags(locale: &str) -> Result<(String, UErrorCode)> {
     fixed_subtags(locale, true)
 }
 
-/// `Locale::minimizeSubtags($locale)`.
-pub fn minimize_subtags(locale: &str) -> Result<String> {
+/// `Locale::minimizeSubtags($locale)`: the result and the status
+/// `INTL_CHECK_STATUS` records.
+pub fn minimize_subtags(locale: &str) -> Result<(String, UErrorCode)> {
     fixed_subtags(locale, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtags_fill_the_buffer() {
+        // php8.5: a 157-byte result fills char[ULOC_FULLNAME_CAPACITY] and
+        // comes back with U_STRING_NOT_TERMINATED_WARNING; 158 bytes fail.
+        let id = |n: usize| {
+            let mut s = "en_Latn_US_".to_owned();
+            s.push_str(&"ABCDEFGH_".repeat(20)[..n]);
+            s
+        };
+        let (v, st) = add_likely_subtags(&id(146)).unwrap();
+        assert_eq!(
+            (v.len(), st),
+            (157, UErrorCode::STRING_NOT_TERMINATED_WARNING)
+        );
+        let (v, st) = add_likely_subtags(&id(145)).unwrap();
+        assert_eq!((v.len(), st), (156, UErrorCode::ZERO));
+        assert!(add_likely_subtags(&id(147)).is_err());
+        assert_eq!(minimize_subtags(&id(146)).unwrap().0.len(), 150);
+    }
 
     #[test]
     fn getters() {

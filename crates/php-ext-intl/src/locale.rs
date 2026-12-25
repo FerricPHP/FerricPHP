@@ -5,6 +5,7 @@
 use php_intl::common::INTL_MAX_LOCALE_LEN;
 use php_intl::locale::{self as lib, LookupEntry, Subtag};
 use php_intl::Result;
+use php_intl::UErrorCode;
 use php_runtime::{KeyRef, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
@@ -366,16 +367,22 @@ fn accept_from_http(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     finish(vm, a, r, Value::Bool(false), Value::Bool(false))
 }
 
+/// `locale_is_right_to_left` (`PHP_INTL_FUNCTION_WITH_ERROR_RESET`).
 fn is_rtl(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let loc = path(vm, a, 0)?;
     Ok(Value::Bool(lib::is_right_to_left(&loc)))
 }
 
-fn subtags(vm: &mut Vm, a: &Args, f: fn(&str) -> Result<String>) -> VmResult<Value> {
-    core::reset_global();
+/// `locale_add_likely_subtags`/`locale_minimize_subtags`: no
+/// `intl_error_reset`; `INTL_CHECK_STATUS` sets the code (a warning
+/// included) and, on failure only, the message.
+fn subtags(vm: &mut Vm, a: &Args, f: fn(&str) -> Result<(String, UErrorCode)>) -> VmResult<Value> {
     let loc = path(vm, a, 0)?;
-    let r = f(&loc).map(Some);
+    let r = f(&loc).map(|(v, st)| {
+        core::with_global(|g| g.code = st);
+        Some(v)
+    });
     finish(vm, a, r, Value::Bool(false), Value::Bool(false))
 }
 

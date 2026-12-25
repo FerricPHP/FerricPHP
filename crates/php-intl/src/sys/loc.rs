@@ -33,33 +33,14 @@ pub fn set_default(locale: Option<&str>) -> Result<(), UErrorCode> {
     st.check()
 }
 
-type CharGetter = unsafe extern "C" fn(*const c_char, *mut c_char, i32, *mut UErrorCode) -> i32;
-
-fn get_c(f: CharGetter, locale: &str) -> Result<String, UErrorCode> {
-    let c = cstring(locale);
-    let v = fill_c(|b, cap, st| {
-        // SAFETY: b has `cap` bytes, c is NUL-terminated.
-        unsafe { f(c.as_ptr(), b, cap, st) }
-    })?;
-    Ok(String::from_utf8_lossy(&v).into_owned())
+/// `uloc_addLikelySubtags()`.
+pub fn add_likely_subtags(locale: &str) -> Result<String, UErrorCode> {
+    uloc::add_likely_subtags(locale.as_bytes()).map(|v| lossy(&v))
 }
 
-macro_rules! getter {
-    ($($(#[$m:meta])* $name:ident => $f:ident;)*) => {
-        $(
-            $(#[$m])*
-            pub fn $name(locale: &str) -> Result<String, UErrorCode> {
-                get_c(ffi::$f, locale)
-            }
-        )*
-    };
-}
-
-getter! {
-    /// `uloc_addLikelySubtags()`.
-    add_likely_subtags => uloc_addLikelySubtags;
-    /// `uloc_minimizeSubtags()`.
-    minimize_subtags => uloc_minimizeSubtags;
+/// `uloc_minimizeSubtags()`.
+pub fn minimize_subtags(locale: &str) -> Result<String, UErrorCode> {
+    uloc::minimize_subtags(locale.as_bytes(), false).map(|v| lossy(&v))
 }
 
 fn lossy(v: &[u8]) -> String {
@@ -332,9 +313,7 @@ pub fn available() -> Vec<String> {
 
 /// `uloc_isRightToLeft()`.
 pub fn is_right_to_left(locale: &str) -> bool {
-    let l = cstring(locale);
-    // SAFETY: l is NUL-terminated.
-    unsafe { ffi::uloc_isRightToLeft(l.as_ptr()) != 0 }
+    uloc::is_right_to_left(locale.as_bytes())
 }
 
 /// `uloc_acceptLanguageFromHTTP()` against `available` (or all available

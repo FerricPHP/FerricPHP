@@ -14,17 +14,24 @@
 // SPDX-License-Identifier: Unicode-3.0
 //! ICU's `uloc_*` locale ID parsing in Rust: the field getters, `getName`,
 //! `getBaseName` and `canonicalize`, keywords, `getParent` and the ISO
-//! tables.  IDs with a BCP 47 extension still go through ICU4C's
+//! tables, the default locale (`default.rs`), likely subtags and
+//! `uloc_isRightToLeft` (`likely.rs`) and `uscript_getCode` (`uscript.rs`).
+//! IDs with a BCP 47 extension still go through ICU4C's
 //! `uloc_forLanguageTag` first, as `uloc.cpp` sends them to
-//! `ulocimp_forLanguageTag`; the default locale is ICU4C's.
+//! `ulocimp_forLanguageTag`.
 //!
 //! The functions take the bytes before the first NUL, as the C functions
 //! see a `char *`, and return the bytes ICU would append to its sink.
 
 mod default;
+mod likely;
+mod likely_data;
 mod tables;
+mod uscript;
 
 pub use default::default_locale;
+pub use likely::{add_likely_subtags, is_right_to_left, minimize_subtags, script_is_right_to_left};
+pub use uscript::script_codes;
 
 use crate::error::UErrorCode;
 use tables::{
@@ -558,38 +565,100 @@ pub fn leading_script(id: &[u8]) -> Vec<u8> {
     get_script(head(id), 0).0
 }
 
+/// The fields of an `icu::Locale` that `Locale::init` sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocaleParts {
+    /// `getName()`.
+    pub full: Vec<u8>,
+    /// `getLanguage()`.
+    pub language: Vec<u8>,
+    /// `getScript()`.
+    pub script: Vec<u8>,
+    /// `getCountry()`.
+    pub country: Vec<u8>,
+    /// `getVariant()`: the base name from the first variant on.
+    pub variant: Vec<u8>,
+}
+
 /// `icu::Locale(id)`, that is `Locale::init(id, false)` of ICU 74.2
-/// common/locid.cpp: the full name and the language field, or `None` for a
-/// bogus locale (`uloc_getName` fails, or the language field does not fit
-/// `ULOC_LANG_CAPACITY`).  A bogus locale's name is empty.
-pub fn locale_init(id: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+/// common/locid.cpp (with `initBaseName`), or `None` for a bogus locale
+/// (`uloc_getName` fails, or the language field does not fit
+/// `ULOC_LANG_CAPACITY`).
+pub fn locale_parts(id: &[u8]) -> Option<LocaleParts> {
     let full = name(id).ok()?;
+    let length = full.len();
     let at_sign = find(&full, 0, b'@');
     // `field[5]`: up to four `_`-separated fields before the `@`.
-    let mut start = 0;
-    let mut first_len = None;
-    let mut fields = 1;
-    while fields < 4 {
-        let Some(sep) = find(&full, start, b'_').filter(|&s| at_sign.is_none_or(|a| s < a)) else {
+    let mut field = [0usize; 5];
+    let mut field_len = [0usize; 5];
+    let mut idx = 1;
+    while idx < field.len() - 1 {
+        let Some(sep) = find(&full, field[idx - 1], b'_') else {
             break;
         };
-        first_len.get_or_insert(sep - start);
-        start = sep + 1;
-        fields += 1;
-    }
-    let language_len = first_len.unwrap_or_else(|| {
-        // The only field: its `@foo` or `.foo` POSIX cruft is not counted.
-        match (find(&full, 0, b'@'), find(&full, 0, b'.')) {
-            (Some(a), Some(d)) => a.min(d),
-            (Some(e), None) | (None, Some(e)) => e,
-            (None, None) => full.len(),
+        if at_sign.is_some_and(|a| sep >= a) {
+            break;
         }
-    });
-    if language_len >= LANG_CAPACITY {
+        field[idx] = sep + 1;
+        field_len[idx - 1] = sep - field[idx - 1];
+        idx += 1;
+    }
+    // The last field's `@foo` or `.foo` POSIX cruft is not counted.
+    let last = field[idx - 1];
+    field_len[idx - 1] = match (find(&full, last, b'@'), find(&full, last, b'.')) {
+        (Some(a), Some(d)) => a.min(d) - last,
+        (Some(e), None) | (None, Some(e)) => e - last,
+        (None, None) => length - last,
+    };
+    if field_len[0] >= LANG_CAPACITY {
         return None;
     }
-    let language = full[..language_len].to_vec();
-    Some((full, language))
+    let slice = |k: usize| full[field[k]..field[k] + field_len[k]].to_vec();
+    let language = slice(0);
+    let mut variant_field = 1;
+    let mut script = Vec::new();
+    if field_len[1] == 4
+        && full[field[1]..field[1] + 4]
+            .iter()
+            .all(u8::is_ascii_alphabetic)
+    {
+        script = slice(1);
+        variant_field += 1;
+    }
+    let mut country = Vec::new();
+    if field_len[variant_field] == 2 || field_len[variant_field] == 3 {
+        country = slice(variant_field);
+        variant_field += 1;
+    } else if field_len[variant_field] == 0 {
+        // A script or country empty but a variant next (`en__POSIX`).
+        variant_field += 1;
+    }
+    let mut variant_begin = length;
+    if field_len[variant_field] > 0 {
+        variant_begin = field[variant_field];
+    }
+    // `initBaseName`: the full name before keywords.
+    let mut base_len = length;
+    if let (Some(a), Some(e)) = (at_sign, find(&full, 0, b'=')) {
+        if a < e {
+            base_len = a;
+            variant_begin = variant_begin.min(base_len);
+        }
+    }
+    let variant = full[variant_begin..base_len].to_vec();
+    Some(LocaleParts {
+        full,
+        language,
+        script,
+        country,
+        variant,
+    })
+}
+
+/// `icu::Locale(id)`: the full name and the language field, or `None`
+/// for a bogus locale (see [`locale_parts`]).
+pub fn locale_init(id: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    locale_parts(id).map(|p| (p.full, p.language))
 }
 
 /// `icu::Locale(id).getISO3Language()`: of the full name, empty for a

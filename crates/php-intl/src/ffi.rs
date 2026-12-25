@@ -272,14 +272,11 @@ icu! {
     fn uloc_openKeywords(localeID: *const c_char, status: *mut UErrorCode) -> *mut UEnumeration;
     fn uloc_getKeywordValue(localeID: *const c_char, keywordName: *const c_char, buffer: *mut c_char, bufferCapacity: i32, status: *mut UErrorCode) -> i32;
     fn uloc_setKeywordValue(keywordName: *const c_char, keywordValue: *const c_char, buffer: *mut c_char, bufferCapacity: i32, status: *mut UErrorCode) -> i32;
-    fn uloc_isRightToLeft(locale: *const c_char) -> UBool;
     fn uloc_getCharacterOrientation(localeId: *const c_char, status: *mut UErrorCode) -> i32;
     fn uloc_getLineOrientation(localeId: *const c_char, status: *mut UErrorCode) -> i32;
     fn uloc_acceptLanguageFromHTTP(result: *mut c_char, resultAvailable: i32, outResult: *mut i32, httpAcceptLanguage: *const c_char, availableLocales: *mut UEnumeration, status: *mut UErrorCode) -> i32;
     fn uloc_acceptLanguage(result: *mut c_char, resultAvailable: i32, outResult: *mut i32, acceptList: *mut *const c_char, acceptListCount: i32, availableLocales: *mut UEnumeration, status: *mut UErrorCode) -> i32;
     fn uloc_getLocaleForLCID(hostID: u32, locale: *mut c_char, localeCapacity: i32, status: *mut UErrorCode) -> i32;
-    fn uloc_addLikelySubtags(localeID: *const c_char, maximizedLocaleID: *mut c_char, maximizedLocaleIDCapacity: i32, err: *mut UErrorCode) -> i32;
-    fn uloc_minimizeSubtags(localeID: *const c_char, minimizedLocaleID: *mut c_char, minimizedLocaleIDCapacity: i32, err: *mut UErrorCode) -> i32;
     fn uloc_forLanguageTag(langtag: *const c_char, localeID: *mut c_char, localeIDCapacity: i32, parsedLength: *mut i32, err: *mut UErrorCode) -> i32;
     fn uloc_toLanguageTag(localeID: *const c_char, langtag: *mut c_char, langtagCapacity: i32, strict: UBool, err: *mut UErrorCode) -> i32;
     fn uloc_toUnicodeLocaleKey(keyword: *const c_char) -> *const c_char;
@@ -867,7 +864,6 @@ icu! {
     fn uset_spanBackUTF8(set: *const USet, s: *const c_char, length: i32, spanCondition: i32) -> i32;
     fn uset_equals(set1: *const USet, set2: *const USet) -> UBool;
     fn uset_serialize(set: *const USet, dest: *mut u16, destCapacity: i32, pErrorCode: *mut UErrorCode) -> i32;
-    fn uscript_getCode(nameOrAbbrOrLocale: *const c_char, fillIn: *mut i32, capacity: i32, err: *mut UErrorCode) -> i32;
     fn uscript_getName(scriptCode: i32) -> *const c_char;
     fn uscript_getShortName(scriptCode: i32) -> *const c_char;
     fn uscript_getScript(codepoint: UChar32, err: *mut UErrorCode) -> i32;
@@ -875,7 +871,6 @@ icu! {
     fn uscript_getScriptExtensions(c: UChar32, scripts: *mut i32, capacity: i32, errorCode: *mut UErrorCode) -> i32;
     fn uscript_getSampleString(script: i32, dest: *mut UChar, capacity: i32, pErrorCode: *mut UErrorCode) -> i32;
     fn uscript_getUsage(script: i32) -> i32;
-    fn uscript_isRightToLeft(script: i32) -> UBool;
     fn uscript_breaksBetweenLetters(script: i32) -> UBool;
     fn uscript_isCased(script: i32) -> UBool;
     fn ucurr_forLocale(locale: *const c_char, buff: *mut UChar, buffCapacity: i32, ec: *mut UErrorCode) -> i32;
