@@ -1308,6 +1308,8 @@ pub(crate) fn aggregate_iterator(
     new_iterator(host, this, st).map(Some)
 }
 
+/// `ArrayObject` / `ArrayIterator` methods.
+#[allow(clippy::too_many_lines)] // one arm per method of the two classes
 pub(crate) fn call(
     host: &mut dyn SplHost,
     class: &'static str,

@@ -46,7 +46,7 @@ pub struct SplObject {
 impl fmt::Debug for SplObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.state.try_borrow() {
-            Ok(s) => write!(f, "SplObject({}, {:?})", self.base, &*s),
+            Ok(s) => write!(f, "SplObject({}, {:?})", self.base, *s),
             Err(_) => write!(f, "SplObject({}, <borrowed>)", self.base),
         }
     }
