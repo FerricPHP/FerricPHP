@@ -1,16 +1,19 @@
-// Derived from PCRE2 pcre2_valid_utf.c and the utf8_table4 of pcre2_tables.c (php-src ext/pcre/pcre2lib). Similarity metric to original: 30%
+// Derived from php-src ext/pcre/pcre2lib/pcre2_valid_utf.c, pcre2_tables.c and pcre2_match.c (PCRE2). Similarity metric to original: 22%
 //   Written by Philip Hazel. Original API code Copyright (c) 1997-2012 University of Cambridge;
 //   New API code Copyright (c) 2016-2020 University of Cambridge (pcre2_valid_utf.c),
-//   2016-2024 (pcre2_tables.c).
+//   2016-2024 (pcre2_tables.c), 2015-2024 (pcre2_match.c).
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 //! `PRIV(valid_utf)()` for 8-bit code units: the UTF-8 check
-//! `pcre2_compile()` makes of a `/u` pattern.  The linked PCRE2 10.42 gives
-//! the same verdicts, which the tests check.
+//! `pcre2_compile()` makes of a `/u` pattern, and the one `pcre2_match()`
+//! makes of the subject before it runs JIT code.  The linked PCRE2 10.42
+//! gives the same verdicts, which the tests check.
 //!
 //! Lead bytes are judged by RFC 2279's format, so 5- and 6-byte sequences
 //! get their own errors, then RFC 3629 limits the values to 0..=0x10ffff
 //! without the surrogates.
+
+use crate::ffi;
 
 /// How many bytes follow a lead byte, by its low six bits (`utf8_table4`).
 const UTF8_TABLE4: [u8; 64] = [
@@ -91,10 +94,42 @@ pub(crate) fn valid_utf8(s: &[u8]) -> Result<(), UtfError> {
     Ok(())
 }
 
+/// `pcre2_match()`'s check of a UTF subject before it runs a pattern's JIT
+/// code: the start must not be inside a character, and the subject must be
+/// UTF-8 from `max_lookbehind` characters before the start to its end.
+/// The error is PCRE2's result code.  `start` is at most `s.len()`.
+pub(crate) fn check_subject(s: &[u8], start: usize, max_lookbehind: u32) -> Result<(), i32> {
+    if s.get(start).is_some_and(|&b| b & 0xc0 == 0x80) {
+        return Err(if start > 0 {
+            ffi::PCRE2_ERROR_BADUTFOFFSET
+        } else {
+            ffi::PCRE2_ERROR_UTF8_ERR20
+        });
+    }
+    let mut from = start.min(s.len());
+    for _ in 0..max_lookbehind {
+        if from == 0 {
+            break;
+        }
+        from -= 1;
+        while from > 0 && s[from] & 0xc0 == 0x80 {
+            from -= 1;
+        }
+    }
+    let tail = &s[from..];
+    // The standard library accepts exactly the strings PCRE2 does (RFC 3629
+    // UTF-8) and checks them faster; the port then names the error.
+    if std::str::from_utf8(tail).is_ok() {
+        return Ok(());
+    }
+    valid_utf8(tail).map_err(|e| e.code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{valid_utf8, UtfError};
-    use crate::ffi::{self, Code};
+    use crate::ffi;
+    use crate::ffi::Code;
 
     /// PCRE2's own verdict: compile `s` in UTF mode and keep a UTF error.
     fn pcre2s(s: &[u8]) -> Result<(), UtfError> {
@@ -113,6 +148,11 @@ mod tests {
 
     fn check(s: &[u8]) {
         assert_eq!(valid_utf8(s), pcre2s(s), "{s:02x?}");
+        assert_eq!(
+            valid_utf8(s).is_ok(),
+            std::str::from_utf8(s).is_ok(),
+            "{s:02x?}"
+        );
     }
 
     #[test]

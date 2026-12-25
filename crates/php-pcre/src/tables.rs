@@ -1,4 +1,4 @@
-// Derived from PCRE2 pcre2_maketables.c (php-src ext/pcre/pcre2lib). Similarity metric to original: 76%
+// Derived from php-src ext/pcre/pcre2lib/pcre2_maketables.c (PCRE2). Similarity metric to original: 76%
 //   Written by Philip Hazel. Original API code Copyright (c) 1997-2012 University of Cambridge;
 //   New API code Copyright (c) 2016-2020 University of Cambridge.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -175,11 +175,12 @@ mod tests {
     #[test]
     fn latin1_tables_are_pcre2s() {
         let dir = std::env::temp_dir().join(format!("php-pcre-locale-{}", std::process::id()));
-        let built = std::process::Command::new("localedef")
-            .args(["-i", "fr_FR", "-f", "ISO-8859-1"])
-            .arg(dir.join("fr_FR.ISO-8859-1"))
-            .status()
-            .is_ok_and(|s| s.success());
+        let built = std::fs::create_dir_all(&dir).is_ok()
+            && std::process::Command::new("localedef")
+                .args(["-i", "fr_FR", "-f", "ISO-8859-1"])
+                .arg(dir.join("fr_FR.ISO-8859-1"))
+                .status()
+                .is_ok_and(|s| s.success());
         if !built {
             eprintln!("skipped: localedef could not build fr_FR.ISO-8859-1");
             let _ = std::fs::remove_dir_all(&dir);

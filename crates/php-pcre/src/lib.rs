@@ -28,8 +28,9 @@
 //!
 //! Parts of PCRE2 itself are in Rust: the error message texts
 //! (`pcre2_get_error_message`), the locale character tables
-//! (`pcre2_maketables`) and the UTF-8 check of `/u` patterns
-//! (`valid_utf`).  Compiling and matching stay with libpcre2.
+//! (`pcre2_maketables`) and the UTF-8 checks of `/u` patterns and of
+//! their subjects before JIT matching (`valid_utf`).  Compiling and
+//! matching stay with libpcre2.
 //!
 //! Composition notes for the VM:
 //! * `preg_replace()` with a string pattern: compile, then [`replace`] with

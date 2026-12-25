@@ -84,10 +84,22 @@ impl<'a> Exec<'a> {
             Some(p) => &p[..self.subject.len()],
             None => self.subject,
         };
-        // `php_pcre_match_impl`: a pattern with JIT code is matched by
-        // `pcre2_jit_match()` when the only option is `PCRE2_NO_UTF_CHECK`.
-        if options == ffi::PCRE2_NO_UTF_CHECK && self.re.is_jit() && start <= subject.len() {
-            return self.md.run_jit(self.re.code(), subject, start, &self.ctx);
+        if self.re.is_jit() && start <= subject.len() {
+            // `php_pcre_match_impl`: a pattern with JIT code is matched by
+            // `pcre2_jit_match()` when the only option is `PCRE2_NO_UTF_CHECK`.
+            if options == ffi::PCRE2_NO_UTF_CHECK {
+                return self.md.run_jit(self.re.code(), subject, start, &self.ctx);
+            }
+            // Without it, `pcre2_match()` checks the UTF subject, then runs
+            // the same JIT code: the check is in Rust (`valid_utf.rs`).
+            if options == 0 && self.re.is_utf() {
+                if let Err(rc) =
+                    crate::valid_utf::check_subject(subject, start, self.re.max_lookbehind())
+                {
+                    return rc;
+                }
+                return self.md.run_jit(self.re.code(), subject, start, &self.ctx);
+            }
         }
         self.md
             .run(self.re.code(), subject, start, options, &self.ctx)
@@ -249,4 +261,69 @@ pub(crate) fn pairs(count: i32, num_subpats: usize) -> usize {
         .ok()
         .filter(|&c| c > 0)
         .unwrap_or(num_subpats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Exec;
+    use crate::cache::MatchConfig;
+    use crate::regex::Regex;
+
+    /// The first match of a UTF pattern with JIT code, its subject checked
+    /// in Rust, answers what `pcre2_match()` (C's check) answers, at every
+    /// start, with lookbehinds of 0 to 3 characters.
+    #[test]
+    fn subject_check_is_pcre2s() {
+        let cfg = MatchConfig::default();
+        let patterns: [&[u8]; 6] = [
+            b"/b/u",
+            b"/(?<=a)b/u",
+            b"/(?<=\\x{e9}.)b/u",
+            b"/(?<=abc)|\\bb/u",
+            b"/\\Bb|$/u",
+            b"/(?<=...)b/u",
+        ];
+        let pieces: [&[u8]; 8] = [
+            b"a",
+            b"b",
+            "\u{e9}".as_bytes(),
+            "\u{20ac}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+            b"\x80",
+            b"\xed\xa0\x80",
+            b"\xe2\x82",
+        ];
+        let mut x: u32 = 0x2545_f491;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            usize::try_from(x).expect("u32 fits")
+        };
+        let mut checked = 0;
+        for pattern in patterns {
+            let re = Regex::compile(pattern).expect("compiles");
+            if !re.is_jit() {
+                return; // no JIT on this host: nothing to compare
+            }
+            for _ in 0..600 {
+                let mut s = Vec::new();
+                for _ in 0..next() % 7 {
+                    s.extend_from_slice(pieces[next() % pieces.len()]);
+                }
+                let mut ex = Exec::new(&re, &cfg, &s).expect("match data");
+                for start in 0..=s.len() {
+                    let ours = ex.run(start, 0);
+                    let ours_ov = ex.ov()[..2].to_vec();
+                    let theirs = ex.md.run(re.code(), &s, start, 0, &ex.ctx);
+                    assert_eq!(ours, theirs, "{pattern:?} on {s:02x?} at {start}");
+                    if theirs > 0 {
+                        assert_eq!(ours_ov, ex.ov()[..2], "{pattern:?} on {s:02x?}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
 }

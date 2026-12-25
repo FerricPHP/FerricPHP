@@ -149,6 +149,8 @@ struct Inner {
     jit: bool,
     capture_count: u32,
     name_count: u32,
+    /// `PCRE2_INFO_MAXLOOKBEHIND`, for the subject's UTF-8 check.
+    max_lookbehind: u32,
     /// Group number → name (length `capture_count + 1`).
     group_names: Vec<Option<Arc<[u8]>>>,
     /// The name table in PCRE2 order, `(number, name)`.
@@ -241,6 +243,7 @@ impl Regex {
 
         let capture_count = code.capture_count().map_err(CompileError::PatternInfo)?;
         let name_count = code.name_count().map_err(CompileError::PatternInfo)?;
+        let max_lookbehind = code.max_lookbehind().map_err(CompileError::PatternInfo)?;
         let raw_table = code.name_table().map_err(CompileError::PatternInfo)?;
         let mut group_names = vec![None; capture_count as usize + 1];
         let mut name_table = Vec::with_capacity(raw_table.len());
@@ -261,6 +264,7 @@ impl Regex {
                     jit: has_jit,
                     capture_count,
                     name_count,
+                    max_lookbehind,
                     group_names,
                     name_table,
                 }),
@@ -299,6 +303,11 @@ impl Regex {
     /// Whether the `u` modifier (UTF-8 mode) is on.
     pub fn is_utf(&self) -> bool {
         self.inner.compile_options & ffi::PCRE2_UTF != 0
+    }
+
+    /// `PCRE2_INFO_MAXLOOKBEHIND`.
+    pub(crate) fn max_lookbehind(&self) -> u32 {
+        self.inner.max_lookbehind
     }
 
     /// Whether JIT code is attached (`PREG_JIT` in `preg_options`).
