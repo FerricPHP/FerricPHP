@@ -15,8 +15,8 @@
 //! * [`status`], [`mime`], [`log`], [`capture`] — response texts, the MIME
 //!   table and the console log.
 //!
-//! The `php` binary calls [`parse_args`] first; it returns `None` unless
-//! `-S` was given. [`run`] then serves.
+//! The `php` binary calls [`maybe_run`] first; it returns `None` unless
+//! `-S` was given.
 
 pub mod capture;
 pub mod cookie;
@@ -142,8 +142,14 @@ pub fn parse_args(raw: &[Vec<u8>]) -> Option<Options> {
     Some(o)
 }
 
-/// `do_cli_server()`: serves until interrupted; returns the process exit
-/// status.
+/// Runs the built-in server when the arguments ask for it (`-S`);
+/// returns the process exit status, or `None` for a normal CLI run.
+pub fn maybe_run(raw: &[Vec<u8>], extensions: ExtensionFactory) -> Option<i32> {
+    let opts = parse_args(raw)?;
+    Some(run(&opts, extensions))
+}
+
+/// `do_cli_server()`.
 pub fn run(opts: &Options, extensions: ExtensionFactory) -> i32 {
     // The SAPI is "cli-server" from here on, not "cli".
     php_ext_streams::sapi_is_not_cli();

@@ -98,9 +98,8 @@ echo "pgo-build: 2/$steps training"
 # itself - left it truncated, and the whole training was lost: "truncated profile data",
 # "no profile can be merged". Now the merge below skips a damaged file and keeps the rest.)
 export LLVM_PROFILE_FILE="$raw/%8m.profraw"
-# As in scripts/bolt-build.sh: the handlers that templates stand for are counted, and no
-# server copies the (here much larger) code to huge pages.
-export BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0} BUZZS_HUGE_CODE=0
+# As in scripts/bolt-build.sh: the handlers that templates stand for are counted.
+export BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0}
 for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
     "$gen/php" -d memory_limit=1G "$script" > /dev/null 2>&1
 done
@@ -117,7 +116,7 @@ if [ -n "${PGO_TRAIN:-}" ]; then
     echo "pgo-build: PGO_TRAIN"
     PGO_PHP=$gen/php PGO_PHP_CGI=$gen/php-cgi PGO_PHP_FPM=$gen/php-fpm sh -c "$PGO_TRAIN"
 fi
-unset LLVM_PROFILE_FILE BUZZS_HUGE_CODE
+unset LLVM_PROFILE_FILE
 [ -n "$(ls "$raw")" ] || { echo "pgo-build: the training wrote no profile" >&2; exit 2; }
 # --failure-mode=all: a damaged file is reported and left out; only fails when none merges.
 "$profdata" merge --failure-mode=all -o "$work/php.profdata" "$raw" || exit 2

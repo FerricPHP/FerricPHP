@@ -931,6 +931,8 @@ impl Heap {
             unsafe { inner.dealloc(raw, CHUNK_LAYOUT) };
             return ptr::null_mut();
         }
+        // (Before its first write: the page that write brings in is the huge one.)
+        crate::huge_pages::advise_chunk(raw, CHUNK_SIZE);
         // The chunk is aligned to 2 MiB, far more than the header needs.
         let chunk = raw.cast::<Chunk>();
         // SAFETY: `chunk` is a fresh 2 MiB block that holds the header, and

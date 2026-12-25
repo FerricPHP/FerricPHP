@@ -15,8 +15,8 @@
 #   non-PIE                                                         34.7 ms
 #   non-PIE, BOLT trained on the benchmarks alone                   34.5 ms
 #   non-PIE, BOLT trained on the benchmarks and an application      31.05 ms (-10%)
-#   the same with all of its code on huge pages (an experiment)     30.1 ms
-#   (on the profile-guided build huge pages brought nothing: 30.6 -> 30.8 ms)
+#   (moving the program's code to huge pages at start, as C's opcache.huge_code_pages does,
+#   brought nothing on the laid-out builds in two of three measurements: not done)
 # The benchmarks are tight loops: they say nothing about the flat code an application
 # runs, so the default training has one, Doctrine DBAL (scripts/train/app.sh).
 #
@@ -63,10 +63,9 @@ echo "bolt-build: 1/3 instrumented copy"
     > "$out.bolt-inst.log" 2>&1 ||
     { echo "bolt-build: instrumenting failed, see $out.bolt-inst.log" >&2; exit 2; }
 echo "bolt-build: 2/3 training"
-# BUZZS_HUGE_CODE=0: the instrumentation finds the executable, which holds its tables,
-# through the file mapping of its own code. BUZZS_JIT_TEMPLATES=0 (unless set): what runs
+# BUZZS_JIT_TEMPLATES=0 (unless set): what runs
 # as a template is not counted, and the handlers it stands for would be laid out as cold.
-BUZZS_HUGE_CODE=0 BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0} BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
+BUZZS_JIT_TEMPLATES=${BUZZS_JIT_TEMPLATES-0} BOLT_BIN=$inst sh -c "$BOLT_TRAIN"
 ls "$prof".* > /dev/null 2>&1 || { echo "bolt-build: the training wrote no profile ($prof.<pid>)" >&2; exit 2; }
 # One file per process (`<prof>.<pid>.fdata`): the same branch's counts added up.
 "$merge" -o "$prof" "$prof".* > /dev/null 2>&1 || { echo "bolt-build: merging the profiles failed" >&2; exit 2; }

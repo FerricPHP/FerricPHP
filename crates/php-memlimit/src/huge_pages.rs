@@ -49,6 +49,38 @@ pub fn set_huge_pages(on: bool) {
     }
 }
 
+/// Whether the heap's chunks are to lie on huge pages ([`set_huge_chunks`]).
+static HUGE_CHUNKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets every heap put the chunks it takes from now on on transparent huge
+/// pages, one 2 MiB page each (`zend_mm_chunk_alloc_int` with
+/// `zend_mm_use_huge_pages`).
+///
+/// For a server whose one process answers every request (`php -S`,
+/// php-server): what it keeps between requests (compiled code, classes) is
+/// read all over the heap, and with 4 KiB pages the address translation of
+/// each read misses too (warm Laravel pages, 26 Dec 2026: -5.7% CPU time).
+/// Not for one that forks after its heap has filled: a child that writes 8
+/// bytes then copies 2 MiB (see the module docs). Call it before the heap
+/// grows.
+pub fn set_huge_chunks(on: bool) {
+    HUGE_CHUNKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Advises huge pages for the fresh chunk of `size` bytes at `chunk`, when
+/// [`set_huge_chunks`] asked for them. The kernel may decline.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub(crate) fn advise_chunk(chunk: *mut u8, size: usize) {
+    #[cfg(target_os = "linux")]
+    if HUGE_CHUNKS.load(std::sync::atomic::Ordering::Relaxed) {
+        // SAFETY: madvise only changes the advice of this process's own
+        // mapping; MADV_HUGEPAGE does not touch its data.
+        unsafe {
+            libc::madvise(chunk.cast::<c_void>(), size, libc::MADV_HUGEPAGE);
+        }
+    }
+}
+
 /// Takes `MADV_HUGEPAGE` back from the mapping that holds the heap (Linux:
 /// `/proc/self/maps`, `MADV_NOHUGEPAGE`).
 #[cfg(target_os = "linux")]

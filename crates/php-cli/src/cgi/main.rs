@@ -772,7 +772,6 @@ fn fastcgi_main(
         }
     }
     let mgmt = fastcgi::MgmtVars::new(children_str.as_deref());
-    crate::huge_code::enable();
     if children > 0 {
         // The parent makes the children's VM before it forks them: module
         // startup runs once, and the children share its pages

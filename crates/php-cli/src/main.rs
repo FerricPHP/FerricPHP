@@ -17,7 +17,6 @@ mod extensions;
 #[path = "fpm/main.rs"]
 mod fpm;
 mod getopt;
-mod huge_code;
 mod main_stack;
 mod memcap;
 mod preload;
@@ -161,6 +160,15 @@ fn is_multicall_mode(base: &[u8], prefix: &[u8]) -> bool {
     })
 }
 
+/// Whether the heap's chunks lie on huge pages: as `USE_ZEND_ALLOC_HUGE_PAGES`
+/// says when it is set, else in a `server` that answers from one process
+/// ([`php_memlimit::set_huge_chunks`]).
+fn huge_chunks(server: bool) -> bool {
+    std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES").map_or(server, |v| {
+        php_memlimit::huge_pages_from_env(Some(v.as_bytes()))
+    })
+}
+
 fn main() {
     // Multicall dispatch on `argv[0]` basename (or `PHP_MULTICALL_MODE` from
     // `php-shims`, needed when Valgrind rewrites `argv[0]` on `execve`) so
@@ -189,8 +197,8 @@ fn main() {
         }
         #[cfg(feature = "fast")]
         if is_multicall_mode(base, b"php-server") {
+            php_memlimit::set_huge_chunks(huge_chunks(true));
             let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-            huge_code::enable();
             std::process::exit(php_server::main(&args, extensions::all));
         }
     }
@@ -201,6 +209,9 @@ fn main() {
         std::env::var_os("USE_ZEND_ALLOC_HUGE_PAGES")
             .as_deref()
             .map(std::os::unix::ffi::OsStrExt::as_bytes),
+    ));
+    php_memlimit::set_huge_chunks(huge_chunks(
+        php_cli_server::parse_args(argv.get(1..).unwrap_or_default()).is_some(),
     ));
     let on_main_thread = main_stack::ensure(&argv);
     memcap::limit_memory();
@@ -298,15 +309,16 @@ fn do_php_cli(argv: &[Vec<u8>]) -> i32 {
         return embedded::build(argv.get(2..).unwrap_or_default());
     }
     // `-S <addr>:<port> [-t docroot] [router]`: the built-in web server.
-    if let Some(server) = php_cli_server::parse_args(argv.get(1..).unwrap_or_default()) {
-        huge_code::enable();
-        return php_cli_server::run(&server, extensions::all);
+    if let Some(status) =
+        php_cli_server::maybe_run(argv.get(1..).unwrap_or_default(), extensions::all)
+    {
+        return status;
     }
     // This thread runs the request: own php-memlimit's request heap from
     // here on, so that module startup's allocations come from it too
     // (php-memlimit's INTEGRATION.md, "Where the memory comes from"). Not
-    // before `-S` was looked for: the built-in server's request threads take
-    // the heap per request, so its main thread must not hold it.
+    // before `maybe_run`: the built-in server's request threads take the
+    // heap per request, so its main thread must not hold it.
     php_memlimit::bind_to_current_thread();
     let argv0 = argv.first().cloned().unwrap_or_else(|| b"php".to_vec());
     let mut opts = config::Options {
