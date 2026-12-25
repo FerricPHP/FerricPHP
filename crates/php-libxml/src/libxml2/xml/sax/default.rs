@@ -491,6 +491,49 @@ pub(crate) mod default_sax_handler {
     ///
     /// - `ctxt`/`attr` must be valid; `value` must be readable for `len`
     ///   bytes (NUL-termination not required).
+    /// An entity's text as the attribute tokenizer would hand it over
+    /// (libxml2 2.9.14 tree.c xmlStringGetNodeList's text): character
+    /// references and the five predefined entities decoded, a `&` they give
+    /// written `&#38;`, other references left as `&name;`.
+    fn predecode_entity_text(t: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(t.len());
+        let mut i = 0usize;
+        while i < t.len() {
+            if t[i] == b'&' {
+                if let Some(n) = t[i + 1..].iter().position(|&b| b == b';') {
+                    let name = &t[i + 1..i + 1 + n];
+                    let ch: Option<u32> = match name {
+                        b"amp" => Some(u32::from(b'&')),
+                        b"lt" => Some(u32::from(b'<')),
+                        b"gt" => Some(u32::from(b'>')),
+                        b"quot" => Some(u32::from(b'"')),
+                        b"apos" => Some(u32::from(b'\'')),
+                        _ => name
+                            .strip_prefix(b"#")
+                            .and_then(|num| match num.strip_prefix(b"x") {
+                                Some(h) => core::str::from_utf8(h)
+                                    .ok()
+                                    .and_then(|h| u32::from_str_radix(h, 16).ok()),
+                                None => core::str::from_utf8(num).ok().and_then(|d| d.parse().ok()),
+                            }),
+                    };
+                    if let Some(c) = ch.and_then(char::from_u32) {
+                        if c == '&' {
+                            out.extend_from_slice(b"&#38;");
+                        } else {
+                            out.extend_from_slice(c.encode_utf8(&mut [0u8; 4]).as_bytes());
+                        }
+                        i += n + 2;
+                        continue;
+                    }
+                }
+            }
+            out.push(t[i]);
+            i += 1;
+        }
+        out
+    }
+
     unsafe fn parser_build_attr_children(
         ctxt: *mut _xmlParserCtxt,
         attr: *mut _xmlAttr,
@@ -668,13 +711,21 @@ pub(crate) mod default_sax_handler {
                     {
                         (*ent).flags |= XML_ENT_EXPANDING;
                         let c = (*ent).content;
-                        let clen = unsafe { libc::strlen(c as *const c_char) } as c_int;
+                        // libxml2 2.9.14 tree.c xmlStringGetNodeList: in the
+                        // entity's text, character references and the
+                        // predefined entities are text. This builder reads
+                        // values as the tokenizer leaves them (those already
+                        // decoded, `&` as `&#38;`), so decode them first.
+                        let text = predecode_entity_text(unsafe {
+                            core::ffi::CStr::from_ptr(c as *const c_char).to_bytes()
+                        });
+                        let clen = c_int::try_from(text.len()).unwrap_or(c_int::MAX);
                         if clen > 0 {
                             let ent_attr = ent as *mut _xmlAttr;
                             // Parse the entity content into the declaration's
                             // children (self-recursion; the EXPANDING flag
                             // prevents cycles).
-                            parser_build_attr_children(ctxt, ent_attr, c, clen, true);
+                            parser_build_attr_children(ctxt, ent_attr, text.as_ptr(), clen, true);
                         }
                         (*ent).flags &= !XML_ENT_EXPANDING;
                         (*ent).flags |= XML_ENT_PARSED;

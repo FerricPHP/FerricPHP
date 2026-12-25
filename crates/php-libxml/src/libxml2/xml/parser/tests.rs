@@ -3405,3 +3405,168 @@ fn test_text_line_is_its_creation_line() {
         tree::free_doc(doc);
     }
 }
+
+/// An attribute's value through xmlGetProp (entity references expanded).
+///
+/// # Safety
+///
+/// - `node` must be a live element.
+unsafe fn prop(node: *mut _xmlNode, name: &std::ffi::CStr) -> Vec<u8> {
+    unsafe {
+        let v = crate::libxml2::abi::exports_xml2::xmlGetProp(node, name.as_ptr().cast());
+        assert!(!v.is_null(), "{name:?} missing");
+        let out = crate::libxml2::xml::string::xmlstr_to_bytes(v).to_vec();
+        crate::libxml2::abi::allocator::xmlFreeImpl(v.cast());
+        out
+    }
+}
+
+/// libxml2 2.9.14 parser.c xmlParseAttValueComplex and
+/// xmlStringDecodeEntities: under XML_PARSE_NOENT an entity in an attribute
+/// value is its text with its own references decoded and tabs and line ends
+/// as spaces, an ATTLIST default is stored decoded, and without NOENT the
+/// value read through the entity's node list has its character and
+/// predefined references decoded (tree.c xmlStringGetNodeList). The values
+/// are /usr/bin/php8.5's.
+#[test]
+fn test_attribute_entity_values_as_2_9_14() {
+    use crate::libxml2::abi::types::{XML_PARSE_DTDATTR, XML_PARSE_NOENT};
+    unsafe {
+        let cases: &[(&[u8], c_int, &std::ffi::CStr, &[u8])] = &[
+            (
+                b"<!DOCTYPE r [<!ENTITY e \"v&f;\"><!ENTITY f \"w\">]><r a=\"&e;\">&f;&e;</r>",
+                XML_PARSE_NOENT,
+                c"a",
+                b"vw",
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY e \"v&f;\"><!ENTITY f \"w\">]><r a=\"&e;\">&f;&e;</r>",
+                0,
+                c"a",
+                b"vw",
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY e \"a&#10;b&#9;c\">]><r a=\"&e;\"/>",
+                XML_PARSE_NOENT,
+                c"a",
+                b"a b c",
+            ),
+            (
+                b"<!DOCTYPE r [<!ATTLIST r x NMTOKENS #IMPLIED><!ENTITY a \"  p   q  \">]><r x=\" &a; \"/>",
+                XML_PARSE_NOENT,
+                c"x",
+                b"p q",
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY a \"x&amp;y&#38;#38;z&lt;\">]><r x=\"&a;\"/>",
+                0,
+                c"x",
+                b"x&y&z<",
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY a \"x&amp;y&#38;#38;z&lt;\">]><r x=\"&a;\"/>",
+                XML_PARSE_NOENT,
+                c"x",
+                b"x&y&z<",
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY g \"&e;&#10;x\"><!ATTLIST r b CDATA \"-&g;-\" c NMTOKENS \" &g; \">]><r/>",
+                XML_PARSE_NOENT | XML_PARSE_DTDATTR,
+                c"b",
+                b"-v x-",
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY g \"&e;&#10;x\"><!ATTLIST r b CDATA \"-&g;-\" c NMTOKENS \" &g; \">]><r/>",
+                XML_PARSE_NOENT | XML_PARSE_DTDATTR,
+                c"c",
+                b"v x",
+            ),
+        ];
+        for &(src, options, name, want) in cases {
+            let (doc, errs) = read_with_errors(src, options);
+            assert!(!doc.is_null(), "{}: {errs:?}", String::from_utf8_lossy(src));
+            let root = tree::doc_get_root_element(doc);
+            assert_eq!(
+                String::from_utf8_lossy(&prop(root, name)),
+                String::from_utf8_lossy(want),
+                "{} with options {options}",
+                String::from_utf8_lossy(src)
+            );
+            tree::free_doc(doc);
+        }
+    }
+}
+
+/// libxml2 2.9.14: the entity errors an attribute value raises, nested
+/// references included, each once, at the end of the attribute's reference
+/// (line, column and code as /usr/bin/php8.5's libxml_get_errors gives
+/// them), with and without XML_PARSE_NOENT.
+#[test]
+fn test_attribute_entity_errors_as_2_9_14() {
+    use crate::libxml2::abi::types::XML_PARSE_NOENT;
+    unsafe {
+        let cases: &[(&[u8], (c_int, c_int, c_int, &str))] = &[
+            (
+                b"<!DOCTYPE r [<!ATTLIST r a CDATA \"&nope;\">]><r/>",
+                (26, 1, 41, "Entity 'nope' not defined\n"),
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY a \"&b;\"><!ENTITY b \"&a;\">]><r x=\"&a;\"/>",
+                (89, 1, 59, "Detected an entity reference loop\n"),
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY a \"x&nope;y\">]><r x=\"&a;\"/>",
+                (26, 1, 47, "Entity 'nope' not defined\n"),
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY f \"<b/>\"><!ENTITY a \"&f;\">]><r x=\"&a;\"/>",
+                (
+                    38,
+                    1,
+                    60,
+                    "'<' in entity 'f' is not allowed in attributes values\n",
+                ),
+            ),
+            (
+                b"<!DOCTYPE r [<!ENTITY e SYSTEM \"e.xml\"><!ENTITY g \"&e;\">]><r x=\"&g;\"/>",
+                (29, 1, 68, "Attribute references external entity 'e'\n"),
+            ),
+        ];
+        for &(src, (code, line, col, msg)) in cases {
+            for options in [0, XML_PARSE_NOENT] {
+                let (doc, errs) = read_with_errors(src, options);
+                assert!(doc.is_null(), "{}", String::from_utf8_lossy(src));
+                let got: Vec<_> = errs.iter().map(|e| (e.1, e.3, e.4, e.6.as_str())).collect();
+                assert_eq!(
+                    got,
+                    vec![(code, line, col, msg)],
+                    "{} with options {options}",
+                    String::from_utf8_lossy(src)
+                );
+            }
+        }
+    }
+}
+
+/// libxml2 2.9.14 xmlParseReference: without substitution, an entity first
+/// expanded in an attribute value that built no node list for it (an
+/// ATTLIST default) is checked, so its references in content get no
+/// children: the root's text leaves it out (php8.5: "|w", the entity
+/// childless).
+#[test]
+fn test_entity_checked_by_attribute_default_has_no_content_as_2_9_14() {
+    unsafe {
+        let src = b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY f \"w\"><!ATTLIST r a CDATA \"x&e;\">]><r>&e;|&f;</r>";
+        let (doc, errs) = read_with_errors(src, 0);
+        assert!(!doc.is_null() && errs.is_empty(), "{errs:?}");
+        let root = tree::doc_get_root_element(doc);
+        let text = crate::libxml2::abi::exports_tree::xmlNodeGetContent(root);
+        assert_eq!(crate::libxml2::xml::string::xmlstr_to_bytes(text), b"|w");
+        crate::libxml2::abi::allocator::xmlFreeImpl(text.cast());
+        let e = tree::get_doc_entity(doc, c"e".as_ptr().cast());
+        let f = tree::get_doc_entity(doc, c"f".as_ptr().cast());
+        assert!((*e).children.is_null());
+        assert!(!(*f).children.is_null());
+        tree::free_doc(doc);
+    }
+}

@@ -3011,8 +3011,7 @@ impl XmlParser {
                     n == &elem_name && d.iter().any(|(a, _)| a.as_slice() == attr_name)
                 });
             if let (Some(v), false) = (default_val, known) {
-                let noent = (self.options & XML_PARSE_NOENT) != 0;
-                let mut value = decode_attr_default(v, noent);
+                let mut value = self.decode_attlist_default(v, None, false);
                 // UPSTREAM-PARITY (parser.c xmlParseAttributeListDecl): a
                 // non-CDATA default is space-normalized before it is stored.
                 if attr_type
@@ -3104,13 +3103,15 @@ impl XmlParser {
                 // Upstream reports from here: past the default and the blanks
                 // after it (xmlParseAttributeListDecl's SKIP_BLANKS).
                 let at = args_abs.map(|a| a + (rest.as_ptr() as usize - origin));
-                let noent = (self.options & XML_PARSE_NOENT) != 0;
                 // UPSTREAM-PARITY (libxml2 2.9.14 parser.c
                 // xmlParseAttributeListDecl): a non-CDATA default is
                 // space-normalized (xmlAttrNormalizeSpace) before the SAX
                 // event and the defaults table see it.
+                let vpos = default_val
+                    .zip(args_abs)
+                    .map(|(v, a)| a + (v.as_ptr() as usize - origin));
                 let default_val = default_val.map(|v| {
-                    let d = decode_attr_default(v, noent);
+                    let d = self.decode_attlist_default(v, vpos, true);
                     if atype
                         == crate::libxml2::abi::types::xmlAttributeType::XML_ATTRIBUTE_CDATA
                             as c_int
@@ -4978,6 +4979,8 @@ impl XmlParser {
                 if let Some(semi) = value[i..].iter().position(|&b| b == b';') {
                     let inner = &value[i + 1..i + semi];
                     let mut replaced: Option<Vec<u8>> = None;
+                    // An entity's decoded text (XML_PARSE_NOENT).
+                    let mut entity_rep: Option<Vec<u8>> = None;
                     if inner.starts_with(b"#") {
                         // Character reference: &#N; or &#xH;
                         let num = &inner[1..];
@@ -5049,98 +5052,88 @@ impl XmlParser {
                                     );
                                     return Ok(None);
                                 }
-                                {
-                                    let content = unsafe { (*ent).content };
-                                    // UPSTREAM-PARITY (xmlCheckEntityInAttValue):
-                                    // any '<' anywhere in the entity content
-                                    // is illegal in an attribute value.
-                                    let content_has_lt = if content.is_null() {
-                                        false
-                                    } else {
-                                        unsafe {
-                                            core::slice::from_raw_parts(
-                                                content,
-                                                libc::strlen(content as *const c_char),
-                                            )
-                                            .contains(&b'<')
-                                        }
-                                    };
-                                    if content_has_lt {
-                                        // UPSTREAM-PARITY (R-000121, E-005):
-                                        // the error fires once for
-                                        // xmlParseAttValueInternal's
-                                        // xmlCheckEntityInAttValue scan and
-                                        // again from the entity-expansion
-                                        // re-scan (xmlExpandEntityInAttValue
-                                        // with the reference entity), so the
-                                        // the 2.13.0+ oracle reports it twice
-                                        // with the caret right past the ';'
-                                        // of the offending reference (the
-                                        // input position when the error
-                                        // fires). --noent takes the
-                                        // xmlExpandEntityInAttValue path
-                                        // only, reporting it once.
-                                        let ref_pos = value_start_pos + i + semi + 1;
-                                        let msg = format!(
-                                            "'<' in entity '{}' is not allowed in attributes \
-                                                 values",
-                                            String::from_utf8_lossy(inner)
-                                        );
-                                        self.raise_error_at(
-                                            XML_FROM_PARSER,
-                                            crate::libxml2::abi::types::XML_ERR_LT_IN_ATTRIBUTE,
-                                            xmlErrorLevel::XML_ERR_FATAL as c_int,
-                                            msg.clone(),
-                                            None,
-                                            None,
-                                            None,
-                                            0,
-                                            ref_pos,
-                                        );
-                                        if (self.options & XML_PARSE_NOENT) == 0 {
-                                            self.raise_error_at(
-                                                XML_FROM_PARSER,
-                                                crate::libxml2::abi::types::XML_ERR_LT_IN_ATTRIBUTE,
-                                                xmlErrorLevel::XML_ERR_FATAL as c_int,
-                                                msg,
-                                                None,
-                                                None,
-                                                None,
-                                                0,
-                                                ref_pos,
+                                let ref_pos = value_start_pos + i + semi + 1;
+                                let (etype, content) = unsafe { ((*ent).etype, (*ent).content) };
+                                let content_bytes: Option<Vec<u8>> = if content.is_null() {
+                                    None
+                                } else {
+                                    Some(unsafe {
+                                        core::ffi::CStr::from_ptr(content as *const c_char)
+                                            .to_bytes()
+                                            .to_vec()
+                                    })
+                                };
+                                // libxml2 2.9.14 parser.c xmlParseEntityRef,
+                                // in an attribute value: an external entity
+                                // is an error, so is an internal one whose
+                                // text holds a '<' (raised once; the
+                                // attribute is then dropped).
+                                if !self.attr_entity_ref_checks(ent, inner, ref_pos) {
+                                    return Ok(None);
+                                }
+                                let depth = unsafe { (*self.ctxt).depth } + 1;
+                                if (self.options & XML_PARSE_NOENT) != 0 {
+                                    // xmlParseAttValueComplex with
+                                    // replaceEntities: the entity's text
+                                    // with its own references decoded
+                                    // (xmlStringDecodeEntities).
+                                    match content_bytes {
+                                        Some(c)
+                                            if etype != XML_INTERNAL_PREDEFINED_ENTITY as c_int =>
+                                        {
+                                            entity_rep = Some(
+                                                self.decode_entity_refs(&c, depth, ref_pos, true)
+                                                    .unwrap_or_default(),
                                             );
                                         }
-                                        return Ok(None);
+                                        // libxml2 2.9.14 entities.c
+                                        // xmlCreateEntity: an entity declared
+                                        // `""` has the empty string as its
+                                        // content, which the reference
+                                        // becomes.
+                                        _ => replaced = Some(Vec::new()),
                                     }
-                                    if (self.options & XML_PARSE_NOENT) != 0 {
-                                        let content = unsafe {
-                                            crate::libxml2::xml::entities::get_entity_content(ent)
-                                        };
-                                        if content.is_null() {
-                                            // UPSTREAM-PARITY (libxml2 2.9.14
-                                            // entities.c xmlCreateEntity): an
-                                            // entity declared `""` has the
-                                            // empty string as its content,
-                                            // which the reference becomes.
-                                            replaced = Some(Vec::new());
-                                        } else {
-                                            let len = unsafe {
-                                                crate::libxml2::xml::tree::xml_strlen(content)
-                                            };
-                                            replaced = Some(unsafe {
-                                                core::slice::from_raw_parts(content, len as usize)
-                                                    .to_vec()
-                                            });
-                                            unsafe {
-                                                crate::libxml2::abi::allocator::xmlFreeImpl(
-                                                    content as *mut core::ffi::c_void,
-                                                )
-                                            };
+                                } else if let Some(c) = content_bytes {
+                                    // Without substitution, an entity not
+                                    // checked yet is decoded once for its
+                                    // errors, and is checked from then on
+                                    // (ent->checked).
+                                    let flags = unsafe { (*ent).flags };
+                                    if flags & XML_ENT_ATTR_CHECKED_2914 == 0 {
+                                        let rep = self.decode_entity_refs(&c, depth, ref_pos, true);
+                                        unsafe { (*ent).flags |= XML_ENT_ATTR_CHECKED_2914 };
+                                        if rep.is_none() {
+                                            unsafe { *(*ent).content = 0 };
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                    if let Some(rep) = entity_rep {
+                        // xmlParseAttValueComplex: the decoded text goes in
+                        // with each tab, LF and CR as a space; a normalized
+                        // value then has its space runs collapsed
+                        // (xmlAttrNormalizeSpace2).
+                        for &b in &rep {
+                            let b = if matches!(b, b'\t' | b'\n' | b'\r') {
+                                b' '
+                            } else {
+                                b
+                            };
+                            if normalize && b == b' ' {
+                                if has_content && !in_space {
+                                    out.push(b' ');
+                                    in_space = true;
+                                }
+                            } else {
+                                out.push(b);
+                                has_content = true;
+                                in_space = false;
+                            }
+                        }
+                        i += semi + 1;
+                        continue;
                     }
                     if let Some(r) = replaced {
                         // Character/entity reference emission. A `&#x20;`
@@ -5190,6 +5183,308 @@ impl XmlParser {
             out.pop();
         }
         Ok(Some(out))
+    }
+
+    /// libxml2 2.9.14 parser.c xmlParseReference's `was_checked` re-parse
+    /// of an internal entity that has no children: the content is parsed in
+    /// the document (xmlParseBalancedChunkMemoryInternal with no list) so
+    /// its errors are reported, and what it builds is freed. A loop is
+    /// fatal and stops the parse.
+    fn reparse_checked_entity(&mut self, ent: *mut _xmlEntity) -> Result<(), ()> {
+        let bytes = unsafe { core::ffi::CStr::from_ptr((*ent).content as *const c_char) }
+            .to_bytes()
+            .to_vec();
+        let ret = unsafe {
+            crate::libxml2::abi::exports_parserint::parse_entity_chunk(
+                self.ctxt,
+                (*ent).doc,
+                &bytes,
+                self.options,
+            )
+        };
+        match ret {
+            Ok(list) => {
+                if !list.is_null() {
+                    unsafe { crate::libxml2::xml::tree::free_node_list(list) };
+                }
+                Ok(())
+            }
+            Err(XML_ERR_ENTITY_LOOP) => {
+                let (_, _, dpos) = self.tokenizer.current_pos();
+                self.raise_error_at(
+                    XML_FROM_PARSER,
+                    XML_ERR_ENTITY_LOOP,
+                    xmlErrorLevel::XML_ERR_FATAL as c_int,
+                    "Detected an entity reference loop\n".to_string(),
+                    None,
+                    None,
+                    None,
+                    0,
+                    dpos.saturating_sub(1),
+                );
+                Err(())
+            }
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// libxml2 2.9.14 parser.c `xmlParseEntityRef`'s checks of a general
+    /// entity `ent` referenced as `&name;` in an attribute value, raised at
+    /// `pos` (just past the reference): an unparsed entity, an external
+    /// parsed one, and an internal one whose text holds a `<`. Returns false
+    /// for the last, whose attribute the caller drops.
+    fn attr_entity_ref_checks(&mut self, ent: *mut _xmlEntity, name: &[u8], pos: usize) -> bool {
+        let (etype, content) = unsafe { ((*ent).etype, (*ent).content) };
+        let shown = String::from_utf8_lossy(name).into_owned();
+        let (code, msg) = if etype == XML_EXTERNAL_GENERAL_UNPARSED_ENTITY as c_int {
+            (
+                crate::libxml2::abi::types::XML_ERR_UNPARSED_ENTITY,
+                format!("Entity reference to unparsed entity {shown}\n"),
+            )
+        } else if etype == XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int {
+            (
+                crate::libxml2::abi::types::XML_ERR_ENTITY_IS_EXTERNAL,
+                format!("Attribute references external entity '{shown}'\n"),
+            )
+        } else if etype != XML_INTERNAL_PREDEFINED_ENTITY as c_int
+            && !content.is_null()
+            && unsafe { core::ffi::CStr::from_ptr(content as *const c_char) }
+                .to_bytes()
+                .contains(&b'<')
+        {
+            (
+                crate::libxml2::abi::types::XML_ERR_LT_IN_ATTRIBUTE,
+                format!("'<' in entity '{shown}' is not allowed in attributes values\n"),
+            )
+        } else {
+            return true;
+        };
+        self.raise_error_at(
+            XML_FROM_PARSER,
+            code,
+            xmlErrorLevel::XML_ERR_FATAL as c_int,
+            msg,
+            Some(name.to_vec()),
+            None,
+            None,
+            0,
+            pos,
+        );
+        code != crate::libxml2::abi::types::XML_ERR_LT_IN_ATTRIBUTE
+    }
+
+    /// libxml2 2.9.14 parser.c `xmlStringDecodeEntities(ctxt, s,
+    /// XML_SUBSTITUTE_REF, 0, 0, 0)` for the text of an entity referenced in
+    /// an attribute value: character references become their characters,
+    /// a predefined entity its character, a general entity its own text
+    /// decoded one level deeper (with xmlParseStringEntityRef's checks), and
+    /// an entity without text (external, unparsed) stays `&name;`. An
+    /// undeclared one adds nothing. Errors are raised at `pos`, the end of
+    /// the attribute's reference. Past 40 levels (1024 under
+    /// XML_PARSE_HUGE) the reference is a loop: `None`, and each entity on
+    /// the way is emptied (`ent->content[0] = 0`).
+    fn decode_entity_refs(
+        &mut self,
+        s: &[u8],
+        depth: c_int,
+        pos: usize,
+        report: bool,
+    ) -> Option<Vec<u8>> {
+        let huge = (self.options & XML_PARSE_HUGE) != 0;
+        if (depth > 40 && !huge) || depth > 1024 {
+            if !report {
+                return None;
+            }
+            self.raise_error_at(
+                XML_FROM_PARSER,
+                XML_ERR_ENTITY_LOOP,
+                xmlErrorLevel::XML_ERR_FATAL as c_int,
+                "Detected an entity reference loop\n".to_string(),
+                None,
+                None,
+                None,
+                0,
+                pos,
+            );
+            return None;
+        }
+        let mut out = Vec::with_capacity(s.len());
+        let mut i = 0usize;
+        while i < s.len() {
+            if s[i] != b'&' {
+                out.push(s[i]);
+                i += 1;
+                continue;
+            }
+            let Some(n) = s[i + 1..].iter().position(|&c| c == b';') else {
+                out.push(s[i]);
+                i += 1;
+                continue;
+            };
+            let name = &s[i + 1..i + 1 + n];
+            i += n + 2;
+            if let Some(num) = name.strip_prefix(b"#") {
+                // xmlParseStringCharRef.
+                let cp = match num.strip_prefix(b"x") {
+                    Some(hex) => core::str::from_utf8(hex)
+                        .ok()
+                        .and_then(|h| u32::from_str_radix(h, 16).ok()),
+                    None => core::str::from_utf8(num).ok().and_then(|d| d.parse().ok()),
+                };
+                if let Some(ch) = cp
+                    .filter(|&c| is_valid_xml_char(c))
+                    .and_then(char::from_u32)
+                {
+                    out.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes());
+                    continue;
+                }
+                let value = cp.unwrap_or(0);
+                if !report {
+                    return None;
+                }
+                self.raise_error_at(
+                    XML_FROM_PARSER,
+                    crate::libxml2::abi::types::XML_ERR_INVALID_CHAR,
+                    xmlErrorLevel::XML_ERR_FATAL as c_int,
+                    format!("xmlParseStringCharRef: invalid xmlChar value {value}\n"),
+                    None,
+                    None,
+                    None,
+                    c_int::try_from(value).unwrap_or(c_int::MAX),
+                    pos,
+                );
+                return None;
+            }
+            let ent = self.lookup_general_entity(name);
+            if ent.is_null() {
+                if report {
+                    self.raise_undeclared_entity_at(name, Some(pos));
+                }
+                continue;
+            }
+            let (etype, content) = unsafe { ((*ent).etype, (*ent).content) };
+            if etype == XML_INTERNAL_PREDEFINED_ENTITY as c_int {
+                if !content.is_null() {
+                    out.push(unsafe { *content });
+                }
+                continue;
+            }
+            if report {
+                let _ = self.attr_entity_ref_checks(ent, name, pos);
+            }
+            if content.is_null() {
+                out.push(b'&');
+                out.extend_from_slice(name);
+                out.push(b';');
+                continue;
+            }
+            let text = unsafe { core::ffi::CStr::from_ptr(content as *const c_char) }
+                .to_bytes()
+                .to_vec();
+            if let Some(rep) = self.decode_entity_refs(&text, depth + 1, pos, report) {
+                out.extend_from_slice(&rep);
+            } else {
+                if report {
+                    unsafe { *(*ent).content = 0 };
+                }
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// An ATTLIST default value as libxml2 2.9.14's `xmlParseAttValue` gives
+    /// it in the DTD (xmlParseAttValueComplex, not normalized): character
+    /// and predefined references decoded (`&` kept as `&#38;` unless
+    /// entities are substituted), tabs and line ends as spaces, and a
+    /// general entity's text decoded in place under `XML_PARSE_NOENT`, else
+    /// kept as `&name;` (an undeclared one is dropped). With `report` the
+    /// entity errors are raised, `vpos` being the value's offset in the
+    /// document, and entities are marked checked; without it the value is
+    /// only computed.
+    fn decode_attlist_default(&mut self, v: &[u8], vpos: Option<usize>, report: bool) -> Vec<u8> {
+        let noent = (self.options & XML_PARSE_NOENT) != 0;
+        let mut out = Vec::with_capacity(v.len());
+        let mut i = 0usize;
+        while i < v.len() {
+            if v[i] == b'&' {
+                if let Some(semi) = v[i + 1..].iter().position(|&c| c == b';') {
+                    let name = &v[i + 1..i + 1 + semi];
+                    let is_char_or_predef = name.starts_with(b"#")
+                        || matches!(name, b"amp" | b"lt" | b"gt" | b"quot" | b"apos");
+                    if !is_char_or_predef {
+                        let after = i + semi + 2;
+                        let pos = vpos.map(|p| p + after);
+                        i = after;
+                        let ent = self.lookup_general_entity(name);
+                        if ent.is_null() {
+                            if report {
+                                self.raise_undeclared_entity_at(name, pos);
+                            }
+                            continue;
+                        }
+                        let pos_or_now = pos.unwrap_or_else(|| self.tokenizer.current_pos().2);
+                        if report {
+                            let _ = self.attr_entity_ref_checks(ent, name, pos_or_now);
+                        }
+                        let (etype, content) = unsafe { ((*ent).etype, (*ent).content) };
+                        let depth = unsafe { (*self.ctxt).depth } + 1;
+                        let text = if content.is_null() {
+                            None
+                        } else {
+                            Some(
+                                unsafe { core::ffi::CStr::from_ptr(content as *const c_char) }
+                                    .to_bytes()
+                                    .to_vec(),
+                            )
+                        };
+                        if noent {
+                            if let Some(t) =
+                                text.filter(|_| etype != XML_INTERNAL_PREDEFINED_ENTITY as c_int)
+                            {
+                                let rep = self
+                                    .decode_entity_refs(&t, depth, pos_or_now, report)
+                                    .unwrap_or_default();
+                                out.extend(rep.iter().map(|&b| {
+                                    if matches!(b, b'\t' | b'\n' | b'\r') {
+                                        b' '
+                                    } else {
+                                        b
+                                    }
+                                }));
+                            }
+                        } else {
+                            if let Some(t) = text {
+                                let flags = unsafe { (*ent).flags };
+                                if report && flags & XML_ENT_ATTR_CHECKED_2914 == 0 {
+                                    let rep = self.decode_entity_refs(&t, depth, pos_or_now, true);
+                                    unsafe { (*ent).flags |= XML_ENT_ATTR_CHECKED_2914 };
+                                    if rep.is_none() {
+                                        unsafe { *(*ent).content = 0 };
+                                    }
+                                }
+                            }
+                            out.push(b'&');
+                            out.extend_from_slice(name);
+                            out.push(b';');
+                        }
+                        continue;
+                    }
+                    out.extend_from_slice(&decode_attr_default(&v[i..i + semi + 2], noent));
+                    i += semi + 2;
+                    continue;
+                }
+            }
+            let start = i;
+            while i < v.len() && v[i] != b'&' {
+                i += 1;
+            }
+            if start == i {
+                i += 1;
+            }
+            out.extend_from_slice(&decode_attr_default(&v[start..i], noent));
+        }
+        out
     }
 
     /// Upstream `xmlHandleUndeclaredEntity`: raise the undeclared-entity
@@ -5663,8 +5958,23 @@ impl XmlParser {
                 // reference re-parses and RE-DISPATCHES the content (the
                 // `else if (ent->children == NULL)` arm).
                 let sax_only = unsafe { (*self.ctxt).node }.is_null();
+                // libxml2 2.9.14 xmlParseReference: an entity an attribute
+                // value has checked (`ent->checked != 0`) gets no first
+                // parse; with no children, the `was_checked` re-parse runs
+                // for its errors alone and builds nothing, so the reference
+                // node has no content (DOM textContent leaves it out).
+                let checked_unparsed = unsafe {
+                    let f = (*entity).flags;
+                    f & XML_ENT_ATTR_CHECKED_2914 != 0
+                        && f & 1 == 0
+                        && (*entity).children.is_null()
+                        && !(*entity).content.is_null()
+                        && (*entity).etype == XML_INTERNAL_GENERAL_ENTITY as c_int
+                };
                 if sax_only {
                     self.parse_entity_content_sax(entity)?;
+                } else if checked_unparsed {
+                    self.reparse_checked_entity(entity)?;
                 } else {
                     self.parse_entity_content(entity, None)?;
                 }
@@ -9200,12 +9510,17 @@ fn attr_normalize_space(v: &[u8]) -> Vec<u8> {
     out
 }
 
+/// libxml2 2.9.14's `ent->checked`, as an attribute value sets it: the
+/// entity's text has been decoded once (xmlParseAttValueComplex). A
+/// private bit of `flags`, past the ones 2.15 defines.
+pub(crate) const XML_ENT_ATTR_CHECKED_2914: c_int = 1 << 6;
+
 /// The value libxml2 2.9.14's `xmlParseDefaultDecl` stores for an ATTLIST
 /// default (parser.c `xmlParseAttValueComplex`, `normalize` 0): tab, LF and
 /// CR become spaces; character references and the predefined entities are
 /// replaced, except that a `&` (from `&#38;` or `&amp;`) is written `&#38;`
 /// unless entities are substituted (`XML_PARSE_NOENT`); references to other
-/// entities stay as written.
+/// entities stay as written (see `decode_attlist_default` for those).
 fn decode_attr_default(value: &[u8], noent: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len());
     let mut i = 0usize;
