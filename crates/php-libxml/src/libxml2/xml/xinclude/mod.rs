@@ -506,8 +506,7 @@ unsafe fn process_single_include(
     // xpointer attribute.
     let legacy = unsafe {
         let ns = (*include_node).ns;
-        !ns.is_null()
-            && xml_str_equal((*ns).href, XINCLUDE_OLD_NS.as_ptr() as *const xmlChar)
+        !ns.is_null() && xml_str_equal((*ns).href, XINCLUDE_OLD_NS.as_ptr() as *const xmlChar)
     };
     let mut unfragmented: Option<Vec<u8>> = None;
     if legacy {
@@ -719,9 +718,7 @@ unsafe fn process_xml_include(
         let xptr_utf8 = unsafe { std::str::from_utf8_unchecked(xptr_str) };
         unsafe { include_via_xpointer(include_node, doc, included_doc, xptr_utf8, target_base) }
     } else {
-        unsafe {
-            include_document_element(include_node, doc, included_doc, visited, target_base)
-        }
+        unsafe { include_document_element(include_node, doc, included_doc, visited, target_base) }
     };
     if let Some(b) = target_base {
         if !b.is_null() {

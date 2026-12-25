@@ -2587,7 +2587,11 @@ unsafe fn reader_from_input(
         None
     } else {
         // SAFETY: URL is a valid C string.
-        Some(unsafe { std::ffi::CStr::from_ptr(URL) }.to_string_lossy().into_owned())
+        Some(
+            unsafe { std::ffi::CStr::from_ptr(URL) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     };
     // Create an InputBuffer from the data.
     let input_buf = InputBuffer::from_memory(&data, uri.as_deref());

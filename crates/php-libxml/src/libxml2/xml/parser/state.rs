@@ -8137,11 +8137,14 @@ impl XmlParser {
         let published = !self.probe;
         for e in errors {
             if published {
-                self.tokenizer.input_mut().current().set_diagnostic_position(
-                    e.byte_pos,
-                    e.line.max(1) as usize,
-                    e.col.max(1) as usize,
-                );
+                self.tokenizer
+                    .input_mut()
+                    .current()
+                    .set_diagnostic_position(
+                        e.byte_pos,
+                        e.line.max(1) as usize,
+                        e.col.max(1) as usize,
+                    );
                 unsafe { self.publish_input_window() };
             }
             self.raise_parser_error(

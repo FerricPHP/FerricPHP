@@ -3985,7 +3985,8 @@ pub(crate) unsafe fn open_filename_routed_id(
                     .into_owned(),
             )
         };
-        let mut buffer = InputBuffer::from_memory(loaded.as_deref().unwrap_or(&[]), named.as_deref());
+        let mut buffer =
+            InputBuffer::from_memory(loaded.as_deref().unwrap_or(&[]), named.as_deref());
         if let Some(name) = encoding {
             buffer.apply_explicit_input_encoding(&name);
         }
