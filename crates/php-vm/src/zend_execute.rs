@@ -580,6 +580,10 @@ pub const ZEND_USER_FUNCTION: u8 = 2;
 pub struct InternalFunction {
     /// `type`: [`ZEND_INTERNAL_FUNCTION`].
     pub ty: u8,
+    /// `fn_flags`: the function's own, copied here (in padding) because
+    /// `ZEND_DO_ICALL` tests them before every call, and the function is
+    /// another object.
+    pub fn_flags: u32,
     /// `quick_arg_flags`' by-reference half (at the same offset as
     /// [`OpArray::ref_args`]): bit `n` set when parameter `n` is by-ref, and
     /// all bits `k..64` set when variadic parameter `k` is by-ref.
@@ -8006,8 +8010,110 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
 /// declaring it, with no private method of the calling scope before it.
 /// `None` for all else (static, builtin and hooked methods, `__call()`,
 /// the errors): resolved the long way.
+///
+/// Asked first of the VM's memo ([`crate::lookup_memo`]): one cache line,
+/// where the class, its table, the method, its function and its code are
+/// six or more.
 #[inline]
 fn own_plain_method(
+    vm: &Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    lc: &ZStr,
+) -> Option<*const OpArray> {
+    use crate::lookup_memo::{ANY_SCOPE, STATIC};
+    if let Some(e) = vm.method_memo.get(cls, lc) {
+        if !e.has(STATIC) && (e.has(ANY_SCOPE) || vm.scope_ptr() == Some(e.scope())) {
+            // SAFETY: the entry of a method of `cls`, whose op array lives
+            // as long as the class, which the caller holds.
+            return Some(unsafe { remembered_method(e) });
+        }
+    }
+    own_plain_method_lookup(vm, cls, lc)
+}
+
+/// The op array of an entry of [`Vm::method_memo`], made ready for a call.
+///
+/// # Safety
+/// The entry's class is alive.
+#[inline(always)]
+#[allow(clippy::cast_possible_truncation)] // the answer is an address
+unsafe fn remembered_method(e: &crate::lookup_memo::Entry) -> *const OpArray {
+    // SAFETY: the caller's; a class keeps its methods and they their code.
+    let oa = unsafe { &*(e.answer() as usize as *const OpArray) };
+    ready_method(oa, e.scope())
+}
+
+/// `init_func_run_time_cache` of a method's op array, with its scope, the
+/// class `declaring`, which is known here.
+#[inline(always)]
+fn ready_method(oa: &OpArray, declaring: *const crate::class::Class) -> *const OpArray {
+    fresh_run_time_cache(oa);
+    if oa.scope_ptr.get() == 0 {
+        oa.scope_ptr.set(declaring as usize);
+    }
+    std::ptr::from_ref(oa)
+}
+
+/// Remembers in the VM's memo that the call sites' method `lc` of class
+/// `cls` is `m`, a plain method (not abstract) with op array `oa`, which
+/// the code of `scope` was let call: for every scope when it is public and
+/// no other can come before it, else for its declaring class.
+#[cold]
+#[inline(never)]
+fn remember_method(
+    vm: &Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    lc: &ZStr,
+    m: &crate::func::Method,
+    oa: *const OpArray,
+    scope: Option<*const crate::class::Class>,
+) {
+    use crate::func::flags;
+    use crate::lookup_memo::{ANY_SCOPE, STATIC};
+    // (Not those [`own_plain_method_lookup`] never answers for: a static
+    // call found the method.)
+    if !lc.is_permanent()
+        || lc.as_bytes() == b"__invoke"
+        || cls.hooks.as_ref().is_some_and(|h| h.get_method.is_some())
+        || (!m.is_static() && m.func.flags() & flags::STATIC != 0)
+    {
+        return;
+    }
+    let declaring = m.scope.as_ptr();
+    let mut word = declaring as usize;
+    if m.is_static() {
+        word |= STATIC;
+    }
+    // (Asked about only for another scope's call: the declaring one's own
+    // calls need no more than its address.)
+    if scope != Some(declaring)
+        && m.visibility() == flags::PUBLIC
+        && (m.is_static() || !ancestor_has_private_method(cls, lc))
+    {
+        word |= ANY_SCOPE;
+    }
+    vm.method_memo.put(cls, lc, oa as usize as u64, word);
+}
+
+/// Whether an ancestor of `cls` has a private method `lc`: called from that
+/// ancestor's code, it comes before `cls`'s own (`zend_std_get_method`).
+fn ancestor_has_private_method(cls: &crate::class::Class, lc: &ZStr) -> bool {
+    let mut at = cls.parent.as_deref();
+    while let Some(p) = at {
+        if p.methods
+            .get(lc)
+            .is_some_and(|m| m.visibility() == crate::func::flags::PRIVATE)
+        {
+            return true;
+        }
+        at = p.parent.as_deref();
+    }
+    false
+}
+
+/// [`own_plain_method`] asked of the class, the answer remembered.
+#[inline(never)]
+fn own_plain_method_lookup(
     vm: &Vm,
     cls: &std::rc::Rc<crate::class::Class>,
     lc: &ZStr,
@@ -8026,7 +8132,8 @@ fn own_plain_method(
     let oa = u.zend_op_array()?;
     let declaring = m.scope.as_ptr();
     let public = m.visibility() == flags::PUBLIC;
-    match vm.scope_ptr() {
+    let calling = vm.scope_ptr();
+    match calling {
         None if !public => return None,
         None => {}
         Some(scope) if std::ptr::eq(scope, declaring) => {}
@@ -8045,12 +8152,8 @@ fn own_plain_method(
             }
         }
     }
-    // (`init_func_run_time_cache`, with the scope, which is known here.)
-    fresh_run_time_cache(oa);
-    if oa.scope_ptr.get() == 0 {
-        oa.scope_ptr.set(declaring as usize);
-    }
-    Some(std::ptr::from_ref(oa))
+    remember_method(vm, cls, lc, m, oa, calling);
+    Some(ready_method(oa, declaring))
 }
 
 /// `ZEND_INIT_METHOD_CALL` with a literal name: the object (dereferenced;
@@ -8569,6 +8672,7 @@ fn method_rec(
                     std::rc::Rc::clone(m),
                     Box::new(InternalFunction {
                         ty: ZEND_INTERNAL_FUNCTION,
+                        fn_flags: b.flags,
                         ref_args: builtin_ref_args(b),
                         builtin: std::rc::Rc::clone(b),
                         scope: Some(m.scope()),
@@ -11815,6 +11919,22 @@ unsafe fn prop_cache_fill_at(
         let cls = crate::object::class_of(o);
         let cls_word = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
         let name = (*rt_constant(opline, (*opline).op2)).as_str()?;
+        // What a site found before for the class and the name
+        // ([`remember_prop`]): one cache line, where the class, its table
+        // and the property's description are five.
+        if let Some(e) = vm.prop_memo.get(cls, name) {
+            use crate::lookup_memo::{ANY_SCOPE, WRITE};
+            if (!write || e.has(WRITE))
+                && (e.has(ANY_SCOPE) || frame_scope_ptr(vm, ex) == Some(e.scope()))
+            {
+                #[allow(clippy::cast_possible_truncation)] // its two halves
+                let (slot, accept) = (e.answer() as u32 as usize, (e.answer() >> 32) as u32);
+                *pair = cls_word;
+                *pair.add(1) = slot;
+                *pair.add(2) = accept as usize;
+                return Some((slot, accept));
+            }
+        }
         let scope = frame_scope_ptr(vm, ex);
         let own = scope == Some(std::rc::Rc::as_ptr(cls));
         // The usual property: the class's own entry settles it, being
@@ -11840,6 +11960,7 @@ unsafe fn prop_cache_fill_at(
                     *pair = cls_word;
                     *pair.add(1) = info.slot as usize;
                     *pair.add(2) = accept as usize;
+                    remember_prop(vm, cls, name, info, accept, scope);
                     return Some((info.slot as usize, accept));
                 }
             }
@@ -11883,6 +12004,7 @@ unsafe fn prop_cache_fill_at(
                 let accept = info.ty.as_ref().map_or(u32::MAX, |t| t.mask);
                 *pair.add(2) = accept as usize;
                 prop_poly_put(pair, cls_word, info.slot as usize, accept);
+                remember_prop(vm, cls, name, info, accept, scope);
                 Some((info.slot as usize, accept))
             }
             crate::props::PropLookupRef::Inaccessible(_) => None,
@@ -11929,6 +12051,46 @@ unsafe fn prop_cache_fill_at(
             }
         }
     }
+}
+
+/// Remembers in the VM's memo ([`crate::lookup_memo`]) the slot
+/// [`prop_cache_fill_at`] found for `name` on objects of class `cls`:
+/// declared property `info` (not static, virtual or hooked), which the code
+/// of `scope` may read. It holds for every scope when the property is
+/// public and no ancestor has private ones, else for `scope`, if that is
+/// the class or an ancestor (so that the class keeps it, and its address).
+/// Not for a class with native handlers, which are asked first.
+#[cold]
+#[inline(never)]
+fn remember_prop(
+    vm: &Vm,
+    cls: &std::rc::Rc<crate::class::Class>,
+    name: &ZStr,
+    info: &crate::class::PropInfo,
+    accept: u32,
+    scope: Option<*const crate::class::Class>,
+) {
+    use crate::func::flags;
+    use crate::lookup_memo::{ANY_SCOPE, WRITE};
+    if cls.hooks.is_some() || !name.is_permanent() {
+        return;
+    }
+    let mut word = if info.visibility() == flags::PUBLIC
+        && cls.flags & crate::class::cflags::HAS_ANCESTOR_PRIVATE == 0
+    {
+        ANY_SCOPE
+    } else {
+        match scope {
+            // SAFETY: the running scope, a class of the class table.
+            Some(s) if cls.is_subclass_of(unsafe { &*s }) => s as usize,
+            _ => return,
+        }
+    };
+    if info.flags & (flags::READONLY | flags::SET_MASK) == 0 {
+        word |= WRITE;
+    }
+    let answer = u64::from(info.slot) | (u64::from(accept) << 32);
+    vm.prop_memo.put(cls, name, answer, word);
 }
 
 /// The dynamic branch of [`prop_cache_fill_at`]: the pair takes the class
@@ -14410,14 +14572,27 @@ unsafe fn plain_static_method(
     cls: &std::rc::Rc<crate::class::Class>,
     t1: u8,
 ) -> Option<(*const OpArray, (u64, bool))> {
-    if cls.is_trait() {
-        return None;
-    }
-    // SAFETY: the caller's; a method name literal has its key after it.
+    use crate::lookup_memo::{ANY_SCOPE, STATIC};
+    // SAFETY: the caller's; a method name literal has its key after it. An
+    // entry's op array lives as long as the class `cls`.
     unsafe {
         let lc = (*rt_constant(opline, (*opline).op2).add(1)).as_str()?;
+        // (Never an entry of a trait's or of an abstract method.)
+        if let Some(e) = vm.method_memo.get(cls, lc) {
+            if e.has(ANY_SCOPE)
+                || (vm.fake_scope.is_none() && frame_scope_ptr(vm, ex) == Some(e.scope()))
+            {
+                let oa = remembered_method(e);
+                return static_call_target(ex, opline, cls, oa, e.has(STATIC), t1);
+            }
+        }
+        if cls.is_trait() {
+            return None;
+        }
         let m = cls.methods.get(lc)?;
-        plain_static_method_of(vm, ex, opline, cls, m, t1, false)
+        let found = plain_static_method_of(vm, ex, opline, cls, m, t1, false)?;
+        remember_method(vm, cls, lc, m, found.0, frame_scope_ptr(vm, ex));
+        Some(found)
     }
 }
 
@@ -14452,15 +14627,31 @@ unsafe fn plain_static_method_of(
         let crate::func::Func::User(u) = &m.func else {
             return None;
         };
-        let oa = u.zend_op_array()?;
-        // (`init_func_run_time_cache`, with the scope, which is known here.)
-        fresh_run_time_cache(oa);
-        if oa.scope_ptr.get() == 0 {
-            oa.scope_ptr.set(m.scope.as_ptr() as usize);
-        }
-        let oa = std::ptr::from_ref(oa);
+        let oa = ready_method(u.zend_op_array()?, m.scope.as_ptr());
+        static_call_target(ex, opline, cls, oa, m.is_static(), t1)
+    }
+}
+
+/// The new frame's `This` of a static call of class `cls`'s method with op
+/// array `oa` ([`plain_static_method`]'s answer): `None` for one that is not
+/// static without an object to call it on, and for a called scope that is
+/// not of the class.
+///
+/// # Safety
+/// `opline` is the running op of the live frame `ex`.
+#[inline]
+unsafe fn static_call_target(
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    cls: &std::rc::Rc<crate::class::Class>,
+    oa: *const OpArray,
+    is_static: bool,
+    t1: u8,
+) -> Option<(*const OpArray, (u64, bool))> {
+    // SAFETY: the caller's.
+    unsafe {
         let at = std::rc::Rc::as_ptr(cls);
-        if !m.is_static() {
+        if !is_static {
             return if t1 == IS_CONST || t1 == IS_UNUSED {
                 static_call_this(ex, at as usize).map(|this| (oa, (this, true)))
             } else {
@@ -17481,13 +17672,14 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             let php_runtime::Kind::Str(name) = (*lc).kind() else {
                 unreachable!("INIT_FCALL_BY_NAME names its function");
             };
-            let mut found = site_callee(vm, name);
-            if NS && matches!(found, Callee::Missing) {
-                let php_runtime::Kind::Str(name) = (*lc.add(1)).kind() else {
+            let found = if NS {
+                let php_runtime::Kind::Str(global) = (*lc.add(1)).kind() else {
                     unreachable!("INIT_NS_FCALL_BY_NAME names the global function");
                 };
-                found = site_callee(vm, name);
-            }
+                site_callee_ns(vm, name, global)
+            } else {
+                site_callee(vm, name)
+            };
             fbc = match found {
                 Callee::Ops(f) => f,
                 found => {
@@ -17837,9 +18029,48 @@ enum Callee {
 /// `zend_hash_find_known_hash(EG(function_table), lc)` for a call site: the
 /// name looked up once, and an internal function's record found by the
 /// function itself ([`internal_function_for_builtin`]'s table), not by its
-/// name again.
+/// name again. An internal function's name is remembered over requests
+/// ([`crate::lookup_memo::FunctionMemo`]): one cache line for its string's,
+/// the two of each table and those of the names compared.
 #[inline]
 fn site_callee(vm: &mut Vm, lc: &ZStr) -> Callee {
+    if let Some(e) = vm.function_memo.get(lc, vm.internal_fn_gen) {
+        if !e.is_fallback() {
+            return Callee::Internal(e.record());
+        }
+    }
+    let found = site_callee_lookup(vm, lc);
+    if let Callee::Internal(f) = found {
+        vm.function_memo.put(lc, vm.internal_fn_gen, f, false);
+    }
+    found
+}
+
+/// [`site_callee`] of a namespaced name `lc`, else of the `global` one
+/// when there is no function of that name (`ZEND_INIT_NS_FCALL_BY_NAME`).
+/// That it is an internal function is remembered; that the request has
+/// declared none of the namespaced name is asked of the table each time,
+/// by the name's tag.
+#[inline]
+fn site_callee_ns(vm: &mut Vm, lc: &ZStr, global: &ZStr) -> Callee {
+    if let Some(e) = vm.function_memo.get(lc, vm.internal_fn_gen) {
+        if e.is_fallback() && vm.functions.lacks(e.tag()) {
+            return Callee::Internal(e.record());
+        }
+    }
+    let found = site_callee(vm, lc);
+    if !matches!(found, Callee::Missing) {
+        return found;
+    }
+    let found = site_callee(vm, global);
+    if let Callee::Internal(f) = found {
+        vm.function_memo.put(lc, vm.internal_fn_gen, f, true);
+    }
+    found
+}
+
+/// [`site_callee`] asked of the function table.
+fn site_callee_lookup(vm: &mut Vm, lc: &ZStr) -> Callee {
     let b = match vm.functions.get(lc) {
         None => return Callee::Missing,
         Some(crate::func::Func::User(u)) => {
@@ -17875,6 +18106,7 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
             quick: None,
             quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
             ref_args: builtin_ref_args(&b),
             builtin: b,
         });
@@ -17902,6 +18134,7 @@ pub(crate) fn internal_function_for_builtin(
             quick: None,
             quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
             ref_args: builtin_ref_args(b),
             builtin: b.clone(),
         });
@@ -17989,6 +18222,7 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
             quick: None,
             quick_call: None,
             ty: ZEND_INTERNAL_FUNCTION,
+            fn_flags: b.flags,
             ref_args: builtin_ref_args(&b),
             builtin: b,
         });
@@ -20149,7 +20383,11 @@ unsafe fn zend_icall_function_exists(
             if let Some(s) = (*slots).as_str() {
                 let raw = s.as_bytes();
                 let bytes = raw.strip_prefix(b"\\").unwrap_or(raw);
-                let found = if !s.is_known_ascii_lowercase() {
+                let found = if !s.is_counted() && bytes.len() == raw.len() {
+                    // A name of the script's: its lower case is remembered
+                    // (most are, and are marked so), with its hash.
+                    vm.functions.contains_key(&s.to_ascii_lowercase())
+                } else if !s.is_known_ascii_lowercase() {
                     crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc))
                 } else if bytes.len() == raw.len() {
                     vm.functions.contains_key(s)
@@ -21548,8 +21786,7 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 | crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS)
             != 0
             || vm.observer.enabled
-            || fbc.builtin.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD)
-                != 0
+            || fbc.fn_flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) != 0
         {
             return Ok(Flow::Tail(tc_cold::<DoIcallSlow> as Handler));
         }
@@ -23108,6 +23345,14 @@ unsafe fn verify_recv_arg_type(
         let Some(ty) = &p.ty else {
             return Ok(());
         };
+        // An object of a class the type took before: asked first, as
+        // `ZEND_RECV` has tested the type mask (its own copy) already, and
+        // the usual argument then needs no more of the declaration, which
+        // is three cache lines long.
+        let object = (*param).ty() == php_runtime::value::ty::OBJECT;
+        if object && ty.took_object(&*param) {
+            return Ok(());
+        }
         // `ZEND_TYPE_CONTAINS_CODE`: a value of a type the declaration
         // names passes as it is.
         // (A by-reference parameter's: the reference's value.)
@@ -23115,10 +23360,8 @@ unsafe fn verify_recv_arg_type(
             return Ok(());
         }
         // An object of a class the type names (the class, a parent or an
-        // interface; the classes it took last one address each).
-        if (*param).ty() == php_runtime::value::ty::OBJECT
-            && (ty.took_object(&*param) || crate::call::param_accepts(ty, &*param))
-        {
+        // interface).
+        if object && crate::call::param_accepts(ty, &*param) {
             return Ok(());
         }
         // The declaring class: for `self`/`parent` in the type, else only

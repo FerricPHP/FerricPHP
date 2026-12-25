@@ -58,6 +58,7 @@ pub mod interrupt;
 mod iter;
 mod jit_templates;
 mod lazy;
+mod lookup_memo;
 pub mod name_map;
 pub mod object;
 mod observer;
@@ -278,6 +279,9 @@ impl Vm {
             vm_stack: std::ptr::null_mut(),
             zend_internal_functions: name_map::NameMap::default(),
             zend_internal_by_ptr: rustc_hash::FxHashMap::default(),
+            method_memo: lookup_memo::LookupMemo::default(),
+            prop_memo: lookup_memo::LookupMemo::default(),
+            function_memo: lookup_memo::FunctionMemo::default(),
             callable_cache: Box::new(std::array::from_fn(|_| {
                 zend_execute::CallableByName::default()
             })),

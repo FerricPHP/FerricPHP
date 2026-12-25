@@ -425,7 +425,7 @@ thread_local! {
 /// Whether `func` is user code declaring static variables (`static $x`).
 #[inline]
 fn has_statics(func: &Func) -> bool {
-    matches!(func, Func::User(u) if u.code.num_statics != 0)
+    matches!(func, Func::User(u) if u.has_statics())
 }
 
 /// The static-variable store of a new closure of `func`: `slots` in a
@@ -531,7 +531,7 @@ impl Vm {
     ) -> Obj {
         let is_static = f.flags & flags::STATIC != 0;
         let this = if is_static { None } else { this };
-        let cacheable = cache && f.code.num_statics == 0;
+        let cacheable = cache && !f.has_statics();
         if cacheable {
             let cached = f.statics.borrow().first().cloned().flatten();
             if let Some(r) = cached {
