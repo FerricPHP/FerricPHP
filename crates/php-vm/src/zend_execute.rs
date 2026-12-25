@@ -23290,6 +23290,14 @@ unsafe fn verify_recv_arg_type(
         let Some(ty) = &p.ty else {
             return Ok(());
         };
+        // An object of a class the type took before: asked first, as
+        // `ZEND_RECV` has tested the type mask (its own copy) already, and
+        // the usual argument then needs no more of the declaration, which
+        // is three cache lines long.
+        let object = (*param).ty() == php_runtime::value::ty::OBJECT;
+        if object && ty.took_object(&*param) {
+            return Ok(());
+        }
         // `ZEND_TYPE_CONTAINS_CODE`: a value of a type the declaration
         // names passes as it is.
         // (A by-reference parameter's: the reference's value.)
@@ -23297,10 +23305,8 @@ unsafe fn verify_recv_arg_type(
             return Ok(());
         }
         // An object of a class the type names (the class, a parent or an
-        // interface; the classes it took last one address each).
-        if (*param).ty() == php_runtime::value::ty::OBJECT
-            && (ty.took_object(&*param) || crate::call::param_accepts(ty, &*param))
-        {
+        // interface).
+        if object && crate::call::param_accepts(ty, &*param) {
             return Ok(());
         }
         // The declaring class: for `self`/`parent` in the type, else only
