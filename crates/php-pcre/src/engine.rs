@@ -141,33 +141,31 @@ impl Code {
 }
 
 /// The match limits PHP's `pcre.backtrack_limit` and `pcre.recursion_limit`
-/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`). A match
-/// reads them as pcre2-oxide's settings, which are made on the stack for
-/// each call, as `pcre2_match()` reads a context that PHP keeps: they own
-/// no memory, and the two limits keep a running match small to move.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct MatchContext {
-    match_limit: u32,
-    depth_limit: u32,
+/// set (`pcre2_set_match_limit()`, `pcre2_set_depth_limit()`), kept as the
+/// settings that a match of pcre2-oxide reads from a match context. They
+/// own no memory, so one is made for each call of PHP instead of keeping
+/// php-src's `mctx`, and its matches read the same one.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchContext(raw::MatchSettings<'static>);
+
+impl std::fmt::Debug for MatchContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatchContext")
+            .field("match_limit", &self.0.match_limit)
+            .field("depth_limit", &self.0.depth_limit)
+            .finish()
+    }
 }
 
 impl MatchContext {
-    /// A context with PHP's limits.
+    /// A default match context with PHP's limits.
+    #[inline]
     pub(crate) fn new(match_limit: u32, depth_limit: u32) -> Self {
-        Self {
+        Self(raw::MatchSettings {
             match_limit,
             depth_limit,
-        }
-    }
-
-    /// The settings of a default match context with these limits.
-    #[inline]
-    fn settings(self) -> raw::MatchSettings<'static> {
-        raw::MatchSettings {
-            match_limit: self.match_limit,
-            depth_limit: self.depth_limit,
             ..raw::MatchSettings::default()
-        }
+        })
     }
 }
 
@@ -246,10 +244,9 @@ impl MatchData {
         subject: &[u8],
         start: usize,
         options: u32,
-        ctx: MatchContext,
+        ctx: &MatchContext,
     ) -> i32 {
-        let settings = ctx.settings();
-        uncharged(|| raw::match_in(&code.0, subject, start, options, &settings, &mut self.md))
+        uncharged(|| raw::match_in(&code.0, subject, start, options, &ctx.0, &mut self.md))
     }
 
     /// The `2 * pairs` offsets of the last match.
@@ -349,7 +346,12 @@ mod tests {
 
     /// The result code and offsets of every match from the start of
     /// `subject` on, as a global search finds them, up to the first failure.
-    fn all(code: &Code, subject: &[u8], options: u32, ctx: MatchContext) -> Vec<(i32, Vec<usize>)> {
+    fn all(
+        code: &Code,
+        subject: &[u8],
+        options: u32,
+        ctx: &MatchContext,
+    ) -> Vec<(i32, Vec<usize>)> {
         let pairs = code.capture_count().unwrap() as usize + 1;
         let mut md = MatchData::acquire(pairs).unwrap();
         let mut out = Vec::new();
@@ -384,17 +386,17 @@ mod tests {
         let default = MatchContext::new(1_000_000, 100_000);
         for (pattern, options) in patterns {
             let code = Code::compile(pattern, options, 0, None).unwrap();
-            let expected = all(&code, &subject, PCRE2_NO_JIT, default);
+            let expected = all(&code, &subject, PCRE2_NO_JIT, &default);
             for _ in 0..3 {
-                assert_eq!(all(&code, &subject, 0, default), expected, "{pattern:?}");
+                assert_eq!(all(&code, &subject, 0, &default), expected, "{pattern:?}");
             }
             let native = NATIVE && options & PCRE2_UTF == 0;
             assert_eq!(code.0.is_jit(), native, "{pattern:?}");
             for (match_limit, depth_limit) in [(50, 1000), (1000, 3), (100_000, 5)] {
                 let ctx = MatchContext::new(match_limit, depth_limit);
                 assert_eq!(
-                    all(&code, &subject, 0, ctx),
-                    all(&code, &subject, PCRE2_NO_JIT, ctx),
+                    all(&code, &subject, 0, &ctx),
+                    all(&code, &subject, PCRE2_NO_JIT, &ctx),
                     "{pattern:?} {match_limit}/{depth_limit}"
                 );
             }

@@ -60,7 +60,7 @@ impl<'a> Exec<'a> {
     #[inline]
     pub(crate) fn run(&mut self, start: usize, options: u32) -> i32 {
         self.md
-            .run(self.re.code(), self.subject, start, options, self.ctx)
+            .run(self.re.code(), self.subject, start, options, &self.ctx)
     }
 
     /// Plain follow-up match (subject already validated).
