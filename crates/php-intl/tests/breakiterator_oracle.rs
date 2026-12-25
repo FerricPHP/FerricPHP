@@ -74,6 +74,7 @@ fn breakiterator_matches_php() {
                 let class = match bi.class() {
                     Class::RuleBased => "IntlRuleBasedBreakIterator",
                     Class::CodePoint => "IntlCodePointBreakIterator",
+                    Class::Filtered => "IntlBreakIterator",
                 };
                 c.check(ctx, &format!("s:{class}"), &row[3].show());
                 if bi.class() == Class::RuleBased {

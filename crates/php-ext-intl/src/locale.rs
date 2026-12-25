@@ -363,7 +363,11 @@ fn accept_from_http(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let avail = available.as_ref().map(entries);
     let view = avail.as_deref().map(as_lookup);
-    let r = lib::accept_from_http(header.as_bytes(), view.as_deref());
+    let r = lib::accept_from_http(header.as_bytes(), view.as_deref()).map(|(v, st)| {
+        // `INTL_CHECK_STATUS` sets the code, a warning included.
+        core::with_global(|g| g.code = st);
+        v
+    });
     finish(vm, a, r, Value::Bool(false), Value::Bool(false))
 }
 

@@ -19,7 +19,8 @@ use std::sync::OnceLock;
 
 use super::likely_data::{LANGUAGE_ALIASES, LSRNUM, M49, MACROREGIONS, REGION_ALIASES, TRIE};
 use super::{
-    at, canonicalize, get_country, get_language, get_script, is_sep, language, locale_parts, script,
+    at, canonicalize, get_country, get_language, get_script, is_sep, language, locale_parts,
+    script, LocaleParts,
 };
 use crate::error::UErrorCode;
 use crate::rbbi::tries::{BytesTrie, TrieResult, TrieState};
@@ -39,28 +40,49 @@ const PSEUDO_ACCENTS_PREFIX: u8 = b'\'';
 const PSEUDO_BIDI_PREFIX: u8 = b'+';
 const PSEUDO_CRACKED_PREFIX: u8 = b',';
 
-/// An `LSR`: language, script and region.  Its flags and region index
-/// are not kept: what reads them here (`isEquivalentTo`) compares the
-/// region strings, which the index stands for one to one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Lsr {
-    language: Vec<u8>,
-    script: Vec<u8>,
-    region: Vec<u8>,
+/// `LSR::EXPLICIT_LSR`, `EXPLICIT_LANGUAGE`, `EXPLICIT_SCRIPT`,
+/// `IMPLICIT_LSR` (also `DONT_CARE_FLAGS`).
+pub(super) const EXPLICIT_LSR: i32 = 7;
+const EXPLICIT_LANGUAGE: i32 = 4;
+const EXPLICIT_SCRIPT: i32 = 2;
+const IMPLICIT_LSR: i32 = 0;
+/// `LSR::REGION_INDEX_LIMIT`.
+pub(super) const REGION_INDEX_LIMIT: usize = 1001 + 26 * 26;
+
+/// An `LSR`: language, script, region and the flags of the subtags that
+/// were given rather than added.  `==` is `isEquivalentTo`, which
+/// ignores the flags; `operator==` compares them too (`locmatch::lsr_key`).
+#[derive(Debug, Clone)]
+pub(super) struct Lsr {
+    pub(super) language: Vec<u8>,
+    pub(super) script: Vec<u8>,
+    pub(super) region: Vec<u8>,
+    pub(super) flags: i32,
+}
+
+impl PartialEq for Lsr {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_equivalent_to(other)
+    }
 }
 
 impl Lsr {
-    fn new(language: &[u8], script: &[u8], region: &[u8]) -> Self {
+    pub(super) fn new(language: &[u8], script: &[u8], region: &[u8]) -> Self {
+        Self::with_flags(language, script, region, EXPLICIT_LSR)
+    }
+
+    pub(super) fn with_flags(language: &[u8], script: &[u8], region: &[u8], flags: i32) -> Self {
         Self {
             language: language.to_vec(),
             script: script.to_vec(),
             region: region.to_vec(),
+            flags,
         }
     }
 
     /// `LSR(prefix, lang, scr, r, f)`: a pseudo-locale's, its language and
     /// script prefixed.
-    fn pseudo(prefix: u8, language: &[u8], script: &[u8], region: &[u8]) -> Self {
+    fn pseudo(prefix: u8, language: &[u8], script: &[u8], region: &[u8], flags: i32) -> Self {
         let prefixed = |s: &[u8]| {
             let mut v = Vec::with_capacity(s.len() + 1);
             v.push(prefix);
@@ -71,11 +93,46 @@ impl Lsr {
             language: prefixed(language),
             script: prefixed(script),
             region: region.to_vec(),
+            flags,
         }
     }
 
     fn is_empty(&self) -> bool {
         self.language.is_empty() && self.script.is_empty() && self.region.is_empty()
+    }
+
+    /// `LSR::indexForRegion`: 1-1000 for three digits, 1001 on for two
+    /// letters (either case), 0 for anything else.
+    pub(super) fn region_index(&self) -> usize {
+        let r = &self.region;
+        let at = |i: usize| r.get(i).copied().unwrap_or(0);
+        let c = at(0);
+        if c.is_ascii_digit() {
+            let (b, d) = (at(1), at(2));
+            if !b.is_ascii_digit() || !d.is_ascii_digit() || at(3) != 0 {
+                return 0;
+            }
+            return (usize::from(c - b'0') * 10 + usize::from(b - b'0')) * 10
+                + usize::from(d - b'0')
+                + 1;
+        }
+        let upper = |x: u8| {
+            x.is_ascii_alphabetic()
+                .then(|| usize::from(x.to_ascii_uppercase() - b'A'))
+        };
+        match (upper(c), upper(at(1))) {
+            (Some(a), Some(b)) if at(2) == 0 => 26 * a + b + 1001,
+            _ => 0,
+        }
+    }
+
+    /// `LSR::isEquivalentTo`.
+    pub(super) fn is_equivalent_to(&self, other: &Self) -> bool {
+        let index = self.region_index();
+        self.language == other.language
+            && self.script == other.script
+            && index == other.region_index()
+            && (index > 0 || self.region == other.region)
     }
 }
 
@@ -144,6 +201,7 @@ impl Likely {
                 language: to_language(v),
                 script: to_script(v),
                 region: to_region(v),
+                flags: IMPLICIT_LSR,
             })
             .collect();
         let mut trie = BytesTrie::new(TRIE);
@@ -175,7 +233,7 @@ impl Likely {
             .ok()
             .and_then(|i| self.lsrs.get(i))
             .cloned()
-            .unwrap_or_else(|| Lsr::new(b"", b"", b""))
+            .unwrap_or_else(|| Lsr::with_flags(b"", b"", b"", IMPLICIT_LSR))
     }
 
     /// `XLikelySubtags::trieNext(iter, StringPiece s, i)`.
@@ -330,7 +388,10 @@ impl Likely {
         if !retain_region {
             region = &matched.region;
         }
-        Lsr::new(language, script, region)
+        let retain_mask = (if retain_language { 4 } else { 0 })
+            + (if retain_script { 2 } else { 0 })
+            + i32::from(retain_region);
+        Lsr::with_flags(language, script, region, retain_mask)
     }
 
     /// `XLikelySubtags::makeMaximizedLsr`.
@@ -344,23 +405,45 @@ impl Likely {
     ) -> Lsr {
         if region.len() == 2 && region[0] == b'X' {
             match region[1] {
-                b'A' => return Lsr::pseudo(PSEUDO_ACCENTS_PREFIX, language, script, region),
-                b'B' => return Lsr::pseudo(PSEUDO_BIDI_PREFIX, language, script, region),
-                b'C' => return Lsr::pseudo(PSEUDO_CRACKED_PREFIX, language, script, region),
+                b'A' => {
+                    return Lsr::pseudo(
+                        PSEUDO_ACCENTS_PREFIX,
+                        language,
+                        script,
+                        region,
+                        EXPLICIT_LSR,
+                    );
+                }
+                b'B' => {
+                    return Lsr::pseudo(PSEUDO_BIDI_PREFIX, language, script, region, EXPLICIT_LSR);
+                }
+                b'C' => {
+                    return Lsr::pseudo(
+                        PSEUDO_CRACKED_PREFIX,
+                        language,
+                        script,
+                        region,
+                        EXPLICIT_LSR,
+                    );
+                }
                 _ => {}
             }
         }
         if variant.starts_with(b"PS") {
             let or = |default: &'static [u8]| if region.is_empty() { default } else { region };
-            match variant {
-                b"PSACCENT" => {
-                    return Lsr::pseudo(PSEUDO_ACCENTS_PREFIX, language, script, or(b"XA"));
-                }
-                b"PSBIDI" => return Lsr::pseudo(PSEUDO_BIDI_PREFIX, language, script, or(b"XB")),
-                b"PSCRACK" => {
-                    return Lsr::pseudo(PSEUDO_CRACKED_PREFIX, language, script, or(b"XC"));
-                }
-                _ => {}
+            let flags = if region.is_empty() {
+                EXPLICIT_LANGUAGE | EXPLICIT_SCRIPT
+            } else {
+                EXPLICIT_LSR
+            };
+            let prefix = match variant {
+                b"PSACCENT" => Some((PSEUDO_ACCENTS_PREFIX, b"XA")),
+                b"PSBIDI" => Some((PSEUDO_BIDI_PREFIX, b"XB")),
+                b"PSCRACK" => Some((PSEUDO_CRACKED_PREFIX, b"XC")),
+                _ => None,
+            };
+            if let Some((prefix, default)) = prefix {
+                return Lsr::pseudo(prefix, language, script, or(default), flags);
             }
         }
         let language = canonical(LANGUAGE_ALIASES, language);
@@ -371,21 +454,114 @@ impl Likely {
     /// `XLikelySubtags::makeMaximizedLsrFrom(Locale(id), true)`, or `None`
     /// for a bogus locale.
     fn make_maximized_lsr_from(&self, id: &[u8]) -> Option<Lsr> {
-        let parts = locale_parts(id)?;
+        Some(self.make_maximized_lsr_from_parts(&locale_parts(id)?, true))
+    }
+
+    /// `XLikelySubtags::makeMaximizedLsrFrom` for a locale that is not bogus.
+    fn make_maximized_lsr_from_parts(
+        &self,
+        parts: &LocaleParts,
+        return_input_if_unmatch: bool,
+    ) -> Lsr {
         if parts.full.starts_with(b"@x=") {
-            return Some(Lsr::new(&parts.full, b"", b""));
+            return Lsr::new(&parts.full, b"", b"");
         }
         let max = self.make_maximized_lsr(
             &parts.language,
             &parts.script,
             &parts.country,
             &parts.variant,
-            true,
+            return_input_if_unmatch,
         );
         if max.is_empty() {
-            return Some(Lsr::new(&parts.language, &parts.script, &parts.country));
+            return Lsr::new(&parts.language, &parts.script, &parts.country);
         }
-        Some(max)
+        max
+    }
+
+    /// `XLikelySubtags::getLikelyIndex`, a subset of `maximize`.
+    fn likely_index(&self, language: &[u8], script: &[u8]) -> i32 {
+        let language = if language == b"und" {
+            &b""[..]
+        } else {
+            language
+        };
+        let script = if script == b"Zzzz" { &b""[..] } else { script };
+        let mut iter = BytesTrie::new(TRIE);
+        let first = language
+            .first()
+            .and_then(|&b| b.is_ascii_lowercase().then(|| usize::from(b - b'a')))
+            .filter(|_| language.len() >= 2)
+            .and_then(|c| self.trie_first_letter_states[c]);
+        let mut value = match first {
+            Some(s) => Self::trie_next(iter.reset_to_state(s), language, 1),
+            None => Self::trie_next(&mut iter, language, 0),
+        };
+        let state = if value >= 0 {
+            Some(iter.state())
+        } else {
+            iter.reset_to_state(self.trie_und_state);
+            None
+        };
+        if value > 0 {
+            if value == SKIP_SCRIPT {
+                value = 0;
+            }
+        } else {
+            value = Self::trie_next(&mut iter, script, 0);
+            if value < 0 {
+                match state {
+                    None => {
+                        iter.reset_to_state(self.trie_und_zzzz_state);
+                    }
+                    Some(s) => {
+                        iter.reset_to_state(s);
+                        value = Self::trie_next(&mut iter, b"", 0);
+                    }
+                }
+            }
+        }
+        if value <= 0 {
+            value = Self::trie_next(&mut iter, b"", 0);
+        }
+        value
+    }
+
+    /// `XLikelySubtags::compareLikely`.
+    fn compare_likely(&self, lsr: &Lsr, other: &Lsr, mut likely_info: i32) -> i32 {
+        if lsr.language != other.language {
+            return -4; // 0xfffffffc
+        }
+        if lsr.script != other.script {
+            let index = if likely_info >= 0 && (likely_info & 2) == 0 {
+                likely_info >> 2
+            } else {
+                let index = self.likely_index(&lsr.language, b"");
+                likely_info = index << 2;
+                index
+            };
+            return if lsr.script == self.lsr(index).script {
+                likely_info | 1
+            } else {
+                likely_info & !1
+            };
+        }
+        if lsr.region != other.region {
+            let index = if likely_info >= 0 && (likely_info & 2) != 0 {
+                likely_info >> 2
+            } else {
+                // ICU passes the region as the script argument here.
+                let index = self.likely_index(&lsr.language, &lsr.region);
+                likely_info = (index << 2) | 2;
+                index
+            };
+            return if lsr.region == self.lsr(index).region {
+                likely_info | 1
+            } else {
+                likely_info & !1
+            };
+        }
+        likely_info & !1
     }
 
     /// `XLikelySubtags::minimizeSubtags`.
@@ -536,6 +712,29 @@ fn illegal(status: UErrorCode) -> UErrorCode {
         status
     } else {
         UErrorCode::ILLEGAL_ARGUMENT_ERROR
+    }
+}
+
+/// `getMaximalLsrOrUnd` of localematcher.cpp: `None` is a bogus locale.
+pub(super) fn maximal_lsr_or_und(parts: Option<&LocaleParts>) -> Lsr {
+    match parts {
+        Some(p) if !p.full.is_empty() => Likely::get().make_maximized_lsr_from_parts(p, false),
+        _ => Lsr::new(b"und", b"", b""),
+    }
+}
+
+/// `XLikelySubtags::compareLikely`.
+pub(super) fn compare_likely(lsr: &Lsr, other: &Lsr, likely_info: i32) -> i32 {
+    Likely::get().compare_likely(lsr, other, likely_info)
+}
+
+/// One LSR of an `lsrnum`-encoded vector (`readLSREncodedStrings`).
+pub(super) fn decode_lsr(encoded: i32) -> Lsr {
+    Lsr {
+        language: to_language(encoded),
+        script: to_script(encoded),
+        region: to_region(encoded),
+        flags: IMPLICIT_LSR,
     }
 }
 

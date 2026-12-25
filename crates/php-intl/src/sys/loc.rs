@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `uloc_*` — locale identifiers.
 
+#[cfg(test)]
 use std::ffi::c_char;
 
 use crate::error::UErrorCode;
@@ -333,9 +334,22 @@ pub fn is_right_to_left(locale: &str) -> bool {
 
 /// `uloc_acceptLanguageFromHTTP()` against `available` (or all available
 /// locales from `ures_openAvailableLocales`).  Returns `(result,
-/// UAcceptResult, status)`; a failure to open the list is reported with
-/// `UAcceptResult == -1`.
+/// UAcceptResult, status)`.
 pub fn accept_language_from_http(
+    header: &str,
+    available: Option<&[&str]>,
+    cap: usize,
+) -> (String, i32, UErrorCode) {
+    let list: Option<Vec<&[u8]>> = available.map(|a| a.iter().map(|s| s.as_bytes()).collect());
+    let (r, accept, st) = uloc::accept_language_from_http(header.as_bytes(), list.as_deref(), cap);
+    (lossy(&r), accept, st)
+}
+
+/// ICU4C's `uloc_acceptLanguageFromHTTP()`, the oracle of the port's
+/// tests; a failure to open the list is reported with `UAcceptResult ==
+/// -1`.
+#[cfg(test)]
+pub fn icu4c_accept_language_from_http(
     header: &str,
     available: Option<&[&str]>,
     cap: usize,

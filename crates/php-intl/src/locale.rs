@@ -1019,11 +1019,13 @@ pub fn lookup(
 pub type AvailableEntry<'a> = LookupEntry<'a>;
 
 /// `Locale::acceptFromHttp($header, $availableLocales)`.  `Ok(None)` →
-/// `false` without error.
+/// `false` without error; the status is what `INTL_CHECK_STATUS` leaves
+/// in the intl error code after a success (a result that fills the
+/// buffer is `U_STRING_NOT_TERMINATED_WARNING`).
 pub fn accept_from_http(
     header: &[u8],
     available: Option<&[AvailableEntry<'_>]>,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, UErrorCode)> {
     let mut list: Vec<String> = Vec::new();
     let mut canonical: Vec<String> = Vec::new();
     if let Some(av) = available {
@@ -1073,14 +1075,14 @@ pub fn accept_from_http(
         return Err(Error::global(st, "failed to find acceptable locale"));
     }
     if outres == -2 || outres == 0 {
-        return Ok(None);
+        return Ok((None, st));
     }
     for (i, l) in list.iter().enumerate() {
         if *l == result || canonical[i] == result {
-            return Ok(Some(l.clone()));
+            return Ok((Some(l.clone()), st));
         }
     }
-    Ok(Some(result))
+    Ok((Some(result), st))
 }
 
 /// `Locale::isRightToLeft($locale)`.
@@ -1145,6 +1147,27 @@ mod tests {
         assert_eq!((v.len(), st), (156, UErrorCode::ZERO));
         assert!(add_likely_subtags(&id(147)).is_err());
         assert_eq!(minimize_subtags(&id(146)).unwrap().0.len(), 150);
+    }
+
+    #[test]
+    fn accept_fills_the_buffer() {
+        // INTL_CHECK_STATUS leaves U_STRING_NOT_TERMINATED_WARNING in the
+        // code when the match fills INTL_MAX_LOCALE_LEN (156) bytes, as
+        // ICU4C 74.2 called the same way does.
+        let id = |n: usize| format!("en_US_{}", "B".repeat(n - 6));
+        for (n, st) in [
+            (155, UErrorCode::ZERO),
+            (156, UErrorCode::STRING_NOT_TERMINATED_WARNING),
+        ] {
+            let l = id(n);
+            let list = [LookupEntry::Str(l.as_bytes()), LookupEntry::Str(b"de")];
+            let (v, code) = accept_from_http(b"en", Some(&list)).unwrap();
+            assert_eq!((v.as_deref(), code), (Some(l.as_str()), st));
+            let (v, code) = accept_from_http(b"de", Some(&list)).unwrap();
+            assert_eq!((v.as_deref(), code), (Some("de"), UErrorCode::ZERO));
+            let (v, code) = accept_from_http(b"xx", Some(&list)).unwrap();
+            assert_eq!((v, code), (None, UErrorCode::ZERO));
+        }
     }
 
     #[test]

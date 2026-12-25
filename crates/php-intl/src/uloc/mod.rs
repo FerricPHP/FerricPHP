@@ -15,7 +15,8 @@
 //! ICU's `uloc_*` locale ID parsing in Rust: the field getters, `getName`,
 //! `getBaseName` and `canonicalize`, keywords, `getParent` and the ISO
 //! tables, the default locale (`default.rs`), likely subtags and
-//! `uloc_isRightToLeft` (`likely.rs`) and `uscript_getCode` (`uscript.rs`).
+//! `uloc_isRightToLeft` (`likely.rs`), `uscript_getCode` (`uscript.rs`) and
+//! `uloc_acceptLanguageFromHTTP` (`locmatch.rs`).
 //! IDs with a BCP 47 extension go through `ulocimp_forLanguageTag` first
 //! (`langtag.rs`, with the extension keys and types of `keytype.rs`), as
 //! `uloc.cpp` sends them.
@@ -29,6 +30,8 @@ mod keytype_data;
 mod langtag;
 mod likely;
 mod likely_data;
+mod locmatch;
+mod locmatch_data;
 mod tables;
 mod uscript;
 
@@ -36,6 +39,7 @@ pub use default::default_locale;
 pub use keytype::{to_legacy_key, to_legacy_type};
 pub use langtag::for_language_tag;
 pub use likely::{add_likely_subtags, is_right_to_left, minimize_subtags, script_is_right_to_left};
+pub use locmatch::accept_language_from_http;
 pub use uscript::script_codes;
 
 use crate::error::UErrorCode;
