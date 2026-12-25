@@ -40,11 +40,20 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: ISC AND BSD-2-Clause
 //! scrypt (`crypto_pwhash_scryptsalsa208sha256*`): PBKDF2-HMAC-SHA256,
-//! the Salsa20/8 `BlockMix`/`SMix` of the portable (non-SSE) build, which
-//! gives the SSE build's bytes, and the `$7$` string format.
+//! the Salsa20/8 `BlockMix`/`SMix`, and the `$7$` string format.
+//!
+//! On x86-64 `SMix` runs on SSE2, as libsodium's `escrypt_kdf_sse()` runs
+//! it there (see `sse2`); the portable code of the non-SSE build, which
+//! gives the same bytes, serves other CPUs and is the reference the SSE2
+//! kernel is tested against.
+
+#[cfg(target_arch = "x86_64")]
+mod sse2;
 
 use super::hmac::HmacSha256;
-use super::{salsa20, utils};
+#[cfg(any(test, not(target_arch = "x86_64")))]
+use super::salsa20;
+use super::utils;
 
 pub const SALTBYTES: usize = 32;
 pub const STRBYTES: usize = 102;
@@ -76,6 +85,7 @@ fn pbkdf2_sha256(passwd: &[u8], salt: &[u8], buf: &mut [u8]) {
     }
 }
 
+#[cfg(any(test, not(target_arch = "x86_64")))]
 fn salsa20_8(b: &mut [u32; 16]) {
     let mut x = *b;
     salsa20::rounds(&mut x, 8);
@@ -84,10 +94,12 @@ fn salsa20_8(b: &mut [u32; 16]) {
     }
 }
 
+#[cfg(any(test, not(target_arch = "x86_64")))]
 fn block(v: &[u32], i: usize) -> &[u32] {
     &v[i * 16..i * 16 + 16]
 }
 
+#[cfg(any(test, not(target_arch = "x86_64")))]
 /// `blockmix_salsa8()`: `bout` = `BlockMix`(`bin`) over `2r` 64-byte blocks.
 fn blockmix_salsa8(bin: &[u32], bout: &mut [u32], r: usize) {
     let mut x = [0u32; 16];
@@ -106,11 +118,13 @@ fn blockmix_salsa8(bin: &[u32], bout: &mut [u32], r: usize) {
     }
 }
 
+#[cfg(any(test, not(target_arch = "x86_64")))]
 fn integerify(b: &[u32], r: usize) -> u64 {
     let x = &b[(2 * r - 1) * 16..];
     (u64::from(x[1]) << 32) + u64::from(x[0])
 }
 
+#[cfg(any(test, not(target_arch = "x86_64")))]
 /// `smix()`: `b` (128·r bytes) = `SMix`(`b`, `n`), `v` of `32·r·n` words.
 fn smix(b: &mut [u8], r: usize, n: u64, v: &mut [u32]) {
     let w = 32 * r;
@@ -176,8 +190,24 @@ fn escrypt_kdf(
     if r > usize::MAX / 128 / p || n_us > usize::MAX / 128 / r {
         return Err(Error);
     }
+    #[cfg(target_arch = "x86_64")]
+    return sse2::escrypt_kdf(passwd, salt, n_us, r, p, buf);
+    #[cfg(not(target_arch = "x86_64"))]
+    escrypt_kdf_nosse(passwd, salt, n_us, r, p, buf)
+}
+
+/// `escrypt_kdf_nosse()` after its parameter checks.
+#[cfg(any(test, not(target_arch = "x86_64")))]
+fn escrypt_kdf_nosse(
+    passwd: &[u8],
+    salt: &[u8],
+    n: usize,
+    r: usize,
+    p: usize,
+    buf: &mut [u8],
+) -> Result<(), Error> {
     let b_size = 128 * r * p;
-    let v_words = 32usize.checked_mul(r).and_then(|w| w.checked_mul(n_us));
+    let v_words = 32usize.checked_mul(r).and_then(|w| w.checked_mul(n));
     let Some(v_words) = v_words else {
         return Err(Error);
     };
@@ -191,7 +221,7 @@ fn escrypt_kdf(
     let mut b = vec![0u8; b_size];
     pbkdf2_sha256(passwd, salt, &mut b);
     for i in 0..p {
-        smix(&mut b[128 * i * r..128 * (i + 1) * r], r, n, &mut v);
+        smix(&mut b[128 * i * r..128 * (i + 1) * r], r, n as u64, &mut v);
     }
     pbkdf2_sha256(passwd, &b, buf);
     Ok(())
@@ -434,6 +464,23 @@ fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"
         assert_eq!(pwhash_str_verify(&s, b"pw"), Ok(()));
         assert_eq!(pwhash_str_verify(&s, b"px"), Err(Error));
         assert_eq!(pwhash_str_verify(&s[..50], b"pw"), Err(Error));
+    }
+
+    /// The fixed workload for instruction counts (`perf stat -e
+    /// instructions:u` on the release test binary, run with `--ignored
+    /// --exact sodium::scrypt::tests::workload_interactive`): one hash at
+    /// `OPSLIMIT_INTERACTIVE`/`MEMLIMIT_INTERACTIVE` (N = 2^14, r = 8,
+    /// p = 1).  Expected value from PHP 8.5's
+    /// `sodium_crypto_pwhash_scryptsalsa208sha256()`.
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_interactive() {
+        let mut out = [0u8; 32];
+        pwhash(&mut out, b"pw", &[b's'; SALTBYTES], 524_288, 16_777_216).unwrap();
+        assert_eq!(
+            bin2hex(&out),
+            b"df238f906cc44964ddba44d6a97db36ab56fe5222f70bb1e88e70563f745c4d2"
+        );
     }
 
     #[test]
