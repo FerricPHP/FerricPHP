@@ -45,11 +45,18 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
 /// The SAPI's INI defaults: php-fpm's (the CGI SAPI's `main.c` defaults,
-/// as `php-cgi` and `php-fpm` apply them).
+/// as `php-cgi` and `php-fpm` apply them), except for errors. php-fpm
+/// shows errors to the client and logs none only when no `php.ini` says
+/// otherwise, and distributions install `php.ini-production`
+/// (`display_errors=Off`, `log_errors=On`). php-server reads no `php.ini`,
+/// so it keeps errors, and the paths and code they show, from the clients
+/// itself: they are logged, to stderr when no `error_log` is set.
+/// `-d display_errors=1` shows them.
 const SAPI_INI: &[(&str, &str)] = &[
-    ("display_errors", "1"),
+    ("display_errors", "0"),
     ("html_errors", "1"),
     ("implicit_flush", "0"),
+    ("log_errors", "1"),
     ("max_execution_time", "30"),
     // Compiled scripts are kept across requests and shared between the PHP
     // threads through the opcache segment (bytecode payloads, O6); `-d
@@ -1002,6 +1009,12 @@ mod tests {
             .try_recv()
             .unwrap()
             .starts_with(b"Status: 500 Internal Server Error"));
+    }
+
+    #[test]
+    fn errors_are_logged_not_shown_to_clients() {
+        assert!(SAPI_INI.contains(&("display_errors", "0")));
+        assert!(SAPI_INI.contains(&("log_errors", "1")));
     }
 
     #[test]
