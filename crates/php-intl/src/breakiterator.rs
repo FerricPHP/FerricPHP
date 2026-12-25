@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::common;
 use crate::error::{Error, Result, StatusExt, UErrorCode};
+use crate::icu4x::segmenter;
 use crate::sys::ubrk::{self, BreakIterator as Ubrk};
 use crate::sys::utext::Utf8Text;
 use crate::ustr;
@@ -58,9 +59,20 @@ impl CodePoint {
     }
 }
 
+/// A character, word, line or sentence instance on ICU4X
+/// ([`segmenter`]).  ICU4C is opened only for `getRules()` and
+/// `getBinaryRules()`, whose output is ICU's compiled rules.
+#[derive(Debug, Clone)]
+struct Seg {
+    bi: segmenter::BreakIterator,
+    kind: Kind,
+    locale: String,
+}
+
 #[derive(Debug)]
 enum Inner {
     Icu(Ubrk),
+    Seg(Box<Seg>),
     CodePoint(CodePoint),
 }
 
@@ -84,6 +96,22 @@ impl IntlBreakIterator {
     /// php leaves it in the global error code.
     pub fn create(kind: Kind, locale: Option<&str>) -> Result<(Self, UErrorCode)> {
         let l = locale.map_or_else(common::default_locale, str::to_owned);
+        if let Some(bi) = segmenter::resolve(kind as i32, &l)
+            .as_ref()
+            .and_then(segmenter::BreakIterator::open)
+        {
+            return Ok((
+                Self {
+                    inner: Inner::Seg(Box::new(Seg {
+                        bi,
+                        kind,
+                        locale: l,
+                    })),
+                    text: None,
+                },
+                UErrorCode::ZERO,
+            ));
+        }
         let (bi, st) = Ubrk::open(kind as i32, &l)
             .map_err(|c| Error::global(c, "error creating BreakIterator"))?;
         Ok((
@@ -139,7 +167,7 @@ impl IntlBreakIterator {
     /// The PHP class of this object.
     pub fn class(&self) -> Class {
         match self.inner {
-            Inner::Icu(_) => Class::RuleBased,
+            Inner::Icu(_) | Inner::Seg(_) => Class::RuleBased,
             Inner::CodePoint(_) => Class::CodePoint,
         }
     }
@@ -151,6 +179,7 @@ impl IntlBreakIterator {
                 b.try_clone()
                     .map_err(|_| Error::Thrown("Could not clone BreakIterator".into()))?,
             ),
+            Inner::Seg(b) => Inner::Seg(b.clone()),
             Inner::CodePoint(c) => {
                 let mut n = CodePoint::new(c.text.bytes().clone())
                     .map_err(|_| Error::Thrown("Could not clone BreakIterator".into()))?;
@@ -184,6 +213,7 @@ impl IntlBreakIterator {
                     },
                 )
             })?,
+            Inner::Seg(b) => b.bi.set_text(bytes.clone()),
             Inner::CodePoint(c) => {
                 *c = CodePoint::new(bytes.clone()).or_intl("error opening UText")?;
             }
@@ -196,6 +226,7 @@ impl IntlBreakIterator {
     pub fn first(&mut self) -> i64 {
         i64::from(match &mut self.inner {
             Inner::Icu(b) => b.first(),
+            Inner::Seg(b) => b.bi.first(),
             Inner::CodePoint(c) => {
                 c.text.set_native_index(0);
                 c.last = U_SENTINEL;
@@ -208,6 +239,7 @@ impl IntlBreakIterator {
     pub fn last(&mut self) -> i64 {
         i64::from(match &mut self.inner {
             Inner::Icu(b) => b.last(),
+            Inner::Seg(b) => b.bi.last(),
             Inner::CodePoint(c) => {
                 let pos = c.text.native_length();
                 c.text.set_native_index(pos);
@@ -225,6 +257,7 @@ impl IntlBreakIterator {
     pub fn previous(&mut self) -> i64 {
         i64::from(match &mut self.inner {
             Inner::Icu(b) => b.previous(),
+            Inner::Seg(b) => b.bi.previous(),
             Inner::CodePoint(c) => {
                 c.last = c.text.previous32();
                 if c.last == U_SENTINEL {
@@ -239,6 +272,7 @@ impl IntlBreakIterator {
     fn next0(&mut self) -> i32 {
         match &mut self.inner {
             Inner::Icu(b) => b.next_boundary(),
+            Inner::Seg(b) => b.bi.next_boundary(),
             Inner::CodePoint(c) => {
                 c.last = c.text.next32();
                 if c.last == U_SENTINEL {
@@ -278,6 +312,28 @@ impl IntlBreakIterator {
                 }
                 result
             }
+            Inner::Seg(b) => {
+                let b = &mut b.bi;
+                let mut result = 0;
+                match n.cmp(&0) {
+                    std::cmp::Ordering::Greater => {
+                        let mut k = n;
+                        while k > 0 && result != ubrk::DONE {
+                            result = b.next_boundary();
+                            k -= 1;
+                        }
+                    }
+                    std::cmp::Ordering::Less => {
+                        let mut k = n;
+                        while k < 0 && result != ubrk::DONE {
+                            result = b.previous();
+                            k += 1;
+                        }
+                    }
+                    std::cmp::Ordering::Equal => result = b.current(),
+                }
+                result
+            }
             Inner::CodePoint(c) => {
                 if c.text.move_index32(n) {
                     c.last = c.text.current32();
@@ -294,6 +350,7 @@ impl IntlBreakIterator {
     pub fn current(&self) -> i64 {
         i64::from(match &self.inner {
             Inner::Icu(b) => b.current(),
+            Inner::Seg(b) => b.bi.current(),
             Inner::CodePoint(c) => Self::cp_index(c),
         })
     }
@@ -303,6 +360,7 @@ impl IntlBreakIterator {
         let o = i32_arg(o)?;
         Ok(i64::from(match &mut self.inner {
             Inner::Icu(b) => b.following(o),
+            Inner::Seg(b) => b.bi.following(o),
             Inner::CodePoint(c) => {
                 c.last = c.text.next32_from(i64::from(o));
                 if c.last == U_SENTINEL {
@@ -319,6 +377,7 @@ impl IntlBreakIterator {
         let o = i32_arg(o)?;
         Ok(i64::from(match &mut self.inner {
             Inner::Icu(b) => b.preceding(o),
+            Inner::Seg(b) => b.bi.preceding(o),
             Inner::CodePoint(c) => {
                 c.last = c.text.previous32_from(i64::from(o));
                 if c.last == U_SENTINEL {
@@ -335,6 +394,7 @@ impl IntlBreakIterator {
         let o = i32_arg(o)?;
         Ok(match &mut self.inner {
             Inner::Icu(b) => b.is_boundary(o),
+            Inner::Seg(b) => b.bi.is_boundary(o),
             Inner::CodePoint(c) => {
                 c.text.set_native_index(i64::from(o));
                 i64::from(o) == c.text.native_index()
@@ -356,6 +416,8 @@ impl IntlBreakIterator {
                 .locale_by_type(ty as i32)
                 .map(|l| common::icu_locale_name(&l))
                 .or_intl("Call to ICU method has failed"),
+            #[allow(clippy::cast_possible_truncation)]
+            Inner::Seg(b) => Ok(b.bi.locale_by_type(ty as i32).to_owned()),
             Inner::CodePoint(_) => Ok(String::new()),
         }
     }
@@ -364,7 +426,7 @@ impl IntlBreakIterator {
     pub fn last_code_point(&self) -> i64 {
         match &self.inner {
             Inner::CodePoint(c) => i64::from(c.last),
-            Inner::Icu(_) => -1,
+            Inner::Icu(_) | Inner::Seg(_) => -1,
         }
     }
 
@@ -391,6 +453,7 @@ impl IntlBreakIterator {
     pub fn rule_status(&mut self) -> i64 {
         match &mut self.inner {
             Inner::Icu(b) => i64::from(b.rule_status()),
+            Inner::Seg(b) => i64::from(b.bi.rule_status()),
             Inner::CodePoint(_) => 0,
         }
     }
@@ -404,6 +467,7 @@ impl IntlBreakIterator {
                 .into_iter()
                 .map(i64::from)
                 .collect()),
+            Inner::Seg(b) => Ok(b.bi.rule_status_vec().into_iter().map(i64::from).collect()),
             Inner::CodePoint(_) => Ok(vec![0]),
         }
     }
@@ -412,6 +476,11 @@ impl IntlBreakIterator {
     pub fn binary_rules(&mut self) -> Result<Vec<u8>> {
         match &mut self.inner {
             Inner::Icu(b) => b.binary_rules().or_intl("the rules are too large"),
+            Inner::Seg(b) => Ubrk::open(b.kind as i32, &b.locale)
+                .map_err(|c| Error::global(c, "error creating BreakIterator"))?
+                .0
+                .binary_rules()
+                .or_intl("the rules are too large"),
             Inner::CodePoint(_) => Ok(Vec::new()),
         }
     }

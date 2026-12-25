@@ -51,14 +51,20 @@
 //!   collation elements) — missing (ICU4X has no string search and does
 //!   not expose collation elements).
 //! * **`IntlBreakIterator`** (40; `ubrk_*` 19, `utext_*` 11): word, line,
-//!   sentence on `icu_segmenter` — partial: forward iteration only (ICU's
-//!   previous/preceding/following/isBoundary are rebuilt over the
-//!   boundary list), word types None/Number/Letter only (ICU's KANA 300
-//!   and IDEO 400 statuses missing, line HARD/SOFT and sentence TERM/SEP
-//!   statuses missing), rules are ICU4X's own.  Character instances ours
-//!   (`brk`).  `IntlRuleBasedBreakIterator` from rules or binary rules
-//!   (`ubrk_openRules`, `ubrk_openBinaryRules`, `getBinaryRules`) and
-//!   title instances — missing.
+//!   sentence on `icu_segmenter` — partial ([`segmenter`]): forward
+//!   iteration only (ICU's previous/preceding/following/isBoundary are
+//!   rebuilt over the boundary list); word types None/Number/Letter only
+//!   (ICU's statuses are derived: 400 for kana and ideographs, line 100
+//!   after a hard break, sentence 100 without terminal punctuation); the
+//!   rules are ICU4X's own (UAX #14 and #29 at Unicode 17, without
+//!   CLDR's tailorings: the colon stays a `MidLetter` in root word breaks,
+//!   no `word_POSIX`, no `lw=phrase`), and its dictionaries are CLDR 49's.
+//!   Measured against ICU 74.2 on 2,000 random strings of the characters
+//!   the rules distinguish: word 51% differ (33% in boundaries), line 9%,
+//!   sentence 8%, character 0%; ext/intl's own tests all pass.  Character
+//!   instances are ours (`brk`).  `IntlRuleBasedBreakIterator` from rules
+//!   (`ubrk_openRules`: ICU's rule compiler), title instances,
+//!   `@ss=standard` sentence instances and `getBinaryRules()` — missing.
 //! * **Normalizer** (6), **`idn_*`** (5), **`IntlChar`** (10): ours (`norm`,
 //!   `idna`, `uprops`); `icu_normalizer`, `icu_properties` would be
 //!   Unicode 18.
@@ -125,6 +131,9 @@
 
 pub mod coll_bundles;
 pub mod collator;
+pub mod locale_fallback;
+mod locale_fallback_data;
+pub mod segmenter;
 
 /// ICU 74.2's collation data, baked by `tools/icu4x-datagen`.
 #[derive(Debug, Clone, Copy)]

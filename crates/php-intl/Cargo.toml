@@ -18,6 +18,9 @@ icu_locale_core = { version = "2.4.0", default-features = false }
 icu_locale_fallback = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_provider = { version = "2.4.0", default-features = false, features = ["baked"] }
+# ICU4X's segmenters (word, line, sentence) on their compiled data and
+# dictionaries (CLDR 49).
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 zerovec = { version = "0.11.9", default-features = false }
 
 [build-dependencies]
