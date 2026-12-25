@@ -2470,8 +2470,7 @@ extern "C" {
         set: c_int,
     ) -> c_int;
     fn X509_NAME_get_index_by_NID(n: *const X509_NAME, nid: c_int, last: c_int) -> c_int;
-    fn X509_digest(x: *const X509, md: *const EVP_MD, out: *mut c_uchar, len: *mut c_uint)
-        -> c_int;
+    fn i2d_X509(x: *const X509, out: *mut *mut c_uchar) -> c_int;
     fn X509_check_private_key(x: *const X509, k: *const EVP_PKEY) -> c_int;
     fn X509_verify(x: *mut X509, k: *mut EVP_PKEY) -> c_int;
     fn X509_get_pubkey(x: *mut X509) -> *mut EVP_PKEY;
@@ -2851,13 +2850,17 @@ impl X509Cert {
         }
     }
 
-    /// `X509_digest`.
-    pub fn digest(&self, md: &Md) -> Option<Vec<u8>> {
-        let mut buf = [0u8; 64];
-        let mut n: c_uint = 0;
-        // SAFETY: EVP_MAX_MD_SIZE buffer.
-        (unsafe { X509_digest(self.as_ptr(), md.as_ptr(), buf.as_mut_ptr(), &raw mut n) } == 1)
-            .then(|| buf[..n as usize].to_vec())
+    /// `i2d_X509`: the DER encoding (the one parsed, when the certificate
+    /// was read).
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a NULL output pointer only measures.
+        let n = unsafe { i2d_X509(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes measured; i2d_X509 writes them
+        // and advances `p`.
+        let m = unsafe { i2d_X509(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
     }
 
     /// `X509_check_private_key`.

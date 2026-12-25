@@ -5,7 +5,6 @@
 //! policy and peer certificate capture.
 
 use openssl::dh::Dh;
-use openssl::hash::MessageDigest;
 use openssl::pkey::PKey;
 use openssl::ssl::{
     AlpnError, NameType, SniError, SslContext, SslContextBuilder, SslFiletype, SslMethod,
@@ -13,6 +12,7 @@ use openssl::ssl::{
 };
 use openssl::x509::{X509Name, X509Ref, X509VerifyResult};
 use php_openssl::tls::matches_wildcard_name;
+use php_openssl::x509::FingerprintError;
 use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZArray};
 use php_streams::diag::StreamErrorCode as Code;
@@ -704,15 +704,21 @@ impl Policy {
     }
 }
 
-/// Lower-case hex digest of a certificate, or `None` (with the warning)
-/// for an unknown algorithm.
-fn fingerprint(peer: &X509Ref, algo: &str) -> Option<String> {
-    let Some(md) = MessageDigest::from_name(algo) else {
-        warn(Code::Generic, "Unknown digest algorithm");
-        return None;
-    };
-    let d = peer.digest(md).ok()?;
-    Some(php_runtime::message::text(&php_openssl::util::bin2hex(&d)).into_owned())
+/// `php_openssl_x509_fingerprint(peer, method, false, stream)`: the
+/// lower-case hex digest, or `None` with its stream warning.
+fn fingerprint(peer: &X509Ref, algo: &[u8]) -> Option<Vec<u8>> {
+    let r = crate::state::with_lib(|o| o.fingerprint_der(|| peer.to_der().ok(), algo, false));
+    match r {
+        Ok(f) => Some(f),
+        Err(FingerprintError::UnknownDigest) => {
+            warn(Code::Generic, "Unknown digest algorithm");
+            None
+        }
+        Err(FingerprintError::DigestFailed) => {
+            warn(Code::EncodingFailed, "Could not generate signature");
+            None
+        }
+    }
 }
 
 /// `php_openssl_x509_fingerprint_match`.
@@ -720,8 +726,8 @@ fn fingerprint_match(peer: &X509Ref, val: &Value) -> bool {
     match val.kind() {
         Kind::Str(s) => {
             let algo = match s.len() {
-                32 => "md5",
-                40 => "sha1",
+                32 => &b"md5"[..],
+                40 => b"sha1",
                 _ => {
                     warn(
                         Code::AuthFailed,
@@ -730,8 +736,7 @@ fn fingerprint_match(peer: &X509Ref, val: &Value) -> bool {
                     return false;
                 }
             };
-            let ok = fingerprint(peer, algo)
-                .is_some_and(|f| f.as_bytes().eq_ignore_ascii_case(s.as_bytes()));
+            let ok = fingerprint(peer, algo).is_some_and(|f| f.eq_ignore_ascii_case(s.as_bytes()));
             if !ok {
                 warn(Code::AuthFailed, "peer_fingerprint match failure");
             }
@@ -750,8 +755,8 @@ fn fingerprint_match(peer: &X509Ref, val: &Value) -> bool {
                     warn(Code::Generic, FORM);
                     return false;
                 };
-                let ok = fingerprint(peer, &algo.to_string_lossy())
-                    .is_some_and(|f| f.as_bytes().eq_ignore_ascii_case(expected.as_bytes()));
+                let ok = fingerprint(peer, algo.as_bytes())
+                    .is_some_and(|f| f.eq_ignore_ascii_case(expected.as_bytes()));
                 if !ok {
                     warn(Code::AuthFailed, "peer_fingerprint match failure");
                     return false;

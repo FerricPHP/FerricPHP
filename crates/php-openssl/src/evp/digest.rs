@@ -393,6 +393,18 @@ impl Md {
         Some(out[..n].to_vec())
     }
 
+    /// `ossl_asn1_item_digest_ex`'s digest of an encoding, as
+    /// `X509_digest` makes it: a legacy digest without a provider fails
+    /// its explicit fetch, raising "unsupported" alone.
+    #[must_use]
+    pub fn item_digest(self, data: &[u8]) -> Option<Vec<u8>> {
+        if self == Md::Unprovided {
+            evp_err(reason::UNSUPPORTED);
+            return None;
+        }
+        self.digest(data)
+    }
+
     /// `PKCS5_PBKDF2_HMAC`: the PBKDF2 KDF with PKCS#5 bounds (no
     /// SP 800-132 lower limits), parameters checked in the provider's order.
     #[must_use]

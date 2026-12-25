@@ -4,10 +4,20 @@
 
 use crate::args::{CertArg, Certificate, KeyArg};
 use crate::error::PhpResult;
+use crate::evp;
 use crate::ffi::{self, Asn1Str, Bio, CheckCert, ExtText, NameRef, X509Cert, X509Stack, X509Store};
 use crate::util::{bin2hex, timegm};
 use crate::value::{BoolOrInt, PhpArray, PhpValue};
 use crate::OpenSsl;
+
+/// What [`OpenSsl::fingerprint_der`] failed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FingerprintError {
+    /// "Unknown digest algorithm".
+    UnknownDigest,
+    /// "Could not generate signature".
+    DigestFailed,
+}
 
 fn lossy(b: &[u8]) -> String {
     php_runtime::message::text(b).into_owned()
@@ -266,16 +276,38 @@ impl OpenSsl {
         method: &[u8],
         raw: bool,
     ) -> Option<Vec<u8>> {
-        let Some(md) = ffi::md_by_name(method) else {
-            self.warn("Unknown digest algorithm");
-            return None;
+        match self.fingerprint_der(|| x.to_der(), method, raw) {
+            Ok(d) => Some(d),
+            Err(FingerprintError::UnknownDigest) => {
+                self.warn("Unknown digest algorithm");
+                None
+            }
+            Err(FingerprintError::DigestFailed) => {
+                self.warn("Could not generate signature");
+                None
+            }
+        }
+    }
+
+    /// `php_openssl_x509_fingerprint` without its warning, for a
+    /// certificate whose DER encoding `der` produces: the digest lookup,
+    /// then `X509_digest`, its errors stored when it fails. TLS peer
+    /// verification raises the warnings as stream errors.
+    pub fn fingerprint_der(
+        &mut self,
+        der: impl FnOnce() -> Option<Vec<u8>>,
+        method: &[u8],
+        raw: bool,
+    ) -> Result<Vec<u8>, FingerprintError> {
+        let Some(md) = evp::digest::Md::by_name(method) else {
+            return Err(FingerprintError::UnknownDigest);
         };
-        let Some(d) = x.digest(&md) else {
+        let d = der().and_then(|der| md.item_digest(&der));
+        let Some(d) = d else {
             self.store_errors();
-            self.warn("Could not generate signature");
-            return None;
+            return Err(FingerprintError::DigestFailed);
         };
-        Some(if raw { d } else { bin2hex(&d) })
+        Ok(if raw { d } else { bin2hex(&d) })
     }
 
     /// `openssl_x509_check_private_key()`.
