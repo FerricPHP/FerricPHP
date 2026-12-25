@@ -1405,6 +1405,7 @@ pub(crate) unsafe fn process_apply_templates(
                 libc::free((*sorted).nodeTab as *mut libc::c_void);
                 libc::free(sorted as *mut libc::c_void);
             }
+            crate::libxml2::xslt::sorting::xsltFreeSortList(sort);
         } else {
             if !(*ctxt).xpathCtxt.is_null() {
                 (*(*ctxt).xpathCtxt).contextSize = node_ptrs.len() as c_int;
@@ -1938,6 +1939,7 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
             libc::free((*sorted).nodeTab as *mut libc::c_void);
             libc::free(sorted as *mut libc::c_void);
         }
+        crate::libxml2::xslt::sorting::xsltFreeSortList(sort);
     } else {
         if !xpath_ctxt.is_null() {
             (*xpath_ctxt).contextSize = node_ptrs.len() as c_int;
@@ -1971,7 +1973,10 @@ pub(crate) unsafe fn process_for_each(ctxt: *mut _xsltTransformContext, inst: *m
     xmlXPathFreeObject(obj);
 }
 
-/// Find the first `xsl:sort` child of an instruction and compile it.
+/// Compile every `xsl:sort` child of an instruction, in order, into one
+/// chain (first = primary key; upstream `xsltSortComp` gives each its
+/// own precomp and `xsltDefaultSortFunction` walks all `nbsorts`). The
+/// caller frees the chain with `xsltFreeSortList`.
 ///
 /// # SAFETY
 ///
@@ -1984,6 +1989,8 @@ unsafe fn find_sort_children(
     if ctxt.is_null() || inst.is_null() {
         return ptr::null_mut();
     }
+    let mut head: *mut _xsltSort = ptr::null_mut();
+    let mut tail: *mut _xsltSort = ptr::null_mut();
     let mut child = (*inst).children;
     while !child.is_null() {
         if is_xslt_element(child, "sort") {
@@ -1991,11 +1998,18 @@ unsafe fn find_sort_children(
             // stylesheet so xsltCompileSort can record it on the sort.
             let style = (*ctxt).style;
             let sort = crate::libxml2::xslt::sorting::xsltCompileSort(style, child);
-            return sort;
+            if !sort.is_null() {
+                if tail.is_null() {
+                    head = sort;
+                } else {
+                    (*tail).next = sort;
+                }
+                tail = sort;
+            }
         }
         child = (*child).next;
     }
-    ptr::null_mut()
+    head
 }
 
 /// Process `xsl:value-of`.
@@ -4339,6 +4353,99 @@ mod tests {
             crate::libxml2::xml::tree::free_doc(result);
             crate::libxml2::xml::tree::free_doc(doc);
             crate::libxml2::xslt::stylesheet::xsltFreeStylesheet(style);
+        }
+    }
+
+    /// Run `xsl` over `src` and serialize the result.
+    ///
+    /// # Safety
+    ///
+    /// - Each document is parsed from a live buffer, asserted non-NULL, and
+    ///   freed once after its last use; the serialized buffer is copied
+    ///   before it is freed.
+    unsafe fn transform_text(xsl: &[u8], src: &[u8]) -> String {
+        unsafe {
+            let style = crate::libxml2::xslt::stylesheet::xsltParseStylesheetMemory(
+                xsl.as_ptr() as *const c_char,
+                xsl.len() as c_int,
+                ptr::null(),
+            );
+            assert!(!style.is_null(), "stylesheet parse failed");
+            let doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                src.as_ptr() as *const c_char,
+                src.len() as c_int,
+                ptr::null(),
+                ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let result = xsltApplyStylesheet(style, doc, ptr::null_mut());
+            assert!(!result.is_null(), "apply failed");
+            let mut txt: *mut xmlChar = ptr::null_mut();
+            let mut len: c_int = 0;
+            let ret = crate::libxml2::xslt::serialization::xsltSaveResultToString(
+                &mut txt, &mut len, result, style,
+            );
+            assert_eq!(ret, 0);
+            let out = if txt.is_null() {
+                String::new()
+            } else {
+                String::from_utf8_lossy(core::slice::from_raw_parts(txt, len as usize)).into_owned()
+            };
+            libc::free(txt as *mut libc::c_void);
+            crate::libxml2::xml::tree::free_doc(result);
+            crate::libxml2::xml::tree::free_doc(doc);
+            crate::libxml2::xslt::stylesheet::xsltFreeStylesheet(style);
+            out
+        }
+    }
+
+    #[test]
+    /// `xsl:sort` as libxslt (xsltDefaultSortFunction) orders, with the
+    /// expected values from php8.5: NaN before every number, byte-wise text,
+    /// ties in the original order (also under `descending`), `position()` in
+    /// a key the node's index in the unsorted set, and a second key applied
+    /// within the ties of the first.
+    fn test_sort_matches_libxslt() {
+        let src = b"<r><i>3</i><i>x</i><i>1</i><i></i><i>2</i><i>y</i><i>1</i><i>B</i><i>a</i><i>A</i><i>b</i></r>";
+        let cases = [
+            (
+                "number",
+                "ascending",
+                "x@1,@2,y@3,B@4,a@5,A@6,b@7,1@8,1@9,2@10,3@11,",
+            ),
+            (
+                "number",
+                "descending",
+                "3@1,2@2,1@3,1@4,x@5,@6,y@7,B@8,a@9,A@10,b@11,",
+            ),
+            (
+                "text",
+                "ascending",
+                "@1,1@2,1@3,2@4,3@5,A@6,B@7,a@8,b@9,x@10,y@11,",
+            ),
+            (
+                "text",
+                "descending",
+                "y@1,x@2,b@3,a@4,B@5,A@6,3@7,2@8,1@9,1@10,@11,",
+            ),
+        ];
+        for (data_type, order, want) in cases {
+            let xsl = format!(
+                "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+                 <xsl:output method=\"text\"/><xsl:template match=\"/\">\
+                 <xsl:for-each select=\"//i\"><xsl:sort select=\".\" data-type=\"{data_type}\" order=\"{order}\"/>\
+                 <xsl:value-of select=\"concat(., '@', position(), ',')\"/></xsl:for-each>|\
+                 <xsl:for-each select=\"//i\"><xsl:sort select=\"position() mod 3\" data-type=\"number\"/>\
+                 <xsl:sort select=\".\"/><xsl:value-of select=\".\"/>,</xsl:for-each>\
+                 </xsl:template></xsl:stylesheet>"
+            );
+            let got = unsafe { transform_text(xsl.as_bytes(), src) };
+            assert_eq!(
+                got,
+                format!("{want}|1,a,y,,1,3,A,2,B,b,x,"),
+                "{data_type} {order}"
+            );
         }
     }
 

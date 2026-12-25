@@ -17,16 +17,19 @@
 //!
 //! # UPSTREAM-PARITY
 //!
-//! Upstream libxslt (sort.c) sorts node-sets using a qsort-like comparison
-//! driven by `xsltSortNodeSet`. Each `_xsltSort` holds one sort key with
-//! select, lang, data-type, order, and case-order attributes. Multiple
-//! sort keys are chained via `next`, with the first being the primary key.
+//! Upstream libxslt (xsltutils.c `xsltDefaultSortFunction`) computes each
+//! key once per node (`xsltComputeSortResultInternal`) and Shell-sorts the
+//! node-set. Each `_xsltSort` holds one sort key with select, lang,
+//! data-type, order, and case-order attributes. Multiple sort keys are
+//! chained via `next`, with the first being the primary key.
 //!
 //! Comparison semantics:
-//! - `data-type="number"`: numeric comparison (NaN sorts as NaN after all)
-//! - `data-type="text"`: byte-wise string comparison (upstream uses
-//!   `xmlStrcmp`, extended by locale-aware comparison when available)
+//! - `data-type="number"`: numeric comparison, NaN before every number
+//!   ("We make NaN smaller than number in accordance with XSLT spec")
+//! - `data-type="text"`: byte-wise `xmlStrcmp` (upstream adds a locale
+//!   sort key only for `lang`)
 //! - `order="descending"` inverts the comparison result
+//! - nodes whose keys all tie keep their original order
 //!
 //! # Upstream contract
 //!
@@ -41,12 +44,10 @@
 //! Each `xsl:sort` child compiles into an `_xsltSort` holding select,
 //! lang, data-type, order and case-order attributes; multiple sort keys
 //! chain via `next` (first = primary). At execution time
-//! `xsltSortNodeSet` computes a sort key per node per level and sorts the
-//! node-set in place (insertion sort for small sets, quicksort over
-//! indices for larger — an adaptive replacement for the upstream qsort
-//! with identical comparison semantics): numeric vs text, descending
-//! inversion, NaN-last for numeric, per-key chaining via
-//! `xsltCompareNodes`.
+//! `xsltSortNodeSet` computes a sort key per node per level (each level
+//! once, the later ones only when a tie reaches them) and sorts the
+//! node-set in place with a stable sort whose last key is the original
+//! position, which gives upstream's Shell-sort result exactly.
 //!
 //! # Ownership & safety invariants
 //!
@@ -71,10 +72,8 @@
 //! - The default `isText = 1` (text sort) matches upstream; `data-type`
 //!   is consulted only to flip to numeric — the attribute string is still
 //!   stored.
-//! - All-equal keys fall back to document order via `xmlXPathCmpNodes`,
-//!   a candidate determinism guarantee upstream does not state (the
-//!   comparator is strict, so the qsort result is deterministic either
-//!   way).
+//! - All-equal keys fall back to the ORIGINAL POSITION in the node-set
+//!   (upstream `tst = results[j]->index > results[j + incr]->index`).
 //!
 //! # Proving courts
 //!
@@ -87,13 +86,15 @@
 //!   order — the observable divergence the corpus detects.
 //! - Sorting strings with a collation-aware comparator instead of
 //!   byte-wise `xmlStrcmp` changes ordering for non-ASCII input.
-//! - Sorting numbers with NaN-first ordering (the naive comparator)
-//!   inverts the upstream NaN-last result.
+//! - Sorting NaN after the numbers inverts upstream's NaN-first order.
+//! - Re-evaluating the keys per comparison (as this module once did) costs
+//!   O(n log n) XPath evaluations and gets `position()`/`last()` wrong in
+//!   the key: upstream evaluates each key with the node's 1-based index in
+//!   the unsorted set as the proximity position.
 
 use crate::libxml2::abi::allocator::xmlFreeImpl;
 use crate::libxml2::abi::exports_xml2::{
-    xmlStrcmp, xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathCmpNodes,
-    xmlXPathEvalExpression, xmlXPathFreeObject,
+    xmlXPathCastStringToNumber, xmlXPathCastToString, xmlXPathEvalExpression, xmlXPathFreeObject,
 };
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::XML_ATTRIBUTE_NODE;
@@ -302,126 +303,130 @@ pub(crate) unsafe fn xsltEvalSortKey(
     result
 }
 
-/// Compare two nodes according to a single sort key.
-///
-/// Returns:
-/// - negative if `a` sorts before `b`
-/// - positive if `a` sorts after `b`
-/// - zero if equal
+/// One node's sort key, upstream `results[i]`: the string value of the
+/// `select` expression, or that string converted to a number for
+/// `data-type="number"`.
+enum SortKey {
+    Text(Vec<u8>),
+    Number(f64),
+}
+
+/// Upstream `xsltComputeSortResultInternal` (xsltutils.c): evaluate `sort`'s
+/// key ONCE per node of `tab`, with the node as the context node,
+/// `position()` its 1-based index and `last()` the size of the set.
 ///
 /// # SAFETY
 ///
-/// - `a`, `b` must be valid nodes.
-/// - `sort` must be a valid `_xsltSort`.
-/// - `ctxt` must be a valid `_xsltTransformContext` (may be null when
-///   comparing with pre-computed keys).
-pub unsafe fn xsltCompareSingle(
+/// - `ctxt` must be a valid `_xsltTransformContext`; `tab` must hold `len`
+///   valid nodes; `sort` must be a valid `_xsltSort`.
+unsafe fn compute_sort_keys(
     ctxt: *mut _xsltTransformContext,
-    a: *mut _xmlNode,
-    b: *mut _xmlNode,
+    tab: *mut *mut _xmlNode,
+    len: usize,
     sort: *mut _xsltSort,
-) -> c_int {
-    if a.is_null() || b.is_null() || sort.is_null() {
-        return 0;
-    }
-    let mut result: c_int = 0;
-    let a_key = xsltEvalSortKey(ctxt, a, sort);
-    let b_key = xsltEvalSortKey(ctxt, b, sort);
-
-    let a_str: *const xmlChar = if a_key.is_null() { ptr::null() } else { a_key };
-    let b_str: *const xmlChar = if b_key.is_null() { ptr::null() } else { b_key };
-
-    if (*sort).isText != 0 {
-        // Text comparison.
-        result = match (a_str.is_null(), b_str.is_null()) {
-            (true, true) => 0,
-            (true, false) => -1,
-            (false, true) => 1,
-            (false, false) => {
-                // Respect case-order: upper-first means uppercase letters
-                // sort before lowercase.
-
-                xmlStrcmp(a_str, b_str)
-            }
-        };
+) -> Vec<SortKey> {
+    let xpath_ctxt = (*ctxt).xpathCtxt;
+    let internal = if xpath_ctxt.is_null() {
+        ptr::null_mut()
     } else {
-        // Number comparison.
-        let a_num = if a_str.is_null() {
-            f64::NAN
-        } else {
-            xmlXPathCastStringToNumber(a_str)
-        };
-        let b_num = if b_str.is_null() {
-            f64::NAN
-        } else {
-            xmlXPathCastStringToNumber(b_str)
-        };
-        if a_num.is_nan() && b_num.is_nan() {
-            result = 0;
-        } else if a_num.is_nan() {
-            result = 1; // NaN sorts after everything
-        } else if b_num.is_nan() || a_num < b_num {
-            result = -1;
-        } else if a_num > b_num {
-            result = 1;
-        } else {
-            result = 0;
+        (*xpath_ctxt).extra as *mut crate::libxml2::xml::xpath::context::XPathContext
+    };
+    let old_node = (*ctxt).node;
+    let old = if xpath_ctxt.is_null() {
+        (0, 0)
+    } else {
+        ((*xpath_ctxt).proximityPosition, (*xpath_ctxt).contextSize)
+    };
+    let old_internal = if internal.is_null() {
+        (0, 0)
+    } else {
+        ((*internal).context_position, (*internal).context_size)
+    };
+    let size = c_int::try_from(len).unwrap_or(c_int::MAX);
+    let mut keys = Vec::with_capacity(len);
+    for i in 0..len {
+        let node = *tab.add(i);
+        let pos = c_int::try_from(i + 1).unwrap_or(c_int::MAX);
+        (*ctxt).node = node;
+        if !xpath_ctxt.is_null() {
+            (*xpath_ctxt).proximityPosition = pos;
+            (*xpath_ctxt).contextSize = size;
         }
-    }
-
-    // Descending order inverts the result.
-    let order = (*sort).order;
-    if !order.is_null() {
-        let o = crate::libxml2::abi::versioning::c_str_to_bytes(order as *const c_char);
-        if o == Some(b"descending") {
-            result = -result;
+        if !internal.is_null() {
+            (*internal).context_position = pos;
+            (*internal).context_size = size;
         }
+        let value = xsltEvalSortKey(ctxt, node, sort);
+        let bytes = if value.is_null() {
+            Vec::new()
+        } else {
+            let b = core::ffi::CStr::from_ptr(value as *const c_char)
+                .to_bytes()
+                .to_vec();
+            libc::free(value as *mut libc::c_void);
+            b
+        };
+        keys.push(if (*sort).isText != 0 {
+            SortKey::Text(bytes)
+        } else {
+            let mut z = bytes;
+            z.push(0);
+            SortKey::Number(xmlXPathCastStringToNumber(z.as_ptr()))
+        });
     }
-
-    if !a_key.is_null() {
-        libc::free(a_key as *mut libc::c_void);
+    (*ctxt).node = old_node;
+    if !xpath_ctxt.is_null() {
+        (*xpath_ctxt).proximityPosition = old.0;
+        (*xpath_ctxt).contextSize = old.1;
     }
-    if !b_key.is_null() {
-        libc::free(b_key as *mut libc::c_void);
+    if !internal.is_null() {
+        (*internal).context_position = old_internal.0;
+        (*internal).context_size = old_internal.1;
     }
-    result
+    keys
 }
 
-/// Compare two nodes according to a chain of sort specifications.
-///
-/// # SAFETY
-///
-/// - `a`, `b` must be valid nodes.
-/// - `sorts` must be a valid linked list of `_xsltSort`.
-pub unsafe fn xsltCompareNodes(
-    ctxt: *mut _xsltTransformContext,
-    a: *mut _xmlNode,
-    b: *mut _xmlNode,
-    sorts: *mut _xsltSort,
-) -> c_int {
-    if a.is_null() || b.is_null() || sorts.is_null() {
-        return 0;
-    }
-    let mut cur = sorts;
-    while !cur.is_null() {
-        let cmp = xsltCompareSingle(ctxt, a, b, cur);
-        if cmp != 0 {
-            return cmp;
+/// One level of upstream's comparison (`tst`): numbers with NaN before every
+/// number, text by `xmlStrcmp`, then reversed for `order="descending"`.
+fn compare_sort_keys(a: &SortKey, b: &SortKey, descending: bool) -> core::cmp::Ordering {
+    use core::cmp::Ordering;
+    let o = match (a, b) {
+        (SortKey::Number(x), SortKey::Number(y)) => {
+            if x.is_nan() {
+                if y.is_nan() {
+                    Ordering::Equal
+                } else {
+                    Ordering::Less
+                }
+            } else if y.is_nan() || x > y {
+                Ordering::Greater
+            } else if x == y {
+                Ordering::Equal
+            } else {
+                Ordering::Less
+            }
         }
-        cur = (*cur).next;
+        (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
+        _ => Ordering::Equal,
+    };
+    if descending {
+        o.reverse()
+    } else {
+        o
     }
-    // All keys equal: fall back to document order to keep the sort stable.
-    // (Upstream does not guarantee this, but it preserves determinism.)
-    if a == b {
-        return 0;
-    }
-    xmlXPathCmpNodes(a, b)
 }
 
-/// Sort a node-set according to the sort specifications.
+/// Sort a node-set according to the sort specifications (upstream
+/// `xsltDefaultSortFunction`).
 ///
 /// `nodes` is the node-set to sort (modified in place).
 /// `sorts` is a linked list of sort specifications (first = primary key).
+///
+/// Each key is computed once per node, the first one up front and every
+/// later one only once a tie reaches it, as upstream's `resultsTab` is. Nodes
+/// whose keys all tie keep their original order: upstream's Shell sort ends
+/// with `tst = results[j]->index > results[j + incr]->index`, which makes the
+/// order total, so any correct sort gives upstream's result.
 ///
 /// # SAFETY
 ///
@@ -436,80 +441,46 @@ pub unsafe fn xsltSortNodeSet(
     if ctxt.is_null() || nodes.is_null() || sorts.is_null() {
         return;
     }
-    let nr = (*nodes).nodeNr;
-    if nr <= 1 {
+    let Ok(len) = usize::try_from((*nodes).nodeNr) else {
         return;
-    }
+    };
     let tab = (*nodes).nodeTab;
-    if tab.is_null() {
+    if len <= 1 || tab.is_null() {
         return;
     }
-
-    // Sort the node table with a simple insertion sort for small sets
-    // and a quicksort for larger ones. Upstream uses qsort; we use an
-    // adaptive approach with identical comparison semantics.
-    if nr < 32 {
-        // Insertion sort (stable).
-        let mut i = 1usize;
-        while i < nr as usize {
-            let key = *tab.add(i);
-            let mut j = i as isize - 1;
-            while j >= 0 {
-                let cur = *tab.offset(j);
-                if xsltCompareNodes(ctxt, cur, key, sorts) <= 0 {
-                    break;
-                }
-                *tab.offset(j + 1) = cur;
-                j -= 1;
+    let mut levels = Vec::new();
+    let mut cur = sorts;
+    while !cur.is_null() {
+        let order = (*cur).order;
+        let descending = !order.is_null()
+            && crate::libxml2::abi::versioning::c_str_to_bytes(order as *const c_char)
+                == Some(b"descending".as_slice());
+        levels.push((cur, descending));
+        cur = (*cur).next;
+    }
+    let keys: core::cell::RefCell<Vec<Option<Vec<SortKey>>>> =
+        core::cell::RefCell::new((0..levels.len()).map(|_| None).collect());
+    keys.borrow_mut()[0] = Some(compute_sort_keys(ctxt, tab, len, levels[0].0));
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| {
+        for (depth, &(sort, descending)) in levels.iter().enumerate() {
+            if keys.borrow()[depth].is_none() {
+                let computed = compute_sort_keys(ctxt, tab, len, sort);
+                keys.borrow_mut()[depth] = Some(computed);
             }
-            *tab.offset(j + 1) = key;
-            i += 1;
+            let table = keys.borrow();
+            if let Some(level) = &table[depth] {
+                let o = compare_sort_keys(&level[a], &level[b], descending);
+                if o != core::cmp::Ordering::Equal {
+                    return o;
+                }
+            }
         }
-    } else {
-        // Quicksort (unstable, matching upstream qsort behavior).
-        let mut indices: Vec<usize> = (0..nr as usize).collect();
-        quicksort_indices(ctxt, tab, &mut indices, sorts);
-        for (new_pos, old_idx) in indices.iter().enumerate() {
-            let old_ptr = *tab.add(*old_idx);
-            *tab.add(new_pos) = old_ptr;
-        }
-    }
-}
-
-/// Quicksort helper over indices using the comparison function.
-unsafe fn quicksort_indices(
-    ctxt: *mut _xsltTransformContext,
-    tab: *mut *mut _xmlNode,
-    indices: &mut [usize],
-    sorts: *mut _xsltSort,
-) {
-    if indices.len() <= 1 {
-        return;
-    }
-    let pivot = indices[indices.len() / 2];
-    let mut less: Vec<usize> = Vec::new();
-    let mut greater: Vec<usize> = Vec::new();
-    for (i, idx) in indices.iter().enumerate() {
-        if *idx == pivot {
-            continue;
-        }
-        let cmp = xsltCompareNodes(ctxt, *tab.add(*idx), *tab.add(pivot), sorts);
-        if cmp <= 0 {
-            less.push(*idx);
-        } else {
-            greater.push(*idx);
-        }
-        let _ = i;
-    }
-    let pivot_pos = less.len();
-    quicksort_indices(ctxt, tab, &mut less, sorts);
-    quicksort_indices(ctxt, tab, &mut greater, sorts);
-    for (i, v) in less.into_iter().enumerate() {
-        indices[i] = v;
-    }
-    indices[pivot_pos] = pivot;
-    for (i, v) in greater.into_iter().enumerate() {
-        indices[pivot_pos + 1 + i] = v;
+        a.cmp(&b)
+    });
+    let original: Vec<*mut _xmlNode> = (0..len).map(|i| *tab.add(i)).collect();
+    for (pos, &i) in order.iter().enumerate() {
+        *tab.add(pos) = original[i];
     }
 }
 
