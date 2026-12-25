@@ -32,7 +32,7 @@
 //! Lower layers are usable directly: [`encoding`] (registry and lookup),
 //! [`convert`] (decode/encode with substitution), [`unicode`] (properties,
 //! case mapping, display width), [`detect`] (encoding detection), [`onig`]
-//! (the system Oniguruma behind `mb_ereg*`).
+//! (Oniguruma behind `mb_ereg*`, on the vendored Rust port `ferroni`).
 //!
 //! Ref: `ext/mbstring/` (`mbstring.c`, `php_unicode.c`, `libmbfl/`).
 

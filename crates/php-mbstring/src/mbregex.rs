@@ -6,9 +6,9 @@
 //! This module holds the `MBREX(...)` state: the regex encoding
 //! (`mb_regex_encoding`, an index into [`ENC_NAME_MAP`]) and the default
 //! options and syntax (`mb_regex_set_options`). Patterns are compiled and
-//! matched by the system Oniguruma through [`crate::onig`], exactly as PHP
-//! does; the `mb_ereg*` functions themselves live in the VM binding
-//! (`php-ext-mbstring`).
+//! matched by Oniguruma through [`crate::onig`] (ferroni, a Rust port, made
+//! to behave as C PHP's 6.9.9); the `mb_ereg*` functions themselves live in
+//! the VM binding (`php-ext-mbstring`).
 
 use crate::encoding::{self, Encoding};
 
