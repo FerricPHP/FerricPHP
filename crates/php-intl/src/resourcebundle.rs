@@ -219,6 +219,6 @@ mod tests {
         );
         let e = ResourceBundle::new(Some("en_US"), Some("/nonexistent/bundle"), true).unwrap_err();
         assert_eq!(e.intl_message(), Some("Cannot load libICU resource bundle"));
-        assert!(!get_locales("").unwrap().is_empty());
+        assert_ne!(get_locales("").unwrap(), Vec::<String>::new());
     }
 }

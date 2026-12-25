@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(c.convert(b"\xe9", true).unwrap(), "é".as_bytes());
         let (v, _) = transcode("aé".as_bytes(), "ascii", "utf-8", None, Some(b"?")).unwrap();
         assert_eq!(v, b"a?");
-        assert!(!get_aliases("utf-8").unwrap().is_empty());
+        assert_ne!(get_aliases("utf-8").unwrap(), Vec::<String>::new());
         assert!(get_available().len() > 100);
     }
 

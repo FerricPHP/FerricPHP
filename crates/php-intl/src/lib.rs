@@ -22,6 +22,7 @@ pub mod dateformat;
 pub mod datepatterngenerator;
 pub mod grapheme;
 pub mod idn;
+pub mod idna;
 pub mod intlchar;
 pub mod listformatter;
 pub mod locale;
@@ -38,5 +39,6 @@ pub mod spoofchecker;
 pub mod sys;
 pub mod timezone;
 pub mod transliterator;
+pub mod uprops;
 
 pub use error::{Error, ErrorState, IntlError, IntlSettings, Notice, Result, Scope, UErrorCode};

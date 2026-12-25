@@ -701,12 +701,12 @@ mod tests {
         assert!(p.parts().iter().any(|x| x.ty == PartType::ReplaceNumber));
         assert!((p.plural_offset(3) - 1.0).abs() < f64::EPSILON);
         let c = parse("{0,choice,0#none|1#one|1<many}");
-        assert!(
+        assert_eq!(
             c.parts()
                 .iter()
                 .filter(|x| x.ty == PartType::ArgSelector)
-                .count()
-                == 3
+                .count(),
+            3
         );
     }
 }

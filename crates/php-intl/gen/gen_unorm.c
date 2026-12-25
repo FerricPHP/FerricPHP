@@ -1,8 +1,8 @@
 /* buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
  * Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. */
 /* Dumps ICU's normalization data (combining classes, raw
- * decompositions, composition pairs) for NFC, NFKC and NFKC_Casefold as
- * a Rust source file. Hangul syllables are left out: their mappings are
+ * decompositions, composition pairs) for NFC, NFKC, NFKC_Casefold and
+ * UTS #46 (uts46.nrm, the IDNA mapping) as a Rust source file. Hangul syllables are left out: their mappings are
  * algorithmic. Build: cc gen_unorm.c $(pkg-config --cflags --libs icu-uc)
  * Run: ./a.out > ../src/norm/data.rs */
 #include <stdio.h>
@@ -38,12 +38,16 @@ static int pool_add(const UChar32 *cps, int n) {
     return at;
 }
 
-static void dump_map(const char *name, const UNormalizer2 *n2, int full) {
+/* With `fffd` set, code points mapped to U+FFFD alone are left out of
+ * the table and printed as ranges in a table of that name. */
+static void dump_map(const char *name, const UNormalizer2 *n2, int full, const char *fffd) {
     UChar buf[64];
     UChar32 cps[64];
     int col = 0;
+    static UChar32 ranges[200000][2];
+    int nr = 0;
     printf("/// `%s`: code point, offset into `POOL`, length.\n", name);
-    printf("pub(super) static %s: &[(u32, u16, u8)] = &[", name);
+    printf("pub(super) static %s: &[(u32, u32, u8)] = &[", name);
     for (UChar32 c = 0; c < MAXCP; c++) {
         if (is_hangul_syllable(c)) continue;
         UErrorCode st = U_ZERO_ERROR;
@@ -53,10 +57,20 @@ static void dump_map(const char *name, const UNormalizer2 *n2, int full) {
         if (len < 0) continue;
         int k = to_cps(buf, len, cps);
         if (k == 1 && cps[0] == c) continue;
+        if (fffd && k == 1 && cps[0] == 0xFFFD) {
+            if (nr > 0 && ranges[nr - 1][1] == c - 1) ranges[nr - 1][1] = c;
+            else { ranges[nr][0] = ranges[nr][1] = c; nr++; }
+            continue;
+        }
         int at = pool_add(cps, k);
-        if (at > 65535 || k > 255) { fprintf(stderr, "pool overflow\n"); exit(1); }
+        if (k > 255) { fprintf(stderr, "pool overflow\n"); exit(1); }
         printf("%s(0x%X, %d, %d),", col++ % 6 ? " " : "\n    ", c, at, k);
     }
+    printf("\n];\n\n");
+    if (!fffd) return;
+    printf("/// `%s`: the code points `%s` maps to U+FFFD alone, as inclusive ranges.\n", fffd, name);
+    printf("pub(super) static %s: &[(u32, u32)] = &[", fffd);
+    for (int i = 0; i < nr; i++) printf("%s(0x%X, 0x%X),", i % 6 ? " " : "\n    ", ranges[i][0], ranges[i][1]);
     printf("\n];\n\n");
 }
 
@@ -70,7 +84,7 @@ static void dump_compositions(const char *name, const UNormalizer2 *n2,
     printf("pub(super) static %s: &[(u32, u32, u32)] = &[", name);
     /* Collect, then sort and dedupe. */
     typedef struct { UChar32 a, b, c; } Comp;
-    Comp *list = malloc(sizeof(Comp) * 100000);
+    Comp *list = malloc(sizeof(Comp) * 400000);
     int nl = 0, col = 0;
     for (int s = 0; s < nsources; s++) {
         for (UChar32 c = 0; c < MAXCP; c++) {
@@ -111,14 +125,22 @@ int main(void) {
     const UNormalizer2 *nfc = unorm2_getNFCInstance(&st);
     const UNormalizer2 *nfkc = unorm2_getNFKCInstance(&st);
     const UNormalizer2 *cf = unorm2_getNFKCCasefoldInstance(&st);
+    const UNormalizer2 *uts46 = unorm2_getInstance(NULL, "uts46", UNORM2_COMPOSE, &st);
     if (U_FAILURE(st)) return 1;
-    pool = malloc(sizeof(UChar32) * 200000);
+    /* The Rust side takes UTS #46's combining classes from CCC. */
+    for (UChar32 c = 0; c < MAXCP; c++) {
+        if (unorm2_getCombiningClass(uts46, c) != u_getCombiningClass(c)) {
+            fprintf(stderr, "uts46 combining class differs at %X\n", c);
+            return 1;
+        }
+    }
+    pool = malloc(sizeof(UChar32) * 1000000);
     UVersionInfo uv;
     u_getUnicodeVersion(uv);
     printf("// Generated from ICU %s's normalization data (Unicode %d.%d) by\n", U_ICU_VERSION, uv[0], uv[1]);
     printf("// crates/php-intl/gen/gen_unorm.c; do not edit.\n");
-    printf("//   Copyright © 1991-2022 Unicode, Inc.\n");
-    printf("// SPDX-License-Identifier: MIT\n");
+    printf("//   Copyright © 2016-2023 Unicode, Inc.\n");
+    printf("// SPDX-License-Identifier: Unicode-3.0\n");
     printf("//! Unicode normalization data for [`super`].\n\n");
     printf("/// `u_getCombiningClass`: start, end (inclusive), class; sorted.\n");
     printf("pub(super) static CCC: &[(u32, u32, u8)] = &[\n");
@@ -129,13 +151,15 @@ int main(void) {
         if (cc != 0 && start < 0) { start = c; cur = cc; }
     }
     printf("];\n\n");
-    dump_map("NFC_RAW", nfc, 0);
-    dump_map("NFKC_RAW", nfkc, 0);
-    dump_map("CF_RAW", cf, 0);
-    const UNormalizer2 *all[3] = {nfc, nfkc, cf};
-    dump_compositions("NFC_COMP", nfc, all, 3);
-    dump_compositions("NFKC_COMP", nfkc, all, 3);
-    dump_compositions("CF_COMP", cf, all, 3);
+    dump_map("NFC_RAW", nfc, 0, NULL);
+    dump_map("NFKC_RAW", nfkc, 0, NULL);
+    dump_map("CF_RAW", cf, 0, NULL);
+    dump_map("UTS46_RAW", uts46, 0, "UTS46_FFFD");
+    const UNormalizer2 *all[4] = {nfc, nfkc, cf, uts46};
+    dump_compositions("NFC_COMP", nfc, all, 4);
+    dump_compositions("NFKC_COMP", nfkc, all, 4);
+    dump_compositions("CF_COMP", cf, all, 4);
+    dump_compositions("UTS46_COMP", uts46, all, 4);
     printf("/// The decompositions, as code points.\n");
     printf("pub(super) static POOL: &[u32] = &[");
     for (int i = 0; i < pool_len; i++) printf("%s0x%X,", i % 12 ? " " : "\n    ", pool[i]);

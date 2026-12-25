@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(region(b"Europe/Lisbon").unwrap(), "PT");
         assert!(region(b"foo").is_err());
         let e = equivalent_id(b"Europe/Lisbon", 0).unwrap();
-        assert!(!e.is_empty());
+        assert_ne!(e, "");
     }
 
     #[test]

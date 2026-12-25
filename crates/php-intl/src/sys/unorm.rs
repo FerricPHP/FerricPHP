@@ -25,6 +25,8 @@ pub enum Form {
     Nfkd,
     /// `NFKC_Casefold`
     NfkcCf,
+    /// UTS #46 (`uts46.nrm`, composing), the IDNA mapping
+    Uts46,
 }
 
 impl Normalizer {
@@ -39,6 +41,10 @@ impl Normalizer {
                 Form::Nfkc => ffi::unorm2_getNFKCInstance(&mut st),
                 Form::Nfkd => ffi::unorm2_getNFKDInstance(&mut st),
                 Form::NfkcCf => ffi::unorm2_getNFKCCasefoldInstance(&mut st),
+                // 0 = UNORM2_COMPOSE.
+                Form::Uts46 => {
+                    ffi::unorm2_getInstance(std::ptr::null(), c"uts46".as_ptr(), 0, &mut st)
+                }
             }
         };
         st.check()?;
@@ -148,4 +154,20 @@ impl Drop for Idna {
         // SAFETY: owned handle, closed once.
         unsafe { ffi::uidna_close(self.0) }
     }
+}
+
+/// `u_strToPunycode(s, …, caseFlags=NULL)`.
+pub fn to_punycode(s: &[u16]) -> Result<Vec<u16>, UErrorCode> {
+    // SAFETY: s is a live slice; fill_u16 sizes the buffer.
+    ffi::fill_u16(|b, c, st| unsafe {
+        ffi::u_strToPunycode(s.as_ptr(), len32(s), b, c, std::ptr::null(), st)
+    })
+}
+
+/// `u_strFromPunycode(s, …, caseFlags=NULL)`.
+pub fn from_punycode(s: &[u16]) -> Result<Vec<u16>, UErrorCode> {
+    // SAFETY: s is a live slice; fill_u16 sizes the buffer.
+    ffi::fill_u16(|b, c, st| unsafe {
+        ffi::u_strFromPunycode(s.as_ptr(), len32(s), b, c, std::ptr::null_mut(), st)
+    })
 }

@@ -471,6 +471,8 @@ icu! {
     fn unorm_compare(s1: *const UChar, length1: i32, s2: *const UChar, length2: i32, options: u32, pErrorCode: *mut UErrorCode) -> i32;
     fn uidna_openUTS46(options: u32, pErrorCode: *mut UErrorCode) -> *mut UIDNA;
     fn uidna_close(idna: *mut UIDNA);
+    fn u_strToPunycode(src: *const UChar, srcLength: i32, dest: *mut UChar, destCapacity: i32, caseFlags: *const UBool, pErrorCode: *mut UErrorCode) -> i32;
+    fn u_strFromPunycode(src: *const UChar, srcLength: i32, dest: *mut UChar, destCapacity: i32, caseFlags: *mut UBool, pErrorCode: *mut UErrorCode) -> i32;
     fn uidna_labelToASCII(idna: *const UIDNA, label: *const UChar, length: i32, dest: *mut UChar, capacity: i32, pInfo: *mut UIDNAInfo, pErrorCode: *mut UErrorCode) -> i32;
     fn uidna_labelToUnicode(idna: *const UIDNA, label: *const UChar, length: i32, dest: *mut UChar, capacity: i32, pInfo: *mut UIDNAInfo, pErrorCode: *mut UErrorCode) -> i32;
     fn uidna_nameToASCII(idna: *const UIDNA, name: *const UChar, length: i32, dest: *mut UChar, capacity: i32, pInfo: *mut UIDNAInfo, pErrorCode: *mut UErrorCode) -> i32;

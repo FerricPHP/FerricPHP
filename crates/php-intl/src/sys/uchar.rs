@@ -75,6 +75,18 @@ bool_fns! {
     isJavaIDPart => u_isJavaIDPart;
 }
 
+/// `uscript_getScript(c)` (`USCRIPT_INVALID_CODE` on failure).
+pub fn script(c: i32) -> i32 {
+    let mut st = UErrorCode::ZERO;
+    // SAFETY: accepts any code point value.
+    let s = unsafe { ffi::uscript_getScript(c, &mut st) };
+    if st.is_failure() {
+        -1
+    } else {
+        s
+    }
+}
+
 /// The integer-valued per-character functions by PHP method name.
 pub fn int_property(name: &str, c: i32) -> Option<i64> {
     // SAFETY: all accept any code point value.

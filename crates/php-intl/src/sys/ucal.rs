@@ -430,25 +430,25 @@ pub fn id_for_windows_id_ascii(
     let len = unsafe {
         ffi::ucal_getTimeZoneIDForWindowsID(
             u_win.as_ptr(),
-            win.len() as i32,
+            i32::try_from(win.len()).unwrap_or(128),
             reg_ptr,
             u_out.as_mut_ptr(),
             128,
             &mut status,
         )
     };
-    if status.is_failure() || len < 0 || len > 128 {
+    if status.is_failure() || !(0..=128).contains(&len) {
         return WinIdAscii::Fallback;
     }
     if len == 0 {
         return WinIdAscii::Unknown;
     }
-    let n = len as usize;
+    let n = usize::try_from(len).unwrap_or(0);
     for (&u, dst) in u_out[..n].iter().zip(out.iter_mut()) {
         if u >= 0x80 {
             return WinIdAscii::Fallback;
         }
-        *dst = u as u8;
+        *dst = u8::try_from(u).unwrap_or(b'?');
     }
     WinIdAscii::Found(n)
 }
