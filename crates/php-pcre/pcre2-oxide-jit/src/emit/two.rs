@@ -95,6 +95,17 @@ pub(crate) fn second(
     if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
         return None;
     }
+    // php-pcre: the assertions and `OP_FAIL` have the code of the first
+    // scheme.
+    let asserts = |inst: &Inst| {
+        matches!(
+            inst,
+            Inst::Assert { .. } | Inst::AssertKet { .. } | Inst::Reverse(_) | Inst::Fail
+        )
+    };
+    if insts.iter().any(asserts) {
+        return None;
+    }
     let mut kets = vec![usize::MAX; insts.len()];
     for (k, inst) in insts.iter().enumerate() {
         if let Inst::Ket { bra, .. } = *inst {

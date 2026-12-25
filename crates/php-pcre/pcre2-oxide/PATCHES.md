@@ -141,6 +141,17 @@ same results, in less code:
   engine of the frames, except `^` with `PCRE2_ALT_CIRCUMFLEX`, which PHP
   never sets. The test `other_opcodes_and_options_leave_no_program`
   expects a program for them.
+- The program also takes the assertions (`OP_ASSERT`, `OP_ASSERT_NOT`,
+  `OP_ASSERTBACK`, `OP_ASSERTBACK_NOT`) with no capture inside them, the
+  fixed moves back at the start of the branches of a lookbehind
+  (`OP_REVERSE`) and `OP_FAIL`, as `Inst::Assert`, `Inst::AssertKet`,
+  `Inst::Reverse` and `Inst::Fail`; the original leaves them to the engine
+  of the frames. A lookbehind whose branch has a length that varies
+  (`OP_VREVERSE`) and the non-atomic assertions stay there. WordPress's
+  `wp_normalize_path()` replaces `|(?<=.)/+|`. In
+  `other_opcodes_and_options_leave_no_program`, assertions that keep no
+  program take the place of `(?=a)`, and
+  `assertions_decode_with_their_branches_and_moves_back` is new.
 
 ## Tests
 

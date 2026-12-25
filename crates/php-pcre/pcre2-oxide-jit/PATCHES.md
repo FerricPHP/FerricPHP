@@ -37,6 +37,23 @@ Changes:
   original leaves such a pattern to the interpreter. WordPress's
   `get_file_data()` searches file headers with two of them, 7% of its
   pcre time. The anchor test has ten patterns of multiline more.
+- `src/emit/group.rs` makes the code of the assertions that the program
+  of pcre2-oxide has (`assert()`, `assert_ket()` and `reverse()`), and
+  `src/emit/mod.rs` that of `OP_FAIL`, which the original leaves to the
+  interpreter. The frames are counted as the original C counts them: each
+  branch of an assertion makes a point of a group, which keeps the depth
+  before it. A positive assertion that matches goes on in the frame of its
+  end, at its depth, and the points inside it give way to one that only
+  fails back to the depth before the assertion (`Resume::Cut`), as
+  `Fback_frame` in pcre2_match.c passes over those frames. A negative one
+  that matches fails at its start. The second scheme leaves these
+  patterns to the first (`second()` in `src/emit/two.rs`). Three tests
+  compare them with the interpreter, under each limit
+  (`assertions_match_as_in_the_interpreter`,
+  `the_limits_stop_assertions_where_they_stop_the_interpreter`,
+  `random_assertions_match_as_in_the_interpreter`), and
+  `a_pattern_without_a_program_stays_on_the_interpreter` in `src/lib.rs`
+  takes `(?=(a))b`, with a capture inside, in place of `(?=a)b`.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

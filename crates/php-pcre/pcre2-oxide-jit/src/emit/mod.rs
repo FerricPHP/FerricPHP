@@ -71,6 +71,16 @@ enum Resume {
     RepMax(u32),
     /// One character less of the greedy repeat of a class.
     RepClass(u32),
+    // php-pcre: the points of assertions, which the original leaves to
+    // the interpreter.
+    /// The branch at an `Alt` of a positive assertion.
+    AssertNext(u32),
+    /// The branch at an `Alt` of a negative assertion.
+    AssertNotNext(u32),
+    /// The frame before a positive assertion that matched, which fails
+    /// as the frames inside the assertion are gone. The depth goes back to
+    /// that of the frame, in the second word.
+    Cut,
 }
 
 /// Where a word of the state of a try lives.
@@ -486,6 +496,18 @@ impl Emitter<'_, '_> {
             | Inst::BraZero { .. }
             | Inst::BraMinZero { .. }
             | Inst::SkipZero { .. }) => self.group_inst(i, inst)?,
+            // php-pcre: assertions, `OP_REVERSE` and `OP_FAIL`.
+            Inst::Assert { next, ket, not } => self.assert(i, next, ket, not)?,
+            Inst::AssertKet { not } => self.assert_ket(i, not)?,
+            Inst::Reverse(count) => {
+                let next = self.next(i)?;
+                self.reverse(count, next);
+            }
+            // `RRETURN(MATCH_NOMATCH)`.
+            Inst::Fail => {
+                let eptr = self.get(self.v.eptr);
+                self.b.ins().jump(self.fail, &[BlockArg::Value(eptr)]);
+            }
         }
         Some(())
     }
@@ -756,8 +778,17 @@ impl Emitter<'_, '_> {
             Resume::Fail => {
                 self.b.ins().jump(self.back, &[]);
             }
-            Resume::OuterNext(_) | Resume::BraNext(_) | Resume::GroupNext(_) | Resume::Goto(_) => {
-                self.group_resumption(at)?
+            Resume::OuterNext(_)
+            | Resume::BraNext(_)
+            | Resume::GroupNext(_)
+            | Resume::Goto(_)
+            | Resume::AssertNext(_)
+            | Resume::AssertNotNext(_) => self.group_resumption(at)?,
+            // php-pcre: the frame before a positive assertion.
+            Resume::Cut => {
+                let depth = self.get(self.v.rec_aux);
+                self.set(self.v.depth, depth);
+                self.b.ins().jump(self.back, &[]);
             }
             Resume::RepMin(_) | Resume::RepMax(_) | Resume::RepClass(_) => {
                 self.rep_resumption(at)?;

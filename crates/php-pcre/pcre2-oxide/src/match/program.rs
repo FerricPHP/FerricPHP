@@ -163,6 +163,29 @@ pub enum Inst {
         /// The instruction after the group.
         after: u32,
     },
+    // php-pcre: the assertions without captures inside, `OP_REVERSE` and
+    // `OP_FAIL`, which the original leaves to the engine of the frames.
+    /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NOT` and
+    /// `OP_ASSERTBACK_NOT`, which make a frame of a group for each branch.
+    /// No capture is inside.
+    Assert {
+        /// The `Alt` of the next branch, or `NONE`.
+        next: u32,
+        /// The `AssertKet` of the assertion.
+        ket: u32,
+        /// Whether the assertion is negative.
+        not: bool,
+    },
+    /// The `OP_KET` of an assertion.
+    AssertKet {
+        /// Whether the assertion is negative.
+        not: bool,
+    },
+    /// `OP_REVERSE` at the start of a branch of a lookbehind, which moves
+    /// back by a count of code units.
+    Reverse(u32),
+    /// `OP_FAIL`, as `(?!)` compiles.
+    Fail,
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -288,6 +311,9 @@ impl Program {
         if let Ok((maps, single)) = runs {
             (prog.runs, prog.run_single) = (maps, single);
         }
+        // php-pcre: the assertions around the instruction, inside which a
+        // capture stays on the engine of the frames.
+        let mut asserts = 0u32;
         for &p in &starts {
             let op = reader::op(code, p);
             let inst = match op {
@@ -351,8 +377,21 @@ impl Program {
                     let link = reader::link(code, p + 1);
                     let bra = p.checked_sub(link).filter(|_| link != 0)?;
                     let bra_op = reader::op(code, bra);
+                    if reader::group_end(code, bra)? != p {
+                        return None;
+                    }
+                    if matches!(bra_op, OP_ASSERT..=OP_ASSERTBACK_NOT) {
+                        // php-pcre: the end of an assertion.
+                        if op != OP_KET {
+                            return None;
+                        }
+                        asserts = asserts.checked_sub(1)?;
+                        prog.insts.push(Inst::AssertKet {
+                            not: matches!(bra_op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
+                        });
+                        continue;
+                    }
                     if !matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA)
-                        || reader::group_end(code, bra)? != p
                         || (bra == 0 && op != OP_KET)
                     {
                         return None;
@@ -360,7 +399,9 @@ impl Program {
                     let mut cap = 0;
                     if matches!(bra_op, OP_CBRA | OP_SCBRA) {
                         let number = reader::imm2(code, bra + 1 + U::LINK_SIZE);
-                        if number == 0 || number > u32::from(re.top_bracket) {
+                        // php-pcre: a capture inside an assertion stays on
+                        // the engine of the frames.
+                        if number == 0 || number > u32::from(re.top_bracket) || asserts > 0 {
                             return None;
                         }
                         cap = u16::try_from(number).ok()?;
@@ -384,6 +425,18 @@ impl Program {
                 OP_SKIPZERO => Inst::SkipZero {
                     after: after_group(p + 1)?,
                 },
+                // php-pcre: assertions and the fixed moves back of their
+                // branches.
+                OP_ASSERT..=OP_ASSERTBACK_NOT => {
+                    asserts += 1;
+                    Inst::Assert {
+                        next: next_alt(p)?,
+                        ket: target(reader::group_end(code, p)?)?,
+                        not: matches!(op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
+                    }
+                }
+                OP_REVERSE => Inst::Reverse(reader::imm2(code, p + 1)),
+                OP_FAIL => Inst::Fail,
                 _ => return None,
             };
             prog.insts.push(inst);
@@ -453,6 +506,10 @@ fn length(code: &[u8], p: usize) -> Option<usize> {
             }
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA => 3,
+        // php-pcre: assertions, `OP_REVERSE` and `OP_FAIL`.
+        OP_ASSERT..=OP_ASSERTBACK_NOT => 3,
+        OP_REVERSE => 3,
+        OP_FAIL => 1,
         OP_CBRA | OP_SCBRA => 5,
         _ => return None,
     })
@@ -600,7 +657,13 @@ mod tests {
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
             "(a)\\1",
-            "(?=a)",
+            // php-pcre: an assertion has a program unless a capture is
+            // inside it, it is not atomic, or a branch of a lookbehind has
+            // a length that varies; the original's test had "(?=a)" here.
+            "(?=a(b))",
+            "(?!(?:(a)|b))",
+            "(*napla:a)",
+            "(?<=a{1,3})b",
             "(?>a)",
             "a(*THEN)b",
             "a(*ACCEPT)",
@@ -617,6 +680,55 @@ mod tests {
         assert!(program("a$", PCRE2_MULTILINE | PCRE2_ALT_CIRCUMFLEX).is_some());
         assert!(program("^a", PCRE2_MULTILINE | PCRE2_ALT_CIRCUMFLEX).is_none());
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
+    }
+
+    // php-pcre: the decoding of assertions.
+    #[test]
+    fn assertions_decode_with_their_branches_and_moves_back() {
+        let prog = program("(?<=ab|c)x(?!y|(z))", 0);
+        assert!(prog.is_none(), "a capture inside a negative assertion");
+        let prog = program("(?<=ab|c)x(?!y|z)", 0).unwrap();
+        use Inst::*;
+        assert_eq!(
+            prog.insts(),
+            [
+                OuterBra { next: NONE },
+                Assert {
+                    next: 5,
+                    ket: 8,
+                    not: false
+                },
+                Reverse(2),
+                One(Item::Char(b'a')),
+                One(Item::Char(b'b')),
+                Alt { ket: 8, next: NONE },
+                Reverse(1),
+                One(Item::Char(b'c')),
+                AssertKet { not: false },
+                One(Item::Char(b'x')),
+                Assert {
+                    next: 12,
+                    ket: 14,
+                    not: true
+                },
+                One(Item::Char(b'y')),
+                Alt {
+                    ket: 14,
+                    next: NONE
+                },
+                One(Item::Char(b'z')),
+                AssertKet { not: true },
+                Ket {
+                    kind: OP_KET,
+                    bra: 0,
+                    cap: 0,
+                    pops: false
+                },
+                End,
+            ]
+        );
+        // A capture outside the assertions keeps the program.
+        assert!(program("(a)(?=b)(?<!c)", 0).is_some());
     }
 
     #[test]

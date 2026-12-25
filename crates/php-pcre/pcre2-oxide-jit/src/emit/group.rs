@@ -1,11 +1,13 @@
 //! Groups, their branches and captures, pcre2_match.c from `OP_BRA` to
-//! `OP_KETRMIN`, `OP_BRAZERO` and `OP_SKIPZERO`.
+//! `OP_KETRMIN`, `OP_BRAZERO` and `OP_SKIPZERO`, and the assertions from
+//! `OP_ASSERT` to `OP_ASSERTBACK_NOT` with `OP_REVERSE`.
 //!
 //! A branch other than the last leaves a point that runs the next one. A
 //! group that captures or may match empty makes a point of a group for
 //! each branch, and `group` names the record of that point, whose position
 //! and group its end reads back. A capture keeps its old value in a record
-//! that backtracking restores.
+//! that backtracking restores. The point of a branch of an assertion keeps
+//! the depth before it as well (php-pcre: the original has no assertions).
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::I64;
@@ -24,6 +26,20 @@ fn next_or_fail(next: u32, at: fn(u32) -> Resume) -> Resume {
         Resume::Fail
     } else {
         at(next)
+    }
+}
+
+/// php-pcre: new with the assertions.
+///
+/// The point of a branch of an assertion whose end is at `ket`: the next
+/// branch, or after the last one a failure of a positive assertion and the
+/// instruction after a negative one, `ASSERT_NOT_FAILED`.
+fn assert_point(next: u32, ket: u32, not: bool) -> Resume {
+    match (next == NONE, not) {
+        (false, false) => Resume::AssertNext(next),
+        (false, true) => Resume::AssertNotNext(next),
+        (true, false) => Resume::Fail,
+        (true, true) => Resume::Goto(ket + 1),
     }
 }
 
@@ -276,6 +292,93 @@ impl Emitter<'_, '_> {
         self.set(self.v.otop, otop);
     }
 
+    // php-pcre: `assert()`, `assert_branch()`, `assert_ket()` and
+    // `reverse()` are new with the assertions.
+
+    /// An assertion at `i`, whose branches each make a frame of a group,
+    /// `RMATCH` of `OP_ASSERT` and `OP_ASSERT_NOT`.
+    pub(super) fn assert(&mut self, i: usize, next: u32, ket: u32, not: bool) -> Option<()> {
+        let to = self.next(i)?;
+        let eptr = self.get(self.v.eptr);
+        self.assert_branch(eptr, assert_point(next, ket, not));
+        self.b.ins().jump(to, &[]);
+        Some(())
+    }
+
+    /// The point of a branch of an assertion at `eptr`, which becomes the
+    /// record of the innermost group and keeps the depth before it.
+    fn assert_branch(&mut self, eptr: Value, point: Resume) {
+        let group = self.get(self.v.group);
+        let depth = self.get(self.v.depth);
+        let at = self.get(self.v.top);
+        self.push(point, eptr, depth, group);
+        self.set(self.v.group, at);
+    }
+
+    /// The end of an assertion at `i`, pcre2_match.c, `OP_KET` of
+    /// `OP_ASSERT` to `OP_ASSERTBACK_NOT`. A positive assertion goes on at
+    /// its start in the frame of its end, whose depth stays. The points
+    /// inside it give way to one that only fails back to the depth before
+    /// it, as `Fback_frame` passes over the frames inside. A negative one
+    /// fails at its start, as `MATCH_MATCH` returns through those frames.
+    /// No capture is inside, so every record above that of the assertion
+    /// is a point.
+    pub(super) fn assert_ket(&mut self, i: usize, not: bool) -> Option<()> {
+        let next = self.next(i)?;
+        let eptr = self.get(self.v.eptr);
+        let group = self.get(self.v.group);
+        let top = self.get(self.v.top);
+        // The record of the assertion is below the top.
+        let after = self.b.ins().iadd_imm_s(group, REC as i64);
+        let above = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, group, top);
+        let past = self.b.ins().icmp(IntCC::UnsignedGreaterThan, after, top);
+        let outside = self.b.ins().bor(above, past);
+        self.exit_if(outside, PCRE2_ERROR_INTERNAL);
+        let addr = self.word(group, REC);
+        let flags = MemFlagsData::trusted();
+        let start = self.b.ins().load(I64, flags, addr, 0);
+        let depth = self.b.ins().load(I64, flags, addr, 8);
+        if not {
+            self.set(self.v.top, group);
+            self.set(self.v.depth, depth);
+            let fold = self.b.ins().umax(eptr, start);
+            self.b.ins().jump(self.fail, &[BlockArg::Value(fold)]);
+            return Some(());
+        }
+        let outer = self.b.ins().load(I64, flags, addr, 16);
+        let last_used = self.get(self.v.last_used);
+        let last_used = self.b.ins().umax(last_used, eptr);
+        self.set(self.v.last_used, last_used);
+        self.set(self.v.eptr, start);
+        self.set(self.v.group, outer);
+        let tag = self.resume(Resume::Cut) << 1;
+        let tag = self.int(tag);
+        self.b.ins().store(flags, tag, addr, 24);
+        self.set(self.v.top, after);
+        self.b.ins().jump(next, &[]);
+        Some(())
+    }
+
+    /// `OP_REVERSE`: the branch of a lookbehind starts `count` code units
+    /// back, and fails when the subject has fewer before the position.
+    pub(super) fn reverse(&mut self, count: u32, next: Block) {
+        let eptr = self.get(self.v.eptr);
+        let short = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThan, eptr, i64::from(count));
+        self.fail_if(short, eptr);
+        let back = self.b.ins().iadd_imm_s(eptr, -i64::from(count));
+        self.set(self.v.eptr, back);
+        let start_used = self.get(self.v.start_used);
+        let start_used = self.b.ins().umin(start_used, back);
+        self.set(self.v.start_used, start_used);
+        self.b.ins().jump(next, &[]);
+    }
+
     /// The point of a group at a branch or a goto that backtracking
     /// reached, at the position `rec_eptr` in the group `rec_group`.
     pub(super) fn group_resumption(&mut self, resume: Resume) -> Option<()> {
@@ -308,6 +411,15 @@ impl Emitter<'_, '_> {
                 let at = self.get(self.v.top);
                 self.push(next_or_fail(next, Resume::GroupNext), e, zero, group);
                 self.set(self.v.group, at);
+                self.next(alt as usize)
+            }
+            // php-pcre: the next branch of an assertion.
+            Resume::AssertNext(alt) | Resume::AssertNotNext(alt) => {
+                let Inst::Alt { next, ket } = *self.prog.insts().get(alt as usize)? else {
+                    return None;
+                };
+                let not = matches!(resume, Resume::AssertNotNext(_));
+                self.assert_branch(e, assert_point(next, ket, not));
                 self.next(alt as usize)
             }
             _ => None,

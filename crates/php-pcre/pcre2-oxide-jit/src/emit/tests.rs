@@ -295,6 +295,104 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
     }
 }
 
+// php-pcre: native code for assertions.
+/// Assertions of each kind, alone, nested, repeated around and after
+/// points that they drop.
+const ASSERTIONS: &[&str] = &[
+    "(?=a)",
+    "(?!a)",
+    "(?<=a)b",
+    "(?<!a)b",
+    r"(?<=.)/+",
+    "a(?=b|c)",
+    "a(?!b|c)",
+    "(?<=ab|c)x",
+    "(?<!ab|c)x",
+    "(?=a*b)a",
+    "(?=(?:a|ab)c)a+",
+    "(?!a+b)a",
+    "a(?=a*)a*b",
+    "(?:a(?=b))+b",
+    "(?:(?!b).)*b",
+    "(?=a(?!b))..",
+    "(?<=a(?=b))b",
+    "(?<=(?<!c)a)b",
+    "(a)(?=b)(b)",
+    "(?=.*b)(?=.*c).*",
+    r"\b(?=\w)",
+    r"(?<=\d)(?=(?:\d{3})+$)",
+    "x(?<=^x)",
+    "(?<=^|a)b",
+    "(?!)",
+    "(?:(?=a)|b)c",
+];
+
+#[test]
+fn assertions_match_as_in_the_interpreter() {
+    let mc = MatchContext::new();
+    let subjects: &[&[u8]] = &[
+        b"", b"a", b"ab", b"ba", b"aab", b"abc", b"cab", b"xab", b"/a//b/", b"aaab", b"a
+b",
+        b"1234567", b"b", b"x", b"abab", b"cb",
+    ];
+    for newline in [2, 3] {
+        for options in [
+            0,
+            PCRE2_CASELESS,
+            PCRE2_NO_START_OPTIMIZE,
+            PCRE2_NO_AUTO_POSSESS,
+        ] {
+            ran(&format!("nl {newline} opt {options:#x}"), || {
+                for &pattern in ASSERTIONS {
+                    let code = code(pattern.as_bytes(), options, newline);
+                    let what = format!("{pattern} nl {newline} opt {options:#x}");
+                    for subject in subjects {
+                        for offset in 0..=subject.len() {
+                            for moptions in [0, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_ANCHORED] {
+                                same(&code, subject, offset, moptions, &mc, &what);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    // A capture inside an assertion stays on the interpreter.
+    assert!(try_code(b"(?=(a))", 0, 2).is_none());
+}
+
+#[test]
+fn the_limits_stop_assertions_where_they_stop_the_interpreter() {
+    for subject in [&b"aaaaaaaab"[..], b"abababac", b"xaxbxc"] {
+        for pattern in [
+            "(?=a*b)a",
+            "(?!a*c)a",
+            "(?:(?=a|b)[ab])*c",
+            "(?<=a|b)(?:a|b)*c",
+            "(?=(?:a|b)*)a*c",
+            "(?!(?:x|a)b)(?:a|b)+c",
+        ] {
+            let options = PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
+            let code = code(pattern.as_bytes(), options, 2);
+            ran(pattern, || {
+                for limit in 0..40 {
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                    let mut mc = MatchContext::new();
+                    mc.set_depth_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                    mc.set_match_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                    let mut mc = MatchContext::new();
+                    mc.set_heap_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                }
+            });
+        }
+    }
+}
+
 /// Patterns whose tries fail at many starts in the native code, with each
 /// kind of first code units, a minimum length and a required code unit.
 const LATE: &[&str] = &[
@@ -996,6 +1094,70 @@ fn random_patterns_match_as_in_the_interpreter() {
         }
     }
     // Possessive groups stay on the interpreter.
+    assert!(jitted > 1500, "only {jitted} patterns have native code");
+}
+
+// php-pcre: native code for assertions.
+#[test]
+fn random_assertions_match_as_in_the_interpreter() {
+    /// Pieces of a fixed length, for a lookbehind.
+    const FIXED: &[&str] = &[
+        "a", "b", ".", "[ab]", r"\d", r"\w", r"\b", "^", "$", "(?:a|b)",
+    ];
+    const ATOMS: &[&str] = &[
+        "a", "b", ".", "[ab]", r"\w", "a*", "b+?", "[ab]*+", r"\b", "$",
+    ];
+    const UNITS: &[u8] = b"ab1 \n";
+    /// A sequence of pieces with assertions, nested up to `depth`.
+    fn sequence(rng: &mut Rng, depth: u32, fixed: bool) -> String {
+        let mut pattern = String::new();
+        for _ in 0..rng.next() % 4 {
+            if depth > 0 && rng.next().is_multiple_of(3) {
+                let kind = *rng.pick(&["(?=", "(?!", "(?<=", "(?<!"]);
+                let behind = kind.starts_with("(?<");
+                pattern.push_str(kind);
+                pattern.push_str(&sequence(rng, depth - 1, behind));
+                if rng.next().is_multiple_of(3) {
+                    pattern.push('|');
+                    pattern.push_str(&sequence(rng, depth - 1, behind));
+                }
+                pattern.push(')');
+            } else if fixed {
+                pattern.push_str(rng.pick(FIXED));
+            } else {
+                pattern.push_str(rng.pick(ATOMS));
+            }
+        }
+        pattern
+    }
+
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let mc = MatchContext::new();
+    let mut jitted = 0;
+    for _ in 0..2000 {
+        let mut pattern = sequence(&mut rng, 3, false);
+        if rng.next().is_multiple_of(4) {
+            pattern.push('|');
+            pattern.push_str(&sequence(&mut rng, 2, false));
+        }
+        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
+            continue;
+        };
+        jitted += 1;
+        for _ in 0..20 {
+            let subject: Vec<u8> = (0..rng.next() % 8).map(|_| *rng.pick(UNITS)).collect();
+            let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
+            let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEMPTY]);
+            same(
+                &code,
+                &subject,
+                offset,
+                moptions,
+                &mc,
+                &format!("{pattern:?}"),
+            );
+        }
+    }
     assert!(jitted > 1500, "only {jitted} patterns have native code");
 }
 
