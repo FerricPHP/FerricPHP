@@ -39,7 +39,7 @@ mod imp {
     use crate::zend_op::{op, IS_CONST, IS_CV, IS_TMP_VAR, IS_VAR};
     use php_runtime::value::{ty, IS_TYPE_COLLECTABLE, IS_TYPE_REFCOUNTED, TYPE_OFFSET};
     use php_runtime::Value;
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap as HashMap;
     use std::mem::offset_of;
     use std::sync::{Mutex, OnceLock};
 
@@ -47,6 +47,8 @@ mod imp {
     const RCX: u8 = 1;
     const RDX: u8 = 2;
     const RSI: u8 = 6;
+    const RDI: u8 = 7;
+    const R8: u8 = 8;
     /// `vm`.
     const R12: u8 = 12;
     /// The frame.
@@ -195,6 +197,9 @@ mod imp {
     /// An object's `oflags`: the block's 16-byte header, then its `ObjectData`.
     const OBJ_FLAGS: i32 = 16 + offset_of!(crate::object::ObjectData, flags) as i32;
     const _: () = assert!(align_of::<crate::object::ObjectData>() <= 16);
+    /// An object's class (the `Rc`'s one word).
+    const OBJ_CLASS: i32 = 16 + offset_of!(crate::object::ObjectData, class) as i32;
+    const _: () = assert!(size_of::<std::rc::Rc<crate::class::Class>>() == 8);
 
     /// With a collectable value's type in `al` and its block in `rcx`:
     /// to `l_no` unless it is an array that is buffered already (and, with
@@ -302,7 +307,7 @@ mod imp {
                 base: base.cast(),
                 len,
                 used: 0,
-                made: HashMap::new(),
+                made: HashMap::default(),
                 due: if boxed_slice_starts_with_ptr() {
                     due()
                 } else {
@@ -698,11 +703,95 @@ mod imp {
         a.finish()
     }
 
+    /// `ZEND_INIT_METHOD_CALL` of a literal name on `$this` (`op1` unused)
+    /// or on a compiled variable, when the site's cache holds the object's
+    /// class and a plain method (a user function's op array) and the frame
+    /// fits the stack's page: the frame pushed with the object (borrowed
+    /// from `$this`, else counted and `ZEND_CALL_RELEASE_THIS`); else `slow`.
+    fn init_method_code(kind: u8, op1: u32, cache: u32, argc: u32, slow: usize) -> Option<Vec<u8>> {
+        use crate::zend_execute::OpArray;
+        const THIS: i32 = offset_of!(ExecuteData, this) as i32;
+        const EX_CALL: i32 = offset_of!(ExecuteData, call) as i32;
+        let mut a = Asm::default();
+        let l_slow = a.label();
+        let (src, cache) = (if kind == IS_CV { op1 as i32 } else { THIS }, cache as i32);
+        // `SAVE_OPLINE()`.
+        a.store64(R13, offset_of!(ExecuteData, opline) as i32, R14);
+        a.cmp_mem8(R13, src + TI, ty::OBJECT);
+        a.jcc(cc::NE, l_slow);
+        a.load64(RCX, R13, src);
+        a.load64(RAX, R13, offset_of!(ExecuteData, run_time_cache) as i32);
+        a.load64(RDX, RCX, OBJ_CLASS);
+        a.mem(true, &[0x3B], RDX, RAX, cache); // cmp rdx, [rax + cache]
+        a.jcc(cc::NE, l_slow);
+        a.load64(RAX, RAX, cache + 8);
+        a.raw(&[0xA8, 0x03]); // test al, 3 (a trampoline or a builtin method)
+        a.jcc(cc::NE, l_slow);
+        // The frame's size: the header, the arguments, the temporaries and
+        // the variables that are no passed parameter.
+        a.load32(RDX, RAX, offset_of!(OpArray, num_args) as i32);
+        a.raw(&[0xBE]); // mov esi, argc
+        a.raw(&argc.to_le_bytes());
+        a.rr(false, 0x39, RSI, RDX); // cmp edx, esi
+        a.raw(&[0x0F, 0x47, 0xD6]); // cmova edx, esi
+        a.load32(RSI, RAX, offset_of!(OpArray, t) as i32);
+        a.mem(
+            false,
+            &[0x03],
+            RSI,
+            RAX,
+            offset_of!(OpArray, last_var) as i32,
+        ); // add esi, [..]
+        a.raw(&[0x81, 0xC6]); // add esi, imm32
+        a.raw(&(argc.checked_add(CALL_FRAME_SLOT as u32)?).to_le_bytes());
+        a.rr(false, 0x29, RDX, RSI); // sub esi, edx
+        a.shl(RSI, 4);
+        a.load64(RDI, R12, offset_of!(crate::vm::Vm, vm_stack) as i32);
+        a.load64(RDX, RDI, VmStack::TOP_OFFSET as i32);
+        a.load64(R8, RDI, VmStack::END_OFFSET as i32);
+        a.rr(true, 0x29, RDX, R8); // sub r8, rdx
+        a.rr(true, 0x39, RSI, R8); // cmp r8, rsi
+        a.jcc(cc::B, l_slow);
+        a.rr(true, 0x01, RDX, RSI); // add rsi, rdx
+        a.store64(RDI, VmStack::TOP_OFFSET as i32, RSI);
+        a.store64(RDX, offset_of!(ExecuteData, func) as i32, RAX);
+        a.store64(RDX, THIS, RCX);
+        let info = if kind == IS_CV {
+            call_info::RELEASE_THIS
+        } else {
+            0
+        };
+        a.mem(false, &[0xC7], 0, RDX, CALL_INFO); // mov dword [..], imm32
+        a.raw(&(info | u32::from(ty::OBJECT)).to_le_bytes());
+        a.mem(
+            false,
+            &[0xC7],
+            0,
+            RDX,
+            THIS + offset_of!(RawZval, num_args) as i32,
+        );
+        a.raw(&argc.to_le_bytes());
+        if kind == IS_CV {
+            a.raw(&[0xFF, 0x01]); // inc dword [rcx]
+        }
+        a.load64(RSI, R13, EX_CALL);
+        a.store64(RDX, offset_of!(ExecuteData, prev_execute_data) as i32, RSI);
+        a.store64(R13, EX_CALL, RDX);
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     pub(super) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
         let Some(area) = area() else { return };
         let Ok(mut a) = area.lock() else { return };
         for o in ops.iter_mut() {
-            if crate::observer::has_user_opcode_handler(o.opcode) {
+            // (A template already: ops shared with an op array that has been
+            // through here.)
+            if o.handler.wrapping_sub(a.base as usize) < a.len
+                || crate::observer::has_user_opcode_handler(o.opcode)
+            {
                 continue;
             }
             let (kind, v) = match o.opcode {
@@ -729,6 +818,12 @@ mod imp {
                 {
                     (IS_CV, [o.op1, o.result, o.op2])
                 }
+                op::INIT_METHOD_CALL
+                    if o.op2_type == IS_CONST
+                        && (o.op1_type == IS_CV || o.op1_type == crate::zend_op::IS_UNUSED) =>
+                {
+                    (o.op1_type, [o.op1, o.result, o.extended_value])
+                }
                 op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL if a.due.is_some() => {
                     let r = if o.result_type == crate::zend_op::IS_UNUSED {
                         u32::MAX
@@ -747,6 +842,7 @@ mod imp {
             let code = match o.opcode {
                 op::RECV => recv_code(v[0], v[1], o.handler),
                 op::RETURN => return_code(kind, v[0], last_var, o.handler, h),
+                op::INIT_METHOD_CALL => init_method_code(kind, v[0], v[1], v[2], o.handler),
                 op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL => {
                     let Some(due) = a.due else { continue };
                     call_code((v[0] != u32::MAX).then_some(v[0]), o.handler, h, due)

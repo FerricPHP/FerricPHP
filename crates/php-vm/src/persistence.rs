@@ -288,6 +288,7 @@ impl ImageBuilder {
             scope_lc: oa.scope_lc.clone(),
             arg_info: self.params(&oa.arg_info),
             has_type_hints: oa.has_type_hints,
+            templated: std::cell::Cell::new(false),
             return_type: oa.return_type.clone(),
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),

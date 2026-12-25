@@ -80,6 +80,9 @@ pub struct OpArray {
     /// `ZEND_ACC_HAS_TYPE_HINTS`: a parameter is typed (the passed
     /// arguments' `ZEND_RECV`s then run).
     pub has_type_hints: bool,
+    /// Whether [`install_templates`] has been through the ops (at the
+    /// function's first call; see `reset_run_time_cache`).
+    pub templated: std::cell::Cell<bool>,
     /// `arg_info[-1]`: the declared return type.
     /// (Shared, not inline: a closure's op array is a bitwise copy of its
     /// declaration's, and the checks remember classes in the declaration.)
@@ -152,6 +155,7 @@ pub(crate) fn trait_method_op_array(
         scope_lc: Some(scope_lc.to_vec()),
         arg_info: base.arg_info.clone(),
         has_type_hints: base.has_type_hints,
+        templated: std::cell::Cell::new(false),
         return_type: base.return_type.clone(),
         scope_ptr: std::cell::Cell::new(0),
         closure_data: ptr::null(),
@@ -30961,7 +30965,6 @@ fn build_op_array_with_decls(
         return None;
     }
     const_expr_handlers(ops, &c.const_expr_ranges);
-    install_templates(ops, last_var);
     #[cfg(debug_assertions)]
     verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);
@@ -30974,6 +30977,7 @@ fn build_op_array_with_decls(
         scope_lc: c.class_lc,
         arg_info: Vec::new(),
         has_type_hints: false,
+        templated: std::cell::Cell::new(false),
         return_type: None,
         return_mask: 0,
         closure_data: ptr::null(),
@@ -32043,6 +32047,7 @@ mod tests {
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
+            templated: std::cell::Cell::new(false),
             return_type: None,
             strict_types: false,
             returns_ref: false,
@@ -32150,6 +32155,7 @@ mod tests {
             fn_flags: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
+            templated: std::cell::Cell::new(false),
             return_type: None,
             strict_types: false,
             returns_ref: false,
@@ -35021,6 +35027,16 @@ const ZEND_FETCH_CLASS_PARENT_RT: u32 = 2;
 #[cold]
 #[inline(never)]
 fn reset_run_time_cache(oa: &OpArray, e: usize) {
+    if !oa.templated.replace(true) {
+        // The function's first call: its ops get their machine-code
+        // templates (code that is compiled and never called gets none).
+        // SAFETY: the block's ops; a handler is replaced by code that does
+        // what it does, so a frame running these ops is not disturbed.
+        let ops = unsafe {
+            std::slice::from_raw_parts_mut(oa.block.ops().as_ptr().cast_mut(), oa.block.ops().len())
+        };
+        install_templates(ops, oa.last_var);
+    }
     for c in &oa.cache {
         c.set(0);
     }

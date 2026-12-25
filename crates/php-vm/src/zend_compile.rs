@@ -15165,6 +15165,7 @@ mod tests {
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
+            templated: std::cell::Cell::new(false),
             return_type: None,
             strict_types: false,
             returns_ref: false,

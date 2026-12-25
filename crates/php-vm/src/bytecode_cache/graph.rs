@@ -266,6 +266,7 @@ impl<'w> Encoder<'w> {
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: _,
             return_type,
             scope_ptr: _,
             closure_data,
@@ -878,7 +879,6 @@ impl<'r, 'a> Decoder<'r, 'a> {
         if !crate::zend_execute::set_handlers(ops) {
             return Err(DecodeError("C op without a handler"));
         }
-        crate::zend_execute::install_templates(ops, last_var);
         let oa = ZendOpArray {
             ty,
             block,
@@ -897,6 +897,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             scope_lc,
             arg_info,
             has_type_hints,
+            templated: std::cell::Cell::new(false),
             return_type,
             scope_ptr: Cell::new(0),
             closure_data: std::ptr::null(),
