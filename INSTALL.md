@@ -30,7 +30,6 @@ development packages:
 
 ```sh
 sudo apt install build-essential pkg-config \
-    libonig5 libonig-dev \
     libicu-dev libzip-dev \
     libpng-dev libjpeg-dev libwebp-dev libxpm-dev libfreetype-dev \
     libcurl4-openssl-dev libssl-dev \
@@ -41,7 +40,6 @@ sudo apt install build-essential pkg-config \
 |---|---|
 | `build-essential` | the C and C++ compiler: php-intl's C++ part, and php-cli links libstdc++ |
 | `pkg-config` | the build scripts, to find the libraries below |
-| `libonig5`, `libonig-dev` | php-mbstring: Oniguruma, the regular expressions of `mb_ereg*` |
 | `libicu-dev` | php-intl |
 | `libpng-dev`, `libjpeg-dev`, `libwebp-dev`, `libxpm-dev`, `libfreetype-dev` | php-gd: the image formats and the FreeType text that its Rust libgd hands to these libraries, which load on the first gd call that needs them |
 | `libzip-dev` | php-zip |
@@ -65,6 +63,7 @@ it.
 | `ab` | `sudo apt install apache2-utils` | `perf/bench/timing.py --webservers`, which loads each server stack with it |
 | PostgreSQL | `sudo apt install postgresql` | nothing yet. pgsql is out of scope (`phpt-scope.txt`) and untested: the project tests against MySQL. A pull request that makes it work, with tests, is welcome |
 | `zlib1g-dev` | `sudo apt install zlib1g-dev` | php-zlib's oracle tests, which check its Rust zlib against the system's C zlib call by call (`crates/php-zlib/src/zlib/oracle_tests.rs`). Without it they build the zlib that `libz-sys` bundles, a different version |
+| `libonig-dev` | `sudo apt install libonig-dev` | php-mbstring's oracle tests (`cargo test -p php-mbstring --features onig-oracle`), which check its Oniguruma error texts, syntax tables and encodings against the system's C Oniguruma. `mb_ereg*` itself runs on ferroni, a Rust port of Oniguruma vendored in `crates/php-mbstring/ferroni/` |
 | `libbz2-dev` | `sudo apt install libbz2-dev` | php-bz2's oracle tests, which check its Rust bzip2 against the system's C libbz2 call by call (`crates/php-bz2/src/bzip2/oracle_tests.rs`). Without it they build the libbz2 that `bzip2-sys` bundles, the same 1.0.8 release |
 | `apache2-dev` | `sudo apt install apache2-dev` | php-sapi-apache2, the Apache module. Without it, that crate is skipped with a warning |
 
@@ -79,5 +78,4 @@ it.
 
 CI installs its packages in `.github/actions/apt-x64/action.yml`. Section 2 is that list
 without the test tools (`strace`, `valgrind`, `language-pack-de`, `zlib1g-dev`, `libbz2-dev` and `apache2-dev`), plus
-`build-essential`, which the CI runners already have, and `libonig5`, which `libonig-dev`
-brings in. When a crate starts linking another system library, add its package to both.
+`build-essential`, which the CI runners already have. When a crate starts linking another system library, add its package to both.

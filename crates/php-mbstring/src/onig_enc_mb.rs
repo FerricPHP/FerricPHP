@@ -678,7 +678,7 @@ unsafe extern "C" fn sjis_is_valid_mbc_string(p: *const u8, end: *const u8) -> c
     1
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 mod tests {
     use super::super::tests::{apply_all, codes_by_str, property, FLAGS};
     use super::*;

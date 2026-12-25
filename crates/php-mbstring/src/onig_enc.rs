@@ -428,7 +428,268 @@ unsafe extern "C" fn is_valid_mbc_string(_p: *const u8, _end: *const u8) -> c_in
     1
 }
 
-#[cfg(test)]
+// SAFETY: as for `Sync`: the tables are never written, and `name` points at
+// a static C string.
+unsafe impl Send for EncodingType {}
+
+/// Bytes the callbacks may read from a character's first byte: a whole
+/// character (4 bytes at most), the unit after a UTF-16LE position, and
+/// for `get_case_fold_codes_by_str` up to three characters.
+const READ_AHEAD: usize = 16;
+
+/// Calls `f(p, end)` on the first `n` bytes of `p` (`n <= p.len()`), the
+/// end clipped to `limit` (enough for what the callback examines), where
+/// the callback may read up to [`READ_AHEAD`] bytes past that end, as C's
+/// callbacks read whole characters of the subject past the end they are
+/// given (then its NUL terminator).  When `p` is too short for that, the
+/// bytes are copied into a zero-padded buffer first.
+fn with_slice<R>(
+    bytes: &[u8],
+    len: usize,
+    limit: usize,
+    call: impl FnOnce(*const u8, *const u8) -> R,
+) -> R {
+    let len = len.min(bytes.len()).min(limit);
+    if bytes.len() >= len + READ_AHEAD {
+        let start = bytes.as_ptr();
+        return call(start, start.wrapping_add(len));
+    }
+    let mut buf = [0u8; 2 * READ_AHEAD + 8];
+    let copied = bytes.len().min(len + READ_AHEAD);
+    if len + READ_AHEAD <= buf.len() {
+        buf[..copied].copy_from_slice(&bytes[..copied]);
+        let start = buf.as_ptr();
+        return call(start, start.wrapping_add(len));
+    }
+    let mut owned = bytes[..copied].to_vec();
+    owned.resize(len + READ_AHEAD, 0);
+    let start = owned.as_ptr();
+    call(start, start.wrapping_add(len))
+}
+
+/// What a single-character callback examines past its first byte.
+const ONE_CHAR: usize = 8;
+
+/// Ferroni's [`ferroni::regenc::Encoding`] over a C-layout encoding table:
+/// each method calls the function the table holds, on pointers made from
+/// the slices ferroni passes (see [`with_slice`]).
+///
+/// `unsafe`: every call states the contract the callback's own comment
+/// asks of the engine (a live range of the pattern or subject, room for
+/// the outputs), which the slices and local buffers here meet.
+impl ferroni::regenc::Encoding for EncodingType {
+    fn mbc_enc_len(&self, p: &[u8]) -> usize {
+        // SAFETY: `with_slice` gives a live range with read-ahead room.
+        let n = with_slice(p, p.len(), ONE_CHAR, |a, _| unsafe {
+            (self.mbc_enc_len)(a)
+        });
+        usize::try_from(n).unwrap_or(1).max(1)
+    }
+
+    fn name(&self) -> &str {
+        // SAFETY: `name` points at a static NUL-terminated string.
+        unsafe { CStr::from_ptr(self.name) }.to_str().unwrap_or("")
+    }
+
+    fn max_enc_len(&self) -> usize {
+        usize::try_from(self.max_enc_len).unwrap_or(1)
+    }
+
+    fn min_enc_len(&self) -> usize {
+        usize::try_from(self.min_enc_len).unwrap_or(1)
+    }
+
+    fn is_mbc_newline(&self, p: &[u8], end: usize) -> bool {
+        // SAFETY: as in `mbc_enc_len`.
+        with_slice(p, end, ONE_CHAR, |a, b| unsafe {
+            (self.is_mbc_newline)(a, b)
+        }) != 0
+    }
+
+    fn mbc_to_code(&self, p: &[u8], end: usize) -> u32 {
+        if p.is_empty() {
+            return 0;
+        }
+        // SAFETY: as in `mbc_enc_len`.
+        with_slice(p, end, ONE_CHAR, |a, b| unsafe { (self.mbc_to_code)(a, b) })
+    }
+
+    fn code_to_mbclen(&self, code: u32) -> i32 {
+        // SAFETY: a plain value.
+        unsafe { (self.code_to_mbclen)(code) }
+    }
+
+    fn code_to_mbc(&self, code: u32, buf: &mut [u8]) -> i32 {
+        let mut out = [0u8; 8];
+        // SAFETY: `out` holds `ONIGENC_CODE_TO_MBC_MAXLEN` (7) bytes.
+        let n = unsafe { (self.code_to_mbc)(code, out.as_mut_ptr()) };
+        if let Ok(len) = usize::try_from(n) {
+            let len = len.min(buf.len()).min(out.len());
+            buf[..len].copy_from_slice(&out[..len]);
+        }
+        n
+    }
+
+    fn mbc_case_fold(
+        &self,
+        flag: u32,
+        pp: &mut usize,
+        end: usize,
+        source: &[u8],
+        fold_buf: &mut [u8],
+    ) -> i32 {
+        let at = *pp;
+        let Some(p) = source.get(at..).filter(|p| !p.is_empty()) else {
+            return 0;
+        };
+        let mut out = [0u8; 18];
+        let (n, used) = with_slice(p, end.saturating_sub(at), ONE_CHAR, |a, b| {
+            let mut q = a;
+            // SAFETY: `a < b` is a live range with read-ahead room, `out`
+            // holds `ONIGENC_MBC_CASE_FOLD_MAXLEN` (18) bytes.
+            let n = unsafe { (self.mbc_case_fold)(flag, &raw mut q, b, out.as_mut_ptr()) };
+            (n, q.addr().saturating_sub(a.addr()))
+        });
+        *pp = at + used.min(p.len());
+        if let Ok(len) = usize::try_from(n) {
+            let len = len.min(fold_buf.len()).min(out.len());
+            fold_buf[..len].copy_from_slice(&out[..len]);
+        }
+        n
+    }
+
+    fn apply_all_case_fold(&self, flag: u32, f: &mut dyn FnMut(u32, &[u32]) -> i32) -> i32 {
+        /// The C callback: forwards to the closure behind `arg`.
+        unsafe extern "C" fn forward(
+            from: u32,
+            to: *mut u32,
+            to_len: c_int,
+            arg: *mut c_void,
+        ) -> c_int {
+            // SAFETY: `arg` is the `&mut &mut dyn FnMut` below, live for
+            // the enumeration; the encodings pass `to_len` codes at `to`.
+            unsafe {
+                let f = &mut *arg.cast::<&mut dyn FnMut(u32, &[u32]) -> i32>();
+                let to = std::slice::from_raw_parts(to, usize::try_from(to_len).unwrap_or(0));
+                f(from, to)
+            }
+        }
+        let mut f = f;
+        // SAFETY: `forward` reads `arg` as `f`, which outlives the call.
+        unsafe { (self.apply_all_case_fold)(flag, forward, (&raw mut f).cast()) }
+    }
+
+    fn get_case_fold_codes_by_str(
+        &self,
+        flag: u32,
+        p: &[u8],
+        end: usize,
+        items: &mut [ferroni::oniguruma::OnigCaseFoldCodeItem],
+    ) -> i32 {
+        if p.is_empty() {
+            return 0;
+        }
+        let mut out = [CaseFoldCodeItem::default(); 13];
+        // SAFETY: a live range with read-ahead room; `out` holds
+        // `ONIGENC_GET_CASE_FOLD_CODES_MAX_NUM` (13) items.
+        let n = with_slice(p, end, READ_AHEAD, |a, b| unsafe {
+            (self.get_case_fold_codes_by_str)(flag, a, b, out.as_mut_ptr())
+        });
+        let count = usize::try_from(n).unwrap_or(0).min(out.len());
+        for (dst, src) in items.iter_mut().zip(&out[..count]) {
+            dst.byte_len = src.byte_len;
+            dst.code_len = src.code_len;
+            dst.code = src.code;
+        }
+        n
+    }
+
+    fn property_name_to_ctype(&self, p: &[u8]) -> i32 {
+        let mut name = p.to_vec();
+        name.extend([0; READ_AHEAD]);
+        let start = name.as_mut_ptr();
+        let table = std::ptr::from_ref(self).cast_mut();
+        // SAFETY: `start..start + p.len()` is the name, padded; the callback
+        // only reads the table it is given.
+        unsafe { (self.property_name_to_ctype)(table, start, start.add(p.len())) }
+    }
+
+    fn is_code_ctype(&self, code: u32, ctype: u32) -> bool {
+        // SAFETY: plain values.
+        unsafe { (self.is_code_ctype)(code, ctype) != 0 }
+    }
+
+    fn get_ctype_code_range(&self, ctype: u32, sb_out: &mut u32) -> Option<&'static [u32]> {
+        let mut ranges: *const u32 = std::ptr::null();
+        // SAFETY: both outputs are live places.
+        let r = unsafe { (self.get_ctype_code_range)(ctype, sb_out, &raw mut ranges) };
+        if r != 0 || ranges.is_null() {
+            return None;
+        }
+        // SAFETY: every list the encodings hand out is a static `[u32]` that
+        // starts with its number of ranges, followed by that many
+        // (from, to) pairs.
+        let list = unsafe {
+            let n = usize::try_from(*ranges).unwrap_or(0);
+            std::slice::from_raw_parts(ranges, 1 + 2 * n)
+        };
+        // Ferroni takes the pairs alone.
+        Some(&list[1..])
+    }
+
+    fn left_adjust_char_head(&self, start: usize, s: usize, data: &[u8]) -> usize {
+        if s <= start || start >= data.len() {
+            return s;
+        }
+        let call = |d: &[u8]| {
+            let base = d.as_ptr();
+            // SAFETY: `start < s` lie in `d`, which holds a byte at `s` (or
+            // is padded there); the callbacks read between them and a
+            // character's bytes from there on.
+            let head = unsafe { (self.left_adjust_char_head)(base.add(start), base.add(s)) };
+            head.addr().saturating_sub(base.addr())
+        };
+        if s + READ_AHEAD <= data.len() {
+            return call(data);
+        }
+        let mut padded = data[..s.min(data.len())].to_vec();
+        padded.resize(s + READ_AHEAD, 0);
+        if s < data.len() {
+            let k = data.len().min(s + READ_AHEAD);
+            padded[s..k].copy_from_slice(&data[s..k]);
+        }
+        call(&padded).min(s)
+    }
+
+    fn is_allowed_reverse_match(&self, p: &[u8]) -> bool {
+        // SAFETY: as in `mbc_enc_len`.
+        with_slice(p, p.len(), ONE_CHAR, |a, b| unsafe {
+            (self.is_allowed_reverse_match)(a, b)
+        }) != 0
+    }
+
+    fn is_valid_mbc_string(&self, s: &[u8]) -> bool {
+        let mut v = s.to_vec();
+        v.extend([0; READ_AHEAD]);
+        let start = v.as_ptr();
+        // SAFETY: `start..start + s.len()` is `s`, padded for read-ahead.
+        unsafe { (self.is_valid_mbc_string)(start, start.add(s.len())) != 0 }
+    }
+
+    fn flag(&self) -> u32 {
+        self.flag
+    }
+
+    fn sb_range(&self) -> u32 {
+        self.sb_range
+    }
+
+    fn index(&self) -> i32 {
+        self.index
+    }
+}
+
+#[cfg(all(test, feature = "onig-oracle"))]
 mod tests {
     use super::*;
 

@@ -419,7 +419,7 @@ pub(super) unsafe fn get_case_fold_codes_by_str(
 }
 
 /// Every code `unfold_key` or `fold1_key` knows, for the tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 pub(super) fn test_codes() -> impl Iterator<Item = u32> {
     data::UNFOLD
         .iter()
@@ -428,7 +428,7 @@ pub(super) fn test_codes() -> impl Iterator<Item = u32> {
 }
 
 /// Every multi-code fold with the codes that fold to it, for the tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 pub(super) fn multi_code_folds() -> Vec<(Vec<u32>, Vec<u32>)> {
     let mut out = Vec::new();
     for (folds, width, end) in [
@@ -449,13 +449,13 @@ pub(super) fn multi_code_folds() -> Vec<(Vec<u32>, Vec<u32>)> {
 }
 
 /// `code` and the codes that fold to it, for the tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 pub(super) fn spell(code: u32) -> Vec<u32> {
     let (cs, ncs) = spellings::<1>(&[code]);
     cs[0][..ncs[0]].to_vec()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 mod tests {
     use super::*;
 

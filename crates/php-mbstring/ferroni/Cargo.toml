@@ -1,0 +1,55 @@
+# Vendored from crates.io ferroni 2.9.2 (https://github.com/sebastian-software/ferroni),
+# a Rust port of Oniguruma, for ext/mbstring's mb_ereg* functions; PATCHES.md lists
+# the changes. Only the library is kept: no tests, benches, examples or build script.
+[package]
+name = "ferroni"
+version = "2.9.2"
+edition = "2024"
+description = "Oniguruma regex in pure Rust (vendored for php-mbstring; see PATCHES.md)"
+license = "BSD-2-Clause"
+authors = ["Sebastian Software GmbH"]
+repository = "https://github.com/sebastian-software/ferroni"
+rust-version = "1.94"
+publish = false
+autotests = false
+autobenches = false
+autoexamples = false
+
+[lib]
+path = "src/lib.rs"
+# The vendored copy runs no tests of its own (its fixtures are not vendored);
+# php-mbstring's tests exercise it.
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+dead_code = "allow"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)", "cfg(ferroni_guide_docs)"] }
+
+[lints.clippy]
+collapsible_if = "allow"
+collapsible_match = "allow"
+
+[features]
+default = []
+dfa-prefilter = ["dep:regex-automata", "dep:regex-syntax"]
+prefilter-self-check = ["dfa-prefilter"]
+precompiled = []
+scanner-group-nfa-prototype = ["precompiled", "dfa-prefilter"]
+precompiled-eager = ["scanner-group-nfa-prototype"]
+precompiled-eager-records-prototype = ["precompiled-eager"]
+portable-eager-prototype = ["precompiled-eager"]
+scanner-load-profile = ["precompiled"]
+scanner-group-prototype = ["scanner-group-nfa-prototype", "regex-automata/dfa-build"]
+scanner-group-dense-prototype = ["scanner-group-prototype"]
+ffi = []
+onigmo = ["ffi"]
+
+[dependencies]
+aho-corasick = "1"
+bitflags = "2"
+memchr = "2"
+smallvec = "1"
+regex-automata = { version = "0.4", optional = true, default-features = false, features = ["std", "syntax", "meta", "nfa-thompson", "hybrid", "perf-literal", "perf-inline"] }
+regex-syntax = { version = "0.8", optional = true, default-features = false, features = ["std"] }

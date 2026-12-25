@@ -32,7 +32,6 @@ runs:
           libfreetype-dev \
           libzip-dev \
           libcurl4-openssl-dev \
-          libonig-dev \
           libbz2-dev \
           zlib1g-dev \
           libpcre2-dev

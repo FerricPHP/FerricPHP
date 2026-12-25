@@ -52,7 +52,7 @@ mod fold;
 // SAFETY: the declarations match `regenc.h` of Oniguruma 6.9.x
 // (`OnigEncoding` is `OnigEncodingType*`, mirrored by `EncodingType`), and
 // `libonig.so.5` exports these symbols; `build.rs` links it.
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 unsafe extern "C" {
     fn onigenc_unicode_property_name_to_ctype(
         enc: *mut EncodingType,
@@ -704,7 +704,7 @@ unsafe extern "C" fn utf32_left_adjust_char_head(start: *const u8, s: *const u8)
     unsafe { s.sub(rem).cast_mut() }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "onig-oracle"))]
 mod tests {
     use super::super::tests::{apply_all, codes_by_str, property, FLAGS};
     use super::*;
