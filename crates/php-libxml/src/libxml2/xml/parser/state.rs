@@ -4084,8 +4084,9 @@ impl XmlParser {
                     if attr_name == b"xmlns" {
                         // UPSTREAM-PARITY (parser.c xmlParseStartTag2): a
                         // non-empty default namespace URI is first validated
-                        // with xmlParseURISafe (a parse failure warns
-                        // XML_WAR_NS_URI); only a URI that parses but lacks a
+                        // with xmlParseURI (a parse failure is xmlNsErr,
+                        // XML_WAR_NS_URI at error level in libxml2 2.9.14,
+                        // so php reports a Warning, not a Notice); only a URI that parses but lacks a
                         // scheme warns "not absolute" (xmlNsWarn, default
                         // namespace only — not pedantic-gated).
                         if !attr_value.is_empty()
@@ -4097,7 +4098,7 @@ impl XmlParser {
                             self.raise_error_at(
                                 XML_FROM_NAMESPACE,
                                 XML_WAR_NS_URI,
-                                xmlErrorLevel::XML_ERR_WARNING as c_int,
+                                xmlErrorLevel::XML_ERR_ERROR as c_int,
                                 format!(
                                     "xmlns: '{}' is not a valid URI\n",
                                     String::from_utf8_lossy(attr_value)
@@ -4139,7 +4140,7 @@ impl XmlParser {
                             self.raise_error_at(
                                 XML_FROM_NAMESPACE,
                                 XML_WAR_NS_URI,
-                                xmlErrorLevel::XML_ERR_WARNING as c_int,
+                                xmlErrorLevel::XML_ERR_ERROR as c_int,
                                 format!(
                                     "xmlns:{}: '{}' is not a valid URI\n",
                                     String::from_utf8_lossy(prefix),
