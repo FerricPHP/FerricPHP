@@ -74,7 +74,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 SYSTEM_NAMES = Path(__file__).resolve().parent / "data" / "similarity-system-names.txt.gz"
 REPO = Path(__file__).resolve().parent.parent
 C_KEYWORDS = set(
@@ -92,7 +92,7 @@ RUST_KEYWORDS = set(
 PREFIX = re.compile(r"^(?:_?zend_|_?php_|zif_|zim_|z_|zstr_|zval_)")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NUMBER = re.compile(r"(?<![A-Za-z_0-9])\d[A-Za-z0-9_.]*")
-C_SUFFIXES = (".c", ".h", ".y", ".l", ".re")
+C_SUFFIXES = (".c", ".cpp", ".h", ".y", ".l", ".re")
 # Third-party code bundled with php-src (THIRD_PARTY.md): a source under one of these keeps its
 # own licence, which the `scan` rows flag.
 BUNDLED = (
