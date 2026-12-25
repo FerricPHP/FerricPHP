@@ -58,6 +58,24 @@ use crate::port::tree::{
     ContentNode, NsListNode, NsLookup, NsRef, NsSearchNode, NsView, PathNode, Prop, PropNode,
 };
 
+/// Reads one field of the libxml2 node behind a `NonNull<xmlNode>`
+/// through the raw pointer. The struct there may be an `xmlAttr`,
+/// `xmlDoc`, `xmlDtd`, `xmlEntity`, `xmlAttribute` or `xmlNs`: smaller
+/// than `xmlNode`, or laid out differently past the fields they share, so
+/// no `&xmlNode` to it may be made. [`Node`] and the ports' adapters read
+/// a field only for node types that have it at `xmlNode`'s offset: the
+/// first nine fields for every type but `xmlNs`, the type alone for
+/// `xmlNs`, `ns` for elements and attributes, and the rest only for the
+/// `xmlNode` types.
+macro_rules! field {
+    ($node:expr, $field:ident) => {{
+        let node: NonNull<ffi::xmlNode> = $node;
+        // SAFETY: a live node that has this field at `xmlNode`'s offset
+        // (see above).
+        unsafe { (*node.as_ptr()).$field }
+    }};
+}
+
 /// Node types (`xmlElementType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeType {
@@ -1035,13 +1053,6 @@ impl std::fmt::Debug for Node {
 }
 
 impl Node {
-    fn raw(&self) -> &ffi::xmlNode {
-        // SAFETY: the node is live while a handle exists (see module docs);
-        // only the common node prefix is read through this reference unless
-        // the type has been checked.
-        unsafe { self.ptr.as_ref() }
-    }
-
     fn handle(&self, ptr: *mut ffi::xmlNode) -> Option<Node> {
         let ptr = NonNull::new(ptr)?;
         self.doc.acquire(ptr.as_ptr());
@@ -1070,37 +1081,37 @@ impl Node {
 
     /// The node type.
     pub fn node_type(&self) -> NodeType {
-        NodeType::from_raw(self.raw().type_)
+        NodeType::from_raw(field!(self.ptr, type_))
     }
 
     fn is_element(&self) -> bool {
-        self.raw().type_ == ffi::XML_ELEMENT_NODE
+        field!(self.ptr, type_) == ffi::XML_ELEMENT_NODE
     }
 
     fn is_attribute(&self) -> bool {
-        self.raw().type_ == ffi::XML_ATTRIBUTE_NODE
+        field!(self.ptr, type_) == ffi::XML_ATTRIBUTE_NODE
     }
 
     /// Whether the node is attached to a parent.
     pub fn is_attached(&self) -> bool {
-        !self.raw().parent.is_null()
+        !field!(self.ptr, parent).is_null()
     }
 
     /// The local name (`node->name`); empty when NULL.
     pub fn name(&self) -> Vec<u8> {
+        let name = field!(self.ptr, name);
         // SAFETY: name is NULL or a C string owned by the node/dictionary.
-        unsafe { opt_slice(self.raw().name) }
-            .unwrap_or_default()
-            .to_vec()
+        unsafe { opt_slice(name) }.unwrap_or_default().to_vec()
     }
 
     fn ns(&self) -> Option<&ffi::xmlNs> {
         if !(self.is_element() || self.is_attribute()) {
             return None;
         }
+        let ns = field!(self.ptr, ns);
         // SAFETY: elements and attributes share the `ns` field offset; it is
         // NULL or a namespace kept alive by the reconciliation rules.
-        unsafe { self.raw().ns.as_ref() }
+        unsafe { ns.as_ref() }
     }
 
     /// The namespace of an element or attribute.
@@ -1129,7 +1140,7 @@ impl Node {
 
     /// Parent node (the document node for the root element).
     pub fn parent(&self) -> Option<Node> {
-        self.handle(self.raw().parent)
+        self.handle(field!(self.ptr, parent))
     }
 
     /// First child (for elements: first non-attribute child).
@@ -1137,7 +1148,7 @@ impl Node {
         if self.is_tree_leaf() {
             return None;
         }
-        self.handle(self.raw().children)
+        self.handle(field!(self.ptr, children))
     }
 
     /// Last child.
@@ -1145,17 +1156,17 @@ impl Node {
         if self.is_tree_leaf() {
             return None;
         }
-        self.handle(self.raw().last)
+        self.handle(field!(self.ptr, last))
     }
 
     /// Next sibling.
     pub fn next_sibling(&self) -> Option<Node> {
-        self.handle(self.raw().next)
+        self.handle(field!(self.ptr, next))
     }
 
     /// Previous sibling.
     pub fn prev_sibling(&self) -> Option<Node> {
-        self.handle(self.raw().prev)
+        self.handle(field!(self.ptr, prev))
     }
 
     /// Text-like nodes have content, not children; entity references point
@@ -1189,9 +1200,9 @@ impl Node {
         if !self.is_element() {
             return out;
         }
-        let mut cur = self.raw().properties.cast::<ffi::xmlNode>();
+        let mut cur = field!(self.ptr, properties).cast::<ffi::xmlNode>();
         while let Some(n) = self.handle(cur) {
-            cur = n.raw().next;
+            cur = field!(n.ptr, next);
             out.push(n);
         }
         out
@@ -1203,7 +1214,7 @@ impl Node {
         if !self.is_element() {
             return out;
         }
-        let mut cur = self.raw().nsDef;
+        let mut cur = field!(self.ptr, nsDef);
         // SAFETY: nsDef is a NULL-terminated list owned by the element.
         unsafe {
             while let Some(ns) = cur.as_ref() {
@@ -1380,7 +1391,7 @@ impl Node {
     pub fn insert_before(&self, child: &Node, reference: Option<&Node>) -> Result<(), TreeError> {
         self.check_insert(child)?;
         if let Some(r) = reference {
-            if r.raw().parent != self.ptr.as_ptr() || r.is_attribute() {
+            if field!(r.ptr, parent) != self.ptr.as_ptr() || r.is_attribute() {
                 return Err(TreeError::NotFound);
             }
             if r == child {
@@ -1496,38 +1507,31 @@ impl Node {
 #[derive(Clone, Copy)]
 struct PathPtr(NonNull<ffi::xmlNode>);
 
-impl PathPtr {
-    fn get(&self) -> &ffi::xmlNode {
-        // SAFETY: built only from a live node (see `node_path`), and every
-        // pointer followed from it leads to a live node of the same tree.
-        unsafe { self.0.as_ref() }
-    }
-}
-
 impl PathNode for PathPtr {
     fn node_type(&self) -> i32 {
-        self.get().type_
+        field!(self.0, type_)
     }
 
     fn name(&self) -> &[u8] {
+        let name = field!(self.0, name);
         // SAFETY: a node's name is NULL or a C string it owns.
-        unsafe { super::opt_slice(self.get().name) }.unwrap_or_default()
+        unsafe { super::opt_slice(name) }.unwrap_or_default()
     }
 
     fn parent(&self) -> Option<Self> {
-        NonNull::new(self.get().parent).map(Self)
+        NonNull::new(field!(self.0, parent)).map(Self)
     }
 
     fn prev(&self) -> Option<Self> {
-        NonNull::new(self.get().prev).map(Self)
+        NonNull::new(field!(self.0, prev)).map(Self)
     }
 
     fn next(&self) -> Option<Self> {
-        NonNull::new(self.get().next).map(Self)
+        NonNull::new(field!(self.0, next)).map(Self)
     }
 
     fn ns(&self) -> Option<(usize, Option<&[u8]>)> {
-        let ns = self.get().ns;
+        let ns = field!(self.0, ns);
         // SAFETY: a node's namespace is NULL or live, with a NULL or owned
         // C string prefix.
         (!ns.is_null()).then(|| (ns as usize, unsafe { super::opt_slice((*ns).prefix) }))
@@ -1547,38 +1551,31 @@ pub unsafe fn node_path(node: *const ffi::xmlNode) -> Option<Vec<u8>> {
 #[derive(Clone, Copy)]
 struct MetaPtr(NonNull<ffi::xmlNode>);
 
-impl MetaPtr {
-    fn get(&self) -> &ffi::xmlNode {
-        // SAFETY: built only from live nodes of a live document (see
-        // `meta_encoding`); every pointer followed stays in it.
-        unsafe { self.0.as_ref() }
-    }
-}
-
 impl MetaNode for MetaPtr {
     fn node_type(&self) -> i32 {
-        self.get().type_
+        field!(self.0, type_)
     }
 
     fn name(&self) -> Option<&[u8]> {
+        let name = field!(self.0, name);
         // SAFETY: a node's name is NULL or a C string it owns.
-        unsafe { super::opt_slice(self.get().name) }
+        unsafe { super::opt_slice(name) }
     }
 
     fn children(&self) -> Option<Self> {
-        NonNull::new(self.get().children).map(Self)
+        NonNull::new(field!(self.0, children)).map(Self)
     }
 
     fn next(&self) -> Option<Self> {
-        NonNull::new(self.get().next).map(Self)
+        NonNull::new(field!(self.0, next)).map(Self)
     }
 
     fn text_attributes(&self) -> Vec<(&[u8], Option<&[u8]>)> {
         let mut out = Vec::new();
-        if self.get().type_ != ffi::XML_ELEMENT_NODE {
+        if field!(self.0, type_) != ffi::XML_ELEMENT_NODE {
             return out;
         }
-        let mut attr = self.get().properties;
+        let mut attr = field!(self.0, properties);
         // SAFETY: an element's attributes, their names and children are
         // live parts of the same document.
         unsafe {
@@ -1614,21 +1611,19 @@ impl NsListNode for NsListPtr {
     type Ns = *mut ffi::xmlNs;
 
     fn node_type(&self) -> i32 {
-        // SAFETY: built only from live nodes (see `ns_list`).
-        unsafe { self.0.as_ref() }.type_
+        field!(self.0, type_)
     }
 
     fn parent(&self) -> Option<Self> {
-        // SAFETY: as above; a parent is live too.
-        NonNull::new(unsafe { self.0.as_ref() }.parent).map(Self)
+        NonNull::new(field!(self.0, parent)).map(Self)
     }
 
     fn ns_defs(&self) -> Vec<(Self::Ns, Option<&[u8]>)> {
         let mut out = Vec::new();
+        let mut ns = field!(self.0, nsDef);
         // SAFETY: only called for elements, whose `nsDef` list and its
         // prefixes are live.
         unsafe {
-            let mut ns = self.0.as_ref().nsDef;
             while let Some(n) = ns.as_ref() {
                 out.push((ns, super::opt_slice(n.prefix)));
                 ns = n.next;
@@ -1653,12 +1648,6 @@ pub unsafe fn ns_list(node: *const ffi::xmlNode) -> Vec<*mut ffi::xmlNs> {
 struct NsSearchPtr(NonNull<ffi::xmlNode>);
 
 impl NsSearchPtr {
-    fn get(&self) -> &ffi::xmlNode {
-        // SAFETY: built only from live nodes (see `search_ns`); parents
-        // and namespaces followed from them are live too.
-        unsafe { self.0.as_ref() }
-    }
-
     /// # Safety
     /// `ns` must be NULL or a live namespace.
     unsafe fn view<'a>(ns: *mut ffi::xmlNs) -> Option<NsView<'a, *mut ffi::xmlNs>> {
@@ -1677,11 +1666,11 @@ impl NsSearchNode for NsSearchPtr {
     type Ns = *mut ffi::xmlNs;
 
     fn node_type(&self) -> i32 {
-        self.get().type_
+        field!(self.0, type_)
     }
 
     fn parent(&self) -> Option<Self> {
-        NonNull::new(self.get().parent).map(Self)
+        NonNull::new(field!(self.0, parent)).map(Self)
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -1690,7 +1679,7 @@ impl NsSearchNode for NsSearchPtr {
 
     fn ns_defs(&self) -> Vec<NsView<'_, Self::Ns>> {
         let mut out = Vec::new();
-        let mut ns = self.get().nsDef;
+        let mut ns = field!(self.0, nsDef);
         // SAFETY: only called for elements, whose nsDef list is live.
         while let Some(view) = unsafe { Self::view(ns) } {
             out.push(view);
@@ -1701,8 +1690,9 @@ impl NsSearchNode for NsSearchPtr {
     }
 
     fn ns(&self) -> Option<NsView<'_, Self::Ns>> {
+        let ns = field!(self.0, ns);
         // SAFETY: only called for elements, whose namespace is NULL or live.
-        unsafe { Self::view(self.get().ns) }
+        unsafe { Self::view(ns) }
     }
 }
 
@@ -1887,35 +1877,28 @@ pub unsafe fn line_no(node: *const ffi::xmlNode) -> i64 {
 #[derive(Clone, Copy)]
 struct ContentPtr(NonNull<ffi::xmlNode>);
 
-impl ContentPtr {
-    fn get(&self) -> &ffi::xmlNode {
-        // SAFETY: built only from live nodes (see `node_get_content`);
-        // every pointer followed from one leads to a live node.
-        unsafe { self.0.as_ref() }
-    }
-}
-
 impl ContentNode for ContentPtr {
     fn node_type(&self) -> i32 {
-        self.get().type_
+        field!(self.0, type_)
     }
 
     fn content(&self) -> Option<&[u8]> {
+        let content = field!(self.0, content);
         // SAFETY: only read for node types whose content is NULL or a C
         // string.
-        unsafe { super::opt_slice(self.get().content) }
+        unsafe { super::opt_slice(content) }
     }
 
     fn children(&self) -> Option<Self> {
-        NonNull::new(self.get().children).map(Self)
+        NonNull::new(field!(self.0, children)).map(Self)
     }
 
     fn next(&self) -> Option<Self> {
-        NonNull::new(self.get().next).map(Self)
+        NonNull::new(field!(self.0, next)).map(Self)
     }
 
     fn parent(&self) -> Option<Self> {
-        NonNull::new(self.get().parent).map(Self)
+        NonNull::new(field!(self.0, parent)).map(Self)
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -1923,11 +1906,11 @@ impl ContentNode for ContentPtr {
     }
 
     fn entity_children(&self) -> Option<Option<Self>> {
-        let n = self.get();
+        let (doc, name) = (field!(self.0, doc), field!(self.0, name));
         // SAFETY: the reference's document and name are live; the entity
         // found belongs to that document.
         unsafe {
-            let ent = ffi::xmlGetDocEntity(n.doc, n.name).as_ref()?;
+            let ent = ffi::xmlGetDocEntity(doc, name).as_ref()?;
             Some(NonNull::new(ent.children).map(Self))
         }
     }
@@ -1959,8 +1942,9 @@ pub unsafe fn node_list_get_string(list: *const ffi::xmlNode) -> Option<Vec<u8>>
 impl ContentPtr {
     /// The document's external (`ext`) or internal subset, if any.
     fn subset(&self, ext: bool) -> Option<*mut ffi::xmlDtd> {
+        let doc = field!(self.0, doc);
         // SAFETY: a node's document is NULL or live.
-        let doc = unsafe { self.get().doc.as_ref() }?;
+        let doc = unsafe { doc.as_ref() }?;
         let dtd = if ext { doc.extSubset } else { doc.intSubset };
         (!dtd.is_null()).then_some(dtd)
     }
@@ -1970,21 +1954,23 @@ impl PropNode for ContentPtr {
     type Decl = NonNull<ffi::xmlAttribute>;
 
     fn name(&self) -> &[u8] {
+        let name = field!(self.0, name);
         // SAFETY: a node's name is NULL or a C string it owns.
-        unsafe { opt_slice(self.get().name) }.unwrap_or_default()
+        unsafe { opt_slice(name) }.unwrap_or_default()
     }
 
     fn properties(&self) -> Option<Self> {
         // Only read for elements, whose attribute list is live; an
         // `xmlAttr` is read through the fields it shares with `xmlNode`.
-        NonNull::new(self.get().properties.cast()).map(Self)
+        NonNull::new(field!(self.0, properties).cast()).map(Self)
     }
 
     fn ns(&self) -> Option<NsRef<'_>> {
+        let ns = field!(self.0, ns);
         // SAFETY: a node's namespace is NULL or live, with NULL or owned
         // C strings.
         unsafe {
-            let ns = self.get().ns.as_ref()?;
+            let ns = ns.as_ref()?;
             Some((opt_slice(ns.href), opt_slice(ns.prefix)))
         }
     }
@@ -2112,11 +2098,11 @@ pub unsafe fn get_no_ns_prop(node: *const ffi::xmlNode, name: &[u8]) -> Option<V
 impl BaseNode for ContentPtr {
     fn doc(&self) -> Option<Self> {
         // A document is read through the fields it shares with `xmlNode`.
-        NonNull::new(self.get().doc.cast()).map(Self)
+        NonNull::new(field!(self.0, doc).cast()).map(Self)
     }
 
     fn has_name(&self) -> bool {
-        !self.get().name.is_null()
+        !field!(self.0, name).is_null()
     }
 
     fn entity_uri(&self) -> Option<&[u8]> {
