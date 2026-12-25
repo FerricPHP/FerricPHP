@@ -216,6 +216,18 @@ pub fn normalize(form: Form, s: &[u16]) -> Vec<u16> {
     }
 }
 
+/// Whether `c` combines with a character before it in `form` (its quick
+/// check value is Maybe): a second character of a composition, or a
+/// Hangul vowel or trailing consonant.
+#[must_use]
+pub fn combines_backward(form: Form, c: u32) -> bool {
+    form.compositions().is_some_and(|t| {
+        (0x1161..=0x1175).contains(&c)
+            || (0x11A8..=0x11C2).contains(&c)
+            || t.iter().any(|&(_, b, _)| b == c)
+    })
+}
+
 /// `unorm2_isNormalized(form, s)`: whether `s` is its own normalization.
 #[must_use]
 pub fn is_normalized(form: Form, s: &[u16]) -> bool {

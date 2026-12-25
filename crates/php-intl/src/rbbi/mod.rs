@@ -22,12 +22,17 @@
 //! Text is UTF-8, decoded as ICU's UTF-8 `UText` decodes it (each
 //! ill-formed sequence one U+FFFD), with boundaries at byte offsets.
 //! Ranges with dictionary characters (Thai, Lao, Khmer, Myanmar, Han,
-//! kana) need ICU's dictionary break engines, which are not ported:
-//! [`Text::boundaries`] says so instead of breaking them.
+//! kana) go to ICU's dictionary break engines (`dictbe`), over ICU
+//! 74.2's dictionaries.
 
 use std::borrow::Cow;
 
 pub mod brkiter;
+pub mod cache;
+mod dictbe;
+mod tries;
+
+use cache::SENTINEL;
 
 use crate::error::UErrorCode;
 
@@ -222,6 +227,8 @@ pub struct Rules {
     bytes: Cow<'static, [u8]>,
     cat_count: u16,
     forward: Table,
+    /// The safe reverse table, if the rules have one.
+    reverse: Option<Table>,
     trie: Trie,
     rule_source: (usize, usize),
     status: (usize, usize),
@@ -251,6 +258,12 @@ impl Rules {
         let cat_count = u16::try_from(u32_at(b, 12).ok_or(bad)?).map_err(|_| bad)?;
         let (ft, ft_len) = (field(0)?, field(1)?);
         let forward = Table::parse(b, ft, ft_len).ok_or(bad)?;
+        let (rt, rt_len) = (field(2)?, field(3)?);
+        let reverse = if rt_len == 0 {
+            None
+        } else {
+            Some(Table::parse(b, rt, rt_len).ok_or(bad)?)
+        };
         let trie = Trie::parse(b, field(4)?, field(5)?).ok_or(bad)?;
         let rule_source = (field(6)?, field(7)?);
         let status = (field(8)?, field(9)?);
@@ -266,6 +279,7 @@ impl Rules {
             bytes,
             cat_count,
             forward,
+            reverse,
             trie,
             rule_source,
             status,
@@ -343,99 +357,6 @@ impl Rules {
     pub fn status_vec(&self, idx: usize) -> Vec<i32> {
         self.statuses(idx)
     }
-
-    /// `handleNext()` from code point `from` of `cps`: the next boundary
-    /// (a code point index), its rule status index, and how many
-    /// dictionary characters the match read.  `None` at the end.
-    fn handle_next(
-        &self,
-        cps: &[u32],
-        from: usize,
-        lookahead: &mut [usize],
-    ) -> Option<(usize, usize, usize)> {
-        const SENTINEL: u32 = u32::MAX;
-        #[derive(PartialEq)]
-        enum Mode {
-            Start,
-            Run,
-            End,
-        }
-        let b = &*self.bytes;
-        let t = &self.forward;
-        let n = cps.len();
-        if from >= n {
-            return None;
-        }
-        lookahead.fill(usize::MAX);
-        let mut status_idx = 0;
-        let mut dict_count = 0;
-        let mut result = from;
-        let mut pos = from + 1;
-        let mut c = cps[from];
-        let mut state = START_STATE;
-        let mut mode = Mode::Run;
-        let mut category: u16 = 0;
-        if t.flags & RBBI_BOF_REQUIRED != 0 {
-            category = 2;
-            mode = Mode::Start;
-        }
-        loop {
-            if c == SENTINEL {
-                if mode == Mode::End {
-                    break;
-                }
-                mode = Mode::End;
-                category = 1;
-            }
-            if mode == Mode::Run {
-                category = self.category(c);
-                dict_count += usize::from(category >= t.dict_start);
-            }
-            if category >= self.cat_count {
-                category = 0;
-            }
-            state = usize::from(t.field(b, state, 3 + usize::from(category)));
-            let accepting = t.field(b, state, 0);
-            if accepting == ACCEPTING_UNCONDITIONAL {
-                if mode != Mode::Start {
-                    result = pos;
-                }
-                status_idx = usize::from(t.field(b, state, 2));
-            } else if accepting > ACCEPTING_UNCONDITIONAL {
-                let la = lookahead
-                    .get(usize::from(accepting))
-                    .copied()
-                    .unwrap_or(usize::MAX);
-                if la != usize::MAX {
-                    return Some((la, usize::from(t.field(b, state, 2)), dict_count));
-                }
-            }
-            let rule = t.field(b, state, 1);
-            if rule > ACCEPTING_UNCONDITIONAL {
-                if let Some(slot) = lookahead.get_mut(usize::from(rule)) {
-                    *slot = pos;
-                }
-            }
-            if state == STOP_STATE {
-                break;
-            }
-            if mode == Mode::Run {
-                if pos < n {
-                    c = cps[pos];
-                    pos += 1;
-                } else {
-                    c = SENTINEL;
-                }
-            } else if mode == Mode::Start {
-                mode = Mode::Run;
-            }
-        }
-        if result == from {
-            result = from + 1;
-            status_idx = 0;
-        }
-        Some((result, status_idx, dict_count))
-    }
 }
 
 /// UTF-8 text decoded for the state machine.
@@ -501,25 +422,72 @@ impl Text {
         self.len == 0
     }
 
-    /// The boundaries (byte offsets, 0 first) and the rule status index of
-    /// each, as forward iteration from the start finds them; `None` if a
-    /// range needs a dictionary break engine.
+    /// Whether a character of the text is in the rules' dictionary
+    /// categories.
     #[must_use]
-    pub fn boundaries(&self, rules: &Rules) -> Option<(Vec<usize>, Vec<usize>)> {
-        let mut bounds = vec![0];
-        let mut statuses = vec![0];
-        let mut lookahead = vec![usize::MAX; rules.forward.lookahead_size.max(1)];
-        let mut pos = 0;
-        while let Some((next, st, dict)) = rules.handle_next(&self.cps, pos, &mut lookahead) {
-            // populateDictionary() leaves ranges of one code unit alone.
-            if dict > 0 && self.native(next) - self.native(pos) > 1 {
-                return None;
-            }
-            bounds.push(self.native(next));
-            statuses.push(st);
-            pos = next;
+    pub fn has_dictionary_chars(&self, rules: &Rules) -> bool {
+        self.cps
+            .iter()
+            .any(|&c| rules.category(c) >= rules.forward.dict_start)
+    }
+
+    // A `UText` position is the index of a code point in `cps` (`cps.len()`
+    // at the end); these are the `utext_*` calls the engines make.
+
+    /// `utext_setNativeIndex()`: the code point holding byte `native`
+    /// (negative: the start; past the end: the end).
+    fn index(&self, native: i32) -> usize {
+        let Ok(n) = usize::try_from(native) else {
+            return 0;
+        };
+        if n >= self.len {
+            return self.cps.len();
         }
-        Some((bounds, statuses))
+        self.starts.partition_point(|&s| s <= n).saturating_sub(1)
+    }
+
+    /// `utext_getNativeIndex()`.
+    fn native_at(&self, k: usize) -> i32 {
+        i32::try_from(self.native(k)).unwrap_or(i32::MAX)
+    }
+
+    /// `utext_nativeLength()`.
+    fn native_length(&self) -> i32 {
+        i32::try_from(self.len).unwrap_or(i32::MAX)
+    }
+
+    /// `utext_current32()`.
+    fn current32(&self, k: usize) -> i32 {
+        self.cps.get(k).map_or(SENTINEL, |&c| c.cast_signed())
+    }
+
+    /// `utext_next32()`.
+    fn next32(&self, k: &mut usize) -> i32 {
+        let c = self.current32(*k);
+        if c != SENTINEL {
+            *k += 1;
+        }
+        c
+    }
+
+    /// `utext_previous32()`.
+    fn previous32(&self, k: &mut usize) -> i32 {
+        if *k == 0 {
+            return SENTINEL;
+        }
+        *k -= 1;
+        self.current32(*k)
+    }
+
+    /// `utext_getPreviousNativeIndex()`: the start of the code point
+    /// before `k` (0 at the start).
+    fn previous_native(&self, k: usize) -> i32 {
+        self.native_at(k.saturating_sub(1))
+    }
+
+    /// `utext_moveIndex32(delta)` forward.
+    fn move_index32(&self, k: usize, delta: usize) -> usize {
+        (k + delta).min(self.cps.len())
     }
 }
 
@@ -527,12 +495,17 @@ impl Text {
 mod tests {
     use super::*;
 
-    fn breaks(rules: &str, s: &str) -> Vec<(usize, i32)> {
-        let r = Rules::builtin(rules).unwrap();
-        let (b, st) = Text::new(s.as_bytes()).boundaries(&r).unwrap();
-        b.into_iter()
-            .zip(st.into_iter().map(|i| r.status(i)))
-            .collect()
+    fn breaks(rules: &str, s: &str) -> Vec<(i32, i32)> {
+        let mut b = cache::RuleBased::new(Rules::builtin(rules).unwrap(), false);
+        b.set_text(Text::new(s.as_bytes()));
+        let mut v = vec![(b.first(), b.rule_status())];
+        loop {
+            let p = b.next_boundary();
+            if p == cache::DONE {
+                return v;
+            }
+            v.push((p, b.rule_status()));
+        }
     }
 
     /// Boundaries and statuses as `/usr/bin/php8.5` (ICU 74.2) gives them.
@@ -568,10 +541,9 @@ mod tests {
             [(0, 0), (5, 0), (10, 0), (15, 100)]
         );
         assert_eq!(breaks("char", "ae\u{301}"), [(0, 0), (1, 0), (4, 0)]);
-        // Dictionary text needs a break engine.
         let r = Rules::builtin("word").unwrap();
-        assert!(Text::new("日本語".as_bytes()).boundaries(&r).is_none());
-        assert!(Text::new("abc".as_bytes()).boundaries(&r).is_some());
+        assert!(Text::new("日本語".as_bytes()).has_dictionary_chars(&r));
+        assert!(!Text::new("abc".as_bytes()).has_dictionary_chars(&r));
     }
 
     #[test]

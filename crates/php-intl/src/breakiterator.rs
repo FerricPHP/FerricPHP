@@ -59,30 +59,11 @@ impl CodePoint {
     }
 }
 
-/// Where a [`Seg`]'s rules came from, so that ICU4C can open the same
-/// rules for text that needs a dictionary break engine.
-#[derive(Debug, Clone)]
-enum Source {
-    Locale(Kind, String),
-    Binary(Arc<[u8]>),
-}
-
-/// An instance on ICU's compiled rules, run by the Rust RBBI engine
+/// An instance on ICU's compiled rules, run by the Rust break iterator
 /// ([`brkiter`]).
 #[derive(Debug, Clone)]
 struct Seg {
     bi: brkiter::BreakIterator,
-    source: Source,
-}
-
-impl Seg {
-    /// ICU4C on the same rules, for text the Rust engine does not break.
-    fn icu(&self) -> std::result::Result<Ubrk, UErrorCode> {
-        match &self.source {
-            Source::Locale(kind, l) => Ubrk::open(*kind as i32, l).map(|(b, _)| b),
-            Source::Binary(b) => Ubrk::open_binary_rules(b.clone()),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -118,10 +99,7 @@ impl IntlBreakIterator {
         {
             return Ok((
                 Self {
-                    inner: Inner::Seg(Box::new(Seg {
-                        bi,
-                        source: Source::Locale(kind, l),
-                    })),
+                    inner: Inner::Seg(Box::new(Seg { bi })),
                     text: None,
                 },
                 UErrorCode::ZERO,
@@ -158,10 +136,7 @@ impl IntlBreakIterator {
                 )
             })?;
             return Ok(Self {
-                inner: Inner::Seg(Box::new(Seg {
-                    bi,
-                    source: Source::Binary(Arc::from(rules)),
-                })),
+                inner: Inner::Seg(Box::new(Seg { bi })),
                 text: None,
             });
         }
@@ -181,16 +156,15 @@ impl IntlBreakIterator {
                 ),
             )
         })?;
-        if let Some(bin) = bi.binary_rules().ok().map(Arc::<[u8]>::from) {
-            if let Ok(rb) = brkiter::BreakIterator::from_binary(&bin) {
-                return Ok(Self {
-                    inner: Inner::Seg(Box::new(Seg {
-                        bi: rb,
-                        source: Source::Binary(bin),
-                    })),
-                    text: None,
-                });
-            }
+        if let Some(Ok(rb)) = bi
+            .binary_rules()
+            .ok()
+            .map(|bin| brkiter::BreakIterator::from_binary(&bin))
+        {
+            return Ok(Self {
+                inner: Inner::Seg(Box::new(Seg { bi: rb })),
+                text: None,
+            });
         }
         Ok(Self {
             inner: Inner::Icu(bi),
@@ -247,25 +221,7 @@ impl IntlBreakIterator {
                     },
                 )
             })?,
-            Inner::Seg(b) => {
-                if !b.bi.set_text(&bytes) {
-                    // Dictionary text: ICU4C breaks it, on the same rules.
-                    let mut u = b
-                        .icu()
-                        .map_err(|c| Error::global(c, "error creating BreakIterator"))?;
-                    u.set_text(bytes.clone()).map_err(|(c, opening)| {
-                        Error::intl(
-                            c,
-                            if opening {
-                                "error opening UText"
-                            } else {
-                                "error calling BreakIterator::setText()"
-                            },
-                        )
-                    })?;
-                    self.inner = Inner::Icu(u);
-                }
-            }
+            Inner::Seg(b) => b.bi.set_text(&bytes),
             Inner::CodePoint(c) => {
                 *c = CodePoint::new(bytes.clone()).or_intl("error opening UText")?;
             }
@@ -364,28 +320,7 @@ impl IntlBreakIterator {
                 }
                 result
             }
-            Inner::Seg(b) => {
-                let b = &mut b.bi;
-                let mut result = 0;
-                match n.cmp(&0) {
-                    std::cmp::Ordering::Greater => {
-                        let mut k = n;
-                        while k > 0 && result != ubrk::DONE {
-                            result = b.next_boundary();
-                            k -= 1;
-                        }
-                    }
-                    std::cmp::Ordering::Less => {
-                        let mut k = n;
-                        while k < 0 && result != ubrk::DONE {
-                            result = b.previous();
-                            k += 1;
-                        }
-                    }
-                    std::cmp::Ordering::Equal => result = b.current(),
-                }
-                result
-            }
+            Inner::Seg(b) => b.bi.next_n(n),
             Inner::CodePoint(c) => {
                 if c.text.move_index32(n) {
                     c.last = c.text.current32();

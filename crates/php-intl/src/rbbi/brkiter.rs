@@ -11,21 +11,16 @@
 //! `ubrk_open()` for the character, word, line, sentence and title
 //! kinds, on ICU 74.2's own compiled rules ([`super::Rules`]).
 //!
-//! The boundaries of the whole text are found when it is set, by forward
-//! iteration from its start as ICU's `BreakCache` fills itself, and ICU's
-//! navigation (`following`, `preceding`, `isBoundary`, `next` and
-//! `previous` with `DONE`) runs over that list.  Which rules a locale
-//! selects, and the valid and actual locales, come from ICU 74.2's
-//! `brkitr` bundles.
+//! Which rules a locale selects, and the valid and actual locales, come
+//! from ICU 74.2's `brkitr` bundles; the iterator is
+//! [`super::cache::RuleBased`].
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
+use super::cache::RuleBased;
+pub use super::cache::DONE;
 use super::{Rules, Text};
 use crate::icu4x::locale_fallback;
-
-/// `UBRK_DONE`.
-pub const DONE: i32 = -1;
 
 /// ICU 74.2's `brkitr` bundles: each one's `boundaries` entries, with the
 /// rule file each names.
@@ -121,6 +116,8 @@ pub struct Resolved {
     /// The rule file, or `None` for a filtered sentence instance
     /// (`@ss=standard`: ICU's `FilteredBreakIteratorBuilder`, not ported).
     file: Option<&'static str>,
+    /// `fIsPhraseBreaking`: the type is a `_phrase` one.
+    phrase: bool,
     valid: String,
     actual: String,
 }
@@ -195,27 +192,30 @@ pub fn resolve(kind: i32, locale: &str) -> Option<Resolved> {
     let root_empty = |s: String| if s == "root" { String::new() } else { s };
     Some(Resolved {
         file: (!filtered).then_some(file),
+        phrase: ty.contains("phrase"),
         valid: root_empty(valid.unwrap_or_default()),
         actual: root_empty(actual),
     })
 }
 
-/// A break iterator over UTF-8 text, with ICU's navigation.
-#[derive(Debug, Clone)]
+/// A break iterator over UTF-8 text: ICU's `RuleBasedBreakIterator`
+/// with the locales `makeInstance()` gave it.
+#[derive(Debug)]
 pub struct BreakIterator {
-    rules: Rules,
+    rb: RuleBased,
     valid: String,
     actual: String,
-    text: Text,
-    bounds: Vec<i32>,
-    /// Rule status index of each boundary.
-    statuses: Vec<usize>,
-    /// Index of the current boundary in `bounds`.
-    idx: usize,
 }
 
-fn to_i32(b: usize) -> i32 {
-    i32::try_from(b).unwrap_or(i32::MAX)
+impl Clone for BreakIterator {
+    /// `clone()`: see [`RuleBased::clone_icu`].
+    fn clone(&self) -> Self {
+        Self {
+            rb: self.rb.clone_icu(),
+            valid: self.valid.clone(),
+            actual: self.actual.clone(),
+        }
+    }
 }
 
 impl BreakIterator {
@@ -223,155 +223,96 @@ impl BreakIterator {
     #[must_use]
     pub fn open(r: &Resolved) -> Option<Self> {
         let rules = Rules::builtin(r.file?)?;
-        Some(Self::with_rules(rules, r.valid.clone(), r.actual.clone()))
+        Some(Self {
+            rb: RuleBased::new(rules, r.phrase),
+            valid: r.valid.clone(),
+            actual: r.actual.clone(),
+        })
     }
 
-    /// `ubrk_openBinaryRules()`.
+    /// `new RuleBasedBreakIterator(compiledRules, length, status)`.
     ///
     /// # Errors
     /// ICU's error for compiled rules it refuses.
     pub fn from_binary(rules: &[u8]) -> Result<Self, crate::error::UErrorCode> {
         let rules = Rules::from_binary(Cow::Owned(rules.to_vec()))?;
-        Ok(Self::with_rules(rules, String::new(), String::new()))
-    }
-
-    fn with_rules(rules: Rules, valid: String, actual: String) -> Self {
-        Self {
-            rules,
-            valid,
-            actual,
-            text: Text::default(),
-            bounds: vec![0],
-            statuses: vec![0],
-            idx: 0,
-        }
+        Ok(Self {
+            rb: RuleBased::new(rules, false),
+            valid: String::new(),
+            actual: String::new(),
+        })
     }
 
     /// The compiled rules (`getBinaryRules()`).
     #[must_use]
     pub fn binary_rules(&self) -> &[u8] {
-        self.rules.binary()
+        self.rb.rules().binary()
     }
 
-    /// `ubrk_setUText()`: find the boundaries and go to the start.
-    /// `false` (and the text not set) if the text needs a dictionary
-    /// break engine.
-    pub fn set_text(&mut self, text: &Arc<[u8]>) -> bool {
-        let t = Text::new(text);
-        let Some((b, s)) = t.boundaries(&self.rules) else {
-            return false;
-        };
-        self.text = t;
-        self.bounds = b.into_iter().map(to_i32).collect();
-        self.statuses = s;
-        self.idx = 0;
-        true
+    /// `setText()`: the text, and the iterator at its start.
+    pub fn set_text(&mut self, text: &[u8]) {
+        self.rb.set_text(Text::new(text));
     }
 
-    fn at(&mut self, idx: usize) -> i32 {
-        self.idx = idx;
-        self.bounds[idx]
-    }
-
-    /// `ubrk_first()`.
+    /// `first()`.
     pub fn first(&mut self) -> i32 {
-        self.at(0)
+        self.rb.first()
     }
 
-    /// `ubrk_last()`.
+    /// `last()`.
     pub fn last(&mut self) -> i32 {
-        self.at(self.bounds.len() - 1)
+        self.rb.last()
     }
 
-    /// `ubrk_next()`: `DONE` at the end, where the position stays.
+    /// `next()`: `DONE` at the end.
     pub fn next_boundary(&mut self) -> i32 {
-        if self.idx + 1 < self.bounds.len() {
-            self.at(self.idx + 1)
-        } else {
-            DONE
-        }
+        self.rb.next_boundary()
     }
 
-    /// `ubrk_previous()`: `DONE` at the start.
+    /// `next(n)`.
+    pub fn next_n(&mut self, n: i32) -> i32 {
+        self.rb.next_n(n)
+    }
+
+    /// `previous()`: `DONE` at the start.
     pub fn previous(&mut self) -> i32 {
-        if self.idx > 0 {
-            self.at(self.idx - 1)
-        } else {
-            DONE
-        }
+        self.rb.previous()
     }
 
-    /// `ubrk_current()`.
+    /// `current()`.
     #[must_use]
     pub fn current(&self) -> i32 {
-        self.bounds[self.idx]
+        self.rb.current()
     }
 
-    fn adjust(&self, offset: i32) -> i32 {
-        let o = usize::try_from(offset.max(0)).unwrap_or(0);
-        to_i32(self.text.cp_start(o))
-    }
-
-    /// `ubrk_following()`: the first boundary after the offset.
+    /// `following(offset)`.
     pub fn following(&mut self, offset: i32) -> i32 {
-        if offset < 0 {
-            return self.first();
-        }
-        let o = self.adjust(offset);
-        let i = self.bounds.partition_point(|&b| b <= o);
-        if i < self.bounds.len() {
-            self.at(i)
-        } else {
-            self.at(self.bounds.len() - 1);
-            DONE
-        }
+        self.rb.following(offset)
     }
 
-    /// `ubrk_preceding()`: the last boundary before the offset.
+    /// `preceding(offset)`.
     pub fn preceding(&mut self, offset: i32) -> i32 {
-        if usize::try_from(offset).is_ok_and(|o| o > self.text.len()) {
-            return self.last();
-        }
-        let o = self.adjust(offset);
-        let i = self.bounds.partition_point(|&b| b < o);
-        if i == 0 {
-            self.at(0);
-            DONE
-        } else {
-            self.at(i - 1)
-        }
+        self.rb.preceding(offset)
     }
 
-    /// `ubrk_isBoundary()`: whether the offset is a boundary; if not, the
-    /// iterator moves to the following one.
+    /// `isBoundary(offset)`.
     pub fn is_boundary(&mut self, offset: i32) -> bool {
-        if offset < 0 {
-            self.first();
-            return false;
-        }
-        let o = self.adjust(offset);
-        let i = self.bounds.partition_point(|&b| b <= o).saturating_sub(1);
-        self.at(i);
-        let result = self.bounds[i] == offset;
-        if !result {
-            self.next_boundary();
-        }
-        result
+        self.rb.is_boundary(offset)
     }
 
-    /// `ubrk_getRuleStatus()`.
+    /// `getRuleStatus()`.
     #[must_use]
     pub fn rule_status(&self) -> i32 {
-        self.rules.status(self.statuses[self.idx])
+        self.rb.rule_status()
     }
 
-    /// `ubrk_getRuleStatusVec()`.
+    /// `getRuleStatusVec()`.
     #[must_use]
     pub fn rule_status_vec(&self) -> Vec<i32> {
-        self.rules.status_vec(self.statuses[self.idx])
+        self.rb.rule_status_vec()
     }
 
-    /// `ubrk_getLocaleByType()`: 0 actual, 1 valid.
+    /// `getLocaleID()`: 0 actual, 1 valid.
     #[must_use]
     pub fn locale_by_type(&self, ty: i32) -> &str {
         if ty == 0 {
@@ -388,7 +329,7 @@ mod tests {
 
     fn open(kind: i32, loc: &str, text: &str) -> BreakIterator {
         let mut b = BreakIterator::open(&resolve(kind, loc).unwrap()).unwrap();
-        assert!(b.set_text(&Arc::from(text.as_bytes())));
+        b.set_text(text.as_bytes());
         b
     }
 
@@ -474,7 +415,23 @@ mod tests {
         assert_eq!(all(&mut chr), [(0, 0), (1, 0), (4, 0)]);
         let mut title = open(4, "en", "hello wORLD");
         assert_eq!(all(&mut title), [(0, 0), (6, 0), (11, 0)]);
-        let mut dict = BreakIterator::open(&resolve(1, "en").unwrap()).unwrap();
-        assert!(!dict.set_text(&Arc::from("日本語".as_bytes())));
+        // After DONE at the start, next() reads the cache without clearing
+        // the done flag.
+        // (/usr/bin/php8.5: done.php)
+        let mut chr = open(0, "en", "abc");
+        assert_eq!((chr.previous(), chr.next_n(2), chr.current()), (DONE, 2, 2));
+        chr.set_text(b"abc");
+        chr.next_boundary();
+        assert_eq!((chr.previous(), chr.previous()), (0, DONE));
+        assert_eq!((chr.next_n(2), chr.current()), (DONE, 1));
+        assert_eq!((chr.next_boundary(), chr.current()), (DONE, 2));
+        assert_eq!((chr.next_boundary(), chr.current()), (DONE, 3));
+        assert_eq!((chr.next_boundary(), chr.current()), (DONE, 3));
+        let mut copy = chr.clone();
+        assert_eq!(copy.current(), 3);
+        assert_eq!(
+            (copy.next_boundary(), copy.previous(), copy.previous()),
+            (DONE, 2, 1)
+        );
     }
 }
