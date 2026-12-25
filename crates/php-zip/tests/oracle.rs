@@ -70,11 +70,24 @@ fn strip_open_failure_params(s: &str) -> String {
         + "\n"
 }
 
+/// The harness prints a string holding bytes outside printable ASCII as
+/// `hex:` and its bytes, so a path inside such a string is replaced in that
+/// form too: otherwise the transcript holds the checkout's own path.
+fn hex(s: &str) -> String {
+    s.bytes().fold(String::new(), |mut h, b| {
+        let _ = write!(h, "{b:02x}");
+        h
+    })
+}
+
 fn normalize(out: &str, dir: &Path, fix: &Path) -> String {
     let fix = fs::canonicalize(fix).unwrap_or_else(|_| fix.to_path_buf());
+    let (dir, fix) = (dir.display().to_string(), fix.display().to_string());
     let mut s = out
-        .replace(&dir.display().to_string(), "{DIR}")
-        .replace(&fix.display().to_string(), "{FIX}")
+        .replace(&dir, "{DIR}")
+        .replace(&fix, "{FIX}")
+        .replace(&hex(&dir), &hex("{DIR}"))
+        .replace(&hex(&fix), &hex("{FIX}"))
         .replace("cannot be empty", "must not be empty");
     for f in php_zip::class::FUNCTIONS {
         let old = format!("Function {}() is deprecated\n", f.name);
