@@ -67,9 +67,7 @@ pub fn open_stream(
 
 /// [`open_stream`] for `fopen()`: the stream becomes its resource inside
 /// the library call (`php_stream_to_zval()` of the stream
-/// `php_stream_open_wrapper_ex()` allocated), so it is not moved out
-/// through each layer of the call: every move of a `Stream` is a
-/// `memcpy()`.
+/// `php_stream_open_wrapper_ex()` allocated).
 fn open_resource(
     vm: &mut Vm,
     a: &Args,
@@ -262,13 +260,13 @@ fn fgets(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn fgetc(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let c = with_stream(vm, &cell, Stream::getc)?.flatten();
+    let c = with_stream(vm, &cell, |s| s.getc())?.flatten();
     Ok(c.map_or(Value::Bool(false), |c| bytes([c])))
 }
 
 fn feof(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, Stream::eof)?;
+    let r = with_stream(vm, &cell, |s| s.eof())?;
     // A stream whose user filter is running reports its EOF flag.
     Ok(Value::Bool(r.unwrap_or_else(|| {
         php_streams::filter::user::filtering_eof(cell.id()).unwrap_or(true)
@@ -278,7 +276,7 @@ fn feof(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn fflush(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
     sync_stdio(vm, &cell);
-    let r = with_stream(vm, &cell, Stream::flush)?;
+    let r = with_stream(vm, &cell, |s| s.flush())?;
     Ok(Value::Bool(r == Some(0)))
 }
 
@@ -298,7 +296,7 @@ fn fseek(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rewind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, Stream::rewind)?;
+    let r = with_stream(vm, &cell, |s| s.rewind())?;
     Ok(Value::Bool(r.is_some_and(|r| r != -1)))
 }
 

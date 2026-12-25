@@ -228,7 +228,7 @@ impl FileState {
         self.entry = self
             .dirp
             .as_mut()
-            .and_then(Stream::readdir)
+            .and_then(|s| s.readdir())
             .unwrap_or_default();
     }
 
@@ -633,7 +633,7 @@ fn read_line_ex(
     if host.has_user_method(this, "getCurrentLine") {
         let eof = st.file(|f| {
             f.free_line();
-            f.stream.as_mut().is_none_or(Stream::eof)
+            f.stream.as_mut().is_none_or(|s| s.eof())
         })?;
         if eof {
             if !silent {
@@ -1352,7 +1352,7 @@ pub(crate) fn call(
             ("SplFileObject", "eof") => {
                 Args::none(func, args)?;
                 check_file(&st)?;
-                st.file(|f| Value::Bool(f.stream.as_mut().is_some_and(Stream::eof)))
+                st.file(|f| Value::Bool(f.stream.as_mut().is_some_and(|s| s.eof())))
             }
             ("SplFileObject", "valid") => {
                 Args::none(func, args)?;
@@ -1376,7 +1376,7 @@ pub(crate) fn call(
                         return Ok(Value::Str(line));
                     }
                     if !file_read_ex(f, true, 1, false)? {
-                        if f.stream.as_mut().is_some_and(Stream::eof) {
+                        if f.stream.as_mut().is_some_and(|s| s.eof()) {
                             return Ok(Value::from(""));
                         }
                         return Err(cannot_read(f));
@@ -1654,7 +1654,7 @@ pub(crate) fn call(
             ("SplFileObject", "ftell") => {
                 Args::none(func, args)?;
                 check_file(&st)?;
-                st.file(|f| match f.stream.as_ref().map(Stream::tell) {
+                st.file(|f| match f.stream.as_ref().map(|s| s.tell()) {
                     Some(-1) | None => Value::Bool(false),
                     Some(p) => Value::Int(p),
                 })
@@ -1678,7 +1678,7 @@ pub(crate) fn call(
                 check_file(&st)?;
                 st.file(|f| {
                     f.free_line();
-                    match f.stream.as_mut().and_then(Stream::getc) {
+                    match f.stream.as_mut().and_then(|s| s.getc()) {
                         None => Value::Bool(false),
                         Some(c) => {
                             if c == b'\n' {
@@ -1755,7 +1755,7 @@ pub(crate) fn call(
             ("SplFileObject", "fstat") => {
                 Args::none(func, args)?;
                 check_file(&st)?;
-                st.file(|f| match f.stream.as_mut().and_then(Stream::stat) {
+                st.file(|f| match f.stream.as_mut().and_then(|s| s.stat()) {
                     Some(sb) => stat_array(&sb),
                     None => Value::Bool(false),
                 })

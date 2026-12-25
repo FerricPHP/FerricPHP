@@ -321,13 +321,16 @@ fn copy_to_mem_after_a_buffered_read() {
 }
 
 /// The blocks a stream takes fall in the `zend_mm` bins of php-src
-/// master's: an enclosed `php_stream` 256 (`sizeof` 240), the stdio data
-/// 192 (with the whole `struct stat`), the temp data 48 and the memory
-/// data 24.
+/// master's: an enclosed `php_stream` 256 (`sizeof` 240) as its data's
+/// 192 and the 64 beside it, the stdio data 192 (with the whole `struct
+/// stat`), the temp data 48 and the memory data 24. A stream moves as one
+/// pointer.
 #[test]
 fn stream_blocks_take_c_bins() {
     use std::mem::size_of;
-    assert_eq!(size_of::<InnerBlock>(), 256);
+    assert_eq!(size_of::<Stream>(), 8);
+    assert!((161..=STREAM_DATA_BIN).contains(&size_of::<StreamData>()));
+    assert_eq!(size_of::<InnerBlock>(), 64);
     assert!((161..=192).contains(&size_of::<crate::plain::StdioOps>()));
     assert!((41..=48).contains(&size_of::<crate::memory::TempOps>()));
     assert!((17..=24).contains(&size_of::<crate::memory::MemoryOps>()));

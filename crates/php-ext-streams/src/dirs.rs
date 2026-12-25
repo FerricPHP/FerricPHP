@@ -170,12 +170,12 @@ fn close_dir(vm: &mut Vm, r: &Resource, cell: &StreamCell) -> VmResult<Value> {
 }
 
 fn read_dir(vm: &mut Vm, cell: &StreamCell) -> VmResult<Value> {
-    let r = res::with_stream(vm, cell, php_streams::stream::Stream::readdir)?.flatten();
+    let r = res::with_stream(vm, cell, |s| s.readdir())?.flatten();
     Ok(r.map_or(Value::Bool(false), bytes))
 }
 
 fn rewind_dir(vm: &mut Vm, cell: &StreamCell) -> VmResult<Value> {
-    res::with_stream(vm, cell, php_streams::stream::Stream::rewinddir)?;
+    res::with_stream(vm, cell, |s| s.rewinddir())?;
     Ok(Value::Null)
 }
 

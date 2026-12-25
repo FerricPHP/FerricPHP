@@ -9,7 +9,7 @@ use std::rc::Rc;
 use php_runtime::{ArrayKey, Resource, Value, ZArray, ZStr};
 use php_streams::context::{ContextRef, StreamContext};
 use php_streams::file as lib;
-use php_streams::stream::{CastAs, Stream};
+use php_streams::stream::CastAs;
 use php_streams::{paths, state, transports, wrapper};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -64,12 +64,12 @@ fn stream_copy_to_stream(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stream_get_meta_data(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let meta = with_stream(vm, &cell, Stream::meta_data)?.unwrap_or_default();
+    let meta = with_stream(vm, &cell, |s| s.meta_data())?.unwrap_or_default();
     let crypto = crate::xport::crypto_hooks()
         .meta
         .and_then(|f| cell.get().and_then(|s| f(&s)));
     let mut arr = ZArray::new();
-    let wrapper_data = cell.wrapper_data.borrow().clone();
+    let wrapper_data = cell.get().and_then(|s| s.wrapper_object.clone());
     let is_dir = cell
         .get()
         .is_some_and(|s| s.has_flag(php_streams::stream::flags::IS_DIR));
@@ -156,13 +156,13 @@ fn stream_is_local(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stream_isatty(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, Stream::isatty)?;
+    let r = with_stream(vm, &cell, |s| s.isatty())?;
     Ok(Value::Bool(r.unwrap_or(false)))
 }
 
 fn stream_supports_lock(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cell = stream_arg(vm, a, 0)?;
-    let r = with_stream(vm, &cell, Stream::supports_lock)?;
+    let r = with_stream(vm, &cell, |s| s.supports_lock())?;
     Ok(Value::Bool(r.unwrap_or(false)))
 }
 

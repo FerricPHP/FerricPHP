@@ -477,8 +477,30 @@ fn fresh_id() -> u64 {
     })
 }
 
-/// A PHP stream.
-pub struct Stream {
+/// A PHP stream: its data lives in one heap block, as `php_stream_alloc()`
+/// emallocs a `php_stream` that every layer then passes by pointer, so
+/// moving a stream from its wrapper's opener to its resource copies a
+/// pointer, not the whole stream. It dereferences to its [`StreamData`].
+pub struct Stream(Box<StreamData>);
+
+impl std::ops::Deref for Stream {
+    type Target = StreamData;
+
+    #[inline]
+    fn deref(&self) -> &StreamData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Stream {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut StreamData {
+        &mut self.0
+    }
+}
+
+/// The data of a [`Stream`] (`php_stream`).
+pub struct StreamData {
     ops: Box<dyn StreamOps>,
     /// Ops-visible state (eof, flags, …).
     pub state: StreamState,
@@ -508,8 +530,12 @@ pub struct Stream {
     /// directory stream (`stream->abstract`, which libc allocates) does.
     ops_outside_heap: bool,
     /// `stream->wrapperdata` set by a built-in wrapper (the `http://`
-    /// response headers); user-space wrapper objects are VM-side.
+    /// response headers).
     pub wrapper_data: Option<Box<Value>>,
+    /// `stream->wrapperdata` of a user-space wrapper's stream: its wrapper
+    /// object, which the binding keeps here, inline, as C keeps the zval in
+    /// the `php_stream`.
+    pub wrapper_object: Option<php_runtime::Value>,
     /// The resource number taken when the stream was allocated (0 when no
     /// numbering hook is installed).
     resource_number: i64,
@@ -587,19 +613,22 @@ impl fmt::Display for StreamMode {
 }
 
 /// A stream another stream owns (`enclosing_stream`, the memory or file
-/// stream inside a `php://temp`): allocated whole, as C allocates every
-/// `php_stream`. The room after the [`Stream`] stands for the members C
-/// keeps in the stream and php-ext-streams keeps beside a stream that has
-/// a resource of its own (`res`, `ctx`, `wrapperdata`).
+/// stream inside a `php://temp`). C allocates every `php_stream` whole, in
+/// its 256 bin; a stream's [`StreamData`] takes bin 192, and the block
+/// beside it takes the other 64, as the cell of a stream with a resource
+/// of its own does (php-ext-streams keeps `res` and `ctx` there).
 pub struct InnerStream(Box<InnerBlock>);
 
 /// C's `sizeof(php_stream)` (240) in its `zend_mm` bin.
 const PHP_STREAM_BIN: usize = 256;
 
+/// The `zend_mm` bin of a [`StreamData`] block.
+pub const STREAM_DATA_BIN: usize = 192;
+
 #[repr(C)]
 struct InnerBlock {
     stream: Stream,
-    beside: [u64; (PHP_STREAM_BIN - std::mem::size_of::<Stream>()) / 8],
+    beside: [u64; (PHP_STREAM_BIN - STREAM_DATA_BIN - std::mem::size_of::<Stream>()) / 8],
 }
 
 impl InnerStream {
@@ -607,7 +636,7 @@ impl InnerStream {
     pub fn new(stream: Stream) -> Self {
         InnerStream(Box::new(InnerBlock {
             stream,
-            beside: [0; (PHP_STREAM_BIN - std::mem::size_of::<Stream>()) / 8],
+            beside: [0; (PHP_STREAM_BIN - STREAM_DATA_BIN - std::mem::size_of::<Stream>()) / 8],
         }))
     }
 }
@@ -674,6 +703,12 @@ impl fmt::Debug for OrigPath {
 
 impl fmt::Debug for Stream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Debug for StreamData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stream")
             .field("id", &self.state.id)
             .field("ops", &self.ops.label())
@@ -710,7 +745,7 @@ impl Stream {
 
     fn alloc(ops: Box<dyn StreamOps>, mode: &str, resource_number: i64) -> Self {
         let detect = crate::state::with_settings(|s| s.auto_detect_line_endings);
-        Stream {
+        Stream(Box::new(StreamData {
             ops,
             state: StreamState::new(fresh_id(), if detect { flags::DETECT_EOL } else { 0 }),
             mode: StreamMode::new(mode),
@@ -728,11 +763,23 @@ impl Stream {
             is_include: false,
             ops_outside_heap: false,
             wrapper_data: None,
+            wrapper_object: None,
             resource_number,
             closer: None,
-        }
+        }))
     }
 
+    /// A stream whose `ops` were allocated outside the Zend heap
+    /// ([`crate::sys::persistent_if`]), as libc allocates a directory
+    /// stream's `DIR`: they are freed there too.
+    pub(crate) fn new_outside_heap(ops: Box<dyn StreamOps>, mode: &str) -> Self {
+        let mut s = Stream::new(ops, mode);
+        s.ops_outside_heap = true;
+        s
+    }
+}
+
+impl StreamData {
     /// The stream id (used for `Value::Stream`, user filter `$this->stream`).
     pub fn id(&self) -> u64 {
         self.state.id
@@ -746,19 +793,10 @@ impl Stream {
 
     /// Gives this stream the number an inner stream allocated before it
     /// took, for a stream C allocates before its inner one.
-    pub(crate) fn take_number_of(&mut self, inner: &Stream) {
+    pub(crate) fn take_number_of(&mut self, inner: &StreamData) {
         if inner.resource_number > 0 {
             self.resource_number = inner.resource_number;
         }
-    }
-
-    /// A stream whose `ops` were allocated outside the Zend heap
-    /// ([`crate::sys::persistent_if`]), as libc allocates a directory
-    /// stream's `DIR`: they are freed there too.
-    pub(crate) fn new_outside_heap(ops: Box<dyn StreamOps>, mode: &str) -> Self {
-        let mut s = Stream::new(ops, mode);
-        s.ops_outside_heap = true;
-        s
     }
 
     /// Installs the wrapper's `stream_closer`, run after the stream's own
@@ -2130,7 +2168,7 @@ impl Stream {
     }
 }
 
-impl Drop for Stream {
+impl Drop for StreamData {
     fn drop(&mut self) {
         // Most streams were closed before they go (`fclose()`).
         if !self.closed {

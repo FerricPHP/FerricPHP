@@ -255,7 +255,7 @@ fn handle_is_valid(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(cell) = res::cell_of(&r).filter(|c| !r.is_closed() && !c.is_closed()) else {
         return Ok(Value::Bool(false));
     };
-    let eof = res::with_stream(vm, &cell, php_streams::stream::Stream::eof)?.unwrap_or(true);
+    let eof = res::with_stream(vm, &cell, |s| s.eof())?.unwrap_or(true);
     Ok(Value::Bool(!eof))
 }
 

@@ -39,8 +39,6 @@ pub struct StreamCell {
     stream: RefCell<Option<Stream>>,
     id: Cell<u64>,
     handle: Cell<i64>,
-    /// The user-space wrapper object (`wrapper_data` in the meta data).
-    pub wrapper_data: RefCell<Option<Value>>,
     /// Opened with `pfsockopen()`.
     pub persistent: bool,
     /// The context resource state attached to the stream (kept alive like
@@ -339,6 +337,10 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
     if stream.context.as_ref().is_some_and(is_default_context) {
         stream.context = None;
     }
+    // The user-space wrapper object (`wrapper_data` in the meta data).
+    if wrapper_data.is_some() {
+        stream.wrapper_object = wrapper_data;
+    }
     let id = stream.id();
     let number = stream.resource_number();
     let encloses = has_enclosed_stream(&stream);
@@ -347,7 +349,6 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
         stream: RefCell::new(Some(stream)),
         id: Cell::new(id),
         handle: Cell::new(0),
-        wrapper_data: RefCell::new(wrapper_data),
         persistent,
         proxy: false,
         close_requested: Cell::new(false),
@@ -409,7 +410,6 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
         stream: RefCell::new(Some(stream)),
         id: Cell::new(id),
         handle: Cell::new(handle),
-        wrapper_data: RefCell::new(None),
         persistent: false,
         ctx_keep: Cell::new(None),
         proxy: false,
@@ -479,7 +479,6 @@ pub fn filter_stream_value(id: u64) -> Value {
                 stream: RefCell::new(None),
                 id: Cell::new(id),
                 handle: Cell::new(0),
-                wrapper_data: RefCell::new(None),
                 persistent: false,
                 ctx_keep: Cell::new(None),
                 proxy: true,
@@ -1003,11 +1002,13 @@ mod tests {
     use super::*;
 
     /// A stream resource's cell, with its `Rc` counts, takes `zend_mm`'s
-    /// 256 bin, as php-src master's `php_stream` (240 bytes) does.
+    /// 64 bin, and the stream's data 192: the 256 of php-src master's
+    /// `php_stream` (240 bytes).
     #[test]
     fn stream_cell_takes_the_php_stream_bin() {
         let rc_block = std::mem::size_of::<StreamCell>() + 16;
-        assert!((225..=256).contains(&rc_block), "{rc_block}");
+        assert!((49..=64).contains(&rc_block), "{rc_block}");
+        assert_eq!(php_streams::stream::STREAM_DATA_BIN + 64, 256);
     }
     #[allow(unused_imports)]
     use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
