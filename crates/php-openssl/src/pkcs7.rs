@@ -91,7 +91,7 @@ impl OpenSsl {
             let Some(cert) = self.cert_from_arg_ex(*c, 3, is_array, None)? else {
                 return Ok(None);
             };
-            let Some(owned) = cert.into_owned() else {
+            let Some(owned) = cert.into_ffi() else {
                 self.store_errors();
                 return Ok(None);
             };
@@ -320,7 +320,10 @@ impl OpenSsl {
         };
         #[allow(clippy::cast_possible_truncation)]
         let iflags = flags as i32;
-        let Some(p7) = Pkcs7::sign(cert.get(), &key, others.as_ref(), &infile, iflags) else {
+        let Some(p7) = cert
+            .get()
+            .and_then(|x| Pkcs7::sign(x, &key, others.as_ref(), &infile, iflags))
+        else {
             self.store_errors();
             self.warn("Error creating PKCS7 structure!");
             return Ok(false);
@@ -369,9 +372,9 @@ impl OpenSsl {
             return Ok(false);
         };
         #[allow(clippy::cast_possible_truncation)]
-        if p7
-            .obj
-            .decrypt(&key, cert.get(), &out, PKCS7_DETACHED as i32)
+        if cert
+            .get()
+            .is_some_and(|x| p7.obj.decrypt(&key, x, &out, PKCS7_DETACHED as i32))
         {
             Ok(true)
         } else {

@@ -614,6 +614,14 @@ impl Extension {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Duplicate;
 
+/// The certificate `der` encodes, when it is the whole of `der` and
+/// libcrypto reads it as Rust does: `d2i_X509` decodes it without raising
+/// anything and `i2d_X509` gives `der` back.
+pub fn decode_canonical(der: &[u8]) -> Option<Cert> {
+    let c = pkcs12::canonical_cert(der).filter(|c| c.len() == der.len())?;
+    Cert::decode(&c)
+}
+
 /// A decoded `X509`.
 #[derive(Debug, Clone)]
 pub struct Cert {

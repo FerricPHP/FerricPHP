@@ -97,11 +97,7 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        let Some(x509) = c.into_owned() else {
-            self.warn("X.509 Certificate could not be duplicated");
-            return Ok(None);
-        };
-        Ok(Some(Certificate::new(x509)))
+        Ok(Some(c.into_owned()))
     }
 
     /// `openssl_x509_free()`: a no-op.
@@ -116,12 +112,14 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(None);
         };
-        if let Some(rc) = c.get().to_der().as_deref().and_then(cert::Cert::decode) {
-            let fresh = cert::purpose::Cache::default();
-            let cache = c.purposes().unwrap_or(&fresh);
-            return Ok(self.x509_parse_rust(&rc, c.get(), cache, short_names));
+        if let Some(rc) = c.rust() {
+            return Ok(self.x509_parse_rust(rc, c.cert(), short_names));
         }
-        Ok(self.x509_parse_cert(c.get(), short_names))
+        let Some(x) = c.get() else {
+            self.store_errors();
+            return Ok(None);
+        };
+        Ok(self.x509_parse_cert(x, short_names))
     }
 
     /// `php_openssl_add_assoc_name_entry` over a decoded name.
@@ -166,10 +164,10 @@ impl OpenSsl {
     fn x509_parse_rust(
         &mut self,
         x: &cert::Cert,
-        cx: &X509Cert,
-        cache: &cert::purpose::Cache,
+        cx: &Certificate,
         short: bool,
     ) -> Option<PhpArray> {
+        let cache = &cx.purposes;
         let mut out = PhpArray::new();
         let Some(name) = x.subject.oneline() else {
             self.store_errors();
@@ -236,7 +234,7 @@ impl OpenSsl {
                     t
                 } else {
                     // libcrypto's decode, which queues C's errors.
-                    let ExtText::Text(t) = cx.extension_text(i) else {
+                    let Some(ExtText::Text(t)) = cx.ffi().map(|f| f.extension_text(i)) else {
                         self.store_errors();
                         return None;
                     };
@@ -249,7 +247,7 @@ impl OpenSsl {
                     cert::ext::Printed::Failed(_) => e.value.clone(),
                     // A value that does not decode, or a printer that fails:
                     // libcrypto's own print, which queues C's errors.
-                    _ => match cx.extension_text(i) {
+                    _ => match cx.ffi().map_or(ExtText::Failed, |f| f.extension_text(i)) {
                         ExtText::Text(t) => t,
                         ExtText::Unprintable => e.value.clone(),
                         ExtText::Failed => {
@@ -395,8 +393,12 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(BoolOrInt::Int(-1));
         };
+        let Some(x) = c.get() else {
+            self.store_errors();
+            return Ok(BoolOrInt::Int(-1));
+        };
         #[allow(clippy::cast_possible_truncation)]
-        let ret = self.check_cert(&store, c.get(), untrusted.as_ref(), purpose as i32);
+        let ret = self.check_cert(&store, x, untrusted.as_ref(), purpose as i32);
         Ok(if ret == 0 || ret == 1 {
             BoolOrInt::Bool(ret == 1)
         } else {
@@ -415,17 +417,17 @@ impl OpenSsl {
             self.warn("X.509 Certificate cannot be retrieved");
             return Ok(None);
         };
-        Ok(self.x509_fingerprint_raw(c.get(), digest_algo, binary))
+        Ok(self.x509_fingerprint_raw(c.cert().der(), digest_algo, binary))
     }
 
     /// `php_openssl_x509_fingerprint`.
     pub(crate) fn x509_fingerprint_raw(
         &mut self,
-        x: &X509Cert,
+        der: &[u8],
         method: &[u8],
         raw: bool,
     ) -> Option<Vec<u8>> {
-        match self.fingerprint_der(|| x.to_der(), method, raw) {
+        match self.fingerprint_der(|| Some(der.to_vec()), method, raw) {
             Ok(d) => Some(d),
             Err(FingerprintError::UnknownDigest) => {
                 self.warn("Unknown digest algorithm");
@@ -472,37 +474,39 @@ impl OpenSsl {
         let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 2)? else {
             return Ok(false);
         };
-        Ok(Self::check_private_key(c.get(), &key))
+        Ok(Self::check_private_key(c.cert(), &key))
     }
 
     /// `X509_check_private_key(x, key)`: the port where the certificate
     /// and its key decode here, else libcrypto's, which raises C's errors
     /// for a key it cannot decode either.
-    pub(crate) fn check_private_key(x: &X509Cert, key: &crate::pk::Pkey) -> bool {
-        let rc = Self::rust_cert(x).filter(|rc| {
+    pub(crate) fn check_private_key(x: &Certificate, key: &crate::pk::Pkey) -> bool {
+        let rc = x.rust().filter(|rc| {
             let mark = crate::pk::err::set_mark();
             let ok = crate::pk::Pkey::from_spki(&rc.spki).is_some();
             crate::pk::err::pop_to_mark(mark);
             ok
         });
         match rc {
-            Some(rc) => cert::verify::check_private_key(&rc, key),
-            None => key.to_ffi().is_some_and(|k| x.check_private_key(&k)),
+            Some(rc) => cert::verify::check_private_key(rc, key),
+            None => key
+                .to_ffi()
+                .is_some_and(|k| x.ffi().is_some_and(|f| f.check_private_key(&k))),
         }
     }
 
     /// `X509_print`: the text printed here, or by libcrypto where it is
     /// not ported yet.
-    fn x509_print(x: &X509Cert, bio: &Bio<'_>) -> bool {
-        match Self::rust_cert(x).and_then(|rc| cert::text::x509_print(&rc)) {
+    fn x509_print(x: &Certificate, bio: &Bio<'_>) -> bool {
+        match x.rust().and_then(cert::text::x509_print) {
             Some(t) => bio.write(&t) > 0,
-            None => x.print(bio),
+            None => x.ffi().is_some_and(|f| f.print(bio)),
         }
     }
 
-    /// The certificate as decoded here, if it decodes.
-    pub(crate) fn rust_cert(x: &X509Cert) -> Option<cert::Cert> {
-        x.to_der().as_deref().and_then(cert::Cert::decode)
+    /// `PEM_write_bio_X509`.
+    fn x509_write_pem(x: &Certificate, bio: &Bio<'_>) -> bool {
+        bio.write(&crate::pk::pem::write_block("CERTIFICATE", b"", x.der())) > 0
     }
 
     /// `openssl_x509_verify()`: 1, 0, or -1.
@@ -513,9 +517,14 @@ impl OpenSsl {
         let Some(key) = self.pkey_from_arg(public_key, true, None, 2)? else {
             return Ok(-1);
         };
-        let r = Self::rust_cert(c.get())
-            .and_then(|rc| cert::verify::x509_verify(&rc, &key))
-            .unwrap_or_else(|| key.to_ffi().map_or(-1, |k| c.get().verify(&k)));
+        let r = c
+            .rust()
+            .and_then(|rc| cert::verify::x509_verify(rc, &key))
+            .unwrap_or_else(|| {
+                key.to_ffi()
+                    .and_then(|k| c.get().map(|f| f.verify(&k)))
+                    .unwrap_or(-1)
+            });
         if r < 0 {
             self.store_errors();
         }
@@ -532,11 +541,11 @@ impl OpenSsl {
             self.store_errors();
             return Ok(None);
         };
-        if !no_text && !Self::x509_print(c.get(), &bio) {
+        if !no_text && !Self::x509_print(c.cert(), &bio) {
             self.store_errors();
             return Ok(None);
         }
-        if c.get().write_pem(&bio) {
+        if Self::x509_write_pem(c.cert(), &bio) {
             Ok(Some(bio.contents()))
         } else {
             self.store_errors();
@@ -564,7 +573,7 @@ impl OpenSsl {
             self.store_errors();
             return Ok(false);
         };
-        if (no_text || Self::x509_print(c.get(), &bio)) && c.get().write_pem(&bio) {
+        if (no_text || Self::x509_print(c.cert(), &bio)) && Self::x509_write_pem(c.cert(), &bio) {
             Ok(true)
         } else {
             self.store_errors();

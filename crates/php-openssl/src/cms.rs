@@ -309,7 +309,10 @@ impl OpenSsl {
             ));
             return Ok(false);
         };
-        let Some(cms) = Cms::sign(cert.get(), &key, others.as_ref(), &infile, uflags(flags)) else {
+        let Some(cms) = cert
+            .get()
+            .and_then(|x| Cms::sign(x, &key, others.as_ref(), &infile, uflags(flags)))
+        else {
             self.store_errors();
             self.warn("Error creating CMS structure!");
             return Ok(false);
@@ -375,7 +378,7 @@ impl OpenSsl {
             self.store_errors();
             return Ok(false);
         };
-        if cms.decrypt(&key, cert.get(), &out) {
+        if cert.get().is_some_and(|x| cms.decrypt(&key, x, &out)) {
             Ok(true)
         } else {
             self.store_errors();

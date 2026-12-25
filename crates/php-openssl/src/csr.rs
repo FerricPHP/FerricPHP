@@ -319,7 +319,7 @@ impl OpenSsl {
             return Ok(None);
         };
         if let Some(c) = &ca {
-            if !Self::check_private_key(c.get(), &rkey) {
+            if !Self::check_private_key(c.cert(), &rkey) {
                 self.store_errors();
                 self.warn("Private key does not correspond to signing cert");
                 return Ok(None);
@@ -377,7 +377,16 @@ impl OpenSsl {
             self.store_errors();
             return Ok(None);
         }
-        let issuer_cert = ca.as_ref().map(crate::args::CertRef::get);
+        let issuer_cert = match &ca {
+            Some(c) => {
+                let Some(x) = c.get() else {
+                    self.store_errors();
+                    return Ok(None);
+                };
+                Some(x)
+            }
+            None => None,
+        };
         let issuer_name = issuer_cert.unwrap_or(&new_cert).subject();
         if !new_cert.set_issuer(issuer_name) {
             self.store_errors();
@@ -407,7 +416,11 @@ impl OpenSsl {
             self.warn("Failed to sign it");
             return Ok(None);
         }
-        Ok(Some(Certificate::new(new_cert)))
+        let c = Certificate::new(new_cert);
+        if c.is_none() {
+            self.store_errors();
+        }
+        Ok(c)
     }
 
     /// `openssl_csr_get_subject()`.

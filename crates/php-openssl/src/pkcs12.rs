@@ -39,7 +39,7 @@ impl OpenSsl {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
-        if !Self::check_private_key(c.get(), &rkey) {
+        if !Self::check_private_key(c.cert(), &rkey) {
             if out_file.is_some() {
                 self.store_errors();
             }
@@ -67,17 +67,29 @@ impl OpenSsl {
             .map(|p| php_runtime::message::text(p).into_owned())
             .unwrap_or_default();
         // PKCS12_create first, then open the output (as PHP does).
-        let rust = c.get().to_der().and_then(|der| {
+        let rust = {
             let extra = match &ca {
-                Some(s) => s.ders()?,
-                None => Vec::new(),
+                Some(s) => s.ders(),
+                None => Some(Vec::new()),
             };
-            crate::cert::pkcs12::create(passphrase, options.friendly_name, &rkey, &der, &extra)
-        });
+            extra.and_then(|extra| {
+                crate::cert::pkcs12::create(
+                    passphrase,
+                    options.friendly_name,
+                    &rkey,
+                    c.cert().der(),
+                    &extra,
+                )
+            })
+        };
         let der = if let Some(der) = rust {
             der
         } else {
             let Some(mem) = Bio::mem() else {
+                return Ok(None);
+            };
+            let Some(x) = c.get() else {
+                self.store_errors();
                 return Ok(None);
             };
             match ffi::pkcs12_create_write(
@@ -85,7 +97,7 @@ impl OpenSsl {
                 passphrase,
                 options.friendly_name,
                 &key,
-                c.get(),
+                x,
                 ca.as_ref(),
             ) {
                 Ok(()) => {}

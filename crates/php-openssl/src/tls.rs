@@ -216,7 +216,7 @@ fn error_lines(stack: &openssl::error::ErrorStack) -> String {
 fn to_certificate(x: &openssl::x509::X509Ref) -> Option<Certificate> {
     let pem = x.to_pem().ok()?;
     let bio = ffi::Bio::mem_buf(&pem)?;
-    ffi::X509Cert::read_pem(&bio).map(Certificate::new)
+    ffi::X509Cert::read_pem(&bio).and_then(Certificate::new)
 }
 
 fn fingerprint_hex(x: &openssl::x509::X509Ref, algo: &[u8]) -> Option<Vec<u8>> {

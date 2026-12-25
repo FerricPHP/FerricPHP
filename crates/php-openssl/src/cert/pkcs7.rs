@@ -201,6 +201,37 @@ pub fn read_cms(data: &[u8]) -> Option<Signed> {
     read_flavour(Flavour::Cms, data)
 }
 
+/// `PEM_read_bio_X509`, and `PEM_ASN1_read_bio` with `d2i_X509` and
+/// `PEM_STRING_X509`: the first "CERTIFICATE" block of `data` (or one
+/// with the old name "X509 CERTIFICATE", which `check_pem` also takes),
+/// decoded. `None`, raising nothing, leaves `data` to libcrypto: no such
+/// block, an encrypted one, a block before it libcrypto stops at, or DER
+/// that `d2i_X509` would not read as Rust does.
+pub fn read_x509(data: &[u8]) -> Option<Cert> {
+    let mark = err::set_mark();
+    let r = read_x509_inner(data);
+    if r.is_none() {
+        err::pop_to_mark(mark);
+    }
+    r
+}
+
+fn read_x509_inner(data: &[u8]) -> Option<Cert> {
+    let mut lines = pem::Lines::new(data);
+    let block = loop {
+        let b = pem::read_block(&mut lines)?;
+        if matches!(b.name.as_str(), "CERTIFICATE" | "X509 CERTIFICATE") {
+            break b;
+        }
+    };
+    if !matches!(pem::cipher_info(&block.header), Ok(None)) {
+        return None;
+    }
+    // d2i_X509 reads the first TLV and leaves what follows.
+    let der = canonical_cert(&block.data)?;
+    Cert::decode(&der)
+}
+
 fn read_flavour(f: Flavour, data: &[u8]) -> Option<Signed> {
     let mark = err::set_mark();
     let r = read_inner(f, data);
@@ -287,5 +318,82 @@ mod tests {
     #[test]
     fn reads_cms_as_php_does() {
         assert!(compare("cms", read_cms) >= 9);
+    }
+
+    /// `PEM_read_bio_X509` over `data`: libcrypto's DER, or `None`.
+    fn libcrypto_x509(data: &[u8]) -> Option<Vec<u8>> {
+        let bio = crate::ffi::Bio::mem_buf(data)?;
+        let x = crate::ffi::X509Cert::read_pem(&bio);
+        crate::ffi::err_clear();
+        x?.to_der()
+    }
+
+    #[test]
+    fn reads_certificates_as_libcrypto_does() {
+        let dir = format!("{}/src/cert/testdata/", env!("CARGO_MANIFEST_DIR"));
+        let mut blocks = Vec::new();
+        for f in [
+            "dh", "dsa", "ec", "ed448", "exts", "pol", "pss1", "rsapssr2",
+        ] {
+            let text = std::fs::read_to_string(format!("{dir}{f}.pem")).unwrap();
+            for b in text.split_inclusive("-----END CERTIFICATE-----\n") {
+                if b.contains("-----BEGIN CERTIFICATE-----") {
+                    blocks.push(b.to_owned());
+                }
+            }
+        }
+        assert!(blocks.len() > 30, "{}", blocks.len());
+        let first = blocks[0].clone();
+        let body = first
+            .split_once("-----BEGIN CERTIFICATE-----\n")
+            .unwrap()
+            .1
+            .split_once("-----END CERTIFICATE-----")
+            .unwrap()
+            .0
+            .to_owned();
+        let der = pem::decode_base64(body.replace('\n', "").as_bytes()).unwrap();
+        let mut junk = der.clone();
+        junk.extend_from_slice(&[0x05, 0x00]);
+        let reblock = |name: &str, header: &[u8], d: &[u8]| {
+            String::from_utf8(pem::write_block(name, header, d)).unwrap()
+        };
+        // Read here, as libcrypto reads them.
+        let rust = [
+            format!("leading text\n{first}"),
+            reblock("X509 CERTIFICATE", b"", &der),
+            reblock("CERTIFICATE", b"", &junk),
+            format!("{}{first}", reblock("PRIVATE KEY", b"", b"\x30\x00")),
+            format!("{first}garbage after"),
+        ];
+        // Left to libcrypto.
+        let ffi = [
+            reblock("TRUSTED CERTIFICATE", b"", &der),
+            reblock(
+                "CERTIFICATE",
+                b"Proc-Type: 4,ENCRYPTED\nDEK-Info: DES-CBC,0011223344556677\n",
+                &der,
+            ),
+            reblock("CERTIFICATE", b"", &der[..der.len() - 1]),
+            "no PEM here".to_owned(),
+            String::new(),
+        ];
+        let mut n = 0;
+        for b in blocks.iter().chain(&rust) {
+            let got = read_x509(b.as_bytes());
+            assert_eq!(err::peek_last(), 0);
+            if let Some(c) = got {
+                assert_eq!(Some(c.der), libcrypto_x509(b.as_bytes()), "{b}");
+                n += 1;
+            }
+        }
+        assert!(n >= blocks.len() * 9 / 10, "{n} of {}", blocks.len());
+        for b in &rust {
+            assert!(read_x509(b.as_bytes()).is_some(), "{b}");
+        }
+        for b in &ffi {
+            assert!(read_x509(b.as_bytes()).is_none(), "{b}");
+            assert_eq!(err::peek_last(), 0);
+        }
     }
 }

@@ -12,15 +12,68 @@ use crate::OpenSsl;
 /// `OpenSSLCertificate`.
 #[derive(Debug)]
 pub struct Certificate {
-    pub(crate) x509: X509Cert,
+    /// The DER encoding, as `i2d_X509` writes it.
+    der: Vec<u8>,
+    /// Its Rust decoding, when libcrypto reads `der` as Rust does
+    /// ([`crate::cert::decode_canonical`]).
+    rust: Option<crate::cert::Cert>,
+    /// libcrypto's object, for the code still on libcrypto: the one it
+    /// read or made, else made from `der` when first asked for.
+    x509: std::cell::OnceCell<X509Cert>,
     /// `ossl_x509v3_cache_extensions`' flags, computed once per object.
     pub(crate) purposes: crate::cert::purpose::Cache,
 }
 
 impl Certificate {
-    pub(crate) fn new(x509: X509Cert) -> Self {
+    /// A certificate libcrypto read or made. `None` if it cannot be
+    /// encoded (`i2d_X509` fails).
+    pub(crate) fn new(x509: X509Cert) -> Option<Self> {
+        let der = x509.to_der()?;
+        Some(Certificate {
+            rust: crate::cert::decode_canonical(&der),
+            der,
+            x509: std::cell::OnceCell::from(x509),
+            purposes: crate::cert::purpose::Cache::default(),
+        })
+    }
+
+    /// A certificate Rust read.
+    pub(crate) fn from_rust(c: crate::cert::Cert) -> Self {
         Certificate {
-            x509,
+            der: c.der.clone(),
+            rust: Some(c),
+            x509: std::cell::OnceCell::new(),
+            purposes: crate::cert::purpose::Cache::default(),
+        }
+    }
+
+    /// The DER encoding (`i2d_X509`).
+    pub(crate) fn der(&self) -> &[u8] {
+        &self.der
+    }
+
+    /// The Rust decoding, if Rust reads the certificate.
+    pub(crate) fn rust(&self) -> Option<&crate::cert::Cert> {
+        self.rust.as_ref()
+    }
+
+    /// libcrypto's object, made from the DER the first time (`d2i_X509`
+    /// of an encoding it wrote or reads as Rust does, which fails only
+    /// when it runs out of memory).
+    pub(crate) fn ffi(&self) -> Option<&X509Cert> {
+        if let Some(x) = self.x509.get() {
+            return Some(x);
+        }
+        let x = X509Cert::from_der(&self.der)?;
+        Some(self.x509.get_or_init(|| x))
+    }
+
+    /// `X509_dup`: a new object with the same encoding.
+    pub(crate) fn dup(&self) -> Self {
+        Certificate {
+            der: self.der.clone(),
+            rust: self.rust.clone(),
+            x509: std::cell::OnceCell::new(),
             purposes: crate::cert::purpose::Cache::default(),
         }
     }
@@ -213,23 +266,36 @@ impl OpenSsl {
         arg_num: u32,
         is_from_array: bool,
         option_name: Option<&str>,
-    ) -> PhpResult<Option<X509Cert>> {
+    ) -> PhpResult<Option<Certificate>> {
+        // Rust reads what it reads as libcrypto does; anything else (and a
+        // file std cannot read) goes to libcrypto, which raises C's errors.
         let cert = if s.len() > 7 && s.starts_with(b"file://") {
             let Some(path) = self.check_path(s, arg_num, true, is_from_array, option_name)? else {
                 return Ok(None);
             };
+            let os = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path);
+            if let Some(c) = std::fs::read(os)
+                .ok()
+                .and_then(|d| crate::cert::pkcs7::read_x509(&d))
+            {
+                return Ok(Some(Certificate::from_rust(c)));
+            }
             let Some(bio) = Bio::file(&path, "r") else {
                 self.store_errors();
                 return Ok(None);
             };
             X509Cert::read_pem(&bio)
         } else {
+            if let Some(c) = crate::cert::pkcs7::read_x509(s) {
+                return Ok(Some(Certificate::from_rust(c)));
+            }
             let Some(bio) = Bio::mem_buf(s) else {
                 self.store_errors();
                 return Ok(None);
             };
             X509Cert::read_pem(&bio)
         };
+        let cert = cert.and_then(Certificate::new);
         if cert.is_none() {
             self.store_errors();
         }
@@ -377,10 +443,21 @@ impl OpenSsl {
             self.store_errors();
             if public_key {
                 if let Some(c) = &cert {
+                    // X509_get_pubkey: the key Rust decodes, else
+                    // libcrypto's, which raises C's errors.
                     key = c
-                        .get()
-                        .public_key()
-                        .and_then(|k| crate::pk::Pkey::from_ffi(&k));
+                        .rust()
+                        .and_then(|r| {
+                            let mark = crate::pk::err::set_mark();
+                            let k = crate::pk::Pkey::from_spki(&r.spki);
+                            crate::pk::err::pop_to_mark(mark);
+                            k
+                        })
+                        .or_else(|| {
+                            c.get()
+                                .and_then(X509Cert::public_key)
+                                .and_then(|k| crate::pk::Pkey::from_ffi(&k))
+                        });
                     if key.is_none() {
                         self.store_errors();
                     }
@@ -494,7 +571,7 @@ impl OpenSsl {
                 // PHP returns the partially filled stack here.
                 return Ok(Some(sk));
             };
-            let Some(owned) = cert.into_owned() else {
+            let Some(owned) = cert.into_ffi() else {
                 self.store_errors();
                 return Ok(Some(sk));
             };
@@ -511,31 +588,46 @@ impl OpenSsl {
 #[derive(Debug)]
 pub(crate) enum CertRef<'a> {
     Borrowed(&'a Certificate),
-    Owned(X509Cert),
+    Owned(Certificate),
 }
 
 impl CertRef<'_> {
-    pub(crate) fn get(&self) -> &X509Cert {
+    /// The certificate.
+    pub(crate) fn cert(&self) -> &Certificate {
         match self {
-            CertRef::Borrowed(c) => &c.x509,
+            CertRef::Borrowed(c) => c,
             CertRef::Owned(c) => c,
         }
     }
 
-    /// The object's purpose cache (`None` for a certificate parsed for
-    /// this call only).
-    pub(crate) fn purposes(&self) -> Option<&crate::cert::purpose::Cache> {
-        match self {
-            CertRef::Borrowed(c) => Some(&c.purposes),
-            CertRef::Owned(_) => None,
-        }
+    /// libcrypto's object, for the code still on libcrypto
+    /// ([`Certificate::ffi`]).
+    pub(crate) fn get(&self) -> Option<&X509Cert> {
+        self.cert().ffi()
+    }
+
+    /// The Rust decoding, if Rust reads the certificate.
+    pub(crate) fn rust(&self) -> Option<&crate::cert::Cert> {
+        self.cert().rust()
     }
 
     /// An owned certificate (duplicating borrowed ones like `X509_dup`).
-    pub(crate) fn into_owned(self) -> Option<X509Cert> {
+    pub(crate) fn into_owned(self) -> Certificate {
         match self {
-            CertRef::Borrowed(c) => c.x509.dup(),
-            CertRef::Owned(c) => Some(c),
+            CertRef::Borrowed(c) => c.dup(),
+            CertRef::Owned(c) => c,
+        }
+    }
+
+    /// An owned libcrypto object, for a stack (`X509_dup` of a borrowed
+    /// one).
+    pub(crate) fn into_ffi(self) -> Option<X509Cert> {
+        match self {
+            CertRef::Borrowed(c) => c.ffi()?.dup(),
+            CertRef::Owned(c) => {
+                c.ffi()?;
+                c.x509.into_inner()
+            }
         }
     }
 }
