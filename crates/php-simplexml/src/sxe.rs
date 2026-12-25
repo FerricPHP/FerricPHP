@@ -518,7 +518,7 @@ impl Sxe {
         } else if iter.kind != IterType::Child {
             node = this.first_node(node)?;
             attr = node.as_ref().and_then(XNode::properties);
-            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_document) {
+            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_xml_document) {
                 return Err(RuntimeError::Error(
                     "Cannot create unnamed attribute".into(),
                 ));
@@ -781,7 +781,7 @@ impl Sxe {
             let mynode = start.clone();
             node = this.first_node(node)?;
             attr = node.as_ref().and_then(XNode::properties);
-            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_document) {
+            if member.is_none() && node.as_ref().is_some_and(XNode::parent_is_xml_document) {
                 return Err(RuntimeError::ValueError(
                     "Cannot append to an attribute list".into(),
                 ));
@@ -1897,7 +1897,7 @@ impl Sxe {
         };
         let doc = node.document().clone();
         let encoding = doc.encoding();
-        let whole_doc = node.parent_is_document();
+        let whole_doc = node.parent_is_xml_document();
         if let Some(f) = filename {
             php_libxml::raw::ensure_init();
             let path = c_string(f);

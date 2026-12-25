@@ -282,7 +282,15 @@ impl XNode {
         }
     }
 
-    /// The parent is a document node.
+    /// The parent is an XML document node (`XML_DOCUMENT_NODE`, not an HTML
+    /// one), the test simplexml.c's `asXML` and its writers make.
+    pub(crate) fn parent_is_xml_document(&self) -> bool {
+        let p = field!(self, parent);
+        // SAFETY: the parent of a live node is live.
+        !p.is_null() && unsafe { (*p).type_ } == lx::XML_DOCUMENT_NODE
+    }
+
+    /// The parent is a document node, XML or HTML (`sxe_object_clone`).
     pub(crate) fn parent_is_document(&self) -> bool {
         let p = field!(self, parent);
         // SAFETY: the parent of a live node is live.
