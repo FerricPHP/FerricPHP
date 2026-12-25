@@ -282,6 +282,24 @@ fn available(key: &str) -> bool {
         .is_none_or(|(_, major)| php_intl::common::ICU_MAJOR >= *major)
 }
 
+/// A class's flags: `extra` plus what its stub declares.
+fn stub_flags(c: &ClassStub, extra: u32) -> u32 {
+    let mut fl = extra;
+    if c.is_final {
+        fl |= class_flags::FINAL;
+    }
+    if c.is_abstract {
+        fl |= class_flags::ABSTRACT;
+    }
+    if c.kind == ClassKind::Interface {
+        fl |= class_flags::INTERFACE;
+    }
+    if c.not_serializable {
+        fl |= class_flags::NOT_SERIALIZABLE;
+    }
+    fl
+}
+
 /// Registers everything.
 pub(crate) fn register(
     m: &mut ModuleBuilder<'_>,
@@ -317,20 +335,7 @@ pub(crate) fn register(
         if !c.interfaces.is_empty() {
             b = b.implements(m.vm(), c.interfaces);
         }
-        let mut fl = o.flags;
-        if c.is_final {
-            fl |= class_flags::FINAL;
-        }
-        if c.is_abstract {
-            fl |= class_flags::ABSTRACT;
-        }
-        if c.kind == ClassKind::Interface {
-            fl |= class_flags::INTERFACE;
-        }
-        if c.not_serializable {
-            fl |= class_flags::NOT_SERIALIZABLE;
-        }
-        b = b.flags(fl);
+        b = b.flags(stub_flags(c, o.flags));
         if let Some(cs) = constants::class_constants(c.name) {
             for (n, v) in cs {
                 b = match deprecated(Some(c.name), n) {
