@@ -31,6 +31,12 @@ Changes:
   5,600 (C PHP's JIT: 4,000), and `/NEEDLE/`, whose first character comes
   once, 3,500 and 7,100. The test of the rule is changed to match
   (`one_character_never_gets_native_code`).
+- `anchor()` in `src/emit/char.rs` makes the code of `^` and `$` of
+  multiline (`OP_CIRCM`, `OP_DOLLM`), with `newline_before()` for the
+  newline before a place (`WAS_NEWLINE` of the original C), as the
+  original leaves such a pattern to the interpreter. WordPress's
+  `get_file_data()` searches file headers with two of them, 7% of its
+  pcre time. The anchor test has ten patterns of multiline more.
 - `examples/jit_race.rs` is left out.
 - The tests of hotness in `src/lib.rs` count each search for 64 code units
   besides its text, as pcre2-oxide's matcher does in php-pcre

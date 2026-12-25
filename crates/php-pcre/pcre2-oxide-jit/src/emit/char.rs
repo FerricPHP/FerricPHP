@@ -5,8 +5,8 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I64, I8};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value};
 use pcre2_oxide::raw::internal::{
-    Item, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_DOLL, OP_EOD, OP_EODN,
-    OP_SOD, OP_SOM,
+    Item, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_CIRCM, OP_DOLL, OP_DOLLM,
+    OP_EOD, OP_EODN, OP_SOD, OP_SOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
@@ -268,7 +268,94 @@ impl Emitter<'_, '_> {
         self.b.ins().bor(at_end, last_newline)
     }
 
-    /// `^`, `$`, `\A`, `\G`, `\z` and `\Z` without multiline.
+    /// Whether a newline ends just before `eptr`, which is past the start
+    /// of the subject, `WAS_NEWLINE`.
+    ///
+    /// php-pcre: new with `OP_CIRCM`.
+    fn newline_before(&mut self, eptr: Value) -> Value {
+        let before = self.b.ins().iadd_imm_s(eptr, -1);
+        match self.newline {
+            Newline::One(c) => {
+                let unit = self.unit(before);
+                self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c))
+            }
+            Newline::Two(first, second) => {
+                let done = self.b.create_block();
+                self.b.append_block_param(done, I8);
+                let check = self.b.create_block();
+                let no = self.b.ins().iconst(I8, 0);
+                let room = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, eptr, 2);
+                self.b
+                    .ins()
+                    .brif(room, check, &[], done, &[BlockArg::Value(no)]);
+                self.b.switch_to_block(check);
+                let last = self.unit(before);
+                let is_last = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::Equal, last, i64::from(second));
+                let at = self.b.ins().iadd_imm_s(eptr, -2);
+                let unit = self.unit(at);
+                let is_first = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::Equal, unit, i64::from(first));
+                let both = self.b.ins().band(is_first, is_last);
+                self.b.ins().jump(done, &[BlockArg::Value(both)]);
+                self.b.switch_to_block(done);
+                self.b.block_params(done)[0]
+            }
+            Newline::AnyCrlf => {
+                let unit = self.unit(before);
+                let is_lf = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(LF));
+                let is_cr = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(CR));
+                self.b.ins().bor(is_lf, is_cr)
+            }
+            Newline::Any => {
+                // LF, VT, FF and CR, and NEL, which has one code unit
+                // without UTF.
+                let unit = self.unit(before);
+                let from_lf = self.b.ins().iadd_imm_s(unit, -i64::from(LF));
+                let lf_to_cr = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, from_lf, 3);
+                let nel = self.b.ins().icmp_imm_u(IntCC::Equal, unit, 0x85);
+                self.b.ins().bor(lf_to_cr, nel)
+            }
+        }
+    }
+
+    /// `^` of multiline, `OP_CIRCM`: the start of the subject without
+    /// PCRE2_NOTBOL, or a place after a newline that is not its end.
+    fn line_start(&mut self, eptr: Value) -> Value {
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I8);
+        let (start, later) = (self.b.create_block(), self.b.create_block());
+        let at_start = self.b.ins().icmp_imm_u(IntCC::Equal, eptr, 0);
+        self.b.ins().brif(at_start, start, &[], later, &[]);
+        self.b.switch_to_block(start);
+        let notbol = self.flag(F_NOTBOL);
+        let bol = self.b.ins().bxor_imm_u(notbol, 1);
+        self.b.ins().jump(done, &[BlockArg::Value(bol)]);
+        self.b.switch_to_block(later);
+        let at_end = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, eptr, self.e.len);
+        let after_newline = self.newline_before(eptr);
+        let ok = self.b.ins().band_not(after_newline, at_end);
+        self.b.ins().jump(done, &[BlockArg::Value(ok)]);
+        self.b.switch_to_block(done);
+        let ok = self.b.block_params(done)[0];
+        self.b.ins().icmp_imm_u(IntCC::NotEqual, ok, 0)
+    }
+
+    /// `^`, `$`, `\A`, `\G`, `\z` and `\Z`, and `^` and `$` of
+    /// multiline (php-pcre: the original has no multiline).
     pub(super) fn anchor(&mut self, op: u8, next: Block) -> Option<()> {
         let eptr = self.get(self.v.eptr);
         let ok = match op {
@@ -301,6 +388,21 @@ impl Emitter<'_, '_> {
                 self.b.ins().jump(next, &[]);
                 self.b.switch_to_block(or_newline);
                 self.newline_or_end(eptr)
+            }
+            OP_CIRCM => self.line_start(eptr),
+            // A newline at `eptr`, or the end of the subject without
+            // PCRE2_NOTEOL.
+            OP_DOLLM => {
+                let length = self.newline_at(eptr);
+                let is_newline = self.b.ins().icmp_imm_u(IntCC::NotEqual, length, 0);
+                let at_end = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, eptr, self.e.len);
+                let noteol = self.flag(F_NOTEOL);
+                let end = self.b.ins().band_not(at_end, noteol);
+                let ok = self.b.ins().bor(is_newline, end);
+                self.b.ins().icmp_imm_u(IntCC::NotEqual, ok, 0)
             }
             _ => return None,
         };

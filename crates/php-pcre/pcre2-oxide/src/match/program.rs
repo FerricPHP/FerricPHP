@@ -96,7 +96,8 @@ pub enum Inst {
     End,
     /// A character without repeat.
     One(Item),
-    /// `OP_SOD`, `OP_SOM`, `OP_EODN`, `OP_EOD`, `OP_DOLL` and `OP_CIRC`.
+    /// `OP_SOD`, `OP_SOM`, `OP_EODN`, `OP_EOD`, `OP_DOLL` and `OP_CIRC`,
+    /// and `OP_DOLLM` and `OP_CIRCM` of multiline.
     Anchor(u8),
     /// `\b` when true, `\B` when false.
     WordBoundary(bool),
@@ -292,6 +293,12 @@ impl Program {
             let inst = match op {
                 OP_END => Inst::End,
                 OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
+                // php-pcre: the original leaves multiline to the engine of
+                // the frames. `^` of PCRE2_ALT_CIRCUMFLEX, which PHP never
+                // sets, also matches at the end of the subject after a
+                // newline, and stays there.
+                OP_CIRCM if re.overall_options & PCRE2_ALT_CIRCUMFLEX != 0 => return None,
+                OP_DOLLM | OP_CIRCM => Inst::Anchor(op),
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
                 OP_NOT_DIGIT..=OP_ANYBYTE => Inst::One(type_item(op)?),
@@ -429,7 +436,7 @@ fn length(code: &[u8], p: usize) -> Option<usize> {
     let op = reader::op(code, p);
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
-        | OP_DOLL | OP_CIRC | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO => 1,
+        | OP_DOLL | OP_CIRC | OP_DOLLM | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
@@ -604,7 +611,11 @@ mod tests {
         }
         assert!(program("a", PCRE2_UTF).is_none());
         assert!(program("a", PCRE2_UCP).is_none());
-        assert!(program("^a", PCRE2_MULTILINE).is_none());
+        // php-pcre: `^` and `$` of multiline have a program, except `^`
+        // with PCRE2_ALT_CIRCUMFLEX; the original's test expected none.
+        assert!(program("^a$", PCRE2_MULTILINE).is_some());
+        assert!(program("a$", PCRE2_MULTILINE | PCRE2_ALT_CIRCUMFLEX).is_some());
+        assert!(program("^a", PCRE2_MULTILINE | PCRE2_ALT_CIRCUMFLEX).is_none());
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
     }
 

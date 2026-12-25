@@ -129,6 +129,14 @@ same results, in less code:
   `match_with()` in `src/match.rs`), so a pattern searched often on short
   subjects gets its code too.
 
+## Native code
+
+- The program of native code (`src/match/program.rs`) takes `^` and `$`
+  of multiline (`OP_CIRCM`, `OP_DOLLM`), which the original leaves to the
+  engine of the frames, except `^` with `PCRE2_ALT_CIRCUMFLEX`, which PHP
+  never sets. The test `other_opcodes_and_options_leave_no_program`
+  expects a program for them.
+
 ## Tests
 
 The crate's own unit tests expect 10.44's codes and offsets wherever the
