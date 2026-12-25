@@ -22,9 +22,10 @@
 //!   (`mbstring.regex_stack_limit` / `mbstring.regex_retry_limit`);
 //! * [`Regex::names`] — `onig_foreach_name` (Oniguruma's own name order);
 //! * the syntax tables `onig_new` reads are Rust statics (`onig_syntax.rs`),
-//!   and so are the encodings but UTF-8, UTF-16 and UTF-32: the single-byte
-//!   ones (`onig_enc.rs`) and EUC-JP, `Shift_JIS`, Big5, EUC-KR, EUC-CN and
-//!   EUC-TW (`onig_enc_mb.rs`);
+//!   and so are the encodings: the single-byte ones (`onig_enc.rs`), EUC-JP,
+//!   `Shift_JIS`, Big5, EUC-KR, EUC-CN and EUC-TW (`onig_enc_mb.rs`), and
+//!   UTF-8, UTF-16 and UTF-32 (`onig_enc_uni.rs`), whose Unicode data stays
+//!   the library's;
 //! * [`Regex::options`], [`Regex::noname_group_capture_is_active`].
 //!
 //! The development headers are not needed: the few declarations used are
@@ -238,12 +239,15 @@ pub fn version() -> String {
 mod enc;
 
 /// The `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`] index: the
-/// Rust statics of `onig_enc.rs` and `onig_enc_mb.rs`, but for the Unicode
-/// encodings (UTF-8, UTF-16 and UTF-32), which are the library's own.
+/// Rust statics of `onig_enc.rs`, `onig_enc_mb.rs` and `onig_enc_uni.rs`.
 fn encoding(mbctype: usize) -> *mut ffi::OnigEncodingType {
     let e: &'static enc::EncodingType = match mbctype {
         0 => &enc::mb::EUC_JP,
-        1..=5 => return c_encoding(mbctype).cast_mut(),
+        1 => &enc::uni::UTF8,
+        2 => &enc::uni::UTF16_BE,
+        3 => &enc::uni::UTF16_LE,
+        4 => &enc::uni::UTF32_BE,
+        5 => &enc::uni::UTF32_LE,
         6 => &enc::mb::SHIFT_JIS,
         7 => &enc::mb::BIG5_ENC,
         8 => &enc::mb::EUC_CN,
@@ -256,7 +260,8 @@ fn encoding(mbctype: usize) -> *mut ffi::OnigEncodingType {
 }
 
 /// The library's `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`]
-/// index (for all but the Unicode ones, the tests' oracle).
+/// index: the tests' oracle.
+#[cfg(test)]
 fn c_encoding(mbctype: usize) -> *const ffi::OnigEncodingType {
     match mbctype {
         0 => &raw const ffi::OnigEncodingEUC_JP,

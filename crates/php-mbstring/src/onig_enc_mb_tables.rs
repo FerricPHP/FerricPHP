@@ -1,13 +1,13 @@
 // Generated from Oniguruma 6.9.9's multibyte encodings (euc_jp.c, sjis.c,
-// big5.c, euc_kr.c, euc_tw.c) by crates/php-mbstring/gen/gen_onig_enc_mb.c;
-// do not edit.
+// big5.c, euc_kr.c, euc_tw.c, utf8.c, utf16_be.c) by
+// crates/php-mbstring/gen/gen_onig_enc_mb.c; do not edit.
 //   Copyright (c) 2002-2020  K.Kosako
 //   All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
-//! The byte-length and trail-byte tables, for [`super`].
+//! The byte-length and trail-byte tables, for [`super`] and `super::super::uni`.
 
 /// `EncLen_EUCJP` (`EUC-JP`).
-pub(super) static ENC_LEN_EUCJP: [u8; 256] = [
+pub(in crate::onig::enc) static ENC_LEN_EUCJP: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -27,7 +27,7 @@ pub(super) static ENC_LEN_EUCJP: [u8; 256] = [
 ];
 
 /// `EncLen_SJIS` (`Shift_JIS`).
-pub(super) static ENC_LEN_SJIS: [u8; 256] = [
+pub(in crate::onig::enc) static ENC_LEN_SJIS: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -47,7 +47,7 @@ pub(super) static ENC_LEN_SJIS: [u8; 256] = [
 ];
 
 /// `EncLen_BIG5` (`Big5`).
-pub(super) static ENC_LEN_BIG5: [u8; 256] = [
+pub(in crate::onig::enc) static ENC_LEN_BIG5: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -67,7 +67,7 @@ pub(super) static ENC_LEN_BIG5: [u8; 256] = [
 ];
 
 /// `EncLen_EUCKR` (`EUC-KR`).
-pub(super) static ENC_LEN_EUCKR: [u8; 256] = [
+pub(in crate::onig::enc) static ENC_LEN_EUCKR: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -87,7 +87,7 @@ pub(super) static ENC_LEN_EUCKR: [u8; 256] = [
 ];
 
 /// `EncLen_EUCTW` (`EUC-TW`).
-pub(super) static ENC_LEN_EUCTW: [u8; 256] = [
+pub(in crate::onig::enc) static ENC_LEN_EUCTW: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -106,8 +106,48 @@ pub(super) static ENC_LEN_EUCTW: [u8; 256] = [
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1,
 ];
 
+/// `EncLen_UTF8` (`UTF-8`).
+pub(in crate::onig::enc) static ENC_LEN_UTF8: [u8; 256] = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+];
+
+/// `EncLen_UTF16` (`UTF-16BE`).
+pub(in crate::onig::enc) static ENC_LEN_UTF16: [u8; 256] = [
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+];
+
 /// `SJIS_CAN_BE_TRAIL_TABLE`.
-pub(super) static SJIS_TRAIL: [bool; 256] = [
+pub(in crate::onig::enc) static SJIS_TRAIL: [bool; 256] = [
     false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false,
@@ -143,7 +183,7 @@ pub(super) static SJIS_TRAIL: [bool; 256] = [
 ];
 
 /// `BIG5_CAN_BE_TRAIL_TABLE`.
-pub(super) static BIG5_TRAIL: [bool; 256] = [
+pub(in crate::onig::enc) static BIG5_TRAIL: [bool; 256] = [
     false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false,

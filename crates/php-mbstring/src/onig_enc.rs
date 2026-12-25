@@ -10,7 +10,7 @@
 //! US-ASCII, as Rust `OnigEncodingType` statics that `onig_new` is given in
 //! place of the library's own (`mbctype` 11 to 27 of
 //! [`crate::mbregex::ENC_NAME_MAP`]); the multibyte encodings that carry no
-//! Unicode data are in [`mb`].
+//! Unicode data are in [`mb`], the Unicode ones in [`uni`].
 //!
 //! Each of the seventeen is a ctype table, a lower-case table and a list of
 //! case-fold pairs (`onig_enc_tables.rs`, dumped from the linked library by
@@ -41,6 +41,9 @@ mod tables;
 
 #[path = "onig_enc_mb.rs"]
 pub(super) mod mb;
+
+#[path = "onig_enc_uni.rs"]
+pub(super) mod uni;
 
 /// `ONIGENC_CASE_FOLD_ASCII_ONLY`.
 const ASCII_ONLY: c_uint = 1;

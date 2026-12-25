@@ -30,7 +30,7 @@ use super::{
 
 #[rustfmt::skip]
 #[path = "onig_enc_mb_tables.rs"]
-mod tables;
+pub(super) mod tables;
 
 /// `TABLES` index of US-ASCII.
 const ASCII: usize = 16;
@@ -574,7 +574,7 @@ unsafe extern "C" fn trail_is_allowed_reverse_match<const E: usize>(
 ///
 /// # Safety
 /// `p..end` must be a range of one buffer (or `end <= p`, which is empty).
-unsafe fn bytes<'a>(p: *const u8, end: *const u8) -> &'a [u8] {
+pub(super) unsafe fn bytes<'a>(p: *const u8, end: *const u8) -> &'a [u8] {
     let len = end.addr().saturating_sub(p.addr());
     if len == 0 {
         return &[];
