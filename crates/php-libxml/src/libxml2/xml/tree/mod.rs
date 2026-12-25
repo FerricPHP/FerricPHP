@@ -2333,56 +2333,31 @@ pub unsafe fn set_ns(node: *mut _xmlNode, ns: *mut _xmlNs) {
 /// - `doc` must be a valid pointer to an _xmlDoc, or NULL.
 /// - `node` must be a valid pointer to an _xmlNode, or NULL.
 pub unsafe fn get_ns_list(_doc: *mut _xmlDoc, node: *mut _xmlNode) -> *mut *mut _xmlNs {
-    // Phase 1: basic implementation
-    // A more complete implementation would walk the node's ancestors
-    // and collect all in-scope namespaces.
-    if node.is_null() {
+    // UPSTREAM-PARITY (tree.c xmlGetNsList, libxml2 2.9.14): walk the
+    // parent chain from any node but a namespace declaration, collecting
+    // the nsDef lists of ELEMENT nodes only (an attribute or document has no
+    // nsDef field), and keep the first declaration of each prefix.
+    if node.is_null() || unsafe { (*node).type_ } == XML_NAMESPACE_DECL as c_int {
         return ptr::null_mut();
     }
-
-    // Collect namespaces from this node and ancestors
     let mut ns_ptrs: Vec<*mut _xmlNs> = Vec::new();
     let mut cur = node;
-
     while !cur.is_null() {
         let n = unsafe { &*cur };
-        let mut ns_def = n.nsDef;
-        while !ns_def.is_null() {
-            // Avoid duplicates
-            let ns = unsafe { &*ns_def };
-            let mut found = false;
-            for &existing in &ns_ptrs {
-                if existing == ns_def {
-                    found = true;
-                    break;
+        if n.type_ == XML_ELEMENT_NODE as c_int {
+            let mut ns_def = n.nsDef;
+            while !ns_def.is_null() {
+                let prefix = unsafe { (*ns_def).prefix };
+                let seen = ns_ptrs.iter().any(|&e| {
+                    let p = unsafe { (*e).prefix };
+                    p == prefix
+                        || unsafe { crate::libxml2::abi::exports_xml2::xmlStrEqual(prefix, p) != 0 }
+                });
+                if !seen {
+                    ns_ptrs.push(ns_def);
                 }
-                let e = unsafe { &*existing };
-                if !ns.href.is_null() && !e.href.is_null() {
-                    let href_match = unsafe {
-                        crate::libxml2::abi::exports_xml2::xmlStrEqual(ns.href, e.href) != 0
-                    };
-                    if href_match {
-                        if ns.prefix.is_null() && e.prefix.is_null() {
-                            found = true;
-                            break;
-                        }
-                        if !ns.prefix.is_null() && !e.prefix.is_null() {
-                            let prefix_match = unsafe {
-                                crate::libxml2::abi::exports_xml2::xmlStrEqual(ns.prefix, e.prefix)
-                                    != 0
-                            };
-                            if prefix_match {
-                                found = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                ns_def = unsafe { (*ns_def).next };
             }
-            if !found {
-                ns_ptrs.push(ns_def);
-            }
-            ns_def = unsafe { (*ns_def).next };
         }
         cur = n.parent;
     }
