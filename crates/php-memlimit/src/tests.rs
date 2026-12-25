@@ -86,6 +86,55 @@ fn realloc_accounting() {
     assert_eq!(a.stats().current, 0);
 }
 
+/// `zend_mm_realloc_heap`'s peak, on the general path and on the owner's
+/// fast one: a small block moved to a larger bin leaves the peak at the
+/// new usage (C restores it after the copy), one moved to a smaller bin
+/// counts both blocks for a moment (the truncation allocates first).
+#[test]
+fn realloc_peaks_are_zend_mms() {
+    use crate::heap::small_layout_info;
+    // bzdecompress()'s 896-byte buffer cut to its 632-byte result.
+    let a = CountingAlloc::new(System);
+    let mut b = alloc(&a, 600);
+    a.reset_peak();
+    let base = a.usage();
+    grow(&mut b, 800);
+    assert_eq!(a.peak() - base, 896 - 640, "growth: the new usage");
+    grow(&mut b, 632);
+    assert_eq!(a.peak() - base, 896 - 640 + 640, "truncation: both blocks");
+    assert_eq!(a.usage(), base);
+    grow(&mut b, 5000);
+    grow(&mut b, 600);
+    assert_eq!(a.peak() - base, 8192 - 640, "large and back: no overlap");
+    drop(b);
+
+    let a = CountingAlloc::new(System);
+    assert!(a.bind_to_current_thread());
+    // Blocks on the 896-byte and 640-byte bins' free lists.
+    drop(alloc(&a, 800));
+    let mut b = alloc(&a, 600);
+    assert!(is_heap_block(b.p));
+    a.reset_peak();
+    let base = a.usage();
+    let move_to = |b: &mut Block<'_>, size: usize| {
+        let info = small_layout_info(b.layout).expect("a small block");
+        let new_layout = Layout::from_size_align(size, 8).expect("layout");
+        // SAFETY: the calling thread owns `a`; `b.p` is a live small block
+        // of its heap with `b.layout`, whose info is `info`.
+        let q = unsafe { a.realloc_small_owned(b.p, info, b.layout.size(), new_layout) };
+        assert!(!q.is_null(), "served from the free list");
+        b.p = q;
+        b.layout = new_layout;
+    };
+    move_to(&mut b, 800);
+    assert_eq!(a.peak() - base, 896 - 640, "growth: the new usage");
+    move_to(&mut b, 632);
+    assert_eq!(a.peak() - base, 896, "truncation: both blocks");
+    assert_eq!(a.usage(), base);
+    drop(b);
+    a.unbind_current_thread();
+}
+
 #[test]
 fn inner_failure_rolls_back() {
     let a = CountingAlloc::new(FailingAlloc);

@@ -1760,6 +1760,18 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             }
             p
         } else {
+            if charged < old_size && old_size <= heap::MAX_SMALL_SIZE {
+                // A truncation to a smaller bin: `zend_mm_realloc_heap`
+                // allocates the new block before it frees the old one, and
+                // the peak keeps that moment (a larger bin, or a large or
+                // huge block, puts the peak back).
+                let both = self
+                    .owned
+                    .load(Relaxed)
+                    .wrapping_add(self.shared.load(Relaxed))
+                    .wrapping_add(charged);
+                self.raise_peak(both, owner);
+            }
             // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
             let p = unsafe { self.raw_realloc(ptr, layout, new_size, owner) };
             if !p.is_null() {
@@ -2028,6 +2040,12 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// over. A string grown by appends came through three layers of
     /// accounting here (~200 instructions a call more than C's).
     ///
+    /// The peak is C's: a block moving to a larger bin ("small extension")
+    /// leaves it where it was or at the new usage (`ZEND_MM_STAT`'s
+    /// `heap->peak = MAX(orig_peak, heap->size)`), not at the moment both
+    /// blocks were live; one moving to a smaller bin ("truncation") keeps
+    /// the peak that allocating the new block before freeing the old reached.
+    ///
     /// # Safety
     ///
     /// The calling thread owns this allocator; `ptr` is a live small block
@@ -2046,10 +2064,12 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         let Some(new_info) = heap::small_layout_info(new_layout) else {
             return ptr::null_mut();
         };
-        if heap::size_info_bin(new_info) == heap::size_info_bin(info) {
+        let (bin, new_bin) = (heap::size_info_bin(info), heap::size_info_bin(new_info));
+        if new_bin == bin {
             bump(&self.reallocs);
             return ptr;
         }
+        let orig_peak = self.peak.load(Relaxed);
         // SAFETY: forwarded contract; the calling thread owns the allocator.
         let q = unsafe { self.alloc_fast_as::<false>(new_layout, false) };
         if q.is_null() {
@@ -2061,6 +2081,13 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         unsafe {
             ptr::copy_nonoverlapping(ptr, q, old_size.min(new_layout.size()));
             self.free_small_owned(ptr, info);
+        }
+        if new_bin > bin {
+            let now = self
+                .owned
+                .load(Relaxed)
+                .wrapping_add(self.shared.load(Relaxed));
+            self.peak.store(orig_peak.max(now), Relaxed);
         }
         bump(&self.reallocs);
         q
