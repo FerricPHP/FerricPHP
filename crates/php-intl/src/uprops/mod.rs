@@ -42,6 +42,10 @@ pub mod prop {
     pub const JOINING_TYPE: i32 = 0x1007;
     /// `UCHAR_SCRIPT`
     pub const SCRIPT: i32 = 0x100A;
+    /// `UCHAR_PATTERN_SYNTAX`
+    pub const PATTERN_SYNTAX: i32 = 42;
+    /// `UCHAR_PATTERN_WHITE_SPACE`
+    pub const PATTERN_WHITE_SPACE: i32 = 43;
     /// `UCHAR_GENERAL_CATEGORY_MASK`
     pub const GENERAL_CATEGORY_MASK: i32 = 0x2000;
 }
@@ -189,6 +193,15 @@ pub fn int_property_max(which: i32) -> i32 {
 pub fn predicate(name: &str, c: u32) -> Option<bool> {
     let k = props::PREDICATE_NAMES.iter().position(|&n| n == name)?;
     Some(c <= 0x10_FFFF && in_flips(props::PREDICATES[k], c))
+}
+
+/// The index of `isspace` in `PREDICATE_NAMES`.
+const ISSPACE: usize = 15;
+
+/// `u_isspace(c)`.
+#[must_use]
+pub fn is_space(c: u32) -> bool {
+    in_flips(props::PREDICATES[ISSPACE], c)
 }
 
 /// `u_charDigitValue(c)`: the decimal digit value, or -1.
@@ -499,6 +512,10 @@ mod tests {
             check("charDigitValue", cp, i64::from(char_digit_value(cp)), icu);
         }
         assert!(predicate("isnothing", 0x41).is_none());
+        assert_eq!(props::PREDICATE_NAMES[ISSPACE], "isspace");
+        for c in 0..=0x10_FFFF_u32 {
+            assert_eq!(is_space(c), uchar::is_space(c), "isspace U+{c:04X}");
+        }
         assert!(checked > 1_000_000, "{checked}");
     }
 

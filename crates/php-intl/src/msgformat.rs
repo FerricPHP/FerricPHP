@@ -220,7 +220,7 @@ fn u(s: &str) -> Vec<u16> {
 }
 
 fn is_white(c: u16) -> bool {
-    crate::sys::uchar::has_binary_property(u32::from(c), crate::sys::uchar::PATTERN_WHITE_SPACE)
+    crate::uprops::has_binary_property(u32::from(c), crate::uprops::prop::PATTERN_WHITE_SPACE)
 }
 
 fn trim(s: &[u16]) -> &[u16] {

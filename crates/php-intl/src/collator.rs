@@ -8,8 +8,8 @@ use std::cmp::Ordering;
 
 use crate::common;
 use crate::error::{Error, Result, Scope, UErrorCode};
-use crate::sys::uchar::is_space;
 use crate::sys::ucol::Collator as Ucol;
+use crate::uprops::is_space;
 use crate::ustr;
 
 /// `Collator::SORT_*`.

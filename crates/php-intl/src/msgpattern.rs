@@ -10,7 +10,8 @@
 //! coarse (exact ICU errors come from ICU itself).
 
 use crate::error::UErrorCode;
-use crate::sys::uchar::{has_binary_property, PATTERN_SYNTAX, PATTERN_WHITE_SPACE};
+use crate::uprops::has_binary_property;
+use crate::uprops::prop::{PATTERN_SYNTAX, PATTERN_WHITE_SPACE};
 
 /// `UMessagePatternPartType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
