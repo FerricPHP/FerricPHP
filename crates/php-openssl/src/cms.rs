@@ -379,7 +379,7 @@ impl OpenSsl {
             },
             None => None,
         };
-        let Some(key) = self.pkey_from_arg_ffi(private_key, false, Some(b""), 4)? else {
+        let Some(rkey) = self.pkey_from_arg(private_key, false, Some(b""), 4)? else {
             self.warn("Error getting private key");
             return Ok(false);
         };
@@ -391,6 +391,14 @@ impl OpenSsl {
             self.warn("Detached signatures not possible with S/MIME encoding");
             return Ok(false);
         }
+        if let Some(plan) = sign_plan(&cert, &rkey, others.as_ref(), uflags(flags)) {
+            let files = (input_filename, output_filename);
+            return self.cms_sign_rust(files, &plan, headers, encoding);
+        }
+        let Some(key) = rkey.to_ffi() else {
+            self.warn("Error getting private key");
+            return Ok(false);
+        };
         let Some(infile) = self.bio_new_file(input_filename, 1, mode_r(flags))? else {
             self.warn(format!(
                 "Error opening input file {}!",
@@ -426,6 +434,63 @@ impl OpenSsl {
             }
         }
         Ok(self.cms_write(&cms, &outfile, &infile, flags, encoding))
+    }
+
+    /// `openssl_cms_sign()` once [`sign_plan`] has found the signing
+    /// ported: the files opened, `CMS_sign`, the headers and the write in
+    /// `encoding`.
+    fn cms_sign_rust(
+        &mut self,
+        (input_filename, output_filename): (&[u8], &[u8]),
+        plan: &SignPlan<'_>,
+        headers: Option<&[Header]>,
+        encoding: i64,
+    ) -> PhpResult<bool> {
+        use crate::cert::smime::{self, Source};
+        use std::io::Write;
+        #[cfg(test)]
+        tests::RUST_SIGNED.with(|n| n.set(n.get() + 1));
+        let Some(mut infile) = self.file_new(input_filename, 1, false)? else {
+            self.warn(format!(
+                "Error opening input file {}!",
+                lossy(input_filename)
+            ));
+            return Ok(false);
+        };
+        let Some(mut outfile) = self.file_new(output_filename, 2, true)? else {
+            self.warn(format!(
+                "Error opening output file {}!",
+                lossy(output_filename)
+            ));
+            return Ok(false);
+        };
+        let f = plan.flags;
+        let content = smime::crlf_copy(Source::File, &crate::pk::err::read_rest(&mut infile), f);
+        let now = crate::cert::newcert::now();
+        let Some(cms) =
+            crate::cert::cmssd::sign(plan.cert, plan.key, &plan.others, &content, f, now)
+        else {
+            self.store_errors();
+            self.warn("Error creating CMS structure!");
+            return Ok(false);
+        };
+        let der = cms.to_der();
+        let out = match encoding {
+            OPENSSL_ENCODING_SMIME => {
+                let mut out = headers.map(header_bytes).unwrap_or_default();
+                out.extend(smime::opaque(f, Some("signed-data"), "smime.p7m", &der));
+                out
+            }
+            OPENSSL_ENCODING_DER => der,
+            OPENSSL_ENCODING_PEM => crate::pk::pem::write_block("CMS", b"", &der),
+            _ => {
+                self.warn("Unknown OPENSSL encoding");
+                return Ok(false);
+            }
+        };
+        // The BIO_printf and i2d results are not checked.
+        let _ = outfile.write_all(&out);
+        Ok(true)
     }
 
     /// `openssl_cms_decrypt()`. When `private_key` is `None` the
@@ -540,6 +605,43 @@ impl OpenSsl {
     }
 }
 
+/// What `openssl_cms_sign` signs with here.
+struct SignPlan<'a> {
+    cert: &'a crate::cert::Cert,
+    key: &'a crate::pk::Pkey,
+    others: Vec<Vec<u8>>,
+    flags: u32,
+}
+
+/// The signing ported for these arguments, or `None` for libcrypto: what
+/// [`crate::cert::cmssd::plan`] takes, with further certificates whose
+/// encodings libcrypto gives.
+fn sign_plan<'a>(
+    cert: &'a crate::args::CertRef<'_>,
+    key: &'a crate::pk::Pkey,
+    others: Option<&X509Stack>,
+    flags: u32,
+) -> Option<SignPlan<'a>> {
+    #[cfg(test)]
+    if tests::FFI_ONLY.with(std::cell::Cell::get) {
+        return None;
+    }
+    let rc = cert.rust()?;
+    if !crate::cert::cmssd::plan(rc, key, flags) {
+        return None;
+    }
+    let others = match others {
+        Some(sk) => sk.ders()?,
+        None => Vec::new(),
+    };
+    Some(SignPlan {
+        cert: rc,
+        key,
+        others,
+        flags,
+    })
+}
+
 /// The recipients and keys the encryption ported takes, or `None` for
 /// libcrypto: certificates this crate decodes, which [`crate::cert::cmsenv::plan`]
 /// takes with the cipher and flags.
@@ -571,6 +673,8 @@ mod tests {
     thread_local! {
         /// Sends `openssl_cms_*` to libcrypto, for the comparison.
         pub(super) static FFI_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The signatures `cms_sign_rust` made.
+        pub(super) static RUST_SIGNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The encryptions `cms_encrypt_rust` did.
         pub(super) static RUST_ENCRYPTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The decryptions `cms_decrypt_rust` did.
@@ -604,10 +708,11 @@ mod tests {
             .collect()
     }
 
-    /// Zeroes the contents of each primitive OCTET STRING, BIT STRING and
-    /// `[0]` (keys, IVs, tags, encrypted content and the ephemeral keys of
-    /// key agreement) of the BER from `i` to `end`, or to its
-    /// end-of-contents; stops where the encoding does.
+    /// Zeroes the contents of each primitive OCTET STRING, BIT STRING,
+    /// `[0]` and time (keys, IVs, tags, encrypted content, the ephemeral
+    /// keys of key agreement, signatures and signing times) of the BER from
+    /// `i` to `end`, or to its end-of-contents; stops where the encoding
+    /// does.
     fn mask(d: &mut [u8], mut i: usize, end: usize) -> Option<usize> {
         while i < end.min(d.len()) {
             if end == usize::MAX && d.get(i..i + 2)? == [0, 0] {
@@ -638,7 +743,7 @@ mod tests {
             } else {
                 let l = len?;
                 let s = d.get_mut(start..start + l)?;
-                if matches!(t, 0x03 | 0x04 | 0x80) {
+                if matches!(t, 0x03 | 0x04 | 0x80 | 0x17 | 0x18) {
                     s.fill(0);
                 }
                 start + l
@@ -1250,5 +1355,213 @@ mod tests {
         let here = RUST_DECRYPTED.with(std::cell::Cell::get) - before;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(here >= cases / 3, "{here} of {cases}");
+    }
+    /// `openssl_cms_sign` of `input`: the outcome, the output masked, and
+    /// the output as written.
+    fn sign(
+        dir: &std::path::Path,
+        input: &[u8],
+        (cert, key): (&[u8], &[u8]),
+        (flags, encoding): (i64, i64),
+        untrusted: Option<&str>,
+        ffi_only: bool,
+    ) -> (Outcome, Vec<u8>) {
+        let inp = dir.join("in.txt");
+        let out = dir.join("out.txt");
+        std::fs::write(&inp, input).unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_file(&out);
+        let headers = [Header {
+            name: Some(b"To".to_vec()),
+            value: b"a@b".to_vec(),
+        }];
+        FFI_ONLY.with(|f| f.set(ffi_only));
+        let mut o = OpenSsl::new();
+        let r = o
+            .cms_sign(
+                inp.to_string_lossy().as_bytes(),
+                out.to_string_lossy().as_bytes(),
+                CertArg::Str(cert),
+                &KeyArg::Str(key),
+                Some(&headers),
+                flags,
+                encoding,
+                untrusted.map(str::as_bytes),
+            )
+            .unwrap_or_else(|_| panic!("throw"));
+        FFI_ONLY.with(|f| f.set(false));
+        let errors = std::iter::from_fn(|| o.error_string()).collect();
+        let written = std::fs::read(&out).unwrap_or_default();
+        (
+            (
+                r,
+                masked_cms(written.clone(), encoding),
+                o.take_diagnostics(),
+                errors,
+            ),
+            written,
+        )
+    }
+
+    /// `openssl_cms_verify` (libcrypto's, the chain unchecked) of what
+    /// [`sign`] wrote for `input`: the outcome with the content written.
+    fn verify(dir: &std::path::Path, signed: &[u8], input: &[u8], fe: (i64, i64)) -> Outcome {
+        let (sig, content, cont) = (dir.join("sig"), dir.join("cont"), dir.join("cont.out"));
+        std::fs::write(&sig, signed).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&content, input).unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_file(&cont);
+        let p = |f: &std::path::Path| f.to_string_lossy().into_owned();
+        let detached = fe.0 & OPENSSL_CMS_DETACHED != 0;
+        let mut o = OpenSsl::new();
+        let flags = crate::constants::OPENSSL_CMS_NOVERIFY | (fe.0 & OPENSSL_CMS_DETACHED);
+        let (input, sigfile) = if detached {
+            (p(&content), Some(p(&sig)))
+        } else {
+            (p(&sig), None)
+        };
+        let r = o
+            .cms_verify(
+                input.as_bytes(),
+                flags,
+                None,
+                &[],
+                None,
+                Some(p(&cont).as_bytes()),
+                None,
+                sigfile.as_deref().map(str::as_bytes),
+                fe.1,
+            )
+            .unwrap_or_else(|_| panic!("throw"));
+        let errors = std::iter::from_fn(|| o.error_string()).collect();
+        let written = std::fs::read(&cont).unwrap_or_default();
+        (r, written, o.take_diagnostics(), errors)
+    }
+
+    /// Signing here fails, warns and writes as libcrypto's (signatures and
+    /// signing times aside), for each signer key type, the flags, the
+    /// encodings and further certificates; and what either signed verifies
+    /// under libcrypto alike.
+    #[test]
+    fn signs_as_libcrypto() {
+        type Case<'a> = (&'a [u8], (&'a [u8], &'a [u8]), (i64, i64), Option<&'a str>);
+        crate::ffi::init();
+        let dir = std::env::temp_dir().join(format!("cmssign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let f = |n: &str| fixture(n);
+        let (r2, r2k, pss, pssk, dsa, dsak) = (
+            f("p7enc/r2.pem"),
+            f("p7enc/r2.key"),
+            f("p7enc/pss.pem"),
+            f("p7enc/pss.key"),
+            f("p7enc/dsa.pem"),
+            f("p7enc/dsa.key"),
+        );
+        let (ec, eck, ed, edk, nokid, nokidk) = (
+            f("cmsenv/ec.pem"),
+            f("cmsenv/ec.key"),
+            f("cmsenv/ed.pem"),
+            f("cmsenv/ed.key"),
+            f("cmsenv/nokid.pem"),
+            f("cmsenv/nokid.key"),
+        );
+        let mut long = Vec::new();
+        for i in 0..120 {
+            long.extend(format!("line {i} {}\n", "x".repeat(i % 97)).bytes());
+        }
+        let inputs: [&[u8]; 3] = [b"hello\nworld\r\n\nlast", b"", &long];
+        let all_flags = [
+            0,
+            OPENSSL_CMS_TEXT,
+            OPENSSL_CMS_BINARY,
+            crate::constants::OPENSSL_CMS_NOCERTS,
+            crate::constants::OPENSSL_CMS_NOATTR,
+            0x200,
+            OPENSSL_CMS_DETACHED,
+            OPENSSL_CMS_DETACHED | OPENSSL_CMS_BINARY,
+            OPENSSL_CMS_DETACHED | crate::constants::OPENSSL_CMS_NOATTR,
+            KEYID,
+            KEYID | crate::constants::OPENSSL_CMS_NOATTR,
+            PKCS7_CRLFEOL,
+            PKCS7_NOOLDMIMETYPE,
+            STREAM,
+            PARTIAL,
+        ];
+        let rsa: (&[u8], &[u8]) = (CERT, KEY);
+        let r2_untrusted = format!("{TESTDATA}p7enc/r2.pem");
+        let cert_untrusted = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cert.crt");
+        let mut cases: Vec<Case<'_>> = Vec::new();
+        for enc in [DER, SMIME, PEM] {
+            for &fl in &all_flags {
+                for input in inputs {
+                    cases.push((input, rsa, (fl, enc), None));
+                }
+            }
+            for signer in [
+                (&r2[..], &r2k[..]),
+                (&pss, &pssk),
+                (&dsa, &dsak),
+                (&ec, &eck),
+                (&ed, &edk),
+                (&nokid, &nokidk),
+                (CERT, &r2k),
+                (CERT, b"garbage"),
+                (b"garbage", KEY),
+            ] {
+                for fl in [
+                    0,
+                    KEYID,
+                    crate::constants::OPENSSL_CMS_NOATTR,
+                    OPENSSL_CMS_DETACHED,
+                ] {
+                    cases.push((inputs[0], signer, (fl, enc), None));
+                }
+            }
+            for u in [
+                Some(&r2_untrusted[..]),
+                Some(cert_untrusted),
+                Some("/nonexistent"),
+            ] {
+                for fl in [0, crate::constants::OPENSSL_CMS_NOCERTS] {
+                    cases.push((inputs[0], rsa, (fl, enc), u));
+                    cases.push((inputs[0], (&r2[..], &r2k[..]), (fl, enc), u));
+                }
+            }
+        }
+        let before = RUST_SIGNED.with(std::cell::Cell::get);
+        let mut verified = 0;
+        for (i, &(input, signer, fe, u)) in cases.iter().enumerate() {
+            let (want, c_out) = sign(&dir, input, signer, fe, u, true);
+            let (got, rs_out) = sign(&dir, input, signer, fe, u, false);
+            let what = format!(
+                "case {i}: flags {:#x}, encoding {}, untrusted {u:?}",
+                fe.0, fe.1
+            );
+            // ECDSA and DSA signatures vary in length.
+            if signer.1 == &dsak[..] || signer.1 == &eck[..] {
+                assert_eq!(
+                    (got.0, &got.2, &got.3),
+                    (want.0, &want.2, &want.3),
+                    "{what}"
+                );
+            } else {
+                assert_eq!(got, want, "{what}");
+            }
+            if !got.0 {
+                continue;
+            }
+            assert_eq!(
+                verify(&dir, &rs_out, input, fe),
+                verify(&dir, &c_out, input, fe),
+                "{what}"
+            );
+            verified += 1;
+        }
+        let here = RUST_SIGNED.with(std::cell::Cell::get) - before;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            here >= cases.len() / 2,
+            "{here} of {} signed here",
+            cases.len()
+        );
+        assert!(verified >= 100, "{verified}");
     }
 }

@@ -12,6 +12,7 @@
 //! ([`ext`]) and the purpose checks ([`purpose`]).
 
 pub mod cmsenv;
+pub mod cmssd;
 pub mod ext;
 pub mod mbstr;
 pub mod newcert;

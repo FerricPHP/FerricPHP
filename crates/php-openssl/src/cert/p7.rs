@@ -34,13 +34,13 @@ pub mod reason {
 /// `ERR_R_EVP_LIB`.
 const R_EVP_LIB: u32 = 6 | err::COMMON;
 
-const NID_PKCS7_DATA: i32 = 21;
+pub(super) const NID_PKCS7_DATA: i32 = 21;
 const NID_PKCS7_SIGNED: i32 = 22;
-const NID_CONTENT_TYPE: i32 = 50;
-const NID_MESSAGE_DIGEST: i32 = 51;
-const NID_SIGNING_TIME: i32 = 52;
-const NID_SMIME_CAPABILITIES: i32 = 167;
-const NID_SHA256: i32 = 672;
+pub(super) const NID_CONTENT_TYPE: i32 = 50;
+pub(super) const NID_MESSAGE_DIGEST: i32 = 51;
+pub(super) const NID_SIGNING_TIME: i32 = 52;
+pub(super) const NID_SMIME_CAPABILITIES: i32 = 167;
+pub(super) const NID_SHA256: i32 = 672;
 const NID_RSA_ENCRYPTION: i32 = 6;
 const NID_ECDSA_WITH_SHA256: i32 = 794;
 const NID_DSA_WITH_SHA256: i32 = 802;
@@ -57,14 +57,14 @@ const PKEY_DSA: i32 = 116;
 const PKEY_EC: i32 = 408;
 
 /// The OID contents of a NID of the built-in table.
-fn oid(nid: i32) -> &'static [u8] {
+pub(super) fn oid(nid: i32) -> &'static [u8] {
     crate::obj::nid2der(nid).unwrap_or_default()
 }
 
 /// The `SMIMECapabilities` `PKCS7_sign_add_signer` adds: the ciphers
 /// `EVP_get_cipherbynid` finds, in its order, with the RC2 key sizes;
 /// the GOST digests and cipher need an engine, which is not loaded.
-const SMIME_CAPS: [(i32, Option<u8>); 8] = [
+pub(super) const SMIME_CAPS: [(i32, Option<u8>); 8] = [
     (NID_AES_256_CBC, None),
     (NID_AES_192_CBC, None),
     (NID_AES_128_CBC, None),
@@ -86,14 +86,14 @@ pub fn signer_supported(key: &Pkey) -> bool {
 /// One `X509_ATTRIBUTE` of the authenticated attributes: its NID and DER
 /// encoding.
 #[derive(Debug, Clone)]
-struct Attr {
-    nid: i32,
-    der: Vec<u8>,
+pub(super) struct Attr {
+    pub(super) nid: i32,
+    pub(super) der: Vec<u8>,
 }
 
 impl Attr {
     /// `X509_ATTRIBUTE_create(nid, …)` of one value's encoding.
-    fn new(nid: i32, value: &[u8]) -> Attr {
+    pub(super) fn new(nid: i32, value: &[u8]) -> Attr {
         let mut w = Writer::new();
         w.seq(|s| {
             s.oid(oid(nid)).cons(tag::SET, |v| {
@@ -250,6 +250,42 @@ impl Signed {
     }
 }
 
+/// The signature algorithm `PKCS7_SIGNER_INFO_set` (and CMS's
+/// `cms_sd_asn1_ctrl`) set for a key [`signer_supported`] takes:
+/// rsaEncryption for RSA, the signature algorithm of SHA-256 and the key
+/// for EC and DSA, without parameters.
+pub(super) fn signature_algorithm(key: &Pkey) -> Vec<u8> {
+    let mut sig_alg = Writer::new();
+    sig_alg.seq(|a| match key.key() {
+        Key::Rsa(_) => {
+            a.oid(oid(NID_RSA_ENCRYPTION)).null();
+        }
+        Key::Dsa(_) => {
+            a.oid(oid(NID_DSA_WITH_SHA256));
+        }
+        _ => {
+            a.oid(oid(NID_ECDSA_WITH_SHA256));
+        }
+    });
+    sig_alg.finish()
+}
+
+/// The `SMIMECapabilities` attribute of [`SMIME_CAPS`].
+pub(super) fn smime_capabilities() -> Attr {
+    let mut caps = Writer::new();
+    caps.seq(|s| {
+        for (nid, bits) in SMIME_CAPS {
+            s.seq(|a| {
+                a.oid(oid(nid));
+                if let Some(b) = bits {
+                    a.tlv(tag::INTEGER, &newcert::int64_contents(i64::from(b)));
+                }
+            });
+        }
+    });
+    Attr::new(NID_SMIME_CAPABILITIES, &caps.finish())
+}
+
 /// `PKCS7_sign(signcert, pkey, certs, data, flags)` without
 /// `PKCS7_STREAM` and `PKCS7_PARTIAL`, `content` being what
 /// `SMIME_crlf_copy` made of `data`: the structure, or `None` with the
@@ -271,35 +307,13 @@ pub fn sign(
     }
     // PKCS7_SIGNER_INFO_set: rsaEncryption for RSA, the signature
     // algorithm of the digest and key for EC and DSA.
-    let mut sig_alg = Writer::new();
-    sig_alg.seq(|a| match key.key() {
-        Key::Rsa(_) => {
-            a.oid(oid(NID_RSA_ENCRYPTION)).null();
-        }
-        Key::Dsa(_) => {
-            a.oid(oid(NID_DSA_WITH_SHA256));
-        }
-        _ => {
-            a.oid(oid(NID_ECDSA_WITH_SHA256));
-        }
-    });
+    let sig_alg = signature_algorithm(key);
     let attrs = (flags & flags::NOATTR == 0).then(|| {
         let mut v = Writer::new();
         v.oid(oid(NID_PKCS7_DATA));
         let mut attrs = vec![Attr::new(NID_CONTENT_TYPE, &v.finish())];
         if flags & flags::NOSMIMECAP == 0 {
-            let mut caps = Writer::new();
-            caps.seq(|s| {
-                for (nid, bits) in SMIME_CAPS {
-                    s.seq(|a| {
-                        a.oid(oid(nid));
-                        if let Some(b) = bits {
-                            a.tlv(tag::INTEGER, &newcert::int64_contents(i64::from(b)));
-                        }
-                    });
-                }
-            });
-            attrs.push(Attr::new(NID_SMIME_CAPABILITIES, &caps.finish()));
+            attrs.push(smime_capabilities());
         }
         attrs
     });
@@ -313,7 +327,7 @@ pub fn sign(
         md: MdAlg::Sha256,
         issuer: cert.issuer.der.clone(),
         serial: cert.serial_der.clone(),
-        sig_alg: sig_alg.finish(),
+        sig_alg,
         certs,
         attrs,
         signature: Vec::new(),
