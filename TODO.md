@@ -194,6 +194,13 @@ liblzma has no row: only libxml2 and libxslt load it.
   One without that method gets "`V::stream_stat is not implemented!`": C prints it straight
   after `stream_open()`, ours after the read has finished (the warning is raised when the
   call returns to the VM). The text and count match; only the place in the output differs.
+- [ ] **A closure's memory against C's `zend_closure`** (found 26 Dec): C allocates the
+  closure object (its 384-byte bin, the op array copy inside it, `zend_create_closure_ex`)
+  when the closure is made and nothing at its first call. Ours allocates 192 bytes at
+  creation (`Closure::fromCallable('strlen')` 232) and the op array copy
+  (`ClosureOpArray`, 384) at the first call: `memory_get_usage()` differs at both steps,
+  and a closure that has been called costs 576 bytes to C's 384. About 3-4 h (php-vm
+  closure.rs: the copy made at creation, in an object of C's size).
 - [ ] **A huge block growing past the memory limit** (php-memlimit): C's
   `zend_mm_realloc_huge()` grows a huge block in place when the pages after it are free
   (checking the growth alone) and otherwise moves it (`zend_mm_realloc_slow()`, checking
