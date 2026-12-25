@@ -55,6 +55,8 @@
 
 use php_runtime::Kind;
 use std::cell::Cell;
+#[cfg(feature = "zts")]
+use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -108,7 +110,15 @@ struct ThreadSignals {
     /// thread never writes the flag after the thread's TLS is gone.
     due: Mutex<usize>,
     timer: TimerCells,
+    /// The CPU-time clock of the thread that armed [`Self::timer`]
+    /// (`pthread_getcpuclockid()`), in which its deadline is counted;
+    /// [`NO_CLOCK`] before the first arm.
+    cpu_clock: AtomicI32,
 }
+
+/// [`ThreadSignals::cpu_clock`] before a thread has armed its timer.
+#[cfg(feature = "zts")]
+const NO_CLOCK: i32 = i32::MIN;
 
 #[cfg(feature = "zts")]
 impl ThreadSignals {
@@ -118,6 +128,7 @@ impl ThreadSignals {
             timed_out: AtomicBool::new(false),
             due: Mutex::new(0),
             timer: TimerCells::new(),
+            cpu_clock: AtomicI32::new(NO_CLOCK),
         }
     }
 
@@ -524,11 +535,22 @@ pub(crate) fn arm_timer(seconds: i64, hard: i64) {
             signals.timer.deadline.store(0, Ordering::Release);
             return;
         }
-        let Some(now) = boottime_ns() else {
+        // The limit counts this thread's CPU time, as the `ITIMER_PROF` of
+        // /usr/bin/php8.5 (an NTS build, one thread per process) counts the
+        // process's: a request blocked in `sleep()`, on I/O or on a slow
+        // upload does not time out. (php-src's ZTS builds count wall time
+        // with `zend_max_execution_timer.c`; the C this matches is NTS.)
+        let Some(clock) = own_cpu_clock() else {
             return;
         };
+        let Some(now) = clock_ns(clock) else {
+            return;
+        };
+        signals.cpu_clock.store(clock, Ordering::Relaxed);
         signals.timer.secs.store(seconds, Ordering::Relaxed);
         signals.timer.hard.store(hard.max(0), Ordering::Relaxed);
+        // Release: the watchdog that sees the deadline sees the clock and
+        // the two above.
         let deadline = now.saturating_add(seconds.saturating_mul(NS)).max(1);
         signals.timer.deadline.store(deadline, Ordering::Release);
         {
@@ -585,9 +607,8 @@ fn watchdog() {
     }
 }
 
-/// ZTS watchdog thread: tracks per-thread `CLOCK_BOOTTIME` deadlines
-/// (`Zend/zend_max_execution_timer.c`) and interrupts only the thread whose
-/// timer expired.
+/// ZTS watchdog thread: tracks each thread's deadline in that thread's CPU
+/// time and interrupts only the thread whose timer expired.
 #[cfg(feature = "zts")]
 fn watchdog() {
     loop {
@@ -604,12 +625,17 @@ fn watchdog() {
             });
             out
         };
-        let Some(now) = boottime_ns() else {
-            std::thread::park();
-            continue;
-        };
         let mut min_wait: Option<i64> = None;
         for s in &active {
+            // A thread that has gone (its clock no longer reads) or never
+            // armed is skipped: the weak list drops it once its signals go.
+            let clock = s.cpu_clock.load(Ordering::Acquire);
+            let Some(now) = (clock != NO_CLOCK).then(|| clock_ns(clock)).flatten() else {
+                continue;
+            };
+            // CPU time runs no faster than the clock while the thread is
+            // busy: waking after the CPU time left is never late for it,
+            // and an early wake checks again.
             match timer_tick(&s.timer, &s.timed_out, now) {
                 Tick::Idle => {}
                 Tick::Wait(ns) => {
@@ -631,17 +657,28 @@ fn watchdog() {
     }
 }
 
+/// The calling thread's CPU-time clock, which other threads (the watchdog)
+/// can read: `pthread_getcpuclockid(pthread_self())`.
 #[cfg(feature = "zts")]
-fn boottime_ns() -> Option<i64> {
+fn own_cpu_clock() -> Option<i32> {
+    let mut clock: libc::clockid_t = 0;
+    // SAFETY: pthread_self() is the calling thread, alive for this call;
+    // pthread_getcpuclockid writes only into the clockid we own.
+    let r = unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &raw mut clock) };
+    (r == 0).then_some(clock)
+}
+
+/// The time of `clock` in nanoseconds; `None` once it no longer reads (the
+/// thread whose CPU clock it is has ended).
+#[cfg(feature = "zts")]
+fn clock_ns(clock: libc::clockid_t) -> Option<i64> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: clock_gettime writes only into the timespec we own.
-    let mut r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) };
-    if r != 0 {
-        r = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts) };
-    }
+    // SAFETY: clock_gettime writes only into the timespec we own; a clock
+    // of a thread that has ended makes it fail with EINVAL, nothing more.
+    let r = unsafe { libc::clock_gettime(clock, &raw mut ts) };
     #[allow(clippy::useless_conversion)]
     (r == 0).then(|| {
         ts.tv_sec
@@ -814,7 +851,7 @@ impl Vm {
     pub fn set_time_limit(&mut self, seconds: i64) {
         self.timeout_seconds = seconds;
         if let Some(hook) = self.timer_hook {
-            // Cancels a wall-clock timer armed before the hook was
+            // Cancels a VM timer armed before the hook was
             // installed and clears a flagged timeout (`zend_set_timeout`
             // resets `EG(timed_out)`).
             arm_timer(0, 0);
@@ -1175,12 +1212,13 @@ mod tests {
         let t1 = std::thread::spawn(|| {
             super::clear_interrupt();
             super::arm_timer(1, 0);
-            // Wait up to 2.5s for this thread's 1s timer to fire.
+            // The limit counts this thread's CPU time: burn it, for up to
+            // 10 s of wall time on a loaded box, until the 1 s timer fires.
             let start = std::time::Instant::now();
             while !super::timeout_pending()
-                && start.elapsed() < std::time::Duration::from_millis(2500)
+                && start.elapsed() < std::time::Duration::from_secs(10)
             {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::hint::spin_loop();
             }
             let fired = super::timeout_pending();
             super::arm_timer(0, 0);
@@ -1196,8 +1234,20 @@ mod tests {
             super::clear_interrupt();
             fired
         });
+        // Asleep past a 1 s limit while t1 burns CPU: sleeping is not CPU
+        // time, so it does not time out (`ITIMER_PROF` in C).
+        let t3 = std::thread::spawn(|| {
+            super::clear_interrupt();
+            super::arm_timer(1, 0);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let fired = super::timeout_pending();
+            super::arm_timer(0, 0);
+            super::clear_interrupt();
+            fired
+        });
         assert!(t1.join().unwrap(), "1s timer thread should time out");
         assert!(!t2.join().unwrap(), "30s timer thread must not time out");
+        assert!(!t3.join().unwrap(), "a sleeping thread must not time out");
     }
 
     #[test]

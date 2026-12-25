@@ -212,7 +212,7 @@ pub type SendHeadersFn = fn(&mut Vm) -> bool;
 pub type SapiFlushFn = fn(&mut Vm);
 
 /// A SAPI's execution timer: (re)armed with `max_execution_time` seconds
-/// (0 = none) in place of the VM's wall-clock timer (`zend_set_timeout`).
+/// (0 = none) in place of the VM's CPU-time timer (`zend_set_timeout`).
 pub type TimerFn = fn(&mut Vm, i64);
 
 /// An event of the SAPI's `multipart/form-data` parser

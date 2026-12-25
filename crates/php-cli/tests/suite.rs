@@ -135,6 +135,7 @@ mod php_cli_tests {
     mod superglobals;
     mod svg_probe_libxml_errors;
     mod temporary_release;
+    mod time_limit_cpu_time;
     mod trace_text;
     mod trait_property_types;
     mod typed_param_plain_calls;

@@ -4861,7 +4861,7 @@ pub struct Vm {
     pub sapi_flush_hook: Option<crate::ext::SapiFlushFn>,
     /// A SAPI running the execution timer itself (`zend_set_timeout` on a
     /// CPU-time clock, as `ITIMER_PROF` does): [`Vm::set_time_limit`] tells
-    /// it the limit instead of arming the VM's wall-clock timer thread, and
+    /// it the limit instead of arming the VM's timer thread, and
     /// it reports expiry with [`crate::interrupt::sapi_timer_expired`].
     pub timer_hook: Option<crate::ext::TimerFn>,
     /// Observer of the SAPI's multipart parser (`php_rfc1867_callback`).
