@@ -159,9 +159,6 @@ liblzma has no row: only libxml2 and libxslt load it.
     several keys (2), cached routes not found (3), `config:cache` not failing on a value
     that cannot be serialized (3), `FileFailedJobProviderTest` counting and flushing (4),
     `ProviderMakeCommandTest` (1).
-  - PHPUnit's own suite, 11 of 10,795, all in its property-based testing
-    (`GeneratorDeriverTest`, 8: `Closure` is given a constructor to call, "Instantiation
-    of class Closure is not allowed"; three end-to-end tests of it print something else).
   - ReactPHP async, 2: `AwaitTest::testAwaitShouldNotCreateAnyGarbageReferences...` counts
     8 collected cycles where it expects 0.
   - Symfony, about 96: FrameworkBundle's secrets vault
