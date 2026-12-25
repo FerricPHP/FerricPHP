@@ -39,7 +39,7 @@ impl OpenSsl {
             self.warn("Cannot get private key from parameter 3");
             return Ok(None);
         };
-        if !c.get().check_private_key(&key) {
+        if !Self::check_private_key(c.get(), &rkey) {
             if out_file.is_some() {
                 self.store_errors();
             }

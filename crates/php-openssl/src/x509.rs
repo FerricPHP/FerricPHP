@@ -472,10 +472,23 @@ impl OpenSsl {
         let Some(key) = self.pkey_from_arg(private_key, false, Some(b""), 2)? else {
             return Ok(false);
         };
-        Ok(match Self::rust_cert(c.get()) {
-            Some(rc) => cert::verify::check_private_key(&rc, &key),
-            None => key.to_ffi().is_some_and(|k| c.get().check_private_key(&k)),
-        })
+        Ok(Self::check_private_key(c.get(), &key))
+    }
+
+    /// `X509_check_private_key(x, key)`: the port where the certificate
+    /// and its key decode here, else libcrypto's, which raises C's errors
+    /// for a key it cannot decode either.
+    pub(crate) fn check_private_key(x: &X509Cert, key: &crate::pk::Pkey) -> bool {
+        let rc = Self::rust_cert(x).filter(|rc| {
+            let mark = crate::pk::err::set_mark();
+            let ok = crate::pk::Pkey::from_spki(&rc.spki).is_some();
+            crate::pk::err::pop_to_mark(mark);
+            ok
+        });
+        match rc {
+            Some(rc) => cert::verify::check_private_key(&rc, key),
+            None => key.to_ffi().is_some_and(|k| x.check_private_key(&k)),
+        }
     }
 
     /// `X509_print`: the text printed here, or by libcrypto where it is
