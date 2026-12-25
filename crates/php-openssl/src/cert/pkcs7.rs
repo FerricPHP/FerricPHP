@@ -1,38 +1,63 @@
-// Derived from OpenSSL 3.0.13 crypto/pkcs7/pk7_asn1.c, crypto/pem/pem_lib.c
-// (PEM_bytes_read_bio, check_pem), crypto/pem/pem_all.c,
-// crypto/x509/x_attrib.c and x_crl.c.
+// Derived from OpenSSL 3.0.13 crypto/pkcs7/pk7_asn1.c, crypto/cms/cms_asn1.c,
+// crypto/pem/pem_lib.c (PEM_bytes_read_bio, check_pem), crypto/pem/pem_all.c,
+// crypto/asn1/x_int64.c, crypto/x509/x_attrib.c and x_crl.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
-//! `PEM_read_bio_PKCS7` and the certificates and CRLs of a signed-data
-//! PKCS#7, as `openssl_pkcs7_read` takes them.
+//! `PEM_read_bio_PKCS7` and `PEM_read_bio_CMS`, and the certificates and
+//! CRLs of a signed-data, as `openssl_pkcs7_read` and `openssl_cms_read`
+//! take them.
 //!
-//! [`read`] answers only for a DER signed-data structure, decoded as
-//! `d2i_PKCS7`'s templates decode it; anything else (another content type,
-//! BER, an encrypted PEM block, a structure libcrypto refuses or decodes
-//! raising errors) is `None`, and the caller leaves the input to libcrypto,
-//! which raises C's errors.
+//! [`read`] and [`read_cms`] answer only for a DER signed-data structure,
+//! decoded as `d2i_PKCS7`'s or `d2i_CMS_ContentInfo`'s templates decode
+//! it; anything else (another content type, BER, an encrypted PEM block,
+//! a certificate or revocation choice other than an X.509 one, a structure
+//! libcrypto refuses or decodes raising errors) is `None`, and the caller
+//! leaves the input to libcrypto, which raises C's errors.
 
 use crate::pk::asn1::{tag, Reader, Tlv};
 use crate::pk::{err, pem};
 
 use super::pkcs12::{canonical_cert, canonical_signed};
-use super::{crl_info_ok, object_ok, spki, Cert, Int, Name};
+use super::{crl_info_ok, name_field, object_ok, spki, Cert, Int};
 
 /// `NID_pkcs7_data`'s and `NID_pkcs7_signed`'s OIDs.
 const PKCS7_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
 const PKCS7_SIGNED: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
 
-/// `check_pem(nm, PEM_STRING_PKCS7)`: the block names `PEM_read_bio_PKCS7`
-/// stops at (some CAs label PKCS#7 as a certificate; a CMS block is not
-/// read as PKCS#7, only the other way round).
-fn pkcs7_name(name: &str) -> bool {
-    matches!(name, "PKCS7" | "PKCS #7 SIGNED DATA" | "CERTIFICATE")
+/// The structures read: PKCS#7's (`pk7_asn1.c`) or CMS's (`cms_asn1.c`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flavour {
+    Pkcs7,
+    Cms,
+}
+
+/// `check_pem(nm, PEM_STRING_PKCS7)` and `check_pem(nm, PEM_STRING_CMS)`:
+/// the block names each reader stops at (some CAs label PKCS#7 as a
+/// certificate; CMS is read from PKCS#7 blocks, not the other way round).
+fn block_name(f: Flavour, name: &str) -> bool {
+    match f {
+        Flavour::Pkcs7 => matches!(name, "PKCS7" | "PKCS #7 SIGNED DATA" | "CERTIFICATE"),
+        Flavour::Cms => matches!(name, "CMS" | "PKCS7" | "CERTIFICATE"),
+    }
 }
 
 /// An `ASN1_INTEGER` field.
 fn integer(r: &mut Reader<'_>) -> Option<()> {
     Int::decode(r.expect(tag::INTEGER).ok()?.value).map(|_| ())
+}
+
+/// A version: PKCS#7's `ASN1_INTEGER`, or CMS's `INT32` (`uint32_c2i`: a
+/// value in the range of an `int32_t`; the empty contents it also reads
+/// are left to libcrypto).
+fn version(f: Flavour, r: &mut Reader<'_>) -> Option<()> {
+    match f {
+        Flavour::Pkcs7 => integer(r),
+        Flavour::Cms => {
+            let v = Int::decode(r.expect(tag::INTEGER).ok()?.value)?.int64()?;
+            i32::try_from(v).ok().map(|_| ())
+        }
+    }
 }
 
 /// An `ASN1_OBJECT` field.
@@ -75,15 +100,20 @@ fn attributes(t: &Tlv<'_>) -> Option<()> {
     Some(())
 }
 
-/// A `PKCS7_SIGNER_INFO`.
-fn signer_info(r: &mut Reader<'_>) -> Option<()> {
+/// A `PKCS7_SIGNER_INFO` or `CMS_SignerInfo`, whose signer CMS may name
+/// by its subject key identifier (`[0] IMPLICIT OCTET STRING`).
+fn signer_info(f: Flavour, r: &mut Reader<'_>) -> Option<()> {
     let mut si = r.sequence().ok()?;
-    integer(&mut si)?;
-    let mut ias = si.sequence().ok()?;
-    Name::decode(&ias.any().ok()?)?;
-    integer(&mut ias)?;
-    if !ias.is_empty() {
-        return None;
+    version(f, &mut si)?;
+    if f == Flavour::Cms && si.peek_tag() == Some(0x80) {
+        si.any().ok()?;
+    } else {
+        let mut ias = si.sequence().ok()?;
+        name_field(&mut ias)?;
+        integer(&mut ias)?;
+        if !ias.is_empty() {
+            return None;
+        }
     }
     algor(&mut si)?;
     if si.peek_tag() == Some(0xa0) {
@@ -97,11 +127,12 @@ fn signer_info(r: &mut Reader<'_>) -> Option<()> {
     si.is_empty().then_some(())
 }
 
-/// The inner `contents` PKCS7 of a signed-data: data, with or without
-/// its OCTET STRING.
-fn inner_contents(r: &mut Reader<'_>) -> Option<()> {
+/// The inner `contents` PKCS7 of a signed-data (data, with or without its
+/// OCTET STRING), or CMS's `EncapsulatedContentInfo` (any type, with an
+/// optional OCTET STRING).
+fn inner_contents(f: Flavour, r: &mut Reader<'_>) -> Option<()> {
     let mut p = r.sequence().ok()?;
-    if object(&mut p)? != PKCS7_DATA {
+    if object(&mut p)? != PKCS7_DATA && f == Flavour::Pkcs7 {
         return None;
     }
     if let Some(mut c) = p.context(0).ok()? {
@@ -120,15 +151,17 @@ pub struct Signed {
     pub crls: Vec<Vec<u8>>,
 }
 
-/// A `PKCS7_SIGNED`: its certificates and CRLs, in order.
-fn signed(r: &mut Reader<'_>) -> Option<Signed> {
+/// A `PKCS7_SIGNED` or `CMS_SignedData`: its certificates and CRLs, in
+/// order (CMS's other certificate and revocation choices are left to
+/// libcrypto).
+fn signed(f: Flavour, r: &mut Reader<'_>) -> Option<Signed> {
     let mut s = r.sequence().ok()?;
-    integer(&mut s)?;
+    version(f, &mut s)?;
     let mut md = Reader::new(s.expect(tag::SET).ok()?.value);
     while !md.is_empty() {
         algor(&mut md)?;
     }
-    inner_contents(&mut s)?;
+    inner_contents(f, &mut s)?;
     let mut out = Signed::default();
     if s.peek_tag() == Some(0xa0) {
         let mut l = Reader::new(s.any().ok()?.value);
@@ -147,7 +180,7 @@ fn signed(r: &mut Reader<'_>) -> Option<Signed> {
     }
     let mut sis = Reader::new(s.expect(tag::SET).ok()?.value);
     while !sis.is_empty() {
-        signer_info(&mut sis)?;
+        signer_info(f, &mut sis)?;
     }
     s.is_empty().then_some(out)
 }
@@ -157,19 +190,31 @@ fn signed(r: &mut Reader<'_>) -> Option<Signed> {
 /// the input to libcrypto; no error is left raised either way.
 #[must_use]
 pub fn read(data: &[u8]) -> Option<Signed> {
+    read_flavour(Flavour::Pkcs7, data)
+}
+
+/// `PEM_read_bio_CMS` of `data`, then `CMS_get1_certs` and
+/// `CMS_get1_crls` of its signed-data. `None` leaves the input to
+/// libcrypto; no error is left raised either way.
+#[must_use]
+pub fn read_cms(data: &[u8]) -> Option<Signed> {
+    read_flavour(Flavour::Cms, data)
+}
+
+fn read_flavour(f: Flavour, data: &[u8]) -> Option<Signed> {
     let mark = err::set_mark();
-    let r = read_inner(data);
+    let r = read_inner(f, data);
     if r.is_none() {
         err::pop_to_mark(mark);
     }
     r
 }
 
-fn read_inner(data: &[u8]) -> Option<Signed> {
+fn read_inner(f: Flavour, data: &[u8]) -> Option<Signed> {
     let mut lines = pem::Lines::new(data);
     let block = loop {
         let b = pem::read_block(&mut lines)?;
-        if pkcs7_name(&b.name) {
+        if block_name(f, &b.name) {
             break b;
         }
     };
@@ -181,10 +226,11 @@ fn read_inner(data: &[u8]) -> Option<Signed> {
     if object(&mut p7)? != PKCS7_SIGNED {
         return None;
     }
+    // CMS's content is not optional.
     let Some(mut content) = p7.context(0).ok()? else {
-        return p7.is_empty().then(Signed::default);
+        return (p7.is_empty() && f == Flavour::Pkcs7).then(Signed::default);
     };
-    let out = signed(&mut content)?;
+    let out = signed(f, &mut content)?;
     (content.is_empty() && p7.is_empty()).then_some(out)
 }
 
@@ -192,16 +238,12 @@ fn read_inner(data: &[u8]) -> Option<Signed> {
 mod tests {
     use super::*;
 
-    // The certificates and CRLs of a certs-only PKCS#7 (`openssl
-    // crl2pkcs7`) and a signed message's (`openssl smime -sign -outform
-    // PEM`) come back in order, as /usr/bin/php8.5's openssl_pkcs7_read
-    // returns them (`testdata/p7/expected.txt`, `false` where it fails);
-    // the `ffi-` cases (enveloped data, BER, a CRL whose authority key
-    // identifier does not decode, one whose distribution point is named
-    // relative to its issuer) are left to libcrypto.
-    #[test]
-    fn reads_as_php_does() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/cert/testdata/p7/");
+    /// Compares `read` over `testdata/<dir>/` with what /usr/bin/php8.5
+    /// returned (`expected.txt`: the PEM blocks, or `false`); returns the
+    /// count of cases read in Rust. The `ffi-` cases must be left to
+    /// libcrypto.
+    fn compare(dir: &str, read: fn(&[u8]) -> Option<Signed>) -> usize {
+        let dir = format!("{}/src/cert/testdata/{dir}/", env!("CARGO_MANIFEST_DIR"));
         let want = std::fs::read_to_string(format!("{dir}expected.txt")).unwrap();
         let mut n = 0;
         for case in want.split("=== ").filter(|c| !c.is_empty()) {
@@ -224,6 +266,26 @@ mod tests {
             assert_eq!(out, text, "{name}");
             n += 1;
         }
-        assert!(n >= 12);
+        n
+    }
+
+    // The certificates and CRLs of a certs-only PKCS#7 (`openssl
+    // crl2pkcs7`) and a signed message's (`openssl smime -sign -outform
+    // PEM`) come back in order, as openssl_pkcs7_read returns them; the
+    // `ffi-` cases (enveloped data, BER, a CRL whose authority key
+    // identifier does not decode, one whose distribution point is named
+    // relative to its issuer) are left to libcrypto.
+    #[test]
+    fn reads_as_php_does() {
+        assert!(compare("p7", read) >= 12);
+    }
+
+    // openssl_cms_read over `openssl cms -sign` output (signers named by
+    // issuer and serial or by key identifier, another eContentType, no
+    // certificates) and PKCS#7 and CMS blocks; a "PKCS #7 SIGNED DATA"
+    // block is not CMS, and CMS's content is not optional.
+    #[test]
+    fn reads_cms_as_php_does() {
+        assert!(compare("cms", read_cms) >= 9);
     }
 }

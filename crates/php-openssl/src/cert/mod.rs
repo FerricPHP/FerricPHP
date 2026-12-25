@@ -711,7 +711,7 @@ fn time(r: &mut Reader<'_>) -> Option<Time> {
 const X509_NAME_MAX: usize = 1024 * 1024;
 
 /// A field read: `Some` where libcrypto's template decodes it.
-type Field = Option<()>;
+pub(super) type Field = Option<()>;
 
 /// An `ASN1_INTEGER`, as `c2i_ASN1_INTEGER` takes it.
 fn integer_field(r: &mut Reader<'_>) -> Field {
@@ -750,7 +750,7 @@ fn time_field(r: &mut Reader<'_>) -> Field {
 /// whose values are of the universal types `ASN1_PRINTABLE` takes
 /// (`B_ASN1_PRINTABLE` without `B_ASN1_UNKNOWN`), primitive, with the
 /// lengths `asn1_ex_c2i` requires, then `x509_name_canon`.
-fn name_field(r: &mut Reader<'_>) -> Field {
+pub(super) fn name_field(r: &mut Reader<'_>) -> Field {
     let t = r.expect(tag::SEQUENCE).ok()?;
     if t.raw.len() > X509_NAME_MAX {
         return None;

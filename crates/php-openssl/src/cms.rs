@@ -237,6 +237,17 @@ impl OpenSsl {
 
     /// `openssl_cms_read()`: PEM certificates then CRLs, or `None`.
     pub fn cms_read(&mut self, data: &[u8]) -> Option<Vec<Vec<u8>>> {
+        // A signed-data the Rust reader follows; anything else goes to
+        // libcrypto, which raises C's errors.
+        if let Some(cms) = crate::cert::pkcs7::read_cms(data) {
+            let pem = crate::pk::pem::write_block;
+            let certs = cms.certs.iter().map(|d| pem("CERTIFICATE", b"", d));
+            return Some(
+                certs
+                    .chain(cms.crls.iter().map(|d| pem("X509 CRL", b"", d)))
+                    .collect(),
+            );
+        }
         let (bio, n) = Bio::mem_written(data)?;
         if n <= 0 {
             self.store_errors();
