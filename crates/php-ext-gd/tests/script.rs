@@ -232,19 +232,23 @@ fn relative_font_and_xpm_names_follow_chdir() {
         "/../../modules/php-src/ext/gd/tests/Tuffy.ttf"
     );
     let code = r#"mkdir("$dir/sub");
-copy('FONT', "$dir/t.ttf");
+copy('%TUFFY%', "$dir/t.ttf");
 file_put_contents("$dir/x.xpm", "/* XPM */\nstatic char * x_xpm[] = {\n\"2 1 1 1\",\n\". c #FF0000\",\n\"..\"};\n");
 chdir($dir);
 echo implode(',', imagettfbbox(10, 0, './t.ttf', 'Hi')), "\n";
 var_dump(imagettfbbox(10, 0, 't.ttf', 'Hi'));
+putenv('GDFONTPATH=.');
+echo implode(',', imagettfbbox(10, 0, 't', 'Hi')), "\n";
+echo implode(',', imagettfbbox(12, 0, 't.ttf;nope', 'Hi')), "\n";
 $im = imagecreatefromxpm('x.xpm');
 echo imagesx($im), 'x', imagesy($im), "\n";
 chdir("$dir/sub");
 echo implode(',', imagettfbbox(10, 0, './t.ttf', 'Hi')), "\n";
 var_dump(imagettfbbox(10, 0, './t.ttf;x', 'Hi'));
 var_dump(imagecreatefromxpm('../x.xpm') instanceof GdImage);
-var_dump(@imagecreatefromxpm('x.xpm'));"#
-        .replace("FONT", font);
+var_dump(@imagecreatefromxpm('x.xpm'));
+putenv('GDFONTPATH');"#
+        .replace("%TUFFY%", font);
     let out = run("relative", &code);
     // The second './t.ttf' is found in the font cache, which is keyed by
     // the name as given.
@@ -253,9 +257,11 @@ var_dump(@imagecreatefromxpm('x.xpm'));"#
         "0,0,10,0,10,-9,0,-9\n\
          \nWarning: imagettfbbox(): Could not find/open font in test.php on line 7\n\
          bool(false)\n\
+         0,0,10,0,10,-9,0,-9\n\
+         0,0,12,0,12,-11,0,-11\n\
          2x1\n\
          0,0,10,0,10,-9,0,-9\n\
-         \nWarning: imagettfbbox(): Could not find/open font in test.php on line 12\n\
+         \nWarning: imagettfbbox(): Could not find/open font in test.php on line 15\n\
          bool(false)\n\
          bool(true)\n\
          bool(false)\n"
