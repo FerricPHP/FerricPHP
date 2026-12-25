@@ -162,8 +162,13 @@ liblzma has no row: only libxml2 and libxslt load it.
     only; the starting locale's name is 166 bytes (`LC_CTYPE` alone is C.UTF-8), longer
     than intl takes, so master's `collator_create()` gives null as ours does
     (`collator_composite_locale.rs`), and 8.5 takes the other branch.
-  - ReactPHP async, 2: `AwaitTest::testAwaitShouldNotCreateAnyGarbageReferences...` counts
-    8 collected cycles where it expects 0.
+  - Not ours: ReactPHP async, 2 (`AwaitTest::testAwaitShouldNotCreateAnyGarbageReferences...`
+    with `async()`, 8 and 42 cycles where 0 are expected). php-src master keeps a finished
+    fiber's callable until the fiber is freed (fc76b3aae24, #23994), and `async()`'s callable
+    captures `&$fiber`: a cycle under master too (`fiber_callable_cycles.rs`); 8.5 released
+    the callable when the fiber returned. Those are all the cycles: with the callable
+    released at the fiber's end, as 8.5 does, ours passes all 11 `GarbageReferences` tests,
+    as php8.5 does.
   - Symfony, about 96: FrameworkBundle's secrets vault
     (sodium, about 12), Routing's compiled URL generator for route names with special
     characters (11), HtmlSanitizer's `UrlSanitizer::parse()` giving null (8), Ldap's
