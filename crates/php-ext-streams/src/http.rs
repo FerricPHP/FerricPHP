@@ -186,7 +186,7 @@ fn get_headers(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     else {
         return Ok(Value::Bool(false));
     };
-    let data = stream.wrapper_data.take();
+    let data = stream.wrapper_data.take().map(|d| *d);
     bridge::run(vm, || stream.close())?;
     let Some(SValue::Array(items)) = data else {
         return Ok(Value::Bool(false));

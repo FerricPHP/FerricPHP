@@ -319,3 +319,39 @@ fn copy_to_mem_after_a_buffered_read() {
         }
     }
 }
+
+/// The blocks a stream takes fall in the `zend_mm` bins of php-src
+/// master's: an enclosed `php_stream` 256 (`sizeof` 240), the stdio data
+/// 192 (with the whole `struct stat`), the temp data 48 and the memory
+/// data 24.
+#[test]
+fn stream_blocks_take_c_bins() {
+    use std::mem::size_of;
+    assert_eq!(size_of::<InnerBlock>(), 256);
+    assert!((161..=192).contains(&size_of::<crate::plain::StdioOps>()));
+    assert!((41..=48).contains(&size_of::<crate::memory::TempOps>()));
+    assert!((17..=24).contains(&size_of::<crate::memory::MemoryOps>()));
+    assert_eq!(size_of::<StreamMode>(), 16);
+}
+
+#[test]
+fn stream_mode_keeps_15_bytes_as_strlcpy() {
+    assert_eq!(StreamMode::new("r+b").as_str(), "r+b");
+    assert_eq!(
+        StreamMode::new("rrrrrrrrrrrrrrrrrrrr").as_str(),
+        "rrrrrrrrrrrrrrr"
+    );
+    // A character cut by the 15th byte is left out.
+    assert_eq!(
+        StreamMode::new("rrrrrrrrrrrrrré").as_str(),
+        "rrrrrrrrrrrrrr"
+    );
+    assert_eq!(StreamMode::new("wb"), "wb");
+}
+
+#[test]
+fn orig_path_keeps_its_nul() {
+    let p = OrigPath::new(b"/tmp/x");
+    assert_eq!(&*p, b"/tmp/x");
+    assert_eq!(p.0.len(), 7);
+}

@@ -711,7 +711,7 @@ fn server_socket(
     };
     r.map(|(fd, label)| {
         let mut s = sock_stream(fd, label, None);
-        s.orig_path = Some(address.as_bytes().to_vec());
+        s.orig_path = Some(address.as_bytes().into());
         s
     })
     .map_err(|e| io_err(&e))

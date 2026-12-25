@@ -6,8 +6,8 @@ use crate::context::ContextRef;
 use crate::mode::TempMode;
 use crate::stat::{mode as smode, StatBuf};
 use crate::stream::{
-    flags, CastAs, OpFailed, Stream, StreamOps, StreamOption, StreamState, WrapperInfo, OPT_ERR,
-    OPT_NOTIMPL, OPT_OK, SEEK_CUR, SEEK_END, SEEK_SET,
+    flags, CastAs, InnerStream, OpFailed, OrigPath, Stream, StreamMode, StreamOps, StreamOption,
+    StreamState, WrapperInfo, OPT_ERR, OPT_NOTIMPL, OPT_OK, SEEK_CUR, SEEK_END, SEEK_SET,
 };
 use crate::value::{Key, Value};
 use crate::wrapper::{OpenError, Wrapper};
@@ -214,11 +214,14 @@ impl StreamOps for MemoryOps {
 /// `php_stream_temp_ops` (and `php_stream_rfc2397_ops`).
 #[derive(Debug)]
 pub struct TempOps {
-    inner: Option<Box<Stream>>,
+    inner: Option<InnerStream>,
     smax: usize,
     mode: TempMode,
-    meta: Option<Vec<(String, Value)>>,
-    tmpdir: Option<Vec<u8>>,
+    /// The `data:` URL's meta data (`zval meta`): one pointer, as C's
+    /// array is, so that the ops stay `php_stream_temp_data`'s 48 bytes.
+    #[allow(clippy::box_collection)]
+    meta: Option<Box<Vec<(String, Value)>>>,
+    tmpdir: Option<OrigPath>,
     rfc2397: bool,
 }
 
@@ -245,7 +248,7 @@ impl TempOps {
         };
         let _ = file.write(data.as_bytes());
         file.seek(pos, SEEK_SET);
-        self.inner = Some(Box::new(file));
+        self.inner = Some(InnerStream::new(file));
         true
     }
 }
@@ -259,7 +262,7 @@ pub fn temp_create(mode: TempMode, max_memory: usize, tmpdir: Option<&[u8]>) -> 
             smax: max_memory,
             mode,
             meta: None,
-            tmpdir: tmpdir.map(<[u8]>::to_vec),
+            tmpdir: tmpdir.map(OrigPath::new),
             rfc2397: false,
         }),
         mode.as_mode(),
@@ -269,7 +272,7 @@ pub fn temp_create(mode: TempMode, max_memory: usize, tmpdir: Option<&[u8]>) -> 
     // stream's resource the second (`Resource id #N+1`).
     s.take_number_of(&inner);
     if let Some(t) = s.ops_as_mut::<TempOps>() {
-        t.inner = Some(Box::new(inner));
+        t.inner = Some(InnerStream::new(inner));
     }
     s.add_flags(flags::NO_BUFFER);
     s
@@ -293,15 +296,7 @@ pub fn temp_open(mode: TempMode, max_memory: usize, data: &[u8]) -> Stream {
 }
 
 fn dummy_state() -> StreamState {
-    StreamState {
-        id: 0,
-        eof: false,
-        fatal_error: false,
-        flags: 0,
-        wrapper_label: "stream",
-        has_buffered_data: false,
-        last_errno: 0,
-    }
+    StreamState::new(0, 0)
 }
 
 impl StreamOps for TempOps {
@@ -603,9 +598,9 @@ pub fn data_url_stream(url: DataUrl, mode: &str) -> Stream {
         } else {
             TempMode::Default
         };
-        t.meta = Some(url.meta);
+        t.meta = Some(Box::new(url.meta));
     }
-    s.mode = mode.chars().take(15).collect();
+    s.mode = StreamMode::new(mode);
     s
 }
 

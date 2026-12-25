@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use crate::context::ContextRef;
 use crate::stream::{
-    CastAs, OpFailed, Stream, StreamOps, StreamOption, StreamState, OPT_ERR, OPT_NOTIMPL, OPT_OK,
+    CastAs, OpFailed, OrigPath, Stream, StreamOps, StreamOption, StreamState, OPT_ERR, OPT_NOTIMPL,
+    OPT_OK,
 };
 use crate::sys;
 use crate::value::Value;
@@ -578,7 +579,7 @@ pub fn socket_client_ex(
     let mut s = Stream::new(Box::new(ops), "r+");
     s.add_flags(crate::stream::flags::NO_SEEK);
     s.position = 0;
-    s.orig_path = Some(remote.to_vec());
+    s.orig_path = Some(OrigPath::new(remote));
     Ok(s)
 }
 

@@ -747,7 +747,7 @@ pub fn stream_set_timeout(stream: &mut Stream, seconds: i64, microseconds: i64) 
 
 /// `stream_is_local()` for a stream.
 pub fn stream_is_local(stream: &Stream) -> bool {
-    stream.wrapper.as_ref().is_some_and(|w| !w.is_url)
+    stream.wrapper().is_some_and(|w| !w.is_url)
 }
 
 /// `stream_is_local()` for a URL.

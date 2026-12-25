@@ -83,7 +83,7 @@ fn opener(vm: &mut Vm, name: &[u8], kind: &str) -> VmResult<IncludeOpen> {
                 let _ = s.stat();
             }
             let src = read_source(&mut s);
-            let opened = opened.or_else(|| s.orig_path.clone());
+            let opened = opened.or_else(|| s.orig_path.as_deref().map(<[u8]>::to_vec));
             if bridge::pending_is_fatal() {
                 // A fatal error in a wrapper callback longjmps past the
                 // file handle's destructor: the stream stays in

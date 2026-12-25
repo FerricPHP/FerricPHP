@@ -58,7 +58,7 @@ pub(crate) fn cast_stdio(vm: &mut Vm, r: &Resource, want_fd: bool) -> VmResult<O
         return Ok(None);
     };
     res::with_stream(vm, &cell, |s| {
-        let mode = s.mode.clone();
+        let mode = s.mode.to_string();
         // The descriptor of a plain file's own `FILE`.
         let mut fd = s.cast(CastAs::Stdio, true);
         if !want_fd {

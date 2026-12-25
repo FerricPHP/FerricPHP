@@ -8,7 +8,7 @@ use crate::diag::{self, Severity, StreamErrorCode};
 use crate::paths;
 use crate::stat::StatBuf;
 use crate::state;
-use crate::stream::{flags, Stream, WrapperInfo, SEEK_CUR};
+use crate::stream::{flags, OrigPath, Stream, WrapperInfo, SEEK_CUR};
 use crate::sys;
 use crate::wrapper::{
     self, wrapper_warn, Located, MetadataOp, OpenError, Wrapper, DEFAULT_WRAPPER_NAME,
@@ -145,7 +145,7 @@ pub fn open_wrapper(
             *opened_path = Some(r);
         }
     }
-    stream.orig_path = Some(path.clone());
+    stream.orig_path = Some(OrigPath::new(&path));
     if stream.context.is_none() {
         stream.context = context.cloned();
     }
@@ -168,7 +168,7 @@ pub fn open_wrapper(
             return None;
         }
         temp.rewind();
-        temp.orig_path = Some(path);
+        temp.orig_path = Some(OrigPath::new(&path));
         return Some(temp);
     }
     if stream.is_seekable() && mode.contains('a') && stream.position == 0 {
@@ -223,9 +223,6 @@ pub fn opendir(path: &[u8], options: u32, context: Option<&ContextRef>) -> Optio
         Ok(mut s) => {
             s.set_wrapper(info_of(&*wrapper));
             s.add_flags(flags::NO_BUFFER | flags::IS_DIR);
-            if s.orig_path.is_none() {
-                s.orig_path = Some(path.to_vec());
-            }
             s.context = context.cloned();
             Some(s)
         }

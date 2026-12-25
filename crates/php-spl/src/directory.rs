@@ -410,9 +410,7 @@ fn file_open(fs: &mut FileState, func: &str, use_include_path: bool) -> RtResult
     if n.len() > 1 && n[n.len() - 1] == b'/' {
         fs.file_name = Some(ZStr::from(&n[..n.len() - 1]));
     }
-    fs.orig_path = Some(ZStr::from(
-        stream.orig_path.clone().unwrap_or_else(|| n.to_vec()),
-    ));
+    fs.orig_path = Some(ZStr::from(stream.orig_path.as_deref().unwrap_or(n)));
     fs.stream = Some(stream);
     fs.delimiter = b',';
     fs.enclosure = b'"';
@@ -1309,7 +1307,7 @@ pub(crate) fn call(
                     let orig = f
                         .stream
                         .as_ref()
-                        .and_then(|s| s.orig_path.clone())
+                        .and_then(|s| s.orig_path.as_deref().map(<[u8]>::to_vec))
                         .unwrap_or_default();
                     let mut len = orig.len();
                     if len > 1 && orig[len - 1] == b'/' {

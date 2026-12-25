@@ -12,7 +12,7 @@ use std::fs::{File, OpenOptions};
 
 use php_streams::context::ContextRef;
 use php_streams::open::open_wrapper;
-use php_streams::stream::{CastAs, OpFailed, Stream, StreamOps, StreamState};
+use php_streams::stream::{CastAs, InnerStream, OpFailed, Stream, StreamOps, StreamState};
 use php_streams::wrapper::{OpenError, Wrapper, REPORT_ERRORS, STREAM_WILL_CAST};
 
 use crate::error::{arg_type_error, arg_value_error, Error, Result};
@@ -29,7 +29,7 @@ pub const LABEL: &str = "BZip2";
 #[derive(Debug)]
 pub struct Bz2StreamOps {
     bz: Malloced<BzFile<File>>,
-    inner: Option<Box<Stream>>,
+    inner: Option<InnerStream>,
 }
 
 const _: () = assert!(std::mem::size_of::<Bz2StreamOps>() == 16);
@@ -40,7 +40,7 @@ impl Bz2StreamOps {
     pub fn new(bz: BzFile<File>, inner: Option<Stream>) -> Self {
         Bz2StreamOps {
             bz: Malloced::new(bz),
-            inner: inner.map(Box::new),
+            inner: inner.map(InnerStream::new),
         }
     }
 

@@ -40,7 +40,7 @@ fn ctx(opts: &[(&str, Value)]) -> ContextRef {
 }
 
 fn headers_of(s: &Stream) -> Vec<Vec<u8>> {
-    match &s.wrapper_data {
+    match s.wrapper_data.as_deref() {
         Some(Value::Array(a)) => a
             .iter()
             .filter_map(|(_, v)| match v {

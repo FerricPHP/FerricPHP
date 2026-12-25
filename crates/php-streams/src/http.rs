@@ -31,7 +31,7 @@ use std::time::Duration;
 use crate::context::{self, notify, ContextRef};
 use crate::diag::{Severity, StreamErrorCode};
 use crate::filter::{ChainKind, StreamFilter};
-use crate::stream::{flags, Stream, StreamOption};
+use crate::stream::{flags, Stream, StreamMode, StreamOption};
 use crate::util::starts_with_ci;
 use crate::value::{Key, Value};
 use crate::wrapper::{OpenError, Wrapper, REPORT_ERRORS, STREAM_WILL_CAST};
@@ -1244,7 +1244,7 @@ fn open_ex(req: &mut Request<'_>, path: &[u8], redirect_max: i64, flags: u32) ->
             .zip(0i64..)
             .map(|(h, i)| (Key::Int(i), Value::Str(h.clone())))
             .collect();
-        stream.wrapper_data = Some(Value::Array(list));
+        stream.wrapper_data = Some(Box::new(Value::Array(list)));
     }
     context::notify_progress_init(req.context, 0, info.file_size);
     if let Some(c) = chunk_size {
@@ -1253,7 +1253,7 @@ fn open_ex(req: &mut Request<'_>, path: &[u8], redirect_max: i64, flags: u32) ->
     stream.state.flags |= eol_detect;
     // As far as streams are concerned, the body starts here.
     stream.position = 0;
-    req.mode.clone_into(&mut stream.mode);
+    stream.mode = StreamMode::new(req.mode);
     if let Some(f) = info.transfer_encoding.take() {
         let _ = stream.append_filter(ChainKind::Read, f);
     }

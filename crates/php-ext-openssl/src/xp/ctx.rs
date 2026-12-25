@@ -201,7 +201,7 @@ fn load_stream_cafile(vm: &mut Vm, b: &mut SslContextBuilder, cafile: &str) -> b
     let read = php_ext_streams::bridge::enter(vm, || {
         let mut opened = None;
         let mut s = php_streams::open::open_wrapper(cafile.as_bytes(), "rb", 0, &mut opened, None)?;
-        if s.wrapper.as_ref().is_some_and(|w| w.is_url) {
+        if s.wrapper().is_some_and(|w| w.is_url) {
             s.close();
             return Some(None);
         }

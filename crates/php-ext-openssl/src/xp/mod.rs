@@ -243,7 +243,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
             }
         }
         let mut s = new_stream(ops);
-        s.orig_path = Some(req.address.as_bytes().to_vec());
+        s.orig_path = Some(req.address.as_bytes().into());
         s.context.clone_from(&req.context);
         return Ok(Ok(s));
     }
@@ -274,7 +274,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
     ops.persistent = req.persistent_id.is_some();
     if plain_tcp {
         let mut s = new_stream_numbered(ops, number);
-        s.orig_path = Some(req.address.as_bytes().to_vec());
+        s.orig_path = Some(req.address.as_bytes().into());
         s.context.clone_from(&req.context);
         return Ok(Ok(s));
     }
@@ -283,7 +283,7 @@ fn create(vm: &mut Vm, req: &XportRequest) -> VmResult<Result<Stream, XportError
         failure: "",
     });
     let mut s = new_stream_numbered(ops, number);
-    s.orig_path = Some(req.address.as_bytes().to_vec());
+    s.orig_path = Some(req.address.as_bytes().into());
     s.context.clone_from(&req.context);
     Ok(Ok(s))
 }

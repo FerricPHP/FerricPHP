@@ -17,7 +17,8 @@ use php_streams::context::ContextRef;
 use php_streams::diag::{self, Severity, StreamErrorCode};
 use php_streams::open::open_wrapper;
 use php_streams::stream::{
-    flags, CastAs, OpFailed, Stream, StreamOps, StreamOption, StreamState, OPT_NOTIMPL, SEEK_END,
+    flags, CastAs, InnerStream, OpFailed, Stream, StreamOps, StreamOption, StreamState,
+    OPT_NOTIMPL, SEEK_END,
 };
 use php_streams::wrapper::{
     OpenError, Wrapper, DEFAULT_WRAPPER_NAME, REPORT_ERRORS, STREAM_MUST_SEEK, STREAM_WILL_CAST,
@@ -37,7 +38,9 @@ const Z_SYNC_FLUSH: i32 = 2;
 #[derive(Debug)]
 pub struct GzStreamOps {
     gz: Option<GzStream<File>>,
-    inner: Option<Stream>,
+    /// The stream C's `php_gz_stream_data_t.stream` points to, a
+    /// `php_stream` of its own.
+    inner: Option<InnerStream>,
 }
 
 impl GzStreamOps {
@@ -46,7 +49,7 @@ impl GzStreamOps {
     pub fn new(gz: GzStream<File>, inner: Option<Stream>) -> Self {
         GzStreamOps {
             gz: Some(gz),
-            inner,
+            inner: inner.map(InnerStream::new),
         }
     }
 

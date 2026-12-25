@@ -31,8 +31,9 @@ pub const PERSISTENT_STREAM: &str = "persistent stream";
 /// Resource type name of stream contexts.
 pub const CONTEXT: &str = "stream-context";
 
-/// The shared state behind a stream resource.
-#[derive(Debug)]
+/// The shared state behind a stream resource: with the stream, the
+/// `php_stream` of php-src (240 bytes, `zend_mm`'s 256 bin with the `Rc`
+/// counts).
 pub struct StreamCell {
     stream: RefCell<Option<Stream>>,
     id: Cell<u64>,
@@ -43,7 +44,7 @@ pub struct StreamCell {
     pub persistent: bool,
     /// The context resource state attached to the stream (kept alive like
     /// PHP's `stream->ctx` reference).
-    ctx_keep: RefCell<Option<Rc<CtxCell>>>,
+    ctx_keep: Cell<Option<Rc<CtxCell>>>,
     /// `fclose()` was called while the stream was in use: close it when
     /// the running operation ends.
     close_requested: Cell<bool>,
@@ -51,6 +52,17 @@ pub struct StreamCell {
     /// `file_get_contents()`, `include`, ...) while its user filter runs:
     /// never holds the stream, which is busy.
     proxy: bool,
+}
+
+impl std::fmt::Debug for StreamCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamCell")
+            .field("stream", &self.stream)
+            .field("id", &self.id)
+            .field("handle", &self.handle)
+            .field("persistent", &self.persistent)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StreamCell {
@@ -107,7 +119,7 @@ impl StreamCell {
     /// Keeps a context resource alive with the stream.
     pub fn keep_context(&self, v: Value) {
         if let Owned::Resource(r) = v.into_owned() {
-            *self.ctx_keep.borrow_mut() = ctx_cell_of(&r);
+            self.ctx_keep.set(ctx_cell_of(&r));
         }
     }
 }
@@ -116,17 +128,15 @@ impl StreamCell {
 /// Whether `s` was opened through a user-space wrapper (file or directory).
 pub fn is_user_stream(s: &Stream) -> bool {
     s.ops().is_userspace()
-        || s.wrapper
-            .as_ref()
+        || s.wrapper()
             .is_some_and(|w| w.label == php_streams::user::LABEL)
 }
 
 fn needs_vm(s: &Stream) -> bool {
     is_user_stream(s)
         || s.read_filters
-            .filters
             .iter()
-            .chain(s.write_filters.filters.iter())
+            .chain(s.write_filters.iter())
             .any(|f| f.filter.label() == "user-filter")
 }
 
@@ -159,17 +169,17 @@ impl Drop for StreamCell {
     }
 }
 
-/// The resource payload of a stream.
-#[derive(Debug)]
-pub struct StreamRes(pub Rc<StreamCell>);
-
-/// The resource payload of the memory stream a `php://temp` or `data:`
-/// stream encloses (`php_stream_temp_create()` registers it as a resource
-/// of its own; `php_stream_encloses()` sets `PHP_STREAM_FLAG_NO_FCLOSE` on
-/// it). It stands for the enclosing stream, which reads and writes through
-/// it.
-#[derive(Debug)]
-pub struct EnclosedRes(pub Weak<StreamCell>);
+/// A stream resource shares its [`StreamCell`] (`zend_resource.ptr` is the
+/// `php_stream`): [`stream_resource`] makes one.
+///
+/// The memory stream a `php://temp` or `data:` stream encloses is a
+/// resource of its own (`php_stream_temp_create()` registers it;
+/// `php_stream_encloses()` sets `PHP_STREAM_FLAG_NO_FCLOSE` on it). It
+/// refers to the enclosing stream's cell without keeping it alive, and
+/// stands for that stream, which reads and writes through it.
+fn stream_resource(handle: i64, ty: &'static str, cell: &Rc<StreamCell>) -> Resource {
+    Resource::with_handle_rc(handle, ty, Rc::clone(cell) as Rc<dyn std::any::Any>)
+}
 
 /// The shared state behind a stream-context resource.
 #[derive(Debug)]
@@ -220,7 +230,7 @@ thread_local! {
     /// Persistent ids of open persistent streams.
     static PERSISTENT: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     static DEFAULT_CONTEXT: RefCell<Option<Resource>> = const { RefCell::new(None) };
-    /// The enclosed-stream resources ([`EnclosedRes`]) by the library id of
+    /// The enclosed-stream resources ([`register_enclosed`]) by the library id of
     /// their enclosing stream.
     static ENCLOSED: RefCell<HashMap<u64, Resource>> = RefCell::new(HashMap::new());
     /// [`ENCLOSED`] size at which entries of closed streams are pruned.
@@ -237,10 +247,10 @@ fn has_enclosed_stream(s: &Stream) -> bool {
 /// the enclosing stream's (`php_stream_memory_create()` inside
 /// `php_stream_temp_create()`).
 fn register_enclosed(cell: &Rc<StreamCell>, number: Option<i64>) {
-    let data: Box<dyn std::any::Any> = Box::new(EnclosedRes(Rc::downgrade(cell)));
+    let data: Weak<dyn std::any::Any> = Rc::downgrade(cell) as Weak<StreamCell>;
     let inner = match number {
-        Some(n) => Resource::with_handle(n, STREAM, Some(data)),
-        None => Resource::new(STREAM, Some(data)),
+        Some(n) => Resource::with_handle_weak(n, STREAM, data),
+        None => Resource::new_weak(STREAM, data),
     };
     ENCLOSED.with(|m| {
         let mut m = m.borrow_mut();
@@ -261,18 +271,13 @@ fn register_enclosed(cell: &Rc<StreamCell>, number: Option<i64>) {
 
 /// The enclosing stream of an enclosed-stream resource.
 fn enclosing_cell(r: &Resource) -> Option<Rc<StreamCell>> {
-    r.data()
-        .as_ref()
-        .and_then(|d| d.downcast_ref::<EnclosedRes>())
-        .and_then(|e| e.0.upgrade())
+    r.upgrade::<StreamCell>()
 }
 
 /// Whether `r` is the enclosed memory stream of a `php://temp` or `data:`
 /// stream (`PHP_STREAM_FLAG_NO_FCLOSE`: `fclose()` refuses it).
 pub fn is_enclosed(r: &Resource) -> bool {
-    r.data()
-        .as_ref()
-        .is_some_and(|d| d.downcast_ref::<EnclosedRes>().is_some())
+    r.is_weak()
 }
 
 /// `php_stream_free_enclosed()`: the enclosing stream `id` was closed, so
@@ -308,7 +313,7 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
     let number = stream.resource_number();
     let encloses = has_enclosed_stream(&stream);
     let cell = Rc::new(StreamCell {
-        ctx_keep: RefCell::new(stream.context.as_ref().and_then(ctx_cell_of_lib)),
+        ctx_keep: Cell::new(stream.context.as_ref().and_then(ctx_cell_of_lib)),
         stream: RefCell::new(Some(stream)),
         id: Cell::new(id),
         handle: Cell::new(0),
@@ -323,11 +328,7 @@ pub fn new_stream_ex(mut stream: Stream, wrapper_data: Option<Value>, persistent
         STREAM
     };
     // The number the stream took when it was allocated (`php_stream_alloc`).
-    let data: Box<dyn std::any::Any> = Box::new(StreamRes(Rc::clone(&cell)));
-    let r = match number {
-        Some(n) => Resource::with_handle(n, ty, Some(data)),
-        None => Resource::new(ty, Some(data)),
-    };
+    let r = stream_resource(number.unwrap_or_else(Resource::take_number), ty, &cell);
     cell.handle.set(r.handle());
     STREAMS.with(|m| m.borrow_mut().insert(id, Rc::downgrade(&cell)));
     if encloses {
@@ -379,11 +380,11 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
         handle: Cell::new(handle),
         wrapper_data: RefCell::new(None),
         persistent: false,
-        ctx_keep: RefCell::new(None),
+        ctx_keep: Cell::new(None),
         proxy: false,
         close_requested: Cell::new(false),
     });
-    let r = Resource::with_handle(handle, STREAM, Some(Box::new(StreamRes(Rc::clone(&cell)))));
+    let r = stream_resource(handle, STREAM, &cell);
     STREAMS.with(|m| m.borrow_mut().insert(id, Rc::downgrade(&cell)));
     Value::Resource(r)
 }
@@ -391,12 +392,7 @@ pub fn new_stream_with_handle(stream: Stream, handle: i64) -> Value {
 /// The cell of a stream resource (open or not). An enclosed-stream
 /// resource gives its enclosing stream's.
 pub fn cell_of(r: &Resource) -> Option<Rc<StreamCell>> {
-    let d = r.data();
-    let d = d.as_ref()?;
-    if let Some(s) = d.downcast_ref::<StreamRes>() {
-        return Some(Rc::clone(&s.0));
-    }
-    d.downcast_ref::<EnclosedRes>().and_then(|e| e.0.upgrade())
+    r.rc::<StreamCell>().or_else(|| r.upgrade::<StreamCell>())
 }
 
 /// The library stream id of a stream resource.
@@ -420,12 +416,7 @@ pub fn stream_value_by_id(id: u64) -> Option<Value> {
     } else {
         STREAM
     };
-    let r = Resource::with_handle(
-        cell.handle(),
-        ty,
-        Some(Box::new(StreamRes(Rc::clone(&cell)))),
-    );
-    Some(Value::Resource(r))
+    Some(Value::Resource(stream_resource(cell.handle(), ty, &cell)))
 }
 
 /// `$this->stream` for a user filter of stream `id`: its resource; `null`
@@ -440,14 +431,14 @@ pub fn filter_stream_value(id: u64) -> Value {
     match cell {
         // fclose(): the resource is still valid while the stream closes.
         Some(c) if c.is_closed() && FCLOSING.with(|f| f.borrow().contains(&id)) => {
-            Value::Resource(Resource::with_handle(
+            Value::Resource(stream_resource(
                 c.handle(),
                 if c.persistent {
                     PERSISTENT_STREAM
                 } else {
                     STREAM
                 },
-                Some(Box::new(StreamRes(Rc::clone(&c)))),
+                &c,
             ))
         }
         Some(c) if c.is_closed() => Value::Null,
@@ -459,11 +450,11 @@ pub fn filter_stream_value(id: u64) -> Value {
                 handle: Cell::new(0),
                 wrapper_data: RefCell::new(None),
                 persistent: false,
-                ctx_keep: RefCell::new(None),
+                ctx_keep: Cell::new(None),
                 proxy: true,
                 close_requested: Cell::new(false),
             });
-            let r = Resource::new(STREAM, Some(Box::new(StreamRes(Rc::clone(&cell)))));
+            let r = stream_resource(Resource::take_number(), STREAM, &cell);
             cell.handle.set(r.handle());
             Value::Resource(r)
         }
@@ -620,7 +611,7 @@ pub fn live_resources() -> Vec<(i64, &'static str, Value)> {
         } else {
             STREAM
         };
-        let r = Resource::with_handle(c.handle(), ty, Some(Box::new(StreamRes(Rc::clone(&c)))));
+        let r = stream_resource(c.handle(), ty, &c);
         out.push((c.handle(), ty, Value::Resource(r)));
         if let Some(inner) = ENCLOSED.with(|m| m.borrow().get(&c.id()).cloned()) {
             out.push((inner.handle(), STREAM, Value::Resource(inner)));
@@ -675,11 +666,9 @@ pub fn context_refs_held(r: &Resource) -> usize {
     let cells: Vec<Rc<StreamCell>> =
         STREAMS.with(|m| m.borrow().values().filter_map(Weak::upgrade).collect());
     let holds = |c: &StreamCell| {
-        let keeps = c
-            .ctx_keep
-            .borrow()
-            .as_ref()
-            .is_some_and(|k| Rc::ptr_eq(k, &ctx));
+        let kept = c.ctx_keep.take();
+        let keeps = kept.as_ref().is_some_and(|k| Rc::ptr_eq(k, &ctx));
+        c.ctx_keep.set(kept);
         keeps
             && match c.stream.try_borrow() {
                 Ok(s) => s
@@ -920,6 +909,14 @@ pub fn with_stream<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream resource's cell, with its `Rc` counts, takes `zend_mm`'s
+    /// 256 bin, as php-src master's `php_stream` (240 bytes) does.
+    #[test]
+    fn stream_cell_takes_the_php_stream_bin() {
+        let rc_block = std::mem::size_of::<StreamCell>() + 16;
+        assert!((225..=256).contains(&rc_block), "{rc_block}");
+    }
     #[allow(unused_imports)]
     use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 

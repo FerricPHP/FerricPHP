@@ -293,7 +293,7 @@ fn stream_level_functions() {
         flock(&mut m, 0).unwrap_err().message,
         "($operation) must be one of LOCK_SH, LOCK_EX, or LOCK_UN"
     );
-    assert!(stream_is_local(&m) || m.wrapper.is_none());
+    assert!(stream_is_local(&m) || m.wrapper().is_none());
     assert!(url_is_local(b"/tmp"));
     assert!(!url_is_local(b"data:,x"));
 }

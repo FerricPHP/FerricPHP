@@ -381,60 +381,82 @@ pub struct AttachedFilter {
 
 /// A filter chain (`php_stream_filter_chain`): a linked list, one node a
 /// filter, as C links its `php_stream_filter`s (`filter->next`/`prev`), so
-/// an empty chain holds no memory and a filter's node goes with it.
+/// an empty chain holds no memory and a filter's node goes with it. The
+/// stream keeps one pointer for it, to the list once a filter is attached.
 #[derive(Debug, Default)]
 pub struct FilterChain {
-    /// The filters, head first.
-    pub filters: LinkedList<AttachedFilter>,
+    /// The filters, head first: one pointer, as the stream holds the
+    /// chain in its own block.
+    #[allow(clippy::box_collection)]
+    list: Option<Box<LinkedList<AttachedFilter>>>,
 }
 
 impl FilterChain {
     /// Whether the chain is empty.
     pub fn is_empty(&self) -> bool {
-        self.filters.is_empty()
+        self.list.as_ref().is_none_or(|l| l.is_empty())
     }
 
     /// Number of filters (`num_filters`).
     pub fn len(&self) -> usize {
-        self.filters.len()
+        self.list.as_ref().map_or(0, |l| l.len())
+    }
+
+    /// The filters, head first.
+    pub fn iter(&self) -> impl Iterator<Item = &AttachedFilter> {
+        self.list.iter().flat_map(|l| l.iter())
+    }
+
+    /// The filters, head first, writable.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut AttachedFilter> {
+        self.list.iter_mut().flat_map(|l| l.iter_mut())
+    }
+
+    #[allow(clippy::linkedlist)] // `php_stream_filter`'s `next`/`prev`
+    fn list_mut(&mut self) -> &mut LinkedList<AttachedFilter> {
+        self.list.get_or_insert_with(Box::default)
     }
 
     /// Appends a filter, returning its id.
     pub fn push_back(&mut self, filter: Box<dyn StreamFilter>) -> FilterId {
         let id = FilterId::fresh();
-        self.filters.push_back(AttachedFilter { id, filter });
+        self.list_mut().push_back(AttachedFilter { id, filter });
         id
     }
 
     /// Prepends a filter, returning its id.
     pub fn push_front(&mut self, filter: Box<dyn StreamFilter>) -> FilterId {
         let id = FilterId::fresh();
-        self.filters.push_front(AttachedFilter { id, filter });
+        self.list_mut().push_front(AttachedFilter { id, filter });
         id
     }
 
     /// Removes a filter by id.
     pub fn remove(&mut self, id: FilterId) -> Option<Box<dyn StreamFilter>> {
-        let pos = self.filters.iter().position(|f| f.id == id)?;
-        let mut rest = self.filters.split_off(pos);
+        let list = self.list.as_mut()?;
+        let pos = list.iter().position(|f| f.id == id)?;
+        let mut rest = list.split_off(pos);
         let f = rest.pop_front();
-        self.filters.append(&mut rest);
+        list.append(&mut rest);
+        if list.is_empty() {
+            self.list = None;
+        }
         f.map(|f| f.filter)
     }
 
     /// The last filter.
     pub fn last_mut(&mut self) -> Option<&mut Box<dyn StreamFilter>> {
-        self.filters.back_mut().map(|f| &mut f.filter)
+        self.list.as_mut()?.back_mut().map(|f| &mut f.filter)
     }
 
     /// Detaches every filter, head first (the chain is left empty).
     pub fn take_all(&mut self) -> LinkedList<AttachedFilter> {
-        std::mem::take(&mut self.filters)
+        self.list.take().map(|l| *l).unwrap_or_default()
     }
 
     /// Position of a filter.
     pub fn position(&self, id: FilterId) -> Option<usize> {
-        self.filters.iter().position(|f| f.id == id)
+        self.iter().position(|f| f.id == id)
     }
 
     /// Runs the chain from `start` on `input` with `flags`. Returns the
@@ -450,7 +472,7 @@ impl FilterChain {
     ) -> (FilterStatus, Brigade) {
         let mut inp = input;
         let mut status = FilterStatus::ErrFatal;
-        for (i, f) in self.filters.iter_mut().enumerate().skip(start) {
+        for (i, f) in self.iter_mut().enumerate().skip(start) {
             let mut out = Brigade::new();
             let c = if i == start {
                 consumed.as_deref_mut()

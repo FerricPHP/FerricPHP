@@ -62,7 +62,7 @@ fn data_stream_meta_and_readonly() {
     let url = parse_data_url(b"data:text/plain;a=b,abc").unwrap();
     let mut s = data_url_stream(url, "r");
     s.set_wrapper(data_wrapper_info());
-    s.orig_path = Some(b"data:text/plain;a=b,abc".to_vec());
+    s.orig_path = Some(OrigPath::new(b"data:text/plain;a=b,abc"));
     let meta = s.meta_data();
     let keys: Vec<&str> = meta.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(

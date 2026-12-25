@@ -16,8 +16,8 @@ use crate::paths;
 use crate::stat::StatBuf;
 use crate::state;
 use crate::stream::{
-    flags, CastAs, OpFailed, Stream, StreamOps, StreamOption, StreamState, WrapperInfo, OPT_ERR,
-    OPT_NOTIMPL, OPT_OK, SEEK_CUR, SEEK_END, SEEK_SET,
+    flags, CastAs, OpFailed, OrigPath, Stream, StreamOps, StreamOption, StreamState, WrapperInfo,
+    OPT_ERR, OPT_NOTIMPL, OPT_OK, SEEK_CUR, SEEK_END, SEEK_SET,
 };
 use crate::sys::{self, ByteBuf};
 use crate::util::{os_path, starts_with_ci};
@@ -44,21 +44,21 @@ pub fn wrapper_info() -> WrapperInfo {
 #[allow(clippy::struct_excessive_bools)] // mirrors php_stdio_stream_data flags
 pub struct StdioOps {
     file: Option<File>,
-    fd: RawFd,
     is_seekable: bool,
     is_pipe: bool,
     is_stdio_file: bool,
-    temp_name: Option<Vec<u8>>,
-    cached_stat: Option<StatBuf>,
+    /// The temporary file deleted at close (`zend_string *temp_name`).
+    temp_name: Option<php_runtime::ZStr>,
+    /// `sb`, valid once `cached_fstat` (here: `Some`): the whole `fstat`
+    /// result, as C keeps it.
+    cached_stat: Option<std::fs::Metadata>,
     no_forced_fstat: bool,
 }
 
 impl StdioOps {
     fn new(file: File) -> Self {
-        let fd = file.as_raw_fd();
         StdioOps {
             file: Some(file),
-            fd,
             is_seekable: true,
             is_pipe: false,
             is_stdio_file: false,
@@ -70,11 +70,7 @@ impl StdioOps {
 
     /// The underlying descriptor (-1 once closed).
     pub fn fd(&self) -> RawFd {
-        if self.file.is_some() {
-            self.fd
-        } else {
-            -1
-        }
+        self.file.as_ref().map_or(-1, AsRawFd::as_raw_fd)
     }
 
     /// Whether the descriptor refers to a pipe.
@@ -85,9 +81,9 @@ impl StdioOps {
     fn do_fstat(&mut self, force: bool) -> Option<StatBuf> {
         if self.cached_stat.is_none() || (force && !self.no_forced_fstat) {
             let file = self.file.as_ref()?;
-            self.cached_stat = file.metadata().ok().map(|m| StatBuf::from_metadata(&m));
+            self.cached_stat = file.metadata().ok();
         }
-        self.cached_stat
+        self.cached_stat.as_ref().map(StatBuf::from_metadata)
     }
 
     fn detect_is_seekable(&mut self) {
@@ -249,8 +245,8 @@ impl StreamOps for StdioOps {
         }
         drop(file);
         if let Some(name) = self.temp_name.take() {
-            let _ = std::fs::remove_file(os_path(&name));
-            php_memlimit::untrack_temp_file(&name);
+            let _ = std::fs::remove_file(os_path(name.as_bytes()));
+            php_memlimit::untrack_temp_file(name.as_bytes());
         }
         0
     }
@@ -380,7 +376,7 @@ impl StreamOps for StdioOps {
     fn cast(&mut self, _st: &mut StreamState, kind: CastAs, _report_errors: bool) -> Option<RawFd> {
         match kind {
             CastAs::SocketFd => None,
-            _ => (self.fd() != -1).then_some(self.fd),
+            _ => (self.fd() != -1).then_some(self.fd()),
         }
     }
 
@@ -450,7 +446,9 @@ impl StreamOps for DirOps {
 /// Opens a directory stream on a plain path.
 pub fn open_dir_stream(path: &[u8]) -> io::Result<Stream> {
     let dir = sys::DirHandle::open(path)?;
-    let mut s = Stream::new(Box::new(DirOps { dir: Some(dir) }), "r");
+    // `stream->abstract` is the `DIR` libc allocates, outside the Zend heap.
+    let ops: Box<dyn StreamOps> = sys::persistent_if(true, || Box::new(DirOps { dir: Some(dir) }));
+    let mut s = Stream::new_outside_heap(ops, "r");
     s.add_flags(flags::NO_BUFFER | flags::IS_DIR);
     Ok(s)
 }
@@ -545,9 +543,9 @@ pub fn temporary_stream(dir: Option<&[u8]>, prefix: &[u8]) -> Option<Stream> {
     php_memlimit::track_temp_file(&path);
     let mut s = stream_from_file(file, "r+b", true);
     s.set_wrapper(wrapper_info());
-    s.orig_path = Some(path.clone());
+    s.orig_path = Some(OrigPath::new(&path));
     if let Some(o) = s.ops_as_mut::<StdioOps>() {
-        o.temp_name = Some(path);
+        o.temp_name = Some(php_runtime::ZStr::from(path));
     }
     Some(s)
 }
