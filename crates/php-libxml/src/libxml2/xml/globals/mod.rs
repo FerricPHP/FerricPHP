@@ -720,6 +720,19 @@ pub fn get_last_error() -> *mut _xmlError {
     })
 }
 
+/// The calling thread's last-error record, made empty on first use: what
+/// libxml2 2.9.14's `__xmlLastError()` returns, the record
+/// `xmlGetLastError`, `xmlCopyError` and `xmlResetLastError` share.
+pub fn last_error_record() -> *mut _xmlError {
+    LAST_ERROR.with(|last| {
+        let mut last = last.borrow_mut();
+        // SAFETY: an all-zero xmlError (no strings, code XML_ERR_OK) is
+        // the empty record.
+        let rec = last.get_or_insert_with(|| unsafe { core::mem::zeroed() });
+        rec as *mut _xmlError
+    })
+}
+
 /// Get a reference to the last error (for structured error callback).
 pub fn with_last_error<F, R>(f: F) -> R
 where

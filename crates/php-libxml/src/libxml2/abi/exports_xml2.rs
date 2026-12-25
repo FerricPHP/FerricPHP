@@ -617,7 +617,17 @@ pub unsafe extern "C" fn xmlSetStructuredErrorFunc(
 /// The returned pointer is valid until the next libxml2 call in this thread.
 #[no_mangle]
 pub extern "C" fn xmlGetLastError() -> *mut _xmlError {
-    crate::libxml2::c_heap(|| crate::libxml2::xml::errors::get_last_error())
+    // UPSTREAM-PARITY (libxml2 2.9.14 error.c): NULL while the record's
+    // code is XML_ERR_OK.
+    crate::libxml2::c_heap(|| {
+        let e = crate::libxml2::xml::errors::get_last_error();
+        // SAFETY: e is NULL or the thread's live record.
+        if e.is_null() || unsafe { (*e).code } == 0 {
+            core::ptr::null_mut()
+        } else {
+            e
+        }
+    })
 }
 
 /// Get a copy of the last error for the current thread.

@@ -2119,9 +2119,11 @@ sax1_void_1!(externalSubset, a: *mut c_void, b: *const xmlChar, c: *const xmlCha
 /// mirror (kept in sync with the thread-local error state on every raise).
 #[no_mangle]
 pub unsafe extern "C" fn __xmlLastError() -> *mut _xmlError {
-    // SAFETY: returning a pointer to an exported static; the caller may
-    // read/write it exactly as with upstream's deprecated accessor.
-    core::ptr::addr_of!(crate::libxml2::abi::data_globals::xmlLastError) as *mut _xmlError
+    // UPSTREAM-PARITY (libxml2 2.9.14 globals.c __xmlLastError): the
+    // calling thread's own record, the one xmlGetLastError returns, so an
+    // error written through it (xmlCopyError(e, __xmlLastError())) is the
+    // last error.
+    crate::libxml2::xml::globals::last_error_record()
 }
 
 /// Upstream `__xmlParserInputBufferCreateFilename(const char *URI,
