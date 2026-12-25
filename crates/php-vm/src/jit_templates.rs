@@ -88,20 +88,38 @@ mod imp {
         fn bind(&mut self, l: usize) {
             self.labels[l] = Some(self.c.len());
         }
+        #[inline]
         fn raw(&mut self, b: &[u8]) {
             self.c.extend_from_slice(b);
         }
+        /// (The instruction is put together in a block of a fixed size and
+        /// appended in one step: a template is some dozens of these, and
+        /// an application's first request makes thousands of templates.)
         fn mem(&mut self, w: bool, opc: &[u8], reg: u8, base: u8, disp: i32) {
+            let mut b = [0u8; 16];
+            let mut n = 0;
             let rex = 0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | (base >> 3);
             if rex != 0x40 {
-                self.c.push(rex);
+                b[n] = rex;
+                n += 1;
             }
-            self.c.extend_from_slice(opc);
-            self.c.push(0x80 | (reg & 7) << 3 | (base & 7));
+            // (An opcode is one or two bytes here, three at most.)
+            for &x in opc.iter().take(3) {
+                b[n] = x;
+                n += 1;
+            }
+            debug_assert!(opc.len() <= 3);
+            b[n] = 0x80 | (reg & 7) << 3 | (base & 7);
+            n += 1;
             if base & 7 == 4 {
-                self.c.push(0x24);
+                b[n] = 0x24;
+                n += 1;
             }
-            self.c.extend_from_slice(&disp.to_le_bytes());
+            b[n..n + 4].copy_from_slice(&disp.to_le_bytes());
+            n += 4;
+            let len = self.c.len();
+            self.c.extend_from_slice(&b);
+            self.c.truncate(len + n);
         }
         fn load64(&mut self, reg: u8, base: u8, disp: i32) {
             self.mem(true, &[0x8B], reg, base, disp);
@@ -134,9 +152,8 @@ mod imp {
             self.raw(&0u32.to_le_bytes());
         }
         fn jcc(&mut self, cond: u8, l: usize) {
-            self.raw(&[0x0F, 0x80 + cond]);
-            self.fix.push((self.c.len(), l));
-            self.raw(&[0; 4]);
+            self.raw(&[0x0F, 0x80 + cond, 0, 0, 0, 0]);
+            self.fix.push((self.c.len() - 4, l));
         }
         /// A register-to-register form `opc /r` (`reg` the source of a store form).
         fn rr(&mut self, w: bool, opc: u8, reg: u8, rm: u8) {
@@ -158,15 +175,13 @@ mod imp {
             self.raw(&0u32.to_le_bytes());
         }
         fn jmp(&mut self, l: usize) {
-            self.raw(&[0xE9]);
-            self.fix.push((self.c.len(), l));
-            self.raw(&[0; 4]);
+            self.raw(&[0xE9, 0, 0, 0, 0]);
+            self.fix.push((self.c.len() - 4, l));
         }
         /// `jmp` to an absolute address, through a literal after the code.
         fn jmp_abs(&mut self, to: usize) {
-            self.raw(&[0xFF, 0x25]);
-            self.pool.push((self.c.len(), to as u64));
-            self.raw(&[0; 4]);
+            self.raw(&[0xFF, 0x25, 0, 0, 0, 0]);
+            self.pool.push((self.c.len() - 4, to as u64));
         }
         /// `ZEND_VM_NEXT_OPCODE`: `add r14, 32; jmp [r14]`.
         fn next_op(&mut self) {
@@ -186,12 +201,13 @@ mod imp {
         }
         /// Resolves the jumps and appends the literals: the code is `self.c`.
         fn finish(&mut self) -> Option<()> {
-            for (at, l) in std::mem::take(&mut self.fix) {
+            // (Drained, not taken: the buffers serve the next template.)
+            for (at, l) in self.fix.drain(..) {
                 let to = self.labels[l]?;
                 let rel = i32::try_from(to as i64 - (at as i64 + 4)).ok()?;
                 self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
             }
-            for (at, v) in std::mem::take(&mut self.pool) {
+            for (at, v) in self.pool.drain(..) {
                 let rel = i32::try_from(self.c.len() - (at + 4)).ok()?;
                 self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
                 self.c.extend_from_slice(&v.to_le_bytes());
@@ -1475,20 +1491,18 @@ mod imp {
             }
         }
         let Ok(mut a) = area.lock() else { return };
-        // (The runs of `ZEND_RECV`s, read before the ops are written.)
-        let runs: Vec<Option<(u32, u32)>> = (0..ops.len())
-            .map(|i| {
-                (ops[i].opcode == op::RECV)
-                    .then(|| recv_run(&ops[i..]))
-                    .flatten()
-            })
-            .collect();
-        for (o, run) in ops.iter_mut().zip(runs) {
+        for i in 0..ops.len() {
+            // (A run of `ZEND_RECV`s is read from the ops after this one,
+            // which are as they were: only the ops before it are written.)
+            let run = if ops[i].opcode == op::RECV {
+                recv_run(&ops[i..])
+            } else {
+                None
+            };
+            let o = &mut ops[i];
             // (A template already: ops shared with an op array that has been
             // through here.)
-            if o.handler.wrapping_sub(a.base as usize) < a.len
-                || crate::observer::has_user_opcode_handler(o.opcode)
-            {
+            if o.handler.wrapping_sub(a.base as usize) < a.len {
                 continue;
             }
             let (kind, v) = match o.opcode {
@@ -1609,6 +1623,9 @@ mod imp {
                 }
                 _ => continue,
             };
+            if crate::observer::has_user_opcode_handler(o.opcode) {
+                continue;
+            }
             let key = (o.opcode, kind, v, o.handler);
             if let Some(&at) = a.made.get(&key) {
                 o.handler = at;
