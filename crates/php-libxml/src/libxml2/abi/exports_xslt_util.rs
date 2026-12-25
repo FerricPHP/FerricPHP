@@ -195,34 +195,58 @@ pub unsafe extern "C" fn xsltCheckRead(
     ctxt: *mut _xsltTransformContext,
     URL: *const xmlChar,
 ) -> c_int {
+    // UPSTREAM-PARITY (libxslt 1.1.39 security.c xsltCheckRead): a URL
+    // without "://" is a local file; otherwise a `file` URL (or one without
+    // a scheme) is checked as a file read of its path, anything else as a
+    // network read. A refusal is reported and gives 0; no preferences, or
+    // no check for the kind of read, allow it.
     if URL.is_null() {
         return 0;
     }
-    let sec = if sec.is_null() {
-        crate::libxml2::xslt::security::xsltGetDefaultSecurityPrefs()
-    } else {
-        sec
+    let url = unsafe { core::ffi::CStr::from_ptr(URL.cast()) }.to_bytes();
+    let prefs = sec as *mut crate::libxml2::xslt::security::XsltSecurityPrefs;
+    let refuse = |what: &[u8]| {
+        let mut m = what.to_vec();
+        m.extend_from_slice(b" read for ");
+        m.extend_from_slice(url);
+        m.extend_from_slice(b" refused\n\0");
+        crate::libxml2::xslt::errors::xsltTransformError(
+            ctxt,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            m.as_ptr().cast(),
+        );
+        0
     };
-    if !sec.is_null() {
-        // readFile callback (upstream consults it first).
-        let prefs = sec as *mut crate::libxml2::xslt::security::XsltSecurityPrefs;
-        if let Some(cb) = (*prefs).readFile {
-            return cb(sec, ctxt as *mut c_void, URL as *const c_char);
+    let read_file = if prefs.is_null() {
+        None
+    } else {
+        unsafe { (*prefs).readFile }
+    };
+    if !url.windows(3).any(|w| w == b"://") {
+        if let Some(cb) = read_file {
+            if unsafe { cb(sec, ctxt.cast(), URL.cast()) } == 0 {
+                return refuse(b"Local file");
+            }
         }
+        return 1;
     }
     let scheme = url_scheme(URL);
-    let is_network = match scheme {
-        Some(s) => {
-            !(s.eq_ignore_ascii_case(b"file")
-                || s.eq_ignore_ascii_case(b"")
-                || s.eq_ignore_ascii_case(b"data"))
+    if scheme.is_none_or(|s| s.eq_ignore_ascii_case(b"file")) {
+        if let Some(cb) = read_file {
+            let path =
+                crate::libxml2::xml::uri::convert_uri_to_path(url).unwrap_or_else(|| url.to_vec());
+            let mut path_c = path;
+            path_c.push(0);
+            if unsafe { cb(sec, ctxt.cast(), path_c.as_ptr().cast()) } == 0 {
+                return refuse(b"Local file");
+            }
         }
-        None => false,
-    };
-    if is_network && !sec.is_null() {
-        let prefs = sec as *mut crate::libxml2::xslt::security::XsltSecurityPrefs;
-        if let Some(cb) = (*prefs).readNet {
-            return cb(sec, ctxt as *mut c_void, URL as *const c_char);
+    } else if !prefs.is_null() {
+        if let Some(cb) = unsafe { (*prefs).readNet } {
+            if unsafe { cb(sec, ctxt.cast(), URL.cast()) } == 0 {
+                return refuse(b"Network file");
+            }
         }
     }
     1

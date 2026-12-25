@@ -2278,52 +2278,34 @@ impl XmlTextReader {
     /// Pointers returned by this method are valid only until the next
     /// traversal operation invalidates them, per the C API contract.
     pub unsafe fn LookupNamespace(&self, prefix: *const xmlChar) -> *mut xmlChar {
-        if self.cur_node.is_null() {
+        // UPSTREAM-PARITY (xmlreader.c xmlTextReaderLookupNamespace,
+        // 2.9.14): `xmlSearchNs(reader->node->doc, reader->node, prefix)`,
+        // from the element the reader is on (also while it is on one of
+        // that element's attributes or namespace declarations).
+        let mut node = self.cur_node;
+        if node.is_null() {
             return ptr::null_mut();
         }
-
-        // Walk up the tree looking for a namespace declaration matching the prefix.
-        // SAFETY: cur_node is valid.
-        let mut cur = self.cur_node;
-        while !cur.is_null() {
-            // SAFETY: cur is valid.
-            let mut ns_def = unsafe { (*cur).nsDef };
-            while !ns_def.is_null() {
-                // SAFETY: ns_def is valid.
-                let ns_prefix = unsafe { (*ns_def).prefix };
-
-                let match_prefix = if prefix.is_null() || *prefix == 0 {
-                    // Looking for default namespace.
-                    ns_prefix.is_null()
-                } else if ns_prefix.is_null() {
-                    false
-                } else {
-                    // SAFETY: Both are null-terminated.
-                    unsafe {
-                        crate::libxml2::xml::string::xml_strcmp(ns_prefix as *const xmlChar, prefix)
-                            == 0
-                    }
-                };
-
-                if match_prefix {
-                    // SAFETY: ns_def is valid.
-                    let href = unsafe { (*ns_def).href };
-                    if !href.is_null() {
-                        // SAFETY: href is null-terminated.
-                        return unsafe { xml_strdup(href as *const xmlChar) };
-                    }
-                    return ptr::null_mut();
+        unsafe {
+            match (*node).type_ {
+                t if t == XML_ATTRIBUTE_NODE as c_int => node = (*node).parent,
+                t if t == XML_NAMESPACE_DECL as c_int => {
+                    node = self
+                        .events
+                        .get(self.event_index)
+                        .map_or(ptr::null_mut(), |e| e.node);
                 }
-
-                // SAFETY: ns_def's next is valid.
-                ns_def = unsafe { (*ns_def).next };
+                _ => {}
             }
-
-            // SAFETY: cur's parent is valid.
-            cur = unsafe { (*cur).parent };
+            if node.is_null() || (*node).type_ == XML_NAMESPACE_DECL as c_int {
+                return ptr::null_mut();
+            }
+            let ns = crate::libxml2::xml::tree::search_ns((*node).doc, node, prefix);
+            if ns.is_null() || (*ns).href.is_null() {
+                return ptr::null_mut();
+            }
+            xml_strdup((*ns).href as *const xmlChar)
         }
-
-        ptr::null_mut()
     }
 
     /// Get a parser property.

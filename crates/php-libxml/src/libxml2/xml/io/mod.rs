@@ -1332,7 +1332,9 @@ pub(crate) fn input_buffer_create_file(
     unsafe { libc::close(fd) };
 
     if data.is_empty() {
-        return ptr::null_mut();
+        // UPSTREAM-PARITY (xmlIO.c xmlFileOpen): an empty file opens; the
+        // parser then reports the empty document.
+        return input_buffer_create_empty();
     }
 
     // Create a memory-based input buffer from the data. The length is passed

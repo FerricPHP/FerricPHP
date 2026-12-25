@@ -3428,6 +3428,56 @@ pub unsafe extern "C" fn xmlCleanupInputCallbacks() {
     })
 }
 
+/// The input buffer of the newest registered input callbacks that match
+/// and open `uri` (xmlIO.c `__xmlParserInputBufferCreateFilename`), with
+/// the handler of `enc`; `None` when no registered pair opens it.
+///
+/// # Safety
+///
+/// - `uri` must be a valid NUL-terminated C string live for the call.
+pub(crate) unsafe fn input_buffer_from_callbacks(
+    uri: *const c_char,
+    enc: c_int,
+) -> Option<*mut _xmlParserInputBuffer> {
+    let entries: Vec<_> = INPUT_CALLBACKS
+        .lock()
+        .iter()
+        .rev()
+        .map(|e| (e.matchcb, e.opencb, e.readcb, e.closecb))
+        .collect();
+    for (matchcb, opencb, readcb, closecb) in entries {
+        let (Some(matchcb), Some(opencb)) = (matchcb, opencb) else {
+            continue;
+        };
+        // SAFETY: callbacks registered through xmlRegisterInputCallbacks
+        // uphold the xmlInput*Callback contracts.
+        if unsafe { matchcb(uri) } == 0 {
+            continue;
+        }
+        let ctx = unsafe { opencb(uri) };
+        if ctx.is_null() {
+            continue;
+        }
+        let buf = helpers::alloc_parser_input_buffer();
+        if buf.is_null() {
+            if let Some(close) = closecb {
+                unsafe { close(ctx) };
+            }
+            return Some(ptr::null_mut());
+        }
+        unsafe {
+            (*buf).context = ctx;
+            (*buf).readcallback = readcb;
+            (*buf).closecallback = closecb;
+            if enc != xmlCharEncoding::XML_CHAR_ENCODING_NONE as c_int {
+                (*buf).encoder = crate::libxml2::xml::encoding::xmlGetCharEncodingHandler(enc);
+            }
+        }
+        return Some(buf);
+    }
+    None
+}
+
 /// Read a URI through the registered input callbacks (upstream
 /// `xmlParserInputBufferCreateFilename`): the first registered pair whose
 /// match callback accepts the URI is opened, read to EOF, and closed.

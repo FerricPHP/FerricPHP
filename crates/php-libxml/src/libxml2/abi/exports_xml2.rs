@@ -4134,7 +4134,17 @@ pub unsafe extern "C" fn xmlParserInputBufferCreateFilename(
         if URI.is_null() {
             return ptr::null_mut();
         }
-        crate::libxml2::xml::parser::helpers::alloc_parser_input_buffer()
+        // UPSTREAM-PARITY (xmlIO.c __xmlParserInputBufferCreateFilename,
+        // 2.9.14): the registered input callbacks are tried newest first;
+        // the first whose match callback accepts the URI and whose open
+        // callback succeeds reads it. Otherwise the default file (and HTTP)
+        // opener does, and an unreadable URI gives NULL.
+        if let Some(buf) =
+            crate::libxml2::abi::exports_parser::input_buffer_from_callbacks(URI, enc)
+        {
+            return buf;
+        }
+        crate::libxml2::xml::io::input_buffer_create_file(URI, enc)
     })
 }
 
