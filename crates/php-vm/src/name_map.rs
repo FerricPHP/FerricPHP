@@ -81,6 +81,10 @@ struct Slot<V> {
     key: ZStr,
     value: V,
     next: u32,
+    /// The low bits of the key's hash: a slot's place in the index without
+    /// reading the string (a request's end takes several hundred names out,
+    /// each string a cache line nothing else reads then).
+    hash: u32,
 }
 
 /// A table keyed by name: php-src's `zend_hash` of `function_table`,
@@ -133,6 +137,13 @@ impl<V> NameMap<V> {
         hash as usize & self.index.len().wrapping_sub(1)
     }
 
+    /// The place of slot `at`'s name (an index has fewer places than a
+    /// `u32` counts: [`slot_number`]).
+    #[inline(always)]
+    fn place_of(&self, at: usize) -> usize {
+        self.place(u64::from(self.slots[at].hash))
+    }
+
     /// The slot of `name`.
     #[inline(always)]
     fn find<Q: NameQuery + ?Sized>(&self, name: &Q, hash: u64) -> Option<usize> {
@@ -175,7 +186,14 @@ impl<V> NameMap<V> {
         let at = self.slots.len();
         let next = self.index[place];
         self.index[place] = slot_number(at);
-        self.slots.push(Slot { key, value, next });
+        #[allow(clippy::cast_possible_truncation)] // the low bits are kept
+        let hash = hash as u32;
+        self.slots.push(Slot {
+            key,
+            value,
+            next,
+            hash,
+        });
         &mut self.slots[at].value
     }
 
@@ -186,14 +204,14 @@ impl<V> NameMap<V> {
         self.slots.reserve_exact(capacity - self.slots.len());
         self.index = vec![NONE; capacity * 2].into_boxed_slice();
         for at in 0..self.slots.len() {
-            let place = self.place(self.slots[at].key.hash_value());
+            let place = self.place_of(at);
             self.slots[at].next = std::mem::replace(&mut self.index[place], slot_number(at));
         }
     }
 
     /// The link that leads to slot `at`, made to lead to `to`.
     fn relink(&mut self, at: usize, to: u32) {
-        let place = self.place(self.slots[at].key.hash_value());
+        let place = self.place_of(at);
         let at = slot_number(at);
         let mut from = self.index[place];
         if from == at {
