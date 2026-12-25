@@ -70,7 +70,13 @@ const PROV_R_RSA_LIB: u32 = 4 | (0x2 << 18);
 /// `PROV_R_INVALID_DIGEST`.
 const PROV_R_INVALID_DIGEST: u32 = 122;
 /// `PROV_R_DIGEST_NOT_ALLOWED`.
-const PROV_R_DIGEST_NOT_ALLOWED: u32 = 174;
+pub(crate) const PROV_R_DIGEST_NOT_ALLOWED: u32 = 174;
+/// `PROV_R_INVALID_SALT_LENGTH`.
+const PROV_R_INVALID_SALT_LENGTH: u32 = 112;
+/// `PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE`.
+const PROV_R_NOT_FOR_THIS_KEYTYPE: u32 = 178;
+/// `PROV_R_PSS_SALTLEN_TOO_SMALL`.
+pub(crate) const PROV_R_PSS_SALTLEN_TOO_SMALL: u32 = 172;
 /// `PROV_R_INVALID_DIGEST_LENGTH`.
 const PROV_R_INVALID_DIGEST_LENGTH: u32 = 166;
 
@@ -88,6 +94,36 @@ fn rsa_provider_op(
         perr::raise(lib::EVP, EVP_R_OPERATION_NOT_SUPPORTED);
         return None;
     };
+    // ossl_rsa_check_key, as seal and open reach it.
+    if k.is_pss() && op != RsaOp::PrivateEncrypt {
+        perr::raise(lib::PROV, PROV_R_NOT_FOR_THIS_KEYTYPE);
+        return None;
+    }
+    if k.is_pss() {
+        // rsa_set_ctx_params: an RSASSA-PSS key takes PSS padding alone,
+        // over its restricted digest (SHA-1 when it has none).
+        if pad != rsa::padding::PKCS1_PSS {
+            perr::raise(lib::PROV, PROV_R_ILLEGAL_PADDING);
+            return None;
+        }
+        let md = k
+            .pss_restrictions()
+            .and_then(|r| match md_of_nid(r.md_nid) {
+                Some(Md::Provided(a)) => Some(a),
+                _ => None,
+            })
+            .unwrap_or(MdAlg::Sha1);
+        if data.len() != md.size() {
+            perr::raise(lib::PROV, PROV_R_INVALID_DIGEST_LENGTH);
+            return None;
+        }
+        let (mgf1, salt) = pss_key_mode(k, md)?;
+        let r = k.sign_pss_mgf1(md, mgf1, data, salt);
+        if r.is_none() {
+            perr::raise(lib::PROV, PROV_R_RSA_LIB);
+        }
+        return r;
+    }
     match op {
         RsaOp::PrivateEncrypt | RsaOp::PublicDecrypt => {
             // rsa_set_ctx_params (signature): OAEP never, PSS only for
@@ -163,6 +199,13 @@ impl OpenSsl {
             });
             return Ok(None);
         };
+        // ossl_rsa_check_key: no verify-recover, encryption or decryption
+        // with an RSASSA-PSS key.
+        if op != RsaOp::PrivateEncrypt && matches!(pkey.key(), Key::Rsa(k) if k.is_pss()) {
+            perr::raise(lib::PROV, PROV_R_NOT_FOR_THIS_KEYTYPE);
+            self.store_errors();
+            return Ok(None);
+        }
         #[allow(clippy::cast_possible_truncation)]
         let pad = padding as i32;
         let mut oaep_md = None;
@@ -552,12 +595,21 @@ pub(crate) fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
         }
     };
     match pkey.key() {
-        Key::Rsa(_) => {
-            let a = alg.unwrap_or(MdAlg::Sha256);
+        Key::Rsa(k) => {
+            let restricted = match k.pss_restrictions() {
+                Some(r) => Some(pss_restrictions_init(k, r)?),
+                None => None,
+            };
+            let a = alg.or(restricted).unwrap_or(MdAlg::Sha256);
             // ossl_digest_rsa_sign_get_md_nid: MD5, MD5-SHA1, MD2, MD4,
             // MDC2, RIPEMD-160, SHA-1, SHA-2 and SHA-3 only (SM3 has a
             // DigestInfo but is not on the list).
-            if a == MdAlg::Sm3 || (rsa::digest_oid(a).is_none() && a != MdAlg::Md5Sha1) {
+            if !rsa_md_allowed(a) {
+                perr::raise(lib::PROV, PROV_R_DIGEST_NOT_ALLOWED);
+                return None;
+            }
+            // rsa_check_padding: a restricted key takes its own digest only.
+            if restricted.is_some_and(|r| r != a) {
                 perr::raise(lib::PROV, PROV_R_DIGEST_NOT_ALLOWED);
                 return None;
             }
@@ -581,15 +633,69 @@ pub(crate) fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
     }
 }
 
+/// `ossl_digest_rsa_sign_get_md_nid` accepts the digest.
+fn rsa_md_allowed(a: MdAlg) -> bool {
+    a != MdAlg::Sm3 && (rsa::digest_oid(a).is_some() || a == MdAlg::Md5Sha1)
+}
+
+/// `EVP_get_digestbynid`.
+fn md_of_nid(nid: i32) -> Option<Md> {
+    Md::get_digestbyname(&crate::cert::nid2sn(nid)?)
+}
+
+/// `rsa_signverify_init` for a restricted RSASSA-PSS key: the MGF1 digest
+/// and the digest the restrictions name, and their minimum salt length
+/// checked against the key size. The restricted digest, or `None` once
+/// the error is raised.
+fn pss_restrictions_init(k: &rsa::RsaKey, r: rsa::PssParams30) -> Option<MdAlg> {
+    setup_mgf1_md(md_of_nid(r.mgf1_nid)?)?;
+    let Some(Md::Provided(a)) = md_of_nid(r.md_nid) else {
+        perr::raise(lib::EVP, perr::R_UNSUPPORTED);
+        perr::raise(lib::PROV, PROV_R_INVALID_DIGEST);
+        return None;
+    };
+    if !rsa_md_allowed(a) {
+        perr::raise(lib::PROV, PROV_R_DIGEST_NOT_ALLOWED);
+        return None;
+    }
+    // rsa_check_parameters.
+    let mut max = i64::try_from(k.size()).unwrap_or(0) - i64::try_from(a.size()).unwrap_or(0);
+    if k.bits() & 7 == 1 {
+        max -= 1;
+    }
+    if r.salt < 0 || i64::from(r.salt) > max {
+        perr::raise(lib::PROV, PROV_R_INVALID_SALT_LENGTH);
+        return None;
+    }
+    Some(a)
+}
+
+/// The PSS digest of MGF1 and salt length an RSASSA-PSS key signs with
+/// when nothing sets them: its restrictions', else the digest's and
+/// "auto". `None` for a plain RSA key.
+pub(crate) fn pss_key_mode(k: &rsa::RsaKey, md: MdAlg) -> Option<(MdAlg, i32)> {
+    if !k.is_pss() {
+        return None;
+    }
+    Some(match k.pss_restrictions() {
+        Some(r) => match md_of_nid(r.mgf1_nid) {
+            Some(Md::Provided(m)) => (m, r.salt),
+            _ => (md, r.salt),
+        },
+        None => (md, rsa::saltlen::AUTO),
+    })
+}
+
 /// `EVP_DigestSign` once initialised.
 fn digest_sign(md: Option<MdAlg>, pkey: &Pkey, data: &[u8], pss: Option<i32>) -> Option<Vec<u8>> {
     let digest = |a: MdAlg| Md::Provided(a).digest(data);
     match (pkey.key(), md) {
         (Key::Rsa(k), Some(a)) => {
             let h = digest(a)?;
-            let r = match pss {
-                Some(salt) => k.sign_pss(a, &h, salt),
-                None => k.sign_pkcs1(a, &h),
+            let r = match (pss, pss_key_mode(k, a)) {
+                (_, Some((mgf1, salt))) => k.sign_pss_mgf1(a, mgf1, &h, salt),
+                (Some(salt), None) => k.sign_pss(a, &h, salt),
+                (None, None) => k.sign_pkcs1(a, &h),
             };
             if r.is_none() {
                 perr::raise(lib::PROV, PROV_R_RSA_LIB);
@@ -615,9 +721,10 @@ pub(crate) fn digest_verify(
     match (pkey.key(), md) {
         (Key::Rsa(k), Some(a)) => {
             let Some(h) = digest(a) else { return -1 };
-            let ok = match pss {
-                Some(salt) => k.verify_pss(a, &h, sig, salt),
-                None => k.verify_pkcs1(a, &h, sig),
+            let ok = match (pss, pss_key_mode(k, a)) {
+                (_, Some((mgf1, salt))) => k.verify_pss_mgf1(a, mgf1, &h, sig, salt),
+                (Some(salt), None) => k.verify_pss(a, &h, sig, salt),
+                (None, None) => k.verify_pkcs1(a, &h, sig),
             };
             if !ok {
                 perr::raise(lib::PROV, PROV_R_RSA_LIB);

@@ -76,9 +76,156 @@ pub struct RsaKey {
     pub dmp1: Option<Bn>,
     pub dmq1: Option<Bn>,
     pub iqmp: Option<Bn>,
+    /// `RSA_FLAG_TYPE_RSA` or `RSA_FLAG_TYPE_RSASSAPSS`.
+    pub kind: RsaKind,
+}
+
+/// `RSA_PSS_PARAMS_30`: what a restricted RSASSA-PSS key allows, as NIDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PssParams30 {
+    pub md_nid: i32,
+    pub mgf1_nid: i32,
+    /// The minimum salt length.
+    pub salt: i32,
+    pub trailer: i32,
+}
+
+/// An RSA key's type: plain RSA, or RSASSA-PSS with its restrictions if
+/// it has any.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RsaKind {
+    #[default]
+    Rsa,
+    Pss(Option<PssParams30>),
+}
+
+/// `NID_sha1`.
+const NID_SHA1: i32 = 64;
+/// `NID_mgf1`.
+const NID_MGF1: i32 = 911;
+/// The digests `ossl_DER_w_RSASSA_PSS_params` writes, with their OIDs.
+const PSS_DIGESTS: [(i32, &[u8]); 7] = [
+    (64, &[0x2b, 0x0e, 0x03, 0x02, 0x1a]),
+    (675, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04]),
+    (672, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]),
+    (673, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02]),
+    (674, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03]),
+    (
+        1094,
+        &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x05],
+    ),
+    (
+        1095,
+        &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x06],
+    ),
+];
+const MGF1_OID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
+
+/// `EVP_get_digestbyobj` of an `AlgorithmIdentifier`: the digest's NID.
+fn digest_nid_of(alg: &[u8]) -> Option<i32> {
+    let mut r = super::asn1::Reader::new(alg).sequence().ok()?;
+    let nid = crate::cert::obj2nid(r.oid().ok()?);
+    let sn = crate::cert::nid2sn(nid)?;
+    Md::get_digestbyname(&sn)?;
+    Some(nid)
+}
+
+/// `ossl_rsa_pss_decode` + `ossl_rsa_sync_to_pss_params_30`: the
+/// restrictions an RSASSA-PSS key's `RSASSA-PSS-params` encoding states.
+pub fn pss_params_decode(der: &[u8]) -> Option<PssParams30> {
+    use super::asn1::Reader;
+    let mut s = Reader::new(der).sequence().ok()?;
+    let mut field = |n: u8| -> Option<Option<&[u8]>> {
+        match s.context(n).ok()? {
+            Some(r) => Some(Some(r.rest())),
+            None => Some(None),
+        }
+    };
+    let hash = field(0)?;
+    let mask = field(1)?;
+    let salt = field(2)?;
+    let trailer = field(3)?;
+    let int_of = |der: &[u8]| -> Option<i32> {
+        let t = Reader::new(der).expect(0x02).ok()?;
+        i32::try_from(crate::cert::Int::from_content(t.value).get()).ok()
+    };
+    let md_nid = match hash {
+        Some(h) => digest_nid_of(h)?,
+        None => NID_SHA1,
+    };
+    let mgf1_nid = match mask {
+        Some(m) => {
+            let mut r = Reader::new(m).sequence().ok()?;
+            if crate::cert::obj2nid(r.oid().ok()?) != NID_MGF1 {
+                return None;
+            }
+            digest_nid_of(r.any().ok()?.raw)?
+        }
+        None => NID_SHA1,
+    };
+    Some(PssParams30 {
+        md_nid,
+        mgf1_nid,
+        salt: salt.map_or(Some(20), int_of)?,
+        trailer: trailer.map_or(Some(1), int_of)?,
+    })
+}
+
+/// `ossl_DER_w_RSASSA_PSS_params`: the `RSASSA-PSS-params` of a restricted
+/// key, defaults left out; `None` for what it cannot write.
+pub fn pss_params_encode(p: &PssParams30) -> Option<Vec<u8>> {
+    if p.salt < 0 {
+        err::raise(lib::RSA, 150); // RSA_R_INVALID_SALT_LENGTH
+        return None;
+    }
+    if p.trailer != 1 {
+        err::raise(lib::RSA, 139); // RSA_R_INVALID_TRAILER
+        return None;
+    }
+    let oid_of = |nid: i32| PSS_DIGESTS.iter().find(|d| d.0 == nid).map(|d| d.1);
+    let hash = oid_of(p.md_nid)?;
+    let mgf1 = oid_of(p.mgf1_nid)?;
+    let mut w = super::asn1::Writer::new();
+    w.seq(|s| {
+        if p.md_nid != NID_SHA1 {
+            s.cons(0xa0, |c| {
+                c.seq(|a| {
+                    a.oid(hash).null();
+                });
+            });
+        }
+        if p.mgf1_nid != NID_SHA1 {
+            s.cons(0xa1, |c| {
+                c.seq(|a| {
+                    a.oid(MGF1_OID).seq(|h| {
+                        h.oid(mgf1).null();
+                    });
+                });
+            });
+        }
+        if p.salt != 20 {
+            s.cons(0xa2, |c| {
+                c.small_uint(u64::try_from(p.salt).unwrap_or(0));
+            });
+        }
+    });
+    Some(w.finish())
 }
 
 impl RsaKey {
+    /// Whether this is an RSASSA-PSS key.
+    pub fn is_pss(&self) -> bool {
+        matches!(self.kind, RsaKind::Pss(_))
+    }
+
+    /// An RSASSA-PSS key's restrictions.
+    pub fn pss_restrictions(&self) -> Option<PssParams30> {
+        match self.kind {
+            RsaKind::Pss(r) => r,
+            RsaKind::Rsa => None,
+        }
+    }
+
     /// The modulus length in bytes (`RSA_size`).
     pub fn size(&self) -> usize {
         bn::bytes(&self.n)
@@ -308,7 +455,18 @@ impl RsaKey {
 
     /// `RSA_padding_add_PKCS1_PSS_mgf1` + the private operation.
     pub fn sign_pss(&self, md: MdAlg, digest: &[u8], salt_len: i32) -> Option<Vec<u8>> {
-        let em = padding_add_pss(self, md, digest, salt_len)?;
+        self.sign_pss_mgf1(md, md, digest, salt_len)
+    }
+
+    /// [`Self::sign_pss`] with its own MGF1 digest.
+    pub fn sign_pss_mgf1(
+        &self,
+        md: MdAlg,
+        mgf1_md: MdAlg,
+        digest: &[u8],
+        salt_len: i32,
+    ) -> Option<Vec<u8>> {
+        let em = padding_add_pss(self, md, mgf1_md, digest, salt_len)?;
         self.private_encrypt(&em, padding::NONE)
     }
 
@@ -326,10 +484,8 @@ impl RsaKey {
         sig: &[u8],
         salt_len: i32,
     ) -> bool {
-        if sig.len() != self.size() {
-            rsa_err(reason::WRONG_SIGNATURE_LENGTH);
-            return false;
-        }
+        // rsa_verify (the provider) has no length check for PSS: a short
+        // signature goes to RSA_public_decrypt as a smaller number.
         let Some(em) = self.public_decrypt(sig, padding::NONE) else {
             return false;
         };
@@ -675,7 +831,13 @@ pub mod saltlen {
 }
 
 /// `RSA_padding_add_PKCS1_PSS_mgf1`.
-fn padding_add_pss(key: &RsaKey, md: MdAlg, m_hash: &[u8], s_len: i32) -> Option<Vec<u8>> {
+fn padding_add_pss(
+    key: &RsaKey,
+    md: MdAlg,
+    mgf1_md: MdAlg,
+    m_hash: &[u8],
+    s_len: i32,
+) -> Option<Vec<u8>> {
     let hlen = md.size();
     let mod_bits = bn::bits(&key.n);
     let mut em_len = key.size();
@@ -710,7 +872,7 @@ fn padding_add_pss(key: &RsaKey, md: MdAlg, m_hash: &[u8], s_len: i32) -> Option
     let mut db = vec![0u8; db_len];
     db[db_len - s_len - 1] = 1;
     db[db_len - s_len..].copy_from_slice(&salt);
-    let mask = mgf1(md, &h, db_len);
+    let mask = mgf1(mgf1_md, &h, db_len);
     for (d, m) in db.iter_mut().zip(&mask) {
         *d ^= m;
     }
@@ -892,6 +1054,7 @@ pub fn generate(bits: u32) -> Option<RsaKey> {
             dmp1: Some(dmp1),
             dmq1: Some(dmq1),
             iqmp: Some(iqmp),
+            kind: RsaKind::Rsa,
         });
     }
 }

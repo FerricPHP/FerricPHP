@@ -31,7 +31,7 @@ use ec::{EcKey, Group, Point};
 use ecx::{EcxKey, EcxKind};
 use err::lib;
 use ffc::{FfcKey, FfcParams};
-use rsa::RsaKey;
+use rsa::{RsaKey, RsaKind};
 
 /// The operating system's random source, for `crypto-primes` and the key
 /// generators.
@@ -392,6 +392,7 @@ fn rsa_private(der: &[u8]) -> Result<Key, Fail> {
             dmp1: Some(dmp1),
             dmq1: Some(dmq1),
             iqmp: Some(iqmp),
+            kind: RsaKind::Rsa,
         }))
     })
 }
@@ -411,6 +412,7 @@ fn rsa_public(der: &[u8]) -> Result<Key, Fail> {
             dmp1: None,
             dmq1: None,
             iqmp: None,
+            kind: RsaKind::Rsa,
         }))
     })
 }
@@ -438,6 +440,47 @@ fn dsa_private(der: &[u8]) -> Result<Key, Fail> {
     })
 }
 
+/// `ossl_rsa_param_decode`: an RSASSA-PSS key, restricted when its
+/// algorithm has parameters.
+fn with_pss(key: Key, params: Option<&asn1::Tlv<'_>>) -> Result<Key, Fail> {
+    let Key::Rsa(mut k) = key else {
+        return Err(Fail::Content);
+    };
+    let restrictions = match params {
+        None => None,
+        Some(t) if t.tag == tag::SEQUENCE => {
+            Some(rsa::pss_params_decode(t.raw).ok_or(Fail::Content)?)
+        }
+        Some(_) => {
+            err::raise(lib::RSA, 149); // RSA_R_INVALID_PSS_PARAMETERS
+            return Err(Fail::Content);
+        }
+    };
+    k.kind = RsaKind::Pss(restrictions);
+    Ok(Key::Rsa(k))
+}
+
+/// The `AlgorithmIdentifier` an RSA key is encoded under (`prepare_rsa_params`).
+fn rsa_alg_der(k: &RsaKey) -> Option<Vec<u8>> {
+    let params = match k.kind {
+        RsaKind::Pss(Some(p)) => Some(rsa::pss_params_encode(&p)?),
+        _ => None,
+    };
+    let mut w = Writer::new();
+    w.seq(|a| match k.kind {
+        RsaKind::Rsa => {
+            a.oid(oid::RSA).null();
+        }
+        RsaKind::Pss(_) => {
+            a.oid(oid::RSA_PSS);
+            if let Some(p) = &params {
+                a.raw(p);
+            }
+        }
+    });
+    Some(w.finish())
+}
+
 /// `PrivateKeyInfo` / `OneAsymmetricKey` (PKCS#8, RFC 5958).
 fn pkcs8_private(der: &[u8]) -> Result<Key, Fail> {
     let (alg_oid, params, inner) = parse(der, |d| {
@@ -459,6 +502,7 @@ fn key_from_pkcs8_parts(
     let int_key = |inner: &[u8]| parse(inner, Dec::uint);
     match alg {
         oid::RSA => rsa_private(inner),
+        oid::RSA_PSS => with_pss(rsa_private(inner)?, params),
         oid::DSA => {
             let params = ffc_params_dsa(params.ok_or(Fail::Content)?)?;
             let x = int_key(inner)?;
@@ -517,6 +561,7 @@ fn spki_public(der: &[u8]) -> Result<Key, Fail> {
     let int_key = |b: &[u8]| parse(b, Dec::uint);
     match alg_oid {
         oid::RSA => rsa_public(bits),
+        oid::RSA_PSS => with_pss(rsa_public(bits)?, params.as_ref()),
         oid::DSA => {
             let params = ffc_params_dsa(&params.ok_or(Fail::Content)?)?;
             Ok(Key::Dsa(FfcKey {
@@ -814,6 +859,7 @@ impl Pkey {
     /// `EVP_PKEY_get_id` (also its base id: no aliases are made here).
     pub fn id(&self) -> i32 {
         match &*self.0 {
+            Key::Rsa(k) if k.is_pss() => id::RSA_PSS,
             Key::Rsa(_) => id::RSA,
             Key::Dsa(_) => id::DSA,
             Key::Dh { dhx: false, .. } => id::DH,
@@ -885,10 +931,9 @@ impl Pkey {
                     s.uint(&k.n).uint(&k.e);
                 });
                 let inner = inner.finish();
+                let alg = rsa_alg_der(k)?;
                 w.seq(|s| {
-                    s.seq(|a| {
-                        a.oid(oid::RSA).null();
-                    });
+                    s.raw(&alg);
                     s.bits(&inner);
                 });
             }
@@ -953,11 +998,10 @@ impl Pkey {
         match &*self.0 {
             Key::Rsa(k) => {
                 let inner = rsa_private_der(k)?;
+                let alg = rsa_alg_der(k)?;
                 w.seq(|s| {
                     s.small_uint(0);
-                    s.seq(|a| {
-                        a.oid(oid::RSA).null();
-                    });
+                    s.raw(&alg);
                     s.octets(&inner);
                 });
             }
@@ -1162,5 +1206,51 @@ mod tests {
             codes.push(e);
         }
         assert_eq!(codes, [0x1C80_0064, 0x1180_0074, 0x1C80_0064, 0x1180_0074]);
+    }
+
+    // RSASSA-PSS public keys from `openssl genpkey -algorithm RSA-PSS`, as
+    // /usr/bin/php8.5 prints them: restricted to SHA-384 with SHA-256
+    // MGF1 and 30-byte salts, and to the defaults (an empty SEQUENCE).
+    #[test]
+    fn pss_restrictions_round_trip() {
+        use rsa::PssParams30;
+        let cases = [
+            (
+                "MIHTMEEGCSqGSIb3DQEBCjA0oA8wDQYJYIZIAWUDBAICBQChHDAaBgkqhkiG9w0B\
+                 AQgwDQYJYIZIAWUDBAIBBQCiAwIBHgOBjQAwgYkCgYEAwINkk4vmnDH1gjdz83zl\
+                 JQMUZ4NmcoaWjmfgkR7Ub2pjcHpL2xniFQNM4zjFWmHytnaAzIuEjYoudoXaIX1/\
+                 7VIrYjLRIjU0k/9mbdTC1YjVgPKej9FXFDvXwfYTI8ij15PQC23WQ6qgxck/m3YD\
+                 fj3GsQEzXPFSgwMpFDMY8D8CAwEAAQ==",
+                PssParams30 {
+                    md_nid: 673,
+                    mgf1_nid: 672,
+                    salt: 30,
+                    trailer: 1,
+                },
+            ),
+            (
+                "MIGfMA0GCSqGSIb3DQEBCjAAA4GNADCBiQKBgQC8kbYe/Zrg6bf8thct4UEk9y0r\
+                 Wqm/78XyD4R2ohNrGpgm+F9vkT2bzke0YvnHEUDZowMUJCfZhs+yN8J8HmQJeTdf\
+                 gv3ZxcEaiIBYfvHbZvVUGfKd5hf9z9DefztSCVLOjbgd5rdNHsEq5CsxDyueFoHW\
+                 LY+i+qBETrQi9onoOQIDAQAB",
+                PssParams30 {
+                    md_nid: 64,
+                    mgf1_nid: 64,
+                    salt: 20,
+                    trailer: 1,
+                },
+            ),
+        ];
+        for (b64, want) in cases {
+            let s: String = b64.split_whitespace().collect();
+            let der = pem::decode_base64(s.as_bytes()).expect("base64");
+            let k = Pkey::from_spki(&der).expect("RSA-PSS key");
+            assert_eq!(k.id(), id::RSA_PSS);
+            let Key::Rsa(r) = k.key() else {
+                panic!("not RSA")
+            };
+            assert_eq!(r.pss_restrictions(), Some(want));
+            assert_eq!(k.spki_der().as_deref(), Some(&der[..]));
+        }
     }
 }

@@ -378,10 +378,26 @@ pub fn x509_verify(c: &Cert, k: &Pkey) -> Option<i32> {
             err::raise(lib::ASN1, err::R_INTERNAL_ERROR);
             return Some(-1);
         };
+        // EVP_PKEY_CTX_set_rsa_pss_saltlen and _set_rsa_mgf1_md, which a
+        // restricted key holds to its own.
+        let restricted = match k.key() {
+            Key::Rsa(r) => r.pss_restrictions(),
+            _ => None,
+        };
+        if restricted.is_some_and(|r| p.salt < r.salt) {
+            err::raise(lib::PROV, crate::asym::PROV_R_PSS_SALTLEN_TOO_SMALL);
+            err::raise(lib::ASN1, err::R_INTERNAL_ERROR);
+            return Some(-1);
+        }
         let Some(mgf1) = crate::asym::setup_mgf1_md(p.mgf1) else {
             err::raise(lib::ASN1, err::R_INTERNAL_ERROR);
             return Some(-1);
         };
+        if restricted.is_some_and(|r| digest_by_nid(r.mgf1_nid) != Some(Md::Provided(mgf1))) {
+            err::raise(lib::PROV, crate::asym::PROV_R_DIGEST_NOT_ALLOWED);
+            err::raise(lib::ASN1, err::R_INTERNAL_ERROR);
+            return Some(-1);
+        }
         (md, Some((mgf1, p.salt)))
     } else {
         if !is_a(ty, pknid) {
@@ -472,7 +488,7 @@ mod tests {
         let ec = Pkey::from_pkcs8(&b64(EC_KEY)).expect("ec key");
         assert!(check_private_key(&cert, &ed));
         assert_eq!(x509_verify(&cert, &ed), Some(1));
-        assert!(drain().is_empty());
+        assert_eq!(drain(), Vec::<u64>::new());
 
         assert!(!check_private_key(&cert, &ec));
         assert_eq!(drain(), [pack(lib::EVP, 101), pack(lib::X509, 115)]);
@@ -482,7 +498,7 @@ mod tests {
         let mut bad = cert.clone();
         bad.sig_alg.0 = vec![0x2b, 0x65, 0x71]; // Ed448 outside, Ed25519 inside
         assert_eq!(x509_verify(&bad, &ed), Some(0));
-        assert!(drain().is_empty());
+        assert_eq!(drain(), Vec::<u64>::new());
 
         let mut bad = cert.clone();
         bad.signature[0] ^= 1;

@@ -162,6 +162,7 @@ impl OpenSsl {
             dmp1: None,
             dmq1: None,
             iqmp: None,
+            kind: crate::pk::rsa::RsaKind::Rsa,
         };
         match factors.len() {
             0 => {}
@@ -524,6 +525,8 @@ impl OpenSsl {
             }
         };
         let ktype = match pkey.key() {
+            // php_openssl_pkey_get_details knows no RSASSA-PSS keys.
+            Key::Rsa(k) if k.is_pss() => -1,
             Key::Rsa(k) => {
                 let mut a = PhpArray::new();
                 set(&mut a, "n", Some(&k.n));
