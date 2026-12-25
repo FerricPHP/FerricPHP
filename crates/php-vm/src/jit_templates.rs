@@ -691,6 +691,93 @@ mod imp {
         a.finish()
     }
 
+    /// What a `ZEND_RECV` with the type mask `mask` tests of a passed
+    /// argument, in four bits: 0 nothing (every type), 15 "no reference"
+    /// (`mixed`), a type's number for a mask of that one type; `None` for
+    /// any other mask (its template tests the mask).
+    fn recv_check(mask: u32) -> Option<u32> {
+        let m = mask & 0x7fe;
+        if m == 0x7fe {
+            Some(0)
+        } else if m == 0x3fe {
+            Some(15)
+        } else if m.is_power_of_two() {
+            Some(m.trailing_zeros())
+        } else {
+            None
+        }
+    }
+
+    /// The run of `ZEND_RECV`s from `ops[0]` on (consecutive parameters in
+    /// consecutive slots, each with a [`recv_check`], eight at most): its
+    /// length and the checks, four bits each. `None` if `ops[0]` has none.
+    fn recv_run(ops: &[ZendOp]) -> Option<(u32, u32)> {
+        let first = ops.first()?;
+        // (The template's key holds the parameter's number in 16 bits.)
+        if first.op1 > 0xff00 {
+            return None;
+        }
+        let (mut n, mut checks) = (0u32, 0u32);
+        for o in ops.iter().take(8) {
+            if o.opcode != op::RECV || o.op1 != first.op1 + n || o.result != first.result + 16 * n {
+                break;
+            }
+            let Some(c) = recv_check(o.op2) else { break };
+            checks |= c << (4 * n);
+            n += 1;
+        }
+        (n > 0).then_some((n, checks))
+    }
+
+    /// A run of `n` `ZEND_RECV`s as one template (the parameters from
+    /// `arg_num` on, the first in the slot `result`, `checks` of
+    /// [`recv_run`]): all passed and each of its type, the op after the
+    /// run; an argument of another type, that parameter's own op; fewer
+    /// arguments, the first op's handler.
+    fn recv_run_code(
+        a: &mut Asm,
+        arg_num: u32,
+        n: u32,
+        result: u32,
+        checks: u32,
+        slow: usize,
+    ) -> Option<()> {
+        let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
+        a.reset();
+        let l_slow = a.label();
+        let own: Vec<usize> = (0..n)
+            .map(|i| if i == 0 { l_slow } else { a.label() })
+            .collect();
+        a.cmp_mem32(R13, num_args, arg_num + n - 1);
+        a.jcc(cc::B, l_slow);
+        for i in 0..n {
+            let ty_at = (result + 16 * i) as i32 + TI;
+            match checks >> (4 * i) & 15 {
+                0 => {}
+                15 => {
+                    a.cmp_mem8(R13, ty_at, ty::REFERENCE);
+                    a.jcc(cc::E, own[i as usize]);
+                }
+                t => {
+                    a.cmp_mem8(R13, ty_at, t as u8);
+                    a.jcc(cc::NE, own[i as usize]);
+                }
+            }
+        }
+        a.raw(&[0x49, 0x81, 0xC6]); // add r14, 32 * n
+        a.raw(&(32 * n).to_le_bytes());
+        a.dispatch();
+        for i in 1..n {
+            a.bind(own[i as usize]);
+            a.raw(&[0x49, 0x81, 0xC6]); // add r14, 32 * i
+            a.raw(&(32 * i).to_le_bytes());
+            a.dispatch();
+        }
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     fn recv_code(a: &mut Asm, arg_num: u32, result: u32, slow: usize) -> Option<()> {
         let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
         a.reset();
@@ -1388,7 +1475,15 @@ mod imp {
             }
         }
         let Ok(mut a) = area.lock() else { return };
-        for o in ops.iter_mut() {
+        // (The runs of `ZEND_RECV`s, read before the ops are written.)
+        let runs: Vec<Option<(u32, u32)>> = (0..ops.len())
+            .map(|i| {
+                (ops[i].opcode == op::RECV)
+                    .then(|| recv_run(&ops[i..]))
+                    .flatten()
+            })
+            .collect();
+        for (o, run) in ops.iter_mut().zip(runs) {
             // (A template already: ops shared with an op array that has been
             // through here.)
             if o.handler.wrapping_sub(a.base as usize) < a.len
@@ -1397,7 +1492,10 @@ mod imp {
                 continue;
             }
             let (kind, v) = match o.opcode {
-                op::RECV => (0, [o.op1, o.result, 0]),
+                op::RECV => match run {
+                    Some((n, checks)) => (1, [o.op1 | n << 16, o.result, checks]),
+                    None => (0, [o.op1, o.result, 0]),
+                },
                 op::RECV_INIT => match arg_mask(o.op1) {
                     Some(m) if m != 0 => (0, [o.op1, o.result, m]),
                     _ => continue,
@@ -1533,6 +1631,9 @@ mod imp {
                 (0, 0)
             };
             let made = match o.opcode {
+                op::RECV if kind == 1 => {
+                    recv_run_code(&mut asm, v[0] & 0xffff, v[0] >> 16, v[1], v[2], o.handler)
+                }
                 op::RECV => recv_code(&mut asm, v[0], v[1], o.handler),
                 op::RECV_INIT => recv_init_code(&mut asm, v[0], v[1], v[2], o.handler),
                 op::INIT_FCALL => init_fcall_code(&mut asm, v[0], v[1], v[2], o.handler),
