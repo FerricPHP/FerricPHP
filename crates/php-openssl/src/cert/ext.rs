@@ -1023,6 +1023,22 @@ fn sxnet(der: &[u8], indent: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// `PROXY_CERT_INFO_EXTENSION`: its `pcPathLengthConstraint`, if any.
+pub fn proxy_path_len(der: &[u8]) -> Option<Option<Int>> {
+    let mut s = Reader::new(der).sequence().ok()?;
+    let path = if s.peek_tag() == Some(tag::INTEGER) {
+        Some(Int::decode(s.any().ok()?.value)?)
+    } else {
+        None
+    };
+    let mut policy = s.sequence().ok()?;
+    object(&mut policy)?;
+    if policy.peek_tag() == Some(tag::OCTET_STRING) {
+        policy.octets().ok()?;
+    }
+    (policy.is_empty() && s.is_empty()).then_some(path)
+}
+
 /// `i2r_pci` of a `PROXY_CERT_INFO_EXTENSION`.
 fn proxy_cert_info(der: &[u8], indent: usize) -> Option<Vec<u8>> {
     let mut s = Reader::new(der).sequence().ok()?;

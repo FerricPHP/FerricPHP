@@ -217,6 +217,35 @@ pub(crate) fn err_pop_to_mark(mark: usize) {
     });
 }
 
+/// `ERR_clear_error()` over both queues.
+pub(crate) fn err_clear() {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.clear();
+    });
+}
+
+/// The whole queue, libcrypto's errors moved in first: what
+/// [`err_restore`] puts back.
+pub(crate) fn err_snapshot() -> Vec<u64> {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        q.iter().copied().collect()
+    })
+}
+
+/// Makes the queue what [`err_snapshot`] took, dropping whatever was
+/// raised or taken since.
+pub(crate) fn err_restore(saved: Vec<u64>) {
+    ERRORS.with(|q| {
+        let mut q = q.borrow_mut();
+        move_libcrypto_errors(&mut q);
+        *q = saved.into();
+    });
+}
+
 /// `ERR_peek_last_error()`: the newest error, or 0.
 pub(crate) fn err_peek_last_error() -> u64 {
     ERRORS.with(|q| {

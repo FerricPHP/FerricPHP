@@ -20,7 +20,15 @@ const EXFLAG_CA: u32 = 0x10;
 const EXFLAG_SI: u32 = 0x20;
 const EXFLAG_V1: u32 = 0x40;
 const EXFLAG_INVALID: u32 = 0x80;
+const EXFLAG_CRITICAL: u32 = 0x200;
+const EXFLAG_PROXY: u32 = 0x400;
 const EXFLAG_SS: u32 = 0x2000;
+
+/// The NIDs of `X509_supported_extension`: those the verifier reads, so
+/// that they may be critical.
+const SUPPORTED_EXTENSIONS: [i32; 15] = [
+    71, 83, 85, 87, 89, 103, 126, 290, 291, 369, 401, 663, 666, 747, 748,
+];
 
 const KU_DIGITAL_SIGNATURE: u32 = 0x0080;
 const KU_NON_REPUDIATION: u32 = 0x0040;
@@ -68,6 +76,10 @@ pub struct Flags {
     kusage: u32,
     xkusage: u32,
     nscert: u32,
+    /// `ex_pathlen`: the basic constraints' path length, -1 for none.
+    pathlen: i64,
+    /// `ex_pcpathlen`: the proxy certificate's path length, -1 for none.
+    pcpathlen: i64,
 }
 
 /// The cache an `X509` keeps: computed on the first purpose check, which
@@ -78,6 +90,22 @@ pub struct Cache(Cell<Option<Flags>>);
 /// `check_sig_alg_match(X509_get0_pubkey(x), x) == X509_V_OK`.
 fn sig_alg_matches(x: &Cert) -> bool {
     super::verify::sig_alg_matches(&x.spki, obj2nid(&x.tbs_sig_alg.0))
+}
+
+/// `X509_check_akid(issuer, subject->akid) == X509_V_OK` for certificates
+/// whose extensions decoded.
+pub(super) fn akid_ok(issuer: &Cert, subject: &Cert) -> bool {
+    let mark = err::set_mark();
+    let akid = ext_d2i(
+        subject,
+        ext::NID_AUTHORITY_KEY_IDENTIFIER,
+        ext::authority_key_id,
+    );
+    let skid = ext_d2i(issuer, ext::NID_SUBJECT_KEY_IDENTIFIER, ext::octet_string);
+    err::pop_to_mark(mark);
+    let akid = akid.ok().flatten();
+    let skid = skid.ok().flatten();
+    akid_matches(issuer, akid.as_ref(), skid.as_deref())
 }
 
 /// `X509_check_akid(x, akid) == X509_V_OK`.
@@ -122,7 +150,11 @@ fn ext_d2i<T>(
 }
 
 fn compute(x: &Cert) -> Flags {
-    let mut f = Flags::default();
+    let mut f = Flags {
+        pathlen: -1,
+        pcpathlen: -1,
+        ..Flags::default()
+    };
     let mark = err::set_mark();
     if x.version == 0 {
         f.ex |= EXFLAG_V1;
@@ -132,18 +164,19 @@ fn compute(x: &Cert) -> Flags {
             if ca {
                 f.ex |= EXFLAG_CA;
             }
-            if pathlen.is_some_and(|p| p.neg) {
-                f.ex |= EXFLAG_INVALID;
+            match pathlen {
+                Some(p) if p.neg => f.ex |= EXFLAG_INVALID,
+                Some(p) => f.pathlen = p.get(),
+                None => {}
             }
             f.ex |= EXFLAG_BCONS;
         }
         Ok(None) => {}
         Err(_) => f.ex |= EXFLAG_INVALID,
     }
-    // proxyCertInfo (663): only its presence and well-formedness matter
-    // here; a CA, or alternative names, make it invalid.
-    match x.ext_by_nid(663) {
-        Ok(Some(_)) => {
+    // proxyCertInfo (663): a CA, or alternative names, make it invalid.
+    match ext_d2i(x, 663, ext::proxy_path_len) {
+        Ok(Some(pc)) => {
             let alt = x
                 .ext_by_nid(ext::NID_SUBJECT_ALT_NAME)
                 .ok()
@@ -156,6 +189,8 @@ fn compute(x: &Cert) -> Flags {
             if f.ex & EXFLAG_CA != 0 || alt {
                 f.ex |= EXFLAG_INVALID;
             }
+            f.pcpathlen = pc.map_or(-1, |p| p.get());
+            f.ex |= EXFLAG_PROXY;
         }
         Ok(None) => {}
         Err(_) => f.ex |= EXFLAG_INVALID,
@@ -237,6 +272,12 @@ fn compute(x: &Cert) -> Flags {
         Ok(None) => {}
         Err(_) => f.ex |= EXFLAG_INVALID,
     }
+    if x.extensions
+        .iter()
+        .any(|e| e.critical && !SUPPORTED_EXTENSIONS.contains(&e.nid()))
+    {
+        f.ex |= EXFLAG_CRITICAL;
+    }
     err::pop_to_mark(mark);
     if f.ex & EXFLAG_INVALID != 0 {
         err::raise(lib::X509V3, X509V3_R_INVALID_CERTIFICATE);
@@ -245,6 +286,60 @@ fn compute(x: &Cert) -> Flags {
 }
 
 impl Flags {
+    /// `EXFLAG_INVALID`.
+    pub fn invalid(&self) -> bool {
+        self.ex & EXFLAG_INVALID != 0
+    }
+
+    /// `EXFLAG_SS`: self-issued, and its key may have signed it.
+    pub fn self_signed(&self) -> bool {
+        self.ex & EXFLAG_SS != 0
+    }
+
+    /// `EXFLAG_SI`: the subject is the issuer.
+    pub fn self_issued(&self) -> bool {
+        self.ex & EXFLAG_SI != 0
+    }
+
+    /// `EXFLAG_CRITICAL`: a critical extension the verifier does not know.
+    pub fn critical(&self) -> bool {
+        self.ex & EXFLAG_CRITICAL != 0
+    }
+
+    /// `EXFLAG_PROXY`.
+    pub fn proxy(&self) -> bool {
+        self.ex & EXFLAG_PROXY != 0
+    }
+
+    /// `ex_pathlen`.
+    pub fn pathlen(&self) -> i64 {
+        self.pathlen
+    }
+
+    /// `ex_pcpathlen`.
+    pub fn proxy_pathlen(&self) -> i64 {
+        self.pcpathlen
+    }
+
+    /// `X509_check_ca`: 0 for an invalid certificate.
+    pub fn x509_check_ca(&self) -> i32 {
+        if self.invalid() {
+            0
+        } else {
+            self.check_ca()
+        }
+    }
+
+    /// `ossl_x509_signing_allowed` for a subject that is no proxy.
+    pub fn may_sign_certs(&self) -> bool {
+        !self.ku_reject(KU_KEY_CERT_SIGN)
+    }
+
+    /// `ku_reject(issuer, KU_DIGITAL_SIGNATURE)`.
+    pub fn ku_reject_digital_signature(&self) -> bool {
+        self.ku_reject(KU_DIGITAL_SIGNATURE)
+    }
+
     fn ku_reject(&self, usage: u32) -> bool {
         self.ex & EXFLAG_KUSAGE != 0 && self.kusage & usage == 0
     }
@@ -410,15 +505,30 @@ impl Flags {
 }
 
 impl Cache {
+    /// `ossl_x509v3_cache_extensions`: the flags, computed (and an invalid
+    /// certificate reported) the first time only.
+    pub fn flags(&self, x: &Cert) -> Flags {
+        if let Some(f) = self.0.get() {
+            return f;
+        }
+        let f = compute(x);
+        self.0.set(Some(f));
+        f
+    }
+
+    /// The cache's state, for [`Cache::restore`].
+    pub fn saved(&self) -> Option<Flags> {
+        self.0.get()
+    }
+
+    /// Puts back a state [`Cache::saved`] returned.
+    pub fn restore(&self, s: Option<Flags>) {
+        self.0.set(s);
+    }
+
     /// `X509_check_purpose(x, id, ca)`.
     pub fn check_purpose(&self, x: &Cert, id: i32, ca: bool) -> i32 {
-        let f = if let Some(f) = self.0.get() {
-            f
-        } else {
-            let f = compute(x);
-            self.0.set(Some(f));
-            f
-        };
+        let f = self.flags(x);
         if f.ex & EXFLAG_INVALID != 0 {
             return -1;
         }

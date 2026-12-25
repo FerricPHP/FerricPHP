@@ -1307,6 +1307,21 @@ unsafe fn obj2txt(obj: *const ASN1_OBJECT, no_name: bool) -> String {
         .into_owned()
 }
 
+/// `ossl_safe_getenv`: glibc's `secure_getenv`, which gives nothing to a
+/// set-user-ID or set-group-ID process.
+pub fn safe_getenv(name: &str) -> Option<Vec<u8>> {
+    extern "C" {
+        fn secure_getenv(name: *const c_char) -> *mut c_char;
+    }
+    let c = to_cstring(name.as_bytes());
+    // SAFETY: a NUL-terminated name; the result, when not NULL, points
+    // into the environment and is copied before anything can change it.
+    unsafe {
+        let v = secure_getenv(c.as_ptr());
+        (!v.is_null()).then(|| CStr::from_ptr(v).to_bytes().to_vec())
+    }
+}
+
 /// The `X509_get_default_*` strings, in `openssl_get_cert_locations` order.
 pub fn default_cert_locations() -> [(&'static str, String); 6] {
     // SAFETY: all return static strings.
@@ -2457,6 +2472,7 @@ extern "C" {
     ) -> c_int;
     fn X509_STORE_CTX_set_purpose(c: *mut X509_STORE_CTX, p: c_int) -> c_int;
     fn X509_verify_cert(c: *mut X509_STORE_CTX) -> c_int;
+    fn X509_STORE_CTX_get_error(c: *const X509_STORE_CTX) -> c_int;
     fn PEM_X509_INFO_read_bio(
         b: *mut BIO,
         sk: *mut OPENSSL_STACK,
@@ -3158,6 +3174,8 @@ pub enum CheckCert {
         result: i32,
         /// `X509_STORE_CTX_set_purpose` returned 0.
         set_purpose_failed: bool,
+        /// `X509_STORE_CTX_get_error`.
+        error: i32,
     },
 }
 
@@ -3180,10 +3198,12 @@ pub fn check_cert(
         }
         let set_purpose_failed = purpose >= 0 && X509_STORE_CTX_set_purpose(csc, purpose) == 0;
         let result = X509_verify_cert(csc);
+        let error = X509_STORE_CTX_get_error(csc);
         X509_STORE_CTX_free(csc);
         CheckCert::Verified {
             result,
             set_purpose_failed,
+            error,
         }
     }
 }

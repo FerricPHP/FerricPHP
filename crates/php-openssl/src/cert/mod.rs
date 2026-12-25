@@ -20,6 +20,7 @@ pub mod req;
 pub mod spki;
 pub mod text;
 pub mod verify;
+pub mod vfy;
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;

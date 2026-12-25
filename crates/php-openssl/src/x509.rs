@@ -2,10 +2,10 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! X.509 certificates: `openssl_x509_*`.
 
-use crate::args::{CertArg, Certificate, KeyArg};
+use crate::args::{CertArg, Certificate, KeyArg, VerifyStore};
 use crate::error::PhpResult;
 use crate::evp;
-use crate::ffi::{self, Asn1Str, Bio, CheckCert, ExtText, NameRef, X509Cert, X509Stack, X509Store};
+use crate::ffi::{self, Asn1Str, Bio, CheckCert, ExtText, NameRef, X509Cert, X509Stack};
 use crate::util::{bin2hex, timegm};
 use crate::value::{BoolOrInt, PhpArray, PhpValue};
 use crate::{cert, OpenSsl};
@@ -343,15 +343,49 @@ impl OpenSsl {
         Some(out)
     }
 
-    /// `php_openssl_check_cert`: 0/1 or another verification result.
+    /// `php_openssl_check_cert`: 0/1 or another verification result. The
+    /// errors of `X509_STORE_CTX_set_purpose` are stored at once, those of
+    /// verification only when it fails internally (-1); the others stay
+    /// queued, as in C.
     pub(crate) fn check_cert(
         &mut self,
-        store: &X509Store,
-        cert: &X509Cert,
+        store: &mut VerifyStore,
+        cert: &Certificate,
         untrusted: Option<&X509Stack>,
         purpose: i32,
     ) -> i32 {
-        match ffi::check_cert(store, cert, untrusted, purpose) {
+        let (params, ffi_purpose) = if purpose < 0 {
+            ((0, 0), -1)
+        } else if let Some(p) = cert::vfy::set_purpose(purpose) {
+            (p, purpose)
+        } else {
+            self.store_errors();
+            ((0, 0), -1)
+        };
+        if let VerifyStore::Rust { store: rs, .. } = store {
+            if let Some(r) = check_cert_rust(rs, cert, untrusted, params) {
+                if r < 0 {
+                    self.store_errors();
+                }
+                return r;
+            }
+        }
+        let built;
+        let st = match store {
+            VerifyStore::Ffi(s) => &*s,
+            VerifyStore::Rust { locs, .. } => {
+                let Some(s) = self.replay_locations(locs) else {
+                    return 0;
+                };
+                built = s;
+                &built
+            }
+        };
+        let Some(x) = cert.ffi() else {
+            self.store_errors();
+            return 0;
+        };
+        match ffi::check_cert(st, x, untrusted, ffi_purpose) {
             CheckCert::NoMemory => {
                 self.store_errors();
                 self.warn("Memory allocation failure");
@@ -363,9 +397,9 @@ impl OpenSsl {
                 0
             }
             CheckCert::Verified { result, .. } => {
-                // Errors of a failed set_purpose and of verification both
-                // stay queued; store them in order.
-                self.store_errors();
+                if result < 0 {
+                    self.store_errors();
+                }
                 result
             }
         }
@@ -387,18 +421,14 @@ impl OpenSsl {
                 None => return Ok(BoolOrInt::Int(-1)),
             }
         }
-        let Some(store) = self.setup_verify(cainfo, 3)? else {
+        let Some(mut store) = self.setup_verify_store(cainfo, 3)? else {
             return Ok(BoolOrInt::Int(-1));
         };
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(BoolOrInt::Int(-1));
         };
-        let Some(x) = c.get() else {
-            self.store_errors();
-            return Ok(BoolOrInt::Int(-1));
-        };
         #[allow(clippy::cast_possible_truncation)]
-        let ret = self.check_cert(&store, x, untrusted.as_ref(), purpose as i32);
+        let ret = self.check_cert(&mut store, c.cert(), untrusted.as_ref(), purpose as i32);
         Ok(if ret == 0 || ret == 1 {
             BoolOrInt::Bool(ret == 1)
         } else {
@@ -580,6 +610,41 @@ impl OpenSsl {
             Ok(false)
         }
     }
+}
+
+/// `X509_verify_cert` here: `None` when libcrypto must verify, the error
+/// queue and the certificate's extension cache then as they were.
+fn check_cert_rust(
+    store: &mut cert::vfy::Store,
+    c: &Certificate,
+    untrusted: Option<&X509Stack>,
+    purpose: (i32, i32),
+) -> Option<i32> {
+    let leaf = c.rust()?;
+    let saved = evp::err_snapshot();
+    let cache = c.purposes.saved();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let r = (|| {
+        let entries = match untrusted {
+            None => None,
+            Some(sk) => Some(
+                sk.ders()
+                    .ok_or(cert::vfy::Unsupported)?
+                    .iter()
+                    .map(|d| cert::vfy::Entry::from_der(d))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        };
+        cert::vfy::verify_cert(store, leaf, &c.purposes, entries.as_deref(), purpose, now)
+    })();
+    if let Ok(v) = r {
+        return Some(v.result);
+    }
+    evp::err_restore(saved);
+    c.purposes.restore(cache);
+    None
 }
 
 #[cfg(test)]

@@ -537,6 +537,18 @@ pub(super) fn generalized_from_epoch(secs: i64) -> Option<String> {
     ))
 }
 
+/// The seconds since 1970 of `t` read as [`time_to_tm`] reads it: what
+/// `ASN1_TIME_diff` and `ASN1_TIME_compare` order times by.
+pub(super) fn time_to_epoch(t: &Time) -> Option<i64> {
+    let tm = time_to_tm(t)?;
+    let days = days_from_civil(
+        i64::from(tm.year) + 1900,
+        i64::from(tm.mon) + 1,
+        i64::from(tm.mday),
+    );
+    Some(days * 86_400 + i64::from(tm.hour) * 3600 + i64::from(tm.min) * 60 + i64::from(tm.sec))
+}
+
 /// `ossl_asn1_time_to_tm` for a time without `ASN1_STRING_FLAG_X509_TIME`.
 fn time_to_tm(t: &Time) -> Option<Tm> {
     const MIN: [i32; 9] = [0, 0, 1, 1, 0, 0, 0, 0, 0];

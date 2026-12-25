@@ -4,6 +4,7 @@
 //! conversions (`php_openssl_x509_from_param`, `php_openssl_pkey_from_zval`,
 //! …), plus file-path checks and certificate store helpers.
 
+use crate::cert::vfy;
 use crate::error::{PhpResult, Throw};
 use crate::ffi::{self, Bio, Pkey, X509Cert, X509Req, X509Stack, X509Store};
 use crate::util::expand_filepath;
@@ -325,7 +326,7 @@ impl OpenSsl {
             CertArg::Object(c) => Some(CertRef::Borrowed(c)),
             CertArg::Str(s) => self
                 .x509_from_str(s, arg_num, is_from_array, option_name)?
-                .map(CertRef::Owned),
+                .map(|c| CertRef::Owned(Box::new(c))),
         })
     }
 
@@ -415,7 +416,7 @@ impl OpenSsl {
                     self.errors_set_mark();
                     let c = self.x509_from_str(s, arg_num, false, None)?;
                     if let Some(c) = c {
-                        cert = Some(CertRef::Owned(c));
+                        cert = Some(CertRef::Owned(Box::new(c)));
                     } else {
                         self.errors_restore_mark();
                         let data = match &file_path {
@@ -554,6 +555,125 @@ impl OpenSsl {
         Ok(Some(store))
     }
 
+    /// `php_openssl_setup_verify` for a verification this crate may do:
+    /// the locations are read here while each one reads here, and
+    /// libcrypto's store takes over at the first that does not, with the
+    /// ones before it loaded into it again (which read there as here).
+    pub(crate) fn setup_verify_store(
+        &mut self,
+        calist: &[Vec<u8>],
+        arg_num: u32,
+    ) -> PhpResult<Option<VerifyStore>> {
+        let mut rust = Some(vfy::Store::new());
+        let mut locs: Vec<Location> = Vec::new();
+        let mut store: Option<X509Store> = None;
+        let (mut nfiles, mut ndirs) = (0, 0);
+        for item in calist {
+            let Some(path) = self.check_path(item, arg_num, false, true, None)? else {
+                continue;
+            };
+            let shown = php_runtime::message::text(&path).into_owned();
+            let Ok(meta) = std::fs::metadata(
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path),
+            ) else {
+                self.warn(format!("Unable to stat {shown}"));
+                continue;
+            };
+            let loc = if meta.is_file() {
+                Location::File(Some(path))
+            } else {
+                Location::Dir(Some(path))
+            };
+            if let Some(r) = rust.as_mut() {
+                if r.add(&loc).is_ok() {
+                    if matches!(loc, Location::File(_)) {
+                        nfiles += 1;
+                    } else {
+                        ndirs += 1;
+                    }
+                    locs.push(loc);
+                    continue;
+                }
+                rust = None;
+                let Some(s) = self.replay_locations(&locs) else {
+                    return Ok(None);
+                };
+                store = Some(s);
+            }
+            let Some(s) = store.as_ref() else {
+                return Ok(None);
+            };
+            match &loc {
+                Location::File(p) => {
+                    if s.load_file(p.as_deref()) {
+                        nfiles += 1;
+                    } else {
+                        self.store_errors();
+                        self.warn(format!("Error loading file {shown}"));
+                    }
+                }
+                Location::Dir(p) => {
+                    if s.add_dir(p.as_deref()) {
+                        ndirs += 1;
+                    } else {
+                        self.store_errors();
+                        self.warn(format!("Error loading directory {shown}"));
+                    }
+                }
+            }
+        }
+        let mut defaults = Vec::new();
+        if nfiles == 0 {
+            defaults.push(Location::File(None));
+        }
+        if ndirs == 0 {
+            defaults.push(Location::Dir(None));
+        }
+        for loc in defaults {
+            if let Some(r) = rust.as_mut() {
+                if r.add(&loc).is_ok() {
+                    locs.push(loc);
+                    continue;
+                }
+                rust = None;
+                let Some(s) = self.replay_locations(&locs) else {
+                    return Ok(None);
+                };
+                store = Some(s);
+            }
+            let Some(s) = store.as_ref() else {
+                return Ok(None);
+            };
+            let ok = match &loc {
+                Location::File(_) => s.load_file(None),
+                Location::Dir(_) => s.add_dir(None),
+            };
+            if !ok {
+                self.store_errors();
+            }
+        }
+        Ok(Some(match (rust, store) {
+            (Some(store), _) => VerifyStore::Rust { store, locs },
+            (None, Some(s)) => VerifyStore::Ffi(s),
+            (None, None) => return Ok(None),
+        }))
+    }
+
+    /// libcrypto's store of locations that read here (so read there too).
+    pub(crate) fn replay_locations(&mut self, locs: &[Location]) -> Option<X509Store> {
+        let Some(store) = X509Store::new() else {
+            self.store_errors();
+            return None;
+        };
+        for l in locs {
+            match l {
+                Location::File(p) => store.load_file(p.as_deref()),
+                Location::Dir(p) => store.add_dir(p.as_deref()),
+            };
+        }
+        Some(store)
+    }
+
     /// `php_openssl_array_to_X509_sk`: a stack from a list of certificate
     /// arguments (`is_array` false for a single scalar argument).
     pub(crate) fn certs_to_stack(
@@ -584,11 +704,53 @@ impl OpenSsl {
     }
 }
 
+/// A CA location of `php_openssl_setup_verify`; `None` is libcrypto's
+/// default (`X509_FILETYPE_DEFAULT`).
+#[derive(Debug, Clone)]
+pub(crate) enum Location {
+    File(Option<Vec<u8>>),
+    Dir(Option<Vec<u8>>),
+}
+
+impl vfy::Store {
+    /// The location loaded as `X509_LOOKUP_ctrl` loads it, here.
+    fn add(&mut self, loc: &Location) -> Result<(), vfy::Unsupported> {
+        // X509_get_default_cert_file / _dir, unless the environment says
+        // otherwise (by_file_ctrl_ex, dir_ctrl).
+        let default = |env: &str, key: &str| {
+            ffi::safe_getenv(env).unwrap_or_else(|| {
+                ffi::default_cert_locations()
+                    .into_iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.into_bytes())
+                    .unwrap_or_default()
+            })
+        };
+        match loc {
+            Location::File(Some(p)) => self.load_file(p),
+            Location::File(None) => self.load_file(&default("SSL_CERT_FILE", "default_cert_file")),
+            Location::Dir(Some(p)) => self.add_dir(p),
+            Location::Dir(None) => self.add_dir(&default("SSL_CERT_DIR", "default_cert_dir")),
+        }
+    }
+}
+
+/// The store of `php_openssl_setup_verify`: held here, or libcrypto's.
+#[derive(Debug)]
+pub(crate) enum VerifyStore {
+    /// Every location read here; `locs` rebuilds it in libcrypto.
+    Rust {
+        store: vfy::Store,
+        locs: Vec<Location>,
+    },
+    Ffi(X509Store),
+}
+
 /// A certificate that is either borrowed from an object or freshly parsed.
 #[derive(Debug)]
 pub(crate) enum CertRef<'a> {
     Borrowed(&'a Certificate),
-    Owned(Certificate),
+    Owned(Box<Certificate>),
 }
 
 impl CertRef<'_> {
@@ -615,7 +777,7 @@ impl CertRef<'_> {
     pub(crate) fn into_owned(self) -> Certificate {
         match self {
             CertRef::Borrowed(c) => c.dup(),
-            CertRef::Owned(c) => c,
+            CertRef::Owned(c) => *c,
         }
     }
 
