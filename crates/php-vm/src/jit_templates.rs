@@ -514,6 +514,16 @@ mod imp {
         a.finish()
     }
 
+    /// With the flags of a comparison: the bool of `holds` into the slot
+    /// `result`, then the next op.
+    fn bool_result(a: &mut Asm, holds: u8, result: i32) {
+        a.raw(&[0x0F, 0x90 + holds, 0xC0]); // setcc al
+        a.raw(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
+        a.raw(&[0x83, 0xC0, ty::FALSE]); // add eax, IS_FALSE
+        a.store32(R13, result + TI, RAX);
+        a.next_op();
+    }
+
     /// A comparison of two ints with the jump after it (a smart branch;
     /// `jmpnz`: the jump is `ZEND_JMPNZ`): the op after the jump, or the
     /// jump's target after the test for a due safe point.
@@ -534,7 +544,8 @@ mod imp {
             op::IS_SMALLER_OR_EQUAL => cc::LE,
             _ => return None,
         };
-        let jmpnz = v[2] != 0;
+        let (mode, result) = (v[2] & 3, (v[2] >> 2) as i32);
+        let jmpnz = mode == 1;
         a.reset();
         let (l_slow, l_taken, l_int) = (a.label(), a.label(), a.label());
         // (`==` and `!=` of doubles are the handler's: the unordered case.)
@@ -544,9 +555,13 @@ mod imp {
         int_or(a, rhs, l_float);
         a.load64(RAX, lhs.0, lhs.1);
         a.mem(true, &[0x3B], RAX, rhs.0, rhs.1); // cmp rax, [rhs]
-        a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
-        a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
-        a.dispatch();
+        if mode == 2 {
+            bool_result(a, holds, result);
+        } else {
+            a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
+            a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
+            a.dispatch();
+        }
         if ordered {
             // `rhs > lhs` (above) or `rhs >= lhs` (above or equal): false
             // of a NAN, as the comparison is.
@@ -559,9 +574,13 @@ mod imp {
             } else {
                 cc::AE
             };
-            a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
-            a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
-            a.dispatch();
+            if mode == 2 {
+                bool_result(a, holds, result);
+            } else {
+                a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
+                a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
+                a.dispatch();
+            }
         }
         a.bind(l_taken);
         // `OP_JMP_ADDR(opline + 1, (opline + 1)->op2)`.
@@ -572,6 +591,101 @@ mod imp {
         a.dispatch();
         a.bind(l_int);
         a.jmp_abs(h.interrupt);
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// The jump of the op in r14 by the offset in its operand at `node`
+    /// (`OP_JMP_ADDR`), after the test for a due safe point.
+    fn jump_by(a: &mut Asm, node: i32, h: &Handlers, due: Due) {
+        let l_int = a.label();
+        a.mem(true, &[0x63], RAX, R14, node); // movsxd rax, [r14 + node]
+        a.raw(&[0x49, 0x01, 0xC6]); // add r14, rax
+        due_test(a, due);
+        a.jcc(cc::NE, l_int);
+        a.dispatch();
+        a.bind(l_int);
+        a.jmp_abs(h.interrupt);
+    }
+
+    /// `ZEND_JMP`.
+    fn jmp_code(a: &mut Asm, h: &Handlers, due: Due) -> Option<()> {
+        a.reset();
+        jump_by(a, offset_of!(ZendOp, op1) as i32, h, due);
+        a.finish()
+    }
+
+    /// `ZEND_JMPZ` (`z`) and `ZEND_JMPNZ` of a slot holding a bool, null or
+    /// an int (an undefined variable and every other type: the handler's).
+    fn jmpz_code(
+        a: &mut Asm,
+        z: bool,
+        cv: bool,
+        var: u32,
+        slow: usize,
+        h: &Handlers,
+        due: Due,
+    ) -> Option<()> {
+        a.reset();
+        let (l_slow, l_true, l_more, l_false) = (a.label(), a.label(), a.label(), a.label());
+        a.load8(RAX, R13, var as i32 + TI);
+        a.raw(&[0x3C, ty::TRUE]); // cmp al, IS_TRUE
+        a.jcc(cc::E, l_true);
+        a.jcc(cc::A, l_more);
+        if cv {
+            a.raw(&[0x85, 0xC0]); // test eax, eax
+            a.jcc(cc::E, l_slow);
+        }
+        a.bind(l_false);
+        if z {
+            jump_by(a, offset_of!(ZendOp, op2) as i32, h, due);
+        } else {
+            a.next_op();
+        }
+        a.bind(l_more);
+        a.raw(&[0x3C, ty::LONG]); // cmp al, IS_LONG
+        a.jcc(cc::NE, l_slow);
+        a.mem(true, &[0x83], 7, R13, var as i32);
+        a.raw(&[0x00]); // cmp qword [var], 0
+        a.jcc(cc::E, l_false);
+        a.bind(l_true);
+        if z {
+            a.next_op();
+        } else {
+            jump_by(a, offset_of!(ZendOp, op2) as i32, h, due);
+        }
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// `ZEND_ASSIGN` to a compiled variable holding nothing counted, the
+    /// result unused: of a temporary as it is, of a literal or a defined
+    /// variable holding nothing counted.
+    fn assign_code(a: &mut Asm, t2: u8, var: u32, value: u32, slow: usize) -> Option<()> {
+        let (to, from) = ((R13, var as i32), place(t2, value)?);
+        a.reset();
+        let l_slow = a.label();
+        // `SAVE_OPLINE()`, as the handler's first step.
+        a.store64(R13, offset_of!(ExecuteData, opline) as i32, R14);
+        a.mem(false, &[0xF6], 0, to.0, to.1 + TI + 1);
+        a.raw(&[IS_TYPE_REFCOUNTED]); // test byte [to.flags], IS_TYPE_REFCOUNTED
+        a.jcc(cc::NE, l_slow);
+        if t2 != IS_TMP_VAR {
+            a.mem(false, &[0xF6], 0, from.0, from.1 + TI + 1);
+            a.raw(&[IS_TYPE_REFCOUNTED]);
+            a.jcc(cc::NE, l_slow);
+        }
+        if t2 == IS_CV {
+            a.cmp_mem8(from.0, from.1 + TI, ty::UNDEF);
+            a.jcc(cc::E, l_slow);
+        }
+        a.load64(RAX, from.0, from.1);
+        a.load32(RCX, from.0, from.1 + TI);
+        a.store64(to.0, to.1, RAX);
+        a.store32(to.0, to.1 + TI, RCX);
+        a.next_op();
         a.bind(l_slow);
         a.jmp_abs(slow);
         a.finish()
@@ -1363,14 +1477,29 @@ mod imp {
                     let sb = o.result_type
                         & (crate::zend_op::IS_SMART_BRANCH_JMPZ
                             | crate::zend_op::IS_SMART_BRANCH_JMPNZ);
-                    let jmpnz = if sb == crate::zend_op::IS_SMART_BRANCH_JMPNZ {
+                    let mode = if sb == crate::zend_op::IS_SMART_BRANCH_JMPNZ {
                         1
                     } else if sb == crate::zend_op::IS_SMART_BRANCH_JMPZ {
                         0
+                    } else if sb == 0 && matches!(o.result_type, IS_TMP_VAR | IS_VAR) {
+                        2 | o.result << 2
                     } else {
                         continue;
                     };
-                    (o.op1_type | o.op2_type << 4, [o.op1, o.op2, jmpnz])
+                    (o.op1_type | o.op2_type << 4, [o.op1, o.op2, mode])
+                }
+                op::JMP if a.due.is_some() => (0, [0, 0, 0]),
+                op::JMPZ | op::JMPNZ
+                    if a.due.is_some() && matches!(o.op1_type, IS_CV | IS_TMP_VAR | IS_VAR) =>
+                {
+                    (u8::from(o.op1_type == IS_CV), [o.op1, 0, 0])
+                }
+                op::ASSIGN
+                    if o.op1_type == IS_CV
+                        && o.result_type == crate::zend_op::IS_UNUSED
+                        && matches!(o.op2_type, IS_CONST | IS_TMP_VAR | IS_CV) =>
+                {
+                    (o.op2_type, [o.op1, o.op2, 0])
                 }
                 op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL if a.due.is_some() => {
                     let r = if o.result_type == crate::zend_op::IS_UNUSED {
@@ -1423,6 +1552,26 @@ mod imp {
                 ),
                 op::ADD | op::SUB | op::MUL => arith_code(&mut asm, o.opcode, kind, v, o.handler),
                 op::ASSIGN_OP => assign_op_code(&mut asm, v[2] as u8, kind, v[0], v[1], o.handler),
+                op::ASSIGN => assign_code(&mut asm, kind, v[0], v[1], o.handler),
+                op::JMP | op::JMPZ | op::JMPNZ => {
+                    let Some(due) = a.due else {
+                        a.asm = asm;
+                        continue;
+                    };
+                    if o.opcode == op::JMP {
+                        jmp_code(&mut asm, h, due)
+                    } else {
+                        jmpz_code(
+                            &mut asm,
+                            o.opcode == op::JMPZ,
+                            kind == 1,
+                            v[0],
+                            o.handler,
+                            h,
+                            due,
+                        )
+                    }
+                }
                 op::IS_EQUAL | op::IS_NOT_EQUAL | op::IS_SMALLER | op::IS_SMALLER_OR_EQUAL => {
                     let Some(due) = a.due else {
                         a.asm = asm;
