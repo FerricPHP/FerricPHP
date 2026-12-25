@@ -204,15 +204,41 @@ liblzma has no row: only libxml2 and libxslt load it.
   (`ClosureOpArray`, 384) at the first call: `memory_get_usage()` differs at both steps,
   and a closure that has been called costs 576 bytes to C's 384. About 3-4 h (php-vm
   closure.rs: the copy made at creation, in an object of C's size).
-- [ ] **A huge block growing past the memory limit** (php-memlimit): C's
-  `zend_mm_realloc_huge()` grows a huge block in place when the pages after it are free
-  (checking the growth alone) and otherwise moves it (`zend_mm_realloc_slow()`, checking
-  the whole new block), so which size its fatal names depends on its address layout; ours
-  always grows in place. `$x[] = $i` past an 8M limit: C stops at count 131073 ("tried to
-  allocate 4198400 bytes"), ours at 262145 ("4194304"). The step from a large block to a
-  huge one is checked whole, as C does (2101248 under 4M). No rule that ignores the
-  layout gives C's figures at every limit; about 2 h to model C's chunk placement well
-  enough to decide.
+- [ ] **The heap's 2 MiB chunks in the memory-limit checks** (php-memlimit; found 26 Dec
+  08:45). Huge blocks are mapped, grown in place and moved with C's system calls
+  (`huge_map.rs`; strace shows the same mmap/munmap/mremap sequence as php8.5), and
+  `$x[] = $i` stops where C does at every limit from 3M to 200M. Workloads whose large
+  blocks pass 255 pages before they turn huge still stop elsewhere: two arrays growing in
+  turn (4 of 12 limits as C), `$s .= $t` (6 of 12), an array of strings (1 of 12). C maps
+  a chunk of its own for each such "big" block and keeps the chunk mapped and counted in
+  `heap->real_size` once the block leaves it (`cached_chunks`, freed only by
+  `zend_mm_gc()` or under limit pressure in `zend_mm_check_limit()`); ours counts chunks
+  as `round_to_chunks()` of the small/large usage, and its heap's chunks come from
+  mimalloc's arena, not mappings of their own. Matching it means modelling zend_mm's
+  chunk count (`chunks_count`, `cached_chunks_count`, `avg_chunks_count`, the delete
+  policy of `zend_mm_delete_chunk()`), and the chunk mappings too for the layout that
+  follows. About 4-6 h.
+- [ ] **unserialize()'s var_hash as one vector** (php-vm `builtins/serial.rs`; found 26
+  Dec 09:10). C keeps the back-reference slots in a chain of `var_entries` blocks of
+  `VAR_ENTRIES_MAX` (1018) pointers, 8160 bytes each, the first inside
+  `php_unserialize_data`: large blocks, one per 1018 values, never huge. Ours keeps
+  `slots: Vec<Option<PhpRef>>`, which doubles and turns huge past 2 MiB, so a payload of
+  1M values moves an 8 MiB block that C never makes. `Zend/tests/oom_unserialize_014.phpt`
+  under its 100M limit: C fails at a chunk ("tried to allocate 2097152 bytes"), ours at
+  that vector ("8388608"); the test's `%d` hides it. About 1.5 h: the chain of C's size, the lookups
+  walking it as `var_access()` does, and asserts from php8.5.
+- [ ] **The block an OOM script fails at, against C's** (found 26 Dec 09:10, running each
+  `Zend/tests/oom_*.phpt` script under `/usr/bin/php8.5 -n` and ours): the tests' `%d`
+  and `%s` hide it. `oom_json_decode_003`/`005` (C "tried to allocate 2621440 bytes",
+  ours 4718592), `oom_SplFixedArray___unserialize` (2621440 against 2359296),
+  `oom_unserialize_001` (83886080 against 75497472), `oom_unserialize_012` (83886080
+  against 9441280), `oom_debug_backtrace_named_args` (the trace's call has 180 arguments
+  in C, 295 in ours), and `oom_SplFixedArray___wakeup` (C's trace has the
+  `SplFixedArray->__wakeup()` frame, ours only `{main}`). Not comparable here:
+  `oom_interrupt` (C's `-n` has no posix) and `oom_stale_opline_001`/`002` (php8.5 dumps
+  core). Each is a structure of ours sized or grown otherwise than C's (php-json's
+  decoder, SplFixedArray, the unserializer above, the frame's extra arguments); about
+  45 min each to trace and port, 5 h in all.
 - [ ] **Reflection of internal functions against C** (27 Nov;
   `crates/php-cli/tests/differential/refldiff.py` dumps every parameter of every internal
   function and method under both and compares). Of 5,594 parameters both know, 154 differ

@@ -446,7 +446,11 @@ fn hard_limit_percent() {
     );
     assert_eq!(a.set_hard_limit_percent(150), Ok(()));
     assert_eq!(a.hard_limit(), Some(15 * M));
-    let b = alloc(&a, 14 * M);
+    // zend_mm_check_limit counts the heap's first chunk in real_size: 14 MiB
+    // more passes 15 MiB, and 12 MiB does not.
+    assert!(alloc(&a, 14 * M).p.is_null(), "past the hard limit");
+    assert_eq!(a.check(), None);
+    let b = alloc(&a, 12 * M);
     assert!(!b.p.is_null());
     assert!(a.check().is_some());
     assert_eq!(
@@ -2060,6 +2064,113 @@ fn a_block_grown_huge_is_checked_and_reported_whole() {
     b.clear();
     drop(y);
     b.request_end();
+}
+
+/// Maps the page right after the huge block `b` (unless something is there
+/// already), so that it cannot grow where it is; unmapped on drop.
+#[cfg(target_os = "linux")]
+struct Taken(*mut libc::c_void);
+
+#[cfg(target_os = "linux")]
+impl Taken {
+    fn after(b: &Block<'_>) -> Self {
+        let end = b.layout.size().next_multiple_of(PAGE_SIZE);
+        // SAFETY: `MAP_FIXED_NOREPLACE` maps only a free page and fails
+        // otherwise; nothing reads or writes it.
+        let p = unsafe {
+            libc::mmap(
+                b.p.add(end).cast(),
+                PAGE_SIZE,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        Taken(p)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if self.0 != libc::MAP_FAILED {
+            // SAFETY: the page this guard mapped.
+            unsafe { libc::munmap(self.0, PAGE_SIZE) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_huge_block_that_cannot_grow_in_place_moves_and_is_checked_whole() {
+    // zend_mm_realloc_huge(): the growth alone is checked, then the block
+    // grows where it is if the pages after it are free; if not,
+    // zend_mm_realloc_slow() moves it, and zend_mm_alloc_huge() checks the
+    // whole new block while the old one still counts.
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(16 * M)).expect("limit");
+    let mut x = alloc(&a, 4 * M + 8);
+    assert_eq!(x.p.addr() % CHUNK_SIZE, 0, "a huge block is chunk aligned");
+    let old = x.p;
+    let before = a.usage();
+    let guard = Taken::after(&x);
+    grow(&mut x, 8 * M + 8);
+    assert_ne!(x.p, old, "moved: the next page is taken");
+    assert_eq!(x.layout.size(), 8 * M + 8);
+    assert_eq!(a.check(), None, "4198400 + 8392704 fit under 16M");
+    assert_eq!(a.usage(), before - 4_198_400 + 8_392_704);
+    // zend_mm_realloc_slow() puts the peak back after the copy.
+    assert_eq!(a.peak(), a.usage());
+    drop(guard);
+    drop(x);
+    a.request_end();
+
+    // Under 11M the growth fits (a chunk, 4198400 and 4194304: 10489856
+    // bytes) and the whole block does not (14688256): the move is refused
+    // for the whole block's size.
+    let b = CountingAlloc::new(System);
+    b.request_start(Some(11 * M)).expect("limit");
+    let mut y = alloc(&b, 4 * M + 8);
+    let guard = Taken::after(&y);
+    grow(&mut y, 8 * M + 8);
+    assert_eq!(
+        b.check(),
+        Some(OverLimit {
+            limit: 11 * M,
+            tried: 8_392_704
+        })
+    );
+    b.clear();
+    drop(guard);
+    drop(y);
+    b.request_end();
+
+    // Under 13M (hard limit 26M) the growth passes the soft limit, which
+    // only queues its error; the move is checked against the hard limit
+    // as zend_mm_check_limit() counts it, whole chunks and huge pages: a
+    // chunk, 8392704 and 16781312 bytes pass 27262976 by 8192, and the
+    // move is refused.
+    let tight = CountingAlloc::new(System);
+    tight.request_start(Some(13 * M)).expect("limit");
+    let mut big = alloc(&tight, 8 * M + 8);
+    let old = big.p;
+    let guard = Taken::after(&big);
+    grow(&mut big, 16 * M + 8);
+    assert_eq!(big.p, old, "refused: the block stays");
+    assert_eq!(big.layout.size(), 8 * M + 8);
+    assert_eq!(
+        tight.check(),
+        Some(OverLimit {
+            limit: 13 * M,
+            tried: 8 * M
+        }),
+        "the growth's queued error"
+    );
+    tight.clear();
+    drop(guard);
+    drop(big);
+    tight.request_end();
 }
 
 #[test]

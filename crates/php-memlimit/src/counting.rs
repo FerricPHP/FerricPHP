@@ -1306,7 +1306,9 @@ impl<A> CountingAlloc<A> {
     #[inline(never)]
     fn admit_over_soft(&self, new: usize, size: usize, huge: bool, big: bool) -> bool {
         let in_handler = self.in_hard_handler.load(Relaxed);
-        if new > self.hard_raw.load(Relaxed) && !in_handler {
+        if !in_handler
+            && (new > self.hard_raw.load(Relaxed) || (huge && self.huge_past_hard(new, size, big)))
+        {
             if in_fallible_scope() {
                 // zend_mm_check_limit() raises the hard limit error only for
                 // `!heap->fallible`: a fallible allocation past the hard limit
@@ -1363,6 +1365,24 @@ impl<A> CountingAlloc<A> {
             self.update_thresholds();
         }
         granted
+    }
+
+    /// Whether a huge request of `size` bytes (a huge block, or a huge
+    /// block's growth) that takes usage to `new` raw bytes passes the hard
+    /// limit as `zend_mm_check_limit` counts it: `heap->real_size` (whole
+    /// chunks and the huge blocks' pages) and the request's pages, where
+    /// the raw usage leaves the chunks' free pages out. (Under 13M,
+    /// php-src's move of an 8392704-byte block to 16781312 bytes passes
+    /// its 27262976-byte hard limit by 8192 bytes.)
+    fn huge_past_hard(&self, new: usize, size: usize, big: bool) -> bool {
+        if self.is_tracked() {
+            return false;
+        }
+        let Some(hard) = self.hard_limit() else {
+            return false;
+        };
+        let before = self.reported(new).saturating_sub(size);
+        !self.limit_allows(before, size, true, big, hard)
     }
 
     /// Bookkeeping for huge blocks (cold: they are 2 MiB or more): `add`
@@ -1680,10 +1700,12 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     }
 
     /// Resizes a block [`phys_alloc`](Self::phys_alloc) gave: a huge block
-    /// staying huge keeps its pages (`zend_mm_realloc_huge`, which grows it
-    /// in place); one crossing the huge threshold moves between a mapping
-    /// and `inner`; anything else is `inner`'s. Null, with `ptr` untouched,
-    /// on failure.
+    /// staying huge keeps its pages when it shrinks or the pages after it
+    /// are free, else moves ([`huge_map::realloc`]; the counted growth of a
+    /// huge block goes through [`realloc_huge_grow`](Self::realloc_huge_grow)
+    /// instead, which checks the limit for a move); one crossing the huge
+    /// threshold moves between a mapping and `inner`; anything else is
+    /// `inner`'s. Null, with `ptr` untouched, on failure.
     ///
     /// # Safety
     ///
@@ -1695,23 +1717,37 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         match (huge_map::serves(layout), huge_map::serves(new_layout)) {
             // SAFETY: an `inner` block, resized by `inner` (contract).
             (false, false) => unsafe { self.inner.realloc(ptr, layout, new_size) },
-            // SAFETY: a mapping of `layout.size()` bytes, to a huge size.
-            (true, true) => unsafe { huge_map::realloc(ptr, layout.size(), new_size) },
-            _ => {
-                // SAFETY: `new_layout` has a non-zero size (contract).
-                let q = unsafe { self.phys_alloc(new_layout) };
-                if !q.is_null() {
-                    // SAFETY: both blocks are live and distinct and hold
-                    // the bytes copied; then the old one is released where
-                    // it came from.
-                    unsafe {
-                        ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size));
-                        self.phys_dealloc(ptr, layout);
-                    }
-                }
-                q
+            // SAFETY: a mapping of `layout.size()` bytes charged to this
+            // allocator, to a huge size.
+            (true, true) => unsafe {
+                huge_map::realloc(ptr, layout.size(), new_size, ptr::from_ref(self).addr())
+            },
+            // SAFETY: forwarded contract.
+            _ => unsafe { self.phys_move(ptr, layout, new_size) },
+        }
+    }
+
+    /// Moves a block [`phys_alloc`](Self::phys_alloc) gave to a new one of
+    /// `new_size` bytes (`zend_mm_realloc_slow`'s allocation, copy and
+    /// free), or returns null with `ptr` untouched.
+    ///
+    /// # Safety
+    ///
+    /// `GlobalAlloc::realloc`'s contract; `ptr` came from `phys_alloc`.
+    unsafe fn phys_move(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `realloc`'s contract makes this a valid layout.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        // SAFETY: `new_layout` has a non-zero size (contract).
+        let q = unsafe { self.phys_alloc(new_layout) };
+        if !q.is_null() {
+            // SAFETY: both blocks are live and distinct and hold the bytes
+            // copied; then the old one is released where it came from.
+            unsafe {
+                ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size));
+                self.phys_dealloc(ptr, layout);
             }
         }
+        q
     }
 
     /// A block for `layout`: from the heap on the owner thread when it
@@ -1892,13 +1928,99 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             // SAFETY: forwarded unchanged.
             return unsafe { self.realloc_into_huge(ptr, layout, new_size) };
         }
+        if new_size > old_size && huge_map::serves(layout) && !self.is_tracked() {
+            // SAFETY: forwarded unchanged; the block is a huge mapping.
+            return unsafe { self.realloc_huge_grow(ptr, layout, new_size) };
+        }
         // SAFETY: forwarded unchanged.
         unsafe { self.realloc_counted(ptr, layout, new_size, self.is_owner()) }
     }
 
-    /// `realloc` of a counted small or large block to a huge size.
-    /// `zend_mm_realloc_heap` cannot grow such a block in place, so
-    /// `zend_mm_realloc_slow` allocates the huge block, whose
+    /// `zend_mm_realloc_huge` growing a counted huge block: the growth
+    /// alone is checked against the limit (`zend_mm_check_limit(heap,
+    /// new_size - old_size)`), then the block grows where it is if the
+    /// pages after it are free (`zend_mm_chunk_extend`). Otherwise
+    /// `zend_mm_realloc_slow` moves it, as
+    /// [`realloc_into_huge`](Self::realloc_into_huge) does, with the limit
+    /// checked for the whole new block while the old one still counts. So
+    /// the size a refusal names follows the address layout, as php-src's
+    /// does.
+    ///
+    /// # Safety
+    ///
+    /// The caller upholds `GlobalAlloc::realloc`'s contract; `ptr` is a
+    /// counted huge block of a mapping of its own ([`huge_map::serves`]).
+    #[cold]
+    #[inline(never)]
+    unsafe fn realloc_huge_grow(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let owner = self.is_owner();
+        let old_charged = heap::charge(layout.size(), layout.align());
+        let charged = heap::charge(new_size, layout.align());
+        if charged <= old_charged {
+            // SAFETY: forwarded unchanged.
+            return unsafe { self.realloc_counted(ptr, layout, new_size, owner) };
+        }
+        let grow = charged - old_charged;
+        let peak = self.peak.load(Relaxed);
+        let forgiven = (
+            self.forgiven.load(Relaxed),
+            self.forgiven_huge.load(Relaxed),
+        );
+        match self.admit(grow, true, false, owner) {
+            Admit::Counted => {}
+            Admit::Refused => return ptr::null_mut(),
+            Admit::Observed => {
+                // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+                return unsafe { self.realloc_observed(ptr, layout, new_size) };
+            }
+            // A huge growth in an uncounted scope whose registry was full
+            // a moment ago: count it after all.
+            Admit::Uncounted(slot) => {
+                self.free_uncounted_slot(slot);
+                self.count_granted(grow);
+            }
+        }
+        // SAFETY: `ptr` is a live huge mapping of `layout.size()` bytes and
+        // `new_size` is huge.
+        if unsafe { huge_map::grow_in_place(ptr, layout.size(), new_size) } {
+            bump(&self.reallocs);
+            self.huge_realloc(old_charged, charged);
+            return ptr;
+        }
+        // The growth was only checked (`zend_mm_check_limit` takes
+        // nothing): give it back, the peak with it, and move the block.
+        // A growth past the soft limit keeps its delayed error, but not
+        // its pass on the hard limit: the move's whole block is checked
+        // against that as `zend_mm_alloc_huge` checks it (under 11M,
+        // php-src stops there with "Hard memory limit of 23068672 bytes
+        // exhausted (tried to allocate 16781312 bytes)"). A move that is
+        // made holds the growth, and takes its pass over.
+        self.release(grow);
+        self.peak.store(peak.max(self.raw_usage()), Relaxed);
+        let passed = (
+            self.forgiven.load(Relaxed).saturating_sub(forgiven.0),
+            self.forgiven_huge.load(Relaxed).saturating_sub(forgiven.1),
+        );
+        if passed != (0, 0) {
+            saturating_sub(&self.forgiven, passed.0);
+            saturating_sub(&self.forgiven_huge, passed.1);
+            self.update_thresholds();
+        }
+        // SAFETY: forwarded unchanged.
+        let p = unsafe { self.realloc_into_huge(ptr, layout, new_size) };
+        if !p.is_null() && passed != (0, 0) {
+            self.forgiven.fetch_add(passed.0, Relaxed);
+            self.forgiven_huge.fetch_add(passed.1, Relaxed);
+            self.update_thresholds();
+        }
+        p
+    }
+
+    /// `realloc` of a counted small or large block to a huge size, or of a
+    /// huge one that cannot grow where it is
+    /// ([`realloc_huge_grow`](Self::realloc_huge_grow)).
+    /// `zend_mm_realloc_heap` cannot grow a small or large block in place,
+    /// so `zend_mm_realloc_slow` allocates the huge block, whose
     /// `zend_mm_alloc_huge` checks the limit for its whole page-aligned
     /// size (and reports that size) while the old block still holds its
     /// place in its chunk; then it copies, frees the old block and puts the
@@ -1938,8 +2060,15 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 self.count_granted(charged);
             }
         }
-        // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
-        let p = unsafe { self.raw_realloc(ptr, layout, new_size, owner) };
+        let p = if huge_map::serves(layout) {
+            // A huge block whose pages after it are taken: moved, not
+            // tried in place again.
+            // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+            unsafe { self.phys_move(ptr, layout, new_size) }
+        } else {
+            // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
+            unsafe { self.raw_realloc(ptr, layout, new_size, owner) }
+        };
         if p.is_null() {
             self.release(charged);
         } else {
