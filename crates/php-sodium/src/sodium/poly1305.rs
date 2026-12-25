@@ -4,7 +4,11 @@
 //   (after Andrew Moon's public-domain poly1305-donna)
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: ISC
-//! Poly1305 (`crypto_onetimeauth_poly1305`) in 44/44/42-bit limbs.
+//! Poly1305 (`crypto_onetimeauth_poly1305`): donna's 44/44/42-bit limbs,
+//! and on x86-64 the SSE2 code ([`sse2`]) that libsodium picks there.
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod sse2;
 
 const BLOCK: usize = 16;
 
@@ -14,9 +18,51 @@ fn load64(b: &[u8]) -> u64 {
     u64::from_le_bytes(w)
 }
 
-/// `poly1305_state_internal_t`.
+/// A Poly1305 stream (`crypto_onetimeauth_poly1305_state`) on the
+/// implementation `_crypto_onetimeauth_poly1305_pick_best_implementation()`
+/// picks.
 #[derive(Debug)]
-pub struct State {
+pub struct State(Imp);
+
+#[derive(Debug)]
+enum Imp {
+    Donna(Donna),
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    Sse2(sse2::State),
+}
+
+impl State {
+    /// `crypto_onetimeauth_poly1305_init()`.
+    pub fn new(key: &[u8; 32]) -> Self {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if let Some(st) = sse2::State::new(key, 0) {
+            return State(Imp::Sse2(st));
+        }
+        State(Imp::Donna(Donna::new(key)))
+    }
+
+    /// `crypto_onetimeauth_poly1305_update()`.
+    pub fn update(&mut self, m: &[u8]) {
+        match &mut self.0 {
+            Imp::Donna(st) => st.update(m),
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            Imp::Sse2(st) => st.update(m),
+        }
+    }
+
+    /// `crypto_onetimeauth_poly1305_final()`.
+    pub fn finish(self) -> [u8; 16] {
+        match self.0 {
+            Imp::Donna(st) => st.finish(),
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            Imp::Sse2(st) => st.finish(),
+        }
+    }
+}
+
+/// donna's `poly1305_state_internal_t`.
+#[derive(Debug)]
+struct Donna {
     r: [u64; 3],
     h: [u64; 3],
     pad: [u64; 2],
@@ -25,12 +71,12 @@ pub struct State {
     last: bool,
 }
 
-impl State {
+impl Donna {
     /// `poly1305_init()`.
-    pub fn new(key: &[u8; 32]) -> Self {
+    fn new(key: &[u8; 32]) -> Self {
         let t0 = load64(&key[0..]);
         let t1 = load64(&key[8..]);
-        State {
+        Donna {
             r: [
                 t0 & 0xffc_0fff_ffff,
                 ((t0 >> 44) | (t1 << 20)) & 0xfff_ffc0_ffff,
@@ -78,7 +124,7 @@ impl State {
     }
 
     /// `poly1305_update()`.
-    pub fn update(&mut self, mut m: &[u8]) {
+    fn update(&mut self, mut m: &[u8]) {
         if self.leftover != 0 {
             let want = (BLOCK - self.leftover).min(m.len());
             self.buffer[self.leftover..self.leftover + want].copy_from_slice(&m[..want]);
@@ -103,7 +149,7 @@ impl State {
     }
 
     /// `poly1305_finish()`.
-    pub fn finish(mut self) -> [u8; 16] {
+    fn finish(mut self) -> [u8; 16] {
         if self.leftover != 0 {
             let i = self.leftover;
             self.buffer[i] = 1;
@@ -170,7 +216,11 @@ impl State {
 
 /// `crypto_onetimeauth_poly1305()`.
 pub fn onetimeauth(m: &[u8], key: &[u8; 32]) -> [u8; 16] {
-    let mut st = State::new(key);
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if let Some(tag) = sse2::onetimeauth(m, key) {
+        return tag;
+    }
+    let mut st = Donna::new(key);
     st.update(m);
     st.finish()
 }
@@ -199,5 +249,164 @@ mod tests {
             st.update(c);
         }
         assert_eq!(st.finish(), tag);
+    }
+
+    fn unhex(h: &str) -> Vec<u8> {
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn donna(m: &[u8], key: &[u8; 32]) -> [u8; 16] {
+        let mut st = Donna::new(key);
+        st.update(m);
+        st.finish()
+    }
+
+    #[test]
+    fn rfc8439_edge_vectors() {
+        // RFC 8439 A.3 #1 and #5..#11, the carry and reduction edge cases,
+        // through the dispatched one-shot and stream paths and donna.
+        let ff = "ffffffffffffffffffffffffffffffff";
+        let zero = "00000000000000000000000000000000";
+        let r1 = "01000000000000000000000000000000";
+        let r2 = "02000000000000000000000000000000";
+        let r10 = "01000000000000000400000000000000";
+        let m10 = "e33594d7505e43b900000000000000003394d7505e4379cd0100000000000000\
+                   0000000000000000000000000000000001000000000000000000000000000000";
+        let cases: [(&str, &str, String, &str); 8] = [
+            (zero, zero, "00".repeat(64), zero),
+            (r2, zero, ff.into(), "03000000000000000000000000000000"),
+            (
+                r2,
+                ff,
+                "02000000000000000000000000000000".into(),
+                "03000000000000000000000000000000",
+            ),
+            (
+                r1,
+                zero,
+                format!("{ff}f0ffffffffffffffffffffffffffffff11000000000000000000000000000000"),
+                "05000000000000000000000000000000",
+            ),
+            (
+                r1,
+                zero,
+                format!("{ff}fbfefefefefefefefefefefefefefefe01010101010101010101010101010101"),
+                zero,
+            ),
+            (
+                r2,
+                zero,
+                "fdffffffffffffffffffffffffffffff".into(),
+                "faffffffffffffffffffffffffffffff",
+            ),
+            (r10, zero, m10.into(), "14000000000000005500000000000000"),
+            (
+                r10,
+                zero,
+                m10[..96].into(),
+                "13000000000000000000000000000000",
+            ),
+        ];
+        for (r, s, m, tag) in cases {
+            let key: [u8; 32] = unhex(&format!("{r}{s}")).try_into().unwrap();
+            let m = unhex(&m);
+            let tag = unhex(tag);
+            assert_eq!(donna(&m, &key)[..], tag[..], "donna, {} bytes", m.len());
+            assert_eq!(onetimeauth(&m, &key)[..], tag[..], "{} bytes", m.len());
+            let mut st = State::new(&key);
+            for c in m.chunks(7) {
+                st.update(c);
+            }
+            assert_eq!(st.finish()[..], tag[..], "stream, {} bytes", m.len());
+        }
+    }
+
+    /// `SplitMix64`, for reproducible test inputs.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    #[test]
+    fn sse2_matches_donna() {
+        // Every length to 200 (the 16/32/64-byte steps and the one-shot's
+        // r^2 and r^4 thresholds), then random ones to 4 KiB; random keys
+        // and messages, every fourth one all ones (the largest limbs), each
+        // one-shot and as a stream cut at random.
+        let mut rng = Rng(0x0001_3051);
+        let lengths = (0..=200).chain((0..150).map(|_| (rng.next() % 4097) as usize));
+        for (i, len) in lengths.collect::<Vec<_>>().into_iter().enumerate() {
+            let ones = i % 4 == 3;
+            let key: [u8; 32] =
+                core::array::from_fn(|_| if ones { 0xff } else { rng.next() as u8 });
+            let m: Vec<u8> = (0..len)
+                .map(|_| if ones { 0xff } else { rng.next() as u8 })
+                .collect();
+            let want = donna(&m, &key);
+            assert_eq!(sse2::onetimeauth(&m, &key), Some(want), "{len} bytes");
+            let mut st = sse2::State::new(&key, 0).unwrap();
+            let mut rest = &m[..];
+            while !rest.is_empty() {
+                let n = ((rng.next() % 80) as usize).min(rest.len());
+                st.update(&rest[..n]);
+                rest = &rest[n..];
+            }
+            assert_eq!(st.finish(), want, "stream, {len} bytes");
+        }
+    }
+
+    #[test]
+    fn constructions_match_libsodium() {
+        // secretbox, XChaCha20-Poly1305 (IETF) and ChaCha20-Poly1305 over
+        // 1000 and 4099 bytes, against the SHA-256 of their output from
+        // /usr/bin/php8.5 with libsodium 1.0.18 (its SIMD kernels): every
+        // kernel stride of the streams and of Poly1305.
+        use sha2::{Digest, Sha256};
+        let k: [u8; 32] = unhex("1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389")
+            .try_into()
+            .unwrap();
+        let n: [u8; 24] = unhex("69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37")
+            .try_into()
+            .unwrap();
+        let n8: [u8; 8] = n[..8].try_into().unwrap();
+        let cases = [
+            (
+                1000,
+                "1d320bf68d0e35574ecde9e4aaaa24262ad0d5e8d66f23ee295e138997681287",
+                "d711398e1cc7de77a4b172b8f234fbecdb45a4529fe4fea0e11fe1facd024f89",
+                "1271d1d6c489b8abd4534c0baaad68b7c33d1fbf23f5755e3bf7323d10f66ee5",
+            ),
+            (
+                4099,
+                "6dad6d295cd5319c50393fc8b31466c3318ef8a425dbec409029e50a3dc3b990",
+                "50f1c7cb527d790644857f1c0ca899c94c5333a40756ca459deb1575fc706aa2",
+                "70b41050f4faf8ee2e67516bd547cbc99f29feed72ad08fc2ec7542ff92fd2e3",
+            ),
+        ];
+        for (len, secretbox, xchacha, chacha) in cases {
+            let m: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            let sha = |b: &[u8]| bin2hex(&Sha256::digest(b));
+            let c = crate::sodium::boxes::secretbox_easy(&m, &n, &k);
+            assert_eq!(sha(&c), secretbox.as_bytes(), "secretbox, {len} bytes");
+            let c = crate::sodium::aead::xchacha20poly1305_ietf_encrypt(&m, b"ad", &n, &k);
+            assert_eq!(
+                sha(&c),
+                xchacha.as_bytes(),
+                "XChaCha20-Poly1305, {len} bytes"
+            );
+            let c = crate::sodium::aead::chacha20poly1305_encrypt(&m, b"ad", &n8, &k);
+            assert_eq!(sha(&c), chacha.as_bytes(), "ChaCha20-Poly1305, {len} bytes");
+        }
     }
 }

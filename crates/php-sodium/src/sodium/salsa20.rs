@@ -7,6 +7,13 @@
 // SPDX-License-Identifier: ISC
 //! Salsa20 (the 20-round stream and the 8-round core scrypt uses),
 //! `HSalsa20` and `XSalsa20`.
+//!
+//! On x86-64 the stream runs on the `xmm6int` AVX2 or SSE2 kernels
+//! ([`xmm6int`]), as libsodium picks them at run time; the reference code
+//! below is the fallback.
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod xmm6int;
 
 fn load32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
@@ -93,14 +100,28 @@ pub fn hsalsa20(input: &[u8; 16], k: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// `crypto_stream_salsa20_xor_ic()` in place.
-pub fn xor_ic(data: &mut [u8], n: &[u8; 8], mut ic: u64, k: &[u8; 32]) {
+/// The input block of the stream: the nonce, then the 64-bit block
+/// counter, little-endian.
+fn stream_input(n: [u8; 8], ic: u64) -> [u8; 16] {
     let mut input = [0u8; 16];
-    input[..8].copy_from_slice(n);
-    for b in &mut input[8..] {
-        *b = ic as u8;
-        ic >>= 8;
+    input[..8].copy_from_slice(&n);
+    input[8..].copy_from_slice(&ic.to_le_bytes());
+    input
+}
+
+/// `crypto_stream_salsa20_xor_ic()` in place, on the best kernel the CPU
+/// has.
+pub fn xor_ic(data: &mut [u8], n: &[u8; 8], ic: u64, k: &[u8; 32]) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if xmm6int::encrypt_bytes(&mut setup(&stream_input(*n, ic), k), data) {
+        return;
     }
+    xor_ic_ref(data, *n, ic, k);
+}
+
+/// `crypto_stream_salsa20_xor_ic()` of the reference code.
+fn xor_ic_ref(data: &mut [u8], n: [u8; 8], ic: u64, k: &[u8; 32]) {
+    let mut input = stream_input(n, ic);
     for chunk in data.chunks_mut(64) {
         let block = core(&input, k);
         for (d, b) in chunk.iter_mut().zip(block.iter()) {
@@ -140,6 +161,116 @@ pub fn xsalsa20_stream(out: &mut [u8], n: &[u8; 24], k: &[u8; 32]) {
 mod tests {
     use super::*;
     use crate::sodium::utils::bin2hex;
+
+    /// `SplitMix64`, for reproducible test inputs.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn bytes<const N: usize>(&mut self) -> [u8; N] {
+            core::array::from_fn(|_| self.next() as u8)
+        }
+
+        fn vec(&mut self, len: usize) -> Vec<u8> {
+            (0..len).map(|_| self.next() as u8).collect()
+        }
+    }
+
+    /// Every size class of the kernels, then random lengths up to 4 KiB.
+    fn lengths(rng: &mut Rng) -> Vec<usize> {
+        let mut v = vec![
+            0, 1, 2, 15, 16, 17, 31, 63, 64, 65, 127, 128, 129, 191, 192, 255, 256, 257, 319, 320,
+            383, 448, 511, 512, 513, 575, 767, 768, 1023, 1024, 1025, 1536, 1599, 2047, 2048, 3071,
+            4095, 4096,
+        ];
+        v.extend((0..120).map(|_| (rng.next() % 4097) as usize));
+        v
+    }
+
+    /// The `i`th initial counter: zero, small, random, or a few blocks
+    /// below the carry from word 8 into 9 or below the 64-bit wrap.
+    fn counter(rng: &mut Rng, i: usize) -> u64 {
+        let d = rng.next() % 72;
+        match i % 6 {
+            0 => 0,
+            1 => 1 + d,
+            2 => rng.next(),
+            3 => u64::from(u32::MAX) - d,
+            4 => u64::MAX - d,
+            _ => (rng.next() << 32) | (u64::from(u32::MAX) - d),
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    #[test]
+    fn simd_kernels_match_portable() {
+        let mut rng = Rng(0x5a15_a20e);
+        for kernel in [xmm6int::Kernel::Avx2, xmm6int::Kernel::Sse2] {
+            for (i, len) in lengths(&mut rng).into_iter().enumerate() {
+                let ic = counter(&mut rng, i);
+                let (n, k): ([u8; 8], [u8; 32]) = (rng.bytes(), rng.bytes());
+                let mut data = rng.vec(len);
+                let mut want = data.clone();
+                xor_ic_ref(&mut want, n, ic, &k);
+                let mut j = setup(&stream_input(n, ic), &k);
+                if !xmm6int::encrypt_with(kernel, &mut j, &mut data) {
+                    eprintln!("{kernel:?}: not on this CPU");
+                    break;
+                }
+                assert_eq!(data, want, "{kernel:?}, {len} bytes, counter {ic:#x}");
+                let blocks = (len / 64) as u64;
+                let next = setup(&stream_input(n, ic.wrapping_add(blocks)), &k);
+                assert_eq!(j, next, "{kernel:?}, {len} bytes, counter {ic:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn xsalsa20_matches_portable() {
+        // The public XSalsa20 stream on the dispatched kernel against the
+        // reference code under the HSalsa20 subkey.
+        let mut rng = Rng(0x0005_a15a);
+        for (i, len) in lengths(&mut rng).into_iter().enumerate() {
+            let ic = counter(&mut rng, i);
+            let (n, k): ([u8; 24], [u8; 32]) = (rng.bytes(), rng.bytes());
+            let data = rng.vec(len);
+            let mut got = data.clone();
+            xsalsa20_xor_ic(&mut got, &n, ic, &k);
+            let (k2, n2) = xsalsa_subkey(&n, &k);
+            let mut want = data;
+            xor_ic_ref(&mut want, n2, ic, &k2);
+            assert_eq!(got, want, "{len} bytes, counter {ic:#x}");
+        }
+    }
+
+    #[test]
+    fn xsalsa20_nacl_stream_4mib() {
+        // NaCl tests/stream.c: the SHA-256 of the first 4 MiB of the
+        // "firstkey" XSalsa20 stream, through the dispatched kernels.
+        use sha2::{Digest, Sha256};
+        let k = [
+            0x1b, 0x27, 0x55, 0x64, 0x73, 0xe9, 0x85, 0xd4, 0x62, 0xcd, 0x51, 0x19, 0x7a, 0x9a,
+            0x46, 0xc7, 0x60, 0x09, 0x54, 0x9e, 0xac, 0x64, 0x74, 0xf2, 0x06, 0xc4, 0xee, 0x08,
+            0x44, 0xf6, 0x83, 0x89,
+        ];
+        let n = [
+            0x69, 0x69, 0x6e, 0xe9, 0x55, 0xb6, 0x2b, 0x73, 0xcd, 0x62, 0xbd, 0xa8, 0x75, 0xfc,
+            0x73, 0xd6, 0x82, 0x19, 0xe0, 0x03, 0x6b, 0x7a, 0x0b, 0x37,
+        ];
+        let mut out = vec![0u8; 4 << 20];
+        xsalsa20_stream(&mut out, &n, &k);
+        assert_eq!(
+            bin2hex(&Sha256::digest(&out)),
+            b"662b9d0e3463029156069b12f918691a98f7dfb2ca0393c96bbfc6b1fbd630a2"
+        );
+    }
 
     #[test]
     fn xsalsa20_nacl_vector() {

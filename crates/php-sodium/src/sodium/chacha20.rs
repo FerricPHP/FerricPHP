@@ -10,6 +10,13 @@
 //!
 //! As in libsodium's reference code, the block counter carries from word
 //! 12 into word 13 in both forms.
+//!
+//! On x86-64 the stream runs on Romain Dolbeau's AVX2 or SSSE3 kernels
+//! ([`dolbeau`]) when the CPU has them, as libsodium picks them at run
+//! time; the portable code below is the fallback.
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod dolbeau;
 
 /// `chacha_ctx`.
 struct Ctx {
@@ -77,8 +84,18 @@ impl Ctx {
         self.input[15] = load32(&iv[8..]);
     }
 
-    /// `chacha20_encrypt_bytes()` in place: `data ^= keystream`.
+    /// `chacha20_encrypt_bytes()` in place: `data ^= keystream`, on the
+    /// best kernel the CPU has.
     fn xor(&mut self, data: &mut [u8]) {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if dolbeau::encrypt_bytes(&mut self.input, data) {
+            return;
+        }
+        self.xor_portable(data);
+    }
+
+    /// `chacha20_encrypt_bytes()` of the reference code.
+    fn xor_portable(&mut self, data: &mut [u8]) {
         for chunk in data.chunks_mut(64) {
             let mut x = self.input;
             rounds(&mut x);
@@ -175,14 +192,228 @@ mod tests {
     use super::*;
     use crate::sodium::utils::bin2hex;
 
+    const SUNSCREEN: &[u8] = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+
     #[test]
     fn rfc8439_block() {
-        // RFC 8439 2.4.2: key 00..1f, nonce 000000000000004a00000000, counter 1.
+        // RFC 8439 2.4.2: key 00..1f, nonce 000000000000004a00000000, counter 1,
+        // through the dispatched path (one whole block and a partial one).
         let k: [u8; 32] = core::array::from_fn(|i| i as u8);
         let n = [0, 0, 0, 0, 0, 0, 0, 0x4a, 0, 0, 0, 0];
-        let mut data = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".to_vec();
+        let mut data = SUNSCREEN.to_vec();
         ietf_xor_ic(&mut data, &n, 1, &k);
-        assert_eq!(&bin2hex(&data)[..32], b"6e2e359a2568f98041ba0728dd0d6981");
+        assert_eq!(
+            bin2hex(&data),
+            &b"6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b\
+               f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8\
+               07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736\
+               5af90bbf74a35be6b40b8eedf2785e42874d"[..]
+        );
+        let mut portable = Ctx::new(&k);
+        portable.ietf_ivsetup(&n, 1);
+        let mut want = SUNSCREEN.to_vec();
+        portable.xor_portable(&mut want);
+        assert_eq!(data, want);
+    }
+
+    #[test]
+    fn rfc8439_block_function() {
+        // RFC 8439 2.3.2: the serialized block for counter 1, nonce
+        // 000000090000004a00000000.
+        let k: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let n = [0, 0, 0, 0x09, 0, 0, 0, 0x4a, 0, 0, 0, 0];
+        let mut ks = [0u8; 64];
+        ietf_xor_ic(&mut ks, &n, 1, &k);
+        assert_eq!(
+            bin2hex(&ks),
+            &b"10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e\
+               d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"[..]
+        );
+    }
+
+    #[test]
+    fn rfc8439_aead() {
+        // RFC 8439 2.8.2: ChaCha20-Poly1305 (IETF), dispatched kernels for
+        // both the cipher and the MAC.
+        let k: [u8; 32] = core::array::from_fn(|i| 0x80 + i as u8);
+        let n = [7, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47];
+        let ad = [
+            0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+        ];
+        let c = crate::sodium::aead::chacha20poly1305_ietf_encrypt(SUNSCREEN, &ad, &n, &k);
+        assert_eq!(
+            bin2hex(&c),
+            &b"d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6\
+               3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36\
+               92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc\
+               3ff4def08e4b7a9de576d26586cec64b6116\
+               1ae10b594f09e26a7e902ecbd0600691"[..]
+        );
+        let m = crate::sodium::aead::chacha20poly1305_ietf_decrypt(&c, &ad, &n, &k);
+        assert_eq!(m.as_deref(), Some(SUNSCREEN));
+    }
+
+    /// `SplitMix64`, for reproducible test inputs.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn bytes<const N: usize>(&mut self) -> [u8; N] {
+            core::array::from_fn(|_| self.next() as u8)
+        }
+
+        fn vec(&mut self, len: usize) -> Vec<u8> {
+            (0..len).map(|_| self.next() as u8).collect()
+        }
+    }
+
+    /// Every size class of the kernels (empty, odd, around one block, the
+    /// 256- and 512-byte strides, 4 KiB), then random lengths up to 4 KiB.
+    fn lengths(rng: &mut Rng) -> Vec<usize> {
+        let mut v = vec![
+            0, 1, 2, 15, 16, 17, 31, 63, 64, 65, 127, 128, 129, 191, 192, 255, 256, 257, 319, 320,
+            383, 448, 511, 512, 513, 575, 767, 768, 1023, 1024, 1025, 1536, 1599, 2047, 2048, 3071,
+            4095, 4096,
+        ];
+        v.extend((0..120).map(|_| (rng.next() % 4097) as usize));
+        v
+    }
+
+    /// The `i`th initial 64-bit counter: zero, small, random, or a few
+    /// blocks below the carry from word 12 into 13 or below the 64-bit wrap.
+    fn counter(rng: &mut Rng, i: usize) -> u64 {
+        let d = rng.next() % 72;
+        match i % 6 {
+            0 => 0,
+            1 => 1 + d,
+            2 => rng.next(),
+            3 => u64::from(u32::MAX) - d,
+            4 => u64::MAX - d,
+            _ => (rng.next() << 32) | (u64::from(u32::MAX) - d),
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    #[test]
+    fn simd_kernels_match_portable() {
+        let mut rng = Rng(0x5eed_c4a2);
+        for kernel in [dolbeau::Kernel::Avx2, dolbeau::Kernel::Ssse3] {
+            for (i, len) in lengths(&mut rng).into_iter().enumerate() {
+                let ic = counter(&mut rng, i);
+                let mut ctx = Ctx::new(&rng.bytes());
+                ctx.ivsetup(rng.bytes(), ic);
+                let mut portable = Ctx { input: ctx.input };
+                let mut data = rng.vec(len);
+                let mut want = data.clone();
+                portable.xor_portable(&mut want);
+                if !dolbeau::encrypt_with(kernel, &mut ctx.input, &mut data) {
+                    eprintln!("{kernel:?}: not on this CPU");
+                    break;
+                }
+                assert_eq!(data, want, "{kernel:?}, {len} bytes, counter {ic:#x}");
+                if len % 64 == 0 {
+                    assert_eq!(ctx.input, portable.input, "{kernel:?}, {len} bytes");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn streams_match_portable() {
+        // The public original, IETF and X forms on the dispatched kernels
+        // against the portable code under each one's nonce layout.
+        let mut rng = Rng(0x1e7f_0042);
+        for (i, len) in lengths(&mut rng).into_iter().enumerate() {
+            let k: [u8; 32] = rng.bytes();
+            let data = rng.vec(len);
+            let ic = counter(&mut rng, i);
+
+            let n8: [u8; 8] = rng.bytes();
+            let mut got = data.clone();
+            xor_ic(&mut got, &n8, ic, &k);
+            let mut want = data.clone();
+            let mut ctx = Ctx::new(&k);
+            ctx.ivsetup(n8, ic);
+            ctx.xor_portable(&mut want);
+            assert_eq!(got, want, "original, {len} bytes, counter {ic:#x}");
+
+            let n12: [u8; 12] = rng.bytes();
+            let ic32 = ic as u32;
+            let mut got = data.clone();
+            ietf_xor_ic(&mut got, &n12, ic32, &k);
+            let mut want = data.clone();
+            let mut ctx = Ctx::new(&k);
+            ctx.ietf_ivsetup(&n12, ic32);
+            ctx.xor_portable(&mut want);
+            assert_eq!(got, want, "IETF, {len} bytes, counter {ic32:#x}");
+
+            let n24: [u8; 24] = rng.bytes();
+            let mut got = data.clone();
+            xchacha20_xor_ic(&mut got, &n24, ic, &k);
+            let (k2, n2) = xchacha_subkey(&n24, &k);
+            let mut want = data.clone();
+            let mut ctx = Ctx::new(&k2);
+            ctx.ivsetup(n2, ic);
+            ctx.xor_portable(&mut want);
+            assert_eq!(got, want, "X, {len} bytes, counter {ic:#x}");
+        }
+    }
+
+    /// The fixed workloads behind the instruction counts in TODO.md section
+    /// F row 9: run one with `perf stat -e instructions:u <release test
+    /// binary> --ignored --exact sodium::chacha20::tests::workload_secretbox_16mib`.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_secretbox_16mib() {
+        let m = vec![0x5a_u8; 16 << 20];
+        let c = crate::sodium::boxes::secretbox_easy(&m, &[7; 24], &[9; 32]);
+        assert_eq!(c.len(), m.len() + 16);
+        std::hint::black_box(&c);
+    }
+
+    /// `xsalsa20_xor_ic` alone over 16 MiB, the stream half of
+    /// `workload_secretbox_16mib`.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_xsalsa20_16mib() {
+        let mut m = vec![0x5a_u8; 16 << 20];
+        crate::sodium::salsa20::xsalsa20_xor_ic(&mut m, &[7; 24], 0, &[9; 32]);
+        std::hint::black_box(&m);
+    }
+
+    /// `xchacha20_xor_ic` alone over 16 MiB, the stream half of
+    /// `workload_xchacha20poly1305_16mib`.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_xchacha20_16mib() {
+        let mut m = vec![0x5a_u8; 16 << 20];
+        xchacha20_xor_ic(&mut m, &[7; 24], 0, &[9; 32]);
+        std::hint::black_box(&m);
+    }
+
+    /// Poly1305 alone over 16 MiB, the MAC half of both AEAD workloads.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_poly1305_16mib() {
+        let m = vec![0x5a_u8; 16 << 20];
+        std::hint::black_box(crate::sodium::poly1305::onetimeauth(&m, &[9; 32]));
+    }
+
+    /// XChaCha20-Poly1305 (IETF) over 16 MiB; see `workload_secretbox_16mib`.
+    #[test]
+    #[ignore = "fixed workload for perf stat"]
+    fn workload_xchacha20poly1305_16mib() {
+        let m = vec![0x5a_u8; 16 << 20];
+        let c = crate::sodium::aead::xchacha20poly1305_ietf_encrypt(&m, b"ad", &[7; 24], &[9; 32]);
+        assert_eq!(c.len(), m.len() + 16);
+        std::hint::black_box(&c);
     }
 
     #[test]
