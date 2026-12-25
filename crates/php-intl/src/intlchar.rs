@@ -249,24 +249,26 @@ pub fn enum_char_names(
 
 /// `IntlChar::getPropertyName($property, $type)` (`Err` → `false`).
 pub fn get_property_name(prop: i64, choice: i64) -> Result<String> {
-    uchar::property_name(i32_of(prop), i32_of(choice))
+    uprops::property_name(i32_of(prop), i32_of(choice))
+        .map(str::to_owned)
         .ok_or_else(|| ill("Failed to get property name"))
 }
 
 /// `IntlChar::getPropertyEnum($alias)`.
 pub fn get_property_enum(alias: &[u8]) -> i64 {
-    i64::from(uchar::property_enum(alias))
+    i64::from(uprops::property_enum(alias))
 }
 
 /// `IntlChar::getPropertyValueName($property, $value, $type)`.
 pub fn get_property_value_name(prop: i64, value: i64, choice: i64) -> Result<String> {
-    uchar::property_value_name(i32_of(prop), i32_of(value), i32_of(choice))
+    uprops::property_value_name(i32_of(prop), i32_of(value), i32_of(choice))
+        .map(str::to_owned)
         .ok_or_else(|| ill("Failed to get property name"))
 }
 
 /// `IntlChar::getPropertyValueEnum($property, $name)`.
 pub fn get_property_value_enum(prop: i64, name: &[u8]) -> i64 {
-    i64::from(uchar::property_value_enum(i32_of(prop), name))
+    i64::from(uprops::property_value_enum(i32_of(prop), name))
 }
 
 #[cfg(test)]

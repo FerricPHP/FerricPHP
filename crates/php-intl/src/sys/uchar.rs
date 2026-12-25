@@ -197,11 +197,15 @@ pub fn property_name(prop: i32, choice: i32) -> Option<String> {
     unsafe { ffi::cstr_to_string(ffi::u_getPropertyName(prop, choice)) }
 }
 
-/// `u_getPropertyEnum()`.
+/// The bytes before the first NUL, as C reads a `char *`.
+fn c_string(s: &[u8]) -> std::ffi::CString {
+    let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    std::ffi::CString::new(&s[..end]).unwrap_or_default()
+}
+
+/// `u_getPropertyEnum()` (the alias is read up to its first NUL).
 pub fn property_enum(alias: &[u8]) -> i32 {
-    let Ok(a) = std::ffi::CString::new(alias.to_vec()) else {
-        return -1;
-    };
+    let a = c_string(alias);
     // SAFETY: a is NUL-terminated.
     unsafe { ffi::u_getPropertyEnum(a.as_ptr()) }
 }
@@ -212,11 +216,9 @@ pub fn property_value_name(prop: i32, value: i32, choice: i32) -> Option<String>
     unsafe { ffi::cstr_to_string(ffi::u_getPropertyValueName(prop, value, choice)) }
 }
 
-/// `u_getPropertyValueEnum()`.
+/// `u_getPropertyValueEnum()` (the name is read up to its first NUL).
 pub fn property_value_enum(prop: i32, name: &[u8]) -> i32 {
-    let Ok(a) = std::ffi::CString::new(name.to_vec()) else {
-        return -1;
-    };
+    let a = c_string(name);
     // SAFETY: a is NUL-terminated.
     unsafe { ffi::u_getPropertyValueEnum(prop, a.as_ptr()) }
 }

@@ -6,19 +6,21 @@
 //! `u_getIntPropertyValue` (so `u_charType`, `u_charDirection`,
 //! `uscript_getScript` and the rest), the `u_is*` predicates,
 //! `u_charDigitValue`, the simple case, mirror and bracket mappings,
-//! `u_getNumericValue` and `u_charAge` return, and the classes of ICU's
-//! grapheme cluster rules.
+//! `u_getNumericValue`, `u_charAge` and the property and value name
+//! functions return, and the classes of ICU's grapheme cluster rules.
 
 // Generated: rustfmt would put each entry on a line of its own.
 #[rustfmt::skip]
 #[allow(clippy::unreadable_literal)]
 mod data;
 #[rustfmt::skip]
-#[allow(clippy::unreadable_literal)]
+#[allow(clippy::unreadable_literal, clippy::type_complexity)]
 mod props;
 mod digit;
+mod pnames;
 
 pub use digit::{digit, for_digit};
+pub use pnames::{property_enum, property_name, property_value_enum, property_value_name};
 
 /// `UProperty` values.
 pub mod prop {

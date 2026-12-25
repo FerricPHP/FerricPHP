@@ -5,7 +5,9 @@
  * (u_getIntPropertyValue) with its minimum and maximum, the u_is*
  * predicates, u_charDigitValue, the simple mappings (u_tolower, u_toupper,
  * u_totitle, u_charMirror, u_getBidiPairedBracket, u_foldCase),
- * u_getNumericValue and u_charAge, as tables in a Rust source file.
+ * u_getNumericValue, u_charAge, and the property and value names
+ * (u_getPropertyName, u_getPropertyValueName), as tables in a Rust source
+ * file.
  * Build: cc gen_uchar.c $(pkg-config --cflags --libs icu-uc)
  * Run: ./a.out > ../src/uprops/props.rs */
 #include <stdio.h>
@@ -96,6 +98,62 @@ static void shortest(double d, char *buf, size_t n) {
         if (strtod(buf, NULL) == d) break;
     }
     if (!strpbrk(buf, ".e")) strncat(buf, ".0", n - strlen(buf) - 1);
+}
+
+/* The property numbers that exist. */
+static const int RANGES[][2] = {
+    {0, UCHAR_BINARY_LIMIT}, {UCHAR_INT_START, UCHAR_INT_LIMIT},
+    {UCHAR_MASK_START, UCHAR_MASK_LIMIT}, {UCHAR_DOUBLE_START, UCHAR_DOUBLE_LIMIT},
+    {UCHAR_STRING_START, UCHAR_STRING_LIMIT},
+    {UCHAR_OTHER_PROPERTY_START, UCHAR_OTHER_PROPERTY_LIMIT},
+};
+#define NRANGES (int)(sizeof RANGES / sizeof RANGES[0])
+#define MAXCHOICE 16
+
+/* A name list as a Rust slice, "" where a choice has no name; returns
+ * whether there is any name. */
+static int names(const char *(*get)(int, int, int), int a, int b, int print) {
+    int last = -1;
+    for (int k = 0; k < MAXCHOICE; k++)
+        if (get(a, b, k)) last = k;
+    if (print && last >= 0) {
+        printf("&[");
+        for (int k = 0; k <= last; k++) {
+            const char *n = get(a, b, k);
+            printf("%s\"%s\"", k ? ", " : "", n ? n : "");
+        }
+        printf("]");
+    }
+    return last >= 0;
+}
+
+static const char *prop_name(int p, int unused, int k) {
+    (void)unused;
+    return u_getPropertyName((UProperty)p, (UPropertyNameChoice)k);
+}
+static const char *value_name(int p, int v, int k) {
+    return u_getPropertyValueName((UProperty)p, v, (UPropertyNameChoice)k);
+}
+
+/* The values worth asking for names: the general category masks for
+ * UCHAR_GENERAL_CATEGORY_MASK, else -5 to 1005, past every maximum. */
+static int candidates(int p, int *out) {
+    int n = 0;
+    if (p == UCHAR_GENERAL_CATEGORY_MASK) {
+        static const int GROUPS[] = {U_GC_L_MASK, U_GC_LC_MASK, U_GC_M_MASK, U_GC_N_MASK,
+                                     U_GC_Z_MASK, U_GC_C_MASK, U_GC_P_MASK, U_GC_S_MASK};
+        out[n++] = 0;
+        for (int i = 0; i < 31; i++) out[n++] = 1 << i;
+        for (int i = 0; i < 8; i++) out[n++] = GROUPS[i];
+        /* sorted, as the Rust side binary-searches nothing but reads in order */
+        for (int i = 1; i < n; i++)
+            for (int j = i; j > 0 && out[j - 1] > out[j]; j--) {
+                int t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
+            }
+    } else {
+        for (int v = -5; v <= 1005; v++) out[n++] = v;
+    }
+    return n;
 }
 
 int main(void) {
@@ -192,6 +250,40 @@ int main(void) {
         }
         printf("\n];\n\n");
     }
+
+    printf("/// `u_getPropertyName(which, choice)`: each property's names by\n"
+           "/// choice, `\"\"` where it has none.\n");
+    printf("pub(super) static PROPERTY_NAMES: &[(i32, &[&str])] = &[\n");
+    for (int r = 0; r < NRANGES; r++)
+        for (int p = RANGES[r][0]; p < RANGES[r][1]; p++)
+            if (names(prop_name, p, 0, 0)) {
+                printf("    (0x%X, ", p);
+                names(prop_name, p, 0, 1);
+                printf("),\n");
+            }
+    printf("];\n\n");
+
+    printf("/// `u_getPropertyValueName(which, value, choice)`: each property's\n"
+           "/// named values and their names by choice, `\"\"` where there is none.\n");
+    printf("pub(super) static VALUE_NAMES: &[(i32, &[(i32, &[&str])])] = &[\n");
+    {
+        static int vals[2048];
+        for (int r = 0; r < NRANGES; r++)
+            for (int p = RANGES[r][0]; p < RANGES[r][1]; p++) {
+                int n = candidates(p, vals), any = 0;
+                for (int i = 0; i < n; i++) any |= names(value_name, p, vals[i], 0);
+                if (!any) continue;
+                printf("    (0x%X, &[", p);
+                for (int i = 0, col = 0; i < n; i++)
+                    if (names(value_name, p, vals[i], 0)) {
+                        printf("%s(%d, ", col++ % 3 ? " " : "\n        ", vals[i]);
+                        names(value_name, p, vals[i], 1);
+                        printf("),");
+                    }
+                printf("\n    ]),\n");
+            }
+    }
+    printf("];\n\n");
 
     printf("/// `u_getUnicodeVersion()`.\n");
     printf("pub(super) const UNICODE_VERSION: [u8; 4] = [%d, %d, %d, %d];\n", uv[0], uv[1], uv[2], uv[3]);
