@@ -245,44 +245,68 @@ pub unsafe fn set_valid_errors(
 /// - `ctxt` may be NULL.
 /// - `msg` must be a valid null-terminated C string.
 unsafe fn vctxt_error(ctxt: *mut _xmlValidCtxt, msg: *const c_char) {
-    if ctxt.is_null() {
-        return;
-    }
+    unsafe { vctxt_raise(ctxt, ptr::null_mut(), 0, msg) }
+}
+
+/// Upstream `xmlErrValidNode` (valid.c, libxml2 2.9.14): the error goes to
+/// `__xmlRaiseError` with the context's `error` callback and `userData` as
+/// the generic channel, and with the parser context as its context when
+/// the validation context is the one embedded in a parser context
+/// (`XML_VCTXT_USE_PCTXT`), else with none, so a handler never reads the
+/// validation context as a parser context. The message gets its trailing
+/// newline, as upstream's format strings have one.
+///
+/// # SAFETY
+///
+/// - `ctxt` may be NULL; `node` must be NULL or a valid node; `msg` a valid
+///   NUL-terminated string.
+unsafe fn vctxt_raise(
+    ctxt: *mut _xmlValidCtxt,
+    node: *mut _xmlNode,
+    code: c_int,
+    msg: *const c_char,
+) {
     unsafe {
-        let c = &mut *ctxt;
-        c.valid = 0;
-        if let Some(err) = c.error {
-            err(c.userData, msg);
+        let mut channel: Option<xmlGenericErrorFunc> = None;
+        let mut data: *mut c_void = ptr::null_mut();
+        let mut pctxt: *mut c_void = ptr::null_mut();
+        if !ctxt.is_null() {
+            let c = &mut *ctxt;
+            c.valid = 0;
+            channel = c
+                .error
+                .map(|f| core::mem::transmute::<_, xmlGenericErrorFunc>(f));
+            data = c.userData;
+            if !data.is_null()
+                && (data as usize).wrapping_add(core::mem::offset_of!(_xmlParserCtxt, vctxt))
+                    == ctxt as usize
+            {
+                pctxt = data;
+            }
         }
-        // UPSTREAM-PARITY (valid.c xmlErrValid -> __xmlRaiseError): raise the
-        // error through the global STRUCTURED handler as well, so consumers
-        // like nokogiri that install a structured error func (xmlSetStructured
-        // ErrorFunc in DTD#validate) collect it into their error list. Only
-        // when a structured handler is registered — the generic fallback would
-        // double-report what the validation context's own `error` callback
-        // (used by xmllint --valid) already printed.
-        let has_structured =
-            crate::libxml2::xml::globals::with_structured_error(|h, _| h.is_some());
-        if has_structured {
-            crate::libxml2::xml::errors::raise_error(
-                ctxt as *mut c_void,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                crate::libxml2::abi::types::XML_FROM_VALID,
-                0,
-                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
-                ptr::null(),
-                0,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                0,
-                0,
-                msg,
-            );
+        let mut text = core::ffi::CStr::from_ptr(msg).to_bytes().to_vec();
+        if text.last() != Some(&b'\n') {
+            text.push(b'\n');
         }
+        crate::libxml2::xml::errors::raise_ctxt_error(
+            None,
+            ptr::null_mut(),
+            channel,
+            data,
+            pctxt,
+            node,
+            crate::libxml2::abi::types::XML_FROM_VALID,
+            code,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            &text,
+        );
     }
 }
 
@@ -3219,8 +3243,8 @@ pub unsafe fn get_dtd_attr_desc(
 /// xmlErrValidNode's formatting. The candidate's valid context carries a
 /// generic error callback only (no structured error slot), so the error
 /// code is not stored — the message text matches upstream byte-for-byte.
-unsafe fn vctxt_error_node(ctxt: *mut _xmlValidCtxt, _node: *mut _xmlNode, msg: *const c_char) {
-    vctxt_error(ctxt, msg);
+unsafe fn vctxt_error_node(ctxt: *mut _xmlValidCtxt, node: *mut _xmlNode, msg: *const c_char) {
+    unsafe { vctxt_raise(ctxt, node, 0, msg) }
 }
 
 /// Upstream `xmlErrValidNode(ctxt, node, error, msg, ...)`: a validation error
@@ -3240,47 +3264,7 @@ unsafe fn vctxt_error_node_code(
     code: c_int,
     msg: *const c_char,
 ) {
-    if ctxt.is_null() {
-        return;
-    }
-    unsafe {
-        let c = &mut *ctxt;
-        c.valid = 0;
-        if let Some(err) = c.error {
-            err(c.userData, msg);
-        }
-        let has_structured =
-            crate::libxml2::xml::globals::with_structured_error(|h, _| h.is_some());
-        if has_structured {
-            let mut line: c_int = 0;
-            let mut file: *const c_char = ptr::null();
-            if !node.is_null() {
-                line = (*node).line as c_int;
-                let doc = (*node).doc;
-                if !doc.is_null() && !(*doc).URL.is_null() {
-                    file = (*doc).URL as *const c_char;
-                }
-            }
-            crate::libxml2::xml::errors::raise_error(
-                ctxt as *mut c_void,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                crate::libxml2::abi::types::XML_FROM_VALID,
-                code,
-                crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
-                file,
-                line,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                0,
-                0,
-                msg,
-            );
-        }
-    }
+    unsafe { vctxt_raise(ctxt, node, code, msg) }
 }
 
 /// Upstream `xmlValidateElementDecl(ctxt, doc, elem)`: verifies the

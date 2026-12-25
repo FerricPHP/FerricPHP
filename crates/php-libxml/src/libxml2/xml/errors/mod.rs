@@ -585,13 +585,17 @@ pub unsafe fn call_generic_handler(
     f(ctx, c"%s".as_ptr(), msg);
 }
 
-/// One diagnostic of a context that is not a parser context (schema and
-/// RelaxNG parsing and validation), raised as libxml2 2.9.14's
-/// `__xmlRaiseError` (error.c) raises it: the position comes from `node`
-/// when no `file` is given, the record becomes the thread's last error, and
-/// it goes to the context's structured handler, else the global structured
-/// handler, else the context's generic channel, else the global generic
-/// handler. `msg` is the formatted message, with its trailing newline.
+/// One diagnostic raised as libxml2 2.9.14's `__xmlRaiseError` (error.c)
+/// raises it. For the parser, HTML, DTD, namespace, I/O and validity
+/// domains `ctx` is the parser context (or NULL): its SAX `serror` handler
+/// is used, the position comes from its current input, and the record is
+/// also stored as its `lastError`. Otherwise the position comes from
+/// `node` when no `file` is given. The record becomes the thread's last
+/// error and goes to the structured handler (the context's, else the
+/// global one), else to the generic channel (`channel`, else the parser's
+/// SAX `error`/`warning` handler, else the global generic handler), which
+/// is called as `channel(data, "%s", msg)`. `msg` is the formatted message,
+/// with its trailing newline.
 ///
 /// # Safety
 ///
@@ -624,12 +628,33 @@ pub unsafe fn raise_ctxt_error(
         return;
     }
     let (mut schannel, mut sdata) = (schannel, sdata);
-    if schannel.is_none() {
-        let (h, c) = globals::with_structured_error(|h, c| (h, c));
-        if h.is_some() {
-            schannel = h;
-            sdata = c;
+    let pctxt: *mut crate::libxml2::abi::structs::_xmlParserCtxt = if matches!(
+        domain,
+        XML_FROM_PARSER
+            | XML_FROM_HTML
+            | XML_FROM_DTD
+            | XML_FROM_NAMESPACE
+            | XML_FROM_IO
+            | XML_FROM_VALID
+    ) {
+        ctx.cast()
+    } else {
+        ptr::null_mut()
+    };
+    if schannel.is_none() && !pctxt.is_null() {
+        let sax = (*pctxt).sax;
+        if !sax.is_null()
+            && (*sax).initialized == XML_SAX2_MAGIC as c_uint
+            && (*sax).serror.is_some()
+        {
+            schannel = (*sax).serror;
+            sdata = (*pctxt).userData;
         }
+    }
+    let global_structured = globals::with_structured_error(|h, c| (h, c));
+    if schannel.is_none() && global_structured.0.is_some() {
+        schannel = global_structured.0;
+        sdata = global_structured.1;
     }
     let dup = |s: *const c_char| {
         if s.is_null() {
@@ -642,9 +667,22 @@ pub unsafe fn raise_ctxt_error(
     cmsg.extend_from_slice(msg);
     cmsg.push(0);
     let mut line = line;
+    let mut col = col;
     let mut node_out = node;
     let mut file_out = dup(file);
-    if file.is_null() && !node.is_null() {
+    if !pctxt.is_null() {
+        if file.is_null() {
+            let mut input = (*pctxt).input;
+            if !input.is_null() && (*input).filename.is_null() && (*pctxt).inputNr > 1 {
+                input = *(*pctxt).inputTab.add(((*pctxt).inputNr - 2) as usize);
+            }
+            if !input.is_null() {
+                file_out = dup((*input).filename);
+                line = (*input).line;
+                col = (*input).col;
+            }
+        }
+    } else if file.is_null() && !node.is_null() {
         let mut baseptr: *mut crate::libxml2::abi::structs::_xmlNode = ptr::null_mut();
         let mut n = node;
         if !(*n).doc.is_null() && !(*(*n).doc).URL.is_null() {
@@ -719,16 +757,36 @@ pub unsafe fn raise_ctxt_error(
         node: node_out.cast(),
     };
     globals::set_last_error(err);
+    let last = globals::get_last_error();
+    if !pctxt.is_null() && !last.is_null() {
+        globals::free_error_strings(&(*pctxt).lastError);
+        ptr::write(&mut (*pctxt).lastError, core::mem::zeroed());
+        copy_error(last, &mut (*pctxt).lastError);
+    }
     if let Some(h) = schannel {
-        let e = globals::get_last_error();
-        if !e.is_null() {
-            h(sdata, e as *const _xmlError);
+        if !last.is_null() {
+            h(sdata, last as *const _xmlError);
         }
         return;
     }
     let (channel, data) = match channel {
         Some(c) => (Some(c), data),
-        None => globals::with_generic_error(|h, c| (h, c)),
+        None if !pctxt.is_null() && global_structured.0.is_none() && !(*pctxt).sax.is_null() => {
+            let sax = &*(*pctxt).sax;
+            let h = if level == XML_ERR_WARNING as c_int {
+                sax.warning
+            } else {
+                sax.error
+            };
+            (
+                h.map(|f| core::mem::transmute::<_, xmlGenericErrorFunc>(f)),
+                (*pctxt).userData,
+            )
+        }
+        None => {
+            let (h, c) = globals::with_generic_error(|h, c| (h, c));
+            (h, if pctxt.is_null() { c } else { pctxt.cast() })
+        }
     };
     match channel {
         Some(c) => call_generic_handler(c, data, cmsg.as_ptr().cast()),
