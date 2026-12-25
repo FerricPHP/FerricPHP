@@ -4384,8 +4384,34 @@ unsafe fn html_buf_apply_pseudo_encoding(
     buf: *mut _xmlBuffer,
     encoding: *const c_char,
 ) -> *mut _xmlBuffer {
-    if buf.is_null() || !unsafe { html_pseudo_encoding_in_force(encoding) } {
+    if buf.is_null() {
         return buf;
+    }
+    if !unsafe { html_pseudo_encoding_in_force(encoding) } {
+        // A named encoding other than UTF-8 converts the dump through its
+        // handler (libxml2 2.9.14 xmlFindCharEncodingHandler; characters it
+        // cannot write become character references). Without a handler the
+        // dump stays UTF-8.
+        let name = unsafe { std::ffi::CStr::from_ptr(encoding) }.to_bytes();
+        if crate::libxml2::xml::encoding::encoding_from_name(name)
+            == xmlCharEncoding::XML_CHAR_ENCODING_UTF8
+        {
+            return buf;
+        }
+        let handler = crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(encoding);
+        if handler.is_null() {
+            return buf;
+        }
+        let out = io::buf_create(0);
+        if out.is_null() {
+            return buf;
+        }
+        if crate::libxml2::xml::encoding::char_enc_out(handler, out, buf) < 0 {
+            io::buf_free(out);
+            return buf;
+        }
+        io::buf_free(buf);
+        return out;
     }
     let len = io::buf_length(buf);
     if len <= 0 {
@@ -4621,13 +4647,13 @@ pub unsafe extern "C" fn htmlDocDumpMemoryFormat(
             return;
         }
         // UPSTREAM-PARITY (HTMLtree.c htmlDocDumpMemoryFormat): the output
-        // buffer is created with the encoding resolved from the document — a
-        // NULL doc->encoding falls back to the pseudo "HTML" handler whose
-        // converter (htmlUTF8ToHtml) re-emits every non-ASCII character as an
-        // HTML 4 named entity (&nbsp;, &eacute;) or a decimal reference. This is
-        // the step that re-prints `&nbsp;` in DOMDocument::saveHTML() for docs
-        // loaded without a declared encoding (ext/dom dom005).
-        let buf = unsafe { html_buf_apply_pseudo_encoding(buf, (*cur).encoding as *const c_char) };
+        // encoding is htmlGetMetaEncoding's (the http-equiv Content-Type meta
+        // of the head), not doc->encoding. Without one the pseudo "HTML"
+        // handler (htmlUTF8ToHtml) re-emits every non-ASCII character as an
+        // HTML 4 named entity (&nbsp;, &eacute;) or a decimal reference: the
+        // `&nbsp;` of DOMDocument::saveHTML() (ext/dom dom005).
+        let meta = unsafe { crate::libxml2::abi::port_bridge::meta_encoding(cur) };
+        let buf = unsafe { html_buf_apply_pseudo_encoding(buf, meta as *const c_char) };
         if buf.is_null() {
             return;
         }
@@ -4949,56 +4975,49 @@ mod tests {
         }
     }
 
-    /// End-to-end: htmlDocDumpMemoryFormat on a meta-less html document (its
-    /// `encoding` is NULL) re-emits parsed non-ASCII text as HTML 4 named
-    /// references (`&nbsp;`, `&eacute;`); the same document with a declared
-    /// UTF-8 encoding keeps raw UTF-8. The source carries raw UTF-8 bytes for
-    /// the non-ASCII text (the parse-side resolution of `&eacute;`-style
-    /// references is a separate engine rule; this guard owns the save layer).
+    /// End-to-end, with the values of libxml2 2.9.14 (`DOMDocument::loadHTML`
+    /// then `saveHTML` under PHP 8.5): a meta-less document parses its UTF-8
+    /// bytes as ISO-8859-1 and htmlDocDumpMemoryFormat writes them as HTML 4
+    /// references through the "HTML" pseudo encoding. The output encoding is
+    /// htmlGetMetaEncoding's, so setting doc->encoding changes nothing; an
+    /// http-equiv meta naming UTF-8 keeps the UTF-8 bytes raw.
     #[test]
     fn test_html_doc_dump_memory_pseudo_encoding() {
-        unsafe {
-            let html = b"<html><body><p>a&nbsp;b&#160;c\xc3\xa9d</p></body></html>\0";
-            // NOTE: the \xc3\xa9 bytes above are the UTF-8 form of `é`.
-            let doc = html::parse_memory(html.as_ptr() as *const c_char, (html.len() - 1) as c_int);
-            assert!(!doc.is_null());
-            assert!(
-                (*doc).encoding.is_null(),
-                "a meta-less html parse must leave doc->encoding NULL"
-            );
-
+        unsafe fn dump(doc: *mut _xmlDoc) -> Vec<u8> {
             let mut mem: *mut xmlChar = ptr::null_mut();
             let mut size: c_int = 0;
-            htmlDocDumpMemoryFormat(doc, &mut mem, &mut size, 0);
-            assert!(!mem.is_null());
-            assert!(size > 0);
-            let s = String::from_utf8_lossy(core::slice::from_raw_parts(
-                mem as *const u8,
-                size as usize,
-            ))
-            .to_string();
-            assert!(s.contains("a&nbsp;b&nbsp;c&eacute;d"), "got: {s}");
-            assert!(
-                !s.contains('\u{a0}'),
-                "no raw U+00A0 may survive the pseudo-HTML dump: got: {s}"
-            );
-            xmlFreeImpl(mem as *mut c_void);
-
-            // Declared UTF-8 encoding: no converter upstream, raw bytes out.
+            unsafe {
+                htmlDocDumpMemoryFormat(doc, &mut mem, &mut size, 0);
+                assert!(!mem.is_null());
+                let out = core::slice::from_raw_parts(mem as *const u8, size as usize).to_vec();
+                xmlFreeImpl(mem as *mut c_void);
+                out
+            }
+        }
+        const DT: &[u8] = b"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\" \"http://www.w3.org/TR/REC-html40/loose.dtd\">\n";
+        unsafe {
+            let html = b"<html><body><p>a&nbsp;b&#160;c\xc3\xa9d</p></body></html>";
+            let doc = html::parse_memory(html.as_ptr() as *const c_char, html.len() as c_int);
+            assert!(!doc.is_null());
+            assert!((*doc).encoding.is_null());
+            let want = [
+                DT,
+                b"<html><body><p>a&nbsp;b&nbsp;c&Atilde;&copy;d</p></body></html>\n",
+            ]
+            .concat();
+            assert_eq!(dump(doc), want);
             (*doc).encoding = xml_strdup(b"UTF-8\0" as *const u8 as *const xmlChar);
-            let mut mem2: *mut xmlChar = ptr::null_mut();
-            let mut size2: c_int = 0;
-            htmlDocDumpMemoryFormat(doc, &mut mem2, &mut size2, 0);
-            assert!(!mem2.is_null());
-            let s2 = String::from_utf8_lossy(core::slice::from_raw_parts(
-                mem2 as *const u8,
-                size2 as usize,
-            ))
-            .to_string();
-            assert!(s2.contains("a\u{a0}b\u{a0}c\u{e9}d"), "got: {s2}");
-            assert!(!s2.contains("&nbsp;"), "got: {s2}");
-            xmlFreeImpl(mem2 as *mut c_void);
+            assert_eq!(dump(doc), want);
+            tree::free_doc(doc);
 
+            let html = b"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body><p>a&nbsp;b&#160;c\xc3\xa9d</p></body></html>";
+            let doc = html::parse_memory(html.as_ptr() as *const c_char, html.len() as c_int);
+            assert!(!doc.is_null());
+            let want = [DT, html.as_slice(), b"\n"].concat();
+            let want = String::from_utf8(want)
+                .unwrap()
+                .replace("a&nbsp;b&#160;", "a\u{a0}b\u{a0}");
+            assert_eq!(String::from_utf8_lossy(&dump(doc)), want);
             tree::free_doc(doc);
         }
     }

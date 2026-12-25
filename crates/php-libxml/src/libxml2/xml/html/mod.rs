@@ -657,6 +657,20 @@ pub(crate) struct HtmlParserCtxt {
     /// everything up to the matching case-insensitive `</name` before closing
     /// it. Heap C string, lazily allocated; NULL when in normal data mode.
     data_tag: *mut c_char,
+    /// The whole-document driver may switch the input encoding (the caller
+    /// gave none): libxml2 2.9.14's htmlCurrentChar guess and htmlCheckMeta.
+    switchable: bool,
+    /// `ctxt->charset != XML_CHAR_ENCODING_UTF8`: the input encoding is not
+    /// known yet; the first non-ASCII byte settles it.
+    charset_pending: bool,
+    /// `ctxt->input->encoding`: the encoding a meta or the guess named; it
+    /// becomes `doc->encoding` (xmlSAX2EndDocument).
+    input_encoding: Option<Vec<u8>>,
+    /// An input decoder is installed (`ctxt->input->buf->encoder`).
+    decoder_installed: bool,
+    /// The input after a switch: the bytes read so far, then the rest
+    /// converted to UTF-8. `input` points into it.
+    switched_input: Vec<u8>,
 }
 
 impl HtmlParserCtxt {
@@ -687,6 +701,11 @@ impl HtmlParserCtxt {
             started: false,
             ended: false,
             data_tag: ptr::null_mut(),
+            switchable: false,
+            charset_pending: false,
+            input_encoding: None,
+            decoder_installed: false,
+            switched_input: Vec::new(),
         }
     }
 
@@ -1228,6 +1247,8 @@ fn html_parse_html_attribute(ctxt: &mut HtmlParserCtxt, stop: u8) -> Vec<u8> {
                     (Some(_), Some(v)) => push_utf8(&mut out, v),
                 }
             }
+        } else if c >= 0x80 && ctxt.charset_pending {
+            html_guess_encoding(ctxt);
         } else {
             out.push(c);
             ctxt.next();
@@ -1237,6 +1258,212 @@ fn html_parse_html_attribute(ctxt: &mut HtmlParserCtxt, stop: u8) -> Vec<u8> {
         out.truncate(e);
     }
     out
+}
+
+/// `HTML_PARSE_IGNORE_ENC`.
+const HTML_PARSE_IGNORE_ENC: c_int = 1 << 21;
+
+/// libxml2 2.9.14 `xmlDetectCharEncoding` on the first bytes, reduced to
+/// whether it names an encoding (`XML_CHAR_ENCODING_NONE` otherwise).
+fn detects_char_encoding(input: &[u8]) -> bool {
+    let four: &[&[u8]] = &[
+        b"\x00\x00\x00\x3C",
+        b"\x3C\x00\x00\x00",
+        b"\x00\x00\x3C\x00",
+        b"\x00\x3C\x00\x00",
+        b"\x4C\x6F\xA7\x94",
+        b"\x3C\x3F\x78\x6D",
+        b"\x3C\x00\x3F\x00",
+        b"\x00\x3C\x00\x3F",
+    ];
+    (input.len() >= 4 && four.iter().any(|p| input.starts_with(p)))
+        || (input.len() >= 3 && input.starts_with(b"\xEF\xBB\xBF"))
+        || (input.len() >= 2 && (input.starts_with(b"\xFE\xFF") || input.starts_with(b"\xFF\xFE")))
+}
+
+/// Case-insensitive `xmlStrcasestr`: the offset of `needle` in `hay`.
+fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// libxml2 2.9.14 `htmlFindEncoding`: the charset of an http-equiv meta
+/// found by a plain text search from the cursor (`HTTP-EQUIV`, then
+/// `CONTENT`, then `CHARSET=`).
+fn html_find_encoding(rest: &[u8]) -> Option<Vec<u8>> {
+    let rest = &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())];
+    let a = find_ci(rest, b"HTTP-EQUIV")?;
+    let b = a + find_ci(&rest[a..], b"CONTENT")?;
+    let c = b + find_ci(&rest[b..], b"CHARSET=")? + 8;
+    let len = rest[c..]
+        .iter()
+        .take_while(|&&ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b':' | b'/'))
+        .count();
+    (len > 0).then(|| rest[c..c + len].to_vec())
+}
+
+/// Whether libxml2 has a converter for `name` (`xmlFindCharEncodingHandler`).
+fn html_encoding_known(name: &[u8]) -> bool {
+    let Ok(c) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    !crate::libxml2::xml::encoding::xmlFindCharEncodingHandler(c.as_ptr()).is_null()
+}
+
+/// Install a decoder for `name` (`xmlSwitchToEncoding` on a memory input):
+/// the rest of the input, from the cursor, is converted to UTF-8 at once.
+fn html_switch_rest(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
+    ctxt.decoder_installed = true;
+    let pos = ctxt.input_pos.min(ctxt.input_len);
+    let raw: Vec<u8> = (pos..ctxt.input_len).map(|i| ctxt.byte_at(i)).collect();
+    let Ok(cname) = std::ffi::CString::new(name) else {
+        return;
+    };
+    let converted = convert_input_to_utf8(cname.as_ptr(), &raw)
+        .or_else(|| crate::libxml2::xml::encoding::decode_whole_buffer_declared(name, &raw).ok());
+    let Some(converted) = converted else {
+        html_err(
+            ctxt,
+            XML_ERR_INVALID_ENCODING,
+            b"htmlCheckEncoding: encoder error\n",
+        );
+        return;
+    };
+    let mut next: Vec<u8> = (0..pos).map(|i| ctxt.byte_at(i)).collect();
+    next.extend_from_slice(&converted);
+    ctxt.switched_input = next;
+    ctxt.input = ctxt.switched_input.as_mut_ptr();
+    ctxt.input_len = ctxt.switched_input.len();
+}
+
+/// libxml2 2.9.14 htmlCurrentChar at the first non-ASCII byte of an input
+/// whose encoding is unknown: an http-equiv charset found ahead
+/// (htmlFindEncoding) is used, ISO-8859-1 otherwise.
+fn html_guess_encoding(ctxt: &mut HtmlParserCtxt) {
+    ctxt.charset_pending = false;
+    let guess = if ctxt.input_encoding.is_some() || ctxt.decoder_installed {
+        None
+    } else {
+        let rest: Vec<u8> = (ctxt.input_pos..ctxt.input_len)
+            .map(|i| ctxt.byte_at(i))
+            .collect();
+        html_find_encoding(&rest)
+    };
+    match guess {
+        None => html_switch_rest(ctxt, b"ISO-8859-1"),
+        Some(g) => {
+            ctxt.input_encoding = Some(g.clone());
+            if !html_encoding_known(&g) {
+                let mut msg = b"Unsupported encoding ".to_vec();
+                msg.extend_from_slice(&g);
+                html_err(ctxt, XML_ERR_INVALID_ENCODING, &msg);
+            } else if crate::libxml2::xml::encoding::encoding_from_name(&g)
+                != xmlCharEncoding::XML_CHAR_ENCODING_UTF8
+            {
+                // Not for UTF-8: its encoder isn't needed.
+                html_switch_rest(ctxt, &g);
+            }
+        }
+    }
+}
+
+/// Settle the input encoding before the non-ASCII byte at the cursor is
+/// read, while it is still unknown.
+fn html_charset_hook(ctxt: &mut HtmlParserCtxt) {
+    if ctxt.charset_pending && ctxt.peek().is_some_and(|c| c >= 0x80) {
+        html_guess_encoding(ctxt);
+    }
+}
+
+/// libxml2 2.9.14 `htmlCheckEncodingDirect`: the encoding a meta names.
+fn html_check_encoding_direct(ctxt: &mut HtmlParserCtxt, encoding: &[u8]) {
+    if !ctxt.switchable || ctxt.options & HTML_PARSE_IGNORE_ENC != 0 {
+        return;
+    }
+    // Do not change encoding.
+    if ctxt.input_encoding.is_some() {
+        return;
+    }
+    let start = encoding
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    let encoding = &encoding[start..];
+    ctxt.input_encoding = Some(encoding.to_vec());
+    let enc = crate::libxml2::xml::encoding::encoding_from_name(encoding);
+    let known = !matches!(
+        enc,
+        xmlCharEncoding::XML_CHAR_ENCODING_ERROR | xmlCharEncoding::XML_CHAR_ENCODING_NONE
+    );
+    if known {
+        if matches!(
+            enc,
+            xmlCharEncoding::XML_CHAR_ENCODING_UTF16LE
+                | xmlCharEncoding::XML_CHAR_ENCODING_UTF16BE
+                | xmlCharEncoding::XML_CHAR_ENCODING_UCS4LE
+                | xmlCharEncoding::XML_CHAR_ENCODING_UCS4BE
+        ) && !ctxt.decoder_installed
+        {
+            html_err(
+                ctxt,
+                XML_ERR_INVALID_ENCODING,
+                b"htmlCheckEncoding: wrong encoding meta\n",
+            );
+        } else if enc != xmlCharEncoding::XML_CHAR_ENCODING_UTF8 && !ctxt.decoder_installed {
+            html_switch_rest(ctxt, encoding);
+        }
+        ctxt.charset_pending = false;
+    } else if html_encoding_known(encoding) {
+        if !ctxt.decoder_installed {
+            html_switch_rest(ctxt, encoding);
+        }
+        ctxt.charset_pending = false;
+    } else {
+        let mut msg = b"htmlCheckEncoding: unknown encoding ".to_vec();
+        msg.extend_from_slice(encoding);
+        msg.push(b'\n');
+        html_err(ctxt, XML_ERR_UNSUPPORTED_ENCODING, &msg);
+    }
+}
+
+/// libxml2 2.9.14 `htmlCheckMeta`, for a `meta` start tag: a `charset`
+/// attribute, or `http-equiv="Content-Type"` with a `content` charset.
+fn html_check_meta(ctxt: &mut HtmlParserCtxt, tag_name: &[u8], attrs: &[HtmlAttr]) {
+    if !tag_name.eq_ignore_ascii_case(b"meta") || attrs.is_empty() {
+        return;
+    }
+    let mut http = false;
+    let mut content: Option<&[u8]> = None;
+    for a in attrs.iter().filter(|a| a.has_value) {
+        if a.name.eq_ignore_ascii_case(b"http-equiv")
+            && a.value.eq_ignore_ascii_case(b"Content-Type")
+        {
+            http = true;
+        } else if a.name.eq_ignore_ascii_case(b"charset") {
+            html_check_encoding_direct(ctxt, &a.value);
+        } else if a.name.eq_ignore_ascii_case(b"content") {
+            content = Some(&a.value);
+        }
+    }
+    // htmlCheckEncoding.
+    if let (true, Some(value)) = (http, content) {
+        let Some(at) = find_ci(value, b"charset") else {
+            return;
+        };
+        let mut i = at + 7;
+        if value
+            .get(i)
+            .is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
+            match value.iter().position(|&b| b == b'=') {
+                Some(eq) => i = eq,
+                None => return,
+            }
+        }
+        if value.get(i) == Some(&b'=') {
+            html_check_encoding_direct(ctxt, &value[i + 1..]);
+        }
+    }
 }
 
 /// `XML_HTML_UNKNOWN_TAG`.
@@ -2822,6 +3049,15 @@ unsafe fn html_parse_buffer_into(
         ctxt.input_len = input_len;
         ctxt.input_pos = 0;
         ctxt.line = 1;
+        // libxml2 2.9.14: an HTML parser context starts with charset NONE.
+        // Without a caller encoding the first bytes may name one
+        // (htmlParseDocument's xmlDetectCharEncoding); otherwise the first
+        // non-ASCII byte or a meta settles it.
+        if ctxt.encoding.is_null() {
+            ctxt.switchable = true;
+            let head = unsafe { slice::from_raw_parts(input_ptr, input_len.min(4)) };
+            ctxt.charset_pending = !detects_char_encoding(head);
+        }
 
         // Main parse loop
         loop {
@@ -2882,6 +3118,7 @@ unsafe fn html_parse_buffer_into(
                             ctxt.next(); // consume '>'
                             break;
                         }
+                        html_charset_hook(ctxt);
                         match ctxt.next() {
                             Some(ch) => comment_content.push(ch),
                             None => break,
@@ -2988,6 +3225,7 @@ unsafe fn html_parse_buffer_into(
 
                 // Parse attributes
                 let attrs = parse_attributes(ctxt);
+                html_check_meta(ctxt, &tag_name, &attrs);
                 html_check_unknown_tag(ctxt, &tag_name);
 
                 // Check for self-closing (/>) or just >
@@ -3055,7 +3293,8 @@ unsafe fn html_parse_buffer_into(
                                 if ctxt.is_eof() {
                                     break;
                                 }
-                                let ch = ctxt.peek().unwrap();
+                                html_charset_hook(ctxt);
+                                let ch = ctxt.peek().unwrap_or(0);
                                 if ch.to_ascii_lowercase() == end_bytes[match_idx] {
                                     match_buf.push(ch);
                                     match_idx += 1;
@@ -3131,6 +3370,9 @@ unsafe fn html_parse_buffer_into(
                             // (content is C-string storage).
                             ctxt.next();
                         }
+                        Some(ch) if ch >= 0x80 && ctxt.charset_pending => {
+                            html_guess_encoding(ctxt);
+                        }
                         Some(ch) => {
                             text.push(ch);
                             ctxt.next();
@@ -3178,6 +3420,14 @@ unsafe fn html_parse_buffer_into(
         if !doc.is_null() {
             unsafe {
                 register_html_ids(doc, (*doc).children);
+            }
+        }
+
+        // libxml2 2.9.14 xmlSAX2EndDocument: the encoding a meta or the
+        // guess named becomes the document's.
+        if let Some(enc) = ctxt.input_encoding.take() {
+            if !doc.is_null() && unsafe { (*doc).encoding }.is_null() {
+                unsafe { (*doc).encoding = bytes_to_xmlstr(&enc) };
             }
         }
 
@@ -4136,6 +4386,7 @@ unsafe fn push_parse_element_internal(ctxt: &mut HtmlParserCtxt) {
         return;
     }
     let attrs = parse_attributes(ctxt);
+    html_check_meta(ctxt, &tag_name, &attrs);
     html_check_unknown_tag(ctxt, &tag_name);
     if ctxt.peek() == Some(b'/') {
         ctxt.next();
@@ -6063,6 +6314,74 @@ mod tests {
         let out = unsafe { xmlstr_to_bytes(io::buf_content(buf)) }.to_vec();
         io::buf_free(buf);
         out
+    }
+
+    /// libxml2 2.9.14's input encoding for an HTML document parsed without
+    /// one: ISO-8859-1 unless an http-equiv charset lies ahead of the first
+    /// non-ASCII byte (htmlFindEncoding) or a meta came before it
+    /// (htmlCheckMeta); the named encoding becomes doc->encoding. The values
+    /// are `/usr/bin/php8.5`'s (`DOMDocument::loadHTML`, libxml2 2.9.14).
+    #[test]
+    fn test_input_encoding_matches_2_9_14() {
+        let e = "caf\u{e9}";
+        let cases: &[(Vec<u8>, &[u8], Option<&[u8]>)] = &[
+            (format!("<p>{e}</p>").into_bytes(), b"caf\xc3\x83\xc2\xa9", None),
+            (
+                format!("<html><head><meta charset=\"utf-8\"></head><body><p>{e}</p></body></html>")
+                    .into_bytes(),
+                b"caf\xc3\xa9",
+                Some(b"utf-8"),
+            ),
+            (
+                format!(
+                    "<p>{e}</p><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">"
+                )
+                .into_bytes(),
+                b"caf\xc3\xa9",
+                Some(b"utf-8"),
+            ),
+            (
+                format!("<p>{e}</p><meta charset=\"utf-8\">").into_bytes(),
+                b"caf\xc3\x83\xc2\xa9",
+                Some(b"utf-8"),
+            ),
+            (
+                b"<html><head><meta charset=\"iso-8859-1\"></head><body><p>caf\xe9</p></body></html>"
+                    .to_vec(),
+                b"caf\xc3\xa9",
+                Some(b"iso-8859-1"),
+            ),
+            (
+                format!("<html><head><meta charset=\"x-bogus\"></head><body><p>{e}</p></body></html>")
+                    .into_bytes(),
+                b"caf\xc3\x83\xc2\xa9",
+                Some(b"x-bogus"),
+            ),
+            (format!("\u{feff}<p>{e}</p>").into_bytes(), b"caf\xc3\xa9", None),
+        ];
+        for (src, text, enc) in cases {
+            unsafe {
+                let doc = parse_memory(src.as_ptr() as *const c_char, src.len() as c_int);
+                assert!(!doc.is_null());
+                let p = find_element(doc as *mut _xmlNode, b"p");
+                assert!(!p.is_null());
+                let content = tree::node_get_content(p);
+                assert_eq!(
+                    xmlstr_to_bytes(content),
+                    *text,
+                    "{}",
+                    String::from_utf8_lossy(src)
+                );
+                xmlFreeImpl(content as *mut c_void);
+                let got = if (*doc).encoding.is_null() {
+                    None
+                } else {
+                    Some(xmlstr_to_bytes((*doc).encoding))
+                };
+                assert_eq!(got, *enc, "{}", String::from_utf8_lossy(src));
+                tree::free_doc(doc);
+            }
+        }
     }
 
     /// libxml2 2.9.14 htmlParseReference / htmlParseHTMLAttribute, the values
