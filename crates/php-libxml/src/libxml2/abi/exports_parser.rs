@@ -3719,11 +3719,18 @@ unsafe extern "C" fn default_external_entity_loader(
     }
 }
 
-/// UPSTREAM-PARITY (parserInternals.c xmlCtxtErrIO): raise an I/O warning
-/// (XML_FROM_IO, XML_IO_ENOENT, XML_ERR_WARNING) through the parser's
-/// channel — "I/O warning : <message>".
+/// UPSTREAM-PARITY (parserInternals.c __xmlLoaderErr, libxml2 2.9.14): raise
+/// a failed load (XML_FROM_IO, XML_IO_LOAD_ERROR) through the parser's
+/// channel, at warning level ("I/O warning : <message>"), or at error level
+/// when the context validates.
 pub(crate) unsafe fn emit_io_warning(ctxt: *mut _xmlParserCtxt, message: String) {
+    const XML_IO_LOAD_ERROR: c_int = 1549;
     let msg_c = std::ffi::CString::new(message).unwrap_or_default();
+    let level = if !ctxt.is_null() && unsafe { (*ctxt).validate } != 0 {
+        crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int
+    } else {
+        crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_WARNING as c_int
+    };
     let delivery = if ctxt.is_null() {
         crate::libxml2::xml::errors::GenericDelivery::Stream
     } else {
@@ -3733,8 +3740,8 @@ pub(crate) unsafe fn emit_io_warning(ctxt: *mut _xmlParserCtxt, message: String)
         crate::libxml2::xml::errors::raise_error_streamed(
             ctxt as *mut c_void,
             crate::libxml2::abi::types::XML_FROM_IO,
-            crate::libxml2::abi::types::XML_IO_ENOENT,
-            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_WARNING as c_int,
+            XML_IO_LOAD_ERROR,
+            level,
             ptr::null(),
             0,
             0,
@@ -4021,24 +4028,9 @@ pub(crate) unsafe fn input_bytes_owned(input: *mut _xmlParserInput) -> Option<Ve
 ///
 /// - `uri` must be NULL or a valid NUL-terminated C string live for the call.
 pub(crate) fn io_load_failure_message(uri: *const c_char) -> String {
-    // Prefer the errno captured at the failed open (deterministic even if an
-    // optional accelerator clobbered the live errno); fall back to the live one.
-    let captured = crate::libxml2::xml::io::last_load_errno();
-    let errno = if captured != 0 {
-        captured
-    } else {
-        // SAFETY: reads errno only.
-        unsafe { *libc::__errno_location() }
-    };
-    let errstr = if errno == 0 {
-        // xmlErrString(XML_IO_ENOENT) table text (error.c 2.15).
-        "No such file or directory".to_string()
-    } else {
-        // SAFETY: strerror(errno) returns a static message for the value.
-        unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) }
-            .to_string_lossy()
-            .into_owned()
-    };
+    // UPSTREAM-PARITY (parserInternals.c xmlNewInputFromFile, libxml2
+    // 2.9.14): __xmlLoaderErr(ctxt, "failed to load external entity
+    // \"%s\"\n", filename). (2.13+ says `failed to load "%s": <strerror>`.)
     let url_str = if uri.is_null() {
         String::new()
     } else {
@@ -4047,7 +4039,7 @@ pub(crate) fn io_load_failure_message(uri: *const c_char) -> String {
             .to_string_lossy()
             .into_owned()
     };
-    format!("failed to load \"{url_str}\": {errstr}\n")
+    format!("failed to load external entity \"{url_str}\"\n")
 }
 
 /// Set the application-wide external entity loader.
