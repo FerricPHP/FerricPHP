@@ -419,15 +419,19 @@ pub struct WrapperInfo {
 }
 
 /// Called with the stream id when a stream is closed, before its handle is
-/// released (`php_io_poll_stream_notify_close()`).
-pub type CloseHook = std::rc::Rc<dyn Fn(u64)>;
+/// released (`php_io_poll_stream_notify_close()`), while some stream has
+/// poll watchers ([`set_closes_watched`]).
+pub type CloseHook = fn(u64);
 
 /// Takes the next resource number for a new stream.
 pub type ResourceNumberHook = fn() -> i64;
 
 thread_local! {
     static NEXT_STREAM_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
-    static CLOSE_HOOK: std::cell::RefCell<Option<CloseHook>> = const { std::cell::RefCell::new(None) };
+    static CLOSE_HOOK: std::cell::Cell<Option<CloseHook>> = const { std::cell::Cell::new(None) };
+    /// Whether some stream has poll watchers: `_php_stream_free()` calls
+    /// the close hook only for a stream with `poll_watchers`.
+    static CLOSES_WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RESOURCE_NUMBER_HOOK: std::cell::Cell<Option<ResourceNumberHook>> = const { std::cell::Cell::new(None) };
     /// The buffer [`Stream::copy_to_mem`] reads a bounded length into
     /// (taken while in use: a nested read makes its own).
@@ -444,7 +448,25 @@ pub fn set_resource_number_hook(hook: Option<ResourceNumberHook>) {
 
 /// Installs the stream close hook.
 pub fn set_close_hook(hook: Option<CloseHook>) {
-    CLOSE_HOOK.with(|h| *h.borrow_mut() = hook);
+    CLOSE_HOOK.with(|h| h.set(hook));
+}
+
+/// Records whether some stream has poll watchers (`stream->poll_watchers`
+/// of any stream): only then do closes call the close hook.
+pub fn set_closes_watched(on: bool) {
+    CLOSES_WATCHED.with(|w| w.set(on));
+}
+
+/// The close hook, while some stream has poll watchers. Both slots are
+/// `Cell`s without destructors: they stay readable while thread-locals
+/// that own streams are destroyed.
+#[inline]
+fn watched_close_hook() -> Option<CloseHook> {
+    if CLOSES_WATCHED.with(std::cell::Cell::get) {
+        CLOSE_HOOK.with(std::cell::Cell::get)
+    } else {
+        None
+    }
 }
 
 fn fresh_id() -> u64 {
@@ -2081,13 +2103,7 @@ impl Stream {
             0
         };
         after_flush();
-        // `try_with`: streams owned by thread-locals close during their
-        // destruction, after the hook slot may be gone.
-        let hook = CLOSE_HOOK
-            .try_with(|h| h.try_borrow().ok().and_then(|h| h.clone()))
-            .ok()
-            .flatten();
-        if let Some(hook) = hook {
+        if let Some(hook) = watched_close_hook() {
             hook(self.state.id);
         }
         let mut ret = self.ops.close(&mut self.state, preserve);
@@ -2116,7 +2132,10 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.close();
+        // Most streams were closed before they go (`fclose()`).
+        if !self.closed {
+            self.close();
+        }
         if self.ops_outside_heap {
             let ops = std::mem::replace(&mut self.ops, Box::new(FreedOps));
             crate::sys::persistent_if(true, || drop(ops));

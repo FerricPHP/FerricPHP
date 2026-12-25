@@ -281,6 +281,7 @@ fn stream_unwatch(w: &Rc<RefCell<WatcherState>>) {
                 m.remove(&id);
             }
         }
+        php_streams::stream::set_closes_watched(!m.is_empty());
     });
 }
 
@@ -308,15 +309,13 @@ fn retire(ctx: &CtxRef, w: &Rc<RefCell<WatcherState>>) {
 
 /// `php_io_poll_stream_notify_close()`: the stream `id` is being closed.
 fn notify_close(id: u64) {
-    // Every stream close comes here: most streams have no watcher.
+    // Closes come here while some stream has watchers.
     let Some(list) = STREAM_WATCHERS
         .try_with(|m| {
             let mut m = m.try_borrow_mut().ok()?;
-            if m.is_empty() {
-                None
-            } else {
-                m.remove(&id)
-            }
+            let list = m.remove(&id);
+            php_streams::stream::set_closes_watched(!m.is_empty());
+            list
         })
         .ok()
         .flatten()
@@ -616,6 +615,7 @@ fn context_add(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             .or_default()
             .push(Rc::downgrade(&state));
     });
+    php_streams::stream::set_closes_watched(true);
     Ok(Value::Object(obj))
 }
 
@@ -786,7 +786,7 @@ fn context_gc(c: &ContextData, v: &mut php_vm::gc::GcVisitor<'_>) {
 /// Registers the classes and the stream close hook.
 #[allow(clippy::too_many_lines)] // the class table of io_poll.stub.php
 pub fn register(m: &mut ModuleBuilder<'_>) {
-    php_streams::stream::set_close_hook(Some(Rc::new(notify_close)));
+    php_streams::stream::set_close_hook(Some(notify_close));
     php_vm::gc::register_traverse_with::<Rc<RefCell<WatcherState>>>(watcher_gc);
     php_vm::gc::register_traverse_with::<ContextData>(context_gc);
     let vm = m.vm();

@@ -398,3 +398,32 @@ fn open_attaches_explicit_contexts_only() {
     a.close();
     b.close();
 }
+
+/// `_php_stream_free()` calls `php_io_poll_stream_notify_close()` only
+/// for a stream with poll watchers; closing twice (`fclose()`, then the
+/// drop) notifies once.
+#[test]
+fn close_hook_runs_only_while_closes_are_watched() {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn hook(id: u64) {
+        SEEN.with(|s| s.borrow_mut().push(id));
+    }
+    set_close_hook(Some(hook));
+    let mut quiet = memory_create(TempMode::Default);
+    quiet.close();
+    drop(quiet);
+    assert!(SEEN.with(|s| s.borrow().is_empty()));
+    set_closes_watched(true);
+    let mut watched = memory_create(TempMode::Default);
+    let id = watched.id();
+    watched.close();
+    drop(watched);
+    let dropped = memory_create(TempMode::Default);
+    let dropped_id = dropped.id();
+    drop(dropped);
+    assert_eq!(SEEN.with(|s| s.borrow().clone()), [id, dropped_id]);
+    set_closes_watched(false);
+    set_close_hook(None);
+}
