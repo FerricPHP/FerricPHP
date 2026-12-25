@@ -1,8 +1,8 @@
 // Derived from OpenSSL 3.0.13 crypto/evp/evp_enc.c, crypto/err/err.c,
 // providers/implementations/ciphers/ciphercommon.c, ciphercommon_block.c,
 // ciphercommon_gcm.c, ciphercommon_ccm.c, cipher_chacha20.c,
-// cipher_chacha20_poly1305.c, cipher_aes_wrp.c, cipher_aes_xts.c and
-// cipher_null.c.
+// cipher_chacha20_poly1305.c, cipher_aes_wrp.c, cipher_aes_xts.c,
+// cipher_aes_siv.c and cipher_null.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -95,6 +95,8 @@ pub enum Alg {
     },
     /// AES-XTS, `BlockAlg` being each half key's cipher; ported here.
     Xts(BlockAlg),
+    /// AES-SIV, `BlockAlg` being each half key's cipher; ported here.
+    Siv(BlockAlg),
     /// Not ported: the caller uses libcrypto.
     Libcrypto,
 }
@@ -143,6 +145,7 @@ mod reason {
     pub const PROV_BAD_DECRYPT: u32 = 100;
     pub const PROV_CIPHER_OPERATION_FAILED: u32 = 102;
     pub const PROV_FAILED_TO_GET_PARAMETER: u32 = 103;
+    pub const PROV_FAILED_TO_SET_PARAMETER: u32 = 104;
     pub const PROV_INVALID_KEY_LENGTH: u32 = 105;
     pub const PROV_WRONG_FINAL_BLOCK_LENGTH: u32 = 107;
     pub const PROV_INVALID_IV_LENGTH: u32 = 109;
@@ -596,6 +599,63 @@ impl XtsCtx {
     }
 }
 
+/// `PROV_AES_SIV_CTX`.
+#[derive(Debug)]
+struct SivCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    enc: bool,
+    /// `siv.tag` while no key is set.
+    tag: [u8; 16],
+    siv: Option<modes::Siv>,
+}
+
+impl SivCtx {
+    /// `siv_init`: the IV is not used.
+    fn init(&mut self, key: Option<&[u8]>, enc: bool) -> bool {
+        self.enc = enc;
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            // aes_siv_initkey: CMAC with the first half, CTR with the second.
+            let (k1, k2) = key.split_at(self.keylen / 2);
+            let (Some(mac), Some(ctr)) = (
+                BlockCipher::new(self.alg, k1),
+                BlockCipher::new(self.alg, k2),
+            ) else {
+                return false;
+            };
+            if let Some(s) = &self.siv {
+                self.tag = s.tag;
+            }
+            self.siv = Some(modes::Siv::new(mac, ctr, self.tag));
+        }
+        true
+    }
+
+    /// `siv_cipher` with output: an empty call does nothing; failures
+    /// raise nothing.
+    fn cipher(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        if input.is_empty() {
+            return true;
+        }
+        let Some(s) = self.siv.as_mut() else {
+            return false;
+        };
+        let r = if self.enc {
+            s.encrypt(input)
+        } else {
+            s.decrypt(input)
+        };
+        r.is_some_and(|r| {
+            out.extend_from_slice(&r);
+            true
+        })
+    }
+}
+
 /// An algorithm context (`ctx->algctx`).
 #[derive(Debug)]
 enum ProvCtx {
@@ -606,6 +666,7 @@ enum ProvCtx {
     ChaChaPoly(Box<ChaChaPolyCtx>),
     Wrap(Box<WrapCtx>),
     Xts(Box<XtsCtx>),
+    Siv(Box<SivCtx>),
     Null { enc: bool },
 }
 
@@ -684,6 +745,13 @@ impl ProvCtx {
                 iv: None,
                 keys: None,
             }))),
+            Alg::Siv(alg) => Some(ProvCtx::Siv(Box::new(SivCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                enc: false,
+                tag: [0; 16],
+                siv: None,
+            }))),
             Alg::Null => Some(ProvCtx::Null { enc: false }),
             Alg::Libcrypto => None,
         }
@@ -698,6 +766,7 @@ impl ProvCtx {
             ProvCtx::ChaCha(_) | ProvCtx::ChaChaPoly(_) => 32,
             ProvCtx::Wrap(c) => c.keylen,
             ProvCtx::Xts(c) => c.keylen,
+            ProvCtx::Siv(c) => c.keylen,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -711,7 +780,7 @@ impl ProvCtx {
             ProvCtx::ChaCha(_) | ProvCtx::Xts(_) => 16,
             ProvCtx::ChaChaPoly(_) => 12,
             ProvCtx::Wrap(c) => c.ivlen,
-            ProvCtx::Null { .. } => 0,
+            ProvCtx::Siv(_) | ProvCtx::Null { .. } => 0,
         }
     }
 
@@ -725,6 +794,7 @@ impl ProvCtx {
             ProvCtx::ChaChaPoly(c) => c.init(key, iv, enc),
             ProvCtx::Wrap(c) => c.init(key, iv, enc),
             ProvCtx::Xts(c) => c.init(key, iv, enc),
+            ProvCtx::Siv(c) => c.init(key, enc),
             ProvCtx::Null { enc: e } => {
                 // null_einit sets enc; null_dinit leaves it.
                 if enc {
@@ -1270,6 +1340,22 @@ impl CipherCtx {
                 c.taglen = len;
                 1
             }
+            Some(ProvCtx::Siv(c)) => {
+                // aes_siv_set_ctx_params: ignored when encrypting; the tag
+                // is exactly SIV_LEN bytes.
+                if c.enc {
+                    return 1;
+                }
+                let Some(t) = tag.filter(|_| len == 16) else {
+                    prov_err(reason::PROV_FAILED_TO_GET_PARAMETER);
+                    return 0;
+                };
+                c.tag.copy_from_slice(&t[..16]);
+                if let Some(s) = c.siv.as_mut() {
+                    s.tag = c.tag;
+                }
+                1
+            }
             Some(ProvCtx::Ccm(c)) => {
                 if len & 1 != 0 || !(4..=16).contains(&len) {
                     prov_err(reason::PROV_INVALID_TAG_LENGTH);
@@ -1322,6 +1408,14 @@ impl CipherCtx {
         }
         let len = usize::try_from(len).unwrap_or(0);
         match self.algctx.as_mut() {
+            Some(ProvCtx::Siv(c)) => {
+                // aes_siv_get_ctx_params
+                if !c.enc || len != 16 {
+                    prov_err(reason::PROV_FAILED_TO_SET_PARAMETER);
+                    return None;
+                }
+                Some(c.siv.as_ref().map_or(c.tag, |s| s.tag).to_vec())
+            }
             Some(ProvCtx::Gcm(c)) => {
                 if len == 0 || len > 16 || !c.enc || c.taglen == TAG_UNSET {
                     prov_err(reason::PROV_INVALID_TAG);
@@ -1361,8 +1455,9 @@ impl CipherCtx {
     }
 
     /// `EVP_CIPHER_CTX_set_key_length`: of the ciphers ported here only
-    /// `ChaCha20` and XTS list the key length as settable, and they take
-    /// only their own. `ChaCha20` raises an error; XTS refuses silently.
+    /// `ChaCha20`, XTS and SIV list the key length as settable, and they
+    /// take only their own. `ChaCha20` raises an error; the others refuse
+    /// silently.
     pub fn set_key_length(&mut self, len: i32) -> bool {
         let current = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
         if usize::try_from(len).is_ok_and(|l| l == current) {
@@ -1373,7 +1468,7 @@ impl CipherCtx {
                 prov_err(reason::PROV_INVALID_KEY_LENGTH);
                 return false;
             }
-            Some(ProvCtx::Xts(_)) => return false,
+            Some(ProvCtx::Xts(_) | ProvCtx::Siv(_)) => return false,
             _ => {}
         }
         evp_err(reason::EVP_INVALID_KEY_LENGTH);
@@ -1414,6 +1509,11 @@ impl CipherCtx {
                 ok
             }
             Some(ProvCtx::ChaChaPoly(c)) => aad.is_empty() || c.cipher(Some(aad), None),
+            // aes_siv_cipher with no output: even empty AAD is a component.
+            Some(ProvCtx::Siv(c)) => c.siv.as_mut().is_some_and(|s| {
+                s.aad(aad);
+                true
+            }),
             // The generic block update has no NULL-output form: it would
             // cipher into NULL. Stream modes and NULL ignore empty input.
             Some(_) => aad.is_empty(),
@@ -1454,6 +1554,7 @@ impl CipherCtx {
             }
             Some(ProvCtx::Wrap(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Xts(c)) => c.cipher(input, &mut out),
+            Some(ProvCtx::Siv(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Null { .. }) => {
                 out.extend_from_slice(input);
                 true
@@ -1484,6 +1585,8 @@ impl CipherCtx {
                 c.key.is_some()
             }
             Some(ProvCtx::ChaChaPoly(c)) => c.cipher(None, None),
+            // siv_stream_final: a message must have gone through.
+            Some(ProvCtx::Siv(c)) => c.siv.as_ref().is_some_and(|s| s.final_ret == 0),
             // aes_wrap_final and aes_xts_stream_final: no output.
             Some(ProvCtx::Wrap(_) | ProvCtx::Xts(_) | ProvCtx::Null { .. }) => true,
             None => {

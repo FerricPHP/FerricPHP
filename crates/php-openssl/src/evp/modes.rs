@@ -1,6 +1,7 @@
 // Derived from OpenSSL 3.0.13 crypto/modes/cbc128.c, cfb128.c, ofb128.c,
-// ctr128.c, gcm128.c, ccm128.c, wrap128.c and xts128.c, crypto/des/cfb_enc.c,
-// crypto/chacha/chacha_enc.c and providers/implementations/ciphers/cipher_cts.c.
+// ctr128.c, gcm128.c, ccm128.c, wrap128.c, xts128.c and siv128.c,
+// crypto/cmac/cmac.c, crypto/des/cfb_enc.c, crypto/chacha/chacha_enc.c and
+// providers/implementations/ciphers/cipher_cts.c.
 //   Copyright 1995-2021 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -963,4 +964,151 @@ pub(super) fn cts128_cs1_decrypt(c: &BlockCipher, iv: &mut [u8], inp: &[u8]) -> 
     out[len..len + CTS_BLOCK].copy_from_slice(&ct_mid);
     iv.copy_from_slice(&cn);
     out
+}
+
+// ---------------------------------------------------------------------------
+// AES-SIV (RFC 5297): siv128.c over CMAC (cmac.c)
+// ---------------------------------------------------------------------------
+
+/// `siv128_dbl` / `make_kn`: doubling in GF(2^128), big-endian.
+fn dbl_be(b: [u8; 16]) -> [u8; 16] {
+    let v = u128::from_be_bytes(b);
+    let res = if v >> 127 == 1 { 0x87 } else { 0 };
+    ((v << 1) ^ res).to_be_bytes()
+}
+
+/// `CMAC_Init` + `CMAC_Update`s + `CMAC_Final` over `parts`, as one message.
+fn cmac(c: &BlockCipher, parts: &[&[u8]]) -> [u8; 16] {
+    let mut l = [0u8; 16];
+    c.encrypt(&mut l);
+    let k1 = dbl_be(l);
+    let k2 = dbl_be(k1);
+    let msg: Vec<u8> = parts.concat();
+    // Every block but the last goes through CBC; the last, complete or
+    // padded with 0x80 0..., takes K1 or K2.
+    let full_last = !msg.is_empty() && msg.len() % 16 == 0;
+    let head = if msg.is_empty() {
+        0
+    } else {
+        (msg.len() - 1) / 16 * 16
+    };
+    let mut x = [0u8; 16];
+    for blk in msg[..head].as_chunks::<16>().0 {
+        for (a, b) in x.iter_mut().zip(blk) {
+            *a ^= b;
+        }
+        c.encrypt(&mut x);
+    }
+    let mut last = [0u8; 16];
+    let tail = &msg[head..];
+    last[..tail.len()].copy_from_slice(tail);
+    let k = if full_last {
+        k1
+    } else {
+        last[tail.len()] = 0x80;
+        k2
+    };
+    for ((a, b), k) in x.iter_mut().zip(&last).zip(&k) {
+        *a ^= b ^ k;
+    }
+    c.encrypt(&mut x);
+    x
+}
+
+/// `SIV128_CONTEXT`.
+#[derive(Debug, Clone)]
+pub(super) struct Siv {
+    mac: BlockCipher,
+    ctr: BlockCipher,
+    d: [u8; 16],
+    pub(super) tag: [u8; 16],
+    /// `final_ret`: 0 once a message went through, -1 before.
+    pub(super) final_ret: i32,
+    /// `crypto_ok`: one message per key.
+    crypto_ok: bool,
+}
+
+impl Siv {
+    /// `ossl_siv128_init`: CMAC keyed with `mac`, CTR with `ctr`; `tag`
+    /// is the context's, which a new key leaves as it was.
+    pub(super) fn new(mac: BlockCipher, ctr: BlockCipher, tag: [u8; 16]) -> Siv {
+        let d = cmac(&mac, &[&[0u8; 16]]);
+        Siv {
+            mac,
+            ctr,
+            d,
+            tag,
+            final_ret: -1,
+            crypto_ok: true,
+        }
+    }
+
+    /// `ossl_siv128_aad`: one associated-data component.
+    pub(super) fn aad(&mut self, aad: &[u8]) {
+        self.d = dbl_be(self.d);
+        let m = cmac(&self.mac, &[aad]);
+        for (a, b) in self.d.iter_mut().zip(&m) {
+            *a ^= b;
+        }
+    }
+
+    /// `siv128_do_s2v_p`: the last component of S2V, the plaintext.
+    fn s2v_p(&mut self, inp: &[u8]) -> [u8; 16] {
+        if inp.len() >= 16 {
+            let (head, last) = inp.split_at(inp.len() - 16);
+            let mut t = [0u8; 16];
+            for ((a, b), d) in t.iter_mut().zip(last).zip(&self.d) {
+                *a = b ^ d;
+            }
+            cmac(&self.mac, &[head, &t])
+        } else {
+            let mut t = [0u8; 16];
+            t[..inp.len()].copy_from_slice(inp);
+            t[inp.len()] = 0x80;
+            self.d = dbl_be(self.d);
+            for (a, d) in t.iter_mut().zip(&self.d) {
+                *a ^= d;
+            }
+            cmac(&self.mac, &[&t])
+        }
+    }
+
+    /// `siv128_do_encrypt`: AES-CTR from the synthetic IV, with bits 31
+    /// and 63 cleared.
+    fn ctr_xor(&self, q: [u8; 16], data: &mut [u8]) {
+        let mut iv = q;
+        iv[8] &= 0x7f;
+        iv[12] &= 0x7f;
+        stream_mode(&self.ctr, Mode::Ctr, true, &mut iv, data);
+    }
+
+    /// `ossl_siv128_encrypt`.
+    pub(super) fn encrypt(&mut self, inp: &[u8]) -> Option<Vec<u8>> {
+        if !self.crypto_ok {
+            return None;
+        }
+        self.crypto_ok = false;
+        let q = self.s2v_p(inp);
+        self.tag = q;
+        let mut out = inp.to_vec();
+        self.ctr_xor(q, &mut out);
+        self.final_ret = 0;
+        Some(out)
+    }
+
+    /// `ossl_siv128_decrypt`.
+    pub(super) fn decrypt(&mut self, inp: &[u8]) -> Option<Vec<u8>> {
+        if !self.crypto_ok {
+            return None;
+        }
+        self.crypto_ok = false;
+        let mut out = inp.to_vec();
+        self.ctr_xor(self.tag, &mut out);
+        let t = self.s2v_p(&out);
+        if t != self.tag {
+            return None;
+        }
+        self.final_ret = 0;
+        Some(out)
+    }
 }

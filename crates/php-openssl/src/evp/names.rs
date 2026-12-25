@@ -2118,7 +2118,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 0,
         block_size: 1,
         names: &["AES-128-SIV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Siv(BlockAlg::Aes128),
     },
     Provided {
         name: "AES-192-SIV",
@@ -2128,7 +2128,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 0,
         block_size: 1,
         names: &["AES-192-SIV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Siv(BlockAlg::Aes192),
     },
     Provided {
         name: "AES-256-SIV",
@@ -2138,7 +2138,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 0,
         block_size: 1,
         names: &["AES-256-SIV"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Siv(BlockAlg::Aes256),
     },
     Provided {
         name: "AES-256-WRAP-INV",
