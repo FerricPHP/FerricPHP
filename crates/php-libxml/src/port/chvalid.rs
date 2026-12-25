@@ -439,6 +439,9 @@ mod tests {
     /// class, against the linked library's `xmlIs*` functions.
     #[test]
     fn classes_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let above = (0x11_0000..0x11_0100).chain([0x1f_ffff, u32::MAX]);
         for v in (0..0x11_0000).chain(above) {
             assert_eq!(is_char(v), c::is_char(v), "IS_CHAR({v:#x})");

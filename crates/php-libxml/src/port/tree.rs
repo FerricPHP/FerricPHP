@@ -1131,6 +1131,9 @@ mod tests {
 
     #[test]
     fn validators_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         use_internal_errors(Some(true));
         for name in names() {
             for space in [false, true] {
@@ -1151,6 +1154,9 @@ mod tests {
 
     #[test]
     fn splitting_matches_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         for name in names() {
             let want = c::split_qname2(&name);
             let got = split_qname2(&name).map(|(p, l)| (p.to_vec(), l.to_vec()));
@@ -1250,6 +1256,9 @@ mod tests {
 
     #[test]
     fn node_paths_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 7;
         let mut nodes = 0;
         for _ in 0..600 {
@@ -1264,6 +1273,9 @@ mod tests {
 
     #[test]
     fn ns_lists_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 19;
         let mut nodes = 0;
         for _ in 0..400 {
@@ -1278,6 +1290,9 @@ mod tests {
 
     #[test]
     fn ns_searches_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 23;
         let mut lookups = 0;
         for _ in 0..300 {
@@ -1296,6 +1311,9 @@ mod tests {
     /// prefix) and in the XML namespace.
     #[test]
     fn prop_lookups_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 31;
         let (mut compared, mut decls) = (0, 0);
         for _ in 0..300 {
@@ -1316,6 +1334,9 @@ mod tests {
     /// without a document URL, and on the same trees read as HTML.
     #[test]
     fn bases_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 41;
         let (mut compared, mut found) = (0, 0);
         for i in 0..300 {
@@ -1348,6 +1369,9 @@ mod tests {
     /// references kept and substituted (`XML_PARSE_NOENT`).
     #[test]
     fn contents_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 31;
         let mut compared = 0;
         for _ in 0..300 {
@@ -1373,6 +1397,9 @@ mod tests {
     /// and without `XML_PARSE_BIG_LINES`.
     #[test]
     fn tree_readers_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed: u64 = 29;
         let mut docs: Vec<Vec<u8>> = (0..200)
             .map(|_| {

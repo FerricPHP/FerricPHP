@@ -212,6 +212,9 @@ mod tests {
     /// none), for XML and HTML documents with and without an encoding.
     #[test]
     fn encoding_matches_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         use_internal_errors(Some(true));
         for input in inputs() {
             for doc in [

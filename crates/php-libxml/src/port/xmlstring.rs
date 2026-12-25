@@ -227,6 +227,9 @@ mod tests {
 
     #[test]
     fn utf8_helpers_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         for s in corpus() {
             assert_eq!(utf8_strlen(&s), c::strlen(&s), "xmlUTF8Strlen({s:?})");
             for n in [-1, 0, 1, 2, 3, 5, 9] {

@@ -70,6 +70,9 @@ mod tests {
 
     #[test]
     fn names_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut names: Vec<Vec<u8>> = NAMES.iter().map(|(n, _)| n.to_vec()).collect();
         for (n, _) in NAMES {
             names.push(n.to_ascii_lowercase());

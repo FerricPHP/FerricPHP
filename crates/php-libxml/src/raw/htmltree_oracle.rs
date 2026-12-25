@@ -1,25 +1,32 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Test oracle: libxml2's own `htmlGetMetaEncoding`, for checking
+//! Test oracle: libxml2 2.9.14's `htmlGetMetaEncoding`, for checking
 //! [`crate::port::htmltree`] against it.
 
-use std::ffi::c_int;
+use std::ffi::{c_char, c_int};
 use std::ptr;
 
-use super::{ensure_init, opt_bytes};
+use super::opt_bytes;
+use super::oracle_lib::{c, c_call};
 use crate::ffi;
 
-/// libxml2's answer and the port's, for the document `xml` parses to.
+/// libxml2's answer and the port's, for the document `xml` parses to
+/// (parsed by 2.9.14 for it, and by us for the port).
 pub(crate) fn meta_encoding(xml: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    ensure_init();
+    let lib = c();
     let len = c_int::try_from(xml.len()).unwrap_or(c_int::MAX);
     // SAFETY: the document is parsed, read and freed here.
     unsafe {
-        let doc = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), 0);
+        let doc = c_call!(lib, xmlReadMemory(xml.as_ptr().cast() => *const c_char, len => c_int, ptr::null() => *const c_char, ptr::null() => *const c_char, 0 => c_int) -> *mut ffi::xmlDoc);
         assert!(!doc.is_null(), "unparsable test document");
-        let want = opt_bytes(ffi::htmlGetMetaEncoding(doc).cast());
-        let got = super::tree::meta_encoding(doc);
-        ffi::xmlFreeDoc(doc);
+        let want =
+            opt_bytes(c_call!(lib, htmlGetMetaEncoding(doc => *mut ffi::xmlDoc) -> *const c_char));
+        super::ensure_init();
+        let ours = ffi::xmlReadMemory(xml.as_ptr().cast(), len, ptr::null(), ptr::null(), 0);
+        assert!(!ours.is_null(), "we cannot parse what 2.9.14 parses");
+        let got = super::tree::meta_encoding(ours);
+        ffi::xmlFreeDoc(ours);
+        c_call!(lib, xmlFreeDoc(doc => *mut ffi::xmlDoc));
         (want, got)
     }
 }

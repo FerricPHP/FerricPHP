@@ -202,6 +202,9 @@ mod tests {
 
     #[test]
     fn meta_encoding_matches_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut seed = 11;
         let mut found = 0;
         for _ in 0..3_000 {

@@ -1,15 +1,17 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Test oracle: libxml2's own character-class functions, for checking
+//! Test oracle: libxml2 2.9.14's character-class functions, for checking
 //! [`crate::port::chvalid`] against them.
 
-use crate::ffi;
+use std::ffi::{c_int, c_uint};
+
+use super::oracle_lib::{c, c_call};
 
 macro_rules! class {
     ($name:ident, $c:ident) => {
         pub(crate) fn $name(v: u32) -> bool {
             // SAFETY: a pure function of its argument.
-            unsafe { ffi::$c(v) != 0 }
+            unsafe { c_call!(c(), $c(v => c_uint) -> c_int) != 0 }
         }
     };
 }

@@ -32,6 +32,8 @@ pub mod errors;
 #[cfg(test)]
 pub(crate) mod htmltree_oracle;
 pub mod io;
+#[cfg(test)]
+pub(crate) mod oracle_lib;
 pub mod sax;
 pub mod tree;
 #[cfg(test)]
@@ -216,26 +218,6 @@ pub(crate) unsafe fn opt_slice<'a>(p: *const u8) -> Option<&'a [u8]> {
         // SAFETY: guaranteed by the caller.
         Some(unsafe { CStr::from_ptr(p.cast::<c_char>()) }.to_bytes())
     }
-}
-
-/// Takes ownership of a libxml2-allocated string, copying it and releasing
-/// it with `xmlFree`.
-///
-/// # Safety
-/// `p` must be NULL or a NUL-terminated string allocated by libxml2's
-/// allocator and not used afterwards.
-#[cfg(test)]
-pub(crate) unsafe fn take_xml_string(p: *mut u8) -> Option<Vec<u8>> {
-    if p.is_null() {
-        return None;
-    }
-    // SAFETY: p is a valid C string per the caller's contract.
-    let bytes = unsafe { CStr::from_ptr(p.cast::<c_char>()) }
-        .to_bytes()
-        .to_vec();
-    // SAFETY: p was allocated by libxml2 and is released exactly once.
-    unsafe { xml_free(p.cast::<c_void>()) };
-    Some(bytes)
 }
 
 /// Releases memory allocated by libxml2.

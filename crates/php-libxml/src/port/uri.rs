@@ -1169,6 +1169,9 @@ mod tests {
 
     #[test]
     fn parsing_and_saving_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         for s in corpus() {
             for raw in [false, true] {
                 let ours = parse_uri_raw(&s, raw).map(|u| {
@@ -1195,6 +1198,9 @@ mod tests {
 
     #[test]
     fn escaping_matches_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         for s in corpus() {
             for list in [b"".as_slice(), b":", b":/?_.#&;="] {
                 assert_eq!(
@@ -1218,6 +1224,9 @@ mod tests {
 
     #[test]
     fn paths_match_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         let mut paths = corpus();
         for p in [
             "a/b/../c",
@@ -1260,6 +1269,9 @@ mod tests {
 
     #[test]
     fn resolution_matches_libxml2() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         // RFC 3986 section 5.4's references, against several bases.
         const REFS: &[&str] = &[
             "g:h",
@@ -1347,6 +1359,9 @@ mod tests {
 
     #[test]
     fn long_output_fails_as_in_c() {
+        if crate::raw::oracle_lib::absent() {
+            return;
+        }
         // Past the 1 MiB buffer limit, both give up.
         let long = vec![b' '; 600_000];
         assert_eq!(uri_escape_str(&long, b""), c::escape(&long, b""));
