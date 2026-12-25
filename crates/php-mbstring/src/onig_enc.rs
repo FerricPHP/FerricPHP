@@ -1,25 +1,31 @@
 // Derived from Oniguruma 6.9.9 src/koi8_r.c, src/iso8859_1.c ... iso8859_16.c
-// (all but iso8859_12.c, which does not exist) and the single-byte helpers of
-// src/regenc.c.
-//   Copyright (c) 2002-2020  K.Kosako (iso8859_6.c, iso8859_8.c, iso8859_11.c:
-//   2002-2019)
+// (all but iso8859_12.c, which does not exist), src/ascii.c and the
+// single-byte helpers of src/regenc.c.
+//   Copyright (c) 2002-2020  K.Kosako (iso8859_6.c, iso8859_8.c, iso8859_11.c
+//   and ascii.c: 2002-2019)
 //   All rights reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-2-Clause
-//! Oniguruma's single-byte encodings, KOI8-R and ISO-8859-1 to 16, as Rust
-//! `OnigEncodingType` statics that `onig_new` is given in place of the
-//! library's own (`mbctype` 11 to 26 of [`crate::mbregex::ENC_NAME_MAP`]).
+//! Oniguruma's single-byte encodings, KOI8-R, ISO-8859-1 to 16 and
+//! US-ASCII, as Rust `OnigEncodingType` statics that `onig_new` is given in
+//! place of the library's own (`mbctype` 11 to 27 of
+//! [`crate::mbregex::ENC_NAME_MAP`]); the multibyte encodings that carry no
+//! Unicode data are in [`mb`].
 //!
-//! Each of the sixteen is a ctype table, a lower-case table and a list of
+//! Each of the seventeen is a ctype table, a lower-case table and a list of
 //! case-fold pairs (`onig_enc_tables.rs`, dumped from the linked library by
 //! `gen/gen_onig_enc.c`), behind the callbacks every one of them shares in
 //! C: `regenc.c`'s `onigenc_single_byte_*`, `onigenc_apply_all_case_fold_with_map`
 //! and `onigenc_get_case_fold_codes_by_str_with_map`, and the
 //! `mbc_case_fold`/`is_code_ctype` each file repeats.  The encodings whose C
-//! case folding is ASCII-only (ISO-8859-6, 8 and 11 use
+//! case folding is ASCII-only (ISO-8859-6, 8 and 11 and US-ASCII use
 //! `onigenc_ascii_mbc_case_fold` and friends) have an ASCII lower-case table
 //! and no pairs, which those helpers turn into the same results; ISO-8859-1's
 //! hand-written `get_case_fold_codes_by_str` is the map helper written out.
+//! US-ASCII's `init`, which registers the built-in callouts (`(*FAIL)`,
+//! `(*MAX{n})`, ...), is left out: PHP never runs it (`onig_init()` is
+//! `onig_initialize(0, 0)`, which initialises no encoding, and `onig_new`
+//! initialises none), so those names are unknown with either.
 //! The tests compare every callback with the C encoding's.
 //!
 //! `unsafe`: Oniguruma calls these through C function pointers with raw
@@ -32,6 +38,9 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 #[rustfmt::skip]
 #[path = "onig_enc_tables.rs"]
 mod tables;
+
+#[path = "onig_enc_mb.rs"]
+pub(super) mod mb;
 
 /// `ONIGENC_CASE_FOLD_ASCII_ONLY`.
 const ASCII_ONLY: c_uint = 1;
@@ -105,8 +114,9 @@ pub(super) struct EncodingType {
 // reads encodings) and `name` points at a static C string.
 unsafe impl Sync for EncodingType {}
 
-/// The encodings, in `ENC_NAME_MAP` order from [`FIRST`].
-pub(super) static ENCODINGS: [EncodingType; 16] = [
+/// The encodings, in `ENC_NAME_MAP` order from [`FIRST`] (KOI8-R) to
+/// US-ASCII.
+pub(super) static ENCODINGS: [EncodingType; 17] = [
     single_byte::<0>(),
     single_byte::<1>(),
     single_byte::<2>(),
@@ -123,6 +133,7 @@ pub(super) static ENCODINGS: [EncodingType; 16] = [
     single_byte::<13>(),
     single_byte::<14>(),
     single_byte::<15>(),
+    single_byte::<16>(),
 ];
 
 /// The `OnigEncodingType` initialiser every single-byte file has.
@@ -426,7 +437,7 @@ mod tests {
         unsafe { &*super::super::c_encoding(mbctype).cast::<EncodingType>() }
     }
 
-    const FLAGS: [c_uint; 4] = [0, ASCII_ONLY, MULTI_CHAR, ASCII_ONLY | MULTI_CHAR];
+    pub(super) const FLAGS: [c_uint; 4] = [0, ASCII_ONLY, MULTI_CHAR, ASCII_ONLY | MULTI_CHAR];
 
     fn fold(e: &EncodingType, flag: c_uint, c: u8) -> (c_int, Vec<u8>) {
         let input = [c];
@@ -451,14 +462,14 @@ mod tests {
         0
     }
 
-    fn apply_all(e: &EncodingType, flag: c_uint) -> (c_int, Vec<(u32, Vec<u32>)>) {
+    pub(super) fn apply_all(e: &EncodingType, flag: c_uint) -> (c_int, Vec<(u32, Vec<u32>)>) {
         let mut calls: Vec<(u32, Vec<u32>)> = Vec::new();
         // SAFETY: `record` reads `arg` as this `Vec`.
         let r = unsafe { (e.apply_all_case_fold)(flag, record, (&raw mut calls).cast()) };
         (r, calls)
     }
 
-    fn codes_by_str(e: &EncodingType, flag: c_uint, s: &[u8]) -> Vec<(c_int, Vec<u32>)> {
+    pub(super) fn codes_by_str(e: &EncodingType, flag: c_uint, s: &[u8]) -> Vec<(c_int, Vec<u32>)> {
         let mut items = [CaseFoldCodeItem::default(); 13];
         // SAFETY: `s` is not empty; 13 items as the engine gives.
         let n = unsafe {
@@ -480,7 +491,7 @@ mod tests {
             .collect()
     }
 
-    fn property(e: &EncodingType, name: &[u8]) -> c_int {
+    pub(super) fn property(e: &EncodingType, name: &[u8]) -> c_int {
         let mut buf = name.to_vec();
         let p = buf.as_mut_ptr();
         let ptr = std::ptr::from_ref(e).cast_mut();
@@ -562,7 +573,10 @@ mod tests {
                 (c.max_enc_len, c.min_enc_len, c.flag, c.sb_range, c.index),
                 "{name}"
             );
-            assert!(c.init.is_none() && c.is_initialized.is_none(), "{name}");
+            // ASCII's `init` registers the built-in callouts; PHP never runs
+            // it (`onig_init()` initialises no encoding, and `onig_new` none).
+            assert_eq!(c.init.is_none(), mbctype != 27, "{name}");
+            assert!(c.is_initialized.is_none(), "{name}");
             let nl = *b"\n";
             for b in 0..=255u8 {
                 let s = [b];

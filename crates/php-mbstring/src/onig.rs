@@ -22,8 +22,9 @@
 //!   (`mbstring.regex_stack_limit` / `mbstring.regex_retry_limit`);
 //! * [`Regex::names`] — `onig_foreach_name` (Oniguruma's own name order);
 //! * the syntax tables `onig_new` reads are Rust statics (`onig_syntax.rs`),
-//!   and so are the single-byte encodings, KOI8-R and ISO-8859-x
-//!   (`onig_enc.rs`);
+//!   and so are the encodings but UTF-8, UTF-16 and UTF-32: the single-byte
+//!   ones (`onig_enc.rs`) and EUC-JP, `Shift_JIS`, Big5, EUC-KR, EUC-CN and
+//!   EUC-TW (`onig_enc_mb.rs`);
 //! * [`Regex::options`], [`Regex::noname_group_capture_is_active`].
 //!
 //! The development headers are not needed: the few declarations used are
@@ -237,17 +238,25 @@ pub fn version() -> String {
 mod enc;
 
 /// The `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`] index: the
-/// Rust statics of `onig_enc.rs` for the single-byte encodings, the
-/// library's own for the others.
+/// Rust statics of `onig_enc.rs` and `onig_enc_mb.rs`, but for the Unicode
+/// encodings (UTF-8, UTF-16 and UTF-32), which are the library's own.
 fn encoding(mbctype: usize) -> *mut ffi::OnigEncodingType {
-    match enc::ENCODINGS.get(mbctype.wrapping_sub(enc::FIRST)) {
-        Some(e) => ptr::from_ref(e).cast::<ffi::OnigEncodingType>().cast_mut(),
-        None => c_encoding(mbctype).cast_mut(),
-    }
+    let e: &'static enc::EncodingType = match mbctype {
+        0 => &enc::mb::EUC_JP,
+        1..=5 => return c_encoding(mbctype).cast_mut(),
+        6 => &enc::mb::SHIFT_JIS,
+        7 => &enc::mb::BIG5_ENC,
+        8 => &enc::mb::EUC_CN,
+        9 => &enc::mb::EUC_TW,
+        10 => &enc::mb::EUC_KR,
+        // 11 to 27: KOI8-R, ISO-8859-x, ASCII; past them, ASCII as well.
+        _ => &enc::ENCODINGS[(mbctype - enc::FIRST).min(enc::ENCODINGS.len() - 1)],
+    };
+    ptr::from_ref(e).cast::<ffi::OnigEncodingType>().cast_mut()
 }
 
 /// The library's `OnigEncoding` of an [`crate::mbregex::ENC_NAME_MAP`]
-/// index (for the single-byte ones, the tests' oracle).
+/// index (for all but the Unicode ones, the tests' oracle).
 fn c_encoding(mbctype: usize) -> *const ffi::OnigEncodingType {
     match mbctype {
         0 => &raw const ffi::OnigEncodingEUC_JP,

@@ -1,6 +1,7 @@
 /* buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
  * Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. */
-/* Dumps the tables of the single-byte encodings (koi8_r.c, iso8859_*.c) of
+/* Dumps the tables of the single-byte encodings (koi8_r.c, iso8859_*.c,
+ * ascii.c) of
  * the Oniguruma that php-mbstring links, as statics in a Rust source file.
  * It reads them through each encoding's own callbacks: the ctype bits from
  * is_code_ctype, the lower-case table from mbc_case_fold and the case-fold
@@ -87,15 +88,16 @@ static void dump(const char *rust, OnigEncoding enc) {
 
 int main(void) {
     printf("// Generated from Oniguruma %s's single-byte encodings (koi8_r.c,\n"
-           "// iso8859_*.c) by crates/php-mbstring/gen/gen_onig_enc.c; do not edit.\n"
-           "//   Copyright (c) 2002-2020  K.Kosako (iso8859_6.c, iso8859_8.c and\n"
-           "//   iso8859_11.c: 2002-2019)\n"
+           "// iso8859_*.c, ascii.c) by crates/php-mbstring/gen/gen_onig_enc.c; do not\n"
+           "// edit.\n"
+           "//   Copyright (c) 2002-2020  K.Kosako (iso8859_6.c, iso8859_8.c,\n"
+           "//   iso8859_11.c and ascii.c: 2002-2019)\n"
            "//   All rights reserved.\n"
            "// SPDX-License-Identifier: BSD-2-Clause\n"
            "//! The single-byte encodings' tables, for [`super`], in\n"
-           "//! `ENC_NAME_MAP` order from KOI8-R (mbctype 11).\n\n"
+           "//! `ENC_NAME_MAP` order from KOI8-R (mbctype 11) to ASCII (27).\n\n"
            "use super::Table;\n\n"
-           "pub(super) static TABLES: [Table; 16] = [\n",
+           "pub(super) static TABLES: [Table; 17] = [\n",
            onig_version());
     dump("KOI8_R", ONIG_ENCODING_KOI8_R);
     dump("ISO_8859_1", ONIG_ENCODING_ISO_8859_1);
@@ -113,6 +115,7 @@ int main(void) {
     dump("ISO_8859_14", ONIG_ENCODING_ISO_8859_14);
     dump("ISO_8859_15", ONIG_ENCODING_ISO_8859_15);
     dump("ISO_8859_16", ONIG_ENCODING_ISO_8859_16);
+    dump("ASCII", ONIG_ENCODING_ASCII);
     printf("];\n");
     return 0;
 }
