@@ -459,9 +459,10 @@ pub struct DeclTable {
 }
 
 impl Drop for DeclTable {
+    /// A kept link of a class declared here may be of no script any more.
     fn drop(&mut self) {
         if !self.classes.get_mut().is_empty() {
-            crate::classlink::decls_dropped();
+            crate::classlink::note_decls_gone();
         }
     }
 }

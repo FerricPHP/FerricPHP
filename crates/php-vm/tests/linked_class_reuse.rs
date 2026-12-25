@@ -358,3 +358,67 @@ fn a_kept_classes_trait_methods_start_every_request_fresh() {
     assert_eq!(addrs[0], addrs[1]);
     assert_eq!(addrs[1], addrs[2]);
 }
+
+/// From its third request on, a class bound to the same classes as before is
+/// put back without looking any of them up by name. A parent by that name
+/// from another file, or a class given the name with `class_alias()`, is
+/// still seen, and so is the class's own name being taken.
+#[test]
+fn a_class_put_back_request_after_request_still_sees_another_parent() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let t = tree(
+        "usual",
+        &[
+            ("base.php", "<?php class Base { public static $n = 0; public function who() { return 'base'; } }\n"),
+            ("other.php", "<?php class Base { public static $n = 100; public function who() { return 'other'; } }\n"),
+            ("real.php", "<?php class Real { public static $n = 10; public function who() { return 'real'; } }\nclass_alias('Real', 'Base');\n"),
+            (
+                "kid.php",
+                "<?php class Kid extends Base { const A = self::B . '!'; const B = 'b'; public static $k = 1; public function up() { static $c = 0; return ++$c; } }\n",
+            ),
+        ],
+    );
+    let run = |vm: &mut Vm, sink: &Sink, parent: &str| {
+        sink.0.borrow_mut().clear();
+        let main = format!(
+            "<?php\nrequire '{d}/{parent}';\nrequire '{d}/kid.php';\n$k = new Kid; Kid::$n++;\necho $k->who(), Kid::$n, Kid::A, ' ', Kid::$k++, Kid::$k, ' ', $k->up(), $k->up(), \"\\n\";\n",
+            d = t.0.display()
+        );
+        vm.run_script(main.as_bytes(), "index.php");
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let kid = class_addr(vm, "kid");
+        vm.request_reset();
+        (out, kid)
+    };
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    for (parent, expected, times) in [
+        ("base.php", "base1b! 12 12\n", 4),
+        ("other.php", "other101b! 12 12\n", 4),
+        ("real.php", "real11b! 12 12\n", 3),
+        ("base.php", "base1b! 12 12\n", 3),
+    ] {
+        let mut kids = Vec::new();
+        for _ in 0..times {
+            let (out, kid) = run(&mut vm, &sink, parent);
+            assert_eq!(out, expected);
+            kids.push(kid);
+        }
+        assert_ne!(kids[0], 0);
+        assert!(kids.iter().all(|k| *k == kids[0]), "{parent}: {kids:?}");
+    }
+
+    // The name is taken: the declaration of the file is the one that fails.
+    sink.0.borrow_mut().clear();
+    let main = format!(
+        "<?php\nrequire '{d}/base.php';\nif (true) {{ class Kid {{}} }}\necho 'before ';\nrequire '{d}/kid.php';\necho 'after';\n",
+        d = t.0.display()
+    );
+    vm.run_script(main.as_bytes(), "index.php");
+    let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+    assert!(out.starts_with("before "), "{out}");
+    assert!(!out.contains("after"), "{out}");
+    vm.request_reset();
+    assert_eq!(run(&mut vm, &sink, "base.php").0, "base1b! 12 12\n");
+}

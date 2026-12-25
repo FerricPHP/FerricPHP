@@ -1058,6 +1058,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             filename: self.r.zstr()?,
             line_start: self.r.u32()?,
             line_end: self.r.u32()?,
+            kept: crate::classlink::KeptSlot::default(),
         });
         Ok(self.classes.fill(id, c))
     }
@@ -1117,6 +1118,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             },
             // Read back from the script cache.
             in_script_cache: Cell::new(true),
+            brief: std::cell::OnceCell::new(),
         };
         self.tables()?;
         self.zend_all_attached()?;
