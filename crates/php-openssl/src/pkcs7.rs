@@ -252,6 +252,16 @@ impl OpenSsl {
 
     /// `openssl_pkcs7_read()`: PEM certificates then CRLs, or `None`.
     pub fn pkcs7_read(&mut self, data: &[u8]) -> Option<Vec<Vec<u8>>> {
+        // A signed-data the Rust reader follows; anything else goes to
+        // libcrypto, which raises C's errors.
+        if let Some(certs) = crate::cert::pkcs7::read_certs(data) {
+            return Some(
+                certs
+                    .iter()
+                    .map(|d| crate::pk::pem::write_block("CERTIFICATE", b"", d))
+                    .collect(),
+            );
+        }
         let (bio, n) = Bio::mem_written(data)?;
         if n <= 0 {
             self.store_errors();

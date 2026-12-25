@@ -1,6 +1,6 @@
-// Derived from OpenSSL 3.0.13 crypto/x509/x_x509.c, x_name.c, x509_obj.c,
-// x509_cmp.c, crypto/asn1/a_mbstr.c, a_strex.c, a_utf8.c, a_int.c and
-// crypto/x509/v3_utl.c.
+// Derived from OpenSSL 3.0.13 crypto/x509/x_x509.c, x_name.c, x_pubkey.c,
+// x_exten.c, x509_obj.c, x509_cmp.c, crypto/asn1/a_mbstr.c, a_strex.c,
+// a_utf8.c, a_int.c, a_bitstr.c, tasn_dec.c and crypto/x509/v3_utl.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -12,6 +12,7 @@
 
 pub mod ext;
 pub mod pkcs12;
+pub mod pkcs7;
 pub mod print;
 pub mod purpose;
 pub mod req;
@@ -705,6 +706,149 @@ fn time(r: &mut Reader<'_>) -> Option<Time> {
     })
 }
 
+/// `X509_NAME_MAX`: the most of its input `x509_name_ex_d2i` reads.
+const X509_NAME_MAX: usize = 1024 * 1024;
+
+/// A field read: `Some` where libcrypto's template decodes it.
+type Field = Option<()>;
+
+/// An `ASN1_INTEGER`, as `c2i_ASN1_INTEGER` takes it.
+fn integer_field(r: &mut Reader<'_>) -> Field {
+    Int::decode(r.expect(tag::INTEGER).ok()?.value).map(|_| ())
+}
+
+/// `ossl_c2i_ASN1_BIT_STRING`'s checks on a primitive BIT STRING's
+/// contents.
+fn bit_string_ok(c: &[u8]) -> bool {
+    c.first().is_some_and(|&u| u <= 7)
+}
+
+/// An `X509_ALGOR`: an OBJECT and an optional ANY, nothing else.
+fn algor_field(r: &mut Reader<'_>) -> Field {
+    let mut a = r.sequence().ok()?;
+    if !object_ok(a.oid().ok()?) {
+        return None;
+    }
+    if !a.is_empty() {
+        let t = a.any().ok()?;
+        let (used, _) = spki::any(t.raw)?;
+        if used != t.raw.len() {
+            return None;
+        }
+    }
+    a.is_empty().then_some(())
+}
+
+/// An `ASN1_TIME`: a primitive `UTCTime` or `GeneralizedTime` (`d2i` does not
+/// read its contents).
+fn time_field(r: &mut Reader<'_>) -> Field {
+    matches!(r.any().ok()?.tag, 0x17 | 0x18).then_some(())
+}
+
+/// `x509_name_ex_d2i`: a SEQUENCE OF non-empty SET OF `X509_NAME_ENTRY`
+/// whose values are of the universal types `ASN1_PRINTABLE` takes
+/// (`B_ASN1_PRINTABLE` without `B_ASN1_UNKNOWN`), primitive, with the
+/// lengths `asn1_ex_c2i` requires, then `x509_name_canon`.
+fn name_field(r: &mut Reader<'_>) -> Field {
+    let t = r.expect(tag::SEQUENCE).ok()?;
+    if t.raw.len() > X509_NAME_MAX {
+        return None;
+    }
+    let mut rdns = Reader::new(t.value);
+    while !rdns.is_empty() {
+        let mut set = Reader::new(rdns.expect(tag::SET).ok()?.value);
+        if set.is_empty() {
+            return None;
+        }
+        while !set.is_empty() {
+            let mut atv = set.sequence().ok()?;
+            if !object_ok(atv.oid().ok()?) {
+                return None;
+            }
+            let v = atv.any().ok()?;
+            let ok = match v.tag {
+                0x03 => bit_string_ok(v.value),
+                0x0c | 0x12 | 0x13 | 0x14 | 0x16 | 0x30 => true,
+                0x1c => v.value.len() % 4 == 0,
+                0x1e => v.value.len() % 2 == 0,
+                _ => false,
+            };
+            if !ok || !atv.is_empty() {
+                return None;
+            }
+        }
+    }
+    Name::decode(&t).map(|_| ())
+}
+
+/// An `X509_EXTENSION`: an OBJECT, an optional one-octet BOOLEAN and a
+/// primitive OCTET STRING.
+fn extension_field(r: &mut Reader<'_>) -> Field {
+    let mut e = r.sequence().ok()?;
+    if !object_ok(e.oid().ok()?) {
+        return None;
+    }
+    if e.peek_tag() == Some(tag::BOOLEAN) && e.any().ok()?.value.len() != 1 {
+        return None;
+    }
+    e.octets().ok()?;
+    e.is_empty().then_some(())
+}
+
+/// `[n]` EXPLICIT around exactly one field that `f` reads, if it is next.
+fn explicit(r: &mut Reader<'_>, n: u8, f: impl FnOnce(&mut Reader<'_>) -> Field) -> Field {
+    if let Some(mut c) = r.context(n).ok()? {
+        f(&mut c)?;
+        if !c.is_empty() {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// Whether `d2i_X509` decodes the `tbsCertificate` contents `tbs`: the
+/// `X509_CINF` template of `x_x509.c`, with `X509_VAL`, the
+/// `X509_PUBKEY_INTERNAL` of `x_pubkey.c` (whose key need not decode) and
+/// the names of `x_name.c`. Read as DER only: `false` wherever libcrypto
+/// might refuse the input or reads it as BER, so that the caller can leave
+/// such input to libcrypto, which raises C's errors. It may raise errors
+/// when it answers `false`.
+#[must_use]
+pub fn cinf_ok(tbs: &[u8]) -> bool {
+    fn cinf(t: &mut Reader<'_>) -> Field {
+        explicit(t, 0, integer_field)?;
+        integer_field(t)?;
+        algor_field(t)?;
+        name_field(t)?;
+        let mut val = t.sequence().ok()?;
+        time_field(&mut val)?;
+        time_field(&mut val)?;
+        if !val.is_empty() {
+            return None;
+        }
+        name_field(t)?;
+        let mut key = t.sequence().ok()?;
+        algor_field(&mut key)?;
+        if !bit_string_ok(key.expect(tag::BIT_STRING).ok()?.value) || !key.is_empty() {
+            return None;
+        }
+        for uid in [0x81, 0x82] {
+            if t.peek_tag() == Some(uid) && !bit_string_ok(t.any().ok()?.value) {
+                return None;
+            }
+        }
+        explicit(t, 3, |e| {
+            let mut list = e.sequence().ok()?;
+            while !list.is_empty() {
+                extension_field(&mut list)?;
+            }
+            Some(())
+        })?;
+        t.is_empty().then_some(())
+    }
+    cinf(&mut Reader::new(tbs)).is_some()
+}
+
 impl Cert {
     /// Decodes the DER of a certificate libcrypto has read.
     pub fn decode(der: &[u8]) -> Option<Cert> {
@@ -792,6 +936,53 @@ impl Cert {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // `d2i_X509`'s verdict on an EC certificate with one byte changed, as
+    // /usr/bin/php8.5's openssl_x509_read gives it: a padded serial, name
+    // values of types `ASN1_PRINTABLE` refuses or of the wrong length, a
+    // time of the wrong type, bad OIDs, an unused-bits count past 7, and
+    // fields out of place.
+    #[test]
+    fn certificates_decode_as_d2i_x509_does() {
+        let pem = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/cert/testdata/p7/certs3.pem"
+        ))
+        .unwrap();
+        let der = pkcs7::read_certs(&pem).unwrap().swap_remove(1);
+        let tbs = |d: &[u8]| -> Vec<u8> {
+            let mut r = Reader::new(d);
+            let mut c = r.sequence().unwrap();
+            c.expect(tag::SEQUENCE).unwrap().value.to_vec()
+        };
+        assert!(cinf_ok(&tbs(&der)));
+        let cases: [(usize, u8, bool); 17] = [
+            (15, 0x00, false),
+            (58, 0x1a, false),
+            (58, 0x13, true),
+            (58, 0x15, false),
+            (64, 0x18, true),
+            (64, 0x13, false),
+            (58, 0x1e, true),
+            (58, 0x1c, false),
+            (58, 0x04, false),
+            (53, 0x05, false),
+            (10, 0x0a, false),
+            (134, 0x08, false),
+            (131, 0x99, false),
+            (44, 0x80, false),
+            (8, 0xa1, false),
+            (200, 0xa2, false),
+            (204, 0x31, false),
+        ];
+        for (i, &(at, b, ok)) in cases.iter().enumerate() {
+            let mut d = der.clone();
+            d[at] = b;
+            let mark = err::set_mark();
+            assert_eq!(cinf_ok(&tbs(&d)), ok, "case {i}");
+            err::pop_to_mark(mark);
+        }
+    }
 
     #[test]
     fn integers_print_as_libcrypto() {

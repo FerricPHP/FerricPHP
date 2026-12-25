@@ -463,12 +463,16 @@ fn matches(cert: &Cert, key: &Pkey) -> bool {
 }
 
 /// The certificate as `PEM_write_bio_X509` re-encodes it after `d2i_X509`
-/// (the TBS kept as read): `None` unless that is the input itself.
-fn canonical_cert(der: &[u8]) -> Option<Vec<u8>> {
+/// (the TBS kept as read): `None` unless that is the input itself and
+/// `d2i_X509` would decode it ([`super::cinf_ok`]).
+pub(super) fn canonical_cert(der: &[u8]) -> Option<Vec<u8>> {
     let mut top = Reader::new(der);
     let whole = top.expect(tag::SEQUENCE).ok()?;
     let mut c = Reader::new(whole.value);
     let tbs = c.expect(tag::SEQUENCE).ok()?;
+    if !super::cinf_ok(tbs.value) {
+        return None;
+    }
     let (oid, param) = algor(&mut c)?;
     let sig = c.expect(tag::BIT_STRING).ok()?.value;
     if !c.is_empty() {

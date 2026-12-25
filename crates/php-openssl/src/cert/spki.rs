@@ -468,7 +468,7 @@ fn prim(d: &[u8], t: u32) -> Option<(usize, Vec<u8>)> {
 }
 
 /// An ANY field: the bytes used and its `i2d` encoding.
-fn any(d: &[u8]) -> Option<(usize, Vec<u8>)> {
+pub(super) fn any(d: &[u8]) -> Option<(usize, Vec<u8>)> {
     match primitive(d, None)? {
         (n, Value::Prim(t, c)) => Some((n, tlv(t, &c))),
         (n, Value::Raw(r)) => Some((n, r)),
