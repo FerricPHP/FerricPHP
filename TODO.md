@@ -80,6 +80,13 @@ liblzma has no row: only libxml2 and libxslt load it.
 
 ## C. Conformance and features
 
+- [ ] **Found 26 Dec 00:33 by the stream-allocation agent, outside its crates:**
+  - `-d zend_test.zend_mm_custom_handlers.enabled=1` given at startup: our zend_test observer
+    prints almost no "Freed" lines (1 in 719); enabled by `ini_set()` it prints them, and C
+    prints the frees in both modes (php-ext-zendtest).
+  - `php://stdin` when fd 0 is a socket: C's `php_stream_url_wrap_php` opens it with
+    `php_stream_sock_open_from_socket` (a 32-byte netstream data, another stream type); ours
+    always makes a STDIO stream (php-streams; whether ours handles `S_ISSOCK` is unchecked).
 - [ ] **The PHPT variants upstream's CI runs**, open when they were last counted (27 Nov):
   - `Zend/tests/stack_limit/stack_limit_010.phpt`, in every variant and in every CI job (it
     runs only with `STACK_LIMIT_DEFAULTS_CHECK=1`, which CI sets): it expects the stack
