@@ -1350,23 +1350,24 @@ pub(crate) fn find_encoding_handler(name: *const xmlChar) -> *mut _xmlCharEncodi
     // candidate maps aliases through encoding_from_name — e.g. "utf-32be" /
     // "shift-jis" resolve to the registered "UCS-4BE" / "Shift_JIS"
     // handlers).
+    // libxml2 2.9.14 recurses with the canonical name; a second lookup here
+    // would only find the same registered handlers, so they are scanned for
+    // it directly.
     if let Some(canon) = encoding_name(encoding_from_name(name_str)) {
-        if let Ok(canon_c) = std::ffi::CString::new(canon) {
-            let handlers = ENCODING_HANDLERS.read();
-            for &handler in handlers.iter() {
-                let ptr = handler.0;
-                if ptr.is_null() {
+        let handlers = ENCODING_HANDLERS.read();
+        for &handler in handlers.iter() {
+            let ptr = handler.0;
+            if ptr.is_null() {
+                continue;
+            }
+            let h_name = unsafe {
+                if (*ptr).name.is_null() {
                     continue;
                 }
-                let h_name = unsafe {
-                    if (*ptr).name.is_null() {
-                        continue;
-                    }
-                    CStr::from_ptr((*ptr).name).to_bytes()
-                };
-                if canon.eq_ignore_ascii_case(h_name) {
-                    return ptr;
-                }
+                CStr::from_ptr((*ptr).name).to_bytes()
+            };
+            if canon.eq_ignore_ascii_case(h_name) {
+                return ptr;
             }
         }
     }
