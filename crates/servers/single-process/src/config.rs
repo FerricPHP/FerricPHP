@@ -103,6 +103,7 @@ pub fn usage() -> String {
 
 /// The configuration.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one per on/off option
 pub struct Config {
     /// The address to listen on.
     pub listen: SocketAddr,
@@ -185,6 +186,7 @@ pub struct Config {
 
 /// The command line's outcome.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // made once, at startup
 pub enum Parsed {
     /// Serve with this configuration.
     Run(Config),
@@ -254,6 +256,7 @@ impl Config {
     /// # Errors
     /// A message for an unknown option, a missing or invalid value, or a
     /// document root that does not exist.
+    #[allow(clippy::too_many_lines)] // one arm per option
     pub fn from_args(args: &[OsString]) -> Result<Parsed, String> {
         let mut cfg = Config::default();
         let mut listen_explicit = false;

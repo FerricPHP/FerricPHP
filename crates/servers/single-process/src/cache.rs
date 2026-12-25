@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! A response cache in the network threads for what PHP marks cacheable
-//! (SERVER_PLAN.md, step 4): a hit is answered on the network thread with
+//! (`SERVER_PLAN.md`, step 4): a hit is answered on the network thread with
 //! no hop to a PHP thread.
 //!
 //! What is stored (RFC 9111, for a shared cache):

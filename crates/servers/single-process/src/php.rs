@@ -947,7 +947,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "small writes wait");
         assert!(ch.flush());
         assert_eq!(&rx.try_recv().unwrap()[..], b"Status: 200\r\n\r\n<p>");
-        assert!(ch.stdout(&[b'x'; OUTPUT_RECORD]));
+        assert!(ch.stdout(&vec![b'x'; OUTPUT_RECORD]));
         assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
         assert!(ch.stdout(b"</p>"));
         ch.close();
@@ -1033,7 +1033,7 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel::<Bytes>(16);
         let ch = Channel::new(tx);
-        assert!(ch.stdout(&[b'x'; OUTPUT_RECORD]));
+        assert!(ch.stdout(&vec![b'x'; OUTPUT_RECORD]));
         ch.fail();
         assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
         assert!(rx.try_recv().is_err(), "a begun response just stops");

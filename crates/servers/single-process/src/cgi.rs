@@ -111,7 +111,7 @@ pub fn merge_headers<'a>(
 /// came in on, as `php -S` gives its listen host. Never the `Host` header:
 /// nginx's `$server_name` is the `server_name` its configuration gives,
 /// and applications trust `SERVER_NAME` where they would not trust `Host`
-/// (WordPress builds its password-reset mail from it, CVE-2017-8295).
+/// (`WordPress` builds its password-reset mail from it, CVE-2017-8295).
 fn server_name(f: &RequestFacts<'_>) -> Vec<u8> {
     f.server_name
         .map_or_else(|| f.conn.server_addr.clone(), |n| n.as_bytes().to_vec())
@@ -241,7 +241,7 @@ pub fn head_end(buf: &[u8]) -> Option<usize> {
 /// skipped, as nginx skips them.
 pub fn parse_head(head: &[u8]) -> Head {
     let mut out = Head {
-        headers: Vec::with_capacity(head.iter().filter(|&&b| b == b'\n').count() + 1),
+        headers: Vec::with_capacity(head.split(|&b| b == b'\n').count()),
         ..Head::default()
     };
     let mut status = None;

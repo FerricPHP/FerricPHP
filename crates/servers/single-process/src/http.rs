@@ -684,7 +684,7 @@ async fn error_response_async(
     error_response_static(state, status, req).await
 }
 
-/// Built-in FerricPHP `/favicon.ico` served when the document root has none.
+/// Built-in `FerricPHP` `/favicon.ico` served when the document root has none.
 const DEFAULT_FAVICON: &[u8] = include_bytes!("favicon.ico");
 
 /// Serves [`DEFAULT_FAVICON`] for `/favicon.ico` when no `favicon.ico` exists
@@ -1570,8 +1570,7 @@ mod tests {
             .method(method)
             .uri(uri)
             .body(())
-            .map(|r| r.into_parts().0)
-            .unwrap_or_else(|e| panic!("{e}"))
+            .map_or_else(|e| panic!("{e}"), |r| r.into_parts().0)
     }
 
     fn body_of(r: Response<Body>) -> Vec<u8> {
