@@ -301,7 +301,7 @@ unsafe fn shell_html_node_dump_file(fp: *mut c_void, node: *mut _xmlNode) -> c_i
         return -1;
     }
     let before = io::buf_length(buf);
-    crate::libxml2::xml::html::serialize_node(node, buf, 0, 0);
+    crate::libxml2::xml::html::serialize_node(node, buf, 0);
     let after = io::buf_length(buf);
     if after < 0 || before < 0 {
         io::buf_free(buf);

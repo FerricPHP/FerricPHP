@@ -2659,7 +2659,7 @@ pub unsafe extern "C" fn xmlElemDump(f: *mut c_void, doc: *mut _xmlDoc, cur: *mu
             return;
         }
         if !doc.is_null() && (*doc).type_ == XML_HTML_DOCUMENT_NODE as c_int {
-            crate::libxml2::xml::html::serialize_node(cur, tmp, 1, 0);
+            crate::libxml2::xml::html::serialize_node(cur, tmp, 1);
         } else {
             serialize_node_opts(cur, tmp, 1, 0, ptr::null(), 0);
         }

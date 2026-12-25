@@ -4351,7 +4351,7 @@ pub(crate) fn save_escapes_non_ascii(save_encoding: *const xmlChar, doc: *mut _x
 /// - `node` must be NULL or a valid pointer to an `_xmlNode`.
 /// - When `node.name` is non-NULL it must be a valid NUL-terminated `xmlChar`
 ///   string; `c_str_eq_bytes` scans it until the NUL byte.
-unsafe fn is_noenc_text(node: *mut _xmlNode) -> bool {
+pub(crate) unsafe fn is_noenc_text(node: *mut _xmlNode) -> bool {
     if node.is_null() {
         return false;
     }
@@ -5512,7 +5512,7 @@ unsafe fn node_dump_internal(
             // loadHTML()'d document saveXml() print `<?xml version="1.0"
             // standalone="yes"?>` (ext/dom dom005/gh15670/gh16535/...).
             if state.as_html {
-                crate::libxml2::xml::html::serialize_node(cur, buf, state.format, *level);
+                crate::libxml2::xml::html::serialize_node(cur, buf, state.format);
             } else {
                 doc_content_dump_output(buf, cur, state, level);
             }

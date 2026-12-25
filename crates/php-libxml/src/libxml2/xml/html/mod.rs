@@ -1,78 +1,22 @@
-// Derived from libxml2 2.15.3 HTMLparser.c, HTMLtree.c and SAX2.c, through libxml-rs 0.1.0-alpha.60 src/xml/html/mod.rs.
+// Derived from libxml2 2.9.14 and 2.15.3 HTMLparser.c, HTMLtree.c and SAX2.c, through libxml-rs 0.1.0-alpha.60 src/xml/html/mod.rs.
 //   libxml2: Copyright (C) 1998-2012 Daniel Veillard.  All Rights Reserved. Copyright (C) The Libxml2 Contributors. Author: Daniel Veillard
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: MIT AND (MIT OR Apache-2.0)
-//! HTML parser and serializer (§29, §85 Phase 4).
+//! HTML parser and serializer.
 //!
-//! The libxml2 historical HTML parser — a tag-recovery parser, NOT a WHATWG
-//! HTML5 parser. Preserves version-specific historical behavior.
+//! The libxml2 historical HTML parser, a tag-recovery parser and not a
+//! WHATWG HTML5 one, at the behaviour of libxml2 2.9.14, which php 8.5 runs
+//! on. The grammar (`htmlParseDocument`, the start and end tags, the
+//! auto-close and implied-element rules, character data, comments and the
+//! DOCTYPE) is in [`document`]; this module holds the parser context, the
+//! entry points, the push parser, attribute values and references, and the
+//! serializer, a port of 2.9.14's `htmlNodeDumpFormatOutput`.
 //!
-//! Implements:
-//! - Tag-recovery parsing (auto-close, implicit open, case-insensitive)
-//! - HTML element info table with flags matching libxml2
-//! - HTML entity resolution
-//! - Auto-creation of html/head/body when missing
-//! - HTML-specific serialization (no self-closing void tags, no namespace decls)
-//! - Minimized and unquoted attribute support
-//!
-//! # Upstream contract
-//!
-//! Mirrors upstream `HTMLparser.c`, `HTMLtree.c` and `HTMLdocument.c`
-//! (`SRC-LIBXML2-2.15.0-HTMLPARSER-C` et al., parity target libxml2 2.15.3
-//! oracle): the tag-recovery HTML parser, the htmlElementInfo table,
-//! htmlDocDump serialization and the htmlDefaultSAXHandler /
-//! htmlDefaultSAXLocator data globals (R-000135 exports them
-//! byte-identical; htmlInitAutoClose / htmlElementAllowedHere are the
-//! R-000138 no-op set).
-//!
-//! # Conceptual behavior
-//!
-//! Implements libxml2 historical HTML parsing: case-insensitive tag
-//! recovery with auto-close and implicit-open rules driven by the
-//! htmlElementInfo flags table (HTML_EMPTY/HTML_NO_END/HTML_HEAD/...),
-//! HTML entity resolution, auto-creation of html/head/body, minimized and
-//! unquoted attributes, and HTML-specific serialization (no self-closing
-//! void tags, no namespace declarations). This is deliberately NOT a
-//! WHATWG HTML5 parser (WHATWG-HTML).
-//!
-//! # Ownership & safety invariants
-//!
-//! The parser creates a document the caller owns (freed with
-//! `xmlFreeDoc`, same as XML); elements/attributes are owned by the tree.
-//! Serialization borrows the tree and writes through the output buffer.
-//! Push-mode input buffers are owned by the parser context (CVE-2015-8242
-//! fixed a push-mode buffer overread upstream, SEC-0008).
-//!
-//! # Historical quirks & epochs
-//!
-//! E-007: the `--html` dump became a single line in the 2.15.0 epoch —
-//! six `xmlOutputBufferWriteString(buf, "\n")` calls were removed from
-//! HTMLtree.c (commits 0d81d6f8, 46f05ea4); the crate matches the 2.15+
-//! single-line epoch. R-000118 locked the HTML output method for XSLT.
-//! The tag-recovery rules themselves go back to the 1.x/2.0 HTML era and
-//! stay version-faithful.
-//!
-//! # Deliberate oddities
-//!
-//! The htmlElementInfo table ordering and flag values reproduce upstream
-//! exactly (R-000135 DATA-GLOBALS-001 fingerprints the default handler
-//! slots); case-folding and the auto-close stack follow HTMLparser.c
-//! rather than the WHATWG spec — a deliberate historical fidelity choice.
-//!
-//! # Proving courts
-//!
-//! HTML-* courts (SEC-0008), the CLI `--html` differential cases
-//! (html-dump epoch case in SEMANTIC_EPOCHS.md) and DATA-GLOBALS-001
-//! compare output byte-identical against the oracle; cargo test runs the
-//! HTML unit suites.
-//!
-//! # Tempting simplifications that would break parity
-//!
-//! Do not switch to a WHATWG HTML5 parser: downstream consumers depend on
-//! libxml2 tag-recovery quirks. Do not re-add newlines to the dump (E-007
-//! epoch) and do not reorder or re-flag the element table — both are
-//! observable through the serializer and the exported data globals.
+//! Both sides read 2.9.14's `html40ElementTable` and `htmlStartClose`
+//! tables in `abi::exports_html`: elements HTML5 added (`source`, `track`,
+//! `wbr`, ...) are unknown tags there, which the parser reports as invalid
+//! and the serializer writes with an end tag.
 //!
 //! # Safety
 //!
@@ -104,486 +48,16 @@ use crate::libxml2::xml::io;
 use crate::libxml2::xml::string::*;
 use crate::libxml2::xml::tree;
 
+mod document;
+
 // ═══════════════════════════════════════════════════════════════════════════════
-// HTML Element Info
+// HTML parser options
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// HTML element flag constants matching libxml2 HTMLparser.h.
 // HTML parser option bits (HTMLparser.h) as stored in `HtmlParserCtxt.options`
 // (the same merged option space as the XML_PARSE_* bits).
 const HTML_PARSE_NODEFDTD: c_int = 1 << 2;
 const HTML_PARSE_NOIMPLIED: c_int = 1 << 13;
-
-const HTML_INLINE: u32 = 0x1;
-const HTML_BLOCK: u32 = 0x2;
-const HTML_EMPTY: u32 = 0x4;
-#[allow(dead_code)]
-const HTML_DEPRECATED: u32 = 0x8;
-const HTML_OL: u32 = 0x10;
-const HTML_DL: u32 = 0x20;
-#[allow(dead_code)]
-const HTML_COMPACT: u32 = 0x40;
-const HTML_HEAD: u32 = 0x80;
-const HTML_BODY: u32 = 0x100;
-#[allow(dead_code)]
-const HTML_HEADSTRUCK: u32 = 0x200;
-const HTML_VALID: u32 = 0x400;
-const HTML_NO_END: u32 = 0x800; // end tag optional
-#[allow(dead_code)]
-const HTML_IMPLIED: u32 = 0x1000; // implied/auto-created
-
-/// Information about an HTML element.
-#[derive(Clone, Copy)]
-struct HtmlElementInfo {
-    name: &'static str,
-    flags: u32,
-}
-
-/// Lookup table of HTML elements and their properties.
-/// This matches libxml2's `htmlElementInfo` table.
-const HTML_ELEMENTS: &[HtmlElementInfo] = &[
-    // Void / empty elements
-    HtmlElementInfo {
-        name: "br",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "hr",
-        flags: HTML_BLOCK | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "img",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "input",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "meta",
-        flags: HTML_HEAD | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "link",
-        flags: HTML_HEAD | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "base",
-        flags: HTML_HEAD | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "area",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "col",
-        flags: HTML_BLOCK | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "embed",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "param",
-        flags: HTML_HEAD | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "source",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "track",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "wbr",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    // Block elements
-    HtmlElementInfo {
-        name: "html",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "head",
-        flags: HTML_HEAD | HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "body",
-        flags: HTML_BODY | HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "div",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "p",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "h1",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "h2",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "h3",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "h4",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "h5",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "h6",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "ul",
-        flags: HTML_BLOCK | HTML_VALID | HTML_OL,
-    },
-    HtmlElementInfo {
-        name: "ol",
-        flags: HTML_BLOCK | HTML_VALID | HTML_OL,
-    },
-    HtmlElementInfo {
-        name: "li",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "dl",
-        flags: HTML_BLOCK | HTML_VALID | HTML_DL,
-    },
-    HtmlElementInfo {
-        name: "dt",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "dd",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "table",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "tr",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "td",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "th",
-        flags: HTML_BLOCK | HTML_VALID | HTML_NO_END,
-    },
-    HtmlElementInfo {
-        name: "thead",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "tbody",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "tfoot",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "colgroup",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "caption",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "form",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "fieldset",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "legend",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "pre",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "blockquote",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "address",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "center",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "dir",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "menu",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "noscript",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "frameset",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "frame",
-        flags: HTML_BLOCK | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "iframe",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "noframes",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    // Inline elements
-    HtmlElementInfo {
-        name: "a",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "abbr",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "acronym",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "b",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "basefont",
-        flags: HTML_INLINE | HTML_EMPTY | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "bdo",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "big",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "cite",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "code",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "dfn",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "em",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "font",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "i",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "kbd",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "label",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "map",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "nobr",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "object",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "q",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "rb",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "rbc",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "rp",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "rt",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "rtc",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "ruby",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "s",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "samp",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "select",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "small",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "span",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "strike",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "strong",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "sub",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "sup",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "textarea",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "tt",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "u",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "var",
-        flags: HTML_INLINE | HTML_VALID,
-    },
-    // Heading block elements (also block)
-    HtmlElementInfo {
-        name: "header",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "footer",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "nav",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "article",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "section",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "aside",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "main",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "figure",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "figcaption",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "details",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "summary",
-        flags: HTML_BLOCK | HTML_VALID,
-    },
-    // Script and style
-    HtmlElementInfo {
-        name: "script",
-        flags: HTML_HEAD | HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "style",
-        flags: HTML_HEAD | HTML_BLOCK | HTML_VALID,
-    },
-    HtmlElementInfo {
-        name: "title",
-        flags: HTML_HEAD | HTML_BLOCK | HTML_VALID,
-    },
-];
-
-/// Case-insensitive lookup of an HTML element by name.
-/// Returns `None` if the element is not in the table (treated as unknown).
-fn html_tag_lookup(name: &str) -> Option<&'static HtmlElementInfo> {
-    // Allocation-free, case-insensitive classification (Phase 16.5.8): the
-    // previous implementation lowercased into a Vec<u8>, re-validated UTF-8,
-    // then linearly scanned the static table. HTML tag matching is
-    // ASCII-case-insensitive, so eq_ignore_ascii_case avoids the temporary.
-    HTML_ELEMENTS
-        .iter()
-        .find(|info| info.name.eq_ignore_ascii_case(name))
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Parser Context
@@ -592,46 +66,43 @@ fn html_tag_lookup(name: &str) -> Option<&'static HtmlElementInfo> {
 /// Internal HTML parser context.
 #[repr(C)]
 pub(crate) struct HtmlParserCtxt {
-    /// The document being built
-    doc: *mut _xmlDoc,
-    /// Current insertion point (current parent node)
-    current: *mut _xmlNode,
-    /// The html element (auto-created or parsed)
-    html: *mut _xmlNode,
-    /// The head element (auto-created or parsed)
-    head: *mut _xmlNode,
-    /// The body element (auto-created or parsed)
-    body: *mut _xmlNode,
-    /// Whether we're inside <head>
-    in_head: bool,
-    /// Whether we're inside <body>
-    in_body: bool,
-    /// Whether html has been seen/created
-    html_created: bool,
-    /// Whether head has been seen/created
-    head_created: bool,
-    /// Whether body has been seen/created
-    body_created: bool,
-    /// Whether we've seen body content (moves from head to body)
-    seen_body_content: bool,
+    /// The document being built (`ctxt->myDoc`).
+    pub(crate) doc: *mut _xmlDoc,
+    /// The insertion point (`ctxt->node`).
+    pub(crate) current: *mut _xmlNode,
+    /// `ctxt->nameTab`: the names of the open elements, innermost last.
+    pub(crate) name_tab: Vec<Vec<u8>>,
+    /// `ctxt->html`: 1, then 3 once a head was seen or implied, 10 for a
+    /// body.
+    pub(crate) html_level: c_int,
+    /// `ctxt->depth`: misplaced html, head and body start tags whose end
+    /// tags are still to be dropped.
+    pub(crate) depth: c_int,
+    /// `ctxt->nodeTab` of a parse that builds the tree itself.
+    pub(crate) node_tab: Vec<*mut _xmlNode>,
+    /// `ctxt->disableSAX`.
+    pub(crate) disable_sax: bool,
+    /// `ctxt->charset` is ISO-8859-1: xmlNextChar passed an ill-formed
+    /// UTF-8 sequence.
+    charset_latin1: bool,
     /// Input buffer (the HTML source)
-    input: *mut u8,
+    pub(crate) input: *mut u8,
     /// Current position in input
-    input_pos: usize,
+    pub(crate) input_pos: usize,
     /// Total input length
-    input_len: usize,
+    pub(crate) input_len: usize,
     /// Line number tracking
-    line: c_int,
+    pub(crate) line: c_int,
     /// Error flag
     #[allow(dead_code)]
-    err: bool,
+    pub(crate) err: bool,
     /// Filename (for file parsing)
-    filename: *mut c_char,
+    pub(crate) filename: *mut c_char,
     /// Encoding
-    encoding: *mut c_char,
+    pub(crate) encoding: *mut c_char,
     /// Parse options (XML_PARSE_NOBLANKS etc., forwarded from the host
     /// htmlParserCtxt by the exports).
-    options: c_int,
+    pub(crate) options: c_int,
     /// Non-NULL when this engine drives a C-visible push context: the
     /// `_xmlParserCtxt` at offset 0 of the host block. In that mode element
     /// creation is *dispatched* through `(*host).sax` instead of being
@@ -647,46 +118,44 @@ pub(crate) struct HtmlParserCtxt {
     pub(crate) dispatch_sax: bool,
     /// Incremental parser state (`XML_PARSER_START` .. `XML_PARSER_EOF`),
     /// mirroring upstream `ctxt->instate` for the HTML push machine.
-    instate: c_int,
+    pub(crate) instate: c_int,
     /// Set once `startDocument` has been dispatched.
-    started: bool,
+    pub(crate) started: bool,
     /// Set once `endDocument` has been dispatched.
-    ended: bool,
+    pub(crate) ended: bool,
     /// Raw-text element name for the incremental driver (`<script>`, `<style>`):
     /// once a raw-text element's start tag has been emitted, the driver consumes
     /// everything up to the matching case-insensitive `</name` before closing
     /// it. Heap C string, lazily allocated; NULL when in normal data mode.
-    data_tag: *mut c_char,
+    pub(crate) data_tag: *mut c_char,
     /// The whole-document driver may switch the input encoding (the caller
     /// gave none): libxml2 2.9.14's htmlCurrentChar guess and htmlCheckMeta.
-    switchable: bool,
+    pub(crate) switchable: bool,
     /// `ctxt->charset != XML_CHAR_ENCODING_UTF8`: the input encoding is not
     /// known yet; the first non-ASCII byte settles it.
-    charset_pending: bool,
+    pub(crate) charset_pending: bool,
     /// `ctxt->input->encoding`: the encoding a meta or the guess named; it
     /// becomes `doc->encoding` (xmlSAX2EndDocument).
-    input_encoding: Option<Vec<u8>>,
+    pub(crate) input_encoding: Option<Vec<u8>>,
     /// An input decoder is installed (`ctxt->input->buf->encoder`).
-    decoder_installed: bool,
+    pub(crate) decoder_installed: bool,
     /// The input after a switch: the bytes read so far, then the rest
     /// converted to UTF-8. `input` points into it.
-    switched_input: Vec<u8>,
+    pub(crate) switched_input: Vec<u8>,
 }
 
 impl HtmlParserCtxt {
-    fn new() -> Self {
+    /// A fresh engine.
+    pub(crate) fn new() -> Self {
         HtmlParserCtxt {
             doc: ptr::null_mut(),
             current: ptr::null_mut(),
-            html: ptr::null_mut(),
-            head: ptr::null_mut(),
-            body: ptr::null_mut(),
-            in_head: false,
-            in_body: false,
-            html_created: false,
-            head_created: false,
-            body_created: false,
-            seen_body_content: false,
+            name_tab: Vec::new(),
+            html_level: 1,
+            depth: 0,
+            node_tab: Vec::new(),
+            disable_sax: false,
+            charset_latin1: false,
             input: ptr::null_mut(),
             input_pos: 0,
             input_len: 0,
@@ -815,340 +284,6 @@ impl HtmlParserCtxt {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Auto-close Logic
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Check if a tag name is a "heading" element (h1-h6).
-fn is_heading(name: &str) -> bool {
-    matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
-}
-
-/// Get the parent element of a node, walking up to find the nearest element.
-/// Returns the current node's parent if it's an element, or walks up.
-///
-/// # Safety
-///
-/// - `node` must be NULL or a valid pointer to an `_xmlNode`; every node
-///   reached through the `parent` link must also be a valid `_xmlNode`, and
-///   the parent chain must terminate in a NULL pointer (no cycles).
-#[allow(dead_code)]
-unsafe fn get_parent_element(node: *mut _xmlNode) -> *mut _xmlNode {
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    let mut n = node;
-    loop {
-        let parent = unsafe { (*n).parent };
-        if parent.is_null() {
-            return ptr::null_mut();
-        }
-        let ptype = unsafe { (*parent).type_ };
-        if ptype == XML_ELEMENT_NODE as c_int
-            || ptype == XML_HTML_DOCUMENT_NODE as c_int
-            || ptype == XML_DOCUMENT_NODE as c_int
-        {
-            return parent;
-        }
-        n = parent;
-    }
-}
-
-/// Auto-close elements that should be closed before opening a new tag.
-/// Returns the new current insertion point.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid `HtmlParserCtxt` whose `current` field is NULL or
-///   points into a well-formed node tree; every node reached through the
-///   `parent` link must be a valid `_xmlNode` and the chain must terminate in
-///   a NULL pointer (no cycles).
-/// - For every element node visited, `name` must be NULL or a valid
-///   NUL-terminated `xmlChar` string readable by `xmlstr_to_bytes`.
-unsafe fn auto_close_element(ctxt: &mut HtmlParserCtxt, tag_name: &str) {
-    let tag_lower: Vec<u8> = tag_name.bytes().map(|b| b.to_ascii_lowercase()).collect();
-    let tag_lower_str = match core::str::from_utf8(&tag_lower) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-
-    let info = html_tag_lookup(tag_lower_str);
-
-    let mut current = ctxt.current;
-
-    // Rule 1: <p> auto-closes before another <p>, and before block elements
-    if tag_lower_str == "p" || info.is_some_and(|i| i.flags & HTML_BLOCK != 0) {
-        // Close any open <p> elements
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str.eq_ignore_ascii_case("p") {
-                    // Close this <p> by moving current up past it
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 2: Headings (h1-h6) auto-close other headings
-    if is_heading(tag_lower_str) {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if is_heading(name_str) {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 3: <li> auto-closes another <li>
-    if tag_lower_str == "li" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str.eq_ignore_ascii_case("li") {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 4: <dt>/<dd> auto-close another <dt>/<dd>
-    if tag_lower_str == "dt" || tag_lower_str == "dd" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str == "dt" || name_str == "dd" {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 5: <tr> auto-closes the open row — the <tr> itself and any open
-    // <td>/<th> cell (which is a child of that row); a new <td>/<th> only
-    // auto-closes an open <td>/<th> (the previous cell) and stays inside the
-    // open <tr> (upstream htmlAutoClose). The walk must NOT stop at a cell:
-    // it has to keep climbing to the enclosing <tr> and close the whole row
-    // (otherwise the new <tr> would nest inside the old one — corpus
-    // html-table).
-    if tag_lower_str == "tr" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str == "tr" {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    } else if tag_lower_str == "td" || tag_lower_str == "th" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str == "td" || name_str == "th" {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 6: <thead>, <tbody>, <tfoot> auto-close each other
-    if matches!(tag_lower_str, "thead" | "tbody" | "tfoot") {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str == "thead" || name_str == "tbody" || name_str == "tfoot" {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 7: <colgroup> auto-closes another <colgroup>
-    if tag_lower_str == "colgroup" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str == "colgroup" {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 8: <caption> auto-closes another <caption>
-    if tag_lower_str == "caption" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str == "caption" {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // Rule 9: <form> auto-closes another <form> (in libxml2 behavior)
-    if tag_lower_str == "form" {
-        let mut cur2 = current;
-        while !cur2.is_null() {
-            let ctype = unsafe { (*cur2).type_ };
-            if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur2).name.is_null() } {
-                let name_bytes = unsafe { xmlstr_to_bytes((*cur2).name) };
-                let name_str = core::str::from_utf8(name_bytes).unwrap_or("");
-                if name_str.eq_ignore_ascii_case("form") {
-                    current = unsafe { (*cur2).parent };
-                    break;
-                }
-            }
-            cur2 = unsafe { (*cur2).parent };
-        }
-    }
-
-    // The rules above compute the insertion point *after* auto-close. Emit an
-    // `endElement` for every element that is closed on the way there
-    // (upstream htmlAutoClose -> htmlAutoCloseOnClose), so consumers observe
-    // the implicit ends instead of only the tree mutation.
-    unsafe { close_until(ctxt, current) };
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Implicit Element Creation
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Ensure the html element exists, creating it implicitly if needed.
-unsafe fn ensure_html(ctxt: &mut HtmlParserCtxt) -> *mut _xmlNode {
-    // UPSTREAM-PARITY (HTML_PARSE_NOIMPLIED): never auto-create the html
-    // skeleton when the caller suppressed implied elements (bug76285).
-    if ctxt.options & HTML_PARSE_NOIMPLIED != 0 {
-        return ptr::null_mut();
-    }
-    if !ctxt.html.is_null() {
-        return ctxt.html;
-    }
-
-    // UPSTREAM-PARITY (HTMLparser.c htmlCheckImplied): the implied <html>
-    // element is reported through the SAX handler like any other element, so a
-    // consumer-driven push parse observes the same event that a whole-document
-    // parse materialises in its tree. It attaches at document level.
-    let saved = ctxt.current;
-    ctxt.current = ptr::null_mut();
-    unsafe { emit_start(ctxt, b"html", &[]) };
-    let html_node = ctxt.current;
-    if html_node.is_null() {
-        ctxt.current = saved;
-        return ptr::null_mut();
-    }
-    ctxt.html = html_node;
-    ctxt.html_created = true;
-    html_node
-}
-
-/// Ensure the head element exists, creating it implicitly if needed.
-unsafe fn ensure_head(ctxt: &mut HtmlParserCtxt) -> *mut _xmlNode {
-    if ctxt.options & HTML_PARSE_NOIMPLIED != 0 {
-        return ptr::null_mut();
-    }
-    if !ctxt.head.is_null() {
-        return ctxt.head;
-    }
-
-    // Ensure html exists first
-    unsafe { ensure_html(ctxt) };
-
-    // Parent is <html> when it exists, else the document (NOIMPLIED).
-    ctxt.current = ctxt.html;
-    unsafe { emit_start(ctxt, b"head", &[]) };
-    let head_node = ctxt.current;
-    if head_node.is_null() {
-        return ptr::null_mut();
-    }
-    ctxt.head = head_node;
-    ctxt.head_created = true;
-    ctxt.in_head = true;
-    head_node
-}
-
-/// Ensure the body element exists, creating it implicitly if needed.
-unsafe fn ensure_body(ctxt: &mut HtmlParserCtxt) -> *mut _xmlNode {
-    if ctxt.options & HTML_PARSE_NOIMPLIED != 0 {
-        return ptr::null_mut();
-    }
-    if !ctxt.body.is_null() {
-        return ctxt.body;
-    }
-
-    // Ensure html exists first
-    unsafe { ensure_html(ctxt) };
-
-    ctxt.current = ctxt.html;
-    unsafe { emit_start(ctxt, b"body", &[]) };
-    let body_node = ctxt.current;
-    if body_node.is_null() {
-        return ptr::null_mut();
-    }
-    ctxt.body = body_node;
-    ctxt.body_created = true;
-    ctxt.in_body = true;
-    body_node
-}
-
-/// Transition from head to body when body content is encountered.
-#[allow(dead_code)]
-unsafe fn transition_to_body(ctxt: &mut HtmlParserCtxt) {
-    if ctxt.in_head && !ctxt.seen_body_content {
-        ctxt.seen_body_content = true;
-        ctxt.in_head = false;
-        ensure_body(ctxt);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // Tokenizer
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1164,54 +299,6 @@ struct HtmlAttr {
     has_value: bool,
     #[allow(dead_code)]
     quoted: bool,
-}
-
-/// Parse an attribute name.
-fn parse_attr_name(ctxt: &mut HtmlParserCtxt) -> Vec<u8> {
-    let mut name = Vec::new();
-    while let Some(ch) = ctxt.peek() {
-        if ch == b'='
-            || ch == b'>'
-            || ch == b'/'
-            || ch == b' '
-            || ch == b'\t'
-            || ch == b'\n'
-            || ch == b'\r'
-        {
-            break;
-        }
-        name.push(ch);
-        ctxt.next();
-    }
-    name
-}
-
-/// Parse an attribute value (may be quoted or unquoted).
-fn parse_attr_value(ctxt: &mut HtmlParserCtxt) -> (Vec<u8>, bool) {
-    ctxt.skip_whitespace();
-
-    let quote = match ctxt.peek() {
-        Some(b'"') => {
-            ctxt.next(); // consume opening quote
-            b'"'
-        }
-        Some(b'\'') => {
-            ctxt.next(); // consume opening quote
-            b'\''
-        }
-        _ => {
-            // Unquoted value (an HTMLism): up to a blank or `>`.
-            let value = html_parse_html_attribute(ctxt, 0);
-            return (value, false);
-        }
-    };
-
-    // Quoted value
-    let value = html_parse_html_attribute(ctxt, quote);
-    if ctxt.peek() == Some(quote) {
-        ctxt.next();
-    }
-    (value, true)
 }
 
 /// libxml2 2.9.14 `htmlParseHTMLAttribute` (HTMLparser.c): an attribute value
@@ -1247,11 +334,10 @@ fn html_parse_html_attribute(ctxt: &mut HtmlParserCtxt, stop: u8) -> Vec<u8> {
                     (Some(_), Some(v)) => push_utf8(&mut out, v),
                 }
             }
-        } else if c >= 0x80 && ctxt.charset_pending {
-            html_guess_encoding(ctxt);
         } else {
-            out.push(c);
-            ctxt.next();
+            let (c, _) = document::cur_char(ctxt);
+            document::push_c_utf8(&mut out, c);
+            document::next_char(ctxt);
         }
     }
     if let Some(e) = end {
@@ -1468,23 +554,6 @@ fn html_check_meta(ctxt: &mut HtmlParserCtxt, tag_name: &[u8], attrs: &[HtmlAttr
 
 /// `XML_HTML_UNKNOWN_TAG`.
 const XML_HTML_UNKNOWN_TAG: c_int = 801;
-
-/// libxml2 2.9.14 htmlParseElementInternal: a start tag whose name is not in
-/// the HTML 4 element table raises "Tag %s invalid", the cursor still on
-/// the tag's `>`.
-fn html_check_unknown_tag(ctxt: &mut HtmlParserCtxt, tag_name: &[u8]) {
-    let mut lower: Vec<u8> = tag_name.iter().map(u8::to_ascii_lowercase).collect();
-    lower.push(0);
-    // SAFETY: `lower` is NUL-terminated and outlives the call.
-    let desc = unsafe { crate::libxml2::abi::exports_html::htmlTagLookup(lower.as_ptr()) };
-    if desc.is_null() {
-        lower.pop();
-        let mut msg = b"Tag ".to_vec();
-        msg.extend_from_slice(&lower);
-        msg.extend_from_slice(b" invalid\n");
-        html_err(ctxt, XML_HTML_UNKNOWN_TAG, &msg);
-    }
-}
 
 /// The UTF-8 bytes of `c`, as HTMLparser.c's inline encoder writes them.
 fn push_utf8(out: &mut Vec<u8>, c: u32) {
@@ -1761,109 +830,9 @@ fn html40_entity_value(name: &[u8]) -> Option<u32> {
     }
 }
 
-/// Parse attributes until we hit '>' or end of tag.
-fn parse_attributes(ctxt: &mut HtmlParserCtxt) -> Vec<HtmlAttr> {
-    let mut attrs = Vec::new();
-
-    loop {
-        ctxt.skip_whitespace();
-
-        match ctxt.peek() {
-            Some(b'>') | None => break,
-            Some(b'/')
-                // Could be self-closing tag like <br/>
-                if ctxt.peek_at(1) == Some(b'>') => {
-                    break;
-                }
-                // Otherwise it's part of a minimized attribute or path
-            _ => {}
-        }
-
-        let name = parse_attr_name(ctxt);
-        if name.is_empty() {
-            break;
-        }
-
-        // Check for '='
-        ctxt.skip_whitespace();
-        let attr = if ctxt.peek() == Some(b'=') {
-            ctxt.next(); // consume '='
-            let (value, quoted) = parse_attr_value(ctxt);
-            HtmlAttr {
-                name,
-                value,
-                has_value: true,
-                quoted,
-            }
-        } else {
-            // Minimized attribute (e.g., <option selected>)
-            HtmlAttr {
-                name,
-                value: Vec::new(),
-                has_value: false,
-                quoted: false,
-            }
-        };
-        // libxml2 2.9.14 htmlParseStartTag: at most one declaration of an
-        // attribute; a repeated one (names compare lower-cased) is dropped.
-        if attrs
-            .iter()
-            .any(|a: &HtmlAttr| a.name.eq_ignore_ascii_case(&attr.name))
-        {
-            let mut msg = b"Attribute ".to_vec();
-            msg.extend(attr.name.iter().map(u8::to_ascii_lowercase));
-            msg.extend_from_slice(b" redefined\n");
-            html_err(ctxt, XML_ERR_ATTRIBUTE_REDEFINED, &msg);
-            continue;
-        }
-        attrs.push(attr);
-    }
-
-    attrs
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tree Builder
 // ═══════════════════════════════════════════════════════════════════════════════
-
-/// libxml2 2.9.14 `htmlParseReference` (HTMLparser.c), at `&`: the text a
-/// reference in content stands for. An unknown or unterminated `&name`
-/// stays as written (its `;`, if any, is left as text); a reference to a
-/// character that is not a `Char` gives nothing.
-fn parse_entity(ctxt: &mut HtmlParserCtxt) -> Vec<u8> {
-    if ctxt.peek() != Some(b'&') {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    if ctxt.peek_at(1) == Some(b'#') {
-        let c = html_parse_char_ref(ctxt);
-        if c != 0 {
-            push_utf8(&mut out, c);
-        }
-        return out;
-    }
-    match html_parse_entity_ref(ctxt) {
-        (None, _) => out.push(b'&'),
-        (Some(name), None) => {
-            out.push(b'&');
-            out.extend_from_slice(&name);
-        }
-        (Some(_), Some(v)) => push_utf8(&mut out, v),
-    }
-    out
-}
-
-/// Handle text content in the tree builder.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid `HtmlParserCtxt` with a non-NULL `doc` pointing
-///   to a valid `_xmlDoc`.
-/// - The `head`, `body`, `html` and `current` fields, when non-NULL, must be
-///   valid `_xmlNode` pointers owned by that document tree.
-/// - Nodes returned by `tree::new_text` and `tree::new_node` are NULL-checked
-///   before their fields are written, and `tree::add_child` requires a valid
-///   non-NULL parent node.
 
 /// Create an element node from a heap-free byte-slice name.
 ///
@@ -1911,92 +880,6 @@ unsafe fn new_text_node(content: &[u8]) -> *mut _xmlNode {
         (*node).content = content_c;
     }
     node
-}
-
-unsafe fn handle_text(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
-    if text.is_empty() {
-        return;
-    }
-
-    // Determine current insertion point
-    let parent = if ctxt.in_head {
-        ctxt.head
-    } else if ctxt.in_body || ctxt.body_created {
-        ctxt.body
-    } else if ctxt.html_created {
-        ctxt.html
-    } else {
-        ctxt.doc as *mut _xmlNode
-    };
-
-    let insertion_point = if ctxt.current.is_null() {
-        parent
-    } else {
-        ctxt.current
-    };
-
-    if insertion_point.is_null() {
-        // Fall back to document
-        ctxt.current = ptr::null_mut();
-        unsafe { emit_text(ctxt, text) };
-        return;
-    }
-
-    // UPSTREAM-PARITY: whitespace-only text at the document level (before or
-    // after the root element) is discarded; non-whitespace stray text is
-    // wrapped in a new `html` element (htmlParseCharData behavior), with
-    // leading blank characters skipped.
-    if insertion_point == ctxt.doc as *mut _xmlNode {
-        if text.iter().all(|b| b.is_ascii_whitespace()) {
-            return;
-        }
-        let content = trim_ascii_start(text).to_vec();
-        ctxt.current = ptr::null_mut();
-        unsafe { emit_start(ctxt, b"html", &[]) };
-        let html_node = ctxt.current;
-        if !html_node.is_null() {
-            ctxt.html = html_node;
-            ctxt.html_created = true;
-            unsafe { emit_text(ctxt, &content) };
-        }
-        return;
-    }
-
-    ctxt.current = insertion_point;
-    unsafe { emit_text(ctxt, text) };
-}
-
-/// Attach parsed HTML attributes to a freshly created element node.
-///
-/// # Safety
-///
-/// - `node` must be a valid element node; `attrs` a live slice of parsed
-///   attributes.
-unsafe fn attach_attrs(node: *mut _xmlNode, attrs: &[HtmlAttr]) {
-    for attr in attrs {
-        // UPSTREAM-PARITY (HTMLparser.c htmlParseHTMLName): attribute names are
-        // case-insensitive too (lower-cased on read).
-        let lower: Vec<u8> = attr.name.iter().map(|b| b.to_ascii_lowercase()).collect();
-        let name_c = bytes_to_xmlstr(&lower);
-        if name_c.is_null() {
-            continue;
-        }
-        // UPSTREAM-PARITY (HTMLparser.c htmlParseStartTag): a minimized
-        // attribute is created with a NULL value (no text child), not an empty
-        // string; the serializer distinguishes the two. libxml2 2.9.14
-        // SAX2.c xmlSAX2AttributeInternal keeps an HTML attribute's whole
-        // name (`xmlns:p` included) and puts it in no namespace.
-        if attr.has_value {
-            let val_c = bytes_to_xmlstr(&attr.value);
-            tree::set_ns_prop(node, ptr::null_mut(), name_c, val_c);
-            if !val_c.is_null() {
-                xmlFreeImpl(val_c as *mut c_void);
-            }
-        } else {
-            tree::set_ns_prop(node, ptr::null_mut(), name_c, ptr::null());
-        }
-        xmlFreeImpl(name_c as *mut c_void);
-    }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2149,257 +1032,13 @@ unsafe fn html_node_pop(host: *mut _xmlParserCtxt) -> *mut _xmlNode {
     c.node
 }
 
-/// Create an element node and link it under the current insertion point.
-///
-/// This is the single tree-building authority for HTML elements: called
-/// directly in whole-document mode and from the default SAX1 handler in push
-/// mode. It performs no grammar decisions (those belong to the engine).
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine whose `doc` is a live `_xmlDoc`.
-/// - `name` and `attrs` must be live for the call.
-unsafe fn html_create_element_node(
-    ctxt: &mut HtmlParserCtxt,
-    name: &[u8],
-    attrs: &[HtmlAttr],
-) -> *mut _xmlNode {
-    let node = unsafe { new_element_node(ptr::null_mut(), name) };
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    unsafe { attach_attrs(node, attrs) };
-    let parent = if ctxt.current.is_null() {
-        ctxt.doc as *mut _xmlNode
-    } else {
-        ctxt.current
-    };
-    if !parent.is_null() {
-        unsafe { tree::add_child(parent, node) };
-    }
-    if ctxt.dispatch_sax {
-        unsafe { html_node_push(ctxt.host, node) };
-    }
-    ctxt.current = node;
-    node
-}
-
-/// Close the open element named `name` (if any) and every element above it,
-/// emitting an `endElement` for each. Used for the implicit head -> body
-/// transition (upstream `htmlStartClose` body-closes-head rule).
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine whose open-element chain is reachable
-///   through `current`'s `parent` links.
-unsafe fn close_open_element_named(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
-    let mut cur = ctxt.current;
-    while !cur.is_null() {
-        if unsafe { (*cur).type_ } == XML_ELEMENT_NODE as c_int && !unsafe { (*cur).name.is_null() }
-        {
-            let bytes = unsafe { xmlstr_to_bytes((*cur).name) };
-            if bytes.eq_ignore_ascii_case(name) {
-                let stop = unsafe { get_parent_element(cur) };
-                unsafe { close_until(ctxt, stop) };
-                return;
-            }
-        }
-        cur = unsafe { (*cur).parent };
-    }
-}
-
-/// Emit an element start. In push mode the callback is the consumer's SAX1
-/// `startElement`; the default handler routes back into
-/// `html_create_element_node`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine; `name`/`attrs` live for the call.
-unsafe fn emit_start(ctxt: &mut HtmlParserCtxt, name: &[u8], attrs: &[HtmlAttr]) {
-    if !ctxt.dispatch_sax {
-        unsafe { html_create_element_node(ctxt, name, attrs) };
-        return;
-    }
-    let host = ctxt.host;
-    let sax = unsafe { (*host).sax };
-    if sax.is_null() {
-        return;
-    }
-    let Some(cb) = (unsafe { (*sax).startElement }) else {
-        return;
-    };
-    let name_c = unsafe { bytes_to_xmlstr(name) };
-    if name_c.is_null() {
-        return;
-    }
-    let mut holder = unsafe { Sax1Attrs::build(attrs) };
-    let atts = holder.ptr();
-    let before = ctxt.current;
-    unsafe { cb((*host).userData, name_c, atts) };
-    unsafe { holder.free() };
-    unsafe { xmlFreeImpl(name_c as *mut c_void) };
-    // UPSTREAM-PARITY: upstream tracks the open-element stack independently of
-    // the consumer's handler (`ctxt->nameTab` plus `ctxt->node` maintained by
-    // nodePush). A consumer that replaces `startElement` without chaining to
-    // the default handler (lxml's parser *target*) materialises no node, so the
-    // engine must still record the element to keep its grammar decisions
-    // (implicit html/head/body, auto-close, end-tag matching) coherent.
-    if core::ptr::eq(ctxt.current, before) {
-        unsafe { html_create_element_node(ctxt, name, attrs) };
-    }
-}
-
-/// Emit an element end. In whole-document mode the insertion point simply
-/// moves to the parent element.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine.
-unsafe fn emit_end(ctxt: &mut HtmlParserCtxt, name: &[u8]) {
-    if !ctxt.dispatch_sax {
-        ctxt.current = unsafe { get_parent_element(ctxt.current) };
-        return;
-    }
-    let host = ctxt.host;
-    let sax = unsafe { (*host).sax };
-    if sax.is_null() {
-        return;
-    }
-    let Some(cb) = (unsafe { (*sax).endElement }) else {
-        return;
-    };
-    let name_c = unsafe { bytes_to_xmlstr(name) };
-    if name_c.is_null() {
-        return;
-    }
-    unsafe { cb((*host).userData, name_c) };
-    unsafe { xmlFreeImpl(name_c as *mut c_void) };
-}
-
-/// Close the current element (emit its end, then move up one level). Used by
-/// auto-close and by matching end tags; supports both modes.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine whose `current`, when non-NULL, is a node in
-///   its own document tree.
-unsafe fn emit_end_current(ctxt: &mut HtmlParserCtxt) {
-    let top = ctxt.current;
-    if top.is_null() {
-        return;
-    }
-    // Only elements participate in the HTML end-tag grammar; the document node
-    // is the floor of the open-element chain.
-    if unsafe { (*top).type_ } != XML_ELEMENT_NODE as c_int {
-        ctxt.current = unsafe { (*top).parent };
-        return;
-    }
-    // Dispatch the element's OWN name pointer, not a copy: the name is
-    // interned in the parser dictionary (by
-    // `_fixHtmlDictNodeNames`/`xmlDictLookup` on the way in), and lxml's
-    // `_MultiTagMatcher` compares element names by dictionary address. Upstream
-    // `htmlParseEndTag` likewise passes the interned `ctxt->name`.
-    if ctxt.dispatch_sax {
-        let host = ctxt.host;
-        if !host.is_null() {
-            let sax = unsafe { (*host).sax };
-            if !sax.is_null() {
-                if let Some(cb) = unsafe { (*sax).endElement } {
-                    unsafe { cb((*host).userData, (*top).name) };
-                }
-            }
-        }
-    }
-    if core::ptr::eq(ctxt.current, top) {
-        // The consumer did not advance the insertion point; force it so the
-        // auto-close walk always terminates.
-        ctxt.current = unsafe { get_parent_element(top) };
-    }
-}
-
-/// Close every open element from the current insertion point up to (but not
-/// including) `stop`, emitting an end for each.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine; `stop` must be NULL or an ancestor of the
-///   open-element chain reachable from `ctxt.current`.
-unsafe fn close_until(ctxt: &mut HtmlParserCtxt, stop: *mut _xmlNode) {
-    let mut guard = 0usize;
-    while !ctxt.current.is_null() && !core::ptr::eq(ctxt.current, stop) {
-        let before = ctxt.current;
-        unsafe { emit_end_current(ctxt) };
-        if core::ptr::eq(ctxt.current, before) {
-            break;
-        }
-        guard += 1;
-        if guard > 100_000 {
-            break;
-        }
-    }
-}
-
-/// Emit character data. Whole-document mode creates a text node directly;
-/// push mode dispatches `sax.characters`, whose default handler
-/// (`xmlSAX2Characters`) merges into the top of `nodeTab`.
+/// Dispatch a comment to the host's SAX handler.
 ///
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; `text` live for the call.
-unsafe fn emit_text(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
-    if text.is_empty() {
-        return;
-    }
+unsafe fn dispatch_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
     if !ctxt.dispatch_sax {
-        let node = unsafe { new_text_node(text) };
-        if node.is_null() {
-            return;
-        }
-        if !ctxt.current.is_null() {
-            unsafe { tree::add_child(ctxt.current, node) };
-        } else if !ctxt.doc.is_null() {
-            unsafe { tree::add_child(ctxt.doc as *mut _xmlNode, node) };
-        }
-        return;
-    }
-    let host = ctxt.host;
-    let sax = unsafe { (*host).sax };
-    if sax.is_null() {
-        return;
-    }
-    let Some(cb) = (unsafe { (*sax).characters }) else {
-        return;
-    };
-    let text_c = unsafe { bytes_to_xmlstr(text) };
-    if text_c.is_null() {
-        return;
-    }
-    unsafe { cb((*host).userData, text_c, text.len() as c_int) };
-    unsafe { xmlFreeImpl(text_c as *mut c_void) };
-}
-
-/// Emit a comment. Whole-document mode adds a comment node; push mode
-/// dispatches `sax.comment`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine; `text` live for the call.
-unsafe fn emit_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
-    if !ctxt.dispatch_sax {
-        let content = unsafe { bytes_to_xmlstr(text) };
-        let node = unsafe { tree::new_comment(content) };
-        unsafe { xmlFreeImpl(content as *mut c_void) };
-        if node.is_null() {
-            return;
-        }
-        let parent = if ctxt.current.is_null() {
-            ctxt.doc as *mut _xmlNode
-        } else {
-            ctxt.current
-        };
-        if !parent.is_null() {
-            unsafe { tree::add_child(parent, node) };
-        }
         return;
     }
     let host = ctxt.host;
@@ -2418,36 +1057,15 @@ unsafe fn emit_comment(ctxt: &mut HtmlParserCtxt, text: &[u8]) {
     unsafe { xmlFreeImpl(content as *mut c_void) };
 }
 
-/// Emit a processing instruction. Whole-document mode adds a PI node; push
-/// mode dispatches `sax.processingInstruction`.
+/// Dispatch a processing instruction to the host's SAX handler.
 ///
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; `target`/`data` live for the call.
-unsafe fn emit_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
+unsafe fn dispatch_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>) {
     let data_str =
         |data: Option<&[u8]>| data.map_or(ptr::null_mut(), |d| unsafe { bytes_to_xmlstr(d) });
     if !ctxt.dispatch_sax {
-        let t = unsafe { bytes_to_xmlstr(target) };
-        let d = data_str(data);
-        let node = unsafe { tree::new_pi(t, d) };
-        unsafe {
-            xmlFreeImpl(t as *mut c_void);
-            if !d.is_null() {
-                xmlFreeImpl(d as *mut c_void);
-            }
-        }
-        if node.is_null() {
-            return;
-        }
-        let parent = if ctxt.current.is_null() {
-            ctxt.doc as *mut _xmlNode
-        } else {
-            ctxt.current
-        };
-        if !parent.is_null() {
-            unsafe { tree::add_child(parent, node) };
-        }
         return;
     }
     let host = ctxt.host;
@@ -2471,13 +1089,12 @@ unsafe fn emit_pi(ctxt: &mut HtmlParserCtxt, target: &[u8], data: Option<&[u8]>)
     }
 }
 
-/// Emit the internal subset (`<!DOCTYPE ...>`). Push mode dispatches
-/// `sax.internalSubset`, which is how a target observes the doctype.
+/// Dispatch the internal subset (`<!DOCTYPE ...>`) to the host's SAX handler.
 ///
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine; the optional slices live for the call.
-unsafe fn emit_doctype(
+unsafe fn dispatch_doctype(
     ctxt: &mut HtmlParserCtxt,
     name: Option<&[u8]>,
     public_id: Option<&[u8]>,
@@ -2559,8 +1176,9 @@ unsafe fn read_sax1_attrs(atts: *mut *const xmlChar) -> Vec<HtmlAttr> {
     out
 }
 
-/// Default HTML SAX1 start-element handler (upstream `xmlSAX2StartHtmlElement`,
-/// SAX2.c). Reached from the exported `xmlSAX2StartElement` when `ctxt->html`.
+/// Default HTML SAX1 start-element handler (libxml2 2.9.14
+/// `xmlSAX2StartElement` on an HTML parser). Reached from the exported
+/// `xmlSAX2StartElement` when `ctxt->html`.
 ///
 /// # Safety
 ///
@@ -2574,14 +1192,14 @@ pub(crate) unsafe fn sax1_start_element_html(
     if ctx.is_null() || name.is_null() {
         return;
     }
-    let engine = unsafe { engine_ptr(ctx) };
+    let engine = unsafe { engine_for(ctx) };
     if engine.is_null() {
         return;
     }
     let ctxt = unsafe { &mut *engine };
     let name_bytes = unsafe { xmlstr_to_bytes(name) }.to_vec();
     let attrs = unsafe { read_sax1_attrs(atts) };
-    unsafe { html_create_element_node(ctxt, &name_bytes, &attrs) };
+    unsafe { document::sax2_start_element(ctxt, &name_bytes, &attrs) };
 }
 
 /// Default HTML SAX1 end-element handler (upstream `xmlSAX2EndElement`).
@@ -2593,259 +1211,33 @@ pub(crate) unsafe fn sax1_end_element_html(ctx: *mut _xmlParserCtxt) {
     if ctx.is_null() {
         return;
     }
-    let engine = unsafe { engine_ptr(ctx) };
+    let engine = unsafe { engine_for(ctx) };
     if engine.is_null() {
         return;
     }
-    let node = unsafe { html_node_pop(ctx) };
-    unsafe { (*engine).current = node };
+    unsafe { document::sax2_end_element(&mut *engine) };
 }
 
-/// Process a start tag in the tree builder.
-unsafe fn handle_start_tag(ctxt: &mut HtmlParserCtxt, tag_name: &[u8], attrs: &[HtmlAttr]) {
-    let tag_lower: Vec<u8> = tag_name.iter().map(|b| b.to_ascii_lowercase()).collect();
-    let tag_str = core::str::from_utf8(&tag_lower).unwrap_or("");
-
-    let info = html_tag_lookup(tag_str);
-
-    // Determine tag category
-    let is_head_tag = info.is_some_and(|i| i.flags & HTML_HEAD != 0);
-    let _is_body_tag = info.is_some_and(|i| i.flags & HTML_BODY != 0);
-    let is_empty = info.is_some_and(|i| i.flags & HTML_EMPTY != 0);
-    let _is_block = info.is_some_and(|i| i.flags & HTML_BLOCK != 0);
-
-    // Handle special elements
-    if tag_str == "html" {
-        if !ctxt.html.is_null() && !ctxt.html_created {
-            // Second <html> tag, skip it
-            return;
-        }
-        // Create or use existing html
-        if ctxt.html.is_null() {
-            ctxt.current = ptr::null_mut();
-            unsafe { emit_start(ctxt, tag_name, attrs) };
-            ctxt.html = ctxt.current;
-            ctxt.html_created = false; // parsed, not implied
-        } else {
-            // html already auto-created, just set current
-            ctxt.current = ctxt.html;
-        }
-        return;
-    }
-
-    if tag_str == "head" {
-        if !ctxt.head.is_null() && !ctxt.head_created {
-            // Second <head> tag, skip it
-            return;
-        }
-        // Ensure html exists
-        unsafe { ensure_html(ctxt) };
-
-        if ctxt.head.is_null() {
-            // UPSTREAM-PARITY: a source <head> without an <html> parent
-            // becomes a top-level element under HTML_PARSE_NOIMPLIED.
-            ctxt.current = ctxt.html;
-            unsafe { emit_start(ctxt, tag_name, attrs) };
-            ctxt.head = ctxt.current;
-            ctxt.head_created = false;
-            ctxt.in_head = true;
-        } else {
-            ctxt.current = ctxt.head;
-            ctxt.in_head = true;
-        }
-        return;
-    }
-
-    if tag_str == "body" {
-        if !ctxt.body.is_null() && !ctxt.body_created {
-            // Second <body> tag, skip it
-            return;
-        }
-        // Ensure html exists
-        unsafe { ensure_html(ctxt) };
-
-        if ctxt.body.is_null() {
-            // UPSTREAM-PARITY (HTMLparser.c htmlStartClose): an explicit <body>
-            // implicitly closes an open <head> (and anything inside it).
-            unsafe { close_open_element_named(ctxt, b"head") };
-            ctxt.current = ctxt.html;
-            unsafe { emit_start(ctxt, tag_name, attrs) };
-            ctxt.body = ctxt.current;
-            ctxt.body_created = false;
-            ctxt.in_body = true;
-            ctxt.in_head = false;
-            ctxt.seen_body_content = true;
-        } else {
-            ctxt.current = ctxt.body;
-            ctxt.in_body = true;
-            ctxt.in_head = false;
-            ctxt.seen_body_content = true;
-        }
-        return;
-    }
-
-    // For head-only elements (<title>, <meta>, <link>, <style>, <script>)
-    if is_head_tag && !ctxt.seen_body_content {
-        if ctxt.head.is_null() {
-            unsafe { ensure_head(ctxt) };
-        }
-
-        // UPSTREAM-PARITY (NOIMPLIED): top-level head-only elements become
-        // document children; `emit_start` attaches at `ctxt.current` (NULL ->
-        // document), exactly like the previous explicit insertion point.
-        unsafe { emit_start(ctxt, tag_name, attrs) };
-        if is_empty {
-            unsafe { emit_end_current(ctxt) };
-        }
-        return;
-    }
-
-    // UPSTREAM-PARITY (HTMLparser.c htmlCheckImplied): <frame>, <frameset> and
-    // <noframes> imply neither <head> nor <body>; in a frameset document they
-    // attach directly under <html>.
-    let frame_container = tag_str == "frame" || tag_str == "frameset" || tag_str == "noframes";
-
-    // Body content - transition from head if needed
-    if !is_head_tag || ctxt.seen_body_content {
-        if frame_container && !ctxt.seen_body_content && ctxt.options & HTML_PARSE_NOIMPLIED == 0 {
-            // Only materialise <html> when nothing else is open; a <frame>
-            // inside an open <frameset> keeps that frameset as its parent.
-            if ctxt.current.is_null() || ctxt.current == ctxt.html || ctxt.html.is_null() {
-                unsafe { ensure_html(ctxt) };
-                ctxt.current = ctxt.html;
-            }
-            ctxt.in_head = false;
-        } else if !ctxt.seen_body_content {
-            ctxt.seen_body_content = true;
-            ctxt.in_head = false;
-            // UPSTREAM-PARITY (HTML_PARSE_NOIMPLIED): body content at the top
-            // of a no-implied parse stays at document level (ctxt.current
-            // NULL) instead of materialising the html/body skeleton.
-            if ctxt.options & HTML_PARSE_NOIMPLIED != 0 {
-                // current stays NULL -> top-level nodes attach to the doc
-            } else if ctxt.body.is_null() {
-                unsafe { close_open_element_named(ctxt, b"head") };
-                unsafe { ensure_body(ctxt) };
-            } else {
-                ctxt.current = ctxt.body;
-                ctxt.in_body = true;
-            }
-        } else if ctxt.body.is_null() && ctxt.options & HTML_PARSE_NOIMPLIED == 0 {
-            unsafe { ensure_body(ctxt) };
-        }
-    }
-
-    // Auto-close elements as needed
-    if !ctxt.current.is_null() {
-        unsafe { auto_close_element(ctxt, tag_str) };
-    }
-
-    if is_empty {
-        // Void element: emit start then end, mirroring upstream
-        // htmlParseElementInternal (which calls sax->endElement straight after
-        // the startElement for an empty element). The insertion point falls
-        // back to <body> when no element is open.
-        let insertion_point = if ctxt.current.is_null() {
-            if ctxt.options & HTML_PARSE_NOIMPLIED != 0 {
-                ptr::null_mut()
-            } else {
-                ctxt.body
-            }
-        } else {
-            ctxt.current
-        };
-        ctxt.current = insertion_point;
-        unsafe {
-            emit_start(ctxt, tag_name, attrs);
-            emit_end_current(ctxt);
-        }
-        return;
-    }
-
-    // Regular element
-    if ctxt.current.is_null() {
-        ctxt.current = if ctxt.in_body || ctxt.body_created {
-            ctxt.body
-        } else if ctxt.in_head || ctxt.head_created {
-            ctxt.head
-        } else if ctxt.html_created {
-            ctxt.html
-        } else {
-            ptr::null_mut()
-        };
-    }
-    unsafe { emit_start(ctxt, tag_name, attrs) };
+thread_local! {
+    /// The engine of a hosted whole-document parse that dispatches SAX
+    /// callbacks: the default handlers reach it from the host context.
+    static ACTIVE_ENGINE: core::cell::Cell<*mut HtmlParserCtxt> =
+        const { core::cell::Cell::new(ptr::null_mut()) };
 }
 
-/// Process an end tag in the tree builder.
+/// The engine parsing for `host`: the active hosted parse's, else the
+/// host's own.
 ///
 /// # Safety
 ///
-/// - `ctxt` must be a valid `HtmlParserCtxt` whose `current` field is NULL or
-///   points into a well-formed node tree; every node reached through the
-///   `parent` link must be a valid `_xmlNode` and the chain must terminate in
-///   a NULL pointer (no cycles).
-/// - Element `name` pointers visited must be NULL or valid NUL-terminated
-///   `xmlChar` strings.
-unsafe fn handle_end_tag(ctxt: &mut HtmlParserCtxt, tag_name: &[u8]) {
-    let tag_lower: Vec<u8> = tag_name.iter().map(|b| b.to_ascii_lowercase()).collect();
-    let tag_str = core::str::from_utf8(&tag_lower).unwrap_or("");
-
-    let info = html_tag_lookup(tag_str);
-
-    // For elements with no end tag (void elements or optional end tags),
-    // just ignore the end tag.
-    if info.is_some_and(|i| i.flags & HTML_EMPTY != 0) {
-        return;
+/// - `host` must be a live host HTML parser context.
+unsafe fn engine_for(host: *mut _xmlParserCtxt) -> *mut HtmlParserCtxt {
+    let active = ACTIVE_ENGINE.with(core::cell::Cell::get);
+    if !active.is_null() && core::ptr::eq(unsafe { (*active).host }, host) {
+        active
+    } else {
+        unsafe { engine_ptr(host) }
     }
-
-    // Walk up the tree to find a matching open element.
-    let mut cur = ctxt.current;
-    let mut found = ptr::null_mut();
-    while !cur.is_null() {
-        let ctype = unsafe { (*cur).type_ };
-        if ctype == XML_ELEMENT_NODE as c_int && !unsafe { (*cur).name.is_null() } {
-            let name_bytes = unsafe { xmlstr_to_bytes((*cur).name) };
-            if name_bytes.eq_ignore_ascii_case(tag_name) {
-                found = cur;
-                break;
-            }
-        }
-        cur = unsafe { (*cur).parent };
-    }
-
-    // If no matching element is found, report the mismatch and ignore the end
-    // tag (upstream htmlParseEndTag "Unexpected end tag"). HTML errors clear
-    // `wellFormed` but remain recoverable, so lxml's `recover=False` paths
-    // raise while the default (recover=True) paths keep going.
-    if found.is_null() {
-        let mut msg: Vec<u8> = Vec::new();
-        msg.extend_from_slice(b"Unexpected end tag : ");
-        msg.extend_from_slice(tag_name);
-        msg.push(b'\n');
-        unsafe {
-            push_html_error(
-                ctxt,
-                crate::libxml2::abi::types::XML_ERR_TAG_NAME_MISMATCH,
-                &msg,
-            )
-        };
-        return;
-    }
-
-    // UPSTREAM-PARITY: leaving <head>/<body> clears the corresponding region
-    // flag; the elements themselves are closed below through SAX so consumers
-    // observe the end events (iterparse expects ('end', head/body/html)).
-    if tag_str == "head" {
-        ctxt.in_head = false;
-    } else if tag_str == "body" {
-        ctxt.in_body = false;
-    }
-
-    // Close every open element from the insertion point up to and including the
-    // matching element (upstream htmlAutoCloseOnClose + endElement).
-    let stop = unsafe { get_parent_element(found) };
-    unsafe { close_until(ctxt, stop) };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2890,138 +1282,21 @@ fn convert_input_to_utf8(encoding: *const c_char, data: &[u8]) -> Option<Vec<u8>
     }
 }
 
-/// Parse a leading `<!DOCTYPE ...>` declaration from HTML input bytes.
-///
-/// Returns `Some((name, external_id, system_id))` when the input begins (after
-/// optional whitespace) with a case-insensitive `<!DOCTYPE`. Quoted external
-/// and system identifiers are unwrapped; unquoted identifiers are taken as-is
-/// up to the closing `>`. Returns `None` when no DOCTYPE is declared.
-fn parse_html_doctype_decl(input: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>)> {
-    let mut i = 0usize;
-    while i < input.len() && input[i].is_ascii_whitespace() {
-        i += 1;
+/// libxml2 2.9.14 `htmlParseDocument` without a caller encoding: the
+/// encoding `xmlDetectCharEncoding` reads from the first 4 bytes, when it
+/// is UTF-16 or UCS-4, decodes the input to UTF-8 (`xmlSwitchEncoding`),
+/// after a UTF-16 byte order mark. `None` for every other input.
+fn detected_input_to_utf8(raw: &[u8]) -> Option<Vec<u8>> {
+    use crate::libxml2::xml::encoding as enc;
+    match raw {
+        [0x00, 0x00, 0x00, 0x3C, ..] => enc::ucs4be_to_utf8(raw).ok(),
+        [0x3C, 0x00, 0x00, 0x00, ..] => enc::ucs4le_to_utf8(raw).ok(),
+        [0x3C, 0x00, 0x3F, 0x00, ..] => enc::utf16le_to_utf8(raw).ok(),
+        [0x00, 0x3C, 0x00, 0x3F, ..] => enc::utf16be_to_utf8(raw).ok(),
+        [0xFE, 0xFF, _, _, ..] => enc::utf16be_to_utf8(&raw[2..]).ok(),
+        [0xFF, 0xFE, _, _, ..] => enc::utf16le_to_utf8(&raw[2..]).ok(),
+        _ => None,
     }
-    // libxml2 2.9.14 htmlParseDocument: the comments and PIs before any
-    // content come first (htmlParseComment, htmlParsePI, SKIP_BLANKS), then
-    // a DOCTYPE. A PI ends at its first '>'; a PI with no name, or a
-    // comment or PI the input ends in, leaves no DOCTYPE to find.
-    loop {
-        let rest = &input[i..];
-        if rest.starts_with(b"<!--") {
-            let end = rest[4..].windows(3).position(|w| w == b"-->")?;
-            i += 4 + end + 3;
-        } else if rest.starts_with(b"<?") {
-            let named = rest
-                .get(2)
-                .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80);
-            if !named {
-                return None;
-            }
-            let end = rest[2..].iter().position(|&c| c == b'>')?;
-            i += 2 + end + 1;
-        } else {
-            break;
-        }
-        while i < input.len() && input[i].is_ascii_whitespace() {
-            i += 1;
-        }
-    }
-    if i + 2 >= input.len() || input[i] != b'<' || !(input[i + 1] == b'!') {
-        return None;
-    }
-    let kw = b"DOCTYPE";
-    if !input.get(i + 2..i + 2 + kw.len()).is_some_and(|s| {
-        s.iter()
-            .enumerate()
-            .all(|(k, b)| b.to_ascii_uppercase() == kw[k])
-    }) {
-        return None;
-    }
-    i += 2 + kw.len();
-    // Skip whitespace after DOCTYPE, then read the root name.
-    while i < input.len() && input[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    let name_start = i;
-    while i < input.len() && !input[i].is_ascii_whitespace() && input[i] != b'>' {
-        i += 1;
-    }
-    // A nameless `<!DOCTYPE>` (nothing before the closing '>') is still a
-    // declared DOCTYPE — upstream htmlParseDocTypeDecl fires internalSubset
-    // with a NULL name (gh17500/bug78025: doctype->name is ""), it must NOT
-    // fall through to the default HTML 4.0 DTD.
-    let name = if name_start == i {
-        Vec::new()
-    } else {
-        input[name_start..i].to_vec()
-    };
-    // If the nameless doctype ends right at '>', there are no ids either.
-    if name.is_empty() {
-        return Some((name, None, None));
-    }
-    // Skip whitespace, then optional PUBLIC/SYSTEM id.
-    let mut ext: Option<Vec<u8>> = None;
-    let mut sys: Option<Vec<u8>> = None;
-    while i < input.len() && input[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    if i < input.len() && input[i] != b'>' {
-        // a PUBLIC/SYSTEM keyword may follow
-        let word_start = i;
-        while i < input.len() && input[i].is_ascii_alphabetic() {
-            i += 1;
-        }
-        let word = input[word_start..i].to_ascii_uppercase();
-        if word == b"PUBLIC" {
-            while i < input.len() && input[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            // external identifier (PUBLIC) comes first
-            if i < input.len() && (input[i] == b'"' || input[i] == b'\'') {
-                let q = input[i];
-                i += 1;
-                let v_start = i;
-                while i < input.len() && input[i] != q {
-                    i += 1;
-                }
-                ext = Some(input[v_start..i].to_vec());
-                if i < input.len() {
-                    i += 1;
-                }
-            }
-            while i < input.len() && input[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            // system literal (may be absent)
-            if i < input.len()
-                && i + 1 < input.len()
-                && (input[i] == b'"' || input[i] == b'\'')
-                && input[i] != b'>'
-            {
-                let q = input[i];
-                i += 1;
-                let v_start = i;
-                while i < input.len() && input[i] != q {
-                    i += 1;
-                }
-                sys = Some(input[v_start..i].to_vec());
-            }
-        } else if word == b"SYSTEM" {
-            while i < input.len() && input[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < input.len() && (input[i] == b'"' || input[i] == b'\'') {
-                let q = input[i];
-                i += 1;
-                let v_start = i;
-                while i < input.len() && input[i] != q {
-                    i += 1;
-                }
-                sys = Some(input[v_start..i].to_vec());
-            }
-        }
-    }
-    Some((name, ext, sys))
 }
 
 /// Parse HTML from a buffer.
@@ -3077,75 +1352,21 @@ unsafe fn html_parse_buffer_into(
             // (visible when serialized with the XML serializer, e.g. --xmlout).
             (*doc).standalone = 1;
         }
-        // UPSTREAM-PARITY: htmlParseDocument honours a DOCTYPE declared in the
-        // source (htmlParseDocTypeDecl fills doc->intSubset with the declared
-        // name/public/system ids); only when the source declares none does it
-        // create the default HTML 4.0 DTD. nokogiri reads those ids back for
-        // dtd.html_dtd?/html5_dtd?, so a source `<!DOCTYPE html>` must NOT pick up
-        // the default HTML 4.0 DTD.
-        let raw_input = unsafe { slice::from_raw_parts(buffer as *const u8, size as usize) };
-        if let Some((name, ext, sys)) = parse_html_doctype_decl(raw_input) {
-            // UPSTREAM-PARITY (htmlSAX2InternalSubset / xmlCreateIntSubset): a
-            // declared DOCTYPE without a name creates the internal subset with a
-            // NULL name (php doctype->name reads back "").
-            let name_cstr = if name.is_empty() {
-                ptr::null()
-            } else {
-                crate::libxml2::xml::string::bytes_to_xmlstr(&name)
-            };
-            let ext_cstr = ext
-                .map(|s| crate::libxml2::xml::string::bytes_to_xmlstr(&s))
-                .unwrap_or(ptr::null_mut());
-            let sys_cstr = sys
-                .map(|s| crate::libxml2::xml::string::bytes_to_xmlstr(&s))
-                .unwrap_or(ptr::null_mut());
-            unsafe {
-                crate::libxml2::xml::dtd::create_int_subset(
-                    doc,
-                    name_cstr as *const xmlChar,
-                    ext_cstr as *const xmlChar,
-                    sys_cstr as *const xmlChar,
-                );
-            }
-            if !name_cstr.is_null() {
-                unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(name_cstr as *mut c_void) };
-            }
-            if !ext_cstr.is_null() {
-                unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(ext_cstr as *mut c_void) };
-            }
-            if !sys_cstr.is_null() {
-                unsafe { crate::libxml2::abi::allocator::xmlFreeImpl(sys_cstr as *mut c_void) };
-            }
-        } else {
-            // Source declares no DOCTYPE: use the default HTML 4.0 DTD — unless
-            // HTML_PARSE_NODEFDTD suppresses it (php LIBXML_HTML_NODEFDTD).
-            if ctxt.options & HTML_PARSE_NODEFDTD == 0 {
-                unsafe {
-                    crate::libxml2::xml::dtd::create_int_subset(
-                        doc,
-                        b"html\0" as *const u8 as *const xmlChar,
-                        b"-//W3C//DTD HTML 4.0 Transitional//EN\0" as *const u8 as *const xmlChar,
-                        b"http://www.w3.org/TR/REC-html40/loose.dtd\0" as *const u8
-                            as *const xmlChar,
-                    );
-                }
-            }
-        }
         ctxt.doc = doc;
 
         // UPSTREAM-PARITY: a declared input encoding is converted to UTF-8 before
         // parsing (xmlCtxtNewInputFromMemory -> xmlSwitchInputEncodingName installs
         // an input-buffer decoder); the parse loop and the tree always consume
         // UTF-8. The converted copy lives for the whole parse.
-        let converted: Option<Vec<u8>> = if !ctxt.encoding.is_null() {
-            let raw = unsafe { slice::from_raw_parts(buffer as *const u8, size as usize) };
-            convert_input_to_utf8(ctxt.encoding, raw)
+        let raw = unsafe { slice::from_raw_parts(buffer as *const u8, size as usize) };
+        let converted: Option<Vec<u8>> = if ctxt.encoding.is_null() {
+            detected_input_to_utf8(raw)
         } else {
-            None
+            convert_input_to_utf8(ctxt.encoding, raw)
         };
         let (input_ptr, input_len): (*const u8, usize) = match &converted {
             Some(v) => (v.as_ptr(), v.len()),
-            None => (buffer as *const u8, size as usize),
+            None => (raw.as_ptr(), raw.len()),
         };
 
         // Set up input
@@ -3154,339 +1375,28 @@ unsafe fn html_parse_buffer_into(
         ctxt.input_pos = 0;
         ctxt.line = 1;
         // libxml2 2.9.14: an HTML parser context starts with charset NONE.
-        // Without a caller encoding the first bytes may name one
+        // Without a caller encoding the first 4 bytes may name one
         // (htmlParseDocument's xmlDetectCharEncoding); otherwise the first
-        // non-ASCII byte or a meta settles it.
+        // non-ASCII byte or a meta settles it. xmlSwitchEncoding to UTF-8
+        // skips a byte order mark, which no column counts.
         if ctxt.encoding.is_null() {
             ctxt.switchable = true;
-            let head = unsafe { slice::from_raw_parts(input_ptr, input_len.min(4)) };
-            ctxt.charset_pending = !detects_char_encoding(head);
-        }
-
-        // Main parse loop
-        loop {
-            // A consumer SAX handler may stop the parse (lxml's
-            // `_handleSaxException` sets `disableSAX` after an exception in a
-            // parser target); honour it immediately.
-            if ctxt.dispatch_sax && push_stopped(ctxt) {
-                break;
-            }
-            if ctxt.is_eof() {
-                break;
-            }
-
-            let ch = ctxt.peek().unwrap_or(0);
-
-            if ch == b'<' {
-                ctxt.next(); // consume '<'
-
-                // Check for </ (end tag)
-                if ctxt.peek() == Some(b'/') {
-                    ctxt.next(); // consume '/'
-                    let tag_name = ctxt.read_while(|ch| {
-                        ch != b'>' && ch != b' ' && ch != b'\t' && ch != b'\n' && ch != b'\r'
-                    });
-
-                    // Consume until '>'
-                    while ctxt.peek() != Some(b'>') && !ctxt.is_eof() {
-                        ctxt.next();
-                    }
-                    if ctxt.peek() == Some(b'>') {
-                        ctxt.next(); // consume '>'
-                    }
-
-                    if !tag_name.is_empty() {
-                        handle_end_tag(ctxt, &tag_name);
-                    }
-                    continue;
-                }
-
-                // Check for <!-- (comment)
-                if ctxt.peek() == Some(b'!')
-                    && ctxt.peek_at(1) == Some(b'-')
-                    && ctxt.peek_at(2) == Some(b'-')
-                {
-                    ctxt.next(); // consume '!'
-                    ctxt.next(); // consume '-'
-                    ctxt.next(); // consume '-'
-
-                    // Read until -->
-                    let mut comment_content = Vec::new();
-                    loop {
-                        if ctxt.peek() == Some(b'-')
-                            && ctxt.peek_at(1) == Some(b'-')
-                            && ctxt.peek_at(2) == Some(b'>')
-                        {
-                            ctxt.next(); // consume '-'
-                            ctxt.next(); // consume '-'
-                            ctxt.next(); // consume '>'
-                            break;
-                        }
-                        html_charset_hook(ctxt);
-                        match ctxt.next() {
-                            Some(ch) => comment_content.push(ch),
-                            None => break,
-                        }
-                    }
-
-                    // Create comment node
-                    if !comment_content.is_empty() {
-                        // new_comment duplicates its content; free the temporary.
-                        let cc = bytes_to_xmlstr(&comment_content);
-                        let comment_node = tree::new_comment(cc);
-                        if !cc.is_null() {
-                            xmlFreeImpl(cc as *mut c_void);
-                        }
-                        if !comment_node.is_null() {
-                            let insertion_point = if !ctxt.current.is_null() {
-                                ctxt.current
-                            } else {
-                                ctxt.doc as *mut _xmlNode
-                            };
-                            tree::add_child(insertion_point, comment_node);
-                        }
-                    }
-                    continue;
-                }
-
-                // Check for <!DOCTYPE
-                if ctxt.peek() == Some(b'!') {
-                    ctxt.next(); // consume '!'
-                    let _rest = ctxt.read_while(|ch| ch != b'>');
-                    if ctxt.peek() == Some(b'>') {
-                        ctxt.next(); // consume '>'
-                    }
-                    // We don't create a DTD node from HTML DOCTYPE in this implementation
-                    // (matching basic libxml2 behavior where HTML doctype is mostly ignored)
-                    continue;
-                }
-
-                // Check for <? (processing instruction)
-                if ctxt.peek() == Some(b'?') {
-                    if let Some((target, value)) = html_parse_pi(ctxt) {
-                        // new_pi duplicates both arguments; free the temporaries.
-                        let t_c = bytes_to_xmlstr(&target);
-                        let v_c = value
-                            .as_deref()
-                            .map_or(ptr::null_mut(), |v| bytes_to_xmlstr(v));
-                        let pi_node = tree::new_pi(t_c, v_c);
-                        if !t_c.is_null() {
-                            xmlFreeImpl(t_c as *mut c_void);
-                        }
-                        if !v_c.is_null() {
-                            xmlFreeImpl(v_c as *mut c_void);
-                        }
-                        if !pi_node.is_null() {
-                            let insertion_point = if !ctxt.current.is_null() {
-                                ctxt.current
-                            } else {
-                                ctxt.doc as *mut _xmlNode
-                            };
-                            tree::add_child(insertion_point, pi_node);
-                        }
-                    }
-                    continue;
-                }
-
-                // Parse start tag
-                let tag_name = ctxt.read_while(|ch| {
-                    ch != b'>'
-                        && ch != b'/'
-                        && ch != b' '
-                        && ch != b'\t'
-                        && ch != b'\n'
-                        && ch != b'\r'
-                });
-
-                if tag_name.is_empty() {
-                    // Just a bare '<' with no tag name, treat as text
-                    handle_text(ctxt, b"<");
-                    continue;
-                }
-
-                // Parse attributes
-                let attrs = parse_attributes(ctxt);
-                html_check_meta(ctxt, &tag_name, &attrs);
-                html_check_unknown_tag(ctxt, &tag_name);
-
-                // Check for self-closing (/>) or just >
-                if ctxt.peek() == Some(b'/') {
-                    ctxt.next(); // consume '/'
-                    if ctxt.peek() == Some(b'>') {
-                        ctxt.next(); // consume '>'
-                    }
-                } else if ctxt.peek() == Some(b'>') {
-                    ctxt.next(); // consume '>'
-                }
-
-                // Check if this is a raw text element (script, style)
-                let tag_lower: Vec<u8> = tag_name.iter().map(|b| b.to_ascii_lowercase()).collect();
-                let tag_str = core::str::from_utf8(&tag_lower).unwrap_or("");
-
-                if tag_str == "script" || tag_str == "style" {
-                    // Handle raw text content
-                    // Create the element first
-                    let raw_node = new_element_node(ptr::null_mut(), &tag_name);
-                    if !raw_node.is_null() {
-                        attach_attrs(raw_node, &attrs);
-
-                        // UPSTREAM-PARITY (HTMLparser.c htmlCheckImplied): the head/
-                        // body inference runs for raw-text elements BEFORE the
-                        // element is created, so a leading <style>/<script> lands
-                        // in the implicit <head>, not <body>. Both are HTML_HEAD
-                        // tags; the old code only consulted `in_head`, which is
-                        // false before any head content, and therefore always
-                        // created <body>.
-                        let is_head_tag =
-                            html_tag_lookup(tag_str).is_some_and(|i| i.flags & HTML_HEAD != 0);
-                        let insertion_point = if ctxt.current.is_null() {
-                            if is_head_tag && !ctxt.seen_body_content {
-                                ensure_head(ctxt);
-                                ctxt.head
-                            } else if ctxt.in_head {
-                                ensure_head(ctxt);
-                                ctxt.head
-                            } else {
-                                ensure_body(ctxt);
-                                ctxt.body
-                            }
-                        } else {
-                            ctxt.current
-                        };
-
-                        if !insertion_point.is_null() {
-                            tree::add_child(insertion_point, raw_node);
-
-                            // Read raw text until matching </script> or </style>
-                            let end_tag = format!("</{}", tag_str);
-                            let end_bytes = end_tag.as_bytes();
-                            let mut raw_text = Vec::new();
-                            // Potential end-tag prefix chars ("</script") are
-                            // buffered separately: on a full match they are
-                            // DISCARDED (the content ends before the '<' —
-                            // upstream script-content ends at the '<' that starts
-                            // the close tag), on a mismatch they are flushed back
-                            // into the text.
-                            let mut match_buf: Vec<u8> = Vec::new();
-                            let mut match_idx = 0;
-
-                            loop {
-                                if ctxt.is_eof() {
-                                    break;
-                                }
-                                html_charset_hook(ctxt);
-                                let ch = ctxt.peek().unwrap_or(0);
-                                if ch.to_ascii_lowercase() == end_bytes[match_idx] {
-                                    match_buf.push(ch);
-                                    match_idx += 1;
-                                    ctxt.next();
-                                    if match_idx == end_bytes.len() {
-                                        // We found the start of </tag
-                                        // Add the text before the end tag
-                                        if !raw_text.is_empty() {
-                                            let text_node = new_text_node(&raw_text);
-                                            if !text_node.is_null() {
-                                                tree::add_child(raw_node, text_node);
-                                            }
-                                        }
-                                        // Consume the rest of the end tag: "tag>"
-                                        // Now read "tag>"
-                                        let _suffix = ctxt.read_while(|ch| ch != b'>');
-                                        if ctxt.peek() == Some(b'>') {
-                                            ctxt.next();
-                                        }
-                                        // Close the element
-                                        ctxt.current = unsafe { (*raw_node).parent };
-                                        break;
-                                    }
-                                } else {
-                                    // Mismatch: flush any buffered end-tag prefix
-                                    // chars back into the text, then the current
-                                    // char.
-                                    if match_idx > 0 {
-                                        raw_text.extend_from_slice(&match_buf);
-                                        match_buf.clear();
-                                        match_idx = 0;
-                                    }
-                                    raw_text.push(ch);
-                                    ctxt.next();
-                                }
-                            }
-
-                            // If we never found the end tag, add the text (plus
-                            // any buffered end-tag prefix chars).
-                            if match_idx < end_bytes.len() {
-                                raw_text.extend_from_slice(&match_buf);
-                                if !raw_text.is_empty() {
-                                    let text_node = new_text_node(&raw_text);
-                                    if !text_node.is_null() {
-                                        tree::add_child(raw_node, text_node);
-                                    }
-                                }
-                                ctxt.current = unsafe { (*raw_node).parent };
-                            }
-                        }
-                    }
-                    continue;
-                }
-
-                // Regular start tag
-                handle_start_tag(ctxt, &tag_name, &attrs);
-            } else {
-                // Text content - read until next '<' or entity '&'
-                let mut text = Vec::new();
-                loop {
-                    match ctxt.peek() {
-                        Some(b'<') => break,
-                        Some(b'&') => {
-                            // Handle entity reference inline
-                            let entity_text = parse_entity(ctxt);
-                            text.extend_from_slice(&entity_text);
-                        }
-                        Some(0) => {
-                            // UPSTREAM-PARITY (bug #80268, libxml2 >= 2.9.12): NUL
-                            // bytes in HTML content are DROPPED and parsing
-                            // continues — they must neither terminate the text
-                            // node (truncating at the NUL) nor reach the tree
-                            // (content is C-string storage).
-                            ctxt.next();
-                        }
-                        Some(ch) if ch >= 0x80 && ctxt.charset_pending => {
-                            html_guess_encoding(ctxt);
-                        }
-                        Some(ch) => {
-                            text.push(ch);
-                            ctxt.next();
-                        }
-                        None => break,
-                    }
-                }
-
-                if !text.is_empty() {
-                    handle_text(ctxt, &text);
-                }
+            let detected = raw.len() >= 4 && detects_char_encoding(&raw[..4]);
+            ctxt.charset_pending = !detected;
+            if detected && converted.is_none() && raw.starts_with(b"\xEF\xBB\xBF") {
+                ctxt.input = unsafe { ctxt.input.add(3) };
+                ctxt.input_len -= 3;
             }
         }
 
-        // Post-processing: ensure html/head/body are created even for empty
-        // documents (never under HTML_PARSE_NOIMPLIED — the source tree is kept
-        // as-is, bug76285).
-        if ctxt.html.is_null() && ctxt.options & HTML_PARSE_NOIMPLIED == 0 {
-            ensure_html(ctxt);
-        }
-
-        // UPSTREAM-PARITY (xmlSAX2Characters with XML_PARSE_NOBLANKS):
-        // whitespace-only text runs are reported as ignorableWhitespace and never
-        // become text nodes. The candidate builds them eagerly, so drop them here
-        // (ext/dom dom005's loadHTMLFile(…, LIBXML_NOBLANKS) serialization kept
-        // the <head>-region newline text nodes the oracle drops).
-        if ctxt.options & (crate::libxml2::abi::types::XML_PARSE_NOBLANKS as c_int) != 0
-            && !doc.is_null()
-        {
-            unsafe {
-                drop_blank_text_nodes((*doc).children);
-            }
-        }
+        ctxt.current = ptr::null_mut();
+        ctxt.name_tab.clear();
+        ctxt.node_tab.clear();
+        ctxt.html_level = 1;
+        ctxt.depth = 0;
+        ctxt.disable_sax = false;
+        ctxt.charset_latin1 = false;
+        unsafe { document::parse_document(ctxt) };
 
         // UPSTREAM-PARITY (SAX2.c xmlSAX2StartElementNs / xmlSAX2AttributeNs):
         // ID-bearing attributes (the HTML `id` attribute, `<a name>` and any
@@ -3625,44 +1535,6 @@ unsafe fn register_html_ids(doc: *mut _xmlDoc, cur: *mut _xmlNode) {
     }
 }
 
-/// Unlink and free every whitespace-only text node in the sibling chain and
-/// their element descendants (upstream html parse + XML_PARSE_NOBLANKS).
-///
-/// # Safety
-///
-/// - `cur` must be NULL or a valid live `_xmlNode` chain (element/text/…)
-///   inside the document being cleaned.
-unsafe fn drop_blank_text_nodes(cur: *mut _xmlNode) {
-    let mut n = cur;
-    while !n.is_null() {
-        let next = unsafe { (*n).next };
-        let t = unsafe { (*n).type_ };
-        if t == XML_TEXT_NODE as c_int {
-            let content = unsafe { (*n).content };
-            let blank = if content.is_null() {
-                true
-            } else {
-                let mut p = content;
-                while unsafe { *p } != 0 {
-                    match unsafe { *p } {
-                        b' ' | b'\t' | b'\r' | b'\n' => {}
-                        _ => break,
-                    }
-                    p = unsafe { p.add(1) };
-                }
-                (unsafe { *p }) == 0
-            };
-            if blank {
-                tree::unlink_node(n);
-                tree::free_node(n);
-            }
-        } else if t == XML_ELEMENT_NODE as c_int && !unsafe { (*n).children }.is_null() {
-            drop_blank_text_nodes(unsafe { (*n).children });
-        }
-        n = next;
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Public API Functions
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3794,7 +1666,9 @@ pub(crate) unsafe fn parse_memory_enc_hosted(
     } else {
         ctxt.doc
     };
+    let previous = ACTIVE_ENGINE.with(|a| a.replace(&mut ctxt as *mut HtmlParserCtxt));
     let doc = unsafe { html_parse_buffer_into(&mut ctxt, pre_doc, buffer, size) };
+    ACTIVE_ENGINE.with(|a| a.set(previous));
     // The engine's `input` borrows the caller's buffer (or a local Vec), so
     // only the duplicated encoding string is owned here.
     if !ctxt.encoding.is_null() {
@@ -3920,6 +1794,30 @@ fn push_stopped(ctxt: &HtmlParserCtxt) -> bool {
 ///
 /// - `ctxt` must be a valid engine driving a host context.
 unsafe fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
+    unsafe {
+        raise_parser_error(
+            ctxt,
+            crate::libxml2::abi::types::XML_FROM_HTML,
+            code,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+            msg,
+        );
+    }
+}
+
+/// Raise a parser error of `domain` and `level` on the host context, at the
+/// cursor (`__xmlRaiseError` with the context's input).
+///
+/// # Safety
+///
+/// - `ctxt.host` must be NULL or the live host context.
+unsafe fn raise_parser_error(
+    ctxt: &mut HtmlParserCtxt,
+    domain: c_int,
+    code: c_int,
+    level: c_int,
+    msg: &[u8],
+) {
     let host = ctxt.host;
     if host.is_null() {
         return;
@@ -3962,9 +1860,9 @@ unsafe fn push_html_error(ctxt: &mut HtmlParserCtxt, code: c_int, msg: &[u8]) {
     unsafe {
         crate::libxml2::xml::errors::raise_error_streamed(
             host as *mut c_void,
-            crate::libxml2::abi::types::XML_FROM_HTML,
+            domain,
             code,
-            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+            level,
             file,
             line,
             col,
@@ -4179,27 +2077,6 @@ unsafe fn push_start_document(ctxt: &mut HtmlParserCtxt) {
     ctxt.doc = unsafe { (*host).myDoc };
 }
 
-/// Emit an `endElement` for every still-open element (upstream
-/// `htmlAutoCloseOnEnd`).
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid engine.
-unsafe fn push_auto_close_on_end(ctxt: &mut HtmlParserCtxt) {
-    let mut guard = 0usize;
-    while !ctxt.current.is_null() && unsafe { (*ctxt.current).type_ } == XML_ELEMENT_NODE as c_int {
-        let before = ctxt.current;
-        unsafe { emit_end_current(ctxt) };
-        if core::ptr::eq(ctxt.current, before) {
-            break;
-        }
-        guard += 1;
-        if guard > 100_000 {
-            break;
-        }
-    }
-}
-
 /// Parse a comment. `bogus` selects the HTML bogus-comment form (`<!...>` or
 /// `<?...>` terminated by `>`), else the real `<!-- -->` form. The caller has
 /// already positioned the cursor.
@@ -4216,7 +2093,7 @@ unsafe fn push_parse_comment(ctxt: &mut HtmlParserCtxt, bogus: bool) {
         }
         let content = unsafe { slice::from_raw_parts(ctxt.input.add(start), i - start) }.to_vec();
         ctxt.input_pos = if i < ctxt.input_len { i + 1 } else { i };
-        unsafe { emit_comment(ctxt, &content) };
+        unsafe { document::sax_comment(ctxt, &content) };
         return;
     }
 
@@ -4224,13 +2101,13 @@ unsafe fn push_parse_comment(ctxt: &mut HtmlParserCtxt, bogus: bool) {
     if unsafe { push_byte(ctxt, start) } == b'>' {
         // `<!-->`: empty comment
         ctxt.input_pos = start + 1;
-        unsafe { emit_comment(ctxt, b"") };
+        unsafe { document::sax_comment(ctxt, b"") };
         return;
     }
     if unsafe { push_byte(ctxt, start) } == b'-' && unsafe { push_byte(ctxt, start + 1) } == b'>' {
         // `<!--->`: empty comment
         ctxt.input_pos = start + 2;
-        unsafe { emit_comment(ctxt, b"") };
+        unsafe { document::sax_comment(ctxt, b"") };
         return;
     }
     let mut i = start;
@@ -4253,153 +2130,36 @@ unsafe fn push_parse_comment(ctxt: &mut HtmlParserCtxt, bogus: bool) {
     } else {
         ctxt.input_len
     };
-    unsafe { emit_comment(ctxt, &content) };
+    unsafe { document::sax_comment(ctxt, &content) };
 }
 
-/// Parse a `<!DOCTYPE ...>` declaration (upstream `htmlParseDocTypeDecl`) and
-/// emit `internalSubset`. The caller has positioned the cursor at `<`.
+/// Parse a `<!DOCTYPE ...>` declaration (upstream `htmlParseDocTypeDecl`).
+/// The caller has positioned the cursor at `<`.
 ///
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine with a complete declaration available.
 unsafe fn push_parse_doctype(ctxt: &mut HtmlParserCtxt) {
-    // consume `<!DOCTYPE`
-    ctxt.input_pos += 9;
-    while ctxt.input_pos < ctxt.input_len && is_ws_html(unsafe { push_byte(ctxt, ctxt.input_pos) })
-    {
-        ctxt.input_pos += 1;
-    }
-    let mut name: Option<Vec<u8>> = None;
-    if ctxt.input_pos < ctxt.input_len && unsafe { push_byte(ctxt, ctxt.input_pos) } != b'>' {
-        let start = ctxt.input_pos;
-        while ctxt.input_pos < ctxt.input_len {
-            let c = unsafe { push_byte(ctxt, ctxt.input_pos) };
-            if is_ws_html(c) || c == b'>' {
-                break;
-            }
-            ctxt.input_pos += 1;
-        }
-        name = Some(
-            unsafe { slice::from_raw_parts(ctxt.input.add(start), ctxt.input_pos - start) }
-                .to_vec(),
-        );
-        while ctxt.input_pos < ctxt.input_len
-            && is_ws_html(unsafe { push_byte(ctxt, ctxt.input_pos) })
-        {
-            ctxt.input_pos += 1;
-        }
-    }
-
-    let mut public_id: Option<Vec<u8>> = None;
-    let mut system_id: Option<Vec<u8>> = None;
-    if unsafe { push_match_ci(ctxt, ctxt.input_pos, b"PUBLIC") } {
-        ctxt.input_pos += 6;
-        skip_ws(ctxt);
-        public_id = parse_doctype_literal(ctxt);
-        skip_ws(ctxt);
-        system_id = parse_doctype_literal(ctxt);
-    } else if unsafe { push_match_ci(ctxt, ctxt.input_pos, b"SYSTEM") } {
-        ctxt.input_pos += 6;
-        skip_ws(ctxt);
-        system_id = parse_doctype_literal(ctxt);
-    }
-
-    // Skip the bogus remainder of the declaration.
-    while ctxt.input_pos < ctxt.input_len && unsafe { push_byte(ctxt, ctxt.input_pos) } != b'>' {
-        ctxt.input_pos += 1;
-    }
-    if ctxt.input_pos < ctxt.input_len {
-        ctxt.input_pos += 1;
-    }
-
-    unsafe {
-        emit_doctype(
-            ctxt,
-            name.as_deref(),
-            public_id.as_deref(),
-            system_id.as_deref(),
-        )
-    }
+    unsafe { document::parse_doctype_decl(ctxt) };
 }
 
-fn skip_ws(ctxt: &mut HtmlParserCtxt) {
-    while ctxt.input_pos < ctxt.input_len && is_ws_html(unsafe { push_byte(ctxt, ctxt.input_pos) })
-    {
-        ctxt.input_pos += 1;
-    }
-}
-
-/// Parse a quoted (or unquoted) DOCTYPE literal.
-unsafe fn parse_doctype_literal(ctxt: &mut HtmlParserCtxt) -> Option<Vec<u8>> {
-    if ctxt.input_pos >= ctxt.input_len {
-        return None;
-    }
-    let quote = unsafe { push_byte(ctxt, ctxt.input_pos) };
-    if quote == b'"' || quote == b'\'' {
-        ctxt.input_pos += 1;
-        let start = ctxt.input_pos;
-        while ctxt.input_pos < ctxt.input_len && unsafe { push_byte(ctxt, ctxt.input_pos) } != quote
-        {
-            ctxt.input_pos += 1;
-        }
-        let value = unsafe { slice::from_raw_parts(ctxt.input.add(start), ctxt.input_pos - start) }
-            .to_vec();
-        if ctxt.input_pos < ctxt.input_len {
-            ctxt.input_pos += 1;
-        }
-        Some(value)
-    } else {
-        let start = ctxt.input_pos;
-        while ctxt.input_pos < ctxt.input_len {
-            let c = unsafe { push_byte(ctxt, ctxt.input_pos) };
-            if is_ws_html(c) || c == b'>' {
-                break;
-            }
-            ctxt.input_pos += 1;
-        }
-        Some(
-            unsafe { slice::from_raw_parts(ctxt.input.add(start), ctxt.input_pos - start) }
-                .to_vec(),
-        )
-    }
-}
-
-/// Parse character data up to the next `<` or `&` (upstream
-/// `htmlParseCharData`). Returns false when the caller must park (incomplete
-/// input in non-final mode).
+/// Character data or a reference (upstream `htmlParseCharData`,
+/// `htmlParseReference`). Returns false when the caller must park: with
+/// `partial`, text not yet ended by `<` or `&`.
 ///
 /// # Safety
 ///
 /// - `ctxt` must be a valid engine.
 unsafe fn push_parse_char_data(ctxt: &mut HtmlParserCtxt, partial: bool) -> bool {
-    let start = ctxt.input_pos;
-    let mut text: Vec<u8> = Vec::new();
-    loop {
-        match ctxt.peek() {
-            Some(b'<') => break,
-            Some(b'&') => {
-                let entity = parse_entity(ctxt);
-                text.extend_from_slice(&entity);
-            }
-            Some(0) => {
-                ctxt.next();
-            }
-            Some(ch) => {
-                text.push(ch);
-                ctxt.next();
-            }
-            None => {
-                if partial {
-                    ctxt.input_pos = start;
-                    return false;
-                }
-                break;
-            }
-        }
+    if ctxt.peek() == Some(b'&') {
+        unsafe { document::parse_reference(ctxt) };
+        return true;
     }
-    if !text.is_empty() {
-        unsafe { emit_text(ctxt, &text) };
+    if partial && !(ctxt.input_pos..ctxt.input_len).any(|i| matches!(ctxt.byte_at(i), b'<' | b'&'))
+    {
+        return false;
     }
+    unsafe { document::parse_char_data(ctxt) };
     true
 }
 
@@ -4409,39 +2169,7 @@ unsafe fn push_parse_char_data(ctxt: &mut HtmlParserCtxt, partial: bool) -> bool
 ///
 /// - `ctxt` must be a valid engine with a complete end tag available.
 unsafe fn push_parse_end_tag(ctxt: &mut HtmlParserCtxt) {
-    // consume `</`
-    ctxt.input_pos += 2;
-    if ctxt.input_pos >= ctxt.input_len {
-        unsafe { emit_text(ctxt, b"</") };
-        return;
-    }
-    if unsafe { push_byte(ctxt, ctxt.input_pos) } == b'>' {
-        ctxt.input_pos += 1;
-        return;
-    }
-    if !unsafe { push_byte(ctxt, ctxt.input_pos) }.is_ascii_alphabetic() {
-        // Bogus comment form: `</ ... >`.
-        unsafe { push_parse_comment(ctxt, true) };
-        return;
-    }
-    let start = ctxt.input_pos;
-    while ctxt.input_pos < ctxt.input_len {
-        let c = unsafe { push_byte(ctxt, ctxt.input_pos) };
-        if is_ws_html(c) || c == b'>' || c == b'/' {
-            break;
-        }
-        ctxt.input_pos += 1;
-    }
-    let name =
-        unsafe { slice::from_raw_parts(ctxt.input.add(start), ctxt.input_pos - start) }.to_vec();
-    // Skip any attributes and reach `>`.
-    while ctxt.input_pos < ctxt.input_len && unsafe { push_byte(ctxt, ctxt.input_pos) } != b'>' {
-        ctxt.input_pos += 1;
-    }
-    if ctxt.input_pos < ctxt.input_len {
-        ctxt.input_pos += 1;
-    }
-    unsafe { handle_end_tag(ctxt, &name) };
+    unsafe { document::parse_end_tag(ctxt) };
 }
 
 /// Parse a start tag and its element (upstream `htmlParseElementInternal`).
@@ -4451,55 +2179,24 @@ unsafe fn push_parse_end_tag(ctxt: &mut HtmlParserCtxt) {
 ///
 /// - `ctxt` must be a valid engine with a complete start tag available.
 unsafe fn push_parse_element_internal(ctxt: &mut HtmlParserCtxt) {
-    // consume `<`
-    ctxt.next();
-    let tag_name = ctxt.read_while(|ch| {
-        ch != b'>'
-            && ch != b'/'
-            && ch != b' '
-            && ch != b'\t'
-            && ch != b'\n'
-            && ch != b'\r'
-            && ch != 0x0c
-    });
-    if tag_name.is_empty() {
-        unsafe { emit_text(ctxt, b"<") };
-        return;
-    }
-    let attrs = parse_attributes(ctxt);
-    html_check_meta(ctxt, &tag_name, &attrs);
-    html_check_unknown_tag(ctxt, &tag_name);
-    if ctxt.peek() == Some(b'/') {
-        ctxt.next();
-    }
-    if ctxt.peek() == Some(b'>') {
-        ctxt.next();
-    }
-
-    let tag_lower: Vec<u8> = tag_name.iter().map(|b| b.to_ascii_lowercase()).collect();
-    let tag_str = core::str::from_utf8(&tag_lower).unwrap_or("");
-
-    unsafe { handle_start_tag(ctxt, &tag_name, &attrs) };
-
+    unsafe { document::parse_element_internal(ctxt) };
     // Raw-text elements: remember the tag so the CONTENT state consumes
-    // everything up to the matching case-insensitive `</name` (upstream sets
-    // `endCheckState = info->dataMode`; the candidate tracks only the two
-    // raw-text elements, matching the whole-document engine).
-    if tag_str == "script" || tag_str == "style" {
+    // everything up to the matching case-insensitive `</name`.
+    let raw = ctxt
+        .name_tab
+        .last()
+        .filter(|n| n.as_slice() == b"script" || n.as_slice() == b"style")
+        .cloned();
+    if let Some(mut owned) = raw {
         if !ctxt.data_tag.is_null() {
             unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
+            ctxt.data_tag = ptr::null_mut();
         }
-        let mut owned = tag_lower.clone();
         owned.push(0);
-        ctxt.data_tag = owned.as_ptr() as *mut c_char;
-        // Leak-free: copy into a fresh allocation.
-        let n = owned.len();
-        let buf = unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(n) } as *mut u8;
+        let buf = unsafe { crate::libxml2::abi::allocator::xmlMallocImpl(owned.len()) } as *mut u8;
         if !buf.is_null() {
-            unsafe {
-                ptr::copy_nonoverlapping(owned.as_ptr(), buf, n);
-                ctxt.data_tag = buf as *mut c_char;
-            }
+            unsafe { ptr::copy_nonoverlapping(owned.as_ptr(), buf, owned.len()) };
+            ctxt.data_tag = buf as *mut c_char;
         }
     }
 }
@@ -4537,7 +2234,7 @@ unsafe fn push_parse_raw_text(ctxt: &mut HtmlParserCtxt, terminate: bool) -> boo
             let text =
                 unsafe { slice::from_raw_parts(ctxt.input.add(start), idx - start) }.to_vec();
             if !text.is_empty() {
-                unsafe { emit_text(ctxt, &text) };
+                unsafe { document::sax_cdata(ctxt, &text) };
             }
             // Consume `</name` then everything up to and including `>`.
             ctxt.input_pos = idx + marker.len();
@@ -4549,7 +2246,7 @@ unsafe fn push_parse_raw_text(ctxt: &mut HtmlParserCtxt, terminate: bool) -> boo
             if ctxt.input_pos < ctxt.input_len {
                 ctxt.input_pos += 1;
             }
-            unsafe { handle_end_tag(ctxt, &tag) };
+            unsafe { document::end_tag_named(ctxt, &tag) };
             unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
             ctxt.data_tag = ptr::null_mut();
             true
@@ -4560,10 +2257,10 @@ unsafe fn push_parse_raw_text(ctxt: &mut HtmlParserCtxt, terminate: bool) -> boo
                     unsafe { slice::from_raw_parts(ctxt.input.add(start), ctxt.input_len - start) }
                         .to_vec();
                 if !text.is_empty() {
-                    unsafe { emit_text(ctxt, &text) }
+                    unsafe { document::sax_cdata(ctxt, &text) }
                 }
                 ctxt.input_pos = ctxt.input_len;
-                unsafe { handle_end_tag(ctxt, &tag) };
+                unsafe { document::end_tag_named(ctxt, &tag) };
                 unsafe { xmlFreeImpl(ctxt.data_tag as *mut c_void) };
                 ctxt.data_tag = ptr::null_mut();
                 true
@@ -4694,11 +2391,7 @@ pub(crate) unsafe fn push_drive(ctxt: &mut HtmlParserCtxt, terminate: bool) {
                             if !terminate && !unsafe { html_lookup_string(ctxt, 2, b"-->", 0) } {
                                 return;
                             }
-                            ctxt.next();
-                            ctxt.next();
-                            ctxt.next();
-                            ctxt.next();
-                            unsafe { push_parse_comment(ctxt, false) };
+                            unsafe { document::parse_comment(ctxt) };
                         } else {
                             if !terminate && avail < 9 {
                                 return;
@@ -4734,7 +2427,7 @@ pub(crate) unsafe fn push_drive(ctxt: &mut HtmlParserCtxt, terminate: bool) {
                         // htmlParseTryOrFinish: htmlParsePI.
                         ctxt.next();
                         if let Some((target, data)) = html_parse_pi(ctxt) {
-                            unsafe { emit_pi(ctxt, &target, data.as_deref()) };
+                            unsafe { document::sax_pi(ctxt, &target, data.as_deref()) };
                         }
                     } else if next == b'/' {
                         set_instate(
@@ -4755,7 +2448,9 @@ pub(crate) unsafe fn push_drive(ctxt: &mut HtmlParserCtxt, terminate: bool) {
                             unsafe { (*ctxt.host).checkIndex = 0 };
                         }
                     } else {
-                        unsafe { handle_text(ctxt, b"<") };
+                        if !ctxt.disable_sax {
+                            unsafe { document::sax_characters(ctxt, b"<") };
+                        }
                         ctxt.next();
                     }
                 } else {
@@ -4800,7 +2495,7 @@ pub(crate) unsafe fn push_terminate(ctxt: &mut HtmlParserCtxt) {
     if ctxt.instate == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int {
         return;
     }
-    unsafe { push_auto_close_on_end(ctxt) };
+    unsafe { document::auto_close_on_end(ctxt) };
     let host = ctxt.host;
     if !host.is_null() {
         let sax = unsafe { (*host).sax };
@@ -4831,15 +2526,12 @@ pub(crate) unsafe fn push_reset(ctxt: &mut HtmlParserCtxt) {
     ctxt.started = false;
     ctxt.ended = false;
     ctxt.current = ptr::null_mut();
-    ctxt.html = ptr::null_mut();
-    ctxt.head = ptr::null_mut();
-    ctxt.body = ptr::null_mut();
-    ctxt.in_head = false;
-    ctxt.in_body = false;
-    ctxt.html_created = false;
-    ctxt.head_created = false;
-    ctxt.body_created = false;
-    ctxt.seen_body_content = false;
+    ctxt.name_tab.clear();
+    ctxt.node_tab.clear();
+    ctxt.html_level = 1;
+    ctxt.depth = 0;
+    ctxt.disable_sax = false;
+    ctxt.charset_latin1 = false;
     if !ctxt.host.is_null() {
         unsafe {
             (*ctxt.host).instate = ctxt.instate;
@@ -4975,7 +2667,11 @@ pub(crate) unsafe fn free_parser_ctxt(ctxt: *mut c_void) {
     // engine's owned input buffer and strings, then the single host block.
     let state = (ctxt as *mut u8).add(size_of::<_xmlParserCtxt>()) as *mut HtmlParserCtxt;
     unsafe {
-        if !(*state).input.is_null() {
+        // `input` is the context's own copy, unless an encoding switch made
+        // it point into `switched_input`.
+        if !(*state).input.is_null()
+            && !core::ptr::eq((*state).input, (*state).switched_input.as_mut_ptr())
+        {
             xmlFreeImpl((*state).input as *mut c_void);
         }
         if !(*state).filename.is_null() {
@@ -5009,6 +2705,8 @@ pub(crate) unsafe fn free_parser_ctxt(ctxt: *mut c_void) {
             crate::libxml2::xml::parser::helpers::free_parser_input((*c).input);
             (*c).input = ptr::null_mut();
         }
+        // The engine's vectors (names, nodes, the switched input).
+        ptr::drop_in_place(state);
         xmlFreeImpl(ctxt);
     }
 }
@@ -5095,81 +2793,6 @@ pub(crate) unsafe fn new_doc_no_dtd(version: *const xmlChar) -> *mut _xmlDoc {
 // ═══════════════════════════════════════════════════════════════════════════════
 // HTML Serializer
 // ═══════════════════════════════════════════════════════════════════════════════
-
-/// HTML void elements that should not have closing tags.
-const HTML_VOID_ELEMENTS: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr", "frame",
-];
-
-/// Check if an element name is an HTML void element.
-fn is_html_void(name: &str) -> bool {
-    HTML_VOID_ELEMENTS
-        .iter()
-        .any(|v| v.eq_ignore_ascii_case(name))
-}
-
-/// Check if an element has optional end tag in HTML.
-#[allow(dead_code)]
-fn has_optional_end_tag(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "p" | "li" | "tr" | "td" | "th" | "dt" | "dd"
-    )
-}
-
-/// Write a quoted C string to the buffer (libxml2 2.9.14 htmlDtdDumpOutput
-/// uses xmlBufWriteQuotedString, see [`crate::libxml2::xml::tree::write_quoted_string`]).
-unsafe fn html_write_quoted(buf: *mut _xmlBuffer, s: *const xmlChar) {
-    unsafe { crate::libxml2::xml::tree::write_quoted_string(buf, s) };
-}
-
-/// Trim leading ASCII whitespace.
-fn trim_ascii_start(s: &[u8]) -> &[u8] {
-    let start = s
-        .iter()
-        .position(|&b| !b.is_ascii_whitespace())
-        .unwrap_or(s.len());
-    &s[start..]
-}
-
-/// Write text content into an HTML output buffer, escaping `&`, `<` and
-/// `>` (upstream htmlTreeDumpText escapes `>` to `&gt;` as well — the corpus
-/// `ser-methods` html method expects `&lt;x&gt;`, not `&lt;x>`).
-///
-/// # Safety
-///
-/// - `buf` must be non-NULL and point to a valid `_xmlBuffer` writable via
-///   `io::buf_add`.
-/// - `content` must be non-NULL and readable for at least `len` bytes; `len`
-///   is required to be positive (checked) and the loop reads exactly `len`
-///   bytes starting at `content`.
-unsafe fn html_serialize_text(buf: *mut _xmlBuffer, content: *const xmlChar, len: c_int) {
-    if buf.is_null() || content.is_null() || len <= 0 {
-        return;
-    }
-
-    let mut i: c_int = 0;
-    while i < len {
-        let ch = unsafe { *content.add(i as usize) };
-
-        match ch {
-            b'<' => {
-                io::buf_add(buf, b"&lt;" as *const u8, 4);
-            }
-            b'&' => {
-                io::buf_add(buf, b"&amp;" as *const u8, 5);
-            }
-            b'>' => {
-                io::buf_add(buf, b"&gt;" as *const u8, 4);
-            }
-            _ => {
-                io::buf_add(buf, &ch as *const u8, 1);
-            }
-        }
-        i += 1;
-    }
-}
 
 /// libxml2 2.9.14 `xmlNodeListGetString(doc, list, 0)` (tree.c) for the
 /// children of an attribute: text is escaped by `xmlEncodeAttributeEntities`
@@ -5279,308 +2902,285 @@ unsafe fn html_attr_dump_output(buf: *mut _xmlBuffer, doc: *mut _xmlDoc, cur: *m
     }
 }
 
-/// HTML-specific node serialization.
+/// The element description `htmlNodeDumpFormatOutput` reads: libxml2
+/// 2.9.14's `htmlTagLookup`, for an element outside any namespace only.
 ///
-/// Walks the node tree and serializes to HTML format.
-/// Differs from XML serialization in several ways:
-/// - No XML declaration for HTML documents
-/// - No self-closing tags for void elements
-/// - Case-insensitive tag names preserved as-is
-/// - No namespace declarations
-/// - Elements with optional end tags may omit them
+/// # Safety
 ///
-/// Whether the head element already contains a <meta> element (so the
-///
-/// serializer does not insert a duplicate charset declaration).
-///
-/// # SAFETY
-///
-/// - `child` must be a valid node or NULL.
-unsafe fn html_head_has_meta(child: *mut _xmlNode) -> bool {
-    let mut c = child;
-    while !c.is_null() {
-        if (*c).type_ == XML_ELEMENT_NODE as c_int && !(*c).name.is_null() {
-            let nm = xmlstr_to_bytes((*c).name);
-            if nm.eq_ignore_ascii_case(b"meta") {
-                return true;
-            }
-        }
-        c = (*c).next;
+/// - `cur` must be a live element node.
+unsafe fn dump_info(
+    cur: *mut _xmlNode,
+) -> Option<&'static crate::libxml2::abi::exports_html::_htmlElemDesc> {
+    let n = unsafe { &*cur };
+    if !n.ns.is_null() || n.name.is_null() {
+        return None;
     }
-    false
+    crate::libxml2::abi::exports_html::html_tag_desc(unsafe { xmlstr_to_bytes(n.name) })
 }
 
-/// Serialize a node tree to HTML output.
+/// Whether a node is text or an entity reference, the two kinds next to
+/// which `htmlNodeDumpFormatOutput` adds no formatting newline.
 ///
 /// # Safety
 ///
-/// - `node` must be non-NULL and point to a valid `_xmlNode` in a well-formed
-///   tree; the `children`, `next`, `parent`, `properties` and `doc` links
-///   walked here must be NULL-terminated and point to valid objects.
-/// - `buf` must be non-NULL and point to a valid `_xmlBuffer`.
-/// - `name`, `content` and `encoding` fields must be NULL or valid
-///   NUL-terminated `xmlChar` strings.
-pub(crate) unsafe fn serialize_node(
-    node: *mut _xmlNode,
-    buf: *mut _xmlBuffer,
-    format: c_int,
-    level: c_int,
-) {
-    unsafe { serialize_node_enc(node, buf, format, level, None) }
+/// - `n` must be a live node.
+unsafe fn is_text_like(n: *mut _xmlNode) -> bool {
+    let t = unsafe { (*n).type_ };
+    t == XML_TEXT_NODE as c_int || t == XML_ENTITY_REF_NODE as c_int
 }
 
-/// Serialize an HTML node with an optional output-encoding parameter
-/// (upstream `htmlNodeDumpInternal`'s `encoding` argument).
-///
-/// Upstream inserts a `<meta charset=...>` in the root `<head>` ONLY when
-/// this `encoding` parameter is non-NULL (htmlDocDumpMemoryFormat and the
-/// lxml `tostring(method="html")` path pass NULL and never insert one);
-/// `htmlSaveFileFormat` passes the caller's encoding string.
+/// Whether an element's name starts with 'p' (p, pre, param), inside which
+/// `htmlNodeDumpFormatOutput` never formats.
 ///
 /// # Safety
 ///
-/// - `node` must be NULL or a valid `_xmlNode`; `buf` a valid `_xmlBuffer`.
-pub(crate) unsafe fn serialize_node_enc(
-    node: *mut _xmlNode,
+/// - `n` must be NULL or a live node.
+unsafe fn name_starts_with_p(n: *mut _xmlNode) -> bool {
+    !n.is_null() && !unsafe { (*n).name }.is_null() && unsafe { *(*n).name } == b'p'
+}
+
+/// Write the element's `prefix:name`.
+///
+/// # Safety
+///
+/// - `cur` must be a live element node; `buf` a valid buffer.
+unsafe fn write_qname(buf: *mut _xmlBuffer, cur: *mut _xmlNode) {
+    let n = unsafe { &*cur };
+    if !n.ns.is_null() && !unsafe { (*n.ns).prefix }.is_null() {
+        io::buf_cat(buf, unsafe { (*n.ns).prefix });
+        io::buf_ccat(buf, b':');
+    }
+    if !n.name.is_null() {
+        io::buf_cat(buf, n.name);
+    }
+}
+
+/// libxml2 2.9.14 `xmlNsListDumpOutput` (xmlsave.c): each local namespace
+/// with a URI, the "xml" one excepted, as ` xmlns:prefix="uri"`.
+///
+/// # Safety
+///
+/// - `ns` must be NULL or a live namespace list; `buf` a valid buffer.
+unsafe fn ns_list_dump_output(buf: *mut _xmlBuffer, mut ns: *mut _xmlNs) {
+    while !ns.is_null() {
+        let nsp = unsafe { &*ns };
+        let is_xml = !nsp.prefix.is_null() && unsafe { xmlstr_to_bytes(nsp.prefix) } == b"xml";
+        if nsp.type_ == XML_LOCAL_NAMESPACE as c_int && !nsp.href.is_null() && !is_xml {
+            io::buf_ccat(buf, b' ');
+            if nsp.prefix.is_null() {
+                io::buf_add(buf, b"xmlns".as_ptr(), 5);
+            } else {
+                io::buf_add(buf, b"xmlns:".as_ptr(), 6);
+                io::buf_cat(buf, nsp.prefix);
+            }
+            io::buf_ccat(buf, b'=');
+            unsafe { tree::write_quoted_string(buf, nsp.href) };
+        }
+        ns = nsp.next;
+    }
+}
+
+/// libxml2 2.9.14 `htmlDtdDumpOutput` (HTMLtree.c): the DOCTYPE of the
+/// internal subset, the system id after the public one, and the HTML5
+/// `about:legacy-compat` system id left out.
+///
+/// # Safety
+///
+/// - `doc` must be a live document with an internal subset; `buf` a valid
+///   buffer.
+unsafe fn dtd_dump_output(buf: *mut _xmlBuffer, doc: *mut _xmlDoc) {
+    let dtd = unsafe { &*(*doc).intSubset };
+    io::buf_add(buf, b"<!DOCTYPE ".as_ptr(), 10);
+    if !dtd.name.is_null() {
+        io::buf_cat(buf, dtd.name);
+    }
+    if !dtd.ExternalID.is_null() {
+        io::buf_add(buf, b" PUBLIC ".as_ptr(), 8);
+        unsafe { tree::write_quoted_string(buf, dtd.ExternalID) };
+        if !dtd.SystemID.is_null() {
+            io::buf_ccat(buf, b' ');
+            unsafe { tree::write_quoted_string(buf, dtd.SystemID) };
+        }
+    } else if !dtd.SystemID.is_null()
+        && unsafe { xmlstr_to_bytes(dtd.SystemID) } != b"about:legacy-compat"
+    {
+        io::buf_add(buf, b" SYSTEM ".as_ptr(), 8);
+        unsafe { tree::write_quoted_string(buf, dtd.SystemID) };
+    }
+    io::buf_add(buf, b">\n".as_ptr(), 2);
+}
+
+/// A text node's content as `htmlNodeDumpFormatOutput` writes it: through
+/// `xmlEncodeEntitiesReentrant(doc, content)` unless the node is marked
+/// `xmlStringTextNoenc` or sits in a script or style element.
+///
+/// # Safety
+///
+/// - `doc` must be NULL or a live document; `cur` a live text node with
+///   content; `parent` NULL or a live node; `buf` a valid buffer.
+unsafe fn text_dump_output(
     buf: *mut _xmlBuffer,
-    format: c_int,
-    level: c_int,
-    encoding: Option<&[u8]>,
+    doc: *mut _xmlDoc,
+    cur: *mut _xmlNode,
+    parent: *mut _xmlNode,
 ) {
+    use crate::port::entities::{encode_entities_reentrant, DocState};
+    let n = unsafe { &*cur };
+    let raw_parent = !parent.is_null() && !unsafe { (*parent).name }.is_null() && {
+        let pn = unsafe { xmlstr_to_bytes((*parent).name) };
+        pn.eq_ignore_ascii_case(b"script") || pn.eq_ignore_ascii_case(b"style")
+    };
+    if unsafe { tree::is_noenc_text(cur) } || raw_parent {
+        io::buf_cat(buf, n.content);
+        return;
+    }
+    let mut state = unsafe {
+        doc.as_ref().map(|d| DocState {
+            html: d.type_ == XML_HTML_DOCUMENT_NODE as c_int,
+            has_encoding: !d.encoding.is_null(),
+        })
+    };
+    let had_encoding = state.is_some_and(|s| s.has_encoding);
+    let out = encode_entities_reentrant(state.as_mut(), unsafe { xmlstr_to_bytes(n.content) });
+    // An invalid character gives the document the encoding ISO-8859-1.
+    if !had_encoding && state.is_some_and(|s| s.has_encoding) {
+        unsafe {
+            (*doc).encoding = xml_strdup(b"ISO-8859-1\0".as_ptr());
+        }
+    }
+    io::buf_add(buf, out.as_ptr(), out.len() as c_int);
+}
+
+/// Serialize an HTML node and its subtree: libxml2 2.9.14
+/// `htmlNodeDumpFormatOutput` (HTMLtree.c), which php 8.5 runs on.
+///
+/// The tree is walked without recursion. An element the table marks empty
+/// gets no end tag, and an element without children gets one unless the
+/// table says its end tag may be left out (`li`). With `format`, a newline
+/// follows the start tag, end tag or child of an element that is not
+/// inline, unless the neighbour is text or the parent's name starts with
+/// 'p'. A document node writes its DOCTYPE first and a newline last.
+/// Text is escaped except in script and style; CDATA, comments and
+/// processing instructions are written as they are.
+///
+/// # Safety
+///
+/// - `node` must be NULL or a live node in a well-formed tree, and `buf`
+///   NULL or a valid buffer.
+pub(crate) unsafe fn serialize_node(node: *mut _xmlNode, buf: *mut _xmlBuffer, format: c_int) {
     if node.is_null() || buf.is_null() {
         return;
     }
+    let doc = unsafe {
+        let t = (*node).type_;
+        if t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int {
+            node as *mut _xmlDoc
+        } else {
+            (*node).doc
+        }
+    };
+    unsafe { node_dump_format_output(buf, doc, node, format != 0) };
+}
 
-    let n = unsafe { &*node };
-
-    match n.type_ {
-        t if t == XML_ELEMENT_NODE as c_int => {
-            let name = if n.name.is_null() {
-                ""
+/// `htmlNodeDumpFormatOutput(buf, doc, cur, NULL, format)`.
+///
+/// # Safety
+///
+/// - As [`serialize_node`], with `cur` non-NULL and `doc` NULL or live.
+unsafe fn node_dump_format_output(
+    buf: *mut _xmlBuffer,
+    doc: *mut _xmlDoc,
+    root: *mut _xmlNode,
+    format: bool,
+) {
+    let mut cur = root;
+    let mut parent = unsafe { (*cur).parent };
+    loop {
+        let t = unsafe { (*cur).type_ };
+        if t == XML_HTML_DOCUMENT_NODE as c_int || t == XML_DOCUMENT_NODE as c_int {
+            if !unsafe { (*(cur as *mut _xmlDoc)).intSubset }.is_null() {
+                unsafe { dtd_dump_output(buf, cur as *mut _xmlDoc) };
+            }
+            if unsafe { (*cur).children }.is_null() {
+                io::buf_ccat(buf, b'\n');
+            } else if unsafe { (*cur).parent } == parent {
+                // Always validate cur->parent when descending.
+                parent = cur;
+                cur = unsafe { (*cur).children };
+                continue;
+            }
+        } else if t == XML_ELEMENT_NODE as c_int {
+            let n = unsafe { &*cur };
+            if n.parent != parent && !n.children.is_null() {
+                // A corrupted tree structure: dump the subtree on its own.
+                unsafe { node_dump_format_output(buf, doc, cur, format) };
             } else {
-                unsafe { core::str::from_utf8(xmlstr_to_bytes(n.name)).unwrap_or("") }
-            };
-
-            let is_void = is_html_void(name);
-            // UPSTREAM-PARITY: htmlNodeDumpInternal only adds formatting
-            // newlines for non-inline elements; p, pre and param are never
-            // formatted (name[0] == 'p'), and unknown elements are treated
-            // as inline (info == NULL).
-            let info = html_tag_lookup(name);
-            let is_inline = info.is_none_or(|i| i.flags & HTML_INLINE != 0);
-            let no_format = is_inline || name.starts_with('p');
-
-            // Write start tag
-            io::buf_ccat(buf, b'<');
-            // UPSTREAM-PARITY (HTMLtree.c htmlNodeDumpOutputInternal): an
-            // element with a bound prefix writes `prefix:name`, and its
-            // local namespace declarations (nsDef) are dumped right after
-            // the name — namespaced trees (lxml.html.html5parser's XHTML
-            // tree) serialize with their namespace declarations.
-            if !n.ns.is_null() && !(*n.ns).prefix.is_null() {
-                io::buf_cat(buf, (*n.ns).prefix);
-                io::buf_ccat(buf, b':');
-            }
-            if !n.name.is_null() {
-                io::buf_cat(buf, n.name);
-            }
-            if !n.nsDef.is_null() {
-                let mut ns = n.nsDef;
-                while !ns.is_null() {
-                    let nsp = unsafe { &*ns };
-                    // UPSTREAM-PARITY (xmlsave.c xmlNsDumpOutput): only
-                    // LOCAL namespaces with a URI are written; the "xml"
-                    // prefix declaration is skipped.
-                    let is_xml = !nsp.prefix.is_null() && xmlstr_to_bytes(nsp.prefix) == b"xml";
-                    if nsp.type_ == XML_LOCAL_NAMESPACE as c_int && !nsp.href.is_null() && !is_xml {
-                        io::buf_ccat(buf, b' ');
-                        if nsp.prefix.is_null() {
-                            io::buf_add(buf, b"xmlns=" as *const u8, 6);
-                        } else {
-                            io::buf_add(buf, b"xmlns:" as *const u8, 6);
-                            io::buf_cat(buf, nsp.prefix);
-                            io::buf_ccat(buf, b'=');
-                        }
-                        // libxml2 2.9.14 xmlNsDumpOutput: the URI is written
-                        // by xmlBufWriteQuotedString, unescaped.
-                        crate::libxml2::xml::tree::write_quoted_string(buf, nsp.href);
+                let info = unsafe { dump_info(cur) };
+                io::buf_ccat(buf, b'<');
+                unsafe { write_qname(buf, cur) };
+                unsafe { ns_list_dump_output(buf, n.nsDef) };
+                let mut attr = n.properties;
+                while !attr.is_null() {
+                    unsafe { html_attr_dump_output(buf, doc, attr) };
+                    attr = unsafe { (*attr).next };
+                }
+                if info.is_some_and(|i| i.empty != 0) {
+                    io::buf_ccat(buf, b'>');
+                } else if n.children.is_null() {
+                    let keep_open = info.is_some_and(|i| {
+                        let name = unsafe { core::ffi::CStr::from_ptr(i.name) }.to_bytes();
+                        i.saveEndTag != 0 && name != b"html" && name != b"body"
+                    });
+                    if keep_open {
+                        io::buf_ccat(buf, b'>');
+                    } else {
+                        io::buf_add(buf, b"></".as_ptr(), 3);
+                        unsafe { write_qname(buf, cur) };
+                        io::buf_ccat(buf, b'>');
                     }
-                    ns = nsp.next;
-                }
-            }
-
-            // Write attributes
-            let mut attr = n.properties;
-            while !attr.is_null() {
-                unsafe { html_attr_dump_output(buf, n.doc, attr) };
-                attr = unsafe { (*attr).next };
-            }
-
-            // UPSTREAM-PARITY (HTMLtree.c htmlNodeDumpInternal): inserts
-            // <meta charset="..."> as the first child of the <head> of the
-            // root <html> element when no <meta> is present AND the caller
-            // passed an explicit output `encoding` parameter (the doc-dump
-            // path passes NULL and inserts nothing). The meta is synthetic
-            // here, so it participates in the formatting rules like a real
-            // child.
-            let mut meta_bytes: Option<Vec<u8>> = None;
-            if name.eq_ignore_ascii_case("head") && level == 1 {
-                if let Some(enc) = encoding {
-                    let parent_is_html = !n.parent.is_null() && !(*n.parent).name.is_null() && {
-                        let pn =
-                            core::str::from_utf8(xmlstr_to_bytes((*n.parent).name)).unwrap_or("");
-                        pn.eq_ignore_ascii_case("html")
-                    };
-                    if parent_is_html && !html_head_has_meta(n.children) {
-                        meta_bytes = Some(enc.to_vec());
-                    }
-                }
-            }
-            let meta_inserted = meta_bytes.is_some();
-
-            let has_children = !n.children.is_null();
-            let first_child = if has_children {
-                unsafe { (*n.children).type_ }
-            } else {
-                XML_TEXT_NODE as c_int
-            };
-            let first_is_text = first_child == XML_TEXT_NODE as c_int
-                || first_child == XML_ENTITY_REF_NODE as c_int;
-            // With a synthetic meta child, an empty head behaves as having
-            // one element child.
-            let multi_child = (has_children && n.children != n.last) || meta_inserted;
-
-            if is_void {
-                // Void element: just close the tag, no children
-                io::buf_ccat(buf, b'>');
-                // UPSTREAM-PARITY (line 997): a newline follows a non-inline
-                // element whose next sibling is not text; the caller (parent
-                // loop) emits it, so nothing here.
-            } else {
-                // Element with children (or a head receiving a meta)
-                io::buf_ccat(buf, b'>');
-
-                // Newline after the open tag (upstream line 969): a
-                // non-inline element whose first child is not text and which
-                // has more than one child (or receives a meta) starts its
-                // content on a new line.
-                if format != 0 && !no_format && !first_is_text && multi_child {
-                    io::buf_ccat(buf, b'\n');
-                }
-
-                if let Some(enc) = &meta_bytes {
-                    io::buf_add(buf, b"<meta charset=\"" as *const u8, 15);
-                    io::buf_add(buf, enc.as_ptr(), enc.len() as c_int);
-                    io::buf_add(buf, b"\">" as *const u8, 2);
-                    // UPSTREAM-PARITY (line 983): a newline follows the
-                    // inserted meta when the next real child is not text.
-                    if format != 0 && has_children && !first_is_text && !name.starts_with('p') {
+                } else {
+                    io::buf_ccat(buf, b'>');
+                    if format
+                        && info.is_some_and(|i| i.isinline == 0)
+                        && !unsafe { is_text_like(n.children) }
+                        && n.children != n.last
+                        && !unsafe { name_starts_with_p(cur) }
+                    {
                         io::buf_ccat(buf, b'\n');
                     }
+                    parent = cur;
+                    cur = n.children;
+                    continue;
                 }
-
-                // Serialize children inline (HTML formatting adds no
-                // indentation; the per-element rules emit the newlines).
-                let mut child = n.children;
-                while !child.is_null() {
-                    serialize_node_enc(child, buf, format, level + 1, encoding);
-                    // UPSTREAM-PARITY (line 997): a newline follows a
-                    // non-inline element whose next sibling is not text,
-                    // unless the parent is p/pre/param.
-                    let next = unsafe { (*child).next };
-                    if format != 0 && !next.is_null() && !name.starts_with('p') {
-                        let nt = unsafe { (*next).type_ };
-                        if nt != XML_TEXT_NODE as c_int && nt != XML_ENTITY_REF_NODE as c_int {
-                            let cname = if (*child).name.is_null() {
-                                ""
-                            } else {
-                                unsafe {
-                                    core::str::from_utf8(xmlstr_to_bytes((*child).name))
-                                        .unwrap_or("")
-                                }
-                            };
-                            let cinfo = html_tag_lookup(cname);
-                            let c_inline = cinfo.is_none_or(|i| i.flags & HTML_INLINE != 0);
-                            if !c_inline {
-                                io::buf_ccat(buf, b'\n');
-                            }
-                        }
-                    }
-                    child = next;
-                }
-
-                // Newline before the end tag (upstream line 1085): a
-                // non-inline element whose last child is not text and which
-                // has more than one child (or is the head receiving a meta).
-                let last_child = if has_children {
-                    unsafe { (*n.last).type_ }
-                } else {
-                    XML_ELEMENT_NODE as c_int
-                };
-                let last_is_text = last_child == XML_TEXT_NODE as c_int
-                    || last_child == XML_ENTITY_REF_NODE as c_int;
-                if format != 0 && !no_format && !last_is_text && multi_child {
+                if format
+                    && !n.next.is_null()
+                    && info.is_some_and(|i| i.isinline == 0)
+                    && !unsafe { is_text_like(n.next) }
+                    && !parent.is_null()
+                    && !unsafe { (*parent).name }.is_null()
+                    && !unsafe { name_starts_with_p(parent) }
+                {
                     io::buf_ccat(buf, b'\n');
                 }
-
-                // Write end tag
-                io::buf_add(buf, b"</" as *const u8, 2);
-                // UPSTREAM-PARITY (HTMLtree.c htmlNodeDumpOutputInternal
-                // end-tag emission): the namespace prefix is repeated.
-                if !n.ns.is_null() && !(*n.ns).prefix.is_null() {
-                    io::buf_cat(buf, (*n.ns).prefix);
-                    io::buf_ccat(buf, b':');
-                }
-                if !n.name.is_null() {
-                    io::buf_cat(buf, n.name);
-                }
-                io::buf_ccat(buf, b'>');
             }
-        }
-        t if t == XML_TEXT_NODE as c_int => {
-            // UPSTREAM-PARITY (HTMLtree.c htmlNodeDumpInternal): script/
-            // style content is DATA_RAWTEXT — written verbatim, never
-            // escaped (the corpus html-script expects `<` and `&&` raw).
-            let parent_is_raw = !n.parent.is_null() && !(*n.parent).name.is_null() && {
-                let pn = xmlstr_to_bytes((*n.parent).name);
-                pn.eq_ignore_ascii_case(b"script") || pn.eq_ignore_ascii_case(b"style")
-            };
-            if parent_is_raw {
-                io::buf_cat(buf, n.content);
-            } else {
-                html_serialize_text(buf, n.content, xml_strlen(n.content) as c_int);
+        } else if t == XML_ATTRIBUTE_NODE as c_int {
+            unsafe { html_attr_dump_output(buf, doc, cur as *mut _xmlAttr) };
+        } else if t == XML_TEXT_NODE as c_int {
+            if !unsafe { (*cur).content }.is_null() {
+                unsafe { text_dump_output(buf, doc, cur, parent) };
             }
-        }
-        t if t == XML_CDATA_SECTION_NODE as c_int => {
-            io::buf_add(buf, b"<![CDATA[" as *const u8, 9);
-            html_serialize_text(buf, n.content, xml_strlen(n.content) as c_int);
-            io::buf_add(buf, b"]]>" as *const u8, 3);
-        }
-        t if t == XML_COMMENT_NODE as c_int => {
-            if format != 0 && level > 0 {
-                io::buf_ccat(buf, b'\n');
-                for _ in 0..level {
-                    io::buf_add(buf, b"  " as *const u8, 2);
-                }
+        } else if t == XML_COMMENT_NODE as c_int {
+            let content = unsafe { (*cur).content };
+            if !content.is_null() {
+                io::buf_add(buf, b"<!--".as_ptr(), 4);
+                io::buf_cat(buf, content);
+                io::buf_add(buf, b"-->".as_ptr(), 3);
             }
-            io::buf_add(buf, b"<!--" as *const u8, 4);
-            if !n.content.is_null() {
-                io::buf_cat(buf, n.content);
-            }
-            io::buf_add(buf, b"-->" as *const u8, 3);
-        }
-        t if t == XML_PI_NODE as c_int => {
-            if format != 0 && level > 0 {
-                io::buf_ccat(buf, b'\n');
-                for _ in 0..level {
-                    io::buf_add(buf, b"  " as *const u8, 2);
-                }
-            }
-            // libxml2 2.9.14 htmlNodeDumpFormatOutput: an HTML PI ends
-            // with '>', and its content, when there is any (an empty one
-            // included), follows a space.
+        } else if t == XML_PI_NODE as c_int {
+            // An HTML PI ends with '>', its content after a space.
+            let n = unsafe { &*cur };
             if !n.name.is_null() {
-                io::buf_add(buf, b"<?" as *const u8, 2);
+                io::buf_add(buf, b"<?".as_ptr(), 2);
                 io::buf_cat(buf, n.name);
                 if !n.content.is_null() {
                     io::buf_ccat(buf, b' ');
@@ -5588,51 +3188,63 @@ pub(crate) unsafe fn serialize_node_enc(
                 }
                 io::buf_ccat(buf, b'>');
             }
+        } else if t == XML_ENTITY_REF_NODE as c_int {
+            io::buf_ccat(buf, b'&');
+            io::buf_cat(buf, unsafe { (*cur).name });
+            io::buf_ccat(buf, b';');
+        } else if t == XML_CDATA_SECTION_NODE as c_int {
+            // HTML_PRESERVE_NODE: the content as it is.
+            let content = unsafe { (*cur).content };
+            if !content.is_null() {
+                io::buf_cat(buf, content);
+            }
         }
-        t if t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int => {
-            // UPSTREAM-PARITY: htmlDocContentDumpOutput writes the internal
-            // subset's DOCTYPE before the tree children.
-            let doc_ptr = n as *const _xmlNode as *mut _xmlDoc;
-            let d = &*doc_ptr;
-            if !d.intSubset.is_null() {
-                let dtd = &*d.intSubset;
-                io::buf_add(buf, b"<!DOCTYPE " as *const u8, 10);
-                if !dtd.name.is_null() {
-                    io::buf_cat(buf, dtd.name);
-                }
-                // libxml2 2.9.14 htmlDtdDumpOutput: the system id follows
-                // the public one only when present, and the HTML5
-                // `about:legacy-compat` one is not written.
-                if !dtd.ExternalID.is_null() {
-                    io::buf_add(buf, b" PUBLIC " as *const u8, 8);
-                    html_write_quoted(buf, dtd.ExternalID);
-                    if !dtd.SystemID.is_null() {
-                        io::buf_ccat(buf, b' ');
-                        html_write_quoted(buf, dtd.SystemID);
-                    }
-                } else if !dtd.SystemID.is_null()
-                    && xmlstr_to_bytes(dtd.SystemID) != b"about:legacy-compat"
-                {
-                    io::buf_add(buf, b" SYSTEM " as *const u8, 8);
-                    html_write_quoted(buf, dtd.SystemID);
-                }
-                io::buf_ccat(buf, b'>');
+
+        // Move on to the next sibling, closing the elements left behind.
+        loop {
+            if cur == root {
+                return;
+            }
+            let next = unsafe { (*cur).next };
+            if !next.is_null() {
+                cur = next;
+                break;
+            }
+            cur = parent;
+            // cur->parent was validated when descending.
+            parent = unsafe { (*cur).parent };
+            let t = unsafe { (*cur).type_ };
+            if t == XML_HTML_DOCUMENT_NODE as c_int || t == XML_DOCUMENT_NODE as c_int {
+                io::buf_ccat(buf, b'\n');
+                continue;
+            }
+            let n = unsafe { &*cur };
+            let info = if format {
+                unsafe { dump_info(cur) }
+            } else {
+                None
+            };
+            let block = info.is_some_and(|i| i.isinline == 0);
+            if format
+                && block
+                && !unsafe { is_text_like(n.last) }
+                && n.children != n.last
+                && !unsafe { name_starts_with_p(cur) }
+            {
                 io::buf_ccat(buf, b'\n');
             }
-            // No XML declaration for HTML documents
-            // Serialize children
-            let mut child = n.children;
-            while !child.is_null() {
-                serialize_node_enc(child, buf, format, 0, encoding);
-                child = unsafe { (*child).next };
-            }
-            // UPSTREAM-PARITY: htmlDocContentDumpOutput terminates with a
-            // newline.
-            io::buf_ccat(buf, b'\n');
-        }
-        _ => {
-            if !n.content.is_null() {
-                html_serialize_text(buf, n.content, xml_strlen(n.content) as c_int);
+            io::buf_add(buf, b"</".as_ptr(), 2);
+            unsafe { write_qname(buf, cur) };
+            io::buf_ccat(buf, b'>');
+            if format
+                && block
+                && !n.next.is_null()
+                && !unsafe { is_text_like(n.next) }
+                && !parent.is_null()
+                && !unsafe { (*parent).name }.is_null()
+                && !unsafe { name_starts_with_p(parent) }
+            {
+                io::buf_ccat(buf, b'\n');
             }
         }
     }
@@ -5650,7 +3262,7 @@ pub(crate) unsafe fn doc_dump(buf: *mut _xmlBuffer, doc: *mut _xmlDoc) -> c_int 
     }
 
     let before = io::buf_length(buf);
-    serialize_node(doc as *mut _xmlNode, buf, 0, 0);
+    serialize_node(doc as *mut _xmlNode, buf, 0);
     let after = io::buf_length(buf);
 
     if after < 0 || before < 0 {
@@ -5698,35 +3310,21 @@ mod tests {
 
     #[test]
     fn test_html_tag_lookup() {
-        // Known elements
-        assert!(html_tag_lookup("html").is_some());
-        assert!(html_tag_lookup("HTML").is_some()); // case-insensitive
-        assert!(html_tag_lookup("p").is_some());
-        assert!(html_tag_lookup("br").is_some());
-        assert!(html_tag_lookup("div").is_some());
-        assert!(html_tag_lookup("script").is_some());
-
-        // Unknown elements
-        assert!(html_tag_lookup("custom").is_none());
-        assert!(html_tag_lookup("my-element").is_none());
-    }
-
-    #[test]
-    fn test_tag_flags() {
-        let br = html_tag_lookup("br").unwrap();
-        assert!(br.flags & HTML_INLINE != 0);
-        assert!(br.flags & HTML_EMPTY != 0);
-
-        let div = html_tag_lookup("div").unwrap();
-        assert!(div.flags & HTML_BLOCK != 0);
-        assert!(div.flags & HTML_VALID != 0);
-
-        let p = html_tag_lookup("p").unwrap();
-        assert!(p.flags & HTML_NO_END != 0);
-
-        let meta = html_tag_lookup("meta").unwrap();
-        assert!(meta.flags & HTML_HEAD != 0);
-        assert!(meta.flags & HTML_EMPTY != 0);
+        use crate::libxml2::abi::exports_html::html_tag_desc;
+        // libxml2 2.9.14's html40ElementTable, looked up case-insensitively.
+        for name in ["html", "HTML", "p", "br", "div", "script", "embed"] {
+            assert!(html_tag_desc(name.as_bytes()).is_some(), "{name}");
+        }
+        // HTML5 elements are unknown to it.
+        for name in ["custom", "my-element", "source", "track", "wbr", "video"] {
+            assert!(html_tag_desc(name.as_bytes()).is_none(), "{name}");
+        }
+        let br = html_tag_desc(b"br").unwrap();
+        assert!(br.empty != 0 && br.isinline != 0);
+        let div = html_tag_desc(b"div").unwrap();
+        assert!(div.empty == 0 && div.isinline == 0);
+        assert_eq!(html_tag_desc(b"li").unwrap().saveEndTag, 1);
+        assert_eq!(html_tag_desc(b"p").unwrap().endTag, 1);
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -6514,7 +4112,7 @@ mod tests {
     /// - `node` must be a live node of an HTML document.
     unsafe fn dump(node: *mut _xmlNode) -> Vec<u8> {
         let buf = io::buf_create(64);
-        unsafe { serialize_node(node, buf, 0, 0) };
+        unsafe { serialize_node(node, buf, 0) };
         let out = unsafe { xmlstr_to_bytes(io::buf_content(buf)) }.to_vec();
         io::buf_free(buf);
         out
@@ -6562,6 +4160,9 @@ mod tests {
                 Some(b"x-bogus"),
             ),
             (format!("\u{feff}<p>{e}</p>").into_bytes(), b"caf\xc3\xa9", None),
+            // A UTF-16 byte order mark switches to a UTF-16 decoder.
+            (b"\xFF\xFE<\0p\0>\0a\0<\0/\0p\0>\0".to_vec(), b"a", None),
+            (b"\xFE\xFF\0<\0p\0>\0a\0<\0/\0p\0>".to_vec(), b"a", None),
         ];
         for (src, text, enc) in cases {
             unsafe {

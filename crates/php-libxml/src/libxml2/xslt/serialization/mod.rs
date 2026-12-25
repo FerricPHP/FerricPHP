@@ -267,55 +267,23 @@ pub(crate) unsafe fn save_result_to_vec(
     let mut out: Vec<u8> = Vec::new();
 
     match method.as_deref() {
-        Some(b"html") => {
-            // htmlDocContentDumpFormatOutput equivalent. The upstream code
-            // defaults indent to 1 for HTML output and inserts a meta
-            // charset element; see RESIDUAL R-HTML-OUTPUT.
-            let fmt = if indent != 0 { 1 } else { 0 };
-            // UPSTREAM-PARITY (xsltutils.c xsltSaveResultTo): the HTML
-            // method calls htmlSetMetaEncoding(result, encoding-or-"UTF-8")
-            // before dumping; the serializer emits <meta charset="..."> as
-            // the first child of the root <head> when the caller passes the
-            // encoding parameter (HTMLtree.c htmlNodeDumpInternal gates the
-            // meta logic on a non-NULL encoding).
-            let enc: *const xmlChar = if !encoding.is_null() {
-                encoding
-            } else {
+        Some(m @ (b"html" | b"xhtml")) => {
+            // libxslt 1.1.39 xsltSaveResultTo: htmlSetMetaEncoding(result,
+            // encoding or "UTF-8"), then htmlDocContentDumpFormatOutput with
+            // the indent (1 when unset) for html, htmlDocContentDumpOutput
+            // (formatted) for xhtml.
+            let enc: *const xmlChar = if encoding.is_null() {
                 c"UTF-8".as_ptr() as *const xmlChar
+            } else {
+                encoding
             };
-            if (*result).encoding.is_null() {
-                (*result).encoding =
-                    crate::libxml2::abi::allocator::xmlMemStrdupImpl(enc as *const c_char)
-                        as *mut xmlChar;
-            }
-            let enc_bytes: &[u8] =
-                crate::libxml2::abi::versioning::c_str_to_bytes(enc as *const c_char)
-                    .unwrap_or(b"UTF-8");
+            crate::libxml2::abi::exports_html::htmlSetMetaEncoding(result, enc);
+            let fmt = c_int::from(m == b"xhtml" || indent != 0);
             let buf = crate::libxml2::xml::io::buf_create(-1);
             if buf.is_null() {
                 return Err(-1);
             }
-            crate::libxml2::xml::html::serialize_node_enc(
-                result as *mut _xmlNode,
-                buf,
-                fmt,
-                0,
-                Some(enc_bytes),
-            );
-            let len = crate::libxml2::xml::io::buf_length(buf);
-            let content = crate::libxml2::xml::io::buf_content(buf);
-            if len > 0 && !content.is_null() {
-                out.extend_from_slice(core::slice::from_raw_parts(content, len as usize));
-            }
-            crate::libxml2::xml::io::buf_free(buf);
-        }
-        Some(b"xhtml") => {
-            // Upstream uses the HTML serializer's non-formatting mode.
-            let buf = crate::libxml2::xml::io::buf_create(-1);
-            if buf.is_null() {
-                return Err(-1);
-            }
-            crate::libxml2::xml::html::serialize_node(result as *mut _xmlNode, buf, 0, 0);
+            crate::libxml2::xml::html::serialize_node(result as *mut _xmlNode, buf, fmt);
             let len = crate::libxml2::xml::io::buf_length(buf);
             let content = crate::libxml2::xml::io::buf_content(buf);
             if len > 0 && !content.is_null() {

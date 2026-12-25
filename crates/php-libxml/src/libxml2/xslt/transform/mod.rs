@@ -5067,7 +5067,11 @@ mod tests {
     }
 
     #[test]
-    /// Tests the HTML output method's meta charset insertion and formatting.
+    /// The html output method as libxslt 1.1.39 on libxml2 2.9.14 writes
+    /// it (php8.5's XSLTProcessor::transformToXml): htmlSetMetaEncoding
+    /// adds a `<meta http-equiv="Content-Type">` first in the head, and
+    /// htmlDocContentDumpFormatOutput puts block elements on their own
+    /// lines.
     ///
     /// # Safety
     ///
@@ -5075,8 +5079,6 @@ mod tests {
     ///   the whole `run_transform` call, which parses, transforms, and
     ///   serializes them and frees every created document before returning.
     fn test_xslt_html_method_meta_charset() {
-        // UPSTREAM-PARITY: method="html" inserts <meta charset="..."> in
-        // the <head> of the root <html> and formats with newlines only.
         unsafe {
             let xsl = b"<?xml version=\"1.0\"?>\
             <xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
@@ -5086,13 +5088,10 @@ mod tests {
               </xsl:template>\
             </xsl:stylesheet>\0";
             let src = b"<?xml version=\"1.0\"?><root/>\0";
-            let out = run_transform(xsl, src);
-            assert!(
-                out.contains("<meta charset=\"UTF-8\">"),
-                "meta charset missing: {}",
-                out
+            assert_eq!(
+                run_transform(xsl, src),
+                "<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\">\n<title>T</title>\n</head>\n<body><p>x</p></body>\n</html>\n"
             );
-            assert!(!out.contains("  <head>"), "unexpected indent: {}", out);
         }
     }
 

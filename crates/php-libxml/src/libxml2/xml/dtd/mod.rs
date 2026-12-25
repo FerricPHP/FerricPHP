@@ -166,10 +166,16 @@ pub unsafe fn create_int_subset(
             // UPSTREAM-PARITY (tree.c xmlCreateIntSubset): the DTD node is
             // inserted into the document's child chain immediately before the
             // first element node (comments/PIs in the prolog stay ahead of it).
+            // libxml2 2.9.14 puts it first in an HTML document, where
+            // htmlParseDocument adds the default DTD after the whole tree.
             let doc_children = (*doc).children;
             if doc_children.is_null() {
                 (*doc).children = dtd as *mut _xmlNode;
                 (*doc).last = dtd as *mut _xmlNode;
+            } else if (*doc).type_ == XML_HTML_DOCUMENT_NODE as c_int {
+                (*doc_children).prev = dtd as *mut _xmlNode;
+                (*dtd).next = doc_children;
+                (*doc).children = dtd as *mut _xmlNode;
             } else {
                 let mut next = doc_children;
                 while !next.is_null() && (*next).type_ != XML_ELEMENT_NODE as c_int {

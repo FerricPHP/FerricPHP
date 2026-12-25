@@ -1,4 +1,4 @@
-// Derived from libxml2 2.15.3 HTMLparser.c, HTMLtree.c and parserInternals.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_html.rs.
+// Derived from libxml2 2.9.14 and 2.15.3 HTMLparser.c, HTMLtree.c and parserInternals.c, through libxml-rs 0.1.0-alpha.60 src/abi/exports_html.rs.
 //   libxml2: Copyright (C) 1998-2012 Daniel Veillard.  All Rights Reserved. Copyright (C) The Libxml2 Contributors. Author: Daniel Veillard
 //   libxml-rs: Copyright (c) 2026 libxml-rs Contributors
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -47,10 +47,11 @@
 //!
 //! # Upstream contract
 //!
-//! Parity target is upstream `HTMLparser.c` and `HTMLtree.c` (libxml2 2.15.3)
-//! with the `HTMLparser.h`/`HTMLtree.h`/`SAX2.h` signatures; the 57 `html*`
-//! entry points mirror the oracle DSO export set (R-000165 closed the html
-//! gaps in 11.1-X).
+//! The parser and serializer follow libxml2 2.9.14, which php 8.5 runs on:
+//! its `htmlParseDocument`, `html40ElementTable`, `htmlStartClose` and
+//! `htmlNodeDumpFormatOutput`, with the `HTMLparser.h`/`HTMLtree.h`/`SAX2.h`
+//! signatures; the 57 `html*` entry points mirror the oracle DSO export set
+//! (R-000165 closed the html gaps in 11.1-X).
 //!
 //! # Conceptual behavior
 //!
@@ -70,11 +71,10 @@
 //!
 //! # Historical quirks & epochs
 //!
-//! E-007 (SEMANTIC_EPOCHS): HTML serialization changed in 2.15.0 — six
-//! `xmlOutputBufferWriteString(buf, \n)` calls were removed from the
-//! HTMLtree.c dump path during the serializer rework (`0d81d6f8` et al.), so
-//! `xmllint --html` output became single-line; the candidate targets that
-//! epoch. SEC-0008 records CVE-2015-8242 (commit `8fb4a770`, 2015-11-20, HTML
+//! E-007 (SEMANTIC_EPOCHS): libxml2 2.15.0 removed the formatting newlines
+//! of the HTML dump; the 2.9.14 serializer ported here keeps them, as the C
+//! library php 8.5 runs on does. SEC-0008 records CVE-2015-8242 (commit
+//! `8fb4a770`, 2015-11-20, HTML
 //! parser push-mode overread). The html tag/entity tables have been ABI-stable
 //! since the 2.6 era.
 //!
@@ -96,9 +96,9 @@
 //!
 //! # Tempting simplifications that would break parity
 //!
-//! A tempting simplification is to emit formatted (newline-separated) HTML
-//! because it is easier to read — that is the pre-2.15 epoch behavior (E-007)
-//! and would fail the `html-dump` oracle comparison against the 2.15.3 system.
+//! A tempting simplification is to take a later libxml2's HTML tables or
+//! dump rules: elements HTML5 added, and the single-line dump of 2.15, are
+//! visible in every `saveHTML()` php 8.5 users compare.
 //! Another shortcut, dropping the auto-close rule tables, would break
 //! `htmlAutoCloseTag` consumers that rely on the exact upstream element lists.
 
@@ -263,8 +263,9 @@ macro_rules! elem {
     };
 }
 
-/// The HTML 4.01 element table, faithfully ported from
-/// archaeology/libxml2-git/HTMLparser.c `html40ElementTable`.
+/// The HTML 4.01 element table: libxml2 2.9.14 HTMLparser.c
+/// `html40ElementTable` (92 elements; the HTML5 void and raw-text elements
+/// later versions added are unknown tags there).
 static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
     elem!("a", 0, 0, 0, 0, 0, 0, 1, "anchor ", DATA_NEUTRAL),
     elem!(
@@ -342,7 +343,6 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "i18n bidi over-ride ",
         DATA_NEUTRAL
     ),
-    elem!("bgsound", 0, 0, 2, 1, 0, 0, 0, "", DATA_NEUTRAL),
     elem!("big", 0, 3, 0, 0, 0, 0, 1, "large text style", DATA_NEUTRAL),
     elem!(
         "blockquote",
@@ -465,8 +465,8 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "embed",
         0,
         1,
-        2,
-        1,
+        0,
+        0,
         1,
         1,
         1,
@@ -582,7 +582,6 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "text to be entered by the user",
         DATA_NEUTRAL
     ),
-    elem!("keygen", 0, 0, 2, 1, 0, 0, 0, "", DATA_NEUTRAL),
     elem!(
         "label",
         0,
@@ -645,7 +644,6 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "generic metainformation ",
         DATA_NEUTRAL
     ),
-    elem!("noembed", 0, 0, 0, 0, 0, 0, 0, "", DATA_RAWTEXT),
     elem!(
         "noframes",
         0,
@@ -720,7 +718,6 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "named property value ",
         DATA_NEUTRAL
     ),
-    elem!("plaintext", 0, 0, 0, 0, 0, 0, 0, "", DATA_PLAINTEXT),
     elem!(
         "pre",
         0,
@@ -805,7 +802,6 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "small text style",
         DATA_NEUTRAL
     ),
-    elem!("source", 0, 0, 2, 1, 0, 0, 0, "", DATA_NEUTRAL),
     elem!(
         "span",
         0,
@@ -865,7 +861,6 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
     elem!("thead", 0, 1, 0, 0, 0, 0, 0, "table header ", DATA_NEUTRAL),
     elem!("title", 0, 0, 0, 0, 0, 0, 0, "document title ", DATA_RCDATA),
     elem!("tr", 0, 0, 0, 0, 0, 0, 0, "table row ", DATA_NEUTRAL),
-    elem!("track", 0, 0, 2, 1, 0, 0, 0, "", DATA_NEUTRAL),
     elem!(
         "tt",
         0,
@@ -903,15 +898,25 @@ static HTML40_ELEMENTS: &[_htmlElemDesc] = &[
         "instance of a variable or program argument",
         DATA_NEUTRAL
     ),
-    elem!("wbr", 0, 0, 2, 1, 0, 0, 0, "", DATA_NEUTRAL),
-    elem!("xmp", 0, 0, 0, 0, 0, 0, 1, "", DATA_RAWTEXT),
 ];
 
+/// The `html40ElementTable` entry of `name`, in any case: a binary search
+/// of the table, sorted by name, as `htmlTagLookup` does with
+/// `xmlStrcasecmp`.
+pub(crate) fn html_tag_desc(name: &[u8]) -> Option<&'static _htmlElemDesc> {
+    HTML40_ELEMENTS
+        .binary_search_by(|e| {
+            // SAFETY: the table's names are static NUL-terminated strings.
+            let en = unsafe { core::ffi::CStr::from_ptr(e.name) }.to_bytes();
+            en.iter()
+                .copied()
+                .cmp(name.iter().map(u8::to_ascii_lowercase))
+        })
+        .ok()
+        .map(|i| &HTML40_ELEMENTS[i])
+}
+
 /// Lookup the HTML tag in the element table.
-///
-/// Upstream `htmlTagLookup` binary-searches the sorted `html40ElementTable`
-/// with `xmlStrcasecmp`; the same tag set is searched here case-insensitively
-/// with a linear scan (same results, no sort order required).
 ///
 /// # UPSTREAM-PARITY
 ///
@@ -925,13 +930,7 @@ pub unsafe extern "C" fn htmlTagLookup(tag: *const xmlChar) -> *const _htmlElemD
             return ptr::null();
         }
         let bytes = unsafe { xmlstr_to_bytes(tag) };
-        for e in HTML40_ELEMENTS {
-            let name = unsafe { core::ffi::CStr::from_ptr(e.name) }.to_bytes();
-            if bytes.eq_ignore_ascii_case(name) {
-                return e as *const _htmlElemDesc;
-            }
-        }
-        ptr::null()
+        html_tag_desc(bytes).map_or(ptr::null(), |e| e as *const _htmlElemDesc)
     })
 }
 
@@ -1687,9 +1686,9 @@ unsafe fn html_entity_value_lookup_static(value: c_uint) -> *const _htmlEntityDe
 // Auto-close element rules (HTMLparser.c htmlStartClose / htmlScriptAttributes)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Start tags that imply the end of the current element
-/// (archaeology/libxml2-git/HTMLparser.c `htmlStartClose`). Each pair
-/// `(old, new)` means: starting element `new` implicitly closes `old`.
+/// Start tags that imply the end of the current element (libxml2 2.9.14
+/// HTMLparser.c `htmlStartClose`, the version PHP's C build runs on). Each
+/// pair `(old, new)` means: starting element `new` implicitly closes `old`.
 static HTML_START_CLOSE: &[(&str, &str)] = &[
     ("a", "a"),
     ("a", "fieldset"),
@@ -1848,6 +1847,7 @@ static HTML_START_CLOSE: &[(&str, &str)] = &[
     ("menu", "form"),
     ("menu", "ul"),
     ("ol", "form"),
+    ("ol", "ul"),
     ("option", "optgroup"),
     ("option", "option"),
     ("p", "address"),
@@ -1931,6 +1931,7 @@ static HTML_START_CLOSE: &[(&str, &str)] = &[
     ("ul", "address"),
     ("ul", "form"),
     ("ul", "menu"),
+    ("ul", "ol"),
     ("ul", "pre"),
     ("xmp", "dd"),
     ("xmp", "dl"),
@@ -1951,9 +1952,16 @@ unsafe fn html_check_auto_close(newtag: *const xmlChar, oldtag: *const xmlChar) 
     }
     let new_bytes = unsafe { xmlstr_to_bytes(newtag) };
     let old_bytes = unsafe { xmlstr_to_bytes(oldtag) };
+    html_start_closes(old_bytes, new_bytes)
+}
+
+/// libxml2 2.9.14 `htmlCheckAutoClose`: whether a start tag `new` closes
+/// an open `old`, by a binary search of `htmlStartClose` (sorted by `old`,
+/// then `new`, as `strcmp` orders them).
+pub(crate) fn html_start_closes(old: &[u8], new: &[u8]) -> bool {
     HTML_START_CLOSE
-        .iter()
-        .any(|(old, new)| old.as_bytes() == old_bytes && new.as_bytes() == new_bytes)
+        .binary_search_by(|(o, n)| o.as_bytes().cmp(old).then_with(|| n.as_bytes().cmp(new)))
+        .is_ok()
 }
 
 /// The HTML DTD allows a tag to implicitly close other tags. This function
@@ -2473,60 +2481,11 @@ pub const unsafe extern "C" fn htmlParseCharRef(_ctxt: *mut c_void) -> c_int {
 // HTML parser contexts
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Opaque HTML parser context — the ENGINE STATE half of a host allocation.
-///
-/// # Layout contract
-///
-/// Exported `htmlParserCtxt*` values are HOST ALLOCATIONS (R-00019x): a
-/// genuine `_xmlParserCtxt` at offset 0 (C-visible: `sax`/`userData`/`myDoc`/
-/// `html`/`options`/`wellFormed`/`errNo` are real C fields) followed by this
-/// struct at `HTML_CTXT_STATE_OFFSET`. The field prefix mirrors
-/// `HtmlParserCtxt`'s declaration **exactly** (same field types, same order,
-/// same default Rust representation — NOT `repr(C)`), which places
-/// `filename`/`encoding` at the same byte offsets as the internal struct.
-/// Both structs are `#[repr(C)]`, so the shared prefix has an identical,
-/// deterministic layout (field order is preserved verbatim); the trailing
-/// fields are ABI state that the internal module never touches.
-#[repr(C)]
-#[allow(dead_code)]
-struct HtmlOpaqueCtxt {
-    // ── prefix mirroring xml::html::HtmlParserCtxt ──────────────────────
-    doc: *mut _xmlDoc,
-    current: *mut _xmlNode,
-    html: *mut _xmlNode,
-    head: *mut _xmlNode,
-    body: *mut _xmlNode,
-    in_head: bool,
-    in_body: bool,
-    html_created: bool,
-    head_created: bool,
-    body_created: bool,
-    seen_body_content: bool,
-    /// Accumulated push/input buffer (owned by the context).
-    input: *mut u8,
-    input_pos: usize,
-    input_len: usize,
-    line: c_int,
-    err: bool,
-    filename: *mut c_char,
-    encoding: *mut c_char,
-    // ── ABI state (not touched by the internal module) ──────────────
-    options: c_int,
-    /// Mirror of the engine's host back-pointer (set in `html_ctxt_alloc`).
-    host: *mut _xmlParserCtxt,
-    /// Mirror of the engine's SAX-dispatch flag.
-    dispatch_sax: bool,
-    /// Mirror of the engine's incremental `instate`.
-    instate: c_int,
-    /// Mirror of the engine's `started` flag.
-    started: bool,
-    /// Mirror of the engine's `ended` flag.
-    ended: bool,
-    /// Mirror of the engine's raw-text element name (see `HtmlParserCtxt`).
-    data_tag: *mut c_char,
-    sax: *mut _xmlSAXHandler,
-    user_data: *mut c_void,
-}
+/// The engine state half of a host allocation: exported `htmlParserCtxt*`
+/// values are a genuine `_xmlParserCtxt` at offset 0 (C-visible: `sax`,
+/// `userData`, `myDoc`, `html`, `options`, `wellFormed`, `errNo` are real C
+/// fields) followed by the HTML engine's own state, which C never sees.
+type HtmlOpaqueCtxt = crate::libxml2::xml::html::HtmlParserCtxt;
 
 /// Byte offset of the engine state inside a host allocation: the exported
 /// `htmlParserCtxt` is a real `xmlParserCtxt` at offset 0, then the state.
@@ -2571,38 +2530,8 @@ unsafe fn html_ctxt_alloc() -> *mut c_void {
     }
     let state = mem.add(HTML_CTXT_STATE_OFFSET) as *mut HtmlOpaqueCtxt;
     unsafe {
-        ptr::write(
-            state,
-            HtmlOpaqueCtxt {
-                doc: ptr::null_mut(),
-                current: ptr::null_mut(),
-                html: ptr::null_mut(),
-                head: ptr::null_mut(),
-                body: ptr::null_mut(),
-                in_head: false,
-                in_body: false,
-                html_created: false,
-                head_created: false,
-                body_created: false,
-                seen_body_content: false,
-                input: ptr::null_mut(),
-                input_pos: 0,
-                input_len: 0,
-                line: 1,
-                err: false,
-                filename: ptr::null_mut(),
-                encoding: ptr::null_mut(),
-                options: 0,
-                host: mem as *mut _xmlParserCtxt,
-                dispatch_sax: false,
-                instate: crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_START as c_int,
-                started: false,
-                ended: false,
-                data_tag: ptr::null_mut(),
-                sax: ptr::null_mut(),
-                user_data: ptr::null_mut(),
-            },
-        );
+        ptr::write(state, HtmlOpaqueCtxt::new());
+        (*state).host = mem as *mut _xmlParserCtxt;
         // C-visible context: HTML parser contexts are `html = 1` from
         // creation (upstream htmlNewSAXParserCtxt/htmlNewParserCtxt), and a
         // NULL sax selects the exported htmlDefaultSAXHandler global.
@@ -2622,8 +2551,6 @@ unsafe fn html_ctxt_alloc() -> *mut c_void {
         // `_receiveParserError`) cast the callback argument straight back to
         // `xmlParserCtxt*`, so this must be the context pointer, not NULL.
         (*c).userData = mem as *mut c_void;
-        (*state).sax = (*c).sax;
-        (*state).user_data = mem as *mut c_void;
     }
     mem as *mut c_void
 }
@@ -2743,9 +2670,6 @@ pub unsafe extern "C" fn htmlNewSAXParserCtxt(
             };
             (*c).userData = ud;
             (*c).html = 1;
-            let st = unsafe { html_state(host) };
-            (*st).sax = (*c).sax;
-            (*st).user_data = ud;
         }
         host
     })
@@ -2822,10 +2746,10 @@ unsafe fn html_ctxt_attach_input(host: *mut c_void, filename: *const c_char) -> 
 }
 
 /// The empty-document case of `htmlParseDocument` (HTMLparser.c, libxml2
-/// 2.9.14): after the leading blanks nothing is left, so the parser raises
-/// "Document is empty" at the line the blanks end on, and the document SAX
-/// `startDocument` made keeps no element: only the default HTML 4.0 DTD, unless
-/// `HTML_PARSE_NODEFDTD` is set.
+/// 2.9.14) for an input without a byte: the parser raises "Document is
+/// empty" at 1:1, and the document SAX `startDocument` made keeps no
+/// element: only the default HTML 4.0 DTD, unless `HTML_PARSE_NODEFDTD` is
+/// set.
 ///
 /// # Safety
 ///
@@ -2834,17 +2758,10 @@ unsafe fn html_parse_empty_document(ctxt: *mut c_void) -> c_int {
     let st = unsafe { html_state(ctxt) };
     let c = ctxt as *mut _xmlParserCtxt;
     unsafe {
-        let mut line: c_int = 1;
-        if !(*st).input.is_null() {
-            let bytes = std::slice::from_raw_parts((*st).input, (*st).input_len);
-            for &b in bytes {
-                if b == b'\n' {
-                    line = line.saturating_add(1);
-                }
-            }
-        }
+        let (line, col): (c_int, c_int) = (1, 1);
         if !(*c).input.is_null() {
             (*(*c).input).line = line;
+            (*(*c).input).col = col;
         }
         (*c).errNo = crate::libxml2::abi::types::XML_ERR_DOCUMENT_EMPTY;
         (*c).wellFormed = 0;
@@ -2857,7 +2774,7 @@ unsafe fn html_parse_empty_document(ctxt: *mut c_void) -> c_int {
             crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
             ptr::null(),
             line,
-            0,
+            col,
             ptr::null(),
             ptr::null(),
             ptr::null(),
@@ -2931,8 +2848,6 @@ pub unsafe extern "C" fn htmlCreatePushParserCtxt(
             };
             (*c).userData = ud;
             (*c).html = 1;
-            (*st).sax = (*c).sax;
-            (*st).user_data = ud;
             if !filename.is_null() {
                 (*st).filename = c_strdup(filename);
             }
@@ -3120,13 +3035,10 @@ pub unsafe extern "C" fn htmlParseDocument(ctxt: *mut c_void) -> c_int {
             return -1;
         }
         let st = unsafe { html_state(ctxt) };
-        let blank_only = unsafe {
-            (*st).input.is_null()
-                || std::slice::from_raw_parts((*st).input, (*st).input_len)
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        };
-        if blank_only {
+        // Blanks alone go through the engine, which reports "Document is
+        // empty" where they end; no bytes at all are handled here.
+        let empty = unsafe { (*st).input.is_null() || (*st).input_len == 0 };
+        if empty {
             // A context with neither bytes nor an input was never given a
             // document.
             if unsafe { (*st).input.is_null() && (*(ctxt as *mut _xmlParserCtxt)).input.is_null() }
@@ -4277,7 +4189,7 @@ unsafe fn html_serialize_to_buffer(node: *mut _xmlNode, format: c_int) -> *mut _
     if buf.is_null() {
         return ptr::null_mut();
     }
-    unsafe { html::serialize_node(node, buf, format, 0) };
+    unsafe { html::serialize_node(node, buf, format) };
     buf
 }
 
@@ -4433,31 +4345,10 @@ unsafe fn html_buf_apply_pseudo_encoding(
 /// Serialize `node` into an `_xmlOutputBuffer` (writes the serialized bytes
 /// through the output buffer's I/O channel).
 unsafe fn html_serialize_to_obuf(obuf: *mut _xmlOutputBuffer, node: *mut _xmlNode, format: c_int) {
-    unsafe { html_serialize_to_obuf_enc(obuf, node, format, None) }
-}
-
-/// Serialize `node` into an `_xmlOutputBuffer` with an optional output
-/// encoding (upstream `htmlNodeDumpInternal`'s `encoding` parameter, which
-/// gates the `<meta charset>` insertion).
-unsafe fn html_serialize_to_obuf_enc(
-    obuf: *mut _xmlOutputBuffer,
-    node: *mut _xmlNode,
-    format: c_int,
-    encoding: Option<&[u8]>,
-) {
     if obuf.is_null() || node.is_null() {
         return;
     }
-    let buf = if encoding.is_some() {
-        let b = io::buf_create(0);
-        if b.is_null() {
-            return;
-        }
-        unsafe { html::serialize_node_enc(node, b, format, 0, encoding) };
-        b
-    } else {
-        unsafe { html_serialize_to_buffer(node, format) }
-    };
+    let buf = unsafe { html_serialize_to_buffer(node, format) };
     if buf.is_null() {
         return;
     }
@@ -4489,7 +4380,7 @@ pub unsafe extern "C" fn htmlNodeDump(
             return -1;
         }
         let before = io::buf_length(buf);
-        unsafe { html::serialize_node(cur, buf, 1, 0) };
+        unsafe { html::serialize_node(cur, buf, 1) };
         let after = io::buf_length(buf);
         if after < 0 || before < 0 {
             return -1;
@@ -4744,15 +4635,8 @@ pub unsafe extern "C" fn htmlSaveFileFormat(
             encoding
         };
         unsafe { htmlSetMetaEncoding(cur, meta.cast()) };
-        // The caller's encoding string is passed through to the serializer.
         // The file open funnels through the registered default
         // create-filename callback when present (php streams).
-        let enc: Option<&[u8]> = if encoding.is_null() {
-            None
-        } else {
-            let s = std::ffi::CStr::from_ptr(encoding);
-            Some(s.to_bytes())
-        };
         let obuf = io::output_buffer_create_filename_routed(filename, ptr::null_mut(), 0);
         if obuf.is_null() {
             // UPSTREAM-PARITY: a failed output buffer yields 0, not -1.
@@ -4762,17 +4646,7 @@ pub unsafe extern "C" fn htmlSaveFileFormat(
         // created with htmlFindOutputEncoder(caller-encoding) — NULL (php
         // saveHTMLFile passes htmlGetMetaEncoding, NULL for meta-less docs)
         // falls back to the pseudo "HTML" encoder (ASCII + HTML entities).
-        let buf = if enc.is_some() {
-            let b = io::buf_create(0);
-            if b.is_null() {
-                io::output_buffer_close(obuf);
-                return 0;
-            }
-            unsafe { html::serialize_node_enc(cur as *mut _xmlNode, b, format, 0, enc) };
-            b
-        } else {
-            unsafe { html_serialize_to_buffer(cur as *mut _xmlNode, format) }
-        };
+        let buf = unsafe { html_serialize_to_buffer(cur as *mut _xmlNode, format) };
         let buf = unsafe { html_buf_apply_pseudo_encoding(buf, encoding) };
         if buf.is_null() {
             io::output_buffer_close(obuf);
@@ -5023,5 +4897,299 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&dump(doc)), want);
             tree::free_doc(doc);
         }
+    }
+
+    thread_local! {
+        /// The errors [`parse_errors_sink`] received: code, line, column and
+        /// message.
+        static PARSE_ERRORS: core::cell::RefCell<Vec<(c_int, c_int, c_int, String)>> =
+            const { core::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A structured error handler recording each error in [`PARSE_ERRORS`],
+    /// as `libxml_get_errors()` reports it.
+    ///
+    /// # Safety
+    ///
+    /// - `error` is NULL or a valid error record.
+    unsafe extern "C" fn parse_errors_sink(
+        _ctx: *mut c_void,
+        error: *const crate::libxml2::abi::structs::_xmlError,
+    ) {
+        if error.is_null() {
+            return;
+        }
+        let e = unsafe { &*error };
+        let msg = if e.message.is_null() {
+            String::new()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(e.message) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        PARSE_ERRORS.with(|l| l.borrow_mut().push((e.code, e.line, e.int2, msg)));
+    }
+
+    /// `DOMDocument::loadHTML($src, $options)` then `saveHTML()` with
+    /// `formatOutput = $format`, as php 8.5 calls libxml2:
+    /// htmlCreateMemoryParserCtxt, htmlCtxtUseOptions, htmlParseDocument and
+    /// htmlDocDumpMemoryFormat. Returns the output and the errors.
+    ///
+    /// # Safety
+    ///
+    /// - Changes the thread's structured error handler while it runs.
+    unsafe fn load_and_save_html(
+        src: &[u8],
+        options: c_int,
+        format: c_int,
+    ) -> (String, Vec<(c_int, c_int, c_int, String)>) {
+        PARSE_ERRORS.with(|l| l.borrow_mut().clear());
+        unsafe {
+            crate::libxml2::abi::exports_xml2::xmlSetStructuredErrorFunc(
+                ptr::null_mut(),
+                Some(parse_errors_sink),
+            );
+            let ctxt = htmlCreateMemoryParserCtxt(src.as_ptr().cast(), src.len() as c_int);
+            assert!(!ctxt.is_null());
+            if options != 0 {
+                htmlCtxtUseOptions(ctxt, options);
+            }
+            htmlParseDocument(ctxt);
+            let doc = (*(ctxt as *mut _xmlParserCtxt)).myDoc;
+            crate::libxml2::abi::exports_xml2::htmlFreeParserCtxt(ctxt);
+            crate::libxml2::abi::exports_xml2::xmlSetStructuredErrorFunc(ptr::null_mut(), None);
+            assert!(!doc.is_null());
+            let mut mem: *mut xmlChar = ptr::null_mut();
+            let mut size: c_int = 0;
+            htmlDocDumpMemoryFormat(doc, &mut mem, &mut size, format);
+            let out = String::from_utf8_lossy(core::slice::from_raw_parts(mem, size as usize))
+                .into_owned();
+            xmlFreeImpl(mem.cast());
+            crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
+            (out, PARSE_ERRORS.with(|l| l.borrow().clone()))
+        }
+    }
+
+    /// libxml2 2.9.14's htmlParseDocument (the implied html, head, body and
+    /// p elements, auto-closing, misplaced tags and DOCTYPE) and
+    /// htmlNodeDumpFormatOutput, against php8.5's output and errors for
+    /// documents and for the fragments WordPress and Laravel load: no html
+    /// or body, a meta charset head followed by text, text before the first
+    /// block element, and LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD ones.
+    #[test]
+    fn test_html_parse_document_as_2_9_14() {
+        const D4: &str = "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\" \"http://www.w3.org/TR/REC-html40/loose.dtd\">\n";
+        const N: c_int = HTML_PARSE_NOIMPLIED | HTML_PARSE_NODEFDTD;
+        type Case = (
+            &'static str,
+            c_int,
+            c_int,
+            String,
+            &'static [(c_int, c_int, c_int, &'static str)],
+        );
+        let cases: &[Case] = &[
+            (
+                "hello",
+                0,
+                0,
+                format!("{D4}<html><body><p>hello</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "<b>x</b>",
+                0,
+                0,
+                format!("{D4}<html><body><b>x</b></body></html>\n"),
+                &[],
+            ),
+            (
+                "<title>t</title>hello",
+                0,
+                0,
+                format!("{D4}<html><head><title>t</title></head><body><p>hello</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "a<p>b",
+                0,
+                0,
+                format!("{D4}<html><body><p>a</p><p>b</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "<html>t<body>u</body></html>",
+                0,
+                0,
+                format!("{D4}<html><body><p>t</p>u</body></html>\n"),
+                &[(800, 1, 13, "htmlParseStartTag: misplaced <body> tag\n")],
+            ),
+            (
+                "<head><meta charset=\"utf-8\"></head>txt",
+                0,
+                0,
+                format!("{D4}<html><head><meta charset=\"utf-8\"></head><body><p>txt</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "<!-- c -->hi",
+                0,
+                0,
+                format!("{D4}<!-- c --><html><body><p>hi</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "<? x><!DOCTYPE html><p>x</p>",
+                0,
+                0,
+                "<!DOCTYPE html>\n<html><body><p>x&gt;</p><p>x</p></body></html>\n".to_string(),
+                &[(46, 1, 3, "PI is not started correctly"), (800, 1, 6, "Misplaced DOCTYPE declaration\n")],
+            ),
+            (
+                "<table><tr><td>1</td></tr></table>t",
+                0,
+                0,
+                format!("{D4}<html><body><table><tr><td>1</td></tr></table>t</body></html>\n"),
+                &[],
+            ),
+            (
+                " <div>x</div>",
+                0,
+                0,
+                format!("{D4}<html><body><div>x</div></body></html>\n"),
+                &[],
+            ),
+            (
+                "<div class=\"wp-block\"><p>Hello <strong>World</strong></p><img src=\"a.jpg\" alt=\"\"></div>",
+                N,
+                0,
+                "<div class=\"wp-block\"><p>Hello <strong>World</strong></p><img src=\"a.jpg\" alt=\"\"></div>\n".to_string(),
+                &[],
+            ),
+            (
+                "<?xml encoding=\"UTF-8\"><figure><img src=\"x.png\"><figcaption>c</figcaption></figure>",
+                N,
+                0,
+                "<?xml encoding=\"UTF-8\"><figure><img src=\"x.png\"><figcaption>c</figcaption></figure>\n".to_string(),
+                &[(801, 1, 31, "Tag figure invalid\n"), (801, 1, 60, "Tag figcaption invalid\n")],
+            ),
+            (
+                "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">Text <a href=\"/x?a=1&b=2\">link</a>",
+                0,
+                0,
+                format!("{D4}<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body><p>Text <a href=\"/x?a=1&amp;b=2\">link</a></p></body></html>\n"),
+                &[(23, 1, 90, "htmlParseEntityRef: expecting ';'\n")],
+            ),
+            (
+                "<head><meta charset=\"utf-8\"></head>Hello <b>x</b> world",
+                0,
+                0,
+                format!("{D4}<html><head><meta charset=\"utf-8\"></head><body><p>Hello <b>x</b> world</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "Intro text<p>para</p><ul><li>a<li>b</ul>",
+                0,
+                0,
+                format!("{D4}<html><body><p>Intro text</p><p>para</p><ul><li>a</li><li>b</li></ul></body></html>\n"),
+                &[],
+            ),
+            (
+                "<p>One</p>\n<p>Two</p>",
+                N,
+                0,
+                "<p>One<p>Two</p></p>\n".to_string(),
+                &[],
+            ),
+            (
+                "Plain text only",
+                N,
+                0,
+                "<p>Plain text only</p>\n".to_string(),
+                &[],
+            ),
+            (
+                "<span>a</span> <span>b</span>",
+                N,
+                0,
+                "<span>a<span>b</span></span>\n".to_string(),
+                &[],
+            ),
+            (
+                "<html><body><div id=\"app\"></div><script>window.x = 1 < 2 && 3;</script></body></html>",
+                0,
+                0,
+                format!("{D4}<html><body><div id=\"app\"></div><script>window.x = 1 < 2 && 3;</script></body></html>\n"),
+                &[],
+            ),
+            (
+                "<?xml encoding=\"UTF-8\"><p>caf\u{e9}</p>",
+                0,
+                0,
+                format!("{D4}<?xml encoding=\"UTF-8\"><html><body><p>caf&eacute;</p></body></html>\n"),
+                &[],
+            ),
+            (
+                "Text before <div>block</div> after",
+                0,
+                0,
+                format!("{D4}<html><body><p>Text before </p><div>block</div> after</body></html>\n"),
+                &[],
+            ),
+            (
+                "<html><head><title>t</title></head><body><div><p>x</p><ul><li>a</li><li></li></ul><br></div></body></html>",
+                0,
+                1,
+                format!("{D4}<html>\n<head><title>t</title></head>\n<body><div>\n<p>x</p>\n<ul>\n<li>a</li>\n<li>\n</ul>\n<br>\n</div></body>\n</html>\n"),
+                &[],
+            ),
+            // A byte order mark is skipped, and counted in no column, only
+            // when the input has the 4 bytes encoding detection reads.
+            (
+                "\u{feff}<p>a</b>x",
+                0,
+                0,
+                format!("{D4}<html><body><p>ax</p></body></html>\n"),
+                &[(76, 1, 9, "Unexpected end tag : b\n")],
+            ),
+            (
+                "\u{feff}",
+                0,
+                0,
+                format!("{D4}<html><body><p>&iuml;&raquo;&iquest;</p></body></html>\n"),
+                &[],
+            ),
+            ("\u{feff} ", 0, 0, format!("{D4}\n"), &[(4, 1, 2, "Document is empty\n")]),
+        ];
+        for (i, (src, options, format, html, errors)) in cases.iter().enumerate() {
+            // SAFETY: the handler is restored before the call returns.
+            let (got, got_errors) =
+                unsafe { load_and_save_html(src.as_bytes(), *options, *format) };
+            assert_eq!(&got, html, "case {i}");
+            let want: Vec<(c_int, c_int, c_int, String)> = errors
+                .iter()
+                .map(|(c, l, col, m)| (*c, *l, *col, (*m).to_string()))
+                .collect();
+            assert_eq!(got_errors, want, "case {i}");
+        }
+    }
+
+    /// The tables htmlTagLookup and htmlCheckAutoClose search are sorted, as
+    /// the binary searches over them need.
+    #[test]
+    fn test_html_tables_are_sorted() {
+        let names: Vec<&[u8]> = HTML40_ELEMENTS
+            .iter()
+            // SAFETY: the table's names are static NUL-terminated strings.
+            .map(|e| unsafe { core::ffi::CStr::from_ptr(e.name) }.to_bytes())
+            .collect();
+        assert_eq!(names.len(), 92);
+        assert!(names.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(HTML_START_CLOSE.len(), 251);
+        assert!(HTML_START_CLOSE.windows(2).all(
+            |w| (w[0].0.as_bytes(), w[0].1.as_bytes()) < (w[1].0.as_bytes(), w[1].1.as_bytes())
+        ));
+        assert!(html_start_closes(b"p", b"div"));
+        assert!(html_start_closes(b"ul", b"ol"));
+        assert!(!html_start_closes(b"div", b"p"));
     }
 }
