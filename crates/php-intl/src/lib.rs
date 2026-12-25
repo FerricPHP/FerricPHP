@@ -13,6 +13,7 @@ pub mod ffi;
 pub mod ustr;
 
 pub mod breakiterator;
+pub mod brk;
 pub mod calendar;
 pub mod collator;
 pub mod common;

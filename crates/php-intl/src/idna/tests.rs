@@ -174,7 +174,7 @@ fn option_sets() -> Vec<(u32, Idna)> {
 }
 
 /// ASCII labels crossed with right-to-left ones, in several orders,
-/// under every option set: the BiDi rule, its ASCII-prefix shortcut and
+/// under every option set: the `BiDi` rule, its ASCII-prefix shortcut and
 /// the rule's interplay with the other errors.
 #[test]
 fn bidi_names_match_icu() {

@@ -114,6 +114,15 @@ pub fn script(c: u32) -> u8 {
     run_value(data::SCRIPT, c)
 }
 
+/// The class of `c` in ICU's grapheme cluster rules (`char.txt`): its
+/// `Grapheme_Cluster_Break` set in the low four bits (see
+/// [`crate::brk`]), with flags for `$Extended_Pict` (0x10), `$Virama`
+/// (0x20), `$LinkingConsonant` (0x40) and `$ExtCccZwj` (0x80).
+#[must_use]
+pub fn grapheme_class(c: u32) -> u8 {
+    run_value(data::GRAPHEME_CLASS, c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
