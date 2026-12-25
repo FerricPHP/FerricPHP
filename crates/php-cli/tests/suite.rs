@@ -67,6 +67,7 @@ mod php_cli_tests {
     mod file_contents_memory;
     mod filter_default_jit_globals;
     mod first_call_lookups;
+    mod first_output_memory;
     mod fork_threads;
     mod fpm_e2e;
     mod frameless_calls;

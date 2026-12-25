@@ -1485,7 +1485,11 @@ impl Vm {
             mime.extend_from_slice(&charset);
         }
         if self.response_mimetype.is_none() {
-            self.response_mimetype = Some(mime);
+            // `estrdup(mimetype)`: `len + 1` bytes, as `memory_get_usage()`
+            // sees them until the request ends.
+            let mut kept = Vec::with_capacity(mime.len() + 1);
+            kept.extend_from_slice(&mime);
+            self.response_mimetype = Some(kept);
         }
         self.send_default_content_type = false;
     }
