@@ -12112,7 +12112,7 @@ unsafe fn prop_fetch_w_hit(
             prop_cache_fill(vm, ex, opline, o, true)?.0
         };
         if is_dyn_word(w) {
-            return None;
+            return prop_fetch_w_dyn(o, pair, w, name);
         }
         let slot = data.slots.slot_for_write(w)?;
         if (*slot).is_undef() {
@@ -12138,6 +12138,49 @@ unsafe fn prop_fetch_w_hit(
             }
         }
         Some(Value::indirect(slot))
+    }
+}
+
+/// [`prop_fetch_w_hit`] on a dynamic-property cache word
+/// (`zend_std_get_property_ptr_ptr`'s dynamic branch): the bucket of the
+/// object's own table (separated first while it is shared,
+/// `rebuild_object_properties`/`zend_array_dup`), which is where the walk
+/// ends for a property that exists. One that does not exist yet (its
+/// creation has checks and a deprecation), a class with `__get` or with
+/// handlers, and a mangled name are the slow path's (`None`).
+#[inline(never)]
+unsafe fn prop_fetch_w_dyn(
+    o: &php_runtime::Obj,
+    pair: *mut usize,
+    word: usize,
+    name: &ZStr,
+) -> Option<Value> {
+    // SAFETY: the caller's; the bucket's address is taken at once.
+    unsafe {
+        let data = crate::object::data_unchecked(o);
+        if data.class.magic.get.is_some()
+            || data.class.hooks.is_some()
+            || name.as_bytes().first() == Some(&0)
+        {
+            return None;
+        }
+        let mut guard = data.dynamic.try_borrow_mut().ok()?;
+        let table = guard.as_mut()?.make_mut();
+        let found = match u32::try_from(dyn_decode(word)) {
+            Ok(pos) => table.entry_at_str_mut(pos, name),
+            Err(_) => None,
+        };
+        let v = if let Some(v) = found {
+            v
+        } else {
+            let (pos, _) = table.get_str_pos(name)?;
+            *pair.add(1) = dyn_encode(pos);
+            table.entry_at_str_mut(pos, name)?
+        };
+        if v.ty() == ty::UNDEF {
+            return None;
+        }
+        Some(Value::indirect(ptr::from_mut(v).cast::<Value>()))
     }
 }
 
