@@ -320,6 +320,11 @@ pub(crate) struct XmlParser {
     /// and ends with its own checks, which the 2.12-style gates here still
     /// approximate.
     pull_document: bool,
+    /// The base URI of the external DTD or parameter entity whose
+    /// declarations are being processed: upstream's `ctxt->input->filename`
+    /// while that entity is the current input (`Some(None)`: an input with no
+    /// filename, so `ctxt->directory` is the base). `None` outside one.
+    entity_base: Option<Option<Vec<u8>>>,
 }
 
 /// Per-element context handed from the (heavy) start-tag processing to the
@@ -445,6 +450,7 @@ impl XmlParser {
             entity_slot: ptr::null_mut(),
             premature_end_reported: false,
             pull_document: false,
+            entity_base: None,
         }
     }
 
@@ -2026,15 +2032,40 @@ impl XmlParser {
                     }
                 }
                 t if t == XML_EXTERNAL_PARAMETER_ENTITY as c_int => {
-                    let sys = (*ent).SystemID;
-                    if !sys.is_null() {
-                        let sys_str =
-                            crate::libxml2::xml::string::xmlstr_to_string(sys as *const xmlChar);
-                        if let Some(p) = self.resolve_dtd_path(sys_str.as_bytes()) {
-                            if let Ok(content) = std::fs::read(&p) {
-                                let _ =
-                                    self.process_dtd_fragment(dtd, &content, depth + 1, true, None);
-                            }
+                    // UPSTREAM-PARITY (parser.c xmlParsePEReference, libxml2
+                    // 2.9.14): an external parameter entity is loaded only
+                    // when the parse asks for entities or the DTD, through
+                    // xmlNewEntityInputStream -> xmlLoadExternalEntity(
+                    // ent->URI, ent->ExternalID, ctxt), so php's entity loader
+                    // sees it. A failed load is the loader's to report.
+                    let c = &*self.ctxt;
+                    let wanted = (c.options
+                        & (XML_PARSE_NOENT
+                            | crate::libxml2::abi::types::XML_PARSE_DTDVALID
+                            | crate::libxml2::abi::types::XML_PARSE_DTDLOAD
+                            | crate::libxml2::abi::types::XML_PARSE_DTDATTR))
+                        != 0
+                        || c.replaceEntities != 0
+                        || c.validate != 0;
+                    let url = if (*ent).URI.is_null() {
+                        (*ent).SystemID
+                    } else {
+                        (*ent).URI
+                    };
+                    if wanted && !url.is_null() {
+                        let loaded = crate::libxml2::abi::exports_parser::xmlLoadExternalEntity(
+                            url as *const c_char,
+                            (*ent).ExternalID as *const c_char,
+                            self.ctxt,
+                        );
+                        if !loaded.is_null() {
+                            let (content, filename) = Self::take_loaded_input(loaded);
+                            let outer_base = self.entity_base.replace(filename.map(|mut f| {
+                                f.push(0);
+                                f
+                            }));
+                            let _ = self.process_dtd_fragment(dtd, &content, depth + 1, true, None);
+                            self.entity_base = outer_base;
                         }
                     }
                 }
@@ -2785,7 +2816,13 @@ impl XmlParser {
                     unsafe {
                         let mut base: *const c_char = ptr::null();
                         let c = &*(*self).ctxt;
-                        if !c.inputTab.is_null() {
+                        if let Some(entity_base) = &self.entity_base {
+                            // Inside an external DTD or parameter entity:
+                            // its own input's filename (NUL-terminated).
+                            if let Some(b) = entity_base {
+                                base = b.as_ptr() as *const c_char;
+                            }
+                        } else if !c.inputTab.is_null() {
                             let mut i = c.inputNr - 1;
                             while i >= 0 {
                                 let inp = *(c.inputTab.add(i as usize));
@@ -3248,11 +3285,15 @@ impl XmlParser {
     /// loader) supplies the DTD. Only when no loader yields an input does the
     /// built-in filesystem path apply.
     fn load_external_dtd_file(&mut self, dtd: *mut _xmlDtd, ext_id: Option<&[u8]>, sys_id: &[u8]) {
-        let content = match self.load_external_dtd_through_loader(ext_id, sys_id) {
-            Some(bytes) => bytes,
+        // UPSTREAM-PARITY (SAX2.c xmlSAX2ExternalSubset, libxml2 2.9.14): the
+        // subset's input keeps the filename the loader gave it, else
+        // `xmlCanonicPath(SystemID)`; entities declared in it resolve their
+        // system IDs against that.
+        let (content, filename) = match self.load_external_dtd_through_loader(ext_id, sys_id) {
+            Some(loaded) => loaded,
             None => match self.resolve_dtd_path(sys_id) {
                 Some(p) => match std::fs::read(&p) {
-                    Ok(bytes) => bytes,
+                    Ok(bytes) => (bytes, None),
                     Err(_) => return,
                 },
                 None => return,
@@ -3261,6 +3302,9 @@ impl XmlParser {
         if content.is_empty() {
             return;
         }
+        let mut base = filename.unwrap_or_else(|| sys_id.to_vec());
+        base.push(0);
+        let outer_base = self.entity_base.replace(Some(base));
         // Parse declarations from the external file (same grammar as the
         // internal subset, but the file root has no <!DOCTYPE> wrapper). The
         // shared fragment processor handles markup declarations, comments,
@@ -3268,6 +3312,7 @@ impl XmlParser {
         // (nested external PEs included).
         let mut dtd_opt = Some(dtd);
         let _ = self.process_dtd_fragment(&mut dtd_opt, &content, 0, true, None);
+        self.entity_base = outer_base;
     }
 
     /// Fetch an external DTD system id through the consumer's entity machinery,
@@ -3285,7 +3330,7 @@ impl XmlParser {
         &self,
         ext_id: Option<&[u8]>,
         sys_id: &[u8],
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
         // Absolute URI: xmlBuildURI(systemId, base) with the document input's
         // filename (or the parser directory) as base, like xmlSAX2ResolveEntity.
         let mut sys = sys_id.to_vec();
@@ -3355,9 +3400,33 @@ impl XmlParser {
         if loaded.is_null() {
             return None;
         }
-        let bytes = unsafe { crate::libxml2::abi::exports_parser::parser_input_contents(loaded) };
-        unsafe { crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded) };
-        Some(bytes)
+        let loaded_input = unsafe { Self::take_loaded_input(loaded) };
+        Some(loaded_input)
+    }
+
+    /// The bytes of an input an entity loader returned (read through its
+    /// buffer's callback when the bytes are still behind it), and its
+    /// filename; frees the input.
+    ///
+    /// # Safety
+    ///
+    /// `loaded` is a valid input from `xmlLoadExternalEntity` or a
+    /// `resolveEntity` callback, not yet freed.
+    unsafe fn take_loaded_input(loaded: *mut _xmlParserInput) -> (Vec<u8>, Option<Vec<u8>>) {
+        unsafe {
+            let bytes = crate::libxml2::abi::exports_parser::parser_input_contents(loaded);
+            let filename = if (*loaded).filename.is_null() {
+                None
+            } else {
+                Some(
+                    std::ffi::CStr::from_ptr((*loaded).filename)
+                        .to_bytes()
+                        .to_vec(),
+                )
+            };
+            crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded);
+            (bytes, filename)
+        }
     }
 
     /// Resolve a DTD system id to a filesystem path, honoring a relative
@@ -3544,7 +3613,8 @@ impl XmlParser {
                         // after a tag mismatch). Other parses keep the
                         // 2.12 errNo gate (see `pull_document`).
                         if self.pull_document
-                            || unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK
+                            || unsafe { (*self.ctxt).errNo }
+                                == crate::libxml2::abi::types::XML_ERR_OK
                         {
                             self.raise_error_at(
                                 XML_FROM_PARSER,
