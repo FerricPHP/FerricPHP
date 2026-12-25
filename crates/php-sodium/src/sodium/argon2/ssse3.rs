@@ -11,17 +11,12 @@
 
 use core::arch::x86_64::{
     __m128i, _mm_add_epi64, _mm_alignr_epi8, _mm_loadu_si128, _mm_mul_epu32, _mm_setr_epi8,
-    _mm_setzero_si128, _mm_shuffle_epi32, _mm_shuffle_epi8, _mm_srli_epi64, _mm_storeu_si128,
-    _mm_xor_si128,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi64, _mm_storeu_si128, _mm_xor_si128,
 };
 
-use super::{Block, Instance, Kernel, Position, QWORDS_IN_BLOCK};
+use core::hint::black_box;
 
-/// `_MM_SHUFFLE(z, y, x, w)`: the immediate that picks element `w` for
-/// lane 0, `x` for lane 1, `y` for lane 2 and `z` for lane 3.
-const fn mm_shuffle(z: i32, y: i32, x: i32, w: i32) -> i32 {
-    (z << 6) | (y << 4) | (x << 2) | w
-}
+use super::{Block, Instance, Kernel, Position, QWORDS_IN_BLOCK};
 
 /// `ARGON2_OWORDS_IN_BLOCK`: 128-bit words in a block.
 const OWORDS_IN_BLOCK: usize = QWORDS_IN_BLOCK / 2;
@@ -52,10 +47,11 @@ pub(super) fn fill_segment(inst: &mut Instance, pos: Position, pseudo_rands: &mu
 /// `fill_segment_ssse3()`.
 #[target_feature(enable = "ssse3")]
 fn fill_segment_ssse3(inst: &mut Instance, pos: Position, pseudo_rands: &mut [u64]) {
+    let rot = Rot::new();
     Kernel {
         state: [_mm_setzero_si128(); OWORDS_IN_BLOCK],
         load: |s: &mut State, b: &Block| load_block(s, b),
-        fill: |s: &mut State, r: &Block, n: &mut Block, x: bool| fill_block(s, r, n, x),
+        fill: |s: &mut State, r: &Block, n: &mut Block, x: bool| fill_block(s, r, n, x, rot),
     }
     .fill_segment(inst, pos, pseudo_rands);
 }
@@ -99,28 +95,49 @@ fn fblamka(x: __m128i, y: __m128i) -> __m128i {
     _mm_add_epi64(_mm_add_epi64(x, y), _mm_add_epi64(z, z))
 }
 
+/// The byte shuffles of the 64-bit rotations by 16, 24 and 32 bits
+/// (`_mm_roti_epi64()`).
+///
+/// They pass through [`black_box`], so that LLVM sees a `pshufb` by an
+/// unknown mask rather than a fixed shuffle.  Knowing the shuffle, it
+/// moves the rotation in front of the XOR that feeds it and shuffles both
+/// operands, and it makes the rotation by 16 two word shuffles, where
+/// libsodium has one `pshufb` (or `pshufd`) for each.
+#[derive(Clone, Copy)]
+struct Rot {
+    r16: __m128i,
+    r24: __m128i,
+    r32: __m128i,
+}
+
+impl Rot {
+    #[inline]
+    #[target_feature(enable = "ssse3")]
+    fn new() -> Self {
+        black_box(Rot {
+            r16: _mm_setr_epi8(2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9),
+            r24: _mm_setr_epi8(3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10),
+            r32: _mm_setr_epi8(4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11),
+        })
+    }
+}
+
 /// `G1()` (`_mm_roti_epi64()` by 32 then 24) or, with `second`, `G2()`
 /// (by 16 then 63).
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn g(v: &mut Quarter, second: bool) {
-    let r16 = _mm_setr_epi8(2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9);
-    let r24 = _mm_setr_epi8(3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10);
+fn g(v: &mut Quarter, second: bool, rot: Rot) {
     for k in 0..2 {
         let [a, b, c, d] = [k, 2 + k, 4 + k, 6 + k];
         v[a] = fblamka(v[a], v[b]);
         let x = _mm_xor_si128(v[d], v[a]);
-        v[d] = if second {
-            _mm_shuffle_epi8(x, r16)
-        } else {
-            _mm_shuffle_epi32::<{ mm_shuffle(2, 3, 0, 1) }>(x)
-        };
+        v[d] = _mm_shuffle_epi8(x, if second { rot.r16 } else { rot.r32 });
         v[c] = fblamka(v[c], v[d]);
         let x = _mm_xor_si128(v[b], v[c]);
         v[b] = if second {
             _mm_xor_si128(_mm_srli_epi64::<63>(x), _mm_add_epi64(x, x))
         } else {
-            _mm_shuffle_epi8(x, r24)
+            _mm_shuffle_epi8(x, rot.r24)
         };
     }
 }
@@ -155,13 +172,13 @@ fn undiagonalize(v: &mut Quarter) {
 /// D1` order: a macro, so that the rounds are expanded in [`fill_block`]
 /// at constant indices, as the C macros are.
 macro_rules! blake2_round {
-    ($state:ident, [$($i:expr),+]) => {{
+    ($state:ident, $rot:ident, [$($i:expr),+]) => {{
         let mut v: Quarter = [$($state[$i]),+];
-        g(&mut v, false);
-        g(&mut v, true);
+        g(&mut v, false, $rot);
+        g(&mut v, true, $rot);
         diagonalize(&mut v);
-        g(&mut v, false);
-        g(&mut v, true);
+        g(&mut v, false, $rot);
+        g(&mut v, true, $rot);
         undiagonalize(&mut v);
         for (i, x) in [$($i),+].into_iter().zip(v) {
             $state[i] = x;
@@ -172,34 +189,37 @@ macro_rules! blake2_round {
 /// The eight row rounds (`$r` = 0, 8, .., 56) or column rounds (`$r` =
 /// 0..7, stride 8) of a block.
 macro_rules! blake2_rounds {
-    ($state:ident, rows: $($r:literal)+) => {
-        $(blake2_round!($state, [$r, $r + 1, $r + 2, $r + 3, $r + 4, $r + 5, $r + 6, $r + 7]);)+
+    ($state:ident, $rot:ident, rows: $($r:literal)+) => {
+        $(blake2_round!(
+            $state, $rot, [$r, $r + 1, $r + 2, $r + 3, $r + 4, $r + 5, $r + 6, $r + 7]
+        );)+
     };
-    ($state:ident, columns: $($c:literal)+) => {
-        $(blake2_round!($state, [$c, $c + 8, $c + 16, $c + 24, $c + 32, $c + 40, $c + 48, $c + 56]);)+
+    ($state:ident, $rot:ident, columns: $($c:literal)+) => {
+        $(blake2_round!(
+            $state, $rot, [$c, $c + 8, $c + 16, $c + 24, $c + 32, $c + 40, $c + 48, $c + 56]
+        );)+
     };
 }
 
 /// `fill_block()`, and `fill_block_with_xor()` when `with_xor`.
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn fill_block(state: &mut State, reference: &Block, next: &mut Block, with_xor: bool) {
+fn fill_block(state: &mut State, reference: &Block, next: &mut Block, with_xor: bool, rot: Rot) {
     let (r, _) = reference.as_chunks::<2>();
-    let mut block_xy = [_mm_setzero_si128(); OWORDS_IN_BLOCK];
-    if with_xor {
+    let block_xy: State = if with_xor {
         let (n, _) = next.as_chunks::<2>();
-        for (((s, xy), r), n) in state.iter_mut().zip(&mut block_xy).zip(r).zip(n) {
-            *s = _mm_xor_si128(*s, loadu(r));
-            *xy = _mm_xor_si128(*s, loadu(n));
-        }
+        core::array::from_fn(|i| {
+            state[i] = _mm_xor_si128(state[i], loadu(&r[i]));
+            _mm_xor_si128(state[i], loadu(&n[i]))
+        })
     } else {
-        for ((s, xy), r) in state.iter_mut().zip(&mut block_xy).zip(r) {
-            *s = _mm_xor_si128(*s, loadu(r));
-            *xy = *s;
-        }
-    }
-    blake2_rounds!(state, rows: 0 8 16 24 32 40 48 56);
-    blake2_rounds!(state, columns: 0 1 2 3 4 5 6 7);
+        core::array::from_fn(|i| {
+            state[i] = _mm_xor_si128(state[i], loadu(&r[i]));
+            state[i]
+        })
+    };
+    blake2_rounds!(state, rot, rows: 0 8 16 24 32 40 48 56);
+    blake2_rounds!(state, rot, columns: 0 1 2 3 4 5 6 7);
     let (n, _) = next.as_chunks_mut::<2>();
     for ((s, xy), n) in state.iter_mut().zip(&block_xy).zip(n) {
         *s = _mm_xor_si128(*s, *xy);
@@ -210,8 +230,9 @@ fn fill_block(state: &mut State, reference: &Block, next: &mut Block, with_xor: 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{random_blocks, segments_match_portable};
-    use super::super::{fill_block_ref, Block};
-    use super::{State, OWORDS_IN_BLOCK};
+    use super::super::{argon2_ctx_with, fill_block_ref, Block, Context, Type};
+    use super::{Rot, State, OWORDS_IN_BLOCK};
+    use crate::sodium::utils::bin2hex;
     use core::arch::x86_64::_mm_setzero_si128;
 
     /// Two chained `fill_block()`s from random blocks, with and without
@@ -235,9 +256,10 @@ mod tests {
             fill_block_ref(&mut want_state, &b[0], &mut want_next2, with_xor);
             let mut state: State = [_mm_setzero_si128(); OWORDS_IN_BLOCK];
             let (mut next, mut next2): (Block, Block) = (b[2], b[3]);
+            let rot = Rot::new();
             super::load_block(&mut state, &b[0]);
-            super::fill_block(&mut state, &b[1], &mut next, with_xor);
-            super::fill_block(&mut state, &b[0], &mut next2, with_xor);
+            super::fill_block(&mut state, &b[1], &mut next, with_xor, rot);
+            super::fill_block(&mut state, &b[0], &mut next2, with_xor, rot);
             assert_eq!(next, want_next, "block {k}");
             assert_eq!(next2, want_next2, "block {k}");
         }
@@ -249,5 +271,34 @@ mod tests {
             return;
         }
         segments_match_portable(|inst, pos, r| assert!(super::fill_segment(inst, pos, r)));
+    }
+
+    /// The fallback's counterpart of the instruction-count workload
+    /// `workload_argon2id_t3_m64mib`: the same Argon2id, through this
+    /// kernel whatever the CPU has besides SSSE3.
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_argon2id_t3_m64mib_ssse3() {
+        if !super::available() {
+            return;
+        }
+        let salt: [u8; 16] = core::array::from_fn(|i| i as u8);
+        let ctx = Context {
+            pwd: b"password",
+            salt: &salt,
+            outlen: 32,
+            m_cost: 64 << 10,
+            t_cost: 3,
+            lanes: 1,
+        };
+        let mut out = [0u8; 32];
+        argon2_ctx_with(&ctx, Type::Id, &mut out, |inst, pos, r| {
+            assert!(super::fill_segment(inst, pos, r));
+        })
+        .unwrap();
+        assert_eq!(
+            bin2hex(&out),
+            b"def6fd068289b9a0cf1114f8e978a2c4dab6faef377d895b9c2d59fc93fc5653"
+        );
     }
 }
