@@ -2783,12 +2783,106 @@ pub unsafe extern "C" fn htmlCreateMemoryParserCtxt(
         }
         unsafe { html_ctxt_set_input(host, buffer, size) };
         let st = unsafe { html_state(host) };
-        if unsafe { (*st).input.is_null() } {
+        if unsafe { (*st).input.is_null() || !html_ctxt_attach_input(host, ptr::null()) } {
             unsafe { crate::libxml2::xml::html::free_parser_ctxt(host) };
             return ptr::null_mut();
         }
         host
     })
+}
+
+/// Give an HTML context the `ctxt->input` that upstream's
+/// `htmlCreateMemoryParserCtxt` and `htmlCreateFileParserCtxt` push: an
+/// input named after the file, or an unnamed one for memory. Error handlers
+/// read the position from it: php's `php_libxml_ctx_error_level` prints
+/// "in <file>, line: N", or "in Entity, line: N" for an input without a name,
+/// and only the bare message when the context has no input. The engine keeps
+/// its own copy of the bytes, so the input carries none.
+///
+/// # Safety
+///
+/// - `host` must be a live HTML context from `html_ctxt_alloc` without an
+///   input; `filename` is NULL or a C string.
+unsafe fn html_ctxt_attach_input(host: *mut c_void, filename: *const c_char) -> bool {
+    let c = host as *mut _xmlParserCtxt;
+    let input = unsafe { crate::libxml2::abi::exports_parser::xmlNewInputStream(c) };
+    if input.is_null() {
+        return false;
+    }
+    unsafe {
+        if !filename.is_null() {
+            (*input).filename = c_strdup(filename);
+        }
+        (*c).input = input;
+    }
+    true
+}
+
+/// The empty-document case of `htmlParseDocument` (HTMLparser.c, libxml2
+/// 2.9.14): after the leading blanks nothing is left, so the parser raises
+/// "Document is empty" at the line the blanks end on, and the document SAX
+/// `startDocument` made keeps no element: only the default HTML 4.0 DTD, unless
+/// `HTML_PARSE_NODEFDTD` is set.
+///
+/// # Safety
+///
+/// - `ctxt` must be a live HTML context from `html_ctxt_alloc`.
+unsafe fn html_parse_empty_document(ctxt: *mut c_void) -> c_int {
+    let st = unsafe { html_state(ctxt) };
+    let c = ctxt as *mut _xmlParserCtxt;
+    unsafe {
+        let mut line: c_int = 1;
+        if !(*st).input.is_null() {
+            let bytes = std::slice::from_raw_parts((*st).input, (*st).input_len);
+            for &b in bytes {
+                if b == b'\n' {
+                    line = line.saturating_add(1);
+                }
+            }
+        }
+        if !(*c).input.is_null() {
+            (*(*c).input).line = line;
+        }
+        (*c).errNo = crate::libxml2::abi::types::XML_ERR_DOCUMENT_EMPTY;
+        (*c).wellFormed = 0;
+        (*c).nbErrors = (*c).nbErrors.wrapping_add(1);
+        let delivery = crate::libxml2::xml::errors::parser_delivery(c);
+        crate::libxml2::xml::errors::raise_error_streamed(
+            ctxt,
+            crate::libxml2::abi::types::XML_FROM_HTML,
+            crate::libxml2::abi::types::XML_ERR_DOCUMENT_EMPTY,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+            ptr::null(),
+            line,
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            c"Document is empty\n".as_ptr(),
+            None,
+            None,
+            delivery,
+            None,
+        );
+        let doc = htmlNewDocNoDtD(ptr::null(), ptr::null());
+        if doc.is_null() {
+            return -1;
+        }
+        // xmlSAX2StartDocument: an HTML parser's document has XML_DOC_HTML only.
+        (*doc).properties = crate::libxml2::abi::types::xmlDocProperties::XML_DOC_HTML as c_int;
+        if (*st).options & HTML_PARSE_NODEFDTD == 0 {
+            crate::libxml2::xml::dtd::create_int_subset(
+                doc,
+                c"html".as_ptr().cast(),
+                c"-//W3C//DTD HTML 4.0 Transitional//EN".as_ptr().cast(),
+                c"http://www.w3.org/TR/REC-html40/loose.dtd".as_ptr().cast(),
+            );
+        }
+        (*st).doc = doc;
+        (*c).myDoc = doc;
+    }
+    -1
 }
 
 /// Create a parser context for using the HTML parser in push mode.
@@ -2891,44 +2985,29 @@ pub unsafe extern "C" fn htmlCreateFileParserCtxt(
             if filename.is_null() {
                 return ptr::null_mut();
             }
-            // Read the file bytes exactly like the main-document opens: the
-            // registered php streams loader is consulted first (file:// URIs,
-            // php stream contexts, percent-NUL guard); without one the built-in
-            // file read runs.
             let host = html_ctxt_alloc();
             if host.is_null() {
                 return ptr::null_mut();
             }
-            let loaded =
-            if crate::libxml2::xml::globals::get_parser_input_buffer_create_filename_value_cross_dso()
-                .is_some()
-            {
-                crate::libxml2::abi::exports_parser::call_loader_materialize(filename).ok()
-            } else {
-                let name = std::ffi::CStr::from_ptr(filename)
-                    .to_string_lossy()
-                    .into_owned();
-                std::fs::read(name).ok()
-            };
-            let Some(bytes) = loaded else {
-                // UPSTREAM-PARITY (parserInternals.c xmlCtxtErrIO via
-                // htmlCreateFileParserCtxt -> xmlCtxtNewInputFromUrl): a failed
-                // main-document load raises the I/O warning
-                // "failed to load \"%s\": %s\n" (XML_IO_ENOENT, warning
-                // level) through the parser channel BEFORE the NULL context is
-                // returned — php's error handlers format it as
-                // "loadHTMLFile(): I/O warning : ..." (DOMDocument_loadHTMLfile_error1).
-                let msg = crate::libxml2::abi::exports_parser::io_load_failure_message(filename);
-                unsafe {
-                    crate::libxml2::abi::exports_parser::emit_io_warning(
-                        host as *mut crate::libxml2::abi::structs::_xmlParserCtxt,
-                        msg,
-                    );
-                }
+            // UPSTREAM-PARITY (HTMLparser.c htmlCreateFileParserCtxt, libxml2
+            // 2.9.14): the file is opened by xmlLoadExternalEntity(filename,
+            // NULL, ctxt), so a registered external entity loader (php's
+            // libxml_set_external_entity_loader) is asked for the main
+            // document too. The loader reports its own failures (the default
+            // one raises the I/O warning through this context); a NULL input
+            // frees the context and returns NULL.
+            let input = crate::libxml2::abi::exports_parser::xmlLoadExternalEntity(
+                filename,
+                ptr::null(),
+                host as *mut _xmlParserCtxt,
+            );
+            if input.is_null() {
                 crate::libxml2::xml::html::free_parser_ctxt(host);
                 return ptr::null_mut();
-            };
-            if bytes.is_empty() {
+            }
+            let bytes =
+                crate::libxml2::abi::exports_parser::input_bytes_owned(input).unwrap_or_default();
+            if !html_ctxt_attach_input(host, filename) {
                 crate::libxml2::xml::html::free_parser_ctxt(host);
                 return ptr::null_mut();
             }
@@ -2936,11 +3015,14 @@ pub unsafe extern "C" fn htmlCreateFileParserCtxt(
                 let st = html_state(host);
                 (*st).encoding = c_strdup(encoding);
             }
-            html_ctxt_set_input(host, bytes.as_ptr() as *const c_char, bytes.len() as c_int);
-            let st = html_state(host);
-            if (*st).input.is_null() {
-                crate::libxml2::xml::html::free_parser_ctxt(host);
-                return ptr::null_mut();
+            // An empty file is a valid input: htmlParseDocument reports
+            // "Document is empty" for it.
+            if !bytes.is_empty() {
+                html_ctxt_set_input(host, bytes.as_ptr() as *const c_char, bytes.len() as c_int);
+                if (*html_state(host)).input.is_null() {
+                    crate::libxml2::xml::html::free_parser_ctxt(host);
+                    return ptr::null_mut();
+                }
             }
             host
         }
@@ -3035,8 +3117,20 @@ pub unsafe extern "C" fn htmlParseDocument(ctxt: *mut c_void) -> c_int {
             return -1;
         }
         let st = unsafe { html_state(ctxt) };
-        if unsafe { (*st).input.is_null() } {
-            return -1;
+        let blank_only = unsafe {
+            (*st).input.is_null()
+                || std::slice::from_raw_parts((*st).input, (*st).input_len)
+                    .iter()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        };
+        if blank_only {
+            // A context with neither bytes nor an input was never given a
+            // document.
+            if unsafe { (*st).input.is_null() && (*(ctxt as *mut _xmlParserCtxt)).input.is_null() }
+            {
+                return -1;
+            }
+            return unsafe { html_parse_empty_document(ctxt) };
         }
         let doc = unsafe {
             html::parse_memory_enc(

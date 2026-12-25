@@ -4588,6 +4588,13 @@ pub(crate) unsafe fn free_parser_ctxt(ctxt: *mut c_void) {
         // context that never recorded an error.
         crate::libxml2::xml::globals::free_error_strings(&(*c).lastError);
         crate::libxml2::xml::errors::reset_error(&mut (*c).lastError);
+        // The input htmlCreateMemoryParserCtxt / htmlCreateFileParserCtxt (or
+        // xmlCtxtResetPush) gave the context (upstream xmlFreeParserCtxt
+        // frees the input stack).
+        if !(*c).input.is_null() {
+            crate::libxml2::xml::parser::helpers::free_parser_input((*c).input);
+            (*c).input = ptr::null_mut();
+        }
         xmlFreeImpl(ctxt);
     }
 }
