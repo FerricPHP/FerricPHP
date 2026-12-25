@@ -12,60 +12,166 @@
 
 use crate::zend_op::ZendOp;
 
+/// The Rust handlers a template continues in.
+pub(crate) struct Handlers {
+    /// `LeaveResumeCvs`: the leave from the compiled variable in `EX(opline)` on.
+    pub(crate) leave_resume: usize,
+    /// `LeaveAfterCvs`: the leave with every compiled variable released.
+    pub(crate) leave_after: usize,
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod imp {
-    use super::ZendOp;
-    use crate::vm_stack::{ExecuteData, RawZval};
+    use super::{Handlers, ZendOp};
+    use crate::vm_stack::{call_info, ExecuteData, RawZval, VmStack, CALL_FRAME_SLOT};
+    use crate::zend_op::{op, IS_CONST, IS_CV, IS_TMP_VAR, IS_VAR};
+    use php_runtime::value::{ty, IS_TYPE_COLLECTABLE, IS_TYPE_REFCOUNTED, TYPE_OFFSET};
     use php_runtime::Value;
     use std::collections::HashMap;
     use std::mem::offset_of;
     use std::sync::{Mutex, OnceLock};
+
+    const RAX: u8 = 0;
+    const RCX: u8 = 1;
+    const RDX: u8 = 2;
+    /// `vm`.
+    const R12: u8 = 12;
+    /// The frame.
+    const R13: u8 = 13;
+    /// The op.
+    const R14: u8 = 14;
+
+    /// Condition codes of `jcc`.
+    mod cc {
+        pub(super) const B: u8 = 2;
+        pub(super) const AE: u8 = 3;
+        pub(super) const E: u8 = 4;
+        pub(super) const NE: u8 = 5;
+        pub(super) const BE: u8 = 6;
+    }
+
+    /// A small assembler: memory operands are `[base + disp32]`.
+    #[derive(Default)]
+    struct Asm {
+        c: Vec<u8>,
+        labels: Vec<Option<usize>>,
+        /// (position of a rel32, label).
+        fix: Vec<(usize, usize)>,
+        /// (position of a rip-relative disp32, the address to hold).
+        pool: Vec<(usize, u64)>,
+    }
+
+    impl Asm {
+        fn label(&mut self) -> usize {
+            self.labels.push(None);
+            self.labels.len() - 1
+        }
+        fn bind(&mut self, l: usize) {
+            self.labels[l] = Some(self.c.len());
+        }
+        fn raw(&mut self, b: &[u8]) {
+            self.c.extend_from_slice(b);
+        }
+        fn mem(&mut self, w: bool, opc: &[u8], reg: u8, base: u8, disp: i32) {
+            let rex = 0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | (base >> 3);
+            if rex != 0x40 {
+                self.c.push(rex);
+            }
+            self.c.extend_from_slice(opc);
+            self.c.push(0x80 | (reg & 7) << 3 | (base & 7));
+            if base & 7 == 4 {
+                self.c.push(0x24);
+            }
+            self.c.extend_from_slice(&disp.to_le_bytes());
+        }
+        fn load64(&mut self, reg: u8, base: u8, disp: i32) {
+            self.mem(true, &[0x8B], reg, base, disp);
+        }
+        fn load32(&mut self, reg: u8, base: u8, disp: i32) {
+            self.mem(false, &[0x8B], reg, base, disp);
+        }
+        fn load8(&mut self, reg: u8, base: u8, disp: i32) {
+            self.mem(false, &[0x0F, 0xB6], reg, base, disp);
+        }
+        fn store64(&mut self, base: u8, disp: i32, reg: u8) {
+            self.mem(true, &[0x89], reg, base, disp);
+        }
+        fn store32(&mut self, base: u8, disp: i32, reg: u8) {
+            self.mem(false, &[0x89], reg, base, disp);
+        }
+        fn lea(&mut self, reg: u8, base: u8, disp: i32) {
+            self.mem(true, &[0x8D], reg, base, disp);
+        }
+        fn test_mem32(&mut self, base: u8, disp: i32, imm: u32) {
+            self.mem(false, &[0xF7], 0, base, disp);
+            self.raw(&imm.to_le_bytes());
+        }
+        fn cmp_mem32(&mut self, base: u8, disp: i32, imm: u32) {
+            self.mem(false, &[0x81], 7, base, disp);
+            self.raw(&imm.to_le_bytes());
+        }
+        fn zero_mem64(&mut self, base: u8, disp: i32) {
+            self.mem(true, &[0xC7], 0, base, disp);
+            self.raw(&0u32.to_le_bytes());
+        }
+        fn jcc(&mut self, cond: u8, l: usize) {
+            self.raw(&[0x0F, 0x80 + cond]);
+            self.fix.push((self.c.len(), l));
+            self.raw(&[0; 4]);
+        }
+        /// `jmp` to an absolute address, through a literal after the code.
+        fn jmp_abs(&mut self, to: usize) {
+            self.raw(&[0xFF, 0x25]);
+            self.pool.push((self.c.len(), to as u64));
+            self.raw(&[0; 4]);
+        }
+        /// `ZEND_VM_NEXT_OPCODE`: `add r14, 32; jmp [r14]`.
+        fn next_op(&mut self) {
+            self.raw(&[0x49, 0x83, 0xC6, 0x20]);
+            self.dispatch();
+        }
+        /// `jmp [r14]`.
+        fn dispatch(&mut self) {
+            self.raw(&[0x41, 0xFF, 0x26]);
+        }
+        fn finish(mut self) -> Option<Vec<u8>> {
+            for (at, l) in std::mem::take(&mut self.fix) {
+                let to = self.labels[l]?;
+                let rel = i32::try_from(to as i64 - (at as i64 + 4)).ok()?;
+                self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+            }
+            for (at, v) in std::mem::take(&mut self.pool) {
+                let rel = i32::try_from(self.c.len() - (at + 4)).ok()?;
+                self.c[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+                self.c.extend_from_slice(&v.to_le_bytes());
+            }
+            Some(self.c)
+        }
+    }
+
+    const TI: i32 = TYPE_OFFSET as i32;
+    const CALL_INFO: i32 = (offset_of!(ExecuteData, this) + offset_of!(RawZval, type_info)) as i32;
+    const _: () = assert!(size_of::<ZendOp>() == 32 && size_of::<Value>() == 16);
 
     /// The code area: one mapping, filled from the start, never freed.
     struct Area {
         base: *mut u8,
         len: usize,
         used: usize,
-        /// `ZEND_RECV` templates by (argument number, result slot).
-        recv: HashMap<(u32, u32), usize>,
-        /// Byte offset of a value's type byte.
-        ty_at: u32,
+        /// Templates by (opcode, operand kind, two baked operands, fallback).
+        made: HashMap<(u8, u8, u32, u32, usize), usize>,
     }
     // SAFETY: the mapping is only written under the mutex.
     unsafe impl Send for Area {}
 
     static AREA: OnceLock<Option<Mutex<Area>>> = OnceLock::new();
 
-    /// Byte offset of `Value`'s type byte, found by looking at two values.
-    fn ty_offset() -> Option<u32> {
-        let a = Value::from(1i64);
-        let b = Value::Null;
-        let (pa, pb) = (
-            std::ptr::from_ref(&a).cast::<u8>(),
-            std::ptr::from_ref(&b).cast::<u8>(),
-        );
-        let mut found = None;
-        for i in 8..size_of::<Value>() {
-            // SAFETY: bytes inside the two live values; past the 8 payload
-            // bytes every byte of a `Value` is initialised.
-            let (x, y) = unsafe { (*pa.add(i), *pb.add(i)) };
-            if x == a.ty() && y == b.ty() {
-                if found.is_some() {
-                    return None;
-                }
-                found = u32::try_from(i).ok();
-            }
-        }
-        found
-    }
-
     fn area() -> Option<&'static Mutex<Area>> {
         AREA.get_or_init(|| {
             if std::env::var_os("BUZZS_JIT_TEMPLATES").is_none_or(|v| v != "1") {
                 return None;
             }
-            let ty_at = ty_offset()?;
-            let len = 1 << 20;
+            let len = 4 << 20;
             // SAFETY: a fresh private anonymous mapping.
             let base = unsafe {
                 libc::mmap(
@@ -84,65 +190,165 @@ mod imp {
                 base: base.cast(),
                 len,
                 used: 0,
-                recv: HashMap::new(),
-                ty_at,
+                made: HashMap::new(),
             }))
         })
         .as_ref()
     }
 
-    /// `ZEND_RECV` of argument `arg_num` into slot `result`:
-    /// the argument was passed and its type bit is in the op's mask (`op2`,
-    /// read from the op: it is set after the handlers are); else `slow`.
-    fn recv_code(arg_num: u32, result: u32, ty_at: u32, slow: usize) -> Vec<u8> {
-        let num_args = offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args);
-        let op2 = offset_of!(ZendOp, op2);
-        assert!(num_args < 128 && op2 < 128 && size_of::<ZendOp>() == 32);
-        let mut c: Vec<u8> = Vec::with_capacity(48);
-        // cmp dword [r13 + num_args], arg_num
-        c.extend([0x41, 0x81, 0x7D, num_args as u8]);
-        c.extend(arg_num.to_le_bytes());
-        // jb slow
-        c.extend([0x0F, 0x82]);
-        let jb = c.len();
-        c.extend([0; 4]);
-        // movzx ecx, byte [r13 + result + ty_at]
-        c.extend([0x41, 0x0F, 0xB6, 0x8D]);
-        c.extend((result + ty_at).to_le_bytes());
-        // mov eax, [r14 + op2]
-        c.extend([0x41, 0x8B, 0x46, op2 as u8]);
-        // bt eax, ecx
-        c.extend([0x0F, 0xA3, 0xC8]);
-        // jnc slow
-        c.extend([0x0F, 0x83]);
-        let jnc = c.len();
-        c.extend([0; 4]);
-        // add r14, 32 ; jmp [r14]
-        c.extend([0x49, 0x83, 0xC6, 0x20, 0x41, 0xFF, 0x26]);
-        // slow: jmp [rip + 0] ; .quad slow
-        let at = c.len();
-        c.extend([0xFF, 0x25, 0, 0, 0, 0]);
-        c.extend((slow as u64).to_le_bytes());
-        for j in [jb, jnc] {
-            let rel = u32::try_from(at - (j + 4)).unwrap_or(0);
-            c[j..j + 4].copy_from_slice(&rel.to_le_bytes());
-        }
-        c
+    /// `ZEND_RECV` of argument `arg_num` into slot `result`: the argument
+    /// was passed and its type bit is in the op's mask (`op2`, read from
+    /// the op: it is set after the handlers are); else `slow`.
+    fn recv_code(arg_num: u32, result: u32, slow: usize) -> Option<Vec<u8>> {
+        let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
+        let mut a = Asm::default();
+        let l_slow = a.label();
+        a.cmp_mem32(R13, num_args, arg_num);
+        a.jcc(cc::B, l_slow);
+        a.load8(RCX, R13, result as i32 + TI);
+        a.load32(RAX, R14, offset_of!(ZendOp, op2) as i32);
+        a.raw(&[0x0F, 0xA3, 0xC8]); // bt eax, ecx
+        a.jcc(cc::AE, l_slow);
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
     }
 
-    pub(super) fn install(ops: &mut [ZendOp], recv_handler: usize) {
+    /// `ZEND_RETURN` with a result wanted, and the leave of a plain frame
+    /// (`zend_leave_helper`'s fast path) with `last_var` compiled variables:
+    /// what `Return` and `LeaveFast` do without a call. `slow` (the op's
+    /// handler) while nothing is changed; then the leave's own exits.
+    fn return_code(
+        kind: u8,
+        op1: u32,
+        last_var: u32,
+        slow: usize,
+        h: &Handlers,
+    ) -> Option<Vec<u8>> {
+        let mut a = Asm::default();
+        let (l_slow, l_resume, l_after) = (a.label(), a.label(), a.label());
+        let src = op1 as i32;
+        a.load64(RDX, R13, offset_of!(ExecuteData, return_value) as i32);
+        a.raw(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+        a.jcc(cc::E, l_slow);
+        a.test_mem32(
+            R13,
+            CALL_INFO,
+            call_info::CODE
+                | call_info::TOP
+                | call_info::HAS_SYMBOL_TABLE
+                | call_info::FREE_EXTRA_ARGS
+                | call_info::ALLOCATED
+                | call_info::HAS_EXTRA_NAMED_PARAMS,
+        );
+        a.jcc(cc::NE, l_slow);
+        let base = if kind == IS_CONST { R14 } else { R13 };
+        a.load64(RAX, base, src + TI);
+        match kind {
+            IS_CV => {
+                a.raw(&[0x84, 0xC0]); // test al, al (undefined)
+                a.jcc(cc::E, l_slow);
+                a.raw(&[0x3C, ty::REFERENCE]); // cmp al, IS_REFERENCE
+                a.jcc(cc::E, l_slow);
+                // (An array or object may have to become a possible root.)
+                a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]); // test ah, ..
+                a.jcc(cc::NE, l_slow);
+            }
+            IS_TMP_VAR => {
+                a.raw(&[0x3C, ty::REFERENCE]);
+                a.jcc(cc::E, l_slow);
+            }
+            _ => {
+                a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+                a.jcc(cc::NE, l_slow);
+            }
+        }
+        a.load64(RCX, base, src);
+        a.store64(RDX, 0, RCX);
+        a.store64(RDX, TI, RAX);
+        if kind != IS_CONST {
+            a.zero_mem64(R13, src + TI);
+        }
+        // `i_free_compiled_variables`: a count above one goes down; the
+        // rest is the handler's, from that variable on.
+        let mut resumes = Vec::new();
+        for i in 0..last_var {
+            let at = ((CALL_FRAME_SLOT + i as usize) * size_of::<Value>()) as i32;
+            if kind == IS_CV && at == src {
+                continue;
+            }
+            let (l_next, l_out) = (a.label(), a.label());
+            a.load32(RAX, R13, at + TI);
+            a.raw(&[0xF6, 0xC4, IS_TYPE_REFCOUNTED]);
+            a.jcc(cc::E, l_next);
+            a.raw(&[0xF6, 0xC4, IS_TYPE_COLLECTABLE]);
+            a.jcc(cc::NE, l_out);
+            a.load64(RCX, R13, at);
+            a.load32(RAX, RCX, 0);
+            a.raw(&[0x83, 0xF8, 0x01]); // cmp eax, 1
+            a.jcc(cc::BE, l_out);
+            a.raw(&[0xFF, 0xC8]); // dec eax
+            a.store32(RCX, 0, RAX);
+            a.bind(l_next);
+            resumes.push((l_out, at));
+        }
+        a.test_mem32(R13, CALL_INFO, call_info::RELEASE_THIS | call_info::CLOSURE);
+        a.jcc(cc::NE, l_after);
+        // `EG(current_execute_data) = EX(prev_execute_data)`, the block
+        // popped, `LOAD_NEXT_OPLINE`, `ZEND_VM_LEAVE`.
+        a.load64(RAX, R13, offset_of!(ExecuteData, prev_execute_data) as i32);
+        a.store64(
+            R12,
+            offset_of!(crate::vm::Vm, current_execute_data) as i32,
+            RAX,
+        );
+        a.load64(RCX, R12, offset_of!(crate::vm::Vm, vm_stack) as i32);
+        a.store64(RCX, VmStack::TOP_OFFSET as i32, R13);
+        a.raw(&[0x49, 0x89, 0xC5]); // mov r13, rax
+        a.load64(R14, R13, offset_of!(ExecuteData, opline) as i32);
+        a.next_op();
+        for (l, at) in resumes {
+            a.bind(l);
+            a.lea(RAX, R13, at);
+            a.raw(&[0xE9]);
+            a.fix.push((a.c.len(), l_resume));
+            a.raw(&[0; 4]);
+        }
+        a.bind(l_resume);
+        a.store64(R13, offset_of!(ExecuteData, opline) as i32, RAX);
+        a.jmp_abs(h.leave_resume);
+        a.bind(l_after);
+        a.jmp_abs(h.leave_after);
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    pub(super) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
         let Some(area) = area() else { return };
         let Ok(mut a) = area.lock() else { return };
         for o in ops.iter_mut() {
-            if o.opcode != crate::zend_op::op::RECV || o.handler != recv_handler {
-                continue;
-            }
-            let key = (o.op1, o.result);
-            if let Some(&at) = a.recv.get(&key) {
+            let (kind, x, y) = match o.opcode {
+                op::RECV => (0, o.op1, o.result),
+                op::RETURN if last_var <= 16 => match o.op1_type {
+                    IS_CONST => (IS_CONST, o.op1, last_var),
+                    IS_TMP_VAR | IS_VAR => (IS_TMP_VAR, o.op1, last_var),
+                    IS_CV => (IS_CV, o.op1, last_var),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let key = (o.opcode, kind, x, y, o.handler);
+            if let Some(&at) = a.made.get(&key) {
                 o.handler = at;
                 continue;
             }
-            let code = recv_code(o.op1, o.result, a.ty_at, recv_handler);
+            let code = match o.opcode {
+                op::RECV => recv_code(x, y, o.handler),
+                _ => return_code(kind, x, last_var, o.handler, h),
+            };
+            let Some(code) = code else { continue };
             if a.used + code.len() > a.len {
                 return;
             }
@@ -153,18 +359,19 @@ mod imp {
                 p as usize
             };
             a.used += code.len().next_multiple_of(16);
-            a.recv.insert(key, at);
+            a.made.insert(key, at);
             o.handler = at;
         }
     }
 }
 
-/// Gives the ops of `ops` that have a template its code as their handler
-/// (`recv_handler`: the handler of a `ZEND_RECV`). Nothing unless
+/// Gives the ops of `ops` (an op array with `last_var` compiled variables,
+/// its handlers set and no observer or user opcode handler in the way) that
+/// have a template its code as their handler. Nothing unless
 /// `BUZZS_JIT_TEMPLATES=1`.
-pub(crate) fn install(ops: &mut [ZendOp], recv_handler: usize) {
+pub(crate) fn install(ops: &mut [ZendOp], last_var: u32, h: &Handlers) {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    imp::install(ops, recv_handler);
+    imp::install(ops, last_var, h);
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-    let _ = (ops, recv_handler);
+    let _ = (ops, last_var, h);
 }

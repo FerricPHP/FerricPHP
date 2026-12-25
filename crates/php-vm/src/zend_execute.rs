@@ -29030,8 +29030,26 @@ pub fn set_handlers(ops: &mut [ZendOp]) -> bool {
             None => return false,
         }
     }
-    crate::jit_templates::install(ops, tc::<Recv> as Handler as usize);
     true
+}
+
+/// The machine-code templates of `ops` ([`crate::jit_templates`]), once
+/// its handlers are final.
+pub(crate) fn install_templates(ops: &mut [ZendOp], last_var: u32) {
+    if crate::observer::spec_observer()
+        || crate::observer::has_user_opcode_handler(op::RECV)
+        || crate::observer::has_user_opcode_handler(op::RETURN)
+    {
+        return;
+    }
+    crate::jit_templates::install(
+        ops,
+        last_var,
+        &crate::jit_templates::Handlers {
+            leave_resume: tc_cold::<LeaveResumeCvs> as Handler as usize,
+            leave_after: tc_cold::<LeaveAfterCvs> as Handler as usize,
+        },
+    );
 }
 
 /// `execute_ex` of a frame whose op array is C's ops (every op with its
@@ -30944,6 +30962,7 @@ fn build_op_array_with_decls(
         return None;
     }
     const_expr_handlers(ops, &c.const_expr_ranges);
+    install_templates(ops, last_var);
     #[cfg(debug_assertions)]
     verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);

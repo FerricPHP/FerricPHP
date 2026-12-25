@@ -878,6 +878,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         if !crate::zend_execute::set_handlers(ops) {
             return Err(DecodeError("C op without a handler"));
         }
+        crate::zend_execute::install_templates(ops, last_var);
         let oa = ZendOpArray {
             ty,
             block,

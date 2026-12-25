@@ -277,6 +277,9 @@ pub struct VmStack {
 }
 
 impl VmStack {
+    /// Byte offset of `EG(vm_stack_top)`, for generated code.
+    pub(crate) const TOP_OFFSET: usize = std::mem::offset_of!(VmStack, top);
+
     /// `zend_vm_stack_init`: one page of [`PAGE_SIZE`].
     #[must_use]
     pub fn new() -> VmStack {
