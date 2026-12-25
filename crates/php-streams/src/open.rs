@@ -4,6 +4,7 @@
 //! (`_php_stream_open_wrapper_ex`, `_php_stream_opendir`, path operations).
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use crate::context::ContextRef;
 use crate::diag::{self, Severity, StreamErrorCode};
@@ -145,8 +146,13 @@ pub fn open_wrapper(
         }
     }
     stream.orig_path = Some(OrigPath::new(&path));
+    // An explicitly provided context, but never the default one: sharing
+    // it would let a stream_context_set_option() on the stream change
+    // every other stream's (stream errors fall back to it on their own).
     if stream.context.is_none() {
-        stream.context = context.cloned();
+        if let Some(c) = context.filter(|c| !crate::context::is_default_context(c)) {
+            stream.context = Some(Rc::clone(c));
+        }
     }
     if options & STREAM_MUST_SEEK != 0 && !stream.is_seekable() {
         // php_stream_make_seekable: copy into a temp stream.

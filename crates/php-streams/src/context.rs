@@ -7,7 +7,7 @@
 //! notification callback and other `params` are VM-side concerns; the VM
 //! may store arbitrary parameters in [`StreamContext::params`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::value::{Key, Value};
@@ -231,6 +231,24 @@ pub fn notify_completed(ctx: Option<&ContextRef>) {
 /// A shared context handle (contexts are resources shared by streams).
 pub type ContextRef = Rc<RefCell<StreamContext>>;
 
+thread_local! {
+    /// The address of `FG(default_context)` while it exists (0 when it
+    /// does not): compared, never dereferenced. The VM side records it
+    /// whenever it creates or releases the default context.
+    static DEFAULT_CONTEXT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Records `FG(default_context)` (`None` once it is released).
+pub fn set_default_context(ctx: Option<&ContextRef>) {
+    DEFAULT_CONTEXT.with(|d| d.set(ctx.map_or(0, |c| Rc::as_ptr(c) as usize)));
+}
+
+/// Whether `ctx` is `FG(default_context)`.
+#[inline]
+pub fn is_default_context(ctx: &ContextRef) -> bool {
+    DEFAULT_CONTEXT.with(|d| d.get() == Rc::as_ptr(ctx) as usize)
+}
+
 impl StreamContext {
     /// An empty context.
     pub fn new() -> Self {
@@ -350,5 +368,19 @@ mod tests {
         assert_eq!(c.get("filter", "max_filter_count"), Some(&Value::Int(3)));
         assert!(!c.set_from_array(&Value::Array(vec![(Key::str("x"), Value::Int(1))])));
         assert_eq!(c.options_value().as_array().unwrap().len(), 1);
+    }
+
+    /// `FG(default_context)` is told apart by identity, and only while it
+    /// is recorded: a released default context is an ordinary one.
+    #[test]
+    fn default_context_identity() {
+        let d = StreamContext::new().shared();
+        let other = StreamContext::new().shared();
+        assert!(!is_default_context(&d));
+        set_default_context(Some(&d));
+        assert!(is_default_context(&d));
+        assert!(!is_default_context(&other));
+        set_default_context(None);
+        assert!(!is_default_context(&d));
     }
 }

@@ -35,10 +35,12 @@ thread_local! {
     /// While set, [`flush_diags`] leaves the diagnostics queued (a hook is
     /// running with its stream taken out of the resource).
     static DEFER_FLUSH: Cell<bool> = const { Cell::new(false) };
-    /// The contexts of the running (nested) operations.
-    static OP_CONTEXTS: RefCell<Vec<Option<php_streams::context::ContextRef>>> =
+    /// The contexts of the running (nested) operations that have one, each
+    /// with its operation's depth: most operations have none (the default
+    /// context is no operation context), and push nothing.
+    static OP_CONTEXTS: RefCell<Vec<(usize, php_streams::context::ContextRef)>> =
         const { RefCell::new(Vec::new()) };
-    /// The length of [`OP_CONTEXTS`], read without a borrow.
+    /// The number of running operations.
     static OP_DEPTH: Cell<usize> = const { Cell::new(0) };
     /// The INI generation and the library settings last derived from it
     /// by [`sync_settings`].
@@ -193,7 +195,11 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
         Vec::new()
     };
     let outer = take_pending();
-    OP_CONTEXTS.with(|s| s.borrow_mut().push(crate::errors::operation_context()));
+    let own = crate::errors::operation_context();
+    let pushed = own.is_some();
+    if let Some(ctx) = own {
+        OP_CONTEXTS.with(|s| s.borrow_mut().push((depth, ctx)));
+    }
     OP_DEPTH.with(|d| d.set(depth + 1));
     let r = if sync {
         enter(vm, f)
@@ -208,18 +214,24 @@ fn run_ex<R>(vm: &mut Vm, sync: bool, f: impl FnOnce() -> R) -> VmResult<R> {
             diag::push_front(d);
         }
     }
-    // The enclosing operation reports with its own context again.
-    let enclosing_ctx = OP_CONTEXTS.with(|s| {
-        let mut s = s.borrow_mut();
-        s.pop();
-        OP_DEPTH.with(|d| d.set(s.len()));
-        s.last().cloned()
-    });
-    match enclosing_ctx {
-        Some(ctx) => crate::errors::set_operation_context(ctx),
+    if pushed {
+        let ctx = OP_CONTEXTS.with(|s| s.borrow_mut().pop());
+        drop(ctx);
+    }
+    OP_DEPTH.with(|d| d.set(depth));
+    if depth == 0 {
         // The outermost operation ended: a user wrapper instance made for
         // a URL operation (unlink, stat, ...) is released now.
-        None => crate::userwrap::clear_last_object(),
+        crate::userwrap::clear_last_object();
+    } else {
+        // The enclosing operation reports with its own context again.
+        let ctx = OP_CONTEXTS.with(|s| {
+            s.borrow()
+                .last()
+                .filter(|(d, _)| *d == depth - 1)
+                .map(|(_, c)| std::rc::Rc::clone(c))
+        });
+        crate::errors::set_operation_context(ctx);
     }
     let inner = take_pending();
     if let Some(t) = outer {

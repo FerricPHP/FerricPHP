@@ -328,8 +328,9 @@ pub fn new_stream(stream: Stream, wrapper_data: Option<Value>) -> Value {
 }
 
 /// Whether `ctx` is `FG(default_context)`.
+#[inline]
 pub fn is_default_context(ctx: &ContextRef) -> bool {
-    DEFAULT_CONTEXT.with(|d| d.borrow().as_ref().is_some_and(|(_, c)| Rc::ptr_eq(c, ctx)))
+    php_streams::context::is_default_context(ctx)
 }
 
 /// Wraps a library stream in a new (optionally persistent) resource.
@@ -580,6 +581,7 @@ pub fn shutdown(vm: &mut Vm) {
     close_bailed(vm);
     // `FG(default_context) = NULL` (`PHP_RINIT_FUNCTION(basic)`): a
     // `stream_context_set_default()` stays with its own request.
+    php_streams::context::set_default_context(None);
     DEFAULT_CONTEXT.with(|d| *d.borrow_mut() = None);
 }
 
@@ -771,6 +773,7 @@ pub(crate) fn worker_request(phase: php_vm::ext::WorkerPhase) {
     match phase {
         WorkerPhase::Begin => KEPT.set(existing_default_context().is_some()),
         WorkerPhase::End if !KEPT.get() => {
+            php_streams::context::set_default_context(None);
             let gone = DEFAULT_CONTEXT.with(|d| d.borrow_mut().take());
             drop(gone);
         }
@@ -802,6 +805,7 @@ fn with_default_context<R>(f: impl FnOnce(&Resource, &ContextRef) -> R) -> R {
             unreachable!("new_context returns a resource")
         };
         let out = f(&r, &lib);
+        php_streams::context::set_default_context(Some(&lib));
         *d = Some((r, lib));
         out
     })
@@ -900,9 +904,11 @@ pub fn context_arg(
                 crate::errors::set_operation_context(None);
                 Ok(None)
             } else {
-                let c = default_context_lib();
-                crate::errors::set_operation_context(Some(Rc::clone(&c)));
-                Ok(Some(c))
+                // Errors report with the default context when the
+                // operation has none (`errors::report`): the operation
+                // keeps no reference of its own.
+                crate::errors::set_operation_context(None);
+                Ok(Some(default_context_lib()))
             }
         }
         Owned::Resource(r) => match ctx_cell_of(&r) {

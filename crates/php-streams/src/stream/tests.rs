@@ -374,3 +374,27 @@ fn ops_kinds_for_the_call_fast_paths() {
     assert_eq!(f.get_line(None).as_deref(), Some(&b"hello\n"[..]));
     f.close();
 }
+
+/// `_php_stream_open_wrapper_ex()` attaches an explicitly provided
+/// context to the stream, but never `FG(default_context)`.
+#[test]
+fn open_attaches_explicit_contexts_only() {
+    use crate::context::{set_default_context, StreamContext};
+    let dir = TempDir::new();
+    let path = dir.file("c.txt");
+    std::fs::write(crate::util::os_path(&path), b"x").expect("write");
+    let default = StreamContext::new().shared();
+    let explicit = StreamContext::new().shared();
+    set_default_context(Some(&default));
+    let mut opened = None;
+    let mut a = open::open_wrapper(&path, "r", 0, &mut opened, Some(&default)).expect("open");
+    assert!(a.context.is_none());
+    let mut b = open::open_wrapper(&path, "r", 0, &mut opened, Some(&explicit)).expect("open");
+    assert!(b
+        .context
+        .as_ref()
+        .is_some_and(|c| std::rc::Rc::ptr_eq(c, &explicit)));
+    set_default_context(None);
+    a.close();
+    b.close();
+}

@@ -383,7 +383,7 @@ mod tests {
     fn emptiness_follows_the_queue() {
         let _ = take();
         assert!(is_empty());
-        assert!(take().is_empty());
+        assert_eq!(take().len(), 0);
         warning("a");
         assert!(!is_empty());
         let got = take();
