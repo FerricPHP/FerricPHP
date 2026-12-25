@@ -924,6 +924,17 @@ fn bbuf_to_u32_vec(data: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+/// php-mbstring: [`detect_cclass_ascii_fast`] where a byte below 0x80 is a
+/// character of its own; in UTF-16 and UTF-32 it is part of one, which the
+/// class instructions step whole, so there is no one-byte fast path.
+fn cclass_ascii_fast_in(bs: &BitSet, enc: OnigEncoding) -> CClassAsciiFastKind {
+    if crate::regenc::onigenc_is_ascii_compatible_encoding(enc) {
+        detect_cclass_ascii_fast(bs)
+    } else {
+        CClassAsciiFastKind::None
+    }
+}
+
 pub(crate) fn detect_cclass_ascii_fast(bs: &BitSet) -> CClassAsciiFastKind {
     if bs.iter().map(|word| word.count_ones()).sum::<u32>() > 2 {
         return CClassAsciiFastKind::None;
@@ -1033,7 +1044,7 @@ pub(crate) fn compile_cclass_node(cc: &CClassNode, reg: &mut RegexType) -> i32 {
             OpCode::CClass
         };
         let bs = single_byte_cclass_bits(cc, reg.enc);
-        let ascii_fast = detect_cclass_ascii_fast(&bs);
+        let ascii_fast = cclass_ascii_fast_in(&bs, reg.enc);
         add_op(
             reg,
             opcode,
@@ -1297,7 +1308,7 @@ fn counted_char_repeat(qn: &QuantNode, reg: &RegexType) -> Option<CountedRepeat>
             // The bits compile_cclass_node tests for a single-byte class.
             let bsp = single_byte_cclass_bits(cc, reg.enc);
             let ascii_only = !cc.is_not() && bsp[128 / BITS_IN_ROOM..].iter().all(|&b| b == 0);
-            let ascii_fast = detect_cclass_ascii_fast(&bsp);
+            let ascii_fast = cclass_ascii_fast_in(&bsp, reg.enc);
             let body = CountedChar::Class {
                 bsp,
                 ascii_fast,
@@ -1584,7 +1595,7 @@ fn compile_cclass_star_node(cc: &CClassNode, reg: &mut RegexType) -> i32 {
         );
     } else {
         let bs = single_byte_cclass_bits(cc, reg.enc);
-        let ascii_fast = detect_cclass_ascii_fast(&bs);
+        let ascii_fast = cclass_ascii_fast_in(&bs, reg.enc);
         add_op(
             reg,
             if not {
@@ -5306,16 +5317,21 @@ fn node_reduce_in_look_behind(node: &mut Node) -> bool {
 }
 
 /// C: list_reduce_in_look_behind
-fn list_reduce_in_look_behind(node: &mut Node) {
+/// php-mbstring: returns C's result, 1 when every element of a list was
+/// reduced to `{0}` (the last `node_reduce_in_look_behind` result).
+fn list_reduce_in_look_behind(node: &mut Node) -> i32 {
     match node.inner {
         NodeInner::Quant(_) => {
             node_reduce_in_look_behind(node);
+            0
         }
         NodeInner::List(_) => {
             // Walk the list, reducing each car
             let mut cur: &mut Node = node;
+            let mut r = 0;
             while let NodeInner::List(cons) = &mut cur.inner {
                 let removed = node_reduce_in_look_behind(&mut cons.car);
+                r = i32::from(removed);
                 if !removed {
                     // Only continue if the current node was reduced (removed)
                     // C: "if (r <= 0) break" — r>0 means removed, keep going
@@ -5326,32 +5342,37 @@ fn list_reduce_in_look_behind(node: &mut Node) {
                     None => break,
                 }
             }
+            r
         }
-        _ => {}
+        _ => 0,
     }
 }
 
 /// C: alt_reduce_in_look_behind
 ///
-/// Intentionally returns nothing. C returns 1 when every element of a
-/// branch reduces to `{0}`, and tune_look_behind() passes that through as
-/// the compile result, so C's onig_new() gives up on `(?<=a*a*)` with the
-/// non-error code 1. Ferroni compiles such patterns instead.
-fn alt_reduce_in_look_behind(node: &mut Node) {
+/// C returns 1 when every element of a branch reduces to `{0}`, and
+/// tune_look_behind() passes that through as the compile result, so C's
+/// onig_new() gives up on `(?<=a*a*)` with the non-error code 1, which PHP
+/// reports as "undefined error code". php-mbstring: the result is C's, and
+/// the caller returns it in [`php_onig`] mode; ferroni compiles such
+/// patterns otherwise.
+fn alt_reduce_in_look_behind(node: &mut Node) -> i32 {
     match node.inner {
         NodeInner::Alt(_) => {
             let mut cur: &mut Node = node;
             while let NodeInner::Alt(cons) = &mut cur.inner {
-                list_reduce_in_look_behind(&mut cons.car);
+                let r = list_reduce_in_look_behind(&mut cons.car);
+                if r != 0 {
+                    return r;
+                }
                 match &mut cons.cdr {
                     Some(cdr) => cur = cdr,
                     None => break,
                 }
             }
+            0
         }
-        _ => {
-            list_reduce_in_look_behind(node);
-        }
+        _ => list_reduce_in_look_behind(node),
     }
 }
 
@@ -5571,7 +5592,10 @@ fn tune_look_behind(node: &mut Node, reg: &mut RegexType, state: i32, env: &mut 
         if r != 0 {
             return r;
         }
-        alt_reduce_in_look_behind(body);
+        let r = alt_reduce_in_look_behind(body);
+        if r != 0 && php_onig() {
+            return r;
+        }
     }
 
     let mut ci = MinMaxCharLen::default();
@@ -6146,6 +6170,8 @@ struct InfiniteRecursionCheck<'a> {
     mark1: Vec<bool>,
     /// Groups already entered on the current path.
     mark2: Vec<bool>,
+    /// C's `ND_IS_CALLED`: the groups `tune_call2` reaches.
+    called: Vec<bool>,
 }
 
 fn collect_memory_groups<'a>(node: &'a Node, groups: &mut Vec<Option<&'a Node>>) {
@@ -6477,7 +6503,8 @@ fn infinite_recursive_call_check_trav(
         NodeInner::Bag(bn) => {
             if bn.bag_type == BagType::Memory {
                 let regnum = bn.regnum() as usize;
-                if recursive.get(regnum).copied().unwrap_or(false) && node.has_status(ND_ST_CALLED)
+                if recursive.get(regnum).copied().unwrap_or(false)
+                    && ctx.called.get(regnum).copied().unwrap_or(false)
                 {
                     if let Some(body) = &bn.body {
                         ctx.mark1[regnum] = true;
@@ -6511,13 +6538,91 @@ fn infinite_recursive_call_check_trav(
     }
 }
 
+/// C's `tune_call2`: the calls outside a zero repeat (`IN_ZERO_REPEAT`, set
+/// by `tune_call`, and the bodies of `{0}` quantifiers).
+fn collect_reached_calls(node: &Node, calls: &mut Vec<i32>) {
+    match &node.inner {
+        NodeInner::List(cons) | NodeInner::Alt(cons) => {
+            collect_reached_calls(&cons.car, calls);
+            if let Some(cdr) = &cons.cdr {
+                collect_reached_calls(cdr, calls);
+            }
+        }
+        NodeInner::Quant(qn) => {
+            if qn.upper != 0
+                && let Some(body) = &qn.body
+            {
+                collect_reached_calls(body, calls);
+            }
+        }
+        NodeInner::Anchor(an) => {
+            if let Some(body) = &an.body {
+                collect_reached_calls(body, calls);
+            }
+        }
+        NodeInner::Bag(bn) => {
+            if !node.has_status(ND_ST_IN_ZERO_REPEAT)
+                && let Some(body) = &bn.body
+            {
+                collect_reached_calls(body, calls);
+            }
+            if let BagData::IfElse {
+                then_node,
+                else_node,
+            } = &bn.bag_data
+            {
+                for branch in [then_node, else_node].into_iter().flatten() {
+                    collect_reached_calls(branch, calls);
+                }
+            }
+        }
+        NodeInner::Call(call) => {
+            if !node.has_status(ND_ST_IN_ZERO_REPEAT) {
+                calls.push(call.called_gnum);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The groups C marks `CALLED`: those `tune_call2` calls, and every group a
+/// called group's body calls (`tune_call2_call` follows them all).
+fn c_called_groups(root: &Node, groups: &[Option<&Node>]) -> Vec<bool> {
+    let mut called = vec![false; groups.len()];
+    let mut work = Vec::new();
+    collect_reached_calls(root, &mut work);
+    while let Some(gnum) = work.pop() {
+        let Ok(g) = usize::try_from(gnum) else {
+            continue;
+        };
+        if g >= called.len() || called[g] {
+            continue;
+        }
+        called[g] = true;
+        if let Some(group) = groups[g] {
+            collect_called_groups(group, &mut work);
+        }
+    }
+    called
+}
+
 fn infinite_recursive_call_check_root(root: &Node, env: &ParseEnv, recursive: &[bool]) -> i32 {
     let mut groups = vec![None; recursive.len()];
     collect_memory_groups(root, &mut groups);
+    // PATCH (php-mbstring, PATCHES.md 11): only the groups C marks called.
+    let called = if crate::regcomp::php_onig() {
+        c_called_groups(root, &groups)
+    } else {
+        groups
+            .iter()
+            .map(|group| group.is_some_and(|n| n.has_status(ND_ST_CALLED)))
+            .collect()
+    };
     let mut ctx = InfiniteRecursionCheck {
         groups,
         mark1: vec![false; recursive.len()],
         mark2: vec![false; recursive.len()],
+        called,
     };
     infinite_recursive_call_check_trav(root, env, recursive, &mut ctx)
 }

@@ -25,7 +25,7 @@
 //!   pass these checks, found with `memchr` or Aho-Corasick.
 
 use crate::oniguruma::{ONIGENC_CTYPE_WORD, OnigCodePoint};
-use crate::regenc::{OnigEncoding, onigenc_is_ascii_compatible_encoding};
+use crate::regenc::OnigEncoding;
 use crate::regint::*;
 use crate::regparse_types::*;
 
@@ -190,7 +190,7 @@ impl LiteralPrefix {
 pub(crate) fn plan_literal_prefix(root: &Node, reg: &RegexType) -> Option<LiteralPrefix> {
     // A leading-check jump (`^`, a look-behind at a literal) already lands
     // on fewer starts than the class run before each occurrence.
-    if !onigenc_is_ascii_compatible_encoding(reg.enc)
+    if !crate::regenc::ascii_byte_is_head(reg.enc)
         || reg.extp.as_ref().is_some_and(|ext| ext.callout_num != 0)
         || reg.search_jump.is_some()
     {
@@ -526,7 +526,7 @@ pub(crate) fn plan(reg: &mut RegexType) {
 }
 
 fn plan_leading_run(reg: &RegexType) -> Option<LeadingRun> {
-    if !onigenc_is_ascii_compatible_encoding(reg.enc)
+    if !crate::regenc::ascii_byte_is_head(reg.enc)
         || reg.needs_capture_tracking
         || reg.keep_moves_match_start
         || reg.extp.as_ref().is_some_and(|ext| ext.callout_num != 0)
@@ -1208,7 +1208,7 @@ fn byte_rank(byte: u8) -> usize {
 }
 
 pub(crate) fn plan_jump(reg: &RegexType) -> Option<SearchJump> {
-    if !onigenc_is_ascii_compatible_encoding(reg.enc)
+    if !crate::regenc::ascii_byte_is_head(reg.enc)
         || reg.extp.as_ref().is_some_and(|ext| ext.callout_num != 0)
     {
         return None;
@@ -1500,7 +1500,9 @@ impl SearchJump {
             (Some(p), _) => p,
             (None, None) => end,
         };
-        let boundary = target >= end || enc.max_enc_len() == 1 || (text[target] & 0xC0) != 0x80;
+        let utf8 = crate::regenc::is_canonical_utf8(enc);
+        let boundary =
+            target >= end || enc.max_enc_len() == 1 || !utf8 || (text[target] & 0xC0) != 0x80;
         // A look-behind steps back over a run of continuation bytes before
         // the position it checks (C: `left_adjust_char_head`), so it can
         // hold away from its literal's end where that run is malformed.
@@ -1510,7 +1512,9 @@ impl SearchJump {
         } else {
             s
         };
-        if target > s && boundary && reachable(enc, text, from, target) {
+        // The look-behind's step back is read as UTF-8's.
+        let behind_ok = self.behind.is_none() || utf8 || enc.max_enc_len() == 1;
+        if target > s && boundary && behind_ok && reachable(enc, text, from, target) {
             target
         } else {
             s
@@ -1533,7 +1537,18 @@ fn char_head_before(text: &[u8], s: usize) -> usize {
 /// always in a single-byte encoding, and over valid UTF-8.
 fn reachable(enc: OnigEncoding, text: &[u8], s: usize, p: usize) -> bool {
     // Mostly ASCII, which `is_ascii` reads a word at a time.
-    enc.max_enc_len() == 1 || text[s..p].is_ascii() || std::str::from_utf8(&text[s..p]).is_ok()
+    if enc.max_enc_len() == 1 || text[s..p].is_ascii() {
+        return true;
+    }
+    if crate::regenc::is_canonical_utf8(enc) {
+        return std::str::from_utf8(&text[s..p]).is_ok();
+    }
+    // EUC encodings: step as the loop does.
+    let mut q = s;
+    while q < p {
+        q += enc.mbc_enc_len(&text[q..]);
+    }
+    q == p
 }
 
 #[cfg(all(test, ferroni_tests))]

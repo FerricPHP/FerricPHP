@@ -227,6 +227,17 @@ fn onigenc_is_ascii_compatible_slow(enc: OnigEncoding) -> bool {
     (enc.flag() & ENC_FLAG_ASCII_COMPATIBLE) != 0
 }
 
+/// Rust-only (ADR-008): whether a byte below 0x80 is always a character of
+/// its own, wherever it stands: in ASCII-compatible encodings, except those
+/// whose second bytes include ASCII (Shift_JIS and Big5: 0x40-0x7E), where
+/// only the encoding's `left_adjust_char_head` finds the head before it.
+#[inline(always)]
+pub(crate) fn ascii_byte_is_head(enc: OnigEncoding) -> bool {
+    is_canonical_utf8(enc)
+        || is_canonical_ascii(enc)
+        || (onigenc_is_ascii_compatible_slow(enc) && enc.is_allowed_reverse_match(b"@"))
+}
+
 #[inline]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn onigenc_is_singlebyte(enc: OnigEncoding) -> bool {

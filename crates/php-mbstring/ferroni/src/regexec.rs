@@ -2951,7 +2951,7 @@ impl EncKind {
             }
             Self::Custom(enc) => {
                 if enc_is_singlebyte(enc)
-                    || (str_data[s - 1] < 0x80 && onigenc_is_ascii_compatible_encoding(enc))
+                    || (str_data[s - 1] < 0x80 && crate::regenc::ascii_byte_is_head(enc))
                 {
                     s - 1
                 } else {
@@ -2984,7 +2984,9 @@ impl EncKind {
             return false;
         }
         let b = str_data[s];
-        if b < 0x80 {
+        if b < 0x80
+            && !matches!(self, Self::Custom(enc) if !onigenc_is_ascii_compatible_encoding(enc))
+        {
             return is_word_ascii(b);
         }
         match self {
@@ -3021,13 +3023,16 @@ const WORD_ASCII_TABLE: [bool; 256] = {
 
 /// Check if the character at position s is a word character (encoding-aware).
 /// Uses the encoding's Unicode-aware is_code_ctype for multi-byte encodings.
+/// php-mbstring: `ascii` is the encoding's ASCII compatibility; in UTF-16
+/// and UTF-32 a byte below 0x80 is part of a character, which C decodes
+/// (`ONIGENC_IS_MBC_WORD`).
 #[inline(always)]
-fn is_word_char_at(enc: OnigEncoding, str_data: &[u8], s: usize, end: usize) -> bool {
+fn is_word_char_at(enc: OnigEncoding, ascii: bool, str_data: &[u8], s: usize, end: usize) -> bool {
     if s >= end {
         return false;
     }
     let b = str_data[s];
-    if b < 0x80 {
+    if b < 0x80 && ascii {
         return is_word_ascii(b);
     }
     is_word_char_non_ascii(enc, str_data, s, end)
@@ -3089,13 +3094,22 @@ fn is_mbc_newline_slow(enc: OnigEncoding, str_data: &[u8], s: usize, end: usize)
 #[inline]
 fn is_word_char_ascii_mode(
     enc: OnigEncoding,
+    ascii: bool,
     str_data: &[u8],
     s: usize,
     end: usize,
     mode: ModeType,
 ) -> bool {
     if mode == 0 {
-        return is_word_char_at(enc, str_data, s, end);
+        return is_word_char_at(enc, ascii, str_data, s, end);
+    }
+    if !ascii {
+        // php-mbstring: C's `ONIGENC_IS_MBC_WORD_ASCII` decodes the character.
+        if s >= end {
+            return false;
+        }
+        let code = enc.mbc_to_code(&str_data[s..], end.saturating_sub(s));
+        return code < 0x80 && is_word_ascii(code as u8);
     }
     // ASCII-only: only a-z, A-Z, 0-9, _ are word characters
     if s >= end {
@@ -3176,7 +3190,7 @@ fn prev_char_head(enc: OnigEncoding, start: usize, s: usize, str_data: &[u8]) ->
     if s <= start {
         return s;
     }
-    if str_data[s - 1] < 0x80 && onigenc_is_ascii_compatible_encoding(enc) {
+    if str_data[s - 1] < 0x80 && crate::regenc::ascii_byte_is_head(enc) {
         return s - 1;
     }
     prev_char_head_slow(enc, start, s, str_data)
@@ -3192,6 +3206,7 @@ fn prev_char_head_slow(enc: OnigEncoding, start: usize, s: usize, str_data: &[u8
 /// mode == 0: Unicode word, mode != 0: ASCII-only word.
 fn is_word_boundary(
     enc: OnigEncoding,
+    ascii: bool,
     str_data: &[u8],
     s: usize,
     end: usize,
@@ -3204,16 +3219,16 @@ fn is_word_boundary(
         return false;
     }
     if at_start {
-        return is_word_char_ascii_mode(enc, str_data, s, end, mode);
+        return is_word_char_ascii_mode(enc, ascii, str_data, s, end, mode);
     }
     if at_end {
         let prev = prev_char_head(enc, 0, s, str_data);
-        return is_word_char_ascii_mode(enc, str_data, prev, end, mode);
+        return is_word_char_ascii_mode(enc, ascii, str_data, prev, end, mode);
     }
 
     let prev = prev_char_head(enc, 0, s, str_data);
-    let prev_word = is_word_char_ascii_mode(enc, str_data, prev, end, mode);
-    let curr_word = is_word_char_ascii_mode(enc, str_data, s, end, mode);
+    let prev_word = is_word_char_ascii_mode(enc, ascii, str_data, prev, end, mode);
+    let curr_word = is_word_char_ascii_mode(enc, ascii, str_data, s, end, mode);
     prev_word != curr_word
 }
 
@@ -3224,55 +3239,72 @@ fn is_word_boundary(
 /// `prev_char_head` steps back exactly one byte, and both modes (Unicode and
 /// ASCII word) classify each byte with `is_word_ascii`, so the fast path needs
 /// no decoding and none of the encoding's virtual calls. The start, the end
-/// and any non-ASCII neighbor take the full check.
+/// and any non-ASCII neighbor take the full check. php-mbstring: so does
+/// every position in an encoding that is not ASCII-compatible (`ascii`
+/// false: UTF-16 and UTF-32).
 #[inline(always)]
 fn is_word_boundary_ascii_fast(
     enc: OnigEncoding,
+    ascii: bool,
     str_data: &[u8],
     s: usize,
     end: usize,
     mode: ModeType,
 ) -> bool {
-    if s > 0 && s < end {
+    if ascii && s > 0 && s < end {
         let prev = str_data[s - 1];
         let curr = str_data[s];
         if (prev | curr) < 0x80 {
             return WORD_ASCII_TABLE[prev as usize] != WORD_ASCII_TABLE[curr as usize];
         }
     }
-    is_word_boundary(enc, str_data, s, end, mode)
+    is_word_boundary(enc, ascii, str_data, s, end, mode)
 }
 
 /// Check if position s is at the start of a word (encoding-aware, mode-aware).
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn is_word_begin(enc: OnigEncoding, str_data: &[u8], s: usize, end: usize, mode: ModeType) -> bool {
+fn is_word_begin(
+    enc: OnigEncoding,
+    ascii: bool,
+    str_data: &[u8],
+    s: usize,
+    end: usize,
+    mode: ModeType,
+) -> bool {
     if s >= end {
         return false;
     }
-    if !is_word_char_ascii_mode(enc, str_data, s, end, mode) {
+    if !is_word_char_ascii_mode(enc, ascii, str_data, s, end, mode) {
         return false;
     }
     if s == 0 {
         return true;
     }
     let prev = prev_char_head(enc, 0, s, str_data);
-    !is_word_char_ascii_mode(enc, str_data, prev, end, mode)
+    !is_word_char_ascii_mode(enc, ascii, str_data, prev, end, mode)
 }
 
 /// Check if position s is at the end of a word (encoding-aware, mode-aware).
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn is_word_end(enc: OnigEncoding, str_data: &[u8], s: usize, end: usize, mode: ModeType) -> bool {
+fn is_word_end(
+    enc: OnigEncoding,
+    ascii: bool,
+    str_data: &[u8],
+    s: usize,
+    end: usize,
+    mode: ModeType,
+) -> bool {
     if s == 0 {
         return false;
     }
     let prev = prev_char_head(enc, 0, s, str_data);
-    if !is_word_char_ascii_mode(enc, str_data, prev, end, mode) {
+    if !is_word_char_ascii_mode(enc, ascii, str_data, prev, end, mode) {
         return false;
     }
     if s >= end {
         return true;
     }
-    !is_word_char_ascii_mode(enc, str_data, s, end, mode)
+    !is_word_char_ascii_mode(enc, ascii, str_data, s, end, mode)
 }
 
 /// Check if a code point is in a multi-byte range table.
@@ -4749,7 +4781,7 @@ fn look_behind_ascii_end(
     }
     let at = s - 1;
     let b = *str_data.get(at)?;
-    if b >= 0x80 || at >= right_range || at >= end {
+    if b >= 0x80 || at >= right_range || at >= end || !onigenc_is_ascii_compatible_encoding(enc) {
         return None;
     }
     // An ASCII byte is always a character head in UTF-8 and US-ASCII; only
@@ -4895,6 +4927,9 @@ fn single_op_end(
     end: usize,
 ) -> Option<usize> {
     let available = right_range.saturating_sub(s);
+    // php-mbstring: in UTF-16 and UTF-32 a byte below 0x80 is part of a
+    // character, which C decodes and steps whole.
+    let ascii = onigenc_is_ascii_compatible_encoding(enc);
     match (op.opcode, &op.payload) {
         (
             OpCode::Str1 | OpCode::Str2 | OpCode::Str3 | OpCode::Str4 | OpCode::Str5,
@@ -4944,7 +4979,7 @@ fn single_op_end(
             };
             // A one-byte fast path steps one byte; the others one character.
             (in_class != not).then(|| {
-                if step {
+                if step && ascii {
                     s + 1
                 } else {
                     advance_char_to_end(enc, str_data, s, end)
@@ -4957,7 +4992,7 @@ fn single_op_end(
                 return None;
             }
             let b = str_data[s];
-            if b < 0x80 {
+            if b < 0x80 && ascii {
                 return (is_in_code_range(mb, b as OnigCodePoint) != not).then_some(s + 1);
             }
             let len = enclen(enc, str_data, s);
@@ -4980,7 +5015,7 @@ fn single_op_end(
                 return None;
             }
             let b = str_data[s];
-            if b < 0x80 {
+            if b < 0x80 && ascii {
                 return (bitset_at(bsp, b as usize) != not).then_some(s + 1);
             }
             let len = enclen(enc, str_data, s);
@@ -5002,11 +5037,16 @@ fn single_op_end(
                 return None;
             }
             let word = op.opcode == OpCode::Word;
-            (is_word_char_at(enc, str_data, s, end) == word)
+            (is_word_char_at(enc, ascii, str_data, s, end) == word)
                 .then(|| advance_char_to_end(enc, str_data, s, end))
         }
-        (OpCode::WordAscii, OperationPayload::None) => {
+        (OpCode::WordAscii, OperationPayload::None) if ascii => {
             (available > 0 && is_word_ascii(str_data[s])).then_some(s + 1)
+        }
+        (OpCode::WordAscii | OpCode::NoWordAscii, OperationPayload::None) if !ascii => {
+            let word = op.opcode == OpCode::WordAscii;
+            (available > 0 && is_word_char_ascii_mode(enc, false, str_data, s, end, 1) == word)
+                .then(|| advance_char_to_end(enc, str_data, s, end))
         }
         (OpCode::NoWordAscii, OperationPayload::None) => {
             let non_word = available > 0 && !is_word_ascii(str_data[s]);
@@ -5082,7 +5122,8 @@ pub(crate) fn first_op_fails(
     let enc = reg.enc;
     match test {
         FirstOpTest::WordBoundary { mode, not } => {
-            is_word_boundary_ascii_fast(enc, str_data, s, end, mode) == not
+            let ascii = onigenc_is_ascii_compatible_encoding(enc);
+            is_word_boundary_ascii_fast(enc, ascii, str_data, s, end, mode) == not
         }
         // The `BeginLine` arm.
         FirstOpTest::BeginLine => {
@@ -5951,7 +5992,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     goto_fail = true;
                 } else if let OperationPayload::CClassMb { ref mb } = op.payload {
                     let b = str_data[s];
-                    if b < 0x80 {
+                    if b < 0x80 && ascii_compatible {
                         if !is_in_code_range(mb, b as OnigCodePoint) {
                             goto_fail = true;
                         } else {
@@ -5984,7 +6025,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     goto_fail = true;
                 } else if let OperationPayload::CClassMb { ref mb } = op.payload {
                     let b = str_data[s];
-                    if b < 0x80 {
+                    if b < 0x80 && ascii_compatible {
                         if is_in_code_range(mb, b as OnigCodePoint) {
                             goto_fail = true;
                         } else {
@@ -6026,7 +6067,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     goto_fail = true;
                 } else if let OperationPayload::CClassMix { ref bsp, ref mb } = op.payload {
                     let b = str_data[s];
-                    if b < 0x80 {
+                    if b < 0x80 && ascii_compatible {
                         let in_class = bitset_at(bsp, b as usize);
                         if in_class == not {
                             goto_fail = true;
@@ -6567,7 +6608,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 let start = s;
                 if enc_is_singlebyte(enc) {
                     while s < right_range {
-                        if !is_word_char_at(enc, str_data, s, end) {
+                        if !is_word_char_at(enc, ascii_compatible, str_data, s, end) {
                             break;
                         }
                         s += 1;
@@ -6592,7 +6633,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             }
                             s += 1;
                         } else {
-                            if !is_word_char_at(enc, str_data, s, end) {
+                            if !is_word_char_at(enc, ascii_compatible, str_data, s, end) {
                                 break;
                             }
                             ascii_only = false;
@@ -6618,7 +6659,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 } else {
                     let mut exact_heads = true;
                     while s < right_range {
-                        if !is_word_char_at(enc, str_data, s, end) {
+                        if !is_word_char_at(enc, ascii_compatible, str_data, s, end) {
                             break;
                         }
                         let next = advance_known(ascii_compatible, enc, str_data, s, end);
@@ -6719,7 +6760,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             // Word / NoWord - \w and \W character type matching
             // ================================================================
             OpCode::Word => {
-                if s >= right_range || !is_word_char_at(enc, str_data, s, end) {
+                if s >= right_range || !is_word_char_at(enc, ascii_compatible, str_data, s, end) {
                     goto_fail = true;
                 } else {
                     s = advance_known(ascii_compatible, enc, str_data, s, end);
@@ -6728,16 +6769,18 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             }
 
             OpCode::WordAscii => {
-                if s >= right_range || !is_word_ascii(str_data[s]) {
+                if s >= right_range
+                    || !is_word_char_ascii_mode(enc, ascii_compatible, str_data, s, end, 1)
+                {
                     goto_fail = true;
                 } else {
-                    s += 1;
+                    s = advance_known(ascii_compatible, enc, str_data, s, end);
                     p += 1;
                 }
             }
 
             OpCode::NoWord => {
-                if s >= right_range || is_word_char_at(enc, str_data, s, end) {
+                if s >= right_range || is_word_char_at(enc, ascii_compatible, str_data, s, end) {
                     goto_fail = true;
                 } else {
                     s = advance_known(ascii_compatible, enc, str_data, s, end);
@@ -6746,7 +6789,9 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             }
 
             OpCode::NoWordAscii => {
-                if s >= right_range || is_word_ascii(str_data[s]) {
+                if s >= right_range
+                    || is_word_char_ascii_mode(enc, ascii_compatible, str_data, s, end, 1)
+                {
                     goto_fail = true;
                 } else {
                     s = advance_known(ascii_compatible, enc, str_data, s, end);
@@ -6763,7 +6808,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 } else {
                     0
                 };
-                if !is_word_boundary_ascii_fast(enc, str_data, s, end, mode) {
+                if !is_word_boundary_ascii_fast(enc, ascii_compatible, str_data, s, end, mode) {
                     goto_fail = true;
                 } else {
                     p += 1;
@@ -6776,7 +6821,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 } else {
                     0
                 };
-                if is_word_boundary_ascii_fast(enc, str_data, s, end, mode) {
+                if is_word_boundary_ascii_fast(enc, ascii_compatible, str_data, s, end, mode) {
                     goto_fail = true;
                 } else {
                     p += 1;
@@ -6789,7 +6834,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 } else {
                     0
                 };
-                if !is_word_begin(enc, str_data, s, end, mode) {
+                if !is_word_begin(enc, ascii_compatible, str_data, s, end, mode) {
                     goto_fail = true;
                 } else {
                     p += 1;
@@ -6802,7 +6847,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 } else {
                     0
                 };
-                if !is_word_end(enc, str_data, s, end, mode) {
+                if !is_word_end(enc, ascii_compatible, str_data, s, end, mode) {
                     goto_fail = true;
                 } else {
                     p += 1;
@@ -8723,7 +8768,7 @@ pub fn onig_match_with_param(
 ///   Uses SIMD-accelerated memchr::memmem for the actual byte search.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn slow_search(
-    _enc: OnigEncoding,
+    enc: OnigEncoding,
     target: &[u8],
     text: &[u8],
     text_start: usize,
@@ -8743,6 +8788,20 @@ fn slow_search(
         return None;
     }
 
+    // C steps by characters: a byte search would stop inside one where the
+    // target's first byte can be a second byte (`Str` is for exactly those:
+    // `is_allowed_reverse_match` refused it).
+    if !enc_is_singlebyte(enc) {
+        let last = search_end - tlen;
+        let mut s = text_start;
+        while s <= last {
+            if text[s..s + tlen] == *target {
+                return Some(s);
+            }
+            s += enclen(enc, text, s);
+        }
+        return None;
+    }
     let haystack = &text[text_start..search_end];
     if tlen == 1 {
         memchr::memchr(target[0], haystack).map(|i| text_start + i)
@@ -8874,11 +8933,25 @@ fn map_search(
     // The byte search stops where C's character loop stops only if the bytes
     // it skips are valid UTF-8 in a multibyte encoding: C steps over a map
     // byte that a malformed lead byte's length covers.
+    // In other multibyte encodings only skipped ASCII lines up (in UTF-16 and
+    // UTF-32 not even that: a byte below 0x80 is part of a character).
     match found {
-        Some(at) if enc.max_enc_len() > 1 && std::str::from_utf8(&haystack[..at]).is_err() => {
+        Some(at) if enc.max_enc_len() > 1 && !map_skip_lines_up(enc, &haystack[..at]) => {
             map_search_chars(enc, reg, text, text_start, text_range)
         }
         found => found.map(|at| text_start + at),
+    }
+}
+
+/// Whether C's character loop over `skipped`, from a character head, ends at
+/// its end: over valid UTF-8 in UTF-8, over ASCII in the other
+/// ASCII-compatible encodings.
+#[inline]
+fn map_skip_lines_up(enc: OnigEncoding, skipped: &[u8]) -> bool {
+    if crate::regenc::is_canonical_utf8(enc) {
+        std::str::from_utf8(skipped).is_ok()
+    } else {
+        onigenc_is_ascii_compatible_encoding(enc) && skipped.is_ascii()
     }
 }
 
@@ -9086,7 +9159,7 @@ fn left_adjust_char_head(enc: OnigEncoding, text: &[u8], start: usize, pos: usiz
     if pos <= start {
         return start;
     }
-    if enc_is_singlebyte(enc) || (text[pos] < 0x80 && onigenc_is_ascii_compatible_encoding(enc)) {
+    if enc_is_singlebyte(enc) || (text[pos] < 0x80 && crate::regenc::ascii_byte_is_head(enc)) {
         return pos;
     }
     enc.left_adjust_char_head(start, pos, text)
@@ -10810,6 +10883,10 @@ fn onig_search_inner_core_impl<const WINDOW_SCAN: bool>(
                     && min_semi_end.saturating_sub(start) > reg.anc_dist_max as usize
                 {
                     cur_start = min_semi_end - reg.anc_dist_max as usize;
+                    // C: a start inside a character moves to the next head.
+                    if cur_start < end {
+                        cur_start = onigenc_get_right_adjust_char_head(enc, str_data, 0, cur_start);
+                    }
                 }
                 if max_semi_end.saturating_sub(cur_range.saturating_sub(1))
                     < reg.anc_dist_min as usize
@@ -10827,18 +10904,28 @@ fn onig_search_inner_core_impl<const WINDOW_SCAN: bool>(
         } else if (reg.anchor & ANCR_SEMI_END_BUF) != 0 {
             let mut min_semi_end = end;
             let max_semi_end = end;
-            // Check if last char before end is newline
-            if end > 0 && str_data[end - 1] == b'\n' {
-                min_semi_end = end - 1;
+            // Check if last char before end is newline (C: the character
+            // one step back, ONIGENC_IS_MBC_NEWLINE).
+            let mut end_buf = true;
+            if let Some(pre_end) = crate::regenc::onigenc_step_back(enc, 0, end, str_data, 1)
+                && enc.is_mbc_newline(&str_data[pre_end..], end - pre_end)
+            {
+                min_semi_end = pre_end;
+                // C: `goto end_buf` only from a start up to the newline.
+                end_buf = min_semi_end > 0 && start <= min_semi_end;
             }
-            if (max_semi_end as OnigLen) < reg.anc_dist_min {
+            if end_buf && (max_semi_end as OnigLen) < reg.anc_dist_min {
                 return ONIG_MISMATCH;
             }
-            if range > start {
+            if end_buf && range > start {
                 if reg.anc_dist_max != INFINITE_LEN
                     && min_semi_end.saturating_sub(start) > reg.anc_dist_max as usize
                 {
                     cur_start = min_semi_end - reg.anc_dist_max as usize;
+                    // C: a start inside a character moves to the next head.
+                    if cur_start < end {
+                        cur_start = onigenc_get_right_adjust_char_head(enc, str_data, 0, cur_start);
+                    }
                 }
                 if max_semi_end.saturating_sub(cur_range.saturating_sub(1))
                     < reg.anc_dist_min as usize
@@ -15799,8 +15886,8 @@ mod tests {
         ] {
             for mode in [0, 1] {
                 assert_eq!(
-                    is_word_boundary_ascii_fast(enc, b"", 0, 0, mode),
-                    is_word_boundary(enc, b"", 0, 0, mode)
+                    is_word_boundary_ascii_fast(enc, true, b"", 0, 0, mode),
+                    is_word_boundary(enc, true, b"", 0, 0, mode)
                 );
                 for a in 0..=u8::MAX {
                     for b in 0..=u8::MAX {
@@ -15808,8 +15895,8 @@ mod tests {
                         for end in 0..=data.len() {
                             for s in 0..=end {
                                 assert_eq!(
-                                    is_word_boundary_ascii_fast(enc, &data, s, end, mode),
-                                    is_word_boundary(enc, &data, s, end, mode),
+                                    is_word_boundary_ascii_fast(enc, true, &data, s, end, mode),
+                                    is_word_boundary(enc, true, &data, s, end, mode),
                                     "bytes {a:#04x} {b:#04x}, s {s}, end {end}, mode {mode}"
                                 );
                             }

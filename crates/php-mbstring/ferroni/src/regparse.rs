@@ -601,18 +601,6 @@ fn backref_rel_to_abs(rel_no: i32, env: &ParseEnv) -> i32 {
     }
 }
 
-fn enc_sb_out(enc: OnigEncoding) -> OnigCodePoint {
-    if (enc.flag() & ENC_FLAG_UNICODE) != 0 {
-        if enc.min_enc_len() == 1 {
-            ASCII_LIMIT + 1
-        } else {
-            0
-        }
-    } else {
-        0x100
-    }
-}
-
 fn mbcode_start_pos(enc: OnigEncoding) -> OnigCodePoint {
     if enc.min_enc_len() > 1 { 0 } else { 0x80 }
 }
@@ -1318,8 +1306,10 @@ fn not_code_range_buf(enc: OnigEncoding, bbuf: &Option<BBuf>) -> Option<BBuf> {
     for i in 0..n {
         let from = bbuf_read_code_point(bbuf, SIZE_CODE_POINT * (1 + i * 2));
         let to = bbuf_read_code_point(bbuf, SIZE_CODE_POINT * (1 + i * 2 + 1));
-        if pre <= from.wrapping_sub(1) && from > 0 {
-            add_code_range_to_buf(&mut result, pre, from - 1);
+        // C: `if (pre <= from - 1)`, unsigned: a range from 0 wraps, and
+        // the negation takes every code from `pre` on.
+        if pre <= from.wrapping_sub(1) {
+            add_code_range_to_buf(&mut result, pre, from.wrapping_sub(1));
         }
         if to == u32::MAX {
             return result;
@@ -1406,27 +1396,24 @@ fn and_code_range1(
     for i in 0..n {
         let from2 = data[i * 2];
         let to2 = data[i * 2 + 1];
+        // C's unsigned arithmetic, wraps included.
         if from2 < from1 {
             if to2 < from1 {
                 continue;
             } else {
-                from1 = to2 + 1;
+                from1 = to2.wrapping_add(1);
             }
         } else if from2 <= to1 {
             if to2 < to1 {
-                if from1 <= from2.wrapping_sub(1) && from2 > 0 {
-                    let r = add_code_range_to_buf(pbuf, from1, from2 - 1);
+                if from1 <= from2.wrapping_sub(1) {
+                    let r = add_code_range_to_buf(pbuf, from1, from2.wrapping_sub(1));
                     if r != 0 {
                         return r;
                     }
                 }
-                from1 = to2 + 1;
+                from1 = to2.wrapping_add(1);
             } else {
-                if from2 > 0 {
-                    to1 = from2 - 1;
-                } else {
-                    return 0;
-                }
+                to1 = from2.wrapping_sub(1);
             }
         } else {
             from1 = from2;
@@ -1541,7 +1528,7 @@ fn and_cclass(dest: &mut CClassNode, cc: &CClassNode, enc: OnigEncoding) -> i32 
     }
     dest.bs = bsr1;
 
-    if enc.min_enc_len() > 1 || (enc.flag() & ENC_FLAG_UNICODE) != 0 {
+    if !crate::regenc::onigenc_is_singlebyte(enc) {
         let (pbuf, r) = if not1 && not2 {
             let result = or_code_range_buf(enc, &dest.mbuf, false, &cc.mbuf, false);
             (result, 0)
@@ -1580,7 +1567,7 @@ fn or_cclass(dest: &mut CClassNode, cc: &CClassNode, enc: OnigEncoding) -> i32 {
     }
     dest.bs = bsr1;
 
-    if enc.min_enc_len() > 1 || (enc.flag() & ENC_FLAG_UNICODE) != 0 {
+    if !crate::regenc::onigenc_is_singlebyte(enc) {
         let (pbuf, r) = if not1 && not2 {
             and_code_range_buf(&dest.mbuf, false, &cc.mbuf, false)
         } else {
@@ -1834,17 +1821,43 @@ fn add_ctype_to_cc(cc: &mut CClassNode, ctype: i32, not: bool, env: &ParseEnv) -
         return add_ctype_to_cc_by_range(cc, ctype, not, enc, sb_out);
     }
 
-    // Fallback: iterate over single-byte range
-    let max_code = if enc.min_enc_len() > 1 {
-        0x80
-    } else {
-        SINGLE_BYTE_SIZE as OnigCodePoint
-    };
-    for c in 0..max_code {
-        let is_code = enc.is_code_ctype(c, ctype as u32);
-        if (c as usize) < SINGLE_BYTE_SIZE && (is_code != not) {
-            bitset_set_bit(&mut cc.bs, c as usize);
+    // php-mbstring: an encoding without ctype ranges (none of the Unicode
+    // ones), as C's switch: the single-byte codes by their ctype, and every
+    // multibyte code where C adds them (`ADD_ALL_MULTI_BYTE_RANGE`): to
+    // `\w`, `[[:graph:]]` and `[[:print:]]`, and to the negation of the
+    // other types.
+    let is_single = crate::regenc::onigenc_is_singlebyte(enc);
+    let single = |c: OnigCodePoint| is_single || enc.code_to_mbclen(c) == 1;
+    let ctype_u = ctype as u32;
+    let add_all_multi_byte = |cc: &mut CClassNode| {
+        if !is_single {
+            add_code_range_to_buf(&mut cc.mbuf, mbcode_start_pos(enc), u32::MAX);
         }
+    };
+    match ctype_u {
+        ONIGENC_CTYPE_ALPHA | ONIGENC_CTYPE_BLANK | ONIGENC_CTYPE_CNTRL | ONIGENC_CTYPE_DIGIT
+        | ONIGENC_CTYPE_LOWER | ONIGENC_CTYPE_PUNCT | ONIGENC_CTYPE_SPACE | ONIGENC_CTYPE_UPPER
+        | ONIGENC_CTYPE_XDIGIT | ONIGENC_CTYPE_ASCII | ONIGENC_CTYPE_ALNUM => {
+            for c in 0..SINGLE_BYTE_SIZE as OnigCodePoint {
+                if single(c) && enc.is_code_ctype(c, ctype_u) != not {
+                    bitset_set_bit(&mut cc.bs, c as usize);
+                }
+            }
+            if not {
+                add_all_multi_byte(cc);
+            }
+        }
+        ONIGENC_CTYPE_GRAPH | ONIGENC_CTYPE_PRINT | ONIGENC_CTYPE_WORD => {
+            for c in 0..SINGLE_BYTE_SIZE as OnigCodePoint {
+                if single(c) && enc.is_code_ctype(c, ctype_u) != not {
+                    bitset_set_bit(&mut cc.bs, c as usize);
+                }
+            }
+            if !not {
+                add_all_multi_byte(cc);
+            }
+        }
+        _ => return ONIGERR_PARSER_BUG,
     }
 
     ONIG_NORMAL
@@ -1936,17 +1949,14 @@ fn cc_char_next(
                         return ONIGERR_EMPTY_RANGE_IN_CHAR_CLASS;
                     }
                 }
-                let sbout = enc_sb_out(env.enc);
-                if *from < sbout {
-                    let sb_end = if to < sbout { to } else { sbout - 1 };
+                // C: the bits up to 0xff, and the whole range as code ranges.
+                let sb_end = to.min(0xff);
+                if *from <= sb_end {
                     bitset_set_range(&mut cc.bs, *from as usize, sb_end as usize);
                 }
-                if to >= sbout {
-                    let mb_start = if *from > sbout { *from } else { sbout };
-                    r = add_code_range(&mut cc.mbuf, env, mb_start, to);
-                    if r < 0 {
-                        return r;
-                    }
+                r = add_code_range(&mut cc.mbuf, env, *from, to);
+                if r < 0 {
+                    return r;
                 }
             }
             *state = CS_COMPLETE;
@@ -2105,19 +2115,23 @@ fn prs_posix_bracket(
     };
 
     for pb in POSIX_BRACKETS {
-        let name = pb.name;
-        if *p + name.len() <= end && &pattern[*p..*p + name.len()] == name {
-            let mut tp = *p + name.len();
-            // Check for ":]"
-            if tp + 2 <= end && pattern[tp] == b':' && pattern[tp + 1] == b']' {
-                let r = add_ctype_to_cc(cc, pb.ctype as i32, not, env);
-                if r != 0 {
-                    return r;
-                }
-                *p = tp + 2;
-                return 0;
+        if onigenc_with_ascii_strncmp(enc, pattern, *p, end, pb.name) == 0 {
+            // C: p = onigenc_step(enc, p, end, pb->len)
+            let mut tp = *p;
+            for _ in 0..pb.name.len() {
+                tp += enclen(enc, &pattern[tp..end]);
             }
-            break;
+            if onigenc_with_ascii_strncmp(enc, pattern, tp, end, b":]") != 0 {
+                break;
+            }
+            let r = add_ctype_to_cc(cc, pb.ctype as i32, not, env);
+            if r != 0 {
+                return r;
+            }
+            pinc(&mut tp, pattern, enc);
+            pinc(&mut tp, pattern, enc);
+            *p = tp;
+            return 0;
         }
     }
 
@@ -2197,29 +2211,50 @@ fn prs_char_property(
     Ok(np)
 }
 
-/// Check if position looks like start of a POSIX bracket ([:...])
+/// C's onigenc_with_ascii_strncmp: compares the characters at `p` with
+/// the ASCII string `sascii`, decoding them in `enc` (UTF-16 and UTF-32
+/// characters are wider than one byte).
+fn onigenc_with_ascii_strncmp(
+    enc: OnigEncoding,
+    pattern: &[u8],
+    mut p: usize,
+    end: usize,
+    sascii: &[u8],
+) -> i32 {
+    for &a in sascii {
+        if p >= end {
+            return i32::from(a);
+        }
+        let c = enc.mbc_to_code(&pattern[p..end], end - p);
+        let x = i64::from(a) - i64::from(c);
+        if x != 0 {
+            return if x < 0 { -1 } else { 1 };
+        }
+        p += enclen(enc, &pattern[p..end]);
+    }
+    0
+}
+
+/// C's is_posix_bracket_start: after `[:`, letters (a leading `^`
+/// included in the count) up to `:]`. Any other character ends it.
 fn is_posix_bracket_start(p: usize, end: usize, pattern: &[u8], enc: OnigEncoding) -> bool {
-    let mut tp = p;
     let mut n = 0;
+    let mut tp = p;
     while tp < end {
-        let c = pattern[tp];
-        if c == b':' {
-            // Check for :]
-            if tp + 1 < end && pattern[tp + 1] == b']' {
-                // Empty name (n == 0) is not a valid POSIX bracket
-                return n > 0;
+        let x = enc.mbc_to_code(&pattern[tp..end], end - tp);
+        tp += enclen(enc, &pattern[tp..end]);
+        if x == ':' as u32 {
+            if tp < end {
+                let x2 = enc.mbc_to_code(&pattern[tp..end], end - tp);
+                if x2 == ']' as u32 {
+                    return n != 0;
+                }
             }
             return false;
+        } else if (x != '^' as u32 || n != 0) && !enc.is_code_ctype(x, ONIGENC_CTYPE_ALPHA) {
+            break;
         }
-        if c == b']' || c == b'[' || c == b'\\' {
-            return false;
-        }
-        if c == b'^' && n == 0 {
-            // Skip negation prefix
-        } else {
-            n += 1;
-        }
-        tp += enc.mbc_enc_len(&pattern[tp..end]);
+        n += 1;
     }
     false
 }
@@ -3594,7 +3629,7 @@ fn fetch_token(
                         } else {
                             *p = prev;
                         }
-                    } else if is_syntax_op(syn, ONIG_SYN_OP_ESC_X_HEX2) {
+                    } else if !p_end(*p, end) && is_syntax_op(syn, ONIG_SYN_OP_ESC_X_HEX2) {
                         let mut code = 0;
                         let r = scan_hexadecimal_number(p, end, 0, 2, pattern, enc, &mut code);
                         if r < 0 {
@@ -3609,7 +3644,7 @@ fn fetch_token(
                     }
                 }
                 'u' => {
-                    if is_syntax_op2(syn, ONIG_SYN_OP2_ESC_U_HEX4) {
+                    if !p_end(*p, end) && is_syntax_op2(syn, ONIG_SYN_OP2_ESC_U_HEX4) {
                         let mut code = 0;
                         let r = scan_hexadecimal_number(p, end, 4, 4, pattern, enc, &mut code);
                         if r < 0 {
@@ -4300,7 +4335,7 @@ fn fetch_token_cc(
                     } else {
                         *p = prev;
                     }
-                } else if is_syntax_op(syn, ONIG_SYN_OP_ESC_X_HEX2) {
+                } else if !p_end(*p, end) && is_syntax_op(syn, ONIG_SYN_OP_ESC_X_HEX2) {
                     let mut code = 0;
                     let r = scan_hexadecimal_number(p, end, 0, 2, pattern, enc, &mut code);
                     if r < 0 {
@@ -4358,7 +4393,7 @@ fn fetch_token_cc(
                 }
             }
             'u' => {
-                if is_syntax_op2(syn, ONIG_SYN_OP2_ESC_U_HEX4) {
+                if !p_end(*p, end) && is_syntax_op2(syn, ONIG_SYN_OP2_ESC_U_HEX4) {
                     let mut code = 0;
                     let r = scan_hexadecimal_number(p, end, 4, 4, pattern, enc, &mut code);
                     if r < 0 {
@@ -4635,10 +4670,19 @@ fn prs_cc(
                 let in_code = tok.code;
                 let mblen = env.enc.code_to_mbclen(in_code);
                 let in_type = if mblen < 0 {
-                    // Invalid code point; only allowed at end of range
-                    if state != CS_RANGE {
+                    // C's val_entry: an invalid code is allowed only at the
+                    // end of a range, where the syntax allows it, from 0x100
+                    // in a multibyte encoding; the error is the length's.
+                    if state != CS_RANGE
+                        || !is_syntax_bv(
+                            &env.syntax,
+                            ONIG_SYN_ALLOW_INVALID_CODE_END_OF_RANGE_IN_CC,
+                        )
+                        || in_code < 0x100
+                        || env.enc.max_enc_len() == 1
+                    {
                         env.parse_depth -= 1;
-                        return Err(ONIGERR_INVALID_CODE_POINT_VALUE);
+                        return Err(mblen);
                     }
                     CV_MB
                 } else if mblen == 1 {
@@ -4731,6 +4775,13 @@ fn prs_cc(
                 }
             }
             TokenType::CcRange => {
+                // C: a literal `-` goes through `val_entry`, which sizes it in
+                // the encoding (two bytes in UTF-16: a code range).
+                let dash_type = if env.enc.code_to_mbclen('-' as u32) == 1 {
+                    CV_SB
+                } else {
+                    CV_MB
+                };
                 if state == CS_VALUE {
                     r = fetch_token_cc(tok, p, end, pattern, env, CS_RANGE);
                     if r < 0 {
@@ -4749,7 +4800,7 @@ fn prs_cc(
                             cc,
                             '-' as u32,
                             false,
-                            CV_SB,
+                            dash_type,
                             CcCharNextCtx {
                                 from: &mut curr_code,
                                 from_raw: &mut curr_raw,
@@ -4777,7 +4828,7 @@ fn prs_cc(
                                 cc,
                                 '-' as u32,
                                 false,
-                                CV_SB,
+                                dash_type,
                                 CcCharNextCtx {
                                     from: &mut curr_code,
                                     from_raw: &mut curr_raw,
@@ -4809,7 +4860,7 @@ fn prs_cc(
                         cc,
                         in_code,
                         false,
-                        CV_SB,
+                        dash_type,
                         CcCharNextCtx {
                             from: &mut curr_code,
                             from_raw: &mut curr_raw,
@@ -4834,7 +4885,7 @@ fn prs_cc(
                         cc,
                         in_code,
                         false,
-                        CV_SB,
+                        dash_type,
                         CcCharNextCtx {
                             from: &mut curr_code,
                             from_raw: &mut curr_raw,
@@ -4866,7 +4917,7 @@ fn prs_cc(
                             cc,
                             '-' as u32,
                             false,
-                            CV_SB,
+                            dash_type,
                             CcCharNextCtx {
                                 from: &mut curr_code,
                                 from_raw: &mut curr_raw,
@@ -4890,7 +4941,7 @@ fn prs_cc(
                             cc,
                             '-' as u32,
                             false,
-                            CV_SB,
+                            dash_type,
                             CcCharNextCtx {
                                 from: &mut curr_code,
                                 from_raw: &mut curr_raw,
@@ -6336,6 +6387,10 @@ fn prs_conditional(
         false
     };
 
+    // php-mbstring: C parses the body with prs_alts(), which puts back the
+    // options of the group's start when it returns: an isolated option in
+    // the body ends with it.
+    let save_options = env.options;
     let r = fetch_token(tok, p, end, pattern, env);
     if r < 0 {
         return Err(r);
@@ -6353,7 +6408,7 @@ fn prs_conditional(
         // Ferroni has no node_new_group() wrapper for a `(?:...)` body, so it
         // splits while parsing, and checks the closing parenthesis the way
         // prs_alts() does.
-        let (then_target, then_r) = prs_branch(tok, term, p, end, pattern, env, false)?;
+        let (then_target, then_r) = prs_branch(tok, term, p, end, pattern, env, true)?;
         then_node = Some(then_target);
         if then_r == TokenType::Alt as i32 {
             let r2 = fetch_token(tok, p, end, pattern, env);
@@ -6373,6 +6428,7 @@ fn prs_conditional(
             else_node = None;
         }
     }
+    env.options = save_options;
 
     Ok((node_new_bag_if_else(condition, then_node, else_node), 0))
 }
@@ -6770,7 +6826,11 @@ fn prs_bag(
                 if r < 0 {
                     Err(r)
                 } else {
-                    let (node, _) = prs_alts(tok, term, p, end, pattern, env, true)?;
+                    // 6.9.9 parses a group's body with no group head; the
+                    // whole options (6.9.10) want one, and no PHP syntax has
+                    // them.
+                    let head = !crate::regcomp::php_onig();
+                    let (node, _) = prs_alts(tok, term, p, end, pattern, env, head)?;
                     Ok((node, 1))
                 }
             }
@@ -7390,12 +7450,13 @@ fn prs_options(
                 }
             }
             ')' => {
-                // Option-only group (?i) or (?Ii)
+                // Option-only group (?i) or (?Ii). php-mbstring: as in C, the
+                // options are left as they are; `prs_exp` sets them for what
+                // follows and puts back the ones before the group.
                 let mut np = node_new_option(option);
                 if !whole_options.is_empty() {
                     np.status_add(ND_ST_WHOLE_OPTIONS);
                 }
-                env.options = option;
                 return Ok((np, 2));
             }
             ':' => {
@@ -7465,13 +7526,19 @@ fn prs_exp(
                 if r < 0 {
                     return Err(r);
                 }
+                // PATCH (php-mbstring, PATCHES.md 11): 6.9.9's group head.
+                let group = if group_head && crate::regcomp::php_onig() {
+                    2
+                } else {
+                    1
+                };
                 let ctx = CheckQuantifierCtx {
                     tok,
                     p,
                     end,
                     pattern,
                     env,
-                    group: 1,
+                    group,
                     parse_depth,
                 };
                 return check_quantifier(node, ctx);
@@ -7740,11 +7807,18 @@ fn prs_exp(
             // 2. Build character class for other newlines: [\n-\r]
             let mut ncc = node_new_cclass();
             if let NodeInner::CClass(ref mut cc) = ncc.inner {
-                // \n (0x0A) through \r (0x0D) covers LF, VT, FF, CR
-                bitset_set_range(&mut cc.bs, 0x0A, 0x0D);
+                // \n (0x0A) through \r (0x0D) covers LF, VT, FF, CR: bits
+                // where they are one byte, ranges in UTF-16 and UTF-32.
+                if dlen == 1 {
+                    bitset_set_range(&mut cc.bs, 0x0A, 0x0D);
+                } else {
+                    add_code_range_to_buf(&mut cc.mbuf, 0x0A, 0x0D);
+                }
                 // Unicode: NEL (0x85), Line Separator (0x2028), Paragraph Separator (0x2029)
-                add_code_range_to_buf(&mut cc.mbuf, 0x85, 0x85);
-                add_code_range_to_buf(&mut cc.mbuf, 0x2028, 0x2029);
+                if (env.enc.flag() & ENC_FLAG_UNICODE) != 0 {
+                    add_code_range_to_buf(&mut cc.mbuf, 0x85, 0x85);
+                    add_code_range_to_buf(&mut cc.mbuf, 0x2028, 0x2029);
+                }
             }
 
             // 3. Wrap in BAG_IF_ELSE: try \r\n first, else single newline char
@@ -7871,13 +7945,16 @@ fn check_quantifier(
     if ctx.tok.token_type == TokenType::Repeat || ctx.tok.token_type == TokenType::Interval {
         // PATCH (php-mbstring, PATCHES.md 6): 6.9.9 rejects an invalid
         // target in every syntax.
-        if is_invalid_quantifier_target(&node)
+        // C: a group at a group head is checked as the one-element list
+        // `node_new_group` wraps it in (group 2), which is never invalid.
+        let invalid = ctx.group != 2 && is_invalid_quantifier_target(&node);
+        if invalid
             && (crate::regcomp::php_onig()
                 || (is_syntax_bv(&ctx.env.syntax, ONIG_SYN_CONTEXT_INDEP_REPEAT_OPS)
                     && is_syntax_bv(&ctx.env.syntax, ONIG_SYN_CONTEXT_INVALID_REPEAT_OPS)))
         {
             return Err(ONIGERR_TARGET_OF_REPEAT_OPERATOR_INVALID);
-        } else if is_invalid_quantifier_target(&node) {
+        } else if invalid {
             return Ok((node, r));
         }
 
@@ -8208,7 +8285,9 @@ fn prs_regexp(
     if r < 0 {
         return Err(r);
     }
-    let (top, _) = prs_alts(&mut tok, TokenType::Eot as i32, p, end, pattern, env, true)?;
+    // 6.9.9's top level has no group head (see the `(?:` case).
+    let head = !crate::regcomp::php_onig();
+    let (top, _) = prs_alts(&mut tok, TokenType::Eot as i32, p, end, pattern, env, head)?;
     Ok(top)
 }
 

@@ -184,3 +184,63 @@ each push that finds it full (`c_stack_grow`), after the pushes of its helpers
 capacity leaves (`c_stack_room`). The second pass of a two-pass search, which repeats an
 attempt that already held its entries, runs without the limit, as it already runs without the
 retry limits.
+
+## 11. What a differential fuzz against C found
+
+`src/regexec.rs`, `src/regcomp.rs` and `src/regparse.rs`. Random patterns, run through C PHP 8.5
+(libonig 6.9.9) and through ferroni in UTF-8, EUC-JP, SJIS, ISO-8859-1 and UTF-16LE, gave these
+differences, each fixed to C:
+
+- UTF-16 and UTF-32 are not ASCII-compatible: a byte below 0x80 is half of a character. The
+  VM's and the compiler's ASCII fast paths (word tests and boundaries, `CCLASS_MB`/`CCLASS_MIX`
+  steps, `WORD_ASCII`, `single_op_end`, `look_behind_ascii_end`, `detect_cclass_ascii_fast`) now
+  run only where `onigenc_is_ascii_compatible_encoding` holds, and decode the character elsewhere.
+- A conditional's then-part is parsed as a group head (`prs_branch(..., TRUE)`), and an
+  option-only group there (`(?(1)(?i)b|c)`) takes the rest of the branch, `|` included, as its
+  body: `prs_options` leaves `env->options` as they are and `prs_conditional` restores them.
+- `add_ctype_to_cc` for an encoding without ctype ranges (EUC-JP, SJIS and the other CJK
+  encodings) is C's switch: word, graph and print take every multibyte character, the other
+  types take them when negated.
+- `list_reduce_in_look_behind` returns 1 when every element of the list reduces, and
+  `tune_look_behind` returns that, so `onig_new` fails with code 1, "undefined error code"
+  (`(?<!a*b?)`).
+- `\x` and `\u` at the end of the pattern are the letters (`if (PEND) break;` in `fetch_token`
+  and `fetch_token_cc`).
+- `is_posix_bracket_start` and `prs_posix_bracket` read characters, not bytes
+  (`onigenc_with_ascii_strncmp`), count a leading `^`, and stop at any character that is not a
+  letter, so `[[:a1:]]` is a nested class and `[[:t:]` in UTF-16 an invalid POSIX bracket type.
+- `and_cclass` and `or_cclass` combine the multibyte ranges in every encoding that is not single
+  byte (`ONIGENC_IS_SINGLEBYTE`), not only in Unicode ones, so `[[^a]]` in EUC-JP matches a
+  multibyte character.
+- C's range arithmetic is unsigned, wraps included: `not_code_range_buf` of ranges from 0 gives
+  every code from `MBCODE_START_POS` on (`pre <= from - 1`), and `and_code_range1` wraps the
+  same way. A range from a byte to a multibyte character keeps its start in the code ranges
+  (`cc_char_next`), so `[[^\x00-\x{e9}]]` matches é in UTF-8, and `[[^\W]]` a space in UTF-16.
+- `\R` puts `\n`-`\r` in code ranges where a newline is wider than a byte, and U+0085 and
+  U+2028-2029 in Unicode encodings only (`node_new_general_newline`).
+- Shift_JIS and Big5 are ASCII-compatible, but their second bytes include 0x40-0x7E, so a byte
+  below 0x80 there may end a character. The previous character head before such a byte
+  (`prev_char_head`, `left_adjust_char_head`) is the encoding's to find (`ascii_byte_is_head`),
+  `slow_search` steps by characters as C's does, and ferroni's own jumps and runs
+  (`leading_run.rs`) leave those encodings alone and step by characters in the EUC ones.
+  `map_search`'s byte search stands only where the bytes it skipped line up: valid UTF-8 in
+  UTF-8, ASCII in the other ASCII-compatible encodings, never in UTF-16 and UTF-32.
+- An end anchor's start moves to the next character head (`onigenc_get_right_adjust_char_head`),
+  and `$`'s newline before the end is the character one step back (`ONIGENC_IS_MBC_NEWLINE`),
+  with C's `goto end_buf` only from a start up to it.
+- A literal `-` in a class (`[-c]`, `[c-]`, `[a-b-]`) is sized in the encoding as C's `val_entry`
+  sizes it: a code range in UTF-16 and UTF-32, where ferroni put it in the single-byte bits.
+- 6.9.9's group head: only an absent group's body and a conditional's branches start with one
+  (`prs_alts(..., TRUE)`), not the top level or `(?:`; there a group is wrapped in a one-element
+  list (`node_new_group`), which `is_invalid_quantifier_target` never refuses, so `(?~(?:\b)?)`
+  compiles while `(?:(?:\b)?)` does not. Ferroni's group head, which 6.9.10's whole options
+  need and no PHP syntax has, is C's under `php_onig()`.
+- A code the encoding cannot hold ends a range in a class only as C's `val_entry` allows it
+  (`ONIG_SYN_ALLOW_INVALID_CODE_END_OF_RANGE_IN_CC`, from 0x100, in a multibyte encoding), and
+  the error is the one `ONIGENC_CODE_TO_MBCLEN` returned.
+- The never-ending recursion check looks only at the groups C marks called: those a call outside
+  a zero repeat reaches (`tune_call2`), and the groups their bodies call (`tune_call2_call`), so
+  `((?:\g<1>){0})` compiles. Ferroni marks every called group for its compiler, which stays so.
+
+After these, none of the 156,000 result lines (12,000 patterns from 3 seeds, each under up to 5
+option sets over 9 subjects) differs from C.

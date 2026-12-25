@@ -1296,6 +1296,197 @@ mod tests {
         assert!(matches(b"^\xE1$", b"\xC1", OPTION_IGNORECASE, koi8));
     }
 
+    /// The fuzz-found paths where ferroni differed from C PHP 8.5 with libonig
+    /// 6.9.9 (ferroni/PATCHES.md 11; expected values from C).
+    #[test]
+    #[allow(clippy::too_many_lines)] // one table of C's results
+    fn other_encodings_conditionals_and_escapes_follow_c() {
+        let first = |p: &[u8], s: &[u8], enc: &str| {
+            let mbctype = name2mbctype(enc.as_bytes()).unwrap();
+            Regex::new(p, DEFAULT, mbctype, Syntax::Ruby).map(|r| {
+                r.search(s, 0, MatchLimits::default())
+                    .unwrap()
+                    .and_then(|c| c[0])
+            })
+        };
+        let error = |e: &str| Err(e.as_bytes().to_vec());
+        // UTF-16 and UTF-32 bytes below 0x80 are halves of characters.
+        assert_eq!(
+            first(b"[\0a\0-\0c\0]\0", b"b\0", "UTF-16LE"),
+            Ok(Some((0, 2)))
+        );
+        assert_eq!(
+            first(b"(\0?\0i\0)\0B\0", b"b\0", "UTF-16LE"),
+            Ok(Some((0, 2)))
+        );
+        // A group at 6.9.9's group head (after `(?~`, a conditional's
+        // then-part) is no invalid repeat target; elsewhere it is.
+        assert_eq!(first(b"(?~(?:\\b)?)", b"ab", "UTF-8"), Ok(Some((0, 0))));
+        assert_eq!(first(b"(?~|(?:\\b)?)", b"ab", "UTF-8"), Ok(Some((0, 0))));
+        for p in [
+            &b"(?:\\b)?"[..],
+            b"(?~a(?:\\b)?)",
+            b"(?:(?:\\b)?)",
+            b"((?:\\b)?)",
+        ] {
+            assert_eq!(
+                first(p, b"ab", "UTF-8"),
+                error("target of repeat operator is invalid")
+            );
+        }
+        for p in [&b"(?~(?:\\b)?"[..], b"(?()(?:()|(?=))*"] {
+            assert_eq!(
+                first(p, b"ab", "UTF-8"),
+                error("end pattern with unmatched parenthesis")
+            );
+        }
+        // Only a call outside a `{0}` makes a group called, as C's tune_call2.
+        assert_eq!(
+            first(b"(((()))()\\g<1>){0}", b"ab", "UTF-8"),
+            Ok(Some((0, 0)))
+        );
+        assert_eq!(first(b"((?:\\g<1>){0})", b"ab", "UTF-8"), Ok(Some((0, 0))));
+        for p in [
+            &b"(\\g<1>)"[..],
+            b"(?<n>\\g<n>){0}\\g<n>",
+            b"(\\g<2>){0}(\\g<1>)",
+        ] {
+            assert_eq!(first(p, b"ab", "UTF-8"), error("never ending recursion"));
+        }
+        // A conditional's option-only group takes the rest of the branch.
+        assert_eq!(first(b"(a)(?(1)(?i))b", b"aB", "UTF-8"), Ok(None));
+        assert_eq!(first(b"(a)(?(1)(?i))b", b"ab", "UTF-8"), Ok(Some((0, 2))));
+        assert_eq!(
+            first(b"(a)(?(1)(?x))b c", b"ab c", "UTF-8"),
+            Ok(Some((0, 4)))
+        );
+        assert_eq!(first(b"(a)(?(1)(?i)b|c)", b"aC", "UTF-8"), Ok(Some((0, 2))));
+        // Encodings without ctype ranges: print, graph and word take every
+        // multibyte character.
+        assert_eq!(
+            first(b"\\p{Print}", b"\xC6\xFC", "EUC-JP"),
+            Ok(Some((0, 2)))
+        );
+        // A look-behind whose every element reduces returns 1 from onig_new.
+        assert_eq!(
+            first(b"(?<![ab]{,2}c*?)", b"x", "UTF-8"),
+            error("undefined error code")
+        );
+        assert_eq!(
+            first(b"(?<!a*b?)", b"x", "UTF-8"),
+            error("undefined error code")
+        );
+        assert_eq!(first(b"(?<=a*)", b"x", "UTF-8"), Ok(Some((0, 0))));
+        // `\x` and `\u` at the end of the pattern are letters.
+        assert_eq!(first(b"\\x", b"x", "UTF-8"), Ok(Some((0, 1))));
+        assert_eq!(first(b"\\u", b"u", "UTF-8"), Ok(Some((0, 1))));
+        assert_eq!(first(b"\\x", b"x", "SJIS"), Ok(Some((0, 1))));
+        assert_eq!(first(b"[\\x]", b"x", "UTF-8"), Ok(None));
+        assert_eq!(
+            first(b"[\\u]", b"u", "UTF-8"),
+            error("invalid code point value")
+        );
+        assert_eq!(
+            first(b"[f-\\x", b"f", "ISO-8859-1"),
+            error("premature end of char-class")
+        );
+        // A code the encoding cannot hold ends no range in Ruby syntax.
+        for enc in ["ISO-8859-1", "EUC-JP"] {
+            assert_eq!(
+                first(b"[a-\\x{3042}]", b"a", enc),
+                error("invalid code point value")
+            );
+        }
+        // POSIX brackets are read as characters, and only letters name one.
+        assert_eq!(first(b"[[:a1:]]", b":", "UTF-8"), Ok(Some((0, 1))));
+        assert_eq!(first(b"[[:al-pha:]]", b"a", "EUC-JP"), Ok(Some((0, 1))));
+        assert_eq!(
+            first(b"[[:^:]]", b"a", "UTF-8"),
+            error("invalid POSIX bracket type")
+        );
+        assert_eq!(
+            first(b"[[:^:]", b"a", "EUC-JP"),
+            error("invalid POSIX bracket type")
+        );
+        let utf16 = |p: &str| {
+            p.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(
+            first(&utf16("[[:t:]"), b"t\0", "UTF-16LE"),
+            error("invalid POSIX bracket type")
+        );
+        assert_eq!(
+            first(&utf16("[[:\u{e9}:]]"), b"\xE9\0", "UTF-16LE"),
+            error("invalid POSIX bracket type")
+        );
+        assert_eq!(
+            first(&utf16("[[:upper:][:digit:]]"), b"5\0", "UTF-16LE"),
+            Ok(Some((0, 2)))
+        );
+        assert_eq!(
+            first(&utf16("[[:^alpha:]]"), b"1\0", "UTF-16LE"),
+            Ok(Some((0, 2)))
+        );
+        // Nested and intersected classes keep multibyte ranges in every
+        // multibyte encoding, not only in Unicode ones.
+        assert_eq!(first(b"[[^a]]", b"\xC6\xFC", "EUC-JP"), Ok(Some((0, 2))));
+        assert_eq!(first(b"[[^a]]", b"\x93\xFA", "SJIS"), Ok(Some((0, 2))));
+        assert_eq!(first(b"[^[^a]]", b"\xC6\xFC", "EUC-JP"), Ok(None));
+        assert_eq!(
+            first(b"[\xC6\xFC&&[^\\S]]", b"\xC6\xFC", "EUC-JP"),
+            Ok(None)
+        );
+        assert_eq!(first(b"[\\W&&[^a]]", b"\xC6\xFC", "EUC-JP"), Ok(None));
+        assert_eq!(
+            first(b"[^\x93\xFA&&[^a]]", b"\x96\x7B", "SJIS"),
+            Ok(Some((0, 2)))
+        );
+        // C's unsigned range arithmetic: negating ranges from 0 wraps to
+        // every code, and a range from a byte to a character keeps its start.
+        assert_eq!(
+            first(b"[[^\\x00-\\x{e9}]]", "\u{e9}".as_bytes(), "UTF-8"),
+            Ok(Some((0, 2)))
+        );
+        assert_eq!(
+            first(b"[^[^\\x00-\\x{e9}]]", "\u{e9}".as_bytes(), "UTF-8"),
+            Ok(None)
+        );
+        assert_eq!(
+            first(b"[[^\\x{01}-\\x{e9}]]", "\u{e9}".as_bytes(), "UTF-8"),
+            Ok(None)
+        );
+        assert_eq!(
+            first(&utf16("[[^\\W]]"), b" \0", "UTF-16LE"),
+            Ok(Some((0, 2)))
+        );
+        assert_eq!(
+            first(&utf16("[^\u{1e9e}[^\\W[:digit:]]]"), b" \0", "UTF-16LE"),
+            Ok(None)
+        );
+        // A literal `-` in a class is two bytes in UTF-16, a code range.
+        for p in ["[^-c]", "[^c-]"] {
+            assert_eq!(first(&utf16(p), b"-\0", "UTF-16LE"), Ok(None), "{p}");
+        }
+        assert_eq!(first(&utf16("[-c]"), b"-\0", "UTF-16LE"), Ok(Some((0, 2))));
+        assert_eq!(first(&utf16("[!--]"), b"-\0", "UTF-16LE"), Ok(Some((0, 2))));
+        assert_eq!(
+            first(&utf16("[c--]"), b"-\0", "UTF-16LE"),
+            error("empty range in char class")
+        );
+        // `\R` in UTF-16: the newlines are code ranges there.
+        assert_eq!(
+            first(&utf16("\\R"), b"a\0\n\0", "UTF-16LE"),
+            Ok(Some((2, 4)))
+        );
+        // Shift_JIS second bytes include ASCII: U+30A2 is 83 41, no "A".
+        for p in [&b"A"[..], b"AB", b"\\x41", b"(?<=A)B"] {
+            assert_eq!(first(p, b"\x83\x41\x42", "SJIS"), Ok(None));
+        }
+        assert_eq!(first(b"A", b"\x83\x41A", "SJIS"), Ok(Some((2, 3))));
+    }
+
     #[test]
     fn anchored_match() {
         let r = re("ab");
