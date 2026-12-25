@@ -3496,7 +3496,7 @@ mod tests {
         assert_eq!(buf.pos(), (3, 1, 5));
         assert_eq!(buf.read_char(), Some('c'));
         // peek_raw sees the true source byte (raw reads are unnormalized).
-        let mut buf = InputBuffer::from_memory(b"\r\n", None);
+        let buf = InputBuffer::from_memory(b"\r\n", None);
         assert_eq!(buf.peek_raw(), Some(b'\r'));
         assert_eq!(buf.peek_char(), Some('\n'));
     }

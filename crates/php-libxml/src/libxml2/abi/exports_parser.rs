@@ -108,7 +108,7 @@ use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::parser::helpers;
 use crate::libxml2::xml::parser::input::InputBuffer;
-use crate::libxml2::xml::{dtd, encoding, entities, errors, globals, io, string, tree};
+use crate::libxml2::xml::{encoding, entities, errors, globals, io, string, tree};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Local ABI types (upstream xmlIO.h / parser.h, not present in callbacks.rs)
@@ -3701,7 +3701,7 @@ unsafe extern "C" fn default_external_entity_loader(
                         return ptr::null_mut();
                     }
                     // SAFETY: mem is a fresh buffer.
-                    unsafe { keep_loader_encoder(mem, encoding) };
+                    keep_loader_encoder(mem, encoding);
                     parser_input_from_buf(mem)
                 }
             };

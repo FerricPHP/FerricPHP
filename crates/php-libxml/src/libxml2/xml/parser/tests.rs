@@ -1631,7 +1631,7 @@ fn test_push_completed_context_refuses_reparse() {
         assert_eq!(SAX1_STARTS.with(|c| c.get()), 1);
         assert_eq!(SAX1_ENDS.with(|c| c.get()), 1);
         assert_eq!(
-            unsafe { (*ctxt).instate },
+            (*ctxt).instate,
             crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF as c_int
         );
         // Second parse of the same document on the same context: no events.
@@ -1651,8 +1651,8 @@ fn test_push_completed_context_refuses_reparse() {
             1,
         );
         assert_eq!(rc2, 5, "extra content on a finished context");
-        assert_eq!(unsafe { (*ctxt).errNo }, 5);
-        assert_eq!(unsafe { (*ctxt).wellFormed }, 0);
+        assert_eq!((*ctxt).errNo, 5);
+        assert_eq!((*ctxt).wellFormed, 0);
         assert_eq!(SAX1_STARTS.with(|c| c.get()), 1, "no second open");
         assert_eq!(SAX1_ENDS.with(|c| c.get()), 1, "no second close");
         crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
@@ -2353,9 +2353,15 @@ fn test_push_noent_entity_substitution_all_shapes() {
                 let mut h = crate::libxml2::abi::structs::_xmlSAXHandler {
                     ..std::mem::zeroed()
                 };
-                h.initialized = 1;
-                h.startElement = Some(sax1_start);
-                h.endElement = Some(sax1_end);
+                if sax1h {
+                    h.initialized = 1;
+                    h.startElement = Some(sax1_start);
+                    h.endElement = Some(sax1_end);
+                } else {
+                    h.initialized = crate::libxml2::abi::types::XML_SAX2_MAGIC as u32;
+                    h.startElementNs = Some(sax2_start_ns);
+                    h.endElementNs = Some(sax2_end_ns);
+                }
                 h.characters = Some(sax1_chars_log);
                 if ge {
                     h.getEntity = Some(sax_ge_resolve);

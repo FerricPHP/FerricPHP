@@ -120,7 +120,7 @@ use crate::libxml2::abi::callbacks::{
     _xmlSAXLocator, xmlStructuredErrorFunc, xmlValidityErrorFunc, xmlValidityWarningFunc,
 };
 use crate::libxml2::abi::structs::{
-    _xmlDoc, _xmlElementContent, _xmlEntity, _xmlEnumeration, _xmlError, _xmlNode, _xmlParserCtxt,
+    _xmlDoc, _xmlElementContent, _xmlEntity, _xmlEnumeration, _xmlNode, _xmlParserCtxt,
     _xmlParserInput, _xmlParserInputBuffer, _xmlSAXHandler,
 };
 use crate::libxml2::abi::types::{

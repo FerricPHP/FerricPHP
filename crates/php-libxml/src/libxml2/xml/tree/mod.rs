@@ -513,21 +513,19 @@ pub unsafe fn copy_doc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
             let mut tail: *mut _xmlNode = ptr::null_mut();
             let mut cur = d.children;
             while !cur.is_null() {
-                let ct = unsafe { (*cur).type_ };
+                let ct = (*cur).type_;
                 let copy: *mut _xmlNode = if ct == XML_DTD_NODE as c_int {
-                    unsafe {
-                        if (*new_doc).intSubset.is_null() {
-                            let dc = crate::libxml2::xml::dtd::copy_dtd(
-                                cur as *const crate::libxml2::abi::structs::_xmlDtd,
-                            );
-                            if dc.is_null() {
-                                break;
-                            }
-                            (*new_doc).intSubset = dc;
-                            dc as *mut _xmlNode
-                        } else {
-                            (*new_doc).intSubset as *mut _xmlNode
+                    if (*new_doc).intSubset.is_null() {
+                        let dc = crate::libxml2::xml::dtd::copy_dtd(
+                            cur as *const crate::libxml2::abi::structs::_xmlDtd,
+                        );
+                        if dc.is_null() {
+                            break;
                         }
+                        (*new_doc).intSubset = dc;
+                        dc as *mut _xmlNode
+                    } else {
+                        (*new_doc).intSubset as *mut _xmlNode
                     }
                 } else {
                     copy_node(cur, recursive)
@@ -535,16 +533,14 @@ pub unsafe fn copy_doc(doc: *const _xmlDoc, recursive: c_int) -> *mut _xmlDoc {
                 if copy.is_null() {
                     break;
                 }
-                unsafe {
-                    if tail.is_null() {
-                        head = copy;
-                    } else {
-                        (*tail).next = copy;
-                        (*copy).prev = tail;
-                    }
-                    tail = copy;
+                if tail.is_null() {
+                    head = copy;
+                } else {
+                    (*tail).next = copy;
+                    (*copy).prev = tail;
                 }
-                cur = unsafe { (*cur).next };
+                tail = copy;
+                cur = (*cur).next;
             }
             (*new_doc).children = head;
             (*new_doc).last = tail;

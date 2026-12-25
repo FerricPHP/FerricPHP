@@ -104,11 +104,10 @@ use core::ptr;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
 
 use crate::libxml2::abi::callbacks::xmlStructuredErrorFunc;
-use crate::libxml2::abi::structs::{_xmlDoc, _xmlError, _xmlNode};
+use crate::libxml2::abi::structs::{_xmlDoc, _xmlNode};
 use crate::libxml2::abi::types::{xmlChar, xmlErrorLevel::*, XML_FROM_RELAXNGP, XML_FROM_RELAXNGV};
 use crate::libxml2::xml::relaxng::{
     rng_parse_schema_doc, RelaxNgGrammar, RelaxNgNameClass, RelaxNgPattern, RelaxNgPatternType,

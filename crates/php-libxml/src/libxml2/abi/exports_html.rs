@@ -2661,7 +2661,10 @@ unsafe fn html_sax_is_custom(c: *mut _xmlParserCtxt) -> bool {
     }
     match unsafe { (*sax).startElement } {
         None => unsafe { (*sax).startElementNs.is_some() },
-        Some(cb) => cb as usize != crate::libxml2::abi::exports_xml2::xmlSAX2StartElement as usize,
+        Some(cb) => {
+            cb as usize
+                != crate::libxml2::abi::exports_xml2::xmlSAX2StartElement as *const () as usize
+        }
     }
 }
 

@@ -338,15 +338,11 @@ mod tests {
                 xsltSetSecurityPrefs(prefs, XSLT_SECPREF_WRITE_FILE, Some(forbid)),
                 0
             );
-            assert_eq!(
-                xsltGetSecurityPrefs(prefs, XSLT_SECPREF_READ_FILE),
-                Some(forbid)
-            );
+            assert!(xsltGetSecurityPrefs(prefs, XSLT_SECPREF_READ_FILE)
+                .is_some_and(|f| std::ptr::fn_addr_eq(f, forbid)));
             // WRITE_FILE reads back from the createFile slot (upstream quirk).
-            assert_eq!(
-                xsltGetSecurityPrefs(prefs, XSLT_SECPREF_WRITE_FILE),
-                Some(forbid)
-            );
+            assert!(xsltGetSecurityPrefs(prefs, XSLT_SECPREF_WRITE_FILE)
+                .is_some_and(|f| std::ptr::fn_addr_eq(f, forbid)));
             xsltFreeSecurityPrefs(prefs);
         }
     }

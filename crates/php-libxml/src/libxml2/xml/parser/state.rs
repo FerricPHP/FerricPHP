@@ -1845,7 +1845,6 @@ impl XmlParser {
                     }
                     None => break,
                 }
-                continue;
             }
             // A declaration start the scan reaches at the very end of the
             // fragment (e.g. a truncated `...<` or `<!` with nothing after
@@ -2830,45 +2829,43 @@ impl XmlParser {
                 // loads). xmlNodeGetBase on an ENTITY_DECL node returns
                 // ent->URI verbatim (DTDNamedNodeMap: "mypicture.gif"
                 // resolves to "<dir>/mypicture.gif").
-                if !ent.is_null() && !sys_c.is_null() && unsafe { (*ent).URI.is_null() } {
-                    unsafe {
-                        let mut base: *const c_char = ptr::null();
-                        let c = &*(*self).ctxt;
-                        if let Some(entity_base) = &self.entity_base {
-                            // Inside an external DTD or parameter entity:
-                            // its own input's filename (NUL-terminated).
-                            if let Some(b) = entity_base {
-                                base = b.as_ptr() as *const c_char;
-                            }
-                        } else if !c.inputTab.is_null() {
-                            let mut i = c.inputNr - 1;
-                            while i >= 0 {
-                                let inp = *(c.inputTab.add(i as usize));
-                                if !inp.is_null() && !(*inp).filename.is_null() {
-                                    base = (*inp).filename;
-                                    break;
-                                }
-                                if i == 0 {
-                                    break;
-                                }
-                                i -= 1;
-                            }
+                if !ent.is_null() && !sys_c.is_null() && (*ent).URI.is_null() {
+                    let mut base: *const c_char = ptr::null();
+                    let c = &*(*self).ctxt;
+                    if let Some(entity_base) = &self.entity_base {
+                        // Inside an external DTD or parameter entity:
+                        // its own input's filename (NUL-terminated).
+                        if let Some(b) = entity_base {
+                            base = b.as_ptr() as *const c_char;
                         }
-                        if base.is_null() {
-                            base = c.directory;
-                        }
-                        if !base.is_null() {
-                            let mut uri: *mut xmlChar = ptr::null_mut();
-                            let res = crate::libxml2::abi::exports_uri::xmlBuildURISafe(
-                                sys_c as *const c_char,
-                                base,
-                                &mut uri,
-                            );
-                            if res == 0 && !uri.is_null() {
-                                (*ent).URI = uri;
-                            } else if !uri.is_null() {
-                                crate::libxml2::abi::allocator::xmlFreeImpl(uri as *mut c_void);
+                    } else if !c.inputTab.is_null() {
+                        let mut i = c.inputNr - 1;
+                        while i >= 0 {
+                            let inp = *(c.inputTab.add(i as usize));
+                            if !inp.is_null() && !(*inp).filename.is_null() {
+                                base = (*inp).filename;
+                                break;
                             }
+                            if i == 0 {
+                                break;
+                            }
+                            i -= 1;
+                        }
+                    }
+                    if base.is_null() {
+                        base = c.directory;
+                    }
+                    if !base.is_null() {
+                        let mut uri: *mut xmlChar = ptr::null_mut();
+                        let res = crate::libxml2::abi::exports_uri::xmlBuildURISafe(
+                            sys_c as *const c_char,
+                            base,
+                            &mut uri,
+                        );
+                        if res == 0 && !uri.is_null() {
+                            (*ent).URI = uri;
+                        } else if !uri.is_null() {
+                            crate::libxml2::abi::allocator::xmlFreeImpl(uri as *mut c_void);
                         }
                     }
                 }
@@ -5544,12 +5541,12 @@ impl XmlParser {
                 let want_load = (*ent).etype == XML_EXTERNAL_GENERAL_PARSED_ENTITY as c_int
                     && (self.options & XML_PARSE_NOENT) == 0
                     && (self.options & XML_PARSE_NO_XXE) == 0
-                    && unsafe {
+                    && {
                         let c = &*self.ctxt;
                         c.replaceEntities != 0 || c.validate != 0
                     };
                 if want_load {
-                    let loaded = unsafe {
+                    let loaded = {
                         let sys = (*ent).SystemID as *const c_char;
                         let ext = (*ent).ExternalID as *const c_char;
                         crate::libxml2::abi::exports_parser::xmlLoadExternalEntity(
@@ -5557,17 +5554,15 @@ impl XmlParser {
                         )
                     };
                     if !loaded.is_null() {
-                        unsafe {
-                            let base = (*loaded).base;
-                            let end = (*loaded).end;
-                            let len = end.offset_from(base).max(0) as usize;
-                            if !base.is_null() && len > 0 {
-                                owned_ext = Some(core::slice::from_raw_parts(base, len).to_vec());
-                            }
-                            // free_parser_input (xmlFreeInputStream) frees the
-                            // owned buffer; no separate buffer free here.
-                            crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded);
+                        let base = (*loaded).base;
+                        let end = (*loaded).end;
+                        let len = end.offset_from(base).max(0) as usize;
+                        if !base.is_null() && len > 0 {
+                            owned_ext = Some(core::slice::from_raw_parts(base, len).to_vec());
                         }
+                        // free_parser_input (xmlFreeInputStream) frees the
+                        // owned buffer; no separate buffer free here.
+                        crate::libxml2::abi::exports_xml2::xmlFreeInputStream(loaded);
                     }
                 }
                 if owned_ext.is_none() {
@@ -5741,11 +5736,9 @@ impl XmlParser {
                                     };
                                     if self.parse_entity_content(ent2, ref_win).is_err() {
                                         if !name_cstr.is_null() {
-                                            unsafe {
-                                                crate::libxml2::abi::allocator::xmlFreeImpl(
-                                                    name_cstr as *mut c_void,
-                                                );
-                                            }
+                                            crate::libxml2::abi::allocator::xmlFreeImpl(
+                                                name_cstr as *mut c_void,
+                                            );
                                         }
                                         return Err(());
                                     }
@@ -5761,11 +5754,9 @@ impl XmlParser {
                                         after as c_ulong,
                                     ) {
                                         if !name_cstr.is_null() {
-                                            unsafe {
-                                                crate::libxml2::abi::allocator::xmlFreeImpl(
-                                                    name_cstr as *mut c_void,
-                                                );
-                                            }
+                                            crate::libxml2::abi::allocator::xmlFreeImpl(
+                                                name_cstr as *mut c_void,
+                                            );
                                         }
                                         return Err(());
                                     }
@@ -5801,11 +5792,9 @@ impl XmlParser {
                                 // covers the unresolved-entity arm too (Phase 16
                                 // ASan fuzz fix).
                                 if !name_cstr.is_null() {
-                                    unsafe {
-                                        crate::libxml2::abi::allocator::xmlFreeImpl(
-                                            name_cstr as *mut c_void,
-                                        );
-                                    }
+                                    crate::libxml2::abi::allocator::xmlFreeImpl(
+                                        name_cstr as *mut c_void,
+                                    );
                                 }
                             }
                         }

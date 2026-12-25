@@ -2232,7 +2232,7 @@ unsafe fn emit_end_current(ctxt: &mut HtmlParserCtxt) {
             let sax = unsafe { (*host).sax };
             if !sax.is_null() {
                 if let Some(cb) = unsafe { (*sax).endElement } {
-                    unsafe { cb((*host).userData, unsafe { (*top).name }) };
+                    unsafe { cb((*host).userData, (*top).name) };
                 }
             }
         }

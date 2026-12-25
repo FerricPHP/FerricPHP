@@ -1511,7 +1511,7 @@ unsafe fn cm_match(
         // The node's own occurrence indicator applies to the base match.
         let base = |ptr: *mut _xmlElementContent,
                     memo: &mut std::collections::HashMap<(usize, usize), BTreeSet<usize>>|
-         -> BTreeSet<usize> { unsafe { cm_match_base(ptr, names, i, memo) } };
+         -> BTreeSet<usize> { cm_match_base(ptr, names, i, memo) };
 
         match m.ocur as u32 {
             o if o == XML_ELEMENT_CONTENT_OPT as u32 => {
@@ -1524,7 +1524,7 @@ unsafe fn cm_match(
                 // child, so the position set strictly grows and terminates.
                 let mut stack: Vec<usize> = vec![i];
                 while let Some(p) = stack.pop() {
-                    let next = unsafe { cm_match_base(model, names, p, memo) };
+                    let next = cm_match_base(model, names, p, memo);
                     for q in next {
                         if q > p && out.insert(q) {
                             stack.push(q);
@@ -1539,7 +1539,7 @@ unsafe fn cm_match(
                 }
                 let mut stack: Vec<usize> = first.iter().copied().collect();
                 while let Some(p) = stack.pop() {
-                    let next = unsafe { cm_match_base(model, names, p, memo) };
+                    let next = cm_match_base(model, names, p, memo);
                     for q in next {
                         if q > p && out.insert(q) {
                             stack.push(q);
@@ -1590,19 +1590,19 @@ unsafe fn cm_match_base(
             }
             t if t == XML_ELEMENT_CONTENT_SEQ as u32 => {
                 if m.c1.is_null() {
-                    out.extend(unsafe { cm_match(m.c2, names, i, memo) });
+                    out.extend(cm_match(m.c2, names, i, memo));
                 } else if m.c2.is_null() {
-                    out.extend(unsafe { cm_match(m.c1, names, i, memo) });
+                    out.extend(cm_match(m.c1, names, i, memo));
                 } else {
-                    let first = unsafe { cm_match(m.c1, names, i, memo) };
+                    let first = cm_match(m.c1, names, i, memo);
                     for p in first {
-                        out.extend(unsafe { cm_match(m.c2, names, p, memo) });
+                        out.extend(cm_match(m.c2, names, p, memo));
                     }
                 }
             }
             t if t == XML_ELEMENT_CONTENT_OR as u32 => {
-                out.extend(unsafe { cm_match(m.c1, names, i, memo) });
-                out.extend(unsafe { cm_match(m.c2, names, i, memo) });
+                out.extend(cm_match(m.c1, names, i, memo));
+                out.extend(cm_match(m.c2, names, i, memo));
             }
             _ => {}
         }

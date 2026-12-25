@@ -2162,7 +2162,7 @@ unsafe fn parser_input_get_window(
         // the upstream one.
         let at = |p: *const xmlChar| -> u8 {
             if !p.is_null() && !end.is_null() && p < end {
-                unsafe { *p }
+                *p
             } else {
                 0
             }

@@ -1591,7 +1591,6 @@ unsafe fn merge_strip_spaces(src: *mut _xsltStylesheet, dst: *mut _xsltStyleshee
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::libxml2::xml::tree::*;
     use core::ptr;
 
     /// Verify that `compile` with NULL arguments returns `-1`.

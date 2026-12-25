@@ -520,7 +520,7 @@ pub unsafe fn get_entity(doc: *mut _xmlDoc, name: *const xmlChar) -> *mut _xmlEn
 
         // UPSTREAM-PARITY (entities.c xmlGetDocEntity): an unregistered name
         // still resolves to the predefined entity (amp/lt/gt/quot/apos).
-        unsafe { crate::libxml2::abi::exports_misc::xmlGetPredefinedEntity(name) }
+        crate::libxml2::abi::exports_misc::xmlGetPredefinedEntity(name)
     }
 }
 

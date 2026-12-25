@@ -125,16 +125,9 @@ impl std::fmt::Display for ParseError {
 /// recursive expression parsing at 10 depth units per nested expression
 /// ("Parsing a single '(' pushes about 10 functions on the call stack before
 /// recursing!") and raises XPATH_RECURSION_LIMIT_EXCEEDED once the budget is
-/// exhausted. Normal builds use 5000 units (~499 nested '(' groups — the
-/// 2.15.3 oracle accepts 499 and rejects 500, verified with xmllint);
-/// oss-fuzz builds define FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION and drop to
-/// 500 units so the fuzzer cannot overflow the ASan stack. cargo-fuzz sets
-/// `--cfg fuzzing`, so the candidate applies the same reduced budget under
-/// the fuzz harness (Phase 16 ASan fuzz finding: a ~3000-'(' expression
-/// overflowed the stack in parse_unary_expr).
-#[cfg(fuzzing)]
-const XPATH_MAX_RECURSION_DEPTH: u32 = 500;
-#[cfg(not(fuzzing))]
+/// exhausted: 5000 units (~499 nested '(' groups), libxml2 2.9.14's value
+/// outside its FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION builds (500 there),
+/// a mode this crate is never built in.
 const XPATH_MAX_RECURSION_DEPTH: u32 = 5000;
 
 /// Recursive-descent parser for XPath 1.0 expressions.

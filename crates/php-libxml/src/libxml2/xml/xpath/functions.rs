@@ -243,7 +243,7 @@ fn fn_id(ctx: &mut XPathContext, args: &[XPathValue]) -> Result<XPathValue, Stri
         return Ok(XPathValue::NodeSet(ret));
     }
 
-    let mut add_ids = |text: &str, ret: &mut NodeSet| {
+    let add_ids = |text: &str, ret: &mut NodeSet| {
         for token in text.split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r')) {
             if token.is_empty() {
                 continue;
