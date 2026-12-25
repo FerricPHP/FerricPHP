@@ -185,7 +185,7 @@ fn tcp_transport(host: &[u8], port: i64) -> Vec<u8> {
 
 /// Opens a client connection the way `php_stream_xport_create()` does
 /// with `REPORT_ERRORS` and no error-string pointer: a failure warns
-/// "connect() failed: ...".
+/// "`connect()` failed: ...".
 fn connect_reporting(
     transport: &[u8],
     context: Option<&ContextRef>,

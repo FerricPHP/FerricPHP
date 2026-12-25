@@ -904,6 +904,7 @@ fn is_url_path(p: &[u8]) -> bool {
 
 /// `symlink($target, $link)`.
 pub fn symlink(target: &[u8], link: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
     let Some(source_p) = paths::expand_filepath(link) else {
         diag::warning("No such file or directory");
         return false;
@@ -920,7 +921,6 @@ pub fn symlink(target: &[u8], link: &[u8]) -> bool {
     if !paths::check_open_basedir(&dest_p) || !paths::check_open_basedir(&source_p) {
         return false;
     }
-    use std::os::unix::ffi::OsStrExt;
     match std::os::unix::fs::symlink(
         std::path::Path::new(std::ffi::OsStr::from_bytes(target)),
         os_path(&source_p),

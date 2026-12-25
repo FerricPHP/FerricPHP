@@ -163,7 +163,8 @@ fn read_write_protocol() {
     assert!(shared
         .borrow()
         .calls
-        .contains(&"stream_read(8192)".to_string()));
+        .iter()
+        .any(|c| c == "stream_read(8192)"));
     assert_eq!(s.stat().unwrap().size, 11);
     assert!(s.truncate_supported());
     // writes are chunked by the chunk size for user-space streams
@@ -184,7 +185,7 @@ fn read_write_protocol() {
     let meta = s.meta_data();
     assert_eq!(meta[3].1, Value::str("user-space"));
     assert_eq!(s.close(), 0);
-    assert!(shared.borrow().calls.last().unwrap() == "stream_close");
+    assert_eq!(shared.borrow().calls.last().unwrap(), "stream_close");
     wrapper::reset_volatile();
 }
 

@@ -25,12 +25,12 @@ pub fn ftp_mdtm_mktime(fields: [i32; 6]) -> Option<i64> {
     // SAFETY: `libc::tm` is plain old data; all-zero is a valid value.
     let mut gmt: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers reference live, properly aligned locals.
-    if unsafe { libc::gmtime_r(&stamp, &mut gmt) }.is_null() {
+    if unsafe { libc::gmtime_r(&raw const stamp, &raw mut gmt) }.is_null() {
         return None;
     }
     gmt.tm_isdst = -1;
     // SAFETY: `gmt` is a valid, initialised `tm` that mktime may normalise.
-    let local = unsafe { libc::mktime(&mut gmt) };
+    let local = unsafe { libc::mktime(&raw mut gmt) };
     // SAFETY: `libc::tm` is plain old data; all-zero is a valid value.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = fields[0].wrapping_sub(1900);
@@ -44,7 +44,7 @@ pub fn ftp_mdtm_mktime(fields: [i32; 6]) -> Option<i64> {
     tm.tm_sec = fields[5].wrapping_add(offset);
     tm.tm_isdst = gmt.tm_isdst;
     // SAFETY: `tm` is a valid, initialised `tm` that mktime may normalise.
-    Some(unsafe { libc::mktime(&mut tm) })
+    Some(unsafe { libc::mktime(&raw mut tm) })
 }
 
 /// Returns `strerror(errno)` (the text PHP prints after "Failed to open

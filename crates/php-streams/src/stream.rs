@@ -190,7 +190,7 @@ impl StreamState {
     }
 
     /// A socket write's failure (`php_sockop_write()` in
-    /// main/streams/xp_socket.c): "Send of %zu bytes failed with errno=%d
+    /// `main/streams/xp_socket.c)`: "Send of %zu bytes failed with errno=%d
     /// %s", unless the stream suppresses errors.
     pub fn send_failed(&self, count: usize, errno: i32) {
         if self.flags & flags::SUPPRESS_ERRORS == 0 {

@@ -468,7 +468,7 @@ pub struct UserStreamOps {
 
 thread_local! {
     /// Streams running a user-space method with `PHP_STREAM_FLAG_NO_FCLOSE`
-    /// set (read, write, flush, eof, seek, tell, cast, set_option).
+    /// set (read, write, flush, eof, seek, tell, cast, `set_option`).
     static GUARDED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 

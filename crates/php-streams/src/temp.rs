@@ -172,7 +172,7 @@ mod tests {
         state::update_settings(|s| s.sys_temp_dir = b"/var/tmp/".to_vec());
         assert_eq!(temp_dir(), b"/var/tmp");
         state::update_settings(|s| s.sys_temp_dir = b"/".to_vec());
-        assert!(!temp_dir().is_empty());
+        assert_ne!(temp_dir(), b"");
         state::update_settings(|s| s.sys_temp_dir.clear());
     }
 }

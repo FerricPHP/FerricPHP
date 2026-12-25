@@ -483,7 +483,7 @@ mod tests {
         )
         .is_none());
         assert_eq!(take_exception(), Some(PhpUrlException::NoResource));
-        assert!(msgs().is_empty());
+        assert_eq!(msgs(), Vec::<String>::new());
         let ctx = crate::context::StreamContext::new().shared();
         ctx.borrow_mut()
             .set("filter", "max_filter_count", Value::Int(1));
