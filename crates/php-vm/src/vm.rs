@@ -4670,6 +4670,13 @@ pub struct Vm {
     /// Current request epoch for `OpArray::cache_epoch` checks (mirrors
     /// `REQUEST_EPOCH` without a TLS read on every `ZEND_DO_UCALL`).
     pub(crate) cache_epoch: usize,
+    /// The events (a user frame entered, a jump back) until the next
+    /// sample of what runs (`crate::zend_execute`'s `hot_sample`), which
+    /// finds the functions worth machine-code templates. Set anew with
+    /// each request, so that a request counts alike every time.
+    pub(crate) hot_left: u32,
+    /// The samples of this request that found a function without templates.
+    pub(crate) hot_samples: u32,
     /// The last class `class_exists()` found by name
     /// ([`crate::zend_execute::ClassExistsMemo`]).
     pub(crate) class_exists_memo: crate::zend_execute::ClassExistsMemo,
