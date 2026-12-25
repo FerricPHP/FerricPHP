@@ -17,7 +17,11 @@
 //! What is looked up: GET and HEAD requests with no `Authorization`, no
 //! `Range`, no body and no session cookie (`PHPSESSID`, and any
 //! `--cache-skip-cookie`). Responses are keyed by scheme, host and request
-//! target, and by the request headers their `Vary` names. Request
+//! target, and by the request headers their `Vary` names. A request that
+//! sends any other cookie is answered, and its response stored, only when
+//! the response is meant for everyone: `public`, `s-maxage` or `Vary:
+//! Cookie` (a session cookie may have any name, and a page made for one
+//! client must not reach another). Request
 //! `Cache-Control` is ignored (a client must not be able to force PHP to
 //! run). A hit answers `If-None-Match` and `If-Modified-Since` with 304 the
 //! way a static file does ([`crate::range`]), and carries `Age` and
@@ -192,6 +196,9 @@ pub struct Policy {
     pub ttl: Duration,
     /// The request headers it varies on, lower-cased, sorted.
     pub vary: Vec<String>,
+    /// It may answer, and be stored for, a request that sends cookies:
+    /// `public`, `s-maxage`, or `Vary: Cookie`.
+    pub shared: bool,
 }
 
 /// The seconds since the epoch.
@@ -261,9 +268,11 @@ pub fn policy(
     }
     vary.sort();
     vary.dedup();
+    let shared = d.public || d.s_maxage.is_some() || vary.iter().any(|v| v == "cookie");
     Some(Policy {
         ttl: Duration::from_secs(secs),
         vary,
+        shared,
     })
 }
 
@@ -278,10 +287,20 @@ struct Entry {
     ttl: Duration,
     /// The request headers it varies on, with the values it was made for.
     vary: Vec<(HeaderName, Vec<u8>)>,
+    /// It may answer a request that sends cookies ([`Policy::shared`]).
+    shared: bool,
     etag: Option<String>,
     modified: Option<i64>,
     /// What it counts against the budget.
     bytes: usize,
+}
+
+/// Whether a request sends a cookie: it may be the session of an
+/// application whose cookie name the cache does not know.
+fn sends_cookies(req: &HeaderMap) -> bool {
+    req.get_all(header::COOKIE)
+        .iter()
+        .any(|v| !v.as_bytes().trim_ascii().is_empty())
 }
 
 /// The values of `name` in `h` as one, joined by ", ".
@@ -302,7 +321,8 @@ impl Entry {
     }
 
     fn matches(&self, req: &HeaderMap) -> bool {
-        self.vary.iter().all(|(name, v)| joined(req, name) == *v)
+        (self.shared || !sends_cookies(req))
+            && self.vary.iter().all(|(name, v)| joined(req, name) == *v)
     }
 }
 
@@ -698,9 +718,12 @@ impl ResponseCache {
 }
 
 impl Ticket<'_> {
-    /// Whether the response `status` + `headers` may be stored.
+    /// Whether the response `status` + `headers` may be stored: a response
+    /// to a request with cookies only when it is for everyone
+    /// ([`Policy::shared`]).
     pub fn policy(&self, status: u16, headers: &[(String, Vec<u8>)]) -> Option<Policy> {
         policy(&self.cache.cfg, status, headers, unix_now())
+            .filter(|p| p.shared || !sends_cookies(self.req))
     }
 
     /// The largest body worth collecting for the cache.
@@ -750,6 +773,7 @@ impl Ticket<'_> {
             stored: self.begun,
             ttl: policy.ttl,
             vary,
+            shared: policy.shared,
             etag,
             modified,
             bytes,
@@ -1106,6 +1130,71 @@ mod tests {
         assert!(matches!(
             cache.begin_at(&parts("GET", "/p", &[]), peer(), false, t0),
             Begin::Miss(_)
+        ));
+    }
+
+    #[test]
+    fn a_page_made_for_a_cookie_reaches_no_one_else() {
+        let cache = ResponseCache::new(&cfg());
+        let t0 = Instant::now();
+        let max_age = [h("Cache-Control", "max-age=60")];
+        let alice = parts("GET", "/account", &[("cookie", "app_session=alice")]);
+        let bob = parts("GET", "/account", &[("cookie", "app_session=bob")]);
+        let nobody = parts("GET", "/account", &[]);
+        // `max-age` alone, for a request with a cookie: not stored.
+        assert!(!fill(&cache, &alice, &max_age, "alice's page", t0));
+        assert!(matches!(
+            cache.begin_at(&bob, peer(), false, t0),
+            Begin::Miss(_)
+        ));
+        // Stored for a request without cookies, it answers only those.
+        assert!(fill(&cache, &nobody, &max_age, "anonymous page", t0));
+        assert!(matches!(
+            cache.begin_at(&bob, peer(), false, t0),
+            Begin::Miss(_)
+        ));
+        let Begin::Answer(r) = cache.begin_at(&nobody, peer(), false, t0) else {
+            panic!("expected a hit");
+        };
+        assert_eq!(body_of(r), Bytes::from("anonymous page"));
+        // An empty `Cookie` header is no cookie.
+        let empty = parts("GET", "/account", &[("cookie", " ")]);
+        assert!(matches!(
+            cache.begin_at(&empty, peer(), false, t0),
+            Begin::Answer(_)
+        ));
+    }
+
+    #[test]
+    fn a_page_for_everyone_answers_requests_with_cookies() {
+        let t0 = Instant::now();
+        let theme = parts("GET", "/news", &[("cookie", "theme=dark")]);
+        let other = parts("GET", "/news", &[("cookie", "app_session=bob")]);
+        for marked in ["public, max-age=60", "s-maxage=60"] {
+            let cache = ResponseCache::new(&cfg());
+            assert!(fill(
+                &cache,
+                &theme,
+                &[h("Cache-Control", marked)],
+                "news",
+                t0
+            ));
+            let Begin::Answer(r) = cache.begin_at(&other, peer(), false, t0) else {
+                panic!("expected a hit for {marked}");
+            };
+            assert_eq!(body_of(r), Bytes::from("news"));
+        }
+        // `Vary: Cookie` keys the page by the cookie itself.
+        let cache = ResponseCache::new(&cfg());
+        let by_cookie = [h("Cache-Control", "max-age=60"), h("Vary", "Cookie")];
+        assert!(fill(&cache, &theme, &by_cookie, "dark news", t0));
+        assert!(matches!(
+            cache.begin_at(&other, peer(), false, t0),
+            Begin::Miss(_)
+        ));
+        assert!(matches!(
+            cache.begin_at(&theme, peer(), false, t0),
+            Begin::Answer(_)
         ));
     }
 
