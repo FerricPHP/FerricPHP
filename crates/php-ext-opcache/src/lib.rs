@@ -2414,6 +2414,12 @@ fn persistent_compile(
                     };
                     s.touch(request_time);
                     if stored {
+                        // `ZendAccelerator.c:2037`: a script just compiled
+                        // is not checked again before `revalidate_freq`
+                        // seconds after this request's start.
+                        if dirs.validate_timestamps {
+                            s.set_revalidate(request_time + dirs.revalidate_freq);
+                        }
                         store_shm_payload(vm, shm, s, unit);
                     }
                     ZCG.with(|g| {
