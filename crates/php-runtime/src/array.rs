@@ -7458,7 +7458,13 @@ impl ZArray {
     #[must_use]
     pub fn new_mutable(size: usize, mixed: bool) -> ZArray {
         let table = if mixed {
-            HashTable::with_capacity_mixed(size)
+            // `zend_hash_real_init_mixed`: the block now, so that the
+            // first element goes in as every other does (found absent in
+            // a table with room) instead of through the insert's slow
+            // path and its first allocation.
+            let mut t = HashTable::with_capacity_mixed(size);
+            t.hash_grow();
+            t
         } else {
             HashTable::with_capacity(size)
         };

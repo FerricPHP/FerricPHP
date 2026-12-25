@@ -1,0 +1,72 @@
+array(4) {
+  ["a"]=>
+  int(42)
+  ["b"]=>
+  string(3) "yyy"
+  ["c"]=>
+  int(42)
+  ["d"]=>
+  string(3) "yyy"
+}
+array(2) {
+  ["k"]=>
+  int(1)
+  ["j"]=>
+  int(2)
+}
+int(5)
+d1
+array(6) {
+  ["k"]=>
+  object(D)#2 (1) {
+    ["n"]=>
+    int(2)
+  }
+  [5]=>
+  int(2)
+  ["05"]=>
+  int(3)
+  [""]=>
+  int(4)
+  ["-0"]=>
+  int(5)
+  [-7]=>
+  int(6)
+}
+d2
+after
+array(3) {
+  ["a"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  ["b"]=>
+  array(1) {
+    ["x"]=>
+    string(3) "str"
+  }
+  ["z"]=>
+  string(3) "yyy"
+}
+int(17)
+string(3) "str"
+string(3) "k17"
+
+Warning: Undefined variable $undefined in Standard input code on line 12
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in Standard input code on line 12
+
+Deprecated: Using null as an array offset is deprecated, use an empty string instead in Standard input code on line 12
+array(5) {
+  ["str"]=>
+  int(1)
+  ["lit"]=>
+  NULL
+  [42]=>
+  int(2)
+  [1]=>
+  int(4)
+  [""]=>
+  int(5)
+}

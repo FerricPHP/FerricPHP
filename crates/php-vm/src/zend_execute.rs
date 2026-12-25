@@ -1990,6 +1990,33 @@ unsafe fn zend_add_array_element_handler<const T1: u8, const T2: u8>(
             return next(opline);
         }
         let kp = operand::<T2>(ex, opline, (*opline).op2);
+        if T2 == IS_CONST {
+            // A literal string key (`['a' => $x, ...]`; already
+            // numeric-handled, `zend_handle_numeric_op`): one probe with
+            // the literal as it is, its count taken only when it goes in
+            // (`zend_hash_update`). A key that holds a reference already
+            // (`['k' => &$x, 'k' => 1]`) is replaced below.
+            if let php_runtime::Kind::Str(s) = (*kp).kind() {
+                let Some(t) = (*array).as_array_mut() else {
+                    unreachable!("ZEND_INIT_ARRAY made it an array");
+                };
+                match t.insert_sym_if_not_ref(s, false, value) {
+                    Ok(None) => return next(opline),
+                    Ok(Some(old)) => {
+                        zval_ptr_dtor(old);
+                        poll_destructors(vm)?;
+                        return next(opline);
+                    }
+                    Err(value) => {
+                        if let Some(old) = t.insert(php_runtime::ArrayKey::Str(s.clone()), value) {
+                            zval_ptr_dtor(old);
+                            poll_destructors(vm)?;
+                        }
+                        return next(opline);
+                    }
+                }
+            }
+        }
         let key = if T2 == IS_CV && (*kp).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
             php_runtime::ArrayKey::Str(ZStr::empty())

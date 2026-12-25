@@ -14,7 +14,9 @@
 //! every position, coercions, too few arguments, references), builtin
 //! methods called on an object (`b.php`: defaults omitted, coerced and
 //! refused arguments, exceptions, failing constructors, destructors run
-//! by a call), with the templates on and with
+//! by a call), array literals with literal string keys (`a.php`: a key
+//! twice, a key holding a reference, numeric strings, destructors of
+//! replaced elements), with the templates on and with
 //! `BUZZS_JIT_TEMPLATES=0`.
 //! Expected: `/usr/bin/php8.5 -n -d display_errors=1 -d log_errors=0
 //! -d html_errors=0 -d zend.exception_ignore_args=0 -d extension=posix
@@ -28,7 +30,7 @@ use std::process::Command;
 fn templates_answer_as_the_handlers_do() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jit_templates");
     for name in [
-        "b", "f", "i", "j", "k", "l", "q", "r", "s", "t", "u", "v", "w", "x", "y",
+        "a", "b", "f", "i", "j", "k", "l", "q", "r", "s", "t", "u", "v", "w", "x", "y",
     ] {
         let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("fixture");
         for templates in ["1", "0"] {
