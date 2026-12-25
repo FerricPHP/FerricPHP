@@ -285,7 +285,7 @@ unsafe fn put(items: *mut CaseFoldCodeItem, n: usize, byte_len: c_int, codes: &[
     unsafe {
         let it = items.add(n);
         (*it).byte_len = byte_len;
-        (*it).code_len = if codes.len() == 1 { 1 } else { 2 };
+        (*it).code_len = c_int::try_from(codes.len()).unwrap_or(1);
         for (i, &c) in codes.iter().enumerate() {
             (*it).code[i] = c;
         }

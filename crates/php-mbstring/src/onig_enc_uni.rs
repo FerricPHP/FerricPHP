@@ -3,7 +3,8 @@
 // of src/regenc.c, and the ctype functions of src/unicode.c
 // (onigenc_unicode_is_code_ctype, onigenc_unicode_ctype_code_range,
 // onigenc_utf16_32_get_ctype_code_range, onigenc_unicode_property_name_to_ctype)
-// over the data of src/unicode_property_data.c.
+// over the data of src/unicode_property_data.c; unicode.c's case folding is
+// in onig_unicode_fold.rs.
 //   Copyright (c) 2002-2020  K.Kosako (utf16_le.c: 2002-2023)
 //   Copyright (c) 2016-2023  K.Kosako (unicode_property_data.c)
 //   All rights reserved.
@@ -18,23 +19,20 @@
 //! folds) is here, and so are `unicode.c`'s ctypes, ctype ranges and
 //! property names, over its data (`onig_unicode_data.rs`, dumped by
 //! `gen/gen_onig_unicode.c`, and `onig_unicode_names.rs`, extracted from the
-//! source by `gen/gen_onig_unicode_names.py`).  Case folding beyond ASCII
-//! and the case-fold enumerations stay the library's: they call
-//! `unicode.c`'s exported `onigenc_unicode_*`, as the C files do, given
-//! these encodings in place of the C ones.  User-defined properties
+//! source by `gen/gen_onig_unicode_names.py`), and its case folding beyond
+//! ASCII and case-fold enumerations, in [`fold`].  User-defined properties
 //! (`onig_unicode_define_user_property`) are left out: PHP defines none, so
 //! the C table they would be looked up in is always empty.  UTF-16's
 //! `init`, which registers the built-in callouts under UTF-16 names, is
 //! left out for the reason US-ASCII's is (see [`super`]).
 //!
-//! `unsafe`: as in [`super`]; the `onigenc_unicode_*` calls pass on what
-//! the engine gave.
+//! `unsafe`: as in [`super`].
 
-use std::ffi::{c_int, c_uint, c_void};
+use std::ffi::{c_int, c_uint};
 
 use super::mb::tables::{ENC_LEN_UTF16, ENC_LEN_UTF8};
 use super::{
-    is_allowed_reverse_match, tables::TABLES, ApplyAllCaseFoldFunc, CaseFoldCodeItem, EncodingType,
+    is_allowed_reverse_match, tables::TABLES, CaseFoldCodeItem, EncodingType,
     INVALID_CHAR_PROPERTY_NAME, INVALID_CODE_POINT_VALUE,
 };
 
@@ -47,32 +45,13 @@ mod data;
 #[path = "onig_unicode_names.rs"]
 mod names;
 
+#[path = "onig_unicode_fold.rs"]
+mod fold;
+
+// The C ctype functions, the tests' oracle.
 // SAFETY: the declarations match `regenc.h` of Oniguruma 6.9.x
 // (`OnigEncoding` is `OnigEncodingType*`, mirrored by `EncodingType`), and
 // `libonig.so.5` exports these symbols; `build.rs` links it.
-unsafe extern "C" {
-    fn onigenc_unicode_mbc_case_fold(
-        enc: *const EncodingType,
-        flag: c_uint,
-        pp: *mut *const u8,
-        end: *const u8,
-        fold: *mut u8,
-    ) -> c_int;
-    fn onigenc_unicode_apply_all_case_fold(
-        flag: c_uint,
-        f: ApplyAllCaseFoldFunc,
-        arg: *mut c_void,
-    ) -> c_int;
-    fn onigenc_unicode_get_case_fold_codes_by_str(
-        enc: *const EncodingType,
-        flag: c_uint,
-        p: *const u8,
-        end: *const u8,
-        items: *mut CaseFoldCodeItem,
-    ) -> c_int;
-}
-
-// The C ctype functions, the tests' oracle.
 #[cfg(test)]
 unsafe extern "C" {
     fn onigenc_unicode_property_name_to_ctype(
@@ -200,7 +179,7 @@ pub(in crate::onig) static UTF8: EncodingType = EncodingType {
     code_to_mbclen: utf8_code_to_mbclen,
     code_to_mbc: utf8_code_to_mbc,
     mbc_case_fold: utf8_mbc_case_fold,
-    apply_all_case_fold: onigenc_unicode_apply_all_case_fold,
+    apply_all_case_fold: fold::apply_all_case_fold,
     get_case_fold_codes_by_str: get_case_fold_codes_by_str::<{ usize::MAX }>,
     property_name_to_ctype: unicode_property_name_to_ctype,
     is_code_ctype: unicode_is_code_ctype,
@@ -227,7 +206,7 @@ const fn utf16_32_common<const E: usize>() -> EncodingType {
         code_to_mbclen: utf16_code_to_mbclen,
         code_to_mbc: utf16_code_to_mbc::<E>,
         mbc_case_fold: utf16_32_mbc_case_fold::<E>,
-        apply_all_case_fold: onigenc_unicode_apply_all_case_fold,
+        apply_all_case_fold: fold::apply_all_case_fold,
         get_case_fold_codes_by_str: get_case_fold_codes_by_str::<E>,
         property_name_to_ctype: unicode_property_name_to_ctype,
         is_code_ctype: unicode_is_code_ctype,
@@ -378,7 +357,7 @@ unsafe extern "C" fn utf8_code_to_mbc(code: u32, buf: *mut u8) -> c_int {
     c_int::try_from(bytes.len()).unwrap_or(TOO_BIG_WIDE_CHAR_VALUE)
 }
 
-/// `utf8.c`'s `mbc_case_fold`: ASCII here, the rest by `unicode.c`
+/// `utf8.c`'s `mbc_case_fold`: ASCII here, the rest by `unicode.c`'s
 /// (`USE_UNICODE_CASE_FOLD_TURKISH_AZERI` is not defined).
 unsafe extern "C" fn utf8_mbc_case_fold(
     flag: c_uint,
@@ -395,7 +374,7 @@ unsafe extern "C" fn utf8_mbc_case_fold(
             *pp = p.add(1);
             return 1;
         }
-        onigenc_unicode_mbc_case_fold(&raw const UTF8, flag, pp, end, fold)
+        fold::mbc_case_fold(&UTF8, flag, pp, end, fold)
     }
 }
 
@@ -413,7 +392,7 @@ unsafe extern "C" fn get_case_fold_codes_by_str<const E: usize>(
         utf16_32::<E>()
     };
     // SAFETY: the engine's arguments, passed on.
-    unsafe { onigenc_unicode_get_case_fold_codes_by_str(enc, flag, p, end, items) }
+    unsafe { fold::get_case_fold_codes_by_str(enc, flag, p, end, items) }
 }
 
 /// `utf8.c`'s `get_ctype_code_range`.
@@ -601,7 +580,7 @@ unsafe extern "C" fn utf16_code_to_mbc<const E: usize>(code: u32, buf: *mut u8) 
 
 /// `utf16be_mbc_case_fold` / `utf16le_…` / `utf32be_…` / `utf32le_…`:
 /// a code unit holding an ASCII character folds here, the rest by
-/// `unicode.c`.
+/// `unicode.c`'s.
 unsafe extern "C" fn utf16_32_mbc_case_fold<const E: usize>(
     flag: c_uint,
     pp: *mut *const u8,
@@ -627,7 +606,7 @@ unsafe extern "C" fn utf16_32_mbc_case_fold<const E: usize>(
             *pp = p.add(width);
             return c_int::try_from(width).unwrap_or(2);
         }
-        onigenc_unicode_mbc_case_fold(utf16_32::<E>(), flag, pp, end, fold)
+        fold::mbc_case_fold(utf16_32::<E>(), flag, pp, end, fold)
     }
 }
 
@@ -743,6 +722,62 @@ mod tests {
             (4, &UTF32_BE, c(4)),
             (5, &UTF32_LE, c(5)),
         ]
+    }
+
+    /// Every code with a fold or folded to, alone and before "s"; and every
+    /// multi-code fold in each spelling, the codes that fold to it, and
+    /// each before "x", through the case-fold callbacks.
+    #[test]
+    fn unicode_case_folds_are_oniguruma_s() {
+        let mut strings: Vec<Vec<u32>> = Vec::new();
+        for code in fold::test_codes() {
+            strings.push(vec![code]);
+            strings.push(vec![code, u32::from(b's')]);
+        }
+        for (folded, unfolds) in fold::multi_code_folds() {
+            for u in unfolds {
+                strings.push(vec![u]);
+                strings.push(vec![u, u32::from(b'x')]);
+            }
+            let spelled: Vec<Vec<u32>> = folded.iter().map(|&c| fold::spell(c)).collect();
+            let mut combos: Vec<Vec<u32>> = vec![Vec::new()];
+            for options in &spelled {
+                combos = combos
+                    .iter()
+                    .flat_map(|s| {
+                        options.iter().map(move |&c| {
+                            let mut t = s.clone();
+                            t.push(c);
+                            t
+                        })
+                    })
+                    .collect();
+            }
+            for combo in combos {
+                let mut longer = combo.clone();
+                longer.push(u32::from(b'x'));
+                strings.push(combo);
+                strings.push(longer);
+            }
+        }
+        for (m, r, c) in pairs() {
+            for s in &strings {
+                let bytes: Vec<u8> = s.iter().flat_map(|&code| encode(r, code)).collect();
+                let first = encode(r, s[0]);
+                for flag in FLAGS {
+                    assert_eq!(
+                        codes_by_str(r, flag, &bytes),
+                        codes_by_str(c, flag, &bytes),
+                        "{m} {flag:x} {s:x?}"
+                    );
+                    assert_eq!(
+                        fold(r, flag, &first),
+                        fold(c, flag, &first),
+                        "{m} {flag:x} {s:x?}"
+                    );
+                }
+            }
+        }
     }
 
     /// A count-then-pairs range list.
