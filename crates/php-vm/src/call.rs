@@ -1623,8 +1623,17 @@ impl Vm {
             self.checked_callable = Some((v.clone(), call));
             return true;
         }
-        (matches!(v.kind(), Kind::Str(s) if self.functions.contains_key(s.as_bytes()))
-            || crate::zend_execute::resolve_fast_callable(self, v).is_some())
+        // The exact name of a declared function: what `zend_is_callable`
+        // makes of it, kept for the handler too (it looked the name up
+        // twice more otherwise).
+        if let Kind::Str(s) = v.kind() {
+            if let Some(f) = self.functions.get(s.as_bytes()) {
+                let call = PendingCall::new(f.clone());
+                self.checked_callable = Some((v.clone(), call));
+                return true;
+            }
+        }
+        crate::zend_execute::resolve_fast_callable(self, v).is_some()
     }
 
     /// Whether `v` is a callback `Z_PARAM_FUNC` accepts as it is, with no
@@ -2018,8 +2027,20 @@ impl Vm {
         b: &Rc<Builtin>,
         args: &mut [Value],
     ) -> Option<VmResult<Value>> {
-        if self.observer.enabled
-            || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
+        if !Self::bare_builtin_template(template, b) {
+            std::hint::cold_path();
+            return None;
+        }
+        self.call_bare_builtin_checked(b, args)
+    }
+
+    /// Whether `template` is a bare handle of builtin `b`: nothing but the
+    /// function, which is neither deprecated nor `#[\NoDiscard]`. What
+    /// [`Vm::call_prepared_builtin`] asks of a template before each call,
+    /// and [`Vm::bare_builtin_of`] once for all of them.
+    #[inline]
+    fn bare_builtin_template(template: &PendingCall, b: &Builtin) -> bool {
+        !(b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
             || template.has_named
             || template.dynamic
             || template.is_ctor
@@ -2030,13 +2051,47 @@ impl Vm {
             || template.closure.is_some()
             || template.pfa().is_some()
             || !template.named().is_empty()
-            || !template.args.is_empty()
-        {
-            std::hint::cold_path();
-            return None;
+            || !template.args.is_empty())
+    }
+
+    /// The builtin of a prepared call that is a bare handle of it (the name
+    /// of a function, `array_map('trim', $a)`), for
+    /// [`Vm::call_bare_builtin`]. `None` for every other template.
+    #[must_use]
+    pub fn bare_builtin_of(&self, template: &PendingCall) -> Option<Rc<Builtin>> {
+        match &template.func {
+            Func::Builtin(b) if Self::bare_builtin_template(template, b) => Some(Rc::clone(b)),
+            _ => None,
         }
+    }
+
+    /// [`Vm::call_prepared`] of the template [`Vm::bare_builtin_of`] gave
+    /// `b` for, without the checks of the template the answer already
+    /// covers.
+    pub fn call_bare_builtin(
+        &mut self,
+        template: &PendingCall,
+        b: &Rc<Builtin>,
+        args: &mut [Value],
+    ) -> VmResult<Value> {
+        match self.call_bare_builtin_checked(b, args) {
+            Some(r) => r,
+            None => match self.call_prepared_builtin_direct(b, template, args) {
+                Some(r) => r,
+                None => self.call_prepared_general(template, args),
+            },
+        }
+    }
+
+    /// [`Vm::call_prepared_builtin`] past its checks of the template.
+    #[inline]
+    fn call_bare_builtin_checked(
+        &mut self,
+        b: &Rc<Builtin>,
+        args: &mut [Value],
+    ) -> Option<VmResult<Value>> {
         let n = args.len();
-        if args.iter().any(Value::is_reference) {
+        if self.observer.enabled || args.iter().any(Value::is_reference) {
             std::hint::cold_path();
             return None;
         }
@@ -4630,6 +4685,15 @@ impl Vm {
                 return r;
             }
         }
+        self.call_prepared_general(template, args)
+    }
+
+    /// [`Vm::call_prepared`] past the prepared paths of a builtin.
+    fn call_prepared_general(
+        &mut self,
+        template: &PendingCall,
+        args: &mut [Value],
+    ) -> VmResult<Value> {
         // Direct Zend-VM execution for plain user functions / closures
         // without constructing a second `PendingCall` or `Vec<Value>`.
         let plain_template = template.args.is_empty()

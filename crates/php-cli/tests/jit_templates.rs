@@ -41,7 +41,7 @@ fn templates_answer_as_the_handlers_do() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jit_templates");
     for name in [
         "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
-        "s", "t", "u", "v", "w", "x", "y", "z",
+        "s", "t", "u", "v", "w", "x", "y", "z", "aa",
     ] {
         let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("fixture");
         for templates in ["1", "0"] {
