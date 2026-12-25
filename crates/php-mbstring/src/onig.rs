@@ -1042,6 +1042,45 @@ mod tests {
         );
     }
 
+    /// A search whose optimizer is a start-character map (ferroni makes its
+    /// attempts in the VM, PATCHES.md 8) under the limits PHP always sets:
+    /// both limits trip where they trip in C (values from C PHP 8.5 with
+    /// libonig 6.9.9).
+    #[test]
+    fn map_searches_count_as_c() {
+        let limits = |stack, retry| MatchLimits {
+            stack: Some(stack),
+            retry: Some(retry),
+        };
+        let found = |p: &str, s: &[u8], limits| re(p).search(s, 0, limits).map(|m| m.map(|c| c[0]));
+        // 602 characters of the class after two that are not: the attempt
+        // at the run pushes once per character; a group without a
+        // backreference pushes nothing, a repeated one once more each.
+        let kana = ["x ", &"あい".repeat(300), "ああ"].concat();
+        let all = Ok(Some(Some((2, kana.len()))));
+        for (p, last_over) in [
+            ("[ぁ-ん]+", 602),
+            ("([ぁ-ん]+)", 602),
+            ("([ぁ-ん])+$", 1205),
+        ] {
+            let over = found(p, kana.as_bytes(), limits(last_over, 1_000_000));
+            assert_eq!(over, Err(OnigError::MATCH_STACK_LIMIT_OVER), "{p}");
+            let ok = found(p, kana.as_bytes(), limits(last_over + 1, 1_000_000));
+            assert_eq!(ok, all, "{p}");
+        }
+        // The retry limit of each attempt, with and without groups.
+        for (p, s, last_over, at) in [
+            (r"[a-z]+\d", "abc abc1", 1, (4, 8)),
+            ("([a-z]+)@x", "ab cd@x", 1, (3, 7)),
+            ("(?:[a-z]+)x", "ab cd ex", 0, (6, 8)),
+        ] {
+            let over = found(p, s.as_bytes(), limits(100_000, last_over));
+            assert_eq!(over, Err(OnigError::RETRY_LIMIT_IN_MATCH_OVER), "{p}");
+            let ok = found(p, s.as_bytes(), limits(100_000, last_over + 1));
+            assert_eq!(ok, Ok(Some(Some(at))), "{p}");
+        }
+    }
+
     /// `onig_foreach_name`'s order is 6.9.9's `st.c` table order, rehash
     /// included (expected values from C PHP 8.5 with libonig 6.9.9).
     #[test]

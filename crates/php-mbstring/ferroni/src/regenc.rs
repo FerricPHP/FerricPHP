@@ -220,11 +220,31 @@ pub(crate) fn onigenc_is_ascii_compatible_encoding(enc: OnigEncoding) -> bool {
     is_canonical_utf8(enc) || is_canonical_ascii(enc) || onigenc_is_ascii_compatible_slow(enc)
 }
 
+// php-mbstring: the last encoding other than the canonical two that was
+// asked about, with its answer. The search loops ask once per character,
+// and php-mbstring's encodings answer through a virtual call.
+thread_local! {
+    static LAST_ASCII_COMPATIBLE: std::cell::Cell<(Option<OnigEncoding>, bool)> =
+        const { std::cell::Cell::new((None, false)) };
+}
+
+#[inline]
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn onigenc_is_ascii_compatible_slow(enc: OnigEncoding) -> bool {
+    match LAST_ASCII_COMPATIBLE.get() {
+        // The same object: the data address and the vtable both match.
+        (Some(last), compatible) if std::ptr::eq(last, enc) => compatible,
+        _ => ascii_compatible_uncached(enc),
+    }
+}
+
 #[cold]
 #[inline(never)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn onigenc_is_ascii_compatible_slow(enc: OnigEncoding) -> bool {
-    (enc.flag() & ENC_FLAG_ASCII_COMPATIBLE) != 0
+fn ascii_compatible_uncached(enc: OnigEncoding) -> bool {
+    let compatible = (enc.flag() & ENC_FLAG_ASCII_COMPATIBLE) != 0;
+    LAST_ASCII_COMPATIBLE.set((Some(enc), compatible));
+    compatible
 }
 
 #[inline]

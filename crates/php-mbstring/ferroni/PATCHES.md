@@ -110,3 +110,26 @@ can see the difference in property names (`\p{Garay}` is an error in C PHP), in 
 classes and properties hold, in case folding and in `\X` and word breaks. The four tables are
 rewritten from php-mbstring's own 6.9.9 tables (checked against libonig by its `onig-oracle`
 tests) and from 6.9.9's `unicode_egcb_data.c` and `unicode_wb_data.c`.
+
+## 8. Map searches in the VM under PHP's limits
+
+`src/regexec.rs`, `capture_map_search`, `onig_search_inner_core` and `map_search_chars`;
+`src/regenc.rs`, `onigenc_is_ascii_compatible_slow`.
+
+PHP sets a match stack limit on every search (`mbstring.regex_stack_limit`, 100000 by default).
+Ferroni's search of a pattern whose optimizer is a start-character map at distance 0 makes its
+attempts inside the VM, one after another, instead of one call per attempt; it did so only with
+no stack limit, only for patterns with groups, and not when the pattern also has a bytecode start
+map. Now:
+
+- A stack limit stops it only where the pattern has push captures: the attempts after the first
+  run untracked, which leaves out those stack entries and no others (`match_at` keeps them
+  tracked for the same reason).
+- The bytecode start map does not stop it: only the optimizer windows of a finite distance other
+  than 0 and the loop of an unbounded distance read it.
+- A forward search of a pattern without groups or callouts goes the same way.
+
+The attempts, their order and their retry and stack counts are the optimizer loop's. The map's
+character loop reads the encoding's ASCII compatibility once, not twice per character, and the
+last answer for an encoding that is not ferroni's own is kept per thread: php-mbstring's
+encodings give it through a virtual call.

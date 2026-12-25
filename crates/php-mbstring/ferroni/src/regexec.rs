@@ -8582,12 +8582,21 @@ fn map_search_chars(
     } else {
         usize::MAX
     };
+    // php-mbstring: the encoding's ASCII compatibility is read once, not
+    // twice per character (a virtual call for the encodings that are not
+    // ferroni's own); `enclen` steps the same.
+    let ascii_compatible = onigenc_is_ascii_compatible_encoding(enc);
     while s < text_range {
-        if map[text[s] as usize] != 0 {
+        let byte = text[s];
+        if map[byte as usize] != 0 {
             return Some(s);
         }
-        s += enclen(enc, text, s);
-        if s >= chunks_from && onigenc_is_ascii_compatible_encoding(enc) {
+        s += if byte < 0x80 && ascii_compatible {
+            1
+        } else {
+            enclen_slow(enc, text, s)
+        };
+        if s >= chunks_from && ascii_compatible {
             return map_search_ascii_chunks(enc, reg, text, s, text_range);
         }
     }
@@ -9858,12 +9867,18 @@ fn capture_map_search(
         || reg.anychar_run
         || reg.leading_run.is_some()
         || reg.search_jump.is_some()
-        || reg.search_start_map.is_some()
+        // php-mbstring: the bytecode start map is not read here. Only the
+        // optimizer windows (a finite `dist_max` other than 0) and the loop
+        // of an unbounded `dist_max` use it, and this search needs
+        // `dist_max == 0`.
         || start_filter.is_some()
         || opton_find_longest(msa.options)
         || (msa.options.contains(ONIG_OPTION_CALLBACK_EACH_MATCH)
             && onig_get_callback_each_match().is_some())
-        || msa.match_stack_limit != 0
+        // php-mbstring: the attempts after the first run untracked, which
+        // leaves out the stack entries of push captures only; without them
+        // a stack limit trips where it trips in C (see `match_at`).
+        || (msa.match_stack_limit != 0 && (reg.push_mem_start | reg.push_mem_end) != 0)
     {
         return None;
     }
@@ -9965,6 +9980,22 @@ fn onig_search_inner_core(
     } else {
         end
     };
+    // php-mbstring: a forward search of the zero-distance map makes its
+    // attempts in the VM, as the two-pass search does for patterns with
+    // groups. The attempts are the optimizer loop's, in the same order.
+    // They run untracked, so only for a pattern without groups (OP_END then
+    // records the match bounds) or callouts.
+    if start < range
+        && reg.num_mem == 0
+        && reg.extp.as_ref().is_none_or(|ext| ext.callout_num == 0)
+        && capture_map_may_apply(reg)
+    {
+        if let Some(r) =
+            capture_map_search(reg, str_data, end, start, range, right_range, None, msa)
+        {
+            return r;
+        }
+    }
     onig_search_inner_core_with_right_range(
         reg,
         str_data,
