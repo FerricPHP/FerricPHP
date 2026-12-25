@@ -54,8 +54,8 @@ pub enum HeapEvent {
         /// Address of the freed block.
         addr: usize,
     },
-    /// The block at `old` grew to `size` bytes, now at `new` (0 if the
-    /// reallocation failed).
+    /// The block at `old` was resized to `size` bytes, now at `new` (0 if
+    /// the reallocation failed).
     Realloc {
         /// New size in bytes.
         size: usize,
@@ -1098,10 +1098,9 @@ impl<A> CountingAlloc<A> {
 
     /// Starts (`true`) or stops (`false`) reporting the calling thread's
     /// heap operations to the [observer](Self::set_observer): allocations,
-    /// frees, growing reallocations and [`gc_mem_caches`](Self::gc_mem_caches)
+    /// frees, reallocations and [`gc_mem_caches`](Self::gc_mem_caches)
     /// (`zend_mm_set_heap()` of an observed heap and back). Other threads
-    /// are never reported; shrinking reallocations and huge
-    /// [uncounted](uncounted) blocks are not reported either. Without an
+    /// are never reported, nor are huge [uncounted](uncounted) blocks. Without an
     /// observer, or when another thread is already observed, starting does
     /// nothing.
     pub fn observe(&self, on: bool) {
@@ -2018,6 +2017,16 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
                 self.release(old_size - charged);
                 bump(&self.reallocs);
                 self.huge_realloc(old_size, charged);
+            }
+            // zend_test's `observe_realloc` prints every `erealloc`, the
+            // ones that shrink a block or keep it in its bin too. (The
+            // observed thread is never the owner: `observe` parks it.)
+            if !owner && self.observing.load(Relaxed) != 0 {
+                self.notify(HeapEvent::Realloc {
+                    size: new_size,
+                    old: ptr.addr(),
+                    new: p.addr(),
+                });
             }
             p
         }

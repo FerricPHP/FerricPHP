@@ -895,6 +895,45 @@ fn heap_observer_hears_the_observed_thread_only() {
 }
 
 #[test]
+fn heap_observer_hears_reallocs_that_shrink_or_stay_in_their_bin() {
+    // zend_test's `observe_realloc` prints every `erealloc`, not only the
+    // ones that move a block to a larger bin.
+    let a = CountingAlloc::new(System);
+    a.bind_to_current_thread();
+    assert!(a.set_observer(record_event));
+    a.observe(true);
+    let mut b = alloc(&a, 38);
+    let first = b.p.addr();
+    grow(&mut b, 40);
+    let same_bin = b.p.addr();
+    grow(&mut b, 20);
+    let shrunk = b.p.addr();
+    drop(b);
+    a.observe(false);
+    assert_eq!(
+        take_events(),
+        vec![
+            HeapEvent::Alloc {
+                size: 38,
+                addr: first
+            },
+            HeapEvent::Realloc {
+                size: 40,
+                old: first,
+                new: same_bin
+            },
+            HeapEvent::Realloc {
+                size: 20,
+                old: same_bin,
+                new: shrunk
+            },
+            HeapEvent::Free { addr: shrunk },
+        ]
+    );
+    assert_eq!(a.stats().current, 0);
+}
+
+#[test]
 fn observing_keeps_the_limit_semantics() {
     let a = CountingAlloc::new(System);
     a.bind_to_current_thread();

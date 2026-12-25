@@ -65,3 +65,56 @@ fn installed_by_ini_set_reports_the_frees_too() {
     assert!(out.starts_with("Prev handlers at (nil)"), "{out}");
     assert_string_freed(&out);
 }
+
+/// Every block the script's frees and reallocations name was reported
+/// before (allocated, or the result of a reallocation): C's
+/// `observe_realloc` prints every `erealloc`, so the trace never names a
+/// block it did not show being made. `file_get_contents()` truncates its
+/// buffer to the file's size, a shrinking reallocation.
+#[test]
+fn every_block_freed_was_reported_made() {
+    let code = r#"echo "BEGIN\n"; $x = file_get_contents(__FILE__); unset($x); echo "END\n";"#;
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let file = dir.join("zend_mm_custom_handlers_trace.php");
+    std::fs::write(&file, format!("<?php {code}")).expect("write the script");
+    let out = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "extension=zend_test"])
+        .args(["-d", "zend_test.zend_mm_custom_handlers.enabled=1"])
+        .arg(&file)
+        .output()
+        .expect("run the CLI");
+    assert!(out.status.success(), "{:?}", out.status);
+    let out = String::from_utf8_lossy(&out.stdout);
+    let mut known = std::collections::HashSet::new();
+    let mut in_script = false;
+    let mut named = 0;
+    for line in out.lines() {
+        match line {
+            "BEGIN" => in_script = true,
+            "END" => in_script = false,
+            _ => {}
+        }
+        if let Some(rest) = line.strip_prefix("Allocated ") {
+            let (_, addr) = rest.split_once(" bytes at ").expect("an address");
+            known.insert(addr.to_owned());
+        } else if let Some(addr) = line.strip_prefix("Freed memory at ") {
+            assert!(
+                !in_script || known.contains(addr),
+                "{line}: never reported made in {out}"
+            );
+            named += usize::from(in_script);
+            known.remove(addr);
+        } else if let Some(rest) = line.strip_prefix("Realloc of ") {
+            let (_, addrs) = rest.split_once(" bytes from ").expect("addresses");
+            let (old, new) = addrs.split_once(" to ").expect("two addresses");
+            assert!(
+                !in_script || known.contains(old),
+                "{line}: never reported made in {out}"
+            );
+            named += usize::from(in_script);
+            known.remove(old);
+            known.insert(new.to_owned());
+        }
+    }
+    assert!(named > 0, "{out}");
+}
