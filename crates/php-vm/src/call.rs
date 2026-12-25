@@ -5343,7 +5343,7 @@ fn ready_plain_builtin_frame(frame: &mut Frame) {
     frame.clear_held();
 }
 
-/// Entries of a [`MethodCache`] (a power of two).
+/// Entries of a [`MethodCache`] (a power of two, counted by a `u16`).
 const METHOD_CACHE_SIZE: usize = 512;
 
 /// Longest method name a [`MethodCache`] entry holds.
@@ -5361,6 +5361,12 @@ const METHOD_CACHE_NAME: usize = 31;
 #[derive(Debug)]
 pub(crate) struct MethodCache {
     entries: Vec<Option<MethodCacheEntry>>,
+    /// The entries filled since the table was last emptied, each once:
+    /// what [`MethodCache::clear`] empties, where a new table for every
+    /// request wrote and dropped all of its 28 KB. As long as the table
+    /// from the start; the first `filled_len` count.
+    filled: Vec<u16>,
+    filled_len: usize,
 }
 
 #[derive(Debug)]
@@ -5376,11 +5382,32 @@ impl Default for MethodCache {
     fn default() -> Self {
         MethodCache {
             entries: (0..METHOD_CACHE_SIZE).map(|_| None).collect(),
+            filled: vec![0; METHOD_CACHE_SIZE],
+            filled_len: 0,
         }
     }
 }
 
 impl MethodCache {
+    /// A table without entries, which remembers nothing.
+    pub(crate) fn none() -> Self {
+        MethodCache {
+            entries: Vec::new(),
+            filled: Vec::new(),
+            filled_len: 0,
+        }
+    }
+
+    /// Forgets every method (the end of a request).
+    pub(crate) fn clear(&mut self) {
+        let n = std::mem::take(&mut self.filled_len);
+        for &slot in self.filled.iter().take(n) {
+            if let Some(e) = self.entries.get_mut(usize::from(slot)) {
+                *e = None;
+            }
+        }
+    }
+
     #[inline]
     #[allow(clippy::cast_possible_truncation)] // a hash, truncated on purpose
     fn slot(cls: &Rc<Class>, name: &ZStr) -> usize {
@@ -5444,6 +5471,15 @@ impl MethodCache {
         copy[..bytes.len()].copy_from_slice(bytes);
         let slot = Self::slot(cls, name);
         if let Some(e) = self.entries.get_mut(slot) {
+            if e.is_none() {
+                // (There is room: an entry stays filled until all go.)
+                if let Some(f) = self.filled.get_mut(self.filled_len) {
+                    #[allow(clippy::cast_possible_truncation)] // METHOD_CACHE_SIZE
+                    let at = slot as u16;
+                    *f = at;
+                    self.filled_len += 1;
+                }
+            }
             *e = Some(MethodCacheEntry {
                 class: Rc::downgrade(cls),
                 scope: scope.map(Rc::downgrade),

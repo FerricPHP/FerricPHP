@@ -3309,8 +3309,6 @@ impl Vm {
                     }
                     QuickInclude::Unit(unit) => {
                         self.declare_hoisted(&unit)?;
-                        // (The hook cleared the unit, which notes that it
-                        // ran in this request: `main_code_to_run`.)
                         let code = &unit.main.code;
                         if self.zend_include_ctx.is_some() && code.zend.get().is_some() {
                             self.zend_include_ctx = None;
@@ -4368,130 +4366,28 @@ impl DeclSet {
 }
 
 impl CompiledUnit {
-    /// The main code, for a frame about to run it: the unit has run in
-    /// this request from here on (see [`CompiledUnit::clear_runtime_caches`]).
+    /// The main code, for a frame about to run it.
     pub(crate) fn main_code_to_run(&self) -> Rc<crate::opcode::Code> {
-        self.note_seen();
         self.main.code.clone()
     }
 
-    /// Records that the unit was cleared or ran in this request; whether
-    /// it had not yet.
-    ///
-    /// A unit about to run for the first time has its functions listed
-    /// here, next to the work of compiling or loading it, so that its
-    /// first clear in a later request finds the list made.
-    fn note_seen(&self) -> bool {
-        let now = REQUEST_STAMP.with(std::cell::Cell::get);
-        let mut list = self.clear_list.borrow_mut();
-        if !list.built {
-            self.list_functions(&mut list);
-        }
-        std::mem::replace(&mut list.seen, now) != now
-    }
-
-    /// Fills `list` with the unit's functions as they are declared now.
-    fn list_functions(&self, list: &mut ClearList) {
-        list.built = true;
-        list.lens = self.declared_lens();
-        list.functions.clear();
-        self.collect_functions(&mut list.functions);
-    }
-
-    /// The lengths of the unit's lists of functions and classes.
-    fn declared_lens(&self) -> (usize, usize) {
-        (
-            self.decls.functions.borrow().len(),
-            self.decls.classes.borrow().len(),
-        )
-    }
-
-    /// Makes the unit carry nothing of an earlier request, at its first
-    /// use in this one: the static variables its functions, methods and
-    /// property hooks were left with are dropped. (The end of a request
-    /// drops those of the functions and classes it declared; this is for
-    /// what it did not reach, and costs a unit without any such function
-    /// nothing.) The run-time caches of its op arrays are not kept here:
-    /// they start every request empty by themselves.
-    ///
-    /// A unit that was already cleared or run in this request is included
-    /// again, and what its functions hold is this request's: php-src
-    /// declares them once and gives the second include only a new copy of
-    /// the file's own code. So only the static variables of that code are
-    /// dropped then, as they are at every include.
+    /// Makes the unit ready to be included: the static variables of the
+    /// file's own code are dropped, as php-src gives every include a new
+    /// copy of that code. Those of its functions, methods and property
+    /// hooks need no look here: php-src declares them once a request, and
+    /// what they hold goes with the request ([`crate::reset::Written`]).
+    /// The run-time caches of its op arrays start every request empty by
+    /// themselves.
     pub fn clear_runtime_caches(&self) {
         let main = &self.main;
-        let own = main.code.was_used().then(|| {
-            main.code.clear_mark(false);
-            std::mem::take(&mut *main.statics.borrow_mut())
-        });
-        let left: Vec<_> = {
-            let mut list = self.clear_list.borrow_mut();
-            let now = REQUEST_STAMP.with(std::cell::Cell::get);
-            if std::mem::replace(&mut list.seen, now) == now {
-                drop(list);
-                drop(own);
-                return;
-            }
-            if !list.built || list.lens != self.declared_lens() {
-                self.list_functions(&mut list);
-            }
-            list.functions
-                .iter()
-                .filter(|f| f.code.was_used())
-                .map(|f| {
-                    f.code.clear_mark(false);
-                    std::mem::take(&mut *f.statics.borrow_mut())
-                })
-                .collect()
-        };
-        // Dropped with nothing borrowed: a value's destructor may run code
-        // that includes the unit or calls the function.
-        drop(own);
-        drop(left);
-    }
-
-    /// The functions of the unit that declare static variables, in the
-    /// order of the declarations: the functions and closures, then each
-    /// class's property hooks and methods. Every property hook is taken:
-    /// a hook's count of static variables is not recorded
-    /// (`decl_builder`'s `set_host_own_decls`). (Not the file's own code:
-    /// [`CompiledUnit::clear_runtime_caches`] sees to it every time.)
-    fn collect_functions(&self, out: &mut Vec<Rc<crate::func::UserFunction>>) {
-        let declares = |f: &&Rc<crate::func::UserFunction>| f.code.num_statics != 0;
-        out.extend(
-            self.decls
-                .functions
-                .borrow()
-                .iter()
-                .filter(declares)
-                .cloned(),
-        );
-        for c in self.decls.classes.borrow().iter() {
-            for h in c.props.iter().filter_map(|p| p.hooks.as_ref()) {
-                out.extend([&h.get, &h.set].into_iter().flatten().cloned());
-            }
-            out.extend(c.methods.iter().map(|m| &m.func).filter(declares).cloned());
+        if main.code.was_used() {
+            main.code.clear_mark();
+            // Dropped with nothing borrowed: a value's destructor may run
+            // code that includes the unit.
+            let own = std::mem::take(&mut *main.statics.borrow_mut());
+            drop(own);
         }
     }
-}
-
-/// What [`CompiledUnit::clear_runtime_caches`] keeps about a unit: the
-/// request that last cleared or ran it, and its functions that declare
-/// static variables, with the lengths of the declaration lists they were
-/// collected from. Few functions declare any, and only those can be left
-/// holding a value (a function without them keeps at most the closure
-/// cached for it, which `closure::drop_cached_closures` drops); walking
-/// every declaration cost ~75 instructions a function on each include of a
-/// cached file, and a list of all of them ~10.
-#[derive(Debug, Default)]
-pub(crate) struct ClearList {
-    /// [`REQUEST_STAMP`] of the request that last cleared or ran the unit;
-    /// 0 before the first.
-    seen: u64,
-    built: bool,
-    lens: (usize, usize),
-    functions: Vec<Rc<crate::func::UserFunction>>,
 }
 
 /// [`CompiledUnit::clear_runtime_caches`] of a function: its code, its
@@ -4527,18 +4423,6 @@ fn clear_attributes(attrs: &[crate::class::AttributeInfo], keep: bool) {
             clear_expr(e, keep);
         }
     }
-}
-
-thread_local! {
-    /// The number of the request under way on this thread, from 1: what a
-    /// unit cleared ([`CompiledUnit::clear_runtime_caches`]) or run in it
-    /// is stamped with.
-    static REQUEST_STAMP: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
-}
-
-/// The end of a request: the next clear of each unit is its first.
-pub(crate) fn forget_seen_units() {
-    REQUEST_STAMP.with(|s| s.set(s.get() + 1));
 }
 
 /// `BUZZS_ZEND_OPS_DUMP`: the ops of a compiled script and of the

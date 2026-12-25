@@ -305,6 +305,7 @@ impl Vm {
             hot_left: jit_templates::countdown(),
             hot_samples: 0,
             class_exists_memo: crate::zend_execute::ClassExistsMemo::default(),
+            written: reset::Written::default(),
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),

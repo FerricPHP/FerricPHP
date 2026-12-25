@@ -59,7 +59,7 @@ impl Vm {
         } else {
             None
         };
-        Ok(Self::enum_create_case(cls, &c, value))
+        Ok(self.enum_create_case(cls, &c, value))
     }
 
     /// Evaluates and type-checks the backing value of case `c`.
@@ -126,14 +126,14 @@ impl Vm {
         }
         for (c, v) in cases.iter().zip(values) {
             if c.value.borrow().is_none() {
-                Self::enum_create_case(cls, c, Some(v));
+                self.enum_create_case(cls, c, Some(v));
             }
         }
         Ok(())
     }
 
     /// Creates (and caches) the object of case `c`.
-    fn enum_create_case(cls: &Rc<Class>, c: &ClassConst, value: Option<Value>) -> Value {
+    fn enum_create_case(&self, cls: &Rc<Class>, c: &Rc<ClassConst>, value: Option<Value>) -> Value {
         let mut slots = vec![Value::UNDEF; cls.props.len()];
         if let Some(pi) = cls.prop_map.get(&ZStr::from("name")) {
             // The case name is the (interned) constant name.
@@ -148,6 +148,7 @@ impl Vm {
             .set(d.flags.get() | object::oflags::ENUM_CASE | object::oflags::DESTRUCTED);
         let v = Value::Object(o);
         *c.value.borrow_mut() = Some(v.clone());
+        self.written.note_const(c);
         v
     }
 

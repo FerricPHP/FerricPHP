@@ -85,6 +85,8 @@ const fn aligned16(size: usize) -> usize {
 /// An op array's ops followed by its literals in one allocation
 /// (`op_array->opcodes`, `op_array->literals` after `pass_two`).
 #[derive(Debug)]
+// (The pointer first: it is in the cache line of an op array's hot fields.)
+#[repr(C)]
 pub struct OpBlock {
     base: NonNull<u8>,
     last: usize,

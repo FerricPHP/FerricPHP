@@ -402,10 +402,56 @@ pub struct StaticProp {
     pub cell: Rc<RefCell<Value>>,
     /// Default expression (evaluated on first use).
     pub default: Option<ConstExpr>,
-    /// Whether the default has been evaluated.
-    pub initialized: Rc<Cell<bool>>,
+    /// Whether the default has been evaluated (shared as `cell` is).
+    pub initialized: Rc<StaticState>,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
+}
+
+/// What is known of a static property's storage slot, shared with it.
+#[derive(Debug, Default)]
+pub struct StaticState {
+    initialized: Cell<bool>,
+    /// The request (the low bits of `Vm::request_id`) that listed the slot
+    /// among what its end clears ([`crate::reset::Written`]).
+    listed: Cell<u32>,
+}
+
+impl StaticState {
+    /// The state of a slot whose default is evaluated (`initialized`) or
+    /// not yet.
+    #[must_use]
+    pub const fn new(initialized: bool) -> Self {
+        Self {
+            initialized: Cell::new(initialized),
+            listed: Cell::new(0),
+        }
+    }
+
+    /// Whether the default has been evaluated.
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> bool {
+        self.initialized.get()
+    }
+
+    /// Says whether the default has been evaluated.
+    #[inline]
+    pub fn set(&self, initialized: bool) {
+        self.initialized.set(initialized);
+    }
+
+    /// Notes that request `request` lists the slot; whether it had not yet.
+    #[inline]
+    pub(crate) fn list(&self, request: u64) -> bool {
+        #[allow(clippy::cast_possible_truncation)] // told apart from the last few
+        let request = request as u32;
+        if self.listed.get() == request {
+            return false;
+        }
+        self.listed.set(request);
+        true
+    }
 }
 
 /// A class constant (lazily evaluated).
@@ -446,8 +492,10 @@ impl ClassConst {
     }
 }
 
-/// Cached magic methods.
+/// Cached magic methods, in the order of their use ([`Class`] places the
+/// first eight in one cache line).
 #[derive(Clone, Debug, Default)]
+#[repr(C)]
 pub struct Magic {
     /// `__construct`
     pub construct: Option<Rc<Method>>,
@@ -602,15 +650,55 @@ pub enum InternalKind {
 }
 
 /// A linked class.
+#[repr(C)]
 pub struct Class {
+    // What an allocation holds from its start on (after the counts of the
+    // `Rc`, 16 bytes) is read together, a cache line at a time: a class
+    // found by its name and instantiated;
     /// Name (case preserved).
     pub name: ZStr,
     /// Lower-case name.
     pub lc_name: ZStr,
     /// Flags (`cflags`).
     pub flags: u32,
+    /// Internal class kind.
+    pub internal: InternalKind,
+    /// Whether [`Self::defaults`] are the same in every request, and stay
+    /// (`ZEND_ACC_CONSTANTS_UPDATED` of a class the script cache keeps):
+    /// see [`Vm::class_defaults`](crate::Vm).
+    pub defaults_last: Cell<bool>,
+    /// Whether the class has been fully linked (constants checked).
+    pub linked: Cell<bool>,
+    /// Whether an abstract method or abstract property hook makes the
+    /// class abstract (`ZEND_ACC_IMPLICIT_ABSTRACT_CLASS`), worked out on
+    /// first use: php-src keeps it as a flag set while linking, and
+    /// `ReflectionClass::isAbstract()` scanned every method of the class
+    /// (its parents' included) on each call.
+    pub implicit_abstract: std::cell::OnceCell<bool>,
+    /// Borrow-free snapshot of `defaults` (`(ptr, len, all_plain)`): `ptr` is
+    /// null until `defaults` is populated (non-null dangling for 0 properties),
+    /// and `all_plain` is true when every default is non-refcounted so
+    /// `new_defaults_plain` can copy slots with a single `memcpy`.
+    pub defaults_raw: Cell<(*const Value, usize, bool)>,
+    // a method looked up;
     /// Parent class.
     pub parent: Option<Rc<Class>>,
+    /// Native object handlers (inherited).
+    pub hooks: Option<Rc<crate::ext::ClassHooks>>,
+    /// Methods by lower-case name.
+    pub methods: NameMap<Rc<Method>>,
+    /// The compiled declaration (user classes).
+    pub decl: Option<Rc<ClassDecl>>,
+    // a property looked up;
+    /// Properties accessible by name from this class's scope.
+    pub prop_map: NameMap<Rc<PropInfo>>,
+    /// Instance property infos in slot order (inherited private ones
+    /// included).
+    pub props: Vec<Rc<PropInfo>>,
+    // the methods the engine calls (the constructor, the destructor);
+    /// Magic methods.
+    pub magic: Magic,
+    // and what fewer ask for.
     /// All interfaces implemented (direct and inherited), each once.
     pub interfaces: Vec<Rc<Class>>,
     /// Names of directly used traits.
@@ -619,17 +707,10 @@ pub struct Class {
     pub consts: Vec<Rc<ClassConst>>,
     /// Constant lookup: index into `consts`.
     pub const_map: NameMap<usize>,
-    /// Instance property infos in slot order (inherited private ones
-    /// included).
-    pub props: Vec<Rc<PropInfo>>,
-    /// Properties accessible by name from this class's scope.
-    pub prop_map: NameMap<Rc<PropInfo>>,
     /// Static properties.
     pub static_props: Vec<StaticProp>,
     /// Static property lookup: index into `static_props`.
     pub static_map: NameMap<usize>,
-    /// Methods by lower-case name.
-    pub methods: NameMap<Rc<Method>>,
     /// Method order (lower-case names) for `get_class_methods`.
     pub method_order: Vec<ZStr>,
     /// The methods in php-src's `function_table` order, for reflection
@@ -638,36 +719,12 @@ pub struct Class {
     /// was otherwise worked out again, the parents' included, for each
     /// `ReflectionClass::getMethods()`.
     pub reflection_methods: std::cell::OnceCell<Rc<[Rc<Method>]>>,
-    /// Whether an abstract method or abstract property hook makes the
-    /// class abstract (`ZEND_ACC_IMPLICIT_ABSTRACT_CLASS`), worked out on
-    /// first use: php-src keeps it as a flag set while linking, and
-    /// `ReflectionClass::isAbstract()` scanned every method of the class
-    /// (its parents' included) on each call.
-    pub implicit_abstract: std::cell::OnceCell<bool>,
-    /// Whether a method of the class declares `static` variables, worked
-    /// out on first use ([`Self::has_method_statics`]).
-    pub method_statics: std::cell::OnceCell<bool>,
-    /// Magic methods.
-    pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
     pub defaults: ResetCell<Option<Vec<Value>>>,
-    /// Borrow-free snapshot of `defaults` (`(ptr, len, all_plain)`): `ptr` is
-    /// null until `defaults` is populated (non-null dangling for 0 properties),
-    /// and `all_plain` is true when every default is non-refcounted so
-    /// `new_defaults_plain` can copy slots with a single `memcpy`.
-    pub defaults_raw: Cell<(*const Value, usize, bool)>,
-    /// Whether [`Self::defaults`] are the same in every request, and stay
-    /// (`ZEND_ACC_CONSTANTS_UPDATED` of a class the script cache keeps):
-    /// see [`Vm::class_defaults`](crate::Vm).
-    pub defaults_last: Cell<bool>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.
     pub enum_cases: ResetCell<NameMap<Value>>,
-    /// The compiled declaration (user classes).
-    pub decl: Option<Rc<ClassDecl>>,
-    /// Internal class kind.
-    pub internal: InternalKind,
     /// Attributes.
     pub attributes: Vec<AttributeInfo>,
     /// File (user classes).
@@ -678,11 +735,17 @@ pub struct Class {
     pub line_end: u32,
     /// Doc comment.
     pub doc_comment: Option<ZStr>,
-    /// Whether the class has been fully linked (constants checked).
-    pub linked: Cell<bool>,
-    /// Native object handlers (inherited).
-    pub hooks: Option<Rc<crate::ext::ClassHooks>>,
 }
+
+/// The cache lines [`Class`]'s fields are declared for.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(Class, defaults_raw) == 24);
+    assert!(std::mem::offset_of!(Class, parent) == 64 - 16);
+    assert!(std::mem::offset_of!(Class, prop_map) == 128 - 16);
+    assert!(std::mem::offset_of!(Class, props) == 168 - 16);
+    assert!(std::mem::offset_of!(Class, magic) == 192 - 16);
+};
 
 impl fmt::Debug for Class {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -895,18 +958,6 @@ impl Class {
             } else {
                 None
             }
-        })
-    }
-
-    /// Whether a method of the class (an inherited one included) declares
-    /// `static` variables: the only methods that hold values between
-    /// calls which the end of a request has to drop. (The closure cached
-    /// for a method without any goes with `closure::drop_cached_closures`.)
-    pub(crate) fn has_method_statics(&self) -> bool {
-        *self.method_statics.get_or_init(|| {
-            self.methods
-                .values()
-                .any(|m| matches!(&m.func, Func::User(u) if u.code.num_statics != 0))
         })
     }
 

@@ -124,7 +124,6 @@ pub(crate) fn rebuild_class(
             method_order: cls.method_order.clone(),
             reflection_methods: std::cell::OnceCell::new(),
             implicit_abstract: std::cell::OnceCell::new(),
-            method_statics: std::cell::OnceCell::new(),
             defaults: php_vm::class::ResetCell::new(cls.defaults.borrow().clone()),
             defaults_raw: Cell::new((std::ptr::null(), 0, false)),
             defaults_last: Cell::new(false),

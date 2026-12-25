@@ -2882,6 +2882,7 @@ impl Vm {
                     self.class_by_name(&sp.class).unwrap_or_else(|| cls.clone())
                 };
                 let v = self.eval_const_expr(d, Some(&decl))?;
+                self.written.note_static(sp, self.request_id);
                 *sp.cell.borrow_mut() = v;
             }
             sp.initialized.set(true);
@@ -2894,6 +2895,9 @@ impl Vm {
         *cls.defaults.borrow_mut() = Some(saved);
         cls.sync_defaults_raw();
         cls.defaults_last.set(last);
+        if !last {
+            self.written.note_class(cls);
+        }
         Ok(out)
     }
 

@@ -505,7 +505,7 @@ impl ClassBuilder {
                     // worker's `request_reset` puts back (`$staticIntProp`
                     // of `_ZendTestClass` read as uninitialized after it).
                     default: Some(ConstExpr::Value(v.clone())),
-                    initialized: Rc::new(Cell::new(true)),
+                    initialized: Rc::new(crate::class::StaticState::new(true)),
                     doc_comment: None,
                 };
                 static_map.insert(sp.name.clone(), static_props.len());
@@ -578,7 +578,6 @@ impl ClassBuilder {
                 method_order: order,
                 reflection_methods: std::cell::OnceCell::new(),
                 implicit_abstract: std::cell::OnceCell::new(),
-                method_statics: std::cell::OnceCell::new(),
                 magic,
                 defaults: crate::class::ResetCell::new(None),
                 defaults_raw: Cell::new((std::ptr::null(), 0, false)),
