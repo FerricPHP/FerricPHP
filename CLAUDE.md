@@ -74,7 +74,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-stdstr`  — pure byte-level algorithms behind ext/standard string/html/url/math functions (ref: ext/standard/{string,html,url,base64,...}.c)
 - `crates/php-streams` — stream layer: wrappers (file, php://, data:, glob), memory/temp streams, filters, fopen modes, stat (ref: main/streams/, ext/standard/file.c)
 - `crates/php-stdarr`  — ext/standard array functions over php-runtime Value/ZArray (ref: ext/standard/array.c)
-- `crates/php-mbstring` — libmbfl port: encodings, conversion, mb_* string algorithms (ref: ext/mbstring, ext/mbstring/libmbfl)
+- `crates/php-mbstring` — libmbfl port: encodings, conversion, mb_* string algorithms; mb_ereg* over the system Oniguruma, whose error texts and syntax tables are in Rust (ref: ext/mbstring, ext/mbstring/libmbfl)
 - `crates/php-json`     — json_encode/json_decode/json_validate over php-runtime Value (ref: ext/json)
 - `crates/php-filter`   — filter_var/filter_input validation+sanitize filters (ref: ext/filter)
 - `crates/php-ctype`    — ctype_* (ref: ext/ctype)

@@ -15,11 +15,13 @@
 //! * [`Regex::new`] — `onig_new` with PHP's option bits
 //!   ([`crate::mbregex::OPTION_IGNORECASE`] …), an encoding from
 //!   [`crate::mbregex::ENC_NAME_MAP`] (by index) and a [`Syntax`]; errors
-//!   carry `onig_error_code_to_str`'s text;
+//!   carry `onig_error_code_to_str`'s text (ported to Rust in
+//!   `onig_error.rs`, with the C function as its tests' oracle);
 //! * [`Regex::search`] / [`Regex::match_at`] — `onig_search_with_param` /
 //!   `onig_match_with_param` with a match-stack and retry limit
 //!   (`mbstring.regex_stack_limit` / `mbstring.regex_retry_limit`);
 //! * [`Regex::names`] — `onig_foreach_name` (Oniguruma's own name order);
+//! * the syntax tables `onig_new` reads are Rust statics (`onig_syntax.rs`);
 //! * [`Regex::options`], [`Regex::noname_group_capture_is_active`].
 //!
 //! The development headers are not needed: the few declarations used are
@@ -39,7 +41,8 @@ use crate::mbregex::Syntax;
 /// `unsafe` is needed to call into C; every call site in this file states
 /// why its arguments are valid. The encoding and syntax tables are
 /// declared `safe`: only their addresses are taken (the types are opaque
-/// to Rust), which never reads them.
+/// to Rust), which never reads them; the syntax tables are read only by
+/// the test that compares them with the Rust ones.
 #[allow(non_camel_case_types, non_upper_case_globals, dead_code)]
 mod ffi {
     use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
@@ -148,6 +151,8 @@ mod ffi {
         pub fn onig_init() -> c_int;
         pub fn onig_version() -> *const c_char;
         pub fn onig_error_code_to_str(s: *mut u8, err_code: c_int, ...) -> c_int;
+        pub fn onig_error_code_to_format(code: c_int) -> *const c_char;
+        pub fn onig_is_error_code_needs_param(code: c_int) -> c_int;
         pub fn onig_new(
             reg: *mut *mut OnigRegexType,
             pattern: *const u8,
@@ -262,40 +267,71 @@ fn encoding(mbctype: usize) -> *mut ffi::OnigEncodingType {
     enc.cast_mut()
 }
 
-/// The `OnigSyntaxType` of a [`Syntax`].
-fn syntax_type(syntax: Syntax) -> *mut ffi::OnigSyntaxType {
-    let s: *const ffi::OnigSyntaxType = match syntax {
-        Syntax::Java => &raw const ffi::OnigSyntaxJava,
-        Syntax::GnuRegex => &raw const ffi::OnigSyntaxGnuRegex,
-        Syntax::Grep => &raw const ffi::OnigSyntaxGrep,
-        Syntax::Emacs => &raw const ffi::OnigSyntaxEmacs,
-        Syntax::Ruby => &raw const ffi::OnigSyntaxRuby,
-        Syntax::Perl => &raw const ffi::OnigSyntaxPerl,
-        Syntax::PosixBasic => &raw const ffi::OnigSyntaxPosixBasic,
-        Syntax::PosixExtended => &raw const ffi::OnigSyntaxPosixExtended,
-    };
-    s.cast_mut()
+/// `OnigSyntaxType`: the operators a syntax has, its behaviour flags, the
+/// options it implies and its meta characters.  The tables themselves are
+/// Rust statics (`onig_syntax.rs`, dumped from the linked Oniguruma by
+/// `gen/gen_onig_syntax.c`); `onig_new` only reads them.
+#[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SyntaxType {
+    op: u32,
+    op2: u32,
+    behavior: u32,
+    options: u32,
+    meta_char_table: [u32; 6],
 }
 
-/// `onig_error_code_to_str` (with the compile-time error info when given).
-fn error_message(code: c_int, einfo: Option<&mut ffi::OnigErrorInfo>) -> Vec<u8> {
-    // One spare byte: Oniguruma NUL-terminates within
-    // ONIG_MAX_ERROR_MESSAGE_LEN, the extra byte only guards the search.
-    let mut buf = [0u8; ffi::ONIG_MAX_ERROR_MESSAGE_LEN + 1];
-    match einfo {
-        // SAFETY: `buf` holds ONIG_MAX_ERROR_MESSAGE_LEN bytes as the API
-        // requires; `e` is the error info `onig_new` filled, whose `par`
-        // range points into the pattern the caller still holds.
-        Some(e) => unsafe {
-            ffi::onig_error_code_to_str(buf.as_mut_ptr(), code, ptr::from_mut(e));
-        },
-        // SAFETY: as above; codes reported by searches take no parameter.
-        None => unsafe {
-            ffi::onig_error_code_to_str(buf.as_mut_ptr(), code);
-        },
+#[rustfmt::skip]
+#[allow(clippy::unreadable_literal)]
+#[path = "onig_syntax.rs"]
+mod syntax_tables;
+
+/// The table of a [`Syntax`].
+fn syntax_table(syntax: Syntax) -> &'static SyntaxType {
+    match syntax {
+        Syntax::Java => &syntax_tables::JAVA,
+        Syntax::GnuRegex => &syntax_tables::GNU_REGEX,
+        Syntax::Grep => &syntax_tables::GREP,
+        Syntax::Emacs => &syntax_tables::EMACS,
+        Syntax::Ruby => &syntax_tables::RUBY,
+        Syntax::Perl => &syntax_tables::PERL,
+        Syntax::PosixBasic => &syntax_tables::POSIX_BASIC,
+        Syntax::PosixExtended => &syntax_tables::POSIX_EXTENDED,
     }
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    buf[..len].to_vec()
+}
+
+/// The `OnigSyntaxType*` of a [`Syntax`] for `onig_new`, which takes it
+/// mutable but never writes it.
+fn syntax_type(syntax: Syntax) -> *mut ffi::OnigSyntaxType {
+    ptr::from_ref(syntax_table(syntax))
+        .cast::<ffi::OnigSyntaxType>()
+        .cast_mut()
+}
+
+/// `onig_error_code_to_str` (ported in `onig_error.rs`), with the error
+/// info of a failed `onig_new` of `pattern` in encoding `mbctype`.
+fn error_message(code: c_int, compiled: Option<(&ffi::OnigErrorInfo, &[u8], usize)>) -> Vec<u8> {
+    let par = compiled.and_then(|(e, pattern, mbctype)| {
+        if e.par.is_null() {
+            return None;
+        }
+        // The name Oniguruma reports lies in the pattern it compiled.
+        let base = pattern.as_ptr().addr();
+        let start = e.par.addr().checked_sub(base)?;
+        let end = e.par_end.addr().checked_sub(base)?;
+        (start <= end && end <= pattern.len()).then_some(crate::onig_error::Par {
+            pattern,
+            start,
+            end,
+            units: crate::onig_error::Units::of(mbctype),
+        })
+    });
+    let mut text = crate::onig_error::error_code_to_str(code, par);
+    // PHP prints the buffer with `%s`: a NUL in a quoted name ends it.
+    if let Some(nul) = text.iter().position(|&b| b == 0) {
+        text.truncate(nul);
+    }
+    text
 }
 
 /// An Oniguruma error code returned by a search (`<= -2`).
@@ -501,17 +537,17 @@ impl Regex {
         // library's static tables.
         let r = unsafe {
             ffi::onig_new(
-                &mut raw,
+                &raw mut raw,
                 range.start,
                 range.end,
                 options,
                 encoding(mbctype),
                 syntax_type(syntax),
-                &mut einfo,
+                &raw mut einfo,
             )
         };
         if r != ffi::ONIG_NORMAL {
-            return Err(error_message(r, Some(&mut einfo)));
+            return Err(error_message(r, Some((&einfo, pattern, mbctype))));
         }
         NonNull::new(raw)
             .map(|raw| Self {
@@ -644,6 +680,140 @@ mod tests {
     use super::*;
     use crate::mbregex::{name2mbctype, OPTION_IGNORECASE, OPTION_MULTILINE, OPTION_SINGLELINE};
 
+    /// The C `onig_error_code_to_str` for `code`, naming all of `name` in
+    /// encoding `mbctype`.  Four zero bytes follow the name: the decoders
+    /// may read that far past it.
+    fn c_error_message(code: c_int, name: Option<&[u8]>, mbctype: usize) -> Vec<u8> {
+        let mut pattern = name.unwrap_or_default().to_vec();
+        let len = pattern.len();
+        pattern.extend_from_slice(&[0; 4]);
+        let mut einfo = ffi::OnigErrorInfo {
+            enc: encoding(mbctype),
+            par: ptr::null_mut(),
+            par_end: ptr::null_mut(),
+        };
+        if name.is_some() {
+            einfo.par = pattern.as_mut_ptr();
+            einfo.par_end = einfo.par.wrapping_add(len);
+        }
+        let mut buf = [0u8; ffi::ONIG_MAX_ERROR_MESSAGE_LEN + 1];
+        // SAFETY: `buf` holds ONIG_MAX_ERROR_MESSAGE_LEN bytes; `einfo`
+        // names a live range of `pattern`, padded for the decoders.
+        unsafe {
+            ffi::onig_error_code_to_str(buf.as_mut_ptr(), code, ptr::from_mut(&mut einfo));
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        buf[..end].to_vec()
+    }
+
+    fn rust_error_message(code: c_int, name: Option<&[u8]>, mbctype: usize) -> Vec<u8> {
+        let mut pattern = name.unwrap_or_default().to_vec();
+        let len = pattern.len();
+        pattern.extend_from_slice(&[0; 4]);
+        let einfo = ffi::OnigErrorInfo {
+            enc: encoding(mbctype),
+            par: if name.is_some() {
+                pattern.as_mut_ptr()
+            } else {
+                ptr::null_mut()
+            },
+            par_end: pattern.as_mut_ptr().wrapping_add(len),
+        };
+        error_message(code, Some((&einfo, &pattern, mbctype)))
+    }
+
+    #[test]
+    fn syntax_tables_are_oniguruma_s() {
+        let c: [(Syntax, *const ffi::OnigSyntaxType); 8] = [
+            (Syntax::Java, &raw const ffi::OnigSyntaxJava),
+            (Syntax::GnuRegex, &raw const ffi::OnigSyntaxGnuRegex),
+            (Syntax::Grep, &raw const ffi::OnigSyntaxGrep),
+            (Syntax::Emacs, &raw const ffi::OnigSyntaxEmacs),
+            (Syntax::Ruby, &raw const ffi::OnigSyntaxRuby),
+            (Syntax::Perl, &raw const ffi::OnigSyntaxPerl),
+            (Syntax::PosixBasic, &raw const ffi::OnigSyntaxPosixBasic),
+            (
+                Syntax::PosixExtended,
+                &raw const ffi::OnigSyntaxPosixExtended,
+            ),
+        ];
+        for (syntax, table) in c {
+            // SAFETY: the library's tables are `OnigSyntaxType`s, whose
+            // layout `SyntaxType` repeats; nothing writes them.
+            let theirs = unsafe { &*table.cast::<SyntaxType>() };
+            assert_eq!(syntax_table(syntax), theirs, "{syntax:?}");
+        }
+    }
+
+    #[test]
+    fn error_texts_are_oniguruma_s() {
+        for code in -1000..=1000 {
+            // SAFETY: the format table is static, NUL-terminated text.
+            let format = unsafe { CStr::from_ptr(ffi::onig_error_code_to_format(code)) };
+            assert_eq!(
+                crate::onig_error::error_code_to_format(code).as_bytes(),
+                format.to_bytes(),
+                "{code}"
+            );
+            // SAFETY: no arguments besides the code.
+            let needs = unsafe { ffi::onig_is_error_code_needs_param(code) } != 0;
+            assert_eq!(
+                crate::onig_error::error_code_needs_param(code),
+                needs,
+                "{code}"
+            );
+            assert_eq!(
+                rust_error_message(code, None, 1),
+                c_error_message(code, None, 1),
+                "{code}"
+            );
+            if !needs {
+                assert_eq!(OnigError(code).message(), c_error_message(code, None, 1));
+            }
+        }
+    }
+
+    #[test]
+    fn quoted_names_are_oniguruma_s() {
+        let mut x: u32 = 0x1234_5678;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let fixed: [&[u8]; 8] = [
+            b"",
+            b"abc",
+            b"0123456789012345678901234567890123456789",
+            b"\xd8\x00\xdc\x00\x00\x41",
+            b"\xd8\x3d\xde\x00\xd8\x3d\xde\x01\xd8\x3d\xde\x02\xd8\x3d\xde\x03",
+            b"\x00\x00\x30\x42\xff\xff\xff\xff\x00\x01\xf6\x00",
+            b"\xd8\x00\x41",
+            "\u{3042}\u{1f600}name".as_bytes(),
+        ];
+        let mut names: Vec<Vec<u8>> = fixed.iter().map(|n| n.to_vec()).collect();
+        for _ in 0..300 {
+            let len = next() % 41;
+            names.push((0..len).map(|_| next().to_le_bytes()[1]).collect());
+        }
+        for code in [-215, -216, -217, -218, -219, -220, -223] {
+            for mbctype in 0..crate::mbregex::ENC_NAME_MAP.len() {
+                assert_eq!(
+                    rust_error_message(code, None, mbctype),
+                    c_error_message(code, None, mbctype)
+                );
+                for name in &names {
+                    assert_eq!(
+                        rust_error_message(code, Some(name), mbctype),
+                        c_error_message(code, Some(name), mbctype),
+                        "{code} {mbctype} {name:02x?}"
+                    );
+                }
+            }
+        }
+    }
+
     const DEFAULT: u32 = OPTION_MULTILINE | OPTION_SINGLELINE;
 
     fn utf8() -> usize {
@@ -703,7 +873,7 @@ mod tests {
         assert_eq!(r.search(b"abc", 2, MatchLimits::default()), Ok(None));
         assert_eq!(r.search(b"abc", 4, MatchLimits::default()), Ok(None));
         assert!(r.noname_group_capture_is_active());
-        assert!(r.names().is_empty());
+        assert_eq!(r.names(), NameList::new());
     }
 
     #[test]

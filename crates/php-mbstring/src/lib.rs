@@ -47,6 +47,7 @@ pub mod mbregex;
 pub mod mime;
 pub mod numericentity;
 pub mod onig;
+mod onig_error;
 pub mod state;
 pub mod strcut;
 pub mod strings;
