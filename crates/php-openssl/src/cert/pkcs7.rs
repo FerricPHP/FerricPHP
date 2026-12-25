@@ -252,7 +252,12 @@ fn read_inner(f: Flavour, data: &[u8]) -> Option<Signed> {
     if !matches!(pem::cipher_info(&block.header), Ok(None)) {
         return None;
     }
-    let mut top = Reader::new(&block.data);
+    content_info(f, &block.data)
+}
+
+/// The signed-data `ContentInfo` at the start of `der`.
+fn content_info(f: Flavour, der: &[u8]) -> Option<Signed> {
+    let mut top = Reader::new(der);
     let mut p7 = top.sequence().ok()?;
     if object(&mut p7)? != PKCS7_SIGNED {
         return None;
@@ -263,6 +268,18 @@ fn read_inner(f: Flavour, data: &[u8]) -> Option<Signed> {
     };
     let out = signed(f, &mut content)?;
     (content.is_empty() && p7.is_empty()).then_some(out)
+}
+
+/// `d2i_PKCS7` of `der` reading a signed-data structure as Rust reads it
+/// (see the module notes): its certificates and CRLs. `None`, raising
+/// nothing, for anything else.
+pub(super) fn decode_signed(der: &[u8]) -> Option<Signed> {
+    let mark = err::set_mark();
+    let r = content_info(Flavour::Pkcs7, der);
+    if r.is_none() {
+        err::pop_to_mark(mark);
+    }
+    r
 }
 
 #[cfg(test)]

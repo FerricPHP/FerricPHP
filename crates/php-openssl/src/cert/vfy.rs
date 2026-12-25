@@ -98,6 +98,11 @@ impl Entry {
             cache: Cache::default(),
         }
     }
+
+    /// The certificate and the extension cache of its `X509`.
+    pub fn parts(&self) -> (&Cert, &Cache) {
+        (&self.cert, &self.cache)
+    }
 }
 
 /// `X509_STORE` with its file and hash-directory lookups.

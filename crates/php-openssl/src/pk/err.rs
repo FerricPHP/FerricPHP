@@ -167,6 +167,29 @@ pub fn fopen(path: &[u8], write: bool) -> Option<std::fs::File> {
     r.map_err(|e| raise_fopen(&e)).ok()
 }
 
+/// The whole of a file, or `None` at a read error.
+pub fn read_all(f: &mut std::fs::File) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    f.read_to_end(&mut data).ok()?;
+    Some(data)
+}
+
+/// The errors raised since `mark`, taken off the queue.
+pub fn take_since(mark: usize) -> Vec<u64> {
+    let all = crate::evp::err_snapshot();
+    let taken = all.get(mark..).map(<[u64]>::to_vec).unwrap_or_default();
+    pop_to_mark(mark);
+    taken
+}
+
+/// Raises again the errors [`take_since`] took.
+pub fn raise_all(codes: &[u64]) {
+    for &c in codes {
+        crate::evp::raise_packed(c);
+    }
+}
+
 /// What `BIO_read` reads from a file until it stops: a read error ends
 /// the input as the end of the file does.
 pub fn read_rest(f: &mut std::fs::File) -> Vec<u8> {

@@ -1,18 +1,26 @@
 // Derived from OpenSSL 3.0.13 crypto/asn1/asn_mime.c, crypto/bio/bss_file.c
-// (file_gets) and crypto/bio/bss_mem.c (mem_gets).
+// (file_gets), crypto/bio/bss_mem.c (mem_gets), crypto/bio/bio_lib.c
+// (BIO_get_line) and crypto/evp/bio_b64.c (b64_read).
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
-//! The S/MIME side of `PKCS7_sign` and `SMIME_write_PKCS7`: the content
-//! as `SMIME_crlf_copy` canonicalises it, read line by line as `BIO_gets`
-//! reads a file, and the MIME message `SMIME_write_ASN1_ex` writes.
+//! The S/MIME side of `PKCS7_sign`, `SMIME_write_PKCS7` and
+//! `SMIME_read_PKCS7`: the content as `SMIME_crlf_copy` canonicalises it,
+//! read line by line as `BIO_gets` reads a file, the MIME message
+//! `SMIME_write_ASN1_ex` writes, and the one `SMIME_read_ASN1_ex` reads:
+//! its headers, the parts of `multipart/signed` and the base64 body.
 
-use crate::pk::pem;
+use crate::pk::asn1::Reader;
+use crate::pk::{err, pem};
 
 /// The `PKCS7_*`/`SMIME_*` flags these functions look at.
 pub mod flags {
     pub const TEXT: u32 = 0x1;
     pub const NOCERTS: u32 = 0x2;
+    pub const NOSIGS: u32 = 0x4;
+    pub const NOCHAIN: u32 = 0x8;
+    pub const NOINTERN: u32 = 0x10;
+    pub const NOVERIFY: u32 = 0x20;
     pub const DETACHED: u32 = 0x40;
     pub const BINARY: u32 = 0x80;
     pub const NOATTR: u32 = 0x100;
@@ -22,6 +30,7 @@ pub mod flags {
     pub const STREAM: u32 = 0x1000;
     pub const PARTIAL: u32 = 0x4000;
     pub const REUSE_DIGEST: u32 = 0x8000;
+    pub const NO_DUAL_CONTENT: u32 = 0x10000;
     pub const ASCIICRLF: u32 = 0x80000;
 }
 
@@ -300,6 +309,385 @@ pub fn boundary_random() -> Option<[u8; 32]> {
     Some(b)
 }
 
+/// `ERR_LIB_ASN1`'s reasons `SMIME_read_ASN1_ex` and `SMIME_text` raise.
+mod asn1_reason {
+    pub const INVALID_MIME_TYPE: u32 = 205;
+    pub const MIME_NO_CONTENT_TYPE: u32 = 206;
+    pub const NO_CONTENT_TYPE: u32 = 209;
+    pub const NO_MULTIPART_BODY_FAILURE: u32 = 210;
+    pub const NO_MULTIPART_BOUNDARY: u32 = 211;
+    pub const NO_SIG_CONTENT_TYPE: u32 = 212;
+    pub const SIG_INVALID_MIME_TYPE: u32 = 213;
+}
+
+/// `B64_BLOCK_SIZE`: what the base64 BIO reads from the next one at once.
+const B64_BLOCK_SIZE: usize = 1024;
+
+/// A header as `mime_parse_hdr` keeps it: name and value lowercased, and
+/// its parameters, their names lowercased.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MimeHeader {
+    name: Option<Vec<u8>>,
+    value: Option<Vec<u8>>,
+    params: Vec<MimeParam>,
+}
+
+/// A `MIME_PARAM`: its name, lowercased, and value.
+type MimeParam = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// `ossl_isspace`.
+fn isspace(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// The C string at `i` of `buf`.
+fn cstr(buf: &[u8], i: usize) -> &[u8] {
+    let s = &buf[i.min(buf.len())..];
+    &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
+}
+
+/// `strip_start`: where the string at `i` starts once leading spaces (or
+/// one quote) are skipped, `None` for an empty one.
+fn strip_start(buf: &[u8], i: usize) -> Option<usize> {
+    let mut p = i;
+    while let Some(&c) = buf.get(p).filter(|&&c| c != 0) {
+        if c == b'"' {
+            return buf.get(p + 1).is_some_and(|&n| n != 0).then_some(p + 1);
+        }
+        if !isspace(c) {
+            return Some(p);
+        }
+        p += 1;
+    }
+    None
+}
+
+/// `strip_end`: trailing spaces (or one quote) cut off the string at
+/// `name` by writing NULs, `None` for one that ends up empty.
+fn strip_end(buf: &mut [u8], name: Option<usize>) -> Option<usize> {
+    let name = name?;
+    let mut p = name + cstr(buf, name).len();
+    while p > name {
+        p -= 1;
+        let c = buf[p];
+        if c == b'"' {
+            if p == name + 1 {
+                return None;
+            }
+            buf[p] = 0;
+            return Some(name);
+        }
+        if !isspace(c) {
+            return Some(name);
+        }
+        buf[p] = 0;
+    }
+    None
+}
+
+fn strip_ends(buf: &mut [u8], i: usize) -> Option<usize> {
+    let s = strip_start(buf, i);
+    strip_end(buf, s)
+}
+
+/// The string at `i`, if any, ASCII-lowercased or not.
+fn owned(buf: &[u8], i: Option<usize>, lower: bool) -> Option<Vec<u8>> {
+    let s = cstr(buf, i?);
+    Some(if lower {
+        s.to_ascii_lowercase()
+    } else {
+        s.to_vec()
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Start,
+    Type,
+    Name,
+    Value,
+    Quote,
+    Comment,
+}
+
+/// `mime_parse_hdr(bio)` over `data` from `*pos`, read with `BIO_gets`:
+/// the headers up to the first blank line (or the end).
+fn parse_headers(src: Source, data: &[u8], pos: &mut usize) -> Vec<MimeHeader> {
+    let mut headers: Vec<MimeHeader> = Vec::new();
+    let mut save_state = State::Start;
+    loop {
+        let (len, used) = gets(src, data, *pos, MAX_SMLEN);
+        if len == 0 {
+            break;
+        }
+        let mut buf = data[*pos..*pos + used].to_vec();
+        buf.push(0);
+        *pos += used;
+        // Whitespace at the start of a line continues the last header.
+        let mut state = if !headers.is_empty() && isspace(buf[0]) {
+            State::Name
+        } else {
+            State::Start
+        };
+        let mut ntmp: Option<usize> = None;
+        let (mut p, mut q) = (0, 0);
+        while !matches!(buf[p], 0 | b'\r' | b'\n') {
+            let c = buf[p];
+            match state {
+                State::Start if c == b':' => {
+                    state = State::Type;
+                    buf[p] = 0;
+                    ntmp = strip_ends(&mut buf, q);
+                    q = p + 1;
+                }
+                State::Type if c == b';' => {
+                    buf[p] = 0;
+                    let value = strip_ends(&mut buf, q);
+                    headers.push(MimeHeader {
+                        name: owned(&buf, ntmp, true),
+                        value: owned(&buf, value, true),
+                        params: Vec::new(),
+                    });
+                    ntmp = None;
+                    q = p + 1;
+                    state = State::Name;
+                }
+                State::Type | State::Value if c == b'(' => {
+                    save_state = state;
+                    state = State::Comment;
+                }
+                State::Comment if c == b')' => state = save_state,
+                State::Name if c == b'=' => {
+                    state = State::Value;
+                    buf[p] = 0;
+                    ntmp = strip_ends(&mut buf, q);
+                    q = p + 1;
+                }
+                State::Value if c == b';' => {
+                    state = State::Name;
+                    buf[p] = 0;
+                    let value = strip_ends(&mut buf, q);
+                    add_param(&mut headers, &buf, ntmp, value);
+                    ntmp = None;
+                    q = p + 1;
+                }
+                State::Value if c == b'"' => state = State::Quote,
+                State::Quote if c == b'"' => state = State::Value,
+                _ => {}
+            }
+            p += 1;
+        }
+        match state {
+            State::Type => {
+                let value = strip_ends(&mut buf, q);
+                headers.push(MimeHeader {
+                    name: owned(&buf, ntmp, true),
+                    value: owned(&buf, value, true),
+                    params: Vec::new(),
+                });
+            }
+            State::Value => {
+                let value = strip_ends(&mut buf, q);
+                add_param(&mut headers, &buf, ntmp, value);
+            }
+            _ => {}
+        }
+        // A blank line ends the headers.
+        if p == 0 {
+            break;
+        }
+    }
+    headers
+}
+
+/// `mime_hdr_addparam` to the last header: the name lowercased, the
+/// value as it is.
+fn add_param(headers: &mut [MimeHeader], buf: &[u8], name: Option<usize>, value: Option<usize>) {
+    if let Some(h) = headers.last_mut() {
+        h.params
+            .push((owned(buf, name, true), owned(buf, value, false)));
+    }
+}
+
+/// `mime_hdr_find`: the stack sorted by name (a stable sort, names
+/// missing first), then the first match, which is the first header of
+/// the name in the order read.
+fn find_header<'a>(headers: &'a [MimeHeader], name: &[u8]) -> Option<&'a MimeHeader> {
+    headers.iter().find(|h| h.name.as_deref() == Some(name))
+}
+
+/// `mime_param_find`, as [`find_header`].
+fn find_param<'a>(h: &'a MimeHeader, name: &[u8]) -> Option<&'a MimeParam> {
+    h.params.iter().find(|p| p.0.as_deref() == Some(name))
+}
+
+/// `mime_bound_check`: 0 for no boundary, 1 for a part boundary, 2 for
+/// the final one.
+fn bound_check(line: &[u8], bound: &[u8]) -> u8 {
+    let blen = bound.len();
+    if blen + 2 > line.len() || !line.starts_with(b"--") || &line[2..2 + blen] != bound {
+        return 0;
+    }
+    if line.get(blen + 2..blen + 4) == Some(b"--") {
+        2
+    } else {
+        1
+    }
+}
+
+/// `multi_split(bio, 0, bound, &parts)` over `data` from `pos`, read with
+/// `BIO_get_line`: the parts, or `None` where it fails (the input ends
+/// before the final boundary, or no part has a line).
+fn multi_split(data: &[u8], mut pos: usize, bound: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut parts = Vec::new();
+    let mut bpart: Option<Vec<u8>> = None;
+    let (mut part, mut first, mut eol) = (0u32, true, false);
+    loop {
+        let rest = &data[pos.min(data.len())..];
+        let max = rest.len().min(MAX_SMLEN - 1);
+        let len = rest[..max]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(max, |i| i + 1);
+        if len == 0 {
+            return None;
+        }
+        let line = &rest[..len];
+        pos += len;
+        match bound_check(line, bound) {
+            1 => {
+                first = true;
+                part += 1;
+            }
+            2 => {
+                parts.push(bpart?);
+                return Some(parts);
+            }
+            _ if part != 0 => {
+                let (len, next_eol) = strip_eol(line, 0);
+                if first {
+                    first = false;
+                    if let Some(b) = bpart.take() {
+                        parts.push(b);
+                    }
+                    bpart = Some(Vec::new());
+                } else if eol {
+                    bpart.as_mut()?.extend_from_slice(b"\r\n");
+                }
+                eol = next_eol;
+                bpart.as_mut()?.extend_from_slice(&line[..len]);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `b64_read_asn1`'s base64 BIO, then `ASN1_item_d2i_bio`'s read of the
+/// first object, for a body of base64 lines alone, which the BIO decodes
+/// as one block: the object's encoding. `None` for anything else (a
+/// first line the BIO's start scan would skip, other characters, padding
+/// before the end, an incomplete group, no whole object of definite
+/// length), whose reading is left to libcrypto.
+fn b64_object(body: &[u8]) -> Option<Vec<u8>> {
+    // The start scan takes the first line when it ends within the first
+    // block read.
+    body.iter().take(B64_BLOCK_SIZE).position(|&b| b == b'\n')?;
+    let (mut n, mut pad) = (0usize, 0usize);
+    for &c in body {
+        match c {
+            b'\r' | b'\n' => {}
+            b'=' => pad += 1,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => n += 1,
+            _ => return None,
+        }
+    }
+    if pad > 2 || (n + pad) % 4 != 0 {
+        return None;
+    }
+    let der = pem::decode_base64(body)?;
+    let t = Reader::new(&der).any().ok()?;
+    Some(t.raw.to_vec())
+}
+
+/// What `SMIME_read_PKCS7` reads: the structure's encoding and, for
+/// `multipart/signed`, the content part (`*bcont`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Read {
+    pub der: Vec<u8>,
+    pub content: Option<Vec<u8>>,
+}
+
+/// A message whose reading is left to libcrypto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsupported;
+
+/// `SMIME_read_PKCS7(in, &bcont)` of what a file BIO reads: the
+/// structure, or `Ok(None)` once the error is raised; [`Unsupported`]
+/// when the base64 is not plain lines or the object not whole (the
+/// errors of `ASN1_item_d2i_bio` are libcrypto's).
+///
+/// # Errors
+///
+/// [`Unsupported`], raising nothing.
+pub fn read_pkcs7(data: &[u8]) -> Result<Option<Read>, Unsupported> {
+    use asn1_reason as r;
+    let fail = |reason| {
+        err::raise(err::lib::ASN1, reason);
+        Ok(None)
+    };
+    let mut pos = 0;
+    let headers = parse_headers(Source::File, data, &mut pos);
+    let Some(hdr) = find_header(&headers, b"content-type") else {
+        return fail(r::NO_CONTENT_TYPE);
+    };
+    let Some(value) = hdr.value.as_deref() else {
+        return fail(r::NO_CONTENT_TYPE);
+    };
+    if value == b"multipart/signed" {
+        let Some(bound) = find_param(hdr, b"boundary").and_then(|p| p.1.as_deref()) else {
+            return fail(r::NO_MULTIPART_BOUNDARY);
+        };
+        let Some(mut parts) = multi_split(data, pos, bound).filter(|p| p.len() == 2) else {
+            return fail(r::NO_MULTIPART_BODY_FAILURE);
+        };
+        let sig = parts.pop().unwrap_or_default();
+        let content = parts.pop();
+        let mut spos = 0;
+        let sheaders = parse_headers(Source::Mem, &sig, &mut spos);
+        let Some(svalue) = find_header(&sheaders, b"content-type").and_then(|h| h.value.as_deref())
+        else {
+            return fail(r::NO_SIG_CONTENT_TYPE);
+        };
+        if svalue != b"application/x-pkcs7-signature" && svalue != b"application/pkcs7-signature" {
+            return fail(r::SIG_INVALID_MIME_TYPE);
+        }
+        let der = b64_object(&sig[spos..]).ok_or(Unsupported)?;
+        return Ok(Some(Read { der, content }));
+    }
+    if value != b"application/x-pkcs7-mime" && value != b"application/pkcs7-mime" {
+        return fail(r::INVALID_MIME_TYPE);
+    }
+    let der = b64_object(&data[pos..]).ok_or(Unsupported)?;
+    Ok(Some(Read { der, content: None }))
+}
+
+/// `SMIME_text(in, out)` of `content`: what follows its headers when they
+/// say `text/plain`, else `None` with the error raised.
+pub fn text(content: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0;
+    let headers = parse_headers(Source::Mem, content, &mut pos);
+    let Some(value) = find_header(&headers, b"content-type").and_then(|h| h.value.as_deref())
+    else {
+        err::raise(err::lib::ASN1, asn1_reason::MIME_NO_CONTENT_TYPE);
+        return None;
+    };
+    if value != b"text/plain" {
+        err::raise(err::lib::ASN1, asn1_reason::INVALID_MIME_TYPE);
+        return None;
+    }
+    Some(content[pos..].to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +735,146 @@ mod tests {
             crlf_copy(Source::File, b"a\n\0b\nc\n", 0),
             b"a\r\n".to_vec()
         );
+    }
+
+    fn header(name: &str, value: Option<&str>, params: &[(&str, Option<&str>)]) -> MimeHeader {
+        MimeHeader {
+            name: Some(name.as_bytes().to_vec()),
+            value: value.map(|v| v.as_bytes().to_vec()),
+            params: params
+                .iter()
+                .map(|(n, v)| {
+                    (
+                        Some(n.as_bytes().to_vec()),
+                        v.map(|v| v.as_bytes().to_vec()),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn headers_of(data: &[u8]) -> (Vec<MimeHeader>, usize) {
+        let mut pos = 0;
+        let h = parse_headers(Source::File, data, &mut pos);
+        (h, pos)
+    }
+
+    // mime_parse_hdr's state machine: parameters, quotes, continuation
+    // lines, comments, case, and where the headers end.
+    #[test]
+    fn headers_as_mime_parse_hdr() {
+        let (h, pos) = headers_of(
+            b"Content-Type: multipart/signed; protocol=\"application/x-pkcs7-signature\"; \
+              micalg=\"sha-256\"; boundary=\"----ABC\"\n\nbody",
+        );
+        assert_eq!(
+            h,
+            vec![header(
+                "content-type",
+                Some("multipart/signed"),
+                &[
+                    ("protocol", Some("application/x-pkcs7-signature")),
+                    ("micalg", Some("sha-256")),
+                    ("boundary", Some("----ABC")),
+                ],
+            )]
+        );
+        assert_eq!(pos, 112);
+        // A quoted single character is no value.
+        let (h, _) = headers_of(b"Content-Type: multipart/signed;\n boundary=\"b\"\n\n");
+        assert_eq!(
+            h,
+            vec![header(
+                "content-type",
+                Some("multipart/signed"),
+                &[("boundary", None)]
+            )]
+        );
+        let (h, _) = headers_of(b"A: \"x\"\nB: \"xy\"\n\n");
+        assert_eq!(
+            h,
+            vec![header("a", None, &[]), header("b", Some("xy"), &[])]
+        );
+        // A comment that closes stays in the value; one left open drops
+        // the header.
+        let (h, _) = headers_of(b"Content-Type: text/plain (c)\nX: y (open\n\n");
+        assert_eq!(h, vec![header("content-type", Some("text/plain (c)"), &[])]);
+        let (h, _) = headers_of(b"no colon\nX-A: 1\r\n\r\nmore: 2\n");
+        assert_eq!(h, vec![header("x-a", Some("1"), &[])]);
+        let (h, pos) = headers_of(b"\r\nContent-Type: a\n");
+        assert_eq!(h, Vec::new());
+        assert_eq!(pos, 2);
+        let (h, _) = headers_of(b"CONTENT-TYPE: TEXT/PLAIN; Charset=UTF-8\n\n");
+        assert_eq!(
+            h,
+            vec![header(
+                "content-type",
+                Some("text/plain"),
+                &[("charset", Some("UTF-8"))]
+            )]
+        );
+        // The first header of a name is the one found.
+        let (h, _) = headers_of(b"Content-Type: a\nContent-Type: b\n\n");
+        assert_eq!(
+            find_header(&h, b"content-type").and_then(|h| h.value.clone()),
+            Some(b"a".to_vec())
+        );
+    }
+
+    #[test]
+    fn boundaries_and_parts() {
+        assert_eq!(bound_check(b"--b--\n", b"b"), 2);
+        assert_eq!(bound_check(b"--b\n", b"b"), 1);
+        assert_eq!(bound_check(b"--bc\n", b"b"), 1);
+        assert_eq!(bound_check(b"--b-", b"b"), 1);
+        assert_eq!(bound_check(b"--", b"b"), 0);
+        assert_eq!(bound_check(b"-b\n", b"b"), 0);
+        assert_eq!(
+            multi_split(b"preamble\n--b\nl1\r\nl2\n--b\nsig\n--b--\n", 0, b"b"),
+            Some(vec![b"l1\r\nl2".to_vec(), b"sig".to_vec()])
+        );
+        assert_eq!(multi_split(b"--b\nl1\n--b\nsig\n", 0, b"b"), None);
+        assert_eq!(multi_split(b"--b\n--b--\n", 0, b"b"), None);
+        assert_eq!(
+            multi_split(b"--b\n\nx\n\n--b--\n", 0, b"b"),
+            Some(vec![b"\r\nx\r\n".to_vec()])
+        );
+    }
+
+    #[test]
+    fn base64_bodies() {
+        assert_eq!(b64_object(b"MAA=\n"), Some(vec![0x30, 0x00]));
+        assert_eq!(b64_object(b"\r\nMA\r\nA=\r\n\r\n"), Some(vec![0x30, 0x00]));
+        // No line end in the first block, other characters, a group cut
+        // short, padding before the end, no whole object.
+        assert_eq!(b64_object(b"MAA="), None);
+        assert_eq!(b64_object(b"!!\nMAA=\n"), None);
+        assert_eq!(b64_object(b"MAA\n"), None);
+        assert_eq!(b64_object(b"MA==\nMAA=\n"), None);
+        assert_eq!(b64_object(b"MAE=\n"), None);
+        let mut long = vec![b'A'; 1024];
+        long.push(b'\n');
+        assert_eq!(b64_object(&long), None);
+    }
+
+    #[test]
+    fn text_parts() {
+        assert_eq!(
+            text(b"Content-Type: text/plain\r\n\r\nbody\r\n"),
+            Some(b"body\r\n".to_vec())
+        );
+        let mark = err::set_mark();
+        assert_eq!(text(b"Content-Type: text/html\r\n\r\nx"), None);
+        assert_eq!(
+            err::reason_of(err::peek_last()),
+            asn1_reason::INVALID_MIME_TYPE
+        );
+        assert_eq!(text(b"x"), None);
+        assert_eq!(
+            err::reason_of(err::peek_last()),
+            asn1_reason::MIME_NO_CONTENT_TYPE
+        );
+        err::pop_to_mark(mark);
     }
 
     #[test]
