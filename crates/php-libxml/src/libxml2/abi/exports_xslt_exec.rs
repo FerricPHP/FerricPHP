@@ -2335,6 +2335,10 @@ pub unsafe extern "C" fn xsltDocumentElem(
     (*ctxt).outputFile = filename as *const c_char;
 
     style = crate::libxml2::xslt::stylesheet::xsltStylesheetCreate();
+    // libxslt 1.1.39 xsltDocumentElem: `style = xsltNewStylesheet()`, whose
+    // dictionary and XPath context each draw from __xmlRandom.
+    crate::libxml2::xml::dictionary::xml_random();
+    crate::libxml2::xml::dictionary::xml_random();
     if style.is_null() {
         crate::libxml2::xslt::errors::xsltTransformError(
             ctxt,

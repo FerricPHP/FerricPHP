@@ -355,6 +355,11 @@ unsafe fn install_user_param(
         if style.is_null() {
             return Err(());
         }
+        // libxslt 1.1.39 xsltProcessUserParamInternal: ctxt->globalVars.
+        crate::libxml2::xslt::stylesheet::draw_for_table(
+            ctxt as *const c_void,
+            crate::libxml2::xslt::stylesheet::CTable::GlobalVars,
+        );
         // Normalize `prefix:local` into `{uri}local` against the stylesheet's
         // in-scope namespace declarations (upstream resolves the prefix
         // through xmlSearchNs on the stylesheet root).

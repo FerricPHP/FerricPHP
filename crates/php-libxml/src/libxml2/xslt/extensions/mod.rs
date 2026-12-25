@@ -135,6 +135,13 @@ pub unsafe extern "C" fn xsltRegisterExtFunction(
     if ctxt.is_null() || name.is_null() || NS_uri.is_null() {
         return -1;
     }
+    // libxslt 1.1.39 creates ctxt->extFunctions with the first function.
+    if f.is_some() {
+        crate::libxml2::xslt::stylesheet::draw_for_table(
+            ctxt as *const c_void,
+            crate::libxml2::xslt::stylesheet::CTable::CtxtExtFunctions,
+        );
+    }
     let entry = libc::calloc(1, core::mem::size_of::<_xsltExtFunction>()) as *mut _xsltExtFunction;
     if entry.is_null() {
         return -1;

@@ -115,6 +115,9 @@ struct _xsltKeyTableData {
     table: *mut *mut _xmlXPathObject,
     nb: c_int,
     max: c_int,
+    /// The key's match pattern matched a node of the document, so libxslt
+    /// would hold a key table (keys.c xsltInitCtxtKey) for it.
+    matched: c_int,
 }
 
 /// Add a key definition to a stylesheet.
@@ -414,6 +417,9 @@ pub(crate) unsafe fn build_key_table(
     }
     // Test the match pattern against this node.
     if xsltTestPattern(ctxt, pattern, node) != 0 {
+        if !table.is_null() && !(*table).keys.is_null() {
+            (*((*table).keys as *mut _xsltKeyTableData)).matched = 1;
+        }
         // Evaluate the use expression with this node as context.
         let xpath_ctxt = (*ctxt).xpathCtxt;
         if !xpath_ctxt.is_null() && !use_expr.is_null() {
@@ -606,6 +612,7 @@ pub unsafe fn xsltEvalKeyFunction(
     if (*ctxt).document.is_null() {
         return ptr::null_mut();
     }
+    draw_for_doc_keys((*ctxt).document);
     let mut table = (*(*ctxt).document).keys as *mut _xsltKeyTable;
     while !table.is_null() {
         if !(*table).name.is_null()
@@ -652,6 +659,46 @@ pub unsafe fn xsltEvalKeyFunction(
         table = (*table).next;
     }
     ptr::null_mut()
+}
+
+/// libxslt 1.1.39 builds a document's key tables when key() first looks
+/// in it (keys.c xsltInitAllDocKeys): one table, an `xmlHashCreate(0)` that
+/// draws from `__xmlRandom`, per key name whose match pattern matches a
+/// node. The tables here are built up front, so the draws are made at that
+/// first lookup instead; `nbKeysComputed` records that they were.
+///
+/// # SAFETY
+///
+/// - `docw` must be a valid document wrapper with valid key tables.
+unsafe fn draw_for_doc_keys(docw: *mut _xsltDocument) {
+    if (*docw).nbKeysComputed != 0 {
+        return;
+    }
+    (*docw).nbKeysComputed = 1;
+    let mut names: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut table = (*docw).keys as *mut _xsltKeyTable;
+    while !table.is_null() {
+        let data = (*table).keys as *mut _xsltKeyTableData;
+        if !data.is_null() && (*data).matched != 0 && !(*table).name.is_null() {
+            let name = core::slice::from_raw_parts(
+                (*table).name,
+                libc::strlen((*table).name as *const libc::c_char),
+            );
+            let uri: &[u8] = if (*table).nameURI.is_null() {
+                b""
+            } else {
+                core::slice::from_raw_parts(
+                    (*table).nameURI,
+                    libc::strlen((*table).nameURI as *const libc::c_char),
+                )
+            };
+            if !names.contains(&(name, uri)) {
+                names.push((name, uri));
+                crate::libxml2::xml::dictionary::xml_random();
+            }
+        }
+        table = (*table).next;
+    }
 }
 
 /// Append a node to a node-set (deduplicating).

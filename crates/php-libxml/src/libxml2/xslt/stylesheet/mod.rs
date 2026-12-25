@@ -91,7 +91,7 @@ use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::tree::free_doc;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
 /// XSLT namespace URI constant.
@@ -122,6 +122,228 @@ pub const XSLT_NAMESPACE: &[u8] = b"http://www.w3.org/1999/XSL/Transform\0";
 /// during construction.
 #[no_mangle]
 pub unsafe extern "C" fn xsltStylesheetCreate() -> *mut _xsltStylesheet {
+    unsafe { stylesheet_create() }
+}
+
+/// libxslt 1.1.39 tables this port keeps as lists or not at all. Each one's
+/// creation in C (an `xmlHashCreate`) draws from `__xmlRandom`, so the first
+/// time an owner would create it, [`draw_for_table`] draws as well: the seed
+/// sequence of every later table in the request, such as the entities PHP
+/// lists in `DOMDocumentType::$entities`, then stays C's.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(crate) enum CTable {
+    /// `style->templatesHash` (pattern.c xsltAddTemplate).
+    TemplatesHash = 1,
+    /// `style->namedTemplates` (pattern.c xsltAddTemplate).
+    NamedTemplates = 1 << 1,
+    /// `style->cdataSection` (xslt.c xsltParseStylesheetOutput).
+    CdataSection = 1 << 2,
+    /// `style->stripSpaces` (xslt.c xsltParseStylesheetStripSpace and
+    /// xsltParseStylesheetPreserveSpace).
+    StripSpaces = 1 << 3,
+    /// `style->attributeSets` (attributes.c xsltParseStylesheetAttributeSet).
+    AttributeSets = 1 << 4,
+    /// `style->nsAliases` (namespaces.c xsltNamespaceAlias).
+    NsAliases = 1 << 5,
+    /// `style->extInfos` (extensions.c xsltStyleInitializeStylesheetModule).
+    StyleExtInfos = 1 << 6,
+    /// The EXSLT functions module's style data (functions.c
+    /// exsltFuncStyleInit).
+    FuncStyleData = 1 << 7,
+    /// `ctxt->extFunctions` (extensions.c xsltRegisterExtFunction).
+    CtxtExtFunctions = 1 << 8,
+    /// `ctxt->extInfos` (extensions.c xsltInitCtxtExt).
+    CtxtExtInfos = 1 << 9,
+    /// `ctxt->globalVars` (transform.c xsltApplyStylesheetInternal).
+    GlobalVars = 1 << 10,
+    /// The Saxon module's transform data (saxon.c exsltSaxonInit).
+    SaxonCtxtData = 1 << 11,
+    /// Not a table: the stylesheet holds the Saxon module's (empty) style
+    /// data, an entry of its `extInfos`.
+    SaxonStyleData = 1 << 12,
+    /// Not a table: the stylesheet defines at least one `func:function`,
+    /// which exsltFuncInit registers on each transform context.
+    FuncFunctions = 1 << 13,
+}
+
+/// The tables already drawn for, by owner (a stylesheet or a transform
+/// context); an owner's entry goes when it is freed. `u32::MAX` marks an
+/// owner that draws for nothing (the stylesheet an xsl:include is parsed
+/// into: C has no such stylesheet).
+static TABLES_DRAWN: std::sync::Mutex<Option<std::collections::HashMap<usize, u32>>> =
+    std::sync::Mutex::new(None);
+
+/// Draw from `__xmlRandom` for `table` of `owner` unless that was done.
+pub(crate) fn draw_for_table(owner: *const c_void, table: CTable) {
+    let first = {
+        let mut drawn = TABLES_DRAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bits = drawn
+            .get_or_insert_with(std::collections::HashMap::new)
+            .entry(owner as usize)
+            .or_insert(0);
+        let first = *bits & table as u32 == 0;
+        *bits |= table as u32;
+        first
+    };
+    if first {
+        crate::libxml2::xml::dictionary::xml_random();
+    }
+}
+
+/// Record `table` for `owner` without drawing (the marker entries).
+pub(crate) fn mark_table(owner: *const c_void, table: CTable) {
+    let mut drawn = TABLES_DRAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *drawn
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(owner as usize)
+        .or_insert(0) |= table as u32;
+}
+
+/// Whether `owner`, a stylesheet or transform context that draws, has
+/// `table`.
+pub(crate) fn has_table(owner: *const c_void, table: CTable) -> bool {
+    TABLES_DRAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|drawn| drawn.get(&(owner as usize)).copied())
+        .is_some_and(|bits| bits != u32::MAX && bits & table as u32 != 0)
+}
+
+/// Whether `owner` is a stylesheet that draws for nothing.
+pub(crate) fn draws_nothing(owner: *const c_void) -> bool {
+    TABLES_DRAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|drawn| drawn.get(&(owner as usize)).copied())
+        == Some(u32::MAX)
+}
+
+/// Whether `style` or a stylesheet it imports, at any depth, has `table`.
+///
+/// # Safety
+///
+/// `style` is NULL or a valid stylesheet whose import lists are valid.
+pub(crate) unsafe fn import_tree_has(style: *const _xsltStylesheet, table: CTable) -> bool {
+    if style.is_null() {
+        return false;
+    }
+    if has_table(style.cast(), table) {
+        return true;
+    }
+    let mut imp = unsafe { (*style).imports };
+    while !imp.is_null() {
+        if unsafe { import_tree_has(imp, table) } {
+            return true;
+        }
+        imp = unsafe { (*imp).next };
+    }
+    false
+}
+
+/// The EXSLT functions namespace (libexslt EXSLT_FUNCTIONS_NAMESPACE).
+pub(crate) const FUNCTIONS_URI: &[u8] = b"http://exslt.org/functions";
+/// The Saxon namespace (libexslt SAXON_NAMESPACE).
+pub(crate) const SAXON_URI: &[u8] = b"http://icl.com/saxon";
+
+/// `xsltStyleGetExtData(style, uri)` as far as its tables go: of the
+/// modules PHP's libexslt registers, only the functions and Saxon modules
+/// are extension modules, and a stylesheet using one, by an
+/// extension-element-prefixes entry or a `func:function`, gets its
+/// `extInfos` table and, for the functions module, exsltFuncStyleInit's
+/// function table, unless it or an import already holds the module.
+///
+/// # Safety
+///
+/// `style` is a valid stylesheet whose import lists are valid.
+pub(crate) unsafe fn style_uses_module(style: *mut _xsltStylesheet, uri: &[u8]) {
+    let data = match uri {
+        FUNCTIONS_URI => CTable::FuncStyleData,
+        SAXON_URI => CTable::SaxonStyleData,
+        _ => return,
+    };
+    if draws_nothing(style.cast()) || unsafe { import_tree_has(style, data) } {
+        return;
+    }
+    draw_for_table(style.cast(), CTable::StyleExtInfos);
+    if matches!(data, CTable::FuncStyleData) {
+        draw_for_table(style.cast(), data);
+    } else {
+        mark_table(style.cast(), data);
+    }
+}
+
+/// The draws of libxslt 1.1.39 xsltInitCtxtExts for a new transform
+/// context: each extension module some stylesheet of `style`'s import tree
+/// holds is initialised once, the functions module registering every
+/// `func:function` (`ctxt->extFunctions`) and the Saxon module creating
+/// its expression table, and each lands in `ctxt->extInfos`.
+///
+/// # Safety
+///
+/// `style` is a valid stylesheet whose import lists are valid.
+pub(crate) unsafe fn transform_ext_draws(ctxt: *const c_void, style: *const _xsltStylesheet) {
+    let functions = unsafe { import_tree_has(style, CTable::FuncStyleData) };
+    let saxon = unsafe { import_tree_has(style, CTable::SaxonStyleData) };
+    if functions {
+        if unsafe { import_tree_has(style, CTable::FuncFunctions) } {
+            draw_for_table(ctxt, CTable::CtxtExtFunctions);
+        }
+        draw_for_table(ctxt, CTable::CtxtExtInfos);
+    }
+    if saxon {
+        draw_for_table(ctxt, CTable::SaxonCtxtData);
+        draw_for_table(ctxt, CTable::CtxtExtInfos);
+    }
+}
+
+/// Mark `owner` as drawing for no table.
+fn draw_for_no_table(owner: *const c_void) {
+    TABLES_DRAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(owner as usize, u32::MAX);
+}
+
+/// Forget what `owner` drew for, as it is freed.
+pub(crate) fn forget_tables(owner: *const c_void) {
+    if let Some(drawn) = TABLES_DRAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        drawn.remove(&(owner as usize));
+    }
+}
+
+/// What a parsed stylesheet document becomes, which decides what C would
+/// create for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleKind {
+    /// The stylesheet itself: xsltNewStylesheetInternal creates its
+    /// dictionary and XPath context.
+    Principal,
+    /// An xsl:import: its own stylesheet and dictionary, the principal's
+    /// XPath context.
+    Import,
+    /// An xsl:include: C parses it into the including stylesheet, so
+    /// nothing is created for it.
+    Include,
+}
+
+/// Allocate a stylesheet with the defaults of xsltNewStylesheetInternal.
+///
+/// # Safety
+///
+/// The caller frees the result with `xsltFreeStylesheet`.
+unsafe fn stylesheet_create() -> *mut _xsltStylesheet {
     let style = libc::calloc(1, core::mem::size_of::<_xsltStylesheet>()) as *mut _xsltStylesheet;
     if style.is_null() {
         return ptr::null_mut();
@@ -175,6 +397,7 @@ pub unsafe extern "C" fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
     if style.is_null() {
         return;
     }
+    forget_tables(style as *const c_void);
     // Free imported stylesheets first (they depend on this one).
     crate::libxml2::xslt::imports::xsltFreeImports(style);
     // Free templates.
@@ -294,15 +517,50 @@ unsafe fn free_owned_str(s: *const xmlChar) {
 /// full implementation).
 #[no_mangle]
 pub unsafe extern "C" fn xsltParseStylesheetDoc(doc: *mut _xmlDoc) -> *mut _xsltStylesheet {
+    unsafe { parse_stylesheet_doc_as(doc, StyleKind::Principal) }
+}
+
+/// `xsltParseStylesheetDoc` for a stylesheet of the given kind.
+///
+/// # Safety
+///
+/// `doc` is NULL or a valid document; on success the stylesheet owns it.
+pub(crate) unsafe fn parse_stylesheet_doc_as(
+    doc: *mut _xmlDoc,
+    kind: StyleKind,
+) -> *mut _xsltStylesheet {
     if doc.is_null() {
         return ptr::null_mut();
     }
-    let style = xsltStylesheetCreate();
+    let style = stylesheet_create();
     if style.is_null() {
         return ptr::null_mut();
     }
+    // libxslt 1.1.39 xsltNewStylesheetInternal: `ret->dict = xmlDictCreate()`
+    // and, for the principal stylesheet, `xmlXPathNewContext(NULL)`; both
+    // draw from __xmlRandom.
+    match kind {
+        StyleKind::Principal => {
+            crate::libxml2::xml::dictionary::xml_random();
+            crate::libxml2::xml::dictionary::xml_random();
+        }
+        StyleKind::Import => {
+            crate::libxml2::xml::dictionary::xml_random();
+        }
+        StyleKind::Include => draw_for_no_table(style as *const c_void),
+    }
     // Compile the stylesheet (the compiler stores doc in style->doc).
     let ret = crate::libxml2::xslt::compiler::compile(style, doc);
+    // libxslt 1.1.39 xsltParseStylesheetUser: the principal stylesheet
+    // resolves the attribute sets of its whole import tree into its own
+    // table, which it creates if only imports had one.
+    if ret == 0
+        && kind == StyleKind::Principal
+        && !has_table(style.cast(), CTable::AttributeSets)
+        && import_tree_has(style, CTable::AttributeSets)
+    {
+        draw_for_table(style.cast(), CTable::AttributeSets);
+    }
     if ret != 0 {
         // UPSTREAM-PARITY (xslt.c xsltParseStylesheetDoc): on failure the
         // stylesheet is freed but the DOCUMENT IS NOT — the caller (e.g.

@@ -96,7 +96,8 @@
 use crate::libxml2::abi::structs::*;
 use crate::libxml2::abi::types::xmlElementType::*;
 use crate::libxml2::abi::types::*;
-use crate::libxml2::xml::tree::{doc_get_root_element, get_prop, search_ns};
+use crate::libxml2::xml::tree::{doc_get_root_element, get_ns_prop, get_prop, search_ns};
+use crate::libxml2::xslt::stylesheet::{draw_for_table, CTable};
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
@@ -391,6 +392,7 @@ unsafe fn load_style_doc(
     style: *mut _xsltStylesheet,
     cur: *mut _xmlNode,
     uri: *const xmlChar,
+    kind: crate::libxml2::xslt::stylesheet::StyleKind,
 ) -> *mut _xsltStylesheet {
     // XSLT_PARSE_OPTIONS = NOENT | DTDLOAD | DTDATTR | NOCDATA.
     const XSLT_PARSE_OPTIONS: c_int = 16398;
@@ -420,7 +422,99 @@ unsafe fn load_style_doc(
         (*style).errors = (*style).errors.wrapping_add(1);
         return ptr::null_mut();
     }
-    crate::libxml2::xslt::stylesheet::xsltParseStylesheetDoc(doc)
+    // An import inside an include is parsed twice here, once beneath the
+    // include's own stylesheet (C has none) and once for the including
+    // stylesheet; only the second is C's.
+    let kind = if crate::libxml2::xslt::stylesheet::draws_nothing(style as *const c_void) {
+        crate::libxml2::xslt::stylesheet::StyleKind::Include
+    } else {
+        kind
+    };
+    crate::libxml2::xslt::stylesheet::parse_stylesheet_doc_as(doc, kind)
+}
+
+/// libxslt 1.1.39 xsltParseStylesheetExtPrefix: register the
+/// `extension-element-prefixes` of a stylesheet's root element (the
+/// `xsl:`-namespaced attribute on a simplified stylesheet's) and, as
+/// xsltRegisterExtPrefix does, look up the module of each URI.
+///
+/// # SAFETY
+///
+/// - `style` and `root` must be valid.
+unsafe fn register_ext_prefixes(
+    style: *mut _xsltStylesheet,
+    root: *mut _xmlNode,
+    is_xslt_elem: bool,
+) {
+    let prefixes = if is_xslt_elem {
+        get_ns_prop(
+            root,
+            c"extension-element-prefixes".as_ptr() as *const xmlChar,
+            ptr::null(),
+        )
+    } else {
+        get_ns_prop(
+            root,
+            c"extension-element-prefixes".as_ptr() as *const xmlChar,
+            c"http://www.w3.org/1999/XSL/Transform".as_ptr() as *const xmlChar,
+        )
+    };
+    if prefixes.is_null() {
+        return;
+    }
+    let bytes =
+        core::slice::from_raw_parts(prefixes, libc::strlen(prefixes as *const c_char)).to_vec();
+    libc::free(prefixes as *mut libc::c_void);
+    for prefix in bytes
+        .split(|b| matches!(*b, b' ' | b'\t' | b'\n' | b'\r'))
+        .filter(|p| !p.is_empty())
+    {
+        let ns = if prefix == b"#default" {
+            search_ns((*style).doc, root, ptr::null())
+        } else {
+            let mut c = prefix.to_vec();
+            c.push(0);
+            search_ns((*style).doc, root, c.as_ptr())
+        };
+        if !ns.is_null() && !(*ns).href.is_null() {
+            let href =
+                core::slice::from_raw_parts((*ns).href, libc::strlen((*ns).href as *const c_char));
+            crate::libxml2::xslt::stylesheet::style_uses_module(style, href);
+        }
+    }
+}
+
+/// libexslt 1.1.39 exsltFuncFunctionComp, as far as its tables go: a
+/// top-level `func:function` whose name is a QName with a bound prefix is
+/// stored in the functions module's style data.
+///
+/// # SAFETY
+///
+/// - `style` and `inst` must be valid.
+unsafe fn note_func_function(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
+    let name = get_prop(inst, c"name".as_ptr() as *const xmlChar);
+    if name.is_null() {
+        return;
+    }
+    let bytes = core::slice::from_raw_parts(name, libc::strlen(name as *const c_char)).to_vec();
+    libc::free(name as *mut libc::c_void);
+    // xmlSplitQName2: a prefix and a local part, both non-empty.
+    let Some(colon) = bytes.iter().position(|b| *b == b':') else {
+        return;
+    };
+    if colon == 0 || colon + 1 == bytes.len() {
+        return;
+    }
+    let mut prefix = bytes[..colon].to_vec();
+    prefix.push(0);
+    if search_ns((*inst).doc, inst, prefix.as_ptr()).is_null() {
+        return;
+    }
+    crate::libxml2::xslt::stylesheet::style_uses_module(
+        style,
+        crate::libxml2::xslt::stylesheet::FUNCTIONS_URI,
+    );
+    crate::libxml2::xslt::stylesheet::mark_table(style as *const c_void, CTable::FuncFunctions);
 }
 
 /// Compile the top-level elements of a stylesheet.
@@ -433,6 +527,7 @@ pub(crate) unsafe fn compile_top_level(
     root: *mut _xmlNode,
     depth: c_int,
 ) {
+    register_ext_prefixes(style, root, true);
     // Process imports first (they must precede other elements).
     let mut child = (*root).children;
     while !child.is_null() {
@@ -445,7 +540,12 @@ pub(crate) unsafe fn compile_top_level(
                 let resolved = resolve_style_href(style, href);
                 let mut c = resolved;
                 c.push(0);
-                let imported = load_style_doc(style, child, c.as_ptr() as *const xmlChar);
+                let imported = load_style_doc(
+                    style,
+                    child,
+                    c.as_ptr() as *const xmlChar,
+                    crate::libxml2::xslt::stylesheet::StyleKind::Import,
+                );
                 if !imported.is_null() {
                     (*imported).parent = style;
                     (*imported).next = (*style).imports;
@@ -468,6 +568,11 @@ pub(crate) unsafe fn compile_top_level(
             continue;
         }
         if !is_xslt_namespace(child) {
+            if get_element_ns(child).as_deref() == Some(crate::libxml2::exslt::functions::FUNC_NS)
+                && get_element_name(child).as_deref() == Some("function")
+            {
+                note_func_function(style, child);
+            }
             child = next;
             continue;
         }
@@ -482,7 +587,12 @@ pub(crate) unsafe fn compile_top_level(
                     let resolved = resolve_style_href(style, href);
                     let mut c = resolved;
                     c.push(0);
-                    let included = load_style_doc(style, child, c.as_ptr() as *const xmlChar);
+                    let included = load_style_doc(
+                        style,
+                        child,
+                        c.as_ptr() as *const xmlChar,
+                        crate::libxml2::xslt::stylesheet::StyleKind::Include,
+                    );
                     if !included.is_null() {
                         // Compile the included stylesheet's top-level
                         // elements at the same depth.
@@ -887,6 +997,7 @@ unsafe fn preprocess_stylesheet_tree(root: *mut _xmlNode, is_stylesheet: bool) {
 ///
 /// - All pointers must be valid.
 unsafe fn compile_simplified(style: *mut _xsltStylesheet, root: *mut _xmlNode) {
+    register_ext_prefixes(style, root, false);
     // Create an implicit template matching "/" (the document node).
     let templ = libc::calloc(1, core::mem::size_of::<_xsltTemplate>()) as *mut _xsltTemplate;
     if templ.is_null() {
@@ -956,6 +1067,11 @@ pub(crate) unsafe fn compile_template(
         let compiled = crate::libxml2::xslt::patterns::xsltCompilePattern(match_str, (*style).doc);
         (*templ).r#match = match_str; // ownership of the string transfers
         (*templ).params = compiled as *mut c_void;
+        // libxslt 1.1.39 xsltAddTemplate: a branch whose last step names an
+        // element, attribute or PI target goes in style->templatesHash.
+        if crate::libxml2::xslt::patterns::pattern_has_named_branch(compiled) {
+            draw_for_table(style as *const c_void, CTable::TemplatesHash);
+        }
         // Compute the default priority from the pattern string.
         (*templ).priority = crate::libxml2::xslt::patterns::xsltDefaultPriority(match_str) as f32;
     } else {
@@ -966,6 +1082,8 @@ pub(crate) unsafe fn compile_template(
     let name_str = get_prop(inst, c"name".as_ptr() as *const xmlChar);
     if !name_str.is_null() {
         (*templ).name = name_str;
+        // libxslt 1.1.39 xsltAddTemplate: style->namedTemplates.
+        draw_for_table(style as *const c_void, CTable::NamedTemplates);
     }
 
     // mode attribute.
@@ -1366,6 +1484,8 @@ unsafe fn compile_namespace_alias(style: *mut _xsltStylesheet, inst: *mut _xmlNo
     (*alias).resultNs = result_ns;
     (*alias).next = (*style).nsAliases as *mut _xsltNsAlias;
     (*style).nsAliases = alias as *mut c_void;
+    // libxslt 1.1.39 xsltNamespaceAlias: style->nsAliases.
+    draw_for_table(style as *const c_void, CTable::NsAliases);
 }
 
 /// Resolve a namespace prefix to a URI using the node's namespace
@@ -1418,6 +1538,22 @@ unsafe fn compile_attribute_set(style: *mut _xsltStylesheet, inst: *mut _xmlNode
     if name.is_null() {
         return;
     }
+    // libxslt 1.1.39 xsltParseStylesheetAttributeSet creates
+    // style->attributeSets once the name is a QName whose prefix is bound.
+    if *name != 0 && crate::libxml2::xml::validation::validate_qname(name, 0) == 0 {
+        let bytes = core::slice::from_raw_parts(name, libc::strlen(name as *const c_char));
+        let bound = match bytes.iter().position(|b| *b == b':') {
+            Some(colon) => {
+                let mut prefix = bytes[..colon].to_vec();
+                prefix.push(0);
+                !search_ns((*style).doc, inst, prefix.as_ptr()).is_null()
+            }
+            None => true,
+        };
+        if bound {
+            draw_for_table(style as *const c_void, CTable::AttributeSets);
+        }
+    }
     let set = libc::calloc(1, core::mem::size_of::<_xsltAttrSet>()) as *mut _xsltAttrSet;
     if set.is_null() {
         libc::free(name as *mut libc::c_void);
@@ -1442,9 +1578,18 @@ unsafe fn compile_space_rules(
     strip: c_int,
     depth: c_int,
 ) {
+    // libxslt 1.1.39 xsltParseStylesheetStripSpace creates
+    // style->stripSpaces first; xsltParseStylesheetPreserveSpace only once
+    // the elements attribute is there.
+    if strip != 0 {
+        draw_for_table(style as *const c_void, CTable::StripSpaces);
+    }
     let elements = get_prop(inst, c"elements".as_ptr() as *const xmlChar);
     if elements.is_null() {
         return;
+    }
+    if strip == 0 {
+        draw_for_table(style as *const c_void, CTable::StripSpaces);
     }
     // Split on whitespace.
     let bytes = core::slice::from_raw_parts(
@@ -1532,6 +1677,16 @@ unsafe fn compile_output(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
     let media_type = get_prop(inst, c"media-type".as_ptr() as *const xmlChar);
     if !media_type.is_null() {
         (*style).mediaType = media_type;
+    }
+    // libxslt 1.1.39 xsltParseStylesheetOutput: style->cdataSection.
+    let cdata = get_ns_prop(
+        inst,
+        c"cdata-section-elements".as_ptr() as *const xmlChar,
+        ptr::null(),
+    );
+    if !cdata.is_null() {
+        draw_for_table(style as *const c_void, CTable::CdataSection);
+        libc::free(cdata as *mut libc::c_void);
     }
 }
 

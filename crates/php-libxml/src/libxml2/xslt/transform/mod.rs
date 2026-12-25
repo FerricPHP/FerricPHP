@@ -214,8 +214,16 @@ pub unsafe extern "C" fn xsltNewTransformContext(
         (*ctxt).maxTemplateDepth = unsafe { xsltMaxDepth };
         (*ctxt).maxTemplateVars = unsafe { xsltMaxVars };
 
+        // libxslt 1.1.39: `cur->dict = xmlDictCreateSub(style->dict)`, which
+        // draws from __xmlRandom; the XPath context below draws too.
+        crate::libxml2::xml::dictionary::xml_random();
         // Create the XPath context.
         let xpath_ctxt = xmlXPathNewContext(doc);
+        // XSLT_REGISTER_VARIABLE_LOOKUP's xsltRegisterAllElement creates
+        // ctxt->extElements, and xsltInitCtxtExts initialises the
+        // stylesheets' extension modules.
+        crate::libxml2::xml::dictionary::xml_random();
+        crate::libxml2::xslt::stylesheet::transform_ext_draws(ctxt as *const c_void, style);
         if !xpath_ctxt.is_null() {
             (*ctxt).xpathCtxt = xpath_ctxt;
             // Stash this transform context in the XPath context's opaque slot so
@@ -272,6 +280,7 @@ pub unsafe extern "C" fn xsltFreeTransformContext(ctxt: *mut _xsltTransformConte
         if ctxt.is_null() {
             return;
         }
+        crate::libxml2::xslt::stylesheet::forget_tables(ctxt as *const c_void);
         // Free the XPath context.
         if !(*ctxt).xpathCtxt.is_null() {
             xmlXPathFreeContext((*ctxt).xpathCtxt);
@@ -363,6 +372,11 @@ pub unsafe extern "C" fn xsltApplyStylesheetUser(
             }
             own_ctxt = true;
         }
+        // libxslt 1.1.39 xsltApplyStylesheetInternal: ctxt->globalVars.
+        crate::libxml2::xslt::stylesheet::draw_for_table(
+            ctxt as *const c_void,
+            crate::libxml2::xslt::stylesheet::CTable::GlobalVars,
+        );
 
         // UPSTREAM-PARITY (transform.c xsltApplyStylesheetInternal): the
         // context list is the root node alone before the parameters and
@@ -4649,6 +4663,154 @@ mod tests {
                 ),
                 "position()/last() wrong: {out}"
             );
+        }
+    }
+
+    /// The `__xmlRandom` draws of compiling `xsl` and of applying the result
+    /// to `src`, on this thread.
+    ///
+    /// # Safety
+    ///
+    /// `xsl` and `src` are NUL-terminated buffers; everything created here is
+    /// freed here.
+    unsafe fn draws_of(xsl: &[u8], src: &[u8]) -> (u64, u64) {
+        let read = |b: &[u8]| {
+            crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                b.as_ptr() as *const c_char,
+                (b.len() - 1) as c_int,
+                ptr::null(),
+                ptr::null(),
+                0,
+            )
+        };
+        let xsl_doc = read(xsl);
+        let doc = read(src);
+        assert!(!xsl_doc.is_null() && !doc.is_null());
+        let (style, compile) = crate::libxml2::xml::dictionary::draws_in(|| {
+            crate::libxml2::xslt::stylesheet::xsltParseStylesheetDoc(xsl_doc)
+        });
+        assert!(!style.is_null(), "stylesheet parse failed");
+        let (result, transform) = crate::libxml2::xml::dictionary::draws_in(|| {
+            xsltApplyStylesheet(style, doc, ptr::null_mut())
+        });
+        if !result.is_null() {
+            crate::libxml2::xml::tree::free_doc(result);
+        }
+        crate::libxml2::xml::tree::free_doc(doc);
+        crate::libxml2::xslt::stylesheet::xsltFreeStylesheet(style);
+        (compile, transform)
+    }
+
+    #[test]
+    /// Compiling and applying a stylesheet draw from `__xmlRandom` as often
+    /// as libxslt 1.1.39 does over libxml2 2.9.14, each table it creates
+    /// drawing once, so the hash tables created after it (the entities PHP
+    /// lists in `DOMDocumentType::$entities`) come out in C's order. The
+    /// counts are those of gdb on php8.5's `__xmlRandom`.
+    ///
+    /// # Safety
+    ///
+    /// - The buffers are NUL-terminated and outlive the calls; `draws_of`
+    ///   and the parameter case free all they create.
+    fn test_xslt_draws_as_libxslt_1_1_39() {
+        unsafe {
+            const HEAD: &str =
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform""#;
+            let cases: [(String, &[u8], (u64, u64)); 4] = [
+                // The dictionary and XPath context of the stylesheet; the
+                // transform's dictionary, XPath context, extension elements
+                // and global variables.
+                (
+                    format!(
+                        r#"{HEAD}><xsl:template match="/"><o><xsl:value-of select="count(//*)"/></o></xsl:template></xsl:stylesheet>"#
+                    ),
+                    b"<r><a/></r>\0",
+                    (2, 4),
+                ),
+                // A template matching a name: templatesHash.
+                (
+                    format!(
+                        r#"{HEAD}><xsl:template match="r"><o><xsl:apply-templates/></o></xsl:template><xsl:template match="a"><i/></xsl:template><xsl:template match="text()"/></xsl:stylesheet>"#
+                    ),
+                    b"<r><a/></r>\0",
+                    (3, 4),
+                ),
+                // cdataSection, stripSpaces, attributeSets; a key table.
+                (
+                    format!(
+                        r#"{HEAD}><xsl:output method="xml" cdata-section-elements="c"/><xsl:strip-space elements="*"/><xsl:key name="k" match="a" use="@n"/><xsl:attribute-set name="s"><xsl:attribute name="x">1</xsl:attribute></xsl:attribute-set><xsl:param name="p" select="1"/><xsl:variable name="v" select="2"/><xsl:template match="/"><o xsl:use-attribute-sets="s"><c><xsl:value-of select="count(key('k', 1)) + $p + $v"/></c></o></xsl:template></xsl:stylesheet>"#
+                    ),
+                    b"<r><a n=\"1\"/> <a n=\"2\"/></r>\0",
+                    (5, 5),
+                ),
+                // The functions module, by prefix and by func:function (its
+                // style tables), and nsAliases; on the transform, the
+                // function and the module's context data.
+                (
+                    format!(
+                        r#"{HEAD} xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:al="urn:al" extension-element-prefixes="func"><xsl:namespace-alias stylesheet-prefix="al" result-prefix="xsl"/><func:function name="my:f"><func:result select="1"/></func:function><xsl:template match="/"><al:o/></xsl:template></xsl:stylesheet>"#
+                    ),
+                    b"<r/>\0",
+                    (5, 6),
+                ),
+            ];
+            for (xsl, src, want) in &cases {
+                let mut xsl = xsl.clone().into_bytes();
+                xsl.push(0);
+                assert_eq!(
+                    draws_of(&xsl, src),
+                    *want,
+                    "{}",
+                    String::from_utf8_lossy(&xsl)
+                );
+            }
+
+            // PHP's path: its own context, then a parameter, which creates
+            // the global variables table the transform then reuses.
+            let xsl = format!(
+                r#"{HEAD}><xsl:param name="p"/><xsl:template match="/"><o><xsl:value-of select="$p"/></o></xsl:template></xsl:stylesheet>"#
+            );
+            let mut xsl = xsl.into_bytes();
+            xsl.push(0);
+            let xsl_doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                xsl.as_ptr() as *const c_char,
+                (xsl.len() - 1) as c_int,
+                ptr::null(),
+                ptr::null(),
+                0,
+            );
+            let doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                c"<r/>".as_ptr(),
+                4,
+                ptr::null(),
+                ptr::null(),
+                0,
+            );
+            let style = crate::libxml2::xslt::stylesheet::xsltParseStylesheetDoc(xsl_doc);
+            assert!(!style.is_null() && !doc.is_null());
+            let (result, n) = crate::libxml2::xml::dictionary::draws_in(|| {
+                let ctxt = xsltNewTransformContext(style, doc);
+                crate::libxml2::abi::exports_xslt_vars::xsltQuoteOneUserParam(
+                    ctxt,
+                    c"p".as_ptr() as *const xmlChar,
+                    c"v".as_ptr() as *const xmlChar,
+                );
+                let result = xsltApplyStylesheetUser(
+                    style,
+                    doc,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ctxt,
+                );
+                xsltFreeTransformContext(ctxt);
+                result
+            });
+            assert_eq!(n, 4);
+            assert!(!result.is_null());
+            crate::libxml2::xml::tree::free_doc(result);
+            crate::libxml2::xml::tree::free_doc(doc);
+            crate::libxml2::xslt::stylesheet::xsltFreeStylesheet(style);
         }
     }
 

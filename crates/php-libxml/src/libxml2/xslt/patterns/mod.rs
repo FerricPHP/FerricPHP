@@ -234,6 +234,34 @@ pub unsafe fn xsltCompilePattern(pattern: *const xmlChar, doc: *mut _xmlDoc) -> 
     ptr as *mut _xsltPattern
 }
 
+/// Whether a branch of `pattern` ends in a step that names its node: an
+/// element or attribute name, or a processing-instruction target, which
+/// libxslt 1.1.39 xsltAddTemplate files under that name in
+/// `style->templatesHash` (`steps[0]` of its reversed steps). Wildcards,
+/// `node()`, `text()`, `comment()`, `/`, `id()` and `key()` are not.
+///
+/// # Safety
+///
+/// `pattern` is NULL or was returned by [`xsltCompilePattern`] and not
+/// freed.
+pub(crate) unsafe fn pattern_has_named_branch(pattern: *const _xsltPattern) -> bool {
+    if pattern.is_null() {
+        return false;
+    }
+    let compiled = unsafe { &*(pattern as *const CompiledPattern) };
+    compiled.patterns.iter().any(|branch| {
+        matches!(
+            branch.steps.first(),
+            Some(PatternStepEntry::Step(XsltPatternStep {
+                node_test: NodeTest::NameTest(
+                    NameTest::LocalName(_) | NameTest::QName { .. } | NameTest::QNameUri { .. }
+                ) | NodeTest::ProcessingInstruction(Some(_)),
+                ..
+            }))
+        )
+    })
+}
+
 /// Resolve every prefix-bearing name test in a compiled pattern against the
 /// in-scope namespace declarations of the stylesheet document's root element
 /// (upstream xmlGetNsList(doc, node) at pattern-compile time). `NsWildcard`

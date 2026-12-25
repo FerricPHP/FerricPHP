@@ -247,11 +247,28 @@ pub fn initialize_dict() {
     seed_locked(&mut state);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The draws made on this thread, for tests that count what an
+    /// operation draws while other tests run.
+    pub(crate) static THREAD_DRAWS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The draws `f` makes on this thread.
+#[cfg(test)]
+pub(crate) fn draws_in<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    let before = THREAD_DRAWS.with(core::cell::Cell::get);
+    let r = f();
+    (r, THREAD_DRAWS.with(core::cell::Cell::get) - before)
+}
+
 /// Upstream 2.9.14 `__xmlRandom`: the next `rand_r` value. Every dictionary
 /// and hash table draws one when created, and a hash table's seed decides
 /// its scan order (HASH_RANDOMIZATION), so that order changes with the
 /// second the process started in, as C's does.
 pub fn xml_random() -> c_int {
+    #[cfg(test)]
+    THREAD_DRAWS.with(|n| n.set(n.get() + 1));
     let mut state = RAND_SEED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
