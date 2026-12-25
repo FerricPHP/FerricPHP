@@ -11,6 +11,7 @@
 //! ([`ext`]) and the purpose checks ([`purpose`]).
 
 pub mod ext;
+pub mod pkcs12;
 pub mod print;
 pub mod purpose;
 pub mod req;

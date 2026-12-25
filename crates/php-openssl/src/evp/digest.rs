@@ -155,6 +155,23 @@ impl MdAlg {
         }
     }
 
+    /// `EVP_Digest` of the concatenated `parts`.
+    #[must_use]
+    pub fn digest_of(self, parts: &[&[u8]]) -> Vec<u8> {
+        let mut out = [0u8; MAX_MD_SIZE];
+        let n = self.digest_into(parts, &mut out);
+        out[..n].to_vec()
+    }
+
+    /// `HMAC(md, key, data)`; `None` for an XOF.
+    #[must_use]
+    pub fn hmac(self, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+        let h = Hmac::new(self, key)?;
+        let mut out = [0u8; MAX_MD_SIZE];
+        h.mac(&[data], &mut out);
+        Some(out[..self.size()].to_vec())
+    }
+
     /// The digest of `parts`, written into `out`; its length.
     fn digest_into(self, parts: &[&[u8]], out: &mut [u8; MAX_MD_SIZE]) -> usize {
         let mut st = self.state();

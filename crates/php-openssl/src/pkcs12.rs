@@ -135,9 +135,37 @@ impl OpenSsl {
             .is_some())
     }
 
+    /// `openssl_pkcs12_read` of a file the Rust `PKCS12_parse` reads
+    /// (`crate::cert::pkcs12`); `None` leaves it to libcrypto.
+    fn pkcs12_read_rust(pkcs12: &[u8], passphrase: &[u8]) -> Option<PhpArray> {
+        let p = crate::cert::pkcs12::parse(pkcs12, passphrase)?;
+        let pem = |der: &[u8]| PhpValue::Str(crate::pk::pem::write_block("CERTIFICATE", b"", der));
+        let mut out = PhpArray::new();
+        if let Some(cert) = &p.cert {
+            out.set("cert", pem(cert));
+        }
+        if let Some(key) = &p.key {
+            out.set("pkey", PhpValue::Str(key.private_pem(None)?));
+        }
+        if !p.ca.is_empty() {
+            // PHP pops from the end of the stack.
+            let mut extra = PhpArray::new();
+            for (i, der) in p.ca.iter().rev().enumerate() {
+                extra.set(i64::try_from(i).unwrap_or(0), pem(der));
+            }
+            out.set("extracerts", PhpValue::Array(extra));
+        }
+        Some(out)
+    }
+
     /// `openssl_pkcs12_read()`: the array for `$certificates` (keys
     /// `cert`, `pkey`, `extracerts`) or `None` (false).
     pub fn pkcs12_read(&mut self, pkcs12: &[u8], passphrase: &[u8]) -> Option<PhpArray> {
+        if !pkcs12.is_empty() {
+            if let Some(out) = Self::pkcs12_read_rust(pkcs12, passphrase) {
+                return Some(out);
+            }
+        }
         let (bio, n) = Bio::mem_written(pkcs12)?;
         if n <= 0 {
             self.store_errors();
