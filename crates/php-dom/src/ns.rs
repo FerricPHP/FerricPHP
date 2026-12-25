@@ -17,7 +17,7 @@ use std::ptr;
 
 use crate::ffi;
 use crate::object::{set_old_ns, NS_TAG_HOOK};
-use crate::raw::{cs, Ns, N};
+use crate::raw::{cs, opt_cstr, Ns, N};
 
 /// `DOM_XHTML_NS_URI`.
 pub const XHTML_NS: &[u8] = b"http://www.w3.org/1999/xhtml";
@@ -385,7 +385,9 @@ pub(crate) fn reconcile_attribute_namespace_after_insertion(attr: N) {
     // SAFETY: live nodes and namespace records.
     unsafe {
         let matching = crate::raw::search_ns(node.doc_ptr(), node.p(), ans.prefix_ptr());
-        if !matching.is_null() && ffi::xmlStrEqual((*matching).href, ans.href_ptr()) != 0 {
+        if !matching.is_null()
+            && crate::raw::str_eq(opt_cstr((*matching).href), opt_cstr(ans.href_ptr()))
+        {
             attr.set_ns(matching);
         } else if !ans.prefix_ptr().is_null() {
             ffi::xmlReconciliateNs(node.doc_ptr(), node.p());
