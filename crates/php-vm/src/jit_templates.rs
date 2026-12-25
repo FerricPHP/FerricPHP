@@ -18,11 +18,21 @@ pub(crate) struct Handlers {
     pub(crate) leave_resume: usize,
     /// `LeaveAfterCvs`: the leave with every compiled variable released.
     pub(crate) leave_after: usize,
+    /// `LeaveRootThis`: the leave after `$this`, counted down, that is to
+    /// become a possible root.
+    pub(crate) leave_root_this: usize,
     /// `zend_interrupt_helper`: the safe point before the op in r14.
     pub(crate) interrupt: usize,
 }
 
+// The casts are of field offsets and slot offsets of fixed layouts (all far
+// below 2^31) into displacements; a template is one straight listing.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::too_many_lines
+)]
 mod imp {
     use super::{Handlers, ZendOp};
     use crate::vm_stack::{call_info, ExecuteData, RawZval, VmStack, CALL_FRAME_SLOT};
@@ -432,10 +442,13 @@ mod imp {
         a.load32(RDX, RCX, 0);
         a.raw(&[0x83, 0xFA, 0x01]); // cmp edx, 1
         a.jcc(cc::BE, l_after);
-        a.test_mem32(RCX, OBJ_FLAGS, crate::object::oflags::GC_ROOTED);
-        a.jcc(cc::E, l_after);
         a.raw(&[0xFF, 0xCA]); // dec edx
         a.store32(RCX, 0, RDX);
+        // (Not a possible root yet: it becomes one, and a collection that
+        // this makes due runs before the caller goes on.)
+        let l_root = a.label();
+        a.test_mem32(RCX, OBJ_FLAGS, crate::object::oflags::GC_ROOTED);
+        a.jcc(cc::E, l_root);
         a.bind(l_leave);
         // `EG(current_execute_data) = EX(prev_execute_data)`, the block
         // popped, `LOAD_NEXT_OPLINE`, `ZEND_VM_LEAVE`.
@@ -493,6 +506,8 @@ mod imp {
         a.jmp_abs(h.leave_resume);
         a.bind(l_after);
         a.jmp_abs(h.leave_after);
+        a.bind(l_root);
+        a.jmp_abs(h.leave_root_this);
         a.bind(l_slow);
         a.jmp_abs(slow);
         a.finish()

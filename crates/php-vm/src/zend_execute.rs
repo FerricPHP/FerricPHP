@@ -29045,6 +29045,7 @@ pub(crate) fn install_templates(ops: &mut [ZendOp], last_var: u32) {
         &crate::jit_templates::Handlers {
             leave_resume: tc_cold::<LeaveResumeCvs> as Handler as usize,
             leave_after: tc_cold::<LeaveAfterCvs> as Handler as usize,
+            leave_root_this: tc_cold::<LeaveRootThis> as Handler as usize,
             interrupt: zend_interrupt_helper as Handler as usize,
         },
     );
