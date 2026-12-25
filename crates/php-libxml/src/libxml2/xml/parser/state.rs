@@ -508,6 +508,7 @@ impl XmlParser {
         suppress_until: usize,
     ) -> Self {
         let mut parser = Self::new_with_flags(input, ctxt, false, false);
+        parser.tokenizer.set_push_gt_wording(true);
         parser.sax_suppress_until = suppress_until;
         if suppress_until > 0 {
             parser.tokenizer.set_split_chars_at(Some(suppress_until));
@@ -3528,10 +3529,17 @@ impl XmlParser {
                     // deliver.
                     if self.probe || self.partial_delivery {
                         self.set_truncated();
+                        return Err(());
                     }
-                    return Err(());
+                    // UPSTREAM-PARITY (parser.c xmlParseDocument, libxml2
+                    // 2.9.14): a failed root element still goes on to the
+                    // trailing Misc and the "Extra content" check below.
+                    if !self.pull_document {
+                        return Err(());
+                    }
+                } else {
+                    self.parse_element(name, attributes, attr_end, attr_start, end_pos, empty)?;
                 }
-                self.parse_element(name, attributes, attr_end, attr_start, end_pos, empty)?;
 
                 // UPSTREAM-PARITY: a catastrophic stop (disableSAX == 2)
                 // ends the parse without the trailing checks.

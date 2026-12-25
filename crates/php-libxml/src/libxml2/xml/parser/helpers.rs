@@ -1304,6 +1304,7 @@ pub(crate) unsafe fn parse_chunk(
         // SAFETY: ctxt is a valid, initialised parser context.
         restore_start_well_formed(ctxt);
         let mut probe = unsafe { XmlParser::new_with_mode(input_stack, ctxt, true) };
+        probe.tokenizer().set_push_gt_wording(true);
         let rc = probe.parse_document();
         let paused = probe.is_paused();
         let truncated = probe.was_truncated_abort();

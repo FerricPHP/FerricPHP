@@ -371,6 +371,10 @@ pub(crate) struct XmlTokenizer {
     /// "Couldn't find end of Start Tag %s line %d\n" and `int1 = line`. The
     /// tokenizer models the pull variant by default.
     push_start_tag: bool,
+    /// The parse runs for `xmlParseChunk` (the replay engine or the text
+    /// reader), so a start tag without its '>' gets xmlParseTryOrFinish's
+    /// wording (no line, `int1 = 0`), raised inline like the pull variant.
+    push_gt_wording: bool,
     /// §16.8 whole-input structural index for base-input pull parses (built
     /// lazily; see `maybe_build_scan_index`). `None` falls back to the per-call
     /// scalar/SIMD scanners.
@@ -411,6 +415,7 @@ impl XmlTokenizer {
             last_token_start: 0,
             sax2: true,
             push_start_tag: false,
+            push_gt_wording: false,
             scan_index: None,
             scan_index_attempted: false,
             class_run_bytes: 0,
@@ -431,6 +436,12 @@ impl XmlTokenizer {
     /// `silent_truncated`).
     pub const fn set_silent_truncated(&mut self, silent: bool) {
         self.silent_truncated = silent;
+    }
+
+    /// Use the push wording for a start tag without '>' (see
+    /// `push_gt_wording`).
+    pub const fn set_push_gt_wording(&mut self, on: bool) {
+        self.push_gt_wording = on;
     }
 
     /// Byte offset at which the most recently scanned token started (see
@@ -1415,6 +1426,23 @@ impl XmlTokenizer {
                 // oracle's `starttag-trunc-name` cell (startElement, then the
                 // code-73 error).
                 self.record_deferred_error(
+                    crate::libxml2::abi::types::XML_FROM_PARSER,
+                    crate::libxml2::abi::types::XML_ERR_GT_REQUIRED,
+                    crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
+                    format!(
+                        "Couldn't find end of Start Tag {}\n",
+                        String::from_utf8_lossy(local)
+                    ),
+                    Some(name.clone()),
+                    None,
+                    None,
+                    0,
+                    None,
+                );
+            } else if self.push_gt_wording {
+                // UPSTREAM-PARITY (parser.c xmlParseTryOrFinish START_TAG,
+                // libxml2 2.9.14): "Couldn't find end of Start Tag %s\n".
+                self.record_error(
                     crate::libxml2::abi::types::XML_FROM_PARSER,
                     crate::libxml2::abi::types::XML_ERR_GT_REQUIRED,
                     crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_FATAL as c_int,
