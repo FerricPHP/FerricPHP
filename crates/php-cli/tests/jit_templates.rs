@@ -1,0 +1,39 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! The calling protocol's machine-code templates (`php_vm::jit_templates`,
+//! on by default on x86-64 Linux) answer as the handlers they stand for:
+//! typed, by-reference, variadic, named and default parameters, extra and
+//! missing arguments, calls by name and namespaced fallbacks, methods,
+//! closures, generators, destructors run by a return, garbage cycles and
+//! the errors of each, with the templates on and with
+//! `BUZZS_JIT_TEMPLATES=0`.
+//! Expected: `/usr/bin/php8.5 -n -d display_errors=1 -d log_errors=0
+//! -d html_errors=0 -d zend.exception_ignore_args=0 -d extension=posix
+//! < <name>.php` (from standard input, so that no
+//! message holds a path).
+
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn templates_answer_as_the_handlers_do() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jit_templates");
+    for name in ["q", "r", "s", "t", "u", "v", "w", "x", "y"] {
+        let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("fixture");
+        for templates in ["1", "0"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_php"))
+                .args(["-n", "-d", "display_errors=1", "-d", "log_errors=0"])
+                .args(["-d", "html_errors=0", "-d", "zend.exception_ignore_args=0"])
+                .stdin(std::fs::File::open(dir.join(format!("{name}.php"))).expect("fixture"))
+                .env("BUZZS_JIT_TEMPLATES", templates)
+                .output()
+                .expect("run php");
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            assert_eq!(
+                text, expected,
+                "{name}.php, BUZZS_JIT_TEMPLATES={templates}"
+            );
+        }
+    }
+}

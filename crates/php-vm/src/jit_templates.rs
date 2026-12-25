@@ -1,8 +1,8 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! EXPERIMENT (`BUZZS_JIT_TEMPLATES=1`, x86-64 Linux): machine-code templates
-//! installed as the `handler` of single ops. A template follows the handler
+//! Machine-code templates (x86-64 Linux, on by default; `BUZZS_JIT_TEMPLATES=0`
+//! turns them off) installed as the `handler` of single ops. A template follows the handler
 //! ABI of [`crate::zend_execute::Handler`] (`vm` in r12, the frame in r13,
 //! the op in r14; it ends in a jump to the next op's handler), so entering
 //! and leaving native code costs nothing and every case a template does not
@@ -298,7 +298,7 @@ mod imp {
 
     fn area() -> Option<&'static Mutex<Area>> {
         AREA.get_or_init(|| {
-            if std::env::var_os("BUZZS_JIT_TEMPLATES").is_none_or(|v| v != "1") {
+            if std::env::var_os("BUZZS_JIT_TEMPLATES").is_some_and(|v| v == "0") {
                 return None;
             }
             let len = 4 << 20;
@@ -1168,8 +1168,8 @@ mod imp {
 
 /// Gives the ops of `ops` (an op array with `last_var` compiled variables,
 /// its handlers set and no observer or user opcode handler in the way) that
-/// have a template its code as their handler. Nothing unless
-/// `BUZZS_JIT_TEMPLATES=1`.
+/// have a template its code as their handler. Nothing under
+/// `BUZZS_JIT_TEMPLATES=0`, or where the code area cannot be mapped.
 pub(crate) fn install(
     ops: &mut [ZendOp],
     last_var: u32,

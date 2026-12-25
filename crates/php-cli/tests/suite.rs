@@ -98,6 +98,7 @@ mod php_cli_tests {
     mod intl_timezone_param_type;
     mod isset_by_name;
     mod isset_globals_free_shared;
+    mod jit_templates;
     mod json_memory_limit;
     mod kept_caches;
     mod kept_links;
