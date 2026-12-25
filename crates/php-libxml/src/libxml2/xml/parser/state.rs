@@ -309,6 +309,17 @@ pub(crate) struct XmlParser {
     /// here while [`Self::parse_entity_content_sax`] is running (NULL at the
     /// document level, where `ctxt->sizeentcopy` is the target).
     entity_slot: *mut c_ulong,
+    /// Whether "Premature end of data in tag" was raised: libxml2 2.9.14's
+    /// xmlParseElement reports it once, for the innermost open element,
+    /// whatever errors came before.
+    premature_end_reported: bool,
+    /// A whole-document pull parse (`xmlParseDocument`), set by
+    /// `helpers::parse_document`. libxml2 2.9.14's pull parser keeps
+    /// reporting the end-of-document errors after earlier ones, while its push
+    /// parser (xmlParseChunk: ext/xml, XMLReader) halts on a failed start tag
+    /// and ends with its own checks, which the 2.12-style gates here still
+    /// approximate.
+    pull_document: bool,
 }
 
 /// Per-element context handed from the (heavy) start-tag processing to the
@@ -432,7 +443,15 @@ impl XmlParser {
             dtd_attr_types: Vec::new(),
             cur_error_tail: None,
             entity_slot: ptr::null_mut(),
+            premature_end_reported: false,
+            pull_document: false,
         }
+    }
+
+    /// Mark this parser as the whole-document pull parse (see
+    /// `pull_document`).
+    pub(crate) fn set_pull_document(&mut self) {
+        self.pull_document = true;
     }
 
     /// Create an eager-partial delivery parser (SP-14.3.1-6): SAX and
@@ -3454,11 +3473,12 @@ impl XmlParser {
                 // UPSTREAM-PARITY: trailing misc, then xmlParserCheckEOF.
                 self.parse_misc_after_root()?;
                 if !self.tokenizer.input().current_ref().remaining().is_empty() {
-                    // UPSTREAM-PARITY (R-000166): the fatal is raised only
-                    // when no prior error was recorded; otherwise the
-                    // remaining input is ignored (upstream sets EOF and
-                    // finishes).
-                    if unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK {
+                    // UPSTREAM-PARITY (parser.c xmlParseDocument, libxml2
+                    // 2.9.14): raised after earlier errors too in a pull
+                    // parse (see `pull_document`).
+                    if self.pull_document
+                        || unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK
+                    {
                         self.raise_error_now(
                             XML_FROM_PARSER,
                             XML_ERR_DOCUMENT_END,
@@ -3516,13 +3536,16 @@ impl XmlParser {
                 }
                 XmlToken::Characters(text) => {
                     if !self.text_is_whitespace_only(&text) {
-                        // UPSTREAM-PARITY (parser.c XML_PARSER_EPILOG): the
-                        // fatal "Extra content" is raised only when no prior
-                        // error was recorded (errNo == XML_ERR_OK) — a prior
-                        // namespace/other error suppresses it, the stray
-                        // content is ignored, and the document stays
-                        // well-formed (R-000166).
-                        if unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK {
+                        // UPSTREAM-PARITY (parser.c xmlParseDocument,
+                        // libxml2 2.9.14): whatever follows the trailing
+                        // misc raises the fatal "Extra content", after
+                        // earlier errors too (2.12+ skips it once errNo is
+                        // set; DOMDocument_load_error2_pre2_11 expects it
+                        // after a tag mismatch). Other parses keep the
+                        // 2.12 errNo gate (see `pull_document`).
+                        if self.pull_document
+                            || unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK
+                        {
                             self.raise_error_at(
                                 XML_FROM_PARSER,
                                 XML_ERR_DOCUMENT_END,
@@ -3540,8 +3563,10 @@ impl XmlParser {
                     }
                 }
                 _ => {
-                    // UPSTREAM-PARITY: same errNo gate as above.
-                    if unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK {
+                    // UPSTREAM-PARITY: as above.
+                    if self.pull_document
+                        || unsafe { (*self.ctxt).errNo } == crate::libxml2::abi::types::XML_ERR_OK
+                    {
                         self.raise_error_at(
                             XML_FROM_PARSER,
                             XML_ERR_DOCUMENT_END,
@@ -3862,9 +3887,11 @@ impl XmlParser {
                     // recovery only decides whether parsing continues,
                     // not whether the diagnostic fires (ext/simplexml +
                     // ext/dom xml_parsing_LIBXML_RECOVER expect the same
-                    // warning block as the non-recover case). The raise
-                    // is skipped only when a prior fatal already reported
-                    // the real cause (wellFormed == 0). In an incremental
+                    // warning block as the non-recover case). libxml2
+                    // 2.9.14 raises it once per parse, after earlier
+                    // errors too (2.12 skips it once the document is not
+                    // well-formed); DOMDocument_load_error1 expects it
+                    // after two tag mismatches. In an incremental
                     // probe (or eager-partial delivery) the end of the
                     // currently available input inside an open element
                     // pauses the parse (more data may complete it later;
@@ -3873,7 +3900,13 @@ impl XmlParser {
                         self.paused = true;
                         return Err(());
                     }
-                    if unsafe { (*self.ctxt).wellFormed } != 0 {
+                    let report = if self.pull_document {
+                        !self.premature_end_reported
+                    } else {
+                        (unsafe { (*self.ctxt).wellFormed }) != 0
+                    };
+                    if report {
+                        self.premature_end_reported = true;
                         self.raise_error_now(
                             XML_FROM_PARSER,
                             XML_ERR_TAG_NOT_FINISHED,
