@@ -32,38 +32,84 @@ use std::ptr;
 #[derive(Debug)]
 #[repr(C)]
 pub struct OpArray {
+    // The first 64 bytes are what every call reads (`ZEND_DO_FCALL`,
+    // `i_init_func_execute_data`, the `ZEND_SEND_*_EX`s) and a function's first
+    // call of a request writes (`reset_run_time_cache`): one cache line or two,
+    // where the fields in C's order were in five.
     /// `type`: [`ZEND_USER_FUNCTION`], first as in every `zend_function`.
     pub ty: u8,
+    /// `ZEND_ACC_HAS_TYPE_HINTS`: a parameter is typed (the passed
+    /// arguments' `ZEND_RECV`s then run).
+    pub has_type_hints: bool,
+    /// Whether [`install_templates`] has been through the ops (at the
+    /// function's first call; see `reset_run_time_cache`).
+    pub templated: std::cell::Cell<bool>,
+    /// `ZEND_ACC_STRICT_TYPES`: the file declared `strict_types=1`.
+    pub strict_types: bool,
+    /// `fn_flags`: the owning function's [`crate::func::flags`], of which
+    /// `ZEND_DO_FCALL` tests `ZEND_ACC_DEPRECATED` and `ZEND_ACC_NODISCARD`
+    /// before the call; 0 before the function is attached.
+    pub fn_flags: u32,
     /// `quick_arg_flags`' by-reference half: bit `n` set when parameter
     /// `n` (from 0) is taken by reference (the first 64). Placed at the same
     /// offset as [`InternalFunction::ref_args`] (`zend_function.common`), so
     /// `ZEND_SEND_VAR_EX`/`ZEND_SEND_VAL_EX` check both user and internal
     /// functions without branching on `type`.
     pub ref_args: u64,
-    /// `opcodes` and `literals`.
-    pub block: OpBlock,
-    /// `vars`.
-    pub vars: Vec<ZStr>,
     /// `last_var`.
     pub last_var: u32,
     /// `T`.
     pub t: u32,
-    /// `filename`.
-    pub filename: ZStr,
-    /// `function_name` (empty for a script's main code).
-    pub function_name: ZStr,
     /// `num_args`.
     pub num_args: u32,
     /// `required_num_args`.
     pub required_num_args: u32,
-    /// The run-time cache (`RUN_TIME_CACHE(op_array)`): `cache_size` bytes
-    /// of 8-byte-aligned slots (matching `alloc_cache_slot`'s 8-byte stride on
-    /// both 64-bit and 32-bit targets), cleared.
-    pub cache: Box<[std::cell::Cell<u64>]>,
     /// The request the cache was filled in ([`request_epoch`]): as C's
     /// run-time caches are, it is the request's alone, cleared when a frame
     /// of a new request enters it ([`fresh_run_time_cache`]).
     pub cache_epoch: std::cell::Cell<usize>,
+    /// The run-time cache (`RUN_TIME_CACHE(op_array)`): `cache_size` bytes
+    /// of 8-byte-aligned slots (matching `alloc_cache_slot`'s 8-byte stride on
+    /// both 64-bit and 32-bit targets), cleared.
+    pub cache: Box<[std::cell::Cell<u64>]>,
+    /// `opcodes` and `literals`.
+    pub block: OpBlock,
+    // Then what the ops of the body and a method's or closure's calls read.
+    /// `scope`: the class `scope_lc` names, found once a request (a class
+    /// stays in the class table until the request ends; cleared with the
+    /// run-time cache).
+    pub scope_ptr: std::cell::Cell<usize>,
+    /// A file's code: the class scope the cache was filled in this request
+    /// (its first includer's; 0 for none), [`CODE_SCOPE_OPEN`] before its
+    /// first run. A run from another scope has a cache of its own
+    /// ([`code_run_time_cache`]).
+    pub code_scope: std::cell::Cell<usize>,
+    /// A closure's copy: the closure's data (its bound variables and
+    /// static variables' store), null for any other op array.
+    pub closure_data: *const crate::closure::ClosureData,
+    /// A closure's copy: the closure object's bits
+    /// (`ZEND_CLOSURE_OBJECT(func)`), 0 for any other op array.
+    pub closure_obj: u64,
+    /// `arg_info[-1]`: the declared return type.
+    /// (Shared, not inline: a closure's op array is a bitwise copy of its
+    /// declaration's, and the checks remember classes in the declaration.)
+    pub return_type: Option<std::rc::Rc<crate::types::TypeDecl>>,
+    /// The `MAY_BE_*` bits of `return_type` (`ZEND_TYPE_FULL_MASK`), which
+    /// `ZEND_VERIFY_RETURN_TYPE` tests first.
+    pub return_mask: u32,
+    /// `ZEND_ACC_RETURN_REFERENCE`: the function returns by reference (a
+    /// generator's refers to its yields).
+    pub returns_ref: bool,
+    /// `static_variables_ptr`: the function whose static variables these
+    /// are (the store the old ops share), null before it is attached.
+    pub statics_of: *const crate::func::UserFunction,
+    // What compiling, errors, reflection and rarer ops read.
+    /// `vars`.
+    pub vars: Vec<ZStr>,
+    /// `filename`.
+    pub filename: ZStr,
+    /// `function_name` (empty for a script's main code).
+    pub function_name: ZStr,
     /// `try_catch_array`.
     pub try_catch: Vec<crate::zend_compile::TryCatch>,
     /// `live_range`.
@@ -77,48 +123,8 @@ pub struct OpArray {
     /// `arg_info`: the parameters' names and types (the old unit's, set
     /// when the op array is attached to its function).
     pub arg_info: Vec<crate::opcode::ParamInfo>,
-    /// `ZEND_ACC_HAS_TYPE_HINTS`: a parameter is typed (the passed
-    /// arguments' `ZEND_RECV`s then run).
-    pub has_type_hints: bool,
-    /// Whether [`install_templates`] has been through the ops (at the
-    /// function's first call; see `reset_run_time_cache`).
-    pub templated: std::cell::Cell<bool>,
-    /// `arg_info[-1]`: the declared return type.
-    /// (Shared, not inline: a closure's op array is a bitwise copy of its
-    /// declaration's, and the checks remember classes in the declaration.)
-    pub return_type: Option<std::rc::Rc<crate::types::TypeDecl>>,
-    /// `scope`: the class `scope_lc` names, found once a request (a class
-    /// stays in the class table until the request ends; cleared with the
-    /// run-time cache).
-    pub scope_ptr: std::cell::Cell<usize>,
-    /// A closure's copy: the closure's data (its bound variables and
-    /// static variables' store), null for any other op array.
-    pub closure_data: *const crate::closure::ClosureData,
-    /// A closure's copy: the closure object's bits
-    /// (`ZEND_CLOSURE_OBJECT(func)`), 0 for any other op array.
-    pub closure_obj: u64,
-    /// The `MAY_BE_*` bits of `return_type` (`ZEND_TYPE_FULL_MASK`), which
-    /// `ZEND_VERIFY_RETURN_TYPE` tests first.
-    pub return_mask: u32,
     /// `static_variables`: the initial values of its `static` variables.
     pub static_variables: Vec<Value>,
-    /// `static_variables_ptr`: the function whose static variables these
-    /// are (the store the old ops share), null before it is attached.
-    pub statics_of: *const crate::func::UserFunction,
-    /// `fn_flags`: the owning function's [`crate::func::flags`], of which
-    /// `ZEND_DO_FCALL` tests `ZEND_ACC_DEPRECATED` and `ZEND_ACC_NODISCARD`
-    /// before the call; 0 before the function is attached.
-    pub fn_flags: u32,
-    /// `ZEND_ACC_STRICT_TYPES`: the file declared `strict_types=1`.
-    pub strict_types: bool,
-    /// `ZEND_ACC_RETURN_REFERENCE`: the function returns by reference (a
-    /// generator's refers to its yields).
-    pub returns_ref: bool,
-    /// A file's code: the class scope the cache was filled in this request
-    /// (its first includer's; 0 for none), [`CODE_SCOPE_OPEN`] before its
-    /// first run. A run from another scope has a cache of its own
-    /// ([`code_run_time_cache`]).
-    pub code_scope: std::cell::Cell<usize>,
 }
 
 /// [`OpArray::code_scope`] of a cache no code has run on in this request.
@@ -589,6 +595,17 @@ const _: () = {
     assert!(std::mem::offset_of!(InternalFunction, ty) == 0);
     assert!(std::mem::offset_of!(OpArray, ref_args) == 8);
     assert!(std::mem::offset_of!(InternalFunction, ref_args) == 8);
+};
+
+/// What a call reads of its [`OpArray`] stays in the first 64 bytes (the
+/// pointer to the ops is the block's first field).
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(OpArray, fn_flags) == 4);
+    assert!(std::mem::offset_of!(OpArray, cache_epoch) == 32);
+    assert!(std::mem::offset_of!(OpArray, cache) == 40);
+    assert!(std::mem::offset_of!(OpArray, block) == 56);
+    assert!(crate::zend_opcode::OpBlock::BASE_OFFSET == 0);
 };
 
 /// Computes `quick_arg_flags`' by-reference mask for a builtin's parameters.
