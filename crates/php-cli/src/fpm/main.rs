@@ -1041,6 +1041,8 @@ fn fpm_main(cfg: &Config, a: &Args) -> i32 {
         &format!("fpm is running, pid {}", os::getpid()),
     );
     report_to_caller(pipe, true);
+    // In the master: the children it forks share the pages.
+    crate::huge_code::enable();
     let mut m = master::Master::new(conf, pools, signals);
     prepare_pools(cfg, &m);
     match m.run() {
