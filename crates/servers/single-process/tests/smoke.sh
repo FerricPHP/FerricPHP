@@ -4,7 +4,8 @@
 #
 # Smoke test of the `php-server` binary (crates/servers/single-process) with
 # curl: static files, Range, If-Range, the RFC 9110 preconditions, the HTML
-# error pages, a PHP script, and a `--router` that falls through.
+# error pages, a PHP script, WebSockets (their messages with node's client,
+# ws-client.mjs, when node is installed), and a `--router` that falls through.
 #
 #   crates/servers/single-process/tests/smoke.sh target/debug/php-server [PORT]
 #
@@ -235,6 +236,96 @@ await('locale-read');
 echo seen(), ', ', setlocale(LC_ALL, 0) === $name ? 'kept' : 'lost';
 PHP
 
+# WebSocket handlers (the document root's ws directory turns them on), and
+# the pages ws-client.mjs uses.
+mkdir -p "$DOC/ws/rooms"
+cat >"$DOC/ws/echo.php" <<'PHP'
+<?php
+// Per event: each event runs this file afresh.
+return [
+    'open' => function (int $id): bool {
+        php_server_ws_set($id, 'name', $_GET['name'] ?? 'anon');
+        if (str_contains($_SERVER['HTTP_SEC_WEBSOCKET_PROTOCOL'] ?? '', 'echo')) {
+            header('Sec-WebSocket-Protocol: echo');
+        }
+        return true;
+    },
+    'message' => function (int $id, string $data, bool $binary): void {
+        if ($data === 'bye') {
+            php_server_ws_close($id, 4000, 'bye');
+            return;
+        }
+        php_server_ws_send($id, php_server_ws_get($id, 'name') . ': ' . $data
+            . ($binary ? ' (binary)' : '') . ' [' . php_sapi_name() . ' ' . basename(getcwd()) . ' '
+            . $_SERVER['SCRIPT_NAME'] . ' ' . ($_SERVER['PATH_INFO'] ?? '-') . ']');
+    },
+    'close' => function (int $id, int $code, string $reason): void {
+        error_log("echo: $id closed $code '$reason'");
+    },
+];
+PHP
+cat >"$DOC/ws/chat.php" <<'PHP'
+<?php
+// Persistent: this runs once per thread; $count lives on.
+$count = 0;
+error_log('chat: loaded');
+return [
+    'persistent' => true,
+    'open' => function (int $id) use (&$count): bool {
+        $count++;
+        php_server_ws_join($id, 'lobby');
+        return true;
+    },
+    'message' => function (int $id, string $data) use (&$count): void {
+        if ($data === 'count') {
+            php_server_ws_send($id, "count=$count members=" . implode(',', php_server_ws_members('lobby')));
+            return;
+        }
+        if ($data === 'throw') {
+            throw new RuntimeException('boom');
+        }
+        if ($data === 'exit') {
+            exit;
+        }
+        php_server_ws_publish('lobby', "$id says $data", false, [$id]);
+    },
+    'close' => function (int $id) use (&$count): void {
+        $count--;
+    },
+];
+PHP
+cat >"$DOC/ws/deny.php" <<'PHP'
+<?php
+return [
+    'open' => function (int $id) {
+        if (($_GET['token'] ?? '') === 'ok') {
+            return true;
+        }
+        if (isset($_GET['status'])) {
+            http_response_code(401);
+            echo "no token\n";
+            return;
+        }
+        return false;
+    },
+];
+PHP
+cat >"$DOC/ws/broken.php" <<'PHP'
+<?php
+return [
+    'message' => function (int $id, string $d) { undefined_function_here(); },
+];
+PHP
+cat >"$DOC/ws/rooms/index.php" <<'PHP'
+<?php
+return ['message' => fn (int $id, string $d) => php_server_ws_send($id, "rooms " . ($_SERVER['PATH_INFO'] ?? '-'))];
+PHP
+cat >"$DOC/send.php" <<'PHP'
+<?php
+echo 'sent to ', php_server_ws_publish('lobby', 'from page: ' . ($_GET['m'] ?? '')), "\n";
+PHP
+echo '<?php echo "page\n";' >"$DOC/ws-page.php"
+
 start plain "$PORT"
 
 echo "== static files"
@@ -358,6 +449,41 @@ if command -v openssl >/dev/null; then
     check "GET /key.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.pem")"
     check "a link to the key: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/key.txt")"
     check "GET /cert.pem: 404" 404 "$(code -k "https://127.0.0.1:$TPORT/cert.pem")"
+fi
+
+echo "== WebSockets"
+# wsh PATH [VERSION] [curl options]: the opening handshake's response head.
+wsh() {
+    local path=$1 version=${2:-13}
+    shift
+    [ $# -gt 0 ] && shift
+    curl -s -o /dev/null -D - --max-time 2 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+        -H "Sec-WebSocket-Version: $version" -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+        "$@" "$BASE$path" | tr -d '\r'
+}
+status() { head -1 | awk '{print $2}'; }
+H=$(wsh /echo)
+check "ws: 101" 101 "$(printf '%s\n' "$H" | status)"
+check "ws: Sec-WebSocket-Accept" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" "$(printf '%s\n' "$H" | awk -F': ' 'tolower($1) == "sec-websocket-accept" { print $2 }')"
+check "ws: open returning false: 403" 403 "$(wsh /deny | status)"
+check "ws: open setting a status: that status" 401 "$(wsh '/deny?status=1' | status)"
+check "ws: open setting a status: its body" "no token" "$(curl -s --max-time 2 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/deny?status=1")"
+check "ws: version 8: 426" 426 "$(wsh /echo 8 | status)"
+contains "ws: version 8: the version wanted" "sec-websocket-version: 13" "$(wsh /echo 8)"
+check "ws: no handler: 404" 404 "$(wsh /nothing | status)"
+check "ws: bad key: 400" 400 "$(code -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: short' "$BASE/echo")"
+check "ws: POST: 400" 400 "$(code -X POST -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/echo")"
+check "ws: a handler file is no page" 404 "$(code "$BASE/ws/echo.php")"
+check "ws: nor through a dot segment" 404 "$(code --path-as-is "$BASE/sub/../ws/echo.php")"
+if command -v node >/dev/null && node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
+    while IFS= read -r line; do
+        case $line in
+            "ok   "*) pass "ws: ${line#ok   }" ;;
+            "FAIL "*) fail "ws: ${line#FAIL }" ;;
+        esac
+    done < <(node "$(dirname "$0")/ws-client.mjs" "ws://127.0.0.1:$PORT" 2>&1)
+else
+    echo "skip the WebSocket messages: no node with a WebSocket client"
 fi
 
 echo "== worker mode: nothing of one client's request reaches the next"

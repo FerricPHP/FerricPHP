@@ -421,6 +421,29 @@ Not done:
   `--h1-pipeline-flush` (see `--help`); hyper's defaults unless given. Not
   done: finding good defaults by measuring.
 
+## WebSockets
+
+Built in (`src/ws/`, `SERVER_PLAN.md` step 6). Not done yet:
+- permessage-deflate (RFC 7692): tungstenite has none, so the handshake
+  agrees to no extension.
+- WebSockets over HTTP/2 (RFC 8441, extended CONNECT): an HTTP/2 request
+  asking for one gets 400.
+- `drain` (the out queue has room again) and `timer` events, and pipes
+  (a Rust-side relay between two connections that PHP sets up once).
+- The limits are constants (`ws/conn.rs`): 16 MiB messages, 32 MiB and
+  2000 messages a second per client, 64 waiting events, 256 queued
+  messages, a ping every 10 s; no options yet.
+- Socket.IO: Engine.IO v4 / Socket.IO v5, namespaces mapped to handler
+  files as paths are.
+- Each event clones the handshake's request and CGI variables for its
+  request; shared would save that allocation per message.
+- A connection is pinned to one PHP thread: a slow handler holds up the
+  other connections of its thread. A persistent handler runs on one
+  thread, so one handler file gets one thread's worth of PHP.
+- Measured on the debug build (10,000 idle connections to a persistent
+  handler: 29–34 kB each, a page's publish to all of them in 223–241 ms, all
+  closed with 1001 within 0.6–0.7 s of SIGTERM); not yet on the release build.
+
 ## Measuring
 
 - `ab` speaks HTTP/1.0, so nginx's PHP responses close the connection (no

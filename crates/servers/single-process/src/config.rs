@@ -87,6 +87,16 @@ usage: php-server [options]
                             .orig, .old, .save, .swp, .swo, *.php.*) as static
                             files (default: 404, except for .well-known; with
                             --router the script decides)
+      --ws-root DIR         WebSocket handlers: a request asking for a WebSocket
+                            upgrade runs the handler file its path maps to under
+                            DIR (/chat: chat.php or chat/index.php), relative to
+                            the document root (default: its ws directory, when
+                            there is one; 'none': no WebSockets). Plain HTTP
+                            requests into DIR are answered 404
+      --ws-threads N        PHP threads for WebSocket events, for each handler
+                            lifetime (per-event and persistent), each started
+                            when its first connection comes (default:
+                            available CPUs)
   -h, --help                this text
 ";
 
@@ -182,6 +192,13 @@ pub struct Config {
     pub allow_root: bool,
     /// `--server-name`: `SERVER_NAME`; the local address when `None`.
     pub server_name: Option<String>,
+    /// The WebSocket handlers' root, absolute; `None`: no WebSockets.
+    pub ws_root: Option<PathBuf>,
+    /// `--ws-root` as given: `None` for the default (`ws` under the document
+    /// root, when it exists), `Some(None)` for `none`.
+    pub ws_root_arg: Option<Option<PathBuf>>,
+    /// PHP threads for WebSocket events, for each handler lifetime.
+    pub ws_threads: usize,
 }
 
 /// The command line's outcome.
@@ -246,6 +263,9 @@ impl Default for Config {
             user: None,
             allow_root: false,
             server_name: None,
+            ws_root: None,
+            ws_root_arg: None,
+            ws_threads: cpus(),
         }
     }
 }
@@ -371,6 +391,14 @@ impl Config {
                         .parse()
                         .map_err(|_| format!("{arg} needs a number, got {v}"))?;
                 }
+                "--ws-root" => {
+                    let v = value(&arg)?;
+                    if v.is_empty() {
+                        return Err(format!("{arg} needs a directory or 'none'"));
+                    }
+                    cfg.ws_root_arg = Some((v != "none").then(|| PathBuf::from(v)));
+                }
+                "--ws-threads" => cfg.ws_threads = count(&arg, &value(&arg)?)?,
                 "--static-precompressed" => cfg.static_precompressed = true,
                 "--static-gzip" => cfg.static_gzip = true,
                 "--static-cache-control" => {
@@ -445,6 +473,30 @@ impl Config {
             cfg.max_body = default_max_body(&cfg.ini);
         }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
+        cfg.ws_root = match &cfg.ws_root_arg {
+            Some(None) => None,
+            // The default: `ws` under the document root, when it exists.
+            None => std::fs::canonicalize(cfg.document_root.join("ws"))
+                .ok()
+                .filter(|p| p.is_dir()),
+            Some(Some(dir)) => {
+                let dir = std::fs::canonicalize(cfg.document_root.join(dir))
+                    .map_err(|e| format!("--ws-root {}: {e}", dir.to_string_lossy()))?;
+                if !dir.is_dir() {
+                    return Err(format!(
+                        "--ws-root {} is not a directory",
+                        dir.to_string_lossy()
+                    ));
+                }
+                Some(dir)
+            }
+        };
+        if cfg.ws_root.as_deref() == Some(cfg.document_root.as_path()) {
+            return Err(
+                "--ws-root cannot be the document root: its scripts would stop being pages"
+                    .to_string(),
+            );
+        }
         cfg.tls.validate()?;
         Ok(Parsed::Run(cfg))
     }

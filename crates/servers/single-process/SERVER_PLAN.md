@@ -118,9 +118,13 @@ Today the VM is single-threaded per process. mod_php under a threaded MPM alread
 ### 6. WebSockets (and server-sent events)
 
 - The HTTP upgrade happens in the network threads (hyper upgrade plus tungstenite), which own every connection. Ping/pong and backpressure stay in Rust.
-- Open, message and close reach PHP as events, delivered to worker-mode handlers through the same queue.
-- PHP gets functions to send to a connection, broadcast to a channel and close a connection, through a channel back to the network side.
+- A request asking for a WebSocket runs the handler file its path maps to under the handler root (`--ws-root`, by default the document root's `ws` directory), as a page path maps to a script: `/chat` runs `ws/chat.php`, `/orders/42` runs `ws/orders.php` with `PATH_INFO` `/42`. Handler files are never served as pages (404).
+- The file returns its handlers (`open`, `message`, `close`). The opening handshake is the `open` event, run as the request it is: `header()` adds to the `101`, `return false` (or an error status) refuses it with the script's answer.
+- Two lifetimes, chosen by the file (`'persistent' => true`): per event (each event is a request on a clean VM, opcache keeping the file compiled) or persistent (the file runs once, on the one PHP thread its path picks, and its handlers' state stays for all its connections, as a worker script's does). Each lifetime has its own pool of PHP threads (`--ws-threads`), each started with its first event.
+- A connection is pinned to one PHP thread: its events run one at a time, in order. 64 waiting events stop the connection being read.
+- PHP gets functions to send to a connection, publish to a room (with exclusions), list a room, keep data per connection and close a connection, from any PHP thread, pages included, through a bounded queue to the network side (`ws/mod.rs` documents them).
 - Server-sent events come from the streamed responses of the server skeleton (step 2).
+- Not yet: permessage-deflate (tungstenite has none), WebSockets over HTTP/2 (RFC 8441), `drain` and `timer` events, Socket.IO (namespaces mapped to handler files).
 
 **Done when:**
 - 10,000 idle connections hold no PHP thread.

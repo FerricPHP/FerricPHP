@@ -307,10 +307,20 @@ pub struct WorkerConfig {
 }
 
 /// The PHP side: the queue's sending end.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pool {
     jobs: mpsc::Sender<Job>,
     threads: usize,
+    /// The PHP settings the threads run with.
+    server: ServerConfig,
+}
+
+impl std::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pool")
+            .field("threads", &self.threads)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a job was not queued.
@@ -372,16 +382,17 @@ impl Pool {
             .collect();
         all_ini.extend(ini.iter().cloned());
         let router = router.map(|r| r.to_string_lossy().as_bytes().to_vec());
+        let server = ServerConfig {
+            document_root: document_root.to_string_lossy().as_bytes().to_vec(),
+            host: String::new(),
+            port: 0,
+            router,
+            ini: all_ini,
+            extensions,
+        };
         let cfg = ThreadCfg {
             jobs: Arc::new(Mutex::new(rx)),
-            server: ServerConfig {
-                document_root: document_root.to_string_lossy().as_bytes().to_vec(),
-                host: String::new(),
-                port: 0,
-                router,
-                ini: all_ini,
-                extensions,
-            },
+            server: server.clone(),
             worker,
             scripts: Arc::new(ScriptCache::default()),
         };
@@ -401,7 +412,17 @@ impl Pool {
         }
         drop(ready_tx);
         wait(threads - 1)?;
-        Ok(Pool { jobs: tx, threads })
+        Ok(Pool {
+            jobs: tx,
+            threads,
+            server,
+        })
+    }
+
+    /// The PHP settings the threads run with (module startup's INI, the
+    /// extensions, the document root).
+    pub fn server_config(&self) -> &ServerConfig {
+        &self.server
     }
 
     /// The PHP threads running.
@@ -482,7 +503,7 @@ fn tell(ready: &mut Option<Ready>, r: Result<(), String>) {
 /// A VM registered as the FPM SAPI (`php_sapi_name()` is `fpm-fcgi`, as
 /// for a script behind nginx and php-fpm), with the server's own functions
 /// ([`WorkerModule`]), writing to the request its slot holds.
-fn new_vm(cfg: &ServerConfig) -> PreparedVm {
+pub(crate) fn new_vm(cfg: &ServerConfig) -> PreparedVm {
     let opts = VmOptions {
         ini: cfg.ini.clone(),
     };
@@ -494,6 +515,9 @@ fn new_vm(cfg: &ServerConfig) -> PreparedVm {
     exts.push(Box::new(WorkerModule {
         router: cfg.router.is_some(),
     }));
+    if crate::ws::hub::hub().is_some() {
+        exts.push(Box::new(crate::ws::php::WsModule));
+    }
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
     let vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
@@ -553,7 +577,7 @@ impl Drop for AnswerPanic {
 }
 
 /// What opcache preloading made of `opcache.preload` on this thread.
-type Preload = Option<Rc<PersistentDeclarations>>;
+pub(crate) type Preload = Option<Rc<PersistentDeclarations>>;
 
 /// An INI value as PHP reads a boolean (`zend_ini_parse_bool()`).
 fn ini_true(value: &str) -> bool {
@@ -574,7 +598,7 @@ fn ini_true(value: &str) -> bool {
 /// compiled under other settings) runs the script itself. A server that is
 /// root needs an `opcache.preload_user`, as every SAPI but the CLI, and has a
 /// child that became that user run the script.
-fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
+pub(crate) fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
     let ini = |name: &str| {
         server
             .ini
@@ -606,7 +630,7 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
             })?;
         let script = script.to_string_lossy().into_owned();
         // The script's output goes to the log, as a worker script's does.
-        *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
+        *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg, None));
         vm.request_startup();
         let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
         // A preload script that fails, or exits, fails the startup
@@ -631,7 +655,7 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
 
 /// Installs the preloaded declarations in a VM that has none, before its
 /// request (what `php`'s `preload::install` does for its VM).
-fn install_preload(vm: &mut Vm, preload: &Preload) {
+pub(crate) fn install_preload(vm: &mut Vm, preload: &Preload) {
     if let Some(declarations) = preload {
         if let Err(e) = vm.install_persistent_declarations(declarations) {
             eprintln!("php-server: installing the preloaded code failed: {e:?}");
@@ -784,13 +808,19 @@ fn worker_loop(
 /// The worker script's own request: `GET /` of the script, with no client.
 fn boot_ctx(worker: &WorkerConfig, server: &ServerConfig) -> Rc<RequestCtx> {
     let script = worker.script.to_string_lossy();
-    log_ctx(&script, &worker.script_name, server)
+    log_ctx(&script, &worker.script_name, server, None)
 }
 
 /// A request for `script` (`SCRIPT_NAME` `name`) with no client: its output
-/// goes to the log ([`LogStreams`]). The worker script's own request, and
-/// the preload script's.
-fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
+/// goes to the log ([`LogStreams`]). The worker script's own request, the
+/// preload script's, and a persistent WebSocket thread's; `preread` is the
+/// script's source when it is no file.
+pub(crate) fn log_ctx(
+    script: &str,
+    name: &str,
+    server: &ServerConfig,
+    preread: Option<Arc<[u8]>>,
+) -> Rc<RequestCtx> {
     let script = script.as_bytes().to_vec();
     let name = name.as_bytes().to_vec();
     let request = Request {
@@ -818,6 +848,7 @@ fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
     let cgi = CgiInfo {
         php_self: name,
         fcgi_env: Some(vars),
+        preread,
         ..CgiInfo::default()
     };
     let streams: Rc<dyn FastCgiStreams> = Rc::new(LogStreams::default());
@@ -828,7 +859,7 @@ fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
 /// standard error, as `FrankenPHP` logs it, without the CGI head its
 /// request sends first.
 #[derive(Debug, Default)]
-struct LogStreams {
+pub(crate) struct LogStreams {
     /// The head has been passed (its blank line seen).
     past_head: Cell<bool>,
     /// The end of the head seen so far, to find its blank line across
