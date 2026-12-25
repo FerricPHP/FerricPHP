@@ -2773,3 +2773,50 @@ fn test_quoted_strings_match_2_9_14() {
         tree::free_doc(doc);
     }
 }
+
+/// libxml2 2.9.14's xmlCtxtUseOptions: XML_PARSE_NOERROR / NOWARNING clear
+/// the SAX channels and stay out of ctxt->options, the other bits accumulate
+/// in ctxt->options while the struct members follow the latest call, and an
+/// error under NOERROR is still recorded (PHP 8.5 lists it in
+/// libxml_get_errors() and libxml_get_last_error()).
+#[test]
+fn test_use_options_match_2_9_14() {
+    use crate::libxml2::abi::exports_parser::xmlCreateMemoryParserCtxt;
+    use crate::libxml2::abi::exports_xml2::{
+        xmlCtxtUseOptions, xmlFreeDoc, xmlFreeParserCtxt, xmlParseDocument,
+    };
+    use crate::libxml2::abi::types::{
+        XML_PARSE_NOBLANKS, XML_PARSE_NOERROR, XML_PARSE_NOWARNING, XML_PARSE_XINCLUDE,
+    };
+    unsafe {
+        let src = b"<r><x></y></r>";
+        let ctxt = xmlCreateMemoryParserCtxt(src.as_ptr().cast(), src.len() as c_int);
+        assert!(!ctxt.is_null());
+        assert_eq!(
+            xmlCtxtUseOptions(ctxt, XML_PARSE_NOERROR | XML_PARSE_NOBLANKS),
+            0
+        );
+        let sax = &*(*ctxt).sax;
+        assert!(sax.error.is_none() && sax.fatalError.is_none());
+        assert!(sax.warning.is_some());
+        assert_eq!((*ctxt).options, XML_PARSE_NOBLANKS);
+        assert_eq!((*ctxt).keepBlanks, 0);
+        assert_eq!((*ctxt).linenumbers, 1);
+
+        assert_eq!(
+            xmlCtxtUseOptions(ctxt, XML_PARSE_NOWARNING | XML_PARSE_XINCLUDE),
+            XML_PARSE_XINCLUDE
+        );
+        assert!((*(*ctxt).sax).warning.is_none());
+        assert_eq!((*ctxt).options, XML_PARSE_NOBLANKS);
+        assert_eq!((*ctxt).keepBlanks, 1);
+
+        assert_eq!(xmlParseDocument(ctxt), -1);
+        assert_eq!((*ctxt).errNo, 76);
+        assert_eq!((*ctxt).lastError.code, 76);
+        if !(*ctxt).myDoc.is_null() {
+            xmlFreeDoc((*ctxt).myDoc);
+        }
+        xmlFreeParserCtxt(ctxt);
+    }
+}

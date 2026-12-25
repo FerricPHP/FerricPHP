@@ -8028,8 +8028,8 @@ impl XmlParser {
 
     /// Raise a parser error with upstream's full routing (11.1-M):
     /// context bookkeeping (errNo / wellFormed / nbErrors / nbWarnings),
-    /// then — unless XML_PARSE_NOERROR — delivery through the structured
-    /// handler or the selected generic channel.
+    /// then delivery through the structured handler or the selected generic
+    /// channel (which XML_PARSE_NOERROR / NOWARNING leave NULL).
     ///
     /// `line`/`col` are 1-based (col is a byte column, upstream
     /// `input->col`); `window` is the source line + 0-based caret column;
@@ -8107,7 +8107,10 @@ impl XmlParser {
             }
         }
 
-        if !defer_delivery && unsafe { (*self.ctxt).options } & XML_PARSE_NOERROR == 0 {
+        // libxml2 2.9.14 has no option gate here: XML_PARSE_NOERROR clears
+        // the SAX error channel (apply_options), and __xmlRaiseError still
+        // records the error and hands it to a structured handler.
+        if !defer_delivery {
             let msg_cstr = std::ffi::CString::new(msg).unwrap_or_default();
             let s1 = str1.and_then(|s| std::ffi::CString::new(s).ok());
             let s2 = str2.and_then(|s| std::ffi::CString::new(s).ok());

@@ -302,17 +302,27 @@ pub(crate) unsafe extern "C" fn structured_trampoline(_user: *mut c_void, err: *
                 // A context libxml2 created internally (e.g. for an
                 // external entity) with its default SAX handlers: PHP sees
                 // xmlReportError's output through the generic handler.
-                // Its options `XML_PARSE_NOERROR` / `XML_PARSE_NOWARNING`
-                // keep the report off that channel (the internal-errors
-                // list still gets the error): the SVG probe of
-                // `getimagesize()` reads a `<?php` file silently.
+                // `XML_PARSE_NOERROR` / `XML_PARSE_NOWARNING` keep the
+                // report off that channel (the internal-errors list still
+                // gets the error): libxml2 2.9.14's xmlCtxtUseOptions clears
+                // the SAX slot, an HTML context also keeps the option bit.
+                // The SVG probe of `getimagesize()` reads a `<?php` file
+                // silently.
                 let ctxt: *const ffi::xmlParserCtxt = e.ctxt.cast();
-                let quiet = if e.level == ffi::XML_ERR_WARNING {
+                let warning = e.level == ffi::XML_ERR_WARNING;
+                let quiet = if warning {
                     ffi::XML_PARSE_NOWARNING
                 } else {
                     ffi::XML_PARSE_NOERROR
                 };
-                if (*ctxt).options & quiet != 0 {
+                let sax = (*ctxt).sax;
+                let cleared = !sax.is_null()
+                    && if warning {
+                        (*sax).warning.is_none()
+                    } else {
+                        (*sax).error.is_none()
+                    };
+                if (*ctxt).options & quiet != 0 || cleared {
                     ErrorOrigin::Report(Vec::new())
                 } else {
                     ErrorOrigin::Report(report_segments(e, e.ctxt.cast()))

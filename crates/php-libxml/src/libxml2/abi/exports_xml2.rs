@@ -4021,26 +4021,14 @@ pub unsafe extern "C" fn xmlCtxtUseOptions(ctxt: *mut _xmlParserCtxt, options: c
         if ctxt.is_null() {
             return -1;
         }
-        // UPSTREAM-PARITY (parser.c 2.15 xmlCtxtUseOptions ->
-        // xmlCtxtSetOptionsInternal): options in the keep mask can only ever be
-        // enabled (historic never-clear bits); the remaining handled bits are
-        // taken from the caller's `options`. The historical struct members
-        // (recovery / replaceEntities / loadsubset / validate / pedantic /
-        // keepBlanks / dictNames) are derived from the option bits exactly like
-        // upstream, because deprecated APIs and consumers (e.g. PHP's expat
-        // compat layer, which sanitizes then calls xmlCtxtUseOptions with
-        // XML_PARSE_OLDSAX | XML_PARSE_NOENT) read those members directly.
-        const KEEP_MASK: c_int = XML_PARSE_NOERROR
-            | XML_PARSE_NOWARNING
-            | XML_PARSE_NONET
-            | XML_PARSE_NSCLEAN
-            | XML_PARSE_NOCDATA
-            | XML_PARSE_COMPACT
-            | XML_PARSE_OLD10
-            | XML_PARSE_HUGE
-            | XML_PARSE_OLDSAX
-            | XML_PARSE_IGNORE_ENC
-            | XML_PARSE_BIG_LINES;
+        // libxml2 2.9.14 (parser.c xmlCtxtUseOptionsInternal): the struct
+        // members (recovery, replaceEntities, loadsubset, validate, pedantic,
+        // keepBlanks, dictNames) follow this call's `options`, while
+        // ctxt->options only ever gains bits (NOWARNING and NOERROR clear SAX
+        // channels instead, in apply_options). PHP's expat compat layer
+        // sanitizes, then calls this with XML_PARSE_OLDSAX | XML_PARSE_NOENT.
+        // The bits it does not handle (XINCLUDE, NOXINCNODE, and the later
+        // releases' NO_XXE and SKIP_IDS) are returned.
         const ALL_MASK: c_int = XML_PARSE_RECOVER
             | XML_PARSE_NOENT
             | XML_PARSE_DTDLOAD
@@ -4057,14 +4045,16 @@ pub unsafe extern "C" fn xmlCtxtUseOptions(ctxt: *mut _xmlParserCtxt, options: c
             | XML_PARSE_NOCDATA
             | XML_PARSE_COMPACT
             | XML_PARSE_OLD10
+            | XML_PARSE_NOBASEFIX
             | XML_PARSE_HUGE
             | XML_PARSE_OLDSAX
             | XML_PARSE_IGNORE_ENC
-            | XML_PARSE_BIG_LINES
-            | XML_PARSE_NO_XXE;
+            | XML_PARSE_BIG_LINES;
         unsafe {
-            let merged = ((*ctxt).options & KEEP_MASK) | (options & ALL_MASK);
-            crate::libxml2::abi::exports_parser::apply_options(ctxt, merged);
+            let before = (*ctxt).options;
+            crate::libxml2::abi::exports_parser::apply_options(ctxt, options & ALL_MASK);
+            (*ctxt).options |= before;
+            (*ctxt).linenumbers = 1;
         }
         options & !ALL_MASK
     })

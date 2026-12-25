@@ -320,7 +320,29 @@ unsafe fn init_sax_parser_ctxt(
 pub(crate) unsafe fn apply_options(ctxt: *mut _xmlParserCtxt, options: c_int) {
     unsafe {
         let c = &mut *ctxt;
-        c.options = options;
+        // libxml2 2.9.14 (parser.c xmlCtxtUseOptionsInternal) does not keep
+        // XML_PARSE_NOWARNING and XML_PARSE_NOERROR in ctxt->options: it
+        // clears the SAX channels (and, with XML_PARSE_DTDVALID, the
+        // validity context's). An error still updates the last error and
+        // still reaches a structured handler, and NOERROR leaves warnings on.
+        if options & XML_PARSE_DTDVALID != 0 {
+            if options & XML_PARSE_NOWARNING != 0 {
+                c.vctxt.warning = None;
+            }
+            if options & XML_PARSE_NOERROR != 0 {
+                c.vctxt.error = None;
+            }
+        }
+        if !c.sax.is_null() {
+            if options & XML_PARSE_NOWARNING != 0 {
+                (*c.sax).warning = None;
+            }
+            if options & XML_PARSE_NOERROR != 0 {
+                (*c.sax).error = None;
+                (*c.sax).fatalError = None;
+            }
+        }
+        c.options = options & !(XML_PARSE_NOWARNING | XML_PARSE_NOERROR);
         c.recovery = (options & XML_PARSE_RECOVER != 0) as c_int;
         c.replaceEntities = (options & XML_PARSE_NOENT != 0) as c_int;
         // UPSTREAM-PARITY (parser.c xmlCtxtUseOptions):
