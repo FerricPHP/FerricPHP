@@ -776,6 +776,16 @@ unsafe fn new_block(len: usize, flags: u32) -> *mut u8 {
 const MAX_SMALL_SIZE: usize = 3072;
 const _: () = assert!(class_size(26) == MAX_SMALL_SIZE);
 
+/// What `zend_mm` charges for a block of `size` (> 32) bytes: its bin up to
+/// [`MAX_SMALL_SIZE`], whole pages above.
+fn zend_charge(size: usize) -> usize {
+    if size <= MAX_SMALL_SIZE {
+        class_size(class_for(size))
+    } else {
+        size.next_multiple_of(4096)
+    }
+}
+
 /// A counted block for `len` bytes that takes its whole allocator bin, as
 /// `zend_string_alloc` gets a `zend_mm` bin and `zend_string_extend` then
 /// keeps the block while the new length fits (`zend_mm_realloc_heap`): a
@@ -1981,6 +1991,74 @@ impl ZStr {
     #[must_use]
     pub fn init_fast(bytes: &[u8]) -> ZStr {
         ZStr::new(bytes)
+    }
+
+    /// The string an extension wrote into a buffer of its own sizing
+    /// (`zend_string_alloc()` or `zend_string_safe_realloc()`, then
+    /// `RETURN_STR()`): `buf` holds room for the 24-byte header, then the
+    /// string's `len` bytes. Its allocation becomes the string's block, so
+    /// nothing is copied, and the block stays the size `buf` has, however
+    /// much of it the string leaves unused, as C keeps such a buffer.
+    ///
+    /// The block's size must be one a block can record: its exact size, or
+    /// a size class. Up to `ZEND_MM_MAX_SMALL_SIZE` (3072) bytes the size
+    /// classes are php-src's bins, so a smaller `buf` is resized, within its
+    /// bin, to the bin's size, and `memory_get_usage()` counts what C's heap
+    /// counts. A larger one, which C rounds to whole pages, becomes whichever
+    /// of the exact size and the size class holding it `zend_mm` would
+    /// charge nearer to what it charges for `buf` (the exact size on a tie).
+    /// Strings of 7 bytes or fewer are stored in the handle, as always, and
+    /// `buf` is freed.
+    ///
+    /// # Panics
+    /// When `buf` cannot hold the header and `len` bytes and their NUL.
+    #[must_use]
+    pub fn from_block_buffer(buf: Vec<u64>, len: usize) -> ZStr {
+        let have = buf.capacity() * 8;
+        assert!(
+            have > HDR + len,
+            "a block buffer holds its header, bytes and NUL"
+        );
+        let mut buf = ManuallyDrop::new(buf);
+        let p = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: `p` is the buffer's allocation of `have` bytes, 8-aligned
+        // (a `Vec<u64>`'s, from the global allocator, as blocks are); `len`
+        // bytes from `HDR` were written by the caller. It is either freed
+        // here or becomes the block, with the layout `block_size()` gives.
+        unsafe {
+            let layout = Layout::from_size_align_unchecked(have, 8);
+            if INLINE_SHORT && len <= INLINE_MAX {
+                let bits = inline_from(p.add(HDR), len, 0);
+                alloc::dealloc(p, layout);
+                return ZStr::from_bits(bits);
+            }
+            let exact = exact_size(len);
+            let class = class_size(class_for(have.max(40)));
+            let target = zend_charge(have);
+            let exact_nearer =
+                zend_charge(exact).abs_diff(target) <= zend_charge(class).abs_diff(target);
+            let size = if have == exact || (have > MAX_SMALL_SIZE && exact_nearer) {
+                exact
+            } else {
+                class
+            };
+            let p = if size == have {
+                p
+            } else {
+                let q = alloc::realloc(p, layout, size);
+                if q.is_null() {
+                    out_of_memory();
+                }
+                q
+            };
+            ptr::write_bytes(p.add(HDR + len), 0, size - HDR - len);
+            let k = if size == exact { 0 } else { class_for(size) };
+            wr64(p, 1 | u64::from(k << CAP_SHIFT) << 32);
+            // No hash yet: the field holds the capacity, for a later `.=`.
+            wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+            wr64(p.add(OFF_LEN), len as u64);
+            ZStr::from_block(p)
+        }
     }
 
     /// A string of `len` bytes, byte `i` being `f(i)`, asked for from the
@@ -5292,6 +5370,64 @@ mod tests {
         assert_eq!(size, exact_size((3 << 20) + 1));
         assert_eq!(s.len(), (3 << 20) + 1);
         assert_eq!(s.as_bytes()[3 << 20], b'b');
+    }
+
+    /// A buffer of `bytes` bytes (rounded up to words) holding `content`
+    /// after the header, as an extension fills one.
+    fn block_buffer(bytes: usize, content: &[u8]) -> Vec<u64> {
+        let mut buf = vec![0u64; bytes.div_ceil(8)];
+        for (i, &b) in content.iter().enumerate() {
+            let w = &mut buf[(HDR + i) / 8];
+            *w |= u64::from(b) << (8 * ((HDR + i) % 8));
+        }
+        buf
+    }
+
+    /// `from_block_buffer` keeps the buffer as the block, at the size C's
+    /// heap counts for it.
+    #[test]
+    fn block_buffers_keep_their_size() {
+        let bytes = b"BZh4\x17rE8P\x90\0\0\0\0";
+        // bzcompress(""): zend_string_alloc(600), 625 bytes, bin 640.
+        let s = ZStr::from_block_buffer(block_buffer(625, bytes), bytes.len());
+        check(&s);
+        assert_eq!(s.as_bytes(), &bytes[..]);
+        // SAFETY: a counted string's block.
+        assert_eq!(unsafe { block_size(s.0.as_ptr()) }, 640);
+        // The exact size is kept as it is.
+        let s = ZStr::from_block_buffer(block_buffer(exact_size(14), bytes), 14);
+        // SAFETY: as above.
+        assert_eq!(unsafe { block_size(s.0.as_ptr()) }, 40);
+        // A bin other than the exact one: bzdecompress()'s final
+        // `zend_string_safe_realloc(dest, 1, 9, 1)`, 41 bytes, bin 48.
+        let s = ZStr::from_block_buffer(block_buffer(41, b"ninebytes"), 9);
+        check(&s);
+        assert_eq!(s, "ninebytes");
+        // SAFETY: as above.
+        assert_eq!(unsafe { block_size(s.0.as_ptr()) }, 48);
+        // Seven bytes or fewer live in the handle.
+        let s = ZStr::from_block_buffer(block_buffer(40, b"hello"), 5);
+        assert!(s.is_inline() || !INLINE_SHORT);
+        assert_eq!(s, "hello");
+        // A large buffer mostly unused takes the class that holds it ...
+        let content = vec![b'x'; 177_579];
+        let s = ZStr::from_block_buffer(block_buffer(1_515_632, &content), content.len());
+        check(&s);
+        assert_eq!(s.as_bytes(), &content[..]);
+        // SAFETY: as above.
+        assert_eq!(unsafe { block_size(s.0.as_ptr()) }, 1_572_864);
+        // ... and one mostly used its exact size.
+        let s = ZStr::from_block_buffer(block_buffer(177_579 + 32, &content), content.len());
+        // SAFETY: as above.
+        assert_eq!(unsafe { block_size(s.0.as_ptr()) }, exact_size(177_579));
+        // bzdecompress() of 3047 bytes: `zend_string_safe_realloc(dest, 1,
+        // 3047, 1)` is 3079 bytes, one page (4096) in C. The exact size
+        // (3072) is a bin; the class 3584 is charged the page.
+        let s = ZStr::from_block_buffer(block_buffer(3047 + 32, &content[..3047]), 3047);
+        check(&s);
+        // SAFETY: as above.
+        assert_eq!(unsafe { block_size(s.0.as_ptr()) }, 3584);
+        assert_eq!(zend_charge(3584), 4096);
     }
 
     #[test]
