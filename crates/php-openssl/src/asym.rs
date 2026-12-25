@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived in part from OpenSSL 3.0.13 providers/implementations/signature/
+// rsa_sig.c, dsa_sig.c, ecdsa_sig.c, eddsa_sig.c and
+// providers/common/securitycheck.c: the signature setup of `sign_init`, the
+// RSASSA-PSS restrictions and salt checks, and the RSA provider operations.
+//   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
+// Rust port and the rest: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 //! RSA encryption primitives, signatures and envelopes:
 //! `openssl_{private,public}_{encrypt,decrypt}`, `openssl_sign`,
 //! `openssl_verify`, `openssl_seal`, `openssl_open`.
@@ -576,6 +581,22 @@ fn open_with(
 /// `None` with the error raised. Ed25519 and Ed448 take none.
 #[allow(clippy::option_option)] // None: failed; Some(None): no digest (EdDSA)
 pub(crate) fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
+    // do_sigver_init: a key type without a signature fails the fetch, and
+    // EdDSA's init refuses any digest, before any digest is fetched.
+    match pkey.key() {
+        Key::Ecx(k) if matches!(k.kind, pk::ecx::EcxKind::Ed25519 | pk::ecx::EcxKind::Ed448) => {
+            if md.is_some() {
+                perr::raise(lib::PROV, PROV_R_INVALID_DIGEST);
+                return None;
+            }
+            return Some(None);
+        }
+        Key::Dh { .. } | Key::Ecx(_) => {
+            perr::raise(lib::EVP, EVP_R_OPERATION_NOT_SUPPORTED);
+            return None;
+        }
+        _ => {}
+    }
     let alg = match md {
         None => None,
         Some(Md::Provided(a)) => Some(a),
@@ -619,17 +640,7 @@ pub(crate) fn sign_init(md: Option<Md>, pkey: &Pkey) -> Option<Option<MdAlg>> {
         // default provider's security checks are off, so
         // ossl_digest_get_approved_nid_with_sha1 never refuses one.
         Key::Dsa(_) | Key::Ec { .. } => Some(Some(alg.unwrap_or(MdAlg::Sha256))),
-        Key::Ecx(k) if matches!(k.kind, pk::ecx::EcxKind::Ed25519 | pk::ecx::EcxKind::Ed448) => {
-            if alg.is_some() {
-                perr::raise(lib::PROV, PROV_R_INVALID_DIGEST);
-                return None;
-            }
-            Some(None)
-        }
-        Key::Dh { .. } | Key::Ecx(_) => {
-            perr::raise(lib::EVP, EVP_R_OPERATION_NOT_SUPPORTED);
-            None
-        }
+        Key::Dh { .. } | Key::Ecx(_) => None,
     }
 }
 
@@ -687,7 +698,12 @@ pub(crate) fn pss_key_mode(k: &rsa::RsaKey, md: MdAlg) -> Option<(MdAlg, i32)> {
 }
 
 /// `EVP_DigestSign` once initialised.
-fn digest_sign(md: Option<MdAlg>, pkey: &Pkey, data: &[u8], pss: Option<i32>) -> Option<Vec<u8>> {
+pub(crate) fn digest_sign(
+    md: Option<MdAlg>,
+    pkey: &Pkey,
+    data: &[u8],
+    pss: Option<i32>,
+) -> Option<Vec<u8>> {
     let digest = |a: MdAlg| Md::Provided(a).digest(data);
     match (pkey.key(), md) {
         (Key::Rsa(k), Some(a)) => {

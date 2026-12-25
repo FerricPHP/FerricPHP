@@ -1,5 +1,6 @@
 // Derived from OpenSSL 3.0.13 crypto/rsa/rsa_ossl.c, rsa_pk1.c, rsa_oaep.c,
-// rsa_none.c, rsa_pss.c, rsa_sign.c, rsa_gen.c and rsa_backend.c.
+// rsa_none.c, rsa_pss.c, rsa_sign.c, rsa_gen.c, rsa_backend.c, rsa_ameth.c
+// and providers/common/der/der_rsa_key.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0

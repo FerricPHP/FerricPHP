@@ -254,8 +254,9 @@ fn not_base64(v: u8) -> bool {
     (v | 0x13) == 0xF3
 }
 
-/// `evp_decodeblock_int`.
-fn decode_block(f: &[u8], out: &mut Vec<u8>) -> Option<usize> {
+/// `evp_decodeblock_int` (`EVP_DecodeBlock`): appends the decoded bytes
+/// and returns their count, padding included.
+pub(crate) fn decode_block(f: &[u8], out: &mut Vec<u8>) -> Option<usize> {
     let mut f = f;
     while let Some((&c, rest)) = f.split_first() {
         if ascii2bin(c) != B64_WS {

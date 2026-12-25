@@ -13,6 +13,7 @@
 pub mod ext;
 pub mod print;
 pub mod purpose;
+pub mod spki;
 pub mod verify;
 
 use std::cmp::Ordering;

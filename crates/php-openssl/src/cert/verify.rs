@@ -352,11 +352,25 @@ pub fn x509_verify(c: &Cert, k: &Pkey) -> Option<i32> {
     if c.sig_alg != c.tbs_sig_alg {
         return Some(0);
     }
-    if c.sig_unused & 7 != 0 {
+    item_verify(&c.sig_alg, c.sig_unused, &c.signature, &c.tbs, k)
+}
+
+/// `ASN1_item_verify_ctx`: the signature `sig` (with `sig_unused` unused
+/// bits) by algorithm `sig_alg` over the encoding `tbs`, checked with `k`.
+/// 1, 0 or -1 with the errors raised; `None` for an SM2 key, which is not
+/// ported.
+pub fn item_verify(
+    sig_alg: &(Vec<u8>, Option<Vec<u8>>),
+    sig_unused: u8,
+    sig: &[u8],
+    tbs: &[u8],
+    k: &Pkey,
+) -> Option<i32> {
+    if sig_unused & 7 != 0 {
         err::raise(lib::ASN1, ASN1_R_INVALID_BIT_STRING_BITS_LEFT);
         return Some(-1);
     }
-    let Some((mdnid, pknid)) = find_sigid_algs(obj2nid(&c.sig_alg.0)) else {
+    let Some((mdnid, pknid)) = find_sigid_algs(obj2nid(&sig_alg.0)) else {
         err::raise(lib::ASN1, ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM);
         return Some(-1);
     };
@@ -369,7 +383,7 @@ pub fn x509_verify(c: &Cert, k: &Pkey) -> Option<i32> {
             err::raise(lib::ASN1, ASN1_R_WRONG_PUBLIC_KEY_TYPE);
             return Some(-1);
         }
-        let Some(p) = pss_params(c.sig_alg.1.as_deref()) else {
+        let Some(p) = pss_params(sig_alg.1.as_deref()) else {
             err::raise(lib::RSA, RSA_R_INVALID_PSS_PARAMETERS);
             err::raise(lib::ASN1, err::R_INTERNAL_ERROR);
             return Some(-1);
@@ -420,8 +434,8 @@ pub fn x509_verify(c: &Cert, k: &Pkey) -> Option<i32> {
         (md, None)
     };
     let ret = match pss {
-        Some((mgf1, salt)) => crate::asym::verify_pss_mgf1(md, mgf1, k, &c.signature, &c.tbs, salt),
-        None => crate::asym::digest_verify(md, k, &c.signature, &c.tbs, None),
+        Some((mgf1, salt)) => crate::asym::verify_pss_mgf1(md, mgf1, k, sig, tbs, salt),
+        None => crate::asym::digest_verify(md, k, sig, tbs, None),
     };
     if ret <= 0 {
         err::raise(lib::ASN1, R_EVP_LIB);
