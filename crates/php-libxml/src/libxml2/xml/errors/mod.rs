@@ -565,6 +565,179 @@ pub unsafe fn raise_error(
     // A more complete implementation would free the old message when setting a new one.
 }
 
+/// Calls a C generic error handler (`printf`-style and variadic) with one
+/// finished message, as libxml2 does (`channel(data, "%s", str)`), so a `%`
+/// in the message is never read as a conversion.
+///
+/// # Safety
+///
+/// `handler` must be a C `void (*)(void *, const char *, ...)` and `msg` a
+/// NUL-terminated string.
+pub unsafe fn call_generic_handler(
+    handler: xmlGenericErrorFunc,
+    ctx: *mut c_void,
+    msg: *const c_char,
+) {
+    // SAFETY: the handlers libxml2 accepts here are variadic C functions;
+    // calling one through its variadic type passes `msg` as the argument of
+    // a "%s" format, which is how libxml2 itself calls them.
+    let f: unsafe extern "C" fn(*mut c_void, *const c_char, ...) = core::mem::transmute(handler);
+    f(ctx, c"%s".as_ptr(), msg);
+}
+
+/// One diagnostic of a context that is not a parser context (schema and
+/// RelaxNG parsing and validation), raised as libxml2 2.9.14's
+/// `__xmlRaiseError` (error.c) raises it: the position comes from `node`
+/// when no `file` is given, the record becomes the thread's last error, and
+/// it goes to the context's structured handler, else the global structured
+/// handler, else the context's generic channel, else the global generic
+/// handler. `msg` is the formatted message, with its trailing newline.
+///
+/// # Safety
+///
+/// `node` is NULL or a live node; `file` is NULL or a C string; the
+/// handlers are the C functions the application registered.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn raise_ctxt_error(
+    schannel: Option<xmlStructuredErrorFunc>,
+    sdata: *mut c_void,
+    channel: Option<xmlGenericErrorFunc>,
+    data: *mut c_void,
+    ctx: *mut c_void,
+    node: *mut crate::libxml2::abi::structs::_xmlNode,
+    domain: c_int,
+    code: c_int,
+    level: c_int,
+    file: *const c_char,
+    line: c_int,
+    str1: *const c_char,
+    str2: *const c_char,
+    str3: *const c_char,
+    int1: c_int,
+    col: c_int,
+    msg: &[u8],
+) {
+    use crate::libxml2::abi::allocator::xmlMemStrdupImpl;
+    if level == XML_ERR_WARNING as c_int
+        && crate::libxml2::abi::data_globals::xmlGetWarningsDefaultValue == 0
+    {
+        return;
+    }
+    let (mut schannel, mut sdata) = (schannel, sdata);
+    if schannel.is_none() {
+        let (h, c) = globals::with_structured_error(|h, c| (h, c));
+        if h.is_some() {
+            schannel = h;
+            sdata = c;
+        }
+    }
+    let dup = |s: *const c_char| {
+        if s.is_null() {
+            ptr::null_mut()
+        } else {
+            xmlMemStrdupImpl(s) as *mut c_char
+        }
+    };
+    let mut cmsg = Vec::with_capacity(msg.len() + 1);
+    cmsg.extend_from_slice(msg);
+    cmsg.push(0);
+    let mut line = line;
+    let mut node_out = node;
+    let mut file_out = dup(file);
+    if file.is_null() && !node.is_null() {
+        let mut baseptr: *mut crate::libxml2::abi::structs::_xmlNode = ptr::null_mut();
+        let mut n = node;
+        if !(*n).doc.is_null() && !(*(*n).doc).URL.is_null() {
+            baseptr = n;
+        }
+        let mut i = 0;
+        while i < 10 && !n.is_null() && (*n).type_ != xmlElementType::XML_ELEMENT_NODE as c_int {
+            n = (*n).parent;
+            i += 1;
+        }
+        if baseptr.is_null() && !n.is_null() && !(*n).doc.is_null() && !(*(*n).doc).URL.is_null() {
+            baseptr = n;
+        }
+        if !n.is_null() && (*n).type_ == xmlElementType::XML_ELEMENT_NODE as c_int {
+            line = (*n).line as c_int;
+        }
+        if line == 0 || line == 65535 {
+            line = crate::libxml2::xml::tree::get_line_no(n) as c_int;
+        }
+        if !baseptr.is_null() {
+            // XInclude: the href of the enclosing xi:include, else the
+            // document's URL.
+            let mut prev = baseptr;
+            let mut href: *mut c_char = ptr::null_mut();
+            let mut inclcount = 0;
+            while !prev.is_null() {
+                if (*prev).prev.is_null() {
+                    prev = (*prev).parent;
+                } else {
+                    prev = (*prev).prev;
+                    if (*prev).type_ == xmlElementType::XML_XINCLUDE_START as c_int {
+                        if inclcount > 0 {
+                            inclcount -= 1;
+                        } else {
+                            href = crate::libxml2::abi::exports_xml2::xmlGetProp(
+                                prev,
+                                c"href".as_ptr().cast(),
+                            ) as *mut c_char;
+                            if !href.is_null() {
+                                break;
+                            }
+                        }
+                    } else if (*prev).type_ == xmlElementType::XML_XINCLUDE_END as c_int {
+                        inclcount += 1;
+                    }
+                }
+            }
+            file_out = if href.is_null() {
+                dup((*(*baseptr).doc).URL as *const c_char)
+            } else {
+                href
+            };
+            if file_out.is_null() && !n.is_null() && !(*n).doc.is_null() {
+                file_out = dup((*(*n).doc).URL as *const c_char);
+            }
+        }
+        node_out = n;
+    }
+    let err = _xmlError {
+        domain,
+        code,
+        message: xmlMemStrdupImpl(cmsg.as_ptr().cast()) as *mut c_char,
+        level,
+        file: file_out,
+        line,
+        str1: dup(str1),
+        str2: dup(str2),
+        str3: dup(str3),
+        int1,
+        int2: col,
+        ctxt: ctx,
+        node: node_out.cast(),
+    };
+    globals::set_last_error(err);
+    if let Some(h) = schannel {
+        let e = globals::get_last_error();
+        if !e.is_null() {
+            h(sdata, e as *const _xmlError);
+        }
+        return;
+    }
+    let (channel, data) = match channel {
+        Some(c) => (Some(c), data),
+        None => globals::with_generic_error(|h, c| (h, c)),
+    };
+    match channel {
+        Some(c) => call_generic_handler(c, data, cmsg.as_ptr().cast()),
+        None => {
+            let _ = libc::write(2, msg.as_ptr().cast(), msg.len());
+        }
+    }
+}
+
 /// Emit a legacy-format message through the generic error channel.
 ///
 /// Upstream's `xmlGenericErrorDefaultFunc` writes the message to stderr;

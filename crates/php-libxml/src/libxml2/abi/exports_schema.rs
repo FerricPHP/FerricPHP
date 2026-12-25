@@ -1272,51 +1272,38 @@ pub(crate) unsafe fn dispatch_valid_errors(
     let state = {
         let guard = VALID_STATES.lock();
         guard.get(&ctxt_addr).copied()
-    };
-    let Some(state) = state else { return };
-    if state.err.is_none() && state.serror.is_none() {
-        return;
     }
+    .unwrap_or_default();
     for err in errors {
-        let msg = &err.message;
-        // UPSTREAM-PARITY: upstream schema validity messages end with a
-        // newline (xmlSchemaErr -> xmlSchemaVErr with "\n") — PHP's libxml
-        // error handler only RAISES messages that carry a trailing newline
-        // (php_libxml_internal_error_handler_ex sets output only when it
-        // strips one), so a newline-less message would be swallowed.
-        let text = if msg.ends_with('\n') {
-            msg.clone()
-        } else {
-            format!("{}\n", msg)
-        };
-        let Ok(cmsg) = CString::new(text.as_str()) else {
-            continue;
-        };
-        if let Some(err_cb) = state.err {
-            // SAFETY: The caller supplied this callback in xmlSchemaSetValidErrors.
-            unsafe { err_cb(state.ctx as *mut c_void, cmsg.as_ptr()) };
+        // Schema validity messages end with a newline (xmlschemas.c
+        // xmlSchemaErr4Line formats them with "\n").
+        let mut text = err.message.clone().into_bytes();
+        if text.last() != Some(&b'\n') {
+            text.push(b'\n');
         }
-        if let Some(serror) = state.serror {
-            // SAFETY: The caller supplied this callback in
-            // xmlSchemaSetValidStructuredErrors.
-            let mut e: _xmlError = unsafe { std::mem::zeroed() };
-            e.domain = XML_FROM_SCHEMASV;
-            e.code = err.code;
-            e.message = cmsg.as_ptr() as *mut c_char;
-            e.level = xmlErrorLevel::XML_ERR_ERROR as c_int;
-            e.file = state.filename as *mut c_char;
-            // UPSTREAM-PARITY (xmlschemas.c xmlSchemaErr -> xmlSchemaVErr):
-            // the diagnostic carries the offending node's source line, which
-            // lxml appends to the exception message (", line N").
-            e.line = if err.node.is_null() {
-                0
-            } else {
-                (unsafe { (*err.node).line }) as c_int
-            };
-            // UPSTREAM-PARITY: the offending instance node lets consumers
-            // (lxml's _LogEntry.path) compute an XPath location.
-            e.node = err.node as *mut c_void;
-            unsafe { serror(state.sctx as *mut c_void, &e) };
+        // SAFETY: the handlers were registered through
+        // xmlSchemaSetValidErrors / xmlSchemaSetValidStructuredErrors;
+        // `err.node` is NULL or a node of the validated document.
+        unsafe {
+            crate::libxml2::xml::errors::raise_ctxt_error(
+                state.serror,
+                state.sctx as *mut c_void,
+                state.err,
+                state.ctx as *mut c_void,
+                ctxt_addr as *mut c_void,
+                err.node,
+                XML_FROM_SCHEMASV,
+                err.code,
+                xmlErrorLevel::XML_ERR_ERROR as c_int,
+                state.filename as *const c_char,
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                &text,
+            );
         }
     }
 }
@@ -1337,29 +1324,34 @@ pub(crate) unsafe fn dispatch_parser_error(ctxt_addr: usize, msg: &str) {
     let state = {
         let guard = PARSER_STATES.lock();
         guard.get(&ctxt_addr).copied()
-    };
-    let Some(state) = state else { return };
-    if state.err.is_none() && state.serror.is_none() {
-        return;
     }
-    let text = if msg.ends_with('\n') {
-        msg.to_string()
-    } else {
-        format!("{}\n", msg)
-    };
-    let Ok(cmsg) = CString::new(text) else { return };
-    if let Some(err) = state.err {
-        // SAFETY: Caller-supplied callback from xmlSchemaSetParserErrors.
-        unsafe { err(state.ctx as *mut c_void, cmsg.as_ptr()) };
+    .unwrap_or_default();
+    let mut text = msg.as_bytes().to_vec();
+    if text.last() != Some(&b'\n') {
+        text.push(b'\n');
     }
-    if let Some(serror) = state.serror {
-        // SAFETY: Caller-supplied callback from xmlSchemaSetParserStructuredErrors.
-        let mut e: _xmlError = unsafe { std::mem::zeroed() };
-        e.domain = XML_FROM_SCHEMASP;
-        e.code = 0;
-        e.message = cmsg.as_ptr() as *mut c_char;
-        e.level = xmlErrorLevel::XML_ERR_ERROR as c_int;
-        unsafe { serror(state.sctx as *mut c_void, &e) };
+    // SAFETY: the handlers were registered through xmlSchemaSetParserErrors /
+    // xmlSchemaSetParserStructuredErrors.
+    unsafe {
+        crate::libxml2::xml::errors::raise_ctxt_error(
+            state.serror,
+            state.sctx as *mut c_void,
+            state.err,
+            state.ctx as *mut c_void,
+            ctxt_addr as *mut c_void,
+            ptr::null_mut(),
+            XML_FROM_SCHEMASP,
+            0,
+            xmlErrorLevel::XML_ERR_ERROR as c_int,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            &text,
+        );
     }
 }
 

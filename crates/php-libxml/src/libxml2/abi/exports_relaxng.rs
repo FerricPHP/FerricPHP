@@ -842,47 +842,42 @@ pub(crate) unsafe fn dispatch_relaxng_valid_errors(
     meta: &[(i32, i32)],
     node: *mut c_void,
 ) {
-    let state = VALID_CTXT_STATE.lock().get(&ctxt_addr).copied();
-    if let Some(st) = state {
-        for (i, m) in msgs.iter().enumerate() {
-            // UPSTREAM-PARITY: upstream relaxng validity messages end with a
-            // newline; PHP's libxml error handler only RAISES messages with a
-            // trailing newline (php_libxml_internal_error_handler_ex).
-            let text = if m.ends_with('\n') {
-                m.clone()
-            } else {
-                format!("{}\n", m)
-            };
-            // The message must be NUL-terminated for the C callback.
-            let Ok(cstr) = CString::new(text.as_str()) else {
-                continue;
-            };
-            if let Some(cb) = st.err {
-                // SAFETY: cb is a C callback registered by the caller; the
-                // message pointer is valid for the duration of the call.
-                unsafe { cb(st.ctx.0, cstr.as_ptr()) };
-            }
-            if let Some(cb) = st.serror {
-                let (code, line) = meta.get(i).copied().unwrap_or((0, 0));
-                let err_rec = _xmlError {
-                    domain: XML_FROM_RELAXNGV,
-                    code,
-                    message: cstr.as_ptr() as *mut c_char,
-                    level: XML_ERR_ERROR as c_int,
-                    file: ptr::null_mut(),
-                    line,
-                    str1: ptr::null_mut(),
-                    str2: ptr::null_mut(),
-                    str3: ptr::null_mut(),
-                    int1: 0,
-                    int2: 0,
-                    ctxt: ctxt_addr as *mut c_void,
-                    node,
-                };
-                // SAFETY: err_rec is valid for the duration of the call (the
-                // upstream contract for structured error callbacks).
-                unsafe { cb(st.serror_ctx.0, &err_rec as *const _xmlError) };
-            }
+    let st = VALID_CTXT_STATE
+        .lock()
+        .get(&ctxt_addr)
+        .copied()
+        .unwrap_or_default();
+    for (i, m) in msgs.iter().enumerate() {
+        // RelaxNG validity messages end with a newline (relaxng.c
+        // xmlRelaxNGShowValidError).
+        let mut text = m.clone().into_bytes();
+        if text.last() != Some(&b'\n') {
+            text.push(b'\n');
+        }
+        let (code, line) = meta.get(i).copied().unwrap_or((0, 0));
+        // SAFETY: the handlers were registered through
+        // xmlRelaxNGSetValidErrors / xmlRelaxNGSetValidStructuredErrors;
+        // `node` is NULL or a node of the validated document.
+        unsafe {
+            crate::libxml2::xml::errors::raise_ctxt_error(
+                st.serror,
+                st.serror_ctx.0,
+                st.err,
+                st.ctx.0,
+                ptr::null_mut(),
+                node.cast(),
+                XML_FROM_RELAXNGV,
+                code,
+                XML_ERR_ERROR as c_int,
+                ptr::null(),
+                if node.is_null() { line } else { 0 },
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                &text,
+            );
         }
     }
 }
@@ -899,46 +894,40 @@ pub(crate) unsafe fn dispatch_relaxng_valid_errors(
 /// - `ctxt_addr` must be the address of a `RelaxNgParserCtxt` that a caller
 ///   registered state for; otherwise this is a no-op.
 pub(crate) unsafe fn dispatch_relaxng_parser_errors(ctxt_addr: usize, msgs: &[String]) {
-    let state = PARSER_CTXT_STATE.lock().get(&ctxt_addr).copied();
-    if let Some(st) = state {
-        for m in msgs {
-            // UPSTREAM-PARITY: upstream relaxng parse messages end with a
-            // newline; PHP's libxml error handler only RAISES messages with a
-            // trailing newline (php_libxml_internal_error_handler_ex).
-            let text = if m.ends_with('\n') {
-                m.clone()
-            } else {
-                format!("{}\n", m)
-            };
-            // The message must be NUL-terminated for the C callback.
-            let Ok(cstr) = CString::new(text.as_str()) else {
-                continue;
-            };
-            if let Some(cb) = st.err {
-                // SAFETY: cb is a C callback registered by the caller; the
-                // message pointer is valid for the duration of the call.
-                unsafe { cb(st.ctx.0, cstr.as_ptr()) };
-            }
-            if let Some(cb) = st.serror {
-                let err_rec = _xmlError {
-                    domain: XML_FROM_RELAXNGP,
-                    code: 0,
-                    message: cstr.as_ptr() as *mut c_char,
-                    level: XML_ERR_ERROR as c_int,
-                    file: ptr::null_mut(),
-                    line: 0,
-                    str1: ptr::null_mut(),
-                    str2: ptr::null_mut(),
-                    str3: ptr::null_mut(),
-                    int1: 0,
-                    int2: 0,
-                    ctxt: ctxt_addr as *mut c_void,
-                    node: ptr::null_mut(),
-                };
-                // SAFETY: err_rec is valid for the duration of the call (the
-                // upstream contract for structured error callbacks).
-                unsafe { cb(st.serror_ctx.0, &err_rec as *const _xmlError) };
-            }
+    let st = PARSER_CTXT_STATE
+        .lock()
+        .get(&ctxt_addr)
+        .copied()
+        .unwrap_or_default();
+    for m in msgs {
+        // RelaxNG parser messages end with a newline (relaxng.c
+        // xmlRngPErr).
+        let mut text = m.clone().into_bytes();
+        if text.last() != Some(&b'\n') {
+            text.push(b'\n');
+        }
+        // SAFETY: the handlers were registered through
+        // xmlRelaxNGSetParserErrors / xmlRelaxNGSetParserStructuredErrors.
+        unsafe {
+            crate::libxml2::xml::errors::raise_ctxt_error(
+                st.serror,
+                st.serror_ctx.0,
+                st.err,
+                st.ctx.0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                XML_FROM_RELAXNGP,
+                0,
+                XML_ERR_ERROR as c_int,
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                &text,
+            );
         }
     }
 }
