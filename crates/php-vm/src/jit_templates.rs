@@ -58,12 +58,15 @@ mod imp {
 
     /// Condition codes of `jcc`.
     mod cc {
+        pub(super) const O: u8 = 0;
         pub(super) const B: u8 = 2;
         pub(super) const AE: u8 = 3;
         pub(super) const E: u8 = 4;
         pub(super) const NE: u8 = 5;
         pub(super) const BE: u8 = 6;
         pub(super) const A: u8 = 7;
+        pub(super) const L: u8 = 12;
+        pub(super) const LE: u8 = 14;
     }
 
     /// A small assembler: memory operands are `[base + disp32]`.
@@ -336,6 +339,173 @@ mod imp {
     /// `ZEND_RECV` of argument `arg_num` into slot `result`: the argument
     /// was passed and its type bit is in the op's mask (`op2`, read from
     /// the op: it is set after the handlers are); else `slow`.
+    /// Where an operand of type `t` lies: a slot of the frame, or a literal
+    /// at its offset from the op.
+    fn place(t: u8, node: u32) -> Option<(u8, i32)> {
+        match t {
+            IS_CV | IS_TMP_VAR | IS_VAR => Some((R13, node as i32)),
+            IS_CONST => Some((R14, node as i32)),
+            _ => None,
+        }
+    }
+
+    /// To `l` unless the value at `at` is an int.
+    fn int_or(a: &mut Asm, at: (u8, i32), l: usize) {
+        a.cmp_mem8(at.0, at.1 + TI, ty::LONG);
+        a.jcc(cc::NE, l);
+    }
+
+    /// The flags of "a safe point is due" (`ne`: it is).
+    fn due_test(a: &mut Asm, due: Due) {
+        match due {
+            Due::Abs(at) => {
+                a.raw(&[0x48, 0xBE]); // mov rsi, imm64
+                a.raw(&(at as u64).to_le_bytes());
+                a.raw(&[0x80, 0x3E, 0x00]); // cmp byte [rsi], 0
+            }
+            Due::Tls(off) => {
+                a.raw(&[0x64, 0x80, 0x3C, 0x25]); // cmp byte fs:[off], 0
+                a.raw(&off.to_le_bytes());
+                a.raw(&[0x00]);
+            }
+        }
+    }
+
+    /// `rax = rax <opc> [at]` of two ints, to `l` on overflow
+    /// (`fast_long_add_function` and its like: the double is the handler's).
+    fn int_op(a: &mut Asm, opc: u8, at: (u8, i32), l: usize) -> Option<()> {
+        match opc {
+            op::ADD => a.mem(true, &[0x03], RAX, at.0, at.1),
+            op::SUB => a.mem(true, &[0x2B], RAX, at.0, at.1),
+            op::MUL => a.mem(true, &[0x0F, 0xAF], RAX, at.0, at.1),
+            _ => return None,
+        }
+        a.jcc(cc::O, l);
+        Some(())
+    }
+
+    /// `ZEND_PRE_INC`, `ZEND_PRE_DEC`, `ZEND_POST_INC`, `ZEND_POST_DEC` of a
+    /// compiled variable holding an int that does not overflow; `result`
+    /// the slot of a post form's old value.
+    fn inc_dec_code(
+        a: &mut Asm,
+        opcode: u8,
+        var: u32,
+        result: Option<u32>,
+        slow: usize,
+    ) -> Option<()> {
+        a.reset();
+        let l_slow = a.label();
+        let at = (R13, var as i32);
+        int_or(a, at, l_slow);
+        a.load64(RAX, at.0, at.1);
+        if result.is_some() {
+            a.rr(true, 0x89, RAX, RCX); // mov rcx, rax
+        }
+        if opcode == op::PRE_INC || opcode == op::POST_INC {
+            a.raw(&[0x48, 0x83, 0xC0, 0x01]); // add rax, 1
+        } else {
+            a.raw(&[0x48, 0x83, 0xE8, 0x01]); // sub rax, 1
+        }
+        a.jcc(cc::O, l_slow);
+        a.store64(at.0, at.1, RAX);
+        if let Some(r) = result {
+            a.store64(R13, r as i32, RCX);
+            a.mem(false, &[0xC7], 0, R13, r as i32 + TI);
+            a.raw(&u32::from(ty::LONG).to_le_bytes());
+        }
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// `ZEND_ADD`, `ZEND_SUB`, `ZEND_MUL` of two ints into a temporary.
+    fn arith_code(a: &mut Asm, opcode: u8, types: u8, v: [u32; 3], slow: usize) -> Option<()> {
+        let (x, y) = (place(types & 15, v[0])?, place(types >> 4, v[1])?);
+        a.reset();
+        let l_slow = a.label();
+        int_or(a, x, l_slow);
+        int_or(a, y, l_slow);
+        a.load64(RAX, x.0, x.1);
+        int_op(a, opcode, y, l_slow)?;
+        a.store64(R13, v[2] as i32, RAX);
+        a.mem(false, &[0xC7], 0, R13, v[2] as i32 + TI);
+        a.raw(&u32::from(ty::LONG).to_le_bytes());
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// `ZEND_ASSIGN_OP` (`+=`, `-=`, `*=`) of a compiled variable holding an
+    /// int with an int, the result unused.
+    fn assign_op_code(
+        a: &mut Asm,
+        binop: u8,
+        t2: u8,
+        var: u32,
+        value: u32,
+        slow: usize,
+    ) -> Option<()> {
+        let (x, y) = ((R13, var as i32), place(t2, value)?);
+        a.reset();
+        let l_slow = a.label();
+        int_or(a, x, l_slow);
+        int_or(a, y, l_slow);
+        a.load64(RAX, x.0, x.1);
+        int_op(a, binop, y, l_slow)?;
+        a.store64(x.0, x.1, RAX);
+        a.next_op();
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
+    /// A comparison of two ints with the jump after it (a smart branch;
+    /// `jmpnz`: the jump is `ZEND_JMPNZ`): the op after the jump, or the
+    /// jump's target after the test for a due safe point.
+    fn compare_code(
+        a: &mut Asm,
+        opcode: u8,
+        types: u8,
+        v: [u32; 3],
+        slow: usize,
+        h: &Handlers,
+        due: Due,
+    ) -> Option<()> {
+        let (lhs, rhs) = (place(types & 15, v[0])?, place(types >> 4, v[1])?);
+        let holds = match opcode {
+            op::IS_EQUAL => cc::E,
+            op::IS_NOT_EQUAL => cc::NE,
+            op::IS_SMALLER => cc::L,
+            op::IS_SMALLER_OR_EQUAL => cc::LE,
+            _ => return None,
+        };
+        let jmpnz = v[2] != 0;
+        a.reset();
+        let (l_slow, l_taken, l_int) = (a.label(), a.label(), a.label());
+        int_or(a, lhs, l_slow);
+        int_or(a, rhs, l_slow);
+        a.load64(RAX, lhs.0, lhs.1);
+        a.mem(true, &[0x3B], RAX, rhs.0, rhs.1); // cmp rax, [rhs]
+        a.jcc(if jmpnz { holds } else { holds ^ 1 }, l_taken);
+        a.raw(&[0x49, 0x83, 0xC6, 0x40]); // add r14, 64
+        a.dispatch();
+        a.bind(l_taken);
+        // `OP_JMP_ADDR(opline + 1, (opline + 1)->op2)`.
+        a.mem(true, &[0x63], RAX, R14, 32 + offset_of!(ZendOp, op2) as i32); // movsxd
+        a.raw(&[0x4D, 0x8D, 0x74, 0x06, 0x20]); // lea r14, [r14 + rax + 32]
+        due_test(a, due);
+        a.jcc(cc::NE, l_int);
+        a.dispatch();
+        a.bind(l_int);
+        a.jmp_abs(h.interrupt);
+        a.bind(l_slow);
+        a.jmp_abs(slow);
+        a.finish()
+    }
+
     fn recv_code(a: &mut Asm, arg_num: u32, result: u32, slow: usize) -> Option<()> {
         let num_args = (offset_of!(ExecuteData, this) + offset_of!(RawZval, num_args)) as i32;
         a.reset();
@@ -875,18 +1045,7 @@ mod imp {
         );
         a.rr(true, 0x89, RDX, R13); // mov r13, rdx
                                     // `ZEND_VM_ENTER_EX`: the interrupt check, then the first op.
-        match due {
-            Due::Abs(at) => {
-                a.raw(&[0x48, 0xBE]); // mov rsi, imm64
-                a.raw(&(at as u64).to_le_bytes());
-                a.raw(&[0x80, 0x3E, 0x00]); // cmp byte [rsi], 0
-            }
-            Due::Tls(off) => {
-                a.raw(&[0x64, 0x80, 0x3C, 0x25]); // cmp byte fs:[off], 0
-                a.raw(&off.to_le_bytes());
-                a.raw(&[0x00]);
-            }
-        }
+        due_test(a, due);
         a.jcc(cc::NE, l_int);
         a.dispatch();
         a.bind(l_int);
@@ -1097,6 +1256,51 @@ mod imp {
                 {
                     (o.op1_type, [o.op1, o.result, o.extended_value])
                 }
+                op::PRE_INC | op::PRE_DEC
+                    if o.op1_type == IS_CV && o.result_type == crate::zend_op::IS_UNUSED =>
+                {
+                    (0, [o.op1, 0, 0])
+                }
+                op::POST_INC | op::POST_DEC
+                    if o.op1_type == IS_CV && matches!(o.result_type, IS_TMP_VAR | IS_VAR) =>
+                {
+                    (1, [o.op1, o.result, 0])
+                }
+                op::ADD | op::SUB | op::MUL
+                    if matches!(o.result_type, IS_TMP_VAR | IS_VAR)
+                        && place(o.op1_type, 0).is_some()
+                        && place(o.op2_type, 0).is_some() =>
+                {
+                    (o.op1_type | o.op2_type << 4, [o.op1, o.op2, o.result])
+                }
+                op::ASSIGN_OP
+                    if o.op1_type == IS_CV
+                        && o.result_type == crate::zend_op::IS_UNUSED
+                        && place(o.op2_type, 0).is_some()
+                        && matches!(
+                            u8::try_from(o.extended_value),
+                            Ok(op::ADD | op::SUB | op::MUL)
+                        ) =>
+                {
+                    (o.op2_type, [o.op1, o.op2, o.extended_value])
+                }
+                op::IS_EQUAL | op::IS_NOT_EQUAL | op::IS_SMALLER | op::IS_SMALLER_OR_EQUAL
+                    if a.due.is_some()
+                        && place(o.op1_type, 0).is_some()
+                        && place(o.op2_type, 0).is_some() =>
+                {
+                    let sb = o.result_type
+                        & (crate::zend_op::IS_SMART_BRANCH_JMPZ
+                            | crate::zend_op::IS_SMART_BRANCH_JMPNZ);
+                    let jmpnz = if sb == crate::zend_op::IS_SMART_BRANCH_JMPNZ {
+                        1
+                    } else if sb == crate::zend_op::IS_SMART_BRANCH_JMPZ {
+                        0
+                    } else {
+                        continue;
+                    };
+                    (o.op1_type | o.op2_type << 4, [o.op1, o.op2, jmpnz])
+                }
                 op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL if a.due.is_some() => {
                     let r = if o.result_type == crate::zend_op::IS_UNUSED {
                         u32::MAX
@@ -1138,6 +1342,22 @@ mod imp {
                 op::RETURN => return_code(&mut asm, kind, v[0], tails.0, tails.1, o.handler),
                 op::INIT_METHOD_CALL => {
                     init_method_code(&mut asm, kind, v[0], v[1], v[2], o.handler)
+                }
+                op::PRE_INC | op::PRE_DEC | op::POST_INC | op::POST_DEC => inc_dec_code(
+                    &mut asm,
+                    o.opcode,
+                    v[0],
+                    (kind == 1).then_some(v[1]),
+                    o.handler,
+                ),
+                op::ADD | op::SUB | op::MUL => arith_code(&mut asm, o.opcode, kind, v, o.handler),
+                op::ASSIGN_OP => assign_op_code(&mut asm, v[2] as u8, kind, v[0], v[1], o.handler),
+                op::IS_EQUAL | op::IS_NOT_EQUAL | op::IS_SMALLER | op::IS_SMALLER_OR_EQUAL => {
+                    let Some(due) = a.due else {
+                        a.asm = asm;
+                        continue;
+                    };
+                    compare_code(&mut asm, o.opcode, kind, v, o.handler, h, due)
                 }
                 op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL => {
                     let Some(due) = a.due else {
