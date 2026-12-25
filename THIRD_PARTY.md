@@ -84,7 +84,7 @@ derives from.
 | Component | Copyright | License | License text | Crates derived from it |
 |---|---|---|---|---|
 | libxml2 2.9.14 (`uri.c`, `xmlstring.c`, `chvalid.c`, parts of `tree.c`, `parserInternals.c`, `entities.c`, `encoding.c` and `HTMLtree.c`) | © 1998–2012 Daniel Veillard | MIT | [libxml2-MIT.txt](LICENSES/libxml2-MIT.txt) | `php-libxml` (`src/port`) |
-| ICU 74.2: `uts46.cpp` and `punycode.cpp` (which ICU derived from Adam M. Costello's punycode.c, whose permission notice the port keeps), `rbbi.cpp`, `rbbi_cache.cpp` and the grapheme cluster rules `data/brkitr/rules/char.txt`, `messagepattern.cpp`, and the normalization and character property data (Unicode 15.1) that `crates/php-intl/gen/gen_unorm.c` and `gen_uprops.c` dump | © 2016–2023 Unicode, Inc.; © 1999–2016 International Business Machines Corporation and others | Unicode-3.0 | [ICU-Unicode-3.0.txt](LICENSES/ICU-Unicode-3.0.txt) | `php-intl` (`src/idna`, `src/brk.rs`, `src/msgpattern.rs`, `src/norm/data.rs`, `src/uprops/data.rs`) |
+| ICU 74.2: `uts46.cpp` and `punycode.cpp` (which ICU derived from Adam M. Costello's punycode.c, whose permission notice the port keeps), `rbbi.cpp`, `rbbi_cache.cpp` and the grapheme cluster rules `data/brkitr/rules/char.txt`, `messagepattern.cpp`, and the normalization and character property data (Unicode 15.1) that `crates/php-intl/gen/gen_unorm.c`, `gen_uprops.c` and `gen_uchar.c` dump | © 2016–2023 Unicode, Inc.; © 1999–2016 International Business Machines Corporation and others | Unicode-3.0 | [ICU-Unicode-3.0.txt](LICENSES/ICU-Unicode-3.0.txt) | `php-intl` (`src/idna`, `src/brk.rs`, `src/msgpattern.rs`, `src/norm/data.rs`, `src/uprops/data.rs`, `src/uprops/props.rs`) |
 
 ## Not ported, only used
 

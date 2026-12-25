@@ -11,6 +11,7 @@
 
 use crate::error::{Error, Result, UErrorCode};
 use crate::sys::uchar;
+use crate::uprops::{self, prop};
 use crate::ustr;
 
 /// A code point argument (`int|string`).
@@ -93,7 +94,7 @@ fn i32_of(v: i64) -> i32 {
 /// `IntlChar::hasBinaryProperty($codepoint, $property)`.
 pub fn has_binary_property(arg: CodePoint<'_>, prop: i64) -> Result<bool> {
     let c = convert_cp(arg)?;
-    Ok(uchar::has_binary_property(
+    Ok(uprops::has_binary_property(
         u32::try_from(c).unwrap_or(0),
         i32_of(prop),
     ))
@@ -101,20 +102,18 @@ pub fn has_binary_property(arg: CodePoint<'_>, prop: i64) -> Result<bool> {
 
 /// `IntlChar::getIntPropertyValue($codepoint, $property)`.
 pub fn get_int_property_value(arg: CodePoint<'_>, prop: i64) -> Result<i64> {
-    Ok(i64::from(uchar::int_property_value(
-        convert_cp(arg)?,
-        i32_of(prop),
-    )))
+    let c = u32::try_from(convert_cp(arg)?).unwrap_or(0);
+    Ok(i64::from(uprops::int_property_value(c, i32_of(prop))))
 }
 
 /// `IntlChar::getIntPropertyMinValue($property)`.
 pub fn get_int_property_min_value(prop: i64) -> i64 {
-    i64::from(uchar::int_property_min(i32_of(prop)))
+    i64::from(uprops::int_property_min(i32_of(prop)))
 }
 
 /// `IntlChar::getIntPropertyMaxValue($property)`.
 pub fn get_int_property_max_value(prop: i64) -> i64 {
-    i64::from(uchar::int_property_max(i32_of(prop)))
+    i64::from(uprops::int_property_max(i32_of(prop)))
 }
 
 /// `IntlChar::getNumericValue($codepoint)`.
@@ -124,16 +123,25 @@ pub fn get_numeric_value(arg: CodePoint<'_>) -> Result<f64> {
 
 /// The boolean predicates (`isalpha`, `isUAlphabetic`, …) by method name.
 pub fn bool_method(name: &str, arg: CodePoint<'_>) -> Result<bool> {
-    let c = convert_cp(arg)?;
-    uchar::bool_property(name, c)
+    let c = u32::try_from(convert_cp(arg)?).unwrap_or(0);
+    uprops::predicate(name, c)
         .ok_or_else(|| Error::Thrown(format!("Call to undefined method IntlChar::{name}()")))
 }
 
 /// The integer methods (`charDirection`, `charType`,
 /// `getCombiningClass`, `charDigitValue`, `getBlockCode`).
 pub fn int_method(name: &str, arg: CodePoint<'_>) -> Result<i64> {
-    let c = convert_cp(arg)?;
-    uchar::int_property(name, c)
+    let c = u32::try_from(convert_cp(arg)?).unwrap_or(0);
+    let which = match name {
+        "charDirection" => prop::BIDI_CLASS,
+        "charType" => prop::GENERAL_CATEGORY,
+        "getCombiningClass" => prop::CANONICAL_COMBINING_CLASS,
+        "getBlockCode" => prop::BLOCK,
+        "charDigitValue" => return Ok(i64::from(uprops::char_digit_value(c))),
+        _ => -1,
+    };
+    (which >= 0)
+        .then(|| i64::from(uprops::int_property_value(c, which)))
         .ok_or_else(|| Error::Thrown(format!("Call to undefined method IntlChar::{name}()")))
 }
 
@@ -211,7 +219,11 @@ pub fn char_from_name(name: &[u8], choice: i64) -> Result<i64> {
 /// `IntlChar::enumCharTypes($callback)`; `f(start, limit, type)` returns
 /// `false` to stop (e.g. when the callback threw).
 pub fn enum_char_types(f: &mut dyn FnMut(i64, i64, i64) -> bool) {
-    uchar::enum_char_types(&mut |a, b, c| f(i64::from(a), i64::from(b), i64::from(c)));
+    for (start, limit, ty) in uprops::char_type_runs() {
+        if !f(i64::from(start), i64::from(limit), i64::from(ty)) {
+            break;
+        }
+    }
 }
 
 /// `IntlChar::enumCharNames($start, $end, $callback, $type)`.

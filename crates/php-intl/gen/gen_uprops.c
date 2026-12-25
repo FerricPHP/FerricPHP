@@ -1,27 +1,17 @@
 /* buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
  * Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE. */
-/* Dumps ICU's per-code-point enumerated properties (general category,
- * bidi class, joining type, script) and the character classes of ICU's
- * grapheme cluster rules (data/brkitr/rules/char.txt, its sets evaluated
- * by ICU's UnicodeSet) as run tables in a Rust source file. Build: cc gen_uprops.c $(pkg-config --cflags --libs icu-uc)
+/* Dumps the character classes of ICU's grapheme cluster rules
+ * (data/brkitr/rules/char.txt, its sets evaluated by ICU's UnicodeSet) as a
+ * run table in a Rust source file.
+ * Build: cc gen_uprops.c $(pkg-config --cflags --libs icu-uc)
  * Run: ./a.out > ../src/uprops/data.rs */
 #include <stdio.h>
 #include <unicode/uchar.h>
-#include <unicode/uscript.h>
 #include <unicode/uset.h>
 #include <stdlib.h>
 #include <unicode/uversion.h>
 
 #define MAXCP 0x110000
-
-static int gc(UChar32 c) { return u_charType(c); }
-static int bidi(UChar32 c) { return u_charDirection(c); }
-static int jt(UChar32 c) { return u_getIntPropertyValue(c, UCHAR_JOINING_TYPE); }
-static int script(UChar32 c) {
-    UErrorCode st = U_ZERO_ERROR;
-    int s = uscript_getScript(c, &st);
-    return U_FAILURE(st) ? -1 : s;
-}
 
 /* Each run as (first code point, value); a run lasts until the next. */
 static void dump(const char *name, const char *doc, int (*f)(UChar32)) {
@@ -97,10 +87,6 @@ int main(void) {
     printf("//   Copyright © 2016-2023 Unicode, Inc.\n");
     printf("// SPDX-License-Identifier: Unicode-3.0\n");
     printf("//! Character property data for [`super`].\n\n");
-    dump("GENERAL_CATEGORY", "`u_charType`", gc);
-    dump("BIDI_CLASS", "`u_charDirection`", bidi);
-    dump("JOINING_TYPE", "`u_getIntPropertyValue(c, UCHAR_JOINING_TYPE)`", jt);
-    dump("SCRIPT", "`uscript_getScript`", script);
     dump("GRAPHEME_CLASS", "The class of `c` in ICU's grapheme cluster rules (`char.txt`): its\n/// `Grapheme_Cluster_Break` set (1-13), with flags for `$Extended_Pict`,\n/// `$Virama`, `$LinkingConsonant` and `$ExtCccZwj`", grapheme_class);
     return 0;
 }
