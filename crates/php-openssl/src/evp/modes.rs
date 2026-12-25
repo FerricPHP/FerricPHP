@@ -1,5 +1,5 @@
 // Derived from OpenSSL 3.0.13 crypto/modes/cbc128.c, cfb128.c, ofb128.c,
-// ctr128.c, gcm128.c, ccm128.c, wrap128.c, xts128.c and siv128.c,
+// ctr128.c, gcm128.c, ccm128.c, wrap128.c, xts128.c, siv128.c and ocb128.c,
 // crypto/cmac/cmac.c, crypto/des/cfb_enc.c, crypto/chacha/chacha_enc.c and
 // providers/implementations/ciphers/cipher_cts.c.
 //   Copyright 1995-2021 The OpenSSL Project Authors. All Rights Reserved.
@@ -1110,5 +1110,192 @@ impl Siv {
         }
         self.final_ret = 0;
         Some(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OCB (RFC 7253): ocb128.c
+// ---------------------------------------------------------------------------
+
+/// `ocb_block_lshift` by `shift` bits (0..8) of a 16-byte window.
+fn ocb_lshift(inp: &[u8], shift: u32) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let mut carry = 0u8;
+    for i in (0..16).rev() {
+        let carry_next = inp[i].checked_shr(8 - shift).unwrap_or(0);
+        out[i] = (inp[i] << shift) | carry;
+        carry = carry_next;
+    }
+    out
+}
+
+fn xor_into(a: &mut [u8; 16], b: &[u8; 16]) {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x ^= y;
+    }
+}
+
+/// `OCB128_CONTEXT`.
+#[derive(Debug, Clone)]
+pub(super) struct Ocb {
+    c: BlockCipher,
+    l_star: [u8; 16],
+    l_dollar: [u8; 16],
+    l: Vec<[u8; 16]>,
+    blocks_hashed: u64,
+    blocks_processed: u64,
+    offset_aad: [u8; 16],
+    sum: [u8; 16],
+    offset: [u8; 16],
+    checksum: [u8; 16],
+}
+
+impl Ocb {
+    /// `CRYPTO_ocb128_init`.
+    pub(super) fn new(c: BlockCipher) -> Ocb {
+        let mut l_star = [0u8; 16];
+        c.encrypt(&mut l_star);
+        let l_dollar = dbl_be(l_star);
+        let mut l = vec![dbl_be(l_dollar)];
+        for i in 0..4 {
+            l.push(dbl_be(l[i]));
+        }
+        Ocb {
+            c,
+            l_star,
+            l_dollar,
+            l,
+            blocks_hashed: 0,
+            blocks_processed: 0,
+            offset_aad: [0; 16],
+            sum: [0; 16],
+            offset: [0; 16],
+            checksum: [0; 16],
+        }
+    }
+
+    /// `ocb_lookup_l`: `L_idx`, doubling as far as needed.
+    fn lookup_l(&mut self, idx: usize) -> [u8; 16] {
+        while self.l.len() <= idx {
+            let last = self.l[self.l.len() - 1];
+            self.l.push(dbl_be(last));
+        }
+        self.l[idx]
+    }
+
+    /// `L_{ntz(i)}` for block number `i` (from 1).
+    fn l_for(&mut self, i: u64) -> [u8; 16] {
+        self.lookup_l(i.trailing_zeros() as usize)
+    }
+
+    /// `CRYPTO_ocb128_setiv`.
+    pub(super) fn setiv(&mut self, iv: &[u8], taglen: usize) -> bool {
+        let len = iv.len();
+        if !(1..=15).contains(&len) || !(1..=16).contains(&taglen) {
+            return false;
+        }
+        self.blocks_hashed = 0;
+        self.blocks_processed = 0;
+        self.offset_aad = [0; 16];
+        self.sum = [0; 16];
+        self.checksum = [0; 16];
+        let mut nonce = [0u8; 16];
+        // ((taglen * 8) % 128) << 1, at most 254.
+        nonce[0] = u8::try_from(((taglen * 8) % 128) << 1).unwrap_or(0);
+        nonce[16 - len..].copy_from_slice(iv);
+        nonce[15 - len] |= 1;
+        let mut ktop = nonce;
+        ktop[15] &= 0xc0;
+        self.c.encrypt(&mut ktop);
+        let mut stretch = [0u8; 24];
+        stretch[..16].copy_from_slice(&ktop);
+        for i in 0..8 {
+            stretch[16 + i] = ktop[i] ^ ktop[i + 1];
+        }
+        let bottom = usize::from(nonce[15] & 0x3f);
+        let shift = u32::from(nonce[15] & 0x07);
+        let base = bottom / 8;
+        self.offset = ocb_lshift(&stretch[base..base + 16], shift);
+        let mask = 0xffu8.checked_shl(8 - shift).unwrap_or(0);
+        self.offset[15] |= (stretch[base + 16] & mask)
+            .checked_shr(8 - shift)
+            .unwrap_or(0);
+        true
+    }
+
+    /// `CRYPTO_ocb128_aad`.
+    pub(super) fn aad(&mut self, aad: &[u8]) {
+        let (blocks, rest) = aad.as_chunks::<16>();
+        for blk in blocks {
+            self.blocks_hashed += 1;
+            let l = self.l_for(self.blocks_hashed);
+            xor_into(&mut self.offset_aad, &l);
+            let mut tmp = *blk;
+            xor_into(&mut tmp, &self.offset_aad);
+            self.c.encrypt(&mut tmp);
+            xor_into(&mut self.sum, &tmp);
+        }
+        if !rest.is_empty() {
+            xor_into(&mut self.offset_aad, &self.l_star);
+            let mut tmp = [0u8; 16];
+            tmp[..rest.len()].copy_from_slice(rest);
+            tmp[rest.len()] = 0x80;
+            xor_into(&mut tmp, &self.offset_aad);
+            self.c.encrypt(&mut tmp);
+            xor_into(&mut self.sum, &tmp);
+        }
+    }
+
+    /// `CRYPTO_ocb128_encrypt` / `CRYPTO_ocb128_decrypt`.
+    pub(super) fn cipher(&mut self, enc: bool, inp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(inp.len());
+        let (blocks, rest) = inp.as_chunks::<16>();
+        for blk in blocks {
+            self.blocks_processed += 1;
+            let l = self.l_for(self.blocks_processed);
+            xor_into(&mut self.offset, &l);
+            let mut tmp = *blk;
+            if enc {
+                xor_into(&mut self.checksum, &tmp);
+            }
+            xor_into(&mut tmp, &self.offset);
+            if enc {
+                self.c.encrypt(&mut tmp);
+            } else {
+                self.c.decrypt(&mut tmp);
+            }
+            xor_into(&mut tmp, &self.offset);
+            if !enc {
+                xor_into(&mut self.checksum, &tmp);
+            }
+            out.extend_from_slice(&tmp);
+        }
+        if !rest.is_empty() {
+            xor_into(&mut self.offset, &self.l_star);
+            let mut pad = self.offset;
+            self.c.encrypt(&mut pad);
+            let start = out.len();
+            out.extend(rest.iter().zip(&pad).map(|(a, b)| a ^ b));
+            let plain = if enc { rest } else { &out[start..] };
+            let mut p = [0u8; 16];
+            p[..plain.len()].copy_from_slice(plain);
+            p[plain.len()] = 0x80;
+            xor_into(&mut self.checksum, &p);
+        }
+        out
+    }
+
+    /// `ocb_finish`: the full tag (the caller takes `len` bytes), or
+    /// `None` for a length outside 1..=16.
+    pub(super) fn tag(&self, len: usize) -> Option<[u8; 16]> {
+        if !(1..=16).contains(&len) {
+            return None;
+        }
+        let mut tmp = self.checksum;
+        xor_into(&mut tmp, &self.offset);
+        xor_into(&mut tmp, &self.l_dollar);
+        self.c.encrypt(&mut tmp);
+        xor_into(&mut tmp, &self.sum);
+        Some(tmp)
     }
 }

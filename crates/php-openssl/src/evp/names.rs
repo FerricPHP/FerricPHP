@@ -2088,7 +2088,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 16,
         names: &["AES-256-OCB"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Ocb(BlockAlg::Aes256),
     },
     Provided {
         name: "AES-192-OCB",
@@ -2098,7 +2098,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 16,
         names: &["AES-192-OCB"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Ocb(BlockAlg::Aes192),
     },
     Provided {
         name: "AES-128-OCB",
@@ -2108,7 +2108,7 @@ pub(super) static PROVIDED: &[Provided] = &[
         iv_len: 12,
         block_size: 16,
         names: &["AES-128-OCB"],
-        alg: Alg::Libcrypto,
+        alg: Alg::Ocb(BlockAlg::Aes128),
     },
     Provided {
         name: "AES-128-SIV",

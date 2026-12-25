@@ -2,7 +2,7 @@
 // providers/implementations/ciphers/ciphercommon.c, ciphercommon_block.c,
 // ciphercommon_gcm.c, ciphercommon_ccm.c, cipher_chacha20.c,
 // cipher_chacha20_poly1305.c, cipher_aes_wrp.c, cipher_aes_xts.c,
-// cipher_aes_siv.c and cipher_null.c.
+// cipher_aes_siv.c, cipher_aes_ocb.c and cipher_null.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -97,6 +97,8 @@ pub enum Alg {
     Xts(BlockAlg),
     /// AES-SIV, `BlockAlg` being each half key's cipher; ported here.
     Siv(BlockAlg),
+    /// AES-OCB; ported here.
+    Ocb(BlockAlg),
     /// Not ported: the caller uses libcrypto.
     Libcrypto,
 }
@@ -656,6 +658,144 @@ impl SivCtx {
     }
 }
 
+/// `ctx->iv_state` of the OCB provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IvState {
+    Uninitialised,
+    Buffered,
+    Copied,
+    Finished,
+}
+
+/// `PROV_AES_OCB_CTX`.
+#[derive(Debug)]
+struct OcbCtx {
+    alg: BlockAlg,
+    keylen: usize,
+    ivlen: usize,
+    taglen: usize,
+    enc: bool,
+    iv: Vec<u8>,
+    iv_state: IvState,
+    tag: [u8; 16],
+    /// Set once a key is (`key_set`).
+    ocb: Option<modes::Ocb>,
+    aad_buf: Vec<u8>,
+    data_buf: Vec<u8>,
+}
+
+impl OcbCtx {
+    /// `aes_ocb_init`.
+    fn init(&mut self, key: Option<&[u8]>, iv: Option<&[u8]>, enc: bool) -> bool {
+        self.aad_buf.clear();
+        self.data_buf.clear();
+        self.enc = enc;
+        if let Some(iv) = iv {
+            if iv.len() != self.ivlen {
+                if !(1..=15).contains(&iv.len()) {
+                    prov_err(reason::PROV_INVALID_IV_LENGTH);
+                    return false;
+                }
+                self.ivlen = iv.len();
+            }
+            self.iv = iv.to_vec();
+            self.iv_state = IvState::Buffered;
+        }
+        if let Some(key) = key {
+            if key.len() != self.keylen {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            }
+            let Some(c) = BlockCipher::new(self.alg, key) else {
+                prov_err(reason::PROV_INVALID_KEY_LENGTH);
+                return false;
+            };
+            self.ocb = Some(modes::Ocb::new(c));
+        }
+        true
+    }
+
+    /// `update_iv`.
+    fn update_iv(&mut self) -> bool {
+        match self.iv_state {
+            IvState::Finished | IvState::Uninitialised => false,
+            IvState::Copied => true,
+            IvState::Buffered => {
+                let Some(ocb) = self.ocb.as_mut() else {
+                    return false;
+                };
+                if !ocb.setiv(&self.iv, self.taglen) {
+                    return false;
+                }
+                self.iv_state = IvState::Copied;
+                true
+            }
+        }
+    }
+
+    /// `aes_ocb_block_update`: whole blocks go through now, the rest at
+    /// `final`; with no output it is AAD. Refusals raise nothing.
+    fn update(&mut self, input: &[u8], out: Option<&mut Vec<u8>>) -> bool {
+        if self.ocb.is_none() || !self.update_iv() {
+            return false;
+        }
+        if input.is_empty() {
+            return true;
+        }
+        let Some(ocb) = self.ocb.as_mut() else {
+            return false;
+        };
+        let buf = if out.is_some() {
+            &mut self.data_buf
+        } else {
+            &mut self.aad_buf
+        };
+        buf.extend_from_slice(input);
+        let n = buf.len() / 16 * 16;
+        let blocks: Vec<u8> = buf.drain(..n).collect();
+        if let Some(out) = out {
+            out.extend_from_slice(&ocb.cipher(self.enc, &blocks));
+        } else {
+            ocb.aad(&blocks);
+        }
+        true
+    }
+
+    /// `aes_ocb_block_final`: the partial blocks, then the tag.
+    fn finalize(&mut self, out: &mut Vec<u8>) -> bool {
+        if self.ocb.is_none() || !self.update_iv() {
+            return false;
+        }
+        let Some(ocb) = self.ocb.as_mut() else {
+            return false;
+        };
+        if !self.data_buf.is_empty() {
+            let data = std::mem::take(&mut self.data_buf);
+            out.extend_from_slice(&ocb.cipher(self.enc, &data));
+        }
+        if !self.aad_buf.is_empty() {
+            let aad = std::mem::take(&mut self.aad_buf);
+            ocb.aad(&aad);
+        }
+        if self.enc {
+            let Some(t) = ocb.tag(self.taglen) else {
+                return false;
+            };
+            self.tag[..self.taglen].copy_from_slice(&t[..self.taglen]);
+        } else {
+            if self.taglen == 0 {
+                return false;
+            }
+            match ocb.tag(self.taglen) {
+                Some(t) if t[..self.taglen] == self.tag[..self.taglen] => {}
+                _ => return false,
+            }
+        }
+        self.iv_state = IvState::Finished;
+        true
+    }
+}
+
 /// An algorithm context (`ctx->algctx`).
 #[derive(Debug)]
 enum ProvCtx {
@@ -667,6 +807,7 @@ enum ProvCtx {
     Wrap(Box<WrapCtx>),
     Xts(Box<XtsCtx>),
     Siv(Box<SivCtx>),
+    Ocb(Box<OcbCtx>),
     Null { enc: bool },
 }
 
@@ -752,6 +893,19 @@ impl ProvCtx {
                 tag: [0; 16],
                 siv: None,
             }))),
+            Alg::Ocb(alg) => Some(ProvCtx::Ocb(Box::new(OcbCtx {
+                alg,
+                keylen: usize::from(p.key_len),
+                ivlen: usize::from(p.iv_len),
+                taglen: 16,
+                enc: false,
+                iv: Vec::new(),
+                iv_state: IvState::Uninitialised,
+                tag: [0; 16],
+                ocb: None,
+                aad_buf: Vec::new(),
+                data_buf: Vec::new(),
+            }))),
             Alg::Null => Some(ProvCtx::Null { enc: false }),
             Alg::Libcrypto => None,
         }
@@ -767,6 +921,7 @@ impl ProvCtx {
             ProvCtx::Wrap(c) => c.keylen,
             ProvCtx::Xts(c) => c.keylen,
             ProvCtx::Siv(c) => c.keylen,
+            ProvCtx::Ocb(c) => c.keylen,
             ProvCtx::Null { .. } => 0,
         }
     }
@@ -780,6 +935,7 @@ impl ProvCtx {
             ProvCtx::ChaCha(_) | ProvCtx::Xts(_) => 16,
             ProvCtx::ChaChaPoly(_) => 12,
             ProvCtx::Wrap(c) => c.ivlen,
+            ProvCtx::Ocb(c) => c.ivlen,
             ProvCtx::Siv(_) | ProvCtx::Null { .. } => 0,
         }
     }
@@ -795,6 +951,7 @@ impl ProvCtx {
             ProvCtx::Wrap(c) => c.init(key, iv, enc),
             ProvCtx::Xts(c) => c.init(key, iv, enc),
             ProvCtx::Siv(c) => c.init(key, enc),
+            ProvCtx::Ocb(c) => c.init(key, iv, enc),
             ProvCtx::Null { enc: e } => {
                 // null_einit sets enc; null_dinit leaves it.
                 if enc {
@@ -1268,7 +1425,8 @@ impl CipherCtx {
                 self.set_ivlen(len)
             }
             EVP_CTRL_AEAD_SET_TAG => {
-                let len = usize::try_from(arg).unwrap_or(0);
+                // `size_t sz = arg`: a negative length is a huge one.
+                let len = usize::try_from(arg).unwrap_or(usize::MAX);
                 self.set_tag(len, None)
             }
             _ => {
@@ -1281,6 +1439,17 @@ impl CipherCtx {
     /// The `ivlen` (= `aead-ivlen`) context parameter.
     fn set_ivlen(&mut self, len: usize) -> i32 {
         match self.algctx.as_mut() {
+            Some(ProvCtx::Ocb(c)) => {
+                // aes_ocb_set_ctx_params: out of range is refused silently.
+                if !(1..=15).contains(&len) {
+                    return 0;
+                }
+                if c.ivlen != len {
+                    c.ivlen = len;
+                    c.iv_state = IvState::Uninitialised;
+                }
+                1
+            }
             Some(ProvCtx::Gcm(c)) => {
                 if len == 0 || len > modes::GCM_IV_MAX_SIZE {
                     prov_err(reason::PROV_INVALID_IV_LENGTH);
@@ -1338,6 +1507,21 @@ impl CipherCtx {
                     c.tag[..len].copy_from_slice(&t[..len]);
                 }
                 c.taglen = len;
+                1
+            }
+            Some(ProvCtx::Ocb(c)) => {
+                // aes_ocb_set_ctx_params: refusals raise nothing.
+                if let Some(t) = tag {
+                    if len != c.taglen || c.enc {
+                        return 0;
+                    }
+                    c.tag[..len].copy_from_slice(&t[..len]);
+                } else {
+                    if len > 16 {
+                        return 0;
+                    }
+                    c.taglen = len;
+                }
                 1
             }
             Some(ProvCtx::Siv(c)) => {
@@ -1408,6 +1592,14 @@ impl CipherCtx {
         }
         let len = usize::try_from(len).unwrap_or(0);
         match self.algctx.as_mut() {
+            Some(ProvCtx::Ocb(c)) => {
+                // aes_ocb_get_ctx_params
+                if !c.enc || len != c.taglen {
+                    prov_err(reason::PROV_INVALID_TAG_LENGTH);
+                    return None;
+                }
+                Some(c.tag[..len].to_vec())
+            }
             Some(ProvCtx::Siv(c)) => {
                 // aes_siv_get_ctx_params
                 if !c.enc || len != 16 {
@@ -1455,16 +1647,16 @@ impl CipherCtx {
     }
 
     /// `EVP_CIPHER_CTX_set_key_length`: of the ciphers ported here only
-    /// `ChaCha20`, XTS and SIV list the key length as settable, and they
-    /// take only their own. `ChaCha20` raises an error; the others refuse
-    /// silently.
+    /// `ChaCha20`, OCB, XTS and SIV list the key length as settable, and
+    /// they take only their own. `ChaCha20` and OCB raise an error; the
+    /// others refuse silently.
     pub fn set_key_length(&mut self, len: i32) -> bool {
         let current = self.algctx.as_ref().map_or(0, ProvCtx::keylen);
         if usize::try_from(len).is_ok_and(|l| l == current) {
             return true;
         }
         match self.algctx {
-            Some(ProvCtx::ChaCha(_)) => {
+            Some(ProvCtx::ChaCha(_) | ProvCtx::Ocb(_)) => {
                 prov_err(reason::PROV_INVALID_KEY_LENGTH);
                 return false;
             }
@@ -1509,6 +1701,7 @@ impl CipherCtx {
                 ok
             }
             Some(ProvCtx::ChaChaPoly(c)) => aad.is_empty() || c.cipher(Some(aad), None),
+            Some(ProvCtx::Ocb(c)) => c.update(aad, None),
             // aes_siv_cipher with no output: even empty AAD is a component.
             Some(ProvCtx::Siv(c)) => c.siv.as_mut().is_some_and(|s| {
                 s.aad(aad);
@@ -1555,6 +1748,7 @@ impl CipherCtx {
             Some(ProvCtx::Wrap(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Xts(c)) => c.cipher(input, &mut out),
             Some(ProvCtx::Siv(c)) => c.cipher(input, &mut out),
+            Some(ProvCtx::Ocb(c)) => c.update(input, Some(&mut out)),
             Some(ProvCtx::Null { .. }) => {
                 out.extend_from_slice(input);
                 true
@@ -1585,6 +1779,7 @@ impl CipherCtx {
                 c.key.is_some()
             }
             Some(ProvCtx::ChaChaPoly(c)) => c.cipher(None, None),
+            Some(ProvCtx::Ocb(c)) => c.finalize(out),
             // siv_stream_final: a message must have gone through.
             Some(ProvCtx::Siv(c)) => c.siv.as_ref().is_some_and(|s| s.final_ret == 0),
             // aes_wrap_final and aes_xts_stream_final: no output.
