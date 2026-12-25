@@ -8,7 +8,7 @@ use std::cell::Cell;
 use php_pcre::{limit_from_php, MatchConfig, MatchFailure, PregError, Regex, Replacement};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, Throw, VmResult};
-use php_vm::vm::PendingCall;
+use php_vm::vm::{PendingCall, PlainClosure};
 use php_vm::Vm;
 
 use crate::convert::{
@@ -922,7 +922,9 @@ fn replaced(
 
 fn preg_replace_callback(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let regex = a.at(0);
-    let callback = resolve_callback(vm, a, &a.at(1))?;
+    let callable = a.at(1);
+    let callback = resolve_callback(vm, a, &callable)?;
+    let callback = Callback::new(vm, &callable, callback);
     let subject = a.at(2);
     let limit = limit_from_php(a.int(3));
     let flags = a.int(5);
@@ -950,6 +952,7 @@ fn preg_replace_callback_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Ok(call) => dynamic(call),
             Err(_) => return Err(a.type_error(vm, 1, "must contain only valid callbacks")),
         };
+        let call = Callback::new(vm, &callback, call);
         let result = replace_func_impl(
             vm,
             &Value::Str(pattern),
@@ -1001,7 +1004,7 @@ fn dynamic(mut call: PendingCall) -> PendingCall {
 fn replace_func_impl(
     vm: &mut Vm,
     regex: &Value,
-    callback: &PendingCall,
+    callback: &Callback,
     subject: &Value,
     limit: usize,
     flags: i64,
@@ -1037,7 +1040,7 @@ fn replace_func_impl(
 fn replace_func_in_subject(
     vm: &mut Vm,
     regex: &Value,
-    callback: &PendingCall,
+    callback: &Callback,
     subject_str: &ZStr,
     limit: usize,
     flags: i64,
@@ -1075,7 +1078,7 @@ fn replace_func_in_subject(
 fn replace_func(
     vm: &mut Vm,
     pattern: &ZStr,
-    callback: &PendingCall,
+    callback: &Callback,
     subject: &[u8],
     valid_utf8: bool,
     limit: usize,
@@ -1127,16 +1130,47 @@ fn replace_func(
     replaced(vm, out, subject)
 }
 
+/// The callback of one `php_pcre_replace_func()`: the resolved call, and
+/// what calls it directly when it is a closure or a plain user function
+/// ([`Vm::call_plain`]).
+struct Callback {
+    call: PendingCall,
+    plain: Option<PlainClosure>,
+}
+
+impl Callback {
+    /// `call` is what `callable` resolved to. A closure given as it is, or
+    /// a plain user function or method, is called without the pending
+    /// call, as the array functions call theirs; `[$closure, '__invoke']`
+    /// and the rest keep the resolved call (and the frames it shows).
+    fn new(vm: &Vm, callable: &Value, call: PendingCall) -> Self {
+        let plain = match callable.kind() {
+            Kind::Object(_) => vm.prepare_plain_closure(callable),
+            _ => None,
+        }
+        .or_else(|| vm.plain_call_of(&call));
+        Callback { call, plain }
+    }
+
+    fn call(&self, vm: &mut Vm, matches: ZArray) -> VmResult<Value> {
+        let args = &mut [Value::Array(matches)];
+        match &self.plain {
+            Some(p) => vm.call_plain(p, args),
+            None => vm.call_prepared(&self.call, args),
+        }
+    }
+}
+
 /// `preg_do_repl_func()`: calls the resolved user callback with the match
 /// array and converts its return value to a string.
 fn call_replacement(
     vm: &mut Vm,
-    callback: &PendingCall,
+    callback: &Callback,
     m: php_pcre::MatchArray,
 ) -> VmResult<Vec<u8>> {
     // The resolved callable as a prepared call (`zend_fcall_info_cache`):
     // no copy of the template and no argument vector per match.
-    let ret = vm.call_prepared(callback, &mut [Value::Array(to_zarray(m, false))])?;
+    let ret = callback.call(vm, to_zarray(m, false))?;
     match ret.deref().into_owned() {
         Owned::Str(s) => Ok(s.as_bytes().to_vec()),
         other => Ok(vm.value_to_string(&Value::from(other))?.as_bytes().to_vec()),
@@ -1147,11 +1181,11 @@ fn call_replacement(
 /// callback's return value, as a string, to `out`.
 fn call_replacement_into(
     vm: &mut Vm,
-    callback: &PendingCall,
+    callback: &Callback,
     arr: ZArray,
     out: &mut Vec<u8>,
 ) -> VmResult<()> {
-    let ret = vm.call_prepared(callback, &mut [Value::Array(arr)])?;
+    let ret = callback.call(vm, arr)?;
     match ret.deref().into_owned() {
         Owned::Str(s) => out.extend_from_slice(s.as_bytes()),
         other => out.extend_from_slice(vm.value_to_string(&Value::from(other))?.as_bytes()),

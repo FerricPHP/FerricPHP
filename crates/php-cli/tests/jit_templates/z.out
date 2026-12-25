@@ -1,0 +1,117 @@
+string(11) "A1 B22 C333"
+string(12) "a1 b2 c3 (3)"
+string(13) "a b c1,22,333"
+string(13) "1a5 2b52 c333"
+string(15) "a!1 b!22 c!3333"
+string(14) "La1 Lb22 Lc333"
+string(14) "La1 Lb22 Lc333"
+string(14) "a!1 b!22 c!333"
+string(14) "a!1 b!22 c!333"
+string(17) "[a]1 [b]22 [c]333"
+string(11) "A1 B22 C333"
+string(13) "421 22 1.5333"
+RuntimeException: at b
+#0 [internal function]: tracer(Array)
+#1 Standard input code(35): preg_replace_callback('/b/', 'tracer', 'a1 b22 c333')
+#2 Standard input code(17): {closure:Standard input code:35}()
+#3 Standard input code(35): show(Object(Closure))
+string(11) "a1 T22 c333"
+
+Warning: byref(): Argument #1 ($m) must be passed by reference, value given in Standard input code on line 36
+string(11) "a1 R22 c333"
+string(15) "<a><1> b22 c333"
+array(2) {
+  [0]=>
+  string(25) "<a><1> b<2><2> c<3><3><3>"
+  ["x"]=>
+  string(6) "<a><9>"
+}
+string(83) "[["a",0],["a",0],[null,-1],[null,-1]][["1",1],[null,-1],[null,-1],["1",1]] b22 c333"
+string(11) "A2 B44 C666"
+TypeError: {closure:{closure:Standard input code:41}:41}(): Argument #1 ($m) must be of type int, array given
+string(26) "noargs1 noargs22 noargs333"
+ArgumentCountError: Too few arguments to function {closure:{closure:Standard input code:43}:43}(), 1 passed and exactly 2 expected
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name
+string(11) "a1 b22 c333"
+
+Warning: preg_replace_callback(): Compilation failed: missing terminating ] for character class at offset 4 in Standard input code on line 46
+NULL
+string(11) "G1 b22 c333"
+string(11) "A1 B22 C333"
+string(12) "a1 b2 c3 (3)"
+string(13) "a b c1,22,333"
+string(13) "1a5 2b52 c333"
+string(15) "a!1 b!22 c!3333"
+string(14) "La1 Lb22 Lc333"
+string(14) "La1 Lb22 Lc333"
+string(14) "a!1 b!22 c!333"
+string(14) "a!1 b!22 c!333"
+string(17) "[a]1 [b]22 [c]333"
+string(11) "A1 B22 C333"
+string(13) "421 22 1.5333"
+RuntimeException: at b
+#0 [internal function]: tracer(Array)
+#1 Standard input code(35): preg_replace_callback('/b/', 'tracer', 'a1 b22 c333')
+#2 Standard input code(17): {closure:Standard input code:35}()
+#3 Standard input code(35): show(Object(Closure))
+string(11) "a1 T22 c333"
+
+Warning: byref(): Argument #1 ($m) must be passed by reference, value given in Standard input code on line 36
+string(11) "a1 R22 c333"
+string(15) "<a><1> b22 c333"
+array(2) {
+  [0]=>
+  string(25) "<a><1> b<2><2> c<3><3><3>"
+  ["x"]=>
+  string(6) "<a><9>"
+}
+string(83) "[["a",0],["a",0],[null,-1],[null,-1]][["1",1],[null,-1],[null,-1],["1",1]] b22 c333"
+string(11) "A2 B44 C666"
+TypeError: {closure:{closure:Standard input code:41}:41}(): Argument #1 ($m) must be of type int, array given
+string(26) "noargs1 noargs22 noargs333"
+ArgumentCountError: Too few arguments to function {closure:{closure:Standard input code:43}:43}(), 1 passed and exactly 2 expected
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name
+string(11) "a1 b22 c333"
+
+Warning: preg_replace_callback(): Compilation failed: missing terminating ] for character class at offset 4 in Standard input code on line 46
+NULL
+string(11) "G1 b22 c333"
+string(11) "A1 B22 C333"
+string(12) "a1 b2 c3 (3)"
+string(13) "a b c1,22,333"
+string(13) "1a5 2b52 c333"
+string(15) "a!1 b!22 c!3333"
+string(14) "La1 Lb22 Lc333"
+string(14) "La1 Lb22 Lc333"
+string(14) "a!1 b!22 c!333"
+string(14) "a!1 b!22 c!333"
+string(17) "[a]1 [b]22 [c]333"
+string(11) "A1 B22 C333"
+string(13) "421 22 1.5333"
+RuntimeException: at b
+#0 [internal function]: tracer(Array)
+#1 Standard input code(35): preg_replace_callback('/b/', 'tracer', 'a1 b22 c333')
+#2 Standard input code(17): {closure:Standard input code:35}()
+#3 Standard input code(35): show(Object(Closure))
+string(11) "a1 T22 c333"
+
+Warning: byref(): Argument #1 ($m) must be passed by reference, value given in Standard input code on line 36
+string(11) "a1 R22 c333"
+string(15) "<a><1> b22 c333"
+array(2) {
+  [0]=>
+  string(25) "<a><1> b<2><2> c<3><3><3>"
+  ["x"]=>
+  string(6) "<a><9>"
+}
+string(83) "[["a",0],["a",0],[null,-1],[null,-1]][["1",1],[null,-1],[null,-1],["1",1]] b22 c333"
+string(11) "A2 B44 C666"
+TypeError: {closure:{closure:Standard input code:41}:41}(): Argument #1 ($m) must be of type int, array given
+string(26) "noargs1 noargs22 noargs333"
+ArgumentCountError: Too few arguments to function {closure:{closure:Standard input code:43}:43}(), 1 passed and exactly 2 expected
+TypeError: preg_replace_callback(): Argument #2 ($callback) must be a valid callback, function "nope" not found or invalid function name
+string(11) "a1 b22 c333"
+
+Warning: preg_replace_callback(): Compilation failed: missing terminating ] for character class at offset 4 in Standard input code on line 46
+NULL
+string(11) "G1 b22 c333"

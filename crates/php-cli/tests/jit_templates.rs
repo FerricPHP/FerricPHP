@@ -24,7 +24,8 @@
 //! `Enum::from()` and `tryFrom()` (`h.php`), a generator's methods
 //! (`m.php`), objects called through `__invoke` (`n.php`), arrays
 //! compared (`o.php`: recursive ones, references, nested), dynamic
-//! properties fetched for writing (`p.php`), with the
+//! properties fetched for writing (`p.php`), the callbacks of
+//! `preg_replace_callback()` (`z.php`), with the
 //! templates on and with
 //! `BUZZS_JIT_TEMPLATES=0`.
 //! Expected: `/usr/bin/php8.5 -n -d display_errors=1 -d log_errors=0
@@ -40,7 +41,7 @@ fn templates_answer_as_the_handlers_do() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jit_templates");
     for name in [
         "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
-        "s", "t", "u", "v", "w", "x", "y",
+        "s", "t", "u", "v", "w", "x", "y", "z",
     ] {
         let expected = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("fixture");
         for templates in ["1", "0"] {
