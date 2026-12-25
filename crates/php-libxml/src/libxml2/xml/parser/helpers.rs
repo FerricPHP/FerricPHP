@@ -203,6 +203,11 @@ fn is_push_context(ctxt: *mut _xmlParserCtxt) -> bool {
 struct PushSession {
     parser: Box<XmlParser>,
     machine: Box<PushMachine>,
+    /// The consumer zeroed `wellFormed` before the first chunk (PHP
+    /// ext/xml's expat-compat layer does, and never re-arms it), so every
+    /// call reports `errNo` (parser.c xmlParseChunk: `if (ctxt->wellFormed
+    /// == 0) return(ctxt->errNo);`), 0 while no error was recorded.
+    started_unwellformed: bool,
 }
 
 // The session is keyed by context pointer and only ever touched under the map
@@ -257,7 +262,6 @@ const PUSH_PERSISTENT_UNSUPPORTED_OPTIONS: c_int = crate::libxml2::abi::types::X
     | crate::libxml2::abi::types::XML_PARSE_NOXINCNODE
     | crate::libxml2::abi::types::XML_PARSE_NOBASEFIX
     | crate::libxml2::abi::types::XML_PARSE_HUGE
-    | crate::libxml2::abi::types::XML_PARSE_OLDSAX
     | crate::libxml2::abi::types::XML_PARSE_IGNORE_ENC;
 
 /// Whether `ctxt` may commit to the persistent driver (see
@@ -274,16 +278,10 @@ fn push_persistent_eligible(ctxt: *mut _xmlParserCtxt) -> bool {
         if c.validate != 0 || c.html != 0 || c.parseMode != 0 {
             return false;
         }
-        // A context whose consumer zeroed `wellFormed` before the first chunk
-        // is the expat-compat shape (PHP ext/xml's xml_parser_create does
-        // exactly that, and the replay engine models its consequences — entity
-        // substitution is driven purely by the compat getEntity side effects).
-        // Zeroing a context's well-formedness is not something a normal push
-        // consumer does, so excluding it keeps that contract on the engine that
-        // implements it while the driver serves the ordinary push shape.
-        if c.wellFormed == 0 {
-            return false;
-        }
+        // PHP ext/xml's expat-compat shape (XML_PARSE_OLDSAX, `wellFormed`
+        // zeroed at create) is served too: the shared routines deliver its
+        // entities through the compat getEntity side effects alone, as
+        // upstream's `if (!ctxt->wellFormed) return;` does.
         // The base document only: a context that already has inputs pushed
         // below it (external DTD/entity) is not one the driver adopted.
         if c.inputNr > 1 || c.input.is_null() {
@@ -332,11 +330,14 @@ unsafe fn push_persistent_chunk(ctxt: *mut _xmlParserCtxt, chunk: &[u8], termina
                     unsafe { *Box::from_raw(ptr) }
                 }
             };
+            // Read before the parser's per-parse reset re-arms it.
+            let started_unwellformed = unsafe { (*ctxt).wellFormed == 0 };
             let parser =
                 unsafe { XmlParser::new_with_flags(InputStack::new(base), ctxt, false, false) };
             PushSession {
                 parser: Box::new(parser),
                 machine: Box::new(PushMachine::new()),
+                started_unwellformed,
             }
         }
     };
@@ -353,6 +354,7 @@ unsafe fn push_persistent_chunk(ctxt: *mut _xmlParserCtxt, chunk: &[u8], termina
         unsafe { session.parser.publish_input_window() };
     }
 
+    let started_unwellformed = session.started_unwellformed;
     // The session survives the call: a finished or failed context must still
     // refuse later chunks with the recorded outcome, exactly like a live one.
     PUSH_SESSIONS.lock().insert(ctxt as usize, session);
@@ -360,7 +362,7 @@ unsafe fn push_persistent_chunk(ctxt: *mut _xmlParserCtxt, chunk: &[u8], termina
     // UPSTREAM-PARITY (parser.c xmlParseChunk tail): the call reports the
     // recorded error once the document is no longer well-formed, 0 otherwise.
     unsafe {
-        if (*ctxt).wellFormed == 0 {
+        if started_unwellformed || (*ctxt).wellFormed == 0 {
             (*ctxt).errNo
         } else {
             0
