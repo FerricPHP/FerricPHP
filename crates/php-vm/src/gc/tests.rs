@@ -434,16 +434,25 @@ fn threshold_run_leaves_the_crossing_root() {
     assert_eq!(out, "int(1)\nint(10000)\nint(1)\nint(1)\n");
 }
 
-/// A cycle spanning several node chunks and trash batches of the
-/// collector (`graph::Nodes`, `TRASH_BATCH`).
+/// A cycle spanning several node chunks of the collector
+/// (`graph::Nodes`). Each object of the ring is freed inside the one
+/// before it (`zend_objects_store_del` within `free_obj`, as deep as the
+/// ring is long, in php-src too): on a stack of the main thread's size,
+/// which an unoptimized build needs for it.
 #[test]
 fn large_cycle_is_collected() {
-    let out = run("<?php class N { public $next; public $a; }\n\
-         $first = new N; $cur = $first;\n\
-         for ($i = 1; $i < 10000; $i++) { $n = new N; $cur->next = $n; $cur = $n; }\n\
-         $cur->next = $first; unset($first, $cur, $n);\n\
-         var_dump(gc_collect_cycles());\n\
-         $o = new N; var_dump(spl_object_id($o) <= 10000);");
+    let out = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            run("<?php class N { public $next; public $a; }\n\
+                 $first = new N; $cur = $first;\n\
+                 for ($i = 1; $i < 10000; $i++) { $n = new N; $cur->next = $n; $cur = $n; }\n\
+                 $cur->next = $first; unset($first, $cur, $n);\n\
+                 var_dump(gc_collect_cycles());\n\
+                 $o = new N; var_dump(spl_object_id($o) <= 10000);")
+        })
+        .and_then(|t| t.join().map_err(|_| std::io::Error::other("panicked")))
+        .unwrap_or_default();
     assert_eq!(out, "int(10000)\nbool(true)\n");
 }
 

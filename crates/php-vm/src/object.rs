@@ -1686,6 +1686,33 @@ fn release_store_slot(handle: u32, anchor: Option<u32>) {
     });
 }
 
+/// `ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST` of a garbage object the cycle
+/// collector has just emptied, which other garbage may still point at: its
+/// handle goes on the free list now, in the collector's order, and its root
+/// buffer entry with it; the block, freed when the last of those pointers
+/// goes, then has no handle to give back (handle 0, as an unregistered
+/// object's). An object with state kept under its handle (a lazy object's
+/// stale slots) keeps it until it is freed.
+pub(crate) fn gc_retire(o: &Obj) {
+    let d = data(o);
+    let handle = d.handle.get();
+    let flags = d.flags.get();
+    if handle == 0 || flags & oflags::STALE_PROPS != 0 {
+        return;
+    }
+    if flags & oflags::GC_BUFFERED != 0 {
+        d.flags.set(flags & !oflags::GC_BUFFERED);
+        crate::gc::forget_root(o.addr(), handle);
+    }
+    if flags & oflags::PROP_ORDER != 0 {
+        // Its entry is under the handle the next object gets.
+        d.flags.set(d.flags.get() & !oflags::PROP_ORDER);
+        let _ = PROP_ORDERS.try_with(|m| m.borrow_mut().remove(&handle));
+    }
+    d.handle.set(0);
+    release_store_slot(handle, None);
+}
+
 /// `object_properties_init`: the slots of a new object, copied from its
 /// class's evaluated default properties (`ce->default_properties_table`).
 #[inline]

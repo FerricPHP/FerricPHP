@@ -318,7 +318,7 @@ impl Vm {
             counted: had_roots,
             ..PassResult::default()
         };
-        let (Some((held, mut g, self_nodes, white)), garbage) = scanned else {
+        let (Some((held, mut g, self_nodes, white)), _) = scanned else {
             return Ok(res);
         };
         // Nodes and leaf arrays: the ids of the destructor phase's tables.
@@ -368,13 +368,13 @@ impl Vm {
         let mut dtors: Vec<php_runtime::ObjWeak> = Vec::new();
         // Slots taken for garbage that is no root (`gc_add_garbage`).
         let mut placeholders: Vec<usize> = Vec::new();
+        // `gc_collect_white` appends the garbage it reaches from the
+        // roots: objects with destructors stay buffered as roots of the
+        // re-run (`GC_DTOR_GARBAGE`), the rest only holds its slot.
+        let white_nodes: Vec<u32> = white.iter().map(|&(_, x)| x).collect();
+        let added = white_order(&g, &white_nodes);
         if any_dtor {
             res.had_dtors = true;
-            let white_nodes: Vec<u32> = white.iter().map(|&(_, x)| x).collect();
-            // `gc_collect_white` appends the garbage it reaches from the
-            // roots: objects with destructors stay buffered as roots of the
-            // re-run (`GC_DTOR_GARBAGE`), the rest only holds its slot.
-            let added = white_order(&g, &white_nodes);
             let mut slot_of = vec![u32::MAX; n];
             for &(slot, x) in &white {
                 slot_of[x as usize] = u32::try_from(slot).unwrap_or(u32::MAX);
@@ -438,14 +438,36 @@ impl Vm {
         // still held by its cycle). The edges and indexes are done with;
         // the node list is released a chunk at a time as it is walked, so
         // the peak stays that of the graph on large heaps.
+        // The garbage objects are held weakly, in the buffer's order (the
+        // roots in slot order, then what `gc_collect_white` added): the
+        // free phase destroys them in that order, and one whose last
+        // holder is destroyed before its turn is freed there and then
+        // (`zend_objects_store_del` inside the holder's `free_obj`).
+        let obj_order: Vec<php_runtime::ObjWeak> = white_nodes
+            .iter()
+            .chain(&added)
+            .filter(|&&x| !removed.get(x as usize).copied().unwrap_or(false))
+            .filter_map(|&x| g.obj(x as usize).map(Obj::downgrade))
+            .collect();
+        drop(added);
+        drop(white_nodes);
         g.drop_edges();
         let marks = g.take_marks();
-        let mut to_free: Vec<Value> = Vec::with_capacity(garbage);
+        let mut to_free: Vec<Value> = Vec::new();
         let mut at = 0;
         for chunk in std::mem::take(&mut g.nodes).into_chunks() {
             for node in &chunk {
                 if marks.get(at).is_some_and(|f| f & LIVE == 0)
                     && !removed.get(at).copied().unwrap_or(false)
+                    && match &node.handle {
+                        // Freed in the buffer's order (above).
+                        Handle::Obj(_) => false,
+                        // An array is freed by its last holder, as it is
+                        // outside the collector; only one that contains
+                        // itself needs the collector to empty it.
+                        Handle::Arr(a) => self_garbage.contains(&a.addr()),
+                        Handle::Ref(_) => true,
+                    }
                 {
                     to_free.push(node.handle.own());
                 }
@@ -470,9 +492,24 @@ impl Vm {
         let quiet = Quiet::new(providers);
         let mut trash: Vec<Value> = Vec::new();
         let mut states: Vec<Box<dyn Any>> = Vec::new();
+        // "Destroying zvals": each garbage object still there, in buffer
+        // order, under a count of the collector's (`GC_ADDREF` around
+        // `free_obj`): what it holds is released in `free_obj`'s order,
+        // which frees every object that was its last holder's, then its
+        // handle goes on the free list (`ZEND_OBJECTS_STORE_ADD_TO_FREE_LIST`),
+        // whoever still points at the emptied object.
+        for w in &obj_order {
+            let Some(o) = w.upgrade() else {
+                continue;
+            };
+            clear_object(object::data(&o), &mut trash, &mut states);
+            drop(std::mem::take(&mut trash));
+            drop(std::mem::take(&mut states));
+            object::gc_retire(&o);
+        }
+        drop(obj_order);
         for v in &to_free {
             match v.kind() {
-                Kind::Object(o) => clear_object(object::data(o), &mut trash, &mut states),
                 Kind::Reference(r) => {
                     if let Some(mut v) = r.try_borrow_mut() {
                         trash.push(std::mem::take(&mut *v));
@@ -576,13 +613,15 @@ impl Vm {
 /// native state into `trash`, and drops the `WeakMap` entries keyed by it
 /// (which may hold the object itself).
 fn clear_object(d: &ObjectData, trash: &mut Vec<Value>, states: &mut Vec<Box<dyn Any>>) {
-    if let Ok(mut slots) = d.slots.try_borrow_mut() {
-        trash.extend(slots.iter_mut().filter_map(Value::take));
-    }
+    // `zend_object_std_dtor`: the dynamic property table, then the
+    // declared slots in order.
     if let Ok(mut dynamic) = d.dynamic.try_borrow_mut() {
         if let Some(t) = dynamic.take() {
             trash.push(Value::Array(t));
         }
+    }
+    if let Ok(mut slots) = d.slots.try_borrow_mut() {
+        trash.extend(slots.iter_mut().filter_map(Value::take));
     }
     if let Some(cell) = d.state_cell() {
         if let Ok(mut state) = cell.try_borrow_mut() {

@@ -81,6 +81,7 @@ mod php_cli_tests {
     mod frameless_calls;
     mod frameless_strtr;
     mod gc_array_owners;
+    mod gc_handle_order;
     mod gc_run_memory;
     mod generator_walks;
     mod globals_key_asked;
