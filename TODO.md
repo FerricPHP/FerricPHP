@@ -16,8 +16,14 @@ done ÷ (done + remaining). Under 20%: mark it "not working: too complex", keep 
 written, move to the next. 20% or more: keep working on it until it is bare minimum viable
 (the extension runs on the Rust code for PHP's used paths and its tests pass), then move on.
 
+Owner, 25 Dec 21:09: instead of one task for 2 hours, then the next for 2 hours, six tasks now
+run concurrently for 8 hours (25 Dec 21:08 to 26 Dec 05:08), one agent each in its own worktree,
+2 CPUs each: rows 12, 13 and 14 (libxml2/libxslt, PCRE2, ICU), and the bzip2 memory accounting
+and the two libsodium SIMD tasks (rows 8 and 9). The rule above is applied to each row at the end
+of the 8 hours.
+
 Order: first the libraries `php` loads at every start, then the ones it loads on first use.
-Row 12, a second attempt at libxml2 and libxslt, comes after libmagic. Row 11, libgd, started early alongside libmagic, with agents (owner, 25 Dec). Rows 13 and 14, second attempts at PCRE2 and ICU on existing Rust reimplementations, run alongside row 12, one agent each (owner, 25 Dec). Owner, 25 Dec 21:08: rows 12, 13 and 14 are larger pieces of work and get 8 hours instead of the 2-hour check, running together until 26 Dec 05:08; each still records its % done at 2 hours, but only as an estimate, and is judged by the rule at the end of the 8 hours.
+Row 12, a second attempt at libxml2 and libxslt, comes after libmagic. Row 11, libgd, started early alongside libmagic, with agents (owner, 25 Dec). Rows 13 and 14, second attempts at PCRE2 and ICU on existing Rust reimplementations, run alongside row 12, one agent each (owner, 25 Dec).
 liblzma has no row: only libxml2 and libxslt load it.
 
 | # | Library | Used by | Status | Started | Check at 2 h |
