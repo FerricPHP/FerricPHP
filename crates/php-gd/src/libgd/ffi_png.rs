@@ -394,7 +394,7 @@ impl<'a> PngRead<'a> {
         let info = guard(|| unsafe { png_create_info_struct(png) }).unwrap_or(ptr::null_mut());
         if info.is_null() {
             // SAFETY: `png` is a live read struct, destroyed once here.
-            unsafe { png_destroy_read_struct(&mut png, ptr::null_mut(), ptr::null_mut()) };
+            unsafe { png_destroy_read_struct(&raw mut png, ptr::null_mut(), ptr::null_mut()) };
             return Err(PngCreateError::InfoStruct);
         }
         Ok(Self {
@@ -440,11 +440,11 @@ impl<'a> PngRead<'a> {
             png_get_IHDR(
                 self.png,
                 self.info,
-                &mut ihdr.width,
-                &mut ihdr.height,
-                &mut ihdr.bit_depth,
-                &mut ihdr.color_type,
-                &mut ihdr.interlace_type,
+                &raw mut ihdr.width,
+                &raw mut ihdr.height,
+                &raw mut ihdr.bit_depth,
+                &raw mut ihdr.color_type,
+                &raw mut ihdr.interlace_type,
                 ptr::null_mut(),
                 ptr::null_mut(),
             )
@@ -473,7 +473,13 @@ impl<'a> PngRead<'a> {
         let mut unit_type: c_int = 0;
         // SAFETY: live structs and valid out pointers.
         let ret = guard(|| unsafe {
-            png_get_pHYs(self.png, self.info, &mut res_x, &mut res_y, &mut unit_type)
+            png_get_pHYs(
+                self.png,
+                self.info,
+                &raw mut res_x,
+                &raw mut res_y,
+                &raw mut unit_type,
+            )
         })?;
         Ok((ret != 0).then_some((res_x, res_y, unit_type)))
     }
@@ -483,8 +489,9 @@ impl<'a> PngRead<'a> {
         let mut palette: *mut PngColor = ptr::null_mut();
         let mut num_palette: c_int = 0;
         // SAFETY: live structs and valid out pointers.
-        let ret =
-            guard(|| unsafe { png_get_PLTE(self.png, self.info, &mut palette, &mut num_palette) })?;
+        let ret = guard(|| unsafe {
+            png_get_PLTE(self.png, self.info, &raw mut palette, &raw mut num_palette)
+        })?;
         if ret == 0 || palette.is_null() || num_palette <= 0 {
             return Ok(Vec::new());
         }
@@ -504,8 +511,8 @@ impl<'a> PngRead<'a> {
             png_get_tRNS(
                 self.png,
                 self.info,
-                &mut trans,
-                &mut num_trans,
+                &raw mut trans,
+                &raw mut num_trans,
                 ptr::null_mut(),
             )
         })?;
@@ -528,7 +535,7 @@ impl<'a> PngRead<'a> {
                 self.info,
                 ptr::null_mut(),
                 ptr::null_mut(),
-                &mut color,
+                &raw mut color,
             )
         })?;
         if color.is_null() {
@@ -584,7 +591,7 @@ impl Drop for PngRead<'_> {
     fn drop(&mut self) {
         // SAFETY: both structs are live and destroyed exactly once, before `self.io`.
         let _ = guard(|| unsafe {
-            png_destroy_read_struct(&mut self.png, &mut self.info, ptr::null_mut());
+            png_destroy_read_struct(&raw mut self.png, &raw mut self.info, ptr::null_mut());
         });
         free_slot(&mut self.io);
     }
@@ -632,7 +639,7 @@ impl<'a> PngWrite<'a> {
         let info = guard(|| unsafe { png_create_info_struct(png) }).unwrap_or(ptr::null_mut());
         if info.is_null() {
             // SAFETY: `png` is a live write struct, destroyed once here.
-            unsafe { png_destroy_write_struct(&mut png, ptr::null_mut()) };
+            unsafe { png_destroy_write_struct(&raw mut png, ptr::null_mut()) };
             return Err(PngCreateError::InfoStruct);
         }
         Ok(Self {
@@ -799,7 +806,8 @@ impl<'a> PngWrite<'a> {
 impl Drop for PngWrite<'_> {
     fn drop(&mut self) {
         // SAFETY: both structs are live and destroyed exactly once, before `self.io`.
-        let _ = guard(|| unsafe { png_destroy_write_struct(&mut self.png, &mut self.info) });
+        let _ =
+            guard(|| unsafe { png_destroy_write_struct(&raw mut self.png, &raw mut self.info) });
         free_slot(&mut self.io);
     }
 }

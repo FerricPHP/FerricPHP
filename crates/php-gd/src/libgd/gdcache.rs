@@ -19,7 +19,7 @@
 //! size; once full, the least-recently-used element is dropped to make room.
 //! The linear search limits it to a few tens of elements, as in C.
 
-/// gdCache_head_t
+/// `gdCache_head_t`
 #[derive(Debug)]
 pub(crate) struct GdCache<T> {
     /// Most-recently-used first.

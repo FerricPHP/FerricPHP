@@ -58,12 +58,12 @@ const GD2_FMT_COMPRESSED: i32 = 2;
 const GD2_FMT_TRUECOLOR_RAW: i32 = 3;
 const GD2_FMT_TRUECOLOR_COMPRESSED: i32 = 4;
 
-/// The `E_WARNING` this file passes to gd_error_ex is PHP's (1 << 1), which
-/// as a syslog priority is LOG_CRIT, so PHP's error method reports it as
-/// E_ERROR.
+/// The `E_WARNING` this file passes to `gd_error_ex` is PHP's (1 << 1), which
+/// as a syslog priority is `LOG_CRIT`, so PHP's error method reports it as
+/// `E_ERROR`.
 const E_WARNING: i32 = 1 << 1;
 
-/// sizeof(t_chunk_info)
+/// `sizeof(t_chunk_info)`
 const CHUNK_INFO_SIZE: i32 = 8;
 
 fn gd2_compressed(fmt: i32) -> bool {
@@ -74,7 +74,7 @@ fn gd2_truecolor(fmt: i32) -> bool {
     fmt == GD2_FMT_TRUECOLOR_RAW || fmt == GD2_FMT_TRUECOLOR_COMPRESSED
 }
 
-/// t_chunk_info
+/// `t_chunk_info`
 #[derive(Debug, Clone, Copy, Default)]
 struct ChunkInfo {
     offset: i32,
@@ -100,7 +100,7 @@ fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-/// zlib `compress()` (compress2 at Z_DEFAULT_COMPRESSION): deflates `source`
+/// zlib `compress()` (`compress2` at `Z_DEFAULT_COMPRESSION`): deflates `source`
 /// into `dest`; the zlib status and the compressed length.
 fn zlib_compress(dest: &mut [u8], source: &[u8]) -> (i32, usize) {
     const Z_OK: i32 = 0;
@@ -127,7 +127,7 @@ fn zlib_compress(dest: &mut [u8], source: &[u8]) -> (i32, usize) {
     (if status == Z_STREAM_END { Z_OK } else { status }, op)
 }
 
-/// zlib `uncompress()`: inflates `source` into `dest`; true for Z_OK.
+/// zlib `uncompress()`: inflates `source` into `dest`; true for `Z_OK`.
 fn zlib_uncompress(dest: &mut [u8], source: &[u8]) -> bool {
     const Z_OK: i32 = 0;
     const Z_STREAM_END: i32 = 1;

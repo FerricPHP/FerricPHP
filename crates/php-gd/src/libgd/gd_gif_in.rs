@@ -445,11 +445,9 @@ fn get_code(
         -1
     } else {
         let mut ret = 0;
-        let mut i = scd.curbit;
-        for j in 0..code_size {
+        for (j, i) in (0..code_size).zip(scd.curbit..) {
             let bit = (scd.buf[(i / 8) as usize] & (1 << (i % 8))) != 0;
             ret |= i32::from(bit) << j;
-            i += 1;
         }
         ret
     };

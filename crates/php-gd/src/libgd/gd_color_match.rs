@@ -56,8 +56,7 @@ pub(crate) fn gd_image_color_match(im1: &GdImage, im2: &mut GdImage) -> i32 {
     }
     for color in 0..im2.colors_total as usize {
         let bp = &buf[color];
-        let count = bp[0];
-        if count > 0 {
+        if let Some(count) = std::num::NonZeroU64::new(bp[0]) {
             im2.red[color] = (bp[1] / count) as i32;
             im2.green[color] = (bp[2] / count) as i32;
             im2.blue[color] = (bp[3] / count) as i32;

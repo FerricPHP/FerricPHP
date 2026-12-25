@@ -2,9 +2,9 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: GD
 
-//! gd_intern.h: internal utilities shared by the libgd files.
+//! `gd_intern.h`: internal utilities shared by the libgd files.
 //!
-//! The prototypes gd_intern.h declares for other files
+//! The prototypes `gd_intern.h` declares for other files
 //! (gdImageRotate90/180/270, gdImageJpegPtrWithMetadataNoSubsampling) live in
 //! the files that define them (`gd_rotate.rs`, `gd_jpeg.rs`).
 //!
@@ -199,11 +199,7 @@ pub(crate) fn gd_image_clip_copy(
     }
 
     // sanity: clipping may have reduced w/h to zero
-    if *w <= 0 || *h <= 0 {
-        return false;
-    }
-
-    true
+    *w > 0 && *h > 0
 }
 
 /// `gdImageClipCopyResized`: clips a resized copy to `dst`, shrinking the
@@ -265,10 +261,7 @@ pub(crate) fn gd_image_clip_copy_resized(
         *dst_h = gd_image_sy(dst) - *dst_y;
     }
 
-    if *dst_w <= 0 || *dst_h <= 0 {
-        return false;
-    }
-    true
+    *dst_w > 0 && *dst_h > 0
 }
 
 #[cfg(test)]
@@ -292,7 +285,7 @@ mod tests {
         assert_eq!(clamp(7, 0, 5), 5);
         assert_eq!(clamp(-1, 0, 5), 0);
         // NaN: `(a) < (b)` is false, so MIN returns b and MAX returns a.
-        assert!(min(f32::NAN, 1.0) == 1.0);
+        assert_eq!(min(f32::NAN, 1.0).to_bits(), 1.0f32.to_bits());
         assert!(max(f32::NAN, 1.0).is_nan());
     }
 

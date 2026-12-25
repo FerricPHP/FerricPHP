@@ -35,14 +35,14 @@ pub(crate) fn gd_put_int(w: i32, ctx: &mut dyn GdIoCtx) {
     ctx.put_c(w & 0xFF);
 }
 
-/// Putword: little-endian 16-bit (declared in gd_io.h; the GIF writer's
+/// Putword: little-endian 16-bit (declared in `gd_io.h`; the GIF writer's
 /// helper, writing the two bytes with one putBuf as libgd always has).
 pub(crate) fn putword(w: i32, ctx: &mut dyn GdIoCtx) {
     let buf = [(w & 0xff) as u8, ((w / 256) & 0xff) as u8];
     ctx.put_buf(&buf);
 }
 
-/// Putchar: one byte (declared in gd_io.h).
+/// Putchar: one byte (declared in `gd_io.h`).
 pub(crate) fn putchar(c: i32, ctx: &mut dyn GdIoCtx) {
     ctx.put_c(c & 0xff);
 }

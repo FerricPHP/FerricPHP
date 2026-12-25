@@ -57,9 +57,9 @@ mod tests {
     #[test]
     fn flips_truecolor() {
         let mut im = gd_image_create_true_color(3, 3).expect("image");
-        for y in 0..3usize {
-            for x in 0..3usize {
-                im.tpixels[y][x] = i32::try_from(y * 3 + x).expect("small");
+        for (y, row) in im.tpixels.iter_mut().enumerate() {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                *pixel = i32::try_from(y * 3 + x).expect("small");
             }
         }
         gd_image_flip_vertical(&mut im);

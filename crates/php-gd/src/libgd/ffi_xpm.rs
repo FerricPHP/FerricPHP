@@ -80,7 +80,7 @@ unsafe extern "C" {
     fn XpmLibraryVersion() -> c_int;
 }
 
-/// `XpmLibraryVersion()`: libXpm's `XpmIncludeVersion`, which phpinfo()
+/// `XpmLibraryVersion()`: libXpm's `XpmIncludeVersion`, which `phpinfo()`
 /// shows as "libXpm Version".
 pub(crate) fn xpm_library_version() -> i32 {
     // SAFETY: takes nothing and returns an int.
@@ -131,7 +131,7 @@ impl XpmFile {
             extensions: ptr::null_mut(),
         };
         // SAFETY: a NUL-terminated file name and valid out structs.
-        let ret = unsafe { XpmReadFileToXpmImage(name.as_ptr(), &mut image, &mut info) };
+        let ret = unsafe { XpmReadFileToXpmImage(name.as_ptr(), &raw mut image, &raw mut info) };
         if ret != XPM_SUCCESS {
             return None;
         }
@@ -184,8 +184,8 @@ impl Drop for XpmFile {
         // SAFETY: both structs were filled by a successful XpmReadFileToXpmImage and are freed
         // exactly once.
         unsafe {
-            XpmFreeXpmImage(&mut self.image);
-            XpmFreeXpmInfo(&mut self.info);
+            XpmFreeXpmImage(&raw mut self.image);
+            XpmFreeXpmInfo(&raw mut self.info);
         }
     }
 }

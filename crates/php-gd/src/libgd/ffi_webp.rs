@@ -105,7 +105,7 @@ unsafe extern "C" {
 pub(crate) fn webp_get_info(data: &[u8]) -> Option<(i32, i32)> {
     let (mut width, mut height) = (0, 0);
     // SAFETY: libwebp reads `data.len()` bytes and writes the two ints.
-    let ok = unsafe { WebPGetInfo(data.as_ptr(), data.len(), &mut width, &mut height) };
+    let ok = unsafe { WebPGetInfo(data.as_ptr(), data.len(), &raw mut width, &raw mut height) };
     (ok != 0).then_some((width, height))
 }
 
@@ -114,7 +114,8 @@ pub(crate) fn webp_get_info(data: &[u8]) -> Option<(i32, i32)> {
 pub(crate) fn webp_decode_argb(data: &[u8]) -> Option<(Vec<u8>, i32, i32)> {
     let (mut width, mut height): (c_int, c_int) = (0, 0);
     // SAFETY: libwebp reads `data.len()` bytes and writes the two ints.
-    let argb = unsafe { WebPDecodeARGB(data.as_ptr(), data.len(), &mut width, &mut height) };
+    let argb =
+        unsafe { WebPDecodeARGB(data.as_ptr(), data.len(), &raw mut width, &raw mut height) };
     if argb.is_null() {
         return None;
     }
@@ -129,7 +130,7 @@ pub(crate) fn webp_decode_argb(data: &[u8]) -> Option<(Vec<u8>, i32, i32)> {
     Some((pixels, width, height))
 }
 
-/// The libwebpdemux part of WebpDecodeFirstImage: `WebPAnimDecoderOptionsInit`, color mode
+/// The libwebpdemux part of `WebpDecodeFirstImage`: `WebPAnimDecoderOptionsInit`, color mode
 /// RGBA, `WebPAnimDecoderNew`, `WebPAnimDecoderGetNext`, `WebPAnimDecoderGetInfo`. Returns the
 /// first frame's RGBA canvas (copied) and the canvas size, or `None` where C returns NULL.
 pub(crate) fn webp_anim_decode_first_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
@@ -139,7 +140,8 @@ pub(crate) fn webp_anim_decode_first_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, 
         padding: [0; 7],
     };
     // SAFETY: `options` is a valid struct for the version-checked initialiser.
-    if unsafe { WebPAnimDecoderOptionsInitInternal(&mut options, WEBP_DEMUX_ABI_VERSION) } == 0 {
+    if unsafe { WebPAnimDecoderOptionsInitInternal(&raw mut options, WEBP_DEMUX_ABI_VERSION) } == 0
+    {
         return None;
     }
     options.color_mode = MODE_RGBA;
@@ -148,8 +150,13 @@ pub(crate) fn webp_anim_decode_first_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, 
         size: data.len(),
     };
     // SAFETY: `webp_data` describes `data`, which outlives the decoder (deleted below).
-    let decoder =
-        unsafe { WebPAnimDecoderNewInternal(&webp_data, &options, WEBP_DEMUX_ABI_VERSION) };
+    let decoder = unsafe {
+        WebPAnimDecoderNewInternal(
+            &raw const webp_data,
+            &raw const options,
+            WEBP_DEMUX_ABI_VERSION,
+        )
+    };
     if decoder.is_null() {
         return None;
     }
@@ -160,8 +167,8 @@ pub(crate) fn webp_anim_decode_first_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, 
     // canvas_width * canvas_height * 4 bytes and stays valid until the decoder is deleted, so it
     // is copied first.
     let result = unsafe {
-        if WebPAnimDecoderGetNext(decoder, &mut rgba, &mut timestamp) == 0
-            || WebPAnimDecoderGetInfo(decoder, &mut info) == 0
+        if WebPAnimDecoderGetNext(decoder, &raw mut rgba, &raw mut timestamp) == 0
+            || WebPAnimDecoderGetInfo(decoder, &raw mut info) == 0
             || rgba.is_null()
         {
             None
@@ -227,7 +234,7 @@ pub(crate) fn webp_encode_rgba(
             height,
             stride,
             quality_factor,
-            &mut out,
+            &raw mut out,
         );
         take_output(out, out_size)
     }
@@ -246,7 +253,7 @@ pub(crate) fn webp_encode_lossless_rgba(
     let mut out: *mut u8 = ptr::null_mut();
     // SAFETY: `rgba` holds the rows libwebp reads (checked above).
     unsafe {
-        let out_size = WebPEncodeLosslessRGBA(rgba.as_ptr(), width, height, stride, &mut out);
+        let out_size = WebPEncodeLosslessRGBA(rgba.as_ptr(), width, height, stride, &raw mut out);
         take_output(out, out_size)
     }
 }

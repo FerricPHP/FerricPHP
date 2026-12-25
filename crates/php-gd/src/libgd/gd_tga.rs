@@ -42,7 +42,7 @@ pub(crate) const TGA_RLE_FLAG: i32 = 128;
 /// oTga
 #[derive(Debug, Default)]
 pub(crate) struct Tga {
-    /// size of ID field that follows 18 uint8_t header (0 usually)
+    /// size of ID field that follows 18 `uint8_t` header (0 usually)
     pub(crate) identsize: u8,
     /// type of colour map 0=none, 1=has palette
     pub(crate) colormaptype: u8,
@@ -138,7 +138,7 @@ pub(crate) fn gd_image_create_from_tga_ctx(ctx: &mut dyn GdIoCtx) -> Option<Box<
     Some(image)
 }
 
-/// read_header_tga: reads the 18-byte header (and the ident); 1 on success,
+/// `read_header_tga`: reads the 18-byte header (and the ident); 1 on success,
 /// -1 on failure.
 pub(crate) fn read_header_tga(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
     let mut header = [0u8; 18];
@@ -230,7 +230,7 @@ pub(crate) fn read_header_tga(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
     1
 }
 
-/// read_image_tga: reads the image data into `tga.bitmap`; 1 on success,
+/// `read_image_tga`: reads the image data into `tga.bitmap`; 1 on success,
 /// -1 on failure.
 pub(crate) fn read_image_tga(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
     if overflow2(tga.width, tga.height) {
@@ -304,7 +304,7 @@ fn tga_is_rle(imagetype: u8) -> bool {
 }
 
 fn tga_pixel_size(bits: u8) -> usize {
-    (usize::from(bits) + 7) / 8
+    usize::from(bits).div_ceil(8)
 }
 
 fn tga_read_color_map(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
@@ -330,7 +330,7 @@ fn tga_read_color_map(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
             return -1;
         }
         colormap.push(tga_decode_color(
-            &buf,
+            buf,
             i32::from(tga.colormapbits),
             alpha_bits,
             &mut has_alpha,
@@ -344,7 +344,7 @@ fn tga_read_color_map(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> i32 {
     1
 }
 
-/// tga_read_pixel: one pixel, or None where C returns -1.
+/// `tga_read_pixel`: one pixel, or None where C returns -1.
 fn tga_read_pixel(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> Option<i32> {
     let mut buf = [0u8; 4];
     let size = tga_pixel_size(tga.bits);
@@ -366,7 +366,7 @@ fn tga_read_pixel(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> Option<i32> {
         }
         TGA_TYPE_RGB | TGA_TYPE_RGB_RLE => {
             let pixel = tga_decode_color(
-                &buf,
+                buf,
                 i32::from(tga.bits),
                 i32::from(tga.alphabits),
                 &mut has_alpha,
@@ -384,7 +384,7 @@ fn tga_read_pixel(ctx: &mut dyn GdIoCtx, tga: &mut Tga) -> Option<i32> {
     }
 }
 
-/// tga_apply_attribute_type: a TGA 2.0 footer's extension area can declare
+/// `tga_apply_attribute_type`: a TGA 2.0 footer's extension area can declare
 /// (attribute type other than 3 or 4) that the alpha bits are not alpha;
 /// the alpha is then dropped.
 fn tga_apply_attribute_type(ctx: &mut dyn GdIoCtx, tga: &mut Tga, pixel_count: usize) {
@@ -460,7 +460,7 @@ fn tga_apply_attribute_type(ctx: &mut dyn GdIoCtx, tga: &mut Tga, pixel_count: u
     }
 }
 
-fn tga_decode_color(buf: &[u8; 4], bits: i32, alpha_bits: i32, has_alpha: &mut bool) -> i32 {
+fn tga_decode_color(buf: [u8; 4], bits: i32, alpha_bits: i32, has_alpha: &mut bool) -> i32 {
     match bits {
         15 | 16 => tga_decode_16(
             u32::from(buf[0]) | (u32::from(buf[1]) << 8),
@@ -535,25 +535,25 @@ mod tests {
     fn decode_colors() {
         let mut has_alpha = false;
         assert_eq!(
-            tga_decode_color(&[1, 2, 3, 0], 24, 0, &mut has_alpha),
+            tga_decode_color([1, 2, 3, 0], 24, 0, &mut has_alpha),
             0x0003_0201
         );
         assert!(!has_alpha);
         assert_eq!(
-            tga_decode_color(&[1, 2, 3, 255], 32, 8, &mut has_alpha),
+            tga_decode_color([1, 2, 3, 255], 32, 8, &mut has_alpha),
             0x0003_0201
         );
         assert!(has_alpha);
         let mut has_alpha = false;
         // 0x7c00: red only, top bit clear: transparent with alpha bits.
         assert_eq!(
-            tga_decode_color(&[0x00, 0x7c, 0, 0], 16, 1, &mut has_alpha),
+            tga_decode_color([0x00, 0x7c, 0, 0], 16, 1, &mut has_alpha),
             (127 << 24) | (255 << 16)
         );
         assert!(has_alpha);
         let mut has_alpha = false;
         assert_eq!(
-            tga_decode_color(&[0x1f, 0x80, 0, 0], 15, 0, &mut has_alpha),
+            tga_decode_color([0x1f, 0x80, 0, 0], 15, 0, &mut has_alpha),
             0x0000_00ff
         );
         assert!(!has_alpha);

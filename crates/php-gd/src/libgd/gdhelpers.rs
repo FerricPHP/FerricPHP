@@ -172,8 +172,8 @@ mod tests {
             tokens(b"a;b:c", b":;"),
             vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
         );
-        assert!(tokens(b"", b":").is_empty());
-        assert!(tokens(b":::", b":").is_empty());
+        assert_eq!(tokens(b"", b":"), Vec::<Vec<u8>>::new());
+        assert_eq!(tokens(b":::", b":"), Vec::<Vec<u8>>::new());
     }
 
     #[test]

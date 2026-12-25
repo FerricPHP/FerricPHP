@@ -1,16 +1,16 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! FreeType 2 declarations and safe wrappers for gdft.rs, plus the libc
-//! `access()` that gdft.c's font lookup uses (VCWD_ACCESS).
+//! `FreeType` 2 declarations and safe wrappers for gdft.rs, plus the libc
+//! `access()` that gdft.c's font lookup uses (`VCWD_ACCESS`).
 //!
-//! The declarations follow the installed FreeType 2.13.2 headers
+//! The declarations follow the installed `FreeType` 2.13.2 headers
 //! (`/usr/include/freetype2/freetype/{freetype,ftglyph,ftsizes,ftimage}.h`).
 //! Only the leading fields gdft.c reads are declared for each record; the
 //! offsets are checked against the C compiler's in the tests below.
 //!
-//! Every `unsafe` block here calls FreeType (or libc) with pointers that
-//! FreeType itself returned and that the owning wrapper keeps alive, so the
+//! Every `unsafe` block here calls `FreeType` (or libc) with pointers that
+//! `FreeType` itself returned and that the owning wrapper keeps alive, so the
 //! wrappers outside this file stay safe.
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
@@ -18,44 +18,44 @@ use std::marker::PhantomData;
 use std::ptr;
 
 /// `FREETYPE_MAJOR`, `FREETYPE_MINOR` and `FREETYPE_PATCH` of the headers
-/// these declarations follow, which phpinfo() shows as "FreeType Version".
+/// these declarations follow, which `phpinfo()` shows as "`FreeType` Version".
 pub(crate) const FREETYPE_VERSION: (i32, i32, i32) = (2, 13, 2);
 
 pub(crate) type FtError = c_int;
-/// FT_Pos, FT_Fixed and FT_F26Dot6 are all `signed long`.
+/// `FT_Pos`, `FT_Fixed` and `FT_F26Dot6` are all `signed long`.
 pub(crate) type FtPos = c_long;
 
-/// FT_ENC_TAG(a, b, c, d)
-const fn ft_enc_tag(tag: &[u8; 4]) -> u32 {
-    ((tag[0] as u32) << 24) | ((tag[1] as u32) << 16) | ((tag[2] as u32) << 8) | (tag[3] as u32)
+/// `FT_ENC_TAG(a, b, c, d)`
+const fn ft_enc_tag(tag: [u8; 4]) -> u32 {
+    u32::from_be_bytes(tag)
 }
 
-pub(crate) const FT_ENCODING_UNICODE: u32 = ft_enc_tag(b"unic");
-pub(crate) const FT_ENCODING_MS_SYMBOL: u32 = ft_enc_tag(b"symb");
-pub(crate) const FT_ENCODING_SJIS: u32 = ft_enc_tag(b"sjis");
-pub(crate) const FT_ENCODING_BIG5: u32 = ft_enc_tag(b"big5");
-pub(crate) const FT_ENCODING_ADOBE_STANDARD: u32 = ft_enc_tag(b"ADOB");
-pub(crate) const FT_ENCODING_ADOBE_CUSTOM: u32 = ft_enc_tag(b"ADBC");
-pub(crate) const FT_ENCODING_APPLE_ROMAN: u32 = ft_enc_tag(b"armn");
+pub(crate) const FT_ENCODING_UNICODE: u32 = ft_enc_tag(*b"unic");
+pub(crate) const FT_ENCODING_MS_SYMBOL: u32 = ft_enc_tag(*b"symb");
+pub(crate) const FT_ENCODING_SJIS: u32 = ft_enc_tag(*b"sjis");
+pub(crate) const FT_ENCODING_BIG5: u32 = ft_enc_tag(*b"big5");
+pub(crate) const FT_ENCODING_ADOBE_STANDARD: u32 = ft_enc_tag(*b"ADOB");
+pub(crate) const FT_ENCODING_ADOBE_CUSTOM: u32 = ft_enc_tag(*b"ADBC");
+pub(crate) const FT_ENCODING_APPLE_ROMAN: u32 = ft_enc_tag(*b"armn");
 
-/// FT_GLYPH_FORMAT_BITMAP = FT_IMAGE_TAG('b', 'i', 't', 's')
-pub(crate) const FT_GLYPH_FORMAT_BITMAP: u32 = ft_enc_tag(b"bits");
+/// `FT_GLYPH_FORMAT_BITMAP = FT_IMAGE_TAG('b', 'i', 't', 's')`
+pub(crate) const FT_GLYPH_FORMAT_BITMAP: u32 = ft_enc_tag(*b"bits");
 
 pub(crate) const FT_FACE_FLAG_FIXED_WIDTH: c_long = 1 << 2;
 pub(crate) const FT_FACE_FLAG_KERNING: c_long = 1 << 6;
 
 pub(crate) const FT_LOAD_DEFAULT: i32 = 0;
 pub(crate) const FT_LOAD_MONOCHROME: i32 = 1 << 12;
-/// ft_kerning_default
+/// `ft_kerning_default`
 pub(crate) const FT_KERNING_DEFAULT: c_uint = 0;
-/// ft_render_mode_normal
+/// `ft_render_mode_normal`
 pub(crate) const FT_RENDER_MODE_NORMAL: c_int = 0;
-/// ft_pixel_mode_mono
+/// `ft_pixel_mode_mono`
 pub(crate) const FT_PIXEL_MODE_MONO: u8 = 1;
-/// ft_pixel_mode_grays
+/// `ft_pixel_mode_grays`
 pub(crate) const FT_PIXEL_MODE_GRAY: u8 = 2;
 
-/// FT_Vector
+/// `FT_Vector`
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FtVector {
@@ -63,7 +63,7 @@ pub(crate) struct FtVector {
     pub(crate) y: FtPos,
 }
 
-/// FT_Matrix (16.16 fixed point)
+/// `FT_Matrix` (16.16 fixed point)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FtMatrix {
@@ -73,7 +73,7 @@ pub(crate) struct FtMatrix {
     pub(crate) yy: c_long,
 }
 
-/// FT_Glyph_Metrics
+/// `FT_Glyph_Metrics`
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub(crate) struct FtGlyphMetrics {
     pub(crate) vert_advance: FtPos,
 }
 
-/// FT_Generic
+/// `FT_Generic`
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtGeneric {
@@ -96,7 +96,7 @@ struct FtGeneric {
     finalizer: *mut c_void,
 }
 
-/// FT_BBox
+/// `FT_BBox`
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtBBox {
@@ -106,7 +106,7 @@ struct FtBBox {
     y_max: FtPos,
 }
 
-/// The leading fields of FT_CharMapRec.
+/// The leading fields of `FT_CharMapRec`.
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtCharMapRec {
@@ -116,7 +116,7 @@ struct FtCharMapRec {
     encoding_id: u16,
 }
 
-/// The leading fields of FT_GlyphSlotRec, up to `metrics`.
+/// The leading fields of `FT_GlyphSlotRec`, up to `metrics`.
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtGlyphSlotRec {
@@ -128,7 +128,7 @@ struct FtGlyphSlotRec {
     metrics: FtGlyphMetrics,
 }
 
-/// The leading fields of FT_FaceRec, up to `glyph`.
+/// The leading fields of `FT_FaceRec`, up to `glyph`.
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtFaceRec {
@@ -156,7 +156,7 @@ struct FtFaceRec {
     glyph: *mut FtGlyphSlotRec,
 }
 
-/// FT_Bitmap
+/// `FT_Bitmap`
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtBitmap {
@@ -170,7 +170,7 @@ struct FtBitmap {
     palette: *mut c_void,
 }
 
-/// FT_GlyphRec
+/// `FT_GlyphRec`
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtGlyphRec {
@@ -180,7 +180,7 @@ struct FtGlyphRec {
     advance: FtVector,
 }
 
-/// FT_BitmapGlyphRec
+/// `FT_BitmapGlyphRec`
 #[allow(dead_code)] // layout: C fields this port never reads
 #[repr(C)]
 struct FtBitmapGlyphRec {
@@ -241,7 +241,7 @@ extern "C" {
     fn FT_Done_Glyph(glyph: FtGlyphRaw);
 }
 
-/// An FT_Library: FT_Init_FreeType, released by FT_Done_FreeType on drop.
+/// An `FT_Library`: `FT_Init_FreeType`, released by `FT_Done_FreeType` on drop.
 /// Every face made from it must be dropped first.
 #[derive(Debug)]
 pub(crate) struct Library {
@@ -255,7 +255,7 @@ pub(crate) struct Library {
 unsafe impl Send for Library {}
 
 impl Library {
-    /// FT_Init_FreeType; the FreeType error code on failure.
+    /// `FT_Init_FreeType`; the `FreeType` error code on failure.
     pub(crate) fn init() -> Result<Library, FtError> {
         let mut raw: FtLibraryRaw = ptr::null_mut();
         // SAFETY: `raw` is a valid out-pointer; FreeType fills it on success.
@@ -276,7 +276,7 @@ impl Drop for Library {
     }
 }
 
-/// An FT_Face: FT_New_Face, released by FT_Done_Face on drop.
+/// An `FT_Face`: `FT_New_Face`, released by `FT_Done_Face` on drop.
 #[derive(Debug)]
 pub(crate) struct Face {
     raw: FtFaceRaw,
@@ -287,7 +287,7 @@ pub(crate) struct Face {
 unsafe impl Send for Face {}
 
 impl Face {
-    /// FT_New_Face(library, path, index); the FreeType error code on failure.
+    /// `FT_New_Face(library, path, index)`; the `FreeType` error code on failure.
     pub(crate) fn new(library: &Library, path: &CStr, face_index: c_long) -> Result<Face, FtError> {
         let mut raw: FtFaceRaw = ptr::null_mut();
         // SAFETY: the library is live, the path is NUL-terminated and `raw`
@@ -299,7 +299,7 @@ impl Face {
         Ok(Face { raw })
     }
 
-    /// FT_Attach_File
+    /// `FT_Attach_File`
     pub(crate) fn attach_file(&self, path: &CStr) -> FtError {
         // SAFETY: the face is live and the path is NUL-terminated.
         unsafe { FT_Attach_File(self.raw, path.as_ptr()) }
@@ -316,12 +316,12 @@ impl Face {
         self.rec().face_flags
     }
 
-    /// FT_IS_FIXED_WIDTH(face)
+    /// `FT_IS_FIXED_WIDTH(face)`
     pub(crate) fn is_fixed_width(&self) -> bool {
         self.face_flags() & FT_FACE_FLAG_FIXED_WIDTH != 0
     }
 
-    /// FT_HAS_KERNING(face)
+    /// `FT_HAS_KERNING(face)`
     pub(crate) fn has_kerning(&self) -> bool {
         self.face_flags() & FT_FACE_FLAG_KERNING != 0
     }
@@ -348,7 +348,7 @@ impl Face {
         self.charmap_ptr(i).map(|cm| unsafe { (*cm).encoding })
     }
 
-    /// FT_Set_Charmap(face, face->charmaps[i])
+    /// `FT_Set_Charmap(face, face->charmaps[i])`
     pub(crate) fn set_charmap(&self, i: i32) -> FtError {
         match self.charmap_ptr(i) {
             // SAFETY: the face is live and `cm` is one of its charmaps.
@@ -357,7 +357,7 @@ impl Face {
         }
     }
 
-    /// FT_Set_Transform(face, matrix, NULL)
+    /// `FT_Set_Transform(face, matrix, NULL)`
     pub(crate) fn set_transform(&self, matrix: Option<&FtMatrix>) {
         let mut m = matrix.copied();
         let mp = m.as_mut().map_or(ptr::null_mut(), ptr::from_mut);
@@ -366,7 +366,7 @@ impl Face {
         unsafe { FT_Set_Transform(self.raw, mp, ptr::null_mut()) }
     }
 
-    /// FT_New_Size: None if FreeType could not make one.
+    /// `FT_New_Size`: None if `FreeType` could not make one.
     pub(crate) fn new_size(&self) -> Option<Size<'_>> {
         let mut raw: FtSizeRaw = ptr::null_mut();
         // SAFETY: the face is live and `raw` is a valid out-pointer.
@@ -377,7 +377,7 @@ impl Face {
         })
     }
 
-    /// FT_Set_Char_Size
+    /// `FT_Set_Char_Size`
     pub(crate) fn set_char_size(
         &self,
         width: FtPos,
@@ -389,13 +389,13 @@ impl Face {
         unsafe { FT_Set_Char_Size(self.raw, width, height, hres, vres) }
     }
 
-    /// FT_Get_Char_Index
+    /// `FT_Get_Char_Index`
     pub(crate) fn get_char_index(&self, charcode: u32) -> u32 {
         // SAFETY: the face is live.
         unsafe { FT_Get_Char_Index(self.raw, c_ulong::from(charcode)) }
     }
 
-    /// FT_Get_Kerning: the kerning vector (FreeType zeroes it before any
+    /// `FT_Get_Kerning`: the kerning vector (`FreeType` zeroes it before any
     /// failure past argument checks, and the error is ignored in gdft.c).
     pub(crate) fn get_kerning(&self, left: u32, right: u32, mode: u32) -> FtVector {
         let mut delta = FtVector::default();
@@ -406,7 +406,7 @@ impl Face {
         delta
     }
 
-    /// FT_Load_Glyph
+    /// `FT_Load_Glyph`
     pub(crate) fn load_glyph(&self, glyph_index: u32, load_flags: i32) -> FtError {
         // SAFETY: the face is live.
         unsafe { FT_Load_Glyph(self.raw, glyph_index, load_flags) }
@@ -451,7 +451,7 @@ impl Drop for Face {
     }
 }
 
-/// An FT_Size of a face, released by FT_Done_Size on drop.
+/// An `FT_Size` of a face, released by `FT_Done_Size` on drop.
 #[derive(Debug)]
 pub(crate) struct Size<'f> {
     raw: FtSizeRaw,
@@ -459,7 +459,7 @@ pub(crate) struct Size<'f> {
 }
 
 impl Size<'_> {
-    /// FT_Activate_Size
+    /// `FT_Activate_Size`
     pub(crate) fn activate(&self) -> FtError {
         // SAFETY: the size belongs to a face that outlives it.
         unsafe { FT_Activate_Size(self.raw) }
@@ -476,14 +476,14 @@ impl Drop for Size<'_> {
     }
 }
 
-/// A glyph image (FT_Glyph), released by FT_Done_Glyph on drop.
+/// A glyph image (`FT_Glyph`), released by `FT_Done_Glyph` on drop.
 #[derive(Debug)]
 pub(crate) struct Glyph<'f> {
     raw: FtGlyphRaw,
     _face: PhantomData<&'f Face>,
 }
 
-/// The parts of an FT_BitmapGlyph that gdft_draw_bitmap reads.
+/// The parts of an `FT_BitmapGlyph` that `gdft_draw_bitmap` reads.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BitmapView<'g> {
     pub(crate) left: i32,
@@ -504,16 +504,16 @@ impl Glyph<'_> {
         unsafe { (*self.raw).format }
     }
 
-    /// FT_Glyph_To_Bitmap(&image, render_mode, NULL, 1). On success the
-    /// glyph is replaced by its bitmap (FreeType frees the old one); on
-    /// failure it is left as it was.
-    pub(crate) fn to_bitmap(&mut self, render_mode: i32) -> FtError {
+    /// `FT_Glyph_To_Bitmap(&image, render_mode, NULL, 1)`. On success the
+    /// glyph is replaced by its bitmap (`FreeType` frees the old one); on
+    /// failure it is left as it was. (A conversion in place, so not `to_`.)
+    pub(crate) fn convert_to_bitmap(&mut self, render_mode: i32) -> FtError {
         // SAFETY: `self.raw` is a live glyph; FreeType replaces it in place
         // and frees the old one only on success (destroy = 1).
         unsafe { FT_Glyph_To_Bitmap(&raw mut self.raw, render_mode, ptr::null(), 1) }
     }
 
-    /// (FT_BitmapGlyph)image, if the glyph is a bitmap.
+    /// `(FT_BitmapGlyph)image`, if the glyph is a bitmap.
     pub(crate) fn bitmap(&self) -> Option<BitmapView<'_>> {
         if self.format() != FT_GLYPH_FORMAT_BITMAP {
             return None;
@@ -551,7 +551,7 @@ impl Drop for Glyph<'_> {
     }
 }
 
-/// access(path, R_OK) == 0 (VCWD_ACCESS in a non-ZTS PHP build).
+/// `access(path, R_OK) == 0` (`VCWD_ACCESS` in a non-ZTS PHP build).
 pub(crate) fn access_readable(path: &CStr) -> bool {
     // SAFETY: the path is NUL-terminated; access() only reads it.
     unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn library_init_and_missing_face() {
         let lib = Library::init().expect("FT_Init_FreeType");
-        let missing = CStr::from_bytes_with_nul(b"/nonexistent/font.ttf\0").expect("cstr");
+        let missing = c"/nonexistent/font.ttf";
         assert!(Face::new(&lib, missing, 0).is_err());
         assert!(!access_readable(missing));
     }

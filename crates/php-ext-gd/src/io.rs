@@ -56,15 +56,14 @@ pub(crate) fn read_path(vm: &mut Vm, path: &[u8]) -> VmResult<Opened> {
         // php_stream_cast(PHP_STREAM_AS_STDIO) hands a filtered stream over
         // through fopencookie, which reads the filtered bytes.
         let plain = stdio && !s.is_filtered();
-        let r = match plain.then(|| regular_file(&mut s)).flatten() {
-            Some(f) => Opened::File(f),
-            None => {
-                let data = s.copy_to_mem(None).unwrap_or_default();
-                if stdio {
-                    Opened::FileData(data)
-                } else {
-                    Opened::Other(data)
-                }
+        let r = if let Some(f) = plain.then(|| regular_file(&mut s)).flatten() {
+            Opened::File(f)
+        } else {
+            let data = s.copy_to_mem(None).unwrap_or_default();
+            if stdio {
+                Opened::FileData(data)
+            } else {
+                Opened::Other(data)
             }
         };
         s.close();

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GD
 
 //! The obsolete source/sink PNG entry points, layered on [`SsCtx`]. PHP
-//! always builds with libpng, so only the HAVE_LIBPNG branch is ported.
+//! always builds with libpng, so only the `HAVE_LIBPNG` branch is ported.
 
 use super::gd_h::GdImage;
 use super::gd_io_ss::{gd_new_ss_ctx, GdSink, GdSource};

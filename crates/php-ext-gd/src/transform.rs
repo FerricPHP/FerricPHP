@@ -78,11 +78,7 @@ fn imagefilter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         11 => {
             arity(vm, a, 3, 4)?;
             let bs = zpp_long(vm, a, 2)?;
-            let mode = if a.len() > 3 {
-                zpp_bool(vm, a, 3)?
-            } else {
-                false
-            };
+            let mode = a.len() > 3 && zpp_bool(vm, a, 3)?;
             Filter::Pixelate(ci(bs), mode)
         }
         _ => return scatter(vm, a, &im),

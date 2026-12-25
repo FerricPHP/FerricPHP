@@ -39,6 +39,8 @@
     clippy::cast_sign_loss
 )]
 
+use std::fmt::Write as _;
+
 use super::ffi_jpeg::{
     JpegCompress, JpegDecompress, JpegError, JCS_CMYK, JCS_RGB, JCS_YCCK, JPEG_APP0, JPEG_COM,
     JPEG_HEADER_OK, JPEG_LIB_VERSION,
@@ -91,7 +93,7 @@ fn jpeg_comment(quality: i32) -> String {
     let mut comment =
         format!("CREATOR: gd-jpeg v{GD_JPEG_VERSION} (using IJG JPEG v{JPEG_LIB_VERSION}),");
     if quality >= 0 {
-        comment.push_str(&format!(" quality = {quality}\n"));
+        let _ = writeln!(comment, " quality = {quality}");
     } else {
         comment.push_str(" default quality\n");
     }
@@ -154,13 +156,13 @@ fn write_jpeg<'a>(
     let width = im.sx.max(0) as usize;
     for i in 0..im.sy.max(0) as usize {
         if im.true_color != 0 {
-            for (out, &val) in row.chunks_exact_mut(3).zip(&im.tpixels[i][..width]) {
+            for (out, &val) in std::iter::zip(row.as_chunks_mut::<3>().0, &im.tpixels[i][..width]) {
                 out[0] = gd_true_color_get_red(val) as u8;
                 out[1] = gd_true_color_get_green(val) as u8;
                 out[2] = gd_true_color_get_blue(val) as u8;
             }
         } else {
-            for (out, &idx) in row.chunks_exact_mut(3).zip(&im.pixels[i][..width]) {
+            for (out, &idx) in std::iter::zip(row.as_chunks_mut::<3>().0, &im.pixels[i][..width]) {
                 // NB: Although gd RGB values are ints, their max value is 255 -- perfect for
                 // 8-bit JPEG encoding (which is the norm)
                 let idx = usize::from(idx);
@@ -217,7 +219,7 @@ pub(crate) fn gd_image_create_from_jpeg_ctx_ex(
     // `cinfo` is dropped here: jpeg_destroy_decompress(&cinfo).
 }
 
-/// CMYKToRGB: a very basic conversion approach, TBB.
+/// `CMYKToRGB`: a very basic conversion approach, TBB.
 fn cmyk_to_rgb(c: i32, m: i32, y: i32, k: i32, inverted: bool) -> i32 {
     let (c, m, y, k) = if inverted {
         (255 - c, 255 - m, 255 - y, 255 - k)
@@ -325,7 +327,7 @@ fn read_jpeg(cinfo: &mut JpegDecompress<'_>) -> Result<Option<Box<GdImage>>, Jpe
     let output_width = cinfo.output_width() as usize;
     let mut row = vec![0u8; output_width * channels];
     let cmyk = cinfo.out_color_space() == JCS_CMYK;
-    for i in 0..cinfo.output_height() as usize {
+    for tpixels in im.tpixels.iter_mut().take(cinfo.output_height() as usize) {
         let nrows = cinfo.read_scanline(&mut row)?;
         if nrows != 1 {
             gd_error(&format!(
@@ -333,9 +335,9 @@ fn read_jpeg(cinfo: &mut JpegDecompress<'_>) -> Result<Option<Box<GdImage>>, Jpe
             ));
             return Ok(None);
         }
-        let tpix = &mut im.tpixels[i][..output_width];
+        let tpix = &mut tpixels[..output_width];
         if cmyk {
-            for (pixel, currow) in tpix.iter_mut().zip(row.chunks_exact(4)) {
+            for (pixel, currow) in tpix.iter_mut().zip(row.as_chunks::<4>().0) {
                 *pixel = cmyk_to_rgb(
                     i32::from(currow[0]),
                     i32::from(currow[1]),
@@ -345,7 +347,7 @@ fn read_jpeg(cinfo: &mut JpegDecompress<'_>) -> Result<Option<Box<GdImage>>, Jpe
                 );
             }
         } else {
-            for (pixel, currow) in tpix.iter_mut().zip(row.chunks_exact(3)) {
+            for (pixel, currow) in tpix.iter_mut().zip(row.as_chunks::<3>().0) {
                 *pixel = gd_true_color(
                     i32::from(currow[0]),
                     i32::from(currow[1]),

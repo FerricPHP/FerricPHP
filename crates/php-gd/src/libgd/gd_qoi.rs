@@ -40,7 +40,7 @@ pub(crate) const GD_QOI_LINEAR: i32 = 1;
 pub(crate) const QOI_SRGB: u8 = 0;
 pub(crate) const QOI_LINEAR: u8 = 1;
 
-/// qoi_desc
+/// `qoi_desc`
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct QoiDesc {
     pub(crate) width: u32,
@@ -69,10 +69,10 @@ const QOI_PIXELS_MAX: u32 = 400_000_000;
 
 const QOI_PADDING: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
 
-/// qoi_rgba_t: r, g, b, a.
+/// `qoi_rgba_t`: r, g, b, a.
 type Rgba = [u8; 4];
 
-/// QOI_COLOR_HASH(C) & (64 - 1)
+/// `QOI_COLOR_HASH(C) & (64 - 1)`
 fn qoi_color_hash(c: Rgba) -> usize {
     (usize::from(c[0]) * 3 + usize::from(c[1]) * 5 + usize::from(c[2]) * 7 + usize::from(c[3]) * 11)
         & 63
@@ -88,7 +88,7 @@ fn qoi_read_32(bytes: &[u8], p: &mut usize) -> u32 {
     v
 }
 
-/// qoi_encode (gdQoiEncode): encodes `data` (`channels` bytes per pixel) as
+/// `qoi_encode` (gdQoiEncode): encodes `data` (`channels` bytes per pixel) as
 /// a QOI image; None where C returns NULL.
 pub(crate) fn gd_qoi_encode(data: &[u8], desc: &QoiDesc) -> Option<Vec<u8>> {
     if desc.width == 0
@@ -185,7 +185,7 @@ pub(crate) fn gd_qoi_encode(data: &[u8], desc: &QoiDesc) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// qoi_decode (gdQoiDecode): decodes a QOI image into `channels` bytes per
+/// `qoi_decode` (gdQoiDecode): decodes a QOI image into `channels` bytes per
 /// pixel (0: the file's own count), filling `desc` from the header.
 pub(crate) fn gd_qoi_decode(data: &[u8], desc: &mut QoiDesc, channels: i32) -> Option<Vec<u8>> {
     if (channels != 0 && channels != 3 && channels != 4)
@@ -340,7 +340,7 @@ fn gd_image_create_from_qoi_bytes(data: &[u8]) -> Option<Box<GdImage>> {
 
     let w = desc.width as usize;
     for (row, src) in im.tpixels.iter_mut().zip(pixels.chunks_exact(w * 4)) {
-        for (dst, p) in row.iter_mut().zip(src.chunks_exact(4)) {
+        for (dst, p) in row.iter_mut().zip(src.as_chunks::<4>().0) {
             *dst = gd_true_color_alpha(
                 i32::from(p[0]),
                 i32::from(p[1]),

@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Binds the image-format libraries the Rust port of libgd calls (libpng,
-//! libjpeg, libwebp and libwebpdemux, libXpm, FreeType) lazily:
+//! libjpeg, libwebp and libwebpdemux, libXpm, `FreeType`) lazily:
 //! `build/lazy_dl.rs` (shared from php-libxml) generates stubs for the
 //! functions the sources name, which `dlopen` the library on first use, so
 //! they cost nothing at start-up, as php-src's separately loaded gd.so

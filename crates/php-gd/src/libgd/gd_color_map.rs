@@ -825,15 +825,12 @@ pub(crate) fn gd_color_map_lookup(
     let mut low = 0;
     let mut high = color_map.num_entries - 1;
     while low <= high {
-        let i = (low + high) / 2;
+        let i = low.midpoint(high);
         let entry = &entries[i as usize];
-        let result = strcmp(color_name, entry.color_name.as_bytes());
-        if result == 0 {
-            return Some((entry.red, entry.green, entry.blue));
-        } else if result < 0 {
-            high = i - 1;
-        } else {
-            low = i + 1;
+        match strcmp(color_name, entry.color_name.as_bytes()).cmp(&0) {
+            std::cmp::Ordering::Equal => return Some((entry.red, entry.green, entry.blue)),
+            std::cmp::Ordering::Less => high = i - 1,
+            std::cmp::Ordering::Greater => low = i + 1,
         }
     }
     None

@@ -61,12 +61,12 @@ use super::gdtables::{GD_COS_T, GD_SIN_T};
 // Error handling
 // ===========================================================================
 
-/// Where gd_error/gd_error_ex messages go.
+/// Where `gd_error`/`gd_error_ex` messages go.
 #[derive(Clone, Copy)]
 enum ErrorMethod {
     /// The default: queue `(priority, message)` for the PHP binding to
     /// drain with [`gd_take_errors`] (C's default prints to stderr; PHP
-    /// always replaces it with php_gd_error_method).
+    /// always replaces it with `php_gd_error_method`).
     Queue,
     /// `gdSetErrorMethod(NULL)`: messages are dropped.
     Discard,
@@ -698,14 +698,11 @@ pub(crate) fn gd_image_color_replace_threshold(
 fn bsearch_pair(pairs: &[(i32, i32)], key: i32) -> Option<i32> {
     let (mut l, mut u) = (0usize, pairs.len());
     while l < u {
-        let idx = (l + u) / 2;
-        let p = pairs[idx].0;
-        if key < p {
-            u = idx;
-        } else if key > p {
-            l = idx + 1;
-        } else {
-            return Some(pairs[idx].1);
+        let idx = l.midpoint(u);
+        match key.cmp(&pairs[idx].0) {
+            std::cmp::Ordering::Less => u = idx,
+            std::cmp::Ordering::Greater => l = idx + 1,
+            std::cmp::Ordering::Equal => return Some(pairs[idx].1),
         }
     }
     None
@@ -974,37 +971,32 @@ fn gd_image_brush_apply(im: &mut GdImage, x: i32, y: i32) {
     if im.true_color != 0 {
         if brush.true_color != 0 {
             for ly in y1..y2 {
-                let mut srcx = 0;
-                for lx in x1..x2 {
+                for (srcx, lx) in (0_i32..).zip(x1..x2) {
                     let p = gd_image_get_true_color_pixel(&brush, srcx, srcy);
                     // 2.0.9, Thomas Winzig: apply simple full transparency
                     if p != transparent {
                         gd_image_set_pixel(im, lx, ly, p);
                     }
-                    srcx += 1;
                 }
                 srcy += 1;
             }
         } else {
             // 2.0.12: Brush palette, image truecolor
             for ly in y1..y2 {
-                let mut srcx = 0;
-                for lx in x1..x2 {
+                for (srcx, lx) in (0_i32..).zip(x1..x2) {
                     let p = gd_image_get_pixel(&brush, srcx, srcy);
                     let tc = gd_image_get_true_color_pixel(&brush, srcx, srcy);
                     // 2.0.9, Thomas Winzig: apply simple full transparency
                     if p != transparent {
                         gd_image_set_pixel(im, lx, ly, tc);
                     }
-                    srcx += 1;
                 }
                 srcy += 1;
             }
         }
     } else {
         for ly in y1..y2 {
-            let mut srcx = 0;
-            for lx in x1..x2 {
+            for (srcx, lx) in (0_i32..).zip(x1..x2) {
                 let p = gd_image_get_pixel(&brush, srcx, srcy);
                 // Allow for non-square brushes!
                 if p != transparent {
@@ -1022,7 +1014,6 @@ fn gd_image_brush_apply(im: &mut GdImage, x: i32, y: i32) {
                         gd_image_set_pixel(im, lx, ly, c);
                     }
                 }
-                srcx += 1;
             }
             srcy += 1;
         }
@@ -1233,10 +1224,10 @@ pub(crate) fn gd_image_line(
             // 2.0.12: Michael Schwartz: divide rather than multiply;
             // TBB: but watch out for /0!
             let ac = f64::from(dy).atan2(f64::from(dx)).cos();
-            if ac != 0.0 {
-                wid = double_to_int(f64::from(thick) / ac);
-            } else {
+            if ac == 0.0 {
                 wid = 1;
+            } else {
+                wid = double_to_int(f64::from(thick) / ac);
             }
             if wid == 0 {
                 wid = 1;
@@ -1287,10 +1278,10 @@ pub(crate) fn gd_image_line(
         // 2.0.12: Michael Schwartz: divide rather than multiply;
         // TBB: but watch out for /0!
         let as_ = f64::from(dy).atan2(f64::from(dx)).sin();
-        let mut wid = if as_ != 0.0 {
-            double_to_int(f64::from(thick) / as_)
-        } else {
+        let mut wid = if as_ == 0.0 {
             1
+        } else {
+            double_to_int(f64::from(thick) / as_)
         };
         if wid == 0 {
             wid = 1;
@@ -1360,10 +1351,10 @@ pub(crate) fn gd_image_dashed_line(
         // 2.0.12: Michael Schwartz: divide rather than multiply;
         // TBB: but watch out for /0!
         let as_ = f64::from(dy).atan2(f64::from(dx)).sin();
-        let wid = if as_ != 0.0 {
-            double_to_int(f64::from(thick) / as_)
-        } else {
+        let wid = if as_ == 0.0 {
             1
+        } else {
+            double_to_int(f64::from(thick) / as_)
         };
         let vert = true;
 
@@ -1402,10 +1393,10 @@ pub(crate) fn gd_image_dashed_line(
         // 2.0.12: Michael Schwartz: divide rather than multiply;
         // TBB: but watch out for /0!
         let as_ = f64::from(dy).atan2(f64::from(dx)).sin();
-        let wid = if as_ != 0.0 {
-            double_to_int(f64::from(thick) / as_)
-        } else {
+        let wid = if as_ == 0.0 {
             1
+        } else {
+            double_to_int(f64::from(thick) / as_)
         };
         let vert = false;
 
@@ -1744,28 +1735,26 @@ pub(crate) fn gd_image_filled_arc(
         let y = ((i64::from(GD_SIN_T[k]) * i64::from(h) / (2 * 1024)) + i64::from(cy)) as i32;
         endx = x;
         endy = y;
-        if i != s {
-            if style & GD_CHORD == 0 {
-                if style & GD_NO_FILL != 0 {
-                    gd_image_line(im, lx, ly, x, y, color);
-                } else if y == ly {
-                    pti -= 1; // don't add this point
-                    if ((i > 270 || i < 90) && x > lx) || ((i > 90 && i < 270) && x < lx) {
-                        // replace the old x coord, if increasing on the
-                        // right side or decreasing on the left side
-                        pt_set_x(&mut pts, pti, x);
-                    }
-                } else {
-                    pt_set(&mut pts, pti, x, y);
-                }
-            }
-        } else {
+        if i == s {
             fx = x;
             fy = y;
             if style & (GD_CHORD | GD_NO_FILL) == 0 {
                 pt_set(&mut pts, 0, cx, cy);
                 startx = x;
                 starty = y;
+                pt_set(&mut pts, pti, x, y);
+            }
+        } else if style & GD_CHORD == 0 {
+            if style & GD_NO_FILL != 0 {
+                gd_image_line(im, lx, ly, x, y, color);
+            } else if y == ly {
+                pti -= 1; // don't add this point
+                if (!(90..=270).contains(&i) && x > lx) || ((i > 90 && i < 270) && x < lx) {
+                    // replace the old x coord, if increasing on the
+                    // right side or decreasing on the left side
+                    pt_set_x(&mut pts, pti, x);
+                }
+            } else {
                 pt_set(&mut pts, pti, x, y);
             }
         }
@@ -2563,8 +2552,8 @@ fn src_of<'a>(dst: &'a GdImage, src: Option<&'a GdImage>) -> &'a GdImage {
     src.unwrap_or(dst)
 }
 
-/// `gdImageCopy`: copies the `w`×`h` rectangle at (src_x, src_y) of `src`
-/// to (dst_x, dst_y) of `dst`, skipping `src`'s transparent color.
+/// `gdImageCopy`: copies the `w`×`h` rectangle at (`src_x`, `src_y`) of `src`
+/// to (`dst_x`, `dst_y`) of `dst`, skipping `src`'s transparent color.
 pub(crate) fn gd_image_copy(
     dst: &mut GdImage,
     src: &GdImage,
@@ -2663,18 +2652,18 @@ fn image_copy(
                 continue;
             }
             // Have we established a mapping for this color?
-            let map_to;
-            if s.true_color != 0 {
+
+            let map_to = if s.true_color != 0 {
                 // 2.05: remap to the palette available in the destination
                 // image. This is slow and works badly, but it beats
                 // crashing! Thanks to Padhrig McCarthy.
-                map_to = gd_image_color_resolve_alpha(
+                gd_image_color_resolve_alpha(
                     dst,
                     gd_true_color_get_red(c),
                     gd_true_color_get_green(c),
                     gd_true_color_get_blue(c),
                     gd_true_color_get_alpha(c),
-                );
+                )
             } else if color_map_entry(&color_map, c) == -1 {
                 // If it's the same image, mapping is trivial
                 let nc = if same {
@@ -2688,10 +2677,10 @@ fn image_copy(
                 if let Some(m) = usize::try_from(c).ok().and_then(|i| color_map.get_mut(i)) {
                     *m = nc;
                 }
-                map_to = nc;
+                nc
             } else {
-                map_to = color_map_entry(&color_map, c);
-            }
+                color_map_entry(&color_map, c)
+            };
             gd_image_set_pixel(dst, tox, toy, map_to);
             tox += 1;
             x += 1;
@@ -3071,7 +3060,7 @@ fn image_copy_resized(
 }
 
 /// `gdImageCopyRotated`: copies the `src_width`×`src_height` rectangle of
-/// `src` rotated by `angle` degrees, centered on (dst_x, dst_y).
+/// `src` rotated by `angle` degrees, centered on (`dst_x`, `dst_y`).
 pub(crate) fn gd_image_copy_rotated(
     dst: &mut GdImage,
     src: &GdImage,
@@ -3487,16 +3476,18 @@ pub(crate) fn gd_image_filled_polygon(im: &mut GdImage, p: &[GdPoint], n: i32, c
             let mut y1 = pts[ind1].y;
             let mut y2 = pts[ind2].y;
             let (x1, x2);
-            if y1 < y2 {
-                x1 = pts[ind1].x;
-                x2 = pts[ind2].x;
-            } else if y1 > y2 {
-                y2 = pts[ind1].y;
-                y1 = pts[ind2].y;
-                x2 = pts[ind1].x;
-                x1 = pts[ind2].x;
-            } else {
-                continue;
+            match y1.cmp(&y2) {
+                std::cmp::Ordering::Less => {
+                    x1 = pts[ind1].x;
+                    x2 = pts[ind2].x;
+                }
+                std::cmp::Ordering::Greater => {
+                    y2 = pts[ind1].y;
+                    y1 = pts[ind2].y;
+                    x2 = pts[ind1].x;
+                    x1 = pts[ind2].x;
+                }
+                std::cmp::Ordering::Equal => continue,
             }
 
             // Do the following math as float intermediately, and round to
@@ -3950,10 +3941,10 @@ pub(crate) fn gd_image_aa_line(
         let (ady, adx) = ((dy as i32).wrapping_abs(), (dx as i32).wrapping_abs());
         let at = (dy as f64).atan2(dx as f64);
         let ag = (if ady < adx { at.cos() } else { at.sin() }).abs();
-        if ag != 0.0 {
-            wid = double_to_int(f64::from(thick) / ag);
-        } else {
+        if ag == 0.0 {
             wid = 1;
+        } else {
+            wid = double_to_int(f64::from(thick) / ag);
         }
         if wid == 0 {
             wid = 1;
@@ -4390,7 +4381,7 @@ mod tests {
         assert_eq!(gd_image_palette_to_true_color(&mut im), 1);
         assert_eq!(im.tpixels[0], vec![0x0001_0203, 0x7f00_0000]);
         assert_eq!(im.transparent, 0x7f04_0506);
-        assert!(im.pixels.is_empty());
+        assert_eq!(im.pixels, Vec::<Vec<u8>>::new());
         assert_eq!((im.alpha_blending_flag, im.save_alpha_flag), (0, 1));
     }
 
@@ -4476,7 +4467,7 @@ mod tests {
         gd_set_error_method(None);
         gd_error("dropped");
         gd_clear_error_method();
-        assert!(gd_take_errors().is_empty());
+        assert_eq!(gd_take_errors(), Vec::<(i32, String)>::new());
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! PHP's `config.m4` enables AVIF (`--with-avif`) only when pkg-config finds libavif, and
 //! libavif is not installed on this host (no `avif/avif.h`, no `libavif.so`, no `libavif.pc`),
 //! so PHP's build of the bundled libgd compiles the `#else /* !HAVE_LIBAVIF */` branch of
-//! gd_avif.c: every entry point reports "AVIF image support has been disabled" and returns
+//! `gd_avif.c`: every entry point reports "AVIF image support has been disabled" and returns
 //! nothing. That branch is what is ported here. The libavif branch (`quality2Quantizer`,
 //! `setEncoderTilesAndThreads`, `isAvifSrgbImage`, the `avifIO` reader over a `gdIOCtx`,
 //! the decoder and `_gdImageAvifCtx`) is not, and there is no `ffi_avif.rs`: without the
@@ -89,6 +89,6 @@ mod tests {
         assert!(gd_image_avif_ptr_ex(&im, 50, 6).is_none());
         let mut ctx = gd_new_dynamic_ctx(2048, None);
         gd_image_avif_ctx(&im, &mut ctx, -1, -1);
-        assert!(gd_dp_extract_data(&mut ctx).is_empty());
+        assert_eq!(gd_dp_extract_data(&mut ctx), b"");
     }
 }

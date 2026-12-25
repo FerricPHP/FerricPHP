@@ -164,7 +164,7 @@ fn gd_guess_background_color_from_corners(im: &GdImage) -> (i32, i32) {
 
     if tr == bl && tr == br {
         (3, tr)
-    } else if (tl == bl && tl == br) || (tl == tr && tl == br) || (tl == tr && tl == bl) {
+    } else if (tl == br && (tl == bl || tl == tr)) || (tl == tr && tl == bl) {
         (3, tl)
     } else if tl == tr || tl == bl || tl == br {
         (2, tl)

@@ -5,7 +5,7 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: GD
 
-//! any2eucjp(): detects the Kanji code of a string (JIS, Shift_JIS, EUC)
+//! `any2eucjp()`: detects the Kanji code of a string (JIS, `Shift_JIS`, EUC)
 //! and converts it to EUC-JP, turning half-width kana into full-width.
 //!
 //! The conversion is libgd's own (the `!HAVE_ICONV` branch of
@@ -37,7 +37,7 @@ const SJISSTR: &str = "SJIS";
 const ESC: u8 = 27;
 const SS2: u8 = 142;
 
-/// DetectKanjiCode's `static int whatcode`, kept between calls.
+/// `DetectKanjiCode`'s `static int whatcode`, kept between calls.
 static WHATCODE: AtomicI32 = AtomicI32::new(ASCII);
 
 /// Byte `i` of a C string (NUL at and past its end).
@@ -50,7 +50,7 @@ fn c_str(s: &[u8]) -> &[u8] {
     s.split(|&b| b == 0).next().unwrap_or(&[])
 }
 
-/// DetectKanjiCode() derived from DetectCodeType() by Ken Lunde.
+/// `DetectKanjiCode()` derived from `DetectCodeType()` by Ken Lunde.
 #[allow(clippy::too_many_lines)]
 fn detect_kanji_code(s: &[u8]) -> i32 {
     let mut whatcode = WHATCODE.load(Ordering::Relaxed);
@@ -141,7 +141,7 @@ fn detect_kanji_code(s: &[u8]) -> i32 {
     if whatcode == EUCORSJIS {
         let lang = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
-            .find_map(|v| std::env::var_os(v));
+            .find_map(std::env::var_os);
         if let Some(lang) = lang {
             let lang = lang.as_encoded_bytes();
             if lang == b"ja_JP.SJIS" || lang == b"ja_JP.mscode" || lang == b"ja_JP.PCK" {
@@ -160,7 +160,7 @@ fn detect_kanji_code(s: &[u8]) -> i32 {
     whatcode
 }
 
-/// SJIStoJIS() is sjis2jis() by Ken Lunde.
+/// `SJIStoJIS()` is `sjis2jis()` by Ken Lunde.
 fn sjis_to_jis(p1: &mut i32, p2: &mut i32) {
     let c1 = *p1 as u8;
     let c2 = *p2 as u8;
@@ -184,7 +184,7 @@ fn is_handaku(c: i32) -> bool {
     (202..=206).contains(&c)
 }
 
-/// han2zen() was derived from han2zen() written by Ken Lunde.
+/// `han2zen()` was derived from `han2zen()` written by Ken Lunde.
 fn han2zen(p1: &mut i32, p2: &mut i32) {
     const MTABLE: [[i32; 2]; 63] = [
         [129, 66],
@@ -280,7 +280,7 @@ fn han2zen(p1: &mut i32, p2: &mut i32) {
     }
 }
 
-/// do_convert (the `!HAVE_ICONV` branch): `from` in `code` to EUC-JP into
+/// `do_convert` (the `!HAVE_ICONV` branch): `from` in `code` to EUC-JP into
 /// `to` (a C string).
 fn do_convert(to: &mut Vec<u8>, from: &[u8], code: &str) {
     let mut jisx0208 = false;
@@ -342,7 +342,7 @@ fn do_convert(to: &mut Vec<u8>, from: &[u8], code: &str) {
     }
 }
 
-/// do_check_and_conv: converts `from` into `to`; whether it held Kanji.
+/// `do_check_and_conv`: converts `from` into `to`; whether it held Kanji.
 fn do_check_and_conv(to: &mut Vec<u8>, from: &[u8]) -> bool {
     let mut tmp: Vec<u8> = Vec::new();
     let mut kanji = true;

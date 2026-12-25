@@ -135,7 +135,7 @@ fn gd_image_gif_ctx_inner(im: &GdImage, out: &mut dyn GdIoCtx) -> i32 {
             return 1;
         };
         pim = p;
-        &*pim
+        &pim
     } else {
         im
     };
@@ -605,7 +605,7 @@ pub(crate) mod test_support {
     use super::super::gd_h::GdImage;
     use super::super::gd_io_h::GdIoCtx;
 
-    /// A seekable in-memory ctx, like gd_io_dp.c's.
+    /// A seekable in-memory ctx, like `gd_io_dp.c`'s.
     #[derive(Debug, Default)]
     pub(crate) struct VecCtx {
         pub(crate) data: Vec<u8>,
@@ -716,7 +716,7 @@ pub(crate) mod test_support {
         im
     }
 
-    /// GIF streams written by C's GIFEncode (gd_gif_out.c, compiled with stub
+    /// GIF streams written by C's `GIFEncode` (`gd_gif_out.c`, compiled with stub
     /// pixel access and output) for the test images of `test_image`.
     pub(crate) mod c_vectors {
         #![allow(clippy::unreadable_literal)]

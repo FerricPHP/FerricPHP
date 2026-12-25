@@ -250,6 +250,54 @@ fn select_hit(set: usize, revents: i16) -> bool {
     revents & mask != 0
 }
 
+/// The `pollfd`s of the three sets' descriptors, and for each one its set,
+/// its entry in that set and its index in the `pollfd`s.
+fn select_pollfds(fds: &[Vec<Option<i32>>]) -> (Vec<libc::pollfd>, Vec<(usize, usize, usize)>) {
+    let mut pfds: Vec<libc::pollfd> = Vec::new();
+    let events = [libc::POLLIN, libc::POLLOUT, libc::POLLPRI];
+    let mut index: Vec<(usize, usize, usize)> = Vec::new();
+    for (set, f) in fds.iter().enumerate() {
+        for (i, fd) in f.iter().enumerate() {
+            if let Some(fd) = fd {
+                index.push((set, i, pfds.len()));
+                pfds.push(libc::pollfd {
+                    fd: *fd,
+                    events: events[set],
+                    revents: 0,
+                });
+            }
+        }
+    }
+    (pfds, index)
+}
+
+/// Waits for `pfds` (forever when `timeout` is `None`); `ppoll()`'s result.
+#[cfg(not(target_os = "emscripten"))]
+fn select_poll(pfds: &mut [libc::pollfd], timeout: Option<&libc::timespec>) -> libc::c_int {
+    let nfds = libc::nfds_t::try_from(pfds.len()).unwrap_or(0);
+    let ts_ptr = timeout.map_or(std::ptr::null(), std::ptr::from_ref::<libc::timespec>);
+    // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
+    // structures that outlives the call; `ts_ptr` is null or points to
+    // `timeout`, which outlives it too; a null signal mask keeps the
+    // thread's mask, as poll() does.
+    unsafe { libc::ppoll(pfds.as_mut_ptr(), nfds, ts_ptr, std::ptr::null()) }
+}
+
+/// Waits for `pfds` (forever when `timeout` is `None`); `poll()`'s result.
+#[cfg(target_os = "emscripten")]
+fn select_poll(pfds: &mut [libc::pollfd], timeout: Option<&libc::timespec>) -> libc::c_int {
+    let nfds = libc::nfds_t::try_from(pfds.len()).unwrap_or(0);
+    let timeout_ms: libc::c_int = timeout.map_or(-1, |ts| {
+        let ms = i64::from(ts.tv_sec)
+            .saturating_mul(1000)
+            .saturating_add(i64::from(ts.tv_nsec) / 1_000_000);
+        libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
+    });
+    // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
+    // structures that outlives the call.
+    unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) }
+}
+
 fn stream_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arrays: Vec<Option<ZArray>> = (0..3)
         .map(|i| match a.at(i).into_owned() {
@@ -314,45 +362,8 @@ fn stream_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Ok(Value::Int(n));
         }
     }
-    let mut pfds: Vec<libc::pollfd> = Vec::new();
-    let events = [libc::POLLIN, libc::POLLOUT, libc::POLLPRI];
-    let mut index: Vec<(usize, usize, usize)> = Vec::new();
-    for (set, f) in fds.iter().enumerate() {
-        for (i, fd) in f.iter().enumerate() {
-            if let Some(fd) = fd {
-                index.push((set, i, pfds.len()));
-                pfds.push(libc::pollfd {
-                    fd: *fd,
-                    events: events[set],
-                    revents: 0,
-                });
-            }
-        }
-    }
-    let nfds = libc::nfds_t::try_from(pfds.len()).unwrap_or(0);
-    #[cfg(not(target_os = "emscripten"))]
-    let rc = {
-        let ts_ptr = timeout
-            .as_ref()
-            .map_or(std::ptr::null(), std::ptr::from_ref::<libc::timespec>);
-        // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
-        // structures that outlives the call; `ts_ptr` is null or points to
-        // `timeout`, which outlives it too; a null signal mask keeps the
-        // thread's mask, as poll() does.
-        unsafe { libc::ppoll(pfds.as_mut_ptr(), nfds, ts_ptr, std::ptr::null()) }
-    };
-    #[cfg(target_os = "emscripten")]
-    let rc = {
-        let timeout_ms: libc::c_int = timeout.as_ref().map_or(-1, |ts| {
-            let ms = i64::from(ts.tv_sec)
-                .saturating_mul(1000)
-                .saturating_add(i64::from(ts.tv_nsec) / 1_000_000);
-            libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
-        });
-        // SAFETY: `pfds` is a valid, initialised array of `nfds` pollfd
-        // structures that outlives the call.
-        unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) }
-    };
+    let (mut pfds, index) = select_pollfds(&fds);
+    let rc = select_poll(&mut pfds, timeout.as_ref());
     if rc < 0 {
         let e = std::io::Error::last_os_error();
         let errno = e.raw_os_error().unwrap_or(0);

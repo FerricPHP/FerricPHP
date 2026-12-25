@@ -35,18 +35,18 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: GD AND TCL
 
-//! FreeType text rendering: imagettftext() / imagefttext() / their bbox
+//! `FreeType` text rendering: `imagettftext()` / `imagefttext()` / their bbox
 //! variants (gdImageStringFT, gdImageStringFTEx).
 //!
-//! This is the build PHP makes of the bundled libgd: FreeType without
-//! fontconfig (ext/gd's config.m4 never defines HAVE_LIBFONTCONFIG), without
+//! This is the build PHP makes of the bundled libgd: `FreeType` without
+//! fontconfig (ext/gd's config.m4 never defines `HAVE_LIBFONTCONFIG`), without
 //! libraqm (kerning-only layout) and without JISX0208. So font names are
 //! looked up as file names along GDFONTPATH, and gdFTUseFontConfig is a no-op.
 //!
 //! The font cache is process-wide and survives between calls until
 //! [`gd_font_cache_shutdown`] (PHP's RSHUTDOWN); a `Mutex` stands in for
 //! gdFontCacheMutex and is held for the whole of a rendering call, as C holds
-//! it. FreeType itself is reached through `ffi_freetype.rs`.
+//! it. `FreeType` itself is reached through `ffi_freetype.rs`.
 
 use std::ffi::{c_long, CString};
 use std::os::unix::ffi::OsStringExt;
@@ -94,10 +94,10 @@ const PATHSEPARATOR: u8 = b':';
 /// the platform-independent resolution used for size and position calculations
 const METRIC_RES: i32 = 300;
 
-/// GD_RESOLUTION (gd.h): pixels per inch
+/// `GD_RESOLUTION` (gd.h): pixels per inch
 const GD_RESOLUTION: i32 = 96;
 
-/// BUFSIZ of glibc's stdio.h, the size of gdImageStringFTEx's Shift_JIS buffer.
+/// BUFSIZ of glibc's stdio.h, the size of gdImageStringFTEx's `Shift_JIS` buffer.
 const BUFSIZ: u32 = 8192;
 
 const ENTITY_NAME_LENGTH_MAX: usize = 8;
@@ -109,7 +109,7 @@ pub(crate) use super::gd_h::{
     GD_FTEX_RETURNFONTPATHNAME, GD_FTEX_SHIFT_JIS, GD_FTEX_UNICODE, GD_FTEX_XSHOW,
 };
 
-/// font_t
+/// `font_t`
 #[derive(Debug)]
 struct Font {
     /// key
@@ -120,14 +120,14 @@ struct Font {
     face: Face,
 }
 
-/// fontkey_t (the library is passed to the fetch separately)
+/// `fontkey_t` (the library is passed to the fetch separately)
 #[derive(Debug)]
 struct FontKey<'a> {
     fontlist: &'a [u8],
     flags: i32,
 }
 
-/// tweencolor_t; the image is fixed for a cache's lifetime (one call), so
+/// `tweencolor_t`; the image is fixed for a cache's lifetime (one call), so
 /// it is not part of the key here.
 #[derive(Debug, Clone, Copy)]
 struct TweenColor {
@@ -138,7 +138,7 @@ struct TweenColor {
     tweencolor: i32,
 }
 
-/// tweencolorkey_t
+/// `tweencolorkey_t`
 #[derive(Debug, Clone, Copy)]
 struct TweenColorKey {
     pixel: i32,
@@ -146,7 +146,7 @@ struct TweenColorKey {
     fgcolor: i32,
 }
 
-/// The font cache and the FreeType library its faces belong to.
+/// The font cache and the `FreeType` library its faces belong to.
 #[derive(Debug)]
 struct FontState {
     // Field order matters: the cached faces are released (FT_Done_Face)
@@ -173,15 +173,15 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// GD_FT_ACCESS(path, R_OK) == 0
+/// `GD_FT_ACCESS(path, R_OK) == 0`
 fn readable(path: &[u8]) -> bool {
     os_path(path).is_some_and(|p| access_readable(&p))
 }
 
 /// A font file name as the C library is given it. C's CLI is built
-/// without ZTS, so chdir() moves the process's directory and access() and
-/// FT_New_Face find relative names under it. Here chdir() moves only the
-/// thread's virtual directory (TSRM/tsrm_virtual_cwd.c), so relative
+/// without ZTS, so `chdir()` moves the process's directory and `access()` and
+/// `FT_New_Face` find relative names under it. Here `chdir()` moves only the
+/// thread's virtual directory (`TSRM/tsrm_virtual_cwd.c`), so relative
 /// names are resolved against that first.
 fn os_path(path: &[u8]) -> Option<CString> {
     CString::new(php_support::vcwd::resolve_bytes(path)).ok()
@@ -243,7 +243,7 @@ static ENTITIES: [(&[u8], i32); 252] = [
     (b"zwnj", 8204),
 ];
 
-/// gdTcl_UtfToUniChar: the character at the start of `s` (UTF-8, or an
+/// `gdTcl_UtfToUniChar`: the character at the start of `s` (UTF-8, or an
 /// HTML 4.0 entity such as `&#197;`, `&#x6C34;` or `&Aring;`) and the
 /// number of bytes it takes. Bad UTF-8 bytes stand for themselves. `s` is
 /// read as if NUL-terminated.
@@ -375,7 +375,7 @@ fn text_layout(
         let glyph_index = face.get_char_index(c);
 
         // retrieve kerning distance
-        let delta = if !strex.is_some_and(|s| s.flags & GD_FTEX_DISABLE_KERNING != 0)
+        let delta = if strex.is_none_or(|s| s.flags & GD_FTEX_DISABLE_KERNING == 0)
             && !face.is_fixed_width()
             && face.has_kerning()
             && previous != 0
@@ -547,7 +547,7 @@ fn mono_bit(bitmap: &BitmapView<'_>, col: u32, pcr: i32) -> bool {
     bitmap_byte(bitmap, i64::from(col >> 3) + i64::from(pcr)) & (1 << (!col & 0x07)) != 0
 }
 
-/// gdft_draw_bitmap: transfers glyph bitmap to GD image.
+/// `gdft_draw_bitmap`: transfers glyph bitmap to GD image.
 fn gdft_draw_bitmap(
     tc_cache: &mut GdCache<TweenColor>,
     im: &mut GdImage,
@@ -734,7 +734,7 @@ pub(crate) fn gd_font_cache_shutdown() {
     }
 }
 
-/// gdFontCacheSetup on the locked state: 0, -1 if FreeType cannot start.
+/// gdFontCacheSetup on the locked state: 0, -1 if `FreeType` cannot start.
 fn font_cache_setup(state: &mut Option<FontState>) -> i32 {
     if state.is_some() {
         // Already set up
@@ -1161,7 +1161,7 @@ pub(crate) fn gd_image_string_ft_ex(
             };
 
             if image.format() != FT_GLYPH_FORMAT_BITMAP
-                && image.to_bitmap(FT_RENDER_MODE_NORMAL) != 0
+                && image.convert_to_bitmap(FT_RENDER_MODE_NORMAL) != 0
             {
                 return Err("Problem rendering glyph");
             }
@@ -1190,7 +1190,7 @@ pub(crate) fn gd_image_string_ft_ex(
     }
 
     // Save the (unkerned) advance from the last character in the xshow vector
-    if let Some(s) = strex.as_deref_mut() {
+    if let Some(s) = strex {
         if s.flags & GD_FTEX_XSHOW != 0 {
             if let Some(xshow) = s.xshow.as_mut() {
                 let advance = penf.x.wrapping_sub(oldpenf.x) as f64 * f64::from(hdpi)
@@ -1225,7 +1225,7 @@ pub(crate) fn gd_image_string_ft_ex(
     Ok(())
 }
 
-/// font_path: look up a font using font names as file names. Each
+/// `font_path`: look up a font using font names as file names. Each
 /// ';'-separated name is tried as a path (if it has a '/' or '\'), then in
 /// each ':'-separated directory of GDFONTPATH (or the default path), as is
 /// if it has a '.', else with the suffixes .ttf, .pfa, .pfb and .dfont.
@@ -1332,7 +1332,9 @@ mod tests {
 
     #[test]
     fn printf_g() {
-        // Expected values printed by C's printf("%g").
+        // Expected values printed by C's printf("%g"); 3.14159265 is an input
+        // to round, not an approximation of π.
+        #[allow(clippy::approx_constant)]
         let cases: [(f64, &str); 22] = [
             (0.0, "0"),
             (-0.0, "-0"),

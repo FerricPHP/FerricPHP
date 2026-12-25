@@ -10,7 +10,7 @@
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: GD
 
-//! The MediumBold built-in font: 7x13 pixels, 256 characters.
+//! The `MediumBold` built-in font: 7x13 pixels, 256 characters.
 
 use super::gd_h::GdFont;
 

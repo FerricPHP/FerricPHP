@@ -72,7 +72,7 @@ fn gd_clamp_float_to_byte(value: f32) -> i32 {
     value as i32
 }
 
-/// glibc's srand()/rand(): the `TYPE_3` additive feedback generator
+/// glibc's `srand()`/`rand()`: the `TYPE_3` additive feedback generator
 /// (`random_r` with a 31-word state, separation 3) that `gdImageScatterEx`
 /// seeds with srand and draws from with rand.
 struct GlibcRand {
@@ -112,7 +112,7 @@ impl GlibcRand {
         rng
     }
 
-    /// rand() (glibc `__random_r`, `TYPE_3`).
+    /// `rand()` (glibc `__random_r`, `TYPE_3`).
     #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
     fn rand(&mut self) -> i32 {
         let val = self.state[self.fptr].wrapping_add(self.state[self.rptr]);
@@ -385,13 +385,8 @@ fn contrast_channel(c: i32, contrast: f64) -> f64 {
     v *= contrast;
     v += 0.5;
     v *= 255.0;
-    if v > 255.0 {
-        255.0
-    } else if v < 0.0 {
-        0.0
-    } else {
-        v
-    }
+    // NaN stays NaN and -0.0 stays -0.0, as with C's if/else chain.
+    v.clamp(0.0, 255.0)
 }
 
 /// `gdImageContrast`: negative values increase the contrast, positive values
@@ -605,15 +600,7 @@ pub(crate) fn gd_image_selective_blur(src: &mut GdImage) -> bool {
                 }
             }
 
-            let clamp = |v: f32| {
-                if v > 255.0 {
-                    255.0
-                } else if v < 0.0 {
-                    0.0
-                } else {
-                    v
-                }
-            };
+            let clamp = |v: f32| v.clamp(0.0, 255.0);
             new_r = clamp(new_r);
             new_g = clamp(new_g);
             new_b = clamp(new_b);

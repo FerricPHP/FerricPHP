@@ -210,82 +210,57 @@ fn update_box(h: &Histogram, boxp: &mut QBox) {
     let mut c2min = boxp.c2min;
     let mut c2max = boxp.c2max;
 
+    // C's `goto have_c0min` etc.: the first (or last) slice along one axis
+    // with a nonempty cell, the other two axes scanned in C's order.
     if c0max > c0min {
-        'have_c0min: for c0 in c0min..=c0max {
-            for c1 in c1min..=c1max {
-                for c2 in c2min..=c2max {
-                    if h.get(c0, c1, c2) != 0 {
-                        c0min = c0;
-                        boxp.c0min = c0;
-                        break 'have_c0min;
-                    }
-                }
-            }
+        if let Some(c0) = (c0min..=c0max)
+            .find(|&c0| (c1min..=c1max).any(|c1| (c2min..=c2max).any(|c2| h.get(c0, c1, c2) != 0)))
+        {
+            c0min = c0;
+            boxp.c0min = c0;
         }
     }
     if c0max > c0min {
-        'have_c0max: for c0 in (c0min..=c0max).rev() {
-            for c1 in c1min..=c1max {
-                for c2 in c2min..=c2max {
-                    if h.get(c0, c1, c2) != 0 {
-                        c0max = c0;
-                        boxp.c0max = c0;
-                        break 'have_c0max;
-                    }
-                }
-            }
+        if let Some(c0) = (c0min..=c0max)
+            .rev()
+            .find(|&c0| (c1min..=c1max).any(|c1| (c2min..=c2max).any(|c2| h.get(c0, c1, c2) != 0)))
+        {
+            c0max = c0;
+            boxp.c0max = c0;
         }
     }
     if c1max > c1min {
-        'have_c1min: for c1 in c1min..=c1max {
-            for c0 in c0min..=c0max {
-                for c2 in c2min..=c2max {
-                    if h.get(c0, c1, c2) != 0 {
-                        c1min = c1;
-                        boxp.c1min = c1;
-                        break 'have_c1min;
-                    }
-                }
-            }
+        if let Some(c1) = (c1min..=c1max)
+            .find(|&c1| (c0min..=c0max).any(|c0| (c2min..=c2max).any(|c2| h.get(c0, c1, c2) != 0)))
+        {
+            c1min = c1;
+            boxp.c1min = c1;
         }
     }
     if c1max > c1min {
-        'have_c1max: for c1 in (c1min..=c1max).rev() {
-            for c0 in c0min..=c0max {
-                for c2 in c2min..=c2max {
-                    if h.get(c0, c1, c2) != 0 {
-                        c1max = c1;
-                        boxp.c1max = c1;
-                        break 'have_c1max;
-                    }
-                }
-            }
+        if let Some(c1) = (c1min..=c1max)
+            .rev()
+            .find(|&c1| (c0min..=c0max).any(|c0| (c2min..=c2max).any(|c2| h.get(c0, c1, c2) != 0)))
+        {
+            c1max = c1;
+            boxp.c1max = c1;
         }
     }
     if c2max > c2min {
-        'have_c2min: for c2 in c2min..=c2max {
-            for c0 in c0min..=c0max {
-                for c1 in c1min..=c1max {
-                    if h.get(c0, c1, c2) != 0 {
-                        c2min = c2;
-                        boxp.c2min = c2;
-                        break 'have_c2min;
-                    }
-                }
-            }
+        if let Some(c2) = (c2min..=c2max)
+            .find(|&c2| (c0min..=c0max).any(|c0| (c1min..=c1max).any(|c1| h.get(c0, c1, c2) != 0)))
+        {
+            c2min = c2;
+            boxp.c2min = c2;
         }
     }
     if c2max > c2min {
-        'have_c2max: for c2 in (c2min..=c2max).rev() {
-            for c0 in c0min..=c0max {
-                for c1 in c1min..=c1max {
-                    if h.get(c0, c1, c2) != 0 {
-                        c2max = c2;
-                        boxp.c2max = c2;
-                        break 'have_c2max;
-                    }
-                }
-            }
+        if let Some(c2) = (c2min..=c2max)
+            .rev()
+            .find(|&c2| (c0min..=c0max).any(|c0| (c1min..=c1max).any(|c1| h.get(c0, c1, c2) != 0)))
+        {
+            c2max = c2;
+            boxp.c2max = c2;
         }
     }
 
@@ -357,17 +332,17 @@ fn median_cut(
         // Split at the halfway point.
         match n {
             0 => {
-                let lb = (a.c0max + a.c0min) / 2;
+                let lb = a.c0max.midpoint(a.c0min);
                 a.c0max = lb;
                 b.c0min = lb + 1;
             }
             1 => {
-                let lb = (a.c1max + a.c1min) / 2;
+                let lb = a.c1max.midpoint(a.c1min);
                 a.c1max = lb;
                 b.c1min = lb + 1;
             }
             _ => {
-                let lb = (a.c2max + a.c2min) / 2;
+                let lb = a.c2max.midpoint(a.c2min);
                 a.c2max = lb;
                 b.c2min = lb + 1;
             }

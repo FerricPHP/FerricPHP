@@ -315,16 +315,16 @@ fn filter_catmullrom(x: f64, _support: f64) -> f64 {
         return 0.0;
     }
     if x < -1.0 {
-        return 0.5 * (4.0 + x * (8.0 + x * (5.0 + x)));
+        return f64::midpoint(4.0, x * (8.0 + x * (5.0 + x)));
     }
     if x < 0.0 {
-        return 0.5 * (2.0 + x * x * (-5.0 - 3.0 * x));
+        return f64::midpoint(2.0, x * x * (-5.0 - 3.0 * x));
     }
     if x < 1.0 {
-        return 0.5 * (2.0 + x * x * (-5.0 + 3.0 * x));
+        return f64::midpoint(2.0, x * x * (-5.0 + 3.0 * x));
     }
     if x < 2.0 {
-        return 0.5 * (4.0 + x * (-8.0 + x * (5.0 - x)));
+        return f64::midpoint(4.0, x * (-8.0 + x * (5.0 - x)));
     }
     0.0
 }
@@ -399,7 +399,7 @@ const KM_P3: f32 = (12.0 - 9.0 * KM_B - 6.0 * KM_C) / 6.0;
 const KM_Q0: f32 = (8.0 * KM_B + 24.0 * KM_C) / 6.0;
 const KM_Q1: f32 = (-12.0 * KM_B - 48.0 * KM_C) / 6.0;
 const KM_Q2: f32 = (6.0 * KM_B + 30.0 * KM_C) / 6.0;
-const KM_Q3: f32 = (-1.0 * KM_B - 6.0 * KM_C) / 6.0;
+const KM_Q3: f32 = (-KM_B - 6.0 * KM_C) / 6.0;
 
 /// Mitchell filter, default radius 2.0
 fn filter_mitchell(x: f64, _support: f64) -> f64 {
@@ -424,7 +424,7 @@ fn filter_mitchell(x: f64, _support: f64) -> f64 {
 /// Cosine filter, default radius 1
 fn filter_cosine(x: f64, _support: f64) -> f64 {
     if (-1.0..=1.0).contains(&x) {
-        return ((x * PI).cos() + 1.0) / 2.0;
+        return (x * PI).cos().midpoint(1.0);
     }
     0.0
 }
@@ -1385,9 +1385,7 @@ pub(crate) fn gd_image_scale(
 
         // generic
         _ => {
-            if src.interpolation.is_none() {
-                return None;
-            }
+            src.interpolation?;
             gd_image_scale_two_pass(src, new_width, new_height)
         }
     }
@@ -1955,7 +1953,7 @@ pub(crate) fn gd_image_set_interpolation_method(
     id: GdInterpolationMethod,
 ) -> bool {
     // (uintmax_t)id > GD_METHOD_COUNT
-    if id < 0 || id > GD_METHOD_COUNT {
+    if !(0..=GD_METHOD_COUNT).contains(&id) {
         return false;
     }
 

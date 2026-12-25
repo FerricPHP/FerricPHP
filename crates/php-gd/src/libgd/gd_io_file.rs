@@ -153,7 +153,7 @@ impl<F: Read + Write + Seek> GdIoCtx for FileCtx<F> {
         i32::try_from(buf.len()).unwrap_or(i32::MAX)
     }
 
-    /// fileSeek: fseek(f, pos, SEEK_SET) == 0
+    /// `fileSeek`: `fseek(f, pos, SEEK_SET) == 0`
     fn seek(&mut self, pos: i32) -> i32 {
         let flushed = self.flush_out();
         self.rbuf.clear();

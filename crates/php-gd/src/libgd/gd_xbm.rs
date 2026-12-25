@@ -154,7 +154,7 @@ fn sscanf(input: &[u8], format: &[u8]) -> (i32, Vec<Scanned>) {
     (i32::try_from(out.len()).unwrap_or(i32::MAX), out)
 }
 
-/// fgets(buf, MAX_XBM_LINE_SIZE, fd): a line of at most 254 bytes,
+/// `fgets(buf, MAX_XBM_LINE_SIZE, fd)`: a line of at most 254 bytes,
 /// including its newline; None at EOF with nothing read.
 fn fgets<F: Read + Write + Seek>(fd: &mut FileCtx<F>) -> Option<Vec<u8>> {
     let mut line = Vec::new();
@@ -272,15 +272,14 @@ pub(crate) fn gd_image_create_from_xbm<F: Read + Write + Seek>(fd: F) -> Option<
             *slot = ch as u8;
         }
         // h[2] and h[4] are NUL: the string is 2 or 4 characters.
-        let b = match sscanf(&h[..digits], b"%x") {
-            (1, vals) => match vals.first() {
+        let b = if let (1, vals) = sscanf(&h[..digits], b"%x") {
+            match vals.first() {
                 Some(Scanned::Hex(v)) => *v,
                 _ => 0,
-            },
-            _ => {
-                gd_error("Invalid XBM");
-                return None;
             }
+        } else {
+            gd_error("Invalid XBM");
+            return None;
         };
         let mut bit: u32 = 1;
         while bit <= max_bit {

@@ -94,7 +94,7 @@ mod tests {
         let m = take();
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].level, Level::Warning);
-        assert!(take().is_empty());
+        assert_eq!(take(), Vec::<Message>::new());
     }
 
     #[test]

@@ -131,7 +131,6 @@ fn emit(vm: &mut Vm, level: i64, text: &str) {
 }
 
 /// Reports the diagnostics of one operation.
-#[allow(clippy::too_many_lines)] // one dispatch over the error modes
 pub fn report(vm: &mut Vm, diags: Vec<Diagnostic>) {
     let ctx = OP_CONTEXT
         .with(|c| c.borrow_mut().take())
@@ -189,6 +188,70 @@ fn in_implicit_operation(vm: &Vm) -> bool {
     })
 }
 
+/// The context's `error_mode` option, `StreamErrorMode::Error` when unset.
+fn error_mode(vm: &mut Vm, ctx: Option<&ContextRef>) -> Mode {
+    match option(ctx, b"error_mode") {
+        None => Mode::Error,
+        Some(v) => match enum_option(vm, &v, "StreamErrorMode").as_deref() {
+            Ok("Exception") => Mode::Exception,
+            Ok("Silent") => Mode::Silent,
+            Ok(_) => Mode::Error,
+            Err(()) => {
+                let t = vm.throw(
+                    "TypeError",
+                    "stream context option 'error_mode' must be of type StreamErrorMode",
+                );
+                bridge::set_pending(t);
+                Mode::Error
+            }
+        },
+    }
+}
+
+/// The context's `error_store` option, the mode's default when unset.
+fn error_store(vm: &mut Vm, ctx: Option<&ContextRef>, mode: Mode) -> Store {
+    match option(ctx, b"error_store") {
+        None => auto_store(mode),
+        Some(v) => match enum_option(vm, &v, "StreamErrorStore").as_deref() {
+            Ok("None") => Store::None,
+            Ok("NonTerminating") => Store::NonTerminating,
+            Ok("Terminating") => Store::Terminating,
+            Ok("All") => Store::All,
+            Ok(_) => auto_store(mode),
+            Err(()) => {
+                let t = vm.throw(
+                    "TypeError",
+                    "stream context option 'error_store' must be of type StreamErrorStore",
+                );
+                bridge::set_pending(t);
+                auto_store(mode)
+            }
+        },
+    }
+}
+
+/// Calls the context's `error_handler` with the operation's errors.
+fn call_handler(vm: &mut Vm, handler: &Value, entries: &[Entry]) {
+    match errors_array(vm, entries) {
+        Ok(arr) => {
+            if vm.is_callable(handler) {
+                if let Err(t) = vm.call_value(handler, vec![arr]) {
+                    bridge::set_pending(t);
+                }
+            } else if !bridge::has_pending() {
+                // `zend_is_callable()`'s error text says why.
+                let why = vm.callable_error_message(handler);
+                let t = vm.throw(
+                    "TypeError",
+                    &format!("stream error handler must be a valid callback, {why}"),
+                );
+                bridge::set_pending(t);
+            }
+        }
+        Err(t) => bridge::set_pending(t),
+    }
+}
+
 fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
     let mut entries = Vec::new();
     for d in diags {
@@ -216,40 +279,8 @@ fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
     if entries.is_empty() {
         return;
     }
-    let mode = match option(ctx, b"error_mode") {
-        None => Mode::Error,
-        Some(v) => match enum_option(vm, &v, "StreamErrorMode").as_deref() {
-            Ok("Exception") => Mode::Exception,
-            Ok("Silent") => Mode::Silent,
-            Ok(_) => Mode::Error,
-            Err(()) => {
-                let t = vm.throw(
-                    "TypeError",
-                    "stream context option 'error_mode' must be of type StreamErrorMode",
-                );
-                bridge::set_pending(t);
-                Mode::Error
-            }
-        },
-    };
-    let store = match option(ctx, b"error_store") {
-        None => auto_store(mode),
-        Some(v) => match enum_option(vm, &v, "StreamErrorStore").as_deref() {
-            Ok("None") => Store::None,
-            Ok("NonTerminating") => Store::NonTerminating,
-            Ok("Terminating") => Store::Terminating,
-            Ok("All") => Store::All,
-            Ok(_) => auto_store(mode),
-            Err(()) => {
-                let t = vm.throw(
-                    "TypeError",
-                    "stream context option 'error_store' must be of type StreamErrorStore",
-                );
-                bridge::set_pending(t);
-                auto_store(mode)
-            }
-        },
-    };
+    let mode = error_mode(vm, ctx);
+    let store = error_store(vm, ctx, mode);
     let terminating = entries.iter().any(|e| e.terminating);
     match mode {
         Mode::Error => {
@@ -267,24 +298,7 @@ fn report_in(vm: &mut Vm, ctx: Option<&ContextRef>, diags: Vec<Diagnostic>) {
     // zend_call_function() does nothing while an exception is pending.
     let handler = option(ctx, b"error_handler").filter(|_| !bridge::has_pending());
     if let Some(handler) = handler {
-        match errors_array(vm, &entries) {
-            Ok(arr) => {
-                if vm.is_callable(&handler) {
-                    if let Err(t) = vm.call_value(&handler, vec![arr]) {
-                        bridge::set_pending(t);
-                    }
-                } else if !bridge::has_pending() {
-                    // `zend_is_callable()`'s error text says why.
-                    let why = vm.callable_error_message(&handler);
-                    let t = vm.throw(
-                        "TypeError",
-                        &format!("stream error handler must be a valid callback, {why}"),
-                    );
-                    bridge::set_pending(t);
-                }
-            }
-            Err(t) => bridge::set_pending(t),
-        }
+        call_handler(vm, &handler, &entries);
     }
     let kept: Vec<Entry> = entries
         .into_iter()

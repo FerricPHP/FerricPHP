@@ -188,7 +188,7 @@ impl Image {
 
     /// `gdImageSetBrush` (`brush`) or `gdImageSetTile`.
     fn link(&self, slot: &RefCell<Option<Link>>, source: &Rc<Image>, brush: bool) {
-        let itself = std::ptr::eq(self, &**source);
+        let itself = std::ptr::eq(self, &raw const **source);
         let copy = if itself {
             detached(&mut self.im.borrow_mut())
         } else {
@@ -678,14 +678,14 @@ impl Image {
         let mut im = dst.get_mut();
         match (gray, same) {
             (false, false) => {
-                gd::gd_image_copy_merge(&mut im, &src.get(), d.0, d.1, s.0, s.1, w, h, pct)
+                gd::gd_image_copy_merge(&mut im, &src.get(), d.0, d.1, s.0, s.1, w, h, pct);
             }
             (false, true) => gd::gd_image_copy_merge_self(&mut im, d.0, d.1, s.0, s.1, w, h, pct),
             (true, false) => {
                 gd::gd_image_copy_merge_gray(&mut im, &src.get(), d.0, d.1, s.0, s.1, w, h, pct);
             }
             (true, true) => {
-                gd::gd_image_copy_merge_gray_self(&mut im, d.0, d.1, s.0, s.1, w, h, pct)
+                gd::gd_image_copy_merge_gray_self(&mut im, d.0, d.1, s.0, s.1, w, h, pct);
             }
         }
     }
@@ -708,7 +708,7 @@ impl Image {
                 gd::gd_image_copy_resized(&mut im, &src.get(), d.0, d.1, s.0, s.1, dw, dh, sw, sh);
             }
             (false, true) => {
-                gd::gd_image_copy_resized_self(&mut im, d.0, d.1, s.0, s.1, dw, dh, sw, sh)
+                gd::gd_image_copy_resized_self(&mut im, d.0, d.1, s.0, s.1, dw, dh, sw, sh);
             }
             (true, false) => {
                 gd::gd_image_copy_resampled(

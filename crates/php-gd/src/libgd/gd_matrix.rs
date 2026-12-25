@@ -165,7 +165,7 @@ mod tests {
         let src = GdPointF { x: 1.0, y: 2.0 };
         let mut dst = GdPointF { x: 0.0, y: 0.0 };
         assert!(gd_affine_apply_to_point_f(&mut dst, &src, &m));
-        assert_eq!(dst.x, 1.0 * 2.0 + 2.0 * -1.0 + 10.0);
+        assert_eq!(dst.x, 1.0 * 2.0 - 2.0 + 10.0);
         assert_eq!(dst.y, 1.0 * 0.5 + 2.0 * 3.0 + 20.0);
     }
 

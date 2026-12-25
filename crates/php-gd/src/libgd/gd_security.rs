@@ -25,7 +25,7 @@ use super::gd::gd_error_ex;
 use super::gd_h::GD_WARNING;
 
 /// `overflow2`: true if `a * b` would overflow an `int`, or if either
-/// quantity is negative or zero; warns through gd_error_ex as C does.
+/// quantity is negative or zero; warns through `gd_error_ex` as C does.
 pub(crate) fn overflow2(a: i32, b: i32) -> bool {
     if a <= 0 || b <= 0 {
         gd_error_ex(

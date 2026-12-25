@@ -37,7 +37,7 @@ use super::gdhelpers::gd_alloc_fits;
 
 const GD_WEBP_ALLOC_STEP: usize = 4 * 1024;
 
-/// WebpReadCtxData: the whole input, read in 4 KiB steps; `None` when it is empty.
+/// `WebpReadCtxData`: the whole input, read in 4 KiB steps; `None` when it is empty.
 fn webp_read_ctx_data(infile: &mut dyn GdIoCtx) -> Option<Vec<u8>> {
     let mut filedata: Vec<u8> = Vec::new();
     let mut size = 0usize;
@@ -61,12 +61,12 @@ fn webp_read_ctx_data(infile: &mut dyn GdIoCtx) -> Option<Vec<u8>> {
     Some(filedata)
 }
 
-/// WebpWebpAlphaToGd: 8-bit WebP alpha (255 opaque) to gd's 7 bits (0 opaque).
+/// `WebpWebpAlphaToGd`: 8-bit WebP alpha (255 opaque) to gd's 7 bits (0 opaque).
 fn webp_webp_alpha_to_gd(alpha: u8) -> i32 {
     GD_ALPHA_MAX - i32::from(alpha >> 1)
 }
 
-/// WebpImageFromRGBA / WebpImageFromARGB: a truecolor image (alpha blending off, alpha saved)
+/// `WebpImageFromRGBA` / `WebpImageFromARGB`: a truecolor image (alpha blending off, alpha saved)
 /// from 4-byte pixels whose (red, green, blue, alpha) are at `order` within each pixel.
 fn webp_image_from_pixels(
     pixels: &[u8],
@@ -83,7 +83,7 @@ fn webp_image_from_pixels(
     let w = width as usize;
     let [r, g, b, a] = order;
     for (row, src) in im.tpixels.iter_mut().zip(pixels.chunks_exact(w * 4)) {
-        for (pixel, p) in row.iter_mut().zip(src.chunks_exact(4)) {
+        for (pixel, p) in row.iter_mut().zip(src.as_chunks::<4>().0) {
             *pixel = gd_true_color_alpha(
                 i32::from(p[r]),
                 i32::from(p[g]),
@@ -95,7 +95,7 @@ fn webp_image_from_pixels(
     Some(im)
 }
 
-/// WebpDecodeFirstImage: the first frame of a (possibly animated) WebP, through the animation
+/// `WebpDecodeFirstImage`: the first frame of a (possibly animated) WebP, through the animation
 /// decoder.
 fn webp_decode_first_image(filedata: &[u8]) -> Option<Box<GdImage>> {
     let (rgba, width, height) = webp_anim_decode_first_rgba(filedata)?;

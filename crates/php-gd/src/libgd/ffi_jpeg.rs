@@ -27,7 +27,7 @@
 //! where C's `setjmp` returns non-zero. Any other panic keeps unwinding.
 //!
 //! Unwinding through libjpeg's frames is sound for the same reason the `longjmp` is: libjpeg is
-//! built to be left from its error handler (jpeglib.h: error_exit "must not return"; libjpeg's
+//! built to be left from its error handler (jpeglib.h: `error_exit` "must not return"; libjpeg's
 //! example.c `longjmp`s out), so its C frames hold nothing that must run, and they carry unwind
 //! tables on this target. libjpeg-turbo's SIMD (assembly) routines never call back into the
 //! error handler, so no unwind passes through them. The struct is then in the state the
@@ -71,7 +71,7 @@ pub(crate) const JCS_RGB: i32 = 2;
 pub(crate) const JCS_CMYK: i32 = 4;
 pub(crate) const JCS_YCCK: i32 = 5;
 
-/// jerror.h message codes the managers raise (libjpeg-turbo 2.1.5, JPEG_LIB_VERSION 80).
+/// jerror.h message codes the managers raise (libjpeg-turbo 2.1.5, `JPEG_LIB_VERSION` 80).
 const JERR_FILE_WRITE: c_int = 38;
 const JERR_INPUT_EMPTY: c_int = 43;
 const JWRN_JPEG_EOF: c_int = 123;
@@ -174,7 +174,7 @@ struct JpegDestinationMgr {
     term_destination: Option<unsafe extern "C-unwind" fn(*mut JpegCompressStruct)>,
 }
 
-/// `struct jpeg_compress_struct` (JPEG_LIB_VERSION 80).
+/// `struct jpeg_compress_struct` (`JPEG_LIB_VERSION` 80).
 #[repr(C)]
 #[allow(non_snake_case)]
 pub(crate) struct JpegCompressStruct {
@@ -256,7 +256,7 @@ pub(crate) struct JpegCompressStruct {
     script_space_size: c_int,
 }
 
-/// `struct jpeg_decompress_struct` (JPEG_LIB_VERSION 80).
+/// `struct jpeg_decompress_struct` (`JPEG_LIB_VERSION` 80).
 #[repr(C)]
 #[allow(non_snake_case)]
 pub(crate) struct JpegDecompressStruct {
@@ -488,7 +488,7 @@ unsafe fn format_message(cinfo: *mut JpegCommonStruct) -> String {
         .unwrap_or_default()
 }
 
-/// jpeg_emit_message: libjpeg's warnings (level < 0) and trace messages, as gd errors.
+/// `jpeg_emit_message`: libjpeg's warnings (level < 0) and trace messages, as gd errors.
 unsafe extern "C-unwind" fn jpeg_emit_message(jpeg_info: *mut JpegCommonStruct, level: c_int) {
     // SAFETY: libjpeg calls this with its live struct, whose client_data is a ClientData or NULL.
     unsafe {
@@ -515,7 +515,7 @@ unsafe extern "C-unwind" fn jpeg_emit_message(jpeg_info: *mut JpegCommonStruct, 
     }
 }
 
-/// fatal_jpeg_error: called by libjpeg upon encountering a fatal error. Reports it, destroys
+/// `fatal_jpeg_error`: called by libjpeg upon encountering a fatal error. Reports it, destroys
 /// the struct and unwinds to the [`guard`] around the libjpeg call (C `longjmp`s).
 unsafe extern "C-unwind" fn fatal_jpeg_error(cinfo: *mut JpegCommonStruct) {
     // SAFETY: libjpeg calls this with its live struct.
@@ -586,7 +586,7 @@ struct MyDestinationMgr {
     buffer: [u8; OUTPUT_BUF_SIZE],
 }
 
-/// init_source: called by jpeg_read_header before any data is actually read.
+/// `init_source`: called by `jpeg_read_header` before any data is actually read.
 unsafe extern "C-unwind" fn init_source(cinfo: *mut JpegDecompressStruct) {
     // SAFETY: `src` is the MySourceMgr installed by JpegDecompress::set_source.
     unsafe {
@@ -597,7 +597,7 @@ unsafe extern "C-unwind" fn init_source(cinfo: *mut JpegDecompressStruct) {
     }
 }
 
-/// fill_input_buffer: reads up to INPUT_BUF_SIZE bytes; at end of input inserts a fake EOI
+/// `fill_input_buffer`: reads up to `INPUT_BUF_SIZE` bytes; at end of input inserts a fake EOI
 /// marker (after a warning), or fails on an empty file.
 unsafe extern "C-unwind" fn fill_input_buffer(cinfo: *mut JpegDecompressStruct) -> Boolean {
     // SAFETY: `src` is the MySourceMgr installed by JpegDecompress::set_source, whose infile is
@@ -644,7 +644,7 @@ unsafe extern "C-unwind" fn fill_input_buffer(cinfo: *mut JpegDecompressStruct) 
     TRUE
 }
 
-/// skip_input_data: just a dumb implementation, as C's.
+/// `skip_input_data`: just a dumb implementation, as C's.
 unsafe extern "C-unwind" fn skip_input_data(cinfo: *mut JpegDecompressStruct, num_bytes: c_long) {
     // SAFETY: `src` is the MySourceMgr installed by JpegDecompress::set_source.
     unsafe {
@@ -664,10 +664,10 @@ unsafe extern "C-unwind" fn skip_input_data(cinfo: *mut JpegDecompressStruct, nu
     }
 }
 
-/// term_source: no work necessary here.
+/// `term_source`: no work necessary here.
 unsafe extern "C-unwind" fn term_source(_cinfo: *mut JpegDecompressStruct) {}
 
-/// init_destination: the output buffer is the manager's own.
+/// `init_destination`: the output buffer is the manager's own.
 unsafe extern "C-unwind" fn init_destination(cinfo: *mut JpegCompressStruct) {
     // SAFETY: `dest` is the MyDestinationMgr installed by JpegCompress::set_destination.
     unsafe {
@@ -677,7 +677,7 @@ unsafe extern "C-unwind" fn init_destination(cinfo: *mut JpegCompressStruct) {
     }
 }
 
-/// empty_output_buffer: writes the whole buffer, then resets it.
+/// `empty_output_buffer`: writes the whole buffer, then resets it.
 unsafe extern "C-unwind" fn empty_output_buffer(cinfo: *mut JpegCompressStruct) -> Boolean {
     // SAFETY: `dest` is the MyDestinationMgr installed by JpegCompress::set_destination, whose
     // outfile is a live IoSlot.
@@ -693,7 +693,7 @@ unsafe extern "C-unwind" fn empty_output_buffer(cinfo: *mut JpegCompressStruct) 
     TRUE
 }
 
-/// term_destination: writes any data remaining in the buffer.
+/// `term_destination`: writes any data remaining in the buffer.
 unsafe extern "C-unwind" fn term_destination(cinfo: *mut JpegCompressStruct) {
     // SAFETY: as in empty_output_buffer.
     unsafe {
@@ -763,7 +763,7 @@ impl<'a> JpegDecompress<'a> {
         Ok(this)
     }
 
-    /// jpeg_gdIOCtx_src: installs the gdIOCtx source manager.
+    /// `jpeg_gdIOCtx_src`: installs the gdIOCtx source manager.
     pub(crate) fn set_source(&mut self, infile: &'a mut dyn GdIoCtx) {
         let s = self.state;
         let slot: *mut IoSlot<'a> = Box::into_raw(Box::new(IoSlot { ctx: infile }));
@@ -1051,7 +1051,7 @@ impl<'a> JpegCompress<'a> {
         guard(|| unsafe { jpeg_simple_progression(cinfo) })
     }
 
-    /// jpeg_gdIOCtx_dest: installs the gdIOCtx destination manager.
+    /// `jpeg_gdIOCtx_dest`: installs the gdIOCtx destination manager.
     pub(crate) fn set_destination(&mut self, outfile: &'a mut dyn GdIoCtx) {
         let s = self.state;
         let slot: *mut IoSlot<'a> = Box::into_raw(Box::new(IoSlot { ctx: outfile }));

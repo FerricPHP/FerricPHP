@@ -1,6 +1,6 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! The file and stream functions of `ext/standard` for the FerricPHP VM:
+//! The file and stream functions of `ext/standard` for the `FerricPHP` VM:
 //! binds the `php-streams` library through the `php_vm::ext` extension API.
 //!
 //! * [`files`] — `file.c` (`fopen`, `fread`, `file_get_contents`, `unlink`, ...);
@@ -47,8 +47,8 @@ use php_vm::Vm;
 pub struct Streams;
 
 /// Whether this process's SAPI is the CLI (`!strcmp(sapi_module.name,
-/// "cli")` in main/streams/php_fopen_wrapper.c and
-/// `cli_register_file_handles()` in sapi/cli/php_cli.c).
+/// "cli")` in `main/streams/php_fopen_wrapper.c` and
+/// `cli_register_file_handles()` in `sapi/cli/php_cli.c`).
 static SAPI_IS_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Says that this process's SAPI is not the CLI: called once by CGI, FPM,

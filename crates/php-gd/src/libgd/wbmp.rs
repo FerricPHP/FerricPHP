@@ -67,7 +67,7 @@ pub(crate) fn putmbi(i: i32, putout: &mut dyn FnMut(i32)) {
     putout(i & 0x7f);
 }
 
-/// skipheader: skips the ExtHeader; -1 at EOF, else 0.
+/// skipheader: skips the `ExtHeader`; -1 at EOF, else 0.
 pub(crate) fn skipheader(getin: &mut dyn FnMut() -> i32) -> i32 {
     loop {
         let i = getin();

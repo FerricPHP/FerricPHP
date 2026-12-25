@@ -575,16 +575,22 @@ impl Default for GdUhdrError {
 // the closure captures.
 // ---------------------------------------------------------------------------
 
+/// `gdSource`'s `source` callback (with its `context`).
+pub(crate) type GdSourceFn = Box<dyn FnMut(&mut [u8]) -> i32>;
+
+/// `gdSink`'s `sink` callback (with its `context`).
+pub(crate) type GdSinkFn = Box<dyn FnMut(&[u8]) -> i32>;
+
 /// `gdSource`: `source(buffer)` fills up to `buffer.len()` bytes and returns
 /// the count read, 0 at end of input, or negative on error.
 pub(crate) struct GdSource {
-    pub(crate) source: Box<dyn FnMut(&mut [u8]) -> i32>,
+    pub(crate) source: GdSourceFn,
 }
 
 /// `gdSink`: `sink(buffer)` consumes the bytes and returns the count
 /// written, or a negative value on error.
 pub(crate) struct GdSink {
-    pub(crate) sink: Box<dyn FnMut(&[u8]) -> i32>,
+    pub(crate) sink: GdSinkFn,
 }
 
 // ---------------------------------------------------------------------------

@@ -4,12 +4,28 @@
 //! compatible)"), ported to Rust file by file: each module is the C file of
 //! the same name, `gd_h` and `gd_io_h` are the headers, and the `ffi_*`
 //! modules hold the declarations of the image-format libraries libgd calls
-//! (libpng, libjpeg, libwebp, libXpm, FreeType), the only `unsafe` code.
+//! (libpng, libjpeg, libwebp, libXpm, `FreeType`), the only `unsafe` code.
 //! [`crate::image`] wraps it in ext/gd's terms.
 
 // The port keeps every function of the C files, whether or not ext/gd
 // calls it, so that it can be read against the C file by file.
 #![allow(dead_code)]
+// The port keeps C's int arithmetic line by line: coordinates, colours and
+// sizes move between `int`, `unsigned`, `long` and `double` exactly where
+// libgd converts them, truncating, wrapping and rounding as the C does, so
+// that every pixel and every byte of every format comes out the same.
+// Names, function bodies and `switch` case groups follow the C as well, so
+// that the port can be read against it line by line.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    clippy::match_same_arms
+)]
 
 pub(crate) mod gd;
 pub(crate) mod gd_avif;

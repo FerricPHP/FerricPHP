@@ -175,7 +175,7 @@ fn fclose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             res::release_enclosed(id);
             crate::process::reap(cell.id());
         }
-        None => drop(r.close()),
+        None => r.close(),
     }
     Ok(Value::Bool(result == 0))
 }

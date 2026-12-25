@@ -514,11 +514,11 @@ pub(crate) fn gd_image_neu_quant(
     }
 
     // Do each image row: assign the new colours.
-    for row in 0..sy as usize {
+    for (row, dst_row) in dst.pixels.iter_mut().enumerate().take(sy as usize) {
         let offset = row * sx as usize * 4;
-        for i in 0..sx as usize {
+        for (i, pixel) in dst_row[..sx as usize].iter_mut().enumerate() {
             let at = |ch: usize| i32::from(rgba[i * 4 + offset + ch]);
-            dst.pixels[row][i] = nnq.inxsearch(at(ALPHA), at(BLUE), at(GREEN), at(RED)) as u8;
+            *pixel = nnq.inxsearch(at(ALPHA), at(BLUE), at(GREEN), at(RED)) as u8;
         }
     }
 

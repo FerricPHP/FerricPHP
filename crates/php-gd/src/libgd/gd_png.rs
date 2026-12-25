@@ -169,12 +169,12 @@ pub(crate) fn gd_image_create_from_png_ctx(infile: &mut dyn GdIoCtx) -> Option<B
             for y in 0..h {
                 let row = &image_data[y * rowbytes..];
                 let mut boffset = 0;
-                for x in 0..w {
+                for pixel in &mut im.tpixels[y][..w] {
                     let r = row[boffset];
                     let g = row[boffset + 1];
                     let b = row[boffset + 2];
                     boffset += 3;
-                    im.tpixels[y][x] = gd_true_color(r as i32, g as i32, b as i32);
+                    *pixel = gd_true_color(r as i32, g as i32, b as i32);
                 }
             }
         }
@@ -182,7 +182,7 @@ pub(crate) fn gd_image_create_from_png_ctx(infile: &mut dyn GdIoCtx) -> Option<B
             for y in 0..h {
                 let row = &image_data[y * rowbytes..];
                 let mut boffset = 0;
-                for x in 0..w {
+                for pixel in &mut im.tpixels[y][..w] {
                     let r = row[boffset];
                     let g = row[boffset + 1];
                     let b = row[boffset + 2];
@@ -190,7 +190,7 @@ pub(crate) fn gd_image_create_from_png_ctx(infile: &mut dyn GdIoCtx) -> Option<B
                     // 0 opaque.
                     let a = (GD_ALPHA_MAX - (row[boffset + 3] >> 1) as i32) as u8;
                     boffset += 4;
-                    im.tpixels[y][x] = gd_true_color_alpha(r as i32, g as i32, b as i32, a as i32);
+                    *pixel = gd_true_color_alpha(r as i32, g as i32, b as i32, a as i32);
                 }
             }
         }
@@ -538,12 +538,11 @@ fn gd_image_png_ctx_with_options_internal(
         }
     };
 
-    match write_png(im, &mut png, outfile, options) {
-        Ok(ret) => ret,
-        Err(PngError) => {
-            gd_error("gd-png error: setjmp returns error condition\n");
-            1
-        }
+    if let Ok(ret) = write_png(im, &mut png, outfile, options) {
+        ret
+    } else {
+        gd_error("gd-png error: setjmp returns error condition\n");
+        1
     }
     // `png` is dropped here: png_destroy_write_struct(&png_ptr, &info_ptr).
 }
@@ -679,13 +678,13 @@ fn write_png<'a>(
             let mut k = colors - 1;
             for i in 0..total {
                 if im.open[i] == 0 {
-                    if im.alpha[i] != GD_ALPHA_OPAQUE {
+                    if im.alpha[i] == GD_ALPHA_OPAQUE {
+                        mapping[i] = k;
+                        k -= 1;
+                    } else {
                         trans_values[j as usize] = png_alpha_from_gd(im.alpha[i]);
                         mapping[i] = j;
                         j += 1;
-                    } else {
-                        mapping[i] = k;
-                        k -= 1;
                     }
                 }
             }
@@ -732,13 +731,13 @@ fn write_png<'a>(
             return Ok(1);
         }
         let mut row_pointers: Vec<Vec<u8>> = Vec::with_capacity(height as usize);
-        for j in 0..height as usize {
+        for tpixels in &im.tpixels[..height as usize] {
             if overflow2(width, channels) {
                 gd_error("gd-png error: unable to allocate rows\n");
                 return Ok(1);
             }
             let mut output_row = Vec::with_capacity((width * channels) as usize);
-            for &this_pixel in &im.tpixels[j][..width as usize] {
+            for &this_pixel in &tpixels[..width as usize] {
                 output_row.push(gd_true_color_get_red(this_pixel) as u8);
                 output_row.push(gd_true_color_get_green(this_pixel) as u8);
                 output_row.push(gd_true_color_get_blue(this_pixel) as u8);
@@ -894,7 +893,11 @@ mod tests {
     }
 
     fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        use std::fmt::Write as _;
+        bytes.iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
     }
 
     /// `/usr/bin/php8.5` (system libgd 2.3.3 over the same libpng 1.6.43 and zlib, whose PNG
