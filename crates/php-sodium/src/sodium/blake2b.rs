@@ -15,6 +15,17 @@
 //! `f[2]` at 80, `buf[256]` at 96, `buflen` at 352 and `last_node` at
 //! 360, all little-endian, in a 384-byte `crypto_generichash_state`.
 //! Bytes outside those fields are left as they are.
+//!
+//! The compression function is chosen at run time, as libsodium's
+//! `blake2b_pick_best_implementation()` chooses it: the AVX2 kernel, else
+//! the SSSE3 one (libsodium's SSE4.1 kernel, between the two, is left
+//! out), else the portable `blake2b_compress_ref()`.  All give the same
+//! bytes.
+
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod ssse3;
 
 pub const BLOCKBYTES: usize = 128;
 pub const OUTBYTES: usize = 64;
@@ -67,8 +78,24 @@ fn load64(b: &[u8]) -> u64 {
     u64::from_le_bytes(w)
 }
 
+/// `blake2b_compress()`: the fastest kernel this CPU runs.
+#[inline]
+fn compress(h: &mut [u64; 8], t: &[u64; 2], f: &[u64; 2], block: &[u8; BLOCKBYTES]) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2::compress(h, t, f, block) || ssse3::compress(h, t, f, block) {
+        return;
+    }
+    compress_ref(h, t, f, block);
+}
+
+/// The first of the two blocks of the state's buffer.
+fn first_block(buf: &[u8; 2 * BLOCKBYTES]) -> &[u8; BLOCKBYTES] {
+    let (blocks, _) = buf.as_chunks::<BLOCKBYTES>();
+    &blocks[0]
+}
+
 /// `blake2b_compress_ref()`.
-fn compress(h: &mut [u64; 8], t: &[u64; 2], f: &[u64; 2], block: &[u8]) {
+fn compress_ref(h: &mut [u64; 8], t: &[u64; 2], f: &[u64; 2], block: &[u8; BLOCKBYTES]) {
     let mut m = [0u64; 16];
     for (i, w) in m.iter_mut().enumerate() {
         *w = load64(&block[i * 8..]);
@@ -172,7 +199,7 @@ impl State {
                 self.buf[left..].copy_from_slice(&input[..fill]);
                 self.buflen += fill;
                 self.increment_counter(BLOCKBYTES as u64);
-                compress(&mut self.h, &self.t, &self.f, &self.buf[..BLOCKBYTES]);
+                compress(&mut self.h, &self.t, &self.f, first_block(&self.buf));
                 self.buf.copy_within(BLOCKBYTES.., 0);
                 self.buflen -= BLOCKBYTES;
                 input = &input[fill..];
@@ -191,7 +218,7 @@ impl State {
         }
         if self.buflen > BLOCKBYTES {
             self.increment_counter(BLOCKBYTES as u64);
-            compress(&mut self.h, &self.t, &self.f, &self.buf[..BLOCKBYTES]);
+            compress(&mut self.h, &self.t, &self.f, first_block(&self.buf));
             self.buflen -= BLOCKBYTES;
             self.buf
                 .copy_within(BLOCKBYTES..BLOCKBYTES + self.buflen, 0);
@@ -202,7 +229,7 @@ impl State {
         }
         self.f[0] = u64::MAX;
         self.buf[self.buflen..].fill(0);
-        compress(&mut self.h, &self.t, &self.f, &self.buf[..BLOCKBYTES]);
+        compress(&mut self.h, &self.t, &self.f, first_block(&self.buf));
         let mut buffer = [0u8; OUTBYTES];
         for (i, w) in self.h.iter().enumerate() {
             buffer[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
@@ -317,6 +344,67 @@ pub fn kdf_derive_from_key(subkey: &mut [u8], subkey_id: u64, ctx: &[u8; 8], key
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sodium::utils::bin2hex;
+
+    /// `h`, `t`, `f` and the block.
+    pub(super) type CompressInput = ([u64; 8], [u64; 2], [u64; 2], [u8; BLOCKBYTES]);
+
+    /// `n` pseudo-random inputs of the compression function, from
+    /// `SplitMix64` seeded with `seed`: the counter and flag words take
+    /// the values `blake2b_update()`/`_final()` give them as often as
+    /// random ones.
+    pub(super) fn random_compress_inputs(seed: u64, n: usize) -> Vec<CompressInput> {
+        let mut x = seed;
+        let mut next = move || {
+            x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = x;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        (0..n)
+            .map(|i| {
+                let h = core::array::from_fn(|_| next());
+                let t = if i % 2 == 0 {
+                    [next(), next()]
+                } else {
+                    [next() % 4096, 0]
+                };
+                let f = match i % 4 {
+                    0 => [0, 0],
+                    1 => [u64::MAX, 0],
+                    2 => [u64::MAX, u64::MAX],
+                    _ => [next(), next()],
+                };
+                let mut block = [0u8; BLOCKBYTES];
+                for w in block.chunks_mut(8) {
+                    w.copy_from_slice(&next().to_le_bytes());
+                }
+                (h, t, f, block)
+            })
+            .collect()
+    }
+
+    /// The keyed `BLAKE2b` answers of libsodium's
+    /// `test/default/generichash.c` (the BLAKE2 package's `blake2b-kat.txt`):
+    /// input 0..i, key 0..63, 64-byte output.  A few of them, run through
+    /// the dispatched kernel.
+    #[test]
+    fn blake2b_keyed_kat() {
+        let key: Vec<u8> = (0..64u8).collect();
+        for (i, want) in [
+            (0usize, &b"10ebb67700b1868efb4417987acf4690ae9d972fb7a590c2f02871799aaa4786b5e996e8f0f4eb981fc214b005f42d2ff4233499391653df7aefcbc13fc51568"[..]),
+            (1, b"961f6dd1e4dd30f63901690c512e78e4b45e4742ed197c3c5e45c549fd25f2e4187b0bc9fe30492b16b0d0bc4ef9b0f34c7003fac09a5ef1532e69430234cebd"),
+            (8, b"380beaf6ea7cc9365e270ef0e6f3a64fb902acae51dd5512f84259ad2c91f4bc4108db73192a5bbfb0cbcf71e46c3e21aee1c5e860dc96e8eb0b7b8426e6abe9"),
+            (9, b"60fe3c4535e1b59d9a61ea8500bfac41a69dffb1ceadd9aca323e9a625b64da5763bad7226da02b9c8c4f1a5de140ac5a6c1124e4f718ce0b28ea47393aa6637"),
+            (63, b"bd965bf31e87d70327536f2a341cebc4768eca275fa05ef98f7f1b71a0351298de006fba73fe6733ed01d75801b4a928e54231b38e38c562b2e33ea1284992fa"),
+        ] {
+            let input: Vec<u8> = (0..i as u8).collect();
+            let mut out = [0u8; 64];
+            assert_eq!(generichash(&mut out, &input, &key), 0);
+            assert_eq!(bin2hex(&out), want, "input length {i}");
+        }
+    }
 
     #[test]
     fn rfc7693_abc() {
@@ -327,6 +415,27 @@ mod tests {
             b"ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1\
               7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
         );
+    }
+
+    /// Multi-block inputs around the block and buffer boundaries, keyed
+    /// with 16 bytes; expected values from PHP 8.5's
+    /// `sodium_crypto_generichash($m, "0123456789abcdef", 64)`.
+    #[test]
+    fn multi_block_matches_c() {
+        for (n, want) in [
+            (127usize, &b"820de02858aff9c450927bf4dee0d02cabdcd4ebe7de20de521cc524154e33d33aa02a15e3fd151f240f66da3cb21b4d76e7187d9f9a66e25d111a2a0a4e1c0a"[..]),
+            (128, b"f9ed818650db96180cb0c13c717efb3ac2a7ba18a14b2f867731060af160e2e5edb47080fc7990063a9a2d48f5368d302ec8e3ba271d5c671c7a8ab6e348720e"),
+            (129, b"a78a0caeb346da88687e11d80837da6f04dcd0d91e44cca7ae9965114117d147e9a1e9572481eb085a44b5cec64459ebc4a38d6de9bb8b115ed551d85c612ab2"),
+            (256, b"0e32046cbf5641d3da5eaf391b8d472fcae932b3f9f209f4ce987b224815df3edbe7d2d38d4b0b7c33365d434606621b0b14729ee77232ea1d7be5c07bbc2edf"),
+            (257, b"3369fa46cedb339e84932675af6916f38a148b730bd9421a421cb5b5010e9dc2b06fc826b17e4b74f2c4a56b28dbe6cc2fc1e6de9c4cf65bc46f41893007ca72"),
+            (1000, b"3f51f88282cdbb9e0b2491935e6906b7fc7cd4d366e785acc1bbc8d3b337323f02b9aa72f33ac8454cc4396b9d18779c4d331fc72ab54284125cfcb7e05aab7c"),
+            (4096, b"8c655283ec6c349e37bc637debbc10787f598bbf81ea60eee37828024ec459728b586ea379e5ec67732139ace48238994a40ba469686c0a78b63c31b852276b1"),
+        ] {
+            let msg: Vec<u8> = (0..n).map(|i| (i * 7 + 3) as u8).collect();
+            let mut out = [0u8; 64];
+            assert_eq!(generichash(&mut out, &msg, b"0123456789abcdef"), 0);
+            assert_eq!(bin2hex(&out), want, "length {n}");
+        }
     }
 
     #[test]
@@ -343,5 +452,30 @@ mod tests {
         assert_eq!(generichash_final(&mut st, &mut two), 0);
         assert_eq!(one, two);
         assert_eq!(generichash_final(&mut st, &mut two), -1);
+    }
+
+    /// The fixed workload for instruction counts (`perf stat -e
+    /// instructions:u` on the release test binary, run with `--ignored
+    /// --exact sodium::blake2b::tests::workload_generichash_16mib`): one
+    /// 64-byte generichash of 16 MiB.  Expected value from PHP 8.5's
+    /// `sodium_crypto_generichash()`.
+    #[test]
+    #[ignore = "performance workload"]
+    fn workload_generichash_16mib() {
+        // Built from 256-byte copies, as C's str_repeat() builds it: a
+        // `[T]::repeat()` copies with `rep movsb`, which `instructions:u`
+        // counts byte by byte.
+        let chunk: Vec<u8> = (0..256u32).map(|i| (i * 31 + 7) as u8).collect();
+        let mut msg = vec![0u8; 16 << 20];
+        for c in msg.chunks_mut(256) {
+            c.copy_from_slice(&chunk);
+        }
+        let mut out = [0u8; 64];
+        assert_eq!(generichash(&mut out, &msg, &[]), 0);
+        assert_eq!(
+            crate::sodium::utils::bin2hex(&out),
+            b"fdaec4fdde599df22ffbe15c878fc7f7ec8ebbb395aebf468eab083fe416cf9e\
+              2449e77cd3b3636c32847d11f830b177c862e49e28ec48f118ebc83ced61ca34"
+        );
     }
 }
