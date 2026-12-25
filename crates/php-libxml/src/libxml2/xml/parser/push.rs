@@ -228,6 +228,16 @@ pub(crate) struct PushMachine {
     events_dispatched: u64,
     /// The half-scanned construct, if any (see [`ParkedConstruct`]).
     parked_construct: ParkedConstruct,
+    /// libxml2 2.9.14 `ctxt->charset == XML_CHAR_ENCODING_NONE`: the context
+    /// was created without an initial chunk (`xmlCreatePushParserCtxt(sax,
+    /// user, NULL, 0, NULL)`, as PHP's ext/xml does), so `XML_PARSER_START`
+    /// waits for four bytes before it detects the encoding, even on the
+    /// terminating call.
+    charset_none: bool,
+    /// libxml2 2.9.14 `xmlHaltParser` ran: `instate` is EOF, `disableSAX` is
+    /// set and the input window is the empty string (`cur == base`, so the
+    /// byte index is `consumed`).
+    halted: bool,
 }
 
 impl Default for PushMachine {
@@ -249,6 +259,8 @@ impl Default for PushMachine {
             stopped: false,
             events_dispatched: 0,
             parked_construct: ParkedConstruct::BetweenTokens,
+            charset_none: false,
+            halted: false,
         }
     }
 }
@@ -258,6 +270,26 @@ impl PushMachine {
     /// A fresh machine at `XML_PARSER_START` with line/column 1.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the context still has no detected charset (see the field).
+    pub(crate) const fn charset_none(&self) -> bool {
+        self.charset_none
+    }
+
+    /// Set or clear `charset == XML_CHAR_ENCODING_NONE` (see the field).
+    pub(crate) const fn set_charset_none(&mut self, on: bool) {
+        self.charset_none = on;
+    }
+
+    /// Whether `xmlHaltParser` ran (see the field).
+    pub(crate) const fn halted(&self) -> bool {
+        self.halted
+    }
+
+    /// Record `xmlHaltParser` (see the field).
+    pub(crate) const fn mark_halted(&mut self) {
+        self.halted = true;
     }
 
     /// Record `len` RAW bytes received from the caller (`xmlParseChunk`).

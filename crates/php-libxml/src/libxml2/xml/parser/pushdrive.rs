@@ -137,7 +137,7 @@
 use crate::libxml2::abi::types::{
     xmlErrorLevel, xmlParserInputState, XML_ERR_DOCUMENT_EMPTY, XML_ERR_DOCUMENT_END,
     XML_ERR_GT_REQUIRED, XML_ERR_INTERNAL_ERROR, XML_ERR_INVALID_CHAR, XML_ERR_MISPLACED_CDATA_END,
-    XML_ERR_OK, XML_ERR_TAG_NAME_MISMATCH, XML_ERR_TAG_NOT_FINISHED, XML_FROM_PARSER,
+    XML_ERR_TAG_NAME_MISMATCH, XML_FROM_PARSER,
 };
 use crate::libxml2::xml::parser::helpers;
 use crate::libxml2::xml::parser::push::{ParkedConstruct, PushMachine, PushProgress};
@@ -253,6 +253,13 @@ impl XmlParser {
         let outcome = self.drive_persistent(machine, terminate);
         // Refresh before returning control to the caller.
         unsafe { self.publish_input_window() };
+        if self.tokenizer().halted() {
+            machine.mark_halted();
+        }
+        if machine.halted() {
+            // SAFETY: the driver's context is live for the parse.
+            unsafe { self.publish_halted_window() };
+        }
         outcome
     }
 
@@ -357,6 +364,7 @@ impl XmlParser {
             | xmlParserInputState::XML_PARSER_EPILOG => self.step_misc(machine, terminate),
             xmlParserInputState::XML_PARSER_START_TAG => self.step_start_tag(machine, terminate),
             xmlParserInputState::XML_PARSER_CONTENT => self.step_content(machine, terminate),
+            xmlParserInputState::XML_PARSER_CDATA_SECTION => self.step_cdata_section(machine),
             xmlParserInputState::XML_PARSER_END_TAG => self.step_end_tag(machine, terminate),
             xmlParserInputState::XML_PARSER_DTD => self.step_doctype_subset(machine, terminate),
             xmlParserInputState::XML_PARSER_EOF => StepOutcome::Complete,
@@ -364,96 +372,96 @@ impl XmlParser {
         }
     }
 
-    /// `xmlParseChunk`'s termination block.
+    /// `xmlParseChunk`'s termination block, as libxml2 2.9.14 has it:
+    ///
+    /// ```c
+    /// if ((ctxt->instate != XML_PARSER_EOF) &&
+    ///     (ctxt->instate != XML_PARSER_EPILOG))
+    ///     xmlFatalErr(ctxt, XML_ERR_DOCUMENT_END, NULL);
+    /// if ((ctxt->instate == XML_PARSER_EPILOG) && (cur_avail > 0))
+    ///     xmlFatalErr(ctxt, XML_ERR_DOCUMENT_END, NULL);
+    /// if (ctxt->instate != XML_PARSER_EOF) endDocument();
+    /// ctxt->instate = XML_PARSER_EOF;
+    /// ```
+    ///
+    /// An unfinished document is therefore "Extra content at the end of the
+    /// document" whatever was missing (an empty input, an open element, no
+    /// root yet); 2.9.14's push parser has no "Premature end of data".
     fn terminate_document(&mut self, machine: &mut PushMachine) {
         let phase = machine.phase();
+        let cur_avail = self.push_remaining_len();
         if phase != xmlParserInputState::XML_PARSER_EOF
             && phase != xmlParserInputState::XML_PARSER_EPILOG
         {
-            if !machine.open_elements().is_empty() {
-                let (name, line) = machine
-                    .open_elements()
-                    .last()
-                    .map(|e| (e.name.clone(), e.line))
-                    .unwrap_or_else(|| (Vec::new(), 0));
-                self.raise_error_now(
-                    XML_FROM_PARSER,
-                    XML_ERR_TAG_NOT_FINISHED,
-                    xmlErrorLevel::XML_ERR_FATAL as c_int,
-                    format!(
-                        "Premature end of data in tag {} line {}\n",
-                        String::from_utf8_lossy(&name),
-                        line
-                    ),
-                    Some(name),
-                    None,
-                    None,
-                    line as c_int,
-                );
-                machine.mark_fatal();
-            } else if phase == xmlParserInputState::XML_PARSER_START {
-                // `xmlFatalErr(ctxt, XML_ERR_DOCUMENT_EMPTY, NULL)`
-                self.raise_error_now(
-                    XML_FROM_PARSER,
-                    XML_ERR_DOCUMENT_EMPTY,
-                    xmlErrorLevel::XML_ERR_FATAL as c_int,
-                    "Document is empty\n".to_string(),
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                machine.mark_fatal();
-            } else {
-                self.raise_error_now(
-                    XML_FROM_PARSER,
-                    XML_ERR_DOCUMENT_EMPTY,
-                    xmlErrorLevel::XML_ERR_FATAL as c_int,
-                    "Start tag expected, '<' not found\n".to_string(),
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                machine.mark_fatal();
-            }
-        } else {
-            self.check_eof(machine, XML_ERR_DOCUMENT_END);
+            self.raise_document_end(machine);
         }
-        if machine.phase() != xmlParserInputState::XML_PARSER_EOF {
-            self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
+        if phase == xmlParserInputState::XML_PARSER_EPILOG {
+            if cur_avail > 0 {
+                self.raise_document_end(machine);
+            } else {
+                self.check_eof(machine);
+            }
+        }
+        if phase != xmlParserInputState::XML_PARSER_EOF {
             self.finish_document(machine);
+        }
+        self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
+    }
+
+    /// `xmlFatalErr(ctxt, XML_ERR_DOCUMENT_END, NULL)`.
+    fn raise_document_end(&mut self, machine: &mut PushMachine) {
+        self.raise_error_now(
+            XML_FROM_PARSER,
+            XML_ERR_DOCUMENT_END,
+            xmlErrorLevel::XML_ERR_FATAL as c_int,
+            "Extra content at the end of the document\n".to_string(),
+            None,
+            None,
+            None,
+            0,
+        );
+        machine.mark_fatal();
+    }
+
+    /// libxml2 2.9.14 `xmlHaltParser`: `instate = XML_PARSER_EOF`,
+    /// `disableSAX = 1`, and the input replaced by the empty string, so
+    /// `cur == base` and the expat-compat byte index is `consumed`.
+    fn halt_parser(&mut self, machine: &mut PushMachine) {
+        self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
+        // SAFETY: the driver's context is live for the parse.
+        unsafe { (*self.ctxt_raw()).disableSAX = 1 };
+        machine.mark_halted();
+        machine.mark_fatal();
+        // SAFETY: as above.
+        unsafe { self.publish_halted_window() };
+    }
+
+    /// Point the base input's `base`/`cur`/`end` at the empty string, as
+    /// `xmlHaltParser` leaves them; `line`, `col` and `consumed` keep their
+    /// values.
+    ///
+    /// # Safety
+    ///
+    /// The driver's context must be live.
+    unsafe fn publish_halted_window(&mut self) {
+        static EMPTY: [u8; 1] = [0];
+        unsafe {
+            let ctxt = &mut *self.ctxt_raw();
+            if !ctxt.input.is_null() {
+                let p = EMPTY.as_ptr();
+                (*ctxt.input).base = p;
+                (*ctxt.input).cur = p;
+                (*ctxt.input).end = p;
+            }
         }
     }
 
-    /// Upstream `xmlParserCheckEOF` (parserInternals.c): raise `code` only when
-    /// the context is still error-free AND the input was not consumed
-    /// completely. The unconsumed bytes are the evidence — they are never
-    /// consumed to make the check succeed (divergence class 4's REFEED).
-    ///
-    /// Then the ENCODER FLUSH: when the input was consumed completely but the
-    /// decoder still holds an incomplete unit, the terminating call must
-    /// report XML_ERR_INVALID_ENCODING. This is the half the shadow court's
-    /// `shadow-utf16trunc.xml` cell pins down (`error dom=8 code=81`, then
+    /// The ENCODER FLUSH of a terminating call: when the input was consumed
+    /// completely but the decoder still holds an incomplete unit, the call
+    /// reports XML_ERR_INVALID_ENCODING (the shadow court's
+    /// `shadow-utf16trunc.xml` cell: `error dom=8 code=81`, then
     /// `endDocument`, then `rc=81`).
-    fn check_eof(&mut self, machine: &mut PushMachine, code: c_int) {
-        if unsafe { (*self.ctxt_raw()).errNo } != XML_ERR_OK {
-            return;
-        }
-        if self.push_remaining_len() > 0 {
-            self.raise_error_now(
-                XML_FROM_PARSER,
-                code,
-                xmlErrorLevel::XML_ERR_FATAL as c_int,
-                "Extra content at the end of the document\n".to_string(),
-                None,
-                None,
-                None,
-                0,
-            );
-            machine.mark_fatal();
-            return;
-        }
+    fn check_eof(&mut self, machine: &mut PushMachine) {
         if self.base_input().source_truncated() {
             // At EOF every materialized byte has been consumed, so the input's
             // position here IS the stream end the oracle reports.
@@ -476,6 +484,16 @@ impl XmlParser {
     /// buffer already parks its decoder until it has enough raw evidence
     /// (4 bytes; 200 for the EBCDIC signature), so "still parked" IS the gate.
     fn step_start(&mut self, machine: &mut PushMachine) -> StepOutcome {
+        // libxml2 2.9.14: `if (ctxt->charset == XML_CHAR_ENCODING_NONE) { if
+        // (avail < 4) goto done; ... xmlSwitchEncoding(ctxt, enc); }` — on the
+        // terminating call too, so a document shorter than four bytes never
+        // leaves START.
+        if machine.charset_none() {
+            if self.base_input().source_bytes_received() < 4 {
+                return StepOutcome::Parked;
+            }
+            machine.set_charset_none(false);
+        }
         if self.base_input().source_parked() {
             return StepOutcome::Parked;
         }
@@ -493,12 +511,34 @@ impl XmlParser {
     /// and `parse_xml_decl`), so version/encoding/standalone and every
     /// declaration diagnostic come from the same path.
     fn step_xml_decl(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
-        if !terminate && self.push_remaining_len() < 2 {
+        // libxml2 2.9.14: `if (avail < 2) goto done;`, terminating or not.
+        let avail = self.push_remaining_len();
+        if avail < 2 {
             return StepOutcome::Parked;
         }
+        if self.push_byte_at(0) == 0 {
+            // `if (cur == 0)`: XML_ERR_DOCUMENT_EMPTY, xmlHaltParser,
+            // endDocument.
+            self.raise_error_now(
+                XML_FROM_PARSER,
+                XML_ERR_DOCUMENT_EMPTY,
+                xmlErrorLevel::XML_ERR_FATAL as c_int,
+                "Document is empty\n".to_string(),
+                None,
+                None,
+                None,
+                0,
+            );
+            self.halt_parser(machine);
+            self.finish_document(machine);
+            return StepOutcome::Fatal;
+        }
         if self.push_byte_at(0) == b'<' && self.push_byte_at(1) == b'?' {
-            // `if ((!terminate) && (!xmlParseLookupString(ctxt, 2, "?>", 2)))
-            //     goto done;`
+            // `if (avail < 5) return(ret); if ((!terminate) &&
+            // (xmlParseLookupSequence(ctxt, '?', '>', 0) < 0)) return(ret);`
+            if avail < 5 {
+                return StepOutcome::Parked;
+            }
             if !terminate && !self.lookup_string(machine, 2, b"?>") {
                 return StepOutcome::Parked;
             }
@@ -699,25 +739,155 @@ impl XmlParser {
         }
     }
 
-    /// Scan and dispatch one CDATA section (the gate is the caller's
-    /// `xmlParseLookupString(ctxt, 9, "]]>", 3)`). Upstream sets
-    /// `XML_PARSER_CDATA_SECTION` only for the duration of `xmlParseCDSect`
-    /// and restores `XML_PARSER_CONTENT` before the next loop iteration, and
-    /// nothing observable reads `instate` from inside the section, so the
-    /// driver keeps CONTENT throughout.
-    fn scan_cdata(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
-        self.tokenizer().set_silent_truncated(!terminate);
-        let token = self.tokenizer().next_token_raw();
-        self.tokenizer().set_silent_truncated(false);
-        self.flush_push_errors();
-        match token {
-            XmlToken::Cdata { data, .. } => {
-                self.sax_cdata(&data);
-                machine.note_event();
-                StepOutcome::Advanced
+    /// libxml2 2.9.14 `case XML_PARSER_CDATA_SECTION`: the `<![CDATA[` is
+    /// already consumed. With the `]]>` in the buffer the content goes out
+    /// as one `cdataBlock`, with `cur` at its first byte; without it, once
+    /// `XML_PARSER_BIG_BUFFER_SIZE + 2` bytes wait, a 300-byte piece (cut at a
+    /// character boundary) goes out and the rest waits. Every call that
+    /// cannot finish the section parks, the terminating one too (the
+    /// terminate block then reports the unfinished document).
+    fn step_cdata_section(&mut self, machine: &mut PushMachine) -> StepOutcome {
+        let (data_len, pos) = self.push_bounds();
+        let avail = data_len.saturating_sub(pos);
+        let found = find_subslice(self.push_slice_from(pos), b"]]>");
+        let Some(base) = found else {
+            if avail >= BIG_BUFFER_SIZE as u64 + 2 {
+                let tmp = self.check_cdata_push(pos, BIG_BUFFER_SIZE as u64, false);
+                if tmp < 0 {
+                    return self.cdata_encoding_error(machine, pos + tmp.unsigned_abs());
+                }
+                let tmp = tmp.unsigned_abs();
+                self.deliver_cdata_piece(machine, pos, tmp);
+                if machine.phase() == xmlParserInputState::XML_PARSER_EOF {
+                    return StepOutcome::Fatal;
+                }
+                self.skipl(pos, tmp);
             }
-            _ => self.unsupported(machine, "CDATA section"),
+            return StepOutcome::Parked;
+        };
+        let base = base as u64;
+        let tmp = self.check_cdata_push(pos, base, true);
+        if tmp < 0 || tmp.unsigned_abs() != base {
+            return self.cdata_encoding_error(machine, pos + tmp.unsigned_abs());
         }
+        if base == 0 {
+            // "Special case to provide identical behaviour between pull and
+            // push parsers on empty CDATA sections": `cdataBlock("", 0)`
+            // when the `<![CDATA[` is still in the buffer.
+            let opened = pos >= 9
+                && self.base_input().raw_range(pos as usize - 9, pos as usize) == b"<![CDATA[";
+            if opened {
+                unsafe { self.publish_input_window() };
+                self.sax_cdata_push(&[], true);
+            }
+        } else {
+            self.deliver_cdata_piece(machine, pos, base);
+        }
+        if machine.phase() == xmlParserInputState::XML_PARSER_EOF {
+            return StepOutcome::Fatal;
+        }
+        self.skipl(pos, base + 3);
+        self.set_phase(machine, xmlParserInputState::XML_PARSER_CONTENT);
+        StepOutcome::Advanced
+    }
+
+    /// `cdataBlock(ctxt->input->cur, len)` (or `characters` without a
+    /// `cdataBlock`), with the cursor still at the piece's first byte.
+    fn deliver_cdata_piece(&mut self, machine: &mut PushMachine, pos: u64, len: u64) {
+        let bytes = self
+            .base_input()
+            .raw_range(pos as usize, (pos + len) as usize)
+            .to_vec();
+        unsafe { self.publish_input_window() };
+        if self.sax_cdata_push(&bytes, false) {
+            machine.note_event();
+        }
+    }
+
+    /// libxml2 2.9.14 `SKIPL(len)` from `pos`: one column per byte, a new
+    /// line per LF.
+    fn skipl(&mut self, pos: u64, len: u64) {
+        let (mut line, mut col, _) = self.base_input().pos();
+        let (data_len, _) = self.push_bounds();
+        for k in pos..pos + len {
+            if self.abs_byte(k, data_len) == b'\n' {
+                line += 1;
+                col = 1;
+            } else {
+                col += 1;
+            }
+        }
+        self.commit_input_pos(pos + len, line, col);
+    }
+
+    /// libxml2 2.9.14 `xmlCheckCdataPush(cur, len, complete)`: the number of
+    /// bytes of whole, allowed characters, or minus the offset of the first
+    /// bad one (a sequence cut by `len` is bad only when `complete`).
+    fn check_cdata_push(&self, pos: u64, len: u64, complete: bool) -> i64 {
+        let (data_len, _) = self.push_bounds();
+        let at = |k: u64| self.abs_byte(pos + k, data_len);
+        let neg = |ix: u64| -(ix as i64);
+        let mut ix = 0u64;
+        while ix < len {
+            let c = at(ix);
+            let (n, cp) = if c & 0x80 == 0 {
+                if c >= 0x20 || c == 0x0A || c == 0x0D || c == 0x09 {
+                    ix += 1;
+                    continue;
+                }
+                return neg(ix);
+            } else if c & 0xE0 == 0xC0 {
+                (2, u32::from(c & 0x1F))
+            } else if c & 0xF0 == 0xE0 {
+                (3, u32::from(c & 0x0F))
+            } else if c & 0xF8 == 0xF0 {
+                (4, u32::from(c & 0x07))
+            } else {
+                return neg(ix);
+            };
+            if ix + n > len {
+                return if complete { neg(ix) } else { ix as i64 };
+            }
+            let mut cp = cp;
+            for k in 1..n {
+                let b = at(ix + k);
+                if b & 0xC0 != 0x80 {
+                    return neg(ix);
+                }
+                cp = (cp << 6) | u32::from(b & 0x3F);
+            }
+            if !is_xml_char(cp) {
+                return neg(ix);
+            }
+            ix += n;
+        }
+        ix as i64
+    }
+
+    /// `ctxt->input->cur += tmp; goto encoding_error;` — "Input is not proper
+    /// UTF-8" with the four bytes at the bad character; the column is not
+    /// advanced.
+    fn cdata_encoding_error(&mut self, machine: &mut PushMachine, at: u64) -> StepOutcome {
+        let (data_len, _) = self.push_bounds();
+        let (line, col, _) = self.base_input().pos();
+        let b: [u8; 4] = core::array::from_fn(|k| self.abs_byte(at + k as u64, data_len));
+        let bytes = format!(
+            "Bytes: 0x{:02X} 0x{:02X} 0x{:02X} 0x{:02X}\n",
+            b[0], b[1], b[2], b[3]
+        );
+        self.commit_input_pos(at, line, col);
+        self.raise_error_now(
+            XML_FROM_PARSER,
+            XML_ERR_INVALID_CHAR,
+            xmlErrorLevel::XML_ERR_FATAL as c_int,
+            format!("Input is not proper UTF-8, indicate encoding !\n{bytes}"),
+            Some(bytes.into_bytes()),
+            None,
+            None,
+            0,
+        );
+        machine.mark_fatal();
+        StepOutcome::Fatal
     }
 
     /// `case XML_PARSER_MISC` / `XML_PARSER_PROLOG` / `XML_PARSER_EPILOG`.
@@ -727,91 +897,85 @@ impl XmlParser {
             machine.note_scan_work(skipped);
             return StepOutcome::Advanced;
         }
+        // libxml2 2.9.14: `SKIP_BLANKS; avail = ...; if (avail < 2) goto
+        // done;`, terminating or not.
         let avail = self.push_remaining_len();
-        if avail == 0 {
+        if avail < 2 {
             return StepOutcome::Parked;
         }
-        if self.push_byte_at(0) == b'<' {
-            if !terminate && avail < 2 {
+        let phase = machine.phase();
+        let cur = self.push_byte_at(0);
+        let next = self.push_byte_at(1);
+        if cur == b'<' && next == b'?' {
+            if !terminate && !self.lookup_string(machine, 2, b"?>") {
                 return StepOutcome::Parked;
             }
-            let next = self.push_byte_at(1);
-            if next == b'?' {
-                if !terminate && !self.lookup_string(machine, 2, b"?>") {
-                    return StepOutcome::Parked;
-                }
-                return self.scan_pi(machine, terminate);
-            }
-            if next == b'!' {
-                if !terminate && avail < 3 {
-                    return StepOutcome::Parked;
-                }
-                if self.push_byte_at(2) == b'-' {
-                    if !terminate && avail < 4 {
-                        return StepOutcome::Parked;
-                    }
-                    if self.push_byte_at(3) == b'-' {
-                        if !terminate && !self.lookup_string(machine, 4, b"-->") {
-                            return StepOutcome::Parked;
-                        }
-                        return self.scan_comment(machine, terminate);
-                    }
-                } else if machine.phase() == xmlParserInputState::XML_PARSER_MISC {
-                    if !terminate && avail < 9 {
-                        return StepOutcome::Parked;
-                    }
-                    if self.push_slice_at(2, 7) == b"DOCTYPE" {
-                        if !terminate && !self.lookup_gt(machine) {
-                            return StepOutcome::Parked;
-                        }
-                        return self.step_doctype_decl(machine, terminate);
-                    }
-                }
-                // Not a construct we recognize: fall through to the tail.
-            }
+            return self.scan_pi(machine, terminate);
         }
-        // The tail. In the epilog anything but Misc is extra content; before
-        // the root it is the start-tag state's business (which is where the
-        // "Start tag expected" diagnostic lives).
-        if machine.phase() == xmlParserInputState::XML_PARSER_EPILOG {
-            self.check_eof(machine, XML_ERR_DOCUMENT_END);
-            // UPSTREAM-PARITY (xmlParseTryOrFinish's MISC/PROLOG/EPILOG arm):
-            // `if (ctxt->instate == XML_PARSER_EPILOG) { if (errNo == OK)
-            // xmlFatalErr(DOCUMENT_END); instate = EOF; xmlFinishDocument(); }`
-            // — the EOF transition and xmlFinishDocument run REGARDLESS of
-            // whether the extra-content error was just raised, so endDocument
-            // still fires (its dispatch ignores disableSAX; the two-roots
-            // cell).
-            self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
-            self.finish_document(machine);
+        if cur == b'<'
+            && next == b'!'
+            && self.push_byte_at(2) == b'-'
+            && self.push_byte_at(3) == b'-'
+        {
+            if !terminate && !self.lookup_string(machine, 4, b"-->") {
+                return StepOutcome::Parked;
+            }
+            return self.scan_comment(machine, terminate);
+        }
+        if phase == xmlParserInputState::XML_PARSER_MISC
+            && cur == b'<'
+            && next == b'!'
+            && self.push_slice_at(2, 7) == b"DOCTYPE"
+        {
+            if !terminate && !self.lookup_gt(machine) {
+                return StepOutcome::Parked;
+            }
+            return self.step_doctype_decl(machine, terminate);
+        }
+        // `else if ((cur == '<') && (next == '!') && (avail < 9|4)) goto
+        // done;` — 9 before the DOCTYPE could be seen, 4 after it.
+        let need = if phase == xmlParserInputState::XML_PARSER_MISC {
+            9
         } else {
-            self.set_phase(machine, xmlParserInputState::XML_PARSER_START_TAG);
+            4
+        };
+        if cur == b'<' && next == b'!' && avail < need {
+            return StepOutcome::Parked;
         }
+        if phase == xmlParserInputState::XML_PARSER_EPILOG {
+            // `xmlFatalErr(ctxt, XML_ERR_DOCUMENT_END, NULL); xmlHaltParser;
+            // endDocument; goto done;`
+            self.raise_document_end(machine);
+            self.halt_parser(machine);
+            self.finish_document(machine);
+            return StepOutcome::Fatal;
+        }
+        self.set_phase(machine, xmlParserInputState::XML_PARSER_START_TAG);
         StepOutcome::Advanced
     }
 
     /// `case XML_PARSER_START_TAG`.
     fn step_start_tag(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
+        // libxml2 2.9.14: `if ((avail < 2) && (ctxt->inputNr == 1)) goto
+        // done;`, terminating or not.
         let avail = self.push_remaining_len();
-        if !terminate && avail < 2 {
+        if avail < 2 && self.input_stack().depth() == 1 {
             return StepOutcome::Parked;
         }
         if self.push_byte_at(0) != b'<' {
-            // Upstream: XML_ERR_DOCUMENT_EMPTY ("Start tag expected, '<' not
-            // found") — the xmlParseTryOrFinish START_TAG arm's message has NO
-            // trailing newline (unlike the EPILOG arm and xmlParseChunk's
-            // terminate block, which do). instate = EOF, xmlFinishDocument.
+            // `xmlFatalErr(ctxt, XML_ERR_DOCUMENT_EMPTY, NULL); xmlHaltParser;
+            // endDocument`.
             self.raise_error_now(
                 XML_FROM_PARSER,
                 XML_ERR_DOCUMENT_EMPTY,
                 xmlErrorLevel::XML_ERR_FATAL as c_int,
-                "Start tag expected, '<' not found".to_string(),
+                "Document is empty\n".to_string(),
                 None,
                 None,
                 None,
                 0,
             );
-            self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
+            self.halt_parser(machine);
             self.finish_document(machine);
             return StepOutcome::Fatal;
         }
@@ -823,12 +987,15 @@ impl XmlParser {
 
     /// `case XML_PARSER_CONTENT`.
     fn step_content(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
+        // libxml2 2.9.14: `if ((avail < 2) && (ctxt->inputNr == 1)) goto
+        // done;`, terminating or not: a last lone byte of content is never
+        // parsed.
         let avail = self.push_remaining_len();
+        if avail < 2 && self.input_stack().depth() == 1 {
+            return StepOutcome::Parked;
+        }
         let cur = self.push_byte_at(0);
         if cur == b'<' {
-            if !terminate && avail < 2 {
-                return StepOutcome::Parked;
-            }
             let next = self.push_byte_at(1);
             if next == b'/' {
                 self.set_phase(machine, xmlParserInputState::XML_PARSER_END_TAG);
@@ -840,39 +1007,35 @@ impl XmlParser {
                 }
                 return self.scan_pi(machine, terminate);
             }
-            if next == b'!' {
-                if !terminate && avail < 3 {
+            if next != b'!' {
+                // `<` followed by a name character: upstream falls out of the
+                // `<` checks and reaches `ctxt->instate = XML_PARSER_START_TAG`.
+                self.set_phase(machine, xmlParserInputState::XML_PARSER_START_TAG);
+                return StepOutcome::Advanced;
+            }
+            if self.push_byte_at(2) == b'-' && self.push_byte_at(3) == b'-' {
+                if !terminate && !self.lookup_string(machine, 4, b"-->") {
                     return StepOutcome::Parked;
                 }
-                let third = self.push_byte_at(2);
-                if third == b'-' {
-                    if !terminate && avail < 4 {
-                        return StepOutcome::Parked;
-                    }
-                    if self.push_byte_at(3) == b'-' {
-                        if !terminate && !self.lookup_string(machine, 4, b"-->") {
-                            return StepOutcome::Parked;
-                        }
-                        return self.scan_comment(machine, terminate);
-                    }
-                } else if third == b'[' {
-                    if !terminate && avail < 9 {
-                        return StepOutcome::Parked;
-                    }
-                    if self.push_slice_at(2, 7) == b"[CDATA[" {
-                        if !terminate && !self.lookup_string(machine, 9, b"]]>") {
-                            return StepOutcome::Parked;
-                        }
-                        return self.scan_cdata(machine, terminate);
-                    }
-                }
+                return self.scan_comment(machine, terminate);
             }
-            // `<` followed by a name character: upstream falls out of the `<`
-            // checks and reaches `ctxt->instate = XML_PARSER_START_TAG`.
-            self.set_phase(machine, xmlParserInputState::XML_PARSER_START_TAG);
-            return StepOutcome::Advanced;
+            if self.push_slice_at(2, 7) == b"[CDATA[" {
+                // `SKIP(9); ctxt->instate = XML_PARSER_CDATA_SECTION;`
+                let (line, col, pos) = self.base_input().pos();
+                self.commit_input_pos(pos as u64 + 9, line, col + 9);
+                self.set_phase(machine, xmlParserInputState::XML_PARSER_CDATA_SECTION);
+                return StepOutcome::Advanced;
+            }
+            if avail < 9 {
+                return StepOutcome::Parked;
+            }
+            // Any other `<!` in content reaches xmlParseCharData, which stops
+            // at the `<` without consuming it: "detected an error in element
+            // content" below.
         }
         if cur == b'&' {
+            // `if ((!terminate) && (xmlParseLookupSequence(ctxt, ';', 0, 0) <
+            // 0)) goto done;`
             if !terminate && !self.lookup_char(machine, b';') {
                 return StepOutcome::Parked;
             }
@@ -885,6 +1048,10 @@ impl XmlParser {
             let token = self.tokenizer().next_token_raw();
             self.tokenizer().set_silent_truncated(false);
             self.flush_push_errors();
+            // libxml2 2.9.14 xmlParseEntityRef consumes the name and the `;`
+            // before `getEntity` runs, so its side effects (PHP's expat-compat
+            // default/character handler calls) see `cur` past the reference.
+            unsafe { self.publish_input_window() };
             let XmlToken::Reference(data) = token else {
                 return self.unsupported(machine, "entity/character reference");
             };
@@ -917,11 +1084,29 @@ impl XmlParser {
             self.set_phase(machine, xmlParserInputState::XML_PARSER_CONTENT);
             return StepOutcome::Advanced;
         }
-        // Character data. Upstream only consults the `<`/`&` lookup while the
-        // available run is shorter than XML_PARSER_BIG_BUFFER_SIZE; at or above
-        // it, the run is parsed without waiting for a delimiter (and the
-        // continuation is cleared either way).
-        if avail < BIG_BUFFER_SIZE {
+        // Character data. libxml2 2.9.14 waits, while fewer than
+        // XML_PARSER_BIG_BUFFER_SIZE bytes are available, until a `<` follows
+        // (`(lastlt == NULL) || (ctxt->input->cur > lastlt)`); an `&` does not
+        // end the wait. At or above it, the run is parsed as it stands.
+        if cur == b'<' {
+            // The `<!` that is neither a comment nor CDATA: xmlParseCharData
+            // returns at once, and nothing was consumed.
+            let (line, col, pos) = self.base_input().pos();
+            self.commit_input_pos(pos as u64, line, col);
+            self.raise_error_now(
+                XML_FROM_PARSER,
+                XML_ERR_INTERNAL_ERROR,
+                xmlErrorLevel::XML_ERR_FATAL as c_int,
+                "internal error: detected an error in element content\n\n".to_string(),
+                Some(b"detected an error in element content\n".to_vec()),
+                None,
+                None,
+                0,
+            );
+            self.halt_parser(machine);
+            return StepOutcome::Fatal;
+        }
+        if avail < BIG_BUFFER_SIZE && self.input_stack().depth() == 1 {
             if !terminate && !self.lookup_char_data(machine) {
                 return StepOutcome::Parked;
             }
@@ -931,7 +1116,7 @@ impl XmlParser {
         // and its SEGMENTATION are reproduced in full (class 5): the callback
         // boundaries, the CR/LF treatment and the positions are upstream's, not
         // a merged approximation of one text node.
-        self.scan_char_data(machine, terminate)
+        self.scan_char_data(machine)
     }
 
     // ── Character data (npstream `xmlParseCharDataInternal`) ───────────────
@@ -944,8 +1129,7 @@ impl XmlParser {
     /// The accelerated byte-class scan is reproduced byte-for-byte, including
     /// the `]`/`]]>` checks, the CR/LF handling and the 300-byte
     /// `xmlParseCharDataComplex` fallback for control and non-ASCII bytes.
-    fn scan_char_data(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
-        let partial = !terminate;
+    fn scan_char_data(&mut self, machine: &mut PushMachine) -> StepOutcome {
         let (data_len, start) = self.push_bounds();
         let (mut line, mut col, _) = self.base_input().pos();
         let mut i = start;
@@ -970,11 +1154,11 @@ impl XmlParser {
                 break;
             }
             if self.abs_byte(i, data_len) == b'<' {
-                self.flush_char_data(machine, flush_from, i, line, col);
+                // `ctxt->input->cur = in;` before the callback.
+                self.flush_char_data(machine, flush_from, i, line, col, false);
                 return self.char_data_outcome(machine, start);
             }
             // ── get_more (the accelerated byte-class scan) ────────────────
-            let mut force_flush = false;
             loop {
                 while test_char_data(self.abs_byte(i, data_len)) {
                     i += 1;
@@ -990,33 +1174,26 @@ impl XmlParser {
                     continue; // goto get_more
                 }
                 if c == b']' {
-                    let avail = data_len.saturating_sub(i);
-                    if partial && avail < 2 {
-                        force_flush = true;
-                        break; // goto invoke_callback
-                    }
-                    if self.abs_byte(i + 1, data_len) == b']' {
-                        if partial && avail < 3 {
-                            force_flush = true;
-                            break; // goto invoke_callback
-                        }
-                        if self.abs_byte(i + 2, data_len) == b'>' {
-                            // Raised mid-run while `ctxt->input->cur` still sits
-                            // at the last flush point but `input->col` has
-                            // already been advanced to the ']' — the error is
-                            // reported at the FIRST ']'.
-                            self.commit_input_pos(i, line, col);
-                            self.raise_error_now(
-                                XML_FROM_PARSER,
-                                XML_ERR_MISPLACED_CDATA_END,
-                                xmlErrorLevel::XML_ERR_FATAL as c_int,
-                                "Sequence ']]>' not allowed in content\n".to_string(),
-                                None,
-                                None,
-                                None,
-                                0,
-                            );
-                        }
+                    if self.abs_byte(i + 1, data_len) == b']'
+                        && self.abs_byte(i + 2, data_len) == b'>'
+                    {
+                        // libxml2 2.9.14: `xmlFatalErr(ctxt,
+                        // XML_ERR_MISPLACED_CDATA_END, NULL); ctxt->input->cur =
+                        // in + 1; return;` — the run before it is not delivered,
+                        // and `input->col` stays at the first ']'.
+                        self.commit_input_pos(i, line, col);
+                        self.raise_error_now(
+                            XML_FROM_PARSER,
+                            XML_ERR_MISPLACED_CDATA_END,
+                            xmlErrorLevel::XML_ERR_FATAL as c_int,
+                            "Sequence ']]>' not allowed in content\n".to_string(),
+                            None,
+                            None,
+                            None,
+                            0,
+                        );
+                        self.commit_input_pos(i + 1, line, col);
+                        return self.char_data_outcome(machine, start);
                     }
                     i += 1;
                     col += 1;
@@ -1025,21 +1202,38 @@ impl XmlParser {
                 break; // invoke_callback
             }
             // ── invoke_callback ───────────────────────────────────────────
-            self.flush_char_data(machine, flush_from, i, line, col);
+            // libxml2 2.9.14 calls `characters` with `ctxt->input->cur` still
+            // at the run's first byte, unless the run starts with a blank and
+            // `ignorableWhitespace != characters` (then `cur = in` first).
+            let blank_first = is_xml_blank(self.abs_byte(flush_from, data_len));
+            let at_start = !(blank_first && self.ignorable_differs());
+            self.flush_char_data(machine, flush_from, i, line, col, at_start);
             flush_from = i;
             if self.abs_byte(i, data_len) == b'\r' && self.abs_byte(i + 1, data_len) == b'\n' {
                 // A CRLF pair is one line break, consumed whole. Upstream sets
                 // `input->cur` to the LF before consuming it, so the LF is the
                 // START of the next flushed range (`\r\ntwo` is delivered as
                 // `\ntwo`) — the CR is dropped, never delivered.
+                let (crlf_line, crlf_col) = (line, col);
                 flush_from = i + 1;
                 i += 2;
                 line += 1;
                 col = 1;
-                continue; // while (...) — restart at get_more_space
+                self.commit_input_pos(flush_from, line, col);
+                // `continue` re-tests the do-while condition at the byte after
+                // the LF; anything outside it leaves for xmlParseCharDataComplex
+                // from the LF, with the line and column of the last callback.
+                let c = self.abs_byte(i, data_len);
+                if (0x20..=0x7F).contains(&c) || c == 0x09 || c == 0x0A {
+                    continue;
+                }
+                self.commit_input_pos(flush_from, crlf_line, crlf_col);
+                return self.scan_char_data_complex(
+                    machine, data_len, flush_from, crlf_line, crlf_col, start,
+                );
             }
             let c = self.abs_byte(i, data_len);
-            if c == b'<' || c == b'&' || force_flush {
+            if c == b'<' || c == b'&' {
                 self.commit_input_pos(i, line, col);
                 return self.char_data_outcome(machine, start);
             }
@@ -1048,7 +1242,7 @@ impl XmlParser {
             }
             // Upstream restores `input->line/col` from the last callback capture
             // here. It is a no-op: the captured values are the live ones.
-            return self.scan_char_data_complex(machine, partial, data_len, i, line, col, start);
+            return self.scan_char_data_complex(machine, data_len, i, line, col, start);
         }
     }
 
@@ -1062,7 +1256,6 @@ impl XmlParser {
     fn scan_char_data_complex(
         &mut self,
         machine: &mut PushMachine,
-        partial: bool,
         data_len: u64,
         mut i: u64,
         mut line: usize,
@@ -1078,29 +1271,21 @@ impl XmlParser {
             if !(val != u32::from(b'<') && val != u32::from(b'&') && is_xml_char(val)) {
                 break;
             }
-            if val == u32::from(b']') {
-                let avail = data_len.saturating_sub(i);
-                if partial && avail < 2 {
-                    break;
-                }
-                if self.abs_byte(i + 1, data_len) == b']' {
-                    if partial && avail < 3 {
-                        break;
-                    }
-                    if self.abs_byte(i + 2, data_len) == b'>' {
-                        self.commit_input_pos(i, line, col);
-                        self.raise_error_now(
-                            XML_FROM_PARSER,
-                            XML_ERR_MISPLACED_CDATA_END,
-                            xmlErrorLevel::XML_ERR_FATAL as c_int,
-                            "Sequence ']]>' not allowed in content\n".to_string(),
-                            None,
-                            None,
-                            None,
-                            0,
-                        );
-                    }
-                }
+            if val == u32::from(b']')
+                && self.abs_byte(i + 1, data_len) == b']'
+                && self.abs_byte(i + 2, data_len) == b'>'
+            {
+                self.commit_input_pos(i, line, col);
+                self.raise_error_now(
+                    XML_FROM_PARSER,
+                    XML_ERR_MISPLACED_CDATA_END,
+                    xmlErrorLevel::XML_ERR_FATAL as c_int,
+                    "Sequence ']]>' not allowed in content\n".to_string(),
+                    None,
+                    None,
+                    None,
+                    0,
+                );
             }
             // COPY_BUF: one byte as it is when `l == 1` after the switch to
             // Latin-1, else the character's UTF-8.
@@ -1142,9 +1327,7 @@ impl XmlParser {
                         None,
                         0,
                     );
-                    self.set_phase(machine, xmlParserInputState::XML_PARSER_EOF);
-                    // SAFETY: the driver's context is live for the parse.
-                    unsafe { (*self.ctxt_raw()).disableSAX = 1 };
+                    self.halt_parser(machine);
                     return StepOutcome::Fatal;
                 }
             } else if val != u32::from(b'<') && val != u32::from(b'&') && val != u32::from(b']') {
@@ -1351,6 +1534,19 @@ impl XmlParser {
         }
     }
 
+    /// `ctxt->sax->ignorableWhitespace != ctxt->sax->characters` (pointer
+    /// identity, NULL a distinct value), with a SAX handler present.
+    fn ignorable_differs(&self) -> bool {
+        // SAFETY: the driver's context is live for the parse.
+        unsafe {
+            let sax = (*self.ctxt_raw()).sax;
+            if sax.is_null() {
+                return false;
+            }
+            (*sax).ignorableWhitespace.map(|f| f as usize) != (*sax).characters.map(|f| f as usize)
+        }
+    }
+
     /// Upstream `NEXTL(l)`: a line break at the CURRENT byte advances the line
     /// and resets the column, anything else advances the column.
     fn nextl(&self, at: u64, l: u64, line: usize, col: usize) -> (u64, usize, usize) {
@@ -1410,6 +1606,10 @@ impl XmlParser {
     /// Flush `[from, to)` of the base input as one `characters` event, moving
     /// the cursor to `to` exactly as upstream's `while (in > input->cur)` loop
     /// does (it advances `cur` BEFORE the callback reads it).
+    ///
+    /// With `at_start`, the callback sees `cur` at `from` instead (libxml2
+    /// 2.9.14 delivers most runs before moving `cur`); the line and column
+    /// are the run end's either way.
     fn flush_char_data(
         &mut self,
         machine: &mut PushMachine,
@@ -1417,16 +1617,18 @@ impl XmlParser {
         to: u64,
         line: usize,
         col: usize,
+        at_start: bool,
     ) {
         if to > from {
             let bytes = {
                 let buf = self.base_input();
                 buf.raw_range(from as usize, to as usize).to_vec()
             };
-            self.commit_input_pos(to, line, col);
+            self.commit_input_pos(if at_start { from } else { to }, line, col);
             if self.sax_characters_run(&bytes) {
                 machine.note_event();
             }
+            self.commit_input_pos(to, line, col);
         } else {
             self.commit_input_pos(to, line, col);
         }
@@ -1462,6 +1664,10 @@ impl XmlParser {
 
     /// `case XML_PARSER_END_TAG`.
     fn step_end_tag(&mut self, machine: &mut PushMachine, terminate: bool) -> StepOutcome {
+        // libxml2 2.9.14: `if (avail < 2) goto done;`, terminating or not.
+        if self.push_remaining_len() < 2 {
+            return StepOutcome::Parked;
+        }
         if !terminate && !self.lookup_char(machine, b'>') {
             return StepOutcome::Parked;
         }
@@ -1757,7 +1963,6 @@ impl XmlParser {
         false
     }
 
-    /// Upstream `xmlParseLookupCharData`: is a `<` or `&` present?
     /// Upstream `xmlParseLookupInternalSubset`: is the WHOLE internal subset
     /// (through `] S? >`) available? Upstream refuses progressive parsing of the
     /// subset, but the lookup itself still carries a continuation
@@ -1849,6 +2054,8 @@ impl XmlParser {
         false
     }
 
+    /// libxml2 2.9.14's character-data wait: is a `<` present after the
+    /// cursor (`lastlt`, the last `<` of the buffer, lies beyond `cur`)?
     fn lookup_char_data(&self, machine: &mut PushMachine) -> bool {
         let (data_len, pos) = self.push_bounds();
         let at = match machine.parked_construct() {
@@ -1862,7 +2069,7 @@ impl XmlParser {
             let rem = self.push_slice_from(at);
             for &b in rem {
                 examined += 1;
-                if b == b'<' || b == b'&' {
+                if b == b'<' {
                     machine.note_scan_work(examined);
                     machine.reset_construct();
                     return true;
@@ -2537,10 +2744,11 @@ mod tests {
         }
     }
 
-    /// REFEED onto a finished document: the terminating call reports extra
-    /// content, and the offending bytes stay UNREAD (class 4).
+    /// REFEED onto a finished document: the driver refuses it without
+    /// consuming anything. (`xmlParseChunk` itself returns -1 before reaching
+    /// the driver: `helpers::push_persistent_chunk`.)
     #[test]
-    fn refeed_after_eof_reports_extra_content_with_bytes_left_unread() {
+    fn refeed_after_eof_leaves_the_bytes_unread() {
         unsafe {
             let guard = CtxtGuard(helpers::create_parser_ctxt());
             let buf = InputBuffer::for_push(&[], None);
@@ -2559,16 +2767,14 @@ mod tests {
                 PushProgress::AwaitTermination
             );
             assert_eq!(m.input_bytes_consumed(), consumed_at_eof);
-            // ...and the terminating refeed reports the extra content, with the
-            // bytes STILL unread (their unread presence IS the evidence).
-            assert_eq!(p.push_persistent(&mut m, &[], true), PushProgress::Fatal);
-            assert_eq!(m.input_bytes_consumed(), consumed_at_eof);
+            // ...and so does a terminating one: the document stays finished,
+            // with no error recorded and the bytes still unread.
             assert_eq!(
-                (*guard.0).errNo,
-                XML_ERR_DOCUMENT_END,
-                "REFEED must raise XML_ERR_DOCUMENT_END"
+                p.push_persistent(&mut m, &[], true),
+                PushProgress::AwaitTermination
             );
-            assert_eq!((*guard.0).wellFormed, 0);
+            assert_eq!(m.input_bytes_consumed(), consumed_at_eof);
+            assert_eq!((*guard.0).errNo, 0, "a refeed records no error");
         }
     }
 
@@ -2644,10 +2850,12 @@ mod tests {
         }
     }
 
-    /// An unfinished document reports the open element, not "Document is
-    /// empty" (the terminate block's `nameNr > 0` branch).
+    /// An unfinished document is libxml2 2.9.14's terminate-block
+    /// XML_ERR_DOCUMENT_END ("Extra content at the end of the document"),
+    /// with `endDocument`; 2.9.14's push parser has no "Premature end of
+    /// data".
     #[test]
-    fn unfinished_element_reports_tag_not_finished() {
+    fn unfinished_element_reports_document_end() {
         unsafe {
             let guard = CtxtGuard(helpers::create_parser_ctxt());
             let buf = InputBuffer::for_push(&[], None);
@@ -2656,7 +2864,7 @@ mod tests {
             let _ = p.push_persistent(&mut m, b"<a>", false);
             let progress = p.push_persistent(&mut m, &[], true);
             assert_eq!(progress, PushProgress::Fatal);
-            assert_eq!((*guard.0).errNo, XML_ERR_TAG_NOT_FINISHED);
+            assert_eq!((*guard.0).errNo, XML_ERR_DOCUMENT_END);
             assert!(m.end_document_fired());
         }
     }

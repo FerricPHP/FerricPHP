@@ -82,7 +82,7 @@ use crate::libxml2::abi::types::xmlElementTypeVal::*;
 use crate::libxml2::abi::types::xmlEntityType::*;
 use crate::libxml2::abi::types::*;
 use crate::libxml2::xml::parser::input::{InputBuffer, InputStack};
-use crate::libxml2::xml::parser::tokenizer::{dtd_col_lag_at, XmlText, XmlToken, XmlTokenizer};
+use crate::libxml2::xml::parser::tokenizer::{XmlText, XmlToken, XmlTokenizer};
 use crate::libxml2::xml::sax::dispatch::SaxDispatcher;
 use core::ptr;
 use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
@@ -1753,15 +1753,14 @@ impl XmlParser {
                         //
                         // An UNRESOLVED reference is `xmlHandleUndeclaredEntity`:
                         // the raise point is just past the `;`, at the parser's
-                        // (lagged) column. `hasPErefs` was set first, so the
+                        // column. `hasPErefs` was set first, so the
                         // severity is the warning/error branch unless the
                         // document is standalone.
                         let resolved = self.pe_reference_resolves(pe_name);
                         if !resolved {
                             let rel = i + 1 + name_len + 1;
                             let at = abs_base.map(|b| b + rel);
-                            let lag = abs_base.map_or(0, |_| dtd_col_lag_at(data, rel));
-                            self.raise_undeclared_entity_lagged(pe_name, at, lag);
+                            self.raise_undeclared_entity_at(pe_name, at);
                         } else if depth < 10 && !dtd.is_none() {
                             self.expand_pe_reference(dtd, pe_name, depth);
                         }
@@ -5040,20 +5039,6 @@ impl XmlParser {
     /// document or one with neither an external subset nor parameter-entity
     /// references (a non-validating processor need not load those).
     fn raise_undeclared_entity_at(&mut self, name: &[u8], at: Option<usize>) -> bool {
-        self.raise_undeclared_entity_lagged(name, at, 0)
-    }
-
-    /// `raise_undeclared_entity_at` with an explicit `input->col` LAG, for the
-    /// internal-subset parameter-entity path: upstream raises at `input->col`,
-    /// which runs short by one per entity value whose opening quote was
-    /// consumed with a raw `CUR_PTR++` on the SAME line
-    /// (see [`dtd_col_lag_at`]).
-    fn raise_undeclared_entity_lagged(
-        &mut self,
-        name: &[u8],
-        at: Option<usize>,
-        col_lag: usize,
-    ) -> bool {
         let (fatal, code, level, domain) = unsafe {
             let c = &*self.ctxt;
             if c.standalone == 1 || (c.hasExternalSubset == 0 && c.hasPErefs == 0) {
@@ -5091,8 +5076,7 @@ impl XmlParser {
         let msg = format!("Entity '{}' not defined\n", String::from_utf8_lossy(name));
         let str1 = Some(name.to_vec());
         match at {
-            Some(pos) => self
-                .raise_error_at_lagged(domain, code, level, msg, str1, None, None, 0, pos, col_lag),
+            Some(pos) => self.raise_error_at(domain, code, level, msg, str1, None, None, 0, pos),
             None => self.raise_error_now(domain, code, level, msg, str1, None, None, 0),
         }
         unsafe {
@@ -7653,6 +7637,41 @@ impl XmlParser {
     /// - `self.ctxt` must be a valid, initialized `_xmlParserCtxt` with
     ///   valid `sax`/`userData`; the resolved bytes of `data` are live while
     ///   the (synchronous) dispatch runs.
+    /// libxml2 2.9.14 push `XML_PARSER_CDATA_SECTION` delivery of `data`
+    /// from the input: `cdataBlock`, or `characters` without one (or under
+    /// `XML_PARSE_NOCDATA`). `empty_block` is the empty-section special case,
+    /// `cdataBlock("", 0)` only. Returns whether a callback ran.
+    pub(crate) fn sax_cdata_push(&mut self, data: &[u8], empty_block: bool) -> bool {
+        if self.sax_blocked() || self.below_delivery_boundary() {
+            return false;
+        }
+        if data.is_empty() && !empty_block {
+            return false;
+        }
+        self.sync_input_position();
+        unsafe {
+            if (*self.ctxt).sax.is_null() {
+                return false;
+            }
+            let sax = &*(*self.ctxt).sax;
+            let ctx = (*self.ctxt).userData;
+            let use_chars = sax.cdataBlock.is_none()
+                || ((*self.ctxt).options & crate::libxml2::abi::types::XML_PARSE_NOCDATA) != 0;
+            let (ch, len) = (data.as_ptr() as *const xmlChar, data.len() as c_int);
+            if empty_block {
+                if use_chars {
+                    return false;
+                }
+                SaxDispatcher::cdata_block(sax, ctx, b"\0".as_ptr(), 0);
+            } else if use_chars {
+                SaxDispatcher::characters(sax, ctx, ch, len);
+            } else {
+                SaxDispatcher::cdata_block(sax, ctx, ch, len);
+            }
+        }
+        true
+    }
+
     pub(crate) fn sax_cdata(&mut self, data: &XmlText) {
         if self.sax_blocked() || data.is_empty() || self.below_delivery_boundary() {
             return;
@@ -8464,35 +8483,6 @@ impl XmlParser {
         self.tokenizer.record_error_at(
             domain, code, level, msg, str1, str2, str3, int1, byte_pos, None,
         );
-        self.raise_pending_errors();
-    }
-
-    /// [`Self::raise_error_at`] with an explicit `input->col` LAG: upstream
-    /// raises at the parser's CURRENT column, which can run behind the true
-    /// byte column where a construct's consumers skip a `col` bump (the
-    /// internal-subset entity-value opening quote, used by
-    /// [`dtd_col_lag_at`]). The byte position is unchanged — only the recorded
-    /// column is nudged.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn raise_error_at_lagged(
-        &mut self,
-        domain: c_int,
-        code: c_int,
-        level: c_int,
-        msg: String,
-        str1: Option<Vec<u8>>,
-        str2: Option<Vec<u8>>,
-        str3: Option<Vec<u8>>,
-        int1: c_int,
-        byte_pos: usize,
-        col_lag: usize,
-    ) {
-        self.tokenizer.record_error_at(
-            domain, code, level, msg, str1, str2, str3, int1, byte_pos, None,
-        );
-        if col_lag > 0 {
-            self.tokenizer.apply_col_lag_to_last_error(col_lag);
-        }
         self.raise_pending_errors();
     }
 

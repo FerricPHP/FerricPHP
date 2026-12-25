@@ -332,21 +332,45 @@ unsafe fn push_persistent_chunk(ctxt: *mut _xmlParserCtxt, chunk: &[u8], termina
             };
             // Read before the parser's per-parse reset re-arms it.
             let started_unwellformed = unsafe { (*ctxt).wellFormed == 0 };
+            // libxml2 2.9.14 xmlCreatePushParserCtxt: `if ((size == 0) ||
+            // (chunk == NULL)) ctxt->charset = XML_CHAR_ENCODING_NONE;`.
+            let charset_none = base.source_bytes_received() == 0;
             let parser =
                 unsafe { XmlParser::new_with_flags(InputStack::new(base), ctxt, false, false) };
+            let mut machine = Box::new(PushMachine::new());
+            machine.set_charset_none(charset_none);
             PushSession {
                 parser: Box::new(parser),
-                machine: Box::new(PushMachine::new()),
+                machine,
                 started_unwellformed,
             }
         }
     };
 
+    // libxml2 2.9.14 xmlParseChunk opens with `if ((ctxt->errNo !=
+    // XML_ERR_OK) && (ctxt->disableSAX == 1)) return(ctxt->errNo); if
+    // (ctxt->instate == XML_PARSER_EOF) return(-1);`: a finished document
+    // takes no more input, and the call fails without recording an error.
+    // SAFETY: ctxt is a valid, initialised context.
+    let refused = unsafe { (*ctxt).errNo == 0 || (*ctxt).disableSAX != 1 }
+        && session.machine.phase()
+            == crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF;
+    if refused {
+        PUSH_SESSIONS.lock().insert(ctxt as usize, session);
+        return -1;
+    }
+
     session
         .parser
         .push_persistent(&mut session.machine, feed, terminate);
 
-    if deferred_cr {
+    // libxml2 2.9.14 xmlParseChunk returns `if (ctxt->instate ==
+    // XML_PARSER_EOF)` before the `end_in_lf` re-push, so a halted or
+    // finished context never receives the withheld byte.
+    if deferred_cr
+        && session.machine.phase()
+            != crate::libxml2::abi::types::xmlParserInputState::XML_PARSER_EOF
+    {
         // Re-push the withheld `\r` WITHOUT parsing it (upstream
         // `xmlBufUpdateInput` keeps the cursor; only `end` moves).
         session.parser.base_input_mut().push_bytes_ex(b"\r", false);

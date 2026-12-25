@@ -242,77 +242,6 @@ pub(crate) struct ErrorInfo {
     pub enc_bytes: Option<([u8; 4], usize)>,
 }
 
-/// Byte offsets (within `content`) of the OPENING quotes of internal-subset
-/// entity VALUES.
-///
-/// Upstream `xmlParseEntityValue` takes that one quote with a raw `CUR_PTR++`
-/// (no `col` bump). An EXTERNAL identifier's literals go through
-/// `xmlParseSystemLiteral` / `xmlParsePubidLiteral`, which use `NEXT` and DO
-/// bump, so those are excluded.
-fn dtd_entity_value_quote_offsets(content: &[u8]) -> Vec<usize> {
-    const KW: &[u8] = b"<!ENTITY";
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i + KW.len() <= content.len() {
-        if !content[i..].starts_with(KW) {
-            i += 1;
-            continue;
-        }
-        let mut j = i + KW.len();
-        let skip_ws = |j: &mut usize| {
-            while *j < content.len() && content[*j].is_ascii_whitespace() {
-                *j += 1;
-            }
-        };
-        skip_ws(&mut j);
-        if j < content.len() && content[j] == b'%' {
-            j += 1;
-            skip_ws(&mut j);
-        }
-        // Name.
-        while j < content.len()
-            && !content[j].is_ascii_whitespace()
-            && content[j] != b'>'
-            && content[j] != b'"'
-            && content[j] != b'\''
-        {
-            j += 1;
-        }
-        skip_ws(&mut j);
-        if j < content.len() && content[j] != b'>' {
-            let external =
-                content[j..].starts_with(b"SYSTEM") || content[j..].starts_with(b"PUBLIC");
-            if !external && (content[j] == b'"' || content[j] == b'\'') {
-                out.push(j);
-            }
-        }
-        i = (j + 1).max(i + KW.len());
-    }
-    out
-}
-
-/// The `input->col` LAG at `offset` within `content`.
-///
-/// Upstream `xmlParseEntityValue` consumes an entity value's opening quote
-/// with a raw `CUR_PTR++` that does not bump `col`, so the column runs one
-/// short per such quote — but only until the next line break, which resets it
-/// to 1 regardless. Counting only the quotes on `offset`'s own line is
-/// therefore exact. Subtracting every quote in the subset (which this
-/// replaces) wrongly leaks an earlier line's lag across the newline
-/// (`staff.xml`: `]>` on line 13 reported `col=1` instead of 3; `inC14N5`:
-/// `col=2` instead of 3).
-pub(crate) fn dtd_col_lag_at(content: &[u8], offset: usize) -> usize {
-    let offset = offset.min(content.len());
-    let line_start = content[..offset]
-        .iter()
-        .rposition(|&b| b == b'\n' || b == b'\r')
-        .map_or(0, |p| p + 1);
-    dtd_entity_value_quote_offsets(content)
-        .into_iter()
-        .filter(|&q| q >= line_start && q < offset)
-        .count()
-}
-
 /// The XML tokenizer — scans lexical tokens from the input stack.
 pub(crate) struct XmlTokenizer {
     input: InputStack,
@@ -856,20 +785,6 @@ impl XmlTokenizer {
     /// Drain the recorded errors (in order).
     pub fn take_errors(&mut self) -> Vec<ErrorInfo> {
         core::mem::take(&mut self.errors)
-    }
-
-    /// Subtract `lag` from the COLUMN of the most recently recorded error.
-    ///
-    /// `ErrorInfo::col` is normally derived from the byte offset
-    /// ([`Self::line_col_at`]), but upstream raises at the parser's CURRENT
-    /// column, which a construct can leave behind the true byte column (the
-    /// internal-subset entity-value opening quote — see
-    /// [`dtd_col_lag_at`]). Only the column is nudged; the byte position — and
-    /// hence the source window — is untouched.
-    pub fn apply_col_lag_to_last_error(&mut self, lag: usize) {
-        if let Some(e) = self.errors.last_mut() {
-            e.col = e.col.saturating_sub(lag as c_int);
-        }
     }
 
     /// Record a diagnostic at the CURRENT position that upstream raises later
@@ -3107,15 +3022,8 @@ impl XmlTokenizer {
             .current_ref()
             .raw_range(content_start, self.input.current_pos().2)
             .to_vec();
-        // UPSTREAM-PARITY (entities.c xmlParseEntityValue): an entity value's
-        // opening quote is consumed with a raw `CUR_PTR++`, which advances
-        // `cur` WITHOUT bumping `col`. The subset scan above is uniform, so
-        // the lag is applied here — for the quotes on the cursor's OWN line
-        // only (a line break resets the column).
-        let raw_quotes = dtd_col_lag_at(&content, content.len());
-        if raw_quotes > 0 {
-            self.input.current().adjust_col_back(raw_quotes);
-        }
+        // libxml2 2.9.14 xmlParseEntityValue takes an entity value's opening
+        // quote with `NEXT`, so the column counts every byte of the subset.
         XmlToken::DocTypeSubset { content, closed }
     }
 

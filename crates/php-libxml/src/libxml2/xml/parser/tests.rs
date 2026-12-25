@@ -1636,27 +1636,90 @@ fn test_push_completed_context_refuses_reparse() {
         );
         // Second parse of the same document on the same context: no events.
         //
-        // UPSTREAM-PARITY (verified against libxml2 2.15.3): the context rests
-        // at XML_PARSER_EOF, so xmlParseTryOrFinish parses nothing — but
-        // xmlParseChunk still PUSHES the bytes and the terminating block runs
-        // xmlParserCheckEOF, which raises "Extra content at the end of the
-        // document" (5) because the buffer now has unread bytes. The oracle
-        // reports `rc2=5 err=5 wf=0 in=-1 starts=1`; the previous expectation
-        // of 0 was the replay engine's early `instate == EOF` return, which
-        // skipped the byte push and the terminating checks.
+        // UPSTREAM-PARITY (libxml2 2.9.14 xmlParseChunk): `if (ctxt->instate
+        // == XML_PARSER_EOF) return(-1);` before anything is pushed, and no
+        // error is recorded (php8.5's xml_parse() then returns 0 with
+        // xml_get_error_code() 0).
         let rc2 = crate::libxml2::abi::exports_xml2::xmlParseChunk(
             ctxt,
             doc.as_ptr() as *const i8,
             doc.len() as c_int,
             1,
         );
-        assert_eq!(rc2, 5, "extra content on a finished context");
-        assert_eq!((*ctxt).errNo, 5);
-        assert_eq!((*ctxt).wellFormed, 0);
+        assert_eq!(rc2, -1, "a finished context refuses more input");
+        assert_eq!((*ctxt).errNo, 0);
+        assert_eq!((*ctxt).wellFormed, 1);
         assert_eq!(SAX1_STARTS.with(|c| c.get()), 1, "no second open");
         assert_eq!(SAX1_ENDS.with(|c| c.get()), 1, "no second close");
         crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
         drop(Box::from_raw(sax_ptr));
+    }
+}
+
+/// libxml2 2.9.14's push states and terminate block, as php8.5's ext/xml
+/// shows them: (document, one final chunk or a non-final one then an empty
+/// final one) -> (errNo, line, column, byte index). A context created without
+/// a chunk waits for four bytes in START, CONTENT waits while fewer than two
+/// are left, an unfinished document is XML_ERR_DOCUMENT_END at terminate,
+/// and junk after the root halts the parser (`cur == base`, byte index 0).
+///
+/// # Safety
+///
+/// - As `test_push_utf8_bom_and_dtd_attr_defaults`.
+#[test]
+fn test_push_terminate_matches_2_9_14() {
+    let cases: &[(&[u8], (c_int, c_int, c_int, i64))] = &[
+        (b"", (5, 1, 1, 0)),
+        (b"<a>", (5, 1, 1, 0)),
+        (b"<a>x", (5, 1, 4, 3)),
+        (b"<a><b>", (5, 1, 7, 6)),
+        (b"<a></a>junk", (5, 1, 8, 0)),
+        (b"<a></a> ", (0, 1, 9, 8)),
+        (b"<a", (5, 1, 1, 0)),
+        (b"x", (5, 1, 1, 0)),
+        (b"  ", (5, 1, 1, 0)),
+        (b"<?xml version=\"1.0\"?>", (5, 1, 22, 21)),
+        (b"<a>x&amp", (23, 1, 9, 8)),
+        (b"<a>&#6", (9, 1, 7, 6)),
+    ];
+    for &(doc, want) in cases {
+        for split in [false, true] {
+            unsafe {
+                reset_push_capture();
+                let mut h = crate::libxml2::abi::structs::_xmlSAXHandler {
+                    ..std::mem::zeroed()
+                };
+                h.initialized = 1;
+                h.startElement = Some(sax1_start);
+                h.endElement = Some(sax1_end);
+                let (ctxt, sax_ptr) = push_ctxt_boxed(h);
+                let chunk = |bytes: &[u8], last: c_int| {
+                    crate::libxml2::abi::exports_xml2::xmlParseChunk(
+                        ctxt,
+                        bytes.as_ptr() as *const i8,
+                        bytes.len() as c_int,
+                        last,
+                    )
+                };
+                if split {
+                    chunk(doc, 0);
+                    chunk(b"", 1);
+                } else {
+                    chunk(doc, 1);
+                }
+                let input = &*(*ctxt).input;
+                let index = input.consumed as i64 + input.cur.offset_from(input.base) as i64;
+                let got = ((*ctxt).errNo, input.line, input.col, index);
+                assert_eq!(
+                    got,
+                    want,
+                    "{:?} split={split}",
+                    String::from_utf8_lossy(doc)
+                );
+                crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
+                drop(Box::from_raw(sax_ptr));
+            }
+        }
     }
 }
 
