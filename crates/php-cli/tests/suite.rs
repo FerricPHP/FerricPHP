@@ -359,6 +359,12 @@ mod php_fileinfo_tests {
     mod phpt_ports;
 }
 
+#[cfg(feature = "ext-fileinfo")]
+#[path = "../../php-ext-fileinfo/tests"]
+mod php_ext_fileinfo_tests {
+    mod script;
+}
+
 #[path = "../../php-gd/tests"]
 mod php_gd_tests {
     mod roundtrip;

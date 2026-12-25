@@ -1,14 +1,16 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! `ext/fileinfo` for the FerricPHP VM: binds the `php-fileinfo` library (the
-//! system libmagic) through the `php_vm::ext` extension API.
+//! `ext/fileinfo`: binds the `php-fileinfo` library (a safe Rust port of
+//! PHP's bundled libmagic) through the `php_vm::ext` extension API.
 //!
 //! Registers the `finfo` class (`__construct`, `file`, `buffer`,
 //! `set_flags`), the procedural `finfo_*` functions, `mime_content_type()`
 //! and the `FILEINFO_*` constants.  Paths are opened through the streams
 //! layer of `php-ext-streams` (wrappers, contexts, `open_basedir`), plain
 //! files are then handed to libmagic by descriptor and anything else is
-//! read into memory.
+//! read with one `php_stream_read()`, as C does.  A CDF file whose tables would exceed `memory_limit`
+//! leaves the fatal "Allowed memory size exhausted" pending (PHP's fallible
+//! allocation), which the VM raises when the call returns.
 //!
 //! A `finfo` object carries its libmagic cookie as native state; an object
 //! whose constructor failed (or was never run) has none and every method
@@ -18,8 +20,6 @@
 // signature, even those that cannot fail.
 #![allow(clippy::unnecessary_wraps)]
 
-mod cdf;
-
 use php_runtime::{Kind, Owned};
 use std::fs::File;
 
@@ -28,8 +28,8 @@ use php_fileinfo::{CallStyle, Finfo, Thrown, Warning};
 use php_runtime::{Obj, Value, ZStr};
 use php_streams::context::ContextRef;
 use php_streams::diag::{self, Severity};
-use php_streams::plain::StdioOps;
-use php_streams::stream::Stream;
+use php_streams::stat::StatBuf;
+use php_streams::stream::{CastAs, Stream};
 use php_streams::wrapper::REPORT_ERRORS;
 use php_vm::ext::{
     acc, class_flags, Args, ClassBuilder, Extension, InfoItem, ModuleBuilder, Throw, VmResult,
@@ -78,10 +78,15 @@ impl Reporter {
         Ok(())
     }
 
-    /// Reports the library's collected warnings.
+    /// Reports the library's collected warnings and notices (`EH_THROW`
+    /// turns only warnings into exceptions).
     fn warnings(&mut self, vm: &mut Vm, list: Vec<Warning>) -> VmResult<()> {
         for w in list {
-            self.warn(vm, &w.message)?;
+            if w.notice {
+                vm.php_notice(&w.message)?;
+            } else {
+                self.warn(vm, &w.message)?;
+            }
         }
         Ok(())
     }
@@ -239,8 +244,6 @@ fn buffer(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let data = a.str(base);
     let flags = flags_arg(a, base + 1);
-    let effective = effective_flags(vm, &o, flags)?;
-    reserve_cdf(vm, effective, data.as_bytes())?;
     let (r, warnings) = with_finfo(vm, &o, |f| collect(|w| f.buffer(data.as_bytes(), flags, w)))?;
     Reporter::new(false).warnings(vm, warnings)?;
     Ok(r.map_or(Value::Bool(false), |d| Value::Str(ZStr::from(d))))
@@ -281,9 +284,17 @@ fn file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     check.map_err(|t| thrown(vm, t))?;
     let ctx = context_arg(vm, a, base + 2, style)?;
     let flags = flags_arg(a, base + 1);
-    let effective = effective_flags(vm, &o, flags)?;
-    let r = from_path(vm, a, path, ctx.as_ref(), effective, &mut |vm, run| {
-        with_finfo(vm, &o, |f| collect(|w| run(f, flags, w)))
+    let r = from_path(vm, a, path, ctx.as_ref(), &mut |vm, run| {
+        // A user stream's methods run inside libmagic's calls.
+        let r = bridge::run(vm, || {
+            php_vm::object::internal::<State, _>(&o, |s| {
+                s.0.as_mut().map(|f| collect(|w| run(f, flags, w)))
+            })
+        })?;
+        match r {
+            Some(Some(r)) => Ok(r),
+            _ => Err(vm.throw("Error", php_fileinfo::INVALID_OBJECT)),
+        }
     })?;
     Ok(r.map_or(Value::Bool(false), |d| Value::Str(ZStr::from(d))))
 }
@@ -318,101 +329,72 @@ type Identify<'a> = dyn FnMut(
     ) -> VmResult<(Option<Vec<u8>>, Vec<Warning>)>
     + 'a;
 
-/// What libmagic should examine once the stream is open.
-enum Source {
-    /// A plain file, re-opened by descriptor.
-    File(File),
-    /// Any other stream's content (up to `MAGIC_PARAM_BYTES_MAX`).
-    Bytes(Vec<u8>),
-    /// A directory.
-    Directory,
-}
-
 /// `php_fileinfo_from_path()`: opens `path` through the wrappers (which
-/// report open failures), answers `"directory"` for directories and
-/// otherwise lets libmagic examine the content.
+/// report open failures), answers `"directory"` when the stream's mode has
+/// the `S_IFDIR` bit and otherwise lets libmagic examine the stream.
 fn from_path(
     vm: &mut Vm,
     a: &Args,
     path: &[u8],
     ctx: Option<&ContextRef>,
-    flags: i64,
     get: &mut Identify<'_>,
 ) -> VmResult<Option<Vec<u8>>> {
     let Some((mut stream, _)) = files::open_stream(vm, a, path, "rb", REPORT_ERRORS, ctx)? else {
         return Ok(None);
     };
-    let source = bridge::run(vm, || source_of(&mut stream))?;
-    bridge::run(vm, || stream.close())?;
-    let (r, warnings) = match source {
-        Source::Directory => return Ok(Some(php_fileinfo::DIRECTORY.to_vec())),
-        Source::File(file) => {
-            reserve_cdf(vm, flags, &file)?;
-            get(vm, &mut |f, flags, w| f.file_handle(&file, flags, w))?
-        }
-        Source::Bytes(data) => {
-            reserve_cdf(vm, flags, data.as_slice())?;
-            get(vm, &mut |f, flags, w| f.buffer(&data, flags, w))?
-        }
+    let is_dir = bridge::run(vm, || {
+        stream
+            .stat()
+            .is_some_and(|s| php_fileinfo::is_directory(stat_of(&s).0))
+    })?;
+    let r = if is_dir {
+        Ok(Some(php_fileinfo::DIRECTORY.to_vec()))
+    } else {
+        get(vm, &mut |f, flags, w| {
+            f.stream(&mut PhpStream(&mut stream), flags, w)
+        })
+        .and_then(|(r, warnings)| Reporter::new(false).warnings(vm, warnings).map(|()| r))
     };
-    Reporter::new(false).warnings(vm, warnings)?;
-    Ok(r)
+    bridge::run(vm, || stream.close())?;
+    r
 }
 
-/// Classifies an open stream (see [`Source`]).
-fn source_of(stream: &mut Stream) -> Source {
-    if stream.stat().is_some_and(|s| s.is_dir()) {
-        return Source::Directory;
+/// The calls `magic_stream()` makes on a PHP stream (run inside
+/// [`bridge::run`], so a user stream's methods can run): its stat, one
+/// `php_stream_read()` (so a stream other than a plain file, `php://memory`
+/// or `php://temp` gives its first chunk only), and the descriptor cast,
+/// after which a user stream without `stream_cast()` says so.
+struct PhpStream<'a>(&'a mut Stream);
+
+impl php_fileinfo::StreamIo for PhpStream<'_> {
+    fn stat(&mut self) -> Option<(u32, u64)> {
+        self.0.stat().map(|s| stat_of(&s))
     }
-    if !stream.is_filtered() && stream.unread_bytes() == 0 {
-        if let Some(fd) = stream.ops_as::<StdioOps>().map(StdioOps::fd) {
-            if let Ok(file) = File::open(format!("/proc/self/fd/{fd}")) {
-                return Source::File(file);
-            }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0
+            .read(buf)
+            .map_err(|_| std::io::Error::from_raw_os_error(0))
+    }
+
+    /// The descriptor, reopened when it is a regular file (libmagic reads
+    /// nothing else through it).
+    fn cast_fd(&mut self) -> Option<File> {
+        let fd = self.0.cast_unreported(CastAs::Fd)?;
+        let path = format!("/proc/self/fd/{fd}");
+        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            return None;
         }
+        File::open(path).ok()
     }
-    Source::Bytes(read_head(stream))
 }
 
-/// Up to `MAGIC_PARAM_BYTES_MAX` (7 MiB) bytes from the stream's position.
-fn read_head(stream: &mut Stream) -> Vec<u8> {
-    let max = 7 * 1024 * 1024;
-    let mut data = Vec::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    while data.len() < max {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => data.extend_from_slice(&buf[..n.min(max - data.len())]),
-        }
-    }
-    data
-}
-
-/// The flags libmagic runs with: the per-call `$flags` when non-zero,
-/// otherwise the object's.
-fn effective_flags(vm: &mut Vm, o: &Obj, flags: i64) -> VmResult<i64> {
-    if flags != 0 {
-        return Ok(flags);
-    }
-    with_finfo(vm, o, |f| i64::from(f.flags()))
-}
-
-/// Charges the memory the bundled libmagic's CDF reader would `emalloc()`
-/// for `src` (see [`cdf`]) against `memory_limit`; over it, the fatal
-/// "Allowed memory size of N bytes exhausted" PHP raises.  `file_trycdf()`
-/// is skipped for `MAGIC_APPLE`/`MAGIC_EXTENSION`.
-fn reserve_cdf(vm: &mut Vm, flags: i64, src: &(impl cdf::Source + ?Sized)) -> VmResult<()> {
-    if flags & (php_fileinfo::FILEINFO_APPLE | php_fileinfo::FILEINFO_EXTENSION) != 0 {
-        return Ok(());
-    }
-    for bytes in cdf::allocations(src) {
-        if let Err(over) = php_memlimit::try_reserve(bytes) {
-            // Raised as the VM raises a polled violation (one-frame trace),
-            // so its post-call poll does not raise it again.
-            return Err(vm.raise_memory_limit(&over.to_string()));
-        }
-    }
-    Ok(())
+/// `st_mode` and `st_size` as `file_buffer()` reads them.
+fn stat_of(s: &StatBuf) -> (u32, u64) {
+    (
+        u32::try_from(s.mode & 0xffff_ffff).unwrap_or(0),
+        u64::try_from(s.size).unwrap_or(0),
+    )
 }
 
 fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -428,40 +410,31 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             };
             let mut finfo = Some(finfo);
             let ctx = res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone());
-            from_path(
-                vm,
-                a,
-                path,
-                ctx.as_ref(),
-                php_fileinfo::FILEINFO_MIME_TYPE,
-                &mut |_vm, run| {
-                    let f = finfo.as_mut().ok_or(Throw::Fatal)?;
-                    Ok(collect(|w| run(f, 0, w)))
-                },
-            )?
+            from_path(vm, a, path, ctx.as_ref(), &mut |vm, run| {
+                let f = finfo.as_mut().ok_or(Throw::Fatal)?;
+                bridge::run(vm, || collect(|w| run(f, 0, w)))
+            })?
         }
         Owned::Resource(r) => {
             let cell = res::stream_of_resource(vm, a, &r)?;
-            // Rewind, read, restore the position (`magic_stream()`).
-            let data = bridge::run(vm, || {
-                cell.get().map(|mut s| {
-                    let pos = s.tell();
-                    s.seek(0, SEEK_SET);
-                    let data = read_head(&mut s);
-                    s.seek(pos, SEEK_SET);
-                    data
-                })
-            })?
-            .unwrap_or_default();
-            reserve_cdf(vm, php_fileinfo::FILEINFO_MIME_TYPE, data.as_slice())?;
             let (finfo, warnings) =
                 collect(|w| Finfo::open(php_fileinfo::FILEINFO_MIME_TYPE, None, w));
             Reporter::new(false).warnings(vm, warnings)?;
             let Some(mut finfo) = finfo else {
                 return Ok(Value::Bool(false));
             };
-            let (out, warnings) = collect(|w| finfo.buffer(&data, 0, w));
+            // Rewind, examine, report, restore the position.
+            let r = bridge::run(vm, || {
+                cell.get().map(|mut s| {
+                    let pos = s.tell();
+                    s.seek(0, SEEK_SET);
+                    (pos, collect(|w| finfo.stream(&mut PhpStream(&mut s), 0, w)))
+                })
+            })?;
+            let (pos, (out, warnings)) =
+                r.unwrap_or_else(|| (0, collect(|w| finfo.reader(&mut std::io::empty(), 0, w))));
             Reporter::new(false).warnings(vm, warnings)?;
+            bridge::run(vm, || cell.get().map(|mut s| s.seek(pos, SEEK_SET)))?;
             out
         }
         other => {
@@ -559,10 +532,17 @@ mod tests {
             php_streams::plain::fopen(p.as_os_str().as_encoded_bytes(), "rb", 0, &mut None).ok()
         };
         if let Some(mut s) = open(&file) {
-            assert!(matches!(source_of(&mut s), Source::File(_)));
+            use php_fileinfo::StreamIo as _;
+            let mut io = PhpStream(&mut s);
+            assert_eq!(io.stat().map(|(_, size)| size), Some(5));
+            let mut buf = [0u8; 16];
+            assert_eq!(io.read(&mut buf).ok(), Some(5));
+            assert_eq!(&buf[..5], b"hello");
+            assert!(io.cast_fd().is_some());
         }
         if let Some(mut s) = open(&dir) {
-            assert!(matches!(source_of(&mut s), Source::Directory));
+            let mode = s.stat().map(|st| stat_of(&st).0);
+            assert!(mode.is_some_and(php_fileinfo::is_directory));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

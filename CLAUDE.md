@@ -100,7 +100,7 @@ Every crate's doc comments cite the php-src file(s) it ports (e.g. `ref: Zend/ze
 - `crates/php-mysqlnd`  — pure-Rust MySQL client protocol (ref: ext/mysqlnd); `php-ext-mysqli` binds ext/mysqli on it
 - `crates/php-sapi-apache2` — mod_php: Apache 2.4 module SAPI (ref: sapi/apache2handler)
 - `crates/php-zip`      — libzip binding with ext/zip semantics
-- `crates/php-fileinfo` — libmagic binding with ext/fileinfo semantics
+- `crates/php-fileinfo` — ext/fileinfo on a safe Rust port of libmagic 5.48 (`src/libmagic/`, with the magic database built in; ref: ext/fileinfo/libmagic, ext/fileinfo/php_libmagic.c)
 - `crates/php-sodium`   — ext/sodium (AEAD, box, sign, generichash, secretstream, pwhash, ristretto255) on a safe Rust port of libsodium 1.0.18 (`src/sodium/`; ref: libsodium crypto_*/, sodium/utils.c, sodium/codecs.c)
 - `crates/php-xsl`      — libxslt binding over php-libxml with ext/xsl semantics
 - `crates/php-memlimit` — counting global allocator + memory_limit accounting for the "Allowed memory size exhausted" fatal (ref: Zend/zend_alloc.c semantics)

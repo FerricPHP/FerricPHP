@@ -1769,7 +1769,6 @@ version = "0.1.0"
 dependencies = [
  "php-ext-streams",
  "php-fileinfo",
- "php-memlimit",
  "php-runtime",
  "php-streams",
  "php-vm",
@@ -2257,7 +2256,11 @@ dependencies = [
 name = "php-fileinfo"
 version = "0.1.0"
 dependencies = [
+ "php-date",
+ "php-memlimit",
+ "php-pcre",
  "php-runtime",
+ "php-support",
 ]
 
 [[package]]

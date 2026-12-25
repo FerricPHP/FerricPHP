@@ -1,63 +1,15 @@
-# Fixtures where the system libmagic 5.45 + the 5.48 overlay (left: what this crate returns) differs from
-# PHP 8.3.6's bundled libmagic 5.43 (right). Columns: path, flags, system, php.
-fileinfo/tests/magic	1040	text/x-file; charset=us-ascii	text/plain; charset=us-ascii
-fileinfo/tests/magic	16	text/x-file	text/plain
-fileinfo/tests/magic	16777216	/	???
-fileinfo/tests/resources/test.pdf	0	PDF document, version 1.3, 1 page(s)	PDF document, version 1.3, 1 pages
-fileinfo/tests/resources/test.xz	16777216	xz	???
+# Fixtures that master's libmagic 5.48 database describes differently from PHP 8.5.13's
+# bundled 5.46 (master wins): zip details, text/javascript, the phpt entry, WebP, ARJ dates
+# (as upstream/arj.result). Columns: path, flags, this crate (5.48), /usr/bin/php8.5 (5.46).
+fileinfo/tests/68398.zip	0	Zip archive data, made by v6.3 UNIX, extract using at least v2.0, last modified Jun 14 2014 04:07:48, uncompressed size 0, method=store	Zip archive data, at least v2.0 to extract, compression method=store
+fileinfo/tests/gh17039.phpt	1040	text/javascript; charset=us-ascii	application/javascript; charset=us-ascii
+fileinfo/tests/gh17039.phpt	16	text/javascript	application/javascript
+fileinfo/tests/precedural_finfo_in_method.phpt	0	PHP core test, ASCII text	ASCII text
+fileinfo/tests/precedural_finfo_in_method.phpt	16777216	phpt	???
+fileinfo/tests/resources/dir.zip	0	Zip archive data, made by v3.0 UNIX, extract using at least v1.0, last modified Feb 14 2011 15:43:12, uncompressed size 0, method=store	Zip archive data, at least v1.0 to extract, compression method=store
 fileinfo/tests/upstream/arj.testfile	0	ARJ archive data, v11, slash-switched, created Jan 05 2028 07:31:08, modified Jan 05 2028 07:31:08, original name: example_m0.arj, os: Unix	ARJ archive data, v11, slash-switched, created 5 1980+48, original name: example_m0.arj, os: Unix
-fileinfo/tests/upstream/gedcom.testfile	1040	text/vnd.familysearch.gedcom; charset=us-ascii	text/plain; charset=us-ascii
-fileinfo/tests/upstream/gedcom.testfile	16	text/vnd.familysearch.gedcom	text/plain
-fileinfo/tests/upstream/gedcom.testfile	16777216	ged	???
-fileinfo/tests/upstream/gpkg-1-zst.testfile	1040	application/vnd.gentoo.gpkg; charset=binary	application/x-tar; charset=binary
-fileinfo/tests/upstream/gpkg-1-zst.testfile	16	application/vnd.gentoo.gpkg	application/x-tar
-fileinfo/tests/upstream/jsonlines1.testfile	1040	application/x-ndjson; charset=us-ascii	application/x-ndjason; charset=us-ascii
-fileinfo/tests/upstream/jsonlines1.testfile	16	application/x-ndjson	application/x-ndjason
-fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v2-phil.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v3-lutz.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v4-dsa.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v4-ecc-no-userid-secret.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v4-ecc-secret-key.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-key.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-no-userid-secret.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	1040	application/pgp-keys; charset=binary	application/octet-stream; charset=binary
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	16	application/pgp-keys	application/octet-stream
-fileinfo/tests/upstream/pgp-binary-key-v4-rsa-secret-key.testfile	16777216	pgp/gpg/pkr/asd	???
-fileinfo/tests/upstream/uf2.testfile	0	UF2 firmware image, family ESP32-S2, base address 00000000, 4829 total blocks	UF2 firmware image, family ESP32-S2, address 00000000, 4829 total blocks
-fileinfo/tests/upstream/zstd-v0.2-FF.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.3-FF.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.4-FF.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.5-FF.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.6-FF.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.7-21.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.7-22.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-01.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-02.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-03.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-16.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-20.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-21.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-22.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-23.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-F4.testfile	16777216	zst	???
-fileinfo/tests/upstream/zstd-v0.8-FF.testfile	16777216	zst	???
-standard/tests/image/200x100.tiff	16777216	tif/tiff	tif,tiff
-standard/tests/image/2x2mm.tiff	16777216	tif/tiff	tif,tiff
-standard/tests/image/bug72278.jpg	0	JPEG image data, Exif standard: [TIFF image data, little-endian, direntries=8, xresolution=110, yresolution=118, resolutionunit=2, software=Paint Shop Pro Photo 12.00, datetime=2008:04:03 11:06:23, copyright=Test, orientation=[*10000*]]	JPEG image data, Exif standard: [\012- TIFF image data, little-endian, direntries=8, xresolution=110, yresolution=118, resolutionunit=2, software=Paint Shop Pro Photo 12.00, datetime=2008:04:03 11:06:23, copyright=Test, orientation=[*10000*]]
-standard/tests/image/bug75708.jpg	0	JPEG image data, JFIF standard 1.01, resolution (DPI), density 300x300, segment length 16, Exif Standard: [TIFF image data, little-endian, direntries=8, description=Created with GIMP, xresolution=128, yresolution=136, resolutionunit=2, software=GIMP 2.10.18, datetime=2023:10:15 16:39:26, GPS-Data], comment: "Created with GIMP", progressive, precision 8, 10x10, components 3	JPEG image data, JFIF standard 1.01, resolution (DPI), density 300x300, segment length 16, Exif Standard: [\012- TIFF image data, little-endian, direntries=8, description=Created with GIMP, xresolution=128, yresolution=136, resolutionunit=2, software=GIMP 2.10.18, datetime=2023:10:15 16:39:26, GPS-Data], comment: "Created with GIMP", progressive, precision 8, 10x10, components 3
-standard/tests/image/test4pix.tiff	16777216	tif/tiff	tif,tiff
-standard/tests/image/testAPP.jpg	0	JPEG image data, Exif standard: [TIFF image data, little-endian, direntries=8, xresolution=110, yresolution=118, resolutionunit=2, software=Paint Shop Pro Photo 12.00, datetime=2008:04:03 11:06:23, copyright=Test, orientation=[*10000*]], comment: "Test", baseline, precision 8, 300x300, components 3	JPEG image data, Exif standard: [\012- TIFF image data, little-endian, direntries=8, xresolution=110, yresolution=118, resolutionunit=2, software=Paint Shop Pro Photo 12.00, datetime=2008:04:03 11:06:23, copyright=Test, orientation=[*10000*]], comment: "Test", baseline, precision 8, 300x300, components 3
+standard/tests/image/iptcembed_reentrant.phpt	1040	text/javascript; charset=us-ascii	application/javascript; charset=us-ascii
+standard/tests/image/iptcembed_reentrant.phpt	16	text/javascript	application/javascript
+standard/tests/image/test12pix.webp	0	RIFF (little-endian) data, WebP image, ICC profile, 4x3 	RIFF (little-endian) data, Web/P image, ICC profile, 3+1x2+1
+standard/tests/image/test3llpix.webp	0	RIFF (little-endian) data, WebP image, lossless	RIFF (little-endian) data, Web/P image, lossless
+standard/tests/image/test3pix.webp	0	RIFF (little-endian) data, WebP image, VP8 encoding, 1x3, Scaling: [none]x[none], YUV color, decoders should clamp	RIFF (little-endian) data, Web/P image, VP8 encoding, 1x3, Scaling: [none]x[none], YUV color, decoders should clamp

@@ -40,7 +40,7 @@ ports are listed here.
 | lexbor (`ext/lexbor`) | © 2018–2020 Alexander Borisov | Apache-2.0 | [lexbor-Apache-2.0.txt](LICENSES/lexbor-Apache-2.0.txt), [lexbor-NOTICE.txt](LICENSES/lexbor-NOTICE.txt) | `php-dom` (vendored C sources with their own notices in `crates/php-dom/vendor/`), `php-uri` (WHATWG URL) |
 | uriparser (`ext/uri/uriparser`) | © 2007 Weijia Song, Sebastian Pipping, and contributors | BSD-3-Clause | [uriparser-BSD-3-Clause.txt](LICENSES/uriparser-BSD-3-Clause.txt) | `php-uri` (RFC 3986) |
 | libavifinfo (`ext/standard/libavifinfo`) | © 2021 Alliance for Open Media | BSD-2-Clause | [libavifinfo-BSD-2-Clause.txt](LICENSES/libavifinfo-BSD-2-Clause.txt) | `php-exif` |
-| libmagic CDF reader (`ext/fileinfo/libmagic/cdf.c`) | © Ian F. Darwin; © 2008 Christos Zoulas | BSD-2-Clause | [libmagic-BSD-2-Clause.txt](LICENSES/libmagic-BSD-2-Clause.txt) | `php-ext-fileinfo` |
+| libmagic 5.48 (`ext/fileinfo/libmagic`) and its compiled magic database (`ext/fileinfo/data_file.c`) | © Ian F. Darwin 1986–1995; © Christos Zoulas and others; `cdf.c`, `der.c`, `is_json.c`, `is_csv.c`, `is_simh.c` © Christos Zoulas | BSD-2-Clause | [libmagic-BSD-2-Clause.txt](LICENSES/libmagic-BSD-2-Clause.txt) | `php-fileinfo` (`src/libmagic/`, `data/magic.mgc`) |
 | xxHash (`ext/hash/xxhash`) | © 2012–2021 Yann Collet | BSD-2-Clause | [xxHash-BSD-2-Clause.txt](LICENSES/xxHash-BSD-2-Clause.txt) | `php-hash` |
 | PMurHash (`ext/hash/murmur`) | Austin Appleby, Shane Day | public domain | — | `php-hash` |
 | Mersenne Twister (`ext/random/engine_mt19937.c`) | © 1997–2002 Makoto Matsumoto and Takuji Nishimura; © 2000–2003 Richard J. Wagner | BSD-3-Clause | README.REDIST.BINS §6 | `php-random` |
@@ -101,7 +101,7 @@ The oracle and test tree under `modules/php-src` (gitignored, fetched by
 `scripts/fetch-phpt-tests.sh`) keeps php-src's own license. `tools/lcov` is
 GPL-2.0-or-later. System libraries linked at build or run time (libxml2,
 libxslt, OpenSSL, ICU, PCRE2, Oniguruma, libcurl, libzip, libgd,
-libmagic, and the rest) keep their own licenses, and so do the
+and the rest) keep their own licenses, and so do the
 Rust crates it depends on, among them Turso (`turso_core`, `turso_sqlite`,
 MIT), the database engine of `php-sqlite`. Apart from the ports listed in
 the section above, this repository contains none of their code.

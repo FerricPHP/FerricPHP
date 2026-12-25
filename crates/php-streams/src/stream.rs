@@ -1298,6 +1298,19 @@ impl Stream {
     /// Casts to a file descriptor (`php_stream_cast`). With
     /// `report_errors` false this is a capability check.
     pub fn cast(&mut self, kind: CastAs, report_errors: bool) -> Option<RawFd> {
+        self.cast_ex(kind, report_errors, report_errors)
+    }
+
+    /// `php_stream_cast(stream, kind, &fd, 0)`: a real cast (a user
+    /// stream's `stream_cast()` is called, and reports its absence;
+    /// `php://temp` moves to a file) whose own failure is not reported.
+    pub fn cast_unreported(&mut self, kind: CastAs) -> Option<RawFd> {
+        self.cast_ex(kind, false, true)
+    }
+
+    /// `_php_stream_cast()`: `show_err` is its last argument, `real` says
+    /// whether it was given somewhere to put the result (`ret != NULL`).
+    fn cast_ex(&mut self, kind: CastAs, show_err: bool, real: bool) -> Option<RawFd> {
         // `_php_stream_cast()`: "synchronize our buffer (if possible)", so
         // the descriptor is at the stream's position with nothing buffered.
         if kind != CastAs::FdForSelect {
@@ -1318,23 +1331,23 @@ impl Stream {
             return None;
         }
         if self.is_filtered() && kind != CastAs::FdForSelect {
-            if report_errors {
+            if show_err {
                 diag::warning("Cannot cast a filtered stream on this system");
             }
             return None;
         }
-        let r = self.ops.cast(&mut self.state, kind, report_errors);
+        let r = self.ops.cast(&mut self.state, kind, real);
         match r {
             Some(_) => {
                 let unread = self.writepos - self.readpos;
-                if report_errors && unread > 0 && kind != CastAs::FdForSelect {
+                if real && unread > 0 && kind != CastAs::FdForSelect {
                     self.state.warn_nt(
                         StreamErrorCode::BufferedDataLost,
                         format!("{unread} bytes of buffered data lost during stream conversion!"),
                     );
                 }
             }
-            None if report_errors => {
+            None if show_err => {
                 let name = match kind {
                     CastAs::Stdio => "STDIO FILE*",
                     CastAs::Fd => "File Descriptor",
