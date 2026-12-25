@@ -93,15 +93,12 @@ liblzma has no row: only libxml2 and libxslt load it.
 
 - [ ] **php-cli's `suite` test, found 26 Dec 04:40 by the coordinator:** it did not compile
   (fixed in 64aa16939) and then segfaulted in its XML tests (fixed in 164626738: XMLReader's
-  lookupNamespace). At 52b1d8e3f (26 Dec 05:04) it runs to the end: 2,861 pass, 15 fail,
-  109 ignored. All 15 passed in 23-DEC-2026.full-test-run.log.
-  - XML, 3 (row 12): php_xsl_tests profiling_writes_a_report (libxslt's profile report is
-    empty) and bug71540_unknown_xpath_function (2.9.14 reports "xmlXPathCompOpEval: function
-    test not found" before "Unregistered function"); php_libxml_tests disable_entity_loader
-    (the "failed to load external entity" warning goes through the parser context, where
-    2.9.14 formats it as "I/O warning : ..."; PHP's own output matches C's).
-  - libmagic port (row 10): fileinfo oracle known_divergences_are_stable, "ASCII text" where
-    the test holds "PHP core test, ASCII text" for precedural_finfo_in_method.phpt.
+  lookupNamespace). At ecd906047 (26 Dec 06:16) it gives 2,876 pass, 2 fail, 113 ignored.
+  Both failures passed in 23-DEC-2026.full-test-run.log.
+  - XML, 2 (row 12): php_xsl_tests profiling_writes_a_report (libxslt's profile report is
+    empty); php_libxml_tests disable_entity_loader (the "failed to load external entity"
+    warning goes through the parser context, where 2.9.14 formats it as "I/O warning :
+    ..."; PHP's own output matches C's).
   - The 8 SQLite, 2 libgd and 1 php_cli_tests failures are settled: php-sqlite gives
     openBlob's errors, a statement's SQL and `sqlite3_stmt_explain()` as SQLite does; the
     BMP and GD fixtures were the system libgd 2.3.3's and now come from the bundled C
