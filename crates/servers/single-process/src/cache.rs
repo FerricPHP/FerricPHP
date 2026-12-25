@@ -28,8 +28,11 @@
 //! `X-Cache: HIT`.
 //!
 //! The cache is a set of shards, each a byte-budgeted LRU behind its own
-//! lock. `PURGE <target>` from a loopback address drops the entries of that
-//! target (all of them under it with an `X-Purge-Prefix` header).
+//! lock. `PURGE <target>` from an address `--cache-purge-from` allows drops
+//! the entries of that target (all of them under it with an
+//! `X-Purge-Prefix` header); with none given, `PURGE` is refused. Being on
+//! the same host is no permission: behind a reverse proxy or a tunnel every
+//! client is.
 //!
 //! Not done: request coalescing (concurrent misses all run PHP), revalidation
 //! of stale entries (a stale entry is a miss), a purge call from PHP.
@@ -43,7 +46,7 @@ use http_body_util::{BodyExt, Full};
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::hash::{Hash, Hasher};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -62,6 +65,8 @@ pub const USAGE: &str =
       --cache-public-only   cache only responses marked public or s-maxage
       --cache-skip-cookie NAME  a cookie whose presence in a request bypasses
                             the cache (repeatable; PHPSESSID always does)
+      --cache-purge-from ADDR[/BITS]  an address or network PURGE is taken from
+                            (repeatable; default none: PURGE is refused)
 ";
 
 /// The statuses cached (RFC 9110 §15.1: cacheable by default, less 405, 414
@@ -86,6 +91,48 @@ pub struct CacheConfig {
     pub public_only: bool,
     /// Cookies whose presence in a request bypasses the cache.
     pub skip_cookies: Vec<String>,
+    /// The networks a `PURGE` is taken from.
+    pub purge_from: Vec<Cidr>,
+}
+
+/// An address and the leading bits of it that a client's must match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    net: IpAddr,
+    bits: u8,
+}
+
+impl Cidr {
+    /// `ADDR` or `ADDR/BITS`, IPv4 or IPv6.
+    ///
+    /// # Errors
+    /// A message when `v` is neither.
+    pub fn parse(v: &str) -> Result<Cidr, String> {
+        let bad = || format!("--cache-purge-from needs ADDR or ADDR/BITS, got {v}");
+        let (addr, bits) = match v.split_once('/') {
+            Some((a, b)) => (a, Some(b.parse::<u8>().map_err(|_| bad())?)),
+            None => (v, None),
+        };
+        let net = addr.parse::<IpAddr>().map_err(|_| bad())?.to_canonical();
+        let max = if net.is_ipv4() { 32 } else { 128 };
+        let bits = bits.unwrap_or(max);
+        if bits > max {
+            return Err(bad());
+        }
+        Ok(Cidr { net, bits })
+    }
+
+    /// Whether `ip` is in the network (an IPv4 client on an IPv6 socket
+    /// counts as IPv4).
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let lead =
+            |a: u128, b: u128, width: u8| self.bits == 0 || (a ^ b) >> (width - self.bits) == 0;
+        match (self.net, ip.to_canonical()) {
+            (IpAddr::V4(n), IpAddr::V4(a)) => lead(u32::from(n).into(), u32::from(a).into(), 32),
+            (IpAddr::V6(n), IpAddr::V6(a)) => lead(u128::from(n), u128::from(a), 128),
+            _ => false,
+        }
+    }
 }
 
 impl Default for CacheConfig {
@@ -97,6 +144,7 @@ impl Default for CacheConfig {
             default_ttl: 0,
             public_only: false,
             skip_cookies: vec!["PHPSESSID".to_string()],
+            purge_from: Vec::new(),
         }
     }
 }
@@ -128,6 +176,7 @@ impl CacheConfig {
                     self.skip_cookies.push(v);
                 }
             }
+            "--cache-purge-from" => self.purge_from.push(Cidr::parse(&value()?)?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -686,8 +735,11 @@ impl ResponseCache {
         peer: SocketAddr,
         secure: bool,
     ) -> Response<Body> {
-        if !peer.ip().is_loopback() {
-            return simple(StatusCode::FORBIDDEN, "PURGE is for local clients\n");
+        if !self.cfg.purge_from.iter().any(|c| c.contains(peer.ip())) {
+            return simple(
+                StatusCode::FORBIDDEN,
+                "PURGE is not allowed from this address (--cache-purge-from)\n",
+            );
         }
         let key = cache_key(parts, secure);
         let prefix = parts.headers.contains_key("x-purge-prefix");
@@ -1291,8 +1343,47 @@ mod tests {
     }
 
     #[test]
-    fn purge_is_for_loopback_clients() {
+    fn purge_is_refused_unless_an_address_is_given() {
         let cache = ResponseCache::new(&cfg());
+        let local = SocketAddr::from(([127, 0, 0, 1], 1));
+        let p = parts("PURGE", "/docs/a", &[]);
+        let Begin::Answer(r) = cache.begin_at(&p, local, false, Instant::now()) else {
+            panic!("a PURGE is answered");
+        };
+        assert_eq!(
+            r.status(),
+            StatusCode::FORBIDDEN,
+            "loopback is no permission"
+        );
+    }
+
+    #[test]
+    fn networks_are_matched_by_their_leading_bits() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let c = Cidr::parse("10.1.0.0/16").unwrap();
+        assert!(c.contains(ip("10.1.200.3")));
+        assert!(c.contains(ip("::ffff:10.1.0.9")), "IPv4 on an IPv6 socket");
+        assert!(!c.contains(ip("10.2.0.1")));
+        assert!(!c.contains(ip("::1")));
+        assert!(Cidr::parse("192.0.2.7").unwrap().contains(ip("192.0.2.7")));
+        assert!(!Cidr::parse("192.0.2.7").unwrap().contains(ip("192.0.2.8")));
+        assert!(Cidr::parse("0.0.0.0/0")
+            .unwrap()
+            .contains(ip("203.0.113.1")));
+        let v6 = Cidr::parse("fd00::/8").unwrap();
+        assert!(v6.contains(ip("fd12::1")) && !v6.contains(ip("fe80::1")));
+        assert!(Cidr::parse("::1").unwrap().contains(ip("::1")));
+        for bad in ["", "10.0.0.0/33", "::/129", "x", "10.0.0.0/", "10.0.0.0/-1"] {
+            assert!(Cidr::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn purge_is_for_the_networks_given() {
+        let cache = ResponseCache::new(&CacheConfig {
+            purge_from: vec![Cidr::parse("127.0.0.0/8").unwrap()],
+            ..cfg()
+        });
         let t0 = Instant::now();
         let headers = [h("Cache-Control", "max-age=60")];
         for path in ["/docs/a", "/docs/b", "/other"] {
@@ -1326,7 +1417,7 @@ mod tests {
     #[test]
     fn options_are_read() {
         let mut c = CacheConfig::default();
-        let mut vals = vec!["2M", "512K", "30", "5", "SESS", "SESS"].into_iter();
+        let mut vals = vec!["2M", "512K", "30", "5", "SESS", "SESS", "::1"].into_iter();
         let mut value = || vals.next().map(str::to_string).ok_or_else(String::new);
         for name in [
             "--response-cache",
@@ -1335,6 +1426,7 @@ mod tests {
             "--cache-default-ttl",
             "--cache-skip-cookie",
             "--cache-skip-cookie",
+            "--cache-purge-from",
         ] {
             assert_eq!(c.option(name, &mut value), Ok(true));
         }
@@ -1345,6 +1437,10 @@ mod tests {
         assert_eq!((c.max_ttl, c.default_ttl), (30, 5));
         assert!(c.public_only);
         assert_eq!(c.skip_cookies, vec!["PHPSESSID", "SESS"]);
+        assert_eq!(c.purge_from, vec![Cidr::parse("::1").unwrap()]);
+        assert!(c
+            .option("--cache-purge-from", &mut || Ok("10.0.0.0/40".into()))
+            .is_err());
         assert!(c.option("--cache-max-ttl", &mut || Ok("x".into())).is_err());
     }
 
