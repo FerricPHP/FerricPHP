@@ -4289,6 +4289,14 @@ impl Vm {
         m: &Rc<Method>,
         args: &mut [Value],
     ) -> VmResult<Value> {
+        // (`__get`, `__set` and the others the engine calls for an
+        // object: the frame and nothing else, as [`Vm::call_method_n`].)
+        if !self.has_observers() && !args.iter().any(Value::is_undef) {
+            if let Some(oa) = self.plain_method(m) {
+                // SAFETY: as in [`Vm::call_method`].
+                return unsafe { crate::zend_execute::call_method_fast(self, &*oa, o, args) };
+            }
+        }
         if let Some(r) = self.enter_method_direct_zend(o, m, args) {
             return r;
         }
