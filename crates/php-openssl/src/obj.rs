@@ -1,5 +1,5 @@
-// Derived from OpenSSL 3.0.13 crypto/objects/obj_dat.c and the generated
-// crypto/objects/obj_dat.h.
+// Derived from OpenSSL 3.0.13 crypto/objects/obj_dat.c, the generated
+// crypto/objects/obj_dat.h, and crypto/asn1/a_object.c.
 //   Copyright 1995-2023 The OpenSSL Project Authors. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
@@ -9,6 +9,8 @@
 //! `OBJ_obj2txt`. Generated from `obj_dat.h`; the three index arrays keep C's
 //! orders (`sn_cmp`, `ln_cmp`, `obj_cmp`) for binary search. The objects
 //! `OBJ_create` adds (`obj_dat.c`'s `added` table) are found too.
+//! [`txt2obj`] is `OBJ_txt2obj` with `a2d_ASN1_OBJECT`, raising the errors
+//! libcrypto raises.
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -5971,6 +5973,25 @@ pub fn add_object(nid: i32, sn: Option<String>, ln: Option<String>, der: Vec<u8>
         .push((nid, obj));
 }
 
+/// `OBJ_nid2obj`: the OID contents (empty for `NID_undef`), or `None`
+/// with `OBJ_R_UNKNOWN_NID`, which libcrypto leaves out for a NID past its
+/// table while no object has been added.
+pub fn nid2obj(nid: i32) -> Option<Vec<u8>> {
+    if let Some(d) = nid2der(nid) {
+        return Some(d.to_vec());
+    }
+    let in_table = usize::try_from(nid).is_ok_and(|n| n < OBJS.len());
+    let added = !ADDED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .1
+        .is_empty();
+    if in_table || added {
+        crate::pk::err::raise(crate::pk::err::lib::OBJ, 101);
+    }
+    None
+}
+
 fn entry(nid: i32) -> Option<Obj> {
     match OBJS.get(usize::try_from(nid).ok()?) {
         Some(e) => Some(*e),
@@ -6151,6 +6172,143 @@ pub fn txt2nid(text: &str) -> i32 {
     }
 }
 
+/// `OBJ_R_UNKNOWN_OBJECT_NAME`.
+const OBJ_R_UNKNOWN_OBJECT_NAME: u32 = 103;
+
+/// `a2d_ASN1_OBJECT(NULL, 0, buf, -1)` and the contents it writes: the
+/// arcs of `text` (separated by `.` or a space) in base 128, or `None`,
+/// with the error libcrypto raises if it raises one ("1." and "12" fail
+/// without one).
+fn a2d_object(text: &[u8]) -> Option<Vec<u8>> {
+    use crate::pk::err::{lib, raise};
+    let mut p = text.iter().copied();
+    let mut num = text.len();
+    let Some(c @ b'0'..=b'2') = p.next() else {
+        raise(lib::ASN1, 122);
+        return None;
+    };
+    let first = u32::from(c - b'0');
+    num = num.saturating_sub(1);
+    if num == 0 {
+        raise(lib::ASN1, 138);
+        return None;
+    }
+    let mut c = p.next().unwrap_or(0);
+    num -= 1;
+    let mut out = Vec::new();
+    while num > 0 {
+        if c != b'.' && c != b' ' {
+            raise(lib::ASN1, 131);
+            return None;
+        }
+        // The arc, as big-endian base-256 digits (C switches to a BIGNUM
+        // when it outgrows an unsigned long: the value is the same).
+        let mut arc: Vec<u8> = Vec::new();
+        while num > 0 {
+            num -= 1;
+            c = p.next().unwrap_or(0);
+            if c == b' ' || c == b'.' {
+                break;
+            }
+            if !c.is_ascii_digit() {
+                raise(lib::ASN1, 130);
+                return None;
+            }
+            mul_add(&mut arc, 10, u32::from(c - b'0'));
+        }
+        if out.is_empty() {
+            if first < 2 && !arc_below(&arc, 40) {
+                raise(lib::ASN1, 147);
+                return None;
+            }
+            mul_add(&mut arc, 1, first * 40);
+        }
+        // Base 128, most significant group first.
+        let mut groups = Vec::new();
+        loop {
+            groups.push(div_rem(&mut arc, 128));
+            if arc.iter().all(|&b| b == 0) {
+                break;
+            }
+        }
+        let last = groups.len() - 1;
+        for (i, g) in groups.iter().rev().enumerate() {
+            out.push(if i == last { *g } else { *g | 0x80 });
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// `n = n * m + a` over big-endian bytes.
+fn mul_add(n: &mut Vec<u8>, m: u32, a: u32) {
+    let mut carry = a;
+    for b in n.iter_mut().rev() {
+        let v = u32::from(*b) * m + carry;
+        *b = v.to_le_bytes()[0];
+        carry = v >> 8;
+    }
+    while carry > 0 {
+        n.insert(0, carry.to_le_bytes()[0]);
+        carry >>= 8;
+    }
+}
+
+/// `n /= d`, returning the remainder, over big-endian bytes.
+fn div_rem(n: &mut [u8], d: u32) -> u8 {
+    let mut rem = 0u32;
+    for b in n.iter_mut() {
+        let v = (rem << 8) | u32::from(*b);
+        *b = u8::try_from(v / d).unwrap_or(0);
+        rem = v % d;
+    }
+    u8::try_from(rem).unwrap_or(0)
+}
+
+/// Whether the big-endian `n` is below `v`.
+fn arc_below(n: &[u8], v: u8) -> bool {
+    let n = &n[n.iter().position(|&b| b != 0).unwrap_or(n.len())..];
+    n.len() <= 1 && n.first().copied().unwrap_or(0) < v
+}
+
+/// `OBJ_txt2obj(text, no_name)`: the OID contents of a short name, a long
+/// name or (always, with `no_name`) a dotted OID, raising libcrypto's
+/// errors when there is none. C reads the text up to its first NUL.
+pub fn txt2obj(text: &[u8], no_name: bool) -> Option<Vec<u8>> {
+    let text = until_nul(text);
+    if !no_name {
+        let nid = match sn2nid_bytes(text) {
+            0 => ln2nid_bytes(text),
+            n => n,
+        };
+        if nid != 0 {
+            return nid2der(nid).map(<[u8]>::to_vec);
+        }
+        if !text.first().is_some_and(u8::is_ascii_digit) {
+            crate::pk::err::raise(crate::pk::err::lib::OBJ, OBJ_R_UNKNOWN_OBJECT_NAME);
+            return None;
+        }
+    }
+    a2d_object(text)
+}
+
+/// `OBJ_txt2nid`, raising the errors [`txt2obj`] raises.
+pub fn txt2nid_raising(text: &[u8]) -> i32 {
+    // A name gives its NID, also one with no OID, which `OBJ_nid2obj`
+    // keeps in the object it makes.
+    let t = until_nul(text);
+    match sn2nid_bytes(t) {
+        0 => match ln2nid_bytes(t) {
+            0 => txt2obj(t, false).map_or(0, |der| obj2nid(&der)),
+            n => n,
+        },
+        n => n,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6200,5 +6358,63 @@ mod tests {
         assert_eq!(ln2nid("sha256"), 672);
         assert_eq!(txt2nid("1.2.840.10045.3.1.7"), 415);
         assert_eq!(obj2txt(&[0x2A, 0x03]).as_deref(), Some("1.2.3"));
+    }
+
+    /// `OBJ_txt2nid` of every name and of numeric forms, good and bad,
+    /// gives libcrypto's NID and errors.
+    #[test]
+    fn txt2nid_raising_as_libcrypto() {
+        crate::ffi::init();
+        let drain = || {
+            std::iter::from_fn(|| Some(crate::pk::err::get_error()).filter(|&e| e != 0))
+                .collect::<Vec<_>>()
+        };
+        let mut texts: Vec<Vec<u8>> = [
+            "1.2.3",
+            "1.",
+            "12",
+            "3.1",
+            "1.40",
+            "1.39",
+            "2.999",
+            "0.39",
+            "0.40",
+            "1.2.3.",
+            "1..2",
+            " 1.2",
+            "1 2 3",
+            "1.2 3",
+            "foo",
+            "",
+            "1.2.840.113549.1.1.11",
+            "2.5.4.3",
+            "2.99999999999999999999999",
+            "1.99999999999999999999",
+            "1.2.3a",
+            "1.-2",
+            "1.+2",
+            "1.2\x003",
+            "9",
+            "0",
+            "2",
+            "2.",
+            "UNDEF",
+            "undefined",
+            "CN",
+            "commonName",
+        ]
+        .iter()
+        .map(|t| t.as_bytes().to_vec())
+        .collect();
+        for nid in 0..i32::try_from(OBJS.len()).unwrap_or(0) {
+            texts.extend(nid2sn(nid).map(|s| s.as_bytes().to_vec()));
+            texts.extend(nid2ln(nid).map(|s| s.as_bytes().to_vec()));
+        }
+        for t in &texts {
+            crate::evp::err_clear();
+            let ours = (txt2nid_raising(t), drain());
+            let theirs = (crate::ffi::txt2nid(t), drain());
+            assert_eq!(ours, theirs, "{}", String::from_utf8_lossy(t));
+        }
     }
 }

@@ -313,7 +313,10 @@ impl OpenSsl {
         }
 
         if let Some(mask) = conf_get_string(&req_config, sec, "string_mask") {
-            if !ffi::set_default_string_mask(&mask) {
+            let ok = crate::cert::mbstr::set_default_mask_asc(&mask);
+            // libcrypto keeps its own copy, for what it still builds.
+            ffi::set_default_string_mask(&mask);
+            if !ok {
                 self.warn(format!(
                     "Invalid global string mask setting {}",
                     lossy(&mask)
@@ -359,8 +362,20 @@ impl OpenSsl {
         conf: &Conf,
         ffi_conf: &std::cell::OnceCell<Option<ffi::Conf>>,
     ) -> bool {
-        if ffi_conf_of(conf, ffi_conf).is_some_and(|f| f.add_extensions(section, &ExtTarget::Test))
-        {
+        // The syntax is checked here, or by libcrypto where an extension is
+        // not ported.
+        let saved = crate::evp::err_snapshot();
+        let mut ctx = crate::cert::v3conf::Ctx::test();
+        let ok = match crate::cert::v3conf::add_nconf_sk(conf, &mut ctx, section, None) {
+            Ok(()) => true,
+            Err(crate::cert::v3conf::Fail::Error) => false,
+            Err(crate::cert::v3conf::Fail::Unsupported) => {
+                crate::evp::err_restore(saved);
+                ffi_conf_of(conf, ffi_conf)
+                    .is_some_and(|f| f.add_extensions(section, &ExtTarget::Test))
+            }
+        };
+        if ok {
             return true;
         }
         self.store_errors();

@@ -12,6 +12,7 @@
 //! ([`ext`]) and the purpose checks ([`purpose`]).
 
 pub mod ext;
+pub mod mbstr;
 pub mod pkcs12;
 pub mod pkcs7;
 pub mod print;
@@ -19,8 +20,10 @@ pub mod purpose;
 pub mod req;
 pub mod spki;
 pub mod text;
+pub mod v3conf;
 pub mod verify;
 pub mod vfy;
+pub mod x509name;
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -398,7 +401,7 @@ fn string_canon(kind: u8, value: &[u8]) -> Option<(u8, Vec<u8>)> {
 }
 
 /// The DER of one TLV.
-fn tlv(t: u8, value: &[u8]) -> Vec<u8> {
+pub(crate) fn tlv(t: u8, value: &[u8]) -> Vec<u8> {
     let mut out = vec![t];
     let n = value.len();
     if n < 0x80 {
@@ -414,7 +417,7 @@ fn tlv(t: u8, value: &[u8]) -> Vec<u8> {
 }
 
 /// `der_cmp`, the SET OF sort order of `asn1_set_seq_out`.
-fn der_cmp(a: &[u8], b: &[u8]) -> Ordering {
+pub(crate) fn der_cmp(a: &[u8], b: &[u8]) -> Ordering {
     let n = a.len().min(b.len());
     a[..n].cmp(&b[..n]).then(a.len().cmp(&b.len()))
 }

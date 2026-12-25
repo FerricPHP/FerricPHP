@@ -2958,6 +2958,77 @@ pub fn purposes() -> Vec<Purpose> {
     v
 }
 
+/// `ASN1_STRING_TABLE`.
+#[repr(C)]
+struct Asn1StringTable {
+    nid: c_int,
+    minsize: c_long,
+    maxsize: c_long,
+    mask: c_ulong,
+    flags: c_ulong,
+}
+
+extern "C" {
+    fn ASN1_STRING_TABLE_get(nid: c_int) -> *const Asn1StringTable;
+    fn ASN1_STRING_free(s: *mut ASN1_STRING);
+    fn ASN1_mbstring_ncopy(
+        out: *mut *mut ASN1_STRING,
+        input: *const c_uchar,
+        len: c_int,
+        inform: c_int,
+        mask: c_ulong,
+        minsize: c_long,
+        maxsize: c_long,
+    ) -> c_int;
+}
+
+/// `ASN1_STRING_TABLE_get(nid)`: nid, minsize, maxsize, mask and whether
+/// `STABLE_NO_MASK` is set (tests compare the ported table with it).
+pub fn asn1_string_table(nid: i32) -> Option<(i32, i64, i64, u64, bool)> {
+    // SAFETY: returns a static table entry or NULL.
+    let t = unsafe { ASN1_STRING_TABLE_get(nid).as_ref() }?;
+    Some((t.nid, t.minsize, t.maxsize, t.mask, t.flags & 2 != 0))
+}
+
+/// `ASN1_mbstring_ncopy` of UTF-8 (`utf8`) or one-byte input: the string's
+/// type and contents.
+pub fn asn1_mbstring_ncopy(
+    input: &[u8],
+    utf8: bool,
+    mask: u64,
+    minsize: i64,
+    maxsize: i64,
+) -> Option<(u8, Vec<u8>)> {
+    let mut out: *mut ASN1_STRING = ptr::null_mut();
+    let inform = if utf8 { 0x1000 } else { 0x1001 };
+    let len = c_int::try_from(input.len()).ok()?;
+    // SAFETY: `input` is valid for `len` bytes; `out` receives a new string,
+    // freed below.
+    unsafe {
+        let t = ASN1_mbstring_ncopy(
+            &raw mut out,
+            input.as_ptr(),
+            len,
+            inform,
+            mask,
+            minsize,
+            maxsize,
+        );
+        if out.is_null() {
+            return None;
+        }
+        let d = ASN1_STRING_get0_data(out);
+        let n = usize::try_from(ASN1_STRING_length(out)).unwrap_or(0);
+        let data = if n == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(d, n).to_vec()
+        };
+        ASN1_STRING_free(out);
+        (t > 0).then(|| (u8::try_from(t).unwrap_or(0), data))
+    }
+}
+
 /// `ASN1_STRING_set_default_mask_asc`.
 pub fn set_default_string_mask(mask: &[u8]) -> bool {
     let c = to_cstring(mask);
@@ -3466,6 +3537,147 @@ impl X509Name {
         // SAFETY: valid name.
         unsafe { X509_NAME_entry_count(self.as_ptr()) }
     }
+}
+
+extern "C" {
+    fn i2d_X509_NAME(n: *const X509_NAME, out: *mut *mut c_uchar) -> c_int;
+    #[cfg(test)]
+    fn X509_NAME_delete_entry(n: *mut X509_NAME, loc: c_int) -> *mut c_void;
+    #[cfg(test)]
+    fn X509_NAME_ENTRY_free(e: *mut c_void);
+}
+
+impl X509Name {
+    /// `i2d_X509_NAME`.
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: a NULL output pointer only measures.
+        let n = unsafe { i2d_X509_NAME(self.as_ptr(), ptr::null_mut()) };
+        let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` holds the `n` bytes measured.
+        let m = unsafe { i2d_X509_NAME(self.as_ptr(), &raw mut p) };
+        (m == n).then_some(buf)
+    }
+}
+
+extern "C" {
+    fn i2d_X509_EXTENSION(e: *const X509_EXTENSION, out: *mut *mut c_uchar) -> c_int;
+    fn X509_REQ_get_attr_count(r: *const X509_REQ) -> c_int;
+    fn X509_REQ_get_attr(r: *const X509_REQ, loc: c_int) -> *mut c_void;
+    fn i2d_X509_ATTRIBUTE(a: *const c_void, out: *mut *mut c_uchar) -> c_int;
+}
+
+/// The encoding `i2d` gives an object, measured first.
+///
+/// # Safety
+/// `p` must be valid for `i2d`.
+unsafe fn i2d_buf<T>(
+    p: *const T,
+    i2d: unsafe extern "C" fn(*const T, *mut *mut c_uchar) -> c_int,
+) -> Option<Vec<u8>> {
+    // SAFETY: a NULL output pointer only measures.
+    let n = unsafe { i2d(p, ptr::null_mut()) };
+    let mut buf = vec![0u8; usize::try_from(n).ok().filter(|&n| n > 0)?];
+    let mut o = buf.as_mut_ptr();
+    // SAFETY: `buf` holds the `n` bytes measured.
+    let m = unsafe { i2d(p, &raw mut o) };
+    (m == n).then_some(buf)
+}
+
+impl NameRef<'_> {
+    /// `i2d_X509_NAME`.
+    pub fn to_der(&self) -> Option<Vec<u8>> {
+        // SAFETY: valid name.
+        unsafe { i2d_buf(self.0, i2d_X509_NAME) }
+    }
+}
+
+impl X509Name {
+    /// The name as a [`NameRef`].
+    pub fn as_name_ref(&self) -> NameRef<'_> {
+        NameRef(self.as_ptr(), PhantomData)
+    }
+}
+
+impl X509Cert {
+    /// The encoding of each extension (`X509_get_ext`).
+    pub fn extensions_der(&self) -> Vec<Vec<u8>> {
+        // SAFETY: valid certificate; the extensions are owned by it.
+        unsafe {
+            (0..X509_get_ext_count(self.as_ptr()))
+                .filter_map(|i| {
+                    i2d_buf(
+                        X509_get_ext(self.as_ptr(), i).cast_const(),
+                        i2d_X509_EXTENSION,
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+impl X509Req {
+    /// The encoding of each attribute (`X509_REQ_get_attr`).
+    pub fn attributes_der(&self) -> Vec<Vec<u8>> {
+        // SAFETY: valid request; the attributes are owned by it.
+        unsafe {
+            (0..X509_REQ_get_attr_count(self.as_ptr()))
+                .filter_map(|i| {
+                    i2d_buf(
+                        X509_REQ_get_attr(self.as_ptr(), i).cast_const(),
+                        i2d_X509_ATTRIBUTE,
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+/// A name built by `X509_NAME_add_entry_by_txt` calls (field, value, loc,
+/// set) with `MBSTRING_UTF8` or `MBSTRING_ASC`: each call's result and the
+/// encoding (tests).
+#[cfg(test)]
+fn name_built(ops: &[(&[u8], &[u8], i32, i32)], utf8: bool) -> Option<(Vec<bool>, X509Name)> {
+    let n = X509Name::new()?;
+    let t = if utf8 {
+        MBSTRING_UTF8
+    } else {
+        MBSTRING_UTF8 + 1
+    };
+    let mut oks = Vec::new();
+    for &(f, v, loc, set) in ops {
+        let f = to_cstring(f);
+        let len = c_int::try_from(v.len()).ok()?;
+        // SAFETY: valid C string and buffer.
+        oks.push(unsafe {
+            X509_NAME_add_entry_by_txt(n.as_ptr(), f.as_ptr(), t, v.as_ptr(), len, loc, set) == 1
+        });
+    }
+    Some((oks, n))
+}
+
+/// [`name_built`]'s results and encoding (tests).
+#[cfg(test)]
+pub fn name_build(ops: &[(&[u8], &[u8], i32, i32)], utf8: bool) -> (Vec<bool>, Vec<u8>) {
+    name_built(ops, utf8).map_or_else(Default::default, |(o, n)| {
+        (o, n.to_der().unwrap_or_default())
+    })
+}
+
+/// [`name_built`]'s encoding after `X509_NAME_delete_entry(loc)` (tests).
+#[cfg(test)]
+pub fn name_build_delete(ops: &[(&[u8], &[u8], i32, i32)], utf8: bool, loc: usize) -> Vec<u8> {
+    let Some((_, n)) = name_built(ops, utf8) else {
+        return Vec::new();
+    };
+    // SAFETY: valid name; the removed entry is ours to free.
+    unsafe {
+        X509_NAME_ENTRY_free(X509_NAME_delete_entry(
+            n.as_ptr(),
+            c_int::try_from(loc).unwrap_or(-1),
+        ));
+    }
+    n.to_der().unwrap_or_default()
 }
 
 handle!(

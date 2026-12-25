@@ -11,10 +11,12 @@ pub mod lib {
     pub const RSA: u32 = 4;
     pub const DH: u32 = 5;
     pub const EVP: u32 = 6;
+    pub const OBJ: u32 = 8;
     pub const PEM: u32 = 9;
     pub const DSA: u32 = 10;
     pub const X509: u32 = 11;
     pub const ASN1: u32 = 13;
+    pub const CRYPTO: u32 = 15;
     pub const EC: u32 = 16;
     pub const BIO: u32 = 32;
     pub const X509V3: u32 = 34;
