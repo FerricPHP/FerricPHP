@@ -1641,6 +1641,11 @@ pub(crate) struct MatchArg {
     /// alone; a match at a position that did not record its captures runs
     /// again to record them (`onig_search_inner_two_pass`).
     pub(crate) capture_position: Option<usize>,
+    /// PATCH (php-mbstring, PATCHES.md 10): the capacity of the backtrack
+    /// stack the attempts of this search have left (C: `msa->stack_n` once
+    /// `msa->stack_p` is set), which C's match stack limit depends on (see
+    /// `c_stack_grow`). `None` before the first attempt ends.
+    c_stack_saved: Option<usize>,
     // Reusable VM state (avoids heap allocation per match_at call)
     stack: Vec<StackEntry>,
     mem_start_stk: Vec<MemPtr>,
@@ -1701,6 +1706,7 @@ impl MatchArg {
             subexp_call_in_search_counter: 0,
             match_len: 0,
             capture_position: None,
+            c_stack_saved: None,
             stack: Vec::with_capacity(INIT_MATCH_STACK_SIZE),
             mem_start_stk: Vec::new(),
             mem_end_stk: Vec::new(),
@@ -1758,6 +1764,7 @@ impl MatchArg {
         self.retry_limit_in_search_counter = 0;
         self.subexp_call_in_search_counter = 0;
         self.match_stack_limit = limits.match_stack_limit;
+        self.c_stack_saved = None;
         self.time_limit = limits.time_limit;
         self.progress_callout = limits.progress_callout;
         self.retraction_callout = limits.retraction_callout;
@@ -1845,14 +1852,99 @@ impl MatchArg {
 /// `2 * INIT_MATCH_STACK_SIZE` C therefore completes every search that holds
 /// at most `2 * INIT_MATCH_STACK_SIZE + 1` entries, and Ferroni takes that
 /// count as its cap (ADR-017, rule 3). C's allowance below it depends on its
-/// allocation history, so a search that C stops there may complete in
-/// Ferroni with the result C returns without the limit (rule 2).
+/// allocation history. PATCH (php-mbstring, PATCHES.md 10): the VM follows
+/// that history (`c_stack_grow`), and this is the room of a search's first
+/// attempt only.
 #[inline]
 pub(crate) fn match_stack_cap(match_stack_limit: u32) -> usize {
     match match_stack_limit {
         0 => HARD_MATCH_STACK_CAP,
         limit if (limit as usize) < MATCH_STACK_LIMIT_FLOOR => MATCH_STACK_LIMIT_FLOOR + 1,
         limit => limit as usize,
+    }
+}
+
+/// PATCH (php-mbstring, PATCHES.md 10): C's backtrack stack at the start of
+/// an attempt (C: `STACK_INIT`), as its capacity and whether it is the
+/// first, `alloca`'d one. The search's first attempt starts with
+/// `INIT_MATCH_STACK_SIZE` entries on the C stack, or on the heap where the
+/// capture arrays are too many for `alloca` (`ALLOCA_PTR_NUM_LIMIT`); each
+/// attempt after it starts with the heap stack the one before left
+/// (`STACK_SAVE`). Without a limit, ferroni's hard cap.
+#[inline]
+fn c_stack_init(saved: Option<usize>, num_mem: usize, match_stack_limit: u32) -> (usize, bool) {
+    // C: PTR_NUM_SIZE(reg), the start and end arrays of the groups.
+    const ALLOCA_PTR_NUM_LIMIT: usize = 50;
+    if match_stack_limit == 0 {
+        return (HARD_MATCH_STACK_CAP, false);
+    }
+    match saved {
+        Some(cap) => (cap, false),
+        None => (
+            INIT_MATCH_STACK_SIZE,
+            (num_mem + 1) * 2 <= ALLOCA_PTR_NUM_LIMIT,
+        ),
+    }
+}
+
+/// PATCH (php-mbstring, PATCHES.md 10): C's `stack_double`, called by the
+/// push that finds the stack full. The first stack doubles to the heap
+/// without a check. A heap stack doubles while that stays within the limit,
+/// takes the limit as its capacity where doubling would exceed it (even
+/// below the entries it holds: the push that grows it still succeeds, and
+/// the next one fails), and fails once it holds the limit. False where C
+/// returns `ONIGERR_MATCH_STACK_LIMIT_OVER` (and at ferroni's hard cap
+/// without a limit).
+#[cold]
+#[inline(never)]
+fn c_stack_grow(cap: &mut usize, alloca: &mut bool, match_stack_limit: u32) -> bool {
+    let limit = match_stack_limit as usize;
+    if limit == 0 {
+        return false;
+    }
+    if *alloca {
+        *cap *= 2;
+        *alloca = false;
+        return true;
+    }
+    let doubled = *cap * 2;
+    if doubled > limit {
+        if *cap == limit {
+            return false;
+        }
+        *cap = limit;
+    } else {
+        *cap = doubled;
+    }
+    true
+}
+
+/// PATCH (php-mbstring, PATCHES.md 10): the most entries the stack can hold
+/// from this state before a push fails, for the helpers that push many
+/// entries at once and check before each push. After the free doubling of
+/// the first stack, a heap stack within the limit doubles up to it and fails
+/// once it holds it; one above it (doubled past the limit) grants one push
+/// more, the one that sets its capacity to the limit.
+#[inline]
+fn c_stack_room(cap: usize, alloca: bool, match_stack_limit: u32) -> usize {
+    let limit = match_stack_limit as usize;
+    if limit == 0 {
+        return cap;
+    }
+    let heap = if alloca { cap * 2 } else { cap };
+    if heap > limit { heap + 1 } else { limit }
+}
+
+/// PATCH (php-mbstring, PATCHES.md 10): the state C reaches after pushes
+/// that brought the stack to `len` entries, at most `c_stack_room` of them.
+#[cold]
+#[inline(never)]
+fn c_stack_fit(cap: &mut usize, alloca: &mut bool, match_stack_limit: u32, len: usize) {
+    while len > *cap {
+        let full = *cap;
+        if !c_stack_grow(cap, alloca, match_stack_limit) || *cap <= full {
+            break;
+        }
     }
 }
 
@@ -5303,7 +5395,13 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
     let mut retry_limit_in_match = retry_limit_of_attempt(msa);
     let mut retry_in_match_counter: u64 = 0;
     let match_stack_limit = msa.match_stack_limit;
-    let stack_cap = match_stack_cap(match_stack_limit);
+    // PATCH (php-mbstring, PATCHES.md 10): C's stack capacity, as this
+    // search's attempts have grown it, and the most entries the stack can
+    // hold from there before a push fails (`stack_cap`, which the helpers
+    // that push many entries check before each push).
+    let (mut c_cap, mut c_alloca) = c_stack_init(msa.c_stack_saved, num_mem, match_stack_limit);
+    let mut attempt_c_stack = (c_cap, c_alloca);
+    let mut stack_cap = c_stack_room(c_cap, c_alloca, match_stack_limit);
     let time_limit_ms = msa.time_limit;
 
     // Subexpression call limits (C: `subexp_call_nest_counter`,
@@ -5355,6 +5453,8 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 last_alt_zid = -1;
                 retry_in_match_counter = 0;
                 subexp_call_nest_counter = 0;
+                (c_cap, c_alloca) = attempt_c_stack;
+                stack_cap = c_stack_room(c_cap, c_alloca, match_stack_limit);
                 stack.clear();
                 stack.push(StackEntry::Alt {
                     pcode: FINISH_PCODE,
@@ -5405,6 +5505,10 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         }
                         subexp_call_nest_counter = 0;
                         exact_guard_retries = false;
+                        // C: STACK_SAVE, then STACK_INIT with the saved stack.
+                        c_alloca = false;
+                        attempt_c_stack = (c_cap, c_alloca);
+                        stack_cap = c_stack_room(c_cap, c_alloca, match_stack_limit);
                         stack.clear();
                         stack.push(StackEntry::Alt {
                             pcode: FINISH_PCODE,
@@ -5444,16 +5548,36 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
     #[allow(clippy::while_let_loop)]
     'vm: loop {
         // PATCH (php-mbstring, PATCHES.md 9): the stack limit is checked
-        // where the stack grows, as C's STACK_PUSH stops at the push that
-        // needs one entry more than the cap, and not once per opcode. The
+        // where the stack grows, as C's STACK_PUSH calls `stack_double` at
+        // the push that finds the stack full, and not once per opcode. The
         // helpers that take `stack_cap` check before each of their pushes.
         macro_rules! stack_check {
             () => {
-                if stack.len() > stack_cap {
-                    best_len = ONIGERR_MATCH_STACK_LIMIT_OVER;
-                    break 'vm;
+                if stack.len() > c_cap {
+                    if !c_stack_grow(&mut c_cap, &mut c_alloca, match_stack_limit) {
+                        best_len = ONIGERR_MATCH_STACK_LIMIT_OVER;
+                        break 'vm;
+                    }
+                    stack_cap = c_stack_room(c_cap, c_alloca, match_stack_limit);
                 }
             };
+        }
+        // PATCH (php-mbstring, PATCHES.md 10): after a helper's pushes, C's
+        // capacity as they grew it.
+        macro_rules! stack_fit {
+            () => {
+                if stack.len() > c_cap {
+                    c_stack_fit(&mut c_cap, &mut c_alloca, match_stack_limit, stack.len());
+                    stack_cap = c_stack_room(c_cap, c_alloca, match_stack_limit);
+                }
+            };
+        }
+        macro_rules! fitted {
+            ($call:expr) => {{
+                let result = $call;
+                stack_fit!();
+                result
+            }};
         }
         macro_rules! stack_push {
             ($entry:expr) => {{
@@ -5986,9 +6110,25 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 // (DATA_ENSURE_CHECK1) then simply does not run.
                 let nl_limit = anychar_nl_limit(enc, str_data, s, right_range, end);
                 let step = if match_stack_limit == 0 && dot_star_ascii_cache_enabled() {
-                    greedy_anychar_lazy(&mut stack, p + 1, enc, str_data, s, nl_limit, stack_cap)
+                    fitted!(greedy_anychar_lazy(
+                        &mut stack,
+                        p + 1,
+                        enc,
+                        str_data,
+                        s,
+                        nl_limit,
+                        stack_cap
+                    ))
                 } else {
-                    greedy_anychar_loop(&mut stack, p + 1, enc, str_data, s, nl_limit, stack_cap)
+                    fitted!(greedy_anychar_loop(
+                        &mut stack,
+                        p + 1,
+                        enc,
+                        str_data,
+                        s,
+                        nl_limit,
+                        stack_cap
+                    ))
                 };
                 match step {
                     Ok(next_s) => s = next_s,
@@ -6002,9 +6142,25 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
 
             OpCode::AnyCharMlStar => {
                 let step = if match_stack_limit == 0 && dot_star_ascii_cache_enabled() {
-                    greedy_anychar_lazy(&mut stack, p + 1, enc, str_data, s, right_range, stack_cap)
+                    fitted!(greedy_anychar_lazy(
+                        &mut stack,
+                        p + 1,
+                        enc,
+                        str_data,
+                        s,
+                        right_range,
+                        stack_cap
+                    ))
                 } else {
-                    greedy_anychar_loop(&mut stack, p + 1, enc, str_data, s, right_range, stack_cap)
+                    fitted!(greedy_anychar_loop(
+                        &mut stack,
+                        p + 1,
+                        enc,
+                        str_data,
+                        s,
+                        right_range,
+                        stack_cap
+                    ))
                 };
                 match step {
                     Ok(next_s) => s = next_s,
@@ -6020,7 +6176,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                 if let OperationPayload::AnyCharStarPeekNext { c } = op.payload {
                     // See AnyCharStar: right_range can be below s here.
                     let nl_limit = anychar_nl_limit(enc, str_data, s, right_range, end);
-                    match greedy_anychar_peek_next(
+                    match fitted!(greedy_anychar_peek_next(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6031,7 +6187,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         c,
                         match_stack_limit,
                         stack_cap,
-                    ) {
+                    )) {
                         Ok(next_s) => {
                             s = next_s;
                             p += 1;
@@ -6049,7 +6205,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             OpCode::AnyCharMlStarPeekNext => {
                 if let OperationPayload::AnyCharStarPeekNext { c } = op.payload {
                     // See AnyCharStar: an absent operator can lower right_range below s.
-                    match greedy_anychar_peek_next(
+                    match fitted!(greedy_anychar_peek_next(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6060,7 +6216,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         c,
                         match_stack_limit,
                         stack_cap,
-                    ) {
+                    )) {
                         Ok(next_s) => {
                             s = next_s;
                             p += 1;
@@ -6094,7 +6250,11 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                                 mem_start_stk,
                                 mem_end_stk,
                             );
-                            stack_check!();
+                            if stack.len() > stack_cap {
+                                best_len = ONIGERR_MATCH_STACK_LIMIT_OVER;
+                                break 'vm;
+                            }
+                            stack_fit!();
                         }
                     }
                     p += 1;
@@ -6199,7 +6359,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         exact_heads &= steps_back_to(enc, str_data, start, s, s + len);
                         s += len;
                     }
-                    if let Err(err) = push_char_run(
+                    if let Err(err) = fitted!(push_char_run(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6209,7 +6369,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         false,
                         exact_heads,
                         stack_cap,
-                    ) {
+                    )) {
                         best_len = err;
                         break;
                     }
@@ -6239,7 +6399,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         }
                         s += mb_len;
                     }
-                    if let Err(err) = push_char_run(
+                    if let Err(err) = fitted!(push_char_run(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6249,7 +6409,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         false,
                         exact_heads,
                         stack_cap,
-                    ) {
+                    )) {
                         best_len = err;
                         break;
                     }
@@ -6267,7 +6427,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     ascii_fast,
                 } = op.payload
                 {
-                    match run_negated_byte_star(
+                    match fitted!(run_negated_byte_star(
                         &mut stack,
                         p + 1,
                         reg,
@@ -6279,7 +6439,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         stack_cap,
                         bsp,
                         ascii_fast,
-                    ) {
+                    )) {
                         Ok((next_s, next_p)) => (s, p) = (next_s, next_p),
                         Err(err) => {
                             best_len = err;
@@ -6294,7 +6454,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
             // Rust-only (ADR-008): `[class]{min,max}` and `.{min,max}`, the
             // counted loops of `CClassRepeat` and `AnyCharRepeat`.
             OpCode::CClassRepeat | OpCode::AnyCharRepeat => {
-                match counted_char_repeat_run(
+                match fitted!(counted_char_repeat_run(
                     &mut stack,
                     p + 1,
                     enc,
@@ -6304,7 +6464,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     end,
                     stack_cap,
                     &op.payload,
-                ) {
+                )) {
                     Ok(Some(run_end)) => {
                         s = run_end;
                         p += 1;
@@ -6319,7 +6479,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
 
             OpCode::CClassMbNotStar => {
                 if let OperationPayload::CClassMb { ref mb } = op.payload {
-                    match greedy_char_loop::<true>(
+                    match fitted!(greedy_char_loop::<true>(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6343,7 +6503,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             let code = mbc_to_code_at(enc, str_data, x, end);
                             (!is_in_code_range(mb, code)).then_some(x + mb_len)
                         },
-                    ) {
+                    )) {
                         Ok(next_s) => {
                             s = next_s;
                             p += 1;
@@ -6360,7 +6520,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
 
             OpCode::CClassMixNotStar => {
                 if let OperationPayload::CClassMix { ref bsp, ref mb } = op.payload {
-                    match greedy_char_loop::<true>(
+                    match fitted!(greedy_char_loop::<true>(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6385,7 +6545,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             };
                             (!in_class).then_some(x + len)
                         },
-                    ) {
+                    )) {
                         Ok(next_s) => {
                             s = next_s;
                             p += 1;
@@ -6441,7 +6601,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                             s = next;
                         }
                     }
-                    if let Err(err) = push_char_run(
+                    if let Err(err) = fitted!(push_char_run(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6451,7 +6611,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         ascii_only,
                         exact_heads,
                         stack_cap,
-                    ) {
+                    )) {
                         best_len = err;
                         break;
                     }
@@ -6465,7 +6625,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         exact_heads &= steps_back_to(enc, str_data, start, s, next);
                         s = next;
                     }
-                    if let Err(err) = push_char_run(
+                    if let Err(err) = fitted!(push_char_run(
                         &mut stack,
                         p + 1,
                         enc,
@@ -6475,7 +6635,7 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                         false,
                         exact_heads,
                         stack_cap,
-                    ) {
+                    )) {
                         best_len = err;
                         break;
                     }
@@ -8199,7 +8359,11 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
                     if let Some(match_len) =
                         match_literal_trie(&mut stack, trie, str_data, s, right_range, p + 1)
                     {
-                        stack_check!();
+                        if stack.len() > stack_cap {
+                            best_len = ONIGERR_MATCH_STACK_LIMIT_OVER;
+                            break 'vm;
+                        }
+                        stack_fit!();
                         s += match_len;
                         p += 1;
                     } else {
@@ -8371,6 +8535,11 @@ fn match_at_impl<const TRACK_CAPTURES: bool, const OPTIMIZER_MAP: bool>(
 
     // Accumulate retry counter into search counter
     msa.retry_limit_in_search_counter += retry_in_match_counter;
+
+    // C: STACK_SAVE.
+    if match_stack_limit != 0 {
+        msa.c_stack_saved = Some(c_cap);
+    }
 
     // Return reusable buffers to MatchArg for next call
     msa.stack = stack;
@@ -9936,6 +10105,9 @@ fn onig_search_inner_two_pass(
     // Second pass is implementation-only; avoid consuming retry budget.
     msa.retry_limit_in_match = 0;
     msa.retry_limit_in_search = 0;
+    // PATCH (php-mbstring, PATCHES.md 10): nor the stack the attempts grew,
+    // which the first pass of this attempt held without the limit.
+    msa.c_stack_saved = Some(HARD_MATCH_STACK_CAP);
     // Forward searches attempt every candidate with `right_range` as the
     // match boundary, so the second pass uses the same one.
     let r = match_at(reg, str_data, end, right_range, match_start as usize, msa);
@@ -9947,6 +10119,7 @@ fn onig_search_inner_two_pass(
     }
     if r == ONIG_MISMATCH {
         // Conservative fallback: preserve semantics if second pass diverges.
+        msa.c_stack_saved = None;
         return onig_search_inner_core_with_right_range(
             reg,
             str_data,

@@ -1122,6 +1122,50 @@ mod tests {
         }
     }
 
+    /// Under a stack limit, a search's later attempts run on the stack its
+    /// earlier attempts grew (6.9.9's `stack_double` from the alloca stack of
+    /// 160 entries, kept in the match argument), not on a fresh one (expected
+    /// values from C PHP 8.5 with libonig 6.9.9).
+    #[test]
+    fn stack_capacity_follows_c_history() {
+        let limits = |stack| MatchLimits {
+            stack: Some(stack),
+            retry: Some(1_000_000),
+        };
+        let found = |p: &str, s: &str, start, stack| {
+            re(p)
+                .search(s.as_bytes(), start, limits(stack))
+                .map(|m| m.map(|c| c[0]))
+        };
+        let b = |n| "b".repeat(n);
+        let folded = ["AbC dEf9 ", &"Q".repeat(300), "7"].concat();
+        for (p, s, start, last_over, at) in [
+            (
+                "([a-z]*)[ab]",
+                ["x ", &b(300), "q"].concat(),
+                0,
+                302,
+                (2, 302),
+            ),
+            (
+                "[a-z]*[ab]",
+                ["x ", &b(200), "q"].concat(),
+                0,
+                202,
+                (2, 202),
+            ),
+            (r"(?i)[a-z]+\d", folded, 8, 300, (9, 310)),
+        ] {
+            let over = found(p, &s, start, last_over);
+            assert_eq!(over, Err(OnigError::MATCH_STACK_LIMIT_OVER), "{p}");
+            let ok = found(p, &s, start, last_over + 1);
+            assert_eq!(ok, Ok(Some(Some(at))), "{p}");
+        }
+        // A first attempt doubles the alloca stack to 320 entries unchecked.
+        let first = found("[a-z]*[ab]", &[b(200), "q".into()].concat(), 0, 150);
+        assert_eq!(first, Ok(Some(Some((0, 200)))));
+    }
+
     /// `onig_foreach_name`'s order is 6.9.9's `st.c` table order, rehash
     /// included (expected values from C PHP 8.5 with libonig 6.9.9).
     #[test]

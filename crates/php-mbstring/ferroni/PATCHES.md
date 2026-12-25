@@ -164,3 +164,23 @@ C checks it in `STACK_PUSH`, where the stack grows. Now:
 
 C's instructions, the attempts, their retry counts and the push that trips the stack limit are
 unchanged.
+
+## 10. C's stack capacity under a match stack limit
+
+`src/regexec.rs`, `MatchArg`, `match_at_impl` and `onig_search_inner_two_pass`.
+
+C checks the match stack limit only when a push finds its stack full (`stack_double`), so where a
+limit stops a search depends on how the stack grew before. A search's first attempt starts with
+`INIT_MATCH_STACK_SIZE` (160) entries on the C stack, which double to the heap without a check
+(on the heap from the start where the capture arrays are too many for `alloca`). Every attempt
+after it starts with the heap stack the one before left (`STACK_SAVE`), which doubles while that
+stays within the limit, takes the limit as its capacity where doubling would exceed it (even
+below the entries it holds, when the doubling without a check passed the limit: that push still
+succeeds and the next fails), and fails once it holds the limit. Ferroni had one cap per limit, the
+first attempt's (321 entries under a limit below 320), and completed searches that C stops in a
+later attempt. Now `MatchArg` keeps C's capacity for the search, and the VM grows it as C does at
+each push that finds it full (`c_stack_grow`), after the pushes of its helpers
+(`c_stack_fit`), and between the attempts it makes itself. The helpers check against the room the
+capacity leaves (`c_stack_room`). The second pass of a two-pass search, which repeats an
+attempt that already held its entries, runs without the limit, as it already runs without the
+retry limits.
