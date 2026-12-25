@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 
 use crate::common;
 use crate::error::{Error, Result, Scope, UErrorCode};
-use crate::sys::ucol::Collator as Ucol;
+use crate::icu4x::collator::Collator as Ucol;
 use crate::uprops::is_space;
 use crate::ustr;
 

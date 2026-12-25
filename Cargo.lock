@@ -2745,8 +2745,15 @@ dependencies = [
 name = "php-intl"
 version = "0.1.0"
 dependencies = [
+ "icu_collator",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_normalizer",
+ "icu_provider",
  "php-runtime",
  "pkg-config",
+ "zerovec",
 ]
 
 [[package]]

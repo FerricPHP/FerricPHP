@@ -27,6 +27,7 @@ pub mod converter;
 pub mod dateformat;
 pub mod datepatterngenerator;
 pub mod grapheme;
+pub mod icu4x;
 pub mod idn;
 pub mod idna;
 pub mod intlchar;
