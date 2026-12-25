@@ -138,6 +138,8 @@
 #![allow(unsafe_code)]
 
 pub mod coll_bundles;
+#[rustfmt::skip]
+mod coll_unsafe_data;
 pub mod collator;
 pub mod locale_fallback;
 mod locale_fallback_data;

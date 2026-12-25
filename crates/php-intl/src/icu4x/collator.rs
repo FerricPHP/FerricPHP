@@ -1,6 +1,7 @@
-// Derived from ICU 74.2 icu4c/source/i18n/ucol_res.cpp (CollationLoader) and rulebasedcollator.cpp (setAttribute, getAttribute).
+// Derived from ICU 74.2 icu4c/source/i18n/ucol_res.cpp (CollationLoader), rulebasedcollator.cpp (setAttribute, getAttribute, doCompare) and collationdata.h (isDigit, isUnsafeBackward).
 //   © 2016 and later: Unicode, Inc. and others. License & terms of use: http://www.unicode.org/copyright.html
 //   Copyright (C) 1996-2016, International Business Machines Corporation and others. All Rights Reserved.
+//   Copyright (C) 2010-2015, International Business Machines Corporation and others. All Rights Reserved.
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: Unicode-3.0
 //! `ucol_*` on ICU4X: a `Collator` with ICU4C's attribute model, locale
@@ -23,6 +24,16 @@
 //! unassigned; and ICU's unified cache, which makes some valid locales
 //! depend on which collators the process opened before, is not modelled:
 //! every result is the one a fresh process gets.
+//!
+//! One ICU4C quirk is reproduced: with numeric ordering on, its
+//! `doCompare()` skips an identical prefix and backs up only over the
+//! code units its unsafe-backward set and `isDigit()` name. That leaves
+//! out supplementary digits (it tests their lead surrogate) and, in a
+//! tailoring, the digits from U+0660 the tailoring does not map, so it
+//! can start comparing inside a number and order `9１２` before `9n` in
+//! Swedish. ICU4X's own prefix skip is exact; where ICU4C's would start
+//! inside a number, [`Collator::strcoll`] compares from where ICU4C does
+//! ([`super::coll_unsafe_data`], generated from ICU4C 74.2).
 
 use std::cmp::Ordering;
 
@@ -37,6 +48,7 @@ use icu_normalizer::provider::{NormalizerNfdDataV1, NormalizerNfdTablesV1};
 use icu_provider::prelude::*;
 
 use super::coll_bundles::{ALIASES, BUNDLES, PARENTS};
+use super::coll_unsafe_data::{ROOT, ROOT_DIGITS, TAILORINGS};
 use super::Coll74;
 use crate::error::UErrorCode;
 
@@ -425,6 +437,102 @@ pub struct Collator {
     resolved: Resolved,
     defaults: Defaults,
     set: Explicit,
+    unsafe_backward: UnsafeBackward,
+}
+
+/// What ICU4C's `CollationData::isUnsafeBackward(c, true)` reads for a
+/// collator's data, beyond root's set and the ASCII digits.
+#[derive(Debug, Clone, Copy)]
+struct UnsafeBackward {
+    /// Code units the tailoring's set adds to root's.
+    extra: &'static [(u16, u16)],
+    /// The digits from U+0660 the data tags as digits.
+    digits: &'static [(u16, u16)],
+}
+
+impl UnsafeBackward {
+    fn of(res: &Resolved) -> Self {
+        let (b, t) = res
+            .data
+            .map_or(("root", "standard"), |(b, t)| (b.name, t.name));
+        TAILORINGS
+            .binary_search_by(|&(k, _, _)| {
+                let (kb, kt) = k.split_once('/').unwrap_or((k, ""));
+                kb.cmp(b).then_with(|| kt.cmp(t))
+            })
+            .map_or(
+                Self {
+                    extra: &[],
+                    digits: ROOT_DIGITS,
+                },
+                |i| Self {
+                    extra: TAILORINGS[i].1,
+                    digits: TAILORINGS[i].2,
+                },
+            )
+    }
+
+    /// `isUnsafeBackward(u, true)`.
+    fn contains(self, u: u16) -> bool {
+        let within = |r: &[(u16, u16)]| {
+            r.binary_search_by(|&(s, e)| {
+                if e < u {
+                    Ordering::Less
+                } else if s > u {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            })
+            .is_ok()
+        };
+        (0x30..=0x39).contains(&u) || within(ROOT) || within(self.extra) || within(self.digits)
+    }
+}
+
+/// Whether `c` is a decimal digit (`[:Nd:]`, which the root data tags as
+/// digits).
+fn is_nd(c: u32) -> bool {
+    crate::uprops::char_type(c) == 9
+}
+
+/// Where ICU4C's `doCompare()` starts comparing `a` and `b` in numeric
+/// mode, when that is inside a number: after the identical prefix, backed
+/// up while the code unit at the cut is unsafe. 0 when it starts at a
+/// boundary ICU4X agrees with, as everywhere outside numbers.
+fn numeric_cut(u: UnsafeBackward, a: &[u16], b: &[u16]) -> usize {
+    let eq = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    if eq == 0 || (eq == a.len() && eq == b.len()) {
+        return 0;
+    }
+    let mut p = eq;
+    if a.get(eq).is_some_and(|&c| u.contains(c)) || b.get(eq).is_some_and(|&c| u.contains(c)) {
+        loop {
+            p -= 1;
+            if p == 0 || !u.contains(a[p]) {
+                break;
+            }
+        }
+    }
+    if p == 0 {
+        return 0;
+    }
+    // The cut never splits a pair: trail surrogates are unsafe.
+    let before = char::decode_utf16(a[..p].iter().rev().take(2).rev().copied())
+        .filter_map(Result::ok)
+        .last()
+        .map(u32::from);
+    let after = |s: &[u16]| {
+        char::decode_utf16(s[p..].iter().copied())
+            .next()
+            .and_then(Result::ok)
+            .is_some_and(|c| is_nd(u32::from(c)))
+    };
+    if before.is_some_and(is_nd) && (after(a) || after(b)) {
+        p
+    } else {
+        0
+    }
 }
 
 impl std::fmt::Debug for Provider {
@@ -585,12 +693,14 @@ impl Collator {
         }
         let coll = build(&resolved, defaults, &set)?;
         let st = resolved.status;
+        let unsafe_backward = UnsafeBackward::of(&resolved);
         Ok((
             Self {
                 coll,
                 resolved,
                 defaults,
                 set,
+                unsafe_backward,
             },
             st,
         ))
@@ -603,12 +713,18 @@ impl Collator {
             resolved: self.resolved.clone(),
             defaults: self.defaults,
             set: self.set,
+            unsafe_backward: self.unsafe_backward,
         })
     }
 
     /// `ucol_strcoll()` → -1/0/1.
     pub fn strcoll(&self, a: &[u16], b: &[u16]) -> i32 {
-        match self.coll.as_borrowed().compare_utf16(a, b) {
+        let p = if self.set.numeric == Some(true) {
+            numeric_cut(self.unsafe_backward, a, b)
+        } else {
+            0
+        };
+        match self.coll.as_borrowed().compare_utf16(&a[p..], &b[p..]) {
             Ordering::Less => -1,
             Ordering::Equal => 0,
             Ordering::Greater => 1,
@@ -716,6 +832,80 @@ impl Collator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With numeric ordering on, comparisons of strings that share a
+    /// prefix equal ICU4C 74.2's, including where its identical-prefix skip
+    /// starts inside a number (supplementary digits everywhere, digits from
+    /// U+0660 that a tailoring does not map).
+    #[test]
+    fn numeric_prefix_cut_matches_icu4c() {
+        use crate::sys::ucol::Collator as Icu;
+        let parts: Vec<Vec<u16>> = [
+            "1", "9", "0", "12", "２", "１", "٢", "۵", "𝟐", "𝟗", "n", "a", "\u{301}", " ", "-",
+            "ä", "ö", "ｶ", "ー", "ch", "日",
+        ]
+        .iter()
+        .map(|s| s.encode_utf16().collect())
+        .collect();
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap_or(0)
+        };
+        let locales = [
+            "en",
+            "root",
+            "sv",
+            "fi",
+            "da",
+            "nb",
+            "ja",
+            "de",
+            "zh",
+            "ar",
+            "fa",
+            "th",
+            "hi",
+            "@collation=search",
+            "@collation=eor",
+            "sv@collation=search",
+            "ja@collation=unihan",
+        ];
+        // Cases where ICU4X's own prefix skip gives another answer.
+        let mut quirks = 0;
+        for loc in locales {
+            let (mut ours, _) = Collator::open(loc).unwrap();
+            ours.set_attribute(NUMERIC, ON).unwrap();
+            let (mut icu, _) = Icu::open(loc).unwrap();
+            icu.set_attribute(NUMERIC, ON).unwrap();
+            for _ in 0..4000 {
+                let mut piece = |k: usize| {
+                    let mut v = Vec::new();
+                    for _ in 0..next(k) {
+                        v.extend_from_slice(&parts[next(parts.len())]);
+                    }
+                    v
+                };
+                let prefix = piece(4);
+                let (sa, sb) = (piece(3), piece(3));
+                let a = [prefix.as_slice(), &sa].concat();
+                let b = [prefix.as_slice(), &sb].concat();
+                let want = icu.strcoll(&a, &b);
+                assert_eq!(
+                    ours.strcoll(&a, &b),
+                    want,
+                    "{loc}: {:?} vs {:?}",
+                    String::from_utf16_lossy(&a),
+                    String::from_utf16_lossy(&b)
+                );
+                let uncut = ours.coll.as_borrowed().compare_utf16(&a, &b) as i32;
+                quirks += usize::from(uncut != want);
+            }
+        }
+        assert!(quirks > 100, "{quirks}");
+    }
 
     fn loc(l: &str) -> (i32, String, String) {
         let (c, st) = Collator::open(l).unwrap();
