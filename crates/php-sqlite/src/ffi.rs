@@ -325,9 +325,8 @@ fn step_blocking(stmt: &mut tc::Statement) -> Result<bool, LimboError> {
     }
 }
 
-/// Whether `sql` starts with the keyword `kw` (lowercase), after whitespace
-/// and comments.
-fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
+/// `sql` from its first token on, past whitespace and comments.
+fn skip_space(sql: &[u8]) -> &[u8] {
     let mut i = 0;
     loop {
         while sql.get(i).is_some_and(u8::is_ascii_whitespace) {
@@ -347,12 +346,35 @@ fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
             break;
         }
     }
-    let rest = &sql[i..];
-    rest.len() >= kw.len()
+    &sql[i..]
+}
+
+/// `sql` past the keyword `kw` (lowercase) it starts with, after whitespace
+/// and comments.
+fn after_keyword<'a>(sql: &'a [u8], kw: &[u8]) -> Option<&'a [u8]> {
+    let rest = skip_space(sql);
+    (rest.len() >= kw.len()
         && rest[..kw.len()].eq_ignore_ascii_case(kw)
         && !rest
             .get(kw.len())
-            .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80)
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80))
+    .then(|| &rest[kw.len()..])
+}
+
+/// Whether `sql` starts with the keyword `kw` (lowercase), after whitespace
+/// and comments.
+fn starts_with_keyword(sql: &[u8], kw: &[u8]) -> bool {
+    after_keyword(sql, kw).is_some()
+}
+
+/// `sql` without the `EXPLAIN` or `EXPLAIN QUERY PLAN` it starts with.
+fn without_explain(sql: &[u8]) -> &[u8] {
+    let Some(rest) = after_keyword(sql, b"explain") else {
+        return sql;
+    };
+    after_keyword(rest, b"query")
+        .and_then(|r| after_keyword(r, b"plan"))
+        .unwrap_or(rest)
 }
 
 /// The text of a quoted SQL string literal.
@@ -2059,17 +2081,50 @@ impl RawStatement {
         .unwrap_or(0)
     }
 
-    /// `sqlite3_stmt_explain()`. The engine fixes the mode of a statement
-    /// when it prepares it, so only the current mode is accepted.
+    /// `sqlite3_stmt_explain()`: the statement is prepared again in `mode`
+    /// (0 as written, 1 `EXPLAIN`, 2 `EXPLAIN QUERY PLAN`) and keeps its
+    /// bindings, as `sqlite3Reprepare()` does; an `EXPLAIN` the text starts
+    /// with no longer counts, as the parser ignores it when re-preparing. The
+    /// engine fixes the mode of a statement when it prepares it, so the text
+    /// prepared again starts with the keywords of the mode. Only a statement
+    /// that is not running may change (`SQLITE_BUSY`).
     pub fn explain(&self, mode: i32) -> i32 {
         if self.is_null() {
             return SQLITE_MISUSE;
         }
         if mode == self.isexplain() {
-            SQLITE_OK
-        } else {
-            SQLITE_ERROR
+            return SQLITE_OK;
         }
+        if !(0..=2).contains(&mode) {
+            return SQLITE_ERROR;
+        }
+        if self.state.get() != StepState::Ready || self.stepping.get() > 0 {
+            return SQLITE_BUSY;
+        }
+        let mut text = match mode {
+            1 => b"EXPLAIN ".to_vec(),
+            2 => b"EXPLAIN QUERY PLAN ".to_vec(),
+            _ => Vec::new(),
+        };
+        text.extend_from_slice(without_explain(&self.sql));
+        let mut fresh = match self.conn.prepare_engine(&text) {
+            Ok((Some(fresh), _)) => fresh,
+            Ok((None, _)) => return SQLITE_ERROR,
+            Err(rc) => return rc,
+        };
+        let Ok(mut guard) = self.stmt.try_borrow_mut() else {
+            return SQLITE_MISUSE;
+        };
+        let Some(old) = guard.as_mut() else {
+            return SQLITE_MISUSE;
+        };
+        for i in 1..=old.parameters_count().min(fresh.parameters_count()) {
+            if let Some(i) = NonZero::new(i) {
+                let _ = fresh.bind_at(i, old.parameter_value(i));
+            }
+        }
+        *guard = Some(fresh);
+        SQLITE_OK
     }
 
     /// `sqlite3_errcode(sqlite3_db_handle(stmt))`.
@@ -2384,5 +2439,39 @@ mod tests {
         assert_eq!(s.bind_int(1, 1), SQLITE_OK);
         assert_eq!(s.expanded_sql(), b"\tSELECT 1 + NULL ;");
         assert_eq!(db.prepare(b"  ").expect("empty").sql(), b"");
+    }
+
+    /// `sqlite3_stmt_explain()` prepares the statement again in the mode and
+    /// keeps its bindings; an `EXPLAIN` in the text stops counting, and a
+    /// statement with a row pending is busy.
+    #[test]
+    fn explain_mode_changes_and_keeps_bindings() {
+        let db = open();
+        let s = db.prepare(b"EXPLAIN SELECT 1").expect("prepare");
+        assert_eq!(s.isexplain(), 1);
+        assert_eq!(s.explain(0), SQLITE_OK);
+        assert_eq!(s.isexplain(), 0);
+        assert_eq!(s.step(), SQLITE_ROW);
+        assert_eq!(s.column_int64(0), 1);
+        assert_eq!(s.sql(), b"EXPLAIN SELECT 1");
+        let s = db.prepare(b"explain query plan SELECT 1").expect("prepare");
+        assert_eq!(s.isexplain(), 2);
+        let s = db.prepare(b"SELECT ?1 + 1").expect("prepare");
+        assert_eq!(s.bind_int(1, 41), SQLITE_OK);
+        assert_eq!(s.explain(3), SQLITE_ERROR);
+        assert_eq!(s.explain(1), SQLITE_OK);
+        assert_eq!(s.isexplain(), 1);
+        assert_eq!(s.column_name(1).as_deref(), Some(&b"opcode"[..]));
+        assert_eq!(s.step(), SQLITE_ROW);
+        assert_eq!(s.column_text(1).as_deref(), Some(&b"Init"[..]));
+        assert_eq!(s.explain(0), SQLITE_BUSY);
+        assert_eq!(s.reset(), SQLITE_OK);
+        assert_eq!(s.explain(2), SQLITE_OK);
+        assert_eq!(s.column_name(3).as_deref(), Some(&b"detail"[..]));
+        assert_eq!(s.explain(0), SQLITE_OK);
+        assert_eq!(s.step(), SQLITE_ROW);
+        assert_eq!(s.column_int64(0), 42);
+        assert_eq!(s.explain(1), SQLITE_BUSY);
+        assert_eq!(s.sql(), b"SELECT ?1 + 1");
     }
 }
