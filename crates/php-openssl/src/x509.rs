@@ -8,7 +8,7 @@ use crate::evp;
 use crate::ffi::{self, Asn1Str, Bio, CheckCert, ExtText, NameRef, X509Cert, X509Stack, X509Store};
 use crate::util::{bin2hex, timegm};
 use crate::value::{BoolOrInt, PhpArray, PhpValue};
-use crate::OpenSsl;
+use crate::{cert, OpenSsl};
 
 /// What [`OpenSsl::fingerprint_der`] failed at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl OpenSsl {
             self.warn("X.509 Certificate could not be duplicated");
             return Ok(None);
         };
-        Ok(Some(Certificate { x509 }))
+        Ok(Some(Certificate::new(x509)))
     }
 
     /// `openssl_x509_free()`: a no-op.
@@ -116,7 +116,148 @@ impl OpenSsl {
         let Some(c) = self.cert_from_arg(cert, 1)? else {
             return Ok(None);
         };
+        if let Some(rc) = c.get().to_der().as_deref().and_then(cert::Cert::decode) {
+            let fresh = cert::purpose::Cache::default();
+            let cache = c.purposes().unwrap_or(&fresh);
+            return Ok(self.x509_parse_rust(&rc, c.get(), cache, short_names));
+        }
         Ok(self.x509_parse_cert(c.get(), short_names))
+    }
+
+    /// `php_openssl_add_assoc_name_entry` over a decoded name.
+    fn name_entries_rust(&mut self, name: &cert::Name, short_names: bool) -> PhpArray {
+        let mut out = PhpArray::new();
+        for e in &name.entries {
+            let nid = cert::obj2nid(&e.oid);
+            let key = if short_names {
+                cert::nid2sn(nid)
+            } else {
+                cert::nid2ln(nid)
+            }
+            .unwrap_or_default();
+            let value = if e.kind == cert::vt::UTF8STRING {
+                Some(e.value.clone())
+            } else {
+                cert::to_utf8(e.kind, &e.value)
+            };
+            let Some(value) = value else {
+                self.store_errors();
+                continue;
+            };
+            let k = crate::value::Key::Str(key.into_bytes());
+            match out.get_mut(&k) {
+                Some(PhpValue::Array(a)) => a.push(PhpValue::Str(value)),
+                Some(slot @ PhpValue::Str(_)) => {
+                    let old = std::mem::replace(slot, PhpValue::Null);
+                    let mut a = PhpArray::new();
+                    a.push(old);
+                    a.push(PhpValue::Str(value));
+                    *slot = PhpValue::Array(a);
+                }
+                Some(_) => {}
+                None => out.set(k, PhpValue::Str(value)),
+            }
+        }
+        out
+    }
+
+    /// `openssl_x509_parse` over the Rust decoding; the extension printers
+    /// not ported yet still run on libcrypto's copy `cx`.
+    fn x509_parse_rust(
+        &mut self,
+        x: &cert::Cert,
+        cx: &X509Cert,
+        cache: &cert::purpose::Cache,
+        short: bool,
+    ) -> Option<PhpArray> {
+        let mut out = PhpArray::new();
+        let Some(name) = x.subject.oneline() else {
+            self.store_errors();
+            return None;
+        };
+        out.set("name", PhpValue::Str(name));
+        let subject = self.name_entries_rust(&x.subject, short);
+        out.set("subject", PhpValue::Array(subject));
+        out.set("hash", PhpValue::str(format!("{:08x}", x.subject.hash())));
+        let issuer = self.name_entries_rust(&x.issuer, short);
+        out.set("issuer", PhpValue::Array(issuer));
+        out.set("version", PhpValue::Int(x.version));
+        out.set("serialNumber", PhpValue::str(x.serial.i2s()));
+        out.set("serialNumberHex", PhpValue::str(x.serial.bn2hex()));
+        let nb = Asn1Str {
+            kind: i32::from(x.not_before.kind),
+            data: x.not_before.data.clone(),
+        };
+        let na = Asn1Str {
+            kind: i32::from(x.not_after.kind),
+            data: x.not_after.data.clone(),
+        };
+        out.set("validFrom", PhpValue::Str(nb.data.clone()));
+        out.set("validTo", PhpValue::Str(na.data.clone()));
+        let t1 = self.asn1_time_to_time_t(&nb);
+        out.set("validFrom_time_t", PhpValue::Int(t1));
+        let t2 = self.asn1_time_to_time_t(&na);
+        out.set("validTo_time_t", PhpValue::Int(t2));
+        let sig = x.signature_nid();
+        out.set(
+            "signatureTypeSN",
+            PhpValue::str(cert::nid2sn(sig).unwrap_or_default()),
+        );
+        out.set(
+            "signatureTypeLN",
+            PhpValue::str(cert::nid2ln(sig).unwrap_or_default()),
+        );
+        out.set("signatureTypeNID", PhpValue::Int(i64::from(sig)));
+
+        let mut purposes = PhpArray::new();
+        for (id, name, sname) in cert::purpose::PURPOSES {
+            let mut sub = PhpArray::new();
+            sub.set(0i64, PhpValue::Bool(cache.check_purpose(x, id, false) != 0));
+            sub.set(1i64, PhpValue::Bool(cache.check_purpose(x, id, true) != 0));
+            sub.set(2i64, PhpValue::str(if short { sname } else { name }));
+            purposes.set(i64::from(id), PhpValue::Array(sub));
+        }
+        out.set("purposes", PhpValue::Array(purposes));
+
+        let mut exts = PhpArray::new();
+        let mut crit = PhpArray::new();
+        for (i, e) in x.extensions.iter().enumerate() {
+            let nid = e.nid();
+            let name = if nid == 0 {
+                cert::obj2txt(&e.oid, true, 255)
+            } else {
+                cert::nid2sn(nid).unwrap_or_default()
+            };
+            if e.critical {
+                crit.push(PhpValue::str(&name));
+            }
+            let text = if nid == cert::ext::NID_SUBJECT_ALT_NAME {
+                let Some(t) = cert::ext::php_subject_alt_name(&e.value) else {
+                    self.store_errors();
+                    return None;
+                };
+                t
+            } else {
+                match cert::ext::print(nid, &e.value) {
+                    cert::ext::Printed::Text(t) => t,
+                    cert::ext::Printed::Unprintable => e.value.clone(),
+                    cert::ext::Printed::NotPorted => match cx.extension_text(i) {
+                        ExtText::Text(t) => t,
+                        ExtText::Unprintable => e.value.clone(),
+                        ExtText::Failed => {
+                            self.store_errors();
+                            return None;
+                        }
+                    },
+                }
+            };
+            exts.set(name.as_str(), PhpValue::Str(text));
+        }
+        out.set("extensions", PhpValue::Array(exts));
+        if !crit.is_empty() {
+            out.set("criticalExtensions", PhpValue::Array(crit));
+        }
+        Some(out)
     }
 
     fn x509_parse_cert(&mut self, x: &X509Cert, short: bool) -> Option<PhpArray> {

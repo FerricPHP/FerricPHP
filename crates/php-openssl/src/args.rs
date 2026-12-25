@@ -13,6 +13,17 @@ use crate::OpenSsl;
 #[derive(Debug)]
 pub struct Certificate {
     pub(crate) x509: X509Cert,
+    /// `ossl_x509v3_cache_extensions`' flags, computed once per object.
+    pub(crate) purposes: crate::cert::purpose::Cache,
+}
+
+impl Certificate {
+    pub(crate) fn new(x509: X509Cert) -> Self {
+        Certificate {
+            x509,
+            purposes: crate::cert::purpose::Cache::default(),
+        }
+    }
 }
 
 /// `OpenSSLCertificateSigningRequest`.
@@ -245,7 +256,7 @@ impl OpenSsl {
         option_name: Option<&str>,
     ) -> PhpResult<Option<CertRef<'c>>> {
         Ok(match arg {
-            CertArg::Object(c) => Some(CertRef::Borrowed(&c.x509)),
+            CertArg::Object(c) => Some(CertRef::Borrowed(c)),
             CertArg::Str(s) => self
                 .x509_from_str(s, arg_num, is_from_array, option_name)?
                 .map(CertRef::Owned),
@@ -324,7 +335,7 @@ impl OpenSsl {
                 }
                 return Ok(Some(obj.pkey.clone()));
             }
-            KeyArg::Cert(c) => cert = Some(CertRef::Borrowed(&c.x509)),
+            KeyArg::Cert(c) => cert = Some(CertRef::Borrowed(c)),
             KeyArg::Array { .. } | KeyArg::Other => return Ok(None),
             KeyArg::Str(s) => {
                 let mut file_path = None;
@@ -499,22 +510,31 @@ impl OpenSsl {
 /// A certificate that is either borrowed from an object or freshly parsed.
 #[derive(Debug)]
 pub(crate) enum CertRef<'a> {
-    Borrowed(&'a X509Cert),
+    Borrowed(&'a Certificate),
     Owned(X509Cert),
 }
 
 impl CertRef<'_> {
     pub(crate) fn get(&self) -> &X509Cert {
         match self {
-            CertRef::Borrowed(c) => c,
+            CertRef::Borrowed(c) => &c.x509,
             CertRef::Owned(c) => c,
+        }
+    }
+
+    /// The object's purpose cache (`None` for a certificate parsed for
+    /// this call only).
+    pub(crate) fn purposes(&self) -> Option<&crate::cert::purpose::Cache> {
+        match self {
+            CertRef::Borrowed(c) => Some(&c.purposes),
+            CertRef::Owned(_) => None,
         }
     }
 
     /// An owned certificate (duplicating borrowed ones like `X509_dup`).
     pub(crate) fn into_owned(self) -> Option<X509Cert> {
         match self {
-            CertRef::Borrowed(c) => c.dup(),
+            CertRef::Borrowed(c) => c.x509.dup(),
             CertRef::Owned(c) => Some(c),
         }
     }

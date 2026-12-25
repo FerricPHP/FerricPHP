@@ -402,7 +402,7 @@ impl OpenSsl {
             self.warn("Failed to sign it");
             return Ok(None);
         }
-        Ok(Some(Certificate { x509: new_cert }))
+        Ok(Some(Certificate::new(new_cert)))
     }
 
     /// `openssl_csr_get_subject()`.

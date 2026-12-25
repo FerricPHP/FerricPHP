@@ -17,6 +17,7 @@ pub mod lib {
     pub const ASN1: u32 = 13;
     pub const EC: u32 = 16;
     pub const BIO: u32 = 32;
+    pub const X509V3: u32 = 34;
     pub const PKCS12: u32 = 35;
     pub const RAND: u32 = 36;
     pub const PROV: u32 = 57;

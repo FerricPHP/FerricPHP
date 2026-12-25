@@ -60,6 +60,7 @@
 
 pub mod args;
 pub mod asym;
+pub mod cert;
 pub mod cms;
 pub mod config;
 pub mod constants;

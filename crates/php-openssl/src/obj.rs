@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 /// `nid_objs`: short name, long name and OID contents, indexed by NID.
 /// Retired NIDs have no names.
-static OBJS: &[(Option<&str>, Option<&str>, &[u8])] = &[
+pub(crate) static OBJS: &[(Option<&str>, Option<&str>, &[u8])] = &[
     (Some("UNDEF"), Some("undefined"), &[]),
     (
         Some("rsadsi"),
