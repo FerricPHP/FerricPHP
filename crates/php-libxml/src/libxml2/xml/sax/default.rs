@@ -109,7 +109,9 @@ pub(crate) mod default_sax_handler {
     /// both `xmlGetLineNo` and `XML_PARSE_BIG_LINES` (the real line then lives
     /// in `node->psvi`).
     unsafe fn current_line(ctxt: *mut _xmlParserCtxt) -> u16 {
-        if ctxt.is_null() || (*ctxt).input.is_null() {
+        // SAX2.c: lines are recorded only when `ctxt->linenumbers` is set
+        // (an entity's chunk context leaves it clear: its nodes keep 0).
+        if ctxt.is_null() || (*ctxt).input.is_null() || (*ctxt).linenumbers == 0 {
             return 0;
         }
         let l = (*(*ctxt).input).line;
@@ -1521,7 +1523,7 @@ pub(crate) mod default_sax_handler {
     }
 
     unsafe fn set_text_node_line(ctxt: *mut _xmlParserCtxt, node: *mut _xmlNode, type_: c_int) {
-        if node.is_null() || ctxt.is_null() || (*ctxt).input.is_null() {
+        if node.is_null() || ctxt.is_null() || (*ctxt).input.is_null() || (*ctxt).linenumbers == 0 {
             return;
         }
         if type_ != XML_TEXT_NODE as c_int {
@@ -1579,10 +1581,26 @@ pub(crate) mod default_sax_handler {
             // child is parent->last — O(1) — never a sibling walk (a root with
             // N element children + inter-element whitespace runs was O(N) per
             // text event = O(N²) per document).
+            //
+            // libxml2 2.9.14: only a plain text node (named "text", or any
+            // text node in HTML) coalesces; with the parser's bookkeeping
+            // reset (`nodemem` 0: the node was not built by this text run,
+            // e.g. a copied entity child) the bytes are appended with
+            // xmlTextConcat. The node keeps the line of its creation.
             let last = (*parent).last;
-            if !last.is_null() && (*last).type_ == XML_TEXT_NODE as c_int {
-                if merge_into_text_node(ctxt, last, ch, len) {
-                    set_text_node_line(ctxt, last, XML_TEXT_NODE as c_int);
+            if !last.is_null()
+                && (*last).type_ == XML_TEXT_NODE as c_int
+                && ((*ctxt).html != 0 || is_plain_text_name((*last).name))
+            {
+                if (*ctxt).nodemem != 0 {
+                    merge_into_text_node(ctxt, last, ch, len);
+                } else {
+                    tree::text_concat(last, ch, len);
+                    if !(*parent).children.is_null() {
+                        let l = libc::strlen((*last).content as *const c_char);
+                        (*ctxt).nodelen = c_int::try_from(l).unwrap_or(c_int::MAX);
+                        (*ctxt).nodemem = (*ctxt).nodelen.saturating_add(1);
+                    }
                 }
                 return;
             }
@@ -1598,6 +1616,14 @@ pub(crate) mod default_sax_handler {
                 set_text_node_line(ctxt, text, XML_TEXT_NODE as c_int);
             }
         }
+    }
+
+    /// Whether a text node carries libxml2's plain `xmlStringText` name
+    /// ("text"), as opposed to `xmlStringTextNoenc` or the "nbktext" of an
+    /// entity's shared text, which never coalesce.
+    unsafe fn is_plain_text_name(name: *const xmlChar) -> bool {
+        // SAFETY: a node name is NULL or a NUL-terminated string.
+        !name.is_null() && unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == b"text"
     }
 
     /// `ignorableWhitespace` handler that behaves like `characters`.
@@ -1734,14 +1760,28 @@ pub(crate) mod default_sax_handler {
                 return;
             }
 
+            // UPSTREAM-PARITY (SAX2.c xmlSAX2Text via xmlSAX2CDataBlock,
+            // libxml2 2.9.14): a CDATA section right after another merges into
+            // it, as same-type text does (`<![CDATA[a]]><![CDATA[b]]>` is one
+            // "ab" node in C PHP).
+            let last = (*parent).last;
+            if !last.is_null() && (*last).type_ == XML_CDATA_SECTION_NODE as c_int {
+                if (*ctxt).nodemem != 0 {
+                    merge_into_text_node(ctxt, last, value, len);
+                } else {
+                    tree::text_concat(last, value, len);
+                    let l = libc::strlen((*last).content as *const c_char);
+                    (*ctxt).nodelen = c_int::try_from(l).unwrap_or(c_int::MAX);
+                    (*ctxt).nodemem = (*ctxt).nodelen.saturating_add(1);
+                }
+                return;
+            }
             let cdata = tree::new_cdata_block(c.myDoc, value, len);
             if !cdata.is_null() {
                 (*cdata).line = current_line(ctxt);
                 tree::add_child(parent, cdata);
-                // UPSTREAM-PARITY (SAX2.c xmlSAX2Text via xmlSAX2CDataBlock): the
-                // create branch always resets the content bookkeeping, so a
-                // later merge (HTML only — XML never merges CDATA) starts from a
-                // consistent (len, len + 1).
+                // The create branch resets the content bookkeeping, so a
+                // later merge starts from a consistent (len, len + 1).
                 (*ctxt).nodelen = len;
                 (*ctxt).nodemem = len + 1;
             }

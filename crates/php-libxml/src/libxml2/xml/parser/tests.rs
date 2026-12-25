@@ -3165,3 +3165,152 @@ fn test_attlist_default_checks_as_2_9_14() {
         crate::libxml2::abi::exports_xml2::xmlFreeParserCtxt(ctxt);
     }
 }
+
+/// Parse `src` with `options`, returning the document (or NULL) and the
+/// structured errors raised.
+///
+/// # Safety
+///
+/// - The caller frees the returned document.
+unsafe fn read_with_errors(
+    src: &[u8],
+    options: c_int,
+) -> (
+    *mut _xmlDoc,
+    Vec<(c_int, c_int, c_int, c_int, c_int, c_int, String)>,
+) {
+    let mut doc = ptr::null_mut();
+    let errs = unsafe {
+        with_depth_errors(|| {
+            doc = crate::libxml2::abi::exports_xml2::xmlReadMemory(
+                src.as_ptr().cast(),
+                src.len() as c_int,
+                ptr::null(),
+                ptr::null(),
+                options,
+            );
+        })
+    };
+    (doc, errs)
+}
+
+/// The (type, name, line) of each child of `node`.
+///
+/// # Safety
+///
+/// - `node` must be a live node.
+unsafe fn kids(node: *mut _xmlNode) -> Vec<(c_int, Vec<u8>, u16)> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut c = (*node).children;
+        while !c.is_null() {
+            let name = if (*c).name.is_null() {
+                Vec::new()
+            } else {
+                crate::libxml2::xml::string::xmlstr_to_bytes((*c).name).to_vec()
+            };
+            out.push(((*c).type_, name, (*c).line));
+            c = (*c).next;
+        }
+    }
+    out
+}
+
+/// libxml2 2.9.14 (C PHP's) parses an entity's replacement text on its
+/// first reference with a chunk parser: a nested reference gets the nested
+/// entity's content, the nodes carry line 0, and the string value of the
+/// referencing element reads through both (php8.5: textContent "xvy").
+#[test]
+fn test_nested_entity_content_as_2_9_14() {
+    unsafe {
+        let src = b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY e2 \"<b>x</b>&e;y\">]><r>&e2;</r>";
+        let (doc, errs) = read_with_errors(src, 0);
+        assert!(!doc.is_null());
+        assert!(errs.is_empty(), "{errs:?}");
+        let e2 = tree::get_doc_entity(doc, b"e2\0".as_ptr());
+        let e = tree::get_doc_entity(doc, b"e\0".as_ptr());
+        assert_eq!(
+            kids(e2.cast()),
+            vec![
+                (1, b"b".to_vec(), 0),
+                (5, b"e".to_vec(), 0),
+                (3, b"text".to_vec(), 0)
+            ]
+        );
+        assert_eq!(kids(e.cast()), vec![(3, b"text".to_vec(), 0)]);
+        let root = tree::doc_get_root_element(doc);
+        let content = tree::node_get_content(root);
+        assert_eq!(
+            crate::libxml2::xml::string::xmlstr_to_bytes(content),
+            b"xvy"
+        );
+        crate::libxml2::abi::allocator::xmlFreeImpl(content.cast());
+        tree::free_doc(doc);
+
+        // NOENT: the nested entity's nodes are copied in, text coalescing
+        // with the following text (php8.5: e2 [b, #text, i, #text, i]).
+        let src =
+            b"<!DOCTYPE r [<!ENTITY e \"v<i/>\"><!ENTITY e2 \"<b>x</b>&e;y&e;\">]><r>&e2;&e;</r>";
+        let (doc, errs) = read_with_errors(src, crate::libxml2::abi::types::XML_PARSE_NOENT);
+        assert!(!doc.is_null());
+        assert!(errs.is_empty(), "{errs:?}");
+        let e2 = tree::get_doc_entity(doc, b"e2\0".as_ptr());
+        let types: Vec<c_int> = kids(e2.cast()).into_iter().map(|k| k.0).collect();
+        assert_eq!(types, vec![1, 3, 1, 3, 1]);
+        let root = tree::doc_get_root_element(doc);
+        let content = tree::node_get_content(root);
+        assert_eq!(
+            crate::libxml2::xml::string::xmlstr_to_bytes(content),
+            b"xvyvv"
+        );
+        crate::libxml2::abi::allocator::xmlFreeImpl(content.cast());
+        tree::free_doc(doc);
+    }
+}
+
+/// libxml2 2.9.14: a reference loop through entity markup is caught when
+/// the chunk depth passes 40 — one "Detected an entity reference loop" per
+/// level, 21 in all (php8.5 prints 21 warnings) — and a malformed entity
+/// fails the document with "Entity 'bad' failed to parse".
+#[test]
+fn test_entity_loop_and_failure_as_2_9_14() {
+    unsafe {
+        for src in [
+            &b"<!DOCTYPE r [<!ENTITY a \"<x/>&a;\">]><r>&a;</r>"[..],
+            &b"<!DOCTYPE r [<!ENTITY a \"<x/>&b;\"><!ENTITY b \"<y/>&a;\">]><r>&a;</r>"[..],
+        ] {
+            let (doc, errs) = read_with_errors(src, 0);
+            assert!(doc.is_null());
+            assert_eq!(errs.len(), 21, "{errs:?}");
+            assert!(errs
+                .iter()
+                .all(|e| e.1 == 89 && e.6 == "Detected an entity reference loop\n"));
+        }
+        let (doc, errs) = read_with_errors(b"<!DOCTYPE r [<!ENTITY bad \"<b>x\">]><r>&bad;</r>", 0);
+        assert!(doc.is_null());
+        let msgs: Vec<&str> = errs.iter().map(|e| e.6.as_str()).collect();
+        assert_eq!(
+            msgs,
+            vec![
+                "Premature end of data in tag b line 1\n",
+                "chunk is not well balanced\n",
+                "Entity 'bad' failed to parse\n"
+            ]
+        );
+    }
+}
+
+/// libxml2 2.9.14: a text node keeps the line it was created on when later
+/// character data merges into it (php8.5 getLineNo: 3, the element 5, 7).
+#[test]
+fn test_text_line_is_its_creation_line() {
+    unsafe {
+        let src = b"<r>a\n\n&amp;\n\nx<b/>\nq\n&#65;\nz</r>";
+        let (doc, _) = read_with_errors(src, 0);
+        assert!(!doc.is_null());
+        let root = tree::doc_get_root_element(doc);
+        let lines: Vec<u16> = kids(root).into_iter().map(|k| k.2).collect();
+        assert_eq!(lines, vec![3, 5, 7]);
+        tree::free_doc(doc);
+    }
+}

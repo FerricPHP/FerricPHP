@@ -314,15 +314,24 @@ unsafe fn trampoline_inner(err: *mut ffi::xmlError) {
         return;
     }
     let from_parser_ctxt = is_parser_domain(e.domain) && !e.ctxt.is_null();
-    if from_parser_ctxt && e.ctxt.cast() == ctxt && installed {
+    // An entity's replacement text is parsed by a chunk context running on
+    // the owned context's SAX handler (libxml2 2.9.14
+    // xmlParseBalancedChunkMemoryInternal), so its errors reach the same
+    // DOM channels, positioned in the chunk.
+    let raiser: *mut ffi::xmlParserCtxt = e.ctxt.cast();
+    // SAFETY: both are NULL or live parser contexts during the raise.
+    let owned = from_parser_ctxt
+        && !ctxt.is_null()
+        && (raiser == ctxt || unsafe { !(*ctxt).sax.is_null() && (*raiser).sax == (*ctxt).sax });
+    if owned && installed {
         // LIBXML_NOERROR / LIBXML_NOWARNING.
-        // SAFETY: ctxt is the live context owned by the scope.
-        let silenced = unsafe { silenced(ctxt, e.level) };
+        // SAFETY: raiser is the live context raising the error.
+        let silenced = unsafe { silenced(raiser, e.level) };
         if silenced {
             return;
         }
         let msg = opt_cstr(e.message.cast()).unwrap_or_default().to_vec();
-        let pos = parser_position(ctxt);
+        let pos = parser_position(raiser);
         if e.level == 1 {
             lxerr::ctx_warning(pos.as_ref(), &msg);
         } else {

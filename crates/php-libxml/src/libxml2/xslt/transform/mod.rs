@@ -5314,4 +5314,42 @@ mod tests {
             assert!(out.contains("<r>IX</r>"), "got: {}", out);
         }
     }
+
+    /// xsl:sort with many equal keys over a 32 KB feed: libxslt's sort is
+    /// stable and each row reads its own node. php8.5's output is the 120
+    /// of 181 items with n < 60, stable-sorted by n, 8918 bytes; the build before
+    /// the libxslt sort port repeated rows (`100#100` four times) there.
+    #[test]
+    fn test_sort_many_equal_keys_matches_libxslt() {
+        let mut src = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss><channel>\n".to_vec();
+        let mut ids = Vec::new();
+        let mut i = 0usize;
+        while src.len() < 32 * 1024 {
+            src.extend_from_slice(
+                format!(
+                    "<item id=\"{i}\"><title>Item {i} &amp; more</title><link>http://example.com/{i}</link>\
+                     <description><![CDATA[Some <b>text</b> number {i}]]> and caf\u{e9} tail</description><n>{}</n></item>\n",
+                    i % 97
+                )
+                .as_bytes(),
+            );
+            ids.push(i);
+            i += 1;
+        }
+        src.extend_from_slice(b"</channel></rss>\n");
+        let xsl = br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html"/><xsl:template match="/"><table><xsl:for-each select="//item[n &lt; 60]"><xsl:sort select="n" data-type="number"/><tr><td><xsl:value-of select="title"/></td><td><xsl:value-of select="concat(link, '#', @id)"/></td></tr></xsl:for-each></table></xsl:template></xsl:stylesheet>"#;
+        let mut rows: Vec<usize> = ids.into_iter().filter(|i| i % 97 < 60).collect();
+        rows.sort_by_key(|i| i % 97);
+        let mut want = String::from("<table>\n");
+        for i in &rows {
+            want.push_str(&format!(
+                "<tr>\n<td>Item {i} &amp; more</td>\n<td>http://example.com/{i}#{i}</td>\n</tr>\n"
+            ));
+        }
+        want.push_str("</table>\n");
+        assert_eq!(rows.len(), 120);
+        assert_eq!(want.len(), 8918);
+        let got = unsafe { transform_text(xsl, &src) };
+        assert_eq!(got, want);
+    }
 }

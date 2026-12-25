@@ -202,17 +202,45 @@ unsafe fn child_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut Nod
 }
 
 /// descendant axis: all descendants (children, grandchildren, etc.).
+///
+/// UPSTREAM-PARITY (xpath.c xmlXPathNextDescendant): attribute and
+/// namespace nodes have no descendants; the walk never descends into an
+/// entity reference's children (its entity declaration, whose `next` chain
+/// runs through the DTD and can lead back to the reference) and skips DTD
+/// and entity-declaration siblings.
 unsafe fn descendant_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
     if node.is_null() {
         return;
     }
-    let mut child = (*node).children;
+    let t = (*node).type_;
+    if t == xmlElementType::XML_ATTRIBUTE_NODE as c_int
+        || t == xmlElementType::XML_NAMESPACE_DECL as c_int
+    {
+        return;
+    }
+    descendant_children(node, node_test, result);
+}
+
+/// The children of `node` and their descendants, in document order, for
+/// [`descendant_axis`].
+unsafe fn descendant_children(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
+    let first = (*node).children;
+    if first.is_null() || (*first).type_ == xmlElementType::XML_ENTITY_DECL as c_int {
+        return;
+    }
+    let mut child = first;
     while !child.is_null() {
-        if matches_node_test(child, node_test) {
-            result.push(child);
+        let t = (*child).type_;
+        if t != xmlElementType::XML_DTD_NODE as c_int
+            && t != xmlElementType::XML_ENTITY_DECL as c_int
+        {
+            if matches_node_test(child, node_test) {
+                result.push(child);
+            }
+            if t != xmlElementType::XML_NAMESPACE_DECL as c_int {
+                descendant_children(child, node_test, result);
+            }
         }
-        // Recurse into children
-        descendant_axis(child, node_test, result);
         child = (*child).next;
     }
 }
@@ -283,61 +311,94 @@ unsafe fn preceding_sibling_axis(node: *mut _xmlNode, node_test: &NodeTest, resu
     }
 }
 
-/// following axis: all nodes after context node (excluding descendants).
+/// following axis: all nodes after the context node in document order,
+/// excluding its descendants.
+///
+/// UPSTREAM-PARITY (xpath.c xmlXPathNextFollowing, libxml2 2.9.14): an
+/// attribute starts after its parent element's subtree; the walk climbs to
+/// the first ancestor with a next sibling and stops at the document.
 unsafe fn following_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
     if node.is_null() {
         return;
     }
-
-    // Walk up to find the first following sibling, then traverse
-    let mut n = node;
+    let mut cur = node;
+    let t = (*cur).type_;
+    if t == xmlElementType::XML_ATTRIBUTE_NODE as c_int {
+        cur = (*cur).parent;
+    } else if t == xmlElementType::XML_NAMESPACE_DECL as c_int {
+        return;
+    }
+    if cur.is_null() {
+        return;
+    }
+    let doc = (*cur).doc.cast::<_xmlNode>();
     loop {
-        let next_sibling = (*n).next;
-        if !next_sibling.is_null() {
-            // Traverse this sibling and all its descendants
-            traverse_subtree(next_sibling, node_test, result);
-            // Then continue with siblings of ancestors
-            let mut s = next_sibling;
-            while !(*s).next.is_null() {
-                s = (*s).next;
+        while (*cur).next.is_null() {
+            cur = (*cur).parent;
+            if cur.is_null() || cur == doc {
+                return;
             }
-            // Move to next sibling chain
-            n = s;
-            continue;
         }
-        // No next sibling, move up
-        n = (*n).parent;
-        if n.is_null() || matches_node_test_for_any(n) {
-            // Reached root or document node
-            break;
-        }
+        cur = (*cur).next;
+        traverse_subtree(cur, node_test, result);
     }
 }
 
-/// preceding axis: all nodes before context node (reverse document order).
+/// preceding axis: all nodes before the context node in document order,
+/// excluding its ancestors (collected in reverse document order).
+///
+/// UPSTREAM-PARITY (xpath.c xmlXPathNextPrecedingInternal, libxml2 2.9.14):
+/// an attribute starts from its parent element; the DTD node is skipped;
+/// the walk ends on reaching the document's first child. It never descends
+/// into an entity reference's declaration.
 unsafe fn preceding_axis(node: *mut _xmlNode, node_test: &NodeTest, result: &mut NodeSet) {
     if node.is_null() {
         return;
     }
-
-    // Walk previous siblings and their descendants
-    let mut n = node;
-    loop {
-        let prev_sibling = (*n).prev;
-        if !prev_sibling.is_null() {
-            // Traverse this sibling's subtree in reverse
-            traverse_subtree_reverse(prev_sibling, node_test, result);
-            n = prev_sibling;
-            continue;
+    let mut cur = node;
+    let t = (*cur).type_;
+    if t == xmlElementType::XML_ATTRIBUTE_NODE as c_int {
+        cur = (*cur).parent;
+    } else if t == xmlElementType::XML_NAMESPACE_DECL as c_int {
+        return;
+    }
+    if cur.is_null() {
+        return;
+    }
+    let doc = (*cur).doc;
+    let first = if doc.is_null() {
+        ptr::null_mut()
+    } else {
+        (*doc).children
+    };
+    let mut ancestor = (*cur).parent;
+    'next: loop {
+        let prev = (*cur).prev;
+        if !prev.is_null() && (*prev).type_ == xmlElementType::XML_DTD_NODE as c_int {
+            cur = prev;
         }
-        // No previous sibling, move up
-        n = (*n).parent;
-        if n.is_null() {
-            break;
+        while (*cur).prev.is_null() {
+            cur = (*cur).parent;
+            if cur.is_null() || cur == first {
+                return;
+            }
+            if cur != ancestor {
+                if matches_node_test(cur, node_test) {
+                    result.push(cur);
+                }
+                continue 'next;
+            }
+            ancestor = (*cur).parent;
         }
-        // The parent itself is part of preceding if we're going up
-        // But parent comes after preceding siblings
-        break;
+        cur = (*cur).prev;
+        while !(*cur).last.is_null()
+            && (*(*cur).last).type_ != xmlElementType::XML_ENTITY_DECL as c_int
+        {
+            cur = (*cur).last;
+        }
+        if matches_node_test(cur, node_test) {
+            result.push(cur);
+        }
     }
 }
 
@@ -564,7 +625,11 @@ unsafe fn traverse_subtree(node: *mut _xmlNode, node_test: &NodeTest, result: &m
         result.push(node);
     }
 
+    // Never into an entity reference's declaration (see descendant_axis).
     let mut child = (*node).children;
+    if !child.is_null() && (*child).type_ == xmlElementType::XML_ENTITY_DECL as c_int {
+        return;
+    }
     while !child.is_null() {
         traverse_subtree(child, node_test, result);
         child = (*child).next;
@@ -581,9 +646,10 @@ unsafe fn traverse_subtree_reverse(
         return;
     }
 
-    // First traverse children in reverse
+    // First traverse children in reverse (never into an entity reference's
+    // declaration, see descendant_axis).
     let child = (*node).children;
-    if !child.is_null() {
+    if !child.is_null() && (*child).type_ != xmlElementType::XML_ENTITY_DECL as c_int {
         // Find last child
         let mut last = child;
         while !(*last).next.is_null() {
@@ -630,7 +696,9 @@ pub unsafe fn matches_node_test(node: *mut _xmlNode, node_test: &NodeTest) -> bo
     let node_type = node_ref.type_;
 
     match node_test {
-        NodeTest::Node => true,
+        // xpath.c xmlXPathNodeCollectAndTest, NODE_TYPE_NODE: entity
+        // references, declarations, DTDs and fragments are no XPath nodes.
+        NodeTest::Node => matches!(node_type, 1 | 2 | 3 | 4 | 7 | 8 | 9 | 13 | 18),
         NodeTest::Text => node_type == 3 || node_type == 4, // text or CDATA
         NodeTest::Comment => node_type == 8,
         NodeTest::ProcessingInstruction(target) => {
@@ -743,11 +811,6 @@ unsafe fn matches_name_test(node: *mut _xmlNode, name_test: &NameTest) -> bool {
     }
 }
 
-/// Check if any node test would match (for traversal boundary detection).
-const unsafe fn matches_node_test_for_any(_node: *mut _xmlNode) -> bool {
-    true
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -762,5 +825,90 @@ mod tests {
         // Smoke test - node test matching is tested more thoroughly
         // in the integration tests
         assert!(matches!(NodeTest::Node, NodeTest::Node));
+    }
+}
+
+/// The axes and `node()` against libxml2 2.9.14 (php8.5's DOMXPath).
+#[cfg(test)]
+mod c_axes {
+    use crate::libxml2::abi::structs::{_xmlNodeSet, _xmlXPathObject};
+    use std::ffi::c_int;
+    use std::ptr;
+
+    /// Evaluate `expr` on `src`: the node names (`#text`, `#comment` for
+    /// those types) of a node-set, or the string value of anything else.
+    fn eval(src: &[u8], expr: &str) -> String {
+        use crate::libxml2::abi::exports_xml2 as x;
+        unsafe {
+            let doc = x::xmlReadMemory(
+                src.as_ptr().cast(),
+                src.len() as c_int,
+                ptr::null(),
+                ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ctx = x::xmlXPathNewContext(doc);
+            let e = std::ffi::CString::new(expr).unwrap();
+            let obj: *mut _xmlXPathObject = x::xmlXPathEvalExpression(e.as_ptr().cast(), ctx);
+            assert!(!obj.is_null(), "{expr}");
+            let out = if (*obj).type_ == 1 {
+                let set = (*obj).nodesetval.cast::<_xmlNodeSet>();
+                let mut names = Vec::new();
+                if !set.is_null() {
+                    for i in 0..(*set).nodeNr as usize {
+                        let n = *(*set).nodeTab.add(i);
+                        names.push(match (*n).type_ {
+                            3 => "#text".to_string(),
+                            8 => "#comment".to_string(),
+                            _ => crate::libxml2::xml::string::xmlstr_to_string((*n).name),
+                        });
+                    }
+                }
+                names.join(",")
+            } else {
+                let s = x::xmlXPathCastToString(obj);
+                let r = crate::libxml2::xml::string::xmlstr_to_string(s);
+                crate::libxml2::abi::allocator::xmlFreeImpl(s.cast());
+                r
+            };
+            x::xmlXPathFreeObject(obj);
+            x::xmlXPathFreeContext(ctx);
+            crate::libxml2::xml::tree::free_doc(doc);
+            out
+        }
+    }
+
+    #[test]
+    fn following_and_preceding_as_2_9_14() {
+        let src = b"<!--c0--><!DOCTYPE r><?p0 x?><r><a><b q=\"1\"><x/></b><c/></a><d><e/></d>t<!--c1--></r><!--c2-->";
+        for (expr, want) in [
+            ("//b/following::node()", "c,d,e,#text,#comment,#comment"),
+            ("//b/following::*", "c,d,e"),
+            ("//e/preceding::node()", "#comment,p0,a,b,x,c"),
+            ("//e/preceding::*", "a,b,x,c"),
+            ("//b/@q/following::node()", "c,d,e,#text,#comment,#comment"),
+            ("//b/@q/preceding::node()", "#comment,p0"),
+            ("/r/preceding::node()", "#comment,p0"),
+            ("/r/following::node()", "#comment"),
+            ("//x/preceding::node()", "#comment,p0"),
+            ("count(//node())", "12"),
+        ] {
+            assert_eq!(eval(src, expr), want, "{expr}");
+        }
+    }
+
+    /// Entity references are no XPath nodes and the descendant axis never
+    /// enters their declarations; string values read through them.
+    #[test]
+    fn entity_references_as_2_9_14() {
+        let src =
+            b"<!DOCTYPE r [<!ENTITY e \"v<i/>\"><!ENTITY e2 \"<b>x</b>&e;y&e;\">]><r>&e2;&e;</r>";
+        assert_eq!(eval(src, "count(//node())"), "1");
+        assert_eq!(eval(src, "string(/)"), "xvyvv");
+        assert_eq!(eval(src, "string(/r)"), "xvyvv");
+        let src = b"<!DOCTYPE r [<!ENTITY e \"v\"><!ENTITY e2 \"<b>x</b>&e;y\">]><r>&e2;|&e2;<!--k--></r>";
+        assert_eq!(eval(src, "string(//comment())"), "k");
+        assert_eq!(eval(src, "string(/r)"), "xvy|xvy");
     }
 }

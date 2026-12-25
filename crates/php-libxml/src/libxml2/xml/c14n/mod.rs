@@ -1668,6 +1668,13 @@ unsafe fn c14n_serialize_node(node: *mut _xmlNode, ctx: &mut C14nContext, buf: *
             // entity reference is NOT serialized — upstream fails the
             // canonicalization with xmlC14NErrInvalidNode ("processing
             // node", return -1). The candidate mirrors the -1 (R-000175).
+            if !ctx.invalid_node {
+                c14n_err(
+                    1953,
+                    c"Node XML_ENTITY_REF_NODE is invalid here : processing node\n",
+                    c"processing node",
+                );
+            }
             ctx.invalid_node = true;
         }
         _ => {
@@ -1826,6 +1833,10 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
             let mut child = n.children;
             while !child.is_null() {
                 c14n_serialize_node(child, ctx, buf);
+                if ctx.invalid_node {
+                    c14n_err_internal(c"processing childrens list");
+                    break;
+                }
                 child = unsafe { (*child).next };
             }
 
@@ -1850,6 +1861,10 @@ unsafe fn c14n_serialize_element(node: *mut _xmlNode, ctx: &mut C14nContext, buf
         let mut child = n.children;
         while !child.is_null() {
             c14n_serialize_node(child, ctx, buf);
+            if ctx.invalid_node {
+                c14n_err_internal(c"processing childrens list");
+                break;
+            }
             child = unsafe { (*child).next };
         }
     }
@@ -2478,8 +2493,45 @@ unsafe fn c14n_walk_document(doc: *mut _xmlDoc, ctx: &mut C14nContext, buf: *mut
     let mut child = d.children;
     while !child.is_null() {
         c14n_serialize_node(child, ctx, buf);
+        if ctx.invalid_node {
+            c14n_err_internal(c"processing docs children list");
+            break;
+        }
         child = unsafe { (*child).next };
     }
+}
+
+/// c14n.c `xmlC14NErrInvalidNode` and friends: a C14N-domain error with
+/// no context, its `extra` text in `str1`.
+fn c14n_err(code: c_int, msg: &core::ffi::CStr, extra: &core::ffi::CStr) {
+    // SAFETY: both strings are NUL-terminated for the call.
+    unsafe {
+        crate::libxml2::xml::errors::raise_error(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            crate::libxml2::abi::types::XML_FROM_C14N,
+            code,
+            crate::libxml2::abi::types::xmlErrorLevel::XML_ERR_ERROR as c_int,
+            ptr::null(),
+            0,
+            extra.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            msg.as_ptr(),
+        );
+    }
+}
+
+/// c14n.c `xmlC14NErrInternal`: "Internal error : %s".
+fn c14n_err_internal(extra: &core::ffi::CStr) {
+    let msg = format!("Internal error : {}\n", extra.to_string_lossy());
+    let msg = std::ffi::CString::new(msg).unwrap_or_default();
+    c14n_err(1, &msg, extra);
 }
 
 /// Convert an upstream `xmlNodeSet*` (subset argument of
@@ -2772,6 +2824,35 @@ mod tests {
 
     // ── Basic document canonicalization ──
 
+    thread_local! {
+        /// (domain, code, message) of each structured error.
+        static C14N_ERRORS: std::cell::RefCell<Vec<(c_int, c_int, String)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Structured error handler recording each error.
+    ///
+    /// # Safety
+    ///
+    /// - `error` is NULL or a valid error record.
+    unsafe extern "C" fn c14n_error_sink(
+        _ctx: *mut c_void,
+        error: *const crate::libxml2::abi::structs::_xmlError,
+    ) {
+        if error.is_null() {
+            return;
+        }
+        let e = unsafe { &*error };
+        let msg = if e.message.is_null() {
+            String::new()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(e.message) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        C14N_ERRORS.with(|l| l.borrow_mut().push((e.domain, e.code, msg)));
+    }
+
     /// Verify that an unexpanded entity reference makes C14N fail with -1,
     /// matching the upstream oracle.
     ///
@@ -2799,6 +2880,11 @@ mod tests {
             );
             assert!(!doc.is_null(), "doc must parse (NOENT unset keeps the ref)");
             let mut result: *mut xmlChar = ptr::null_mut();
+            C14N_ERRORS.with(|l| l.borrow_mut().clear());
+            crate::libxml2::abi::exports_xml2::xmlSetStructuredErrorFunc(
+                ptr::null_mut(),
+                Some(c14n_error_sink),
+            );
             let len = c14n_doc_dump_memory(
                 doc,
                 ptr::null_mut(),
@@ -2807,8 +2893,31 @@ mod tests {
                 0,
                 &mut result as *mut *mut xmlChar,
             );
+            crate::libxml2::abi::exports_xml2::xmlSetStructuredErrorFunc(ptr::null_mut(), None);
             assert_eq!(len, -1, "entity-ref node must fail canonicalization");
             assert!(result.is_null());
+            // c14n.c reports the node, then each enclosing list (php8.5's
+            // three C14N() warnings).
+            assert_eq!(
+                C14N_ERRORS.with(|l| l.borrow().clone()),
+                vec![
+                    (
+                        21,
+                        1953,
+                        "Node XML_ENTITY_REF_NODE is invalid here : processing node\n".to_string()
+                    ),
+                    (
+                        21,
+                        1,
+                        "Internal error : processing childrens list\n".to_string()
+                    ),
+                    (
+                        21,
+                        1,
+                        "Internal error : processing docs children list\n".to_string()
+                    ),
+                ]
+            );
             crate::libxml2::abi::exports_xml2::xmlFreeDoc(doc);
         }
     }

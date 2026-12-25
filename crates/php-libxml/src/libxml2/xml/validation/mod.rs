@@ -1586,34 +1586,33 @@ pub unsafe fn validate_content(
 /// int xmlIsMixedElement(xmlDocPtr doc, const xmlChar *name);
 /// ```
 ///
-/// Returns 1 if the element is declared as mixed content, 0 otherwise.
+/// valid.c (libxml2 2.9.14): -1 when the element is not declared (or the
+/// document has no internal subset), 0 for element content, 1 for EMPTY,
+/// ANY and mixed content.
 ///
 /// # SAFETY
 ///
 /// - `doc`, `name` may be NULL.
 pub unsafe fn is_mixed_element(doc: *mut _xmlDoc, name: *const xmlChar) -> c_int {
     if doc.is_null() || name.is_null() {
-        return 0;
+        return -1;
     }
-
-    let dtd = unsafe { get_valid_dtd(doc) };
-    if dtd.is_null() {
-        return 0;
-    }
-
     unsafe {
-        let dtd_ref = &*dtd;
-        if dtd_ref.elements.is_null() {
-            return 0;
+        if (*doc).intSubset.is_null() {
+            return -1;
         }
-
-        let elem_decl = hash::hash_lookup(dtd_ref.elements as *mut hash::HashTable, name);
-        if elem_decl.is_null() {
-            return 0;
+        let mut decl = get_dtd_element_desc((*doc).intSubset, name);
+        if decl.is_null() && !(*doc).extSubset.is_null() {
+            decl = get_dtd_element_desc((*doc).extSubset, name);
         }
-
-        let elem_decl_ref = &*(elem_decl as *mut _xmlElement);
-        ((elem_decl_ref.etype as u32) == XML_ELEMENT_TYPE_MIXED as u32) as c_int
+        if decl.is_null() {
+            return -1;
+        }
+        match (*decl).etype as u32 {
+            t if t == XML_ELEMENT_TYPE_UNDEFINED as u32 => -1,
+            t if t == XML_ELEMENT_TYPE_ELEMENT as u32 => 0,
+            _ => 1,
+        }
     }
 }
 
@@ -5846,9 +5845,13 @@ mod tests {
             add_elem_decl(dtd, name, XML_ELEMENT_TYPE_MIXED as c_int, ptr::null_mut());
 
             assert_eq!(is_mixed_element(doc, name), 1);
+            let empty = c_str("emptyElem");
+            add_elem_decl(dtd, empty, XML_ELEMENT_TYPE_EMPTY as c_int, ptr::null_mut());
+            assert_eq!(is_mixed_element(doc, empty), 1);
 
+            // Undeclared: -1, as libxml2 2.9.14's xmlIsMixedElement.
             let other = c_str("other");
-            assert_eq!(is_mixed_element(doc, other), 0);
+            assert_eq!(is_mixed_element(doc, other), -1);
 
             allocator::xmlFreeImpl(other as *mut c_void);
             tree::free_doc(doc);
@@ -5879,7 +5882,7 @@ mod tests {
         }
     }
 
-    /// Verify `is_mixed_element` returns 0 when there is no DTD.
+    /// Verify `is_mixed_element` returns -1 when there is no DTD.
     ///
     /// # Safety
     ///
@@ -5892,7 +5895,7 @@ mod tests {
             assert!(!doc.is_null());
 
             let name = c_str("foo");
-            assert_eq!(is_mixed_element(doc, name), 0);
+            assert_eq!(is_mixed_element(doc, name), -1);
 
             allocator::xmlFreeImpl(name as *mut c_void);
             tree::free_doc(doc);

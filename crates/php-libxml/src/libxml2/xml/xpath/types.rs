@@ -73,7 +73,8 @@
 //! (R-000166). Do not make node-sets own the tree: callers free the
 //! document independently of the XPath object.
 
-use crate::libxml2::abi::structs::_xmlNode;
+use crate::libxml2::abi::structs::{_xmlNode, _xmlNs};
+use crate::libxml2::abi::types::xmlChar;
 use crate::libxml2::abi::types::xmlElementType;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -397,95 +398,117 @@ impl XPathValue {
 
 /// Get the string value of a node (XPath 1.0 §5.1).
 ///
-/// For element/root nodes: concatenation of all descendant text nodes.
-/// For text nodes: the text content.
-/// For attribute nodes: the attribute value.
-/// For namespace nodes: the namespace URI.
-/// For comment/PI nodes: the content.
+/// UPSTREAM-PARITY (xpath.c xmlXPathCastNodeToString, libxml2 2.9.14): the
+/// string value of every node is `xmlNodeGetContent`'s: an element's text
+/// and CDATA descendants with entity references expanded, a document's
+/// element and text children, an attribute's value, a comment's or PI's
+/// content, a namespace node's URI.
 ///
 /// # Safety
 ///
-/// - `node` must be NULL or a valid `_xmlNode` that stays alive for the
-///   call; its `children` chain (recursed by `collect_text`) and every
-///   `content`/`name` pointer must be NULL or valid NUL-terminated
-///   strings, and the reachable subtree must be acyclic.
+/// - `node` must be NULL or a valid `_xmlNode` (or `_xmlNs` for a namespace
+///   node) that stays alive for the call, with a well-formed tree below it.
 pub fn node_string_value(node: *mut _xmlNode) -> String {
-    if node.is_null() {
-        return String::new();
-    }
-
-    unsafe {
-        let node_ref = &*node;
-        match node_ref.type_ {
-            1..=20 => {}
-            _ => return String::new(),
-        }
-
-        // Element / document / HTML document: concatenate text descendants
-        if node_ref.type_ == 1 || node_ref.type_ == 9 || node_ref.type_ == 13 {
-            let mut result = String::new();
-            collect_text(&mut result, node);
-            return result;
-        }
-
-        // Attribute node (type 2): the value is stored as the first text
-        // child of the attribute node (tree::set_prop layout, matching
-        // libxml2's xmlAttr->children). NOTE: type 13 is
-        // XML_HTML_DOCUMENT_NODE, not attribute.
-        if node_ref.type_ == 2 {
-            if !node_ref.children.is_null() {
-                let child = &*node_ref.children;
-                if (child.type_ == 3 || child.type_ == 4) && !child.content.is_null() {
-                    return crate::libxml2::xml::string::xmlstr_to_string(child.content);
-                }
-            }
-            return String::new();
-        }
-
-        // Text / CDATA
-        if node_ref.type_ == 3 || node_ref.type_ == 4 {
-            if !node_ref.content.is_null() {
-                return crate::libxml2::xml::string::xmlstr_to_string(node_ref.content);
-            }
-            return String::new();
-        }
-
-        // Comment / PI
-        if node_ref.type_ == 7 {
-            // PI: content
-            if !node_ref.content.is_null() {
-                return crate::libxml2::xml::string::xmlstr_to_string(node_ref.content);
-            }
-            return String::new();
-        }
-
-        String::new()
+    let mut out = Vec::new();
+    // SAFETY: the caller's guarantee.
+    unsafe { buf_node_content(&mut out, node, 0) };
+    match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     }
 }
 
-/// Recursively collect text content from element/document nodes.
-unsafe fn collect_text(result: &mut String, node: *mut _xmlNode) {
-    if node.is_null() {
+/// Append a NUL-terminated string to `out`.
+unsafe fn push_xmlstr(out: &mut Vec<u8>, s: *const xmlChar) {
+    if !s.is_null() {
+        // SAFETY: the caller passes a NUL-terminated string.
+        out.extend_from_slice(unsafe { crate::libxml2::xml::string::xmlstr_to_bytes(s) });
+    }
+}
+
+/// tree.c `xmlBufGetNodeContent` (libxml2 2.9.14). Entity references
+/// recurse into their declaration's content; `depth` bounds that recursion
+/// for trees built through the API.
+unsafe fn buf_node_content(out: &mut Vec<u8>, cur: *mut _xmlNode, depth: u32) {
+    const ELEMENT: c_int = 1;
+    const ATTRIBUTE: c_int = 2;
+    const TEXT: c_int = 3;
+    const CDATA: c_int = 4;
+    const ENTITY_REF: c_int = 5;
+    const PI: c_int = 7;
+    const COMMENT: c_int = 8;
+    const DOCUMENT: c_int = 9;
+    const FRAGMENT: c_int = 11;
+    const HTML_DOCUMENT: c_int = 13;
+    const ENTITY_DECL: c_int = 17;
+    const NAMESPACE: c_int = 18;
+    if cur.is_null() || depth > 64 {
         return;
     }
-    let node_ref = &*node;
-
-    // If this is a text or CDATA node, append its content
-    if node_ref.type_ == 3 || node_ref.type_ == 4 {
-        if !node_ref.content.is_null() {
-            result.push_str(&crate::libxml2::xml::string::xmlstr_to_string(
-                node_ref.content,
-            ));
-        }
-        return;
-    }
-
-    // For element/document nodes, recurse into children
-    if node_ref.type_ == 1 || node_ref.type_ == 9 || node_ref.type_ == 19 {
-        let mut child = node_ref.children;
-        while !child.is_null() {
-            collect_text(result, child);
-            child = (*child).next;
+    unsafe {
+        match (*cur).type_ {
+            ELEMENT | FRAGMENT => {
+                let mut tmp = cur;
+                while !tmp.is_null() {
+                    match (*tmp).type_ {
+                        TEXT | CDATA => push_xmlstr(out, (*tmp).content),
+                        ENTITY_REF => buf_node_content(out, tmp, depth + 1),
+                        _ => {}
+                    }
+                    let kids = (*tmp).children;
+                    if !kids.is_null() && (*kids).type_ != ENTITY_DECL {
+                        tmp = kids;
+                        continue;
+                    }
+                    if tmp == cur {
+                        break;
+                    }
+                    if !(*tmp).next.is_null() {
+                        tmp = (*tmp).next;
+                        continue;
+                    }
+                    loop {
+                        tmp = (*tmp).parent;
+                        if tmp.is_null() || tmp == cur {
+                            tmp = ptr::null_mut();
+                            break;
+                        }
+                        if !(*tmp).next.is_null() {
+                            tmp = (*tmp).next;
+                            break;
+                        }
+                    }
+                }
+            }
+            ATTRIBUTE => {
+                let v = crate::libxml2::xml::tree::node_get_content(cur);
+                push_xmlstr(out, v);
+                if !v.is_null() {
+                    crate::libxml2::abi::allocator::xmlFreeImpl(v.cast());
+                }
+            }
+            TEXT | CDATA | PI | COMMENT => push_xmlstr(out, (*cur).content),
+            ENTITY_REF => {
+                let ent = crate::libxml2::xml::tree::get_doc_entity((*cur).doc, (*cur).name);
+                if !ent.is_null() {
+                    let mut tmp = (*ent).children;
+                    while !tmp.is_null() {
+                        buf_node_content(out, tmp, depth + 1);
+                        tmp = (*tmp).next;
+                    }
+                }
+            }
+            DOCUMENT | HTML_DOCUMENT => {
+                let mut tmp = (*cur).children;
+                while !tmp.is_null() {
+                    if matches!((*tmp).type_, ELEMENT | TEXT | CDATA) {
+                        buf_node_content(out, tmp, depth + 1);
+                    }
+                    tmp = (*tmp).next;
+                }
+            }
+            NAMESPACE => push_xmlstr(out, (*cur.cast::<_xmlNs>()).href),
+            _ => {}
         }
     }
 }

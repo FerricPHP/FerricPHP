@@ -5788,6 +5788,83 @@ impl XmlParser {
 
             (*ent).flags |= XML_ENT_EXPANDING;
 
+            // UPSTREAM-PARITY (libxml2 2.9.14 parser.c xmlParseReference ->
+            // xmlParseBalancedChunkMemoryInternal): content holding markup
+            // is parsed as content, so `<!ENTITY e "<b>x</b>">` gives the
+            // declaration an element child (PHP's textContent, XPath string
+            // values and the entity's childNodes read through it), not a
+            // text node of the raw markup.
+            if bytes.contains(&b'<') {
+                let ret = crate::libxml2::abi::exports_parserint::parse_entity_chunk(
+                    self.ctxt,
+                    doc,
+                    bytes,
+                    self.options,
+                );
+                (*ent).flags &= !XML_ENT_EXPANDING;
+                (*ent).flags |= XML_ENT_PARSED;
+                (*ent).expandedSize = expansion_sum;
+                let (_, _, dpos) = self.tokenizer.current_pos();
+                let ref_end = dpos.saturating_sub(1);
+                let list = match ret {
+                    Ok(list) => list,
+                    Err(XML_ERR_ENTITY_LOOP) => {
+                        // xmlParseReference: the loop is fatal and halts.
+                        self.cur_error_tail = Some((1, ref_win));
+                        self.raise_error_at(
+                            XML_FROM_PARSER,
+                            XML_ERR_ENTITY_LOOP,
+                            xmlErrorLevel::XML_ERR_FATAL as c_int,
+                            "Detected an entity reference loop\n".to_string(),
+                            None,
+                            None,
+                            None,
+                            0,
+                            ref_end,
+                        );
+                        return Err(());
+                    }
+                    Err(XML_WAR_UNDECLARED_ENTITY) => ptr::null_mut(),
+                    Err(_) => {
+                        // xmlParseReference: the entity is emptied so later
+                        // references expand to nothing.
+                        let name = std::ffi::CStr::from_ptr((*ent).name as *const c_char)
+                            .to_bytes()
+                            .to_vec();
+                        self.raise_error_at(
+                            XML_FROM_PARSER,
+                            XML_ERR_UNDECLARED_ENTITY,
+                            xmlErrorLevel::XML_ERR_FATAL as c_int,
+                            format!(
+                                "Entity '{}' failed to parse\n",
+                                String::from_utf8_lossy(&name)
+                            ),
+                            Some(name),
+                            None,
+                            None,
+                            0,
+                            ref_end,
+                        );
+                        if !(*ent).content.is_null() {
+                            *(*ent).content = 0;
+                        }
+                        ptr::null_mut()
+                    }
+                };
+                (*ent).children = list;
+                (*ent).last = ptr::null_mut();
+                let mut cur = list;
+                while !cur.is_null() {
+                    (*cur).parent = ent as *mut _xmlNode;
+                    if (*cur).doc != doc {
+                        crate::libxml2::abi::exports_tree::xmlSetTreeDoc(cur, doc);
+                    }
+                    (*ent).last = cur;
+                    cur = (*cur).next;
+                }
+                return Ok(());
+            }
+
             let mut head: *mut _xmlNode = ptr::null_mut();
             let mut last: *mut _xmlNode = ptr::null_mut();
             let mut pending: Vec<u8> = Vec::new();
@@ -5825,9 +5902,11 @@ impl XmlParser {
                         };
                         if !node.is_null() {
                             (*node).doc = doc;
-                            // UPSTREAM-PARITY: the entity input stream starts
-                            // at line 1, so parsed content nodes carry line 1.
-                            (*node).line = 1;
+                            // UPSTREAM-PARITY (libxml2 2.9.14): an internal
+                            // entity's content is parsed by a chunk context
+                            // without line numbers, so its nodes carry line 0;
+                            // a loaded external entity's stream starts at 1.
+                            (*node).line = u16::from(owned_ext.is_some());
                             if last.is_null() {
                                 head = node;
                             } else {

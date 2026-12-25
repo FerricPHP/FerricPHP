@@ -1424,7 +1424,16 @@ unsafe fn pi_sax_chars(ctxt: *mut _xmlParserCtxt, bytes: &[u8], ignorable: bool)
             return;
         }
         if ignorable {
-            SaxDispatcher::ignorable_whitespace(&*c.sax, c.userData, buf, bytes.len() as c_int);
+            // NOBLANKS installs the no-op xmlSAX2IgnorableWhitespace in C;
+            // a handler that kept `characters` there drops the blanks too.
+            let sax = &*c.sax;
+            let same = match (sax.ignorableWhitespace, sax.characters) {
+                (Some(a), Some(b)) => a as usize == b as usize,
+                _ => false,
+            };
+            if !same {
+                SaxDispatcher::ignorable_whitespace(sax, c.userData, buf, bytes.len() as c_int);
+            }
         } else {
             SaxDispatcher::characters(&*c.sax, c.userData, buf, bytes.len() as c_int);
         }
@@ -1492,18 +1501,34 @@ unsafe fn pi_dispatch_start_element(
             return;
         }
         let sax = &*c.sax;
-        let (local, prefix) = pi_split_qname(qname);
         if let Some(cb2) = sax.startElementNs {
+            // UPSTREAM-PARITY (parser.c xmlParseStartTag2): the SAX2 event
+            // carries the local name, the prefix alone and the namespace
+            // the prefix is bound to — by this tag's own declarations, else
+            // in the tree being built (the `xml` prefix included); an
+            // `xmlns=""` undeclaration binds the default to none.
+            let mut owned: Vec<*mut xmlChar> = Vec::new();
+            let mut split = |q: *const xmlChar| -> (*const xmlChar, *const xmlChar) {
+                let (l, p) = pi_split_qname(q);
+                if p.is_null() {
+                    return (l, p);
+                }
+                let len = l.offset_from(p) as usize - 1;
+                let copy = crate::libxml2::xml::string::xml_strndup(p, len);
+                owned.push(copy);
+                (l, copy as *const xmlChar)
+            };
+            let (local, prefix) = split(qname);
             let nattr = nbatts / 2;
             let mut namespaces: Vec<*const xmlChar> = Vec::new();
-            let mut attrs2: Vec<*const xmlChar> = Vec::new();
+            let mut plain: Vec<(*const xmlChar, *const xmlChar, *const xmlChar)> = Vec::new();
             for k in 0..nattr {
                 let aname = *atts.add(k * 2);
                 let aval = *atts.add(k * 2 + 1);
                 if aname.is_null() {
                     continue;
                 }
-                let (alocal, apref) = pi_split_qname(aname);
+                let (alocal, apref) = split(aname);
                 if apref.is_null() && pi_cstr_eq(aname, b"xmlns") {
                     namespaces.push(ptr::null());
                     namespaces.push(aval);
@@ -1511,26 +1536,62 @@ unsafe fn pi_dispatch_start_element(
                     namespaces.push(alocal);
                     namespaces.push(aval);
                 } else {
-                    attrs2.push(alocal);
-                    attrs2.push(apref);
-                    attrs2.push(ptr::null());
-                    attrs2.push(aval);
-                    attrs2.push(
-                        aval.add(crate::libxml2::abi::exports_xml2::xmlStrlen(aval) as usize),
-                    );
+                    plain.push((alocal, apref, aval));
                 }
+            }
+            let resolve = |p: *const xmlChar| -> *const xmlChar {
+                let mut i = 0;
+                while i + 1 < namespaces.len() {
+                    let dp = namespaces[i];
+                    let same = if p.is_null() || dp.is_null() {
+                        p.is_null() && dp.is_null()
+                    } else {
+                        crate::libxml2::abi::exports_xml2::xmlStrEqual(p, dp) != 0
+                    };
+                    if same {
+                        let href = namespaces[i + 1];
+                        return if href.is_null() || *href == 0 {
+                            ptr::null()
+                        } else {
+                            href
+                        };
+                    }
+                    i += 2;
+                }
+                let ns = crate::libxml2::xml::tree::search_ns(c.myDoc, c.node, p);
+                if ns.is_null() || (*ns).href.is_null() || *(*ns).href == 0 {
+                    ptr::null()
+                } else {
+                    (*ns).href
+                }
+            };
+            let uri = resolve(prefix);
+            let mut attrs2: Vec<*const xmlChar> = Vec::with_capacity(plain.len() * 5);
+            for (alocal, apref, aval) in plain {
+                attrs2.push(alocal);
+                attrs2.push(apref);
+                attrs2.push(if apref.is_null() {
+                    ptr::null()
+                } else {
+                    resolve(apref)
+                });
+                attrs2.push(aval);
+                attrs2.push(aval.add(crate::libxml2::abi::exports_xml2::xmlStrlen(aval) as usize));
             }
             cb2(
                 c.userData,
                 local,
                 prefix,
-                ptr::null(),
+                uri,
                 (namespaces.len() / 2) as c_int,
                 namespaces.as_mut_ptr(),
                 (attrs2.len() / 5) as c_int,
                 0,
                 attrs2.as_mut_ptr(),
             );
+            for p in owned {
+                xmlFreeImpl(p as *mut c_void);
+            }
         } else if let Some(cb1) = sax.startElement {
             let sa1 = if nbatts > 0 {
                 // ensure NULL-terminated pair list
@@ -1559,7 +1620,19 @@ unsafe fn pi_dispatch_end_element(ctxt: *mut _xmlParserCtxt, qname: *const xmlCh
         let sax = &*c.sax;
         let (local, prefix) = pi_split_qname(qname);
         if let Some(cb2) = sax.endElementNs {
-            cb2(c.userData, local, prefix, ptr::null());
+            // The prefix alone, as the start event has it.
+            let copy = if prefix.is_null() {
+                ptr::null_mut()
+            } else {
+                crate::libxml2::xml::string::xml_strndup(
+                    prefix,
+                    local.offset_from(prefix) as usize - 1,
+                )
+            };
+            cb2(c.userData, local, copy, ptr::null());
+            if !copy.is_null() {
+                xmlFreeImpl(copy as *mut c_void);
+            }
         } else if let Some(cb1) = sax.endElement {
             cb1(c.userData, qname);
         }
@@ -2273,11 +2346,69 @@ unsafe fn pi_parse_char_data(ctxt: *mut _xmlParserCtxt, _cdata: c_int) {
         if buf.is_empty() {
             return;
         }
-        // Whitespace-only data is ignorable when keepBlanks is off.
-        let all_ws = buf.iter().all(|&b| pi_is_blank_ch(b));
-        let keep_blanks = (*ctxt).keepBlanks != 0;
-        let ignorable = all_ws && !keep_blanks;
+        // Whitespace-only data is ignorable when keepBlanks is off and
+        // libxml2's areBlanks heuristic says so.
+        let ignorable = (*ctxt).keepBlanks == 0 && pi_are_blanks(ctxt, &buf);
         pi_sax_chars(ctxt, &buf, ignorable);
+        if !ignorable && !(*ctxt).space.is_null() && *(*ctxt).space == -1 {
+            *(*ctxt).space = -2;
+        }
+    }
+}
+
+/// Whether two node names are equal (both NULL counts as equal).
+unsafe fn pi_same_name(a: *const xmlChar, b: *const xmlChar) -> bool {
+    unsafe {
+        if a.is_null() || b.is_null() {
+            return a.is_null() && b.is_null();
+        }
+        crate::libxml2::abi::exports_xml2::xmlStrEqual(a, b) != 0
+    }
+}
+
+/// parser.c `areBlanks` (libxml2 2.9.14): whether whitespace-only character
+/// data is ignorable — not under `xml:space="preserve"` or once text was
+/// seen in the element, decided by the DTD's content model when it has
+/// one, else by what follows and what precedes the run.
+unsafe fn pi_are_blanks(ctxt: *mut _xmlParserCtxt, buf: &[u8]) -> bool {
+    unsafe {
+        let c = &*ctxt;
+        if c.space.is_null() || *c.space == 1 || *c.space == -2 {
+            return false;
+        }
+        if !buf.iter().all(|&b| pi_is_blank_ch(b)) {
+            return false;
+        }
+        let node = c.node;
+        if node.is_null() {
+            return false;
+        }
+        if !c.myDoc.is_null() {
+            match crate::libxml2::xml::validation::is_mixed_element(c.myDoc, (*node).name) {
+                0 => return true,
+                1 => return false,
+                _ => {}
+            }
+        }
+        let raw = pi_raw(ctxt);
+        if raw != b'<' && raw != 0xD {
+            return false;
+        }
+        if (*node).children.is_null() && raw == b'<' && pi_nxt(ctxt, 1) == b'/' {
+            return false;
+        }
+        let last = (*node).last;
+        let is_text = |n: *mut _xmlNode| (*n).type_ == xmlElementType::XML_TEXT_NODE as c_int;
+        if last.is_null() {
+            if (*node).type_ != xmlElementType::XML_ELEMENT_NODE as c_int
+                && !(*node).content.is_null()
+            {
+                return false;
+            }
+        } else if is_text(last) || (!(*node).children.is_null() && is_text((*node).children)) {
+            return false;
+        }
+        true
     }
 }
 
@@ -2414,20 +2545,115 @@ unsafe fn pi_parse_reference(ctxt: *mut _xmlParserCtxt) {
             return;
         }
 
+        xmlFreeImpl(name as *mut c_void);
+
+        // UPSTREAM-PARITY (parser.c xmlParseReference, libxml2 2.9.14): the
+        // first reference to an internal entity parses its replacement text
+        // into ent->children (xmlParseBalancedChunkMemoryInternal), so a
+        // nested `&e;` inside entity markup gets e's content; a reference
+        // loop surfaces as the chunk depth passing 40, once per level.
+        const XML_ENT_PARSED: c_int = 1 << 0;
+        let opts = (*ctxt).options;
+        if etype == XML_INTERNAL_GENERAL_ENTITY
+            && !(*ent).content.is_null()
+            && (((*ent).flags & XML_ENT_PARSED) == 0
+                || ((*ent).children.is_null() && opts & XML_PARSE_NOENT != 0))
+        {
+            let content = (*ent).content;
+            let clen = crate::libxml2::abi::exports_xml2::xmlStrlen(content) as usize;
+            let bytes = core::slice::from_raw_parts(content, clen);
+            let ret = parse_entity_chunk(ctxt, (*ctxt).myDoc, bytes, opts);
+            (*ent).flags |= XML_ENT_PARSED;
+            match ret {
+                Err(XML_ERR_ENTITY_LOOP) => {
+                    pi_fatal_err(ctxt, XML_ERR_ENTITY_LOOP);
+                    (*ctxt).instate = xmlParserInputState::XML_PARSER_EOF as c_int;
+                    (*ctxt).disableSAX = 1;
+                    return;
+                }
+                Ok(list) if !list.is_null() => {
+                    if (*ent).children.is_null() {
+                        let edoc = (*ent).doc;
+                        (*ent).children = list;
+                        let mut cur = list;
+                        while !cur.is_null() {
+                            (*cur).parent = ent as *mut _xmlNode;
+                            if (*cur).doc != edoc {
+                                crate::libxml2::abi::exports_tree::xmlSetTreeDoc(cur, edoc);
+                            }
+                            (*ent).last = cur;
+                            cur = (*cur).next;
+                        }
+                    } else {
+                        crate::libxml2::xml::tree::free_node_list(list);
+                    }
+                }
+                Ok(_) | Err(XML_WAR_UNDECLARED_ENTITY) => {}
+                Err(_) => {
+                    let msg = format!("Entity '{}' failed to parse\n", pi_name_str((*ent).name));
+                    pi_fatal_err_msg(ctxt, XML_ERR_UNDECLARED_ENTITY, &msg);
+                    *content = 0;
+                }
+            }
+        }
+
         let c = &*ctxt;
         if c.replaceEntities == 0 {
             // Create a reference.
             if !c.sax.is_null() && c.disableSAX == 0 && (*c.sax).reference.is_some() {
                 SaxDispatcher::reference(&*c.sax, c.userData, (*ent).name);
             }
-        } else if etype == XML_INTERNAL_GENERAL_ENTITY as c_int && !(*ent).content.is_null() {
-            // Substitute the replacement text inline.
-            let val = (*ent).content;
-            let l = crate::libxml2::abi::exports_xml2::xmlStrlen(val) as usize;
-            let bytes = core::slice::from_raw_parts(val, l);
-            pi_sax_chars(ctxt, bytes, false);
+        } else if !c.node.is_null() && !(*ent).children.is_null() && c.disableSAX == 0 {
+            // Substitution: a deep copy of the entity's parsed content goes
+            // into the current node (xmlDocCopyNode + xmlAddChild, which
+            // merges adjacent text), guarded like xmlParserEntityCheck
+            // against copy amplification.
+            let c = &mut *ctxt;
+            c.sizeentcopy = c.sizeentcopy.saturating_add((*ent).length as c_ulong + 5);
+            if opts & XML_PARSE_HUGE == 0 && c.sizeentcopy >= 10_000_000 {
+                let input = c.input;
+                let consumed = if input.is_null() {
+                    0
+                } else {
+                    (*input).consumed as c_ulong
+                        + (*input).cur.offset_from((*input).base).max(0) as c_ulong
+                } + c.sizeentities;
+                if c.sizeentcopy >= consumed.saturating_mul(10) {
+                    pi_fatal_err(ctxt, XML_ERR_ENTITY_LOOP);
+                    return;
+                }
+            }
+            let mut cur = (*ent).children;
+            while !cur.is_null() {
+                let nw = crate::libxml2::abi::exports_treedump::xmlDocCopyNode(cur, c.myDoc, 1);
+                if !nw.is_null() {
+                    // tree.c xmlAddChild: a text node joins a preceding text
+                    // node of the same name.
+                    let last = (*c.node).last;
+                    let text = xmlElementType::XML_TEXT_NODE as c_int;
+                    if (*nw).type_ == text
+                        && !last.is_null()
+                        && (*last).type_ == text
+                        && pi_same_name((*last).name, (*nw).name)
+                    {
+                        crate::libxml2::xml::tree::text_concat(
+                            last,
+                            (*nw).content,
+                            crate::libxml2::abi::exports_xml2::xmlStrlen((*nw).content),
+                        );
+                        crate::libxml2::xml::tree::free_node(nw);
+                    } else {
+                        crate::libxml2::xml::tree::add_child(c.node, nw);
+                    }
+                }
+                if cur == (*ent).last {
+                    break;
+                }
+                cur = (*cur).next;
+            }
+            c.nodemem = 0;
+            c.nodelen = 0;
         }
-        xmlFreeImpl(name as *mut c_void);
     }
 }
 
@@ -6050,6 +6276,92 @@ pub unsafe extern "C" fn xmlParseBalancedChunkMemoryRecover(
             free_parser_ctxt(ctxt);
             ret
         }
+    })
+}
+
+/// The node list an entity's replacement text parses to, for its first
+/// reference in content (libxml2 2.9.14 parser.c
+/// xmlParseBalancedChunkMemoryInternal). `old` is the referencing parser,
+/// whose depth its caller has already raised by one (`ctxt->depth++` in
+/// xmlParseReference): past 40 levels (1024 under XML_PARSE_HUGE) the
+/// reference is a loop. The chunk is parsed in `doc` with `options`, one
+/// level deeper, without line numbers (the chunk context never runs
+/// xmlCtxtUseOptions), and reports its errors through `old`'s SAX error
+/// handlers. The list is unlinked; `Err` carries the chunk's last error
+/// code when the content is not well-formed.
+///
+/// # Safety
+///
+/// - `old` must be a live parser context and `doc` a live document;
+///   `bytes` is the entity's content.
+pub(crate) unsafe fn parse_entity_chunk(
+    old: *mut _xmlParserCtxt,
+    doc: *mut _xmlDoc,
+    bytes: &[u8],
+    options: c_int,
+) -> Result<*mut _xmlNode, c_int> {
+    crate::libxml2::c_heap(|| unsafe {
+        let old_depth = (*old).depth + 1;
+        if (old_depth > 40 && (*old).options & XML_PARSE_HUGE == 0) || old_depth > 1024 {
+            return Err(XML_ERR_ENTITY_LOOP);
+        }
+        let ctxt = create_parser_ctxt();
+        if ctxt.is_null() {
+            return Err(XML_WAR_UNDECLARED_ENTITY);
+        }
+        crate::libxml2::abi::exports_xml2::xmlCtxtUseOptions(ctxt, options);
+        // The chunk runs on the referencing parser's SAX handler (so its
+        // errors reach the same error callbacks) and user data, unless that
+        // is the parser itself; its own handler is put back before the free.
+        let own_sax = (*ctxt).sax;
+        if !(*old).sax.is_null() {
+            (*ctxt).sax = (*old).sax;
+        }
+        if (*old).userData != old.cast::<c_void>() {
+            (*ctxt).userData = (*old).userData;
+        }
+        pi_ctxt_late_init(ctxt);
+        (*ctxt).linenumbers = 0;
+        (*ctxt).depth = old_depth + 1;
+        (*ctxt).myDoc = doc;
+        let len = c_int::try_from(bytes.len()).unwrap_or(c_int::MAX);
+        let input_buf = input_from_memory(bytes.as_ptr().cast(), len);
+        let boxed = Box::into_raw(Box::new(input_buf));
+        crate::libxml2::xml::parser::helpers::stash_input_buffer(ctxt, boxed);
+        let input = xmlMallocZero(size_of::<_xmlParserInput>()) as *mut _xmlParserInput;
+        if input.is_null() {
+            let _ = Box::from_raw(boxed);
+            crate::libxml2::xml::parser::helpers::free_stashed_input_buffer(ctxt);
+            (*ctxt).sax = own_sax;
+            free_parser_ctxt(ctxt);
+            return Err(XML_WAR_UNDECLARED_ENTITY);
+        }
+        (*boxed).populate_parser_input_without_filename(&mut *input);
+        (*input).buf = ptr::null_mut();
+        (*input).directory = ptr::null();
+        (*input).free = None;
+        (*input).encoding = ptr::null();
+        (*input).version = ptr::null();
+        (*input).flags = 0;
+        (*input).id = 0;
+        (*input).parentConsumed = 0;
+        (*input).entity = ptr::null_mut();
+        let list = pi_parse_content_node_list(ctxt, input, 0);
+        let ret = if (*ctxt).wellFormed != 0 {
+            Ok(list)
+        } else {
+            if !list.is_null() {
+                crate::libxml2::xml::tree::free_node_list(list);
+            }
+            Err(if (*ctxt).errNo == XML_ERR_OK {
+                XML_ERR_INTERNAL_ERROR
+            } else {
+                (*ctxt).errNo
+            })
+        };
+        (*ctxt).sax = own_sax;
+        free_parser_ctxt(ctxt);
+        ret
     })
 }
 
