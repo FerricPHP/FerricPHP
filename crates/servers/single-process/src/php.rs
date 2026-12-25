@@ -97,7 +97,10 @@ const OUTPUT_INITIAL_CAP: usize = 8 << 10;
 /// Output collected before it goes to the network thread: 128 KiB lets
 /// medium-to-large responses (e.g. JSON payloads) travel in a single chunk
 /// instead of many 8 KiB handoffs, while [`OUTPUT_INITIAL_CAP`] keeps small
-/// responses lean.
+/// responses lean. No record is larger: a larger write is split, so the
+/// records the response channel holds bound the memory a response a
+/// client reads slowly takes (16 records, 2 MiB), however much one `echo`
+/// writes.
 const OUTPUT_RECORD: usize = 128 << 10;
 
 /// Maximum time a PHP thread waits on a full response channel before treating
@@ -235,11 +238,26 @@ impl FastCgiStreams for Channel {
         if self.gone.get() || self.tx.borrow().is_none() {
             return false;
         }
-        self.pending.borrow_mut().extend_from_slice(data);
-        if self.pending.borrow().len() >= OUTPUT_RECORD {
-            return self.send_pending();
+        let mut data = data;
+        loop {
+            {
+                let mut pending = self.pending.borrow_mut();
+                let take = OUTPUT_RECORD.saturating_sub(pending.len()).min(data.len());
+                pending.extend_from_slice(&data[..take]);
+                data = &data[take..];
+                if pending.len() < OUTPUT_RECORD {
+                    return true;
+                }
+            }
+            // A full record goes; the next buffer is sized for what is left.
+            let next = data.len().clamp(OUTPUT_INITIAL_CAP, OUTPUT_RECORD);
+            if !self.send_pending_with(Vec::with_capacity(next)) {
+                return false;
+            }
+            if data.is_empty() {
+                return true;
+            }
         }
-        true
     }
 
     fn stderr(&self, data: &[u8]) -> bool {
@@ -957,6 +975,31 @@ mod tests {
         assert_eq!(&rx.try_recv().unwrap()[..], b"<p>");
         assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
         assert_eq!(ch.pending.borrow().capacity(), 0);
+    }
+
+    #[test]
+    fn a_large_write_goes_in_records() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        assert!(ch.stdout(&vec![b'x'; (1 << 20) + 5]));
+        for _ in 0..8 {
+            assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        }
+        assert!(rx.try_recv().is_err(), "the last 5 bytes wait");
+        ch.close();
+        assert_eq!(rx.try_recv().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_large_write_to_a_slow_client_is_not_held_in_memory() {
+        // Room for two records, and a client that reads none of them.
+        let (tx, mut rx) = mpsc::channel::<Bytes>(2);
+        let ch = Channel::with_timeout(tx, Duration::from_millis(20));
+        assert!(!ch.stdout(&vec![b'x'; 64 << 20]), "the client is gone");
+        assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        assert!(rx.try_recv().is_err());
+        assert!(ch.pending.borrow().capacity() <= OUTPUT_RECORD);
     }
 
     #[test]
