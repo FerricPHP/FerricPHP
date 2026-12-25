@@ -511,7 +511,14 @@ impl<'h> EncodeCtx<'h> {
                 break p;
             }
         };
-        doc.new_ns(root, ns, Some(prefix.as_bytes()))
+        // php-src escapes the href before libxml2 2.13 (it serializes xmlns
+        // values unescaped), so the tree holds the escaped form and a later
+        // search for the raw href misses it, as in C.
+        doc.new_ns(
+            root,
+            &crate::xml::encode_special_chars(ns),
+            Some(prefix.as_bytes()),
+        )
     }
 
     fn set_ns_prop(&mut self, doc: &mut Doc, node: NodeId, ns: &str, name: &[u8], value: &[u8]) {
