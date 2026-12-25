@@ -191,7 +191,7 @@ pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
         }
         return compile_slow(vm, bytes, None);
     }
-    compile_slow(vm, pattern.as_bytes(), ctype_locale())
+    compile_slow(vm, pattern.as_bytes(), ctype_locale().as_deref())
 }
 
 /// [`compile`] paired with the match config for `subject`, avoiding a second
@@ -224,17 +224,20 @@ pub(crate) fn compile_and_config(
         }
         return Ok(compile_slow(vm, bytes, None)?.map(|re| (re, config_for(subject))));
     }
-    Ok(compile_slow(vm, pattern.as_bytes(), ctype_locale())?.map(|re| (re, config_for(subject))))
+    Ok(
+        compile_slow(vm, pattern.as_bytes(), ctype_locale().as_deref())?
+            .map(|re| (re, config_for(subject))),
+    )
 }
 
 /// [`compile`] past a cache hit: compiles (under the locale's key when
 /// one is set), emitting the warnings.
 #[inline(never)]
-fn compile_slow(vm: &mut Vm, pattern: &[u8], locale: Option<Vec<u8>>) -> VmResult<Option<Regex>> {
+fn compile_slow(vm: &mut Vm, pattern: &[u8], locale: Option<&[u8]>) -> VmResult<Option<Regex>> {
     // The cache outlives the request (`pemalloc` in php-src): what a
     // compilation keeps is not part of `memory_get_usage()`.
     let (result, warnings) = with(|p| {
-        let r = php_memlimit::persistent(|| p.compile_with_locale(pattern, locale.as_deref()));
+        let r = php_memlimit::persistent(|| p.compile_with_locale(pattern, locale));
         (r, p.take_warnings())
     });
     for w in warnings {
@@ -352,8 +355,8 @@ mod tests {
         let subject = ZStr::from("zab");
         with(|p| p.compile(b"/(?<x>a)(b)/")).unwrap();
         let mut slot = Value::UNDEF;
-        let r = crate::functions::match_in_place(&pattern, &subject, false, 0, 0, &mut slot);
-        assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
+        let found = crate::functions::match_in_place(&pattern, &subject, false, 0, 0, &mut slot);
+        assert_eq!(found.as_ref().and_then(Value::as_int), Some(1));
         let Kind::Array(m) = slot.kind() else {
             panic!("no array");
         };
@@ -363,14 +366,16 @@ mod tests {
         );
 
         let comma = ZStr::from("/,+/");
-        let (a, b) = (ZStr::from("a,,b"), ZStr::from("-"));
-        assert!(crate::functions::replace_in_place(&comma, &b, &a, -1).is_none());
-        assert!(crate::functions::split_in_place(&comma, &a, -1, 0).is_none());
+        let (list, dash) = (ZStr::from("a,,b"), ZStr::from("-"));
+        assert!(crate::functions::replace_in_place(&comma, &dash, &list, -1).is_none());
+        assert!(crate::functions::split_in_place(&comma, &list, -1, 0).is_none());
         with(|p| p.compile(b"/,+/")).unwrap();
-        let r = crate::functions::replace_in_place(&comma, &b, &a, -1);
-        assert!(matches!(r.map(Value::into_owned), Some(Owned::Str(s)) if s.as_bytes() == b"a-b"));
-        let r = crate::functions::split_in_place(&comma, &a, -1, 0);
-        assert!(matches!(r.map(Value::into_owned), Some(Owned::Array(l)) if l.len() == 2));
+        let replaced = crate::functions::replace_in_place(&comma, &dash, &list, -1);
+        assert!(
+            matches!(replaced.map(Value::into_owned), Some(Owned::Str(s)) if s.as_bytes() == b"a-b")
+        );
+        let pieces = crate::functions::split_in_place(&comma, &list, -1, 0);
+        assert!(matches!(pieces.map(Value::into_owned), Some(Owned::Array(l)) if l.len() == 2));
         reset();
     }
 }

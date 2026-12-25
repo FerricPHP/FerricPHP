@@ -214,8 +214,8 @@ pub(crate) fn named_subpats_table(
 ) -> HashTable {
     let count = m.count();
     let mark = m.mark();
-    let named = names.iter().take(count).filter(|n| n.is_some()).count();
-    let mut out = HashTable::with_capacity(count + named + usize::from(mark.is_some()));
+    let named_count = names.iter().take(count).filter(|n| n.is_some()).count();
+    let mut out = HashTable::with_capacity(count + named_count + usize::from(mark.is_some()));
     for i in 0..count {
         let val = Value::Str(match m.group(i) {
             Some(bytes) => str_utf(bytes, utf),
@@ -325,12 +325,12 @@ pub(crate) fn match_all_named_table(
             let _ = set.push(val);
         }
     }
-    let named = names
+    let named_count = names
         .iter()
         .take(num_subpats)
         .filter(|n| n.is_some())
         .count();
-    let mut out = HashTable::with_capacity(num_subpats + named);
+    let mut out = HashTable::with_capacity(num_subpats + named_count);
     for (i, set) in sets.into_iter().enumerate() {
         let arr = Value::Array(ZArray::from(set));
         if let Some(Some(name)) = names.get(i) {

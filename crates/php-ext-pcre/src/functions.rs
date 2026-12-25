@@ -78,6 +78,67 @@ fn preg_match_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     do_match(vm, a, true)
 }
 
+/// The common `preg_match()` (no flags, no offset, no named groups when
+/// capturing): its one match is read straight from the PCRE2 ovector, with
+/// no recorded copy of it. `None` when the match takes the general path.
+fn match_first_fast(
+    vm: &mut Vm,
+    a: &Args,
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &ZStr,
+    capture: bool,
+) -> VmResult<Option<Value>> {
+    let num_subpats = re.capture_count() + 1;
+    let utf = re.is_utf();
+    let mut thrown = None;
+    let found = php_pcre::match_first(re, cfg, subject.as_bytes(), capture, |m| {
+        let fits = m.mark().is_none()
+            && php_memlimit::would_fit(
+                (m.count() + re.name_count() + 2) * (subject.len() + 64) + 512,
+            );
+        let reserved = if fits {
+            Ok(())
+        } else {
+            memory::check(vm, memory::match_size(&m, re, 0))
+        };
+        match reserved {
+            Ok(()) => Some(unnamed_subpats(m, num_subpats, 0, utf)),
+            Err(t) => {
+                thrown = Some(t);
+                None
+            }
+        }
+    });
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if let Some(t) = thrown {
+        return Err(t);
+    }
+    let matches = if capture {
+        Some(if let Some(m) = found.visited.flatten() {
+            m
+        } else {
+            memory::check(vm, 0)?;
+            ZArray::from(HashTable::new())
+        })
+    } else {
+        None
+    };
+    if found.subject_valid_utf8 {
+        state::remember_valid_utf8(subject);
+    }
+    state::set_last_error(found.last_error);
+    if let Some(m) = matches {
+        a.set_ref(2, Value::Array(m));
+    }
+    Ok(Some(match found.result {
+        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
+        Err(_) => Value::Bool(false),
+    }))
+}
+
 /// `php_do_pcre_match()`.
 ///
 /// Matching first records only capture offsets; the size of the PHP array
@@ -98,51 +159,8 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
         memory::precheck_match_all(vm, &re, &cfg, subject.as_bytes())?;
     }
     if !global && flags == 0 && offset == 0 && (!capture || re.name_count() == 0) {
-        // The common `preg_match()`: its one match is read straight from
-        // the PCRE2 ovector, with no recorded copy of it.
-        let num_subpats = re.capture_count() + 1;
-        let utf = re.is_utf();
-        let mut thrown = None;
-        let found = php_pcre::match_first(&re, &cfg, subject.as_bytes(), capture, |m| {
-            match (m.mark().is_none()
-                && php_memlimit::would_fit(
-                    (m.count() + re.name_count() + 2) * (subject.len() + 64) + 512,
-                ))
-            .then_some(Ok(()))
-            .unwrap_or_else(|| memory::check(vm, memory::match_size(&m, &re, 0)))
-            {
-                Ok(()) => Some(unnamed_subpats(m, num_subpats, 0, utf)),
-                Err(t) => {
-                    thrown = Some(t);
-                    None
-                }
-            }
-        });
-        if let Some(found) = found {
-            if let Some(t) = thrown {
-                return Err(t);
-            }
-            let matches = if capture {
-                Some(if let Some(m) = found.visited.flatten() {
-                    m
-                } else {
-                    memory::check(vm, 0)?;
-                    ZArray::from(HashTable::new())
-                })
-            } else {
-                None
-            };
-            if found.subject_valid_utf8 {
-                state::remember_valid_utf8(&subject);
-            }
-            state::set_last_error(found.last_error);
-            if let Some(m) = matches {
-                a.set_ref(2, Value::Array(m));
-            }
-            return match found.result {
-                Ok(n) => Ok(Value::Int(i64::try_from(n).unwrap_or(i64::MAX))),
-                Err(_) => Ok(Value::Bool(false)),
-            };
+        if let Some(result) = match_first_fast(vm, a, &re, &cfg, &subject, capture)? {
+            return Ok(result);
         }
     }
     let spans = if global {
