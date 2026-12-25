@@ -186,23 +186,11 @@ const XML_ELEMENT_TYPE_MIXED: c_int = xmlElementTypeVal::XML_ELEMENT_TYPE_MIXED 
 const XML_ELEMENT_TYPE_ELEMENT: c_int = xmlElementTypeVal::XML_ELEMENT_TYPE_ELEMENT as c_int;
 const XML_DOC_INTERNAL: c_int = xmlDocProperties::XML_DOC_INTERNAL as c_int;
 
-// Error codes that exist upstream (parser.c error paths) but are missing
-// from the crate's renumbered `XML_ERR_*` list. Only used to flag errors
-// through `ctxt->errNo`; the exact numeric values are not part of any
-// upstream enum in this crate.
-const XML_ERR_URI_REQUIRED: c_int = 100;
-const XML_ERR_PUBID_REQUIRED: c_int = 101;
-const XML_ERR_RESERVED_XML_NAME: c_int = 102;
-const XML_ERR_HYPHEN_IN_COMMENT: c_int = 103;
-const XML_ERR_EQUAL_REQUIRED: c_int = 104;
-const XML_ERR_SEPARATOR_REQUIRED: c_int = 105;
-const XML_ERR_INT_SUBSET_NOT_FINISHED: c_int = 106;
-const XML_ERR_UNKNOWN_VERSION: c_int = 107;
-const XML_ERR_ENCODING_NAME: c_int = 108;
-const XML_IO_UNKNOWN: c_int = 109;
-const XML_ERR_PCDATA_REQUIRED: c_int = 110;
-const XML_ERR_RESOURCE_LIMIT: c_int = 111;
-const XML_ERR_LTSLASH_REQUIRED: c_int = 112;
+// The two `xmlParserErrors` values of libxml2 2.9.14's xmlerror.h that
+// `crate::libxml2::abi::types` lacks; the other codes come from there. These
+// are the `errNo` and the `code` a consumer sees (PHP `LibXMLError::$code`).
+const XML_ERR_UNKNOWN_VERSION: c_int = 108;
+const XML_IO_UNKNOWN: c_int = 1500;
 
 // The static predefined-entity table is immutable; mark the struct Sync so
 // it can live in a `static` (same pattern as `xmlChRangeGroup` in structs.rs).
