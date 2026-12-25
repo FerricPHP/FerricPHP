@@ -6320,6 +6320,25 @@ fn min_byte_len_through_calls(
             Some(target) => min_byte_len_through_calls(target, env, ctx),
             None => 0,
         },
+        // PATCH (php-mbstring, PATCHES.md 11): C's node_min_byte_len takes a
+        // back-reference's length from its groups' nodes, under the same
+        // MARK1 guard, so `(?=\2\g<0>)` after a group 2 of one byte or more
+        // is no left recursion.
+        NodeInner::BackRef(br)
+            if crate::regcomp::php_onig()
+                && !node.has_status(ND_ST_CHECKER)
+                && !node.has_status(ND_ST_RECURSION) =>
+        {
+            let mut len: Option<OnigLen> = None;
+            for &back in br.back_refs() {
+                let tmin = match ctx.groups.get(back as usize).copied().flatten() {
+                    Some(group) => min_byte_len_through_calls(group, env, ctx),
+                    None => 0,
+                };
+                len = Some(len.map_or(tmin, |l| l.min(tmin)));
+            }
+            len.unwrap_or(0)
+        }
         _ => node_min_byte_len(node, env),
     }
 }

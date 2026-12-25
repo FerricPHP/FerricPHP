@@ -241,6 +241,10 @@ differences, each fixed to C:
 - The never-ending recursion check looks only at the groups C marks called: those a call outside
   a zero repeat reaches (`tune_call2`), and the groups their bodies call (`tune_call2_call`), so
   `((?:\g<1>){0})` compiles. Ferroni marks every called group for its compiler, which stays so.
+- In that check a back-reference is as long as the shortest of its groups, measured there and
+  then under the check's MARK1 guard, as C's `node_min_byte_len` does (ferroni read a table not
+  yet filled, so 0): `((:)|(?=\2\g<0>))` compiles, `((:?)|(?=\2\g<0>))` and
+  `(a|\k<1>\g<1>)` are never-ending recursion.
 
 After these, none of the 156,000 result lines (12,000 patterns from 3 seeds, each under up to 5
 option sets over 9 subjects) differs from C.

@@ -1350,9 +1350,26 @@ mod tests {
             &b"(\\g<1>)"[..],
             b"(?<n>\\g<n>){0}\\g<n>",
             b"(\\g<2>){0}(\\g<1>)",
+            // A back-reference's group of no byte, or the group under check.
+            b"(((())(:?))|(?=\\2(()\\g<0>())))",
+            b"((:?)|(?=\\2\\g<0>))",
+            b"(a|\\k<1>\\g<1>)",
         ] {
             assert_eq!(first(p, b"ab", "UTF-8"), error("never ending recursion"));
         }
+        // A back-reference to a group of a byte or more is no left recursion.
+        for p in [
+            &b"(((())(:))|(?=\\2(()\\g<0>())))"[..],
+            b"((:)|(?=\\2\\g<0>))",
+            b"((:)|(?=\\2\\g<1>))",
+        ] {
+            assert_eq!(first(p, b"x:", "UTF-8"), Ok(Some((1, 2))));
+            assert_eq!(first(p, b"abc", "UTF-8"), Ok(None));
+        }
+        assert_eq!(
+            first(b"((a)|(?=\\2|\\2\\g<1>))", b"abc", "UTF-8"),
+            Ok(Some((0, 1)))
+        );
         // A conditional's option-only group takes the rest of the branch.
         assert_eq!(first(b"(a)(?(1)(?i))b", b"aB", "UTF-8"), Ok(None));
         assert_eq!(first(b"(a)(?(1)(?i))b", b"ab", "UTF-8"), Ok(Some((0, 2))));
