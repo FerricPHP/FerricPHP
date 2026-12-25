@@ -256,27 +256,53 @@ const NATIVE_PROPS: &[&[u8]] = &[b"y", b"m", b"d", b"h", b"i", b"s", b"f", b"inv
 
 /// `date_interval_read_property()`.
 fn read_property(_vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
-    // The names the interval answers for, told by their bytes (checking
-    // every name for UTF-8 first cost more than the read: Carbon reads
-    // these a thousand times a page).
-    let n = match name.as_bytes() {
-        b"y" => "y",
-        b"m" => "m",
-        b"d" => "d",
-        b"h" => "h",
-        b"i" => "i",
-        b"s" => "s",
-        b"f" => "f",
-        b"invert" => "invert",
-        b"days" => "days",
+    // The names the interval answers for, told by their bytes in one look
+    // (checking every name for UTF-8 first cost more than the read: Carbon
+    // reads these a thousand times a page), and the field read where it
+    // is: the interval is not cloned, nor its value built twice.
+    #[derive(Clone, Copy)]
+    enum Field {
+        Y,
+        M,
+        D,
+        H,
+        I,
+        S,
+        F,
+        Invert,
+        Days,
+    }
+    let field = match name.as_bytes() {
+        [b'y'] => Field::Y,
+        [b'm'] => Field::M,
+        [b'd'] => Field::D,
+        [b'h'] => Field::H,
+        [b'i'] => Field::I,
+        [b's'] => Field::S,
+        [b'f'] => Field::F,
+        b"invert" => Field::Invert,
+        b"days" => Field::Days,
         _ => return Ok(None),
     };
-    // Read in place: the interval is not cloned for one field.
-    Ok(
-        object::internal::<IntervalObj, _>(o, |s| s.iv.as_ref().and_then(|iv| iv.read_prop(n)))
-            .flatten()
-            .map(|v| to_php(&v)),
-    )
+    Ok(object::internal::<IntervalObj, _>(o, |s| {
+        let iv = s.iv.as_ref()?;
+        let r = &iv.rel;
+        Some(match field {
+            Field::Y => Value::Int(r.y),
+            Field::M => Value::Int(r.m),
+            Field::D => Value::Int(r.d),
+            Field::H => Value::Int(r.h),
+            Field::I => Value::Int(r.i),
+            Field::S => Value::Int(r.s),
+            // (As `Interval::read_prop`: the fraction of a second.)
+            #[allow(clippy::cast_precision_loss)]
+            Field::F => Value::Float(r.us as f64 / 1_000_000.0),
+            Field::Invert => Value::Int(i64::from(r.invert)),
+            // An unset day count reads `false`: the library's rule.
+            Field::Days => return iv.read_prop("days").map(|v| to_php(&v)),
+        })
+    })
+    .flatten())
 }
 
 /// `date_interval_write_property()`.
