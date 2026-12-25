@@ -8117,7 +8117,25 @@ impl XmlParser {
         &mut self,
         errors: Vec<crate::libxml2::xml::parser::tokenizer::ErrorInfo>,
     ) {
+        if errors.is_empty() {
+            return;
+        }
+        // UPSTREAM-PARITY (parser.c, errors raised inline): a handler sees
+        // `ctxt->input` at the error — PHP's php_libxml_ctx_error prints
+        // `input->line`, the default xmlParserError prints the context of
+        // `input->cur` — so publish each diagnostic's own position while it
+        // is raised, then put the cursor back.
+        let (sline, scol, spos) = self.tokenizer.input_mut().current_ref().pos();
+        let published = !self.probe;
         for e in errors {
+            if published {
+                self.tokenizer.input_mut().current().set_diagnostic_position(
+                    e.byte_pos,
+                    e.line.max(1) as usize,
+                    e.col.max(1) as usize,
+                );
+                unsafe { self.publish_input_window() };
+            }
             self.raise_parser_error(
                 e.domain,
                 e.code,
@@ -8132,6 +8150,13 @@ impl XmlParser {
                 e.window,
                 e.enc_bytes,
             );
+        }
+        if published {
+            self.tokenizer
+                .input_mut()
+                .current()
+                .set_diagnostic_position(spos, sline, scol);
+            unsafe { self.publish_input_window() };
         }
     }
 

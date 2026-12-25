@@ -2579,8 +2579,18 @@ unsafe fn reader_from_input(
         unsafe { close(ioctx) };
     }
 
+    // UPSTREAM-PARITY (xmlreader.c xmlNewTextReader ->
+    // xmlCreatePushParserCtxt): the input is named after the URI
+    // (xmlCanonicPath, a no-op on the absolute URI PHP passes), which is the
+    // file name parser errors print ("<uri>:1: parser error").
+    let uri = if URL.is_null() {
+        None
+    } else {
+        // SAFETY: URL is a valid C string.
+        Some(unsafe { std::ffi::CStr::from_ptr(URL) }.to_string_lossy().into_owned())
+    };
     // Create an InputBuffer from the data.
-    let input_buf = InputBuffer::from_memory(&data, None);
+    let input_buf = InputBuffer::from_memory(&data, uri.as_deref());
 
     // Set up the parser context with the input.
     setup_parser_input(ctxt, input_buf);
