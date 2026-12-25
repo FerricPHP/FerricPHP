@@ -190,6 +190,41 @@ unsafe fn lookup_ns_alias(style: *mut _xsltStylesheet, href: *const xmlChar) -> 
     ptr::null()
 }
 
+/// The `xsl:namespace-alias` target of `href` in the first stylesheet, in
+/// import order, that has one (the lookup of xsltGetNamespace), or NULL.
+///
+/// # SAFETY
+///
+/// - `ctxt` must be a valid transform context; `href` NULL or
+///   NUL-terminated.
+pub(crate) unsafe fn alias_of(
+    ctxt: *mut _xsltTransformContext,
+    href: *const xmlChar,
+) -> *const xmlChar {
+    if ctxt.is_null() || href.is_null() {
+        return ptr::null();
+    }
+    let mut style = (*ctxt).style;
+    while !style.is_null() {
+        let uri = lookup_ns_alias(style, href);
+        if !uri.is_null() {
+            return uri;
+        }
+        style = xslt_next_import(style);
+    }
+    ptr::null()
+}
+
+/// Whether an alias target is `#default` with no default namespace in
+/// scope (libxslt's UNDEFINED_DEFAULT_NS).
+///
+/// # SAFETY
+///
+/// - `uri` must be NULL, the sentinel, or NUL-terminated.
+pub(crate) unsafe fn is_undefined_alias(uri: *const xmlChar) -> bool {
+    ns_uri_is_undefined(uri)
+}
+
 /// Upstream `xsltNextImport()` (imports.c): the next stylesheet in import
 /// precedence order.
 ///
@@ -425,7 +460,20 @@ pub unsafe extern "C" fn xsltAttrListTemplateProcess(
 
         // Set the value.
 
-        let text: *mut _xmlNode = if (*attr).psvi.is_null() {
+        // libxslt 1.1.39 xsltCompileAttr makes an attribute value with a
+        // brace an attribute value template; this port compiles none, so
+        // such a value is evaluated from its text.
+        let has_brace = !libc::strchr(value as *const c_char, b'{' as c_int).is_null()
+            || !libc::strchr(value as *const c_char, b'}' as c_int).is_null();
+        let text: *mut _xmlNode = if (*attr).psvi.is_null() && has_brace {
+            let value_avt = crate::libxml2::xslt::transform::eval_avt(ctxt, value);
+            let content: *mut xmlChar = if value_avt.is_null() {
+                xmlStrdup(c"".as_ptr() as *const xmlChar)
+            } else {
+                value_avt
+            };
+            new_attr_text_node(copy, content)
+        } else if (*attr).psvi.is_null() {
             // No precompiled AVT: copy the value verbatim (upstream keeps
             // the dictionary-owned string when internalized).
 
@@ -1543,12 +1591,7 @@ pub unsafe extern "C" fn xsltNamespaceAlias(style: *mut _xsltStylesheet, node: *
     } else {
         literal_ns = xmlSearchNs((*node).doc, node, style_prefix);
         if literal_ns.is_null() || (*literal_ns).href.is_null() {
-            crate::libxml2::xslt::errors::xsltTransformError(
-                ptr::null_mut(),
-                style,
-                node,
-                c"namespace-alias: prefix not bound to any namespace\n".as_ptr() as *const c_char,
-            );
+            not_bound_error(style, node, style_prefix);
             xmlFreeImpl(style_prefix as *mut c_void);
             xmlFreeImpl(result_prefix as *mut c_void);
             return;
@@ -1571,12 +1614,7 @@ pub unsafe extern "C" fn xsltNamespaceAlias(style: *mut _xsltStylesheet, node: *
     } else {
         target_ns = xmlSearchNs((*node).doc, node, result_prefix);
         if target_ns.is_null() || (*target_ns).href.is_null() {
-            crate::libxml2::xslt::errors::xsltTransformError(
-                ptr::null_mut(),
-                style,
-                node,
-                c"namespace-alias: prefix not bound to any namespace\n".as_ptr() as *const c_char,
-            );
+            not_bound_error(style, node, result_prefix);
             xmlFreeImpl(style_prefix as *mut c_void);
             xmlFreeImpl(result_prefix as *mut c_void);
             return;
@@ -1590,12 +1628,18 @@ pub unsafe extern "C" fn xsltNamespaceAlias(style: *mut _xsltStylesheet, node: *
         if !target_ns.is_null() {
             (*style).defaultAlias = (*target_ns).href;
         }
-    } else {
-        // Register the alias. Upstream stores the pair in an
-        // xmlHashAddEntry() table (the first declaration of a duplicate
-        // key wins); the engine keeps a linked list, so the most recent
-        // declaration wins. The "undefined default namespace" target is
-        // stored as an unambiguous heap marker (see ns_uri_is_undefined).
+    } else if {
+        // libxslt 1.1.39 creates style->nsAliases here and adds the pair
+        // with xmlHashAddEntry, which keeps the first declaration of a
+        // namespace: a later one is dropped.
+        crate::libxml2::xslt::stylesheet::draw_for_table(
+            style as *const c_void,
+            crate::libxml2::xslt::stylesheet::CTable::NsAliases,
+        );
+        lookup_ns_alias(style, literal_ns_name).is_null()
+    } {
+        // The "undefined default namespace" target is stored as an
+        // unambiguous heap marker (see ns_uri_is_undefined).
         let result_stored: *const xmlChar = if ns_uri_is_undefined(target_ns_name) {
             alloc_str(UNDEFINED_DEFAULT_NS_MARKER)
         } else {
@@ -1631,6 +1675,30 @@ pub unsafe extern "C" fn xsltNamespaceAlias(style: *mut _xsltStylesheet, node: *
 
     xmlFreeImpl(style_prefix as *mut c_void);
     xmlFreeImpl(result_prefix as *mut c_void);
+}
+
+/// libxslt 1.1.39's error for an xsl:namespace-alias prefix bound to no
+/// namespace.
+///
+/// # SAFETY
+///
+/// - `style` and `node` must be valid; `prefix` is NUL-terminated.
+unsafe fn not_bound_error(
+    style: *mut _xsltStylesheet,
+    node: *mut _xmlNode,
+    prefix: *const xmlChar,
+) {
+    let mut msg = b"namespace-alias: prefix ".to_vec();
+    msg.extend_from_slice(
+        crate::libxml2::abi::versioning::c_str_to_bytes(prefix as *const c_char).unwrap_or(b""),
+    );
+    msg.extend_from_slice(b" not bound to any namespace\n\0");
+    crate::libxml2::xslt::errors::xsltTransformError(
+        ptr::null_mut(),
+        style,
+        node,
+        msg.as_ptr() as *const c_char,
+    );
 }
 
 /// Free the memory used by namespace aliases.

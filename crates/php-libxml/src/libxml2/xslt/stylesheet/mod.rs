@@ -312,7 +312,8 @@ fn draw_for_no_table(owner: *const c_void) {
         .insert(owner as usize, u32::MAX);
 }
 
-/// Forget what `owner` drew for, as it is freed.
+/// Forget what `owner` drew for, and its extension prefixes, as it is
+/// freed.
 pub(crate) fn forget_tables(owner: *const c_void) {
     if let Some(drawn) = TABLES_DRAWN
         .lock()
@@ -320,6 +321,134 @@ pub(crate) fn forget_tables(owner: *const c_void) {
         .as_mut()
     {
         drawn.remove(&(owner as usize));
+    }
+    if let Some(prefixes) = EXT_PREFIXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        prefixes.remove(&(owner as usize));
+    }
+}
+
+/// The extension element prefixes of each stylesheet, with their URIs
+/// (libxslt 1.1.39 keeps them as `xsltExtDef`s in `style->nsDefs`, a slot
+/// this port gives the preserve-space rules).
+type ExtPrefixes = std::collections::HashMap<usize, Vec<(Vec<u8>, Vec<u8>)>>;
+static EXT_PREFIXES: std::sync::Mutex<Option<ExtPrefixes>> = std::sync::Mutex::new(None);
+
+/// libxslt 1.1.39 xsltRegisterExtPrefix, without the module lookup: false
+/// when `prefix` is already an extension prefix of `style`.
+pub(crate) fn register_ext_prefix(
+    style: *const _xsltStylesheet,
+    prefix: &[u8],
+    uri: &[u8],
+) -> bool {
+    let mut all = EXT_PREFIXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let list = all
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(style as usize)
+        .or_default();
+    if list.iter().any(|(p, _)| p == prefix) {
+        return false;
+    }
+    list.push((prefix.to_vec(), uri.to_vec()));
+    true
+}
+
+/// libxslt 1.1.39 xsltCheckExtPrefix: whether `prefix` (`None` for the
+/// default namespace, "#default") is an extension prefix of `style`.
+pub(crate) fn check_ext_prefix(style: *const _xsltStylesheet, prefix: Option<&[u8]>) -> bool {
+    let prefix = prefix.unwrap_or(b"#default");
+    EXT_PREFIXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|all| all.get(&(style as usize)))
+        .is_some_and(|list| list.iter().any(|(p, _)| p == prefix))
+}
+
+/// libxslt 1.1.39 xsltCheckExtURI: whether `uri` is the namespace of an
+/// extension prefix of `style`.
+pub(crate) fn check_ext_uri(style: *const _xsltStylesheet, uri: &[u8]) -> bool {
+    EXT_PREFIXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|all| all.get(&(style as usize)))
+        .is_some_and(|list| list.iter().any(|(_, u)| u == uri))
+}
+
+/// libxslt 1.1.39 exclPrefixPush: push a namespace name on the stylesheet's
+/// excluded-result-prefix stack, unless it is there already. The names are
+/// borrowed from the stylesheet document's namespace declarations.
+///
+/// # Safety
+///
+/// `style` is a valid stylesheet and `href` a NUL-terminated string that
+/// outlives its stack entry.
+pub(crate) unsafe fn excl_prefix_push(style: *mut _xsltStylesheet, href: *mut xmlChar) -> bool {
+    unsafe {
+        if excl_prefix_has(style, href) {
+            return false;
+        }
+        if (*style).exclPrefixNr >= (*style).exclPrefixMax {
+            let max = if (*style).exclPrefixMax == 0 {
+                4
+            } else {
+                (*style).exclPrefixMax * 2
+            };
+            let tab = libc::realloc(
+                (*style).exclPrefixTab.cast(),
+                max as usize * core::mem::size_of::<*mut xmlChar>(),
+            ) as *mut *mut xmlChar;
+            if tab.is_null() {
+                return false;
+            }
+            (*style).exclPrefixTab = tab;
+            (*style).exclPrefixMax = max;
+        }
+        *(*style).exclPrefixTab.add((*style).exclPrefixNr as usize) = href;
+        (*style).exclPrefix = href;
+        (*style).exclPrefixNr += 1;
+        true
+    }
+}
+
+/// libxslt 1.1.39 exclPrefixPop.
+///
+/// # Safety
+///
+/// `style` is a valid stylesheet.
+pub(crate) unsafe fn excl_prefix_pop(style: *mut _xsltStylesheet) {
+    unsafe {
+        if (*style).exclPrefixNr <= 0 {
+            return;
+        }
+        (*style).exclPrefixNr -= 1;
+        let nr = (*style).exclPrefixNr as usize;
+        (*style).exclPrefix = if nr > 0 {
+            *(*style).exclPrefixTab.add(nr - 1)
+        } else {
+            ptr::null_mut()
+        };
+        *(*style).exclPrefixTab.add(nr) = ptr::null_mut();
+    }
+}
+
+/// Whether `href` is on the stylesheet's excluded-result-prefix stack.
+///
+/// # Safety
+///
+/// `style` is a valid stylesheet; `href` is NULL or NUL-terminated.
+pub(crate) unsafe fn excl_prefix_has(style: *const _xsltStylesheet, href: *const xmlChar) -> bool {
+    unsafe {
+        (0..(*style).exclPrefixNr.max(0) as usize).any(|i| {
+            crate::libxml2::abi::exports_xml2::xmlStrEqual(*(*style).exclPrefixTab.add(i), href)
+                != 0
+        })
     }
 }
 
@@ -398,6 +527,10 @@ pub unsafe extern "C" fn xsltFreeStylesheet(style: *mut _xsltStylesheet) {
         return;
     }
     forget_tables(style as *const c_void);
+    if !(*style).exclPrefixTab.is_null() {
+        libc::free((*style).exclPrefixTab.cast());
+        (*style).exclPrefixTab = ptr::null_mut();
+    }
     // Free imported stylesheets first (they depend on this one).
     crate::libxml2::xslt::imports::xsltFreeImports(style);
     // Free templates.
@@ -517,7 +650,7 @@ unsafe fn free_owned_str(s: *const xmlChar) {
 /// full implementation).
 #[no_mangle]
 pub unsafe extern "C" fn xsltParseStylesheetDoc(doc: *mut _xmlDoc) -> *mut _xsltStylesheet {
-    unsafe { parse_stylesheet_doc_as(doc, StyleKind::Principal) }
+    unsafe { parse_stylesheet_doc_as(doc, StyleKind::Principal, ptr::null_mut()) }
 }
 
 /// `xsltParseStylesheetDoc` for a stylesheet of the given kind.
@@ -528,6 +661,7 @@ pub unsafe extern "C" fn xsltParseStylesheetDoc(doc: *mut _xmlDoc) -> *mut _xslt
 pub(crate) unsafe fn parse_stylesheet_doc_as(
     doc: *mut _xmlDoc,
     kind: StyleKind,
+    parent: *mut _xsltStylesheet,
 ) -> *mut _xsltStylesheet {
     if doc.is_null() {
         return ptr::null_mut();
@@ -547,7 +681,25 @@ pub(crate) unsafe fn parse_stylesheet_doc_as(
         StyleKind::Import => {
             crate::libxml2::xml::dictionary::xml_random();
         }
-        StyleKind::Include => draw_for_no_table(style as *const c_void),
+        StyleKind::Include => {
+            draw_for_no_table(style as *const c_void);
+            // C parses an include into the including stylesheet: its
+            // excluded namespaces and extension prefixes apply to it.
+            if !parent.is_null() {
+                for i in 0..(*parent).exclPrefixNr.max(0) as usize {
+                    excl_prefix_push(style, *(*parent).exclPrefixTab.add(i));
+                }
+                let inherited = EXT_PREFIXES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|all| all.get(&(parent as usize)).cloned())
+                    .unwrap_or_default();
+                for (prefix, uri) in inherited {
+                    register_ext_prefix(style, &prefix, &uri);
+                }
+            }
+        }
     }
     // Compile the stylesheet (the compiler stores doc in style->doc).
     let ret = crate::libxml2::xslt::compiler::compile(style, doc);

@@ -137,7 +137,19 @@ pub unsafe fn compile(style: *mut _xsltStylesheet, doc: *mut _xmlDoc) -> c_int {
         (Some(ns), Some(name))
             if ns == XSLT_NAMESPACE && (name == "stylesheet" || name == "transform")
     );
+    register_root_prefixes(style, root, is_stylesheet, false);
     preprocess_stylesheet_tree(root, is_stylesheet);
+    // C's styleelem is an xsl:stylesheet root only, not xsl:transform.
+    move_excluded_declarations(
+        style,
+        root,
+        root,
+        if is_xslt_element(root, "stylesheet") {
+            root
+        } else {
+            ptr::null_mut()
+        },
+    );
 
     match (root_ns.as_deref(), root_name.as_deref()) {
         (Some(ns), Some(name))
@@ -430,13 +442,72 @@ unsafe fn load_style_doc(
     } else {
         kind
     };
-    crate::libxml2::xslt::stylesheet::parse_stylesheet_doc_as(doc, kind)
+    crate::libxml2::xslt::stylesheet::parse_stylesheet_doc_as(doc, kind, style)
+}
+
+/// The namespace each prefix of a whitespace-separated `attr` list on
+/// `cur` names (`xsl:`-namespaced unless `cur` is an XSLT element), as
+/// xsltParseStylesheetExcludePrefix and xsltParseStylesheetExtPrefix
+/// resolve them: `#default` is the default namespace. A prefix bound to
+/// nothing is reported as C reports it, unless `quiet`, and skipped.
+///
+/// # SAFETY
+///
+/// - `style` and `cur` must be valid.
+unsafe fn prefix_list_namespaces(
+    style: *mut _xsltStylesheet,
+    cur: *mut _xmlNode,
+    attr: &core::ffi::CStr,
+    is_xslt_elem: bool,
+    quiet: bool,
+    what: &str,
+) -> Vec<(Vec<u8>, *mut _xmlNs)> {
+    let value = if is_xslt_elem {
+        get_ns_prop(cur, attr.as_ptr() as *const xmlChar, ptr::null())
+    } else {
+        get_ns_prop(
+            cur,
+            attr.as_ptr() as *const xmlChar,
+            c"http://www.w3.org/1999/XSL/Transform".as_ptr() as *const xmlChar,
+        )
+    };
+    if value.is_null() {
+        return Vec::new();
+    }
+    let bytes = core::slice::from_raw_parts(value, libc::strlen(value as *const c_char)).to_vec();
+    libc::free(value as *mut libc::c_void);
+    let mut out = Vec::new();
+    for prefix in bytes
+        .split(|b| matches!(*b, b' ' | b'\t' | b'\n' | b'\r'))
+        .filter(|p| !p.is_empty())
+    {
+        let ns = if prefix == b"#default" {
+            search_ns((*style).doc, cur, ptr::null())
+        } else {
+            let mut c = prefix.to_vec();
+            c.push(0);
+            search_ns((*style).doc, cur, c.as_ptr())
+        };
+        if ns.is_null() {
+            if !quiet {
+                let msg = format!(
+                    "{what} : undefined namespace {}\n",
+                    String::from_utf8_lossy(prefix)
+                );
+                emit_compile_error(style, cur, msg.as_bytes());
+                (*style).warnings += 1;
+            }
+        } else {
+            out.push((prefix.to_vec(), ns));
+        }
+    }
+    out
 }
 
 /// libxslt 1.1.39 xsltParseStylesheetExtPrefix: register the
-/// `extension-element-prefixes` of a stylesheet's root element (the
-/// `xsl:`-namespaced attribute on a simplified stylesheet's) and, as
-/// xsltRegisterExtPrefix does, look up the module of each URI.
+/// `extension-element-prefixes` of a stylesheet root (the `xsl:` attribute
+/// of a simplified stylesheet's) and, as xsltRegisterExtPrefix does, look
+/// up the module of each new prefix's URI.
 ///
 /// # SAFETY
 ///
@@ -445,42 +516,241 @@ unsafe fn register_ext_prefixes(
     style: *mut _xsltStylesheet,
     root: *mut _xmlNode,
     is_xslt_elem: bool,
+    quiet: bool,
 ) {
-    let prefixes = if is_xslt_elem {
-        get_ns_prop(
-            root,
-            c"extension-element-prefixes".as_ptr() as *const xmlChar,
-            ptr::null(),
-        )
-    } else {
-        get_ns_prop(
-            root,
-            c"extension-element-prefixes".as_ptr() as *const xmlChar,
-            c"http://www.w3.org/1999/XSL/Transform".as_ptr() as *const xmlChar,
-        )
-    };
-    if prefixes.is_null() {
-        return;
-    }
-    let bytes =
-        core::slice::from_raw_parts(prefixes, libc::strlen(prefixes as *const c_char)).to_vec();
-    libc::free(prefixes as *mut libc::c_void);
-    for prefix in bytes
-        .split(|b| matches!(*b, b' ' | b'\t' | b'\n' | b'\r'))
-        .filter(|p| !p.is_empty())
-    {
-        let ns = if prefix == b"#default" {
-            search_ns((*style).doc, root, ptr::null())
+    for (prefix, ns) in prefix_list_namespaces(
+        style,
+        root,
+        c"extension-element-prefixes",
+        is_xslt_elem,
+        quiet,
+        "xsl:extension-element-prefix",
+    ) {
+        let href: &[u8] = if (*ns).href.is_null() {
+            b""
         } else {
-            let mut c = prefix.to_vec();
-            c.push(0);
-            search_ns((*style).doc, root, c.as_ptr())
+            core::slice::from_raw_parts((*ns).href, libc::strlen((*ns).href as *const c_char))
         };
-        if !ns.is_null() && !(*ns).href.is_null() {
-            let href =
-                core::slice::from_raw_parts((*ns).href, libc::strlen((*ns).href as *const c_char));
+        if crate::libxml2::xslt::stylesheet::register_ext_prefix(style, &prefix, href) {
             crate::libxml2::xslt::stylesheet::style_uses_module(style, href);
         }
+    }
+}
+
+/// libxslt 1.1.39 xsltParseStylesheetExcludePrefix: push the namespaces of
+/// `cur`'s `exclude-result-prefixes` (`xsl:exclude-result-prefixes` on a
+/// literal result element) on the stylesheet's exclusion stack, returning
+/// how many were new.
+///
+/// # SAFETY
+///
+/// - `style` and `cur` must be valid.
+unsafe fn push_excluded_prefixes(
+    style: *mut _xsltStylesheet,
+    cur: *mut _xmlNode,
+    is_xslt_elem: bool,
+    quiet: bool,
+) -> c_int {
+    let mut nb = 0;
+    for (_, ns) in prefix_list_namespaces(
+        style,
+        cur,
+        c"exclude-result-prefixes",
+        is_xslt_elem,
+        quiet,
+        "xsl:exclude-result-prefixes",
+    ) {
+        if crate::libxml2::xslt::stylesheet::excl_prefix_push(style, (*ns).href.cast_mut()) {
+            nb += 1;
+        }
+    }
+    nb
+}
+
+/// The stylesheet root's prefix lists, as libxslt 1.1.39
+/// xsltParseStylesheetProcess reads them before preprocessing the tree:
+/// the excluded result prefixes, then the extension element prefixes.
+///
+/// # SAFETY
+///
+/// - `style` and `root` must be valid.
+pub(crate) unsafe fn register_root_prefixes(
+    style: *mut _xsltStylesheet,
+    root: *mut _xmlNode,
+    is_stylesheet: bool,
+    quiet: bool,
+) {
+    push_excluded_prefixes(style, root, is_stylesheet, quiet);
+    register_ext_prefixes(style, root, is_stylesheet, quiet);
+}
+
+/// The exclusion part of libxslt 1.1.39 xsltPreprocessStylesheet: under
+/// each literal result element's `xsl:exclude-result-prefixes` (and the
+/// root's), a prefixed declaration of an excluded namespace on an element
+/// other than the root moves to the root, so a result element no longer
+/// copies it. `xsl:text` content and the content of top-level non-XSLT,
+/// non-extension elements are not visited.
+///
+/// # SAFETY
+///
+/// - `style` and `node` must be valid; `node` is in `style->doc`.
+unsafe fn move_excluded_declarations(
+    style: *mut _xsltStylesheet,
+    node: *mut _xmlNode,
+    root: *mut _xmlNode,
+    styleelem: *mut _xmlNode,
+) {
+    let mut cur = node;
+    while !cur.is_null() {
+        if (*cur).type_ == XML_ELEMENT_NODE as c_int {
+            let is_xslt = is_xslt_namespace(cur);
+            let pushed = if is_xslt {
+                0
+            } else {
+                push_excluded_prefixes(style, cur, false, false)
+            };
+            if !(is_xslt && is_xslt_element(cur, "text")) {
+                if !(*cur).nsDef.is_null() && (*style).exclPrefixNr > 0 && cur != root {
+                    let mut prev: *mut _xmlNs = ptr::null_mut();
+                    let mut ns = (*cur).nsDef;
+                    while !ns.is_null() {
+                        let next = (*ns).next;
+                        if !(*ns).prefix.is_null()
+                            && crate::libxml2::xslt::stylesheet::excl_prefix_has(style, (*ns).href)
+                        {
+                            if prev.is_null() {
+                                (*cur).nsDef = next;
+                            } else {
+                                (*prev).next = next;
+                            }
+                            (*ns).next = (*root).nsDef;
+                            (*root).nsDef = ns;
+                        } else {
+                            prev = ns;
+                        }
+                        ns = next;
+                    }
+                }
+                let skip_top_level = !is_xslt
+                    && !(*cur).ns.is_null()
+                    && !styleelem.is_null()
+                    && (*cur).parent == styleelem
+                    && !crate::libxml2::xslt::stylesheet::check_ext_uri(
+                        style,
+                        crate::libxml2::abi::versioning::c_str_to_bytes(
+                            (*(*cur).ns).href as *const c_char,
+                        )
+                        .unwrap_or(b""),
+                    );
+                if pushed > 0 || !skip_top_level {
+                    move_excluded_declarations(style, (*cur).children, root, styleelem);
+                }
+            }
+            for _ in 0..pushed {
+                crate::libxml2::xslt::stylesheet::excl_prefix_pop(style);
+            }
+        }
+        cur = (*cur).next;
+    }
+}
+
+/// libxslt 1.1.39 xsltGetInheritedNsList: the namespaces in scope on a
+/// template element, nearest declaration first, but for the XSLT namespace,
+/// extension prefixes and excluded namespaces; the first-level literal
+/// result elements of the template declare them.
+///
+/// # SAFETY
+///
+/// - `style`, `templ` and `node` must be valid.
+unsafe fn set_inherited_ns(
+    style: *mut _xsltStylesheet,
+    templ: *mut _xsltTemplate,
+    node: *mut _xmlNode,
+) {
+    let mut list: Vec<*mut _xmlNs> = Vec::new();
+    let mut cur = node;
+    while !cur.is_null() {
+        if (*cur).type_ == XML_ELEMENT_NODE as c_int {
+            let mut ns = (*cur).nsDef;
+            while !ns.is_null() {
+                let href =
+                    crate::libxml2::abi::versioning::c_str_to_bytes((*ns).href as *const c_char)
+                        .unwrap_or(b"");
+                let prefix = if (*ns).prefix.is_null() {
+                    None
+                } else {
+                    crate::libxml2::abi::versioning::c_str_to_bytes((*ns).prefix as *const c_char)
+                };
+                let skip = href == XSLT_NAMESPACE.as_bytes()
+                    || (prefix.is_some()
+                        && crate::libxml2::xslt::stylesheet::check_ext_prefix(style, prefix))
+                    || crate::libxml2::xslt::stylesheet::excl_prefix_has(style, (*ns).href)
+                    || list.iter().any(|&seen| {
+                        crate::libxml2::abi::exports_xml2::xmlStrEqual((*seen).prefix, (*ns).prefix)
+                            != 0
+                    });
+                if !skip {
+                    list.push(ns);
+                }
+                ns = (*ns).next;
+            }
+        }
+        cur = (*cur).parent;
+    }
+    if list.is_empty() {
+        return;
+    }
+    let tab = crate::libxml2::abi::allocator::xmlMallocImpl(
+        (list.len() + 1) * core::mem::size_of::<*mut _xmlNs>(),
+    ) as *mut *mut _xmlNs;
+    if tab.is_null() {
+        return;
+    }
+    for (i, ns) in list.iter().enumerate() {
+        *tab.add(i) = *ns;
+    }
+    *tab.add(list.len()) = ptr::null_mut();
+    (*templ).inheritedNs = tab;
+    (*templ).inheritedNsNr = list.len() as c_int;
+}
+
+/// The literal result element part of libxslt 1.1.39
+/// xsltParseTemplateContent: once an `xsl:namespace-alias` has made
+/// `#default` an alias, a literal result element in no namespace takes the
+/// in-scope declaration of the alias's target.
+///
+/// # SAFETY
+///
+/// - `style` and `node` must be valid.
+unsafe fn apply_default_alias(style: *mut _xsltStylesheet, node: *mut _xmlNode) {
+    let mut cur = node;
+    while !cur.is_null() {
+        if (*cur).type_ == XML_ELEMENT_NODE as c_int {
+            if is_xslt_element(cur, "text") {
+                cur = (*cur).next;
+                continue;
+            }
+            let ext = !(*cur).ns.is_null()
+                && crate::libxml2::xslt::stylesheet::check_ext_prefix(
+                    style,
+                    if (*(*cur).ns).prefix.is_null() {
+                        None
+                    } else {
+                        crate::libxml2::abi::versioning::c_str_to_bytes(
+                            (*(*cur).ns).prefix as *const c_char,
+                        )
+                    },
+                );
+            if !is_xslt_namespace(cur) && !ext && (*cur).ns.is_null() {
+                (*cur).ns = crate::libxml2::xml::tree::search_ns_by_href(
+                    (*cur).doc,
+                    cur,
+                    (*style).defaultAlias,
+                );
+            }
+            apply_default_alias(style, (*cur).children);
+        }
+        cur = (*cur).next;
     }
 }
 
@@ -527,7 +797,6 @@ pub(crate) unsafe fn compile_top_level(
     root: *mut _xmlNode,
     depth: c_int,
 ) {
-    register_ext_prefixes(style, root, true);
     // Process imports first (they must precede other elements).
     let mut child = (*root).children;
     while !child.is_null() {
@@ -598,6 +867,10 @@ pub(crate) unsafe fn compile_top_level(
                         // elements at the same depth.
                         let inc_root = doc_get_root_element((*included).doc);
                         if !inc_root.is_null() {
+                            // C parses the include into this stylesheet, so
+                            // its root's prefix lists stay on it (reported
+                            // once, by the include's own parse).
+                            register_root_prefixes(style, inc_root, true, true);
                             compile_top_level(style, inc_root, depth);
                         }
                         // The included doc's templates were added to the
@@ -997,7 +1270,6 @@ unsafe fn preprocess_stylesheet_tree(root: *mut _xmlNode, is_stylesheet: bool) {
 ///
 /// - All pointers must be valid.
 unsafe fn compile_simplified(style: *mut _xsltStylesheet, root: *mut _xmlNode) {
-    register_ext_prefixes(style, root, false);
     // Create an implicit template matching "/" (the document node).
     let templ = libc::calloc(1, core::mem::size_of::<_xsltTemplate>()) as *mut _xsltTemplate;
     if templ.is_null() {
@@ -1058,6 +1330,11 @@ pub(crate) unsafe fn compile_template(
     }
     (*templ).style = style;
     (*templ).content = (*inst).children;
+    (*templ).elem = inst;
+    set_inherited_ns(style, templ, inst);
+    if !(*style).defaultAlias.is_null() {
+        apply_default_alias(style, (*inst).children);
+    }
 
     // match attribute.
     let match_str = get_prop(inst, c"match".as_ptr() as *const xmlChar);
@@ -1449,83 +1726,7 @@ unsafe fn alloc_str(bytes: &[u8]) -> *mut xmlChar {
 ///
 /// - All pointers must be valid.
 unsafe fn compile_namespace_alias(style: *mut _xsltStylesheet, inst: *mut _xmlNode) {
-    let stylesheet_prefix = get_prop(inst, c"stylesheet-prefix".as_ptr() as *const xmlChar);
-    let result_prefix = get_prop(inst, c"result-prefix".as_ptr() as *const xmlChar);
-    if stylesheet_prefix.is_null() || result_prefix.is_null() {
-        if !stylesheet_prefix.is_null() {
-            libc::free(stylesheet_prefix as *mut libc::c_void);
-        }
-        if !result_prefix.is_null() {
-            libc::free(result_prefix as *mut libc::c_void);
-        }
-        return;
-    }
-    // Resolve prefixes to namespace URIs via the instruction's nsDef.
-    let style_ns = prefix_to_uri(inst, stylesheet_prefix);
-    let result_ns = prefix_to_uri(inst, result_prefix);
-    libc::free(stylesheet_prefix as *mut libc::c_void);
-    libc::free(result_prefix as *mut libc::c_void);
-    if style_ns.is_null() || result_ns.is_null() {
-        if !style_ns.is_null() {
-            libc::free(style_ns as *mut libc::c_void);
-        }
-        if !result_ns.is_null() {
-            libc::free(result_ns as *mut libc::c_void);
-        }
-        return;
-    }
-    let alias = libc::calloc(1, core::mem::size_of::<_xsltNsAlias>()) as *mut _xsltNsAlias;
-    if alias.is_null() {
-        libc::free(style_ns as *mut libc::c_void);
-        libc::free(result_ns as *mut libc::c_void);
-        return;
-    }
-    (*alias).styleNs = style_ns;
-    (*alias).resultNs = result_ns;
-    (*alias).next = (*style).nsAliases as *mut _xsltNsAlias;
-    (*style).nsAliases = alias as *mut c_void;
-    // libxslt 1.1.39 xsltNamespaceAlias: style->nsAliases.
-    draw_for_table(style as *const c_void, CTable::NsAliases);
-}
-
-/// Resolve a namespace prefix to a URI using the node's namespace
-/// declarations. Returns a heap-allocated string or NULL.
-///
-/// # SAFETY
-///
-/// - All pointers must be valid.
-unsafe fn prefix_to_uri(node: *mut _xmlNode, prefix: *const xmlChar) -> *mut xmlChar {
-    if node.is_null() || prefix.is_null() {
-        return ptr::null_mut();
-    }
-    // Namespace prefixes resolve in scope: check the element's own nsDef, then
-    // each ancestor's, nearest declaration winning. The common case declares
-    // `xmlns:axsl` on the stylesheet root, so an element-local-only lookup
-    // resolved nothing and xsl:namespace-alias silently did nothing.
-    let mut cur = node;
-    while !cur.is_null() {
-        let mut ns = (*cur).nsDef;
-        while !ns.is_null() {
-            let ns_prefix = (*ns).prefix;
-            let prefix_matches = if ns_prefix.is_null() {
-                *prefix == 0
-            } else {
-                libc::strcmp(
-                    ns_prefix as *const libc::c_char,
-                    prefix as *const libc::c_char,
-                ) == 0
-            };
-            if prefix_matches && !(*ns).href.is_null() {
-                return alloc_str(core::slice::from_raw_parts(
-                    (*ns).href,
-                    libc::strlen((*ns).href as *const libc::c_char) as usize,
-                ));
-            }
-            ns = (*ns).next;
-        }
-        cur = (*cur).parent;
-    }
-    ptr::null_mut()
+    crate::libxml2::abi::exports_xslt_avt::xsltNamespaceAlias(style, inst);
 }
 
 /// Compile an `xsl:attribute-set` element.

@@ -3167,379 +3167,19 @@ pub(crate) unsafe fn eval_avt(
     crate::libxml2::xml::string::bytes_to_xmlstr(&out)
 }
 
-/// Collect the raw prefixes listed in an `xsl:exclude-result-prefixes` or
-/// `xsl:extension-element-prefixes` attribute (on a literal result element or
-/// the stylesheet root). Both designate namespaces that must not be copied to
-/// the result tree (XSLT 1.0 §14.1: an extension namespace is excluded from
-/// the result unless actually used). An empty entry represents `#default`
-/// (the default namespace).
+/// Process a literal result element, as the literal result element branch
+/// of libxslt 1.1.39 xsltApplySequenceConstructor does.
 ///
-/// # Safety
-///
-/// - `node` must be NULL or a valid element node whose properties/children
-///   are valid.
-unsafe fn read_excluded_prefixes(node: *mut _xmlNode) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    if node.is_null() {
-        return out;
-    }
-    let mut prop = (*node).properties;
-    while !prop.is_null() {
-        let is_exclude = {
-            let name = (*prop).name;
-            let is_name = if name.is_null() {
-                false
-            } else {
-                let b = core::slice::from_raw_parts(
-                    name,
-                    libc::strlen(name as *const libc::c_char) as usize,
-                );
-                b == b"exclude-result-prefixes" || b == b"extension-element-prefixes"
-            };
-            let is_xsl_ns = if (*prop).ns.is_null() {
-                false
-            } else {
-                let h = (*(*prop).ns).href;
-                !h.is_null() && {
-                    let hb = core::slice::from_raw_parts(
-                        h,
-                        libc::strlen(h as *const libc::c_char) as usize,
-                    );
-                    hb == XSLT_NAMESPACE_BYTES
-                }
-            };
-            // Unprefixed XSLT attributes on the stylesheet root have no
-            // namespace (`exclude-result-prefixes="..."` written without
-            // `xsl:`); a literal result element uses the prefixed
-            // `xsl:exclude-result-prefixes` form. Accept both.
-            is_name && (is_xsl_ns || (*prop).ns.is_null())
-        };
-        if is_exclude {
-            let content = node_get_content((*prop).children);
-            if !content.is_null() {
-                let len = libc::strlen(content as *const libc::c_char) as usize;
-                let bytes = core::slice::from_raw_parts(content, len);
-                for tok in bytes.split(|&b| b == b' ' || b == b'\t' || b == b'\n' || b == b'\r') {
-                    if !tok.is_empty() {
-                        out.push(tok.to_vec());
-                    }
-                }
-                xmlFreeImpl(content as *mut c_void);
-            }
-        }
-        prop = (*prop).next;
-    }
-    out
-}
-
-/// Find the top-level `xsl:stylesheet`/`xsl:transform` element ancestor of a
-/// stylesheet node (or NULL).
-///
-/// # Safety
-///
-/// - `node` must be NULL or a valid node whose parent chain stays alive.
-unsafe fn find_stylesheet_root(node: *mut _xmlNode) -> *mut _xmlNode {
-    let mut cur = node;
-    while !cur.is_null() {
-        if (*cur).type_ == XML_ELEMENT_NODE as c_int {
-            if unsafe { is_xslt_namespace(cur) } {
-                let name = get_element_name(cur);
-                if matches!(name.as_deref(), Some("stylesheet") | Some("transform")) {
-                    return cur;
-                }
-            }
-        }
-        let t = (*cur).type_;
-        cur = (*cur).parent;
-        if cur.is_null() || t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int
-        {
-            break;
-        }
-    }
-    ptr::null_mut()
-}
-
-const XSLT_NAMESPACE_BYTES: &[u8] = b"http://www.w3.org/1999/XSL/Transform";
-
-/// Whether an LRE's full effective namespace set is suppressed: libxslt only
-/// computes effective ns-decls for literal result elements whose stylesheet
-/// ancestry to the template/stylesheet boundary contains no content-executing
-/// XSLT instruction (xsl:for-each / xsl:if / xsl:choose / xsl:when /
-/// xsl:otherwise). Inside such instruction bodies the compile-time LRE ns
-/// scope is empty (observed oracle behavior: `<xsl:for-each>..<br/>` at the
-/// top of a result emits NO xmlns declarations, while a `<br/>` directly in
-/// the template does). Literal-result ancestors do NOT reset the suppression;
-/// only the element's own namespace binding is still materialised (a
-/// prefixed literal `<php:x>` inside xsl:for-each DOES declare xmlns:php).
-///
-/// # Safety
-///
-/// - `node` must be NULL or a valid node whose parent chain stays alive.
-unsafe fn lre_decls_suppressed(node: *mut _xmlNode) -> bool {
-    let mut cur = if node.is_null() {
-        return false;
-    } else {
-        (*node).parent
-    };
-    while !cur.is_null() {
-        let t = (*cur).type_;
-        if t == XML_ELEMENT_NODE as c_int && unsafe { is_xslt_namespace(cur) } {
-            let name = get_element_name(cur);
-            match name.as_deref() {
-                Some("for-each") | Some("if") | Some("choose") | Some("when")
-                | Some("otherwise") => return true,
-                Some("template") | Some("stylesheet") | Some("transform") => return false,
-                _ => {}
-            }
-        }
-        if cur.is_null() || t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int
-        {
-            break;
-        }
-        cur = (*cur).parent;
-    }
-    false
-}
-
-/// Map a stylesheet-side namespace URI through the stylesheet's
-/// `xsl:namespace-alias` table.
-///
-/// UPSTREAM-PARITY (namespaces.c xsltNamespaceAlias): an element/attribute in
-/// the namespace bound to `stylesheet-prefix` is emitted in the namespace
-/// bound to `result-prefix`. This is what lets the Schematron skeleton emit a
-/// stylesheet (`<axsl:stylesheet>` on the alias namespace comes out as a real
-/// XSLT `stylesheet`). Without it the generated document stays in the alias
-/// namespace and is rejected by `xsltParseStylesheetProcess : document is not
-/// a stylesheet`.
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid transform context; `href` may be NULL.
-unsafe fn alias_result_ns(
-    ctxt: *mut _xsltTransformContext,
-    href: *const xmlChar,
-) -> *const xmlChar {
-    if href.is_null() || ctxt.is_null() {
-        return href;
-    }
-    let style = (*ctxt).style;
-    if style.is_null() {
-        return href;
-    }
-    alias_result_ns_in(style, href)
-}
-
-/// Search one stylesheet and its imports for an alias of `href`.
-unsafe fn alias_result_ns_in(style: *mut _xsltStylesheet, href: *const xmlChar) -> *const xmlChar {
-    let mut a = (*style).nsAliases as *mut _xsltNsAlias;
-    while !a.is_null() {
-        if !(*a).styleNs.is_null()
-            && !(*a).resultNs.is_null()
-            && unsafe { xmlStrEqual((*a).styleNs, href) != 0 }
-        {
-            return (*a).resultNs;
-        }
-        a = (*a).next;
-    }
-    // Declarations in an imported stylesheet apply to the importing one.
-    let mut imp = (*style).imports;
-    while !imp.is_null() {
-        let r = unsafe { alias_result_ns_in(imp, href) };
-        if r != href {
-            return r;
-        }
-        imp = (*imp).next;
-    }
-    href
-}
-
-/// Create the namespace declarations a literal result element must carry
-/// (XSLT 1.0 §7.1.3): its in-scope namespace nodes from the stylesheet,
-/// minus the xml namespace, minus any prefix bound to the XSLT namespace and
-/// minus `xsl:exclude-result-prefixes` entries. Declarations already in scope
-/// at the result insertion point (same prefix AND href) are not duplicated;
-/// the element's own namespace is bound to the matching declaration (creating
-/// it when needed). When the literal element is in NO namespace but the
-/// result parent has a non-empty default namespace, `xmlns=""` undeclares it
-/// (upstream transform.c xsltCopyTree ns handling).
-///
-/// # Safety
-///
-/// - `ctxt` must be a valid transform context whose `insert` is the result
-///   insertion point; `elem` a freshly created, already-appended result
-///   element; `inst` the stylesheet literal element.
-unsafe fn copy_literal_result_ns(
-    ctxt: *mut _xsltTransformContext,
-    elem: *mut _xmlNode,
-    inst: *mut _xmlNode,
-) {
-    // Excluded prefix lists: the literal element itself and the stylesheet
-    // root (XSLT 1.0 §7.1.3: both attribute forms are honored).
-    let mut excluded: Vec<Vec<u8>> = Vec::new();
-    excluded.extend(read_excluded_prefixes(inst));
-    let root = find_stylesheet_root(inst);
-    if !root.is_null() && root != inst {
-        excluded.extend(read_excluded_prefixes(root));
-    }
-    let excluded_default = excluded.iter().any(|p| p.is_empty());
-
-    // The in-scope declarations of the stylesheet element: own nsDef first,
-    // then ancestors, deduplicated by prefix (nearest declaration wins).
-    struct NsDecl {
-        prefix: *const xmlChar,
-        href: *const xmlChar,
-    }
-    let mut in_scope: Vec<NsDecl> = Vec::new();
-    let mut cur: *mut _xmlNode = inst;
-    while !cur.is_null() {
-        let mut d = (*cur).nsDef;
-        while !d.is_null() {
-            let prefix = (*d).prefix;
-            let dup = in_scope.iter().any(|e| {
-                (prefix.is_null() && e.prefix.is_null())
-                    || (!prefix.is_null()
-                        && !e.prefix.is_null()
-                        && unsafe { xmlStrEqual(prefix, e.prefix) != 0 })
-            });
-            if !dup {
-                in_scope.push(NsDecl {
-                    prefix,
-                    href: (*d).href,
-                });
-            }
-            d = (*d).next;
-        }
-        let t = (*cur).type_;
-        cur = (*cur).parent;
-        if cur.is_null() || t == XML_DOCUMENT_NODE as c_int || t == XML_HTML_DOCUMENT_NODE as c_int
-        {
-            break;
-        }
-    }
-
-    let result_parent = (*elem).parent;
-    let result_doc = (*elem).doc;
-
-    // UPSTREAM-PARITY: inside xsl:for-each/if/choose/when/otherwise bodies
-    // the compiled LRE carries NO effective namespace declarations (the
-    // element-name binding and xmlns="" undeclaration below still apply).
-    let suppressed = unsafe { lre_decls_suppressed(inst) };
-    if !suppressed {
-        for decl in &in_scope {
-            let href = unsafe { alias_result_ns(ctxt, decl.href) };
-            if href.is_null() {
-                continue;
-            }
-            // Skip the xml prefix (always implicitly bound).
-            if !decl.prefix.is_null() {
-                let pbytes = core::slice::from_raw_parts(
-                    decl.prefix,
-                    libc::strlen(decl.prefix as *const libc::c_char) as usize,
-                );
-                if pbytes == b"xml" {
-                    continue;
-                }
-                let is_xslt_bound = {
-                    let hbytes = core::slice::from_raw_parts(
-                        href,
-                        libc::strlen(href as *const libc::c_char) as usize,
-                    );
-                    hbytes == XSLT_NAMESPACE_BYTES
-                };
-                let is_excluded = excluded.iter().any(|p| p.as_slice() == pbytes);
-                if is_xslt_bound || is_excluded {
-                    continue;
-                }
-            } else if excluded_default {
-                continue;
-            }
-            // Redundant when the result insertion point already binds this
-            // prefix to the same URI.
-            let parent =
-                if result_parent.is_null() || (*result_parent).type_ != XML_ELEMENT_NODE as c_int {
-                    ptr::null_mut()
-                } else {
-                    result_parent
-                };
-            if !parent.is_null() {
-                let ins = search_ns(result_doc, parent, decl.prefix);
-                if !ins.is_null() && !(*ins).href.is_null() {
-                    let same = unsafe { xmlStrEqual((*ins).href, href) != 0 };
-                    if same {
-                        continue;
-                    }
-                }
-            }
-            unsafe {
-                new_ns(elem, href, decl.prefix);
-            }
-        }
-    }
-
-    // Bind the element's own namespace.
-    let inst_ns = (*inst).ns;
-    if !inst_ns.is_null() {
-        let want_prefix = (*inst_ns).prefix;
-        let want_href = unsafe { alias_result_ns(ctxt, (*inst_ns).href) };
-        // 1. a declaration we just created on elem with the same prefix.
-        let mut own = (*elem).nsDef;
-        while !own.is_null() {
-            let prefix_eq = (want_prefix.is_null() && (*own).prefix.is_null())
-                || (!want_prefix.is_null()
-                    && !(*own).prefix.is_null()
-                    && unsafe { xmlStrEqual(want_prefix, (*own).prefix) != 0 });
-            if prefix_eq && !(*own).href.is_null() && !want_href.is_null() {
-                if unsafe { xmlStrEqual((*own).href, want_href) != 0 } {
-                    (*elem).ns = own;
-                    break;
-                }
-            }
-            own = (*own).next;
-        }
-        if (*elem).ns.is_null() {
-            // 2. already in scope at the result parent.
-            let parent =
-                if result_parent.is_null() || (*result_parent).type_ != XML_ELEMENT_NODE as c_int {
-                    ptr::null_mut()
-                } else {
-                    result_parent
-                };
-            let mut in_scope_ns: *mut _xmlNs = ptr::null_mut();
-            if !parent.is_null() {
-                in_scope_ns = search_ns(result_doc, parent, want_prefix);
-            }
-            if !in_scope_ns.is_null()
-                && !want_href.is_null()
-                && !(*in_scope_ns).href.is_null()
-                && unsafe { xmlStrEqual((*in_scope_ns).href, want_href) != 0 }
-            {
-                (*elem).ns = in_scope_ns;
-            } else {
-                // 3. declare it on the element itself.
-                let created = unsafe { new_ns(elem, want_href, want_prefix) };
-                if !created.is_null() {
-                    (*elem).ns = created;
-                }
-            }
-        }
-    } else if !result_parent.is_null() && (*result_parent).type_ == XML_ELEMENT_NODE as c_int {
-        // The literal element is in no namespace but the result parent is:
-        // undeclare the default namespace so serialization does not put the
-        // element in it (xmlns="").
-        let d = unsafe { search_ns(result_doc, result_parent, ptr::null()) };
-        if !d.is_null()
-            && !(*d).href.is_null()
-            && unsafe { *(*d).href } != 0
-            && unsafe { (*elem).ns }.is_null()
-        {
-            unsafe {
-                new_ns(elem, c"".as_ptr() as *const xmlChar, ptr::null());
-            }
-        }
-    }
-}
-
-/// Process a literal result element.
+/// xsltShallowCopyElem copies the element's name alone, then its namespace
+/// declarations through xsltCopyNamespaceList (the XSLT namespace dropped,
+/// aliases applied, declarations already in scope skipped), and gives it
+/// its namespace through xsltGetNamespace, which applies
+/// `xsl:namespace-alias`; an element in no namespace under one in a
+/// namespace undeclares the default. A first-level element of a template
+/// also declares the template's inherited namespaces. The attributes go
+/// through xsltAttrListTemplateProcess: `xsl:use-attribute-sets` is
+/// applied, the other XSLT attributes are dropped, and the rest keep their
+/// namespaces, aliased, with attribute value templates evaluated.
 ///
 /// # SAFETY
 ///
@@ -3548,39 +3188,50 @@ pub(crate) unsafe fn process_literal_element(
     ctxt: *mut _xsltTransformContext,
     inst: *mut _xmlNode,
 ) {
-    // Create the result element.
+    use crate::libxml2::abi::exports_xslt_avt as avt;
+    let insert = (*ctxt).insert;
     let elem = new_node(ptr::null_mut(), (*inst).name);
     if elem.is_null() {
         return;
     }
     append_to_result(ctxt, elem);
-    // Copy the in-scope namespace declarations onto the result element
-    // (XSLT 1.0 literal-result-element rules) and bind its namespace.
-    copy_literal_result_ns(ctxt, elem, inst);
-    // Copy attributes, evaluating attribute value templates.
-    let mut prop = (*inst).properties;
-    while !prop.is_null() {
-        let attr_name = (*prop).name;
-        // Skip xmlns declarations (they are namespace nodes).
-        if !attr_name.is_null() {
-            let name_bytes = core::slice::from_raw_parts(
-                attr_name,
-                libc::strlen(attr_name as *const libc::c_char) as usize,
-            );
-            if name_bytes != b"xmlns" {
-                let attr_val = node_get_content((*prop).children);
-                if !attr_val.is_null() {
-                    // AVT: the attribute value may contain {expr} templates.
-                    let avt_val = eval_avt(ctxt, attr_val);
-                    libc::free(attr_val as *mut libc::c_void);
-                    if !avt_val.is_null() {
-                        set_prop(elem, attr_name, avt_val);
-                        xmlFreeImpl(avt_val as *mut c_void);
-                    }
-                }
+    if !(*inst).nsDef.is_null() {
+        avt::xsltCopyNamespaceList(ctxt, elem, (*inst).nsDef);
+    }
+    if !(*inst).ns.is_null() {
+        (*elem).ns = avt::xsltGetNamespace(ctxt, inst, (*inst).ns, elem);
+    } else if !insert.is_null()
+        && (*insert).type_ == XML_ELEMENT_NODE as c_int
+        && !(*insert).ns.is_null()
+    {
+        avt::xsltGetSpecialNamespace(ctxt, inst, ptr::null(), ptr::null(), elem);
+    }
+    let templ = (*ctxt).templ;
+    if !templ.is_null()
+        && !(*templ).elem.is_null()
+        && (*inst).parent == (*templ).elem
+        && !(*templ).inheritedNs.is_null()
+    {
+        for i in 0..(*templ).inheritedNsNr.max(0) as usize {
+            let ns = *(*templ).inheritedNs.add(i);
+            let mut uri = avt::alias_of(ctxt, (*ns).href);
+            if avt::is_undefined_alias(uri) {
+                continue;
+            }
+            if uri.is_null() {
+                uri = (*ns).href;
+            }
+            let ret = search_ns((*elem).doc, elem, (*ns).prefix);
+            if ret.is_null() || xmlStrEqual((*ret).href, uri) == 0 {
+                new_ns(elem, uri, (*ns).prefix);
             }
         }
-        prop = (*prop).next;
+        if !(*elem).ns.is_null() {
+            (*elem).ns = avt::xsltGetNamespace(ctxt, inst, (*elem).ns, elem);
+        }
+    }
+    if !(*inst).properties.is_null() {
+        avt::xsltAttrListTemplateProcess(ctxt, elem, (*inst).properties);
     }
     // Process the content.
     let saved_insert = (*ctxt).insert;
@@ -4989,6 +4640,106 @@ mod tests {
                 "exclude-result-prefixes leaked: {}",
                 out2
             );
+        }
+    }
+
+    #[test]
+    /// Literal result elements take their namespaces as libxslt 1.1.39
+    /// does: declarations through xsltCopyNamespaceList, the element's own
+    /// through xsltGetNamespace with `xsl:namespace-alias` applied (the
+    /// first alias of a namespace wins), the template's inherited
+    /// declarations on its first-level elements only, excluded and
+    /// extension prefixes left out, and attribute value templates and
+    /// attribute sets in the attributes. The expected outputs are
+    /// php8.5's.
+    fn test_xslt_literal_result_namespaces_as_libxslt() {
+        const H: &str =
+            r##"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform""##;
+        const D: &str = "<?xml version=\"1.0\"?>\n";
+        let cases: &[(String, &str)] = &[
+            (
+                format!(r##"{H} xmlns="urn:lit" xmlns:o="urn:out"><xsl:namespace-alias stylesheet-prefix="#default" result-prefix="o"/><xsl:template match="/"><r><c/></r></xsl:template></xsl:stylesheet>"##),
+                r##"<r xmlns="urn:out" xmlns:o="urn:out"><c/></r>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:a="urn:a"><xsl:namespace-alias stylesheet-prefix="a" result-prefix="#default"/><xsl:template match="/"><a:r><a:c/></a:r></xsl:template></xsl:stylesheet>"##),
+                "<r><c/></r>",
+            ),
+            (
+                format!(r##"{H} xmlns:o="urn:out"><xsl:namespace-alias stylesheet-prefix="#default" result-prefix="o"/><xsl:template match="/"><r><c/></r></xsl:template></xsl:stylesheet>"##),
+                r##"<o:r xmlns:o="urn:out"><o:c/></o:r>"##,
+            ),
+            (
+                format!(r##"{H}><xsl:namespace-alias stylesheet-prefix="zz" result-prefix="o"/><xsl:template match="/"><r/></xsl:template></xsl:stylesheet>"##),
+                "<r/>",
+            ),
+            (
+                format!(r##"{H} xmlns:a="urn:a"><xsl:namespace-alias stylesheet-prefix="a" result-prefix="qq"/><xsl:template match="/"><a:r/></xsl:template></xsl:stylesheet>"##),
+                r##"<a:r xmlns:a="urn:a"/>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:a="urn:a" xmlns:o="urn:out"><xsl:namespace-alias stylesheet-prefix="a" result-prefix="o"/><xsl:template match="/"><a:r a:x="1"><a:c/></a:r></xsl:template></xsl:stylesheet>"##),
+                r##"<a:r xmlns:a="urn:out" xmlns:o="urn:out" a:x="1"><a:c/></a:r>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:x="urn:x"><xsl:template match="/"><o x:a="1" b="{{1+1}}" xsl:exclude-result-prefixes="x"><p x:c="2"/></o></xsl:template></xsl:stylesheet>"##),
+                r##"<o xmlns:x="urn:x" x:a="1" b="2"><p x:c="2"/></o>"##,
+            ),
+            (
+                format!(r##"{H}><xsl:attribute-set name="s"><xsl:attribute name="y">2</xsl:attribute></xsl:attribute-set><xsl:template match="/"><o xsl:use-attribute-sets="s" z="3"/></xsl:template></xsl:stylesheet>"##),
+                r##"<o y="2" z="3"/>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:x="urn:x"><xsl:template match="/"><x:o x:a="1" xmlns:q="urn:q" q:b="2"/></xsl:template></xsl:stylesheet>"##),
+                r##"<x:o xmlns:q="urn:q" xmlns:x="urn:x" x:a="1" q:b="2"/>"##,
+            ),
+            (
+                format!(r##"{H}><xsl:template match="/"><o xsl:exclude-result-prefixes="x" xmlns:x="urn:x"><p/></o></xsl:template></xsl:stylesheet>"##),
+                r##"<o xmlns:x="urn:x"><p/></o>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:x="urn:x" xmlns:y="urn:y" exclude-result-prefixes="x"><xsl:template match="/"><o><p x:a="1"/></o></xsl:template></xsl:stylesheet>"##),
+                r##"<o xmlns:y="urn:y"><p xmlns:x="urn:x" x:a="1"/></o>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:x="urn:x"><xsl:template match="/"><xsl:if test="1"><o/></xsl:if><xsl:for-each select="*"><f/></xsl:for-each></xsl:template></xsl:stylesheet>"##),
+                "<o/><f/>",
+            ),
+            (
+                format!(r##"{H}><xsl:template match="/"><o xmlns="urn:d"><p xmlns=""/><q/></o></xsl:template></xsl:stylesheet>"##),
+                r##"<o xmlns="urn:d"><p xmlns=""/><q/></o>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:exsl="http://exslt.org/common" extension-element-prefixes="exsl"><xsl:template match="/"><o/></xsl:template></xsl:stylesheet>"##),
+                "<o/>",
+            ),
+            (
+                format!(r##"{H} xmlns="urn:d" exclude-result-prefixes="#default"><xsl:template match="/"><o/></xsl:template></xsl:stylesheet>"##),
+                r##"<o xmlns="urn:d"/>"##,
+            ),
+            (
+                format!(r##"{H} exclude-result-prefixes="nope"><xsl:template match="/"><o/></xsl:template></xsl:stylesheet>"##),
+                "<o/>",
+            ),
+            (
+                format!(r##"{H} xmlns:a="urn:a" xmlns:b="urn:b" xmlns:c="urn:c"><xsl:namespace-alias stylesheet-prefix="a" result-prefix="b"/><xsl:namespace-alias stylesheet-prefix="a" result-prefix="c"/><xsl:template match="/"><a:o/></xsl:template></xsl:stylesheet>"##),
+                r##"<a:o xmlns:a="urn:b" xmlns:b="urn:b" xmlns:c="urn:c"/>"##,
+            ),
+            (
+                format!(r##"{H} xmlns:x="urn:x"><xsl:template match="/"><xsl:call-template name="n"/></xsl:template><xsl:template name="n"><n x:b="{{1+2}}"/></xsl:template></xsl:stylesheet>"##),
+                r##"<n xmlns:x="urn:x" x:b="3"/>"##,
+            ),
+            (
+                r##"<o xsl:version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:x="urn:x" x:a="{1+1}"><xsl:value-of select="1"/></o>"##.to_string(),
+                r##"<o xmlns:x="urn:x" x:a="2">1</o>"##,
+            ),
+        ];
+        crate::libxml2::exslt::register_all();
+        for (i, (xsl, want)) in cases.iter().enumerate() {
+            // SAFETY: both buffers outlive the call, which frees every
+            // document it creates.
+            let got = unsafe { transform_text(xsl.as_bytes(), b"<x><y/></x>") };
+            assert_eq!(got, format!("{D}{want}\n"), "case {i}: {xsl}");
         }
     }
 
